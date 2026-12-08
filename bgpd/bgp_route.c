@@ -10743,10 +10743,11 @@ static bool aggr_unsuppress_path(struct bgp_aggregate *aggregate,
  * A contributing path of an aggregate became suppressed (aggr_suppress_path()
  * returned true): it leaves every place it is published, the peers through
  * bgp_process(), VPN leaking, EVPN type-5 and BGP-LS. aggr_contributor_restored()
- * is its reverse. Every site that suppresses or restores a contributor with
- * processing goes through these two, so no site publishes less than another
- * (bgp_aggregate_toggle_suppressed() withdrew the type-5 and the BGP-LS route
- * of a contributor it restored).
+ * is its reverse. Every site that suppresses or restores a contributor that
+ * stays with processing goes through these two, so no site publishes less
+ * than another (bgp_aggregate_toggle_suppressed() withdrew the type-5 and the
+ * BGP-LS route of a contributor it restored). A contributor that leaves the
+ * aggregate goes through aggr_contributor_leaves().
  */
 static void aggr_contributor_suppressed(struct bgp *bgp, struct bgp_dest *dest,
 					struct bgp_path_info *pi, afi_t afi, safi_t safi)
@@ -10775,6 +10776,21 @@ static void aggr_contributor_restored(struct bgp *bgp, struct bgp_dest *dest,
 		bgp_evpn_export_type5_route(bgp, dest, pi, afi, safi);
 
 	bgp_ls_originate_bgp_prefix(bgp, afi, safi, dest, pi);
+}
+
+/*
+ * pi leaves the aggregate (bgp_aggregate_decrement()) because it goes away or
+ * is replaced, and the aggregate lifts its suppression of it. That publishes
+ * nothing of pi: its caller has withdrawn it, or publishes what replaces it
+ * once, in its final state. An export here would put a path being withdrawn
+ * back into the VPN, or a path being replaced with its old attributes, where
+ * the increment that follows suppresses it again and nothing takes it back.
+ */
+static void aggr_contributor_leaves(struct bgp_aggregate *aggregate, struct bgp *bgp,
+				    struct bgp_path_info *pi, afi_t afi, safi_t safi)
+{
+	if (aggr_unsuppress_path(aggregate, pi))
+		bgp_process(bgp, pi->net, pi, afi, safi);
 }
 
 /*
@@ -11518,13 +11534,11 @@ static void bgp_remove_route_from_aggregate(struct bgp *bgp, const struct prefix
 	struct lcommunity *lcommunity = NULL;
 
 	if (aggregate->summary_only && AGGREGATE_MED_VALID(aggregate))
-		if (aggr_unsuppress_path(aggregate, pi))
-			aggr_contributor_restored(bgp, pi->net, pi, afi, safi);
+		aggr_contributor_leaves(aggregate, bgp, pi, afi, safi);
 
 	if (aggregate->suppress_map_name && AGGREGATE_MED_VALID(aggregate)
 	    && aggr_suppress_map_test(bgp, aggregate, pi))
-		if (aggr_unsuppress_path(aggregate, pi))
-			aggr_contributor_restored(bgp, pi->net, pi, afi, safi);
+		aggr_contributor_leaves(aggregate, bgp, pi, afi, safi);
 
 	/*
 	 * This must be called after `summary`, `suppress-map` check to avoid
