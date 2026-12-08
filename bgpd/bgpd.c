@@ -1504,6 +1504,16 @@ static inline enum bgp_peer_sort peer_calc_sort(struct peer *peer)
 		if (local_as == 0)
 			return BGP_PEER_INTERNAL;
 
+		/*
+		 * internal is the instance's member AS, before the OPEN as
+		 * after it (the AS 0 the peer holds until then is no AS of
+		 * another member). external stays external until a member
+		 * opens it, auto until its OPEN: their sort is the one of the
+		 * AS they opened with.
+		 */
+		if (CHECK_FLAG(peer->as_type, AS_INTERNAL))
+			return BGP_PEER_IBGP;
+
 		if (local_as == peer->as) {
 			if (bgp->as == bgp->confed_id) {
 				if (local_as == bgp->as)
