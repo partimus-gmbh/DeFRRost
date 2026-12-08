@@ -357,6 +357,42 @@ def test_add_vrf():
     )
     assert res is None, assertmsg
 
+    step("give the peer-group of the neighbor a remote-as in vrf r1-cust")
+
+    r1.vtysh_cmd(
+        """
+        configure terminal
+         router bgp 64600 vrf r1-cust
+          neighbor nopgas remote-as 64500
+        """
+    )
+
+    test_func = functools.partial(check_port_179_open, "r1-cust")
+    _, res = topotest.run_and_expect(test_func, "r1-cust", count=30, wait=1)
+    assertmsg = (
+        "BGP port related to r1-cust not listening when the peer-group "
+        "of the neighbor gets a remote-as"
+    )
+    assert res == "r1-cust", assertmsg
+
+    step("remove the remote-as of the peer-group in vrf r1-cust")
+
+    r1.vtysh_cmd(
+        """
+        configure terminal
+         router bgp 64600 vrf r1-cust
+          no neighbor nopgas remote-as 64500
+        """
+    )
+
+    test_func = functools.partial(check_port_179_open, "r1-cust")
+    _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
+    assertmsg = (
+        "BGP port related to r1-cust listening when the peer-group of "
+        "the neighbor lost its remote-as"
+    )
+    assert res is None, assertmsg
+
     step("cleanup neighbor and peer-group without remote-as")
 
     r1.vtysh_cmd(
