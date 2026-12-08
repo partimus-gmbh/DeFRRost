@@ -13,9 +13,11 @@ they must fail when it did not. No topology, the node is a stand-in.
   only mgmtd's two notes pass, no other warning.
 - The helpers offer no edit whose result the caller may drop.
 - edit_refused() and edits_refused() fail when the refused commit changed
-  the running or the candidate configuration, on another message, and
-  when the caller's check of what the configuration drives fails: it
-  raises, or it answers anything but None and True.
+  the running or the candidate configuration, on another message, without
+  a message, on a session whose first rejection is another one (it got no
+  lock), on a vtysh that reached no daemon, and when the caller's check of
+  what the configuration drives fails: it raises, or it answers anything
+  but None and True.
 - config_loads_ok() fails on a load of frr.conf that did not exit 0 and
   when no load ran.
 - No suite of the fork configures through vtysh on its own: each such
@@ -98,7 +100,8 @@ class Node:
         if '"bad"' in cmd:
             if self.applies:
                 self.store[self.applies]["frr-services:services"]["bad"] = True
-            return 1, REFUSAL, ""
+            # vtysh exits 0 on the refusal, see mgmt_edit.vtysh_ok()
+            return 0, REFUSAL, ""
         return 0, "", ""
 
     def vtysh_cmd(self, cmd):
@@ -361,6 +364,38 @@ def test_edit_refused_fails_when_the_edit_was_applied(refuser, store):
 def test_edit_refused_fails_on_another_message(refuser):
     with pytest.raises(AssertionError):
         refuser(Node(), message="another")
+
+
+@REFUSERS
+def test_edit_refused_needs_a_message(refuser):
+    "An empty text matches any output: the caller names the refusal."
+    with pytest.raises(AssertionError, match="the text of the refusal is needed"):
+        refuser(Node(), message="")
+
+
+@REFUSERS
+def test_edit_refused_fails_on_a_session_without_its_lock(refuser):
+    """The session got no lock: its edits and commit fail after that first
+    rejection, the message comes with a later one."""
+    text = (
+        "% Another session is in the exclusive mode\n"
+        "% Not in a configuration mode that changes the candidate\n" + REFUSAL + "\n"
+    )
+    with pytest.raises(AssertionError, match="not with"):
+        refuser(Node(0, text))
+
+
+@REFUSERS
+def test_edit_refused_fails_when_vtysh_reached_no_daemon(refuser):
+    "vtysh exits 1 with its own message and no rejected line."
+    with pytest.raises(AssertionError, match="was not refused"):
+        refuser(Node(1, "Exiting: failed to connect to any daemons.\n"))
+
+
+@REFUSERS
+def test_edit_refused_passes_where_the_refusal_ended_the_session(refuser):
+    "vtysh exits 1 where the refused command was its last word."
+    refuser(Node(1, REFUSAL))
 
 
 def test_edits_refused_fails_when_the_commit_was_taken():

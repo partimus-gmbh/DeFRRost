@@ -215,6 +215,33 @@ def datastore(node, name, xpath):
     return json.loads(out)
 
 
+def refused(node, what, status, out, message):
+    """The vtysh run of an edit session that was to be refused was: vtysh
+    ran the session (exit 0, or 1 where the refused command was its last
+    word), and its first rejected line is the refusal, an edit refused
+    when the candidate took it or the commit refused, with message, which
+    must not be empty, in its text (up to the next rejected line). A
+    session that got no lock, or any other rejection first, is no refusal
+    of the change."""
+    assert message, "%s: the text of the refusal is needed" % what
+    bad = rejections(out)
+    assert status in (0, 1) and bad, "%s: %s was not refused, vtysh exit %s\n%s" % (
+        node.name,
+        what,
+        status,
+        out,
+    )
+    start = out.index(bad[0])
+    end = out.find(bad[1], start + len(bad[0])) if len(bad) > 1 else -1
+    text = out[start:end] if end >= 0 else out[start:]
+    assert message in text, "%s: %s refused, not with %r but with\n%s" % (
+        node.name,
+        what,
+        message,
+        out,
+    )
+
+
 def edit_refused(node, op, xpath, data, message, root, unchanged=None):
     """A commit mgmtd must refuse with message. The running and the
     candidate configuration below root are as before the edit (mgmtd puts
@@ -231,14 +258,17 @@ def edits_refused(node, edits, message, roots, unchanged=None):
     running and the candidate configuration below each of roots (a list
     of xpaths) are as before, and unchanged() passes as for
     edit_refused(). For a change that spans two modules (the BGP of an
-    l3vpn and /frr-bgp:bgp, say), which no one edit holds."""
+    l3vpn and /frr-bgp:bgp, say), which no one edit holds. What a refusal
+    is: refused()."""
+    what = "edits %s" % [edit[:2] for edit in edits]
+    assert message, "%s: the text of the refusal is needed" % what
     before = {
         (name, root): datastore(node, name, root)
         for name in ("running", "candidate")
         for root in roots
     }
-    out = vtysh_lines(node, _session(edits))[1]
-    assert message in out, out
+    status, out = vtysh_lines(node, _session(edits))
+    refused(node, what, status, out, message)
     for (name, root), tree in before.items():
         after = datastore(node, name, root)
         assert (
