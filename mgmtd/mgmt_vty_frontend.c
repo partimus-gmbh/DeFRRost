@@ -117,7 +117,13 @@ static bool mgmt_vty_read_configs(void)
 	vty->config = true;
 	vty->pending_allowed = true;
 
-	vty->candidate_config = vty_shared_candidate_config;
+	/*
+	 * The files go into mgmtd's candidate, the one every front end edits,
+	 * and are committed from it. Read into another tree, they would be in
+	 * running but not in the candidate, and the next commit from the
+	 * candidate would take them out of running again.
+	 */
+	vty->candidate_config = vty_mgmt_candidate_config;
 
 	/* the text of the files and their YANG sections: every engine */
 	vty_mgmt_lock_for_change(vty, CLI_ENGINE_LEGACY);
@@ -168,6 +174,9 @@ static bool mgmt_vty_read_configs(void)
 		vty_close(vty);
 	else
 		vty_read_file_finish(vty, NULL);
+
+	/* a refused commit leaves the lines of the files in the candidate only */
+	nb_config_replace(vty_mgmt_candidate_config, running_config, true);
 
 	zlog_info("mgmtd: finished reading config files");
 
