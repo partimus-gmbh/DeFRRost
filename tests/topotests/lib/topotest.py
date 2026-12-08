@@ -1804,6 +1804,9 @@ class Router(Node):
         # other than 0: a suite that requires a clean load checks the list
         # (lib/mgmt_edit.py, config_loads_ok()).
         self.config_loads = []
+        # The YANG section of a per-daemon file that holds route-maps or
+        # lists, sent at the start of mgmtd (_defer_policy_section()).
+        self.start_section = None
         # Control whether startRouter() flushes all IP addresses from kernel
         # interfaces before daemons are started. Some tests intentionally
         # manage all interface addresses via Linux iproute2 (not via FRR
@@ -2148,6 +2151,11 @@ class Router(Node):
                 self.cmd_raises("cp {} {}".format(source, conf_file))
                 self.cmd_raises("chown {0}:{0} {1}".format(self.routertype, conf_file))
                 self.cmd_raises("chmod 664 {}".format(conf_file))
+                if daemon in ("zebra", "mgmtd") and not self.unified_config:
+                    copies = [conf_file]
+                    if daemon == "zebra":
+                        copies.append(conf_file_mgmt)
+                    self._defer_policy_section(source, copies)
 
             if (daemon == "snmpd") and (self.routertype == "frr"):
                 # /etc/snmp is private mount now
@@ -2280,6 +2288,43 @@ class Router(Node):
         with open(filename) as file:
             log = file.read()
         return log
+
+    def _defer_policy_section(self, source, copies):
+        """mgmtd's section loader takes only the model-driven modules
+        (mgmtd/mgmt_yang_section.c), not the route-maps and lists of
+        frr-route-map and frr-filter, which its classic CLI owns. A section
+        of mgmtd's own file that holds them leaves the copies of the file
+        and is sent once mgmtd runs, as one native edit of the root
+        (_send_start_section()): the bindings in it need the maps in the
+        same commit."""
+        with open(source, encoding="utf-8") as f:
+            text = f.read()
+        m = re.search(r"^yang-config json\b.*$", text, re.M)
+        if not m:
+            return
+        data = json.loads(text[m.end() :])
+        if not {"frr-route-map:lib", "frr-filter:lib"} & set(data):
+            return
+        self.start_section = data
+        for copy in copies:
+            self.cmd_raises("sed -i '/^yang-config json/,$d' {}".format(copy))
+
+    def _send_start_section(self):
+        """The deferred section as one native edit of the root, its exit
+        status and output recorded with the configuration loads."""
+        from lib.mgmt_edit import FE_CLIENT
+
+        path = os.path.join(self.logdir, self.name, "start-section.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.start_section, f)
+        status, out, err = self.cmd_status(
+            "%s --edit merge / --data %s" % (FE_CLIENT, path), warn=False
+        )
+        out += err
+        if status != 0 or "CHANGED" not in out.split():
+            logger.error("%s: the start section was refused:\n%s", self.name, out)
+            status = status or 1
+        self.config_loads.append((status, out))
 
     def startRouterDaemons(self, daemons=None, tgen=None, replay_config=True):
         """Starts FRR daemons for this router. With a unified config the
@@ -2772,6 +2817,7 @@ class Router(Node):
                 return True
 
         # Start mgmtd first
+        mgmtd_started = "mgmtd" in daemons_list
         if "mgmtd" in daemons_list:
             start_daemon("mgmtd")
             while "mgmtd" in daemons_list:
@@ -2893,6 +2939,9 @@ class Router(Node):
 
         for tailf in tail_log_files:
             self.run_in_window("tail -n10000 -F " + tailf, title=tailf, background=True)
+
+        if self.start_section and replay_config and mgmtd_started:
+            self._send_start_section()
 
         if self.unified_config and replay_config:
             # Check that none of the datastores are locked before proceeding
