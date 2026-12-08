@@ -304,23 +304,34 @@ def ecoms_of(node):
     return got
 
 
-def h1_path_at_r2(tgen):
-    """The one path r2 selects of r1's MAC/IP route of h1's address in its
-    EVPN table, under r1's RD of VNI 100; None where it selects none."""
-    out = show(tgen.gears["r2"], "show bgp l2vpn evpn route type macip json")
-    entry = out.get("10.0.0.1:100")
+def selected_path_at_r2(tgen, kind, rd, match):
+    """The one path r2 selects of the route under rd in its EVPN table of
+    the route type kind (macip, prefix) whose key starts with the type
+    and contains match; None where it selects none. The detailed show:
+    only it gives a path's labels and its selection as an object."""
+    out = show(tgen.gears["r2"], "show bgp l2vpn evpn route detail type %s json" % kind)
+    assert "numPrefix" in out, "r2 shows no EVPN table: %s" % out
+    entry = out.get(rd)
     if not isinstance(entry, dict):
         return None
+    rtype = "[2]" if kind == "macip" else "[5]"
     for prefix, route in entry.items():
-        if prefix.startswith("[2]") and "[32]:[%s]" % H1 in prefix:
+        if prefix.startswith(rtype) and match in prefix:
             best = [
                 path
                 for paths in route.get("paths", [])
                 for path in paths
-                if path.get("bestpath", {}).get("overall")
+                if isinstance(path.get("bestpath"), dict)
+                and path["bestpath"].get("overall")
             ]
             return best[0] if len(best) == 1 else None
     return None
+
+
+def h1_path_at_r2(tgen):
+    """The one path r2 selects of r1's MAC/IP route of h1's address in its
+    EVPN table, under r1's RD of VNI 100; None where it selects none."""
+    return selected_path_at_r2(tgen, "macip", "10.0.0.1:100", "[32]:[%s]" % H1)
 
 
 def h1_symmetric_at_r2(tgen, symmetric):
