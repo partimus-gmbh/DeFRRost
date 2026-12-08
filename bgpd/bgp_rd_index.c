@@ -299,6 +299,10 @@ bool bgp_rd_index_waiting(const void *object, uint16_t *index)
 void bgp_rd_index_reserve_begin(void)
 {
 	memset(rdx.reserved, 0, sizeof(rdx.reserved));
+}
+
+void bgp_rd_index_reserve_end(void)
+{
 	/* what the reservations kept from the waiters of any index may be free now */
 	rd_index_wake();
 }
