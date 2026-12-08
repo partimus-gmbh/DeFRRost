@@ -49,6 +49,8 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
 - A device that leaves its bridge, which stays up with another port, takes
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
+- vxlan4001, configured as an interface, renamed and back: 4001 follows
+  the device under its new name.
 - A port of br4001 whose VNI has no object, visited before vxlan4001,
   does not hide the L3VNI from br4001's VRF move.
 - A device of 4001 whose link is in another namespace counts against
@@ -1009,6 +1011,37 @@ def test_vrf_mismatch_warned_once_per_vrf(tgen):
     )
     r1.cmd_raises("ip link set br4001 master RED")
     expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+
+
+def rename(router, old, new):
+    "The kernel device old down, renamed new, up."
+    router.cmd_raises("ip link set %s down" % old)
+    router.cmd_raises("ip link set %s name %s" % (old, new))
+    router.cmd_raises("ip link set %s up" % new)
+
+
+def test_configured_device_renamed(tgen):
+    """vxlan4001 has an interface configuration (zebra keeps its interface
+    when the device goes). Renamed vxlan4001r: 4001 is up on vxlan4001r,
+    the configured vxlan4001 holds nothing. Renamed back: up on
+    vxlan4001."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    r1.vtysh_cmd(
+        "configure terminal\ninterface vxlan4001\n description l3vni\nexit\nend",
+        raises=True,
+    )
+    try:
+        rename(r1, "vxlan4001", "vxlan4001r")
+        expect(lambda: l3vni_up_on(r1, "vxlan4001r", "br4001"), "L3VNI on vxlan4001r")
+    finally:
+        if present(r1, "vxlan4001r"):
+            rename(r1, "vxlan4001r", "vxlan4001")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI on vxlan4001 again")
+    r1.vtysh_cmd(
+        "configure terminal\ninterface vxlan4001\n no description\nexit\nend",
+        raises=True,
+    )
 
 
 def test_svi_found_past_a_port_without_vni(tgen):
