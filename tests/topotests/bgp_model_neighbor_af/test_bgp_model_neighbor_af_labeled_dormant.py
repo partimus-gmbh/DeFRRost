@@ -17,6 +17,10 @@ sends it 203.0.113.0/24. r1 keeps the routes of r2 in both families.
   replayed from them, reaches the path; the session stays.
 - addpath receive turned off in the disabled unicast: the session stays,
   r1 still announces receive in labeled unicast.
+- keep-pre-policy-routes turned on again in the disabled unicast, with a
+  new weight of labeled unicast: the weight reaches the path from the
+  stored routes and the session stays (a peer without route refresh, which
+  the unit case in test_bgp_session_hold.c drives, is not reset either).
 """
 
 import os
@@ -158,3 +162,13 @@ def test_receive_off_in_disabled_unicast(tgen):
     after_change(r2, R1, before, False)
     wait_for(labeled_rx_seen(r2), "receive of labeled unicast")
     wait_for(weight_is(r1, 77), "r2's route after the change")
+
+
+def test_storage_enabled_in_disabled_unicast(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    before = session(r2, R1)
+    put(r1, tree(unicast_keep=True, unicast_receive=False, weight=88))
+    wait_for(weight_is(r1, 88), "the weight of labeled unicast")
+    after_change(r2, R1, before, False)
