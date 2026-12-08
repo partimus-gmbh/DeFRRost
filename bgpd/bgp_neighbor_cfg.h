@@ -724,10 +724,11 @@ extern enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union soc
 extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set_check(struct bgp *bgp, const char *name,
 								 struct bgp_cfg_out *out);
 /*
- * A name of a neighbor on an interface: peer_remote_as() with it, nothing
- * more (kept: no bgp_need_listening()). Else the name of a peer-group:
- * peer_group_remote_as() (the group and its members without an AS of
- * their own), then the listener follows the neighbors of the instance: a
+ * A name of a neighbor on an interface: peer_remote_as() with it. Else the
+ * name of a peer-group: peer_group_remote_as() (the group and its members
+ * without an AS of their own). In both cases the listener then follows the
+ * neighbors of the instance (bgp_listen_follow(), also when
+ * peer_remote_as() refuses): a neighbor on an interface with its AS or a
  * member with the group's AS opens it, the group alone does not. Else the
  * interface or group rule, which the check asked before.
  */
