@@ -37,6 +37,8 @@ TestBgpInstanceCfgRulesProcess.okfail("community alias check: 65000:1:1:1")
 
 TestBgpInstanceCfgRulesProcess.okfail("interface BGP data rule: it has its data")
 TestBgpInstanceCfgRulesProcess.okfail("interface BGP data rule: it has none")
-TestBgpInstanceCfgRulesProcess.okfail("interface BGP data rule: it has none, another name")
+TestBgpInstanceCfgRulesProcess.okfail(
+    "interface BGP data rule: it has none, another name"
+)
 TestBgpInstanceCfgRulesProcess.okfail("interface BGP data check: it has its data")
 TestBgpInstanceCfgRulesProcess.okfail("interface BGP data check: it has none")
