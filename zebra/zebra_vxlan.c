@@ -7911,11 +7911,12 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 {
 	if (client->proto == ZEBRA_ROUTE_BGP) {
 		/*
-		 * The remote state the session sent that zebra did not apply
+		 * The remote state the session added that zebra did not apply
 		 * yet goes with it: the state it installed is cleaned up
 		 * below, or kept for graceful restart, where the next
 		 * session's refresh sweeps what it does not send again.
-		 * Applied after this, it would outlive both.
+		 * Applied after this, it would outlive both. Its queued
+		 * deletes are applied.
 		 */
 		zebra_rib_queue_evpn_client_gone(client);
 		/*
