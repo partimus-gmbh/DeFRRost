@@ -19,6 +19,9 @@
 #include <typesafe.h>
 #include "plist_int.h"
 #include "filter.h"
+#include "darr.h"
+#include "policy_hold.h"
+#include "policy_hold_engines.h"
 
 DEFINE_MTYPE_STATIC(LIB, PREFIX_LIST, "Prefix List");
 DEFINE_MTYPE_STATIC(LIB, MPREFIX_LIST_STR, "Prefix List Str");
@@ -93,6 +96,46 @@ static struct prefix_master *prefix_master_get(afi_t afi, int orf)
 	if (afi == AFI_IP6)
 		return orf ? &prefix_master_orf_v6 : &prefix_master_ipv6;
 	return NULL;
+}
+
+/* The afi_t of a configured list's master, AFI_UNSPEC for an ORF master. */
+static afi_t prefix_master_afi(const struct prefix_master *master)
+{
+	if (master == &prefix_master_ipv4)
+		return AFI_IP;
+	if (master == &prefix_master_ipv6)
+		return AFI_IP6;
+	return AFI_UNSPEC;
+}
+
+/* The lists deleted under the policy hold, until their delete hook ran. */
+static struct prefix_list **plist_kept;
+
+/*
+ * The daemon's hooks of a list. Under the policy hold they record a
+ * configured list instead: the hold calls them once per list when it ends.
+ * An ORF list is not configuration, its hooks run as before.
+ */
+static bool plist_held(struct prefix_list *plist)
+{
+	afi_t afi = prefix_master_afi(plist->master);
+
+	if (afi == AFI_UNSPEC || !policy_hold_active())
+		return false;
+	policy_hold_record(POLICY_PREFIX_LIST, afi, plist->name);
+	return true;
+}
+
+static void plist_hook_add(struct prefix_list *plist)
+{
+	if (!plist_held(plist) && plist->master->add_hook)
+		plist->master->add_hook(plist);
+}
+
+static void plist_hook_delete(struct prefix_list *plist)
+{
+	if (!plist_held(plist) && plist->master->delete_hook)
+		plist->master->delete_hook(plist);
 }
 
 const char *prefix_list_name(struct prefix_list *plist)
@@ -238,6 +281,12 @@ void prefix_list_delete(struct prefix_list *plist)
 
 	route_map_notify_dependencies(plist->name, RMAP_EVENT_PLIST_DELETED);
 
+	if (plist_held(plist)) {
+		plist->head = plist->tail = NULL;
+		*darr_append(plist_kept) = plist;
+		return;
+	}
+
 	if (master->delete_hook)
 		(*master->delete_hook)(plist);
 
@@ -246,6 +295,39 @@ void prefix_list_delete(struct prefix_list *plist)
 	XFREE(MTYPE_PREFIX_LIST_TRIE, plist->trie);
 
 	prefix_list_free(plist);
+}
+
+void prefix_list_hold_release(int afi, const char *name)
+{
+	struct prefix_list *live = prefix_list_lookup(afi, name);
+	struct prefix_master *master = prefix_master_get(afi, 0);
+	struct prefix_list *kept = NULL;
+	uint i;
+
+	if (!master)
+		return;
+	for (i = 0; i < darr_len(plist_kept); i++)
+		if (plist_kept[i]->master == master && !strcmp(plist_kept[i]->name, name)) {
+			kept = plist_kept[i];
+			darr_remove(plist_kept, i);
+			break;
+		}
+
+	if (live) {
+		if (master->add_hook)
+			master->add_hook(live);
+	} else if (kept) {
+		if (master->delete_hook)
+			master->delete_hook(kept);
+	}
+
+	if (kept) {
+		XFREE(MTYPE_MPREFIX_LIST_STR, kept->name);
+		XFREE(MTYPE_PREFIX_LIST_TRIE, kept->trie);
+		prefix_list_free(kept);
+	}
+	if (!darr_len(plist_kept))
+		darr_free(plist_kept);
 }
 
 static struct prefix_list_entry *
@@ -474,8 +556,7 @@ void prefix_list_entry_delete(struct prefix_list *plist,
 	if (update_list) {
 		route_map_notify_dependencies(plist->name,
 					      RMAP_EVENT_PLIST_DELETED);
-		if (plist->master->delete_hook)
-			(*plist->master->delete_hook)(plist);
+		plist_hook_delete(plist);
 
 		if (plist->head == NULL && plist->tail == NULL
 		    && plist->desc == NULL)
@@ -584,8 +665,7 @@ static void prefix_list_entry_add(struct prefix_list *plist,
 					     RMAP_EVENT_PLIST_ADDED);
 
 	/* Run hook function. */
-	if (plist->master->add_hook)
-		(*plist->master->add_hook)(plist);
+	plist_hook_add(plist);
 
 	route_map_notify_dependencies(plist->name, RMAP_EVENT_PLIST_ADDED);
 	plist->master->recent = plist;
@@ -627,8 +707,7 @@ void prefix_list_entry_update_start(struct prefix_list_entry *ple)
 	pl->count--;
 
 	route_map_notify_dependencies(pl->name, RMAP_EVENT_PLIST_DELETED);
-	if (pl->master->delete_hook)
-		(*pl->master->delete_hook)(pl);
+	plist_hook_delete(pl);
 
 	if (pl->head || pl->tail || pl->desc)
 		pl->master->recent = pl;
@@ -699,8 +778,7 @@ void prefix_list_entry_update_finish(struct prefix_list_entry *ple)
 					     RMAP_EVENT_PLIST_ADDED);
 
 	/* Run hook function. */
-	if (pl->master->add_hook)
-		(*pl->master->add_hook)(pl);
+	plist_hook_add(pl);
 
 	route_map_notify_dependencies(pl->name, RMAP_EVENT_PLIST_ADDED);
 	pl->master->recent = pl;
@@ -1699,6 +1777,7 @@ void prefix_list_init(void)
 
 	prefix_list_init_ipv4();
 	prefix_list_init_ipv6();
+	policy_hold_engine_set(POLICY_PREFIX_LIST, true);
 
 	filter_cli_mark_lib_initialized();
 }

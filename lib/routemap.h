@@ -242,6 +242,11 @@ struct route_map {
 	/* Maintain update info */
 	bool to_be_processed; /* True if modification isn't acted on yet */
 	bool deleted;         /* If 1, then this node will be deleted */
+	/*
+	 * Deleted under the policy hold, kept until its delete hook ran
+	 * (lib/policy_hold.h). Freed when this and to_be_processed are false.
+	 */
+	bool hold_kept;
 	bool optimization_disabled;
 
 	/* How many times have we applied this route-map */
@@ -594,6 +599,11 @@ extern void route_map_upd8_dependency(route_map_event_t type, const char *arg,
 				      const char *rmap_name);
 extern void route_map_notify_dependencies(const char *affected_name,
 					  route_map_event_t event);
+/*
+ * name changed: tell the daemon's event hook (held during a transaction)
+ * and the maps that call name.
+ */
+extern void route_map_notify_event(const char *name);
 extern void
 route_map_notify_pentry_dependencies(const char *affected_name,
 				     struct prefix_list_entry *pentry,
@@ -1072,10 +1082,6 @@ extern struct route_map_match_set_hooks rmap_match_set_hook;
 struct route_map_list {
 	struct route_map *head;
 	struct route_map *tail;
-
-	void (*add_hook)(const char *);
-	void (*delete_hook)(const char *);
-	void (*event_hook)(const char *);
 };
 
 extern struct route_map_list route_map_master;
