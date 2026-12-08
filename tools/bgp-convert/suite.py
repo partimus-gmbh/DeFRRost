@@ -13,6 +13,7 @@ its own (tests/topotests/lib/topotest.py, loadConf()). bgpd is started with
 --model where the test program starts it.
 """
 
+import ast
 import os
 import re
 
@@ -288,6 +289,11 @@ def _config_loads(sres, suite_dir, rel, src, starts, start_problems):
                 os.path.relpath(os.path.join(root, name), suite_dir)
             )
     changes_bgp = any(site[0] == rel and site[3] != "no-bgp" for site in sres.sites)
+    strings = [
+        node.value
+        for node in ast.walk(ast.parse(src))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
     unknown_starts = {path.split("/")[0] for path, _ in start_problems}
     for lineno, names in loads:
         if lineno in sres.loaded.get(rel, ()):
@@ -302,6 +308,7 @@ def _config_loads(sres, suite_dir, rel, src, starts, start_problems):
             router = frel.split("/")[0]
             if (
                 not changes_bgp
+                and not _rewritten(strings, os.path.basename(frel))
                 and frel in sres.outputs
                 and router not in unknown_starts
                 and starts.get(router) == text
@@ -310,6 +317,17 @@ def _config_loads(sres, suite_dir, rel, src, starts, start_problems):
             if frel in sres.outputs or re.search(r"^\s*router bgp\b", text, re.M):
                 sres.refuse(rel, lineno, frel, LOAD_BGP)
                 break
+
+
+def _rewritten(strings, name):
+    """True when a string of the program is a shell command that changes the
+    file name: in place (sed -i, perl -i), by tee, cp or mv, or a redirection
+    into it."""
+    edit = re.compile(r"\bsed\b[^\n]*\s-i|\bperl\b[^\n]*\s-p?i|\btee\b|\bcp\b|\bmv\b")
+    into = re.compile(r">>?\s*\S*" + re.escape(name) + r"\b")
+    return any(
+        name in text and (edit.search(text) or into.search(text)) for text in strings
+    )
 
 
 def _call_end(src, start):
