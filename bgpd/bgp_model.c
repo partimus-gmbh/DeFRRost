@@ -1867,6 +1867,24 @@ static struct bgp *running_l3vpn(const struct lyd_node *l3vpn)
 	return running_tenant(bgp_model_tenant_vrf(l3vpn));
 }
 
+const struct lyd_node *bgp_model_instance_node(const struct lyd_node *root, const struct bgp *bgp)
+{
+	const struct lyd_node *top = bgp_model_top(root);
+	const struct lyd_node *l3vpn, *view;
+
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW) {
+		for (view = next_view(top, NULL); view; view = next_view(top, view))
+			if (bgp->name && !strcmp(yang_dnode_get_string(view, "name"), bgp->name))
+				return view;
+		return NULL;
+	}
+	for (l3vpn = bgp_model_tenant_next_bgp(root, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(root, l3vpn))
+		if (running_l3vpn(l3vpn) == bgp)
+			return bgp_model_tenant_bgp(l3vpn);
+	return NULL;
+}
+
 /*
  * Pass R of the l3vpns: every instance of a VRF that the tree does not
  * keep for the same service ends, then the default instance where l3vpn

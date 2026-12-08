@@ -47,6 +47,20 @@ extern void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *in
  */
 extern void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *inst);
 
+/*
+ * The dynamic neighbor of bgp at su, a connection from a range of the
+ * peer-group group (bgp_listen_range.h), made from the running tree: its
+ * values resolve over the layers of a member of group that sets nothing
+ * itself (none, group, neighbor-defaults), the same owners as a configured
+ * neighbor's set them, it is a member of group and has
+ * PEER_FLAG_DYNAMIC_NEIGHBOR. A configured neighbor's peer and one of
+ * bgpd's peer-groups it never is. NULL where group is disabled, enables no
+ * family, the instance is shut down, or the tree has no such instance or
+ * group: no peer is made. The caller checks the limit and counts it.
+ */
+extern struct peer *bgp_model_dynamic_neighbor_make(struct bgp *bgp, const char *group,
+						    union sockunion *su);
+
 #include "bgpd/bgp_model.h"
 
 /*
