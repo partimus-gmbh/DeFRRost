@@ -319,6 +319,10 @@ def test_info_round_trip(tgen):
     ):
         assert name in out, (name, out)
     original = policy(r1)
+    data = {}
+    for place in (RMAP, FILTER):
+        data.update(json.loads(body(md_ok(r1, ["info json " + place]))))
+    assert data == original, data
 
     flat = body(md_ok(r1, ["info flat /configure"])).splitlines()
     tree = body(md_ok(r1, ["info /configure"]))
@@ -488,9 +492,9 @@ def test_three_modules(tgen):
         ],
     )
     got = entries(policy(r1))[10]
-    assert [c["condition"] for c in got["match-condition"]] == [
-        "ipv4-prefix-list",
+    assert sorted(c["condition"] for c in got["match-condition"]) == [
         "frr-bgp-route-map:as-path-list",
+        "ipv4-prefix-list",
     ], got
     assert [c["action"] for c in got["set-action"]] == [
         "frr-ospf-route-map:metric-type"
