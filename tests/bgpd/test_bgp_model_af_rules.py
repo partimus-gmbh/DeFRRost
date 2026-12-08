@@ -208,6 +208,7 @@ CASES += [
     "default: l3vpn default without BGP, a tenant with its own AS",
     "default: a VPN family in a tenant",
     "default: a flowspec family in a tenant",
+    "default: the link-state family in a tenant",
     "default: the SRv6 SID of the global table in a tenant",
     "default: a VPN family of a neighbor of a tenant",
     "default: the EVPN family of neighbor-defaults of a tenant",

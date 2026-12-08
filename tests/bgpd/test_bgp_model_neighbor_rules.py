@@ -285,6 +285,7 @@ CASES = [
     "tenant: one interface in l3vpn default and a tenant",
     "tenant: one interface in two tenants",
     "tenant: other interfaces in l3vpn default and two tenants",
+    "tenant: every family of l3vpn default only in a tenant's neighbor-defaults is not of the family",
     "domain: a neighbor's own in l3vpn default",
     "domain: a peer-group's and its member's in l3vpn default",
     "domain: an interface neighbor's own in l3vpn default",
