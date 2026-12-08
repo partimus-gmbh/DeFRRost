@@ -25,6 +25,19 @@
  *   back and k3 is reserved no longer, so the waiter gets k3 with no
  *   commit in between.
  *
+ * Inside one commit the reservations stay those of its final tree when the
+ * router-id changes in it. Each commit below changes the router-id and an
+ * RD of the form router-id:k, k the lowest index an allocation gives; an
+ * instance the commit makes after the router-id (the tenants come after
+ * the base instance's rows) allocates an index, then the EVPN objects
+ * claim. The instance gets another index and the object holds k, as a
+ * bgpd started with the final tree would have it:
+ * - a new bridge domain bd300 with the RD of the new router-id;
+ * - bd300's RD edited onto the next router-id, the same number;
+ * - a new IP-VRF of RED with the RD of the next router-id;
+ * - the router-id no longer written: zebra's, the start of the commit
+ *   reserves the index of the RD under zebra's router-id already.
+ *
  * An IP-VRF holds its RD only once it is derived: the IP-VRF of the tenant
  * RED (rd auto-index 40) is blocked by a test holder on 40, which gives
  * it back. The grant and the retry that follows are kept apart (the
@@ -261,6 +274,149 @@ static void test_holder_granted(void *object, uint16_t index)
 	granted_index = index;
 }
 
+/* The lowest index an allocation gives now. */
+static uint16_t lowest_free(void)
+{
+	static int probe;
+	uint16_t index = 0;
+
+	bgp_rd_index_alloc(&index, BGP_RD_INDEX_TEST, &probe);
+	bgp_rd_index_release(index, &probe);
+	return index;
+}
+
+/*
+ * One commit of the tree of commit() (bd200 with 10.0.0.2:30) and extra,
+ * which writes the router-id router_id (NULL: none), in the order
+ * bgp_model.c runs one: the reservations, pass R, the base instance's
+ * router-id, an instance made (a test holder in its place, its index in
+ * *dynamic), the EVPN objects. Whether index was reserved right after the
+ * reservations of the commit's start.
+ */
+static bool commit_router_id(const char *router_id, const char *extra, uint16_t index,
+			     uint16_t *dynamic, void *instance)
+{
+	char json[2048];
+	struct lyd_node *dnode = NULL;
+	struct in_addr rid = {};
+	bool reserved;
+
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-bgp:bgp\":{\"autonomous-system\":65001%s%s%s},"
+		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
+		   "\"l3vpn\":[{\"name\":\"RED\",\"vpls\":["
+		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
+		   "\"rd\":{\"auto-index\":10}}}]},"
+		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
+		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.2\",\"assigned-number\":30}}}}]}"
+		   "%s]}]}}",
+		   router_id ? ",\"router-id\":\"" : "", router_id ? router_id : "",
+		   router_id ? "\"" : "", extra);
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
+		failed = 1;
+		lyd_free_all(dnode);
+		return false;
+	}
+	bgp_model_evpn_reserve(dnode);
+	reserved = bgp_rd_index_reserved(index);
+	bgp_model_evpn_release(dnode);
+	if (router_id)
+		inet_pton(AF_INET, router_id, &rid);
+	bgp_router_id_static_set(base, rid);
+	*dynamic = 0;
+	bgp_rd_index_alloc(dynamic, BGP_RD_INDEX_TEST, instance);
+	bgp_model_evpn_apply(dnode);
+	bgp_model_evpn_requests();
+	lyd_free_all(dnode);
+	return reserved;
+}
+
+/* index is held for the IP-VRF of the tree, claimed. */
+static bool held_by_ipvrf(uint16_t index)
+{
+	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(index);
+	bool ok = holder && holder->kind == BGP_RD_INDEX_TREE_IPVRF && !holder->dynamic;
+
+	if (!ok)
+		printf("index %u: holder kind %d\n", index, holder ? (int)holder->kind : 0);
+	return ok;
+}
+
+/* The commit's object holds index and the instance got another one. */
+static bool instance_beside(uint16_t index, uint16_t dynamic)
+{
+	if (dynamic == index)
+		printf("the instance made in the commit got %u\n", dynamic);
+	return dynamic != 0 && dynamic != index;
+}
+
+static void router_id_commit_cases(void)
+{
+	static int inst1, inst2, inst3, inst4;
+	char extra[512], rd[RD_ADDRSTRLEN];
+	struct in_addr zebra_id;
+	uint16_t k, d1, d2, d3, d4;
+	bool reserved;
+
+	k = lowest_free();
+	snprintfrr(extra, sizeof(extra),
+		   ",{\"name\":\"bd300\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":300,"
+		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.4\",\"assigned-number\":%u}}}}]}",
+		   k);
+	reserved = commit_router_id("10.0.0.4", extra, k, &d1, &inst1);
+	check("a new bridge domain with the RD of the commit's router-id keeps its index",
+	      reserved && instance_beside(k, d1) && reason_is(300, "none", "", "") &&
+		      held_by_tree(k) && bgp_rd_index_reserved(k));
+
+	snprintfrr(extra, sizeof(extra),
+		   ",{\"name\":\"bd300\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":300,"
+		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.5\",\"assigned-number\":%u}}}}]}",
+		   k);
+	reserved = commit_router_id("10.0.0.5", extra, k, &d2, &inst2);
+	check("an RD edited onto the commit's router-id keeps its index",
+	      reserved && instance_beside(k, d2) && reason_is(300, "none", "", "") &&
+		      held_by_tree(k));
+
+	bgp_rd_index_release(d1, &inst1);
+	bgp_rd_index_release(d2, &inst2);
+	/* bd300 goes, its index is free again */
+	commit(30);
+	k = lowest_free();
+	snprintfrr(extra, sizeof(extra),
+		   "],\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000,"
+		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.6\",\"assigned-number\":%u}}}}",
+		   k);
+	reserved = commit_router_id("10.0.0.6", extra, k, &d3, &inst3);
+	check("a new IP-VRF with the RD of the commit's router-id keeps its index",
+	      reserved && instance_beside(k, d3) && held_by_ipvrf(k));
+	bgp_rd_index_release(d3, &inst3);
+
+	/* zebra's router-id, under the static one */
+	inet_pton(AF_INET, "10.0.0.7", &zebra_id);
+	base->router_id_zebra = zebra_id;
+	k = lowest_free();
+	snprintfrr(extra, sizeof(extra),
+		   ",{\"name\":\"bd300\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":300,"
+		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.7\",\"assigned-number\":%u}}}}]}",
+		   k);
+	reserved = commit_router_id(NULL, extra, k, &d4, &inst4);
+	snprintfrr(rd, sizeof(rd), "10.0.0.7:%u", k);
+	if (!reserved)
+		printf("%s not reserved at the start of the commit\n", rd);
+	check("a commit that drops the router-id reserves under zebra's from its start",
+	      reserved && instance_beside(k, d4) && reason_is(300, "none", "", "") &&
+		      held_by_tree(k));
+	bgp_rd_index_release(d4, &inst4);
+
+	/* back to the tree and the router-id of the cases before */
+	inet_pton(AF_INET, "10.0.0.3", &zebra_id);
+	bgp_router_id_static_set(base, zebra_id);
+	base->router_id_zebra.s_addr = INADDR_ANY;
+	commit(30);
+}
+
 static void reservation_cases(void)
 {
 	static int filler, waiter;
@@ -299,6 +455,8 @@ static void reservation_cases(void)
 	bgp_rd_index_release(granted_index, &waiter);
 	for (i = 1; i != 0; i++)
 		bgp_rd_index_release(i, &filler);
+
+	router_id_commit_cases();
 }
 
 /* The events put aside, in the order they came, each run once. */
