@@ -609,7 +609,8 @@ def test_vxlan_disabled_and_rd_changed_while_zebra_is_stopped(tgen):
 
 
 HOST_IP = "10.10.100.50"
-MOVED_MACS = ("00:00:5e:00:53:52", "00:00:5e:00:53:53")
+# neither the silent host nor r2's host: r1 holds those as other entries
+MOVED_MACS = ("00:00:5e:00:53:53", "00:00:5e:00:53:54")
 MACIP = re.compile(r"^\[2\]:\[\d+\]:\[48\]:\[([0-9a-f:]{17})\]:\[32\]:\[([0-9.]+)\]$")
 
 
