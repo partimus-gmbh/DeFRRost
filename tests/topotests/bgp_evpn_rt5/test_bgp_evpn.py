@@ -39,6 +39,7 @@ from lib.common_config import (
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.evpn import (
     check_mac_in_fdb,
     flush_bridge_fdb,
@@ -815,6 +816,43 @@ def test_shutdown_multipath_check_next_hops():
     _test_router_check_evpn_next_hop()
 
 
+RMAC = "frr-bgp-route-map:set-extcommunity-evpn-rmac"
+
+
+def _rmap_r1_entry(seq, action="permit", vni=None, rmac=None):
+    "An entry of r1's route-map rmap_r1 with match evpn vni and set evpn rmac."
+    entry = {"sequence": seq, "action": action}
+    if vni is not None:
+        entry["match-condition"] = [
+            {
+                "condition": "frr-bgp-route-map:evpn-vni",
+                "rmap-match-condition": {"frr-bgp-route-map:evpn-vni": vni},
+            }
+        ]
+    if rmac is not None:
+        entry["set-action"] = [
+            {
+                "action": RMAC,
+                "rmap-set-action": {"frr-bgp-route-map:extcommunity-evpn-rmac": rmac},
+            }
+        ]
+    return entry
+
+
+def _rmap_r1(tgen, *entries):
+    "Merge entries into r1's route-map rmap_r1."
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [{"name": "rmap_r1", "entry": list(entries)}]
+            }
+        },
+    )
+
+
 def test_rmap_match_evpn_vni_105():
     """
     change input route-map from r2.
@@ -839,15 +877,7 @@ def test_rmap_match_evpn_vni_105():
     assert result is None, f"r1 was expecting {nb_prefix} from r2"
 
     # change route-map and test
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 permit 1",
-                "match evpn vni 105",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    _rmap_r1(tgen, _rmap_r1_entry(1, vni=105))
 
     nb_prefix = 0
     expected = {"numPrefix": nb_prefix, "totalPrefix": nb_prefix}
@@ -873,15 +903,7 @@ def test_rmap_match_evpn_vni_101():
         pytest.skip(tgen.errors)
 
     # change route-map and test
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 permit 1",
-                "match evpn vni 101",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    _rmap_r1(tgen, _rmap_r1_entry(1, vni=101))
 
     r1 = tgen.gears["r1"]
     nb_prefix = 4
@@ -909,19 +931,11 @@ def test_rmap_set_extcommunity_evpn_rmac():
     rmac_101 = "02:11:22:33:44:55"
     rmac_102 = "02:11:22:33:44:66"
 
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 permit 1",
-                " match evpn vni 101",
-                " set extcommunity evpn rmac {}".format(rmac_101),
-                "route-map rmap_r1 permit 2",
-                " match evpn vni 102",
-                " set extcommunity evpn rmac {}".format(rmac_102),
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    _rmap_r1(
+        tgen,
+        _rmap_r1_entry(1, vni=101, rmac=rmac_101),
+        _rmap_r1_entry(2, vni=102, rmac=rmac_102),
+    )
 
     expected = {
         "101": {
@@ -943,17 +957,18 @@ def test_rmap_set_extcommunity_evpn_rmac():
 
     _assert_no_rmac_on_non_type5_routes(r1, [rmac_101, rmac_102])
 
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 permit 1",
-                " no set extcommunity evpn rmac",
-                "route-map rmap_r1 permit 2",
-                " no set extcommunity evpn rmac",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                "/frr-route-map:lib/route-map[name='rmap_r1']/entry[sequence='{}']"
+                "/set-action[action='{}']".format(seq, RMAC),
+                None,
+            )
+            for seq in (1, 2)
+        ],
+    )
 
     _test_evpn_rmac(tgen)
 
@@ -995,14 +1010,7 @@ def test_rmap_match_evpn_vni_101_deny():
         pytest.skip(tgen.errors)
 
     # change route-map and test
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 deny 1",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    _rmap_r1(tgen, {"sequence": 1, "action": "deny"})
 
     r1 = tgen.gears["r1"]
     nb_prefix = 0
@@ -1141,25 +1149,65 @@ def test_evpn_l3vpn_import():
     # import r1 vrf 101 routes into vrf 102 and vice versa on r2
     # establishing connectivity for r1 between vrf 101 and vrf 102
     # over r2. Overwriting origin to allow re-export to iBGP peer.
+    prefix_lists, route_maps = [], []
+    for vrf, v4, v6 in (
+        ("vrf-101", "10.0.102.1/32", "fd02::1/128"),
+        ("vrf-102", "10.0.101.1/32", "fd01::1/128"),
+    ):
+        for afi, prefix in (("ipv4", v4), ("ipv6", v6)):
+            prefix_lists.append(
+                {
+                    "type": afi,
+                    "name": vrf,
+                    "entry": [
+                        {"sequence": 5, "action": "permit", afi + "-prefix": prefix}
+                    ],
+                }
+            )
+        route_maps.append(
+            {
+                "name": "vrf-import-to-" + vrf[4:],
+                "entry": [
+                    {
+                        "sequence": seq,
+                        "action": "permit",
+                        "match-condition": [
+                            {
+                                "condition": "frr-route-map:%s-prefix-list" % afi,
+                                "rmap-match-condition": {"list-name": vrf},
+                            }
+                        ],
+                        "set-action": [
+                            {
+                                "action": "frr-bgp-route-map:set-origin",
+                                "rmap-set-action": {
+                                    "frr-bgp-route-map:origin": "incomplete"
+                                },
+                            }
+                        ],
+                    }
+                    for seq, afi in ((1, "ipv4"), (2, "ipv6"))
+                ],
+            }
+        )
+    edits_ok(
+        tgen.gears["r2"],
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {"frr-filter:lib": {"prefix-list": prefix_lists}},
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {"frr-route-map:lib": {"route-map": route_maps}},
+            ),
+        ],
+    )
     cfg = {
         "r2": {
             "raw_config": [
-                "ip prefix-list vrf-101 seq 5 permit 10.0.102.1/32",
-                "ipv6 prefix-list vrf-101 seq 5 permit fd02::1/128",
-                "route-map vrf-import-to-101 permit 1",
-                " match ip address prefix-list vrf-101",
-                " set origin incomplete",
-                " route-map vrf-import-to-101 permit 2",
-                " match ipv6 address prefix-list vrf-101",
-                " set origin incomplete",
-                "ip prefix-list vrf-102 seq 5 permit 10.0.101.1/32",
-                "ipv6 prefix-list vrf-102 seq 5 permit fd01::1/128",
-                "route-map vrf-import-to-102 permit 1",
-                " match ip address prefix-list vrf-102",
-                " set origin incomplete",
-                " route-map vrf-import-to-102 permit 2",
-                " match ipv6 address prefix-list vrf-102",
-                " set origin incomplete",
                 "router bgp 65000 vrf vrf-101",
                 " address-family ipv4 unicast",
                 "  import vrf route-map vrf-import-to-101",
