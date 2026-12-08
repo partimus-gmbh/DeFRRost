@@ -363,3 +363,104 @@ def test_a_route_map_name_in_data_is_no_policy_text():
     )
     pres = classic(body)
     assert pres.src == HEAD + body and not pres.refusals
+
+
+# ----------------------------------------------------- references
+
+BOUND = {
+    "r1": (
+        "router bgp 65001\n"
+        " neighbor 10.0.0.2 remote-as 65002\n"
+        " address-family ipv4 unicast\n"
+        "  neighbor 10.0.0.2 route-map RM in\n"
+        " exit-address-family\n"
+        "!\n"
+        "ip prefix-list PL seq 5 permit any\n"
+        "route-map RM permit 10\n"
+        " match ip address prefix-list PL\n"
+        "route-map FREE permit 10\n"
+    )
+}
+
+
+def site(lines):
+    return (
+        "def test_a():\n"
+        '    r1 = get_topogen().gears["r1"]\n'
+        '    r1.vtysh_cmd("configure terminal\\n%s")\n' % "\\n".join(lines)
+    )
+
+
+def test_a_site_that_removes_a_bound_map_is_refused_on_a_model_bgpd():
+    pres = model(site(["no route-map RM"]), BOUND)
+    assert reasons(pres) == [policy.UNDEFINED % ("route-map", "RM")]
+
+
+def test_a_site_that_removes_a_list_a_bound_map_names_is_refused():
+    pres = model(site(["no ip prefix-list PL"]), BOUND)
+    assert reasons(pres) == [policy.UNDEFINED % ("prefix-list", "ipv4 PL")]
+
+
+def test_a_site_that_binds_a_map_defined_nowhere_is_refused():
+    lines = [
+        "router bgp 65001",
+        "address-family ipv4 unicast",
+        "neighbor 10.0.0.2 route-map NONE out",
+    ]
+    pres = model(site(lines), BOUND)
+    assert reasons(pres) == [policy.UNDEFINED % ("route-map", "NONE")]
+
+
+def test_a_later_site_that_removes_a_map_an_earlier_site_binds_is_refused():
+    bind = [
+        "router bgp 65001",
+        "address-family ipv4 unicast",
+        "neighbor 10.0.0.2 route-map FREE out",
+    ]
+    pres = model(
+        site(bind) + '    r1.vtysh_cmd("configure terminal\\nno route-map FREE")\n',
+        BOUND,
+    )
+    assert reasons(pres) == [policy.UNDEFINED % ("route-map", "FREE")]
+
+
+def test_a_site_that_removes_a_map_and_its_binding_together_converts():
+    lines = [
+        "no route-map RM",
+        "router bgp 65001",
+        "address-family ipv4 unicast",
+        "no neighbor 10.0.0.2 route-map RM in",
+    ]
+    pres = model(site(lines), BOUND)
+    assert not pres.refusals
+    pres = model(site(["no route-map FREE"]), BOUND)
+    assert not pres.refusals
+
+
+def test_a_classic_bgpd_binds_by_name_late():
+    pres = classic(site(["no route-map RM"]), BOUND)
+    assert not pres.refusals
+
+
+def test_the_names_of_model_data_are_the_names_the_reader_records():
+    text = (
+        "route-map M permit 10\n"
+        " match ip address prefix-list P\n"
+        " match ipv6 address A6\n"
+        " match ip next-hop N\n"
+        " match ipv6 next-hop prefix-list P6\n"
+        " match community C exact-match\n"
+        " match large-community L\n"
+        " match extcommunity E\n"
+        " match as-path AP\n"
+        " match ip multicast-group prefix-list G\n"
+        " set comm-list CD delete\n"
+        " set large-comm-list LD delete\n"
+        " set extended-comm-list ED delete\n"
+        " set as-path exclude as-path-access-list X\n"
+        " call OTHER\n"
+    )
+    (obj,) = policy.read(text, "").objects.values()
+    doc = policy.modules({("route-map", "M"): obj})
+    (back,) = policy.objects_of_modules(doc).values()
+    assert sorted(back.refs, key=str) == sorted(obj.refs, key=str)
