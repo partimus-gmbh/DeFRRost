@@ -198,18 +198,27 @@ def stays_up(router, address, before, by_ms=2000):
     return check
 
 
-def reset_once(router, address, count):
+def reset_once(router, address, before):
     """A check: router's session to address is Established again after
-    exactly count NOTIFICATIONs received in all."""
+    exactly one NOTIFICATION and one establishment more than before
+    (session()): a reset and a reconnect without NOTIFICATION after it show
+    as two establishments."""
 
     def check():
-        notes = session(router, address)["notes"]
-        if notes != count:
+        now = session(router, address)
+        if now["notes"] != before["notes"] + 1:
             return "%s received %s NOTIFICATIONs from %s, not %s" % (
                 router.name,
-                notes,
+                now["notes"],
                 address,
-                count,
+                before["notes"] + 1,
+            )
+        if now["connections"] != before["connections"] + 1:
+            return "%s: %s sessions with %s established, not %s" % (
+                router.name,
+                now["connections"],
+                address,
+                before["connections"] + 1,
             )
         state = neighbor(router, address).get("bgpState")
         if state != "Established":
@@ -226,7 +235,7 @@ def after_change(router, address, before, reset):
     session() before the commit."""
     if reset:
         wait_for(
-            reset_once(router, address, before["notes"] + 1),
+            reset_once(router, address, before),
             "%s: no single reset" % router.name,
         )
         before = session(router, address)
