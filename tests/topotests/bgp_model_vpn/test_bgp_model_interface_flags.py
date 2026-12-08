@@ -4,10 +4,11 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The BGP flags of an interface
-(all-instances/interface: mpls-forwarding, l3vpn-multi-domain-switching,
-classic `mpls bgp forwarding` and `mpls bgp l3vpn-multi-domain-switching`)
-in a model bgpd. bgpd keeps them by interface name: an interface that does
+The BGP flags of an interface (all-instances/interface: mpls-forwarding,
+classic `mpls bgp forwarding`) in a model bgpd, and the label swap of an
+interface (l3vpn-multi-domain-switching, classic `mpls bgp
+l3vpn-multi-domain-switching`), which a model bgpd does not build. bgpd
+keeps the flags by interface name: an interface that does
 not exist yet gets them when it appears, one that goes and comes back has
 them again, one that moves to another VRF keeps them (lib holds one
 interface per name in all VRFs, and the list is keyed by the name alone).
@@ -21,13 +22,11 @@ What shows where:
 - bgpd's flags of an interface: the lines of the classic commands in
   `show bgp state-text`, written from the BGP data of the interfaces that
   exist (an interface that does not exist shows none).
-- l3vpn-multi-domain-switching on r1-eth1, the interface of r3's next hop
-  (inter-AS option B, RFC 4364 section 10b): r2 gets the route with a label
-  of r1's own instead of r3's 3333, and where the kernel has MPLS, r1's
-  zebra swaps r1's label to 3333. Off and unset: r2 gets 3333 again
-  (bgpd sends the route again when the local binding goes, see
-  bgp_mplsvpn_path_nh_label_bind_unlink(); r2 does not keep r1's label
-  whose swap was gone).
+- l3vpn-multi-domain-switching true (inter-AS option B, RFC 4364 section
+  10b) is refused as not built, with bgpd running and stopped, also beside
+  mpls-forwarding: bgpd's flags stay as they were and r2 keeps r3's 3333.
+  false is taken and changes nothing. The classic command is in
+  test_bgp_vpn_interface_switching_classic.py.
 - mpls-forwarding: bgpd's state only. It makes a labeled route of a
   directly connected eBGP peer usable in a VRF that imports it.
 - the classic bgpd (r2): its flags live on the interface the `interface`
@@ -79,7 +78,10 @@ LINES = {
     "mpls-forwarding": "mpls bgp forwarding",
     "l3vpn-multi-domain-switching": "mpls bgp l3vpn-multi-domain-switching",
 }
-BOTH = sorted(LINES.values())
+FORWARDING = [LINES["mpls-forwarding"]]
+SWITCHING = "l3vpn-multi-domain-switching"
+# the text of bgpd/bgp_model.h
+NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
 
 # an interface r1 does not have until a test makes it
 LATE = "r1-late"
@@ -307,12 +309,13 @@ def test_the_sessions_come_up(tgen):
     assert bgpd_flags(r1) == {}, bgpd_flags(r1)
 
 
-@pytest.mark.parametrize("leaf", sorted(LINES))
-def test_a_flag_is_on_off_and_unset(tgen, leaf):
-    "On an interface that exists: true, false, true again, then not written."
+def test_a_flag_is_on_off_and_unset(tgen):
+    """mpls-forwarding on an interface that exists: true, false, true
+    again, then not written."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
+    leaf = "mpls-forwarding"
     commit(r1, "r1-eth0", **{leaf: True})
     assert bgpd_flags(r1) == {"r1-eth0": [LINES[leaf]]}, bgpd_flags(r1)
     commit(r1, "r1-eth0", **{leaf: False})
@@ -328,59 +331,43 @@ def test_a_flag_is_on_off_and_unset(tgen, leaf):
     remove(r1, "r1-eth0")
 
 
-def test_both_flags_of_one_interface(tgen):
-    "Both flags of one entry, each taken back on its own."
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    commit(r1, "r1-eth0", mpls_forwarding=True, l3vpn_multi_domain_switching=True)
-    assert bgpd_flags(r1) == {"r1-eth0": BOTH}, bgpd_flags(r1)
-    commit(r1, "r1-eth0", mpls_forwarding=False)
-    assert bgpd_flags(r1) == {"r1-eth0": [LINES["l3vpn-multi-domain-switching"]]}
-    remove(r1, "r1-eth0", "l3vpn-multi-domain-switching")
-    commit(r1, "r1-eth0", mpls_forwarding=True)
-    assert bgpd_flags(r1) == {"r1-eth0": [LINES["mpls-forwarding"]]}
-    remove(r1, "r1-eth0")
-    assert bgpd_flags(r1) == {}, bgpd_flags(r1)
-
-
-def test_switching_gives_the_route_a_label_of_r1(tgen):
-    """l3vpn-multi-domain-switching on r1-eth1, the interface toward r3:
-    r2 gets the route with r1's own label, r1's zebra swaps it to r3's
-    label. false, and not written: r3's label at r2, the swap gone.
-    mpls-forwarding on the same interface does not change the label."""
+def test_switching_is_refused(tgen):
+    """l3vpn-multi-domain-switching true on r1-eth1, the interface toward
+    r3, alone and beside mpls-forwarding, with bgpd running and stopped:
+    refused as not built, bgpd's flags as they were, r2 keeps r3's label.
+    false is taken and changes nothing."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    # zebra's forwarding state is one of the places
-    # the result shows: without MPLS in the kernel the test fails, a pass
-    # would say nothing about it
-    assert has_mpls(r1), "r1's kernel has no MPLS: zebra's swaps cannot be seen"
+    message = entry_path("r1-eth1", SWITCHING) + ": " + NOT_BUILT
 
-    def on():
-        wait_for(r2_label_is_r1s(r2, True), "r2 with r1's label")
-        label = r2_labels(r2)[0][0]
-        wait_for(swap_in_zebra(r1, label), "r1's zebra swaps %d" % label)
-        return label
-
-    def off(label):
-        wait_for(r2_label_is_r1s(r2, False), "r2 with r3's label")
-        wait_for(swap_in_zebra(r1, label, False), "r1's zebra still swaps %d" % label)
+    def unchanged():
+        assert bgpd_flags(r1) == {"r1-eth1": FORWARDING}, bgpd_flags(r1)
+        assert r2_label_is_r1s(r2, False)() is None
 
     commit(r1, "r1-eth1", mpls_forwarding=True)
-    assert bgpd_flags(r1) == {"r1-eth1": [LINES["mpls-forwarding"]]}
+    assert bgpd_flags(r1) == {"r1-eth1": FORWARDING}, bgpd_flags(r1)
     wait_for(r2_label_is_r1s(r2, False), "mpls-forwarding gave r2 r1's label")
-
-    commit(r1, "r1-eth1", l3vpn_multi_domain_switching=True)
-    assert bgpd_flags(r1) == {"r1-eth1": BOTH}, bgpd_flags(r1)
-    label = on()
+    for leaves in ({SWITCHING: True}, {"mpls-forwarding": True, SWITCHING: True}):
+        edit_refused(
+            r1, "merge", TOP, entry("r1-eth1", **leaves), message, TOP, unchanged
+        )
     commit(r1, "r1-eth1", l3vpn_multi_domain_switching=False)
-    off(label)
-    commit(r1, "r1-eth1", l3vpn_multi_domain_switching=True)
-    label = on()
-    remove(r1, "r1-eth1", "l3vpn-multi-domain-switching")
-    assert bgpd_flags(r1) == {"r1-eth1": [LINES["mpls-forwarding"]]}
-    off(label)
+    unchanged()
+
+    r1.net.killRouterDaemons(["bgpd"])
+    wait_for(backend(r1, present=False), "bgpd did not stop")
+    try:
+        edit_refused(
+            r1, "merge", TOP, entry("r1-eth1", **{SWITCHING: True}), message, TOP
+        )
+    finally:
+        r1.net.startRouterDaemons(["bgpd"])
+        config_loads_ok(r1)
+        wait_for(backend(r1), "bgpd did not come back")
+    wait_for(established(r2, R1), "r2 never reached r1 again")
+    wait_for(flags_are(r1, "r1-eth1", FORWARDING), "r1-eth1 after bgpd's restart")
+    wait_for(r2_label_is_r1s(r2, False), "r2 with r3's label")
     remove(r1, "r1-eth1")
     assert bgpd_flags(r1) == {}, bgpd_flags(r1)
 
@@ -393,36 +380,38 @@ def test_the_flags_of_an_interface_that_comes_and_goes(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert not kernel_has(r1, LATE)
-    commit(r1, LATE, mpls_forwarding=True, l3vpn_multi_domain_switching=True)
+    commit(r1, LATE, mpls_forwarding=True)
     assert bgpd_flags(r1) == {}, bgpd_flags(r1)
 
     make_late(r1)
-    wait_for(flags_are(r1, LATE, BOTH), "r1-late made after the commit")
+    wait_for(flags_are(r1, LATE, FORWARDING), "r1-late made after the commit")
     delete_late(r1)
     wait_for(flags_are(r1, LATE, []), "r1-late deleted")
     make_late(r1)
-    wait_for(flags_are(r1, LATE, BOTH), "r1-late made again")
+    wait_for(flags_are(r1, LATE, FORWARDING), "r1-late made again")
 
     # into the VRF red and back: the flags follow the name
     make_vrf(r1, "red", 10, "10.0.1.1")
     try:
         r1.cmd_raises("ip link set %s master red" % LATE)
         wait_for(zebra_vrf_of(r1, LATE, "red"), "r1-late into red")
-        wait_for(flags_are(r1, LATE, BOTH), "r1-late in red")
+        wait_for(flags_are(r1, LATE, FORWARDING), "r1-late in red")
         delete_late(r1)
         wait_for(flags_are(r1, LATE, []), "r1-late deleted in red")
         make_late(r1)
         wait_for(zebra_vrf_of(r1, LATE, "default"), "r1-late made in the default VRF")
-        wait_for(flags_are(r1, LATE, BOTH), "r1-late made again after red")
+        wait_for(flags_are(r1, LATE, FORWARDING), "r1-late made again after red")
     finally:
         delete_vrf(r1, "red")
 
     # changed while the device is away: the device comes back with the change
     delete_late(r1)
     wait_for(flags_are(r1, LATE, []), "r1-late deleted")
-    commit(r1, LATE, l3vpn_multi_domain_switching=False)
+    commit(r1, LATE, mpls_forwarding=False)
     make_late(r1)
-    wait_for(flags_are(r1, LATE, [LINES["mpls-forwarding"]]), "r1-late after a change")
+    wait_for(flags_are(r1, LATE, []), "r1-late after a change")
+    commit(r1, LATE, mpls_forwarding=True)
+    wait_for(flags_are(r1, LATE, FORWARDING), "r1-late changed back")
     # removed while the device exists: its flags go
     remove(r1, LATE)
     assert bgpd_flags(r1) == {}, bgpd_flags(r1)
@@ -465,14 +454,17 @@ def test_the_classic_bgpd_keeps_the_flags_of_a_configured_interface(tgen):
         " mpls bgp forwarding\n"
         " mpls bgp l3vpn-multi-domain-switching\n" % late,
     )
-    wait_for(classic_flags_are(BOTH), "r2-late configured before its device")
+    wait_for(
+        classic_flags_are(sorted(LINES.values())),
+        "r2-late configured before its device",
+    )
     r2.cmd_raises("ip link add %s type dummy" % late)
     r2.cmd_raises("ip link set %s up" % late)
-    wait_for(classic_flags_are(BOTH), "r2-late made")
+    wait_for(classic_flags_are(sorted(LINES.values())), "r2-late made")
     r2.cmd_raises("ip link del %s" % late)
-    wait_for(classic_flags_are(BOTH), "r2-late deleted")
+    wait_for(classic_flags_are(sorted(LINES.values())), "r2-late deleted")
     r2.cmd_raises("ip link add %s type dummy" % late)
-    wait_for(classic_flags_are(BOTH), "r2-late made again")
+    wait_for(classic_flags_are(sorted(LINES.values())), "r2-late made again")
     r2.cmd_raises("ip link del %s" % late)
     config(
         r2,
@@ -517,40 +509,36 @@ def test_a_name_that_names_no_interface_is_refused(tgen):
 
 
 def test_a_cold_start_and_a_bgpd_restart_keep_the_flags(tgen):
-    """The tree with switching on r1-eth1 and mpls-forwarding on r1-late,
-    whose device does not exist: after write memory and a restart of all
-    daemons, and after a restart of bgpd alone, bgpd runs r1-eth1 with its
-    flag (r2 gets r1's label), and r1-late gets its flag when it appears."""
+    """The tree with mpls-forwarding on r1-eth1 and on r1-late, whose device
+    does not exist: after write memory and a restart of all daemons, and
+    after a restart of bgpd alone, bgpd runs r1-eth1 with its flag (r2
+    keeps r3's label), and r1-late gets its flag when it appears."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    switching = [LINES["l3vpn-multi-domain-switching"]]
-    forwarding = [LINES["mpls-forwarding"]]
     assert not kernel_has(r1, LATE)
-    commit(r1, "r1-eth1", l3vpn_multi_domain_switching=True)
+    commit(r1, "r1-eth1", mpls_forwarding=True)
     commit(r1, LATE, mpls_forwarding=True)
-    wait_for(r2_label_is_r1s(r2, True), "r2 with r1's label")
-    assert bgpd_flags(r1) == {"r1-eth1": switching}, bgpd_flags(r1)
+    assert bgpd_flags(r1) == {"r1-eth1": FORWARDING}, bgpd_flags(r1)
 
     def as_before():
         got = bgpd_flags(r1)
-        if got != {"r1-eth1": switching}:
+        if got != {"r1-eth1": FORWARDING}:
             return "bgpd runs the interfaces with %s" % got
-        return r2_label_is_r1s(r2, True)()
+        return r2_label_is_r1s(r2, False)()
 
     # r2's label is read on a session after the restarts
     cold_start(r1, as_before, "the flags after a cold start", peers=((r2, R1),))
     make_late(r1)
-    wait_for(flags_are(r1, LATE, forwarding), "r1-late made after a cold start")
+    wait_for(flags_are(r1, LATE, FORWARDING), "r1-late made after a cold start")
 
     # bgpd alone, r1-late there: the flags of both at the commit of its start
     restart_bgpd(r1, peers=((r2, R1),))
-    wait_for(flags_are(r1, LATE, forwarding), "r1-late after a restart of bgpd")
-    wait_for(flags_are(r1, "r1-eth1", switching), "r1-eth1 after a restart of bgpd")
-    wait_for(r2_label_is_r1s(r2, True), "r2 with r1's label after a restart of bgpd")
+    wait_for(flags_are(r1, LATE, FORWARDING), "r1-late after a restart of bgpd")
+    wait_for(flags_are(r1, "r1-eth1", FORWARDING), "r1-eth1 after a restart of bgpd")
+    wait_for(r2_label_is_r1s(r2, False), "r2 with r3's label after a restart of bgpd")
 
     delete_late(r1)
     remove(r1, LATE)
     remove(r1, "r1-eth1")
     assert bgpd_flags(r1) == {}, bgpd_flags(r1)
-    wait_for(r2_label_is_r1s(r2, False), "r2 with r3's label at the end")

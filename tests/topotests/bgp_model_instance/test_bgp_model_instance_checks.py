@@ -286,7 +286,8 @@ def test_a_new_notation_reaches_the_members_of_the_confederation(tgen):
 
 
 # Settings the model has and bgpd does not build yet: the node and the JSON
-# below it that writes one. A leaf written with its default value counts.
+# below it that writes one. A leaf written with its default value counts,
+# but for the two values of a leaf that bgpd builds otherwise.
 NOT_BUILT = [
     (BGP, {"srv6": {"locator": "loc1"}}),
     (BGP, {"srv6": {"srv6-only": True}}),
@@ -300,8 +301,27 @@ NOT_BUILT = [
         {"all-instances": {"mrt-dump": {"routing-table": {"path": "/tmp/r1-table"}}}},
     ),
     (TOP, {"all-instances": {"mrt-dump": {"updates": {"extended-timestamp": True}}}}),
-    # all-instances/interface is built
-    # (bgp_model_vpn/test_bgp_model_interface_flags.py)
+    # all-instances/interface is built but its label swap
+    # (bgp_model_vpn/test_bgp_model_interface_flags.py); false is taken
+    (
+        TOP,
+        {
+            "all-instances": {
+                "interface": [{"name": "r1-eth0", "l3vpn-multi-domain-switching": True}]
+            }
+        },
+    ),
+    # the label of each next hop; per-vrf is taken
+    (
+        BGP,
+        {
+            "address-family": {
+                "ipv4-unicast": {
+                    "vpn-leaking": {"export-label-allocation": "per-next-hop"}
+                }
+            }
+        },
+    ),
 ]
 
 

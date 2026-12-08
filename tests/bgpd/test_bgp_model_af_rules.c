@@ -781,7 +781,7 @@ static const struct {
 	{ "vpn-leaking/export-next-hop", "\"vpn-leaking\":{\"export-next-hop\":\"192.0.2.1\"}" },
 	{ "vpn-leaking/export-label", "\"vpn-leaking\":{\"export-label\":100}" },
 	{ "vpn-leaking/export-label-allocation",
-	  "\"vpn-leaking\":{\"export-label-allocation\":\"per-next-hop\"}" },
+	  "\"vpn-leaking\":{\"export-label-allocation\":\"per-vrf\"}" },
 	{ "retain-all-vpn-routes", "\"retain-all-vpn-routes\":false" },
 	/* no data, import_from_instance_taken() */
 	{ "vpn-leaking/import-from-instance", NULL },
@@ -936,6 +936,55 @@ static void damp_rule_cases(void)
 		 BGP(AF("\"ipv4-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,\"reuse-threshold\":800,\"suppress-threshold\":800,\"max-suppress-time\":20}}")));
 	accepted("rule: dampening with the thresholds unset",
 		 BGP(AF("\"ipv6-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":30}}")));
+}
+
+/*
+ * The label of each next hop and the label swap of an interface are not
+ * built: the per-next-hop allocation and l3vpn-multi-domain-switching true
+ * are refused by the path of the leaf, the per-VRF label and the switch
+ * false are taken, written or not.
+ */
+#define LABEL_ALLOCATION(mode) "\"vpn-leaking\":{\"export-label-allocation\":\"" mode "\"}"
+#define SWITCHING(on)                                                                             \
+	TOP("\"all-instances\":{\"interface\":[{\"name\":\"eth0\","                               \
+	    "\"l3vpn-multi-domain-switching\":" on "}]}}")
+#define INTERFACE_AT "/frr-bgp:bgp/all-instances/interface[name='eth0']/"
+
+static void label_mode_cases(void)
+{
+	refused("label: per-next-hop in IPv4 unicast of l3vpn default",
+		BGP(AF("\"ipv4-unicast\":{" LABEL_ALLOCATION("per-next-hop") "}")),
+		BASE_AF "ipv4-unicast/vpn-leaking/export-label-allocation: " BGP_MODEL_NOT_BUILT);
+	refused("label: per-next-hop in IPv6 unicast of l3vpn default",
+		BGP(AF("\"ipv6-unicast\":{" LABEL_ALLOCATION("per-next-hop") "}")),
+		BASE_AF "ipv6-unicast/vpn-leaking/export-label-allocation: " BGP_MODEL_NOT_BUILT);
+	refused("label: per-next-hop in a tenant",
+		TENANT_RUNS(AF("\"ipv4-unicast\":{" LABEL_ALLOCATION("per-next-hop") "}")),
+		TENANT_AF "ipv4-unicast/vpn-leaking/export-label-allocation: " BGP_MODEL_NOT_BUILT);
+	refused("label: per-next-hop beside an export that is taken",
+		TENANT_RUNS(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"export-label\":100,"
+			       "\"export-label-allocation\":\"per-next-hop\"}}")),
+		TENANT_AF "ipv6-unicast/vpn-leaking/export-label-allocation: " BGP_MODEL_NOT_BUILT);
+	not_of_family("label: per-next-hop in a view",
+		      TOP(VIEW(AF("\"ipv4-unicast\":{" LABEL_ALLOCATION("per-next-hop") "}"))),
+		      VIEW_AF "ipv4-unicast/vpn-leaking/export-label-allocation");
+	accepted("label: per-vrf written in l3vpn default",
+		 BGP(AF("\"ipv4-unicast\":{" LABEL_ALLOCATION("per-vrf") "}")));
+	accepted("label: per-vrf written in a tenant",
+		 TENANT_RUNS(AF("\"ipv6-unicast\":{" LABEL_ALLOCATION("per-vrf") "}")));
+	accepted("label: the allocation unset",
+		 TENANT_RUNS(AF("\"ipv4-unicast\":{\"vpn-leaking\":{\"export-label\":100}}")));
+
+	refused("label: l3vpn-multi-domain-switching true", SWITCHING("true"),
+		INTERFACE_AT "l3vpn-multi-domain-switching: " BGP_MODEL_NOT_BUILT);
+	refused("label: l3vpn-multi-domain-switching true beside mpls-forwarding",
+		TOP("\"all-instances\":{\"interface\":[{\"name\":\"eth0\","
+		    "\"mpls-forwarding\":true,\"l3vpn-multi-domain-switching\":true}]}}"),
+		INTERFACE_AT "l3vpn-multi-domain-switching: " BGP_MODEL_NOT_BUILT);
+	accepted("label: l3vpn-multi-domain-switching false", SWITCHING("false"));
+	accepted("label: an interface with mpls-forwarding alone",
+		 TOP("\"all-instances\":{\"interface\":[{\"name\":\"eth0\","
+		     "\"mpls-forwarding\":true}]}}"));
 }
 
 /* The rules on the entries of the lists, with bgpd away as in mgmtd. */
@@ -1422,6 +1471,7 @@ int main(int argc, char **argv)
 	host_bit_cases();
 	built_cases();
 	damp_rule_cases();
+	label_mode_cases();
 	list_rule_cases();
 	labeled_cases();
 	tenant_cases();
