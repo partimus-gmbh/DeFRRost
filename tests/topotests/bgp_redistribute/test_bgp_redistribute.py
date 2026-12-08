@@ -224,7 +224,9 @@ def test_2c_attribute_change_causes_routemap_deny():
         return check_bgp_route(r1, "10.0.0.0/24", False)
 
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
-    assert result is None, "Route should be withdrawn (tag 200 not permitted by route-map)"
+    assert (
+        result is None
+    ), "Route should be withdrawn (tag 200 not permitted by route-map)"
 
     step("2c-5. Cleanup: restore route with tag 100 and remove route-map")
 

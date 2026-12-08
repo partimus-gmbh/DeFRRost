@@ -349,7 +349,9 @@ def test_6_swap_routemap_for_metric():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 300)
 
     _, result = topotest.run_and_expect(_check_metric_300, None, count=30, wait=1)
-    assert result is None, "Route should have metric 300 after switching to metric config"
+    assert (
+        result is None
+    ), "Route should have metric 300 after switching to metric config"
 
     reset_config(r1)
 
@@ -396,7 +398,9 @@ def test_6b_swap_metric_for_routemap():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 0)
 
     _, result = topotest.run_and_expect(_check_metric_0, None, count=30, wait=1)
-    assert result is None, "Route should have metric 0 after switching to route-map (stale metric cleared)"
+    assert (
+        result is None
+    ), "Route should have metric 0 after switching to route-map (stale metric cleared)"
 
     reset_config(r1)
 
@@ -824,7 +828,9 @@ def test_15_redistribute_routemap_metric_to_metric_only():
         return check_bgp_route_metric(r1, "10.0.0.0/24", 999)
 
     _, result = topotest.run_and_expect(_check_metric_999, None, count=30, wait=1)
-    assert result is None, "Route should have metric 999 (route-map overrides redistribute metric)"
+    assert (
+        result is None
+    ), "Route should have metric 999 (route-map overrides redistribute metric)"
 
     r1.vtysh_cmd(
         """
