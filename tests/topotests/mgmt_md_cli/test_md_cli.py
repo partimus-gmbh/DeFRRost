@@ -183,14 +183,18 @@ def test_operational_mode(tgen):
 
 
 def test_explicit_workflow(tgen):
-    """edit-config exclusive: one-line paths from anywhere, compare,
-    validate, commit, info in every format, quit-config at the root only."""
+    """edit-config exclusive: one-line paths from anywhere, a path that ends
+    at a container moves there and one that ends at a leaf does not, compare
+    of the whole candidate, validate, commit, info in every format,
+    quit-config at the root only."""
     r1 = tgen.gears["r1"]
     out = md(
         r1,
         ["edit-config exclusive"]
         + LINES
         + [
+            "pwd",
+            "exit all",
             "compare",
             "validate",
             "commit",
@@ -213,6 +217,8 @@ def test_explicit_workflow(tgen):
     assert '+       l3vpn "T10" {' in out, out
     assert "+           vrf t10" in out, out
     lines = [line.strip() for line in out.splitlines()]
+    assert '/configure services domain "dc" transport vxlan' in lines, out
+    assert "+           transport {" in out, out
     assert '/configure services l3vpn "T10"' in lines, out
     assert 'vpls "bd100" irb anycast "gw" ipv4 [10.0.100.1]' in lines, out
     assert (
