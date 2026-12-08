@@ -1249,6 +1249,7 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 	}
 
 	err = yang_config_merge(&candidate->dnode, tree, LYD_MERGE_DESTRUCT | LYD_MERGE_WITH_FLAGS);
+	tree = NULL; /* LYD_MERGE_DESTRUCT consumed the tree, also on an error */
 	if (err) {
 		/* if replace failed, restore the original node */
 		if (existing && operation == NB_OP_REPLACE) {
@@ -1286,8 +1287,6 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 		 */
 		if (existing && operation == NB_OP_REPLACE)
 			lyd_free_siblings(existing);
-
-		tree = NULL; /* LYD_MERGE_DESTRUCT deleted the tree */
 	}
 
 	ret = NB_OK;
