@@ -657,14 +657,25 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es,
 	return 0;
 }
 
-/* vpn is attached to an ES here: it has a local ES-EVI. */
-static bool bgp_evpn_vni_has_local_es_evi(struct bgpevpn *vpn)
+/*
+ * vpn's table holds an EAD per EVI path vpn published. It can outlive the
+ * VNI's last local ES-EVI: the path is keyed by the originator of the ES,
+ * and an ES-EVI that goes after the originator changed looks it up under
+ * the new one.
+ */
+static bool bgp_evpn_vni_has_local_ead_evi(struct bgp *bgp, struct bgpevpn *vpn)
 {
-	struct bgp_evpn_es_evi *es_evi;
+	struct bgp_dest *dest;
+	const struct prefix_evpn *evp;
 
-	RB_FOREACH (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree)
-		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest)) {
+		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+		if (evp->prefix.route_type == BGP_EVPN_AD_ROUTE &&
+		    bgp_evpn_published_path(bgp, dest, vpn)) {
+			bgp_dest_unlock_node(dest);
 			return true;
+		}
+	}
 	return false;
 }
 
@@ -673,10 +684,9 @@ static bool bgp_evpn_vni_has_local_es_evi(struct bgpevpn *vpn)
  * when the VNI RD changes and when the VNI's local routes go
  * (delete_routes_for_vni()): the ones vpn published, none of another holder
  * of the RD (an EAD per ES route of a fragment, another VNI's EAD per EVI
- * route). These routes are scheduled for withdraw from peers. A VNI without
- * a local ES-EVI published none: an ES-EVI withdraws its route as it stops
- * being local (bgp_evpn_local_es_evi_do_del()), so the RD's table is not
- * walked.
+ * route). These routes are scheduled for withdraw from peers. A VNI whose
+ * table holds no EAD per EVI path of its own published none, so the RD's
+ * table is not walked.
  */
 int delete_global_ead_evi_routes(struct bgp *bgp, struct bgpevpn *vpn)
 {
@@ -686,7 +696,7 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct bgpevpn *vpn)
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 
-	if (!bgp_evpn_vni_has_local_es_evi(vpn))
+	if (!bgp_evpn_vni_has_local_ead_evi(bgp, vpn))
 		return 0;
 
 	afi = AFI_L2VPN;
