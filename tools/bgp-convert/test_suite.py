@@ -193,3 +193,43 @@ def test_bgpd_in_a_daemons_list_with_options_not_a_string_is_reported():
     assert problems and "options not a string" in problems[0][1]
     new, problems = suite.model_start("r.load_frr_config(f, daemon_list)\n", False)
     assert problems and "daemons" in problems[0][1]
+
+
+def test_bgp_text_looked_for_in_the_running_configuration_is_found():
+    src = (
+        "def test_x():\n"
+        '    output = r3.vtysh_cmd("write terminal")\n'
+        '    if "neighbor PG graceful-restart" not in output:\n'
+        "        return 1\n"
+        '    running = r1.vtysh_cmd("show running-config")\n'
+        '    assert "  rt vpn both 65000:100\\n" in running\n'
+        '    assert re.search(r"redistribute connected", running)\n'
+        '    WANT = "router bgp 65001 vrf RED"\n'
+        "    assert WANT in running\n"
+    )
+    assert [lineno for lineno, _ in sites.running_config_checks(src)] == [3, 6, 7, 9]
+
+
+def test_other_text_looked_for_in_the_running_configuration_is_no_check():
+    src = (
+        "def test_x():\n"
+        '    output = r1.vtysh_cmd("show running-config")\n'
+        '    assert "ip mroute r1-eth1 239.9.9.9 10.0.0.9" in output\n'
+        '    assert "debug agentx" in output\n'
+        '    step("neighbor PG graceful-restart is in show running-config")\n'
+    )
+    assert sites.running_config_checks(src) == []
+    src = 'def test_x():\n    assert "neighbor PG graceful-restart" in out\n'
+    assert sites.running_config_checks(src) == []
+
+
+def test_a_program_looking_for_bgp_in_the_running_configuration_is_refused(
+    tmp_path,
+):
+    sres = _suite(
+        tmp_path,
+        {"r1/frr.conf": INTEGRATED},
+        '    out = r1.vtysh_cmd("show running-config")\n'
+        '    assert "neighbor 10.0.0.2 remote-as 2" in out\n',
+    )
+    assert [r[3] for r in sres.refusals] == [suite.RUNNING_CONFIG_REASON]
