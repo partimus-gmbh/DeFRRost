@@ -141,10 +141,11 @@ extern void zebra_evpn_vrf_state_changed(struct zebra_vrf *zvrf);
 struct zebra_evpn;
 extern void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn);
 /*
- * Whether zevpn's subnets may be announced for its tenant VRF: in model
- * mode only where that is the VRF of the l3vpn that declares it.
+ * Whether the VRF zevpn is bound into (its SVI's) is the VRF of the l3vpn
+ * that declares it, always in classic mode: only there are its subnets
+ * announced and is it a member of the VRF's L3VNI.
  */
-extern bool zebra_evpn_subnets_vrf_ok(const struct zebra_evpn *zevpn);
+extern bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn);
 
 /* The duplicate address detection settings of zvrf, as one set. */
 extern void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t time,

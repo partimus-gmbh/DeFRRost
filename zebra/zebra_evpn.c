@@ -335,7 +335,7 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 	bool moved = zevpn->subnets_vrf_id != zevpn->vrf_id;
 
 	/* an SVI in another tenant's VRF announces nothing there */
-	if (zevpn->advertise_subnet && zevpn->svi_if && zebra_evpn_subnets_vrf_ok(zevpn)) {
+	if (zevpn->advertise_subnet && zevpn->svi_if && zebra_evpn_in_owner_vrf(zevpn)) {
 		frr_each (if_connected, zevpn->svi_if->connected, c) {
 			struct prefix q;
 
@@ -424,11 +424,26 @@ bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi)
 		listnode_delete(zl3vni->l2vnis, zevpn);
 	zevpn->svi_if = svi;
 	zevpn->vrf_id = vrf_id;
-	zl3vni = svi ? zl3vni_from_vrf(vrf_id) : NULL;
-	if (zl3vni)
-		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
+	zebra_evpn_l3vni_membership_sync(zevpn);
 	zebra_evpn_subnets_sync(zevpn);
 	return true;
+}
+
+bool zebra_evpn_l3vni_member(const struct zebra_evpn *zevpn)
+{
+	return zevpn->svi_if && zebra_evpn_in_owner_vrf(zevpn);
+}
+
+void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn)
+{
+	struct zebra_l3vni *zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
+
+	if (!zl3vni)
+		return;
+	if (zebra_evpn_l3vni_member(zevpn))
+		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
+	else
+		listnode_delete(zl3vni->l2vnis, zevpn);
 }
 
 /* Callback for per-NS ifp walk */
