@@ -1352,6 +1352,70 @@ static void af_pmax_deferred_case(void)
 	case_end("the limit check waits for the end of the replay from storage");
 }
 
+/*
+ * A lowered limit and a new weight in IPv4 unicast or labeled unicast, one
+ * commit toward a peer that stores its routes, on a session of dynamic
+ * capability with IPv6 unicast besides: the replay from storage runs on
+ * the unicast RIB (bgp_rib_safi()) and the limit check waits for it. The
+ * family deactivated before the replay ended: the replay of the peer is
+ * cancelled and the wait ends with the family, so that a later activation
+ * checks its limit at every UPDATE again.
+ */
+static void af_pmax_cancel_case(safi_t safi)
+{
+	struct bgp_table *table = bgp->rib[AFI_IP][SAFI_UNICAST];
+	struct kept_session kept;
+	uint64_t flags;
+
+	if (safi == SAFI_LABELED_UNICAST) {
+		peer_deactivate(peer_a, AFI_IP, SAFI_UNICAST);
+		assert(peer_activate(peer_a, AFI_IP, SAFI_LABELED_UNICAST) == 0);
+		event_cancel(&peer_a->connection->t_start);
+	}
+	ipv6_on();
+	flags = peer_a->af_flags[AFI_IP][safi];
+	case_start(safi == SAFI_UNICAST
+			   ? "a replay of unicast with a waiting limit check, deactivated"
+			   : "a replay of labeled unicast with a waiting limit check, deactivated");
+	kept = session_up(peer_a, PEER_CAP_DYNAMIC_RCV | PEER_CAP_DYNAMIC_ADV);
+	SET_FLAG(peer_a->af_flags[AFI_IP][safi], PEER_FLAG_SOFT_RECONFIG);
+	bgp_session_hold();
+	peer_maximum_prefix_set(peer_a, AFI_IP, safi, 10, MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, 0,
+				false);
+	peer_weight_set(peer_a, AFI_IP, safi, 7);
+	bgp_session_release();
+	probe_due("after the release", "the check waiting",
+		  CHECK_FLAG(peer_a->af_sflags[AFI_IP][safi], PEER_STATUS_PREFIX_DEFERRED),
+		  PEER_STATUS_PREFIX_DEFERRED);
+	probe_due("after the release", "the replay of the peer on the unicast RIB",
+		  table->soft_reconfig_peers &&
+			  listnode_lookup(table->soft_reconfig_peers, peer_a) != NULL,
+		  true);
+	peer_deactivate(peer_a, AFI_IP, safi);
+	nothing_due("after the deactivation");
+	probe_due("after the deactivation", "the check waiting",
+		  CHECK_FLAG(peer_a->af_sflags[AFI_IP][safi], PEER_STATUS_PREFIX_DEFERRED), 0);
+	probe_due("after the deactivation", "the replay of the peer on the unicast RIB",
+		  table->soft_reconfig_peers &&
+			  listnode_lookup(table->soft_reconfig_peers, peer_a) != NULL,
+		  false);
+	probe_set_running(false);
+	bgp_soft_reconfig_table_task_cancel(bgp, NULL, peer_a);
+	stream_fifo_clean(peer_a->connection->obuf);
+	session_down(peer_a, &kept);
+	peer_a->af_sflags[AFI_IP][safi] = 0;
+	peer_maximum_prefix_unset(peer_a, AFI_IP, safi);
+	peer_weight_unset(peer_a, AFI_IP, safi);
+	peer_a->af_flags[AFI_IP][safi] = flags;
+	assert(peer_activate(peer_a, AFI_IP, SAFI_UNICAST) == 0);
+	event_cancel(&peer_a->connection->t_start);
+	ipv6_off();
+	kept_to(peer_a, &kept.kept);
+	case_end(safi == SAFI_UNICAST
+			 ? "a cancelled replay of unicast ends the wait of the limit check"
+			 : "a cancelled replay of labeled unicast ends the wait of the limit check");
+}
+
 /* A lowered limit alone, held: no replay to wait for, the check runs at the release. */
 static void af_pmax_now_case(void)
 {
@@ -1770,6 +1834,8 @@ int main(void)
 	af_paths_limit_case(false);
 	af_activate_limit_case();
 	af_pmax_deferred_case();
+	af_pmax_cancel_case(SAFI_UNICAST);
+	af_pmax_cancel_case(SAFI_LABELED_UNICAST);
 	af_pmax_now_case();
 	af_pmax_clear_case();
 	af_pmax_owner_case();
