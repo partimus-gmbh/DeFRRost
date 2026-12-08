@@ -10491,7 +10491,14 @@ void bgp_evpn_init(struct bgp *bgp)
 		if (!IS_BGP_INSTANCE_HIDDEN(bgp))
 			bgp_zebra_dup_addr_detection(bgp);
 
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF) {
+		/*
+		 * The default of an IP-VRF's primary IP. In model mode the
+		 * default instance can be an IP-VRF as a tenant's instance is,
+		 * and takes the same value with and without one, as its IP-VRF
+		 * leaves it when it ends (an unset advertise-primary-ip).
+		 */
+		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+		    (bgp_model_mode() && bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
 			struct bgp *bgp_default;
 
 			bgp->evpn_info->advertise_pip = DFLT_BGP_EVPN_ADVERTISE_PIP;
