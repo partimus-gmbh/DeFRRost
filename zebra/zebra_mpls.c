@@ -316,12 +316,15 @@ static int lsp_uninstall(struct zebra_vrf *zvrf, mpls_label_t label)
 				label, nhlfe->type, buf, nhlfe->flags);
 		}
 
-		if (CHECK_FLAG(nhlfe->flags, NHLFE_FLAG_SELECTED)) {
-			UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_CHANGED);
+		/*
+		 * A change not processed yet keeps its mark: an install that
+		 * takes the entry back before the worker runs must not see it
+		 * as installed already.
+		 */
+		if (CHECK_FLAG(nhlfe->flags, NHLFE_FLAG_SELECTED))
 			SET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
-		} else {
+		else
 			nhlfe_del(nhlfe);
-		}
 	}
 
 	/* Queue LSP for processing, if needed, else delete. */
@@ -1493,7 +1496,6 @@ static int mpls_lsp_uninstall_all(struct hash *lsp_table, struct zebra_lsp *lsp,
 		}
 
 		if (CHECK_FLAG(nhlfe->flags, NHLFE_FLAG_INSTALLED)) {
-			UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_CHANGED);
 			SET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
 			schedule_lsp = 1;
 		} else {
@@ -1514,7 +1516,6 @@ static int mpls_lsp_uninstall_all(struct hash *lsp_table, struct zebra_lsp *lsp,
 		}
 
 		if (CHECK_FLAG(nhlfe->flags, NHLFE_FLAG_INSTALLED)) {
-			UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_CHANGED);
 			SET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
 			schedule_lsp = 1;
 		} else {
@@ -3418,7 +3419,6 @@ int mpls_lsp_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
 	/* Mark NHLFE for delete or directly delete, as appropriate. */
 	if (schedule_lsp) {
 		SET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
-		UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_CHANGED);
 
 		if (IS_ZEBRA_DEBUG_MPLS)
 			zlog_debug("Schedule LSP in-label %u flags 0x%x",
