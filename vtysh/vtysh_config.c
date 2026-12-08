@@ -375,9 +375,7 @@ void vtysh_config_parse_line(void *arg, const char *line)
 				   config->index == VRF_NODE) {
 				config_add_line(config->line, line);
 				config->index = RPKI_VRF_NODE;
-			} else if (config->index == RMAP_NODE ||
-				   config->index == INTERFACE_NODE ||
-				   config->index == VTY_NODE)
+			} else if (config->index == INTERFACE_NODE || config->index == VTY_NODE)
 				config_add_line_uniq(config->line, line);
 			else if (config->index == RPKI_VRF_NODE &&
 				 strncmp(line, "  exit", strlen("  exit")) == 0) {
@@ -519,20 +517,14 @@ void vtysh_config_parse_line(void *arg, const char *line)
 		else {
 			if (strncmp(line, "log", strlen("log")) == 0 ||
 			    strncmp(line, "hostname", strlen("hostname")) == 0 ||
-			    strncmp(line, "domainname", strlen("domainname")) ==
-				    0 ||
+			    strncmp(line, "domainname", strlen("domainname")) == 0 ||
 			    strncmp(line, "allow-reserved-ranges",
 				    strlen("allow-reserved-ranges")) == 0 ||
 			    strncmp(line, "frr", strlen("frr")) == 0 ||
 			    strncmp(line, "agentx", strlen("agentx")) == 0 ||
 			    strncmp(line, "no log", strlen("no log")) == 0 ||
-			    strncmp(line, "no ip prefix-list",
-				    strlen("no ip prefix-list")) == 0 ||
-			    strncmp(line, "no ipv6 prefix-list",
-				    strlen("no ipv6 prefix-list")) == 0 ||
 			    strncmp(line, "service ", strlen("service ")) == 0 ||
-			    strncmp(line, "no service ",
-				    strlen("no service ")) == 0)
+			    strncmp(line, "no service ", strlen("no service ")) == 0)
 				config_add_line_uniq(config_top, line);
 			else
 				config_add_line(config_top, line);
@@ -544,11 +536,10 @@ void vtysh_config_parse_line(void *arg, const char *line)
 
 /* Macro to check delimiter is needed between each configuration line
  * or not. */
-#define NO_DELIMITER(I)                                                                             \
-	((I) == AFFMAP_NODE || (I) == ACCESS_NODE || (I) == PREFIX_NODE || (I) == IP_NODE ||        \
-	 (I) == AS_LIST_NODE || (I) == COMMUNITY_LIST_NODE || (I) == COMMUNITY_ALIAS_NODE ||        \
-	 (I) == ACCESS_IPV6_NODE || (I) == ACCESS_MAC_NODE || (I) == PREFIX_IPV6_NODE ||            \
-	 (I) == DEBUG_NODE || (I) == AAA_NODE || (I) == VRF_DEBUG_NODE || (I) == RMAP_DEBUG_NODE || \
+#define NO_DELIMITER(I)                                                                           \
+	((I) == AFFMAP_NODE || (I) == IP_NODE || (I) == AS_LIST_NODE ||                           \
+	 (I) == COMMUNITY_LIST_NODE || (I) == COMMUNITY_ALIAS_NODE || (I) == DEBUG_NODE ||        \
+	 (I) == AAA_NODE || (I) == VRF_DEBUG_NODE || (I) == RMAP_DEBUG_NODE ||                    \
 	 (I) == RESOLVER_DEBUG_NODE || (I) == MPLS_NODE || (I) == KEYCHAIN_KEY_NODE)
 
 static void configvec_dump(vector vec, bool nested)
