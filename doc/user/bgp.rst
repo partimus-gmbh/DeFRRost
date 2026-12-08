@@ -190,6 +190,12 @@ classic bgpd: they are parsed, reflected, imported and installed with SRv6
 encapsulation. ``treat-as-withdraw-attributes`` with 40 (the Prefix-SID
 attribute) on a neighbor keeps them out.
 
+Nor does it take the MPLS label per next hop or the label swap of an
+interface: ``export-label-allocation`` ``per-next-hop`` and
+``l3vpn-multi-domain-switching`` ``true`` are refused at commit, while the
+per-VRF label (``per-vrf``, the default) and the label of a VPN network
+work.
+
 The default instance belongs to the services tree. A commit that replaces or
 removes the whole ``/frr-services:services``, or its ``l3vpn`` list, removes
 the default instance with it and ends its sessions, unless the new tree holds
