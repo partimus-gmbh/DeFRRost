@@ -96,7 +96,7 @@ import sys
 
 import pytest
 from lib import vty_recorder
-from lib.mgmt_edit import config_loads_ok
+from lib.mgmt_edit import config_loads_ok, native_edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -344,6 +344,12 @@ IPV6_TABLE_DIRECT = [
 ]
 
 # A route-map that exists: no note.
+EXISTING_RM_XPATH = "/frr-route-map:lib/route-map[name='RM']"
+EXISTING_RM = {
+    "frr-route-map:lib": {
+        "route-map": [{"name": "RM", "entry": [{"sequence": 10, "action": "permit"}]}]
+    }
+}
 EXISTING_ROUTE_MAP = [
     (V4, "redistribute connected route-map RM"),
     (V4, "redistribute connected route-map RM"),
@@ -544,12 +550,16 @@ def test_table(tgen, name):
     "The steps of the table answer and change what its recorded table says."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    bad = table_differences(
-        tgen.gears["r1"],
-        STARTED["tree"],
-        TABLES[name],
-        ROWS,
-        name,
-        tgen.logdir,
-    )
+    r1 = tgen.gears["r1"]
+    # the route-map of this table exists while it runs, made through mgmtd
+    existing = name == "redistribute_existing_route_map"
+    if existing:
+        native_edit_ok(r1, "merge", "/", EXISTING_RM)
+    try:
+        bad = table_differences(
+            r1, STARTED["tree"], TABLES[name], ROWS, name, tgen.logdir
+        )
+    finally:
+        if existing:
+            native_edit_ok(r1, "remove", EXISTING_RM_XPATH)
     assert not bad, "\n".join(bad)
