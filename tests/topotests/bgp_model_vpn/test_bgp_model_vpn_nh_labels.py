@@ -46,6 +46,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import config
 from lib.topogen import Topogen
 from tenant_lib import BGP, SERVICES, backend, established, wait_for
 
@@ -617,6 +618,128 @@ def test_mpls_forwarding_keeps_a_recursive_gateway(tgen):
             wait_for(kept, "NETR after mpls-forwarding %s on r1-eth1" % value)
     finally:
         edit_ok(r1, "remove", ETH1_FLAGS)
+
+
+# r2's VPN route of RED's import RT, its label, and the next hop r2 sends
+# it with when a test makes r1 reach r2's routes recursively
+R2_RD = "65002:1"
+R2_NET = "10.2.2.0/24"
+R2_LABEL = 2222
+FAR = "192.0.2.60"
+R2_GW1 = "10.0.12.2"
+R2_GW2 = "10.0.12.20"
+ETH0_FLAGS = "%s/all-instances/interface[name='r1-eth0']" % BGP
+R2_CONNECTED_CHECK = "%s/neighbor[address='%s']/connected-check" % (BGP, R2)
+
+
+def far_route(r1, gateway):
+    "r1's kernel route to FAR in the default table, through gateway on r1-eth0."
+    r1.cmd_raises("ip route replace %s/32 via %s dev r1-eth0" % (FAR, gateway))
+
+
+def r2_route_at_r1_through(r1, nexthop):
+    "A check: r1 has r2's route R2_NET once, with the BGP next hop nexthop."
+
+    def check():
+        out = vtysh_json(r1, "show bgp ipv4 vpn rd %s %s json" % (R2_RD, R2_NET))
+        if out is None:
+            return "r1 did not answer"
+        paths = out.get(R2_RD, {}).get("paths", [])
+        if len(paths) != 1:
+            return "r1 has %d paths of %s" % (len(paths), R2_NET)
+        hops = [hop.get("ip") for hop in paths[0].get("nexthops", [])]
+        return None if hops == [nexthop] else "r1 has %s through %s" % (R2_NET, hops)
+
+    return check
+
+
+def swap_through(r1, gateway):
+    """A check: bgpd resolves FAR through gateway on r1-eth0, and zebra has
+    one BGP entry that swaps to r2's label R2_LABEL, installed to gateway
+    on r1-eth0."""
+
+    def check():
+        got = bgpd_resolution(r1, "default", FAR)
+        if got != [(gateway, "r1-eth0")]:
+            return "bgpd resolves %s through %s" % (FAR, got)
+        lsps = installed_lsps(r1)
+        if lsps is None:
+            return "zebra did not answer"
+        swaps = sorted(
+            label
+            for label, (_, hops) in lsps.items()
+            if any(hop[2] == (R2_LABEL,) for hop in hops)
+        )
+        if len(swaps) != 1:
+            return "zebra swaps %s to %d" % (swaps, R2_LABEL)
+        return lsp_wrong(lsps, swaps[0], gateway, "r1-eth0", (R2_LABEL,))
+
+    return check
+
+
+def test_swap_follows_a_gateway_change(tgen):
+    """l3vpn-multi-domain-switching on r1-eth0 and r2's routes sent with the
+    next hop 192.0.2.60, which r1 reaches through a kernel route via
+    10.0.12.2: zebra swaps r1's label of 10.2.2.0/24 to 2222 via 10.0.12.2.
+    The kernel route goes via 10.0.12.20 with path, next hop and label
+    unchanged: the swap goes via 10.0.12.20."""
+    r1, r2, _ = routers(tgen)
+    assert kernel_has_mpls(r1), "r1's kernel has no MPLS: zebra installs nothing"
+    try:
+        far_route(r1, R2_GW1)
+        config(
+            r2,
+            "configure terminal\n"
+            "route-map nh-far permit 10\n"
+            " set ipv4 vpn next-hop %s\n"
+            "exit\n"
+            "router bgp 65002\n"
+            " address-family ipv4 vpn\n"
+            "  neighbor %s route-map nh-far out\n"
+            " exit-address-family\n"
+            "exit\n" % (FAR, R1),
+        )
+        edit_ok(
+            r1,
+            "merge",
+            BGP,
+            {MODULE: {"neighbor": [{"address": R2, "connected-check": False}]}},
+        )
+        edit_ok(
+            r1,
+            "merge",
+            BGP,
+            {
+                MODULE: {
+                    "all-instances": {
+                        "interface": [
+                            {"name": "r1-eth0", "l3vpn-multi-domain-switching": True}
+                        ]
+                    }
+                }
+            },
+        )
+        wait_for(established(r2, R1), "r2's session to r1", count=90)
+        wait_for(r2_route_at_r1_through(r1, FAR), "r2's route through %s" % FAR)
+        wait_for(swap_through(r1, R2_GW1), "the swap via %s" % R2_GW1)
+        far_route(r1, R2_GW2)
+        wait_for(swap_through(r1, R2_GW2), "the swap via %s" % R2_GW2)
+    finally:
+        edit_ok(r1, "remove", ETH0_FLAGS)
+        edit_ok(r1, "remove", R2_CONNECTED_CHECK)
+        r2.vtysh_cmd(
+            "configure terminal\n"
+            "router bgp 65002\n"
+            " address-family ipv4 vpn\n"
+            "  no neighbor %s route-map nh-far out\n"
+            " exit-address-family\n"
+            "exit\n"
+            "no route-map nh-far\n" % R1
+        )
+        r1.run("ip route del %s/32" % FAR)
+    wait_for(established(r2, R1), "r2's session to r1 again", count=90)
+    wait_for(r2_route_at_r1_through(r1, R2), "r2's route through r2 again")
+    wait_for(steady(r1, r2), "RED's routes after the swap test", count=90)
 
 
 if __name__ == "__main__":
