@@ -11,9 +11,10 @@ that counts rejected routes counts them, and filtered-routes lists them.
 r2 (classic, AS 65002) sends r1 two IPv4 routes. r1 keeps r2's routes
 before its policy (keep-pre-policy-routes) and has no inbound policy.
 
-- ebgp-requires-policy off: both routes are accepted.
+- ebgp-requires-policy off: both routes are accepted, filtered-routes
+  of one of them lists nothing.
 - ebgp-requires-policy on, with a new weight that replays the stored
-  routes: both are refused, filtered-routes lists both.
+  routes: both are refused, filtered-routes lists both, and each alone.
 - A limit of 1: two refused routes, none accepted, the session stays.
 - The same limit counting the rejected routes: two routes, the session
   ends with the Max-Prefix Cease.
@@ -111,6 +112,17 @@ def filtered_are(r1, want, prefix=""):
     return check
 
 
+def received(r1, prefix):
+    """The prefixes of r2 that r1 shows as received (received-routes of
+    prefix). Fails on an answer without its counter."""
+    out = r1.vtysh_cmd(
+        "show bgp ipv4 unicast neighbors %s received-routes %s json" % (R2, prefix)
+    )
+    got = json.loads(out)
+    assert "totalPrefixCounter" in got, "no received-routes answer: %s" % out
+    return sorted(got.get("receivedRoutes", {}))
+
+
 def test_the_routes_come(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -128,6 +140,8 @@ def test_the_routes_come(tgen):
     wait_for(established(r2, R1), "r2 never reached r1")
     wait_for(accepted(r1, 2), "r2's routes at r1")
     wait_for(filtered_are(r1, []), "r1 refuses r2's routes without the rule")
+    assert received(r1, ROUTES[0]) == ROUTES[:1], received(r1, ROUTES[0])
+    assert filtered(r1, ROUTES[0]) == [], filtered(r1, ROUTES[0])
 
 
 def test_the_required_policy_refuses(tgen):
@@ -137,6 +151,8 @@ def test_the_required_policy_refuses(tgen):
     put(r1, tree(True, weight=5))
     wait_for(accepted(r1, 0), "r1 accepts r2's routes without a policy")
     wait_for(filtered_are(r1, ROUTES), "filtered-routes without the refused routes")
+    for route in ROUTES:
+        assert filtered(r1, route) == [route], filtered(r1, route)
 
 
 def test_the_limit_without_the_rejected_stays(tgen):
