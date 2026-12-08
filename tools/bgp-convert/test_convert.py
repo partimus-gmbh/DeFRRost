@@ -595,3 +595,71 @@ def test_the_base_instance_takes_redistribute_and_networks():
         "  network 10.0.0.0/24\n"
     )["view"][0]
     assert v["address-family"]["ipv4-unicast"]["network"] == [{"prefix": "10.0.0.0/24"}]
+
+
+LEAK_BASE = "router bgp 65000\nexit\n"
+LEAK_FULL = [
+    "rd vpn export 65000:1",
+    "rt vpn both 65000:1",
+    "label vpn export 100",
+    "export vpn",
+    "import vpn",
+]
+
+
+def _leak(lines, base=LEAK_BASE, name="red"):
+    return (
+        base
+        + "router bgp 65000 vrf %s\n address-family ipv4 unicast\n" % name
+        + "".join("  %s\n" % line for line in lines)
+        + " exit-address-family\nexit\n"
+    )
+
+
+def test_vpn_leaking_with_everything_it_needs_converts():
+    doc = doc_of(_leak(LEAK_FULL))
+    leak = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["address-family"][
+        "ipv4-unicast"
+    ]["vpn-leaking"]
+    assert leak["export-to-vpn"] and leak["import-from-vpn"]
+
+
+def test_vpn_leaking_states_the_model_refuses_are_refused():
+    cases = [
+        ("rd vpn export 65000:1", "export vpn", classic.LEAK_NO_RD),
+        ("rt vpn both 65000:1", "export vpn", classic.LEAK_NO_RT),
+        ("label vpn export 100", "export vpn", classic.LEAK_NO_LABEL),
+    ]
+    for missing, at, reason in cases:
+        lines = [line for line in LEAK_FULL if line != missing]
+        lineno = 4 + lines.index(at)
+        assert (lineno, at, reason) in refusals(_leak(lines)), missing
+    lines = ["rt vpn export 65000:1"] + [
+        line for line in LEAK_FULL if not line.startswith("rt ")
+    ]
+    lineno = 4 + lines.index("import vpn")
+    assert (lineno, "import vpn", classic.LEAK_IMPORT_NO_RT) in refusals(_leak(lines))
+
+
+def test_vpn_leaking_of_a_tenant_needs_the_base_instance():
+    assert [r[2] for r in refusals(_leak(LEAK_FULL, base=""))] == [
+        classic.LEAK_NO_BASE,
+        classic.LEAK_NO_BASE,
+    ]
+
+
+def test_two_instances_cannot_export_with_one_rd_or_one_label():
+    text = _leak(LEAK_FULL) + _leak(LEAK_FULL, base="", name="blue")
+    reasons = [r[2] for r in refusals(text)]
+    assert classic.LEAK_SHARED_RD in reasons and classic.LEAK_SHARED_LABEL in reasons
+    both = (
+        LEAK_BASE
+        + "router bgp 65000 vrf red\n"
+        + " address-family ipv4 unicast\n"
+        + "".join("  %s\n" % line for line in LEAK_FULL)
+        + " exit-address-family\n"
+        + " address-family ipv6 unicast\n"
+        + "".join("  %s\n" % line for line in LEAK_FULL)
+        + " exit-address-family\nexit\n"
+    )
+    doc_of(both)
