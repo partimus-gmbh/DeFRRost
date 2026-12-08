@@ -476,10 +476,9 @@ static void walk_cases(void)
 		      "{\"outbound-route-filter\":\"receive\"}}}]"),
 		  BASE
 		  "/interface-neighbor[interface='eth0']/address-family/ipv6-unicast/outbound-route-filter");
-	not_built("walk: a range of dynamic neighbors",
-		  BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\","
-		      "\"peer-group\":\"G\"}]}"),
-		  BASE "/dynamic-neighbors/range[prefix='192.0.2.0/24']/peer-group");
+	accepted("walk: a range of dynamic neighbors",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\","
+		     "\"peer-group\":\"G\"}]}"));
 	/* the neighbors and peer-groups of a view are built (view_cases()) */
 	accepted("walk: a neighbor of a view",
 		 TOP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
