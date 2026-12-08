@@ -26,6 +26,7 @@
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_ls.h"
+#include "bgpd/bgp_listen_range.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_open.h"
@@ -1355,14 +1356,10 @@ static int bgp_neighbor_delete_with_doppelganger(struct peer *peer)
 static bool bgp_listen_wanted(const struct bgp *bgp)
 {
 	struct listnode *node;
-	struct peer_group *group;
 	struct peer *peer;
-	afi_t afi;
 
-	for (ALL_LIST_ELEMENTS_RO(bgp->group, node, group))
-		for (afi = AFI_IP; afi < AFI_MAX; afi++)
-			if (!list_isempty(group->listen_range[afi]))
-				return true;
+	if (bgp_listen_range_count(bgp, NULL, AFI_UNSPEC))
+		return true;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
 		if (peer->as_type != AS_UNSPECIFIED)
@@ -1454,7 +1451,8 @@ static enum bgp_cfg_result bgp_neighbor_group_removal_check(struct peer_group *g
 
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		ret = bgp_neighbor_group_listen_range_rule(group->name,
-							   listcount(group->listen_range[afi]),
+							   bgp_listen_range_count(group->bgp,
+										  group->name, afi),
 							   out);
 		if (ret != BGP_CFG_OK)
 			return ret;
@@ -1624,34 +1622,6 @@ enum bgp_cfg_result bgp_neighbor_member_unset(struct bgp *bgp, struct peer *peer
 	return bgp_neighbor_refused(ret, out);
 }
 
-/*
- * Upstream FRR: bgp_vty.c (listen_range_exists()): the group of the instance
- * that has this listen range (exact) or one that overlaps it.
- */
-static struct peer_group *bgp_listen_range_exists(struct bgp *bgp, struct prefix *range, int exact)
-{
-	struct listnode *node, *nnode;
-	struct listnode *node1, *nnode1;
-	struct peer_group *group;
-	struct prefix *lr;
-	afi_t afi;
-	int match;
-
-	afi = family2afi(range->family);
-	for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-		for (ALL_LIST_ELEMENTS(group->listen_range[afi], node1, nnode1, lr)) {
-			if (exact)
-				match = prefix_same(range, lr);
-			else
-				match = (prefix_match(range, lr) || prefix_match(lr, range));
-			if (match)
-				return group;
-		}
-	}
-
-	return NULL;
-}
-
 /* The body of upstream FRR's bgp_listen_range_warn() (bgp_vty.c), the text into out. */
 static void bgp_listen_range_warn(const struct peer_group *group, const struct prefix *range,
 				  struct bgp_cfg_out *out)
@@ -1668,12 +1638,11 @@ static void bgp_listen_range_warn(const struct peer_group *group, const struct p
 static void bgp_listen_range_warn_group(const struct peer_group *group, struct bgp_cfg_out *out)
 {
 	struct listnode *node;
-	struct prefix *range;
-	afi_t afi;
+	struct bgp_listen_range *range;
 
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		for (ALL_LIST_ELEMENTS_RO(group->listen_range[afi], node, range))
-			bgp_listen_range_warn(group, range, out);
+	for (BGP_LISTEN_RANGES(group->bgp, node, range))
+		if (strcmp(range->group, group->name) == 0)
+			bgp_listen_range_warn(group, &range->prefix, out);
 }
 
 enum bgp_cfg_result bgp_listen_range_attached_rule(const char *other_group, struct bgp_cfg_out *out)
@@ -1700,20 +1669,20 @@ enum bgp_cfg_result bgp_listen_range_overlap_rule(bool overlap, struct bgp_cfg_o
 enum bgp_cfg_result bgp_listen_range_set_check(struct bgp *bgp, struct prefix range,
 					       const char *group_name, struct bgp_cfg_out *out)
 {
-	struct peer_group *existing_group;
+	const struct bgp_listen_range *existing;
 	enum bgp_cfg_result ret;
 
 	/* Check if same listen range is already configured. */
-	existing_group = bgp_listen_range_exists(bgp, &range, 1);
-	if (existing_group) {
+	existing = bgp_listen_range_find(bgp, &range);
+	if (existing) {
 		/* the early accept: nothing more is read */
-		if (strcmp(existing_group->name, group_name) == 0)
+		if (strcmp(existing->group, group_name) == 0)
 			return BGP_CFG_OK;
-		return bgp_listen_range_attached_rule(existing_group->name, out);
+		return bgp_listen_range_attached_rule(existing->group, out);
 	}
 
 	/* Check if an overlapping listen range exists. */
-	ret = bgp_listen_range_overlap_rule(bgp_listen_range_exists(bgp, &range, 0) != NULL, out);
+	ret = bgp_listen_range_overlap_rule(bgp_listen_range_overlap(bgp, &range) != NULL, out);
 	if (ret != BGP_CFG_OK)
 		return ret;
 
@@ -1724,12 +1693,13 @@ enum bgp_cfg_result bgp_listen_range_set_check(struct bgp *bgp, struct prefix ra
 enum bgp_cfg_result bgp_listen_range_set(struct bgp *bgp, struct prefix range,
 					 const char *group_name, struct bgp_cfg_out *out)
 {
-	struct peer_group *group, *existing_group;
+	const struct bgp_listen_range *existing;
+	struct peer_group *group;
 	int ret;
 
 	/* kept: the range in place in the group of the command calls nothing */
-	existing_group = bgp_listen_range_exists(bgp, &range, 1);
-	if (existing_group && strcmp(existing_group->name, group_name) == 0)
+	existing = bgp_listen_range_find(bgp, &range);
+	if (existing && strcmp(existing->group, group_name) == 0)
 		return BGP_CFG_OK;
 
 	group = peer_group_lookup(bgp, group_name);

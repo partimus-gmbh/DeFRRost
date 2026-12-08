@@ -49,6 +49,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_neighbor_cfg.h"
+#include "bgpd/bgp_listen_range.h"
 
 #include "tests/bgpd/test_bgp_neighbor_cli.h"
 #include "tests/bgpd/test_bgp_neighbor_cli_lifecycle.h"
@@ -633,7 +634,7 @@ static uint64_t nl2_fact_ranges(void)
 {
 	struct peer_group *group = lifecycle_group("NL2G");
 
-	return group ? listcount(group->listen_range[AFI_IP]) : 0;
+	return group ? bgp_listen_range_count(group->bgp, group->name, AFI_IP) : 0;
 }
 
 static uint64_t nl2_fact_password(void)
@@ -828,8 +829,8 @@ static void nl2_group_removal_cases(void)
 		      NULL);
 	probe_due("after it", "the group missing", lifecycle_group("PG") != group, false);
 	probe_due("after it", "the number of its members", listcount(group->peer), members);
-	probe_due("after it", "the number of its ranges", listcount(group->listen_range[AFI_IP]),
-		  1);
+	probe_due("after it", "the number of its ranges",
+		  bgp_listen_range_count(group->bgp, group->name, AFI_IP), 1);
 	probe_end_case("lifecycle", "group removal refused for its listen range");
 
 	probe_call("no neighbor NL2X peer-group");
@@ -959,7 +960,7 @@ static void nl2_listen_range_cases(void)
 	probe_due("at the listening", "the bytes printed", at.answer_at[0], 0);
 	group = lifecycle_group("NL2H");
 	probe_due("after it", "the ranges of NL2H",
-		  group ? listcount(group->listen_range[AFI_IP]) : 1, 0);
+		  group ? bgp_listen_range_count(group->bgp, group->name, AFI_IP) : 1, 0);
 	probe_end_case("lifecycle", "listen range of a group without an AS listens, then refuses");
 
 	probe_call("bgp listen range 198.51.100.0/24 peer-group NL2H");
@@ -1038,7 +1039,8 @@ static void nl2_listen_range_removal_cases(void)
 	probe_call("no bgp listen range 192.0.2.128/25 peer-group NL2G");
 	lifecycle_run("no bgp listen range 192.0.2.128/25 peer-group NL2G",
 		      CMD_WARNING_CONFIG_FAILED, NOT_FOUND_LR, none, NULL);
-	probe_due("after it", "the ranges of PG", listcount(pg->listen_range[AFI_IP]), 1);
+	probe_due("after it", "the ranges of PG",
+		  bgp_listen_range_count(pg->bgp, pg->name, AFI_IP), 1);
 	probe_end_case("lifecycle", "listen range removal of another group's range");
 
 	/* a dynamic neighbor of the range, made as the acceptance makes one */
@@ -1562,7 +1564,8 @@ static void nl2_direct_check_cases(void)
 	probe_call("the check of a listen range");
 	lifecycle_lists_of(&before);
 	ret = bgp_listen_range_set_check(lifecycle_bgp, nl2_prefix("192.0.2.128/25"), "PG", &out);
-	probe_due("after it", "the ranges of PG", listcount(pg->listen_range[AFI_IP]), 1);
+	probe_due("after it", "the ranges of PG",
+		  bgp_listen_range_count(pg->bgp, pg->name, AFI_IP), 1);
 	lifecycle_check_end("direct: listen range check of the range in place", &before, ret,
 			    BGP_CFG_OK, &out, NULL);
 	lifecycle_lists_of(&before);
@@ -1572,7 +1575,8 @@ static void nl2_direct_check_cases(void)
 			    "% Same listen range is attached to peer-group PG\n");
 	lifecycle_lists_of(&before);
 	ret = bgp_listen_range_set_check(lifecycle_bgp, nl2_prefix("192.0.2.192/26"), "PG", &out);
-	probe_due("after it", "the ranges of PG", listcount(pg->listen_range[AFI_IP]), 1);
+	probe_due("after it", "the ranges of PG",
+		  bgp_listen_range_count(pg->bgp, pg->name, AFI_IP), 1);
 	lifecycle_check_end("direct: listen range check of an overlap", &before, ret,
 			    BGP_CFG_REFUSED, &out, OVERLAPS);
 	lifecycle_lists_of(&before);
@@ -1581,7 +1585,8 @@ static void nl2_direct_check_cases(void)
 			    ret, BGP_CFG_REFUSED, &out, NO_GROUP);
 	lifecycle_lists_of(&before);
 	ret = bgp_listen_range_set_check(lifecycle_bgp, nl2_prefix("203.0.113.0/24"), "PG", &out);
-	probe_due("after it", "the ranges of PG", listcount(pg->listen_range[AFI_IP]), 1);
+	probe_due("after it", "the ranges of PG",
+		  bgp_listen_range_count(pg->bgp, pg->name, AFI_IP), 1);
 	lifecycle_check_end("direct: listen range check of a new range", &before, ret, BGP_CFG_OK,
 			    &out, NULL);
 
@@ -1678,7 +1683,7 @@ static void nl2_direct_setter_cases(void)
 	ret = bgp_listen_range_set(lifecycle_bgp, nl2_prefix("203.0.113.0/24"), "NL2H", &out);
 	group = lifecycle_group("NL2H");
 	probe_due("after it", "the ranges of NL2H",
-		  group ? listcount(group->listen_range[AFI_IP]) : 1, 0);
+		  group ? bgp_listen_range_count(group->bgp, group->name, AFI_IP) : 1, 0);
 	probe_due("after it", "the mark that the instance may listen",
 		  CHECK_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN),
 		  BGP_FLAG_VRF_MAY_LISTEN);
@@ -1689,8 +1694,8 @@ static void nl2_direct_setter_cases(void)
 
 	probe_call("the listen range setter, the range in place");
 	ret = bgp_listen_range_set(lifecycle_bgp, nl2_prefix("192.0.2.128/25"), "PG", &out);
-	probe_due("after it", "the ranges of PG", listcount(probe_group()->listen_range[AFI_IP]),
-		  1);
+	probe_due("after it", "the ranges of PG",
+		  bgp_listen_range_count(probe_group()->bgp, probe_group()->name, AFI_IP), 1);
 	lifecycle_direct_setter_end("direct: listen range setter of the range in place", ret,
 				    BGP_CFG_OK, &out, NULL);
 
@@ -1701,8 +1706,8 @@ static void nl2_direct_setter_cases(void)
 	probe_call("the listen range removal setter, a range that is not there");
 	may_listen = CHECK_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
 	ret = bgp_listen_range_unset(lifecycle_bgp, nl2_prefix("203.0.113.0/24"), "PG", &out);
-	probe_due("after it", "the ranges of PG", listcount(probe_group()->listen_range[AFI_IP]),
-		  1);
+	probe_due("after it", "the ranges of PG",
+		  bgp_listen_range_count(probe_group()->bgp, probe_group()->name, AFI_IP), 1);
 	probe_due("after it", "the mark that the instance may listen",
 		  CHECK_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN) != 0, may_listen);
 	lifecycle_direct_setter_end("direct: listen range removal setter refused by bgpd.c", ret,

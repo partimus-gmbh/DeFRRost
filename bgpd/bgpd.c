@@ -78,6 +78,7 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_membership.h"
+#include "bgpd/bgp_listen_range.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_ls.h"
@@ -3784,6 +3785,13 @@ int peer_delete(struct peer *peer)
 		if (peer->damp[afi][safi])
 			bgp_peer_damp_disable(peer, afi, safi);
 
+	/*
+	 * The dynamic neighbor itself holds the place, the peer of an incoming
+	 * connection beside it (bgp_accept()) copies its flags only.
+	 */
+	if (peer_dynamic_neighbor(peer) && !accept_peer)
+		peer_drop_dynamic_neighbor(peer);
+
 	/* If this peer belongs to peer group, clear up the
 	   relationship.  */
 	if (peer->group) {
@@ -3797,9 +3805,6 @@ int peer_delete(struct peer *peer)
 		 * This prevents NULL dereference if peer_unlock() returns NULL.
 		 */
 		struct peer_group *group = peer->group;
-
-		if (peer_dynamic_neighbor(peer))
-			peer_drop_dynamic_neighbor(peer);
 
 		if ((pn = listnode_lookup(group->peer, peer))) {
 			list_delete_node(group->peer, pn);
@@ -3973,7 +3978,6 @@ struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name)
 struct peer_group *peer_group_get(struct bgp *bgp, const char *name)
 {
 	struct peer_group *group;
-	afi_t afi;
 
 	group = peer_group_lookup(bgp, name);
 	if (group)
@@ -3984,8 +3988,6 @@ struct peer_group *peer_group_get(struct bgp *bgp, const char *name)
 	XFREE(MTYPE_PEER_GROUP_HOST, group->name);
 	group->name = XSTRDUP(MTYPE_PEER_GROUP_HOST, name);
 	group->peer = list_new();
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		group->listen_range[afi] = list_new();
 	group->conf = peer_new(bgp, NULL, UNKNOWN);
 	XFREE(MTYPE_BGP_PEER_HOST, group->conf->host);
 	group->conf->host = XSTRDUP(MTYPE_BGP_PEER_HOST, name);
@@ -4254,10 +4256,8 @@ int peer_group_delete(struct peer_group *group)
 {
 	struct bgp *bgp;
 	struct peer *peer;
-	struct prefix *prefix;
 	struct peer *other;
 	struct listnode *node, *nnode;
-	afi_t afi;
 
 	bgp = group->bgp;
 
@@ -4275,13 +4275,7 @@ int peer_group_delete(struct peer_group *group)
 	}
 	list_delete(&group->peer);
 
-	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		for (ALL_LIST_ELEMENTS(group->listen_range[afi], node, nnode,
-				       prefix)) {
-			prefix_free(&prefix);
-		}
-		list_delete(&group->listen_range[afi]);
-	}
+	bgp_listen_range_del_group(bgp, group->name);
 
 	XFREE(MTYPE_PEER_GROUP_HOST, group->name);
 	group->name = NULL;
@@ -4327,51 +4321,27 @@ int peer_group_remote_as_delete(struct peer_group *group)
 	return 0;
 }
 
+/*
+ * The ranges of a group are entries of its instance's table
+ * (bgp_listen_range.h) with the group's name and password.
+ */
 int peer_group_listen_range_add(struct peer_group *group, struct prefix *range)
 {
-	struct prefix *prefix;
-	struct listnode *node, *nnode;
-	afi_t afi;
-
-	afi = family2afi(range->family);
-
 	/* Group needs remote AS configured. */
 	if (group->conf->as_type == AS_UNSPECIFIED)
 		return BGP_ERR_PEER_GROUP_NO_REMOTE_AS;
 
-	/* Ensure no duplicates. Currently we don't care about overlaps. */
-	for (ALL_LIST_ELEMENTS(group->listen_range[afi], node, nnode, prefix)) {
-		if (prefix_same(range, prefix))
-			return 0;
-	}
-
-	prefix = prefix_new();
-	prefix_copy(prefix, range);
-	listnode_add(group->listen_range[afi], prefix);
-
-	/* Update passwords for new ranges */
-	if (group->conf->password)
-		bgp_md5_set_prefix(group->bgp, prefix, group->conf->password);
-
-	return 0;
+	return bgp_listen_range_add(group->bgp, range, group->name, group->conf->password);
 }
 
 int peer_group_listen_range_del(struct peer_group *group, struct prefix *range)
 {
-	struct prefix *prefix, prefix2;
 	struct listnode *node, *nnode;
+	struct prefix host;
 	struct peer *peer;
-	afi_t afi;
+	const struct bgp_listen_range *lr = bgp_listen_range_find(group->bgp, range);
 
-	afi = family2afi(range->family);
-
-	/* Identify the listen range. */
-	for (ALL_LIST_ELEMENTS(group->listen_range[afi], node, nnode, prefix)) {
-		if (prefix_same(range, prefix))
-			break;
-	}
-
-	if (!prefix)
+	if (!lr || strcmp(lr->group, group->name))
 		return BGP_ERR_DYNAMIC_NEIGHBORS_RANGE_NOT_FOUND;
 
 	/* Dispose off any dynamic neighbors that exist due to this listen range
@@ -4380,25 +4350,16 @@ int peer_group_listen_range_del(struct peer_group *group, struct prefix *range)
 		if (!peer_dynamic_neighbor(peer))
 			continue;
 
-		if (sockunion2hostprefix(&peer->connection->su, &prefix2) &&
-		    prefix_match(prefix, &prefix2)) {
+		if (sockunion2hostprefix(&peer->connection->su, &host) &&
+		    prefix_match(&lr->prefix, &host)) {
 			if (bgp_debug_neighbor_events(peer))
-				zlog_debug(
-					"Deleting dynamic neighbor %s group %s upon delete of listen range %pFX",
-					peer->host, group->name, prefix);
+				zlog_debug("Deleting dynamic neighbor %s group %s upon delete of listen range %pFX",
+					   peer->host, group->name, &lr->prefix);
 			peer_delete(peer);
 		}
 	}
 
-	/* Get rid of the listen range */
-	listnode_delete(group->listen_range[afi], prefix);
-
-	/* Remove passwords for deleted ranges */
-	if (group->conf->password)
-		bgp_md5_unset_prefix(group->bgp, prefix);
-
-	prefix_free(&prefix);
-	return 0;
+	return bgp_listen_range_del(group->bgp, range, group->name);
 }
 
 /* Bind specified peer to peer group.  */
@@ -4719,6 +4680,7 @@ peer_init:
 	if (!bgp->group)
 		bgp->group = list_new();
 	bgp->group->cmp = (int (*)(void *, void *))peer_group_cmp;
+	bgp_listen_range_init(bgp);
 	if (!bgp->memberships)
 		bgp->memberships = list_new();
 
@@ -5548,6 +5510,7 @@ int bgp_delete(struct bgp *bgp)
 	/* Free peers and peer-groups. */
 	for (ALL_LIST_ELEMENTS(bgp->group, node, next, group))
 		peer_group_delete(group);
+	bgp_listen_range_del_group(bgp, NULL);
 
 	while (listcount(bgp->peer)) {
 		peer = listnode_head(bgp->peer);
@@ -5786,6 +5749,7 @@ void bgp_free(struct bgp *bgp)
 	bgp_rd_tables_release_fini(bgp);
 
 	list_delete(&bgp->group);
+	bgp_listen_range_finish(bgp);
 	list_delete(&bgp->memberships);
 	list_delete(&bgp->peer);
 
@@ -6028,91 +5992,35 @@ struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
 	return peer;
 }
 
-struct prefix *
-peer_group_lookup_dynamic_neighbor_range(struct peer_group *group,
-					 struct prefix *prefix)
-{
-	struct listnode *node, *nnode;
-	struct prefix *range;
-	afi_t afi;
-
-	afi = family2afi(prefix->family);
-
-	if (group->listen_range[afi])
-		for (ALL_LIST_ELEMENTS(group->listen_range[afi], node, nnode,
-				       range))
-			if (prefix_match(range, prefix))
-				return range;
-
-	return NULL;
-}
-
-struct peer_group *
-peer_group_lookup_dynamic_neighbor(struct bgp *bgp, struct prefix *prefix,
-				   struct prefix **listen_range)
-{
-	struct prefix *range = NULL;
-	struct peer_group *group = NULL;
-	struct listnode *node, *nnode;
-
-	*listen_range = NULL;
-	if (bgp != NULL) {
-		for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group))
-			if ((range = peer_group_lookup_dynamic_neighbor_range(
-				     group, prefix)))
-				break;
-	} else if (bm->bgp != NULL) {
-		struct listnode *bgpnode, *nbgpnode;
-
-		for (ALL_LIST_ELEMENTS(bm->bgp, bgpnode, nbgpnode, bgp))
-			for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group))
-				if ((range = peer_group_lookup_dynamic_neighbor_range(
-					     group, prefix)))
-					goto found_range;
-	}
-
-found_range:
-	*listen_range = range;
-	return (group && range) ? group : NULL;
-}
-
 struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp, union sockunion *su)
 {
+	const struct bgp_listen_range *listen_range;
 	struct peer_group *group;
-	struct bgp *gbgp;
 	struct peer *peer;
 	struct prefix prefix;
-	struct prefix *listen_range;
 	int dncount;
 
 	if (!sockunion2hostprefix(su, &prefix))
 		return NULL;
 
 	/* See if incoming connection matches a configured listen range. */
-	group = peer_group_lookup_dynamic_neighbor(bgp, &prefix, &listen_range);
+	listen_range = bgp_listen_range_lookup(bgp, &prefix);
+	if (!listen_range)
+		return NULL;
 
+	group = peer_group_lookup(bgp, listen_range->group);
 	if (!group)
 		return NULL;
 
-
-	gbgp = group->bgp;
-
-	if (!gbgp)
-		return NULL;
-
 	if (bgp_debug_neighbor_events(NULL))
-		zlog_debug(
-			"Dynamic Neighbor %pFX matches group %s listen range %pFX",
-			&prefix, group->name, listen_range);
+		zlog_debug("Dynamic Neighbor %pFX matches group %s listen range %pFX", &prefix,
+			   group->name, &listen_range->prefix);
 
 	/* Are we within the listen limit? */
-	dncount = gbgp->dynamic_neighbors_count;
-
-	if (dncount >= gbgp->dynamic_neighbors_limit) {
+	if (!bgp_dynamic_neighbor_room(bgp)) {
 		if (bgp_debug_neighbor_events(NULL))
-			zlog_debug(
-				"Dynamic Neighbor %pFX rejected - at limit %d",
-				&prefix, gbgp->dynamic_neighbors_limit);
+			zlog_debug("Dynamic Neighbor %pFX rejected - at limit %d", &prefix,
+				   bgp->dynamic_neighbors_limit);
 		return NULL;
 	}
 
@@ -6135,34 +6043,30 @@ struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp, union sockunion *su)
 	}
 
 	/* Create dynamic peer and bind to associated group. */
-	peer = peer_create_bind_dynamic_neighbor(gbgp, su, group);
+	peer = peer_create_bind_dynamic_neighbor(bgp, su, group);
 	assert(peer);
 
-	gbgp->dynamic_neighbors_count = ++dncount;
+	dncount = bgp_dynamic_neighbor_count_up(bgp);
 
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug("%s Dynamic Neighbor added, group %s count %d",
 			   peer->host, group->name, dncount);
 
-	if (dncount == gbgp->dynamic_neighbors_limit) {
-		zlog_warn("Dynamic Neighbor %s added as last connection. Peer-group %s reached maximum listen limit %d",
-			  peer->host, group->name,
-			  gbgp->dynamic_neighbors_limit);
-	}
+	if (dncount == bgp->dynamic_neighbors_limit)
+		zlog_warn("Dynamic Neighbor %s added as last connection. %s reached its maximum listen limit %d",
+			  peer->host, bgp->name_pretty, bgp->dynamic_neighbors_limit);
 	return peer;
 }
 
+/* Every dynamic neighbor gives its place back, with or without a group. */
 static void peer_drop_dynamic_neighbor(struct peer *peer)
 {
-	int dncount = -1;
-	if (peer->group->bgp) {
-		dncount = peer->group->bgp->dynamic_neighbors_count;
-		if (dncount)
-			peer->group->bgp->dynamic_neighbors_count = --dncount;
-	}
+	int dncount = bgp_dynamic_neighbor_count_down(peer->bgp);
+	const char *group = peer_group_name(peer);
+
 	if (bgp_debug_neighbor_events(peer))
-		zlog_debug("%s dropped from group %s, count %d", peer->host,
-			   peer->group->name, dncount);
+		zlog_debug("%s dropped from group %s, count %d", peer->host, group ? group : "-",
+			   dncount);
 }
 
 bool bgp_path_attribute_discard(struct peer *peer, char *buf, size_t size)
@@ -8773,14 +8677,8 @@ int peer_password_set(struct peer *peer, const char *password)
 			ret = BGP_ERR_TCPSIG_FAILED;
 	}
 
-	/* Set flag and configuration on all peer-group listen ranges */
-	struct listnode *ln;
-	struct prefix *lr;
-
-	for (ALL_LIST_ELEMENTS_RO(peer->group->listen_range[AFI_IP], ln, lr))
-		bgp_md5_set_prefix(peer->bgp, lr, password);
-	for (ALL_LIST_ELEMENTS_RO(peer->group->listen_range[AFI_IP6], ln, lr))
-		bgp_md5_set_prefix(peer->bgp, lr, password);
+	/* Set the password on all peer-group listen ranges */
+	bgp_listen_range_password_set(peer->bgp, peer->group->name, password);
 
 	return ret;
 }
@@ -8839,14 +8737,8 @@ int peer_password_unset(struct peer *peer)
 			bgp_md5_unset(member->connection);
 	}
 
-	/* Set flag and configuration on all peer-group listen ranges */
-	struct listnode *ln;
-	struct prefix *lr;
-
-	for (ALL_LIST_ELEMENTS_RO(peer->group->listen_range[AFI_IP], ln, lr))
-		bgp_md5_unset_prefix(peer->bgp, lr);
-	for (ALL_LIST_ELEMENTS_RO(peer->group->listen_range[AFI_IP6], ln, lr))
-		bgp_md5_unset_prefix(peer->bgp, lr);
+	/* Remove the password from all peer-group listen ranges */
+	bgp_listen_range_password_set(peer->bgp, peer->group->name, NULL);
 
 	return 0;
 }
