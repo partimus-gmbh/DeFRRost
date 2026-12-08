@@ -78,6 +78,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import retry
+from lib.mgmt_edit import wait_lists_only_backend
 
 # Required to instantiate the topology builder class.
 
@@ -1122,6 +1123,15 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
     )
     for rname in ["rt1", "rt6"]:
         tgen.net[rname].cmd("ip link del vrf1")
+
+
+def test_pathd_lists_from_mgmtd():
+    "pathd takes the access- and prefix-lists from mgmtd, and no route-map."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    assert wait_lists_only_backend(tgen.gears["rt1"], "pathd") is None
 
 
 # Memory leak test template
