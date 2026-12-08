@@ -25,6 +25,7 @@ FROM_MGMTD = {"mgmtd", "zebra", "ripd", "ripngd", "ospfd", "bgpd"}
 RMAP = "frr-route-map:lib"
 FILTER = "frr-filter:lib"
 BGP_POLICY = "frr-bgp-policy:bgp-policy"
+BGP_RMAP = "frr-bgp-route-map:"
 
 UNMAPPED = "a policy line the converter does not map yet"
 DIFFERS = "%s %s is defined differently in %s and %s"
@@ -80,6 +81,13 @@ def _set(name, value):
     return {"action": name, "rmap-set-action": value}
 
 
+def _comm_list(name, exact):
+    data = {"comm-list-name": name}
+    if exact:
+        data["comm-list-name-exact-match"] = True
+    return data
+
+
 def _community_string(words):
     additive = "additive" in words
     words = [w for w in words if w != "additive"]
@@ -114,13 +122,28 @@ CLAUSES = [
         ),
     ),
     (
-        r"match community (\S+)",
+        r"match tag (\d+)",
+        lambda m: (_cond("frr-route-map:match-tag", {"tag": int(m[1])}), None),
+    ),
+    (
+        r"match metric (\d+)",
+        lambda m: (_cond("frr-route-map:match-metric", {"metric": int(m[1])}), None),
+    ),
+    (
+        r"match (community|large-community) (\S+)( exact-match)?",
         lambda m: (
             _cond(
-                "frr-bgp-route-map:match-community",
-                {"frr-bgp-route-map:comm-list": {"comm-list-name": m[1]}},
+                BGP_RMAP + "match-" + m[1],
+                {BGP_RMAP + "comm-list": _comm_list(m[2], m[3])},
             ),
-            ("community-list", m[1]),
+            (m[1] + "-list", m[2]),
+        ),
+    ),
+    (
+        r"match source-vrf (\S+)",
+        lambda m: (
+            _cond(BGP_RMAP + "source-vrf", {BGP_RMAP + "source-vrf": m[1]}),
+            None,
         ),
     ),
     (
@@ -138,14 +161,107 @@ CLAUSES = [
         ),
     ),
     (
+        r"set community none",
+        lambda m: (
+            _set(BGP_RMAP + "set-community", {BGP_RMAP + "community-none": True}),
+            None,
+        ),
+    ),
+    (
         r"set community ((?:\d+:\d+ ?|additive ?)+)",
         lambda m: (
             _set(
-                "frr-bgp-route-map:set-community",
-                {"frr-bgp-route-map:community-string": _community_string(m[1].split())},
+                BGP_RMAP + "set-community",
+                {BGP_RMAP + "community-string": _community_string(m[1].split())},
             ),
             None,
         ),
+    ),
+    (
+        r"set large-community none",
+        lambda m: (
+            _set(
+                BGP_RMAP + "set-large-community",
+                {BGP_RMAP + "large-community-none": True},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set large-community ((?:\d+:\d+:\d+ ?|additive ?)+)",
+        lambda m: (
+            _set(
+                BGP_RMAP + "set-large-community",
+                {BGP_RMAP + "large-community-string": " ".join(m[1].split())},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set large-comm-list (?:(\S+) delete|delete (\S+))",
+        lambda m: (
+            _set(
+                BGP_RMAP + "large-comm-list-delete",
+                {BGP_RMAP + "comm-list-name": m[1] or m[2]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set metric-type (type-1|type-2)",
+        lambda m: (
+            _set(
+                "frr-ospf-route-map:metric-type",
+                {"frr-ospf-route-map:metric-type": m[1]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set origin (egp|igp|incomplete)",
+        lambda m: (_set(BGP_RMAP + "set-origin", {BGP_RMAP + "origin": m[1]}), None),
+    ),
+    (
+        r"set as-path (prepend|exclude) ((?:\d+ ?)+)",
+        lambda m: (
+            _set(
+                BGP_RMAP + "as-path-" + m[1],
+                {BGP_RMAP + m[1] + "-as-path": " ".join(m[2].split())},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set weight (\d+)",
+        lambda m: (_set(BGP_RMAP + "weight", {BGP_RMAP + "weight": int(m[1])}), None),
+    ),
+    (
+        r"set extcommunity rt ((?:[\d.]+:\d+ ?)+)",
+        lambda m: (
+            _set(
+                BGP_RMAP + "set-extcommunity-rt",
+                {BGP_RMAP + "extcommunity-rt": " ".join(m[1].split())},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set ipv6 next-hop (prefer-global|peer-address)",
+        lambda m: (
+            _set(BGP_RMAP + "ipv6-" + m[1], {BGP_RMAP + "preference": True}),
+            None,
+        ),
+    ),
+    (
+        r"set ipv6 next-hop global (\S+)",
+        lambda m: (
+            _set(BGP_RMAP + "ipv6-nexthop-global", {BGP_RMAP + "ipv6-address": m[1]}),
+            None,
+        ),
+    ),
+    (
+        r"set ipv6 next-hop local (\S+)",
+        lambda m: (_set("frr-route-map:ipv6-next-hop", {"ipv6-address": m[1]}), None),
     ),
 ]
 
@@ -162,7 +278,10 @@ def read(text, path):
         line = raw.strip()
         indented = raw[:1].isspace()
         if entry is not None:
-            if line in ("exit", "!", "") or not (
+            # vtysh stays in the entry over comments and blank lines
+            if line in ("!", ""):
+                continue
+            if line == "exit" or not (
                 indented or re.match(r"(match|set|call|on-match|description) ", line)
             ):
                 entry = None
@@ -262,11 +381,10 @@ def _prefix_list(res, lineno, af, name, rest):
     if m:
         obj.data["remark"] = m[1]
         return
-    m = re.fullmatch(
-        r"(?:seq (\d+) )?%s (\S+)(?: ge (\d+))?(?: le (\d+))?" % _ACT, rest
-    )
+    m = re.fullmatch(r"(?:seq (\d+) )?%s (\S+)((?: (?:ge|le) \d+)*)" % _ACT, rest)
     if not m:
         raise ValueError("a prefix-list line the converter does not know")
+    lengths = dict(re.findall(r"(ge|le) (\d+)", m[4]))
     seq = int(m[1]) if m[1] else _next_seq(obj)
     item = {"sequence": seq, "action": m[2]}
     if m[3] == "any":
@@ -276,10 +394,10 @@ def _prefix_list(res, lineno, af, name, rest):
         if "ipv%d" % net.version != af:
             raise ValueError("a prefix of the other family")
         item[af + "-prefix"] = str(net)
-        if m[4]:
-            item[af + "-prefix-length-greater-or-equal"] = int(m[4])
-        if m[5]:
-            item[af + "-prefix-length-lesser-or-equal"] = int(m[5])
+        if "ge" in lengths:
+            item[af + "-prefix-length-greater-or-equal"] = int(lengths["ge"])
+        if "le" in lengths:
+            item[af + "-prefix-length-lesser-or-equal"] = int(lengths["le"])
     _entries(obj).append(item)
 
 
@@ -303,6 +421,22 @@ def _access_list(res, lineno, af, name, rest):
     _entries(obj).append(item)
 
 
+# The well-known communities of a standard community-list by the names
+# bgpd reads, as the model's well-known values. "internet" is 0:0.
+WELL_KNOWN = {
+    "accept-own": "accept-own",
+    "accept-own-nexthop": "accept-own-nexthop",
+    "blackhole": "blackhole",
+    "graceful-shutdown": "graceful-shutdown",
+    "llgr-stale": "llgr-stale",
+    "local-AS": "local-as",
+    "no-advertise": "no-advertise",
+    "no-export": "no-export",
+    "no-llgr": "no-llgr",
+    "no-peer": "no-peer",
+}
+
+
 def _bgp_list(res, lineno, m):
     large = m[1] == "large-community"
     kind = "large-community-list" if large else "community-list"
@@ -314,8 +448,13 @@ def _bgp_list(res, lineno, m):
     if m[2] == "expanded":
         item["regex"] = m[6]
     else:
-        values = []
+        values, known = [], []
         for word in m[6].split():
+            if not large and word in WELL_KNOWN:
+                known.append(WELL_KNOWN[word])
+                continue
+            if not large and word == "internet":
+                word = "0:0"
             parts = word.split(":")
             if len(parts) != (3 if large else 2) or not all(p.isdigit() for p in parts):
                 raise ValueError("a community value the converter does not map")
@@ -329,7 +468,10 @@ def _bgp_list(res, lineno, m):
                     )
                 )
             )
-        item["large-community" if large else "community"] = values
+        if values:
+            item["large-community" if large else "community"] = values
+        if known:
+            item["well-known"] = known
     _entries(obj).append(item)
 
 
