@@ -67,7 +67,7 @@ BASE = {
 
 def services(vnis, domain_evpn=None):
     "The domain dc and the tenant RED with a bridge domain per VNI."
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     if domain_evpn:
         domain["evpn"] = domain_evpn
     return {

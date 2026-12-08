@@ -180,7 +180,7 @@ def set_irb_address(leaf, enable):
     if enable:
         data = {
             "frr-services:services": {
-                "domain": [{"name": "dc", "transport": ["vxlan"]}],
+                "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
                 "l3vpn": [
                     {
                         "name": "T10",

@@ -107,12 +107,12 @@ static void refused(const char *name, const char *json, const char *want)
 #define BASE(body)    "\"frr-bgp:bgp\":{\"autonomous-system\":65001" body "}"
 #define BASE_RID(rid) BASE(",\"router-id\":\"" rid "\"")
 /* frr-services with the domain dc (VXLAN) and body after it (",\"l3vpn\":[...]"). */
-#define SVC(body)                                                                                  \
-	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}]" body \
+#define SVC(body)                                                                                     \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}]" body \
 	"}"
 /* the same with the domain's evpn body */
 #define SVC_DOM(evpn)                                                                             \
-	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],"      \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}},"   \
 	"\"evpn\":{" evpn "}}]}"
 #define TREE(a)	    "{" a "}"
 #define TREE2(a, b) "{" a "," b "}"
@@ -415,7 +415,7 @@ static void rd_cases(void)
 #define WALK_COUNT 10000u
 #define WALK_HEAD                                                                                 \
 	"{\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\"},"             \
-	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"    \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}]," \
 	"\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
 
 /* Appends the bridge domain name with vni and, where not 0, the RD 192.0.2.1:rd. */

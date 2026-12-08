@@ -95,7 +95,7 @@ BASE = {
 def services(multihoming=None):
     """The domain dc with the leaves multihoming of its multihoming
     container, the tenant RED with its IP-VRF and bd100."""
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     if multihoming:
         domain["evpn"] = {"multihoming": multihoming}
     red = {

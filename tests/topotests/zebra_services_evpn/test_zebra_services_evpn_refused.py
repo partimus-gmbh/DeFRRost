@@ -67,8 +67,7 @@ BUILT = {
         "domain": [
             {
                 "name": "dc",
-                "transport": ["vxlan"],
-                "vxlan": {"admin-state": "enable"},
+                "transport": {"vxlan": {"admin-state": "enable"}},
                 "evpn": COMMUNITIES,
             }
         ],
@@ -252,7 +251,7 @@ CASES = [(i, data, refusal(i, xpath)) for i, data, xpath in NOT_BUILT_CASES]
 CASES += [
     (
         "r1-second-domain",
-        {MODULE: {"domain": [{"name": "dc2", "transport": ["vxlan"]}]}},
+        {MODULE: {"domain": [{"name": "dc2", "transport": {"vxlan": {}}}]}},
         ONE_DOMAIN,
     ),
     (

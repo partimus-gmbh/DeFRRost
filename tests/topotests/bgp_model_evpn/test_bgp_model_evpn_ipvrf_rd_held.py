@@ -80,7 +80,7 @@ def services(rd=None):
         "vpls": [{"name": "bd100", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}],
     }
     return {
-        MODULE: {"domain": [{"name": "dc", "transport": ["vxlan"]}], "l3vpn": [red]}
+        MODULE: {"domain": [{"name": "dc", "transport": {"vxlan": {}}}], "l3vpn": [red]}
     }
 
 

@@ -59,7 +59,7 @@ BASE = {
 
 SERVICES = {
     MODULE: {
-        "domain": [{"name": "dc", "transport": ["vxlan"]}],
+        "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
         "l3vpn": [
             {"name": "BLUE", "domain": [{"name": "dc", "evpn": {"l3vni": 4002}}]}
         ],

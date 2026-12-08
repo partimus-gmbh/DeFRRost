@@ -69,7 +69,7 @@ def services():
     "The domain dc and the tenant RED with a bridge domain per VNI."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [
                 {
                     "name": "RED",

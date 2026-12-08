@@ -85,7 +85,7 @@ def services(vnis):
     "The domain dc and the tenant RED with a bridge domain per VNI."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [
                 {
                     "name": "RED",
@@ -110,7 +110,7 @@ def bd_data(vni, evpn):
 
 def domain_data(**fields):
     "The tree of the domain dc with fields."
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     domain.update(fields)
     return {MODULE: {"domain": [domain]}}
 
@@ -644,20 +644,24 @@ def test_multihoming_ead_es_route_target(tgen):
 
 
 def test_vxlan_admin_state(tgen):
-    """The domain's vxlan admin-state disable: zebra admits no VNI, bgpd's
+    """The domain's transport vxlan admin-state disable: zebra admits no VNI, bgpd's
     EVPN is off (it reads the admin state from the tree), r2 loses r1's
     RT-3 and r1's bgpd holds no VNI; enable: back; unset (the schema's
     enable): stays."""
     r1 = tgen.gears["r1"]
-    state = DOMAIN + "/vxlan/admin-state"
+    state = DOMAIN + "/transport/vxlan/admin-state"
     both = ["10.0.0.1:100", "10.0.0.1:200"]
-    edit_ok(r1, "merge", ROOT, domain_data(vxlan={"admin-state": "disable"}))
+    edit_ok(
+        r1, "merge", ROOT, domain_data(transport={"vxlan": {"admin-state": "disable"}})
+    )
     expect(rt3_rds(tgen, []), "admin-state disable")
     expect(
         lambda: None if "vni" not in bgp_vni(r1, 100) else bgp_vni(r1, 100),
         "bgpd holds VNI 100 with admin-state disable",
     )
-    edit_ok(r1, "merge", ROOT, domain_data(vxlan={"admin-state": "enable"}))
+    edit_ok(
+        r1, "merge", ROOT, domain_data(transport={"vxlan": {"admin-state": "enable"}})
+    )
     expect(rt3_rds(tgen, both), "admin-state enable")
     expect(
         vni_has(r1, 100, inKernel="True"), "VNI 100 not live with admin-state enable"
@@ -692,7 +696,7 @@ FULL_TREE = {
         "domain": [
             {
                 "name": "dc",
-                "transport": ["vxlan"],
+                "transport": {"vxlan": {}},
                 "evpn": {
                     "mac-vrf-site-of-origin": {
                         "as2": {"global-admin": 65000, "local-admin": 55}

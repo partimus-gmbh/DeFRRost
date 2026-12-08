@@ -1098,7 +1098,7 @@ static const struct lyd_node *mevpn_domain(const struct lyd_node *new)
 
 /*
  * EVPN is on in new: a domain whose VXLAN transport is not shut down
- * (vxlan/admin-state, enable where unset), and the base instance with its
+ * (transport/vxlan/admin-state, enable where unset), and the base instance with its
  * AS. bgpd reads the admin state from the tree itself, as zebra does: with
  * zebra away no delete of zebra withdraws what a disabled domain holds.
  */
@@ -1106,7 +1106,7 @@ static bool mevpn_tree_on(const struct lyd_node *new)
 {
 	const struct lyd_node *domain = mevpn_domain(new);
 
-	return domain && !bgp_model_value_is(domain, "vxlan/admin-state", "disable") &&
+	return domain && !bgp_model_value_is(domain, "transport/vxlan/admin-state", "disable") &&
 	       yang_dnode_exists(new, "/frr-bgp:bgp/autonomous-system");
 }
 

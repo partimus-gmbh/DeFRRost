@@ -132,7 +132,7 @@ def blue(network=False):
 def services(network=False):
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [red(), blue(network)],
         }
     }

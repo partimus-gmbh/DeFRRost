@@ -111,7 +111,7 @@ static void commit_rds(const char *rd100, const char *rd200)
 
 	snprintfrr(json, sizeof(json),
 		   "{\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"},"
-		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
+		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
 		   "\"l3vpn\":[{\"name\":\"RED\",\"vpls\":["
 		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,%s}}]},"
 		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,%s}}]}"

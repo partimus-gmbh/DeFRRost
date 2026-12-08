@@ -351,7 +351,7 @@ def vpls(vni, irb=None):
 def services(*vplss):
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [{"name": "T10", "vrf": "t10", "vpls": list(vplss)}],
         }
     }

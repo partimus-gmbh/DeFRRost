@@ -83,7 +83,7 @@ def services(vnis):
     "The domain dc and the tenant RED with a bridge domain per VNI."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [
                 {
                     "name": "RED",
@@ -108,7 +108,7 @@ def bd_data(vni, evpn):
 
 def domain_data(**fields):
     "The tree of the domain dc with fields."
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     domain.update(fields)
     return {MODULE: {"domain": [domain]}}
 
@@ -572,7 +572,11 @@ def test_vxlan_disabled_and_rd_changed_while_zebra_is_stopped(tgen):
     edits_ok(
         r1,
         [
-            ("merge", ROOT, domain_data(vxlan={"admin-state": "disable"})),
+            (
+                "merge",
+                ROOT,
+                domain_data(transport={"vxlan": {"admin-state": "disable"}}),
+            ),
             (
                 "merge",
                 ROOT,
@@ -596,7 +600,7 @@ def test_vxlan_disabled_and_rd_changed_while_zebra_is_stopped(tgen):
     edits_ok(
         r1,
         [
-            ("remove", DOMAIN + "/vxlan/admin-state", None),
+            ("remove", DOMAIN + "/transport/vxlan/admin-state", None),
             ("remove", bd_entry(100) + "/evpn/rd", None),
         ],
     )

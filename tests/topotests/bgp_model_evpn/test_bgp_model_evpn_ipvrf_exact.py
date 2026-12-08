@@ -161,7 +161,7 @@ def blue(evpn=None, bgp=REDISTRIBUTE, l3vni=4002):
 
 def services(*tenants, domain_evpn=None, node_evpn=None):
     "The domain dc, tenants and MARK with its default route off."
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     if domain_evpn:
         domain["evpn"] = domain_evpn
     tree = {"domain": [domain], "l3vpn": list(tenants) + [mark(False)]}

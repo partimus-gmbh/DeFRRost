@@ -118,7 +118,7 @@ def services(red_pip=None, blue_pip=None):
     "The domain dc, RED and BLUE with their advertise-primary-ip leaves."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [tenant("RED", 4001, red_pip), tenant("BLUE", 4002, blue_pip)],
         }
     }

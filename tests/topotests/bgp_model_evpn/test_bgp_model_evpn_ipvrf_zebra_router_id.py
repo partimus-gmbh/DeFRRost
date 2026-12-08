@@ -96,7 +96,7 @@ def services(blue_rd=None, red_rd=None):
     "The domain dc, RED with red_rd and BLUE with blue_rd (None: automatic)."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [tenant("RED", 4001, red_rd), tenant("BLUE", 4002, blue_rd)],
         }
     }

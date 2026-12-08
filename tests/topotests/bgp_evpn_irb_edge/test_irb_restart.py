@@ -213,7 +213,9 @@ def test_domain_admin_state():
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
     dom = {
         "frr-services:services": {
-            "domain": [{"name": "dc", "vxlan": {"admin-state": "disable"}}]
+            "domain": [
+                {"name": "dc", "transport": {"vxlan": {"admin-state": "disable"}}}
+            ]
         }
     }
     edit_ok(leaf1, "merge", ROOT, dom)
@@ -221,7 +223,9 @@ def test_domain_admin_state():
         expect(check_type2, spine, leaf1, vni, (), exact=True)
     expect(check_set_state, leaf1, 100, "domain-down")
     expect(check_set_state, leaf1, 200, "domain-down", "anycast")
-    dom["frr-services:services"]["domain"][0]["vxlan"]["admin-state"] = "enable"
+    dom["frr-services:services"]["domain"][0]["transport"]["vxlan"][
+        "admin-state"
+    ] = "enable"
     edit_ok(leaf1, "merge", ROOT, dom)
     expect(check_std, tgen, "leaf1")
     expect(check_zebra_std, leaf1)
