@@ -3702,6 +3702,13 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 		bgp->router_id_zebra.s_addr = INADDR_ANY;
 		bgp->router_id_zebra_pending = false;
 
+		/*
+		 * zebra tracks none of the next hops of the instance: the
+		 * connection registers them anew (bgp_zebra_instance_register()),
+		 * the resolutions held meanwhile stay until zebra answers
+		 */
+		bgp_nht_registrations_lost(bgp);
+
 		/* zebra has lost the registration with its link-state database */
 		bgp_ls_registration_lost(bgp);
 
