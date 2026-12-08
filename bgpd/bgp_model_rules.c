@@ -4382,36 +4382,6 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, const struct lyd_no
 }
 
 /*
- * bgpd does not apply the ranges of dynamic neighbors and their maximum
- * yet: the first leaf a tree writes below dynamic-neighbors of a view or
- * the BGP of an l3vpn is refused by its path, after every other rule, so
- * that the rules of the ranges run on every tree.
- */
-static int dynamic_neighbors_not_built(const struct lyd_node *tree, const struct lyd_node *top,
-				       char *errmsg, size_t errmsg_len)
-{
-	static const char *const rows[] = { "dynamic-neighbors" };
-	const struct lyd_node *view, *l3vpn, *leaf;
-
-	for (view = bgp_model_next_view(top, NULL); view; view = bgp_model_next_view(top, view)) {
-		leaf = not_built_written(view, rows, array_size(rows), false);
-		if (leaf) {
-			not_built_refused(leaf, errmsg, errmsg_len);
-			return bgp_model_view_refused(yang_dnode_get_string(view, "name"), errmsg,
-						      errmsg_len);
-		}
-	}
-	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn)) {
-		leaf = not_built_written(bgp_model_tenant_bgp(l3vpn), rows, array_size(rows),
-					 false);
-		if (leaf)
-			return not_built_refused(leaf, errmsg, errmsg_len);
-	}
-	return NB_OK;
-}
-
-/*
  * /frr-bgp:bgp first: what bgpd does not build of all-instances, its
  * interfaces, each view. Then the BGP of each l3vpn (l3vpns_validate()),
  * the addresses and the ranges that l3vpn default and the views share, the interface
@@ -4456,9 +4426,6 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	/* the EVPN settings of frr-services, after the instances */
 	if (ret == NB_OK)
 		ret = bgp_model_evpn_rules(tree, base, errmsg, errmsg_len);
-	/* last */
-	if (ret == NB_OK)
-		ret = dynamic_neighbors_not_built(tree, top, errmsg, errmsg_len);
 	return ret;
 }
 

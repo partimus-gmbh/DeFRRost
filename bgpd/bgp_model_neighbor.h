@@ -42,6 +42,8 @@ extern void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *in
  * in one commit: it is free when the other instance makes it, since bgpd
  * refuses an address neighbor of one of them at an address another holds
  * (BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE). Only while the sessions are held.
+ * The ranges of dynamic neighbors and their maximum go into the instance's
+ * table first (bgp_listen_range.h), and the listener follows it.
  */
 extern void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *inst);
 
