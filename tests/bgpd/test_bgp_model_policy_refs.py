@@ -41,6 +41,7 @@ CASES = [
     "delete: a commit of policy objects alone runs the references alone",
     "delete: the prefix-list a bound map names",
     "edit: an entry of a bound map that calls the map",
+    "schema: all-instances has no route-map-change-delay",
 ]
 
 for case in CASES:
