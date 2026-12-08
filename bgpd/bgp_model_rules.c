@@ -987,6 +987,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "export-access-list", BGP_MODEL_PLAIN),                                \
 		AF_LEAF(f, "import-as-path-list", BGP_MODEL_PLAIN),                               \
 		AF_LEAF(f, "export-as-path-list", BGP_MODEL_PLAIN),                               \
+		AF_LEAF(f, "unsuppress-route-map", BGP_MODEL_PLAIN),                              \
 		AF_LEAF(f, "dampening/enabled", BGP_MODEL_DAMPENING),                             \
 		AF_UNIT(f, "dampening/half-life", BGP_MODEL_UNIT_DAMPENING, BGP_MODEL_DAMPENING), \
 		AF_UNIT(f, "dampening/reuse-threshold", BGP_MODEL_UNIT_DAMPENING,                 \
