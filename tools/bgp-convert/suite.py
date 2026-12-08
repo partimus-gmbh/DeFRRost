@@ -30,6 +30,8 @@ UNPAIRED_POLICY = (
     "policy in a per-daemon file whose pairing with mgmtd's file is not known"
 )
 SECTION_POLICY = "the section of the file holds route-maps or lists already"
+POLICY_START = "router %s has policy in two files: its start policy is not known"
+PROGRAM_PARSE = "the test program does not parse"
 
 # A daemon's own file, and the daemons whose name in a file name makes it
 # a per-daemon file of another name.
@@ -54,6 +56,10 @@ class SuiteResult:
         self.loaded = {}  # program -> lines of loads converted to edits
         # the conversion of the policy alone, when the BGP is not converted
         self.policy_only = None
+        # router -> the policy modules' data of its start, and the routers
+        # whose start policy is not known as (path, reason)
+        self.policy_starts = {}
+        self.policy_start_problems = []
 
     @property
     def has_bgp(self):
@@ -95,6 +101,10 @@ class PolicyResult:
     def __init__(self):
         self.outputs = {}
         self.refusals = []
+        self.sites = []  # (program, form, lineno, state)
+        self.notes = []
+        self.policy_starts = {}
+        self.policy_start_problems = []
 
     @property
     def ok(self):
@@ -156,6 +166,7 @@ def convert_suite(suite_dir):
     sres = _convert_model(suite_dir, texts)
     if not sres.ok:
         sres.policy_only = convert_policy(texts)
+        _policy_programs(suite_dir, sres.policy_only)
     return sres
 
 
@@ -168,6 +179,53 @@ def convert_policy(texts):
         _policy_router(pres, section, files, texts, bgp_lists=False)
     _unpaired_policy(pres, unpaired, texts, bgp_lists=False)
     return pres
+
+
+def _policy_programs(suite_dir, pres):
+    """The run-time policy of the test programs of a policy-only suite as
+    edits, bgpd left classic: the new programs, their sites and refusals
+    to pres."""
+    for path in test_programs(suite_dir):
+        rel = os.path.relpath(path, suite_dir)
+        with open(path, errors="replace") as f:
+            src = f.read()
+        try:
+            prog = runtime.convert_program(
+                src, {}, None, classic_bgp=True, policy_starts=pres.policy_starts
+            )
+        except SyntaxError as err:
+            if sites.POLICY_TEXT.search(src):
+                pres.refuse(rel, err.lineno or 0, "", PROGRAM_PARSE)
+            continue
+        _program_result(pres, rel, prog)
+        if prog.src != src:
+            pres.outputs[rel] = prog.src
+
+
+def _program_result(res, rel, prog):
+    """The sites, notes and refusals of a program's run-time stage to res
+    (a SuiteResult or a PolicyResult). A converted policy site needs the
+    start policy of the routers known."""
+    for form, lineno, state in prog.sites:
+        res.sites.append((rel, form, lineno, state))
+    res.notes += ["%s:%s" % (rel, note) for note in prog.notes]
+    if any(s[2] == "converted" and s[1] in prog.policy for s in prog.sites):
+        for path, reason in res.policy_start_problems:
+            res.refuse(path, 0, "", reason)
+    for lineno, text, reason in prog.refusals:
+        res.refuse(rel, lineno, text, reason)
+
+
+def _start_policy(res, section, objects):
+    """Record the start policy of the router whose section is section: the
+    router is the directory a test program names it by."""
+    parts = section.split("/")
+    if len(parts) != 2:
+        return
+    doc = policy.modules(objects)
+    known = res.policy_starts.setdefault(parts[0], doc)
+    if known != doc:
+        res.policy_start_problems.append((section, POLICY_START % parts[0]))
 
 
 def _unpaired_policy(res, unpaired, texts, bgp_lists):
@@ -198,6 +256,7 @@ def _read_router(res, files, texts, bgp_lists, reads=()):
 def _policy_router(res, section, files, texts, bgp_lists):
     """A router without BGP to convert: its policy into its section."""
     objects, new = _read_router(res, files, texts, bgp_lists)
+    _start_policy(res, section, objects)
     if not new:
         return
     if section not in texts:
@@ -252,6 +311,7 @@ def _convert_model(suite_dir, classic_texts):
             )
         else:
             sres.outputs[rel] = conffile.with_section(fres.kept_text, fres.doc)
+            _start_policy(sres, rel, fres.policy.objects)
     for rel, fres in per_daemon:
         zrel = os.path.join(os.path.dirname(rel), "zebra.conf")
         zpath = os.path.join(suite_dir, zrel)
@@ -268,7 +328,8 @@ def _convert_model(suite_dir, classic_texts):
         if any(conffile.classic_divider(line) for line in ztext.splitlines()):
             sres.refuse(zrel, 0, "", "zebra.conf has a YANG section already")
             continue
-        doc, texts = _router_policy(sres, rel, fres, classic_texts)
+        doc, texts, objects = _router_policy(sres, rel, fres, classic_texts)
+        _start_policy(sres, zrel, objects)
         sres.outputs[rel] = (
             fres.kept_text or "! BGP: the YANG section of zebra.conf (bgpd --model)\n"
         )
@@ -330,7 +391,7 @@ def _convert_model(suite_dir, classic_texts):
 def _router_policy(sres, rel, fres, classic_texts):
     """The policy of the router of the per-daemon bgpd.conf rel, read from
     all its daemon files: (the document of its section, the new text of
-    the daemon files that held policy text)."""
+    the daemon files that held policy text, the policy objects)."""
     folder = os.path.dirname(rel)
     files = [
         other
@@ -345,7 +406,7 @@ def _router_policy(sres, rel, fres, classic_texts):
         sres.refuse(rel, lineno, text, reason)
     doc = dict(fres.doc)
     doc.update(policy.modules(objects))
-    return doc, texts
+    return doc, texts, objects
 
 
 # --------------------------------------------------------------------------
@@ -384,19 +445,17 @@ def _program_starts(src, starts, start_problems, classic_texts):
 def _runtime(sres, rel, src, starts, start_problems):
     """The program with its run-time BGP configuration as model edits."""
     try:
-        pres = runtime.convert_program(src, starts, sres.loadable)
+        pres = runtime.convert_program(
+            src, starts, sres.loadable, policy_starts=sres.policy_starts
+        )
     except SyntaxError as err:
-        sres.refuse(rel, err.lineno or 0, "", "the test program does not parse")
+        sres.refuse(rel, err.lineno or 0, "", PROGRAM_PARSE)
         return src
-    for form, lineno, state in pres.sites:
-        sres.sites.append((rel, form, lineno, state))
-    sres.notes += ["%s:%s" % (rel, note) for note in pres.notes]
     converted = any(s[2] == "converted" for s in pres.sites)
     if converted and start_problems:
         for path, reason in start_problems:
             sres.refuse(path, 0, "", reason)
-    for lineno, text, reason in pres.refusals:
-        sres.refuse(rel, lineno, text, reason)
+    _program_result(sres, rel, pres)
     sres.loaded.setdefault(rel, set()).update(pres.loaded)
     return pres.src
 
