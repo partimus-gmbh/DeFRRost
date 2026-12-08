@@ -10850,7 +10850,6 @@ void bgp_terminate(void)
 
 	event_cancel(&bm->t_rmap_update);
 	event_cancel(&bm->t_bgp_sync_label_manager);
-	event_cancel(&bm->t_bgp_start_label_manager);
 	event_cancel(&bm->t_bgp_zebra_route);
 	event_cancel(&bm->t_bgp_zebra_l2_vni);
 

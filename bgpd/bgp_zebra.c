@@ -3647,9 +3647,6 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp))
 		bgp_ls_registration_update(bgp);
 
-	/* the MPLS entries of the labels the zebra that went dropped */
-	bgp_mplsvpn_nh_labels_zebra_replay();
-
 	/*
 	 * The label manager session is up as well (the two share fate,
 	 * zclient_share_fate(), and it connects first): the manual export
@@ -3691,8 +3688,13 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	/* zebra forgets the route notifications of this connection */
 	bm->route_notify_requested = false;
 
-	/* and the MPLS entries it holds: VRF labels, next-hop labels, swaps */
-	bgp_vpn_label_zebra_installed_lost();
+	/*
+	 * and the MPLS entries it holds: VRF labels, next-hop labels, swaps;
+	 * the label manager session went with it (the two share fate): the
+	 * reservations of the manual labels go, and what was exported with
+	 * them
+	 */
+	bgp_vpn_label_zebra_lost();
 	bgp_mplsvpn_nh_labels_zebra_lost();
 
 	/*
@@ -3734,12 +3736,10 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	}
 
 	/*
-	 * The label manager session went with it (the two share fate): the
-	 * reservations of the manual labels, the chunks of the pool and every
-	 * label given from them are gone. Nothing is published with one of
-	 * them from now on, the connection asks for all of them again.
+	 * The chunks of the pool and every label given from them are gone.
+	 * Nothing is published with one of them from now on, the connection
+	 * asks for all of them again.
 	 */
-	bgp_vpn_label_zebra_lost();
 	bgp_lp_event_zebra_down();
 }
 
