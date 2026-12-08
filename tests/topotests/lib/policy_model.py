@@ -444,8 +444,14 @@ def _drop_empty(content, kind, obj):
             del content[kind]
 
 
+def identity(value):
+    """An identity of a route-map clause with its module: libyang prints
+    the ones of frr-route-map without it."""
+    return value if ":" in value else "frr-route-map:" + value
+
+
 def _clause_key(clause):
-    return clause.get("condition") or clause.get("action")
+    return identity(clause.get("condition") or clause.get("action"))
 
 
 def _merge_clauses(old, new):
@@ -514,7 +520,9 @@ def apply(content, changes):
             old = obj and _find(obj.get("entry", []), sequence=seq)
             if old:
                 old["set-action"] = [
-                    c for c in old.get("set-action", []) if c["action"] != action
+                    c
+                    for c in old.get("set-action", [])
+                    if identity(c["action"]) != action
                 ]
                 if not old["set-action"]:
                     del old["set-action"]
