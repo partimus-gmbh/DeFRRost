@@ -82,7 +82,12 @@ void eigrp_distribute_update(struct distribute_ctx *ctx,
 			break;
 		}
 	}
-	assert(ei != NULL);
+	/*
+	 * An interface EIGRP does not run on yet has no neighbour to send to
+	 * again: its list applies when it comes up.
+	 */
+	if (!ei)
+		return;
 
 	// TODO: check Graceful restart after 10sec
 
