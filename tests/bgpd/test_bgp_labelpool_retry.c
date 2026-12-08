@@ -20,6 +20,8 @@
  * - Requests made while the label manager is away: the chunk the
  *   connection asks for serves them, no retry is left to ask for a second
  *   one (the upstream suite bgp_vpnv4_ebgp_vpn_auto counts one chunk).
+ * - A grant queued from a free label when zebra goes: not delivered while
+ *   zebra is away, the requester gets a label of the new zebra after.
  *
  * The process is the one of the classic CLI probes, without zebra: the
  * label manager is the stand-ins of test_bgp_labelpool_retry.h. The run
@@ -283,6 +285,34 @@ static void connection_chunk_case(void)
 	end();
 }
 
+static void queued_grant_case(void)
+{
+	uint32_t new_first;
+
+	begin("a grant queued before zebra went is not delivered while it is away");
+	chunk_requests = 0;
+	block_left = 4 * CHUNK_MIN;
+	ask(1);
+	serve();
+	due("a label of the first chunk", label_of[0] != MPLS_LABEL_NONE);
+
+	/* a free label of the chunk: its grant is queued, then zebra goes */
+	label_of[1] = MPLS_LABEL_NONE;
+	bgp_lp_get(LP_TYPE_VRF, &requester[1], granted);
+	bgp_lp_event_zebra_down();
+	run_callbacks();
+	due("no label delivered while zebra is away", label_of[1] == MPLS_LABEL_NONE);
+
+	new_first = next_first;
+	bgp_lp_event_zebra_up();
+	run_callbacks();
+	serve();
+	due("a label of the new zebra",
+	    label_of[1] != MPLS_LABEL_NONE && label_of[1] >= new_first && label_of[1] < next_first);
+	cancel(2);
+	end();
+}
+
 /*
  * A request that needs a chunk gets it at once, and is
  * served by the next run. Cancelled before that run (a commit that asks
@@ -316,6 +346,7 @@ int main(void)
 	reconnect_case();
 	connection_chunk_case();
 	cancelled_before_served_case();
+	queued_grant_case();
 
 	cli_process_shutdown();
 	return failed;

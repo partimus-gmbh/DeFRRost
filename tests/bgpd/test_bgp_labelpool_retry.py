@@ -15,6 +15,7 @@ CASES = [
     "a reconnection invalidates the old labels, then the smallest chunk fits",
     "the chunk of the connection serves the requests made while away",
     "a chunk asked for a request cancelled before it was served goes back",
+    "a grant queued before zebra went is not delivered while it is away",
 ]
 
 for case in CASES:
