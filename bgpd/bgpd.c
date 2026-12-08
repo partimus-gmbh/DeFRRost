@@ -6895,6 +6895,25 @@ int peer_flag_unset(struct peer *peer, uint64_t flag)
 	return peer_flag_modify(peer, flag, 0);
 }
 
+/*
+ * The flags a session carries for a wire family alone: addpath receive and
+ * the prefix ORF go in the OPEN per family. Labeled unicast reads
+ * unicast's slot for other settings (bgp_cfg_safi()), never for these: a
+ * change of them in a family the session did not negotiate changes
+ * nothing on it. The stored routes likewise belong to the wire family
+ * (bgp_adj_in_kept()).
+ */
+#define PEER_AF_FLAGS_WIRE                                                                        \
+	(PEER_FLAG_DISABLE_ADDPATH_RX | PEER_FLAG_ORF_PREFIX_SM | PEER_FLAG_ORF_PREFIX_RM)
+
+static enum peer_change_type peer_af_flag_change(const struct peer *peer, afi_t afi, safi_t safi,
+						 uint64_t flag, enum peer_change_type type)
+{
+	if (CHECK_FLAG(flag, PEER_AF_FLAGS_WIRE) && !peer->afc_nego[afi][safi])
+		return peer_change_none;
+	return type;
+}
+
 static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 			       uint64_t flag, bool set)
 {
@@ -7003,7 +7022,7 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 			/* keep the Adj-RIB-In while another consumer (BMP
 			 * pre-policy monitoring) still needs it
 			 */
-			if (!bgp_adj_in_needed(peer, afi, safi))
+			if (!bgp_adj_in_kept(peer, afi, safi))
 				bgp_clear_adj_in(peer, afi, safi);
 		} else {
 			if (flag == PEER_FLAG_REFLECTOR_CLIENT)
@@ -7025,7 +7044,8 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 			     flag == PEER_FLAG_ORF_PREFIX_SM))
 				action.type = peer_change_none;
 
-			peer_change_action(peer, afi, safi, action.type);
+			peer_change_action(peer, afi, safi,
+					   peer_af_flag_change(peer, afi, safi, flag, action.type));
 		}
 	}
 	/* addpath receive is in the OPEN, which may be out already */
@@ -7074,7 +7094,7 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 					 * consumer (BMP pre-policy monitoring)
 					 * still needs it
 					 */
-					if (!bgp_adj_in_needed(member, afi, safi))
+					if (!bgp_adj_in_kept(member, afi, safi))
 						bgp_clear_adj_in(member, afi, safi);
 				} else {
 					if (flag == PEER_FLAG_REFLECTOR_CLIENT)
@@ -7103,7 +7123,8 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 						action.type = peer_change_none;
 
 					peer_change_action(member, afi, safi,
-							   action.type);
+							   peer_af_flag_change(member, afi, safi,
+									       flag, action.type));
 				}
 			}
 			if (flag == PEER_FLAG_DISABLE_ADDPATH_RX)

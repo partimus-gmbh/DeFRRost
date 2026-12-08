@@ -289,6 +289,17 @@ bool bgp_adj_in_needed(struct peer *peer, afi_t afi, safi_t safi)
 	return hook_call(bgp_adj_in_needed, peer, afi, safi) > 0;
 }
 
+/*
+ * Whether the peer's stored routes in the RIB of afi and safi stay: the
+ * wire family the peer has in that RIB (bgp_peer_rx_safi()) still needs
+ * them, the one whose arrivals store them. A setting of the other one of
+ * unicast and labeled unicast keeps nothing and removes nothing.
+ */
+bool bgp_adj_in_kept(struct peer *peer, afi_t afi, safi_t safi)
+{
+	return bgp_adj_in_needed(peer, afi, bgp_peer_rx_safi(peer, afi, bgp_rib_safi(safi)));
+}
+
 /** Test if path is suppressed. */
 bool bgp_path_suppressed(struct bgp_path_info *pi)
 {
