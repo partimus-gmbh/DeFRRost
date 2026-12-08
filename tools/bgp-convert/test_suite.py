@@ -780,3 +780,102 @@ def test_a_model_suite_starts_from_the_policy_of_every_daemon_file(tmp_path):
     assert sres.ok, sres.refusals
     new = sres.outputs["test_s.py"]
     assert "route-map[name='R']/entry[sequence='10']" in new
+
+
+# -------------------------------------- a suite converted to a model bgpd
+
+MODEL_PROGRAM = (
+    "import os\n"
+    "from lib.topogen import get_topogen\n"
+    "\n"
+    "\n"
+    "def setup_module(mod):\n"
+    '    r.load_frr_config(f, extra_daemons=[("bgpd", "--model")])\n'
+    "\n"
+    "\n"
+    "def test_a():\n"
+    '    r1 = get_topogen().gears["r1"]\n'
+    "    r1.vtysh_cmd(\n"
+    '        """\n'
+    "        configure terminal\n"
+    "        %s\n"
+    '        """\n'
+    "    )\n"
+)
+MODEL_POLICY = (
+    "bgp community-list standard C permit 1:1\n"
+    "route-map M permit 10\n"
+    " match community C\n"
+    "!\n"
+)
+
+
+def _model_frr_conf(policy_text=MODEL_POLICY):
+    """An integrated file a conversion made before: BGP in its section,
+    its policy text left."""
+    import conffile
+
+    new, fres = conffile.convert_text(
+        "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+        " address-family ipv4 unicast\n  neighbor 10.0.0.2 route-map M in\n"
+        "route-map M permit 10\n"
+    )
+    doc = _doc(new)
+    doc.pop("frr-route-map:lib")
+    return conffile.with_section("interface lo\n!\n" + policy_text, doc)
+
+
+def test_a_model_suite_moves_the_lists_of_bgp_into_its_section(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {"r1/frr.conf": _model_frr_conf()},
+        MODEL_PROGRAM % "bgp community-list standard D permit 2:2",
+    )
+    assert sres.state == "policy only", sres.policy_only.refusals
+    out = sres.policy_only.outputs
+    text = out["r1/frr.conf"]
+    assert "community-list" not in text.split("yang-config json")[0]
+    doc = _doc(text)
+    assert "frr-services:services" in doc
+    lists = doc["frr-bgp-policy:bgp-policy"]["community-list"]
+    assert [c["name"] for c in lists] == ["C"]
+    new = out["test_s.py"]
+    assert "vtysh_cmd" not in new.split("def test_a():")[1]
+    assert "frr-bgp-policy:bgp-policy" in new and '"name": "D"' in new
+
+
+def test_a_model_suite_refuses_a_site_that_removes_a_map_its_start_binds(tmp_path):
+    sres = _tree(
+        tmp_path, {"r1/frr.conf": _model_frr_conf()}, MODEL_PROGRAM % "no route-map M"
+    )
+    assert sres.state == "refused"
+    assert [r[0] for r in sres.policy_only.refusals] == ["test_s.py"]
+    assert "route-map M" in sres.policy_only.refusals[0][3]
+
+
+def test_a_model_suite_refuses_bgp_text_at_run_time(tmp_path):
+    import runtime
+
+    sres = _tree(
+        tmp_path,
+        {"r1/frr.conf": _model_frr_conf()},
+        MODEL_PROGRAM % "router bgp 1\n neighbor 10.0.0.3 remote-as 3",
+    )
+    assert sres.state == "refused"
+    assert [r[3] for r in sres.policy_only.refusals] == [runtime.REASON_MODEL_START]
+
+
+def test_a_suite_starting_bgpd_in_both_modes_refuses_the_lists_of_bgp(tmp_path):
+    root = tmp_path / "s"
+    (root / "r1").mkdir(parents=True)
+    (root / "r1" / "frr.conf").write_text(_model_frr_conf())
+    (root / "test_s.py").write_text(MODEL_PROGRAM % "route-map M deny 20")
+    (root / "test_t.py").write_text(
+        "def setup_module(mod):\n    r.load_frr_config(f)\n"
+    )
+    sres = suite.convert_suite(str(root))
+    assert sres.state == "refused"
+    assert [r[3] for r in sres.policy_only.refusals] == [suite.MIXED_MODES]
+    (root / "r1" / "frr.conf").write_text(_model_frr_conf("route-map M permit 10\n!\n"))
+    sres = suite.convert_suite(str(root))
+    assert sres.state == "policy only", sres.policy_only.refusals
