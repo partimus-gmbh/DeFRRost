@@ -6465,7 +6465,14 @@ bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf)
  */
 static bool zevpn_client_owns(const struct zserv *client)
 {
-	return client->proto == ZEBRA_ROUTE_BGP && client == zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	return zebra_evpn_owner(client->proto, client->instance) &&
+	       client == zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+}
+
+/* the protocol and instance whose EVPN state zebra holds: bgpd's instance 0 */
+bool zebra_evpn_owner(uint8_t proto, unsigned short instance)
+{
+	return proto == ZEBRA_ROUTE_BGP && !instance;
 }
 
 static int zevpn_vni_cmp(const void *a, const void *b)

@@ -700,9 +700,12 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 
 	frrtrace(2, frr_zebra, gr_delete_stale_route_table_afi, zvrf->vrf->name, gac->afi);
 
-	if (gac->afi == AFI_L2VPN && zvrf == zebra_vrf_get_evpn()) {
-		zebra_gr_cleanup_of_non_gr_vrf(gac);
-		zebra_evpn_stale_entries_cleanup(gac->update_pending_time);
+	if (gac->afi == AFI_L2VPN) {
+		/* the EVPN state and its imports are its owner's to sweep */
+		if (zvrf == zebra_vrf_get_evpn() && zebra_evpn_owner(gac->proto, gac->instance)) {
+			zebra_gr_cleanup_of_non_gr_vrf(gac);
+			zebra_evpn_stale_entries_cleanup(gac->update_pending_time);
+		}
 		goto done;
 	}
 
