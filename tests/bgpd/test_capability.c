@@ -1463,6 +1463,9 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 	bool orf = false, role = false;
 	int oldfailed = failed;
 	size_t pos, end, at;
+	iana_afi_t pkt_afi = IANA_AFI_RESERVED;
+	iana_safi_t pkt_safi = IANA_SAFI_RESERVED;
+	int tuples = 0;
 
 	p->host = (char *)"bar";
 	SET_FLAG(p->sflags, PEER_STATUS_CAPABILITY_OPEN);
@@ -1477,6 +1480,7 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 				 PEER_FLAG_ORF_PREFIX_SM | PEER_FLAG_ORF_PREFIX_RM);
 		if (options & OPEN_NO_RX)
 			SET_FLAG(p->af_flags[afi][safi], PEER_FLAG_DISABLE_ADDPATH_RX);
+		bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi, &pkt_safi);
 	}
 
 	printf("%s: %s\n", name, desc);
@@ -1508,12 +1512,22 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 			       cap_minsizes[code]);
 			failed++;
 		}
+		/*
+		 * the one family, receive only (receive is on, no send type):
+		 * exactly its tuple with the mode receive
+		 */
 		if (code == CAPABILITY_CODE_ADDPATH)
 			for (at = value; at + 4 <= value + cap_len; at += 4) {
+				uint16_t t_afi = stream_getw_from(s, at);
+				uint8_t t_safi = stream_getc_from(s, at + 2);
 				uint8_t mode = stream_getc_from(s, at + 3);
 
-				if (mode < 1 || mode > 3) {
-					printf("ADD-PATH tuple with direction %u\n", mode);
+				tuples++;
+				if (t_afi != pkt_afi || t_safi != pkt_safi ||
+				    mode != BGP_ADDPATH_RX) {
+					printf("ADD-PATH tuple %u/%u with direction %u, not %u/%u with %u\n",
+					       t_afi, t_safi, mode, pkt_afi, pkt_safi,
+					       BGP_ADDPATH_RX);
 					failed++;
 				}
 			}
@@ -1539,7 +1553,7 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 	       with_family ? "yes" : "no", gr ? "yes" : "no", llgr ? "yes" : "no",
 	       role ? "yes" : "no", orf ? "yes" : "no", want_orf ? "yes" : "no");
 	if (addpath != want_addpath || paths_limit != with_family || !gr || !llgr || !role ||
-	    orf != want_orf)
+	    orf != want_orf || tuples != (want_addpath ? 1 : 0))
 		failed++;
 	/* the flags say what went out */
 	if (!!CHECK_FLAG(p->cap, PEER_CAP_ADDPATH_ADV) != addpath ||
