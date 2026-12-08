@@ -11,8 +11,9 @@ RD, and each originates under an RD of its own once an index is free.
 
 The index space is filled with a test-only holder: "test bgp rd-index
 hold-free" holds every index an allocation would give, "test bgp rd-index
-release all" gives them back (bgpd/bgp_rd_index.c). The base instance
-holds its index from before the fill.
+release all" gives them back (bgpd/bgp_rd_index.c). They exist in a
+development build only: without them the module is skipped. The base
+instance holds its index from before the fill.
 
 While the space is full r1 gets:
 - the Ethernet segment es-id 1 on hostbond1 (in VLAN 100 of br0): its
@@ -65,6 +66,16 @@ def build_topo(tgen):
     switch.add_link(tgen.gears["h1"])
 
 
+def skip_without_test_commands(tgen):
+    """Skip the module where r1's bgpd has no RD index test commands: they
+    exist in a development build only. Giving back all of the test holder,
+    which holds nothing yet, changes nothing."""
+    out = tgen.gears["r1"].vtysh_cmd("test bgp rd-index release all")
+    if "Unknown command" in out:
+        tgen.stop_topology()
+        pytest.skip("bgpd has no RD index test commands (no development build)")
+
+
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
@@ -75,6 +86,7 @@ def tgen(request):
     for name in ("r1", "r2"):
         tgen.gears[name].load_frr_config(os.path.join(CWD, "%s/frr.conf" % name))
     tgen.start_router()
+    skip_without_test_commands(tgen)
     yield tgen
     tgen.stop_topology()
 

@@ -24,6 +24,7 @@ import re
 
 import pytest
 from lib import topotest
+from lib.evpn import evpn_zebra_replay_ask
 from lib.mgmt_apply_order import deliver
 from lib.mgmt_edit import config, edit_ok, edits_ok
 from lib.topogen import Topogen
@@ -708,7 +709,8 @@ def test_local_mac_override_of_another_mac_stays(tgen):
     sequence (7 and 9). The removal of A's asks zebra for the VNI again:
     at r2 A is back without a sequence (zebra's), B keeps 9, in r1's VNI
     table and at r2, after the replay is done in r1's bgpd. A replay of the
-    VNI asked through the test command leaves B's 9 as well."""
+    VNI asked through the test command (a development build only, skipped
+    without it) leaves B's 9 as well."""
     r1 = tgen.gears["r1"]
     mac_a, mac_b = LOCAL_MAC, "00:00:5e:00:53:12"
 
@@ -780,18 +782,21 @@ def test_local_mac_override_of_another_mac_stays(tgen):
     expect(at_r2(mac_a, None), "A is not back at r2 with zebra's sequence")
     expect(at_r2(mac_b, 9), "B lost its override at r2")
 
-    at = log_end()
-    out = r1.vtysh_cmd("test bgp evpn zebra-replay vni 100")
-    assert "%" not in out, out
-    expect(replay_done(at), "the test replay of VNI 100 not done")
-    assert in_r1(mac_b, 9), "B lost its override in r1 at the test replay"
-    assert in_r1(mac_a, None), "A has a sequence in r1 after the test replay"
-    expect(at_r2(mac_b, 9), "B lost its override at r2 after the test replay")
-
-    out = r1.vtysh_cmd("no bgp local-mac vni 100 mac %s" % mac_b)
-    assert "%" not in out and "error" not in out, out
-    expect(at_r2(mac_b, None), "B is not back at r2 with zebra's sequence")
-    r1.cmd_raises("ip link del dummy100")
+    try:
+        at = log_end()
+        out = evpn_zebra_replay_ask(r1, "vni 100")
+        assert "%" not in out, out
+        expect(replay_done(at), "the test replay of VNI 100 not done")
+        assert in_r1(mac_b, 9), "B lost its override in r1 at the test replay"
+        assert in_r1(mac_a, None), "A has a sequence in r1 after the test replay"
+        expect(at_r2(mac_b, 9), "B lost its override at r2 after the test replay")
+    finally:
+        try:
+            out = r1.vtysh_cmd("no bgp local-mac vni 100 mac %s" % mac_b)
+            assert "%" not in out and "error" not in out, out
+            expect(at_r2(mac_b, None), "B is not back at r2 with zebra's sequence")
+        finally:
+            r1.cmd("ip link del dummy100")
 
 
 def test_local_mac_override_removed_while_not_live(tgen):
