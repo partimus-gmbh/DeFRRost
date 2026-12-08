@@ -666,6 +666,26 @@ static const struct {
 	{ "ipv6-flowspec", FAM_FLOWSPEC },
 };
 
+/* a conditional advertisement of the maps M and N, condition sense */
+#define COND_ADV(sense)                                                                           \
+	"\"conditional-advertisement\":{\"advertise-route-map\":\"M\",\"condition\":\"" sense     \
+	"\",\"condition-route-map\":\"N\"}"
+#define COND_ALONE                                                                                \
+	"address-family/ipv4-unicast/conditional-advertisement: condition and "                   \
+	"condition-route-map are set only beside advertise-route-map"
+
+/* The rules refuse the tree of parts with a text that holds want. */
+static void refused_with(const char *name, const struct parts *parts, const char *want)
+{
+	char errmsg[1024];
+	bool ok = rules_on(parts, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  strstr(errmsg, want);
+
+	if (!ok)
+		printf("got '%s' where '...%s...' was due\n", errmsg, want);
+	check(name, ok);
+}
+
 /*
  * A built binding: its name in the texts of the cases, and its JSON in a
  * family with %s for the name of its map or list (first M or P, then N
@@ -703,6 +723,10 @@ static const struct {
 	  "N", FAM_UNICAST | FAM_VPN | FAM_EVPN },
 	{ "the unsuppress map", "\"unsuppress-route-map\":\"%s\"", "M", "N", FAM_UNICAST | FAM_VPN,
 	  FAM_EVPN },
+	{ "the conditional advertisement",
+	  "\"conditional-advertisement\":{\"advertise-route-map\":\"%s\",\"condition\":\"exist\","
+	  "\"condition-route-map\":\"M\"}",
+	  "M", "N", FAM_UNICAST | FAM_VPN, FAM_EVPN },
 };
 
 /*
@@ -805,7 +829,8 @@ static void built_binding_cases(size_t i)
 
 /*
  * The bindings of built_bindings[] are built, at the neighbor and at its
- * group, in every instance; conditional advertisement is not.
+ * group, in every instance; conditional advertisement in VPN too, in
+ * EVPN not.
  */
 static void built_cases(void)
 {
@@ -895,10 +920,37 @@ static void built_cases(void)
 	taken("built: the map of allow-own-as in VPN and unreachability", &parts);
 	parts.filter = PLIST("ipv4", "P");
 
-	parts.bgp = NEIGHBOR_AF("\"conditional-advertisement\":{\"advertise-route-map\":\"M\","
-				"\"condition\":\"exist\",\"condition-route-map\":\"N\"}");
-	not_built("built: the conditional advertisement of a neighbor is not", &parts,
-		  "/address-family/ipv4-unicast/conditional-advertisement/advertise-route-map");
+	/* conditional advertisement: unicast, multicast, labeled unicast and VPN */
+	parts.bgp = ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+		    "\"address-family\":{\"ipv4-vpn\":{" COND_ADV(
+			    "exist") "},"
+				     "\"ipv6-vpn\":{" COND_ADV("non-exist") "}}}]";
+	taken("built: the conditional advertisement in VPN", &parts);
+	parts.bgp = ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+		    "\"address-family\":{\"l2vpn-evpn\":{" COND_ADV("exist") "}}}]";
+	refused_with("built: the conditional advertisement in EVPN is not", &parts,
+		     "/address-family/l2vpn-evpn/conditional-advertisement/advertise-route-map: " BGP_MODEL_NOT_OF_FAMILY);
+
+	/* the condition goes with the advertise-map of its layer */
+	parts.bgp = NEIGHBOR_AF("\"conditional-advertisement\":{\"condition\":\"exist\","
+				"\"condition-route-map\":\"N\"}");
+	refused_with("built: the condition without an advertise-map", &parts, COND_ALONE);
+	parts.bgp = NEIGHBOR_AF("\"conditional-advertisement\":{\"condition\":\"non-exist\"}");
+	refused_with("built: the sense of a condition without an advertise-map", &parts,
+		     COND_ALONE);
+	parts.bgp = ",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":"
+		    "{\"conditional-advertisement\":{\"condition-route-map\":\"N\"}}}}]";
+	refused_with("built: the condition of a group without an advertise-map", &parts,
+		     COND_ALONE);
+	parts.bgp =
+		",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":"
+		"{" COND_ADV(
+			"exist") "}}}]"
+				 ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\","
+				 "\"address-family\":{\"ipv4-unicast\":{\"conditional-advertisement\":"
+				 "{\"condition-route-map\":\"N\"}}}}]";
+	refused_with("built: a member's condition without an advertise-map, its group's whole",
+		     &parts, COND_ALONE);
 }
 
 /* the kinds of instance a binding of a family is in */
