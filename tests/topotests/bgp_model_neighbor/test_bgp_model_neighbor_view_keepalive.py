@@ -34,7 +34,6 @@ from neighbor_lib import (
     backend,
     commit,
     loads_ok,
-    remove,
     session,
     start,
     wait_for,
@@ -46,7 +45,7 @@ from view_lib import (
     keepalive_runs,
     talks_to,
     view,
-    view_path,
+    remove_view,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -94,7 +93,7 @@ def test_the_base_s_keepalive_stays_off_the_view_s_session(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     commit(r1, {"tcp-keepalive": KEEPALIVE})
-    remove(r1, view_path() + "/tcp-keepalive")
+    remove_view(r1, "/tcp-keepalive")
     before = session(r2, R1)
     r2.vtysh_cmd("clear bgp %s" % R1)
     wait_for(back_up(r2, R1, before), "r2's session is not back", count=90)

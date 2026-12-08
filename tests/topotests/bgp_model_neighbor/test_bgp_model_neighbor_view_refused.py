@@ -6,17 +6,16 @@
 """
 What mgmtd refuses of the neighbors of views with bgpd running and with bgpd
 stopped, from the same code (bgpd/bgp_model_rules.c). r1 (bgpd --model) runs
-the base instance (AS
-65001) and the view v1 (AS 65010) with the neighbor r2 (classic, remote-as
-external).
+the BGP of l3vpn default (AS 65001) and the view v1 (AS 65010) with the
+neighbor r2 (classic, remote-as external).
 
 Refused, each naming what it is about:
-- one address in the base instance and in a view, and in two views: they
+- one address in l3vpn default and in a view, and in two views: they
   share the listening socket of the default VRF and its TCP MD5 key per
   address, and one of them takes a connection from the address;
 - an interface neighbor of a view;
 - a member of a view's peer-group that has no remote-as, beside a group
-  of the same name with remote-as in the base instance: the view's
+  of the same name with remote-as in l3vpn default: the view's
   neighbor resolves in the view.
 
 A refused commit leaves running and candidate as they were, and with
@@ -35,7 +34,6 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_lib import (
-    BGP,
     INSTANCE,
     MODULE,
     R1,
@@ -44,6 +42,7 @@ from neighbor_lib import (
     backend,
     classic,
     commit,
+    edit_path,
     loads_ok,
     session,
     start,
@@ -59,12 +58,12 @@ INIT_FAILED = "Initial config of 'bgpd' failed"
 
 # The texts of bgpd/bgp_model_rules.c and bgpd/bgp_model.h.
 SHARED = (
-    "the base instance and the views share the addresses of the default VRF, an "
+    "l3vpn default and the views share the addresses of the default VRF, an "
     "address is a neighbor of one of them"
 )
 VIEW_INTERFACE = (
     "a view has no interface neighbors: it shares the interfaces of the default "
-    "VRF with the base instance, use a neighbor by its address"
+    "VRF with l3vpn default, use a neighbor by its address"
 )
 REMOTE_AS = "remote-as: neither the neighbor nor its peer-group %s sets it"
 
@@ -73,7 +72,7 @@ R4 = "192.0.2.4"
 REFUSED = [
     (
         {"neighbor": [{"address": R2, "remote-as": 65002}]},
-        "neighbor %s is in the base instance and in view v1: %s" % (R2, SHARED),
+        "neighbor %s is in l3vpn default and in view v1: %s" % (R2, SHARED),
     ),
     (
         {"view": [view("v2", 65020, neighbor=[{"address": R2, "remote-as": 65002}])]},
@@ -141,7 +140,7 @@ def test_the_configuration_loads(tgen):
 
 
 def test_the_view_neighbor_runs(tgen):
-    "The base instance with G (remote-as external), the view with r2."
+    "l3vpn default's BGP with G (remote-as external), the view with r2."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
@@ -171,7 +170,8 @@ def test_refused_with_bgpd(tgen, data, message):
         assert state_text(r1) == state, "bgpd's state changed"
         wait_for(stays_up(r2, R1, before), "the refused commit touched r2's session")
 
-    edit_refused(r1, "merge", BGP, {MODULE: data}, message, BGP, unchanged=unchanged)
+    path = edit_path(data)
+    edit_refused(r1, "merge", path, {MODULE: data}, message, path, unchanged=unchanged)
 
 
 def test_bgpd_stops(tgen):
@@ -188,7 +188,8 @@ def test_refused_while_bgpd_is_away(tgen, data, message):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" not in adapters(r1)
-    edit_refused(r1, "merge", BGP, {MODULE: data}, message, BGP)
+    path = edit_path(data)
+    edit_refused(r1, "merge", path, {MODULE: data}, message, path)
 
 
 def test_bgpd_takes_the_configuration_at_its_start(tgen):
