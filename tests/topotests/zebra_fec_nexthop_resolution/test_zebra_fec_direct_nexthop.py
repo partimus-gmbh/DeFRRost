@@ -94,18 +94,47 @@ def route_labels(router):
     return None
 
 
-def kernel_has(router, label):
-    "Whether the kernel's MPLS table has an entry for label."
-    for line in router.run("ip -M route show").splitlines():
+def kernel_hop(fields):
+    "(out label stack, gateway) of one next hop of ip -M route show."
+    out = None
+    for i in range(len(fields) - 2):
+        if fields[i] == "as" and fields[i + 1] == "to":
+            out = fields[i + 2]
+    via = None
+    for i in range(len(fields) - 1):
+        if fields[i] in ("inet", "inet6"):
+            via = fields[i + 1]
+    return (out, via)
+
+
+def kernel_entry(router, label):
+    """The next hops of the kernel's MPLS entry of label as sorted
+    (out label stack, gateway) pairs, None without an entry. A failed
+    ip -M route show raises."""
+    lines = router.cmd_raises("ip -M route show").splitlines()
+    entry = None
+    for line in lines:
         fields = line.split()
-        if fields and fields[0] == str(label):
-            return True
-    return False
+        if not fields:
+            continue
+        if not line[0].isspace():
+            if entry is not None:
+                break
+            if fields[0] == str(label):
+                entry = [fields]
+            continue
+        if entry is not None:
+            entry.append(fields)
+    if entry is None:
+        return None
+    multipath = [f for f in entry if f[0] == "nexthop"]
+    return sorted(kernel_hop(f) for f in (multipath or entry[:1]))
 
 
 def check_entry(router):
     """r3's FEC has a local label and its label forwarding entry is
-    installed over 192.168.23.2 with r2's label, in zebra and the kernel."""
+    installed over 192.168.23.2 with r2's label, in zebra and the kernel,
+    with that one next hop and no other."""
     label = fec_label(router)
     labels = route_labels(router)
     if label is None or labels is None:
@@ -129,8 +158,11 @@ def check_entry(router):
     result = topotest.json_cmp(out, want)
     if result is not None:
         return result
-    if not kernel_has(router, label):
-        return "the kernel has no entry for label %d" % label
+    if len(out.get("nexthops", [])) != 1:
+        return "zebra has more next hops than one: %s" % out
+    kernel = kernel_entry(router, label)
+    if kernel != [(str(labels[0]), "192.168.23.2")]:
+        return "the kernel's entry of label %d: %s" % (label, kernel)
     return None
 
 
