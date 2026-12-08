@@ -427,6 +427,29 @@ struct bgp_connected_ref {
 	unsigned int refcnt;
 };
 
+/*
+ * The addresses of ifc's interface changed: its neighbors that are not up
+ * derive their address again, at a start (an address added gives them one,
+ * a removed one may leave another candidate that no other neighbor holds).
+ */
+static void bgp_connected_peers_start(struct bgp *bgp, struct connected *ifc)
+{
+	struct listnode *node, *nnode;
+	struct peer *peer;
+	struct peer_connection *connection;
+
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+		if (peer->conf_if && (strcmp(peer->conf_if, ifc->ifp->name) == 0) &&
+		    !peer_established(peer->connection) &&
+		    !CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY)) {
+			connection = peer->connection;
+			if (peer_active(connection) == BGP_PEER_ACTIVE)
+				BGP_EVENT_ADD(connection, BGP_Stop);
+			BGP_EVENT_ADD(connection, BGP_Start);
+		}
+	}
+}
+
 void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 {
 	struct prefix p;
@@ -435,7 +458,6 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 	struct bgp_connected_ref *bc;
 	struct listnode *node, *nnode;
 	struct peer *peer;
-	struct peer_connection *connection;
 
 	addr = ifc->address;
 
@@ -486,18 +508,10 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 	/* Refresh peer interfaces after connected addresses change. */
 	bgp_connected_peer_nexthop_update(bgp);
 
-	/* If it's a BGP unnumbered get her flowing if necessary. */
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
 		bgp_peer_bfd_update_source(peer);
-		if (peer->conf_if && (strcmp(peer->conf_if, ifc->ifp->name) == 0) &&
-		    !peer_established(peer->connection) &&
-		    !CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY)) {
-			connection = peer->connection;
-			if (peer_active(connection) == BGP_PEER_ACTIVE)
-				BGP_EVENT_ADD(connection, BGP_Stop);
-			BGP_EVENT_ADD(connection, BGP_Start);
-		}
-	}
+	/* If it's a BGP unnumbered get her flowing if necessary. */
+	bgp_connected_peers_start(bgp, ifc);
 }
 
 void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
@@ -531,6 +545,9 @@ void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 
 		dest = bgp_node_lookup(bgp->connected_table[AFI_IP6], &p);
 	}
+
+	/* as at an address added */
+	bgp_connected_peers_start(bgp, ifc);
 
 	if (!dest)
 		return;
