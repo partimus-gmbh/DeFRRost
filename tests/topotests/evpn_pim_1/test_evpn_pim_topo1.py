@@ -14,7 +14,7 @@ test_evpn_pim_topo1.py: Testing evpn-pim
 
 spine, leaf1 and leaf2 run bgpd --model: BGP and EVPN are the YANG section
 of their frr.conf, the rest of their configuration its text part. Each leaf
-declares VNI 42 as the bridge domain bd42 of the tenant RED. host1 and host2
+declares VNI 42 as the bridge domain bd42 of l3vpn default. host1 and host2
 run no BGP and keep their configuration per daemon.
 """
 
@@ -99,13 +99,6 @@ def setup_module(module):
 
     leaf1.cmd_raises("ip link add brleaf1 type bridge")
     leaf2.cmd_raises("ip link add brleaf2 type bridge")
-    # A bridge domain belongs to a tenant, and a model bgpd publishes it only
-    # while its SVI is in the tenant's VRF; a VLAN-unaware bridge that is up
-    # is its own SVI. So each leaf's bridge is in RED, the VRF of the tenant.
-    for leaf in (leaf1, leaf2):
-        leaf.cmd_raises("ip link add RED type vrf table 10")
-        leaf.cmd_raises("ip link set RED up")
-        leaf.cmd_raises("ip link set br%s master RED" % leaf.name)
     shutdown_bringup_interface_in_kernel(leaf1.tgen, leaf1.name, "brleaf1", True)
     shutdown_bringup_interface_in_kernel(leaf2.tgen, leaf2.name, "brleaf2", True)
     leaf1.run(
