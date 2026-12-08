@@ -57,6 +57,7 @@ import os
 import pytest
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -443,8 +444,33 @@ def test_retain_decided_as_stored():
     route-target matched as sent and does not as stored is not kept.
     """
     r1, r2, r3, _ = routers()
-    r1.vtysh_cmd(
-        "configure terminal\nroute-map STRIP permit 10\n set extcommunity none\nexit"
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "STRIP",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-extcommunity-none",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:extcommunity-none": True
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
     vpn(
         r1,
