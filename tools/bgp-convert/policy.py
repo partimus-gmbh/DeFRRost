@@ -9,18 +9,12 @@ the text of its daemon files and written as the modules mgmtd holds them
 in: frr-route-map with its augments, frr-filter and frr-bgp-policy.
 
 An object is its kind and key and the model data of its lines. The same
-object in several files is one object when the data is equal. The daemons
-that take policy from mgmtd lose its text, the others keep it.
+object in several files is one object when the data is equal. Every daemon
+takes route-maps and lists from mgmtd: its file loses their text.
 """
 
 import ipaddress
 import re
-
-# The daemons that take route-maps and lists from mgmtd: zebra, ripd,
-# ripngd and ospfd are its backends for these modules, bgpd in model mode
-# too, and mgmtd reads zebra.conf as its own file. Every other daemon reads
-# its policy text with an in-process route-map CLI.
-FROM_MGMTD = {"mgmtd", "zebra", "ripd", "ripngd", "ospfd", "bgpd"}
 
 RMAP = "frr-route-map:lib"
 FILTER = "frr-filter:lib"
@@ -322,6 +316,11 @@ def _top(res, lineno, line):
         res.lines.add(lineno)
         _access_list(res, lineno, "ipv6" if m[1] else "ipv4", m[2], m[3])
         return None
+    m = re.fullmatch(r"mac access-list (\S+) (.*)", line)
+    if m:
+        res.lines.add(lineno)
+        _access_list(res, lineno, "mac", m[1], m[2])
+        return None
     m = re.fullmatch(r"bgp as-path access-list (\S+)%s %s (.+)" % (_SEQ, _ACT), line)
     if m:
         res.lines.add(lineno)
@@ -416,6 +415,10 @@ def _access_list(res, lineno, af, name, rest):
     item = {"sequence": seq, "action": m[2]}
     if m[3] == "any":
         item["any"] = [None]
+    elif af == "mac":
+        if not re.fullmatch(r"[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}", m[3]):
+            raise ValueError("a MAC address the converter does not know")
+        item["mac"] = m[3].lower()
     else:
         item[af + "-prefix"] = str(ipaddress.ip_network(m[3], strict=False))
     _entries(obj).append(item)
