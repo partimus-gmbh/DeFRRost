@@ -47,11 +47,18 @@ sys.path.append(os.path.join("../lib/"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from .bgpbmp import BMPSequenceContext, bmp_update_seq, get_bmp_messages
+from .bgpbmp import (
+    BGPD_MODEL,
+    BMPSequenceContext,
+    bmp_update_seq,
+    get_bmp_messages,
+    neighbors_admin_state,
+)
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 WATCHED_PREFIX = "203.0.113.1/32"
 NEVER_ESTABLISHED_PEER = "192.168.0.66"
@@ -75,12 +82,11 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    for router in tgen.routers().values():
-        router.load_frr_config(
-            daemons=["zebra", ("bgpd", "-M bmp")],
-        )
+    tgen.gears["r1ts"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2ts"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1ts"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():
@@ -219,11 +225,7 @@ def test_peerup_timestamp_first_establish():
     bmp_update_seq(tgen.gears["bmp1ts"], _bmp_log_file(), bmp_seq_context)
     baseline = bmp_seq_context.get_seq()
 
-    tgen.gears["r1ts"].vtysh_cmd(
-        "configure terminal\n"
-        "router bgp 65501\n"
-        " no neighbor 192.168.0.2 shutdown\n"
-    )
+    neighbors_admin_state(tgen.gears["r1ts"], ["192.168.0.2"], "enable")
 
     def _established():
         out = tgen.gears["r1ts"].vtysh_cmd(

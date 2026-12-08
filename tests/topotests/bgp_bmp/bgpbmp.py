@@ -6,8 +6,78 @@ import json
 import os
 
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import get_topogen
 from lib.topolog import logger
+
+# the router running BMP has its BGP and BMP in the model (bgpd --model)
+BGPD_MODEL = ("bgpd", "--model -M bmp")
+
+
+def bgp_xpath(l3vpn="default"):
+    "The xpath of the BGP instance of an l3vpn."
+    return "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % l3vpn
+
+
+def bmp_xpath(l3vpn="default"):
+    "The xpath of the BMP configuration of an l3vpn's BGP instance."
+    return bgp_xpath(l3vpn) + "/frr-bgp-bmp:bmp"
+
+
+def station_group_xpath(name, l3vpn="default"):
+    "The xpath of a BMP station-group of an l3vpn's BGP instance."
+    return bmp_xpath(l3vpn) + "/station-group[name='%s']" % name
+
+
+def station_group_merge(router, name, leaves, l3vpn="default"):
+    """Merge leaves into the BMP station-group name of an l3vpn and commit.
+    Returns the output of the commit."""
+    group = {"name": name}
+    group.update(leaves)
+    return edit_ok(
+        router,
+        "merge",
+        bmp_xpath(l3vpn),
+        {"frr-bgp-bmp:bmp": {"station-group": [group]}},
+    )
+
+
+def rd_merge(router, l3vpn, administrator, number):
+    "Set the export RD of both unicast families of an l3vpn in one commit."
+    rd = {
+        "vpn-leaking": {
+            "export-route-distinguisher": {
+                "as2": {"administrator": administrator, "assigned-number": number}
+            }
+        }
+    }
+    edit_ok(
+        router,
+        "merge",
+        bgp_xpath(l3vpn),
+        {"frr-bgp:bgp": {"address-family": {"ipv4-unicast": rd, "ipv6-unicast": rd}}},
+    )
+
+
+def router_id_merge(router, l3vpn, router_id):
+    "Set the router-id of an l3vpn's BGP instance."
+    edit_ok(
+        router, "merge", bgp_xpath(l3vpn), {"frr-bgp:bgp": {"router-id": router_id}}
+    )
+
+
+def neighbors_admin_state(router, neighbors, state, l3vpn="default"):
+    "Set the admin-state of neighbors of an l3vpn's BGP instance in one commit."
+    edit_ok(
+        router,
+        "merge",
+        bgp_xpath(l3vpn),
+        {
+            "frr-bgp:bgp": {
+                "neighbor": [{"address": n, "admin-state": state} for n in neighbors]
+            }
+        },
+    )
 
 
 class BMPSequenceContext:

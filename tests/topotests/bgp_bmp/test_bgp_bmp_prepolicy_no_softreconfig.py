@@ -50,11 +50,18 @@ sys.path.append(os.path.join("../lib/"))
 from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
 from lib.bgp import bgp_configure_prefixes
-from .bgpbmp import BMPSequenceContext, bmp_update_seq, get_bmp_messages
+from .bgpbmp import (
+    BGPD_MODEL,
+    BMPSequenceContext,
+    bmp_update_seq,
+    get_bmp_messages,
+    station_group_merge,
+)
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # Prefix whose BMP treatment we assert on, plus a sentinel prefix announced
 # afterwards.  Once the sentinel's post-policy update is logged, any message
@@ -77,19 +84,20 @@ def build_topo(tgen):
     switch.add_link(tgen.gears["r1nosr"])
     switch.add_link(tgen.gears["bmp1nosr"])
 
-    tgen.add_link(tgen.gears["r1nosr"], tgen.gears["r2nosr"], "r1nosr-eth1", "r2nosr-eth0")
+    tgen.add_link(
+        tgen.gears["r1nosr"], tgen.gears["r2nosr"], "r1nosr-eth1", "r2nosr-eth0"
+    )
 
 
 def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    for router in tgen.routers().values():
-        router.load_frr_config(
-            daemons=["zebra", ("bgpd", "-M bmp")],
-        )
+    tgen.gears["r1nosr"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2nosr"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1nosr"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():
@@ -165,11 +173,12 @@ def _adj_in_count():
     return int(m.group(1))
 
 
-def _r1nosr_bmp_targets_config(*lines):
+def _r1nosr_monitor(policy, enabled):
+    """Monitor IPv4 unicast policy (adj-rib-in-pre-policy, ...) in station-group
+    bmp1nosr or not. Returns the output of the commit."""
     tgen = get_topogen()
-    cmd = "configure terminal\nrouter bgp 65501\nbmp targets bmp1nosr\n"
-    cmd += "\n".join(lines) + "\n"
-    return tgen.gears["r1nosr"].vtysh_cmd(cmd)
+    monitor = {"address-family": "ipv4-unicast", policy: enabled}
+    return station_group_merge(tgen.gears["r1nosr"], "bmp1nosr", {"monitor": [monitor]})
 
 
 def test_bgp_convergence():
@@ -249,11 +258,9 @@ def test_prepolicy_feed_announce():
 
     # Control: the watched prefix must have a post-policy update.
     post_updates = _route_messages("post-policy", "update", WATCHED_PREFIX)
-    assert post_updates, (
-        "expected a post-policy update for {} but none was logged".format(
-            WATCHED_PREFIX
-        )
-    )
+    assert (
+        post_updates
+    ), "expected a post-policy update for {} but none was logged".format(WATCHED_PREFIX)
 
     # The fix: pre-policy monitoring maintains Adj-RIB-In itself, so the
     # announcement must show up in the pre-policy feed even without
@@ -263,7 +270,9 @@ def test_prepolicy_feed_announce():
             return True
         return "pre-policy update not logged yet"
 
-    success, res = topotest.run_and_expect(_prepolicy_update_seen, True, count=30, wait=1)
+    success, res = topotest.run_and_expect(
+        _prepolicy_update_seen, True, count=30, wait=1
+    )
     assert success, (
         "expected a pre-policy update for {} (no soft-reconfiguration "
         "inbound, adj-in driven by BMP pre-policy monitoring): {}".format(
@@ -290,9 +299,9 @@ def test_no_adj_rib_in_warning():
 
     # Positive control: make sure we are looking at a live bgpd log before
     # asserting on the absence of the warning.
-    assert "ADJCHANGE" in out, (
-        "r1nosr's bgpd.log looks empty or unreadable; cannot assert on it"
-    )
+    assert (
+        "ADJCHANGE" in out
+    ), "r1nosr's bgpd.log looks empty or unreadable; cannot assert on it"
 
     assert ADJ_RIB_IN_WARNING not in out, (
         "bgpd warned about a missing Adj-RIB-In although BMP pre-policy "
@@ -312,7 +321,7 @@ def test_prepolicy_initial_dump():
 
     bmp_update_seq(tgen.gears["bmp1nosr"], _bmp_log_file(), bmp_seq_context)
 
-    _r1nosr_bmp_targets_config("no bmp monitor ipv4 unicast post-policy")
+    _r1nosr_monitor("adj-rib-in-post-policy", False)
 
     def _eor_seen():
         if _prepolicy_eor_seq() is not None:
@@ -335,7 +344,7 @@ def test_prepolicy_initial_dump():
         )
 
     # Restore the configuration for the remaining tests.
-    _r1nosr_bmp_targets_config("bmp monitor ipv4 unicast post-policy")
+    _r1nosr_monitor("adj-rib-in-post-policy", True)
 
 
 def test_prepolicy_genuine_withdraw():
@@ -357,9 +366,10 @@ def test_prepolicy_genuine_withdraw():
         return "pre-policy withdraw not logged yet"
 
     success, res = topotest.run_and_expect(_withdraw_seen, True, count=30, wait=1)
-    assert success, (
-        "expected a pre-policy withdrawal for the genuinely withdrawn "
-        "{}: {}".format(WATCHED_PREFIX, res)
+    assert (
+        success
+    ), "expected a pre-policy withdrawal for the genuinely withdrawn " "{}: {}".format(
+        WATCHED_PREFIX, res
     )
 
     fabricated = _route_messages("pre-policy", "withdraw", SENTINEL_PREFIX)
@@ -386,9 +396,10 @@ def test_prepolicy_peer_bounce():
         return "pre-policy update not re-logged yet"
 
     success, res = topotest.run_and_expect(_reannounced, True, count=60, wait=1)
-    assert success, (
-        "expected a pre-policy update for {} after the peer bounce: "
-        "{}".format(SENTINEL_PREFIX, res)
+    assert (
+        success
+    ), "expected a pre-policy update for {} after the peer bounce: " "{}".format(
+        SENTINEL_PREFIX, res
     )
 
 
@@ -404,7 +415,7 @@ def test_prepolicy_disable_frees_adj_in():
         "monitoring is enabled, got {}".format(count)
     )
 
-    _r1nosr_bmp_targets_config("no bmp monitor ipv4 unicast pre-policy")
+    _r1nosr_monitor("adj-rib-in-pre-policy", False)
 
     def _adj_in_freed():
         count = _adj_in_count()
@@ -413,9 +424,10 @@ def test_prepolicy_disable_frees_adj_in():
         return "Adj-RIB-In count still {}".format(count)
 
     success, res = topotest.run_and_expect(_adj_in_freed, True, count=30, wait=1)
-    assert success, (
-        "Adj-RIB-In was not freed after disabling pre-policy "
-        "monitoring: {}".format(res)
+    assert (
+        success
+    ), "Adj-RIB-In was not freed after disabling pre-policy " "monitoring: {}".format(
+        res
     )
 
 
@@ -423,13 +435,13 @@ def test_prepolicy_reenable_repopulates_adj_in():
     """
     Re-enabling pre-policy monitoring must repopulate Adj-RIB-In via route
     refresh (the peer stays established) and resume the pre-policy feed,
-    without any warning on the configuration terminal.
+    without any warning in the output of the commit.
     """
     tgen = get_topogen()
 
     bmp_update_seq(tgen.gears["bmp1nosr"], _bmp_log_file(), bmp_seq_context)
 
-    out = _r1nosr_bmp_targets_config("bmp monitor ipv4 unicast pre-policy")
+    out = _r1nosr_monitor("adj-rib-in-pre-policy", True)
     assert ADJ_RIB_IN_WARNING not in out, (
         "enabling pre-policy monitoring warned about a missing Adj-RIB-In "
         "although bgpd now maintains it: {}".format(out)

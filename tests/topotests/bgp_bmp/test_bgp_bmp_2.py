@@ -40,6 +40,9 @@ from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
 from lib.bgp import bgp_configure_prefixes
 from .bgpbmp import (
+    BGPD_MODEL,
+    rd_merge,
+    router_id_merge,
     bmp_check_for_prefixes,
     bmp_check_for_peer_message,
     bmp_update_seq,
@@ -48,11 +51,12 @@ from .bgpbmp import (
 )
 
 
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PRE_POLICY = "pre-policy"
 POST_POLICY = "post-policy"
@@ -84,16 +88,18 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    tgen.net['r1vrf'].cmd(
+    tgen.net["r1vrf"].cmd(
         """
 
 ip link add vrf1 type vrf table 10
-    """)
-    shutdown_bringup_interface_in_kernel(tgen, 'r1vrf', "vrf1", True)
-    tgen.net['r1vrf'].cmd(
+    """
+    )
+    shutdown_bringup_interface_in_kernel(tgen, "r1vrf", "vrf1", True)
+    tgen.net["r1vrf"].cmd(
         """
 ip link set r1vrf-eth1 master vrf1
-    """)
+    """
+    )
     bmp_reset_seq(bmp_seq_context)
     if DEBUG_PCAP:
         pcap_file = os.path.join(tgen.logdir, "r1vrf/bmp.pcap")
@@ -101,12 +107,11 @@ ip link set r1vrf-eth1 master vrf1
             "tcpdump -nni r1vrf-eth0 -s 0 -w {} &".format(pcap_file), stdout=None
         )
 
-    for router in tgen.routers().values():
-        router.load_frr_config(
-            daemons=["zebra", ("bgpd", "-M bmp")],
-        )
+    tgen.gears["r1vrf"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2vrf"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1vrf"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():
@@ -273,7 +278,7 @@ def test_bgp_instance_flapping():
     tgen = get_topogen()
 
     # create flapping at BMP
-    shutdown_bringup_interface_in_kernel(tgen, 'r1vrf', "vrf1", False)
+    shutdown_bringup_interface_in_kernel(tgen, "r1vrf", "vrf1", False)
 
     peers = ["0.0.0.0"]
     logger.info("checking for BMP peer down LOC-RIB message.")
@@ -289,7 +294,7 @@ def test_bgp_instance_flapping():
     success, _ = topotest.run_and_expect(test_func, True, count=30, wait=1)
     assert success, "Checking the BMP peer down LOC-RIB message failed !."
 
-    shutdown_bringup_interface_in_kernel(tgen, 'r1vrf', "vrf1", True)
+    shutdown_bringup_interface_in_kernel(tgen, "r1vrf", "vrf1", True)
 
     logger.info("checking for BMP peer up LOC-RIB message.")
     test_func = partial(
@@ -311,13 +316,7 @@ def test_bgp_routerid_changed():
     """
     tgen = get_topogen()
 
-    tgen.gears["r1vrf"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65501 vrf vrf1
-        bgp router-id 192.168.1.77
-        """
-    )
+    router_id_merge(tgen.gears["r1vrf"], "vrf1", "192.168.1.77")
 
     peers = ["0.0.0.0"]
 
@@ -370,17 +369,7 @@ def test_reconfigure_route_distinguisher_vrf1():
     )
     peers = ["0.0.0.0"]
 
-    tgen.gears["r1vrf"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65501 vrf vrf1
-        address-family ipv4 unicast
-        rd vpn export 666:22
-        exit-address-family
-        address-family ipv6 unicast
-        rd vpn export 666:22
-        """
-    )
+    rd_merge(tgen.gears["r1vrf"], "vrf1", 666, 22)
     logger.info(
         "checking for BMP peer down LOC-RIB message with route-distinguisher set to 444:1"
     )

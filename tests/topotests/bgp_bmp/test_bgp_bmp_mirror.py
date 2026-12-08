@@ -44,10 +44,12 @@ sys.path.append(os.path.join("../lib/"))
 from lib import topotest
 from lib.bgp import bgp_configure_prefixes
 from lib.bgp import verify_bgp_convergence_from_running_config
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from .bgpbmp import BGPD_MODEL
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -73,12 +75,11 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    for router in tgen.routers().values():
-        router.load_frr_config(
-            daemons=["zebra", ("bgpd", "-M bmp")],
-        )
+    tgen.gears["r1mirror"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2mirror"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1mirror"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():

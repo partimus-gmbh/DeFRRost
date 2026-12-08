@@ -39,16 +39,20 @@ from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
 from lib.bgp import bgp_configure_prefixes
 from .bgpbmp import (
+    BGPD_MODEL,
     BMPSequenceContext,
+    bgp_xpath,
     bmp_check_for_prefixes,
     bmp_check_for_peer_message,
     bmp_update_seq,
+    neighbors_admin_state,
 )
+from lib.mgmt_edit import config_loads_ok, edits_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PRE_POLICY = "pre-policy"
 POST_POLICY = "post-policy"
@@ -94,12 +98,11 @@ ip link add vrf1 type vrf table 10
     )
     shutdown_bringup_interface_in_kernel(tgen, "r2", "vrf1", True)
 
-    for router in tgen.routers().values():
-        router.load_frr_config(
-            daemons=["zebra", ("bgpd", "-M bmp")],
-        )
+    tgen.gears["r1"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():
@@ -291,9 +294,9 @@ def test_bmp_bgp_vpn():
     _test_prefixes(LOC_RIB, vrf="vrf1", step=2)
 
 
-def _test_locrib_withdraw(neighbor_cmd):
+def _test_locrib_withdraw(neighbor_change):
     """
-    Add prefixes on R2, apply neighbor_cmd to the R1 sessions that carry
+    Add prefixes on R2, apply neighbor_change to the R1 sessions that carry
     them, and check that the BMP server logs their loc-rib withdrawals.
     """
     tgen = get_topogen()
@@ -310,12 +313,9 @@ def _test_locrib_withdraw(neighbor_cmd):
         bmp_seq_context,
     )
 
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65501\n"
-        + "\n".join(neighbor_cmd.format(n) for n in neighbors)
-    )
+    neighbor_change(tgen.gears["r1"], neighbors)
 
-    logger.info(f"checking for loc-rib withdrawals after '{neighbor_cmd}'")
+    logger.info(f"checking for loc-rib withdrawals after {neighbor_change.__name__}")
     test_func = partial(
         bmp_check_for_prefixes,
         prefixes,
@@ -342,12 +342,12 @@ def test_bmp_bgp_unicast_locrib_peer_shutdown():
     """
     tgen = get_topogen()
 
-    prefixes, neighbors = _test_locrib_withdraw("neighbor {} shutdown")
+    def shutdown(router, neighbors):
+        neighbors_admin_state(router, neighbors, "disable")
 
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65501\n"
-        + "\n".join(f"no neighbor {n} shutdown" for n in neighbors)
-    )
+    prefixes, neighbors = _test_locrib_withdraw(shutdown)
+
+    neighbors_admin_state(tgen.gears["r1"], neighbors, "enable")
     result = verify_bgp_convergence_from_running_config(tgen, dut="r1")
     assert result is True, "BGP is not converging"
 
@@ -389,7 +389,16 @@ def test_bmp_bgp_unicast_locrib_neighbor_delete():
     result = verify_bgp_convergence_from_running_config(tgen, dut="r1")
     assert result is True, "BGP is not converging"
 
-    _test_locrib_withdraw("no neighbor {}")
+    def delete(router, neighbors):
+        edits_ok(
+            router,
+            [
+                ("remove", bgp_xpath() + "/neighbor[address='%s']" % n, None)
+                for n in neighbors
+            ],
+        )
+
+    _test_locrib_withdraw(delete)
 
 
 if __name__ == "__main__":
