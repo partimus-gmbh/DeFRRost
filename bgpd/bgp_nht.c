@@ -404,7 +404,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		}
 
 		srte_color = bgp_path_info_get_srte_color(pi);
-		evpn_gwip = is_route_parent_evpn(pi);
+		evpn_gwip = is_route_nexthop_evpn_gateway_ip(pi);
 
 	} else if (peer) {
 		/*
