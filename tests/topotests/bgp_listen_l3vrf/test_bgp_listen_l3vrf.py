@@ -28,7 +28,6 @@ from functools import partial
 import pytest
 import functools
 import time
-import re
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -55,24 +54,34 @@ from lib.bgp import (
 
 
 def check_port_179_open(vrf):
-    """The match of vrf (default: 0.0.0.0) in r1's sockets of port 179, None
-    where none matches. ss must answer with its header: a failed or empty
-    answer raises, so that it never reads as a closed port."""
+    """vrf where r1 has a socket of port 179 for it, None where it has none:
+    for "default" ("0.0.0.0" returned) an IPv4 wildcard socket bound to no
+    device, for a VRF a socket bound to its device (address%vrf:179). ss
+    must answer with its header: a failed or empty answer raises, so that
+    it never reads as a closed port."""
     tgen = get_topogen()
     r1 = tgen.gears["r1"]
     lines = r1.cmd_raises("ss -tuplen").splitlines()
     assert lines and lines[0].startswith("Netid"), "ss gave no table: %s" % lines
-    output = "\n".join(line for line in lines[1:] if ":179 " in line)
-    logger.info(output)
+    # Netid State Recv-Q Send-Q Local-Address:Port Peer-Address:Port ...
+    local = [line.split()[4] for line in lines[1:] if len(line.split()) > 4]
+    logger.info(local)
     if vrf == "default":
-        match = re.search("0.0.0.0", output)
-    else:
-        match = re.search(vrf, output)
-    logger.info(match)
-    if match is not None:
-        return match.group()
-    else:
-        return None
+        return "0.0.0.0" if "0.0.0.0:179" in local else None
+    if any(address.endswith("%%%s:179" % vrf) for address in local):
+        return vrf
+    return None
+
+
+def check_view_neighbor(view, address):
+    """None where r1's view has the neighbor address, else what it shows.
+    The show must answer with a JSON object."""
+    tgen = get_topogen()
+    r1 = tgen.gears["r1"]
+    out = r1.vtysh_cmd("show bgp view %s neighbors %s json" % (view, address))
+    got = json.loads(out)
+    assert isinstance(got, dict), "not a JSON object: %s" % out
+    return None if address in got else out
 
 
 def build_topo(tgen):
@@ -496,6 +505,10 @@ def test_add_vrf():
          neighbor 192.0.2.4 peer-group rrserver
         """
     )
+
+    test_func = functools.partial(check_view_neighbor, "V_TWO", "192.0.2.4")
+    _, res = topotest.run_and_expect(test_func, None, count=15, wait=1)
+    assert res is None, "V_TWO does not have the neighbor 192.0.2.4: %s" % res
 
     test_func = functools.partial(check_port_179_open, "default")
     _, res = topotest.run_and_expect(test_func, "0.0.0.0", count=15, wait=1)
