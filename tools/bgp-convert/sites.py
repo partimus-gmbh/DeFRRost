@@ -62,9 +62,10 @@ BGP_TEXT = re.compile(
 
 # A string that looks like policy configuration: route-maps, prefix-lists,
 # access-lists (the lists of BGP look like BGP).
+# A route-map's name alone is data, its removal is configuration.
 POLICY_TEXT = re.compile(
-    r"^\s*(no\s+)?(route-map \S+ (permit|deny) \d|route-map \S+\s*$|"
-    r"(ip|ipv6) prefix-list \S+ \S|(ipv6 )?access-list \S+ \S)",
+    r"^\s*(no\s+route-map \S+\s*$|(no\s+)?(route-map \S+ (permit|deny) \d|"
+    r"(ip|ipv6) prefix-list \S+ \S|(ipv6 )?access-list \S+ \S))",
     re.M,
 )
 
