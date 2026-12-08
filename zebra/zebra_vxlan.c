@@ -1109,6 +1109,8 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 		/* associate with vxlan_if */
 		zl3vni->local_vtep_ip = vxl->vtep_ip;
 		zl3vni->vxlan_if = ifp;
+		zl3vni->vid = vnip->access_vlan;
+		zl3vni_bridge_if_set(zl3vni, zif->brslave_info.br_if, true /* set */);
 
 		/* its SVI and the MAC-VLAN (VRR MAC) on it */
 		zl3vni_device_map(zl3vni);
