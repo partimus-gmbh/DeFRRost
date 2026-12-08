@@ -65,7 +65,10 @@ kernel refuses a second device of a VNI on the same port) exist only inside
 the tests that make them. r2 is a classic VTEP, with devices of 4001 only
 inside the test that makes them.
 
-The tests run in order and each starts from the state the one before left.
+The tests run in order and each starts from the state the one before left:
+a test puts back the devices and the configuration it changed, also when it
+fails, and leaves no device it made, but for the MAC-VLANs br4001-v0 (up)
+and br4001-v1 (down) that the third test makes for the tests after it.
 """
 
 import json
@@ -242,6 +245,8 @@ def kernel_marker(router, name):
         return None if name in out else "zebra has no %s yet" % name
 
     expect(seen, "zebra read the marker %s" % name)
+    router.cmd_raises("ip link del %s" % name)
+    expect(device_gone(router, name), "marker %s deleted" % name)
 
 
 def device_gone(router, name):
@@ -363,6 +368,12 @@ def present(router, name):
     return status == 0
 
 
+def del_link(router, name):
+    "The kernel device name deleted where it exists, a failed delete raises."
+    if present(router, name):
+        router.cmd_raises("ip link del %s" % name)
+
+
 def ambiguity_said(router, vni, names, at):
     "zebra warned after the log offset at that the devices names carry vni."
     log = router.run("cat %s/zebra.log" % router.gearlogdir)[at:]
@@ -427,8 +438,8 @@ def test_second_device_takes_the_l3vni_down(tgen):
         )
         adds = l3vni_counts(r1)[0]
     finally:
-        r1.run("ip link del vxlan4001b")
-        r1.run("ip link del br4001b")
+        del_link(r1, "vxlan4001b")
+        del_link(r1, "br4001b")
     expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
     expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
     expect(
@@ -450,8 +461,8 @@ def test_first_device_deleted_second_takes(tgen):
         expect(device_gone(r1, "vxlan4001"), "vxlan4001 deleted")
         expect(lambda: l3vni_up_on(r1, "vxlan4001b", "br4001b"), "L3VNI on vxlan4001b")
     finally:
-        r1.run("ip link del vxlan4001b")
-        r1.run("ip link del br4001b")
+        del_link(r1, "vxlan4001b")
+        del_link(r1, "br4001b")
         if not present(r1, "vxlan4001"):
             add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
     expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
@@ -531,9 +542,9 @@ def r2_l3vni_up(r2):
 
 def r2_l3vni_gone(r2):
     r2.vtysh_cmd(R2_RED % "no ")
-    r2.run("ip link del red2")
-    r2.run("ip link del vxlan4001")
-    r2.run("ip link del br4001")
+    del_link(r2, "red2")
+    del_link(r2, "vxlan4001")
+    del_link(r2, "br4001")
 
 
 def test_ambiguity_removes_the_remote_rows(tgen):
@@ -558,8 +569,8 @@ def test_ambiguity_removes_the_remote_rows(tgen):
             assert present(r1, "vxlan4001") and present(r1, "br4001")
             expect(r2_rows_removed(r1, rmac), "r2's rows gone with the ambiguity")
         finally:
-            r1.run("ip link del vxlan4001b")
-            r1.run("ip link del br4001b")
+            del_link(r1, "vxlan4001b")
+            del_link(r1, "br4001b")
         expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
         expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up again")
         expect(r2_rows_installed(r1, rmac), "r2's rows at r1 again")
@@ -581,25 +592,31 @@ def test_device_up_before_attach(tgen):
     it is attached to br4001 (up through d4001, with v0 up): attached, 4001
     is up with br4001 and v0's MAC."""
     r1 = tgen.gears["r1"]
-    r1.cmd_raises("ip link del vxlan4001")
-    expect(device_gone(r1, "vxlan4001"), "vxlan4001 deleted")
-    expect(
-        lambda: check_l3vni(r1, state="Down", downReason="no-vxlan-device"),
-        "L3VNI down",
-    )
+    try:
+        r1.cmd_raises("ip link del vxlan4001")
+        expect(device_gone(r1, "vxlan4001"), "vxlan4001 deleted")
+        expect(
+            lambda: check_l3vni(r1, state="Down", downReason="no-vxlan-device"),
+            "L3VNI down",
+        )
 
-    r1.cmd_raises(
-        "ip link add vxlan4001 type vxlan id 4001 dstport 4789 local %s nolearning"
-        % LO["r1"]
-    )
-    r1.cmd_raises("ip link set vxlan4001 addrgenmode none")
-    r1.cmd_raises("ip link set vxlan4001 up")
-    expect(lambda: check_l3vni(r1, vxlanIntf="vxlan4001"), "bound to vxlan4001")
-    r1.cmd_raises("ip link set vxlan4001 master br4001")
-    expect(
-        lambda: check_l3vni(r1, state="Up", sviIntf="br4001", routerMac=MAC_V0),
-        "L3VNI up after the attach",
-    )
+        r1.cmd_raises(
+            "ip link add vxlan4001 type vxlan id 4001 dstport 4789 local %s nolearning"
+            % LO["r1"]
+        )
+        r1.cmd_raises("ip link set vxlan4001 addrgenmode none")
+        r1.cmd_raises("ip link set vxlan4001 up")
+        expect(lambda: check_l3vni(r1, vxlanIntf="vxlan4001"), "bound to vxlan4001")
+        r1.cmd_raises("ip link set vxlan4001 master br4001")
+        expect(
+            lambda: check_l3vni(r1, state="Up", sviIntf="br4001", routerMac=MAC_V0),
+            "L3VNI up after the attach",
+        )
+    finally:
+        if not present(r1, "vxlan4001"):
+            add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
+        r1.cmd_raises("ip link set vxlan4001 master br4001")
+        r1.cmd_raises("ip link set vxlan4001 up")
 
 
 def vni110(router):
@@ -666,8 +683,8 @@ def test_second_device_takes_the_l2vni_down(tgen):
         kernel_marker(r1, "mark110a")
         expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous with vxlan110 up")
     finally:
-        r1.run("ip link del vxlan110b")
-        r1.run("ip link set vxlan110 up")
+        del_link(r1, "vxlan110b")
+        r1.cmd_raises("ip link set vxlan110 up")
     expect(device_gone(r1, "vxlan110b"), "vxlan110b deleted")
     expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110 again")
 
@@ -684,7 +701,7 @@ def test_first_l2_device_deleted_second_takes(tgen):
         expect(device_gone(r1, "vxlan110"), "vxlan110 deleted")
         expect(lambda: l2vni_up_on(r1, "vxlan110b"), "L2VNI 110 on vxlan110b")
     finally:
-        r1.run("ip link del vxlan110b")
+        del_link(r1, "vxlan110b")
         if not present(r1, "vxlan110"):
             add_vxlan(r1, "vxlan110", 110, 4789, "brv")
             vlan_port(r1, "vxlan110", 10)
@@ -750,9 +767,9 @@ def test_views_of_ambiguous_vnis(tgen):
         assert out == {}, "show evpn vni 130 json: %s" % out
     finally:
         for name in ("vxlan4001b", "vxlan4001c", "br4001b", "vxlan110b"):
-            r1.run("ip link del %s" % name)
-        r1.run("ip link del vxlan130")
-        r1.run("ip link del vxlan130b")
+            del_link(r1, name)
+        del_link(r1, "vxlan130")
+        del_link(r1, "vxlan130b")
     expect(device_gone(r1, "vxlan4001c"), "vxlan4001c deleted")
     expect(device_gone(r1, "vxlan110b"), "vxlan110b deleted")
     expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
@@ -778,9 +795,9 @@ def test_zebra_restart_with_two_devices(tgen):
         expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous after the restart")
         expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous after the restart")
     finally:
-        r1.run("ip link del vxlan4001b")
-        r1.run("ip link del br4001b")
-        r1.run("ip link del vxlan110b")
+        del_link(r1, "vxlan4001b")
+        del_link(r1, "br4001b")
+        del_link(r1, "vxlan110b")
     expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
     expect(device_gone(r1, "vxlan110b"), "vxlan110b deleted")
     expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
@@ -835,8 +852,8 @@ def test_second_device_while_zebra_is_away(tgen):
             expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous after the restart")
             expect(rmac_gone(r1, rmac), "r2's router MAC gone with the ambiguity")
         finally:
-            r1.run("ip link del vxlan4001b")
-            r1.run("ip link del br4001b")
+            del_link(r1, "vxlan4001b")
+            del_link(r1, "br4001b")
         expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
         expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up again")
         expect(r2_rows_installed(r1, rmac), "r2's rows at r1 again")
@@ -935,20 +952,23 @@ def test_macvlan_of_another_vrf_gives_no_router_mac(tgen):
         "ip link add link br4001 name br4001-v2 address %s type macvlan mode private"
         % MAC_V2
     )
-    r1.cmd_raises("ip link set br4001-v2 master BLUE")
-    r1.cmd_raises("ip link set br4001-v2 up")
-    kernel_marker(r1, "markv2")
-    assert check_l3vni(r1, state="Up", routerMac=MAC_V0) is None, l3vni(r1)
+    try:
+        r1.cmd_raises("ip link set br4001-v2 master BLUE")
+        r1.cmd_raises("ip link set br4001-v2 up")
+        kernel_marker(r1, "markv2")
+        assert check_l3vni(r1, state="Up", routerMac=MAC_V0) is None, l3vni(r1)
 
-    svi_mac = link_mac(r1, "br4001")
-    r1.cmd_raises("ip link set br4001-v0 down")
-    expect(
-        lambda: check_l3vni(r1, state="Up", routerMac=svi_mac),
-        "router MAC br4001's",
-    )
-    r1.cmd_raises("ip link set br4001-v0 up")
+        svi_mac = link_mac(r1, "br4001")
+        r1.cmd_raises("ip link set br4001-v0 down")
+        expect(
+            lambda: check_l3vni(r1, state="Up", routerMac=svi_mac),
+            "router MAC br4001's",
+        )
+    finally:
+        r1.cmd_raises("ip link set br4001-v0 up")
+        del_link(r1, "br4001-v2")
+    expect(device_gone(r1, "br4001-v2"), "br4001-v2 deleted")
     expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V0), "router MAC v0")
-    r1.cmd_raises("ip link del br4001-v2")
 
 
 def bgpd_vni(router, vni):
@@ -981,9 +1001,11 @@ def test_l2_svi_vrf_move(tgen):
     tenant RED, live."""
     r1 = tgen.gears["r1"]
     expect(lambda: check_bd110(r1, "RED", "none", True), "bd110 live in RED")
-    r1.cmd_raises("ip link set brv.10 master BLUE")
-    expect(lambda: check_bd110(r1, "BLUE", "wrong VRF", False), "bd110 in BLUE")
-    r1.cmd_raises("ip link set brv.10 master RED")
+    try:
+        r1.cmd_raises("ip link set brv.10 master BLUE")
+        expect(lambda: check_bd110(r1, "BLUE", "wrong VRF", False), "bd110 in BLUE")
+    finally:
+        r1.cmd_raises("ip link set brv.10 master RED")
     expect(lambda: check_bd110(r1, "RED", "none", True), "bd110 live in RED again")
 
 
@@ -991,29 +1013,35 @@ def test_vrf_mismatch_warned_once_per_vrf(tgen):
     """br4001 moves RED, BLUE, GREEN, BLUE: one warning for BLUE, one for
     GREEN, none for BLUE again. Back in RED, then BLUE: warned again."""
     r1 = tgen.gears["r1"]
-    r1.cmd_raises("ip link add GREEN type vrf table 30")
-    r1.cmd_raises("ip link set GREEN up")
     expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
     green = VRF_MISMATCH.replace("BLUE", "GREEN")
     at = log_length(r1)
-    for step, vrf in enumerate(("BLUE", "GREEN", "BLUE")):
-        r1.cmd_raises("ip link set br4001 master %s" % vrf)
-        kernel_marker(r1, "markvrf%d" % step)
-        expect(
-            lambda: check_l3vni(r1, state="Down", downReason="vrf-mismatch"),
-            "down in %s" % vrf,
-        )
-    assert log_count(r1, VRF_MISMATCH, at) == 1, log_count(r1, VRF_MISMATCH, at)
-    assert log_count(r1, green, at) == 1, log_count(r1, green, at)
+    try:
+        r1.cmd_raises("ip link add GREEN type vrf table 30")
+        r1.cmd_raises("ip link set GREEN up")
+        for step, vrf in enumerate(("BLUE", "GREEN", "BLUE")):
+            r1.cmd_raises("ip link set br4001 master %s" % vrf)
+            kernel_marker(r1, "markvrf%d" % step)
+            expect(
+                lambda: check_l3vni(r1, state="Down", downReason="vrf-mismatch"),
+                "down in %s" % vrf,
+            )
+        assert log_count(r1, VRF_MISMATCH, at) == 1, log_count(r1, VRF_MISMATCH, at)
+        assert log_count(r1, green, at) == 1, log_count(r1, green, at)
 
-    r1.cmd_raises("ip link set br4001 master RED")
-    expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
-    r1.cmd_raises("ip link set br4001 master BLUE")
-    expect(
-        lambda: None if log_count(r1, VRF_MISMATCH, at) == 2 else "not warned again",
-        "warned again after RED",
-    )
-    r1.cmd_raises("ip link set br4001 master RED")
+        r1.cmd_raises("ip link set br4001 master RED")
+        expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+        r1.cmd_raises("ip link set br4001 master BLUE")
+        expect(
+            lambda: None
+            if log_count(r1, VRF_MISMATCH, at) == 2
+            else "not warned again",
+            "warned again after RED",
+        )
+    finally:
+        r1.cmd_raises("ip link set br4001 master RED")
+        del_link(r1, "GREEN")
+    expect(device_gone(r1, "GREEN"), "GREEN deleted")
     expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
 
 
@@ -1095,9 +1123,9 @@ def test_svi_found_past_a_port_without_vni(tgen):
             "L3VNI add sent",
         )
     finally:
-        r1.run("ip link del vxamb")
-        r1.run("ip link del vxamb2")
-        r1.run("ip link set br4001 master RED")
+        del_link(r1, "vxamb")
+        del_link(r1, "vxamb2")
+        r1.cmd_raises("ip link set br4001 master RED")
         if not present(r1, "vxlan4001"):
             add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
     expect(device_gone(r1, "vxamb"), "vxamb deleted")
@@ -1143,8 +1171,8 @@ def test_survivor_with_its_link_in_another_namespace(tgen):
             is None
         ), l3vni(r1)
     finally:
-        r1.run("ip link del vxfor")
-        r1.run("ip link del br4001b")
+        del_link(r1, "vxfor")
+        del_link(r1, "br4001b")
         if not present(r1, "vxlan4001"):
             add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
     expect(device_gone(r1, "vxfor"), "vxfor deleted")
@@ -1176,8 +1204,8 @@ def test_device_without_vni(tgen):
         assert l3vni_up_on(r1, "vxlan4001", "br4001") is None, l3vni(r1)
         assert l2vni_up_on(r1, "vxlan110") is None, vni110(r1)
     finally:
-        r1.run("ip link del vx0")
-        r1.run("ip link del vxsvd")
+        del_link(r1, "vx0")
+        del_link(r1, "vxsvd")
     expect(device_gone(r1, "vx0"), "vx0 deleted")
     expect(device_gone(r1, "vxsvd"), "vxsvd deleted")
     expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
@@ -1224,7 +1252,7 @@ def test_vlan_child_of_an_unaware_bridge_is_no_svi(tgen):
         assert result is None, result
         assert l3vni_counts(r1)[0] == adds, (l3vni_counts(r1), adds)
     finally:
-        r1.run("ip link del br4001.20")
+        del_link(r1, "br4001.20")
         r1.cmd_raises("ip link set br4001 master RED")
     expect(
         lambda: check_l3vni(r1, state="Up", sviIntf="br4001", downReason=None),
@@ -1261,9 +1289,9 @@ def test_vlan_child_of_an_unaware_bridge_is_no_svi(tgen):
         result = check_vni120(r1, tenantVrf="RED", sviInterface="br120")
         assert result is None, result
     finally:
-        r1.run("ip link del br120.30")
-        r1.run("ip link del vxlan120")
-        r1.run("ip link del br120")
+        del_link(r1, "br120.30")
+        del_link(r1, "vxlan120")
+        del_link(r1, "br120")
         edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/vpls[name='bd120']")
     expect(device_gone(r1, "vxlan120"), "vxlan120 deleted")
 
