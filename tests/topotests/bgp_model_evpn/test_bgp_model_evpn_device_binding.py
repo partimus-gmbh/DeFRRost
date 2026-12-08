@@ -33,6 +33,8 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
   L2VNI 110 and bgpd's bridge domain follow its VRF (wrong VRF in BLUE).
 - The L3VNI's SVI moves RED, BLUE, GREEN, BLUE: zebra warns once for BLUE
   and once for GREEN, BLUE again without the SVI back in RED is no news.
+- On a VLAN-unaware bridge the SVI is the bridge: a VLAN child of it in
+  the L3VNI's VRF brings no L3VNI up, one in another VRF moves no L2VNI.
 - A device that leaves its bridge, which stays up with another port, takes
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
@@ -743,6 +745,91 @@ def test_vrf_mismatch_warned_once_per_vrf(tgen):
     )
     r1.cmd_raises("ip link set br4001 master RED")
     expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+
+
+def vni120(router):
+    "zebra's VNI 120 (show evpn vni 120 json), None where zebra gave no answer."
+    return router.vtysh_json("show evpn vni 120 json")
+
+
+def check_vni120(router, **fields):
+    out = vni120(router)
+    if out is None:
+        return "zebra gave no answer"
+    want = {"vni": 120, "type": "L2"}
+    want.update(fields)
+    return topotest.json_cmp(out, want)
+
+
+def test_vlan_child_of_an_unaware_bridge_is_no_svi(tgen):
+    """br4001 is VLAN-unaware, its SVI is br4001 itself. br4001 in BLUE,
+    br4001.20 (a VLAN child of it) up in RED: L3VNI 4001 stays down for
+    vrf-mismatch with br4001 and is not sent. bd120 of RED on the unaware
+    bridge br120 in RED: L2VNI 120 has the SVI br120 and the tenant RED;
+    br120.30 up in BLUE changes neither."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+    try:
+        r1.cmd_raises("ip link set br4001 master BLUE")
+        expect(
+            lambda: check_l3vni(
+                r1, state="Down", sviIntf="br4001", downReason="vrf-mismatch"
+            ),
+            "L3VNI down for vrf-mismatch",
+        )
+        adds = l3vni_counts(r1)[0]
+        r1.cmd_raises("ip link add link br4001 name br4001.20 type vlan id 20")
+        r1.cmd_raises("ip link set br4001.20 master RED")
+        r1.cmd_raises("ip link set br4001.20 up")
+        kernel_marker(r1, "markchild4001")
+        result = check_l3vni(
+            r1, state="Down", sviIntf="br4001", downReason="vrf-mismatch"
+        )
+        assert result is None, result
+        assert l3vni_counts(r1)[0] == adds, (l3vni_counts(r1), adds)
+    finally:
+        r1.run("ip link del br4001.20")
+        r1.cmd_raises("ip link set br4001 master RED")
+    expect(
+        lambda: check_l3vni(r1, state="Up", sviIntf="br4001", downReason=None),
+        "L3VNI up again",
+    )
+
+    bd120 = {
+        MODULE: {
+            "l3vpn": [
+                {
+                    "name": "RED",
+                    "vpls": [
+                        {
+                            "name": "bd120",
+                            "domain": [{"name": "dc", "evpn": {"vni": 120}}],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    try:
+        add_bridge(r1, "br120", "RED")
+        add_vxlan(r1, "vxlan120", 120, 4789, "br120")
+        edit_ok(r1, "merge", ROOT, bd120)
+        expect(
+            lambda: check_vni120(r1, tenantVrf="RED", sviInterface="br120"),
+            "L2VNI 120 on br120 in RED",
+        )
+        r1.cmd_raises("ip link add link br120 name br120.30 type vlan id 30")
+        r1.cmd_raises("ip link set br120.30 master BLUE")
+        r1.cmd_raises("ip link set br120.30 up")
+        kernel_marker(r1, "markchild120")
+        result = check_vni120(r1, tenantVrf="RED", sviInterface="br120")
+        assert result is None, result
+    finally:
+        r1.run("ip link del br120.30")
+        r1.run("ip link del vxlan120")
+        r1.run("ip link del br120")
+        edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/vpls[name='bd120']")
+    expect(device_gone(r1, "vxlan120"), "vxlan120 deleted")
 
 
 def test_memory_leaks(tgen):
