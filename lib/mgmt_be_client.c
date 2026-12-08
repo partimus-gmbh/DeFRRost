@@ -787,6 +787,12 @@ static uint64_t apply_held_txn_id;
  * daemon runs with (tests/topotests/lib/mgmt_apply_order.py).
  */
 static uint64_t apply_last_txn_id;
+/*
+ * mgmtd sent struct mgmt_msg_cfg_init_done on the current connection, shown
+ * by apply-state: a test sees when the initial configuration of this
+ * backend, which holds mgmtd's running datastore, has ended.
+ */
+static bool conn_init_done;
 
 static void be_client_handle_cfg_apply(struct mgmt_be_client *client, uint64_t txn_id)
 {
@@ -1195,6 +1201,7 @@ static void be_client_handle_native_msg(struct mgmt_be_client *client,
 		break;
 	case MGMT_MSG_CODE_CFG_INIT_DONE:
 		debug_be_client("initial config of client %s complete", client->name);
+		conn_init_done = true;
 		if (!client->config_arrived) {
 			client->config_arrived = true;
 			hook_call(mgmt_be_client_config_arrived);
@@ -1303,6 +1310,9 @@ static int _notify_conenct_disconnect(struct msg_client *msg_client,
 	struct mgmt_be_client *client =
 		container_of(msg_client, struct mgmt_be_client, client);
 	int ret;
+
+	/* a new connection gets its initial configuration again */
+	conn_init_done = false;
 
 	if (connected) {
 		assert(msg_client->conn.fd != -1);
@@ -1610,10 +1620,13 @@ DEFUN_HIDDEN(mgmt_be_client_test_apply_state, mgmt_be_client_test_apply_state_cm
 	     "mgmt backend test apply-state",
 	     MGMTD_STR "Backend client\n"
 		       "Test hooks\n"
-		       "Whether the hold is on and an apply is kept, as JSON\n")
+		       "The connection, its initial configuration and the hold, as JSON\n")
 {
 	struct json_object *json = json_object_new_object();
 
+	json_object_boolean_add(json, "connected",
+				__be_client && __be_client->client.conn.fd != -1);
+	json_object_boolean_add(json, "initialConfig", conn_init_done);
 	json_object_boolean_add(json, "hold", apply_hold);
 	json_object_boolean_add(json, "held", apply_held);
 	if (apply_held)
