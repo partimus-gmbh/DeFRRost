@@ -847,6 +847,8 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		if (!is_l3vni_oper_up(zl3vni))
 			vty_out(vty, "  Down Reason: %s\n",
 				zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
+		if (zl3vni_down_reason(zl3vni) == ZL3VNI_AMBIGUOUS)
+			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, vty, NULL);
 		vty_out(vty, "  VNI Filter: %s\n",
 			CHECK_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY)
 				? "prefix-routes-only"
@@ -883,6 +885,8 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		if (!is_l3vni_oper_up(zl3vni))
 			json_object_string_add(json, "downReason",
 					       zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
+		if (zl3vni_down_reason(zl3vni) == ZL3VNI_AMBIGUOUS)
+			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json);
 		json_object_string_add(
 			json, "sysMac",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
@@ -1087,11 +1091,11 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 		/* bound to its device since EVPN went on, see zebra_vxlan_if_add_vni() */
 		return 0;
 	if (zl3vni) {
-		/* a second device of a bound L3VNI: its replay is the bound device's */
-		if (zl3vni->vxlan_if && zl3vni->vxlan_if != ifp) {
+		/* only the one device of the VNI binds it */
+		if (zebra_vxlan_vni_device(vni, NULL) != ifp) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("L3-VNI %u of IF %s is bound to %s, not replayed here",
-					   vni, ifp->name, zl3vni->vxlan_if->name);
+				zlog_debug("L3-VNI %u of IF %s is carried by another device too, not bound",
+					   vni, ifp->name);
 			return 0;
 		}
 
@@ -1142,21 +1146,17 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 		/* only admitted VNIs, the others are retired first */
 		if (zevpn && !replay)
 			return 0;
-		/*
-		 * A second device of a VNI bound to another one is not the
-		 * VNI's (zebra_vxlan_if.c's zevpn_device_owns()): its replay
-		 * is the bound device's.
-		 */
-		if (zevpn && zevpn->vxlan_if && zevpn->vxlan_if != ifp) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("L2-VNI %u of IF %s is bound to %s, not replayed here",
-					   vni, ifp->name, zevpn->vxlan_if->name);
-			return 0;
-		}
 		if (!zevpn && !zebra_evpn_vni_admitted(vni)) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug("L2-VNI %u of IF %s(%u) is not admitted, no EVPN for it",
 					   vni, ifp->name, ifp->ifindex);
+			return 0;
+		}
+		/* only the one device of the VNI binds it */
+		if (zebra_vxlan_vni_device(vni, NULL) != ifp) {
+			if (IS_ZEBRA_DEBUG_VXLAN)
+				zlog_debug("L2-VNI %u of IF %s is carried by another device too, not bound",
+					   vni, ifp->name);
 			return 0;
 		}
 		if (zevpn) {
@@ -2380,60 +2380,34 @@ static int zl3vni_del(struct zebra_l3vni *zl3vni)
 	return 0;
 }
 
-/* Context arg for zl3vni map iteration */
-struct zl3vni_map_arg {
-	struct zebra_l3vni *zl3vni;
-	struct interface *ret_ifp;
-};
-
-static int zl3vni_map_to_vxlan_if_ns(struct interface *ifp, void *arg)
-{
-	struct zl3vni_map_arg *ctx = arg;
-	struct zebra_l3vni *zl3vni = ctx->zl3vni;
-	struct zebra_if *zif = NULL;
-	struct zebra_l2info_vxlan *vxl;
-	struct zebra_vxlan_vni *vni = NULL;
-
-	/* look for vxlan-interface */
-
-	zif = ifp->info;
-	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN)
-		goto done;
-
-	vxl = &zif->l2info.vxl;
-	vni = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
-	if (!vni || vni->vni != zl3vni->vni)
-		goto done;
-
-	/* link of VXLAN interface should be in zebra_evpn_vrf */
-	if (vxl->link_other_ns) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("Intf %s(%u) VNI %u, link not in same namespace as BGP EVPN core instance",
-				   ifp->name, ifp->ifindex, vni->vni);
-		goto done;
-	}
-
-	zl3vni->local_vtep_ip = zif->l2info.vxl.vtep_ip;
-	ctx->ret_ifp = ifp;
-
-	return ZNS_WALK_STOP;
-
-done:
-	return ZNS_WALK_CONTINUE;
-}
-
+/*
+ * The device of the L3VNI's VNI (zebra_vxlan_vni_device()), with its
+ * address as the L3VNI's: NULL if none or several devices carry it, or
+ * the one has its link in another namespace than the EVPN instance.
+ */
 struct interface *zl3vni_map_to_vxlan_if(struct zebra_l3vni *zl3vni)
 {
-	struct zl3vni_map_arg arg = {};
-
-	arg.zl3vni = zl3vni;
+	struct interface *ifp;
+	struct zebra_if *zif;
 
 	if (zebra_vrf_get_evpn() == NULL)
 		return NULL;
 
-	zebra_ns_ifp_walk_all(zl3vni_map_to_vxlan_if_ns, &arg);
+	ifp = zebra_vxlan_vni_device(zl3vni->vni, NULL);
+	zif = ifp ? ifp->info : NULL;
+	if (!zif)
+		return NULL;
 
-	return arg.ret_ifp;
+	/* link of VXLAN interface should be in zebra_evpn_vrf */
+	if (zif->l2info.vxl.link_other_ns) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("Intf %s(%u) VNI %u, link not in same namespace as BGP EVPN core instance",
+				   ifp->name, ifp->ifindex, zl3vni->vni);
+		return NULL;
+	}
+
+	zl3vni->local_vtep_ip = zif->l2info.vxl.vtep_ip;
+	return ifp;
 }
 
 struct interface *zl3vni_map_to_svi_if(struct zebra_l3vni *zl3vni)
@@ -2511,16 +2485,23 @@ static bool zl3vni_svi_bound(const struct zebra_l3vni *zl3vni)
 	return zebra_vxlan_bound_via(zl3vni->vxlan_if, zl3vni->vni, svi_bridge(svi), vid);
 }
 
-enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
+/* explain: tell ZL3VNI_AMBIGUOUS from ZL3VNI_NO_VXLAN_DEVICE */
+static enum zl3vni_down_reason zl3vni_down_reason_why(const struct zebra_l3vni *zl3vni,
+						      bool explain)
 {
 	const struct zebra_if *zif;
+	struct zebra_vni_carriers c;
 
 	if (!is_evpn_enabled())
 		return ZL3VNI_EVPN_DISABLED;
 	if (zl3vni->vrf_id == VRF_UNKNOWN)
 		return ZL3VNI_NO_VRF;
-	if (!zl3vni->vxlan_if)
-		return ZL3VNI_NO_VXLAN_DEVICE;
+	if (!zl3vni->vxlan_if) {
+		if (!explain)
+			return ZL3VNI_NO_VXLAN_DEVICE;
+		zebra_vxlan_vni_carriers(zl3vni->vni, NULL, &c);
+		return c.count > 1 ? ZL3VNI_AMBIGUOUS : ZL3VNI_NO_VXLAN_DEVICE;
+	}
 	if (!if_is_operative(zl3vni->vxlan_if))
 		return ZL3VNI_VXLAN_DEVICE_DOWN;
 	zif = zl3vni->vxlan_if->info;
@@ -2536,11 +2517,22 @@ enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
 	return ZL3VNI_UP;
 }
 
+enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
+{
+	return zl3vni_down_reason_why(zl3vni, true);
+}
+
+bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni)
+{
+	return zl3vni_down_reason_why(zl3vni, false) == ZL3VNI_UP;
+}
+
 static const char *const zl3vni_down_reason_names[] = {
 	[ZL3VNI_UP] = NULL,
 	[ZL3VNI_EVPN_DISABLED] = "evpn-disabled",
 	[ZL3VNI_NO_VRF] = "no-vrf",
 	[ZL3VNI_NO_VXLAN_DEVICE] = "no-vxlan-device",
+	[ZL3VNI_AMBIGUOUS] = "ambiguous",
 	[ZL3VNI_VXLAN_DEVICE_DOWN] = "vxlan-device-down",
 	[ZL3VNI_NO_BRIDGE] = "no-bridge",
 	[ZL3VNI_NO_SVI] = "no-svi",
@@ -2551,6 +2543,30 @@ static const char *const zl3vni_down_reason_names[] = {
 const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason)
 {
 	return zl3vni_down_reason_names[reason];
+}
+
+void zebra_vxlan_vni_ambiguity_show(vni_t vni, struct vty *vty, json_object *json)
+{
+	struct zebra_vni_carriers c;
+	json_object *json_ifs;
+	unsigned int i;
+
+	zebra_vxlan_vni_carriers(vni, NULL, &c);
+	if (c.count < 2)
+		return;
+	if (json) {
+		json_ifs = json_object_new_array();
+		for (i = 0; i < array_size(c.ifp); i++)
+			json_object_array_add(json_ifs, json_object_new_string(c.ifp[i]->name));
+		json_object_object_add(json, "ambiguousVxlanIntfs", json_ifs);
+		if (c.count > array_size(c.ifp))
+			json_object_int_add(json, "ambiguousVxlanIntfCount", c.count);
+		return;
+	}
+	vty_out(vty, "  Ambiguous Vxlan-Intfs: %s %s", c.ifp[0]->name, c.ifp[1]->name);
+	if (c.count > array_size(c.ifp))
+		vty_out(vty, " (%u in all)", c.count);
+	vty_out(vty, "\n");
 }
 
 void zl3vni_svi_vrf_check(struct zebra_l3vni *zl3vni)
@@ -2612,7 +2628,7 @@ static int zl3vni_from_svi_ns(struct interface *tmp_if, void *_in_param)
 	vni_id = zebra_vxlan_if_access_vlan_vni_find(zif, in_param->br_if);
 	if (vni_id) {
 		in_param->zl3vni = zl3vni_lookup(vni_id);
-		/* the L3VNI of its bound device only, a second one reaches none */
+		/* the L3VNI of its bound device only, another device reaches none */
 		if (in_param->zl3vni && in_param->zl3vni->vxlan_if != tmp_if)
 			in_param->zl3vni = NULL;
 		found = 1;
@@ -2861,46 +2877,15 @@ static void zevpn_add_to_l3vni_list(struct hash_bucket *bucket, void *ctxt)
 		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
 }
 
-/* Helper for vni transition iterator */
-
-struct vni_trans_ctx {
-	vni_t vni;
-	struct zebra_vxlan_vni *vnip;
-	struct interface *ret_ifp;
-};
-
-static int vni_trans_cb(struct interface *ifp, void *arg)
-{
-	struct vni_trans_ctx *ctx = arg;
-	struct zebra_if *zif;
-	struct zebra_vxlan_vni *vnip;
-
-	/* Find VxLAN interface for this VNI. */
-	zif = ifp->info;
-	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN)
-		goto done;
-
-	vnip = zebra_vxlan_if_vni_find(zif, ctx->vni);
-	if (vnip) {
-		ctx->ret_ifp = ifp;
-		ctx->vnip = vnip;
-		return ZNS_WALK_STOP;
-	}
-
-done:
-	return ZNS_WALK_CONTINUE;
-}
-
 /*
  * Handle transition of vni from l2 to l3 and vice versa.
  * This function handles only the L2VNI add/delete part of
  * the above transition.
  * L3VNI add/delete is handled by the calling functions.
- * bound: on the way to L2, the device the L3VNI was bound to, which binds
- * the L2VNI (the binding stays with its device); NULL if it had none.
+ * On the way to L2 the one device of the VNI binds the L2VNI
+ * (zebra_vxlan_vni_device()), none while several carry it.
  */
-static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni, int add,
-					     struct interface *bound)
+static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni, int add)
 {
 	struct zebra_evpn *zevpn = NULL;
 	struct interface *br_if = NULL;
@@ -2944,7 +2929,8 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni, 
 		struct zebra_vxlan_vni *vnip;
 		struct zebra_l2info_vxlan *vxl;
 		struct zebra_if *zif;
-		struct vni_trans_ctx ctx = {};
+		struct zebra_vni_carriers carriers;
+		struct interface *ifp;
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Adding L2-VNI %u - transition from L3-VNI",
@@ -2952,16 +2938,15 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni, 
 
 		frrtrace(2, frr_zebra, zebra_vxlan_handle_vni_transition, vni, 2);
 
-		ctx.vni = vni;
-
-		/* The bound device if it still carries the VNI, else the first one */
-		ctx.vnip = bound && bound->info ? zebra_vxlan_if_vni_find(bound->info, vni) : NULL;
-		if (ctx.vnip)
-			ctx.ret_ifp = bound;
-		else
-			zebra_ns_ifp_walk(zebra_ns_get(), vni_trans_cb, &ctx);
-
-		if (ctx.ret_ifp == NULL) {
+		zebra_vxlan_vni_carriers(vni, NULL, &carriers);
+		if (carriers.count > 1) {
+			if (IS_ZEBRA_DEBUG_VXLAN)
+				zlog_debug("Adding L2-VNI %u - carried by %s and %s, ambiguous, not bound",
+					   vni, carriers.ifp[0]->name, carriers.ifp[1]->name);
+			return 0;
+		}
+		ifp = carriers.ifp[0];
+		if (ifp == NULL) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				flog_err(EC_ZEBRA_UNKNOWN_INTERFACE,
 					 "Adding L2-VNI - Failed to find VxLAN interface for VNI %u",
@@ -2987,12 +2972,12 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni, 
 		 * restores the access bridge domain with the VNI; a reference
 		 * dropped after it would clear it.
 		 */
-		zebra_vxlan_if_vni_deref(ctx.ret_ifp->info, vni);
+		zebra_vxlan_if_vni_deref(ifp->info, vni);
 		if (zebra_evpn_on() && !zebra_evpn_vni_admitted(vni))
 			return 0;
 
-		zif = ctx.ret_ifp->info;
-		vnip = ctx.vnip;
+		zif = ifp->info;
+		vnip = carriers.vnip[0];
 		vxl = &zif->l2info.vxl;
 
 		zevpn = zebra_evpn_add(vni);
@@ -3016,20 +3001,20 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni, 
 		/* the device's address and group, with the group's (S,G) reference */
 		zebra_evpn_device_addr_set(zevpn, &vxl->vtep_ip, vnip->mcast_grp);
 		/* bound as every L2VNI is (its access bridge domain) */
-		zevpn_vxlan_if_set(zevpn, ctx.ret_ifp, true /* set */);
+		zevpn_vxlan_if_set(zevpn, ifp, true /* set */);
 
 		/*
 		 * Inform BGP if the VNI is up and mapped to a bridge, and EVPN
 		 * is on for it: while it is off the L2VNI is local only.
 		 */
-		if (zebra_evpn_on() && if_is_operative(ctx.ret_ifp) && zif->brslave_info.br_if) {
+		if (zebra_evpn_on() && if_is_operative(ifp) && zif->brslave_info.br_if) {
 			zebra_evpn_send_add_to_client(zevpn);
-			zebra_evpn_read_mac_neigh(zevpn, ctx.ret_ifp);
+			zebra_evpn_read_mac_neigh(zevpn, ifp);
 		}
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("L2-VNI:%d transition from L3-VNI, unlink from %s vni_info table",
-				   vni, ctx.ret_ifp->name);
+				   vni, ifp->name);
 	}
 
 	return 0;
@@ -4407,6 +4392,35 @@ void zebra_vxlan_print_macs_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf, vn
  * caller) and then printed, otherwise, JSON evpn vni info is printed
  * right away.
  */
+/*
+ * A VNI with no object: an L2VNI is down while several devices carry its
+ * VNI (zebra_vxlan_vni_device()), shown with the devices. Else it does
+ * not exist.
+ */
+static void zevpn_print_absent(vni_t vni, struct vty *vty, json_object *json)
+{
+	struct zebra_vni_carriers c;
+
+	zebra_vxlan_vni_carriers(vni, NULL, &c);
+	if (c.count < 2) {
+		if (!json)
+			vty_out(vty, "%% VNI %u does not exist\n", vni);
+		return;
+	}
+	if (json) {
+		json_object_int_add(json, "vni", vni);
+		json_object_string_add(json, "type", "L2");
+		json_object_string_add(json, "state", "Down");
+		json_object_string_add(json, "downReason", "ambiguous");
+	} else {
+		vty_out(vty, "VNI: %u\n", vni);
+		vty_out(vty, "  Type: L2\n");
+		vty_out(vty, "  State: Down\n");
+		vty_out(vty, "  Down Reason: ambiguous\n");
+	}
+	zebra_vxlan_vni_ambiguity_show(vni, vty, json);
+}
+
 void zebra_vxlan_print_vni(struct vty *vty, struct zebra_vrf *zvrf, vni_t vni,
 			   bool use_json, json_object *json_array)
 {
@@ -4432,8 +4446,8 @@ void zebra_vxlan_print_vni(struct vty *vty, struct zebra_vrf *zvrf, vni_t vni,
 		zevpn = zebra_evpn_lookup(vni);
 		if (zevpn)
 			zebra_evpn_print(zevpn, (void *)args);
-		else if (!json)
-			vty_out(vty, "%% VNI %u does not exist\n", vni);
+		else
+			zevpn_print_absent(vni, vty, json);
 	}
 
 	if (use_json) {
@@ -5021,7 +5035,7 @@ int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr
 
 	/* Locate hash entry; it is expected to exist. */
 	zevpn = zebra_evpn_lookup(vni);
-	/* a second device of the VNI is not the EVPN's */
+	/* a device the EVPN is not bound to is not the EVPN's */
 	if (!zevpn || zevpn->vxlan_if != ifp)
 		return 0;
 
@@ -5063,7 +5077,7 @@ static int zebra_vxlan_check_del_local_mac(struct interface *ifp,
 
 	/* Locate hash entry; it is expected to exist. */
 	zevpn = zebra_evpn_lookup(vni);
-	/* an entry of a second device of the VNI is not the EVPN's */
+	/* an entry of a device the EVPN is not bound to is not the EVPN's */
 	if (!zevpn || zevpn->vxlan_if != ifp)
 		return 0;
 
@@ -5879,12 +5893,8 @@ void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni,
 			   add ? "ADD" : "DEL");
 
 	if (add) {
-		struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
-		/* the binding stays with its device: the L2VNI's, else the first */
-		struct interface *bound = zevpn ? zevpn->vxlan_if : NULL;
-
 		/* Remove L2VNI if present */
-		zebra_vxlan_handle_vni_transition(zvrf, vni, add, NULL);
+		zebra_vxlan_handle_vni_transition(zvrf, vni, add);
 
 		/* add the L3-VNI to the global table */
 		zl3vni = zl3vni_add(vni, zvrf_id(zvrf));
@@ -5901,12 +5911,7 @@ void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni,
 		/* associate with vxlan-intf;
 		 * we need to associate with the vxlan-intf first
 		 */
-		if (bound && bound->info && zebra_vxlan_if_vni_find(bound->info, vni)) {
-			zl3vni->vxlan_if = bound;
-			zl3vni->local_vtep_ip =
-				((struct zebra_if *)bound->info)->l2info.vxl.vtep_ip;
-		} else
-			zl3vni->vxlan_if = zl3vni_map_to_vxlan_if(zl3vni);
+		zl3vni->vxlan_if = zl3vni_map_to_vxlan_if(zl3vni);
 
 		if (zl3vni->vxlan_if)
 			vxlan_if_zif = zl3vni->vxlan_if->info;
@@ -5958,11 +5963,8 @@ void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni,
 			zebra_vxlan_process_l3vni_oper_up(zl3vni);
 
 	} else {
-		struct interface *bound;
-
 		zl3vni = zl3vni_lookup(vni);
 		assert(zl3vni);
-		bound = zl3vni->vxlan_if;
 
 		zebra_vxlan_process_l3vni_oper_down(zl3vni);
 
@@ -5984,7 +5986,7 @@ void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni,
 		zl3vni_del(zl3vni);
 
 		/* Add L2VNI for this VNI */
-		zebra_vxlan_handle_vni_transition(zvrf, vni, add, bound);
+		zebra_vxlan_handle_vni_transition(zvrf, vni, add);
 	}
 }
 
@@ -6035,7 +6037,6 @@ int zebra_vxlan_vrf_disable(struct zebra_vrf *zvrf)
 int zebra_vxlan_vrf_delete(struct zebra_vrf *zvrf)
 {
 	struct zebra_l3vni *zl3vni = NULL;
-	struct interface *bound;
 	vni_t vni;
 
 	/* its L3VNI goes with it, a VRF of the name realizes again */
@@ -6047,11 +6048,10 @@ int zebra_vxlan_vrf_delete(struct zebra_vrf *zvrf)
 		return 0;
 
 	vni = zl3vni->vni;
-	bound = zl3vni->vxlan_if;
 	zl3vni_del(zl3vni);
 
 	if (!zrouter.in_shutdown)
-		zebra_vxlan_handle_vni_transition(zvrf, vni, 0, bound);
+		zebra_vxlan_handle_vni_transition(zvrf, vni, 0);
 
 	return 0;
 }
@@ -8001,13 +8001,13 @@ void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx)
 }
 
 /*********************** EVPN graceful restart *******************/
-void zebra_vxlan_stale_hrep_add(struct ipaddr vtep_ip, vni_t vni)
+void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_ip, vni_t vni)
 {
 	struct zebra_evpn *zevpn = NULL;
 	struct zebra_vtep *zvtep = NULL;
 
 	zevpn = zebra_evpn_lookup(vni);
-	if (!zevpn || !zevpn->vxlan_if) {
+	if (!zevpn || !zevpn->vxlan_if || zevpn->vxlan_if != ifp) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("EVPN-GR: Add HREP %pIA, VNI %u,could not find EVPN inst/intf (%p)",
 				   &vtep_ip, vni, zevpn);
