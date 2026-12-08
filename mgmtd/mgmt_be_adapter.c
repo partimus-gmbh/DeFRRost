@@ -179,55 +179,39 @@ static bool mgmt_be_xpath_prefix(const char *map_path, const char *xpath)
 }
 
 /*
- * Whether the client has implemented every YANG module the data path xpath
- * names. A subscription to a tree matches the nodes other modules add to it
- * by augments too, and a client that lacks such a module cannot take them.
+ * Whether the client has implemented the YANG module of the schema node
+ * snode and of each of its ancestors. A subscription to a tree matches the
+ * nodes other modules add to it by augments too, and a client that lacks
+ * such a module cannot take them.
  */
 static bool be_adapter_has_modules_of(const struct mgmt_be_client_adapter *adapter,
-				      const char *xpath)
+				      const struct lysc_node *snode)
 {
-	const char *s = xpath;
 	char *const *module;
-	size_t len;
 	bool found;
 
-	while (*s) {
-		if (*s == '[') {
-			s = frrstr_skip_over_char(s + 1, ']');
-			if (!s)
-				return false;
-			continue;
-		}
-		if (*s++ != '/')
-			continue;
-		len = strcspn(s, ":/[");
-		if (s[len] == ':') {
-			found = false;
-			darr_foreach_p (adapter->modules, module) {
-				if (strlen(*module) == len && !strncmp(*module, s, len)) {
-					found = true;
-					break;
-				}
+	for (; snode; snode = snode->parent) {
+		found = false;
+		darr_foreach_p (adapter->modules, module) {
+			if (!strcmp(*module, snode->module->name)) {
+				found = true;
+				break;
 			}
-			if (!found)
-				return false;
 		}
-		s += len;
+		if (!found)
+			return false;
 	}
 	return true;
 }
 
 /*
- * Get the mask of clients interested in an xpath. For configuration, the
- * clients that take a change of the data path xpath: a client that
- * subscribed to it and has every module it names. A commit and the
- * configuration of a client that connects both ask here.
+ * Get the mask of clients interested in an xpath: the clients subscribed to
+ * it. The clients that take a configuration change are fewer, see
+ * mgmt_be_cfg_clients().
  */
 uint64_t mgmt_be_interested_clients(const char *xpath, enum mgmt_be_xpath_subscr_type type,
 				    const char *dbg_user)
 {
-	struct mgmt_be_client_adapter *adapter;
-	mgmt_be_client_id_t id;
 	struct mgmt_be_xpath_map *maps = NULL, *map;
 	uint64_t clients = 0;
 	const char *typ = "providers";
@@ -260,21 +244,33 @@ uint64_t mgmt_be_interested_clients(const char *xpath, enum mgmt_be_xpath_subscr
 		}
 	}
 
-	if (type == MGMT_BE_XPATH_SUBSCR_TYPE_CFG) {
-		FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
-			if (be_adapter_has_modules_of(adapter, xpath))
-				continue;
-			_dbg_nf("%s: xpath: '%s' names a module client %pMBI lacks", dbg_user,
-				xpath, &id);
-			UNSET_IDBIT(clients, id);
-		}
-	}
-
 	if (clients)
 		_dbg_nf("%s: xpath: '%s' registered clients: %pMBM", dbg_user, xpath, &clients);
 	else
 		_dbg_nf("%s: no registered clients for xpath: '%s'", dbg_user, xpath);
 
+	return clients;
+}
+
+/*
+ * The clients that take a change of the configuration node at xpath, whose
+ * schema node is snode: a client that subscribed to xpath and has the module
+ * of snode and of each of its ancestors. A commit and the configuration of a
+ * client that connects both ask here.
+ */
+uint64_t mgmt_be_cfg_clients(const char *xpath, const struct lysc_node *snode, const char *dbg_user)
+{
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+	uint64_t clients;
+
+	clients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG, dbg_user);
+	FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
+		if (snode && be_adapter_has_modules_of(adapter, snode))
+			continue;
+		_dbg_nf("%s: xpath: '%s' is of a module client %pMBI lacks", dbg_user, xpath, &id);
+		UNSET_IDBIT(clients, id);
+	}
 	return clients;
 }
 
@@ -303,10 +299,10 @@ bool mgmt_is_mgmtd_interested(const char *xpath)
  * Whether the configuration of a connecting client holds the node at xpath:
  * the same answer as for a commit that changes it.
  */
-static bool be_client_wants_cfg(const char *xpath, mgmt_be_client_id_t id)
+static bool be_client_wants_cfg(const char *xpath, const struct lyd_node *dnode,
+				mgmt_be_client_id_t id)
 {
-	uint64_t clients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG,
-						      "init-config");
+	uint64_t clients = mgmt_be_cfg_clients(xpath, dnode->schema, "init-config");
 
 	if (IS_IDBIT_SET(clients, id)) {
 		_dbg_nf("init-config: %pMBI: WANTS: %s", &id, xpath);
@@ -346,7 +342,7 @@ struct nb_config_cbs mgmt_be_adapter_get_config(struct mgmt_be_client_adapter *a
 				LYD_TREE_DFS_continue = 1;
 			} else if (!lysc_is_key(dnode->schema)) {
 				xpath = lyd_path(dnode, LYD_PATH_STD, NULL, 0);
-				if (be_client_wants_cfg(xpath, adapter->id))
+				if (be_client_wants_cfg(xpath, dnode, adapter->id))
 					nb_config_diff_add_change(&changes, NB_CB_CREATE, &seq,
 								  dnode);
 				else
@@ -766,7 +762,7 @@ void mgmt_be_adapter_show_xpath_registries(struct vty *vty, const char *xpath)
 	struct mgmt_be_client_adapter *adapter;
 	uint64_t cclients, nclients, oclients, rclients, combined;
 
-	cclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG, "SHOW");
+	cclients = mgmt_be_cfg_clients(xpath, yang_find_snode(ly_native_ctx, xpath, 0), "SHOW");
 	oclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_OPER, "SHOW");
 	nclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_NOTIF, "SHOW");
 	rclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_RPC, "SHOW");
