@@ -662,6 +662,8 @@ static const struct {
 	{ "the export access-list", "\"export-access-list\":\"%s\"", "P", "Q" },
 	{ "the import AS path list", "\"import-as-path-list\":\"%s\"", "P", "Q" },
 	{ "the export AS path list", "\"export-as-path-list\":\"%s\"", "P", "Q" },
+	{ "the map of default-originate",
+	  "\"default-originate\":{\"enabled\":true,\"route-map\":\"%s\"}", "M", "N" },
 };
 
 /*
@@ -789,6 +791,30 @@ static void built_cases(void)
 		    "\"address-family\":{\"ipv4-unicast\":{\"import-prefix-list\":\"P\","
 		    "\"export-access-list\":\"Q\"}}}]";
 	taken("built: an import prefix-list beside an export access-list", &parts);
+
+	/* the map of default-originate goes with default-originate enabled */
+	parts.bgp = NEIGHBOR_AF("\"default-originate\":{\"route-map\":\"M\"}");
+	ret = rules_on(&parts, errmsg, sizeof(errmsg));
+	ok = ret == NB_ERR_VALIDATION &&
+	     strstr(errmsg, "address-family/ipv4-unicast/default-originate/route-map: "
+			    "needs default-originate/enabled true");
+	if (!ok)
+		printf("got '%s'\n", errmsg);
+	check("built: the map of default-originate without default-originate", ok);
+	parts.bgp = NEIGHBOR_AF("\"default-originate\":{\"enabled\":false,\"route-map\":\"M\"}");
+	ret = rules_on(&parts, errmsg, sizeof(errmsg));
+	ok = ret == NB_ERR_VALIDATION &&
+	     strstr(errmsg, "address-family/ipv4-unicast/default-originate/route-map: "
+			    "needs default-originate/enabled true");
+	if (!ok)
+		printf("got '%s'\n", errmsg);
+	check("built: the map of default-originate with default-originate disabled", ok);
+	parts.bgp =
+		",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":"
+		"{\"default-originate\":{\"enabled\":true}}}}]"
+		",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\","
+		"\"address-family\":{\"ipv4-unicast\":{\"default-originate\":{\"route-map\":\"M\"}}}}]";
+	taken("built: the map of default-originate of a member, enabled by its group", &parts);
 	parts.filter = PLIST("ipv4", "P");
 
 	parts.bgp = NEIGHBOR_AF("\"conditional-advertisement\":{\"advertise-route-map\":\"M\","
