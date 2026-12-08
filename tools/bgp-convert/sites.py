@@ -17,7 +17,7 @@ Forms found:
   apply_raw_config(TGEN, {"ROUTER": {"raw_config": [LINE, ...]}})
       lib/common_config.py, the lines run after `configure terminal`
 
-ROUTER is a router of the topology (tgen.gears["r1"])
+ROUTER is a router of the topology (tgen.gears["r1"], tgen.net["r1"])
 as the execution of the program over its constants (flow.py) finds it,
 or a name the source binds once to a subscript by a constant name.
 
@@ -27,9 +27,12 @@ router not known, under a condition or in a loop the source does not
 decide, or in a function that runs where the source does not say (a check
 handed to run_and_expect, a callback, teardown_module).
 
-A vtysh call that reads a file (`vtysh -f FILE`, `vtysh -b`) is no site:
-config_loads() names the files its statement shows, for the suite to
-check against the files it rewrites.
+A vtysh call that reads a file (`vtysh -f FILE`, `vtysh -b`, `copy FILE
+running-config`), a load of a daemon's file after the start and an open()
+of a config file are no sites: config_loads() names the files their
+statement shows, for the suite to check against the files it rewrites.
+The exception is `vtysh -f DIR/FILE` of a file the conversion empties,
+sent to router DIR: that is a site whose lines are the file's.
 """
 
 import ast
@@ -52,6 +55,15 @@ BGP_TEXT = re.compile(
 
 # A vtysh call that reads its input from a file.
 VTYSH_LOAD = re.compile(r"\bvtysh\b[^\n]*?\s(-[a-z]*[bf]\b|--inputfile\b|--boot\b)")
+
+# A vtysh command that copies a file into the running configuration.
+COPY_LOAD = re.compile(r"\bcopy\s+\S+\s+running-config\b")
+
+# Calls that load a daemon's config file, for its next start.
+LOAD_CALLS = {"load_config", "load_frr_config"}
+
+# Functions whose loads are the start of the routers.
+START_FUNCTIONS = {"setup_module", "build_topo", "teardown_module"}
 
 # A config file name in the source of a statement: frr.conf, r1/bgpd.conf,
 # ospfd.conf.after.
@@ -97,6 +109,7 @@ class Site:
         self.alone = False
         self.detail = ""
         self.runs = []  # (flow.Run, router name -> vtysh lines)
+        self.load = None  # the file of the suite a vtysh -f call loads
 
     def refuse(self, reason, detail=""):
         if self.reason is None:
@@ -158,8 +171,9 @@ def shell_vtysh_lines(text):
 
 
 class _Finder(ast.NodeVisitor):
-    def __init__(self, src):
+    def __init__(self, src, files=None):
         self.src = src
+        self.files = files or {}
         self.sites = []
         self.stack = []  # enclosing nodes
         self.bindings = {}  # function node (or None) -> name -> router or False
@@ -249,7 +263,9 @@ class _Finder(ast.NodeVisitor):
                 self.bgp_strings.append(node)
             in_log = self._in_log()
             self.strings.append((node, in_log))
-            if VTYSH_LOAD.search(node.value) and not in_log:
+            if (VTYSH_LOAD.search(node.value) or COPY_LOAD.search(node.value)) and (
+                not in_log
+            ):
                 self._load(node)
 
     def _in_log(self):
@@ -263,6 +279,25 @@ class _Finder(ast.NodeVisitor):
             if isinstance(node, ast.Assert):
                 return True
         return False
+
+    def _at_run_time(self):
+        """Whether the place being visited runs after the start: in a
+        function other than the start functions and pytest fixtures."""
+        top = next(
+            (
+                n
+                for n in self.stack
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            ),
+            None,
+        )
+        if top is None or top.name in START_FUNCTIONS:
+            return False
+        for deco in top.decorator_list:
+            seg = ast.get_source_segment(self.src, deco) or ""
+            if "fixture" in seg:
+                return False
+        return True
 
     def _load(self, node):
         stmt = next((n for n in reversed(self.stack) if isinstance(n, ast.stmt)), node)
@@ -289,6 +324,10 @@ class _Finder(ast.NodeVisitor):
 
     def visit_Call(self, node):
         name = _call_name(node)
+        if (name in LOAD_CALLS or name == "open") and self._at_run_time():
+            seg = ast.get_source_segment(self.src, node) or ""
+            if name in LOAD_CALLS or CONF_NAME.search(seg):
+                self._load(node)
         form = None
         if isinstance(node.func, ast.Attribute) and name in VTYSH_METHODS:
             form = name
@@ -415,6 +454,14 @@ class _Finder(ast.NodeVisitor):
         when its text is not fixed."""
         form = site.form
         out = {"config": False, "routers": None, "problem": None}
+        name = run.router.name if isinstance(run.router, flow.Router) else static_router
+        load = self._loaded_file(site, name)
+        if load is not None:
+            site.load = load
+            out["config"] = True
+            lines = self.files[load].splitlines()
+            out["routers"] = {name: ["configure terminal"] + lines}
+            return out
         if form == RAW_CONFIG:
             data = run.text
             if not isinstance(data, dict) or not flow._known(data):
@@ -456,6 +503,24 @@ class _Finder(ast.NodeVisitor):
         if name is not None:
             out["routers"] = {name: [str(x) for x in lines]}
         return out
+
+    def _loaded_file(self, site, router):
+        """The file of the suite a `vtysh -f DIR/FILE` call loads, when the
+        conversion empties it and DIR is the router the call goes to. A load
+        the run-time stage does not take is left to the suite's check of
+        the files a program loads."""
+        if not self.files or router is None or not site.form.endswith("(vtysh -c)"):
+            return None
+        seg = ast.get_source_segment(self.src, site.node) or ""
+        if not VTYSH_LOAD.search(seg.replace('"', " ").replace("'", " ")):
+            return None
+        names = set(re.findall(r"([\w-]+/[\w-]+\.conf(?:\.[\w-]+)*)\b", seg))
+        if len(names) != 1:
+            return None
+        rel = names.pop()
+        if rel not in self.files or rel.split("/")[0] != router:
+            return None
+        return rel
 
     def _static_site(self, node, form, site, reason):
         """A site no execution reaches, as its source shows it: None when
@@ -542,10 +607,12 @@ def find(src):
     return found, loose
 
 
-def analyse(src):
-    """find(), and the execution of the program (flow.Program)."""
+def analyse(src, files=None):
+    """find(), and the execution of the program (flow.Program). files:
+    the files of the suite (path in the suite -> classic text) that a
+    `vtysh -f` call may load as a site."""
     tree = ast.parse(src)
-    finder = _Finder(src)
+    finder = _Finder(src, files)
     finder.visit(tree)
     prog = flow.run(src, tree, finder.candidates)
     finder.make_sites(prog)
