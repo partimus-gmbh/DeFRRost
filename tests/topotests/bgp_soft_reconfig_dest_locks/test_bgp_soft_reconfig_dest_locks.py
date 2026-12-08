@@ -12,11 +12,14 @@ the route came.
     r1 --- s1 --- r2
 
 r1 has the eBGP peer r2 in IPv4 unicast with inbound soft
-reconfiguration.
+reconfiguration and the inbound route-map LP, which sets the local
+preference. A change of a route-map does not reprocess routes at r1
+(route-map delay-timer 0).
 
 - A route of r2 (its network 10.8.8.0/24), the only route of r1's IPv4
-  unicast table, replayed by an inbound soft reconfiguration, then
-  withdrawn.
+  unicast table, comes in with LP's local preference 111. LP is changed
+  to set 222: the route keeps 111 until an inbound soft reconfiguration
+  replays it, and has 222 after. Then the route is withdrawn.
 """
 
 import functools
@@ -100,6 +103,26 @@ def check_route(router, cmd, prefix, present):
     return "{} {} {}".format(router.name, "lacks" if present else "holds", prefix)
 
 
+def local_pref(router, prefix):
+    """The local preference of the first path of prefix in router's IPv4
+    unicast table; None where bgpd did not answer with a path of it."""
+    out = show_json(router, "show bgp ipv4 unicast {} json".format(prefix))
+    paths = out.get("paths") if out is not None else None
+    if not isinstance(paths, list) or not paths or not isinstance(paths[0], dict):
+        return None
+    return paths[0].get("locPrf")
+
+
+def check_local_pref(router, prefix, want):
+    "A check: the path of prefix at router has the local preference want."
+    got = local_pref(router, prefix)
+    if got == want:
+        return None
+    return "{}'s path of {} has the local preference {}".format(
+        router.name, prefix, got
+    )
+
+
 def memory_counts(router):
     """How many objects of the memory types "BGP table" and "BGP node"
     router's bgpd holds (show memory bgpd json: {"bgpd": {"bgpd": [...],
@@ -175,9 +198,19 @@ def test_soft_reconfig_keeps_no_destination():
 
     configure(r2, network.format(""))
     expect(functools.partial(check_route, r1, show, R2_PREFIX, True), "no route")
+    expect(functools.partial(check_local_pref, r1, R2_PREFIX, 111), "LP not applied")
+
+    # the changed route-map takes effect only when the route is replayed
+    configure(r1, "route-map LP permit 10\nset local-preference 222\n")
+    got = local_pref(r1, R2_PREFIX)
+    assert got == 111, "r1 applied the changed LP without a replay: {}".format(got)
 
     out = r1.vtysh_cmd("clear bgp ipv4 unicast {} soft in".format(R2))
     assert "%" not in out, "r1 refused the soft reconfiguration: {}".format(out)
+    expect(
+        functools.partial(check_local_pref, r1, R2_PREFIX, 222),
+        "the soft reconfiguration did not replay the route",
+    )
     expect(functools.partial(check_established, r1, R2), "the session went")
     expect(functools.partial(check_route, r1, show, R2_PREFIX, True), "route went")
 
