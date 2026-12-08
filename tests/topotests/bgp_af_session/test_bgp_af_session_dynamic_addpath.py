@@ -99,8 +99,9 @@ def newer(tgen, count):
     "A check: r2 has a session with r1 later than the count-th, Established."
 
     def check():
-        if sessions(tgen) <= count:
-            return "r2 still has session %s" % count
+        got = sessions(tgen)
+        if got is None or got <= count:
+            return "r2 still has session %s: %s" % (count, got)
         return established(tgen.gears["r2"], R1)()
 
     return check
@@ -122,15 +123,19 @@ def r1_ipv6(tgen, *lines):
 
 
 def activate(tgen, want, reset, what):
-    """IPv6 activated at r1: the session restarts (reset) or stays, then
-    runs with want, as a new session does."""
+    """IPv6 activated at r1: the session restarts once (reset) or stays,
+    then runs with want, as a new session does."""
     count = sessions(tgen)
     notes = stat(tgen.gears["r2"], R1, "notificationsRecv")
+    assert None not in (count, notes), "r2 did not show r1"
     r1_ipv6(tgen, "neighbor %s activate" % R2)
     if reset:
         wait_for(newer(tgen, count), "%s: the session did not restart" % what)
     wait_for(state_is(tgen, want), what)
-    if not reset:
+    if reset:
+        got = sessions(tgen)
+        assert got == count + 1, "%s: session %s, not %d" % (what, got, count + 1)
+    else:
         assert sessions(tgen) == count, "%s: a new session" % what
         assert stat(tgen.gears["r2"], R1, "notificationsRecv") == notes, (
             "%s: a NOTIFICATION" % what
