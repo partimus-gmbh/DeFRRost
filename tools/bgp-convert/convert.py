@@ -180,11 +180,11 @@ def report(results, args):
         "Suites converted completely (files and bgpd start): %d. Refused: %d."
         % (len(ok), len(with_bgp) - len(ok)),
         "Config files with BGP: %d, in converted suites: %d." % (files, files_ok),
-        "Of the converted suites, %d have test programs with strings that look like"
-        " BGP configuration (run-time sites, not converted), %d have none."
+        "Of the converted suites, %d have run-time BGP configuration, converted"
+        " to edits, %d have none."
         % (
-            sum(1 for s in ok if s.runtime_lines),
-            sum(1 for s in ok if not s.runtime_lines),
+            sum(1 for s in ok if _edits(s)),
+            sum(1 for s in ok if not _edits(s)),
         ),
         "",
         "## Refusal reasons (lines, suites, suites refused for this reason alone)",
@@ -216,6 +216,10 @@ def report(results, args):
     return "\n".join(lines) + "\n"
 
 
+def _edits(sres):
+    return any(site[3] == "converted" for site in sres.sites)
+
+
 def _runtime_report(with_bgp):
     """The run-time part: the call forms found and what became of them."""
     forms = collections.defaultdict(collections.Counter)
@@ -225,7 +229,7 @@ def _runtime_report(with_bgp):
             forms[form][state] += 1
             form_suites[form].add(s.name)
     ok = [s for s in with_bgp if s.ok]
-    converted = [s for s in ok if any(x[3] == "converted" for x in s.sites)]
+    converted = [s for s in ok if _edits(s)]
     lines = [
         "",
         "## Run-time configuration",
