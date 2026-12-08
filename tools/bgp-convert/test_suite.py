@@ -990,3 +990,16 @@ def test_the_bgp_start_of_a_router_comes_from_the_folder_its_program_names(
 def test_bgp_in_a_file_that_names_no_router_refuses_a_converted_site(tmp_path):
     sres = _folders(tmp_path, {"r1_frr.conf": INTEGRATED}, '"r1_frr.conf"')
     assert [r[3] for r in sres.refusals] == [runtime.REASON_START_UNKNOWN]
+
+
+def test_the_rd_written_on_an_import_source_is_a_note_of_the_suite(tmp_path):
+    text = INTEGRATED + (
+        "router bgp 1 vrf a\n address-family ipv4 unicast\n  import vrf b\n"
+        " exit-address-family\nexit\nrouter bgp 1 vrf b\nexit\n"
+    )
+    sres = _suite(tmp_path, {"r1/frr.conf": text}, "    pass\n")
+    assert sres.ok, sres.refusals
+    assert sres.notes == [
+        "r1/frr.conf: RD 1:1 written on l3vpn b (ipv4-unicast), which another"
+        " instance imports"
+    ]
