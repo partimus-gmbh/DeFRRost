@@ -48,6 +48,7 @@ extern struct zebra_privs_t bgpd_privs;
 static void bmp_close(struct bmp *bmp);
 static struct bmp_bgp *bmp_bgp_find(struct bgp *bgp);
 static void bmp_targets_put(struct bmp_targets *bt);
+static void bmp_sync_requests_prune(struct bmp_targets *bt, afi_t afi, safi_t safi);
 static struct bmp_bgp_peer *bmp_bgp_peer_find(struct peer *peer);
 static struct bmp_bgp_peer *bmp_bgp_peer_get(struct peer *peer);
 static bool bmp_bgp_peer_addr_in_use(struct peer *peer);
@@ -246,8 +247,16 @@ static struct bmp *bmp_new(struct bmp_targets *bt, int bmp_sock)
 
 static void bmp_free(struct bmp *bmp)
 {
-	bmp_session_del(&bmp->targets->sessions, bmp);
+	struct bmp_targets *bt = bmp->targets;
+	afi_t afi;
+	safi_t safi;
+
+	bmp_session_del(&bt->sessions, bmp);
 	XFREE(MTYPE_BMP_CONN, bmp);
+
+	/* the walks it had still to make are not made */
+	FOREACH_AFI_SAFI (afi, safi)
+		bmp_sync_requests_prune(bt, afi, safi);
 }
 
 #define BMP_PEER_TYPE_GLOBAL_INSTANCE 0
@@ -1592,6 +1601,7 @@ static void bmp_update_syncro(struct bmp *bmp, afi_t afi, safi_t safi, struct bg
 
 	if (!bmp->targets->afimon[afi][safi]) {
 		bmp->afistate[afi][safi] = BMP_AFI_INACTIVE;
+		bmp_sync_requests_prune(bmp->targets, afi, safi);
 		return;
 	}
 
@@ -1608,58 +1618,81 @@ static void bmp_update_syncro(struct bmp *bmp, afi_t afi, safi_t safi, struct bg
 }
 
 /*
- * True if any session on this target other than `self` still needs to
- * synchronize this afi/safi (its table walk has not completed yet).
- *
- * The `bgp_request_sync` flags below are per-target (shared by every BMP
- * session of the target), but the sync progress (afistate) is per-session.
- * Clearing the shared flag as soon as the *first* (fastest) session finishes
- * an afi/safi would make bmp_get_next_bgp() return NULL for any slower session
- * that only reaches that afi/safi afterwards, silently abandoning the rest of
- * its table walk (e.g. the whole IPv6 dump once IPv4 is done). So the flags
- * must only be cleared once every session is done with the afi/safi.
+ * Whether the session's walk of afi/safi still has to reach the instance of
+ * bib, or the target's own instance where bib is NULL. A walk that waits to
+ * start walks every instance whose sync is asked for. A walk under way goes
+ * through the own instance first, then the imports in their order: it still
+ * reaches the instance it is in and the ones after it.
  */
-static bool bmp_targets_afi_needs_sync(const struct bmp_targets *bt,
-				       const struct bmp *self, afi_t afi,
-				       safi_t safi)
+static bool bmp_sync_reaches(const struct bmp *bmp, const struct bmp_imported_bgp *bib, afi_t afi,
+			     safi_t safi)
 {
-	const struct bmp *bmp;
+	struct bmp_targets *bt = bmp->targets;
+	struct bmp_imported_bgp *iter;
 
-	for (bmp = bmp_session_const_first(&bt->sessions); bmp;
-	     bmp = bmp_session_const_next(&bt->sessions, bmp)) {
-		if (bmp == self)
-			continue;
-		if (bmp->afistate[afi][safi] == BMP_AFI_NEEDSYNC ||
-		    bmp->afistate[afi][safi] == BMP_AFI_SYNC)
-			return true;
+	switch (bmp->afistate[afi][safi]) {
+	case BMP_AFI_NEEDSYNC:
+		return true;
+	case BMP_AFI_SYNC:
+		break;
+	default:
+		return false;
 	}
+
+	if (bmp->syncafi != afi || bmp->syncsafi != safi || !bmp->sync_bgp ||
+	    bmp->sync_bgp == bt->bgp)
+		return true;
+	if (!bib)
+		return false;
+
+	frr_each (bmp_imported_bgps, &bt->imported_bgps, iter) {
+		if (bmp_imported_bgp_instance(iter) == bmp->sync_bgp)
+			return true;
+		if (iter == bib)
+			return false;
+	}
+	return true;
+}
+
+static bool bmp_targets_sync_reaches(struct bmp_targets *bt, const struct bmp_imported_bgp *bib,
+				     afi_t afi, safi_t safi)
+{
+	struct bmp *bmp;
+
+	frr_each (bmp_session, &bt->sessions, bmp)
+		if (bmp_sync_reaches(bmp, bib, afi, safi))
+			return true;
 	return false;
 }
 
-static void bmp_update_syncro_set(struct bmp *bmp, afi_t afi, safi_t safi, struct bgp *bgp,
-				  enum bmp_afi_state state)
+/*
+ * The sync of an instance is asked for until every walk that has to send it
+ * is past it. The flags are shared by the target's sessions, and each
+ * session walks on its own: a flag that outlived the walks would make the
+ * next sync walk the instance again, and its live withdrawals would be
+ * dropped as sent by a walk that only sends the routes left. So this runs
+ * wherever a walk leaves an instance, ends, or goes away with its session.
+ */
+static void bmp_sync_requests_prune(struct bmp_targets *bt, afi_t afi, safi_t safi)
 {
 	struct bmp_imported_bgp *bib;
 
+	if (bt->bgp_request_sync[afi][safi] && !bmp_targets_sync_reaches(bt, NULL, afi, safi))
+		bt->bgp_request_sync[afi][safi] = false;
+
+	frr_each (bmp_imported_bgps, &bt->imported_bgps, bib)
+		if (bib->bgp_request_sync[afi][safi] &&
+		    !bmp_targets_sync_reaches(bt, bib, afi, safi))
+			bib->bgp_request_sync[afi][safi] = false;
+}
+
+static void bmp_update_syncro_set(struct bmp *bmp, afi_t afi, safi_t safi, enum bmp_afi_state state)
+{
 	bmp_syncpos_reset(bmp, afi);
 	bmp->afistate[afi][safi] = state;
 	bmp->syncafi = AFI_MAX;
 	bmp->syncsafi = SAFI_MAX;
-
-	/* keep the shared request-sync flags set while slower sessions still
-	 * need to walk this afi/safi (see comment above)
-	 */
-	if (bmp_targets_afi_needs_sync(bmp->targets, bmp, afi, safi))
-		return;
-
-	if (bgp == NULL || bmp->targets->bgp == bmp->sync_bgp)
-		bmp->targets->bgp_request_sync[afi][safi] = false;
-
-	frr_each (bmp_imported_bgps, &bmp->targets->imported_bgps, bib) {
-		if (bgp == NULL || bmp_imported_bgp_instance(bib) != bmp->sync_bgp)
-			continue;
-		bib->bgp_request_sync[afi][safi] = false;
-	}
+	bmp_sync_requests_prune(bmp->targets, afi, safi);
 }
 
 static void bmp_eor_afi_safi(struct bmp *bmp, afi_t afi, safi_t safi, uint8_t peer_type_flag)
@@ -1680,8 +1713,10 @@ static void bmp_eor_afi_safi(struct bmp *bmp, afi_t afi, safi_t safi, uint8_t pe
 	if (sync_bgp)
 		bmp_syncpos_reset(bmp, afi);
 	else
-		bmp_update_syncro_set(bmp, afi, safi, bmp->sync_bgp, BMP_AFI_LIVE);
+		bmp_update_syncro_set(bmp, afi, safi, BMP_AFI_LIVE);
 	bmp->sync_bgp = sync_bgp;
+	if (sync_bgp)
+		bmp_sync_requests_prune(bmp->targets, afi, safi);
 }
 
 static bool bmp_wrsync(struct bmp *bmp, struct pullwr *pullwr)
@@ -1702,7 +1737,7 @@ static bool bmp_wrsync(struct bmp *bmp, struct pullwr *pullwr)
 				 * is there: nothing to walk, its updates go out
 				 * as they come
 				 */
-				bmp_update_syncro_set(bmp, afi, safi, NULL, BMP_AFI_LIVE);
+				bmp_update_syncro_set(bmp, afi, safi, BMP_AFI_LIVE);
 				continue;
 			}
 
@@ -1727,7 +1762,7 @@ afibreak:
 
 	if (!bmp->targets->afimon[afi][safi]) {
 		/* shouldn't happen */
-		bmp_update_syncro_set(bmp, afi, safi, bmp->sync_bgp, BMP_AFI_INACTIVE);
+		bmp_update_syncro_set(bmp, afi, safi, BMP_AFI_INACTIVE);
 		bmp->sync_bgp = NULL;
 		return true;
 	}
@@ -1737,7 +1772,7 @@ afibreak:
 			/* nothing left to walk: live, and on to the next
 			 * afi/safi that waits
 			 */
-			bmp_update_syncro_set(bmp, afi, safi, NULL, BMP_AFI_LIVE);
+			bmp_update_syncro_set(bmp, afi, safi, BMP_AFI_LIVE);
 			return true;
 		}
 	}
@@ -2628,8 +2663,10 @@ static void bmp_sync_instance_leaves(struct bmp *bmp, struct bgp *bgp)
 	bmp_syncpos_reset(bmp, afi);
 	next = bmp_get_next_bgp(bmp->targets, bgp, afi, safi);
 	if (!next)
-		bmp_update_syncro_set(bmp, afi, safi, bgp, BMP_AFI_LIVE);
+		bmp_update_syncro_set(bmp, afi, safi, BMP_AFI_LIVE);
 	bmp->sync_bgp = next;
+	if (next)
+		bmp_sync_requests_prune(bmp->targets, afi, safi);
 	/* nothing was written: start the next instance or afi/safi now */
 	pullwr_bump(bmp->pullwr);
 }
