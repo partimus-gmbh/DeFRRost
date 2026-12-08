@@ -13,6 +13,9 @@ class TestZebraClientSession(frrtest.TestMultiOut):
 CASES = [
     "another protocol's graceful restart keeps bgpd's remote MACs",
     "bgpd's own graceful restart sweeps its remote MACs it did not refresh",
+    "a restart handed over sweeps the remote MACs the old life left",
+    "a restart handed over keeps the remote MACs the new life sent",
+    "a second close under the inherited timer goes when the timer fires",
     "a lookup of a protocol and instance finds the newest session",
     "the synchronous session takes no graceful restart state",
     "the next asynchronous session takes the graceful restart state as its client",
