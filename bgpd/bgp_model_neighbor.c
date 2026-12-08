@@ -2591,9 +2591,14 @@ static bool neighbor_entry_address(struct bgp *bgp, const struct lyd_node *entry
  */
 static void dynamics_depart(struct bgp *bgp, const struct lyd_node *inst)
 {
-	struct listnode *node, *nnode;
+	struct {
+		struct peer *peer;
+		const char *why;
+	} *going = NULL;
+	size_t going_count = 0, i;
 	const struct lyd_node *entry;
 	struct neighbor_want want;
+	struct listnode *node;
 	union sockunion su;
 	struct peer *peer;
 	const char *why;
@@ -2605,13 +2610,27 @@ static void dynamics_depart(struct bgp *bgp, const struct lyd_node *inst)
 		if (peer && dynamic_live(peer))
 			dynamic_remove(peer, "a configured neighbor takes its address");
 	}
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+	/*
+	 * all decided before any goes: a removal also deletes the reconnect
+	 * beside its neighbor, which can be the next peer of the list
+	 */
+	if (listcount(bgp->peer))
+		going = XCALLOC(MTYPE_BGP_MODEL_NEIGHBOR, listcount(bgp->peer) * sizeof(*going));
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
 		if (!dynamic_live(peer))
 			continue;
 		why = dynamic_want_of(inst, peer, &want);
-		if (why)
-			dynamic_remove(peer, why);
+		if (why) {
+			going[going_count].peer = peer_lock(peer);
+			going[going_count++].why = why;
+		}
 	}
+	for (i = 0; i < going_count; i++) {
+		if (dynamic_live(going[i].peer))
+			dynamic_remove(going[i].peer, going[i].why);
+		peer_unlock(going[i].peer);
+	}
+	XFREE(MTYPE_BGP_MODEL_NEIGHBOR, going);
 }
 
 struct peer *bgp_model_dynamic_neighbor_make(struct bgp *bgp, const char *group,
