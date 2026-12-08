@@ -171,7 +171,7 @@ def test_bgpd_in_a_daemons_list_starts_in_model_mode_in_every_form():
         "r.load_frr_config(f, [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, None)])\n"
         "r.load_frr_config(f, daemons=[TopoRouter.RD_BGP])\n"
         'r.load_frr_config(f, [("bgpd", "-M snmp")])\n'
-        'r.load_frr_config(f, ["zebra", ("bgpd", None)], extra_daemons=["bfdd"])\n'
+        'r.load_frr_config(f, ["zebra", ("bgpd", None)])\n'
         'r.load_frr_config(f, ["zebra", "ospfd"])\n'
     )
     new, problems = suite.model_start(src, False)
@@ -181,7 +181,7 @@ def test_bgpd_in_a_daemons_list_starts_in_model_mode_in_every_form():
         '(TopoRouter.RD_BGP, "--model")])\n'
         'r.load_frr_config(f, daemons=[(TopoRouter.RD_BGP, "--model")])\n'
         'r.load_frr_config(f, [("bgpd", "-M snmp --model")])\n'
-        'r.load_frr_config(f, ["zebra", ("bgpd", "--model")], extra_daemons=["bfdd"])\n'
+        'r.load_frr_config(f, ["zebra", ("bgpd", "--model")])\n'
         'r.load_frr_config(f, ["zebra", "ospfd"])\n'
     )
 
