@@ -97,6 +97,9 @@ def services(
     domain_evpn=None,
     default_evpn=None,
     ipvrf_evpn=None,
+    default_leak=None,
+    red_bgp=None,
+    default_last=False,
 ):
     """The domain dc, l3vpn default with the bridge domains of default_vnis,
     its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis, each
@@ -104,7 +107,9 @@ def services(
     RED_L3VNI where red_ipvrf. With unicast the session to r2 carries IPv4
     unicast as well. Where given: node_evpn is the node's evpn container,
     domain_evpn dc's, default_evpn l3vpn default's, ipvrf_evpn more leaves
-    of the evpn of its IP-VRF."""
+    of the evpn of its IP-VRF, default_leak the vpn-leaking of its IPv4
+    unicast, red_bgp RED's BGP. default_last puts l3vpn default after RED
+    in the list."""
     default = {"name": "default"}
     if default_vnis:
         default["vpls"] = [vpls(vni) for vni in default_vnis]
@@ -118,6 +123,13 @@ def services(
                 "address-family": {"ipv4-unicast": {"admin-state": "enable"}},
             }
         ]
+    if bgp and default_leak:
+        default["frr-bgp:bgp"]["address-family"] = {
+            "ipv4-unicast": {
+                "network": [{"prefix": R1_NET}],
+                "vpn-leaking": default_leak,
+            }
+        }
     if default_evpn:
         default["evpn"] = default_evpn
     if ipvrf:
@@ -129,13 +141,15 @@ def services(
         red["vpls"] = [vpls(vni, red_rd) for vni in red_vnis]
     if red_ipvrf:
         red["domain"] = [{"name": "dc", "evpn": {"l3vni": RED_L3VNI}}]
+    if red_bgp:
+        red["frr-bgp:bgp"] = red_bgp
     domain = {"name": "dc", "transport": {"vxlan": {}}}
     if domain_evpn:
         domain["evpn"] = domain_evpn
     tree = {
         MODULE: {
             "domain": [domain],
-            "l3vpn": [default, red],
+            "l3vpn": [red, default] if default_last else [default, red],
         }
     }
     if node_evpn:
@@ -1383,6 +1397,90 @@ def test_advertise_primary_ip_of_default(tgen):
     finally:
         put(r1, services())
         anycast_vtep(tgen, False)
+    default_vrf_whole(tgen)
+
+
+#
+# the order of the l3vpn list
+#
+
+# the RD of the default instance's IPv4 routes that RED imports
+LEAK_RD = {"as2": {"administrator": 65000, "assigned-number": 9}}
+
+
+def instances_at_r1(r1, want):
+    "A check: bgpd runs exactly the instances want (names)."
+
+    def check():
+        bgp = show(r1, "show bgp vrfs json")
+        if "vrfs" not in bgp:
+            return "bgpd answers no instance list: %s" % bgp
+        got = sorted(bgp["vrfs"])
+        return None if got == sorted(want) else "instances %s, not %s" % (got, want)
+
+    return check
+
+
+def red_imports_default(r1):
+    """A check: RED's BGP instance (AS 65000) has R1_NET of the default
+    instance, valid and selected, and bgpd gave zebra the route for RED's
+    table. Whether zebra can install it is not this check's matter: the
+    next hop of a network of the default VRF is its own."""
+
+    def check():
+        bgp = show(r1, "show bgp vrf RED ipv4 unicast json")
+        rib = show(r1, "show ip route vrf RED json")
+        if "routes" not in bgp:
+            return "RED answers no BGP table: %s" % bgp
+        if bgp.get("localAS") != 65000:
+            return "RED's AS: %s" % bgp.get("localAS")
+        best = [
+            p
+            for p in bgp["routes"].get(R1_NET, [])
+            if p.get("valid") and p.get("bestpath")
+        ]
+        routes = [r for r in rib.get(R1_NET, []) if r.get("protocol") == "bgp"]
+        if best and routes:
+            return None
+        return "RED %s: BGP %s, zebra %s" % (
+            R1_NET,
+            bgp["routes"].get(R1_NET),
+            rib.get(R1_NET),
+        )
+
+    return check
+
+
+def test_default_last_in_the_l3vpn_list(tgen):
+    """bgpd without any instance; one commit gives l3vpn default and RED
+    their BGP, with default after RED in the list (RED's key also sorts
+    before it) and RED importing default's IPv4 routes: the default
+    instance is made first, RED has R1_NET. The same after a restart of
+    bgpd, which takes the tree as mgmtd holds it."""
+    r1 = tgen.gears["r1"]
+    tree = services(
+        default_leak={"export-route-distinguisher": LEAK_RD},
+        red_bgp={
+            "address-family": {
+                "ipv4-unicast": {
+                    "vpn-leaking": {"import-from-instance": [{"instance": "default"}]}
+                }
+            }
+        },
+        default_last=True,
+    )
+    try:
+        put(r1, services(bgp=False, ipvrf=False))
+        expect(instances_at_r1(r1, []), "an instance stays")
+        put(r1, tree)
+        expect(instances_at_r1(r1, ["default", "RED"]), "the instances")
+        expect(red_imports_default(r1), "RED's import of default in one commit")
+        restart_bgpd(tgen)
+        expect(instances_at_r1(r1, ["default", "RED"]), "the instances at a start")
+        expect(red_imports_default(r1), "RED's import of default at a start")
+    finally:
+        put(r1, services())
+    expect(instances_at_r1(r1, ["default"]), "RED's instance stays")
     default_vrf_whole(tgen)
 
 
