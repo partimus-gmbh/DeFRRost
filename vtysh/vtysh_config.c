@@ -867,11 +867,13 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 			saved_ret = ret;
 	}
 
-	vtysh_execute_no_pager("end");
-
 	/*
 	 * The text part is committed now. The YANG section is a commit of its
-	 * own, so a section mgmtd refuses leaves the text part in place.
+	 * own, so a section mgmtd refuses leaves the text part in place. It
+	 * goes before "end", under the lock the file took: released between
+	 * the two parts, running could be taken by another writer, such as the
+	 * initial configuration of a backend that registered meanwhile, and the
+	 * section would be refused.
 	 */
 	if (section) {
 		ret = CMD_SUCCESS;
@@ -883,6 +885,8 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 		if (ret != CMD_SUCCESS)
 			saved_ret = ret;
 	}
+
+	vtysh_execute_no_pager("end");
 	vtysh_execute_no_pager("disable");
 
 	vty_close(lvty);

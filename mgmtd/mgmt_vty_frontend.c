@@ -456,6 +456,9 @@ void vty_mgmt_unlock_running(struct vty *vty, enum cli_engine engine)
 
 void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine)
 {
+	/* the configuration mode releases its own when the vty leaves it */
+	if (engine == CLI_ENGINE_LEGACY && vty->mgmt_config_locked)
+		return;
 	vty_mgmt_unlock_running(vty, engine);
 	if (vty->mgmt_locked_candidate_ds[engine])
 		vty_mgmt_unlock_inline(vty, MGMTD_DS_CANDIDATE, engine);
@@ -513,9 +516,17 @@ static void vty_mgmt_handle_commit_config_reply(struct mgmt_fe_client *client, u
 			vty_out(vty, "%% Configuration applied with notes:\n%s\n", errmsg_if_any);
 	}
 
-	/* we locked these when we sent the commit, unlock now */
-	if (unlock && engine < CLI_ENGINE_COUNT)
+	/*
+	 * We locked these when we sent the commit, unlock now. A refused commit
+	 * of a file load gives the locks of its configuration mode back too:
+	 * nothing of the file follows under them that could still be applied
+	 * as one, and another session must not wait for this one to leave.
+	 */
+	if (unlock && engine < CLI_ENGINE_COUNT) {
+		if (!success && engine == CLI_ENGINE_LEGACY)
+			vty->mgmt_config_locked = false;
 		vty_mgmt_unlock_for_change(vty, engine);
+	}
 	mgmt_mdcli_commit_reply(vty);
 
 	vty_mgmt_resume_response(vty, success ? CMD_SUCCESS : CMD_WARNING_CONFIG_FAILED);
@@ -699,9 +710,13 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 
 	/*
 	 * As datastores are locked explicitly, we don't need implicit commits
-	 * and should allow pending changes.
+	 * and should allow pending changes. The locks stay until the vty leaves
+	 * the configuration mode, past the commit of the file's text: the YANG
+	 * section of the file commits under them too, and nothing can take
+	 * running between the two.
 	 */
 	vty->pending_allowed = true;
+	vty->mgmt_config_locked = true;
 
 	return CMD_SUCCESS;
 }
@@ -719,6 +734,7 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 		mgmt_fe_commit_put_back(MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, CLI_ENGINE_LEGACY);
 		vty->mgmt_num_pending_setcfg = 0;
 	}
+	vty->mgmt_config_locked = false;
 	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
 }
 

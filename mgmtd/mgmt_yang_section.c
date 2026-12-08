@@ -20,7 +20,11 @@
  * - the integrated configuration: vtysh -b and -f read the file, send the
  *   section in base64 chunks (XFRR_yang_section_data) and ask mgmtd to load
  *   it (XFRR_yang_section_load). mgmtd may not be able to read the file
- *   itself, as it runs as the frr user.
+ *   itself, as it runs as the frr user. vtysh does that before it leaves
+ *   the configuration mode, while the file holds the legacy CLI's locks
+ *   ("configure terminal file-lock"): the initial configuration of a
+ *   backend needs the locks of every engine, so it cannot take running
+ *   between the text part and the section.
  * - mgmtd's own file in the per-daemon configuration, read at startup.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -295,4 +299,7 @@ void mgmt_yang_section_init(void)
 
 	install_element(ENABLE_NODE, &yang_section_data_cmd);
 	install_element(ENABLE_NODE, &yang_section_load_cmd);
+	/* a file load sends its section before "end", under the file's lock */
+	install_element(CONFIG_NODE, &yang_section_data_cmd);
+	install_element(CONFIG_NODE, &yang_section_load_cmd);
 }
