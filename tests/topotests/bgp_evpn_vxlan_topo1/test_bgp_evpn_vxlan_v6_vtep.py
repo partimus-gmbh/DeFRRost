@@ -14,8 +14,8 @@ test_bgp_evpn_vxlan_v6_vtep.py: Test VXLAN EVPN MAC a route signalling
 over BGP with V6 VTEPs.
 
 PE1 and PE2 run bgpd --model: their configuration is frr_v6_vtep.conf,
-BGP and EVPN its YANG section. VNI 101 is the bridge domain bd101 of the
-tenant vrf-101.
+BGP and EVPN its YANG section. VNI 101 is the bridge domain bd101 of
+l3vpn default.
 """
 
 import os
@@ -106,15 +106,7 @@ def setup_module(mod):
     p1 = tgen.gears["P1"]
 
     # set up PE bridges with the EVPN member interfaces facing the CE hosts
-    # A model bgpd publishes a bridge domain only while its SVI is in the
-    # tenant's VRF, a VLAN-unaware bridge that is up is its own SVI, and a
-    # tenant is never the default VRF: br101 is in vrf-101, the VRF of the
-    # tenant of bd101. So VNI 101's tenant VRF is vrf-101 (evpn.vni*.json),
-    # not the default one.
     pe1.run("ip link add name br101 type bridge stp_state 0")
-    pe1.run("ip link add vrf-101 type vrf table 101")
-    shutdown_bringup_interface_in_kernel(pe1.tgen, pe1.name, "vrf-101", True)
-    pe1.run("ip link set dev br101 master vrf-101")
     create_address_on_interface(pe1.tgen, pe1.name, "br101", "10.10.1.1/24")
     shutdown_bringup_interface_in_kernel(pe1.tgen, pe1.name, "br101", True)
     pe1.run(
@@ -125,9 +117,6 @@ def setup_module(mod):
     pe1.run("ip link set dev PE1-eth0 master br101")
 
     pe2.run("ip link add name br101 type bridge stp_state 0")
-    pe2.run("ip link add vrf-101 type vrf table 101")
-    shutdown_bringup_interface_in_kernel(pe2.tgen, pe2.name, "vrf-101", True)
-    pe2.run("ip link set dev br101 master vrf-101")
     create_address_on_interface(pe2.tgen, pe2.name, "br101", "10.10.1.3/24")
     shutdown_bringup_interface_in_kernel(pe2.tgen, pe2.name, "br101", True)
     pe2.run(
