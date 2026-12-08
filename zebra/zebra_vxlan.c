@@ -2900,7 +2900,8 @@ static void zevpn_add_to_l3vni_list(struct hash_bucket *bucket, void *ctxt)
  * the above transition.
  * L3VNI add/delete is handled by the calling functions.
  * On the way to L2 the one device of the VNI binds the L2VNI
- * (zebra_vxlan_vni_device()), none while several carry it.
+ * (zebra_vxlan_vni_device()), none while several carry it or the one
+ * is linked in another namespace.
  */
 static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni, int add)
 {
@@ -2990,6 +2991,13 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni, 
 		 * dropped after it would clear it.
 		 */
 		zebra_vxlan_if_vni_deref(ifp->info, vni);
+		/* a sole device linked in another namespace binds nothing */
+		if (zebra_vxlan_vni_device(vni, NULL) != ifp) {
+			if (IS_ZEBRA_DEBUG_VXLAN)
+				zlog_debug("Adding L2-VNI %u - %s may not bind it, not bound", vni,
+					   ifp->name);
+			return 0;
+		}
 		if (zebra_evpn_on() && !zebra_evpn_vni_admitted(vni))
 			return 0;
 
