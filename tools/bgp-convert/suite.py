@@ -172,9 +172,9 @@ def convert_suite(suite_dir):
 def _router_policy(sres, rel, fres, classic_texts):
     """The policy of the router of the per-daemon bgpd.conf rel, read from
     all its daemon files: (the document of its section, the new text of
-    the files of the daemons that take policy from mgmtd)."""
+    the daemon files that held policy text)."""
     folder = os.path.dirname(rel)
-    reads, held, texts = [], [], {}
+    reads, texts = [], {}
     for other in sorted(classic_texts):
         name = os.path.basename(other)
         if os.path.dirname(other) != folder or not re.fullmatch(
@@ -183,18 +183,14 @@ def _router_policy(sres, rel, fres, classic_texts):
             continue
         read = fres.policy if other == rel else policy.read(classic_texts[other], other)
         reads.append(read)
-        if name[: -len(".conf")] not in policy.FROM_MGMTD:
-            continue
-        held.append(read)
         if other != rel:
             for lineno, text, reason in read.refusals:
                 sres.refuse(other, lineno, text, reason)
             if read.lines:
                 texts[other] = policy.without_lines(classic_texts[other], read.lines)
-    _, differ = policy.collect(reads)
+    objects, differ = policy.collect(reads)
     for refusal in differ:
         sres.refuse(*refusal)
-    objects, _ = policy.collect(held)
     lines = {}
     for lineno, text, name in fres.result.map_refs:
         lines.setdefault(name, (lineno, text))
