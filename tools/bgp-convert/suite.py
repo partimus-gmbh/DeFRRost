@@ -131,6 +131,12 @@ def convert_suite(suite_dir):
             sres.refuse(rel, lineno, "", reason)
         new = _runtime(sres, rel, new, starts, start_problems)
         _config_loads(sres, suite_dir, rel, src)
+        try:
+            checks = sites.running_config_checks(src)
+        except SyntaxError:
+            checks = []
+        for lineno, text in checks:
+            sres.refuse(rel, lineno, text.strip(), RUNNING_CONFIG_REASON)
         if new != src:
             sres.outputs[rel] = new
     if not any(p.endswith(".py") for p in sres.outputs) and not any(
@@ -163,6 +169,10 @@ def _runtime(sres, rel, src, starts, start_problems):
     return pres.src
 
 
+RUNNING_CONFIG_REASON = (
+    "the test looks for BGP text in the running configuration, "
+    "which a model bgpd does not write"
+)
 LOAD_UNKNOWN = (
     "a config file loaded by vtysh at run time, the file not known from the source"
 )

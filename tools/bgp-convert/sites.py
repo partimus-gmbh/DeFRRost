@@ -159,6 +159,7 @@ class _Finder(ast.NodeVisitor):
         self.functions = {}
         self.exec_spans = []
         self.loads = []  # (lineno, file names its statement shows)
+        self.strings = []  # (string node, whether a message shows it)
 
     # ------------------------------------------------------------ helpers
 
@@ -267,7 +268,9 @@ class _Finder(ast.NodeVisitor):
             )
             if BGP_TEXT.search(text) and not self._in_message():
                 self.bgp_strings.append(node)
-            if VTYSH_LOAD.search(node.value) and not self._in_log():
+            in_log = self._in_log()
+            self.strings.append((node, in_log))
+            if VTYSH_LOAD.search(node.value) and not in_log:
                 self._load(node)
 
     def _in_log(self):
@@ -482,6 +485,72 @@ def config_loads(src):
     finder = _Finder(src)
     finder.visit(ast.parse(src))
     return finder.loads
+
+
+# A command that prints the running configuration.
+RUNNING_CONFIG = re.compile(r"\b(show run(ning-config)?|write term(inal)?)\b")
+
+# A line of BGP configuration as the running configuration writes it.
+CONFIG_BGP = re.compile(
+    r"^\s*(no\s+)?(router bgp\b|neighbor \S+ \S|address-family \S|bgp [a-z]|"
+    r"redistribute \S|network \S|timers bgp |aggregate-address |maximum-paths |"
+    r"(rd|rt|label|import|export|nexthop) vpn\b|import vrf )",
+    re.M,
+)
+
+RE_CALLS = {"search", "match", "fullmatch", "findall", "finditer"}
+
+
+def running_config_checks(src):
+    """Where a test program that reads the running configuration looks
+    for BGP configuration text: [(lineno, text)] of the comparisons (in,
+    not in, ==, !=) and regular expressions whose text, a constant or a
+    name bound to one, shows a BGP line. A model bgpd writes none."""
+    tree = ast.parse(src)
+    finder = _Finder(src)
+    finder.visit(tree)
+    reads = False
+    named = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and isinstance(node.value.value, str):
+                    named[target.id] = node.value.value
+    for node, in_log in finder.strings:
+        if not in_log and RUNNING_CONFIG.search(node.value):
+            reads = True
+    if not reads:
+        return []
+
+    def text_of(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name):
+            return named.get(node.id)
+        return None
+
+    checks = []
+    for node in ast.walk(tree):
+        operands = []
+        if isinstance(node, ast.Compare) and all(
+            isinstance(op, (ast.In, ast.NotIn, ast.Eq, ast.NotEq)) for op in node.ops
+        ):
+            operands = [node.left] + node.comparators
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in RE_CALLS
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "re"
+            and node.args
+        ):
+            operands = node.args[:1]
+        for operand in operands:
+            text = text_of(operand)
+            if text is not None and CONFIG_BGP.search(text):
+                checks.append((node.lineno, text))
+                break
+    return checks
 
 
 def _loose_reason(finder, tree, target):
