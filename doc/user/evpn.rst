@@ -586,13 +586,42 @@ inbound route-map, and a commit with the ``export-route-map`` of a family in
   nodes advertise.
 * Where advertising is enabled for a family, the best path of every prefix in
   the default instance's table of that family goes out as an IP prefix route,
-  the underlay prefixes the instance holds among them. Not exported are the
-  routes the default VRF imported from EVPN and the routes an aggregate
+  the underlay prefixes the instance holds among them. With ``gateway-ip``
+  enabled for the family, every path of a prefix goes out, each as an IP
+  prefix route of its own (AddPath), not only the best one. Not exported are
+  the routes the default VRF imported from EVPN and the routes an aggregate
   suppresses. What goes out is therefore what the table holds: the routes of
-  the instance's ``network`` statements and of its redistribution, each with
-  its route-map, and the routes its neighbors of that family send. Keep the
+  the instance's ``network`` statements and of its redistribution, and the
+  routes its neighbors of that family send. In model mode neither a
+  ``network`` statement nor a redistribution takes a route-map yet. Keep the
   underlay prefixes out of these, or leave the family's IP prefix routes
   disabled.
+
+Two limits apply to IP prefix routes imported into a unicast table, the
+default VRF's or a tenant's:
+
+* After a graceful restart of bgpd, IP prefix routes imported from EVPN into
+  a unicast table can be missing from forwarding for a moment. bgpd can
+  declare the unicast table complete to zebra before the EVPN family has
+  ended its wait for the End-of-RIB of its neighbors: when a neighbor does
+  not carry the unicast family, when a tenant's session comes up while the
+  EVPN family still waits, when a tenant has no neighbors, and when
+  ``advertise-after-fib-install`` holds the selection over the tier timers.
+  zebra then removes the routes it kept over the restart, and installs them
+  again once the EVPN family has selected them.
+* An IP prefix route with a gateway IP has its own entry in the next hop
+  cache, apart from an ordinary next hop of the same address: whether the
+  gateway is resolved (it needs a MAC/IP route) does not change the validity
+  of a path that has that address as its ordinary next hop, nor the other
+  way round. Not covered are four cases. zebra tracks one registration per
+  address, so a single-hop eBGP path that needs its next hop connected and a
+  gateway of the same address share whether resolution through other routes
+  is allowed. An IP prefix route that is changed in place from a gateway IP
+  to forwarding to its VTEP directly stays invalid until it is withdrawn and
+  sent again. An IPv4 gateway IP on a route received over an IPv6 VTEP is
+  tracked as the VTEP's address. A gateway entry with a color does not see
+  a MAC/IP route that arrives or goes, and can lose its registration with
+  zebra when an imported ``network`` of the same address is removed.
 
 The BGP of ``l3vpn default`` and its IP-VRF end together: one commit that
 removes both is taken, and bgpd withdraws the IP-VRF before the default
