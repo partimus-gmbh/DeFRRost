@@ -428,6 +428,21 @@ def test_access_class_follows_list(tgen):
     assert wait_vty(r1, 2604, True) is None
 
 
+def test_access_class_absent_refuses(tgen):
+    """access-class names a list mgmtd does not hold: ospfd's TCP vty
+    refuses every connection. Once the list is made, the next connection
+    follows it."""
+    r1 = tgen.gears["r1"]
+    config(r1, "configure terminal\nline vty\n access-class VTYX\n")
+    assert wait_vty(r1, 2604, False) is None
+    config(r1, "configure terminal\naccess-list VTYX seq 5 permit 127.0.0.1/32\n")
+    assert wait_vty(r1, 2604, True) is None
+    config(r1, "configure terminal\nno access-list VTYX\n")
+    assert wait_vty(r1, 2604, False) is None
+    config(r1, "configure terminal\nline vty\n access-class VTY\n")
+    assert wait_vty(r1, 2604, True) is None
+
+
 def test_ospfd_alone_while_others_run(tgen):
     """ospfd started alone while mgmtd holds the policy, with the load of
     frr.conf the start runs: r2 gets the live set from the new process."""
