@@ -58,8 +58,18 @@ static int yang_section_write(struct vty *vty)
 		vty_out(vty, "%% %s cannot be written, it cannot be copied\n", SECTION);
 		return 0;
 	}
-	if (root)
-		lyd_print_mem(&json, root, LYD_JSON, LYD_PRINT_SIBLINGS | LYD_PRINT_WD_EXPLICIT);
+	/*
+	 * Printing a valid tree to memory fails only when memory does: a
+	 * configuration written without its section would lose the
+	 * model-driven configuration at the next start, so mgmtd stops as on
+	 * any other allocation failure.
+	 */
+	if (root) {
+		LY_ERR err = lyd_print_mem(&json, root, LYD_JSON,
+					   LYD_PRINT_SIBLINGS | LYD_PRINT_WD_EXPLICIT);
+
+		assert(!err);
+	}
 	lyd_free_all(root);
 
 	len = json ? strlen(json) : 0;
