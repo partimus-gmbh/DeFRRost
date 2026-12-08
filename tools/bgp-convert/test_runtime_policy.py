@@ -464,3 +464,48 @@ def test_the_names_of_model_data_are_the_names_the_reader_records():
     doc = policy.modules({("route-map", "M"): obj})
     (back,) = policy.objects_of_modules(doc).values()
     assert sorted(back.refs, key=str) == sorted(obj.refs, key=str)
+
+
+# ------------------------------------------- lib.mgmt_edit.config()
+
+CONFIG_HEAD = HEAD.replace(
+    "from lib.topogen import get_topogen\n",
+    "from lib.topogen import get_topogen\nfrom lib.mgmt_edit import config\n",
+)
+PL_MERGE = '"merge", "/frr-filter:lib"'
+
+
+def test_policy_sent_through_mgmt_edit_config_is_an_edit():
+    src = CONFIG_HEAD + (
+        'PL_TEXT = """ip prefix-list PL seq 5 permit 10.0.0.0/8\n"""\n'
+        "\n\n"
+        "def test_a():\n"
+        '    r1 = get_topogen().gears["r1"]\n'
+        '    config(r1, "configure terminal\\nno ip prefix-list PL\\n")\n'
+        '    config(r1, "configure terminal\\n" + PL_TEXT)\n'
+        '    config(r1, "configure terminal\\nip prefix-list Q seq 5 permit any\\n'
+        'interface r1-eth0\\n")\n'
+    )
+    start = {"r1": "ip prefix-list PL seq 5 permit 10.0.0.0/8\n"}
+    starts = {"r1": policy.modules(policy.read(start["r1"], "").objects)}
+    pres = runtime.convert_program(src, {}, classic_bgp=True, policy_starts=starts)
+    assert not pres.refusals, pres.refusals
+    body = function(pres)
+    assert body.count("edit_ok(r1, ") == 3, body
+    assert "\"delete\", \"/frr-filter:lib/prefix-list[type='ipv4'][name='PL']\"" in body
+    assert body.count(PL_MERGE) == 2
+    assert 'config(r1, "configure terminal\\ninterface r1-eth0")' in body
+    assert [s[2] for s in pres.sites] == ["converted"] * 3
+
+
+def test_a_config_function_of_another_module_is_no_site():
+    src = HEAD + (
+        "def config(r, text):\n"
+        "    pass\n"
+        "\n\n"
+        "def test_a():\n"
+        '    r1 = get_topogen().gears["r1"]\n'
+        '    config(r1, "configure terminal\\nip prefix-list Q seq 5 permit any\\n")\n'
+    )
+    pres = runtime.convert_program(src, {}, classic_bgp=True, policy_starts={})
+    assert pres.sites == []
