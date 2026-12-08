@@ -651,11 +651,11 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es,
 }
 
 /*
- * This function is called when the VNI RD changes.
- * Delete all EAD/EVI local routes for this VNI from the global routing table:
- * the ones vpn published, none of another holder of the RD (an EAD per ES
- * route of a fragment, another VNI's EAD per EVI route).
- * These routes are scheduled for withdraw from peers.
+ * Delete all EAD/EVI local routes for this VNI from the global routing table,
+ * when the VNI RD changes and when the VNI's local routes go
+ * (delete_routes_for_vni()): the ones vpn published, none of another holder
+ * of the RD (an EAD per ES route of a fragment, another VNI's EAD per EVI
+ * route). These routes are scheduled for withdraw from peers.
  */
 int delete_global_ead_evi_routes(struct bgp *bgp, struct bgpevpn *vpn)
 {
