@@ -2546,14 +2546,15 @@ static bool dynamic_live(const struct peer *peer)
 /*
  * The removal of a dynamic neighbor while held: its decision is told at
  * once (the Cease "peer de-configured", bgp_session_unconfig()), then it
- * is deleted. Its remote reconnects to what the tree says now.
+ * is deleted with the connection that came in beside it (the reconnect of
+ * a graceful restart), which would otherwise come up without its range.
+ * Its remote reconnects to what the tree says now.
  */
 static void dynamic_remove(struct peer *peer, const char *why)
 {
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug("%s: dynamic neighbor removed: %s", peer->host, why);
-	(void)bgp_session_unconfig(peer);
-	peer_delete(peer);
+	(void)bgp_neighbor_delete_with_doppelganger(peer);
 }
 
 /*
