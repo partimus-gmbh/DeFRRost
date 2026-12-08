@@ -11,9 +11,11 @@ over the IPv6 link-local addresses.
 
 - made: r2 reaches r1 over a link-local address and receives extended next
   hop, which an interface neighbor announces where no layer writes it;
-- changed: a new remote-as resets the session once (Cease "other
-  configuration change" at r2); admin-state disable with a text shuts it
-  down with the text, enable brings it back;
+- changed: a new remote-as that still accepts r2's AS with the same kind
+  and the same OPEN of r1 keeps the session (external, 65002, auto, in
+  turn); one that does not (65003, internal) ends it with a NOTIFICATION,
+  and 65002 brings it back; admin-state disable with a text shuts it down
+  with the text, enable brings it back;
 - committed again with an unrelated change: r2's session stays;
 - removed: r2 receives Cease "peer de-configured" and stays down; made
   again: up again;
@@ -38,7 +40,6 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from interface_lib import (
     ADMIN_SHUTDOWN,
-    CONFIG_CHANGE,
     DECONFIGURED,
     back_up,
     start_two_links,
@@ -141,13 +142,58 @@ def test_made_the_session_runs_over_link_local(tgen):
     wait_for(established(r1, R1_IF), "r1 does not show the session")
 
 
-def test_a_new_remote_as_resets_once(tgen):
+def shown_remote_as(r1, text):
+    "A check: r1's state-text gives its interface neighbor remote-as text."
+
+    def check():
+        line = " neighbor %s interface remote-as %s" % (R1_IF, text)
+        if line in r1.vtysh_cmd("show bgp state-text").splitlines():
+            return None
+        return "r1's state-text has no line %r" % line
+
+    return check
+
+
+def left(r2, before):
+    """A check: r2's session to r1 of before (session()) ended with a
+    NOTIFICATION from r1."""
+
+    def check():
+        now = session(r2, R2_IF)
+        if now["notes"] <= before["notes"]:
+            return "r2: no NOTIFICATION from r1 since %s" % before
+        return None
+
+    return check
+
+
+@pytest.mark.parametrize("remote_as", ["65002", "external", "auto", "65002"])
+def test_a_new_remote_as_that_still_accepts_keeps_the_session(tgen, remote_as):
+    """r2 is in 65002: each of these accepts it, with the same kind and
+    the same AS in r1's OPEN. The mode is stored, no NOTIFICATION."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    wait_for(established(r2, R2_IF), "r2's session is down")
     before = session(r2, R2_IF)
+    value = int(remote_as) if remote_as.isdigit() else remote_as
+    commit(r1, entries(**{"remote-as": value}))
+    wait_for(shown_remote_as(r1, remote_as), "r1 did not store %s" % remote_as)
+    wait_for(
+        stays_up(r2, R2_IF, before), "remote-as %s touched the session" % remote_as
+    )
+
+
+@pytest.mark.parametrize("remote_as", [65003, "internal"])
+def test_a_new_remote_as_that_refuses_ends_the_session(tgen, remote_as):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    wait_for(established(r2, R2_IF), "r2's session is down")
+    before = session(r2, R2_IF)
+    commit(r1, entries(**{"remote-as": remote_as}))
+    wait_for(left(r2, before), "remote-as %s did not end the session" % remote_as)
     commit(r1, entries(**{"remote-as": 65002}))
-    wait_for(told(r2, R2_IF, before, CONFIG_CHANGE), "r2 was not told once")
     wait_for(back_up(r2, R2_IF, before), "the session is not back", count=90)
 
 
