@@ -1065,6 +1065,13 @@ static void bgp_graceful_deferral_timer_expire(struct event *event)
 			zlog_debug("%s: Triggering GR deferral completion from timer expiry for %s",
 				   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
 		bgp_process_gr_deferral_complete(bgp, afi, safi);
+		/*
+		 * The end of the EVPN wait releases the imports it deferred,
+		 * as the deferred path selection does when EVPN routes are
+		 * left to select
+		 */
+		if (afi == AFI_L2VPN && safi == SAFI_EVPN)
+			bgp_evpn_handle_deferred_bestpath_for_vrfs();
 		return;
 	}
 

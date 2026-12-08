@@ -5108,11 +5108,14 @@ static inline void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, s
 }
 
 /*
- * Trigger deferred bestpath calculation for IPv4 and IPv6
- * unicast tables in non-default VRFs by starting the route-select
- * timer.
+ * Trigger deferred bestpath calculation for IPv4 and IPv6 unicast tables
+ * by starting the route-select timer, once the wait of L2VPN EVPN is over.
+ * Every instance whose unicast table can hold an EVPN import is walked, the
+ * EVPN instance included: it is an IP-VRF of its own when the default VRF
+ * has an L3VNI, and an import deferred by the EVPN wait is selected by no
+ * other walk once its own family's wait is over.
  */
-static inline void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
+void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 {
 	struct listnode *node;
 	struct bgp *bgp_vrf;
@@ -5120,10 +5123,6 @@ static inline void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 	safi_t tmp_safi = SAFI_UNICAST;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
-		/* NO-OP for default/global VRF */
-		if (bgp_vrf == bgp_get_evpn())
-			continue;
-
 		for (tmp_afi = AFI_IP; tmp_afi <= AFI_IP6; tmp_afi++) {
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 				zlog_debug("%s: Evaluating deferred path selection for %s",
@@ -5167,13 +5166,17 @@ static inline void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 			 *
 			 * Sending UPDATE_PENDING here makes sense to tell zebra
 			 * that the non default VRF is a work in progress and is
-			 * yet to go through the deferred path selection.
+			 * yet to go through the deferred path selection. A table
+			 * whose route sync is complete already (its own family's
+			 * wait ended before EVPN's) only has its imports left.
 			 */
-			bgp_vrf->gr_route_sync_pending = true;
-			bgp_vrf->gr_info[tmp_afi][tmp_safi].af_enabled = true;
-			bgp_zebra_update(bgp_vrf, tmp_afi, tmp_safi,
-					 ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
-			bgp_vrf->gr_info[tmp_afi][tmp_safi].select_defer_over = true;
+			if (!bgp_vrf->gr_info[tmp_afi][tmp_safi].route_sync_tier2) {
+				bgp_vrf->gr_route_sync_pending = true;
+				bgp_vrf->gr_info[tmp_afi][tmp_safi].af_enabled = true;
+				bgp_zebra_update(bgp_vrf, tmp_afi, tmp_safi,
+						 ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+				bgp_vrf->gr_info[tmp_afi][tmp_safi].select_defer_over = true;
+			}
 
 			/*
 			 * The reason why we are starting the timer and
@@ -5255,7 +5258,7 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 
 		/*
 		 * Trigger deferred bestpath calculation for IPv4 and IPv6
-		 * unicast tables in non-default VRFs by starting the
+		 * unicast tables of the instances by starting the
 		 * route-select timer.
 		 *
 		 * This handles the case where a non-default VRF
