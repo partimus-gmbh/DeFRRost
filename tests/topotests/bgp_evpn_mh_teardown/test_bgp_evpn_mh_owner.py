@@ -20,6 +20,12 @@ EVPN instance and an instance of the VRF RED.
 - tor2 receives tor1's EAD-per-EVI routes of both segments again, and
   tor1's EAD-per-ES routes carry no route target 65000:77; tor1's running
   configuration has neither setting.
+- RED again, without EVPN: each multihoming setting given in its l2vpn
+  evpn node is refused, tor1's configuration has none of them and tor2
+  keeps the EAD-per-EVI routes of the default instance.
+- The default instance sets disable-ead-evi-tx and the route target, then
+  hands the role to RED: tor1's configuration has neither setting; the
+  role back to the default instance, tor2 has the defaults' routes again.
 """
 
 import os
@@ -302,6 +308,80 @@ def test_the_settings_end_with_reds_role():
     lines = running_lines(tor1)
     kept = [line for line in RED_LINES if line in lines]
     assert not kept, "tor1 keeps RED's settings: %s" % kept
+
+
+REFUSED = "This command is only supported under EVPN VRF"
+# each setting bgp_evpn_mh_config_reset() ends, in its form that differs
+# from the default
+MH_LINES = (
+    "disable-ead-evi-tx",
+    "disable-ead-evi-rx",
+    "no use-es-l3nhg",
+    "ead-es-frag evi-limit 5",
+    "ead-es-route-target export %s" % RED_RT,
+)
+
+
+def no_ead_evi():
+    "A check: tor2 holds no EAD per EVI route of tor1."
+    evi = tor1_ead_at_tor2(EAD_EVI_TAG)
+    if evi is None:
+        return "no EVPN table at tor2"
+    return "tor1's EAD-EVI routes at tor2: %s" % evi if evi else None
+
+
+def test_another_instance_cannot_write_the_settings():
+    """RED, an instance without the EVPN role, gives each setting: each is
+    refused, none is in tor1's configuration, tor2 keeps the routes of
+    the default instance."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    tor1 = tgen.gears["tor1"]
+    config(tor1, "router bgp 65000 vrf RED\naddress-family l2vpn evpn")
+    for line in MH_LINES:
+        out = tor1.vtysh_cmd(
+            "configure terminal\nrouter bgp 65000 vrf RED\naddress-family l2vpn evpn\n"
+            + line
+        )
+        assert REFUSED in out, "RED's '%s' is not refused: %s" % (line, out)
+    lines = running_lines(tor1)
+    written = [line for line in MH_LINES if line in lines]
+    assert not written, "tor1 has RED's settings: %s" % written
+    wait_for(defaults_in_use, "tor1's EAD routes at tor2 after RED's commands")
+
+
+def test_the_default_instances_settings_end_when_red_takes_the_role():
+    """The default instance sets disable-ead-evi-tx and the route target,
+    tor2 loses tor1's EAD per EVI routes. RED takes the role: the settings
+    end with the default instance's role. Back to the default instance,
+    tor2 has the routes of the defaults."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    tor1 = tgen.gears["tor1"]
+    config(tor1, "router bgp 65000\naddress-family l2vpn evpn\n" + "\n".join(RED_LINES))
+    lines = running_lines(tor1)
+    missing = [line for line in RED_LINES if line not in lines]
+    assert not missing, "the default instance's settings are not in place: %s" % missing
+    wait_for(no_ead_evi, "tor1's EAD-EVI routes stay at tor2 with disable-ead-evi-tx")
+
+    config(tor1, "router bgp 65000\naddress-family l2vpn evpn\nno advertise-all-vni")
+    config(
+        tor1, "router bgp 65000 vrf RED\naddress-family l2vpn evpn\nadvertise-all-vni"
+    )
+    lines = running_lines(tor1)
+    kept = [line for line in RED_LINES if line in lines]
+    assert not kept, "the settings outlive the default instance's role: %s" % kept
+
+    config(
+        tor1,
+        "router bgp 65000 vrf RED\naddress-family l2vpn evpn\nno advertise-all-vni",
+    )
+    config(tor1, "no router bgp 65000 vrf RED")
+    config(tor1, "router bgp 65000\naddress-family l2vpn evpn\nadvertise-all-vni")
+    wait_for(ead_es_of_both_segments, "tor1's EAD-ES routes at tor2", count=120)
+    wait_for(defaults_in_use, "tor1's EAD routes at tor2 after the handoff")
 
 
 if __name__ == "__main__":
