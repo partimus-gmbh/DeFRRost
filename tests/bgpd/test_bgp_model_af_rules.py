@@ -45,6 +45,7 @@ BUILT = [
     "unreachable-prefix-announcement/maximum-routes",
     "unreachable-prefix-announcement/drop",
     "prefer-global-next-hop",
+    "rib-route-map",
     "network",
     "network/label-index",
     "network/backdoor",

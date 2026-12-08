@@ -713,6 +713,7 @@ static const struct {
 	{ "unreachable-prefix-announcement/drop",
 	  "\"unreachable-prefix-announcement\":{\"drop\":true}" },
 	{ "prefer-global-next-hop", "\"prefer-global-next-hop\":true" },
+	{ "rib-route-map", "\"rib-route-map\":\"RM\"" },
 	{ "network", ENTRY4("network", ""), ENTRY6("network", ""), "network" },
 	{ "network/label-index", ENTRY4("network", ",\"label-index\":5"),
 	  ENTRY6("network", ",\"label-index\":5"), "network" },
