@@ -238,6 +238,16 @@ def test_bgpd_starts_in_model_mode_beside_extra_daemons():
     )
 
 
+def test_bgpd_already_in_model_mode_is_left_as_it_is():
+    src = (
+        'r.load_frr_config(f, extra_daemons=[("bgpd", "--model -M bmp")])\n'
+        'r.load_frr_config(f, [(TopoRouter.RD_BGP, "-M bmp --model")])\n'
+    )
+    new, problems = suite.model_start(src, False)
+    assert problems == []
+    assert new == src
+
+
 def test_extra_daemons_not_a_list_are_reported():
     new, problems = suite.model_start(
         "r.load_frr_config(f, extra_daemons=more)\n", False
