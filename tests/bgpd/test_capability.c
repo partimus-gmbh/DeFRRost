@@ -896,6 +896,11 @@ static void dyncap_safi_test(struct peer *peer, struct test_segment *t)
 		UNSET_FLAG(peer->af_cap[afi][safi], gr_flags | PEER_CAP_PATHS_LIMIT_AF_RCV);
 		peer->addpath_paths_limit[afi][safi].receive = 0;
 	}
+	/* the families the OPEN negotiated, each with its ADD-PATH */
+	for (size_t i = 0; i < array_size(checks); i++) {
+		peer->afc_nego[checks[i].afi][checks[i].safi] = 1;
+		SET_FLAG(peer->af_cap[checks[i].afi][checks[i].safi], PEER_CAP_ADDPATH_AF_RX_RCV);
+	}
 
 	stream_reset(peer->connection->curr);
 	stream_write(peer->connection->curr, t->data, t->len);
@@ -968,8 +973,13 @@ static void paths_limit_dup_test(struct peer *peer, struct test_segment *t, int 
 	if (type == OPT_PARAM) {
 		ret = bgp_open_option_parse(peer->connection, t->len, &capability);
 	} else {
-		/* Add-Path capability is received in OPEN */
+		/* Add-Path capability of both families is received in OPEN */
 		SET_FLAG(peer->cap, PEER_CAP_ADDPATH_RCV);
+		for (size_t i = 0; i < array_size(checks); i++) {
+			peer->afc_nego[checks[i].afi][checks[i].safi] = 1;
+			SET_FLAG(peer->af_cap[checks[i].afi][checks[i].safi],
+				 PEER_CAP_ADDPATH_AF_RX_RCV | PEER_CAP_ADDPATH_AF_TX_RCV);
+		}
 		ret = bgp_capability_receive(peer->connection, t->len);
 	}
 
@@ -1408,6 +1418,91 @@ static void mp_action_test(const char *name, const char *desc, uint8_t action, a
 	result_print(oldfailed);
 }
 
+static struct test_segment dyncap_af_msg = {
+	.name = "DynCap-af",
+	.desc = "Dynamic Capability Message, per-family capabilities of negotiated families only",
+	.data = {
+		CAPABILITY_ACTION_SET, CAPABILITY_CODE_RESTART, 0x0a,
+		0x00, 0x78, /* restart time 120 */
+		0x00, 0x01, 0x01, 0x80, /* IPv4/Uni, F-bit */
+		0x00, 0x01, 0x02, 0x80, /* IPv4/Multicast, F-bit */
+		CAPABILITY_ACTION_SET, CAPABILITY_CODE_PATHS_LIMIT, 0x0f,
+		0x00, 0x01, 0x01, 0x00, 0x05, /* IPv4/Uni, 5 */
+		0x00, 0x02, 0x01, 0x00, 0x07, /* IPv6/Uni, 7 */
+		0x00, 0x01, 0x02, 0x00, 0x09, /* IPv4/Multicast, 9 */
+		CAPABILITY_ACTION_SET, CAPABILITY_CODE_ORF, 0x07,
+		0x00, 0x01, 0x00, 0x01, 0x01, ORF_TYPE_PREFIX, ORF_MODE_BOTH, /* IPv4/Uni */
+		CAPABILITY_ACTION_SET, CAPABILITY_CODE_ORF, 0x07,
+		0x00, 0x01, 0x00, 0x02, 0x01, ORF_TYPE_PREFIX, ORF_MODE_BOTH, /* IPv4/Multicast */
+		CAPABILITY_ACTION_SET, CAPABILITY_CODE_ENHE, 0x0c,
+		0x00, 0x01, 0x00, 0x01, 0x00, 0x02, /* IPv4/Uni over IPv6 */
+		0x00, 0x01, 0x00, 0x04, 0x00, 0x02, /* IPv4/LU over IPv6 */
+	},
+	.len = 66,
+	.parses = SHOULD_PARSE,
+};
+
+/*
+ * The capabilities whose content is per family, in one Dynamic Capability
+ * Message on the peer of dyncap_peer(): graceful restart, paths limit,
+ * prefix ORF and the extended next hop are taken for the families the
+ * session negotiated in its OPEN, by the validation the OPEN's receiver
+ * uses. A paths limit needs the family's ADD-PATH from the OPEN: IPv4
+ * unicast has it, IPv6 unicast has none. IPv4 multicast has an ADD-PATH
+ * tuple from the OPEN but was not negotiated.
+ */
+static void dyncap_af_test(void)
+{
+	struct peer *p = dyncap_peer("dyncap-af");
+	uint32_t orf = PEER_CAP_ORF_PREFIX_SM_RCV | PEER_CAP_ORF_PREFIX_RM_RCV;
+	struct {
+		afi_t afi;
+		safi_t safi;
+		bool gr;
+		uint16_t limit;
+		bool orf;
+		bool enhe;
+	} checks[] = {
+		{ AFI_IP, SAFI_UNICAST, true, 5, true, true },
+		{ AFI_IP6, SAFI_UNICAST, false, 0, false, false },
+		{ AFI_IP, SAFI_MULTICAST, false, 0, false, false },
+		{ AFI_IP, SAFI_LABELED_UNICAST, false, 0, false, false },
+	};
+	int oldfailed = failed;
+	int ret;
+
+	/* what the OPEN gave: ADD-PATH of IPv4 unicast and of IPv4 multicast */
+	SET_FLAG(p->cap, PEER_CAP_ADDPATH_RCV);
+	SET_FLAG(p->af_cap[AFI_IP][SAFI_UNICAST], PEER_CAP_ADDPATH_AF_RX_RCV);
+	SET_FLAG(p->af_cap[AFI_IP][SAFI_MULTICAST], PEER_CAP_ADDPATH_AF_RX_RCV);
+
+	stream_write(p->connection->curr, dyncap_af_msg.data, dyncap_af_msg.len);
+
+	printf("%s: %s\n", dyncap_af_msg.name, dyncap_af_msg.desc);
+
+	ret = bgp_capability_receive(p->connection, dyncap_af_msg.len);
+	printf("parsed?: %s\n", ret == BGP_Stop ? "no" : "yes");
+	if (ret == BGP_Stop)
+		failed++;
+
+	for (size_t i = 0; i < array_size(checks); i++) {
+		uint32_t cap = p->af_cap[checks[i].afi][checks[i].safi];
+		bool gr = CHECK_FLAG(cap, PEER_CAP_RESTART_AF_RCV);
+		uint16_t limit = p->addpath_paths_limit[checks[i].afi][checks[i].safi].receive;
+		bool got_orf = (cap & orf) == orf;
+		bool enhe = CHECK_FLAG(cap, PEER_CAP_ENHE_AF_RCV);
+
+		printf("%s/%s: GR %u (expected %u), Paths-Limit %u (expected %u), ORF %u (expected %u), ENHE %u (expected %u)\n",
+		       afi2str(checks[i].afi), safi2str(checks[i].safi), gr, checks[i].gr, limit,
+		       checks[i].limit, got_orf, checks[i].orf, enhe, checks[i].enhe);
+		if (gr != checks[i].gr || limit != checks[i].limit || got_orf != checks[i].orf ||
+		    enhe != checks[i].enhe)
+			failed++;
+	}
+
+	result_print(oldfailed);
+}
+
 /* What a case of open_send_test() configures besides its family. */
 #define OPEN_ORF   (1 << 0) /* prefix ORF both ways in the family */
 #define OPEN_NO_RX (1 << 1) /* addpath receive disabled, no send: no direction */
@@ -1645,6 +1740,7 @@ int main(void)
 	mp_action_test("DynCapMP-unset-lu",
 		       "Dynamic Capability Message, MP UNSET of IPv4 labeled unicast, never negotiated",
 		       CAPABILITY_ACTION_UNSET, AFI_IP, SAFI_LABELED_UNICAST);
+	dyncap_af_test();
 
 	open_send_test("OPEN-nofamily", "OPEN of a neighbor with no family", AFI_UNSPEC,
 		       SAFI_UNSPEC, false, 0);
