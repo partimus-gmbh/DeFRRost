@@ -759,7 +759,7 @@ def test_the_forms_the_schema_holds_are_mapped():
                 BGP + "set-extcommunity-color", {BGP + "extcommunity-color": "01:100"}
             ),
         ),
-        ("set sr-te color 1", setting(RM + "set-sr-te-color", {"policy": 1})),
+        ("set sr-te color 1", setting(RM + "set-sr-te-color", {"policy": "1"})),
         (
             "set src 10.9.1.1",
             setting(
