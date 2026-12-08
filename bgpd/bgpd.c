@@ -1223,11 +1223,7 @@ void peer_af_in_replays_end(struct peer *peer, afi_t afi, safi_t safi)
 	if (af)
 		event_cancel(&af->t_refresh_stalepath);
 	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_ENHANCED_REFRESH);
-	/*
-	 * The replays cancelled here end no wait of the limit check: it ends
-	 * with the family, without a check, so that a later activation checks
-	 * every UPDATE again.
-	 */
+	/* the wait of the limit check for them ends with them, without a check */
 	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED);
 }
 
@@ -3389,40 +3385,6 @@ static void peer_af_incoming_tell(struct peer *peer)
 		return;
 	if (!peer_notify_config_change(other->connection))
 		bgp_session_reset(other);
-}
-
-bool peer_af_activation_dynamic(const struct peer *peer, afi_t afi, safi_t safi)
-{
-	uint32_t cap = peer->af_cap[afi][safi];
-	/* the send type of the family's slot, as the OPEN reads it */
-	safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
-	bool our_tx = peer->addpath_type[afi][tx_safi] != BGP_ADDPATH_NONE;
-	bool our_rx = !CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DISABLE_ADDPATH_RX);
-	bool known = CHECK_FLAG(cap, PEER_CAP_AF_OPEN_RCV);
-	bool peer_rx = !known || CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_RX_OPEN_RCV);
-	bool peer_tx = !known || CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_TX_OPEN_RCV);
-	bool held_send = CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_TX_ADV) &&
-			 CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_RX_RCV);
-	bool held_recv = CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_RX_ADV) &&
-			 CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_TX_RCV);
-
-	if (!peer->afc_recv[afi][safi])
-		return true;
-	return !(our_tx && peer_rx) && !(our_rx && peer_tx) && !held_send && !held_recv;
-}
-
-bool peer_af_addpath_as_opened(const struct peer *peer, afi_t afi, safi_t safi)
-{
-	uint32_t cap = peer->af_cap[afi][safi];
-	/* the send type of the family's slot, as the OPEN reads it */
-	safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
-	bool our_tx = peer->addpath_type[afi][tx_safi] != BGP_ADDPATH_NONE;
-	bool our_rx = !CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DISABLE_ADDPATH_RX);
-
-	if (!CHECK_FLAG(cap, PEER_CAP_AF_OPEN_ADV))
-		return true;
-	return !(our_tx && !CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_TX_ADV)) &&
-	       !(our_rx && !CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_RX_ADV));
 }
 
 static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)

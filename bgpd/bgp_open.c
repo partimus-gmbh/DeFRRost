@@ -399,8 +399,6 @@ static int bgp_capability_mp(struct peer_connection *connection, struct capabili
 
 	/* Now safi remapped, and afi/safi are valid array indices */
 	peer->afc_recv[afi][safi] = 1;
-	/* the OPEN listed it (peer_af_activation_dynamic()) */
-	SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_AF_OPEN_RCV);
 
 	if (peer->afc[afi][safi])
 		peer->afc_nego[afi][safi] = 1;
@@ -787,12 +785,6 @@ static int bgp_capability_addpath(struct peer_connection *connection, struct cap
 					iana_safi2str(pkt_safi));
 			continue;
 		}
-
-		/* what the peer announced, also where we lack the family (bgpd.h) */
-		COND_FLAG(peer->af_cap[afi][safi], PEER_CAP_ADDPATH_AF_RX_OPEN_RCV,
-			  CHECK_FLAG(send_receive, BGP_ADDPATH_RX));
-		COND_FLAG(peer->af_cap[afi][safi], PEER_CAP_ADDPATH_AF_TX_OPEN_RCV,
-			  CHECK_FLAG(send_receive, BGP_ADDPATH_TX));
 
 		if (!bgp_capability_af_taken(peer, afi, safi)) {
 			if (bgp_debug_neighbor_events(peer))
@@ -1993,7 +1985,6 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 						  &pkt_safi);
 
 			peer->afc_adv[afi][safi] = 1;
-			SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_AF_OPEN_ADV);
 			stream_putc(s, BGP_OPEN_OPT_CAP);
 			ext_opt_params
 				? stream_putw(s, CAPABILITY_CODE_MP_LEN + 2)
