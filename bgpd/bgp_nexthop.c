@@ -45,6 +45,9 @@ int bgp_nexthop_cache_compare(const struct bgp_nexthop_cache *a,
 	if (a->srte_color > b->srte_color)
 		return 1;
 
+	if (a->is_evpn_gwip_nexthop != b->is_evpn_gwip_nexthop)
+		return a->is_evpn_gwip_nexthop ? 1 : -1;
+
 	if (a->ifindex_ipv6_ll < b->ifindex_ipv6_ll)
 		return -1;
 	if (a->ifindex_ipv6_ll > b->ifindex_ipv6_ll)
@@ -58,9 +61,8 @@ void bnc_nexthop_free(struct bgp_nexthop_cache *bnc)
 	nexthops_free(bnc->nexthop);
 }
 
-struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree,
-				  struct prefix *prefix, uint32_t srte_color,
-				  ifindex_t ifindex)
+struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
+				  uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip)
 {
 	struct bgp_nexthop_cache *bnc;
 
@@ -69,6 +71,7 @@ struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree,
 	bnc->prefix = *prefix;
 	bnc->ifindex_ipv6_ll = ifindex;
 	bnc->srte_color = srte_color;
+	bnc->is_evpn_gwip_nexthop = evpn_gwip;
 	bnc->tree = tree;
 	LIST_INIT(&(bnc->paths));
 	bgp_nexthop_cache_add(tree, bnc);
@@ -96,9 +99,8 @@ void bnc_free(struct bgp_nexthop_cache *bnc)
 	XFREE(MTYPE_BGP_NEXTHOP_CACHE, bnc);
 }
 
-struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree,
-				   struct prefix *prefix, uint32_t srte_color,
-				   ifindex_t ifindex)
+struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
+				   uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip)
 {
 	struct bgp_nexthop_cache bnc = {};
 
@@ -108,6 +110,7 @@ struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree,
 	bnc.prefix = *prefix;
 	bnc.srte_color = srte_color;
 	bnc.ifindex_ipv6_ll = ifindex;
+	bnc.is_evpn_gwip_nexthop = evpn_gwip;
 	return bgp_nexthop_cache_find(tree, &bnc);
 }
 
