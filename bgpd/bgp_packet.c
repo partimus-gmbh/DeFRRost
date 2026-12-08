@@ -1757,6 +1757,12 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 	bgp_packet_add(connection, s);
 
 	bgp_writes_on(connection);
+
+	/*
+	 * What the session advertises is part of the key of the peer's
+	 * update-groups (ORF): the peer moves to the group of what it now has.
+	 */
+	update_group_adjust_peer_afs(peer);
 }
 
 /* RFC1771 6.8 Connection collision detection. */
@@ -4339,6 +4345,12 @@ static int bgp_capability_msg_parse(struct peer_connection *connection, uint8_t 
 done:
 		pnt += hdr->length + 3;
 	}
+
+	/*
+	 * What the peer advertises is part of the key of its update-groups
+	 * (ORF): it moves to the group of what it now has, as at the OPEN.
+	 */
+	update_group_adjust_peer_afs(peer);
 
 	/* No FSM action necessary */
 	return BGP_PACKET_NOOP;
