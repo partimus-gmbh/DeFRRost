@@ -56,6 +56,41 @@ int is_zebra_import_table_enabled(afi_t afi, safi_t safi, vrf_id_t vrf_id, uint3
 	return 0;
 }
 
+/*
+ * Checks if the route entry can be used as table-direct or not, by its
+ * table alone: a table that is no VRF's own table (the default VRF's
+ * included) is a `table-direct` source, whichever VRF put the route there.
+ * A VRF's own table is none, also for a route another VRF put there
+ * (`ip route ... table N` of the default VRF, N the table of a VRF). The
+ * routes a registration finds and the ones that change later take this
+ * one rule.
+ */
+static bool zebra_redistribute_is_table_direct(const struct route_entry *re)
+{
+	struct zebra_vrf *zvrf;
+
+	zvrf = zebra_vrf_lookup_by_id(re->vrf_id);
+	if (zvrf && zvrf->table_id == re->table)
+		return false;
+	zvrf = zebra_vrf_lookup_by_id(zebra_vrf_lookup_by_table(re->table));
+	return !zvrf || zvrf->table_id != re->table;
+}
+
+/*
+ * A route of the VRF vrf_id in that VRF's own table: one that the VRF's
+ * registrations of a route type take. A route another VRF put into the
+ * table is redistributed by none.
+ */
+static bool zebra_redistribute_in_own_table(const struct route_entry *re, vrf_id_t vrf_id)
+{
+	struct zebra_vrf *zvrf;
+
+	if (re->vrf_id != vrf_id)
+		return false;
+	zvrf = zebra_vrf_lookup_by_id(vrf_id);
+	return zvrf && zvrf->table_id == re->table;
+}
+
 static void zebra_redistribute_default(struct zserv *client, vrf_id_t vrf_id)
 {
 	int afi;
@@ -82,31 +117,14 @@ static void zebra_redistribute_default(struct zserv *client, vrf_id_t vrf_id)
 			continue;
 
 		RNODE_FOREACH_RE (rn, newre) {
-			if (CHECK_FLAG(newre->flags, ZEBRA_FLAG_SELECTED))
+			if (CHECK_FLAG(newre->flags, ZEBRA_FLAG_SELECTED) &&
+			    zebra_redistribute_in_own_table(newre, vrf_id))
 				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn,
 							 newre, NULL);
 		}
 
 		route_unlock_node(rn);
 	}
-}
-
-/*
- * Checks if the route entry can be used as table-direct or not.
- * `table-direct` routes always belong to `VRF_DEFAULT` and has an table
- * ID different than the VRF it belongs (example main VRF table is 254,
- * so in order to be `table-direct` the route's table ID must be != 254).
- * A VRF's own table is no `table-direct` source. The routes a
- * registration finds and the ones that change later take this one rule.
- */
-static bool zebra_redistribute_is_table_direct(const struct route_entry *re)
-{
-	struct zebra_vrf *zvrf;
-
-	zvrf = zebra_vrf_lookup_by_id(re->vrf_id);
-	if (re->vrf_id == VRF_DEFAULT && zvrf->table_id != re->table)
-		return true;
-	return false;
 }
 
 /* Redistribute routes. */
@@ -171,7 +189,8 @@ static void zebra_redistribute(struct zserv *client, int type,
 				continue;
 			if (!zebra_check_addr(&rn->p))
 				continue;
-			if (is_table_direct && !zebra_redistribute_is_table_direct(newre))
+			if (is_table_direct ? !zebra_redistribute_is_table_direct(newre)
+					    : !zebra_redistribute_in_own_table(newre, vrf_id))
 				continue;
 
 			/*
@@ -196,7 +215,6 @@ static bool zebra_redistribute_check(const struct route_node *rn,
 				     const struct route_entry *re,
 				     struct zserv *client)
 {
-	struct zebra_vrf *zvrf;
 	afi_t afi;
 
 	/* Process only if there is valid re */
@@ -204,19 +222,12 @@ static bool zebra_redistribute_check(const struct route_node *rn,
 		return false;
 
 	afi = family2afi(rn->p.family);
-	zvrf = zebra_vrf_lookup_by_id(re->vrf_id);
-	if (zvrf->table_id != re->table) {
-		/*
-		 * Routes with table ID different from VRFs can be used as
-		 * `table-direct` if enabled.
-		 */
-		if (re->table &&
-		    redist_table_direct_has_id(&client->mi_redist[afi][ZEBRA_ROUTE_TABLE_DIRECT],
-					       re->table)) {
-			return true;
-		}
+	if (zebra_redistribute_is_table_direct(re))
+		return re->table &&
+		       redist_table_direct_has_id(&client->mi_redist[afi][ZEBRA_ROUTE_TABLE_DIRECT],
+						  re->table);
+	if (!zebra_redistribute_in_own_table(re, re->vrf_id))
 		return false;
-	}
 
 	/* If default route and redistributed */
 	if (is_default_prefix(&rn->p) &&
