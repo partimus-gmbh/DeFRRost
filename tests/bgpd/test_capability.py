@@ -113,6 +113,9 @@ TestCapability.okfail(
 TestCapability.okfail(
     "DynCapMP-unset-lu: Dynamic Capability Message, MP UNSET of IPv4 labeled unicast, never negotiated"
 )
+TestCapability.okfail(
+    "DynCap-af: Dynamic Capability Message, per-family capabilities of negotiated families only"
+)
 TestCapability.okfail("OPEN-nofamily: OPEN of a neighbor with no family")
 TestCapability.okfail(
     "OPEN-nofamily-ext: OPEN of a neighbor with no family, extended optional parameters"
