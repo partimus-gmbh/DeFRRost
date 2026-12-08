@@ -14,9 +14,10 @@ mgmtd, bgpd --model) against what zebra sends, seen at the classic VTEP r2:
   development build): bgpd asks for the replay again, bd100 goes live and
   r2 has its silent host;
 - a second VXLAN device of VNI 100 in the same tenant: the kernel refuses
-  one on the same UDP port; on another port the first device keeps the
-  VNI, zebra says the second is ambiguous, bgpd keeps publishing, and the
-  removal of the second changes nothing;
+  one on the same UDP port, whatever the local address; on another port
+  the VNI is down as ambiguous (no flooding, bgpd withdraws it, r2 loses
+  its routes) until one device is left, the second (in another bridge) or
+  the first (the second in br100 too), and then up on the one left;
 - the domain's VXLAN admin-state disable and an RD change in one commit
   while r1's zebra is stopped: bgpd publishes nothing, under neither RD;
   zebra started and both undone: bd100 is back with its silent host.
@@ -27,6 +28,7 @@ sends sits behind dummy100 in br100: a static entry of r1's bridge.
 The tests run in order and each starts from the state the one before left.
 """
 
+import json
 import os
 
 import pytest
@@ -45,7 +47,7 @@ LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 DOMAIN = ROOT + "/domain[name='dc']"
 L3VPN = ROOT + "/l3vpn[name='RED']"
 SILENT_MAC = "00:00:5e:00:53:51"
-AMBIGUOUS = "VNI 100 of interface vxlan100b is bound to vxlan100 already: ambiguous"
+AMBIGUOUS = "VNI 100 is carried by"
 PLUG = "zebra test dplane disable results"
 
 BASE = {
@@ -102,19 +104,24 @@ def domain_data(**fields):
     return {MODULE: {"domain": [domain]}}
 
 
+def add_device(router, dev, vni, port, bridge):
+    "A traditional VXLAN device dev for vni on the UDP port port in bridge, up."
+    router.cmd_raises(
+        "ip link add %s type vxlan id %d dstport %d local %s nolearning"
+        % (dev, vni, port, LO[router.name])
+    )
+    router.cmd_raises("ip link set %s master %s addrgenmode none" % (dev, bridge))
+    router.cmd_raises("ip link set %s up" % dev)
+
+
 def add_vni(router, vni, vrf=None, suffix="", port=4789):
     "A traditional VXLAN device for vni in a bridge br<vni><suffix> of its own."
     bridge, dev = "br%d%s" % (vni, suffix), "vxlan%d%s" % (vni, suffix)
     router.cmd_raises("ip link add %s type bridge" % bridge)
     if vrf:
         router.cmd_raises("ip link set %s master %s" % (bridge, vrf))
-    router.cmd_raises(
-        "ip link add %s type vxlan id %d dstport %d local %s nolearning"
-        % (dev, vni, port, LO[router.name])
-    )
-    router.cmd_raises("ip link set %s master %s addrgenmode none" % (dev, bridge))
     router.cmd_raises("ip link set %s up" % bridge)
-    router.cmd_raises("ip link set %s up" % dev)
+    add_device(router, dev, vni, port, bridge)
 
 
 def build_topo(tgen):
@@ -297,65 +304,164 @@ def test_base_made_again_while_the_full_replay_is_outstanding(tgen):
     expect(silent_at_r2(tgen, ["10.0.0.1:100"]), "the silent host is not at r2")
 
 
+def refused(router, cmd):
+    "The kernel refuses cmd (a device made all the same is deleted again)."
+    status, _, _ = router.net.cmd_status(cmd, warn=False)
+    if status == 0:
+        router.run("ip link del vxlan100c")
+    return status != 0
+
+
+def present(router, name):
+    "Whether the kernel has the device name."
+    status, _, _ = router.net.cmd_status("ip link show %s" % name, warn=False)
+    return status == 0
+
+
+def device_gone(r1, name):
+    "A check: zebra has no interface name (a failed show is no answer)."
+
+    def check():
+        try:
+            out = json.loads(r1.vtysh_cmd("show interface %s json" % name))
+        except ValueError:
+            return "show interface %s json gave no JSON answer" % name
+        return None if out == {} else "zebra still has %s" % name
+
+    return check
+
+
+def hrep_to_r2(r1, dev):
+    "Whether r1's kernel floods dev's VNI to r2 (the all-zero entry to 10.0.0.2)."
+    out = r1.run("bridge fdb show dev %s" % dev)
+    return any(
+        line.startswith("00:00:00:00:00:00") and "dst %s" % LO["r2"] in line
+        for line in out.splitlines()
+    )
+
+
+def ambiguous(r1, names):
+    """A check: zebra's VNI 100 is down as ambiguous on exactly the devices
+    names and floods nothing on them, bgpd's bd100 is not live."""
+
+    def check():
+        out = zebra_vni(r1, 100)
+        result = topotest.json_cmp(
+            out, {"vni": 100, "type": "L2", "downReason": "ambiguous"}
+        )
+        if result is not None:
+            return "zebra: %s" % result
+        got = sorted(out.get("ambiguousVxlanIntfs", []))
+        if got != sorted(names):
+            return "ambiguous devices %s, not %s" % (got, sorted(names))
+        flooding = [dev for dev in names if hrep_to_r2(r1, dev)]
+        if flooding:
+            return "%s still flood to r2" % flooding
+        try:
+            out = json.loads(r1.vtysh_cmd("show bgp l2vpn evpn vni 100 json"))
+        except ValueError:
+            return "bgpd gave no JSON answer"
+        if not isinstance(out, dict) or out.get("inKernel", "False") != "False":
+            return "bd100 is live: %s" % out
+        return None
+
+    return check
+
+
+def up_on(tgen, dev):
+    """A check: zebra's VNI 100 is on dev with no ambiguity and floods to
+    r2, bd100 is live, r2 has the RT-3 and the silent host."""
+    r1 = tgen.gears["r1"]
+
+    def check():
+        result = topotest.json_cmp(
+            zebra_vni(r1, 100),
+            {
+                "vni": 100,
+                "vxlanInterface": dev,
+                "downReason": None,
+                "ambiguousVxlanIntfs": None,
+            },
+        )
+        if result is not None:
+            return "zebra: %s" % result
+        if not hrep_to_r2(r1, dev):
+            return "%s does not flood to r2" % dev
+        result = vni_has(r1, 100, inKernel="True", modelReason="none")()
+        if result is not None:
+            return "bgpd: %s" % result
+        return (
+            rt3_at_r2(tgen, ["10.0.0.1:100"])()
+            or silent_at_r2(tgen, ["10.0.0.1:100"])()
+        )
+
+    return check
+
+
+def withdrawn_at_r2(tgen):
+    "A check: r2 has neither r1's RT-3 nor the silent host."
+    return lambda: rt3_at_r2(tgen, [])() or silent_at_r2(tgen, [])()
+
+
 def test_second_device_of_the_vni(tgen):
     """The kernel refuses a second VXLAN device of VNI 100 on the same UDP
-    port. On another port, in a bridge of the same tenant: zebra keeps VNI
-    100 on vxlan100 and says the second is ambiguous; bgpd keeps bd100
-    published, r2 keeps the RT-3 and the silent host. The second device
-    removed: zebra sends no delete of VNI 100 and nothing changes."""
+    port, also with another local address. On another port, in a bridge of
+    the same tenant: VNI 100 is down as ambiguous with both devices, zebra
+    says so, floods nothing to r2 and withdraws it from bgpd: bd100 is not
+    live and r2 loses the RT-3 and the silent host. The second device
+    removed: VNI 100 is up on vxlan100 again with all of it."""
     r1 = tgen.gears["r1"]
-    status, _, _ = r1.net.cmd_status(
-        "ip link add vxlan100c type vxlan id 100 dstport 4789 local 10.0.0.1"
-        " nolearning",
-        warn=False,
-    )
-    if status == 0:
-        r1.cmd_raises("ip link del vxlan100c")
-    assert status != 0, "the kernel took a second device of VNI 100 on port 4789"
+    expect(up_on(tgen, "vxlan100"), "VNI 100 not up on vxlan100")
+    for local in ("10.0.0.1", "10.0.0.9"):
+        assert refused(
+            r1,
+            "ip link add vxlan100c type vxlan id 100 dstport 4789 local %s"
+            " nolearning" % local,
+        ), (
+            "the kernel took a second device of VNI 100 on port 4789, local %s" % local
+        )
 
     zebra_at = len(log_of(r1, "zebra"))
-    add_vni(r1, 100, "RED", suffix="b", port=4790)
     try:
+        add_vni(r1, 100, "RED", suffix="b", port=4790)
         expect(
             lambda: None
-            if AMBIGUOUS in log_of(r1, "zebra")[zebra_at:]
+            if any(
+                AMBIGUOUS in line and "vxlan100b" in line
+                for line in log_of(r1, "zebra")[zebra_at:].splitlines()
+            )
             else "zebra says no ambiguity",
             "the second device is not ambiguous",
         )
-        expect(
-            lambda: topotest.json_cmp(
-                zebra_vni(r1, 100), {"vxlanInterface": "vxlan100"}
-            ),
-            "zebra moved VNI 100",
-        )
-        expect(
-            vni_has(r1, 100, inKernel="True", modelReason="none"),
-            "bd100 not published with a second device",
-        )
-        expect(rt3_at_r2(tgen, ["10.0.0.1:100"]), "RT-3 of 100 with a second device")
-        expect(
-            silent_at_r2(tgen, ["10.0.0.1:100"]), "the silent host with a second device"
-        )
-        bgpd_at = len(log_of(r1, "bgpd"))
+        expect(ambiguous(r1, ["vxlan100", "vxlan100b"]), "VNI 100 not ambiguous")
+        expect(withdrawn_at_r2(tgen), "r2 keeps r1's routes of VNI 100")
     finally:
-        r1.cmd_raises("ip link del vxlan100b")
-        r1.cmd_raises("ip link del br100b")
+        r1.run("ip link del vxlan100b")
+        r1.run("ip link del br100b")
+    expect(device_gone(r1, "vxlan100b"), "zebra keeps the second device")
+    expect(up_on(tgen, "vxlan100"), "VNI 100 not up on vxlan100 again")
 
-    def device_gone():
-        out = r1.vtysh_cmd("show interface vxlan100b json", isjson=True)
-        return None if "vxlan100b" not in out else "zebra still has vxlan100b"
 
-    expect(device_gone, "zebra keeps the second device")
-    assert topotest.json_cmp(zebra_vni(r1, 100), {"vxlanInterface": "vxlan100"}) is None
-    dels = [
-        line
-        for line in log_of(r1, "bgpd")[bgpd_at:].splitlines()
-        if "Rx VNI del" in line and "VNI 100 tenant-vrf" in line
-    ]
-    assert not dels, "zebra deleted VNI 100 with the second device: %s" % dels
-    expect(vni_has(r1, 100, inKernel="True", modelReason="none"), "bd100 not live")
-    expect(rt3_at_r2(tgen, ["10.0.0.1:100"]), "RT-3 of 100 after the second device")
-    expect(silent_at_r2(tgen, ["10.0.0.1:100"]), "the silent host after the device")
+def test_first_device_of_the_vni_deleted(tgen):
+    """vxlan100b on port 4790 in br100 next to vxlan100 (two VXLAN ports of
+    one bridge): VNI 100 is down as ambiguous. vxlan100 deleted: VNI 100 is
+    up on vxlan100b as on a new device, floods to r2, bd100 is live and r2
+    has the RT-3 and the silent host (a static entry of br100). Restored:
+    vxlan100b deleted, vxlan100 made again in br100."""
+    r1 = tgen.gears["r1"]
+    try:
+        add_device(r1, "vxlan100b", 100, 4790, "br100")
+        expect(ambiguous(r1, ["vxlan100", "vxlan100b"]), "VNI 100 not ambiguous")
+        expect(withdrawn_at_r2(tgen), "r2 keeps r1's routes of VNI 100")
+        r1.cmd_raises("ip link del vxlan100")
+        expect(device_gone(r1, "vxlan100"), "zebra keeps vxlan100")
+        expect(up_on(tgen, "vxlan100b"), "VNI 100 not up on vxlan100b")
+    finally:
+        r1.run("ip link del vxlan100b")
+        if not present(r1, "vxlan100"):
+            add_device(r1, "vxlan100", 100, 4789, "br100")
+    expect(device_gone(r1, "vxlan100b"), "zebra keeps vxlan100b")
+    expect(up_on(tgen, "vxlan100"), "VNI 100 not up on vxlan100 again")
 
 
 def test_vxlan_disabled_and_rd_changed_while_zebra_is_stopped(tgen):
