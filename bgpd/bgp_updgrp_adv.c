@@ -842,13 +842,14 @@ void subgroup_clear_table(struct update_subgroup *subgrp)
 }
 
 /*
- * The selected paths of table to subgrp; safi_rib: the SAFI of table. A
+ * The selected paths of table, a table of the routes of subgrp's family
+ * (bgp_family_tables_walk()) of the RIB of safi_rib, to subgrp. A
  * labeled-unicast receiver gets of each prefix the paths of the RIB that
  * has its record (bgp_lu_out_owner()) only.
  */
-static void subgroup_announce_dests(struct update_subgroup *subgrp, struct bgp_table *table,
-				    safi_t safi_rib)
+static bool subgroup_announce_dests(struct bgp_table *table, safi_t safi_rib, void *arg)
 {
+	struct update_subgroup *subgrp = arg;
 	struct peer *peer = SUBGRP_PEER(subgrp);
 	afi_t afi = SUBGRP_AFI(subgrp);
 	safi_t safi = SUBGRP_SAFI(subgrp);
@@ -891,67 +892,46 @@ static void subgroup_announce_dests(struct update_subgroup *subgrp, struct bgp_t
 								&ri->tx_addpath));
 		}
 	}
+	return false;
 }
 
 /*
  * subgroup_announce_table
  *
- * The whole RIB of subgrp's family to subgrp. Of a two-level RIB (VPN,
- * ENCAP, EVPN) that is the table of every RD, and of none while the RIB
- * holds no RD. What the subgroup keeps of the walk is of the whole RIB:
- * the prefixes it was sent (pscount, against maximum-prefix-out) count
- * from 0 once, and its version is the RIB's version once all is walked.
+ * The routes of subgrp's family to subgrp: every table of
+ * bgp_family_tables_walk(). What the subgroup keeps of the walk is of the
+ * whole RIB: the prefixes it was sent (pscount, against
+ * maximum-prefix-out) count from 0 once, and its version is the RIB's
+ * version once all is walked.
  */
 void subgroup_announce_table(struct update_subgroup *subgrp)
 {
 	struct peer *peer;
 	afi_t afi;
 	safi_t safi;
-	safi_t safi_rib;
 	struct bgp_table *rib;
-	struct bgp_table *table;
-	struct bgp_dest *rd_dest;
-	bool two_level;
 
 	peer = SUBGRP_PEER(subgrp);
 	afi = SUBGRP_AFI(subgrp);
 	safi = SUBGRP_SAFI(subgrp);
 
 	/* the RIB of the family (bgp_rib_safi()) */
-	safi_rib = bgp_rib_safi(safi);
-	rib = peer->bgp->rib[afi][safi_rib];
+	rib = peer->bgp->rib[afi][bgp_rib_safi(safi)];
 	if (!rib)
 		return;
 
-	two_level = safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN;
-
-	if (!two_level && CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
+	if (!bgp_safi_two_level(safi) &&
+	    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
 		subgroup_default_originate(subgrp);
 
 	subgrp->pscount = 0;
 	SET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
-
-	if (two_level) {
-		for (rd_dest = bgp_table_top(rib); rd_dest; rd_dest = bgp_route_next(rd_dest)) {
-			table = bgp_dest_get_bgp_table_info(rd_dest);
-			if (table)
-				subgroup_announce_dests(subgrp, table, safi_rib);
-		}
-	} else {
-		subgroup_announce_dests(subgrp, rib, safi_rib);
-	}
 	/*
-	 * Labeled unicast: the routes learned live in the unicast table, the
-	 * ones originated in labeled unicast (network, aggregate) in the
-	 * table of labeled unicast. Of a prefix in both, the peer gets the
-	 * one of the RIB that has its record (bgp_lu_out_owner()), as
-	 * group_announce_dest() sends it; without the second walk a
-	 * labeled-unicast network made before the session came up, or
-	 * before a refresh, is never sent.
+	 * Of labeled unicast, the walk without the RIB of labeled unicast
+	 * would never send a labeled-unicast network made before the session
+	 * came up, or before a refresh.
 	 */
-	if (safi == SAFI_LABELED_UNICAST && peer->bgp->rib[afi][SAFI_LABELED_UNICAST])
-		subgroup_announce_dests(subgrp, peer->bgp->rib[afi][SAFI_LABELED_UNICAST],
-					SAFI_LABELED_UNICAST);
+	bgp_family_tables_walk(peer->bgp, afi, safi, subgroup_announce_dests, subgrp);
 	UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
 
 	/*

@@ -158,6 +158,25 @@ extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
 extern void bgp_rd_tables_release_stop(struct bgp *bgp);
 extern void bgp_rd_tables_release_fini(struct bgp *bgp);
 extern struct bgp_dest *bgp_rd_dest_unlock_node(struct bgp_dest *pdest);
+
+/* A RIB of safi has a table per RD under its top table. */
+static inline bool bgp_safi_two_level(safi_t safi)
+{
+	return safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN;
+}
+
+/*
+ * The tables of the routes a receiver of the wire family afi/safi of bgp
+ * is sent, each with the SAFI of the RIB it is part of: the RIB of the
+ * family (bgp_rib_safi()), of a two-level RIB the table of each RD (none
+ * while it holds no RD); of labeled unicast, the RIB of labeled unicast
+ * after the unicast one (a receiver gets a prefix of the two from the RIB
+ * bgp_lu_out_owner() names). fn runs on each until it returns true, and
+ * the walk returns true then.
+ */
+typedef bool (*bgp_family_table_fn)(struct bgp_table *table, safi_t rib_safi, void *arg);
+extern bool bgp_family_tables_walk(struct bgp *bgp, afi_t afi, safi_t safi, bgp_family_table_fn fn,
+				   void *arg);
 extern void bgp_table_lock(struct bgp_table *rt);
 extern void bgp_table_unlock(struct bgp_table *rt);
 extern void bgp_table_finish(struct bgp_table **table);

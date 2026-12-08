@@ -10,17 +10,18 @@
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_vty.h"
 
-static route_map_result_t
-bgp_check_rmap_prefixes_in_bgp_table(struct bgp_table *table,
-				     struct route_map *rmap)
+/* rmap permits a path of table (a table of bgp_family_tables_walk()). */
+static bool bgp_check_rmap_prefixes_in_bgp_table(struct bgp_table *table, safi_t rib_safi,
+						 void *arg)
 {
+	struct route_map *rmap = arg;
 	struct attr dummy_attr = {0};
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
 	struct bgp_path_info path = {0};
 	struct bgp_path_info_extra path_extra;
 	const struct prefix *dest_p;
-	route_map_result_t ret = RMAP_DENYMATCH;
+	route_map_result_t ret;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		dest_p = bgp_dest_get_prefix(dest);
@@ -40,60 +41,49 @@ bgp_check_rmap_prefixes_in_bgp_table(struct bgp_table *table,
 
 			if (ret == RMAP_PERMITMATCH) {
 				bgp_dest_unlock_node(dest);
-				bgp_cond_adv_debug(
-					"%s: Condition map routes present in BGP table",
-					__func__);
-
-				return ret;
+				return true;
 			}
 		}
 	}
 
-	bgp_cond_adv_debug("%s: Condition map routes not present in BGP table",
-			   __func__);
-
-	return ret;
+	return false;
 }
 
-static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi,
-				       safi_t safi, struct bgp_table *table,
-				       struct route_map *rmap,
-				       enum update_type update_type)
-{
+/* The advertisement or withdrawal of the routes an advertise-map permits. */
+struct cond_adv_walk {
+	struct peer *peer;
+	afi_t afi;
+	safi_t safi;
+	struct update_subgroup *subgrp;
+	struct route_map *rmap;
+	enum update_type update_type;
 	bool addpath_capable;
+};
+
+/* The routes of table (a table of bgp_family_tables_walk()) of the walk arg. */
+static bool bgp_conditional_adv_table(struct bgp_table *table, safi_t rib_safi, void *arg)
+{
+	struct cond_adv_walk *walk = arg;
+	struct peer *peer = walk->peer;
+	afi_t afi = walk->afi;
+	safi_t safi = walk->safi;
+	struct update_subgroup *subgrp = walk->subgrp;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
 	struct bgp_path_info path;
-	struct peer_af *paf;
 	const struct prefix *dest_p;
-	struct update_subgroup *subgrp;
 	struct attr advmap_attr = {0}, attr = {0};
 	struct bgp_path_info_extra path_extra;
 	route_map_result_t ret;
 
-	paf = peer_af_find(peer, afi, safi);
-	if (!paf)
-		return;
-
-	subgrp = PAF_SUBGRP(paf);
-	/* Ignore if subgroup doesn't exist (implies AF is not negotiated) */
-	if (!subgrp)
-		return;
-
-	subgrp->pscount = 0;
-	SET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
-
-	bgp_cond_adv_debug("%s: %s routes to/from %s for %s", __func__,
-			   update_type == UPDATE_TYPE_ADVERTISE ? "Advertise"
-								: "Withdraw",
-			   peer->host, get_afi_safi_str(afi, safi, false));
-
-	addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
-
-	SET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		dest_p = bgp_dest_get_prefix(dest);
 		assert(dest_p);
+
+		/* a labeled-unicast receiver has a prefix's record in one RIB */
+		if (safi == SAFI_LABELED_UNICAST &&
+		    bgp_lu_out_owner(peer->bgp, afi, dest_p) != rib_safi)
+			continue;
 
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 			bgp_attr_dup_into(&advmap_attr, pi->attr);
@@ -104,10 +94,9 @@ static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi,
 
 			RESET_FLAG(advmap_attr.rmap_change_flags);
 
-			ret = route_map_apply(rmap, dest_p, &path);
+			ret = route_map_apply(walk->rmap, dest_p, &path);
 			if (ret != RMAP_PERMITMATCH ||
-			    !bgp_check_selected(pi, peer, addpath_capable, afi,
-						safi)) {
+			    !bgp_check_selected(pi, peer, walk->addpath_capable, afi, rib_safi)) {
 				bgp_attr_flush(&advmap_attr);
 				continue;
 			}
@@ -119,9 +108,8 @@ static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi,
 			 * on same peer, routes in advertise-map may not
 			 * be advertised as expected.
 			 */
-			if (update_type == UPDATE_TYPE_ADVERTISE &&
-			    subgroup_announce_check(dest, pi, subgrp, dest_p,
-						    &attr, &advmap_attr)) {
+			if (walk->update_type == UPDATE_TYPE_ADVERTISE &&
+			    subgroup_announce_check(dest, pi, subgrp, dest_p, &attr, &advmap_attr)) {
 				if (!bgp_adj_out_set_subgroup(dest, subgrp,
 							      &attr, pi))
 					bgp_attr_flush(&attr);
@@ -141,15 +129,50 @@ static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi,
 				}
 
 				bgp_adj_out_unset_subgroup(dest, subgrp,
-					bgp_addpath_id_for_peer(
-						peer, afi, safi,
-						&pi->tx_addpath));
+							   bgp_addpath_id_for_peer(peer, afi,
+										   rib_safi,
+										   &pi->tx_addpath));
 
 				bgp_attr_flush(&advmap_attr);
 			}
 		}
 	}
-	UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
+	return false;
+}
+
+static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi, safi_t safi,
+				       struct route_map *rmap, enum update_type update_type)
+{
+	struct peer_af *paf;
+	struct cond_adv_walk walk = {
+		.peer = peer,
+		.afi = afi,
+		.safi = safi,
+		.rmap = rmap,
+		.update_type = update_type,
+	};
+
+	paf = peer_af_find(peer, afi, safi);
+	if (!paf)
+		return;
+
+	walk.subgrp = PAF_SUBGRP(paf);
+	/* Ignore if subgroup doesn't exist (implies AF is not negotiated) */
+	if (!walk.subgrp)
+		return;
+
+	walk.subgrp->pscount = 0;
+	SET_FLAG(walk.subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
+
+	bgp_cond_adv_debug("%s: %s routes to/from %s for %s", __func__,
+			   update_type == UPDATE_TYPE_ADVERTISE ? "Advertise" : "Withdraw",
+			   peer->host, get_afi_safi_str(afi, safi, false));
+
+	walk.addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
+
+	SET_FLAG(walk.subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
+	bgp_family_tables_walk(peer->bgp, afi, safi, bgp_conditional_adv_table, &walk);
+	UNSET_FLAG(walk.subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
 }
 
 /* Handler of conditional advertisement timer event.
@@ -159,11 +182,9 @@ static void bgp_conditional_adv_timer(struct event *t)
 {
 	afi_t afi;
 	safi_t safi;
-	int pfx_rcd_safi;
 	struct bgp *bgp = NULL;
 	struct peer *peer = NULL;
 	struct peer_af *paf = NULL;
-	struct bgp_table *table = NULL;
 	struct bgp_filter *filter = NULL;
 	struct listnode *node, *nnode = NULL;
 	struct update_subgroup *subgrp = NULL;
@@ -206,11 +227,7 @@ static void bgp_conditional_adv_timer(struct event *t)
 			if (!peer->afc_nego[afi][safi])
 				continue;
 
-			/* the routes of the family are in its RIB */
-			pfx_rcd_safi = bgp_rib_safi(safi);
-
-			table = bgp->rib[afi][pfx_rcd_safi];
-			if (!table)
+			if (!bgp->rib[afi][bgp_rib_safi(safi)])
 				continue;
 
 			filter = &peer->filter[afi][safi];
@@ -241,8 +258,13 @@ static void bgp_conditional_adv_timer(struct event *t)
 			/* cmap (route-map attached to exist-map or
 			 * non-exist-map) map validation
 			 */
-			ret = bgp_check_rmap_prefixes_in_bgp_table(
-				table, filter->advmap.cmap);
+			ret = bgp_family_tables_walk(bgp, afi, safi,
+						     bgp_check_rmap_prefixes_in_bgp_table,
+						     filter->advmap.cmap)
+				      ? RMAP_PERMITMATCH
+				      : RMAP_DENYMATCH;
+			bgp_cond_adv_debug("%s: Condition map routes %spresent in BGP table",
+					   __func__, ret == RMAP_PERMITMATCH ? "" : "not ");
 
 			/* Derive conditional advertisement status from
 			 * condition and return value of condition-map
@@ -298,8 +320,7 @@ static void bgp_conditional_adv_timer(struct event *t)
 			}
 
 			/* Send update as per the conditional advertisement */
-			bgp_conditional_adv_routes(peer, afi, safi, table,
-						   filter->advmap.amap,
+			bgp_conditional_adv_routes(peer, afi, safi, filter->advmap.amap,
 						   filter->advmap.update_type);
 		}
 		peer->advmap_table_change = false;

@@ -477,3 +477,27 @@ static ssize_t printfrr_bd(struct fbuf *buf, struct printfrr_eargs *ea,
 	return bprintfrr(buf, "%s(%p)", prefix2str(p, cbuf, sizeof(cbuf)), dest);
 #endif
 }
+
+bool bgp_family_tables_walk(struct bgp *bgp, afi_t afi, safi_t safi, bgp_family_table_fn fn,
+			    void *arg)
+{
+	safi_t rib_safi = bgp_rib_safi(safi);
+	struct bgp_table *rib = bgp->rib[afi][rib_safi];
+	struct bgp_table *table;
+	struct bgp_dest *rd_dest;
+
+	if (rib && bgp_safi_two_level(rib_safi)) {
+		for (rd_dest = bgp_table_top(rib); rd_dest; rd_dest = bgp_route_next(rd_dest)) {
+			table = bgp_dest_get_bgp_table_info(rd_dest);
+			if (table && fn(table, rib_safi, arg)) {
+				bgp_dest_unlock_node(rd_dest);
+				return true;
+			}
+		}
+	} else if (rib && fn(rib, rib_safi, arg))
+		return true;
+
+	if (safi == SAFI_LABELED_UNICAST && bgp->rib[afi][SAFI_LABELED_UNICAST])
+		return fn(bgp->rib[afi][SAFI_LABELED_UNICAST], SAFI_LABELED_UNICAST, arg);
+	return false;
+}
