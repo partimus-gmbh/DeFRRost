@@ -79,7 +79,8 @@ CLAUSES = [
         "ipv4-address",
         "192.0.2.2",
     ),
-    (80, "set-action", "ipv6-next-hop", "frr-route-map", "ipv6-address", "2001:db8::1"),
+    # the daemons take a link-local address only here
+    (80, "set-action", "ipv6-next-hop", "frr-route-map", "ipv6-address", "fe80::1"),
     (
         90,
         "set-action",

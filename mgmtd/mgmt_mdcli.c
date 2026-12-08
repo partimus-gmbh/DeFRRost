@@ -456,7 +456,7 @@ static int cmd_delete(struct mdcli_session *s, struct mdcli_word *w, int n)
 			c->value = NULL;
 			if (!candidate->dnode || !yang_dnode_exists(candidate->dnode, c->xpath)) {
 				vty_out(s->vty, "%% Nothing to delete: %s is not set\n",
-					leaf.vals[k]);
+					mdcli_value_out(leaf.snode, leaf.vals[k]));
 				darr_free(changes);
 				return CMD_WARNING;
 			}
