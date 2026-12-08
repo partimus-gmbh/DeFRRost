@@ -1087,6 +1087,94 @@ static void two_transports_case(void)
 }
 
 /*
+ * A contributor of a summary-only aggregate that goes away or is replaced
+ * leaves the aggregate, which lifts its suppression. That exports nothing
+ * of it to the VPN: a contributor withdrawn was taken from the VPN before,
+ * one replaced is exported by what replaces it, in its final state
+ * (suppressed again). RED exports to the VPN and aggregates 10.11.0.0/16
+ * summary-only: its network 10.11.1.0/24 and its import of a VPN route of
+ * 10.11.2.0/24 contribute.
+ */
+
+/* RED's live path of prefix of the subtype sub_type, NULL if none. */
+static struct bgp_path_info *red_path(const char *prefix, int sub_type)
+{
+	struct bgp_path_info *pi, *found = NULL;
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &p);
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->sub_type == sub_type && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			found = pi;
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+static void aggregate_contributor_case(void)
+{
+	struct bgp_path_info *pi, *parent;
+	int first;
+
+	configure(INST_RED, AF4, "rd vpn export 65001:7");
+	configure(INST_RED, AF4, "rt vpn export 65001:9");
+	configure(INST_RED, AF4, "export vpn");
+	configure(INST_RED, AF4, "rt vpn import 65001:1");
+	configure(INST_RED, AF4, "import vpn");
+	configure(INST_RED, AF4, "aggregate-address 10.11.0.0/16 summary-only");
+	red->vrf_id = FAKE_VRF_ID;
+
+	configure(INST_RED, AF4, "network 10.11.1.0/24");
+	pi = red_path("10.11.1.0/24", BGP_ROUTE_STATIC);
+	probe_call("no network 10.11.1.0/24 in RED, a suppressed contributor");
+	probe_due("before it", "the network suppressed", pi && bgp_path_suppressed(pi), true);
+	probe_set_running(true);
+	first = probe_calls_total();
+	configure(INST_RED, AF4, "no network 10.11.1.0/24");
+	probe_set_running(false);
+	probe_due("after it", "the network's path live",
+		  !!red_path("10.11.1.0/24", BGP_ROUTE_STATIC), false);
+	probe_due("after it", "an export of the network",
+		  called_with(first, "vpn_leak_from_vrf_update", (uintptr_t)pi), false);
+	probe_end_case("a contributor of a summary-only aggregate", "withdrawn, not exported");
+
+	assert(str2prefix_rd("65001:1", &own_rd));
+	assert(str2prefix("10.11.2.0/24", &own_p));
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	parent = vpn_path(peer2, 0);
+	pi = parent ? import_of(red, parent) : NULL;
+	probe_call(
+		"the VPN route of 10.11.2.0/24 again with a MED, its import a suppressed contributor");
+	probe_due("before it", "the import suppressed", pi && bgp_path_suppressed(pi), true);
+	probe_set_running(true);
+	first = probe_calls_total();
+	receive_vpn(peer2, 0, false, 100, 20, NULL);
+	/* the import walk, which the stand-in only records during the receipt */
+	if (parent)
+		__real_vpn_leak_to_vrf_update(def, parent, &own_rd, peer2);
+	probe_set_running(false);
+	probe_due("after it", "the import replaced in place", pi && import_of(red, parent) == pi,
+		  true);
+	probe_due("after it", "the import with the MED", pi && pi->attr->med == 20, true);
+	probe_due("after it", "the import suppressed", pi && bgp_path_suppressed(pi), true);
+	probe_due("after it", "an export of the import",
+		  called_with(first, "vpn_leak_from_vrf_update", (uintptr_t)pi), false);
+	probe_end_case("a contributor of a summary-only aggregate", "replaced, not exported");
+
+	withdraw_vpn(peer2, 0);
+	red->vrf_id = VRF_UNKNOWN;
+	configure(INST_RED, AF4, "no aggregate-address 10.11.0.0/16 summary-only");
+	configure(INST_RED, AF4, "no import vpn");
+	configure(INST_RED, AF4, "no rt vpn import");
+	configure(INST_RED, AF4, "no export vpn");
+	configure(INST_RED, AF4, "no rt vpn export");
+	configure(INST_RED, AF4, "no rd vpn export");
+}
+
+/*
  * The VRF of an RD's owner comes after an accept-own route of that RD,
  * which the default instance imports: the walk that the VRF's coming
  * starts imports it into the default instance, as into a VRF instance,
@@ -1398,6 +1486,7 @@ int main(void)
 	rt_of_rd_case();
 	rd_index_zero_case();
 	two_transports_case();
+	aggregate_contributor_case();
 	late_owner_vrf_case();
 	/* last: BLUE ends and is made again */
 	importer_end_case();

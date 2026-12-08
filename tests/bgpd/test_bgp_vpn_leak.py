@@ -41,6 +41,8 @@ for case in [
     "the RD index, none left, a router-id change",
     "two VPN paths of two transports, one withdrawn, the other keeps its import",
     "a VPN path replaced by another transport, the old transport's import kept until the withdrawal",
+    "a contributor of a summary-only aggregate, withdrawn, not exported",
+    "a contributor of a summary-only aggregate, replaced, not exported",
     "the VRF of an RD's owner, late, the default instance imports",
     "the end of an importer, BLUE, the only importer of GREEN, ends",
     "the end of an importer, GREEN may export to the VPN afterwards",
