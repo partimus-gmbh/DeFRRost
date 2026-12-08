@@ -979,3 +979,314 @@ def test_prefix_and_access_list_lines_it_cannot_read_are_refused():
         assert [r[:2] for r in res.refusals] == [(1, line)], line
         assert res.refusals[0][2].startswith(policy.UNMAPPED)
         assert res.lines == {1}
+
+
+PIM = "frr-pim-route-map:"
+
+
+def test_the_remaining_forms_the_schema_holds_are_mapped():
+    RM = "frr-route-map:"
+    for line, node in (
+        ("match alias A", match(BGP + "match-alias", {BGP + "alias": "A"})),
+        (
+            "match extcommunity E any",
+            match(
+                BGP + "match-extcommunity",
+                {
+                    BGP
+                    + "comm-list": {"comm-list-name": "E", "comm-list-name-any": True}
+                },
+            ),
+        ),
+        (
+            "match community C any",
+            match(
+                BGP + "match-community",
+                {
+                    BGP
+                    + "comm-list": {"comm-list-name": "C", "comm-list-name-any": True}
+                },
+            ),
+        ),
+        (
+            "match aspa upstream valid",
+            match(
+                BGP + "aspa",
+                {BGP + "aspa-direction": "upstream", BGP + "aspa-state": "valid"},
+            ),
+        ),
+        (
+            "match evpn route-type 5",
+            match(BGP + "evpn-route-type", {BGP + "evpn-route-type": "prefix"}),
+        ),
+        (
+            "match evpn route-type macip",
+            match(BGP + "evpn-route-type", {BGP + "evpn-route-type": "macip"}),
+        ),
+        (
+            "match ip multicast-source 10.0.0.1",
+            match(
+                PIM + "ipv4-multicast-source",
+                {PIM + "ipv4-multicast-source-address": "10.0.0.1"},
+            ),
+        ),
+        (
+            "match ipv6 multicast-group ff05::1",
+            match(
+                PIM + "ipv6-multicast-group",
+                {PIM + "ipv6-multicast-group-address": "ff05::1"},
+            ),
+        ),
+        (
+            "match ip multicast-source prefix-list P",
+            match(PIM + "ipv4-multicast-source-prefix-list", {PIM + "list-name": "P"}),
+        ),
+        (
+            "match multicast-interface eth0",
+            match(PIM + "multicast-interface", {PIM + "multicast-interface": "eth0"}),
+        ),
+        ("match peer local", match(BGP + "peer", {BGP + "peer-local": True})),
+        (
+            "match peer 10.0.0.1",
+            match(BGP + "peer", {BGP + "peer-ipv4-address": "10.0.0.1"}),
+        ),
+        ("match peer r3", match(BGP + "peer", {BGP + "peer-interface": "r3"})),
+        (
+            "match src-peer 2001:db8::1",
+            match(BGP + "src-peer", {BGP + "src-peer-ipv6-address": "2001:db8::1"}),
+        ),
+        (
+            "match ipv6 next-hop nh1",
+            match(RM + "ipv6-next-hop-list", {"list-name": "nh1"}),
+        ),
+        (
+            "match ip next-hop prefix-list P",
+            match(RM + "ipv4-next-hop-prefix-list", {"list-name": "P"}),
+        ),
+        (
+            "match ipv6 next-hop 2001:db8::1",
+            match(BGP + "ipv6-nexthop", {BGP + "ipv6-address": "2001:db8::1"}),
+        ),
+        (
+            "match ip next-hop address 10.0.0.1",
+            match(BGP + "ipv4-nexthop", {BGP + "ipv4-address": "10.0.0.1"}),
+        ),
+        (
+            "match ip next-hop type blackhole",
+            match(RM + "ipv4-next-hop-type", {"ipv4-next-hop-type": "blackhole"}),
+        ),
+        (
+            "match source-protocol static",
+            match(BGP + "source-protocol", {BGP + "source-protocol": "static"}),
+        ),
+        ("match tag untagged", match(RM + "match-tag", {"tag": 0})),
+        ("set tag untagged", setting(RM + "set-tag", {"tag": 0})),
+        (
+            "set extcommunity soo 1.1.1.1:1 2:2",
+            setting(
+                BGP + "set-extcommunity-soo",
+                {BGP + "extcommunity-soo": "1.1.1.1:1 2:2"},
+            ),
+        ),
+        (
+            "set extcommunity nt 1.1.1.1:0",
+            setting(
+                BGP + "set-extcommunity-nt", {BGP + "extcommunity-nt": "1.1.1.1:0"}
+            ),
+        ),
+        (
+            "set as-path exclude as-path-access-list A",
+            setting(
+                BGP + "as-path-exclude",
+                {BGP + "exclude-as-path": "as-path-access-list A"},
+            ),
+        ),
+        (
+            "set as-path prepend 1.4 65000",
+            setting(BGP + "as-path-prepend", {BGP + "prepend-as-path": "1.4 65000"}),
+        ),
+        ("set aigp 10", setting(BGP + "aigp-metric", {BGP + "aigp-metric": "10"})),
+        (
+            "set as-path exclude all",
+            setting(BGP + "as-path-exclude", {BGP + "exclude-as-path": "all"}),
+        ),
+        (
+            "set as-path prepend last-as 3",
+            setting(BGP + "as-path-prepend", {BGP + "last-as": 3}),
+        ),
+        (
+            "set comm-list add  C",
+            setting(BGP + "comm-list-add", {BGP + "comm-list-name-add": "C"}),
+        ),
+        (
+            "set atomic-aggregate",
+            setting(BGP + "atomic-aggregate", {BGP + "atomic-aggregate": [None]}),
+        ),
+        (
+            "set evpn gateway-ip ipv4 10.0.0.1",
+            setting(
+                BGP + "set-evpn-gateway-ip-ipv4",
+                {BGP + "evpn-gateway-ip-ipv4": "10.0.0.1"},
+            ),
+        ),
+        (
+            "set l3vpn next-hop encapsulation gre",
+            setting(
+                BGP + "set-l3vpn-nexthop-encapsulation",
+                {BGP + "l3vpn-nexthop-encapsulation": "gre"},
+            ),
+        ),
+        (
+            "set ipv6 vpn next-hop 2001:db8::1",
+            setting(BGP + "ipv6-vpn-address", {BGP + "ipv6-address": "2001:db8::1"}),
+        ),
+        (
+            "set ip vpn next-hop 10.0.0.1",
+            setting(BGP + "ipv4-vpn-address", {BGP + "ipv4-address": "10.0.0.1"}),
+        ),
+        (
+            "set comm-list delete C",
+            setting(BGP + "comm-list-delete", {BGP + "comm-list-name-delete": "C"}),
+        ),
+        (
+            "set extended-comm-list delete E",
+            setting(BGP + "extended-comm-list-delete", {BGP + "comm-list-name": "E"}),
+        ),
+        ("set min-metric 7", setting(RM + "set-min-metric", {"min-metric": 7})),
+        ("set max-metric 9", setting(RM + "set-max-metric", {"max-metric": 9})),
+        (
+            "set forwarding-address 2001:db8::1",
+            setting(
+                "frr-ospf6-route-map:forwarding-address",
+                {"frr-ospf6-route-map:ipv6-address": "2001:db8::1"},
+            ),
+        ),
+    ):
+        assert sets_of(" %s\n" % line) == [node], line
+
+
+def test_the_remaining_lists_the_schema_holds_are_mapped():
+    doc = objects(
+        "bgp community-list 1 seq 5 permit 65001:1\n"
+        "bgp large-community-list 100 seq 5 permit _1_\n"
+        "bgp extcommunity-list standard E seq 5 permit rt 65001:1 soo 1.1.1.1:2\n"
+        "bgp extcommunity-list 2 seq 10 permit rt 4200000000:3\n"
+        "bgp extcommunity-list expanded X permit 65001:.*\n"
+        "bgp community alias 65001:1 one\n"
+        "bgp community alias 65001:1:1 large-one\n"
+    )[policy.BGP_POLICY]
+    assert doc["community-list"] == [
+        {
+            "name": "1",
+            "type": "standard",
+            "entry": [
+                {
+                    "sequence": 5,
+                    "action": "permit",
+                    "community": [{"global-admin": 65001, "local-admin": 1}],
+                }
+            ],
+        }
+    ]
+    assert doc["large-community-list"][0]["type"] == "expanded"
+    assert doc["extended-community-list"] == [
+        {
+            "name": "2",
+            "type": "standard",
+            "entry": [
+                {
+                    "sequence": 10,
+                    "action": "permit",
+                    "route-target": {
+                        "as4": [{"global-admin": 4200000000, "local-admin": 3}]
+                    },
+                }
+            ],
+        },
+        {
+            "name": "E",
+            "type": "standard",
+            "entry": [
+                {
+                    "sequence": 5,
+                    "action": "permit",
+                    "route-target": {
+                        "as2": [{"global-admin": 65001, "local-admin": 1}]
+                    },
+                    "route-origin": {
+                        "ipv4": [{"global-admin": "1.1.1.1", "local-admin": 2}]
+                    },
+                }
+            ],
+        },
+        {
+            "name": "X",
+            "type": "expanded",
+            "entry": [{"sequence": 5, "action": "permit", "regex": "65001:.*"}],
+        },
+    ]
+    assert doc["community-alias"] == [
+        {"global-admin": 65001, "local-admin": 1, "alias": "one"}
+    ]
+    assert doc["large-community-alias"] == [
+        {
+            "global-admin": 65001,
+            "local-data-1": 1,
+            "local-data-2": 1,
+            "alias": "large-one",
+        }
+    ]
+
+
+def test_cisco_forms_of_ipv6_access_lists_and_exact_match():
+    doc = objects(
+        "ipv6 access-list A seq 5 permit ff05::1 ::ffff\n"
+        "ipv6 access-list A seq 10 permit host 2001:db8::1\n"
+        "ipv6 access-list A seq 15 deny ipv6 any host 2001:db8::2\n"
+        "access-list B seq 5 permit 10.0.0.0/8 exact-match\n"
+        "access-list B seq 10 permit 10.0.0.1\n"
+    )[policy.FILTER]["access-list"]
+    doc = sorted(doc, key=lambda a: a["name"])
+    assert doc[0]["entry"] == [
+        {
+            "sequence": 5,
+            "action": "permit",
+            "ipv6-network": {"address": "ff05::1", "mask": "::ffff"},
+        },
+        {"sequence": 10, "action": "permit", "ipv6-host": "2001:db8::1"},
+        {
+            "sequence": 15,
+            "action": "deny",
+            "ipv6-source-any": [None],
+            "ipv6-destination-host": "2001:db8::2",
+        },
+    ]
+    assert doc[1]["entry"] == [
+        {
+            "sequence": 5,
+            "action": "permit",
+            "ipv4-prefix": "10.0.0.0/8",
+            "ipv4-exact-match": True,
+        },
+        {"sequence": 10, "action": "permit", "host": "10.0.0.1"},
+    ]
+
+
+def test_the_forms_the_schema_does_not_hold_are_refused():
+    for text in (
+        "bgp extcommunity-list standard E permit nt 1.1.1.1:0\n",
+        "bgp extcommunity-list standard E permit 65001:1\n",
+    ):
+        res = policy.read(text, "f")
+        assert res.refusals and res.refusals[0][2].startswith(policy.UNMAPPED), text
+
+
+def test_a_route_map_binding_of_rip_is_no_policy_line():
+    res = policy.read("router ripng\n route-map R in r1-eth0\n", "f")
+    assert res.refusals == [] and res.objects == {} and res.lines == set()
+
+
+def test_a_list_a_set_clause_deletes_from_is_an_extended_community_list():
+    res = policy.read("route-map M permit 10\n set extended-comm-list E delete\n", "f")
+    (obj,) = res.objects.values()
+    assert obj.refs == [("extended-community-list", "E")]
