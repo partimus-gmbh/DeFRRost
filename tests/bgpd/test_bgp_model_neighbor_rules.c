@@ -21,6 +21,7 @@
 #include "command.h"
 #include "debug.h"
 #include "frrevent.h"
+#include "frrstr.h"
 #include "lib_vty.h"
 #include "northbound.h"
 #include "printfrr.h"
@@ -1102,24 +1103,70 @@ static void enum_names(const struct lysc_type *type, const char **names, size_t 
 /*
  * Values that the types below neighbor take, tried in turn: the lowest
  * ends of their ranges (holdtime 0 | 3.., detect-multiplier 2..,
- * BFD intervals 50..), a bool, a string, addresses and a prefix.
+ * BFD intervals 50..), both bools, a string, addresses and a prefix.
  */
 static const char *const guesses[] = {
-	"1", "0", "2", "3", "50", "true", "x", "192.0.2.9", "2001:db8::9", "192.0.2.0/24",
+	"1", "0", "2", "3", "50", "true", "false", "x", "192.0.2.9", "2001:db8::9", "192.0.2.0/24",
 };
 
 /*
- * A tree of l3vpn default with entry (a neighbor with remote-as or the
- * peer-group G) and the leaf of path below it, with implicit defaults:
- * NULL where none of the values tried is one the leaf takes.
+ * The leaves a rule takes only beside a sibling (bgp_model_rules.c): the
+ * options of prefix-limit beside its maximum, the options of local-as
+ * beside its as-number, which is not the instance's AS (65001, a view's
+ * 65010).
  */
-static struct lyd_node *tree_with(const char *entry, const struct lysc_node *leaf, const char *path)
+static const struct {
+	const char *leaf;
+	const char *sibling;
+	const char *value;
+} companions[] = {
+	{ "prefix-limit/warning-threshold", "prefix-limit/maximum", "100" },
+	{ "prefix-limit/warning-only", "prefix-limit/maximum", "100" },
+	{ "prefix-limit/restart-interval", "prefix-limit/maximum", "100" },
+	{ "prefix-limit/count-rejected-routes", "prefix-limit/maximum", "100" },
+	{ "local-as/prepend-on-receive", "local-as/as-number", "65003" },
+	{ "local-as/prepend-instance-as-on-send", "local-as/as-number", "65003" },
+	{ "local-as/dual-as", "local-as/as-number", "65003" },
+};
+
+/*
+ * The sibling the leaf of path (below entry) is set beside, its xpath in
+ * xpath: its value, NULL where the leaf has none.
+ */
+static const char *companion_of(const char *entry, const char *path, char *xpath, size_t size)
+{
+	size_t len = strlen(path), at, i;
+
+	for (i = 0; i < array_size(companions); i++) {
+		at = strlen(companions[i].leaf);
+		if (len < at || strcmp(path + len - at, companions[i].leaf) ||
+		    (len > at && path[len - at - 1] != '/'))
+			continue;
+		snprintfrr(xpath, size, "%s/%.*s%s", entry, (int)(len - at), path,
+			   companions[i].sibling);
+		return companions[i].value;
+	}
+	return NULL;
+}
+
+/*
+ * A tree with entry (a neighbor, interface neighbor or the peer-group G,
+ * with its own remote-as, of l3vpn default, a view or a tenant)
+ * and the leaf of path below it, with implicit defaults. With beside, the
+ * sibling a rule needs beside the leaf is written too (companion_of()).
+ * The values the leaf may take are tried in turn from *next on, *next is
+ * then the one after the value of the tree. l3vpn default has AS 65001,
+ * a view 65010. NULL where no value from *next on is one the leaf takes.
+ */
+static struct lyd_node *tree_with(const char *entry, const struct lysc_node *leaf,
+				  const char *path, bool beside, size_t *next)
 {
 	const struct lysc_type *type = CHECK_FLAG(leaf->nodetype, LYS_LEAF)
 					       ? ((const struct lysc_node_leaf *)leaf)->type
 					       : ((const struct lysc_node_leaflist *)leaf)->type;
 	const char *values[32], *as = BASE "/autonomous-system";
-	char xpath[XPATH_MAXLEN];
+	const char *view = strstr(entry, "/view["), *end, *sibling;
+	char xpath[XPATH_MAXLEN], own[XPATH_MAXLEN];
 	struct lyd_node *tree;
 	size_t count = 0, i;
 	uint32_t quiet = 0;
@@ -1129,28 +1176,59 @@ static struct lyd_node *tree_with(const char *entry, const struct lysc_node *lea
 	for (i = 0; i < array_size(guesses); i++)
 		values[count++] = guesses[i];
 	snprintfrr(xpath, sizeof(xpath), "%s/%s", entry, path);
-	for (i = 0; i < count; i++) {
+	for (i = *next; i < count; i++) {
 		tree = NULL;
 		/* an empty tree: its defaults come once the leaf is in */
 		lyd_new_path(NULL, ly_native_ctx, as, "65001", 0, &tree); /* dflt-ok */
-		if (strstr(entry, "/neighbor["))
-			lyd_new_path(tree, ly_native_ctx, NEIGHBOR("192.0.2.2") "/remote-as",
-				     "65002", 0, NULL);
-		if (strstr(entry, "/interface-neighbor["))
-			lyd_new_path(tree, ly_native_ctx, INTERFACE("eth0") "/remote-as",
-				     "external", 0, NULL);
+		end = view ? strchr(view, ']') : NULL;
+		if (end) {
+			snprintfrr(own, sizeof(own), "%.*s/autonomous-system",
+				   (int)(end + 1 - entry), entry);
+			lyd_new_path(tree, ly_native_ctx, own, "65010", 0, NULL); /* dflt-ok */
+		}
+		/*
+		 * the session of the entry probed, not of another instance's: an
+		 * external one, which every session setting takes
+		 */
+		snprintfrr(own, sizeof(own), "%s/remote-as", entry);
+		lyd_new_path(tree, ly_native_ctx, own, /* dflt-ok */
+			     strstr(entry, "/interface-neighbor[") ? "external" : "65002", 0, NULL);
 		/* a value the leaf does not take is the next one to try; remote-as is there */
 		ly_temp_log_options(&quiet);
 		err = lyd_new_path(tree, ly_native_ctx, xpath, values[i], LYD_NEW_PATH_UPDATE,
 				   NULL);
 		ly_temp_log_options(NULL);
+		sibling = beside ? companion_of(entry, path, own, sizeof(own)) : NULL;
+		if (err == LY_SUCCESS && sibling) {
+			/* the sibling takes its value: a failure ends the walk of the leaf */
+			if (lyd_new_path(tree, ly_native_ctx, own, sibling, 0, /* dflt-ok */
+					 NULL) != LY_SUCCESS) {
+				printf("%s: the sibling %s does not take %s\n", path, own, sibling);
+				lyd_free_all(tree);
+				break;
+			}
+		}
 		if (err == LY_SUCCESS) {
 			lyd_new_implicit_all(&tree, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
+			*next = i + 1;
 			return tree;
 		}
 		lyd_free_all(tree);
 	}
+	*next = count;
 	return NULL;
+}
+
+/* The rules on tree, which they consume: the result, the text in errmsg. */
+static int rules_on_tree(struct lyd_node *tree, char *errmsg, size_t size)
+{
+	struct nb_config *config = nb_config_new(tree);
+	int ret;
+
+	errmsg[0] = '\0';
+	ret = bgp_model_instance_rules(config, NULL, errmsg, size);
+	nb_config_free(config);
+	return ret;
 }
 
 /*
@@ -1181,21 +1259,64 @@ static bool family_of_kind(const char *path, const char *entry)
 }
 
 /*
- * Every leaf below list (neighbor or peer-group of l3vpn default): a
- * tree that writes it alone is refused as not built where the table lacks
- * it, by its path, and is not where the table has it. A
- * leaf in a family the instance has not (a view's, a tenant's) is refused
- * as not of the family.
+ * Whether errmsg is the refusal of the leaf of path below entry by a rule
+ * of the kind of entry that names the path, whatever its value: an
+ * interface neighbor has its session on its interface, and only l3vpn
+ * default exchanges the EVPN routes of a service domain.
+ */
+static bool refused_by_its_rule(const char *entry, const char *path, const char *errmsg)
+{
+	static const char *const of_interface[] = {
+		INTERFACE_MULTIHOP,
+		INTERFACE_SOURCE("transport/source-address"),
+		INTERFACE_SOURCE("transport/source-interface"),
+		INTERFACE_BIND,
+	};
+	char want[XPATH_MAXLEN + 256];
+	const char *at;
+	size_t i;
+
+	if (strstr(entry, "/interface-neighbor[interface='eth0']"))
+		for (i = 0; i < array_size(of_interface); i++) {
+			if (strncmp(of_interface[i], path, strlen(path)) ||
+			    of_interface[i][strlen(path)] != ':')
+				continue;
+			snprintfrr(want, sizeof(want), ": " INTERFACE_PREFIX "%s", of_interface[i]);
+			return frrstr_endswith(errmsg, want);
+		}
+	if (strcmp(path, "domain") || strstr(entry, "/l3vpn[name='default']/"))
+		return false;
+	/*
+	 * By the xpath of the leaf-list entry, which starts the text or
+	 * follows the instance's prefix, then the text alone.
+	 */
+	snprintfrr(want, sizeof(want), "%s/domain[.='", entry);
+	at = strstr(errmsg, want);
+	if (!at || (at != errmsg && (at - errmsg < 2 || strncmp(at - 2, ": ", 2))))
+		return false;
+	at = strchr(at + strlen(want), '\'');
+	return at && !strcmp(at, "']: " BGP_MODEL_DOMAIN_BASE_ONLY);
+}
+
+/*
+ * Every leaf below list (neighbor or peer-group of l3vpn default, a view or
+ * a tenant): a tree that writes it alone is refused as not built where the
+ * table lacks it, by its path. A leaf in a family the instance has not (a
+ * view's, a tenant's) is refused as not of the family. A leaf the table has
+ * passes the rules as a whole with one of the values it takes, written
+ * beside the sibling a rule sets it only beside (companion_of()), or every
+ * value is refused by the rule of its kind of entry that names its path
+ * (refused_by_its_rule()).
  */
 static void schema_cases(const char *name, const char *list_path, const char *entry)
 {
 	const struct lysc_node *list = schema_at(NULL, list_path);
 	const struct lysc_node *node;
-	struct nb_config *config;
 	struct lyd_node *tree;
-	char path[XPATH_MAXLEN], errmsg[1024];
-	bool ok = true, built, is_refused;
-	size_t leaves = 0;
+	char path[XPATH_MAXLEN], errmsg[1024], first[1024];
+	bool ok = true, built, passed, by_rule;
+	size_t leaves = 0, next;
+	int ret;
 	/* the rows that are leaves of list: a view's neighbor lacks those of base-only families */
 	size_t rows = 0, i;
 
@@ -1211,23 +1332,38 @@ static void schema_cases(const char *name, const char *list_path, const char *en
 			built = bgp_model_neighbor_leaf(path) != NULL;
 			/* refused in a family the instance has not */
 			built = built && family_of_kind(path, entry);
-			tree = tree_with(entry, node, path);
+			next = 0;
+			tree = tree_with(entry, node, path, built, &next);
 			if (!tree) {
 				printf("no value for %s\n", path);
 				ok = false;
+			} else if (!built) {
+				ret = rules_on_tree(tree, errmsg, sizeof(errmsg));
+				/* not built, or a setting bgpd has in other families only */
+				if (ret == NB_OK || !strstr(errmsg, path) ||
+				    (!strstr(errmsg, NOT_BUILT) &&
+				     !strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY))) {
+					printf("%s: not built, the rules said %d '%s'\n", path,
+					       ret, errmsg);
+					ok = false;
+				}
 			} else {
-				config = nb_config_new(tree);
-				errmsg[0] = '\0';
-				bgp_model_instance_rules(config, NULL, errmsg, sizeof(errmsg));
-				nb_config_free(config);
-				is_refused = strstr(errmsg, NOT_BUILT) && strstr(errmsg, path);
-				/* a setting bgpd has in other families only */
-				if (!is_refused)
-					is_refused = strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY) &&
-						     strstr(errmsg, path);
-				if (is_refused == built) {
-					printf("%s: %s, the rules said '%s'\n", path,
-					       built ? "built" : "not built", errmsg);
+				passed = false;
+				by_rule = true;
+				first[0] = '\0';
+				while (tree) {
+					ret = rules_on_tree(tree, errmsg, sizeof(errmsg));
+					passed = ret == NB_OK;
+					by_rule = by_rule && !passed &&
+						  refused_by_its_rule(entry, path, errmsg);
+					if (!first[0])
+						strlcpy(first, errmsg, sizeof(first));
+					tree = passed ? NULL
+						      : tree_with(entry, node, path, true, &next);
+				}
+				if (!passed && !by_rule) {
+					printf("%s: built, no value passes, the rules said '%s'\n",
+					       path, first);
 					ok = false;
 				}
 			}
@@ -2069,41 +2205,37 @@ static void labeled_unicast_cases(void)
 
 /*
  * The families of l3vpn default only in the neighbor-defaults of a
- * tenant, each from the family table: the admin-state of each is refused
- * as not of the family. Labeled unicast has its case in tenant_cases(),
- * the schema's must refuses IPv4 labeled unicast beside unicast first.
+ * tenant: the admin-state of each is refused as not of the family. The
+ * families are this test's own list, not the family table it checks.
+ * Labeled unicast has its case in tenant_cases(), the schema's must
+ * refuses IPv4 labeled unicast beside unicast first.
  */
 static void tenant_defaults_cases(void)
 {
-	const struct bgp_model_fam_row *row;
+	static const char *const families[] = {
+		"ipv4-vpn", "ipv6-vpn", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn",
+	};
 	char json[1024], want[1024], errmsg[1024];
-	enum bgp_model_fam fam;
-	unsigned int families = 0;
 	bool ok = true;
+	size_t i;
 
-	for (fam = 0; fam < BGP_MODEL_FAM_COUNT; fam++) {
-		row = bgp_model_fam(fam);
-		if (!CHECK_FLAG(row->lists, BGP_MODEL_FAM_IN_DEFAULTS) ||
-		    bgp_model_fam_of_kind(fam, BGP_MODEL_AF_IN_TENANT) ||
-		    row->safi == SAFI_LABELED_UNICAST)
-			continue;
-		families++;
+	for (i = 0; i < array_size(families); i++) {
 		snprintfrr(json, sizeof(json),
 			   TENANT_TREE("",
 				       TENANT_L3VPN("t1",
 						    "\"neighbor-defaults\":{\"address-family\":{\"%s\":{\"admin-state\":\"enable\"}}}")),
-			   row->name);
+			   families[i]);
 		snprintfrr(want, sizeof(want),
 			   TENANT_PATH "neighbor-defaults/address-family/%s/admin-state: %s",
-			   row->name, BGP_MODEL_NOT_OF_FAMILY);
+			   families[i], BGP_MODEL_NOT_OF_FAMILY);
 		if (rules_on(json, errmsg, sizeof(errmsg)) != NB_ERR_VALIDATION ||
 		    strcmp(errmsg, want)) {
-			printf("%s: got '%s' where '%s' was due\n", row->name, errmsg, want);
+			printf("%s: got '%s' where '%s' was due\n", families[i], errmsg, want);
 			ok = false;
 		}
 	}
 	check("tenant: every family of l3vpn default only in a tenant's neighbor-defaults is not of the family",
-	      ok && families > 0);
+	      ok);
 }
 
 /*
