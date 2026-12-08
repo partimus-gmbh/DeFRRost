@@ -10,6 +10,7 @@
 
 #include <zebra.h>
 
+#include "if.h"
 #include "mpls.h"
 
 /*
@@ -112,6 +113,14 @@ struct bgp_label_per_nexthop_cache {
 	/* the nexthop is the key of the list */
 	struct prefix nexthop;
 
+	/*
+	 * With the nexthop, the interface it is reached through: the key is
+	 * the adjacency (one address on two interfaces, a link-local one
+	 * say, is two entries). IFINDEX_INTERNAL for a resolution that
+	 * names no interface.
+	 */
+	ifindex_t ifindex;
+
 	/* calculated label */
 	mpls_label_t label;
 
@@ -150,10 +159,10 @@ DECLARE_RBTREE_UNIQ(bgp_label_per_nexthop_cache,
 void bgp_label_per_nexthop_free(struct bgp_label_per_nexthop_cache *blnc);
 
 struct bgp_label_per_nexthop_cache *
-bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree,
-			  struct prefix *nexthop);
+bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree, struct prefix *nexthop,
+			  ifindex_t ifindex);
 struct bgp_label_per_nexthop_cache *
-bgp_label_per_nexthop_find(struct bgp_label_per_nexthop_cache_head *tree,
-			   struct prefix *nexthop);
+bgp_label_per_nexthop_find(struct bgp_label_per_nexthop_cache_head *tree, struct prefix *nexthop,
+			   ifindex_t ifindex);
 void bgp_label_per_nexthop_init(void);
 #endif /* _FRR_BGP_LABELPOOL_H */
