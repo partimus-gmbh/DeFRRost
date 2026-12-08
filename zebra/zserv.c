@@ -1626,20 +1626,24 @@ static void zebra_show_client_brief(struct vty *vty, struct zserv *client)
 /*
  * Common logic that searches the client list for a zapi client; this
  * MUST be called holding the client list mutex.
+ *
+ * The newest session of the tuple: a restarted daemon's new session says
+ * HELLO while its old one can still be listed (its close has not run
+ * yet). The old one ends, the new one is the client.
  */
 static struct zserv *find_client_internal(uint8_t proto,
 					  unsigned short instance,
 					  uint32_t session_id)
 {
-	struct zserv *client = NULL;
+	struct zserv *client, *found = NULL;
 
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
 		if (client->proto == proto && client->instance == instance &&
 		    client->session_id == session_id)
-			break;
+			found = client;
 	}
 
-	return client;
+	return found;
 }
 
 /*
