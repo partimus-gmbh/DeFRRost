@@ -81,6 +81,7 @@ from lib.evpn import (
 )
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -1148,15 +1149,58 @@ def test_skip_evpn_imported_coexists_with_route_map():
     def configure_route_map(enabled):
         commands = ["configure terminal"]
         if enabled:
-            commands.extend(
+            edits_ok(
+                r2,
                 [
-                    "ip prefix-list {0} seq 10 permit {1}".format(
-                        prefix_list, allowed_prefix
+                    (
+                        "merge",
+                        "/frr-filter:lib",
+                        {
+                            "frr-filter:lib": {
+                                "prefix-list": [
+                                    {
+                                        "type": "ipv4",
+                                        "name": prefix_list,
+                                        "entry": [
+                                            {
+                                                "sequence": 10,
+                                                "action": "permit",
+                                                "ipv4-prefix": allowed_prefix,
+                                            }
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
                     ),
-                    "route-map {0} permit 10".format(route_map),
-                    "match ip address prefix-list {0}".format(prefix_list),
-                    "exit",
-                ]
+                    (
+                        "merge",
+                        "/frr-route-map:lib",
+                        {
+                            "frr-route-map:lib": {
+                                "route-map": [
+                                    {
+                                        "name": route_map,
+                                        "entry": [
+                                            {
+                                                "sequence": 10,
+                                                "action": "permit",
+                                                "match-condition": [
+                                                    {
+                                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                                        "rmap-match-condition": {
+                                                            "list-name": prefix_list
+                                                        },
+                                                    }
+                                                ],
+                                            }
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
+                    ),
+                ],
             )
 
         for vrf in PE_VRFS:
@@ -1178,16 +1222,27 @@ def test_skip_evpn_imported_coexists_with_route_map():
                 ]
             )
 
-        if not enabled:
-            commands.extend(
-                [
-                    "no route-map {0}".format(route_map),
-                    "no ip prefix-list {0}".format(prefix_list),
-                ]
-            )
         commands.append("end")
         output = r2.vtysh_cmd("\n".join(commands))
         assert "% Unknown" not in output and "% Invalid" not in output, output
+        if not enabled:
+            edits_ok(
+                r2,
+                [
+                    (
+                        "remove",
+                        "/frr-route-map:lib/route-map[name='{0}']".format(route_map),
+                        None,
+                    ),
+                    (
+                        "remove",
+                        "/frr-filter:lib/prefix-list[type='ipv4'][name='{0}']".format(
+                            prefix_list
+                        ),
+                        None,
+                    ),
+                ],
+            )
 
     try:
         logger.info("Inject an EVPN-derived route and local route-map test routes")
