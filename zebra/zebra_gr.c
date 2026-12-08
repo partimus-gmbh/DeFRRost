@@ -248,12 +248,17 @@ static struct zserv *zebra_gr_find_stale_client(uint8_t proto, uint16_t instance
 }
 
 /*
- * Function to handle reconnect of client post restart.
+ * Function to handle reconnect of client post restart. The graceful
+ * restart state is the asynchronous session's: a synchronous one of the
+ * same protocol and instance (a label manager session) takes none of it.
  */
 void zebra_gr_client_reconnect(struct zserv *client)
 {
 	struct zserv *old_client = NULL;
 	struct client_gr_info *info = NULL;
+
+	if (client->synchronous)
+		return;
 
 	/* Find the stale client */
 	old_client = zebra_gr_find_stale_client(client->proto, client->instance);
@@ -277,6 +282,7 @@ void zebra_gr_client_reconnect(struct zserv *client)
 
 	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
 		info->stale_client_ptr = client;
+		info->client_ptr = client;
 		info->stale_client = false;
 	}
 
