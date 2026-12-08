@@ -2634,7 +2634,11 @@ static int update_evpn_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 		bgp_path_info_add(dest, tmp_pi);
 	} else {
 		tmp_pi = local_pi;
-		if (!CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED) && attrhash_cmp(tmp_pi->attr, attr))
+		/* the IP's local path of a VNI table under another MAC changes too */
+		if (!CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED) &&
+		    attrhash_cmp(tmp_pi->attr, attr) &&
+		    !(evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE && mac &&
+		      memcmp(evpn_type2_path_info_get_mac(tmp_pi), mac, ETH_ALEN)))
 			route_change = 0;
 		else {
 			/*
@@ -2786,6 +2790,8 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn, struct prefix
 	int route_change;
 	bool old_is_sync = false;
 	bool mac_only = false;
+	bool mac_moved = false;
+	struct prefix_evpn moved_p;
 	struct ecommunity *macvrf_soo = NULL;
 	struct prefix_rd *global_rd;
 	uint8_t evpn_flags;
@@ -2885,6 +2891,24 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn, struct prefix
 	    (is_evpn_prefix_ipaddr_none(p) == true))
 		mac_only = true;
 
+	/*
+	 * An IP has one local MAC in the VNI (its table is keyed by the IP):
+	 * a local route of the IP under another MAC is replaced, and its
+	 * global route under that MAC withdrawn below. zebra deletes the old
+	 * MAC's route first when it sees the move, a replay of a zebra that
+	 * was away brings only the new MAC.
+	 */
+	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE && !mac_only) {
+		pi = bgp_evpn_published_path(bgp, dest, vpn);
+		if (pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->extra &&
+		    pi->extra->evpn &&
+		    memcmp(evpn_type2_path_info_get_mac(pi), &p->prefix.macip_addr.mac, ETH_ALEN)) {
+			build_evpn_type2_prefix(&moved_p, evpn_type2_path_info_get_mac(pi),
+						&p->prefix.macip_addr.ip);
+			mac_moved = true;
+		}
+	}
+
 	/* Create or update route entry. */
 	route_change = update_evpn_route_entry(
 		bgp, vpn, afi, safi, dest, &attr,
@@ -2974,6 +2998,19 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn, struct prefix
 		/* Schedule for processing and unlock node. */
 		bgp_process(bgp, dest, global_pi, afi, safi);
 		bgp_dest_unlock_node(dest);
+	}
+
+	if (mac_moved && global_rd) {
+		struct bgp_path_info *moved_pi;
+
+		dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, &moved_p, global_rd,
+						   NULL);
+		if (dest) {
+			moved_pi = delete_evpn_route_entry(bgp, afi, safi, dest, vpn);
+			if (moved_pi)
+				bgp_process(bgp, dest, moved_pi, afi, safi);
+			bgp_dest_unlock_node(dest);
+		}
 	}
 
 	/* Unintern temporary. */
