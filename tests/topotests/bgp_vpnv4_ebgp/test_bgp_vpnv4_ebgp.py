@@ -32,6 +32,7 @@ from lib.bgpcheck import (
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok, edits_ok
 
 # Required to instantiate the topology builder class.
 
@@ -258,16 +259,41 @@ def test_export_route_target_with_routemap_with_export_route_target():
         pytest.skip(tgen.errors)
     router = tgen.gears["r1"]
     logger.info("r1, configuring route target with route-map with export route target")
+    edit_ok(
+        router,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RMAP",
+                        "entry": [
+                            {
+                                "sequence": 1,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-extcommunity-rt",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:extcommunity-rt": "52:100"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     router.vtysh_cmd(
         """
-configure terminal
-router bgp 65500 vrf vrf1
- address-family ipv4 unicast
-  route-map vpn export RMAP
-!
-route-map RMAP permit 1
- set extcommunity rt 52:100
-"""
+        configure terminal
+        router bgp 65500 vrf vrf1
+        address-family ipv4 unicast
+        route-map vpn export RMAP
+        """
     )
 
     prefix = "172.31.0.1/32"
@@ -292,12 +318,10 @@ def test_export_route_target_with_routemap_without_export_route_target():
         pytest.skip(tgen.errors)
     router = tgen.gears["r1"]
     logger.info("r1, removing 'set extcommunity rt 52:100.")
-    router.vtysh_cmd(
-        """
-configure terminal
-route-map RMAP permit 1
- no set extcommunity rt
-"""
+    edit_ok(
+        router,
+        "delete",
+        "/frr-route-map:lib/route-map[name='RMAP']/entry[sequence='1']/set-action[action='frr-bgp-route-map:set-extcommunity-rt']",
     )
 
     prefix = "172.31.0.1/32"
@@ -353,14 +377,38 @@ def test_export_suppress_route_target_with_route_map_command():
     router = tgen.gears["r1"]
     logger.info("r1, add an extended comm-list to delete 52:100")
 
+    edit_ok(
+        router,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RMAP",
+                        "entry": [
+                            {
+                                "sequence": 1,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:extended-comm-list-delete",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:comm-list-name": "1"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     router.vtysh_cmd(
         """
-configure terminal
-bgp extcommunity-list 1 permit rt 52:100
-!
-route-map RMAP permit 1
- set extended-comm-list delete 1
-"""
+        configure terminal
+        bgp extcommunity-list 1 permit rt 52:100
+        """
     )
     prefix = "172.31.0.1/32"
     logger.info("r1, check that exported prefix {} is removed".format(prefix))
@@ -384,12 +432,32 @@ def test_export_add_route_target_to_route_map_command():
         pytest.skip(tgen.errors)
     router = tgen.gears["r1"]
     logger.info("r1, add an additional set extcommunity 52:101")
-    router.vtysh_cmd(
-        """
-configure terminal
-route-map RMAP permit 1
- set extcommunity rt 52:101
-"""
+    edit_ok(
+        router,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RMAP",
+                        "entry": [
+                            {
+                                "sequence": 1,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-extcommunity-rt",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:extcommunity-rt": "52:101"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
     prefix = "172.31.0.1/32"
     logger.info("r1, check that exported prefix {} is added back".format(prefix))
@@ -460,15 +528,25 @@ router bgp 65501
     )
 
     logger.info("Applying a deny-all route-map to input on r2")
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {"name": "DENY-ALL", "entry": [{"sequence": 1, "action": "deny"}]}
+                ]
+            }
+        },
+    )
     r2.vtysh_cmd(
         """
-configure terminal
-route-map DENY-ALL deny 1
-!
-router bgp 65501
- address-family ipv4 vpn
-  neighbor 192.168.0.1 route-map DENY-ALL in
-"""
+        configure terminal
+        router bgp 65501
+        address-family ipv4 vpn
+        neighbor 192.168.0.1 route-map DENY-ALL in
+        """
     )
 
     # check that 172.31.0.1 should not be present
@@ -651,39 +729,129 @@ def test_export_route_map_match_community_from_ce():
 
     r100 = tgen.gears["r100"]
     logger.info("r100, advertise 198.51.100.1/32 with community 65500:100")
+    edit_ok(
+        r100,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "CE_OUT",
+                        "entry": [
+                            {
+                                "sequence": 1,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-community",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:community-string": "65500:100"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r100.vtysh_cmd(
         """
-configure terminal
-route-map CE_OUT permit 1
- set community 65500:100
-!
-router bgp 65500
- no bgp network import-check
- address-family ipv4 unicast
-  network 198.51.100.1/32
-  neighbor 172.31.2.1 route-map CE_OUT out
-"""
+        configure terminal
+        router bgp 65500
+        no bgp network import-check
+        address-family ipv4 unicast
+        network 198.51.100.1/32
+        neighbor 172.31.2.1 route-map CE_OUT out
+        """
     )
 
     router = tgen.gears["r1"]
     logger.info("r1, export 198.51.100.1/32 only if it has community 65500:100")
+    edits_ok(
+        router,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "CE_PREFIX",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "198.51.100.1/32",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "RMAP_CE",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "CE_PREFIX"
+                                                },
+                                            },
+                                            {
+                                                "condition": "frr-bgp-route-map:match-community",
+                                                "rmap-match-condition": {
+                                                    "frr-bgp-route-map:comm-list": {
+                                                        "comm-list-name": "CE_COMM"
+                                                    }
+                                                },
+                                            },
+                                        ],
+                                    },
+                                    {
+                                        "sequence": 20,
+                                        "action": "deny",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "CE_PREFIX"
+                                                },
+                                            }
+                                        ],
+                                    },
+                                    {"sequence": 30, "action": "permit"},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     router.vtysh_cmd(
         """
-configure terminal
-bgp community-list standard CE_COMM permit 65500:100
-ip prefix-list CE_PREFIX permit 198.51.100.1/32
-!
-route-map RMAP_CE permit 10
- match ip address prefix-list CE_PREFIX
- match community CE_COMM
-route-map RMAP_CE deny 20
- match ip address prefix-list CE_PREFIX
-route-map RMAP_CE permit 30
-!
-router bgp 65500 vrf vrf1
- address-family ipv4 unicast
-  route-map vpn export RMAP_CE
-"""
+        configure terminal
+        bgp community-list standard CE_COMM permit 65500:100
+        router bgp 65500 vrf vrf1
+        address-family ipv4 unicast
+        route-map vpn export RMAP_CE
+        """
     )
 
     prefix = "198.51.100.1/32"
@@ -710,12 +878,10 @@ def test_export_route_map_community_removed_from_ce():
 
     r100 = tgen.gears["r100"]
     logger.info("r100, stop setting community 65500:100")
-    r100.vtysh_cmd(
-        """
-configure terminal
-route-map CE_OUT permit 1
- no set community
-"""
+    edit_ok(
+        r100,
+        "delete",
+        "/frr-route-map:lib/route-map[name='CE_OUT']/entry[sequence='1']/set-action[action='frr-bgp-route-map:set-community']",
     )
 
     router = tgen.gears["r1"]
@@ -754,39 +920,129 @@ def test_import_route_map_match_community_from_vpn():
 
     r2 = tgen.gears["r2"]
     logger.info("r2, export 198.51.100.2/32 with community 65501:200")
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "SET_IMP_COMM",
+                        "entry": [
+                            {
+                                "sequence": 1,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-community",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:community-string": "65501:200"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r2.vtysh_cmd(
         """
-configure terminal
-bgp route-map delay-timer 1
-route-map SET_IMP_COMM permit 1
- set community 65501:200
-!
-router bgp 65501 vrf vrf1
- no bgp network import-check
- address-family ipv4 unicast
-  network 198.51.100.2/32 route-map SET_IMP_COMM
-"""
+        configure terminal
+        bgp route-map delay-timer 1
+        router bgp 65501 vrf vrf1
+        no bgp network import-check
+        address-family ipv4 unicast
+        network 198.51.100.2/32 route-map SET_IMP_COMM
+        """
     )
 
     router = tgen.gears["r1"]
     logger.info("r1, import 198.51.100.2/32 only if it has community 65501:200")
+    edits_ok(
+        router,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "IMP_PREFIX",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "198.51.100.2/32",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "RMAP_IMP",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "IMP_PREFIX"
+                                                },
+                                            },
+                                            {
+                                                "condition": "frr-bgp-route-map:match-community",
+                                                "rmap-match-condition": {
+                                                    "frr-bgp-route-map:comm-list": {
+                                                        "comm-list-name": "IMP_COMM"
+                                                    }
+                                                },
+                                            },
+                                        ],
+                                    },
+                                    {
+                                        "sequence": 20,
+                                        "action": "deny",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "IMP_PREFIX"
+                                                },
+                                            }
+                                        ],
+                                    },
+                                    {"sequence": 30, "action": "permit"},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     router.vtysh_cmd(
         """
-configure terminal
-bgp community-list standard IMP_COMM permit 65501:200
-ip prefix-list IMP_PREFIX permit 198.51.100.2/32
-!
-route-map RMAP_IMP permit 10
- match ip address prefix-list IMP_PREFIX
- match community IMP_COMM
-route-map RMAP_IMP deny 20
- match ip address prefix-list IMP_PREFIX
-route-map RMAP_IMP permit 30
-!
-router bgp 65500 vrf vrf1
- address-family ipv4 unicast
-  route-map vpn import RMAP_IMP
-"""
+        configure terminal
+        bgp community-list standard IMP_COMM permit 65501:200
+        router bgp 65500 vrf vrf1
+        address-family ipv4 unicast
+        route-map vpn import RMAP_IMP
+        """
     )
 
     prefix = "198.51.100.2/32"
@@ -823,12 +1079,10 @@ def test_import_route_map_community_removed_from_vpn():
 
     r2 = tgen.gears["r2"]
     logger.info("r2, stop setting community 65501:200")
-    r2.vtysh_cmd(
-        """
-configure terminal
-route-map SET_IMP_COMM permit 1
- no set community
-"""
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-route-map:lib/route-map[name='SET_IMP_COMM']/entry[sequence='1']/set-action[action='frr-bgp-route-map:set-community']",
     )
 
     router = tgen.gears["r1"]

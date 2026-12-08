@@ -33,7 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import config
+from lib.mgmt_edit import config, edit_ok
 from munet.testing.util import retry as vty_retry
 from lib.common_config import (
     create_interface_in_kernel,
@@ -660,13 +660,48 @@ def test_vty_access_class():
     r1 = tgen.gears["r1"]
     config(r1, "configure terminal\nline vty\n access-class VTYX\n")
     assert wait_vty(r1, 2615, False) is None
-    config(r1, "configure terminal\naccess-list VTYX seq 5 permit 127.0.0.1/32\n")
-    assert wait_vty(r1, 2615, True) is None
-    config(r1, "configure terminal\naccess-list VTYX seq 5 deny 127.0.0.1/32\n")
-    assert wait_vty(r1, 2615, False) is None
-    config(
-        r1, "configure terminal\nline vty\n no access-class VTYX\nno access-list VTYX\n"
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "VTYX",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv4-prefix": "127.0.0.1/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
+    assert wait_vty(r1, 2615, True) is None
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "VTYX",
+                        "entry": [{"sequence": 5, "action": "deny"}],
+                    }
+                ]
+            }
+        },
+    )
+    assert wait_vty(r1, 2615, False) is None
+    edit_ok(r1, "delete", "/frr-filter:lib/access-list[type='ipv4'][name='VTYX']")
+    config(r1, "configure terminal\nline vty\nno access-class VTYX")
     assert wait_vty(r1, 2615, True) is None
 
 

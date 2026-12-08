@@ -22,6 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 
 
 pytestmark = [pytest.mark.bgpd]
@@ -129,13 +130,38 @@ def test_bgp_set_aspath_exclude_access_list():
     r1 = tgen.gears[rname]
     # tgen.mininet_cli()
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r2",
+                        "entry": [
+                            {
+                                "sequence": 6,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:as-path-exclude",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:exclude-as-path": "as-path-access-list FIRST"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
-conf
- bgp as-path access-list FIRST permit ^65 
- route-map r2 permit 6 
-  set as-path exclude as-path-access-list FIRST
-    """
+        conf
+        bgp as-path access-list FIRST permit ^65
+        """
     )
     # tgen.mininet_cli()
     r1.vtysh_cmd(
@@ -148,12 +174,32 @@ clear bgp *
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
 
     assert result is None, "Failed change of exclude rule in route map"
-    r1.vtysh_cmd(
-        """
-conf
- route-map r2 permit 6
-  set as-path exclude as-path-access-list SECOND
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r2",
+                        "entry": [
+                            {
+                                "sequence": 6,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:as-path-exclude",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:exclude-as-path": "as-path-access-list SECOND"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # tgen.mininet_cli()
@@ -208,12 +254,32 @@ clear bgp *
 
     assert result is None, "Failed to renegotiate with peers 2"
 
-    r1.vtysh_cmd(
-        """
-conf
- route-map r2 permit 6
-  set as-path exclude 65555
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r2",
+                        "entry": [
+                            {
+                                "sequence": 6,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:as-path-exclude",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:exclude-as-path": "65555"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     r1.vtysh_cmd(
@@ -227,12 +293,32 @@ clear bgp *
 
     assert result is None, "Failed to renegotiate with peers 2"
 
-    r1.vtysh_cmd(
-        """
-conf
- route-map r2 permit 6
-  set as-path exclude as-path-access-list NON-EXISTING
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r2",
+                        "entry": [
+                            {
+                                "sequence": 6,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:as-path-exclude",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:exclude-as-path": "as-path-access-list NON-EXISTING"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     r1.vtysh_cmd(
@@ -259,13 +345,38 @@ def test_no_bgp_aspath_exclude_full_access_list_delete():
     # Reference a dedicated ACL from the route-map, then delete the entire
     # ACL. The full-delete path must orphan the route-map reference instead
     # of leaving a dangling exclude_aspath_acl pointer behind.
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r2",
+                        "entry": [
+                            {
+                                "sequence": 6,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:as-path-exclude",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:exclude-as-path": "as-path-access-list FULL"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
-conf
- bgp as-path access-list FULL permit 2$
- route-map r2 permit 6
-  set as-path exclude as-path-access-list FULL
-    """
+        conf
+        bgp as-path access-list FULL permit 2$
+        """
     )
     r1.vtysh_cmd(
         """
