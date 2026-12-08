@@ -17,7 +17,9 @@ tenant shows what the map did.
 
 r1 redistributes its connected routes, LO among them; the numbered
 redistributions (an OSPF instance, a table) have no routes here and show
-their route-map in what bgpd runs with.
+their route-map in what bgpd runs with. The tenant RED (VRF red) imports
+the routes of the base instance (import-from-instance): RED's table shows
+what the maps of the leaking did.
 
 The route-maps are not owned by the MD-CLI: the edits that put a binding
 and its map into one commit go through mgmtd's native frontend
@@ -95,6 +97,16 @@ def tgen(request):
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.gears["r2"].load_frr_config()
     tgen.start_router()
+    # the VRF of the tenant RED, made after the start, which flushes addresses
+    for cmd in (
+        "ip link add red type vrf table 10",
+        "ip link set red up",
+        "ip link add red0 type dummy",
+        "ip link set red0 master red",
+        "ip link set red0 up",
+        "ip addr replace 10.10.1.1/24 dev red0",
+    ):
+        tgen.gears["r1"].cmd_raises(cmd)
     yield tgen
     tgen.stop_topology()
 
@@ -151,9 +163,10 @@ def best_metric(paths):
     return ABSENT
 
 
-def med(router, prefix):
-    "The MED of router's best path of the IPv4 unicast prefix."
-    out = json.loads(router.vtysh_cmd("show bgp ipv4 unicast json"))
+def med(router, prefix, vrf=None):
+    "The MED of router's best path of the IPv4 unicast prefix (of vrf)."
+    where = "vrf %s " % vrf if vrf else ""
+    out = json.loads(router.vtysh_cmd("show bgp %sipv4 unicast json" % where))
     assert "routes" in out, "no IPv4 unicast table in %s: %s" % (router.name, out)
     return best_metric(out["routes"].get(prefix, []))
 
@@ -176,9 +189,11 @@ def is_(what, getter, want):
     return check
 
 
-def med_is(router, prefix, want):
+def med_is(router, prefix, want, vrf=None):
     return is_(
-        "the MED of %s at %s" % (prefix, router.name), lambda: med(router, prefix), want
+        "the MED of %s at %s %s" % (prefix, router.name, vrf or ""),
+        lambda: med(router, prefix, vrf),
+        want,
     )
 
 
@@ -428,6 +443,80 @@ def test_numbered_redistribute_route_map(tgen, lst, key, value, line):
             (
                 remove(entry, map_xpath("M"), map_xpath("N")),
                 [state_has(r1, line, False)],
+            ),
+        ],
+    )
+
+
+SERVICES = "/frr-services:services"
+RED = SERVICES + "/l3vpn[name='RED']"
+BASE_LEAK = UNICAST + "/vpn-leaking"
+RED_LEAK = RED + "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
+
+
+def leaking(base, red):
+    """The vpn-leaking of IPv4 unicast of the base instance (base) and of
+    RED (red), RED with its BGP."""
+    red_bgp = {
+        "autonomous-system": 65001,
+        "router-id": "10.10.1.1",
+        "address-family": {"ipv4-unicast": {"vpn-leaking": red}},
+    }
+    return {
+        "frr-services:services": {
+            "l3vpn": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {"ipv4-unicast": {"vpn-leaking": base}}
+                    },
+                },
+                {"name": "RED", "vrf": "red", "frr-bgp:bgp": red_bgp},
+            ]
+        }
+    }
+
+
+SOURCE = {
+    "export-route-distinguisher": {
+        "as2": {"administrator": 65001, "assigned-number": 1}
+    }
+}
+IMPORTER = {"import-from-instance": [{"instance": "default"}]}
+
+
+@pytest.mark.parametrize(
+    "side,leaf",
+    [("red", "import-route-map"), ("base", "export-route-map")],
+    ids=["import", "export"],
+)
+def test_leaking_route_map(tgen, side, leaf):
+    """RED imports the base instance. The map M of the leaking (RED's
+    import map, the base's export map) and M in one commit: RED has A
+    with M's MED; an edit of M alone changes it, the removal of the
+    binding takes it away."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    base, red = dict(SOURCE), dict(IMPORTER)
+    (red if side == "red" else base)[leaf] = "M"
+    binding = (RED_LEAK if side == "red" else BASE_LEAK) + "/" + leaf
+    steps(
+        tgen,
+        [
+            (
+                merge(leaking(SOURCE, IMPORTER)),
+                [med_is(r1, A, 0, "red"), med_is(r1, N1, 0, "red")],
+            ),
+            (
+                merge(joined(metric_map("M", 50), leaking(base, red))),
+                [med_is(r1, A, 50, "red"), med_is(r1, N1, 50, "red")],
+            ),
+            (merge(metric_map("M", 70)), [med_is(r1, A, 70, "red")]),
+            (remove(binding), [med_is(r1, A, 0, "red"), med_is(r1, N1, 0, "red")]),
+            (
+                remove(RED, BASE_LEAK, map_xpath("M")),
+                [med_is(r1, A, 0)],
             ),
         ],
     )

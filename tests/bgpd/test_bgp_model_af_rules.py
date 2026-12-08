@@ -97,6 +97,8 @@ BUILT = [
     "vpn-leaking/export-next-hop",
     "vpn-leaking/export-label",
     "vpn-leaking/export-label-allocation",
+    "vpn-leaking/export-route-map",
+    "vpn-leaking/import-route-map",
     "retain-all-vpn-routes",
     "vpn-leaking/import-from-instance",
 ]
