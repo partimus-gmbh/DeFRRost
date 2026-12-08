@@ -1636,7 +1636,7 @@ static bool bgp_mplsvpn_nh_label_source_exports(struct bgp_path_info *pi)
 	if (!pi->net)
 		return false;
 	table = bgp_dest_table(pi->net);
-	if (!table || !table->bgp)
+	if (!table || !table->bgp || table->safi != SAFI_UNICAST)
 		return false;
 	afi = family2afi(bgp_dest_get_prefix(pi->net)->family);
 	if (afi != AFI_IP && afi != AFI_IP6)
@@ -1739,8 +1739,10 @@ static int bgp_mplsvpn_get_label_per_nexthop_cb(mpls_label_t label,
 
 /*
  * The resolution of the next hop of a cache entry: the one of bnc, saved, and
- * what zebra was told replaced where it changed. Also for a resolution that
- * changes its interface and keeps its gateway, the key of the entry.
+ * what zebra holds replaced where it changed. bnc resolves through the
+ * gateway that keys the entry (_vpn_leak_from_vrf_get_per_nexthop_label()),
+ * so only its interface can differ: the entry's forwarding always pairs its
+ * own gateway with an interface that gateway is reached through.
  */
 static void bgp_mplsvpn_nh_label_resolution_update(struct bgp_label_per_nexthop_cache *blnc,
 						   const struct bgp_nexthop_cache *bnc)
@@ -1757,22 +1759,23 @@ static void bgp_mplsvpn_nh_label_resolution_update(struct bgp_label_per_nexthop_
 	blnc->nh = nexthop_dup(bnc->nexthop, NULL);
 	if (blnc->zebra_label != MPLS_INVALID_LABEL && blnc->zebra_label == blnc->label)
 		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_REPLACE, blnc->label,
-					     bnc->nexthop->ifindex, bnc->nexthop->vrf_id,
-					     ZEBRA_LSP_BGP, &blnc->nexthop, 0, NULL);
+					     blnc->nh->ifindex, blnc->nh->vrf_id, ZEBRA_LSP_BGP,
+					     &blnc->nexthop, 0, NULL);
 }
 
 /*
  * The resolution of the next hop of path changed and the path stays valid
- * (bgp_nht.c): the cache entry of its per-next-hop label follows it. A
- * path that stays valid does not export again, so nothing else told zebra.
+ * (bgp_nht.c). Which label the path is exported with follows from its
+ * resolution: the entry of the gateway it resolves through now, or the
+ * per-VRF label where it resolves through several. The export runs again
+ * and binds the path as a first export would; the entry it leaves goes
+ * with its last path (bgp_mplsvpn_path_nh_label_unlink()).
  */
-void bgp_mplsvpn_path_nh_label_resolution(struct bgp_path_info *path)
+void bgp_mplsvpn_path_nh_resolution_changed(struct bgp_path_info *path)
 {
-	struct bgp_label_per_nexthop_cache *blnc = path->mplsvpn.blnc.label_nexthop_cache;
-
-	if (!CHECK_FLAG(path->flags, BGP_PATH_MPLSVPN_LABEL_NH) || !blnc || !path->nexthop)
+	if (!bgp_mplsvpn_nh_label_source_exports(path))
 		return;
-	bgp_mplsvpn_nh_label_resolution_update(blnc, path->nexthop);
+	vpn_leak_from_vrf_update(bgp_get_default(), bgp_dest_table(path->net)->bgp, path);
 }
 
 /* Get a per label nexthop value:
@@ -1831,8 +1834,8 @@ _vpn_leak_from_vrf_get_per_nexthop_label(struct bgp_path_info *pi,
 
 	/*
 	 * the resolution first, before the early return: a path that stays
-	 * on its cache entry may resolve through another interface now (the
-	 * same gateway), and zebra forwards the label there too.
+	 * on its cache entry may reach its gateway through another interface
+	 * now, and zebra forwards the label there too.
 	 */
 	bgp_mplsvpn_nh_label_resolution_update(blnc, bnc);
 
@@ -2356,6 +2359,13 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 			zlog_debug(
 				"%s: %s skipping: waiting for a valid per-label nexthop.",
 				__func__, from_bgp->name_pretty);
+		/*
+		 * a route without a usable label is not in the VPN table, as at
+		 * a first export: one exported before (its next hop resolves
+		 * through another gateway now, whose label is still asked for)
+		 * does not keep the label of the entry it left
+		 */
+		vpn_leak_from_vrf_withdraw(to_bgp, from_bgp, path_vrf);
 		/* the route's own wait, for the route-leak show */
 		bgp_vpn_label_wait_set(from_bgp, afi, p, label_wait);
 		bgp_attr_flush(&static_attr);

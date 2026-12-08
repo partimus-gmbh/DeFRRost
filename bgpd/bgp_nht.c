@@ -1538,6 +1538,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 
 		bool bnc_is_valid_nexthop = false;
 		bool old_path_valid = false;
+		bool exported_again;
 		struct bgp_route_evpn *bre =
 			bgp_attr_get_evpn_overlay(path->attr);
 
@@ -1613,26 +1614,27 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 			SET_FLAG(path->flags, BGP_PATH_IGP_CHANGED);
 
 		old_path_valid = CHECK_FLAG(path->flags, BGP_PATH_VALID);
-		if (path->type == ZEBRA_ROUTE_BGP &&
-		    path->sub_type == BGP_ROUTE_STATIC &&
-		    !CHECK_FLAG(bgp_path->flags, BGP_FLAG_IMPORT_CHECK))
+		exported_again = false;
+		if (path->type == ZEBRA_ROUTE_BGP && path->sub_type == BGP_ROUTE_STATIC &&
+		    !CHECK_FLAG(bgp_path->flags, BGP_FLAG_IMPORT_CHECK)) {
 			/* static routes with 'no bgp network import-check' are
 			 * always valid. if nht is called with static routes,
 			 * the vpn exportation needs to be triggered
 			 */
 			vpn_leak_from_vrf_update(bgp_get_default(), bgp_path,
 						 path);
-		else if (path->sub_type == BGP_ROUTE_REDISTRIBUTE &&
-			 safi == SAFI_UNICAST &&
-			 (bgp_path->inst_type == BGP_INSTANCE_TYPE_VRF ||
-			  bgp_path->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+			exported_again = true;
+		} else if (path->sub_type == BGP_ROUTE_REDISTRIBUTE && safi == SAFI_UNICAST &&
+			   (bgp_path->inst_type == BGP_INSTANCE_TYPE_VRF ||
+			    bgp_path->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
 			/* redistribute routes are always valid
 			 * if nht is called with redistribute routes, the vpn
 			 * exportation needs to be triggered
 			 */
 			vpn_leak_from_vrf_update(bgp_get_default(), bgp_path,
 						 path);
-		else if (old_path_valid != bnc_is_valid_nexthop) {
+			exported_again = true;
+		} else if (old_path_valid != bnc_is_valid_nexthop) {
 			if (old_path_valid) {
 				if (bgp_nht_handle_gr_stale_nh_unreach(path, bnc, dest, p,
 								       bgp_path, afi, safi))
@@ -1677,13 +1679,14 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		}
 
 		/*
-		 * valid before and after, resolved anew:
-		 * the per-next-hop label forwards where the path resolves now
-		 * (another interface, the same gateway)
+		 * valid before and after, resolved anew: the per-next-hop label
+		 * of the path is the one of its new resolution (another gateway,
+		 * several, or another interface to the same gateway). The static
+		 * and redistributed routes above exported again already.
 		 */
 		if (old_path_valid && bnc_is_valid_nexthop &&
-		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED))
-			bgp_mplsvpn_path_nh_label_resolution(path);
+		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) && !exported_again)
+			bgp_mplsvpn_path_nh_resolution_changed(path);
 
 		if (old_path_valid != bnc_is_valid_nexthop)
 			hook_call(bgp_nht_path_update, bgp_path, path, bnc_is_valid_nexthop);
