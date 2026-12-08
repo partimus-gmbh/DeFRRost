@@ -133,7 +133,9 @@ def test_bgp_aggregate_suppress_fib():
         {"10.0.0.0/8": None},
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "aggregate 10.0.0.0/8 still present after more-specific withdrawn"
+    assert (
+        result is None
+    ), "aggregate 10.0.0.0/8 still present after more-specific withdrawn"
 
 
 if __name__ == "__main__":

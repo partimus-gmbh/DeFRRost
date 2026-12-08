@@ -104,10 +104,25 @@ LINK_LOCAL = {
 # Keyed before TCP is up.
 # r1 neighbor -> (r1 BFD session, expected interface, expected local, remote)
 RESOLVABLE = {
-    "2001:db8:2::2": ("2001:db8:2::2", "r1-eth1", "2001:db8:2::1", ("r2", "2001:db8:2::1")),
+    "2001:db8:2::2": (
+        "2001:db8:2::2",
+        "r1-eth1",
+        "2001:db8:2::1",
+        ("r2", "2001:db8:2::1"),
+    ),
     "192.0.2.6": ("192.0.2.6", "r1-eth2", "192.0.2.5", ("r2", "192.0.2.5")),
-    "2001:db8:4::2": ("2001:db8:4::2", "r1-eth3", "2001:db8:4::1", ("r2", "2001:db8:4::1")),
-    "fe80::a:2": ("fe80::a:2%r1-eth10", "r1-eth10", "fe80::a:1", ("r2", "fe80::a:1%r2-eth10")),
+    "2001:db8:4::2": (
+        "2001:db8:4::2",
+        "r1-eth3",
+        "2001:db8:4::1",
+        ("r2", "2001:db8:4::1"),
+    ),
+    "fe80::a:2": (
+        "fe80::a:2%r1-eth10",
+        "r1-eth10",
+        "fe80::a:1",
+        ("r2", "fe80::a:1%r2-eth10"),
+    ),
     "192.0.2.18": ("192.0.2.18", "r1-eth13", "192.0.2.17", ("r2", "192.0.2.17")),
     "192.0.2.26": ("192.0.2.26", "r1-eth14", "198.51.100.11", ("r2", "198.51.100.11")),
 }
@@ -115,9 +130,24 @@ RESOLVABLE = {
 DEFERRED = {
     "192.0.2.2": ("192.0.2.2", "r1-eth0", "192.0.2.1", ("r2", "192.0.2.1")),
     "198.51.100.2": ("198.51.100.2", "r1-eth4", "192.0.2.9", ("r2", "192.0.2.9")),
-    "2001:db8:6::2": ("2001:db8:6::2", "r1-eth6", "2001:db8:6::1", ("r2", "2001:db8:6::1")),
-    "r1-eth7": ("fe80::7:2%r1-eth7", "r1-eth7", "fe80::7:1", ("r2", "fe80::7:1%r2-eth7")),
-    "fe80::9:2": ("fe80::9:2%r1-eth9", "r1-eth9", "fe80::9:1", ("r2", "fe80::9:1%r2-eth9")),
+    "2001:db8:6::2": (
+        "2001:db8:6::2",
+        "r1-eth6",
+        "2001:db8:6::1",
+        ("r2", "2001:db8:6::1"),
+    ),
+    "r1-eth7": (
+        "fe80::7:2%r1-eth7",
+        "r1-eth7",
+        "fe80::7:1",
+        ("r2", "fe80::7:1%r2-eth7"),
+    ),
+    "fe80::9:2": (
+        "fe80::9:2%r1-eth9",
+        "r1-eth9",
+        "fe80::9:1",
+        ("r2", "fe80::9:1%r2-eth9"),
+    ),
     "r1-eth11.100": (
         "fe80::b:2%r1-eth11.100",
         "r1-eth11.100",
@@ -134,7 +164,12 @@ DEFERRED = {
 }
 # Strict, but the peer address is only learnt when BGP starts.
 STRICT_UNNUMBERED = {
-    "r1-eth8": ("fe80::8:2%r1-eth8", "r1-eth8", "fe80::8:1", ("r2", "fe80::8:1%r2-eth8")),
+    "r1-eth8": (
+        "fe80::8:2%r1-eth8",
+        "r1-eth8",
+        "fe80::8:1",
+        ("r2", "fe80::8:1%r2-eth8"),
+    ),
 }
 SINGLEHOP = dict(RESOLVABLE, **DEFERRED, **STRICT_UNNUMBERED)
 MULTIHOP = ("198.51.100.3", "2001:db8:ff::3")
@@ -291,16 +326,18 @@ def test_bfd_installed_with_interface_before_bgp_connects():
 
     step("BFD sessions of BGP-down single-hop peers come Up with interface/local")
     _, result = topotest.run_and_expect(_sessions_up, None, count=60, wait=1)
-    assert result is None, "single-hop BFD session not installed with egress interface: {}".format(result)
+    assert (
+        result is None
+    ), "single-hop BFD session not installed with egress interface: {}".format(result)
 
     record_baseline()
     peers = bfd_peers(r1)
 
     step("Non-strict sessions that cannot be keyed yet are deferred, not installed")
     for peer, _, _, _ in DEFERRED.values():
-        assert peer not in peers, "BFD session for {} installed before keyed: {}".format(
-            peer, peers.get(peer)
-        )
+        assert (
+            peer not in peers
+        ), "BFD session for {} installed before keyed: {}".format(peer, peers.get(peer))
 
     step("Strict mode with unresolvable egress falls back to an interface-less install")
     assert peers[STRICT_FALLBACK].get("interface") is None
@@ -332,7 +369,9 @@ def test_bgp_up_does_not_recreate_bfd_session():
         return topotest.json_cmp(bgp_neighbors(r1), expected)
 
     _, result = topotest.run_and_expect(_bgp_up, None, count=90, wait=1)
-    assert result is None, "BGP/BFD did not converge (strict deadlock?): {}".format(result)
+    assert result is None, "BGP/BFD did not converge (strict deadlock?): {}".format(
+        result
+    )
 
     # Let any re-created session's old instance time out on the remote.
     time.sleep(5)
@@ -346,7 +385,9 @@ def test_bgp_up_does_not_recreate_bfd_session():
     step("Local discriminator unchanged across BGP establishment")
     for peer, _, _, _ in RESOLVABLE.values():
         if peer not in BASELINE:
-            problems.append("r1 {}: BFD session not Up before BGP connected".format(peer))
+            problems.append(
+                "r1 {}: BFD session not Up before BGP connected".format(peer)
+            )
         elif peers[peer]["id"] != BASELINE[peer]:
             problems.append(
                 "r1 {}: BFD session re-created (id {} -> {})".format(
@@ -357,7 +398,11 @@ def test_bgp_up_does_not_recreate_bfd_session():
     step("Every single-hop session keyed with its egress interface and source")
     for peer, ifname, local, _ in SINGLEHOP.values():
         session = peers.get(peer, {})
-        if (session.get("interface"), session.get("local"), session.get("multihop")) != (
+        if (
+            session.get("interface"),
+            session.get("local"),
+            session.get("multihop"),
+        ) != (
             ifname,
             local,
             False,
@@ -365,7 +410,10 @@ def test_bgp_up_does_not_recreate_bfd_session():
             problems.append("r1 {}: keyed {}".format(peer, session))
 
     step("Sub-interfaces sharing a link-local get distinct sessions")
-    sub_ids = {peers.get(DEFERRED[n][0], {}).get("id") for n in ("r1-eth11.100", "r1-eth11.101")}
+    sub_ids = {
+        peers.get(DEFERRED[n][0], {}).get("id")
+        for n in ("r1-eth11.100", "r1-eth11.101")
+    }
     if len(sub_ids) != 2:
         problems.append("r1 sub-interface sessions collapsed: {}".format(sub_ids))
 
@@ -373,14 +421,18 @@ def test_bgp_up_does_not_recreate_bfd_session():
     for _, _, _, remote in SINGLEHOP.values():
         count = downs[remote] - DOWN_BASELINE.get(remote, 0)
         if count:
-            problems.append("{} {}: saw BFD Down {} time(s)".format(remote[0], remote[1], count))
+            problems.append(
+                "{} {}: saw BFD Down {} time(s)".format(remote[0], remote[1], count)
+            )
 
     step("BGP came up exactly once on every non-fallback peer")
     for n in list(SINGLEHOP) + list(MULTIHOP):
         if neighbors[n]["connectionsEstablished"] != 1:
             problems.append(
                 "r1 {}: BGP established {} times, last reset '{}'".format(
-                    n, neighbors[n]["connectionsEstablished"], neighbors[n].get("lastResetDueTo")
+                    n,
+                    neighbors[n]["connectionsEstablished"],
+                    neighbors[n].get("lastResetDueTo"),
                 )
             )
 
@@ -424,7 +476,9 @@ def test_bgp_peer_reset_keeps_bfd_session():
         peer, _, _, remote = SINGLEHOP[n]
         assert after[peer]["id"] == before[peer], "{} re-created".format(peer)
         assert after[peer]["status"] == "up"
-        assert down_after[remote] == down_before[remote], "{} saw BFD Down".format(remote)
+        assert down_after[remote] == down_before[remote], "{} saw BFD Down".format(
+            remote
+        )
 
 
 def test_bfd_config_change_while_pending():
@@ -452,7 +506,9 @@ def test_bfd_config_change_while_pending():
     r1_neighbors_cmd("no neighbor {} bfd", [PENDING_REMOVE])
     time.sleep(2)
     assert PENDING_REMOVE not in bfd_peers(r1)
-    neighbor = json.loads(r1.vtysh_cmd("show bgp neighbors {} json".format(PENDING_REMOVE)))
+    neighbor = json.loads(
+        r1.vtysh_cmd("show bgp neighbors {} json".format(PENDING_REMOVE))
+    )
     assert PENDING_REMOVE in neighbor, neighbor
 
     step("Re-enable BFD (pending again), then strict: must install now")

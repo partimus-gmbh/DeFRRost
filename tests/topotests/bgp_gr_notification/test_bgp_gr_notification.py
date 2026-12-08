@@ -336,9 +336,7 @@ def test_bgp_hard_reset_gr():
         return topotest.json_cmp(output, expected)
 
     def _bgp_check_routes_not_stale():
-        output = json.loads(
-            r1.vtysh_cmd("show bgp ipv4 unicast 172.16.255.2/32 json")
-        )
+        output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast 172.16.255.2/32 json"))
         # After a Hard Reset, R1 must flush routes immediately.
         # Correct outcomes: paths list is empty (route removed) or prefix absent.
         # A stale=True entry means the bug is present (NSF_WAIT incorrectly set).
@@ -434,9 +432,7 @@ def test_bgp_hard_reset_gr_doppelganger():
     r2.vtysh_cmd("clear ip bgp 192.168.255.1")
 
     def _bgp_check_routes_not_stale():
-        output = json.loads(
-            r1.vtysh_cmd("show bgp ipv4 unicast 172.16.255.2/32 json")
-        )
+        output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast 172.16.255.2/32 json"))
         # Routes must be flushed (not stale) after Hard Reset + fast reconnect.
         # Empty paths / absent prefix = correct (routes removed before reconnect).
         # stale=True = bug (NSF_WAIT was set despite hard_reset flag being true).

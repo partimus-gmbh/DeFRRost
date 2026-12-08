@@ -115,9 +115,10 @@ def _deferral_remaining(router, neighbor):
 
 
 def _eor_received(router, neighbor):
-    return _gr(_neighbor(router, neighbor)).get("endOfRibRecv", {}).get(
-        "ipv4Unicast"
-    ) is True
+    return (
+        _gr(_neighbor(router, neighbor)).get("endOfRibRecv", {}).get("ipv4Unicast")
+        is True
+    )
 
 
 def _path_is_best(path):
@@ -152,7 +153,9 @@ def _set_shutdown(router, asn, shut):
         configure terminal
         router bgp {}
          {}bgp shutdown
-        """.format(asn, "" if shut else "no ")
+        """.format(
+            asn, "" if shut else "no "
+        )
     )
 
 
@@ -176,9 +179,7 @@ def test_second_deferral_selects_bestpath_on_eor():
             return "r1 has not received IPv4 End-of-RIB from r3"
         remaining = _deferral_remaining(r1, R3_NEIGHBOR)
         if remaining is not None:
-            return "first deferral timer still running ({}s left)".format(
-                remaining
-            )
+            return "first deferral timer still running ({}s left)".format(remaining)
         return None
 
     step("Wait for the first selection deferral to finish on End-of-RIB")
@@ -186,9 +187,7 @@ def test_second_deferral_selects_bestpath_on_eor():
     _, result = topotest.run_and_expect(
         test_func, None, count=POLL_COUNT, wait=POLL_WAIT
     )
-    assert result is None, "First GR deferral did not finish: {}".format(
-        result
-    )
+    assert result is None, "First GR deferral did not finish: {}".format(result)
 
     step("Re-arm r1's startup timer and let r3 finish the first cycle")
     _set_shutdown(r1, 65001, True)
@@ -211,9 +210,7 @@ def test_second_deferral_selects_bestpath_on_eor():
     _, result = topotest.run_and_expect(
         test_func, None, count=POLL_COUNT, wait=POLL_WAIT
     )
-    assert result is None, "First cycle did not finish after re-arm: {}".format(
-        result
-    )
+    assert result is None, "First cycle did not finish after re-arm: {}".format(result)
 
     # peer_unshut_after_cfg() runs only from XFRR_end_configuration,
     # which vtysh -f emits. A configure-terminal session does not.
@@ -253,9 +250,7 @@ def test_second_deferral_selects_bestpath_on_eor():
     _, result = topotest.run_and_expect(
         test_func, None, count=POLL_COUNT, wait=POLL_WAIT
     )
-    assert result is None, "Second deferral timer did not start: {}".format(
-        result
-    )
+    assert result is None, "Second deferral timer did not start: {}".format(result)
 
     def _zebra_pending_without_complete():
         pending = _zebra_log_count(tgen, ZEBRA_PENDING)
@@ -314,19 +309,13 @@ def test_second_deferral_selects_bestpath_on_eor():
         if not best:
             return (
                 "{} not best after End-of-RIB (valid={}, "
-                "deferralRemaining={})".format(
-                    PREFIX, path.get("valid"), remaining
-                )
+                "deferralRemaining={})".format(PREFIX, path.get("valid"), remaining)
             )
         best, path = _prefix_best(r3)
         if not best:
-            return "r3 has not learned {} after End-of-RIB ({})".format(
-                PREFIX, path
-            )
+            return "r3 has not learned {} after End-of-RIB ({})".format(PREFIX, path)
         if remaining is not None:
-            return "selection deferral still running ({}s left)".format(
-                remaining
-            )
+            return "selection deferral still running ({}s left)".format(remaining)
         complete = _zebra_log_count(tgen, ZEBRA_COMPLETE)
         if complete <= complete_before:
             return (

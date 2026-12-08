@@ -114,9 +114,7 @@ def _bgp_established_count(router):
     """Number of ipv4-unicast peers in Established state."""
     output = router.vtysh_cmd("show bgp summary json", isjson=True)
     peers = output.get("ipv4Unicast", {}).get("peers", {})
-    return sum(
-        1 for p in peers.values() if p.get("state") == "Established"
-    )
+    return sum(1 for p in peers.values() if p.get("state") == "Established")
 
 
 def _bfd_up_count(router):
@@ -176,8 +174,11 @@ def test_bgp_bfd_unnumbered_subif_baseline():
 
     r1 = tgen.gears["r1"]
 
-    step("Baseline: all {} BGP peers Established and all BFD sessions Up".format(
-        NUM_VLANS))
+    step(
+        "Baseline: all {} BGP peers Established and all BFD sessions Up".format(
+            NUM_VLANS
+        )
+    )
     test_func = functools.partial(_check_all_up, r1)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
     assert result is None, "Baseline did not converge on R1: {}".format(result)
@@ -202,8 +203,11 @@ def test_bgp_bfd_unnumbered_subif_churn_recovery():
     assert result is None, "Pre-churn state not converged on R1: {}".format(result)
 
     for i in range(1, CHURN_ITERATIONS + 1):
-        step("Churn iteration {}/{}: delete all unnumbered BFD peers".format(
-            i, CHURN_ITERATIONS))
+        step(
+            "Churn iteration {}/{}: delete all unnumbered BFD peers".format(
+                i, CHURN_ITERATIONS
+            )
+        )
         _delete_bfd_peers(r1, "r1")
 
         # Let the delete settle so the sessions are actually torn down.
@@ -212,12 +216,18 @@ def test_bgp_bfd_unnumbered_subif_churn_recovery():
 
         topotest.run_and_expect(functools.partial(_all_down), None, count=30, wait=1)
 
-        step("Churn iteration {}/{}: re-add all unnumbered BFD peers".format(
-            i, CHURN_ITERATIONS))
+        step(
+            "Churn iteration {}/{}: re-add all unnumbered BFD peers".format(
+                i, CHURN_ITERATIONS
+            )
+        )
         _add_bfd_peers(r1, "r1")
 
-        step("Churn iteration {}/{}: require BGP {}/{} and BFD {}/{}".format(
-            i, CHURN_ITERATIONS, NUM_VLANS, NUM_VLANS, NUM_VLANS, NUM_VLANS))
+        step(
+            "Churn iteration {}/{}: require BGP {}/{} and BFD {}/{}".format(
+                i, CHURN_ITERATIONS, NUM_VLANS, NUM_VLANS, NUM_VLANS, NUM_VLANS
+            )
+        )
         test_func = functools.partial(_check_all_up, r1)
         _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
         assert result is None, (

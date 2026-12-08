@@ -158,9 +158,10 @@ def test_bgp_aggregate_nested():
         out = r1.vtysh_cmd("show bgp ipv4 unicast 10.1.0.0/16 json")
         data = json.loads(out)
         actual_count = data.get("paths", [{}])[0].get("aggregateCount", "missing")
-        assert False, (
-            "inner aggregate 10.1.0.0/16 aggregateCount != 2"
-            " (got {})".format(actual_count)
+        assert (
+            False
+        ), "inner aggregate 10.1.0.0/16 aggregateCount != 2" " (got {})".format(
+            actual_count
         )
 
     logger.info("Verify outer aggregate 10.0.0.0/8 has aggregateCount=2")
@@ -175,9 +176,10 @@ def test_bgp_aggregate_nested():
         out = r1.vtysh_cmd("show bgp ipv4 unicast 10.0.0.0/8 json")
         data = json.loads(out)
         actual_count = data.get("paths", [{}])[0].get("aggregateCount", "missing")
-        assert False, (
-            "outer aggregate 10.0.0.0/8 aggregateCount != 2"
-            " (got {})".format(actual_count)
+        assert (
+            False
+        ), "outer aggregate 10.0.0.0/8 aggregateCount != 2" " (got {})".format(
+            actual_count
         )
 
     # Step 6: add 10.2.0.0/16 from r2.  This prefix falls under the /8
@@ -205,9 +207,10 @@ def test_bgp_aggregate_nested():
         out = r1.vtysh_cmd("show bgp ipv4 unicast 10.1.0.0/16 json")
         data = json.loads(out)
         actual_count = data.get("paths", [{}])[0].get("aggregateCount", "missing")
-        assert False, (
-            "inner aggregate 10.1.0.0/16 aggregateCount != 2"
-            " (got {})".format(actual_count)
+        assert (
+            False
+        ), "inner aggregate 10.1.0.0/16 aggregateCount != 2" " (got {})".format(
+            actual_count
         )
 
     logger.info("Verify outer aggregate 10.0.0.0/8 has aggregateCount=3")
@@ -222,9 +225,10 @@ def test_bgp_aggregate_nested():
         out = r1.vtysh_cmd("show bgp ipv4 unicast 10.0.0.0/8 json")
         data = json.loads(out)
         actual_count = data.get("paths", [{}])[0].get("aggregateCount", "missing")
-        assert False, (
-            "outer aggregate 10.0.0.0/8 aggregateCount != 3"
-            " (got {})".format(actual_count)
+        assert (
+            False
+        ), "outer aggregate 10.0.0.0/8 aggregateCount != 3" " (got {})".format(
+            actual_count
         )
 
     # Step 8: withdraw both /24s from r2.  count_16 drops to 0 (inner /16
@@ -249,7 +253,9 @@ def test_bgp_aggregate_nested():
         {"10.1.0.0/16": None},
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "inner aggregate 10.1.0.0/16 still present after /24s withdrawn"
+    assert (
+        result is None
+    ), "inner aggregate 10.1.0.0/16 still present after /24s withdrawn"
 
     logger.info("Verify outer aggregate 10.0.0.0/8 remains with aggregateCount=1")
     test_func = functools.partial(
@@ -286,7 +292,9 @@ def test_bgp_aggregate_nested():
         {"10.0.0.0/8": None},
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "outer aggregate 10.0.0.0/8 still present after all routes withdrawn"
+    assert (
+        result is None
+    ), "outer aggregate 10.0.0.0/8 still present after all routes withdrawn"
 
 
 if __name__ == "__main__":

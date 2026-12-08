@@ -114,9 +114,7 @@ def test_bfd_down_does_not_reset_open_sent():
         def _open_sent():
             return neighbor_json(r1, peer).get("bgpState")
 
-        _, result = topotest.run_and_expect(
-            _open_sent, "OpenSent", count=20, wait=1
-        )
+        _, result = topotest.run_and_expect(_open_sent, "OpenSent", count=20, wait=1)
         assert result == "OpenSent", "R1 did not reach OpenSent"
 
         # bgpd registers its BFD session once TCP supplies the local address,
@@ -131,7 +129,10 @@ def test_bfd_down_does_not_reset_open_sent():
         _, result = topotest.run_and_expect(
             _bgp_bfd_up, ("OpenSent", "Up"), count=20, wait=1
         )
-        assert result == ("OpenSent", "Up"), f"bgpd BFD session not Up in OpenSent: {result}"
+        assert result == (
+            "OpenSent",
+            "Up",
+        ), f"bgpd BFD session not Up in OpenSent: {result}"
 
         notifications_sent = neighbor_json(r1, peer)["messageStats"][
             "notificationsSent"
@@ -174,9 +175,7 @@ def test_bfd_down_does_not_reset_open_sent():
             }
             return topotest.json_cmp(output, expected)
 
-        _, result = topotest.run_and_expect(
-            _established, None, count=30, wait=1
-        )
+        _, result = topotest.run_and_expect(_established, None, count=30, wait=1)
         assert result is None, "BGP did not establish after releasing OPEN traffic"
     finally:
         if bfd_blocked:
