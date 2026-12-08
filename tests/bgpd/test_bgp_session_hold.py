@@ -82,5 +82,9 @@ for case in [
     "a reset for a family not negotiated does not happen",
     "a limit check after a replay that ended at once waits for nothing",
     "the extended next hop's change is one reset, dynamic capability or not",
+    "a new peer gets no action and no family act at the release",
+    "inside a hold the new peer gets nothing, the others their action",
+    "a hold over many peers does nothing",
+    "the hold of a new peer beside many peers does nothing",
 ]:
     TestBgpSessionHold.okfail("session hold, %s" % case)

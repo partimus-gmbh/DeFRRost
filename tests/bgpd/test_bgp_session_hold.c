@@ -45,12 +45,18 @@
  * neighbor and family at the release; the owner of an overflow; a setting
  * the OPEN carries changed while the OPENs are exchanged; unreachability
  * as a family of its own.
+ *
+ * The hold of a new peer (bgp_session_hold_new()): it takes that peer
+ * alone, and the release gives it nothing. The last case makes 1000 more
+ * neighbors and prints what one take and release of each kind of hold
+ * costs beside them.
  */
 
 #include <zebra.h>
 
 #include "frrevent.h"
 #include "linklist.h"
+#include "monotime.h"
 #include "routemap.h"
 #include "sockunion.h"
 #include "stream.h"
@@ -2115,6 +2121,108 @@ static void af_enhe_out_case(void)
 	case_end("the extended next hop's change is one reset, dynamic capability or not");
 }
 
+/*
+ * A peer made while it has no session yet, as a dynamic neighbor at its
+ * accept: its maker sets it inside bgp_session_hold_new(). Made and
+ * deleted outside a case.
+ */
+static struct peer *new_peer_make(void)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	assert(str2sockunion("192.0.2.9", &su) == 0);
+	peer = peer_create(&su, NULL, bgp, 65009, AS_SPECIFIED, NULL, true, NULL,
+			   CONNECTION_INCOMING);
+	SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_NEIGHBOR);
+	return peer;
+}
+
+static void new_peer_case(void)
+{
+	struct kept_peer kept = kept_of(peer_b);
+	struct peer *peer = new_peer_make();
+	uint8_t last_reset = peer->last_reset;
+
+	case_start("the hold of a new peer");
+	bgp_session_hold_new(peer);
+	probe_due("while held", "the hold", bgp_session_held(), true);
+	probe_due("while held", "another peer taken", peer_a->session_plan != NULL, false);
+	bgp_session_reset(peer);
+	peer_set_last_reset(peer, PEER_DOWN_PASSWORD_CHANGE);
+	probe_due("while held", "the record", bgp_session_recorded(peer), BGP_SESSION_RESET);
+	probe_due("while held", "a family act recorded",
+		  bgp_session_record_af(peer, AFI_IP, SAFI_UNICAST, BGP_SESSION_AF_OUT), true);
+	bgp_session_release();
+	nothing_due("after the release");
+	probe_due("after the release", "the diagnostic", peer->last_reset, last_reset);
+	case_end("a new peer gets no action and no family act at the release");
+
+	case_start("the hold of a new peer inside a hold");
+	bgp_session_hold();
+	bgp_session_hold_new(peer);
+	bgp_session_reset(peer);
+	bgp_session_reset(peer_b);
+	bgp_session_release();
+	probe_due("after the inner release", "the hold", bgp_session_held(), true);
+	bgp_session_release();
+	probe_due("after the outer release", "the number of events", seen.events, 1);
+	stop_due("after the outer release", 0, peer_b);
+	probe_due("after the outer release", "the number of NOTIFICATIONs", seen.sends, 0);
+	kept_to(peer_b, &kept);
+	case_end("inside a hold the new peer gets nothing, the others their action");
+
+	peer_delete(peer);
+}
+
+/*
+ * The cost of the hold with many configured peers: the outermost take
+ * makes a plan for every one of them and the release walks them all.
+ * Printed, not judged: the number is the machine's and the build's.
+ */
+#define MANY_PEERS  1000
+#define MANY_ROUNDS 100
+
+static void many_peers_case(void)
+{
+	struct timeval start;
+	struct peer *peer;
+	char line[64];
+	int64_t usecs;
+	unsigned int i;
+
+	for (i = 0; i < MANY_PEERS; i++) {
+		snprintfrr(line, sizeof(line), "neighbor 198.18.%u.%u remote-as 65010", i / 250,
+			   i % 250 + 1);
+		assert(probe_setup("router bgp 65001", line) == CMD_SUCCESS);
+	}
+	case_start("one take and release of the hold over many peers");
+	monotime(&start);
+	for (i = 0; i < MANY_ROUNDS; i++) {
+		bgp_session_hold();
+		bgp_session_release();
+	}
+	usecs = monotime_since(&start, NULL);
+	nothing_due("after the releases");
+	case_end("a hold over many peers does nothing");
+	printf("session hold: one take and release over %u peers: %lld us\n", listcount(bgp->peer),
+	       (long long)(usecs / MANY_ROUNDS));
+
+	peer = new_peer_make();
+	case_start("one hold of a new peer beside many peers");
+	monotime(&start);
+	for (i = 0; i < MANY_ROUNDS; i++) {
+		bgp_session_hold_new(peer);
+		bgp_session_release();
+	}
+	usecs = monotime_since(&start, NULL);
+	nothing_due("after the releases");
+	case_end("the hold of a new peer beside many peers does nothing");
+	printf("session hold: one take and release of a new peer beside %u peers: %lld us\n",
+	       listcount(bgp->peer) - 1, (long long)(usecs / MANY_ROUNDS));
+	peer_delete(peer);
+}
+
 static struct peer *lookup(const char *address)
 {
 	union sockunion su;
@@ -2210,6 +2318,8 @@ int main(void)
 	af_reset_not_negotiated_case();
 	af_pmax_vpn_case();
 	af_enhe_out_case();
+	new_peer_case();
+	many_peers_case();
 
 	cli_process_shutdown();
 	return probe_failed();
