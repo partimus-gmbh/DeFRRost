@@ -534,9 +534,6 @@ static void babel_distribute_update(struct distribute_ctx *ctx __attribute__((__
 				    struct distribute *dist)
 {
 	struct interface *ifp;
-	babel_interface_nfo *babel_ifp;
-	int type;
-	int family;
 	struct xroute_stream *xroutes;
 	struct xroute *xroute;
 	struct route_stream *routes;
@@ -548,20 +545,6 @@ static void babel_distribute_update(struct distribute_ctx *ctx __attribute__((__
 	ifp = if_lookup_by_name(dist->ifname, VRF_DEFAULT);
 	if (ifp == NULL)
 		return;
-
-	babel_ifp = babel_get_if_nfo(ifp);
-
-	for (type = 0; type < DISTRIBUTE_MAX; type++) {
-		family = type == DISTRIBUTE_V4_IN || type == DISTRIBUTE_V4_OUT ? AFI_IP : AFI_IP6;
-		if (dist->list[type])
-			babel_ifp->list[type] = access_list_lookup(family, dist->list[type]);
-		else
-			babel_ifp->list[type] = NULL;
-		if (dist->prefix[type])
-			babel_ifp->prefix[type] = prefix_list_lookup(family, dist->prefix[type]);
-		else
-			babel_ifp->prefix[type] = NULL;
-	}
 
 	/* The outbound filter may now deny prefixes that were previously
 	 * advertised on this interface. Walk the locally originated xroutes and
@@ -871,8 +854,8 @@ void babeld_quagga_init(void)
 
 	babel_if_init();
 
-	/* Access list install. */
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 	access_list_add_hook(babel_distribute_update_all_wrapper);
 	access_list_delete_hook(babel_distribute_update_all_wrapper);
 

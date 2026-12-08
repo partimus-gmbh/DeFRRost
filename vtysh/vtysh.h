@@ -53,13 +53,13 @@ extern struct event_loop *master;
 		VTYSH_FABRICD | VTYSH_VRRPD | VTYSH_PATHD | VTYSH_MGMTD
 /*
  * The daemons that take access-, prefix-list and route-map commands. zebra,
- * ripd, ripngd, ospfd, ospf6d, isisd, fabricd and eigrpd get these objects
- * from mgmtd and are not listed (FRR_POLICY_BACKEND, lib/libfrr.h, for all
- * but zebra, ripd and ripngd).
+ * ripd, ripngd, ospfd, ospf6d, isisd, fabricd, eigrpd and babeld get these
+ * objects from mgmtd and are not listed (FRR_POLICY_BACKEND, lib/libfrr.h,
+ * for all but zebra, ripd and ripngd).
  */
 #define VTYSH_ACL_CONFIG                                                                          \
-	VTYSH_BABELD | VTYSH_BGPD | VTYSH_LDPD | VTYSH_NHRPD | VTYSH_PBRD | VTYSH_PIMD |          \
-		VTYSH_PIM6D | VTYSH_VRRPD | VTYSH_MGMTD
+	VTYSH_BGPD | VTYSH_LDPD | VTYSH_NHRPD | VTYSH_PBRD | VTYSH_PIMD | VTYSH_PIM6D |           \
+		VTYSH_VRRPD | VTYSH_MGMTD
 #define VTYSH_ACL_SHOW                                                         \
 	VTYSH_BABELD | VTYSH_BGPD | VTYSH_EIGRPD | VTYSH_ISISD |  \
 		VTYSH_FABRICD | VTYSH_LDPD | VTYSH_NHRPD | VTYSH_OSPF6D |      \
@@ -72,14 +72,13 @@ extern struct event_loop *master;
 	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
 		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D |          \
 		VTYSH_EIGRPD | VTYSH_FABRICD
-#define VTYSH_ACCESS_LIST_SHOW                                                 \
-	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
-		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_EIGRPD |         \
-		VTYSH_FABRICD
-#define VTYSH_PREFIX_LIST_SHOW                                                 \
-	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
-		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D |          \
-		VTYSH_EIGRPD | VTYSH_FABRICD
+#define VTYSH_ACCESS_LIST_SHOW                                                                    \
+	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
+		VTYSH_ISISD | VTYSH_PIMD | VTYSH_EIGRPD | VTYSH_FABRICD | VTYSH_BABELD
+#define VTYSH_PREFIX_LIST_SHOW                                                                    \
+	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
+		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_EIGRPD | VTYSH_FABRICD |           \
+		VTYSH_BABELD
 #define VTYSH_INTERFACE_SUBSET                                                 \
 	VTYSH_OSPFD | VTYSH_OSPF6D | \
 		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_NHRPD |         \
