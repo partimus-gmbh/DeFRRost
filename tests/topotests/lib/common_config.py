@@ -1010,6 +1010,12 @@ def generate_support_bundle():
     return True
 
 
+def _with_model(tgen, rname):
+    "bgpd's options of router rname that a suite set, with --model added."
+    options = tgen.net[rname].daemons_options.get("bgpd") or ""
+    return (options + " --model").strip()
+
+
 def start_topology(tgen, bgp_model=False):
     """
     Starting topology, create tmp files which are loaded to routers
@@ -1106,7 +1112,7 @@ def start_topology(tgen, bgp_model=False):
             router.load_config(
                 TopoRouter.RD_BGP,
                 "{}/{}/bgpd.conf".format(tgen.logdir, rname),
-                "--model" if bgp_model else None,
+                _with_model(tgen, rname) if bgp_model else None,
             )
 
         # Loading empty pimd.conf file to router, to start the pim deamon
