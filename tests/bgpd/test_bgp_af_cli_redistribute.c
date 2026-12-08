@@ -1929,6 +1929,120 @@ static void redistribute_srv6_kept_case(struct bgp *bgp)
 	probe_end_case("redistribute", "a withdrawal, the SRv6 service of another prefix");
 }
 
+/* The live path of the table-direct source table of prefix str in bgp, NULL where none. */
+static struct bgp_path_info *redistribute_table_path(struct bgp *bgp, const char *str,
+						     unsigned short table)
+{
+	struct bgp_path_info *pi = NULL;
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	assert(str2prefix(str, &p));
+	dest = bgp_node_lookup(bgp->rib[family2afi(p.family)][SAFI_UNICAST], &p);
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == bgp->peer_self && pi->sub_type == BGP_ROUTE_REDISTRIBUTE &&
+		    pi->type == ZEBRA_ROUTE_TABLE_DIRECT && pi->instance == table &&
+		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			break;
+	bgp_dest_unlock_node(dest);
+	return pi;
+}
+
+/* zebra sends the route of prefix str of the table-direct source table. */
+static void redistribute_table_route(struct bgp *bgp, const char *str, unsigned short table,
+				     uint32_t metric)
+{
+	union g_addr nexthop = {};
+	struct prefix p;
+
+	assert(str2prefix(str, &p));
+	bgp_redistribute_add(bgp, &p, &nexthop, IFINDEX_INTERNAL, NEXTHOP_TYPE_BLACKHOLE, 0,
+			     BLACKHOLE_NULL, metric, ZEBRA_ROUTE_TABLE_DIRECT, table, 0,
+			     ZEBRA_SEG6_LOCAL_ACTION_UNSPEC, NULL);
+}
+
+/*
+ * Three table-direct sources across a session of zebra. In the first one
+ * 10.60.0.0/24 is in 3001 and 3002, 10.61.0.0/24 and 2001:db8:60::/64 in
+ * 3001 alone, 10.62.0.0/24 and 2001:db8:62::/64 in 3003. The next zebra
+ * has nothing in 3001 and the rest as before: at the end of each source's
+ * snapshot the paths it did not send again go, those of other sources and
+ * families wait for their own end, and a path sent again is the same path.
+ */
+static void redistribute_sweep_case(struct bgp *bgp)
+{
+	static const unsigned short sources[] = { 3001, 3002, 3003 };
+	struct bgp_path_info *kept, *kept6;
+	afi_t afi;
+	size_t i;
+
+	probe_call("table-direct 3001, 3002 and 3003 across a session of zebra");
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+		for (i = 0; i < array_size(sources); i++)
+			bgp_redist_add(bgp, afi, ZEBRA_ROUTE_TABLE_DIRECT, sources[i]);
+	redistribute_table_route(bgp, "10.60.0.0/24", 3001, 1);
+	redistribute_table_route(bgp, "10.60.0.0/24", 3002, 2);
+	redistribute_table_route(bgp, "10.61.0.0/24", 3001, 1);
+	redistribute_table_route(bgp, "2001:db8:60::/64", 3001, 1);
+	redistribute_table_route(bgp, "10.62.0.0/24", 3003, 3);
+	redistribute_table_route(bgp, "2001:db8:62::/64", 3003, 3);
+	kept = redistribute_table_path(bgp, "10.62.0.0/24", 3003);
+	kept6 = redistribute_table_path(bgp, "2001:db8:62::/64", 3003);
+	probe_due("in the first session", "10.60.0.0/24 of 3001",
+		  redistribute_table_path(bgp, "10.60.0.0/24", 3001) != NULL, true);
+	probe_due("in the first session", "10.60.0.0/24 of 3002",
+		  redistribute_table_path(bgp, "10.60.0.0/24", 3002) != NULL, true);
+	probe_due("in the first session", "10.62.0.0/24 of 3003", kept != NULL, true);
+	probe_due("in the first session", "2001:db8:62::/64 of 3003", kept6 != NULL, true);
+
+	/* zebra goes, the next one sends 3002 and ends it */
+	bgp_redistribute_unconfirm(bgp);
+	redistribute_table_route(bgp, "10.60.0.0/24", 3002, 2);
+	bgp_redistribute_sweep(bgp, AFI_IP, ZEBRA_ROUTE_TABLE_DIRECT, 3002);
+	probe_due("at the end of 3002", "10.60.0.0/24 of 3002",
+		  redistribute_table_path(bgp, "10.60.0.0/24", 3002) != NULL, true);
+	probe_due("at the end of 3002", "10.60.0.0/24 of 3001, before its own end",
+		  redistribute_table_path(bgp, "10.60.0.0/24", 3001) != NULL, true);
+
+	/* 3003 in both families, then 3001 of IPv4 with nothing */
+	redistribute_table_route(bgp, "10.62.0.0/24", 3003, 3);
+	redistribute_table_route(bgp, "2001:db8:62::/64", 3003, 3);
+	bgp_redistribute_sweep(bgp, AFI_IP, ZEBRA_ROUTE_TABLE_DIRECT, 3003);
+	bgp_redistribute_sweep(bgp, AFI_IP6, ZEBRA_ROUTE_TABLE_DIRECT, 3003);
+	bgp_redistribute_sweep(bgp, AFI_IP, ZEBRA_ROUTE_TABLE_DIRECT, 3001);
+	probe_due("at the end of 3001", "10.60.0.0/24 of 3001",
+		  redistribute_table_path(bgp, "10.60.0.0/24", 3001) != NULL, false);
+	probe_due("at the end of 3001", "10.61.0.0/24 of 3001",
+		  redistribute_table_path(bgp, "10.61.0.0/24", 3001) != NULL, false);
+	probe_due("at the end of 3001", "10.60.0.0/24 of 3002",
+		  redistribute_table_path(bgp, "10.60.0.0/24", 3002) != NULL, true);
+	probe_due("at the end of 3001", "2001:db8:60::/64 of 3001, before the end of IPv6",
+		  redistribute_table_path(bgp, "2001:db8:60::/64", 3001) != NULL, true);
+	probe_due("at the end of 3003", "10.62.0.0/24 of 3003, the same path",
+		  (uintptr_t)redistribute_table_path(bgp, "10.62.0.0/24", 3003), (uintptr_t)kept);
+	probe_due("at the end of 3003", "2001:db8:62::/64 of 3003, the same path",
+		  (uintptr_t)redistribute_table_path(bgp, "2001:db8:62::/64", 3003),
+		  (uintptr_t)kept6);
+
+	bgp_redistribute_sweep(bgp, AFI_IP6, ZEBRA_ROUTE_TABLE_DIRECT, 3001);
+	probe_due("at the end of 3001 in IPv6", "2001:db8:60::/64 of 3001",
+		  redistribute_table_path(bgp, "2001:db8:60::/64", 3001) != NULL, false);
+
+	/* an end of a source with nothing left marked takes nothing */
+	bgp_redistribute_sweep(bgp, AFI_IP, ZEBRA_ROUTE_TABLE_DIRECT, 3002);
+	probe_due("at a second end of 3002", "10.60.0.0/24 of 3002",
+		  redistribute_table_path(bgp, "10.60.0.0/24", 3002) != NULL, true);
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+		for (i = 0; i < array_size(sources); i++)
+			bgp_redistribute_unset(bgp, afi, ZEBRA_ROUTE_TABLE_DIRECT, sources[i]);
+	probe_due("behind it", "10.60.0.0/24 of 3002",
+		  redistribute_table_path(bgp, "10.60.0.0/24", 3002) != NULL, false);
+	probe_end_case("redistribute", "table-direct sources across a session of zebra");
+}
+
 void af_cli_cases_redistribute(struct bgp *bgp, struct bgp *red)
 {
 	size_t i;
@@ -1943,6 +2057,7 @@ void af_cli_cases_redistribute(struct bgp *bgp, struct bgp *red)
 	probe_end_case("redistribute", "the fixture without a redistribution");
 
 	redistribute_srv6_kept_case(bgp);
+	redistribute_sweep_case(bgp);
 
 	for (i = 0; i < array_size(redistribute_cases); i++)
 		redistribute_run(&redistribute_cases[i]);
