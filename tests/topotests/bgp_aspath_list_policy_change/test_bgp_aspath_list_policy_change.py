@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -52,7 +53,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -84,22 +85,51 @@ def test_bgp_aspath_list_policy_change():
     r3 = tgen.gears["r3"]
 
     logger.info("Step 1: Configure AS-path access-list BLOCK_AS65002 to deny AS 65002")
-    r2.vtysh_cmd(
-        """
-configure terminal
-bgp as-path access-list BLOCK_AS65002 seq 10 deny _65002_
-bgp as-path access-list BLOCK_AS65002 seq 20 permit .*
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "BLOCK_AS65002",
+                        "entry": [
+                            {"sequence": 10, "action": "deny", "regex": "_65002_"},
+                            {"sequence": 20, "action": "permit", "regex": ".*"},
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     logger.info("Step 2: Apply AS-path list as inbound filter on r2 for neighbor r3")
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
-address-family ipv4 unicast
-neighbor 192.168.2.2 filter-list BLOCK_AS65002 in
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.2.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "import-as-path-list": "BLOCK_AS65002"
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Wait for BGP to converge and verify route is blocked
@@ -122,11 +152,20 @@ neighbor 192.168.2.2 filter-list BLOCK_AS65002 in
     assert result is None, "Route with AS 65002 should be blocked but is present"
 
     logger.info("Step 4: Change AS-path list to permit AS 65002")
-    r2.vtysh_cmd(
-        """
-configure terminal
-bgp as-path access-list BLOCK_AS65002 seq 10 permit _65002_
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "BLOCK_AS65002",
+                        "entry": [{"sequence": 10, "action": "permit"}],
+                    }
+                ]
+            }
+        },
     )
 
     logger.info("Step 5: Verify route automatically appears without manual clear")
@@ -171,27 +210,66 @@ def test_bgp_aspath_list_policy_change_peer_group():
 
     logger.info("Step 1: Create peer-group PG1 with AS-path filter")
     # First remove existing neighbor configuration
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
-address-family ipv4 unicast
-no neighbor 192.168.2.2 filter-list BLOCK_AS65002 in
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.2.2']/address-family",
     )
     
     # Create peer-group and configure
-    r2.vtysh_cmd(
-        """
-configure terminal
-bgp as-path access-list PG_FILTER seq 10 deny _65002_
-bgp as-path access-list PG_FILTER seq 20 permit .*
-router bgp 65001
-neighbor PG1 peer-group
-address-family ipv4 unicast
-neighbor PG1 filter-list PG_FILTER in
-neighbor 192.168.2.2 peer-group PG1
-    """
+    edits_ok(
+        r2,
+        [
+            (
+                "merge",
+                "/frr-bgp-policy:bgp-policy",
+                {
+                    "frr-bgp-policy:bgp-policy": {
+                        "as-path-list": [
+                            {
+                                "name": "PG_FILTER",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "deny",
+                                        "regex": "_65002_",
+                                    },
+                                    {"sequence": 20, "action": "permit", "regex": ".*"},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "group": [
+                                        {
+                                            "name": "PG1",
+                                            "address-family": {
+                                                "ipv4-unicast": {
+                                                    "import-as-path-list": "PG_FILTER"
+                                                }
+                                            },
+                                        }
+                                    ],
+                                    "neighbor": [
+                                        {"address": "192.168.2.2", "group": "PG1"}
+                                    ],
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     # Wait for convergence
@@ -220,11 +298,20 @@ neighbor 192.168.2.2 peer-group PG1
     assert result is None, "Route with AS 65002 should be blocked"
 
     logger.info("Step 3: Change AS-path list to permit")
-    r2.vtysh_cmd(
-        """
-configure terminal
-bgp as-path access-list PG_FILTER seq 10 permit _65002_
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "PG_FILTER",
+                        "entry": [{"sequence": 10, "action": "permit"}],
+                    }
+                ]
+            }
+        },
     )
 
     logger.info("Step 4: Verify route automatically appears for peer-group member")

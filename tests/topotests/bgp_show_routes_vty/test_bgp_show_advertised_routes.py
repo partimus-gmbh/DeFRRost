@@ -15,6 +15,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -25,7 +26,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -59,12 +60,30 @@ def test_bgp_show_advertised_routes_detail():
     assert result[1] == True, "Wrong metric"
 
     # Apply metric with the route-map
-    r1.vtysh_cmd(
-        """
-        configure terminal
-          route-map r2 permit 10
-            set metric 777
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r2",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 777},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # Check metric '777' is present on the route
@@ -73,12 +92,10 @@ def test_bgp_show_advertised_routes_detail():
     assert result[1] == False, "Wrong metric"
 
     # Stop applying metric with the route-map
-    r1.vtysh_cmd(
-        """
-        configure terminal
-          route-map r2 permit 10
-            no set metric 777
-        """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-route-map:lib/route-map[name='r2']/entry[sequence='10']/set-action[action='frr-route-map:set-metric']",
     )
 
     # Check metric '777' is removed from the route
