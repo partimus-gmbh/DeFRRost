@@ -66,7 +66,7 @@ static void check_lookup_result(struct bgp_table *table, const struct prefix *p,
 	struct prefix *prefixes = NULL;
 	size_t prefix_count = 0;
 	bool *seen;
-	struct bgp_dest *match, *dest;
+	struct bgp_dest *dest;
 
 	while ((prefix_str = va_arg(arglist, char *))) {
 		++prefix_count;
@@ -77,8 +77,8 @@ static void check_lookup_result(struct bgp_table *table, const struct prefix *p,
 	}
 	seen = calloc(prefix_count + 1, sizeof(*seen));
 
-	match = bgp_table_subtree_lookup(table, p);
-	for (dest = match; dest; dest = bgp_route_next_until(dest, match)) {
+	for (dest = bgp_table_subtree_first(table, p); dest;
+	     dest = bgp_table_subtree_next(dest, p)) {
 		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
 		size_t i;
 

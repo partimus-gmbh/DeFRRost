@@ -410,52 +410,52 @@ void bgp_delete_listnode(struct bgp_dest *dest)
 	}
 }
 
-struct bgp_dest *bgp_table_subtree_lookup(const struct bgp_table *table,
-					  const struct prefix *p)
+/*
+ * The first destination at rn or after it in walk order, if it lies at or
+ * below p, else NULL. Takes over the lock of rn.
+ */
+static struct bgp_dest *bgp_subtree_dest(struct route_node *rn, const struct prefix *p)
 {
-	struct bgp_dest *dest;
-	struct bgp_dest *matched = NULL;
+	while (rn && !rn->info)
+		rn = route_next(rn);
 
-	/* Unique-mode case is special; no iteration or prefix search */
-	if (route_table_is_unique_mode(table->route_table)) {
-		dest = bgp_node_lookup(table, p);
-		return dest;
-	}
-
-	/* Search in LPM table */
-	dest = bgp_dest_from_rnode(table->route_table->top);
-	if (dest == NULL)
+	if (rn && !prefix_match(p, &rn->p)) {
+		route_unlock_node(rn);
 		return NULL;
+	}
+	return bgp_dest_from_rnode(rn);
+}
 
-	while (dest) {
-		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-		struct route_node *node = dest->rn;
+struct bgp_dest *bgp_table_subtree_first(const struct bgp_table *table, const struct prefix *p)
+{
+	struct route_node *rn;
 
-		if (dest_p->prefixlen >= p->prefixlen) {
-			if (!prefix_match(p, dest_p))
-				return NULL;
+	if (route_table_is_unique_mode(table->route_table))
+		return bgp_node_lookup(table, p);
 
-			matched = dest;
-			break;
-		}
-
-		if (!prefix_match(dest_p, p))
+	/* descend to the first node at or below p, with or without info */
+	rn = table->route_table->top;
+	while (rn && rn->p.prefixlen < p->prefixlen) {
+		if (!prefix_match(&rn->p, p))
 			return NULL;
-
-		if (dest_p->prefixlen == p->prefixlen) {
-			matched = dest;
-			break;
-		}
-
-		dest = bgp_dest_from_rnode(
-			node->link[prefix_bit(&p->u.prefix, dest_p->prefixlen)]);
+		rn = rn->link[prefix_bit(&p->u.prefix, rn->p.prefixlen)];
 	}
-
-	if (!matched)
+	if (!rn || !prefix_match(p, &rn->p))
 		return NULL;
 
-	bgp_dest_lock_node(matched);
-	return matched;
+	route_lock_node(rn);
+	return bgp_subtree_dest(rn, p);
+}
+
+struct bgp_dest *bgp_table_subtree_next(struct bgp_dest *dest, const struct prefix *p)
+{
+	struct route_node *rn = bgp_dest_to_rnode(dest);
+
+	if (route_table_is_unique_mode(rn->table)) {
+		route_unlock_node(rn);
+		return NULL;
+	}
+	return bgp_subtree_dest(route_next(rn), p);
 }
 
 printfrr_ext_autoreg_p("BD", printfrr_bd);
