@@ -103,6 +103,15 @@ struct zserv {
 	bool gr_stale;
 	bool delete_pending;
 
+	/*
+	 * The sessions one life of a daemon opened (its ordinary session, its
+	 * label manager session): they share fate, the close of one closes
+	 * the others (zserv_close_client()). Given at the HELLO
+	 * (zserv_client_identified()), 0 for a session that names no
+	 * protocol. Main pthread only.
+	 */
+	uint32_t generation;
+
 	/* For managing this node in the client list */
 	struct zserv_client_list_item client_list_entry;
 
@@ -389,12 +398,21 @@ extern void zserv_release_client(struct zserv *client);
  *
  * Kills a client's thread and ends its session: the client leaves the client
  * list and what it set up in zebra is cleaned up now. Its memory is freed
- * once no other pthread holds it (zserv_acquire_client()).
+ * once no other pthread holds it (zserv_acquire_client()). The other
+ * sessions of the daemon's life end with it, the asynchronous ones first.
  *
  * client
  *    the client to close
  */
 extern void zserv_close_client(struct zserv *client);
+
+/*
+ * The session said who it is (its HELLO named a protocol): it joins the
+ * sessions of the daemon's life of the same protocol and instance, or
+ * starts a new life when that life has a session of its session id
+ * already (the daemon restarted while the old sessions are listed).
+ */
+extern void zserv_client_identified(struct zserv *client);
 
 /*
  * Free memory for a zserv client object - note that this does not

@@ -638,6 +638,9 @@ DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
  * meanwhile, and its state would go with them.
  *
  * - Deregister related internal resources (the client close hook)
+ * - The VRF labels of the client's protocol go with its MPLS entries,
+ *   graceful restart or not: graceful restart keeps routes stale, no
+ *   MPLS entry (zebra_mpls_cleanup_zclient_labels() removes them all)
  * - Gracefully close socket, the routes and NHGs of a client without
  *   graceful restart removed
  * - A client with graceful restart goes onto the stale client list, where
@@ -646,6 +649,9 @@ DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
 static void zserv_client_end(struct zserv *client)
 {
 	hook_call(zserv_client_close, client);
+
+	if (!client->synchronous)
+		zebra_mpls_client_cleanup_vrf_label(client->proto);
 
 	/* Close file descriptor. */
 	if (client->sock) {
@@ -656,9 +662,6 @@ static void zserv_client_end(struct zserv *client)
 
 		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {
 			if (!client->synchronous) {
-				zebra_mpls_client_cleanup_vrf_label(
-					client->proto);
-
 				nroutes = rib_score_proto(client->proto,
 							  client->instance);
 			}
@@ -756,7 +759,11 @@ static void zserv_client_free(struct zserv *client)
 	zserv_client_delete(client);
 }
 
-void zserv_close_client(struct zserv *client)
+/*
+ * One session ends: its pthread stops, what it set up in zebra goes, and
+ * the object is freed once no other pthread holds it.
+ */
+static void zserv_close_session(struct zserv *client)
 {
 	bool free_p = true;
 
@@ -807,6 +814,80 @@ void zserv_close_client(struct zserv *client)
 	/* delete client */
 	if (free_p)
 		zserv_client_free(client);
+}
+
+/* the last generation given, 0 is none */
+static uint32_t zserv_generation_last;
+
+void zserv_client_identified(struct zserv *client)
+{
+	struct zserv *other;
+	uint32_t newest = 0;
+
+	if (client->generation)
+		return;
+
+	frr_with_mutex (&client_mutex) {
+		frr_each (zserv_client_list, &zrouter.client_list, other)
+			if (other != client && other->generation && other->proto == client->proto &&
+			    other->instance == client->instance && other->generation > newest)
+				newest = other->generation;
+
+		/* a second session of one id is a new life of the daemon */
+		frr_each (zserv_client_list, &zrouter.client_list, other)
+			if (other != client && newest && other->generation == newest &&
+			    other->session_id == client->session_id)
+				newest = 0;
+
+		if (!newest) {
+			if (!++zserv_generation_last)
+				++zserv_generation_last;
+			newest = zserv_generation_last;
+		}
+		client->generation = newest;
+	}
+}
+
+/* A listed session of generation that is (not) synchronous, NULL for none. */
+static struct zserv *zserv_session_of(uint32_t generation, bool synchronous)
+{
+	struct zserv *client, *found = NULL;
+
+	frr_with_mutex (&client_mutex) {
+		frr_each (zserv_client_list, &zrouter.client_list, client) {
+			if (client->generation == generation && client->synchronous == synchronous) {
+				found = client;
+				break;
+			}
+		}
+	}
+
+	return found;
+}
+
+/*
+ * A daemon's sessions share fate: the close of one closes every session of
+ * its life, so zebra never holds a part of a client (its routes and MPLS
+ * entries without its label chunks, or the reverse). The asynchronous
+ * sessions end first: they installed the MPLS entries, which go before the
+ * label manager session gives the labels back. All of it in this call, on
+ * the main pthread: no request of another client is served in between.
+ * At shutdown every session is closed on its own.
+ */
+void zserv_close_client(struct zserv *client)
+{
+	uint32_t generation = client->generation;
+	struct zserv *session;
+
+	if (client->ended || !generation || zebra_router_in_shutdown()) {
+		zserv_close_session(client);
+		return;
+	}
+
+	while ((session = zserv_session_of(generation, false)))
+		zserv_close_session(session);
+	while ((session = zserv_session_of(generation, true)))
+		zserv_close_session(session);
 }
 
 /*

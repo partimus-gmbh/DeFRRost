@@ -2524,6 +2524,7 @@ static void zread_hello(ZAPI_HANDLER_ARGS)
 		client->proto = proto;
 		client->instance = instance;
 		client->session_id = session_id;
+		zserv_client_identified(client);
 
 		/* Graceful restart processing for client connect */
 		zebra_gr_client_reconnect(client);
