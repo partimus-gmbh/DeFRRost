@@ -372,7 +372,18 @@ class State:
 
 # The values tried after a no form of a match or set line without its
 # value, to find the clause it names by the reader's own patterns.
-FILLERS = ["", "1", "X", "1:1", "1:1:1", "1.1.1.1", "type-1", "egp"]
+FILLERS = [
+    "",
+    "1",
+    "X",
+    "1:1",
+    "1:1:1",
+    "1.1.1.1",
+    "type-1",
+    "egp",
+    "valid",
+    "00:00:00:00:00:00",
+]
 
 
 def _clause_key(entry, words):

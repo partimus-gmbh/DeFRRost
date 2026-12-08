@@ -27,6 +27,7 @@ BGP_RMAP = "frr-bgp-route-map:"
 MODULES = {RMAP, FILTER, BGP_POLICY}
 
 UNMAPPED = "a policy line the converter does not map yet"
+SCHEMA_RANGE = "a value the schema does not hold: it takes %s"
 DIFFERS = "%s %s is defined differently in %s and %s"
 UNDEFINED = (
     "names %s %s that the router does not define "
@@ -163,6 +164,24 @@ def _next_hop(m):
     return (
         _cond("frr-route-map:%s-next-hop-list" % af, {"list-name": m[2]}),
         ("access-list", (af, m[2])),
+    )
+
+
+def _bounded(word, leaf, top):
+    """The number word as the schema's leaf holds it, up to top."""
+    value = int(word)
+    if value > top:
+        raise ValueError(SCHEMA_RANGE % ("%s 0..%d" % (leaf, top)))
+    return value
+
+
+def _abbrev(word, least):
+    """A pattern for word and the abbreviations vtysh takes for it: its
+    prefixes of at least least characters."""
+    return (
+        word[:least]
+        + "".join("(?:" + c for c in word[least:])
+        + ")?" * (len(word) - least)
     )
 
 
@@ -349,6 +368,60 @@ CLAUSES = [
         ),
     ),
     (
+        r"match (community-limit|extcommunity-limit) (\d+)",
+        lambda m: (
+            _cond(
+                BGP_RMAP + "match-" + m[1],
+                {BGP_RMAP + m[1]: _bounded(m[2], m[1], 1024)},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match as-path-count (\d+)",
+        lambda m: (
+            _cond(
+                BGP_RMAP + "match-as-path-count",
+                {BGP_RMAP + "as-path-count": _bounded(m[1], "as-path-count", 255)},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match (rpki|rpki-extcommunity) (valid|invalid|notfound)",
+        lambda m: (_cond(BGP_RMAP + m[1], {BGP_RMAP + m[1]: m[2]}), None),
+    ),
+    (
+        r"match local-preference (\d+)",
+        lambda m: (
+            _cond(
+                BGP_RMAP + "match-local-preference",
+                {BGP_RMAP + "local-preference": int(m[1])},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match multicast-source-interface (\S+)",
+        lambda m: (
+            _cond(
+                "frr-pim-route-map:multicast-source-interface",
+                {"frr-pim-route-map:multicast-source-interface": m[1]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set extcommunity evpn rmac ([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})",
+        lambda m: (
+            _set(
+                BGP_RMAP + "set-extcommunity-evpn-rmac",
+                {BGP_RMAP + "extcommunity-evpn-rmac": m[1]},
+            ),
+            None,
+        ),
+    ),
+    (
         r"match source-vrf (\S+)",
         lambda m: (
             _cond(BGP_RMAP + "source-vrf", {BGP_RMAP + "source-vrf": m[1]}),
@@ -357,7 +430,8 @@ CLAUSES = [
     ),
     (r"set metric (\d+|[+-]\d+|igp|aigp)", lambda m: (_metric(m), None)),
     (
-        r"set local-preference ([+-]?\d+)",
+        # no other set clause starts with "lo"
+        r"set %s ([+-]?\d+)" % _abbrev("local-preference", 2),
         lambda m: (
             _set(
                 "frr-bgp-route-map:set-local-preference",
@@ -616,8 +690,8 @@ CLAUSES = [
         lambda m: (_set("frr-route-map:set-sr-te-color", {"policy": m[1]}), None),
     ),
     (
-        # vtysh takes "aigp" for aigp-metric
-        r"set aigp(?:-metric)? (\d+|igp-metric)",
+        # no other set clause starts with "ai"
+        r"set %s (\+?\d+|igp-metric)" % _abbrev("aigp-metric", 2),
         lambda m: (
             _set(BGP_RMAP + "aigp-metric", {BGP_RMAP + "aigp-metric": m[1]}),
             None,
@@ -828,7 +902,11 @@ def _clause(res, entry, lineno, line):
     for pattern, build in CLAUSES:
         m = re.fullmatch(pattern, line)
         if m:
-            node, ref = build(m)
+            try:
+                node, ref = build(m)
+            except ValueError as err:
+                res.refusals.append((lineno, line, str(err)))
+                return
             # a clause of the kind of an earlier one replaces it, the
             # later one runs last (classic route_map_add_set())
             key, leaf = (
