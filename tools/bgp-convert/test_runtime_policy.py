@@ -353,3 +353,13 @@ def test_a_restart_after_a_policy_change_is_refused_on_a_classic_bgpd():
         '    kill_router_daemons(get_topogen(), "r1", ["zebra"])\n'
     )
     assert reasons(pres) == [runtime.REASON_RESTART_POLICY]
+
+
+def test_a_route_map_name_in_data_is_no_policy_text():
+    body = (
+        "def test_a():\n"
+        '    input_dict = {"r1": {"attribute": "route-map RM_OUT"}}\n'
+        "    assert input_dict\n"
+    )
+    pres = classic(body)
+    assert pres.src == HEAD + body and not pres.refusals
