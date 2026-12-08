@@ -31,6 +31,8 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
   device deleted: 110 is up on the other one with the VLAN, bd110 is live.
 - zebra restarted with two devices of 4001 and of 110: both are ambiguous,
   and up again once the second devices are deleted.
+- A second device of 4001 made while zebra is away and zebra started
+  gracefully: r2's router MAC that the kernel kept leaves vxlan4001.
 - A MAC-VLAN of the L3VNI's SVI in another VRF gives no router MAC, neither
   when it comes up nor when the one in use goes down.
 - The SVI of bd110 moves to BLUE and back with no other event: zebra's
@@ -499,6 +501,26 @@ def r2_rows_removed(router, rmac):
     return check
 
 
+def r2_l3vni_up(r2):
+    """r2's L3VNI 4001 up (vxlan4001 in br4001 of RED) with its subnet
+    R2_NET in RED, announced: r2's router MAC, br4001's MAC."""
+    add_bridge(r2, "br4001", "RED")
+    add_vxlan(r2, "vxlan4001", 4001, 4789, "br4001")
+    r2.cmd_raises("ip link add red2 type dummy")
+    r2.cmd_raises("ip link set red2 master RED")
+    r2.cmd_raises("ip addr add 10.20.1.2/24 dev red2")
+    r2.cmd_raises("ip link set red2 up")
+    r2.vtysh_cmd(R2_RED % "", raises=True)
+    return link_mac(r2, "br4001")
+
+
+def r2_l3vni_gone(r2):
+    r2.vtysh_cmd(R2_RED % "no ")
+    r2.run("ip link del red2")
+    r2.run("ip link del vxlan4001")
+    r2.run("ip link del br4001")
+
+
 def test_ambiguity_removes_the_remote_rows(tgen):
     """r2 has its L3VNI 4001 up and announces its subnet in RED: r1's
     kernel has r2's router MAC on vxlan4001, the next hop 10.0.0.2 on
@@ -511,14 +533,7 @@ def test_ambiguity_removes_the_remote_rows(tgen):
     r2 = tgen.gears["r2"]
     expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
     try:
-        add_bridge(r2, "br4001", "RED")
-        add_vxlan(r2, "vxlan4001", 4001, 4789, "br4001")
-        r2.cmd_raises("ip link add red2 type dummy")
-        r2.cmd_raises("ip link set red2 master RED")
-        r2.cmd_raises("ip addr add 10.20.1.2/24 dev red2")
-        r2.cmd_raises("ip link set red2 up")
-        r2.vtysh_cmd(R2_RED % "", raises=True)
-        rmac = link_mac(r2, "br4001")
+        rmac = r2_l3vni_up(r2)
         expect(r2_rows_installed(r1, rmac), "r2's rows at r1")
 
         try:
@@ -542,10 +557,7 @@ def test_ambiguity_removes_the_remote_rows(tgen):
         expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up in br4001")
         expect(r2_rows_installed(r1, rmac), "r2's rows at r1 in br4001")
     finally:
-        r2.vtysh_cmd(R2_RED % "no ")
-        r2.run("ip link del red2")
-        r2.run("ip link del vxlan4001")
-        r2.run("ip link del br4001")
+        r2_l3vni_gone(r2)
     expect(r2_rows_removed(r1, rmac), "r2's rows gone with its L3VNI")
 
 
@@ -691,6 +703,65 @@ def test_zebra_restart_with_two_devices(tgen):
     expect(device_gone(r1, "vxlan110b"), "vxlan110b deleted")
     expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
     expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110")
+
+
+def rmac_gone(router, rmac):
+    "A check: r1's kernel has no entry of the router MAC rmac on vxlan4001."
+
+    def check():
+        fdb = [
+            row
+            for row in kernel_rows(router, "bridge -j fdb show dev vxlan4001")
+            if row.get("mac") == rmac
+        ]
+        return "vxlan4001 keeps %s" % fdb if fdb else None
+
+    return check
+
+
+def restart_zebra(router, options):
+    "r1's zebra stopped and started again with options."
+    router.net.killRouterDaemons(["zebra"])
+    router.net.daemons_options["zebra"] = options
+    error = router.net.startRouterDaemons(["zebra"])
+    assert error == "", "starting zebra: %s" % error
+
+
+def test_second_device_while_zebra_is_away(tgen):
+    """r2 announces its subnet behind 4001: r1's kernel has r2's router MAC
+    on vxlan4001. r1's zebra stopped, the kernel keeps the entries.
+    vxlan4001b made while zebra is away, zebra started gracefully (it
+    takes the kernel's entries as its own): 4001 is ambiguous and r2's
+    router MAC leaves vxlan4001. vxlan4001b deleted: 4001 is up on
+    vxlan4001 with r2's router MAC. zebra started once more without the
+    graceful start, for the tests after this one."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    options = r1.net.daemons_options.get("zebra", "")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    try:
+        rmac = r2_l3vni_up(r2)
+        expect(r2_rows_installed(r1, rmac), "r2's rows at r1")
+        try:
+            r1.net.killRouterDaemons(["zebra"])
+            assert rmac_gone(r1, rmac)() is not None, "the kernel lost r2's MAC"
+            add_bridge(r1, "br4001b", "RED")
+            add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
+            r1.net.daemons_options["zebra"] = (options + " -K 60").strip()
+            error = r1.net.startRouterDaemons(["zebra"])
+            assert error == "", "starting zebra: %s" % error
+            expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous after the restart")
+            expect(rmac_gone(r1, rmac), "r2's router MAC gone with the ambiguity")
+        finally:
+            r1.run("ip link del vxlan4001b")
+            r1.run("ip link del br4001b")
+        expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
+        expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up again")
+        expect(r2_rows_installed(r1, rmac), "r2's rows at r1 again")
+    finally:
+        r2_l3vni_gone(r2)
+        restart_zebra(r1, options)
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up after zebra")
 
 
 def test_detached_device_takes_the_l3vni_down(tgen):
