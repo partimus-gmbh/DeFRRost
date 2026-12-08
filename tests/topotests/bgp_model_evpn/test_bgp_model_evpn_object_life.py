@@ -15,15 +15,17 @@ mgmtd, bgpd --model) against what zebra sends, seen at the classic VTEP r2:
   r2 has its silent host;
 - a second VXLAN device of VNI 100 in the same tenant: the kernel refuses
   one on the same UDP port, whatever the local address; on another port
-  the VNI is down as ambiguous (no flooding, bgpd withdraws it, r2 loses
-  its routes) until one device is left, the second (in another bridge) or
+  the VNI is down as ambiguous (r1's kernel has no flood entry and no
+  remote MAC of r2 left on either device, bgpd withdraws it, r2 loses its
+  routes) until one device is left, the second (in another bridge) or
   the first (the second in br100 too), and then up on the one left;
 - the domain's VXLAN admin-state disable and an RD change in one commit
   while r1's zebra is stopped: bgpd publishes nothing, under neither RD;
   zebra started and both undone: bd100 is back with its silent host.
 
 r1 has the tenant RED with br100 (VNI 100) in VRF RED. A host that never
-sends sits behind dummy100 in br100: a static entry of r1's bridge.
+sends sits behind dummy100 in br100: a static entry of r1's bridge. r2 has
+such a host too (R2_MAC), r1 installs it as a remote MAC.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -47,6 +49,7 @@ LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 DOMAIN = ROOT + "/domain[name='dc']"
 L3VPN = ROOT + "/l3vpn[name='RED']"
 SILENT_MAC = "00:00:5e:00:53:51"
+R2_MAC = "00:00:5e:00:53:52"
 AMBIGUOUS = "VNI 100 is carried by"
 PLUG = "zebra test dplane disable results"
 
@@ -144,10 +147,11 @@ def tgen(request):
     r1.cmd_raises("ip link set RED up")
     add_vni(r1, 100, "RED")
     add_vni(tgen.gears["r2"], 100)
-    r1.cmd_raises("ip link add dummy100 type dummy")
-    r1.cmd_raises("ip link set dummy100 master br100")
-    r1.cmd_raises("ip link set dummy100 up")
-    r1.cmd_raises("bridge fdb add %s dev dummy100 master static" % SILENT_MAC)
+    for router, mac in ((r1, SILENT_MAC), (tgen.gears["r2"], R2_MAC)):
+        router.cmd_raises("ip link add dummy100 type dummy")
+        router.cmd_raises("ip link set dummy100 master br100")
+        router.cmd_raises("ip link set dummy100 up")
+        router.cmd_raises("bridge fdb add %s dev dummy100 master static" % mac)
     r1.load_frr_config(
         os.path.join(CWD, "object_life/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
@@ -170,10 +174,11 @@ def expect(check, what, count=60, wait=1):
 
 
 def r1_routes_at_r2(tgen, kind, needle):
-    "The RDs of r1's routes of type kind (multicast, macip) at r2 whose prefix holds needle."
-    out = tgen.gears["r2"].vtysh_cmd(
-        "show bgp l2vpn evpn route type %s json" % kind, isjson=True
-    )
+    """The RDs of r1's routes of type kind (multicast, macip) at r2 whose
+    prefix holds needle, None where r2 gave no JSON answer."""
+    out = tgen.gears["r2"].vtysh_json("show bgp l2vpn evpn route type %s json" % kind)
+    if out is None:
+        return None
     return sorted(
         rd
         for rd, entry in out.items()
@@ -187,6 +192,8 @@ def at_r2(tgen, kind, needle, rds):
 
     def check():
         got = r1_routes_at_r2(tgen, kind, needle)
+        if got is None:
+            return "r2 gave no answer on its %s routes" % kind
         return (
             None if got == sorted(rds) else "%s %s at r2 under %s" % (kind, needle, got)
         )
@@ -237,6 +244,23 @@ def check_session(tgen):
     out = tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json", isjson=True)
     state = out.get("192.168.1.1", {}).get("bgpState")
     return None if state == "Established" else "r2 to r1: %s" % state
+
+
+def sessions_made(tgen):
+    "How often r2's session to r1 was established, None without an answer."
+    out = tgen.gears["r2"].vtysh_json("show bgp neighbors 192.168.1.1 json")
+    if out is None:
+        return None
+    return out.get("192.168.1.1", {}).get("connectionsEstablished")
+
+
+def session_kept(tgen, made):
+    "r2's session to r1 is up and was not made again since made was read."
+    result = check_session(tgen)
+    if result is not None:
+        return result
+    now = sessions_made(tgen)
+    return None if now == made else "r2's session was made again: %s, %s" % (made, now)
 
 
 def backends(r1, names, present=True):
@@ -331,18 +355,37 @@ def device_gone(r1, name):
     return check
 
 
+def fdb_rows(r1, dev):
+    "The entries of r1's kernel on dev (bridge -j fdb show): a failed read fails."
+    out = r1.cmd_raises("bridge -j fdb show dev %s" % dev).strip()
+    return json.loads(out) if out else []
+
+
 def hrep_to_r2(r1, dev):
     "Whether r1's kernel floods dev's VNI to r2 (the all-zero entry to 10.0.0.2)."
-    out = r1.run("bridge fdb show dev %s" % dev)
     return any(
-        line.startswith("00:00:00:00:00:00") and "dst %s" % LO["r2"] in line
-        for line in out.splitlines()
+        row.get("mac") == "00:00:00:00:00:00" and row.get("dst") == LO["r2"]
+        for row in fdb_rows(r1, dev)
+    )
+
+
+def r2_mac_on(r1, dev):
+    "Whether r1's kernel has an entry of r2's host R2_MAC on dev."
+    return any(row.get("mac") == R2_MAC for row in fdb_rows(r1, dev))
+
+
+def r2_mac_to_r2(r1, dev):
+    "Whether r1's kernel sends R2_MAC on dev to r2 (the device's own entry)."
+    return any(
+        row.get("mac") == R2_MAC and row.get("dst") == LO["r2"]
+        for row in fdb_rows(r1, dev)
     )
 
 
 def ambiguous(r1, names):
     """A check: zebra's VNI 100 is down as ambiguous on exactly the devices
-    names and floods nothing on them, bgpd's bd100 is not live."""
+    names, r1's kernel floods nothing on them and has no entry of R2_MAC on
+    them, bgpd holds bd100 and it is not live."""
 
     def check():
         out = zebra_vni(r1, 100)
@@ -357,12 +400,14 @@ def ambiguous(r1, names):
         flooding = [dev for dev in names if hrep_to_r2(r1, dev)]
         if flooding:
             return "%s still flood to r2" % flooding
-        try:
-            out = json.loads(r1.vtysh_cmd("show bgp l2vpn evpn vni 100 json"))
-        except ValueError:
+        remote = [dev for dev in names if r2_mac_on(r1, dev)]
+        if remote:
+            return "%s keep r2's MAC %s" % (remote, R2_MAC)
+        out = r1.vtysh_json("show bgp l2vpn evpn vni 100 json")
+        if out is None:
             return "bgpd gave no JSON answer"
-        if not isinstance(out, dict) or out.get("inKernel", "False") != "False":
-            return "bd100 is live: %s" % out
+        if str(out.get("vni")) != "100" or out.get("inKernel") != "False":
+            return "bd100 is not held, or live: %s" % out
         return None
 
     return check
@@ -387,6 +432,8 @@ def up_on(tgen, dev):
             return "zebra: %s" % result
         if not hrep_to_r2(r1, dev):
             return "%s does not flood to r2" % dev
+        if not r2_mac_to_r2(r1, dev):
+            return "%s has no entry of r2's MAC %s" % (dev, R2_MAC)
         result = vni_has(r1, 100, inKernel="True", modelReason="none")()
         if result is not None:
             return "bgpd: %s" % result
@@ -422,6 +469,8 @@ def test_second_device_of_the_vni(tgen):
         )
 
     zebra_at = len(log_of(r1, "zebra"))
+    made = sessions_made(tgen)
+    assert made is not None, "r2 gave no answer on its session"
     try:
         add_vni(r1, 100, "RED", suffix="b", port=4790)
         expect(
@@ -435,6 +484,8 @@ def test_second_device_of_the_vni(tgen):
         )
         expect(ambiguous(r1, ["vxlan100", "vxlan100b"]), "VNI 100 not ambiguous")
         expect(withdrawn_at_r2(tgen), "r2 keeps r1's routes of VNI 100")
+        # withdrawn by the ambiguity, not by a session that went away
+        assert session_kept(tgen, made) is None, session_kept(tgen, made)
     finally:
         r1.run("ip link del vxlan100b")
         r1.run("ip link del br100b")
@@ -449,10 +500,13 @@ def test_first_device_of_the_vni_deleted(tgen):
     has the RT-3 and the silent host (a static entry of br100). Restored:
     vxlan100b deleted, vxlan100 made again in br100."""
     r1 = tgen.gears["r1"]
+    made = sessions_made(tgen)
+    assert made is not None, "r2 gave no answer on its session"
     try:
         add_device(r1, "vxlan100b", 100, 4790, "br100")
         expect(ambiguous(r1, ["vxlan100", "vxlan100b"]), "VNI 100 not ambiguous")
         expect(withdrawn_at_r2(tgen), "r2 keeps r1's routes of VNI 100")
+        assert session_kept(tgen, made) is None, session_kept(tgen, made)
         r1.cmd_raises("ip link del vxlan100")
         expect(device_gone(r1, "vxlan100"), "zebra keeps vxlan100")
         expect(up_on(tgen, "vxlan100b"), "VNI 100 not up on vxlan100b")
