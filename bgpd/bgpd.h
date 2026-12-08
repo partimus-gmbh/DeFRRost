@@ -4055,6 +4055,17 @@ extern void peer_open_carried_change(struct peer *peer);
  */
 extern bool peer_af_activation_dynamic(const struct peer *peer, afi_t afi, safi_t safi);
 /*
+ * Whether a family that comes or goes on peer resets its session now. The
+ * families of a session are negotiated by its OPEN and by nothing else
+ * (RFC 4760, RFC 5492): a connection whose OPEN went out (OpenSent,
+ * OpenConfirm, Established) is reset with the Cease "configuration change"
+ * so that the next OPEN carries them, with the dynamic capability too,
+ * which changes no family. In Idle, Connect or Active the next OPEN
+ * carries them. Asked by the setters (peer_activate(), peer_deactivate())
+ * and the model's planner of a commit, so that both decide alike.
+ */
+extern bool peer_af_change_resets(const struct peer *peer);
+/*
  * Whether our ADD-PATH configuration of afi, safi is what our OPEN of this
  * session announced for the family, where that OPEN listed it. The peer
  * decides on its activation of the family by that OPEN
