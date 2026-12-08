@@ -245,10 +245,20 @@ static bool zebra_redistribute_check(const struct route_node *rn,
 				     const struct route_entry *re,
 				     struct zserv *client)
 {
+	struct rib_table_info *info;
 	afi_t afi;
 
 	/* Process only if there is valid re */
 	if (!re)
+		return false;
+
+	/*
+	 * redistribution carries unicast routes (zsend_redistribute_route()):
+	 * a route of the multicast RIB is none to give, at a registration, at
+	 * a change of the route or of its table's owner
+	 */
+	info = srcdest_rnode_table_info(rn);
+	if (info->safi != SAFI_UNICAST)
 		return false;
 
 	afi = family2afi(rn->p.family);
