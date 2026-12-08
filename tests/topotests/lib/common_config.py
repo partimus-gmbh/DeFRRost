@@ -430,25 +430,40 @@ def check_router_status(tgen):
     Put all routers in topology back in shape for the next test: start
     every daemon a router should run and that does not run, the ones a
     test killed on purpose included (startDaemons() clears their killed
-    mark). This asks daemons_not_running(), not check_router_running():
-    the latter leaves out what a test killed, as it reports crashes.
+    mark). This asks daemons_not_running() what to start.
+
+    A daemon that is down and that no test killed crashed: before anything
+    is started, check_router_running() collects its report (a core, the
+    end of its log), as it would without the restart. The crash fails the
+    caller after the restart, as routers_have_failure() fails a test: the
+    error goes to tgen and an AssertionError names it.
     * `tgen`  : topogen object
     """
 
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
 
+    crashes = []
     try:
         router_list = tgen.routers()
         for rname, rnode in router_list.items():
             daemons = rnode.daemons_not_running()
-            if daemons:
-                logger.info("%s: starting daemons not running: %s", rname, daemons)
-                rnode.startDaemons(daemons)
+            if not daemons:
+                continue
+            crash = rnode.check_router_running()
+            if crash:
+                crashes.append(crash)
+            logger.info("%s: starting daemons not running: %s", rname, daemons)
+            rnode.startDaemons(daemons)
 
     except Exception as e:
         errormsg = traceback.format_exc()
         logger.error(errormsg)
         return errormsg
+
+    if crashes:
+        errors = "\n".join(crashes)
+        tgen.set_error(errors, "router_error")
+        assert False, errors
 
     logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
     return True
