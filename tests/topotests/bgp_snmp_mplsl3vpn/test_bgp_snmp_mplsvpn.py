@@ -157,7 +157,7 @@ def setup_module(mod):
         router.load_config(
             TopoRouter.RD_BGP,
             os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-            "-M snmp",
+            "-M snmp --model",
         )
         router.load_config(
             TopoRouter.RD_SNMP,
