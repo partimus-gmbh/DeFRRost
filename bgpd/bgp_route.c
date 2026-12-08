@@ -300,6 +300,11 @@ bool bgp_adj_in_kept(struct peer *peer, afi_t afi, safi_t safi)
 	return bgp_adj_in_needed(peer, afi, bgp_peer_rx_safi(peer, afi, bgp_rib_safi(safi)));
 }
 
+bool bgp_adj_in_slot_stores(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return bgp_peer_rx_safi(peer, afi, bgp_rib_safi(safi)) == safi;
+}
+
 /** Test if path is suppressed. */
 bool bgp_path_suppressed(struct bgp_path_info *pi)
 {
