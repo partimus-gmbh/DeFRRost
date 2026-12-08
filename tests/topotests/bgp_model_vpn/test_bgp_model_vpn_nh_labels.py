@@ -785,6 +785,121 @@ def test_unreachable_next_hop_releases_its_label(tgen):
     wait_for(steady(r1, r2), "RED's routes with NETR's next hop back")
 
 
+# a second route of r3 and its next hop, both next hops resolved by r1
+# through one link-local gateway, each on an interface of its own
+NETR2 = "198.51.101.0/24"
+NETR2_NH = "192.0.2.51/32"
+LL_GW = "fe80::1"
+LL_DEV = "r1-ll"
+
+
+def ll_route(r1, nexthop, dev):
+    "r1's kernel route in red to nexthop, through LL_GW on dev."
+    r1.cmd_raises(
+        "ip route replace %s table 10 via inet6 %s dev %s" % (nexthop, LL_GW, dev)
+    )
+
+
+def label_nexthop_keys(r1, family):
+    """The entries of bgpd's per-next-hop label cache of RED for the next
+    hops of family ("IPv4", "IPv6"): (gateway, interface of the key or
+    None), each as often as bgpd lists it. None where bgpd did not list
+    the cache."""
+    text = r1.vtysh_cmd("show bgp vrf red label-nexthop")
+    header = "Current BGP label nexthop cache for %s" % family
+    if header not in text:
+        return None
+    keys, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("Current BGP label nexthop cache for "):
+            inside = line.startswith(header)
+        elif inside and line.startswith(" ") and not line.startswith("  "):
+            key = line.split(",")[0].split()
+            keys.append((key[0], key[2] if len(key) == 3 else None))
+    return sorted(keys)
+
+
+def test_link_local_gateway_per_interface(tgen):
+    """NETR's next hop through fe80::1 on r1-eth1 and NETR2's through
+    fe80::1 on r1-ll (r3 sends NETR2 with the next hop 192.0.2.51): one
+    gateway address, two adjacencies. Each route has a label of its own,
+    zebra forwards each to fe80::1 on its interface, and bgpd's cache has
+    an entry of fe80::1 per interface."""
+    r1, r2, r3 = routers(tgen)
+    assert kernel_has_mpls(r1), "r1's kernel has no MPLS: zebra installs nothing"
+    try:
+        r1.cmd_raises("ip link add %s type dummy" % LL_DEV)
+        r1.cmd_raises("ip link set %s master red" % LL_DEV)
+        r1.cmd_raises("ip link set %s up" % LL_DEV)
+        ll_route(r1, NETR_NH, "r1-eth1")
+        ll_route(r1, NETR2_NH, LL_DEV)
+        config(
+            r3,
+            "configure terminal\n"
+            "ip prefix-list netr2 seq 5 permit %s\n"
+            "route-map nh-netr permit 15\n"
+            " match ip address prefix-list netr2\n"
+            " set ip next-hop %s\n"
+            "exit\n"
+            "router bgp 65003\n"
+            " address-family ipv4 unicast\n"
+            "  network %s\n"
+            " exit-address-family\n"
+            "exit\n" % (NETR2, NETR2_NH.split("/")[0], NETR2),
+        )
+
+        def apart():
+            labels = []
+            for prefix, dev in ((NETR, "r1-eth1"), (NETR2, LL_DEV)):
+                label, why = held_label(r2, prefix)
+                if why:
+                    return why
+                labels.append(label)
+                lsps = installed_lsps(r1)
+                if lsps is None:
+                    return "zebra did not answer"
+                wrong = lsp_wrong(lsps, label, LL_GW, dev)
+                if wrong:
+                    return "%s: %s" % (prefix, wrong)
+            if labels[0] == labels[1]:
+                return "r2 holds one label %s for %s and %s" % (labels[0], NETR, NETR2)
+            keys = label_nexthop_keys(r1, "IPv6")
+            want = sorted([(LL_GW, "r1-eth1"), (LL_GW, LL_DEV)])
+            if keys != want:
+                return "bgpd's label cache of RED has %s, not %s" % (keys, want)
+            return None
+
+        wait_for(apart, "the labels of %s on two interfaces" % LL_GW)
+    finally:
+        r3.vtysh_cmd(
+            "configure terminal\n"
+            "router bgp 65003\n"
+            " address-family ipv4 unicast\n"
+            "  no network %s\n"
+            " exit-address-family\n"
+            "exit\n"
+            "no route-map nh-netr permit 15\n"
+            "no ip prefix-list netr2\n" % NETR2
+        )
+        r1.run("ip route del %s table 10" % NETR2_NH)
+        r1.run("ip link del %s" % LL_DEV)
+        kernel_route(r1, G1)
+
+    def gone():
+        prefixes = red_prefixes_at_r2(r2)
+        if prefixes is None:
+            return "r2 did not answer with its VPN table"
+        if NETR2 in prefixes:
+            return "r2 still has %s" % NETR2
+        lsps = installed_lsps(r1)
+        if lsps is None:
+            return "zebra did not answer"
+        to_ll = lsps_to(lsps, LL_GW)
+        return "zebra forwards %s to %s" % (to_ll, LL_GW) if to_ll else None
+
+    wait_for(all_of(gone, steady(r1, r2)), "RED's routes without %s" % NETR2)
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))
