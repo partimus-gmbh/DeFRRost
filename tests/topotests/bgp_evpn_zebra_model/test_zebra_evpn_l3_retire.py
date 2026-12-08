@@ -193,12 +193,15 @@ def test_domain_removal_retires_l3vni_unannounced(tgen):
     expect(check_l3_up, r1, 4002)
     at = log_length(r1)
     before = vni_adds(r1)
+    assert before is not None, "show zebra client json has no BGP client"
     edit_ok(r1, "remove", ROOT)
     expect(check_evpn_off, r1)
     expect(check_log, r1, RETIRED_4002, 1, at)
     expect(check_vni_type, r1, 4002, "L2")
     settled(r1)
-    assert vni_adds(r1) == before, (vni_adds(r1), before)
+    after = vni_adds(r1)
+    assert after is not None, "show zebra client json has no BGP client"
+    assert after == before, (after, before)
 
 
 def test_ignored_legacy_reported_while_off(tgen):

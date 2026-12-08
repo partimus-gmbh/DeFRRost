@@ -273,11 +273,16 @@ def test_vni_new_owner_retired_and_admitted(tgen):
     The model bgpd retires its object of bd100 too and
     makes the new owner's, which asks zebra for a replay of VNI 100 (with
     zebra applying first, its add reached the old object, which
-    ended): one more add, whichever daemon applies first."""
+    ended): one more add, whichever daemon applies first. bgpd takes the
+    delete, not dropped for a missing object, before the first add."""
     r1 = tgen.gears["r1"]
+    # bgpd's receipt of each VNI message, accepted or dropped
+    r1.vtysh_cmd("debug bgp zebra")
     for l3vpn in ("BLUE", "RED"):
         at = log_length(r1)
+        bgpd_at = len(bgpd_log(r1))
         before = evpn_counters(r1)
+        assert before is not None, "show zebra client json has no BGP client"
         edit_ok(r1, "replace", ROOT, services((100,), l3vpn=l3vpn))
         expect(check_log, r1, "L2-VNI 100 has a new owner, retired", 1, at)
         expect(check_log, r1, "Send EVPN_REPLAY_DONE scope l2vni VNI 100", 1, at)
@@ -294,7 +299,28 @@ def test_vni_new_owner_retired_and_admitted(tgen):
         dels = [i for i, line in enumerate(lines) if "Send EVPN_DEL 100 to" in line]
         adds = [i for i, line in enumerate(lines) if "Send EVPN_ADD 100 " in line]
         assert len(dels) == 1 and adds and dels[0] < adds[0], (dels, adds)
+        # bgpd took that delete, not dropped, before the new owner's add
+        expect(bgpd_took_delete_first, r1, bgpd_at)
         expect(check_bgpd_owner, r1, 100, l3vpn)
+
+
+def bgpd_log(router):
+    return router.cmd_raises("cat %s/bgpd.log" % router.gearlogdir)
+
+
+def bgpd_took_delete_first(router, at):
+    """bgpd's log from the length at: one VNI delete of VNI 100 received and
+    not dropped, before the first add of VNI 100 (debug bgp zebra)."""
+    lines = bgpd_log(router)[at:].splitlines()
+    rx = " VNI 100 tenant-vrf "
+    dels = [i for i, line in enumerate(lines) if "Rx VNI del " in line and rx in line]
+    adds = [i for i, line in enumerate(lines) if "Rx VNI add " in line and rx in line]
+    dropped = [line for line in lines if "Rx VNI DEL of VNI 100 dropped" in line]
+    if dropped:
+        return "bgpd dropped the delete: %s" % dropped
+    if len(dels) == 1 and adds and dels[0] < adds[0]:
+        return None
+    return "bgpd received deletes at %s, adds at %s" % (dels, adds)
 
 
 def check_bgpd_owner(router, vni, l3vpn):
