@@ -10,11 +10,14 @@
  * call, where the classic result code is the one of a refusal and of a
  * stored state alike.
  *
- * The two setters of the local MAC of a VNI call a function and warn when
- * it answers negative. That function has a stand-in in THIS program (see
- * test_bgp_cfg_stored_wraps_instance_process in tests/bgpd/subdir.am), which records its
- * arguments and answers what the case tells it to. The setters store
- * nothing of their own: the warning is a plain one, with the call made.
+ * The two setters of the local MAC of a VNI call a function. The setting
+ * warns when it answers negative. The removal does not: a negative answer
+ * means the VNI is not there or not live, which holds no route to
+ * withdraw, and the removal succeeds without a text. Each function has a
+ * stand-in in THIS program (see test_bgp_cfg_stored_wraps_instance_process
+ * in tests/bgpd/subdir.am), which records its arguments and answers what
+ * the case tells it to. The setters store nothing of their own: the
+ * warning is a plain one, with the call made.
  *
  * The setter of the alias of a community has three results: taken, a plain
  * warning that changes neither alias table, and a warning behind the
@@ -284,8 +287,8 @@ void cfg_stored_cases_instance_process(void)
 	local_mac_case("local MAC set, the call fails", false, -1, BGP_CFG_WARNED,
 		       "Internal error\n");
 	local_mac_case("local MAC removal, the call succeeds", true, 0, BGP_CFG_OK, NULL);
-	local_mac_case("local MAC removal, the call fails", true, -1, BGP_CFG_WARNED,
-		       "Internal error\n");
+	local_mac_case("local MAC removal, the call finds no live VNI and the removal succeeds",
+		       true, -1, BGP_CFG_OK, NULL);
 
 	alias_plain_case();
 	alias_warned_case("community alias set, an alias left behind is deleted before the warning",

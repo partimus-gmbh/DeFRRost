@@ -14,7 +14,9 @@ class TestBgpCfgStoredInstanceProcess(frrtest.TestMultiOut):
 TestBgpCfgStoredInstanceProcess.okfail("local MAC set, the call succeeds")
 TestBgpCfgStoredInstanceProcess.okfail("local MAC set, the call fails")
 TestBgpCfgStoredInstanceProcess.okfail("local MAC removal, the call succeeds")
-TestBgpCfgStoredInstanceProcess.okfail("local MAC removal, the call fails")
+TestBgpCfgStoredInstanceProcess.okfail(
+    "local MAC removal, the call finds no live VNI and the removal succeeds"
+)
 TestBgpCfgStoredInstanceProcess.okfail(
     "community alias set, a pair, the pair again, another alias for it"
 )
