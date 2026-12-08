@@ -1194,6 +1194,26 @@ tests_bgpd_test_bgp_vpn_leak_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_leak.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_listen_range
+endif
+tests_bgpd_test_bgp_listen_range_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_listen_range_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_listen_range_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c)
+tests_bgpd_test_bgp_listen_range_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	# end
+tests_bgpd_test_bgp_listen_range_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_listen_range.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_listen_range.py
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_session_hold
 endif
 tests_bgpd_test_bgp_session_hold_CFLAGS = $(TESTS_CFLAGS)
