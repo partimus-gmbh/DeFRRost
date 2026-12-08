@@ -18,8 +18,8 @@ address: pure L2). The tenant RED (VRF RED) has bd300 on a VLAN-aware
 bridge without a VLAN device: a bridge domain without an SVI.
 
 r2 is a classic VTEP, the observer: the default VRF with `vni 4000`,
-advertise-all-vni, VNI 200, and the RT-5 10.20.9.0/24 from its default
-instance. r1's routes are read in r2's EVPN table and its default tables
+advertise-all-vni, VNIs 200 and 300, and the RT-5 10.20.9.0/24 from its
+default instance. r1's routes are read in r2's EVPN table and its default tables
 (BGP and zebra), r1's imports in r1's.
 
 The tests run in order and each starts from the state the one before left.
@@ -69,14 +69,25 @@ DEFAULT_IPVRF = {
 }
 
 
-def vpls(vni):
-    "The bridge domain bd<vni> in dc."
-    return {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+# a configured RD of a bridge domain that is r1's router-id:1, the index the
+# first instance took when every instance took one at its creation
+RD_ONE = {"ipv4": {"administrator": "10.0.0.1", "assigned-number": 1}}
 
 
-def services(default_vnis=(100, 200), red_vnis=(300,), bgp=True, ipvrf=True):
+def vpls(vni, rd=None):
+    "The bridge domain bd<vni> in dc, with the RD rd where given."
+    evpn = {"vni": vni}
+    if rd:
+        evpn["rd"] = rd
+    return {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": evpn}]}
+
+
+def services(
+    default_vnis=(100, 200), red_vnis=(300,), bgp=True, ipvrf=True, red_rd=None
+):
     """The domain dc, l3vpn default with the bridge domains of default_vnis,
-    its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis."""
+    its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis, each
+    with the RD red_rd where given."""
     default = {"name": "default"}
     if default_vnis:
         default["vpls"] = [vpls(vni) for vni in default_vnis]
@@ -86,7 +97,7 @@ def services(default_vnis=(100, 200), red_vnis=(300,), bgp=True, ipvrf=True):
         default["domain"] = [DEFAULT_IPVRF]
     red = {"name": "RED"}
     if red_vnis:
-        red["vpls"] = [vpls(vni) for vni in red_vnis]
+        red["vpls"] = [vpls(vni, red_rd) for vni in red_vnis]
     return {
         MODULE: {
             "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
@@ -157,6 +168,7 @@ def tgen(request):
         # the L3VNI of the default VRF: its bridge is the L3 SVI
         add_bridge_vni(router, 4000)
         add_bridge_vni(router, 200)
+    add_bridge_vni(r2, 300)
     add_bridge_vni(r1, 100, address="10.10.100.1/24")
     r1.cmd_raises("ip link set r1-eth1 master br100")
     r1.cmd_raises("ip link set r1-eth1 up")
@@ -537,6 +549,58 @@ def test_zebra_restarted(tgen):
     error = r1.net.startRouterDaemons(["zebra"])
     assert not error, "starting zebra: %s" % error
     expect(lambda: check_backend(r1), "zebra is no backend again", count=120)
+    default_vrf_whole(tgen)
+
+
+def rt3_rds_at_r2(tgen):
+    "The RDs of r1's RT-3 routes in r2's EVPN table, None where none shows."
+    out = show(tgen.gears["r2"], "show bgp l2vpn evpn route type multicast json")
+    if "numPrefix" not in out:
+        return None
+    return sorted(
+        rd
+        for rd, entry in out.items()
+        if isinstance(entry, dict)
+        and any(p.startswith("[3]") and LO["r1"] in p for p in entry)
+    )
+
+
+def bd300_rd_one(tgen):
+    """A check: bd300 publishes under 10.0.0.1:1: bgpd shows it live with
+    no reason (no RD conflict) and r2 has r1's RT-3 under that RD."""
+    r1 = tgen.gears["r1"]
+
+    def check():
+        diff = topotest.json_cmp(
+            show(r1, "show bgp l2vpn evpn vni 300 json"),
+            {"inKernel": "True", "modelReason": "none", "rd": "10.0.0.1:1"},
+        )
+        if diff:
+            return diff
+        rds = rt3_rds_at_r2(tgen)
+        if rds is None or "10.0.0.1:1" not in rds:
+            return "r1's RT-3 at r2 under %s" % rds
+        return None
+
+    return check
+
+
+def test_router_id_rd_beside_the_default_instance(tgen):
+    """A later commit gives bd300 the RD 10.0.0.1:1 (router-id:1) while the
+    default instance runs: no instance holds an RD index it derives
+    nothing from, so bd300 claims index 1 and publishes under it, and the
+    same after a restart of bgpd. Then the RD goes again."""
+    r1 = tgen.gears["r1"]
+    put(r1, services(red_rd=RD_ONE))
+    expect(bd300_rd_one(tgen), "bd300 under 10.0.0.1:1, live")
+    r1.net.killRouterDaemons(["bgpd"])
+    expect(lambda: session_down(tgen), "the session stays with bgpd stopped")
+    error = r1.net.startRouterDaemons(["bgpd"])
+    assert not error, "starting bgpd: %s" % error
+    expect(lambda: check_backend(r1), "bgpd is no backend again", count=90)
+    expect(lambda: check_session(tgen), "no session after the restart", count=90)
+    expect(bd300_rd_one(tgen), "bd300 under 10.0.0.1:1 after the restart")
+    put(r1, services())
     default_vrf_whole(tgen)
 
 
