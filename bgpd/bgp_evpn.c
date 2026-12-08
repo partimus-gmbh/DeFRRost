@@ -10191,6 +10191,13 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 							   BGP_MARTIAN_TUN_IP);
 
 	/*
+	 * The EAD-EVI routes of the ES-EVIs the VNI kept while it was not
+	 * live: an ES-EVI add that came meanwhile, or a duplicate of one it
+	 * has, originates nothing.
+	 */
+	update_type1_routes_for_evi(bgp, vpn);
+
+	/*
 	 * Create EVPN type-3 route and schedule for processing.
 	 *
 	 * RT-3 only if doing head-end replication

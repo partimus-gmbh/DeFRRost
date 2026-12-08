@@ -1220,10 +1220,13 @@ static void bgp_evpn_ead_evi_route_update(struct bgp *bgp,
 
 /*
  * Originate the EAD-EVI route of es_evi if this PE has one to send: the
- * VNI is attached to the ES here (a local ES-EVI) and the ES advertises
- * its EVIs. A remote PE's attachment of the ES to the VNI shares the VNI's
- * ES-EVI tree and is none of this PE's (RFC 7432 8.4). Every originator of
- * EAD-EVI routes goes through here.
+ * VNI is live, attached to the ES here (a local ES-EVI) and the ES
+ * advertises its EVIs. A remote PE's attachment of the ES to the VNI shares
+ * the VNI's ES-EVI tree and is none of this PE's (RFC 7432 8.4). A VNI that
+ * is not live keeps its local ES-EVIs but originates nothing: its routes
+ * went with it (delete_routes_for_vni()), going live originates them again
+ * (bgp_evpn_local_vni_add()). Every originator of EAD-EVI routes goes
+ * through here.
  */
 static void bgp_evpn_ead_evi_route_originate(struct bgp *bgp, struct bgp_evpn_es_evi *es_evi)
 {
@@ -1231,7 +1234,7 @@ static void bgp_evpn_ead_evi_route_originate(struct bgp *bgp, struct bgp_evpn_es
 	struct prefix_evpn p;
 
 	if (!CHECK_FLAG(es->flags, BGP_EVPNES_ADV_EVI) ||
-	    !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+	    !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) || !is_vni_live(es_evi->vpn))
 		return;
 
 	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi, es->originator_ip);
