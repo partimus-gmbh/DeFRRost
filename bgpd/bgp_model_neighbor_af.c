@@ -3,8 +3,8 @@
  * The settings of a neighbor of the default instance or of a view in its
  * address families, in the model: the policy side, see
  * bgp_model_neighbor.h, and the session side (below). Of the leaves that
- * name a route-map, list or filter only import-route-map of unicast,
- * multicast and labeled unicast is built: the shared rules refuse the
+ * name a route-map, list or filter those of name_rows[] are built, in
+ * unicast, multicast and labeled unicast: the shared rules refuse the
  * others.
  *
  * Each leaf resolves over the layers of its neighbor (bgp_model_inherited():
@@ -192,6 +192,7 @@ static const struct af_leaf {
 	{ PMAX_OUT, IN_OUT_MAX, BGP_MODEL_PLAIN },
 	{ ORIGINATE, FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ "import-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ "export-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ DAMP_ON, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_HALF, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_REUSE, FAM_UNICAST, BGP_MODEL_DAMPENING },
@@ -229,6 +230,7 @@ static const struct name_row {
 	int direct;
 } name_rows[] = {
 	{ "import-route-map", NAME_ROUTE_MAP, FILTER_IN },
+	{ "export-route-map", NAME_ROUTE_MAP, FILTER_OUT },
 };
 
 #define NAME_COUNT array_size(name_rows)
