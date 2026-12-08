@@ -18,6 +18,7 @@ frr_northbound*
 /bgpd/test_bgp_session_hold
 /bgpd/test_bgp_rd_index
 /bgpd/test_bgp_rd_table_release
+/bgpd/test_bgp_gr_evpn_wait
 /bgpd/test_bgp_model_evpn_claims
 /bgpd/test_bgp_model_evpn_rd_wait
 /bgpd/test_bgp_evpn_local_macip

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpGrEvpnWait(frrtest.TestMultiOut):
+    program = "./test_bgp_gr_evpn_wait"
+
+
+# The cases in the order the program prints them.
+for case in [
+    "no EVPN instance holds no table",
+    "an EVPN instance that does not restart holds no table",
+    "an EVPN wait still to open holds the tables with an L3VNI",
+    "an EVPN instance in helper mode holds no table",
+    "a table done while the EVPN wait is open is not complete",
+    "the end of the EVPN wait completes the tables it held",
+    "the end of the EVPN wait leaves a table whose own wait is open",
+    "an EVPN wait that never opened has not ended",
+    "a peerless instance holds its tables until the EVPN wait ends",
+]:
+    TestBgpGrEvpnWait.okfail("gr evpn wait, %s" % case)
