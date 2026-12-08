@@ -24,6 +24,8 @@ table-direct 2000.
   kernel and table-direct 2000: no routes while unlinked; the VRF comes:
   GREEN registers and has both; the device goes and comes back with
   another ID: GREEN registers again. BLUE keeps its routes throughout.
+- RED redistributes tables 2001 and 2002, which both have 10.254.254.3/32,
+  with different metrics: a path per table, each withdrawn on its own.
 - The tree reached by the live commits is the one of a restart of bgpd
   and of a cold start of r1 (same_tree()).
 
@@ -82,8 +84,11 @@ GREEN_TABLE = 30
 GREEN_ADDRESS = "10.0.3.1"
 # a route that comes to table 2000 after a registration went
 DIRECT_LATER = "10.254.254.2/32"
+# a route of two tables RED redistributes, each with its own metric
+SHARED = "10.254.254.3/32"
+SHARED_TABLES = (2001, 2002)
 
-TENANT_PREFIXES = [RED_KERNEL, BLUE_KERNEL, GREEN_KERNEL, DIRECT, DIRECT_LATER]
+TENANT_PREFIXES = [RED_KERNEL, BLUE_KERNEL, GREEN_KERNEL, DIRECT, DIRECT_LATER, SHARED]
 
 
 @pytest.fixture(scope="module")
@@ -293,6 +298,56 @@ def test_a_tenant_registers_when_its_vrf_appears(tgen):
     wait_for(bgp_has(r1, "blue", {DIRECT: [0]}), "BLUE lost its route with GREEN")
     kernel_route(r1, GREEN_KERNEL, GREEN_TABLE, add=False)
     delete_vrf(r1, "green")
+
+
+def shared_route(router, table, add=True):
+    "The static route SHARED in table table of r1, added or removed."
+    config(
+        router,
+        "configure terminal\n%sip route %s lo table %d\n"
+        % ("" if add else "no ", SHARED, table),
+    )
+
+
+def test_two_tables_with_one_prefix(tgen):
+    """RED redistributes two tables that both have SHARED, each with its
+    own metric: a path per table. A table that loses the route, and a
+    table-direct entry removed, take their own path only."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    first, second = SHARED_TABLES
+    shared_route(r1, first)
+    shared_route(r1, second)
+    commit_tenant(
+        r1,
+        "RED",
+        {
+            "ipv4-unicast": {
+                "redistribute-table-direct": [
+                    {"table-id": first, "metric": 1},
+                    {"table-id": second, "metric": 2},
+                ]
+            }
+        },
+    )
+    wait_for(bgp_has(r1, "red", {SHARED: [1, 2]}), "a path per table")
+
+    shared_route(r1, first, add=False)
+    wait_for(bgp_has(r1, "red", {SHARED: [2]}), "the other table's path went too")
+    shared_route(r1, first)
+    wait_for(bgp_has(r1, "red", {SHARED: [1, 2]}), "the route back in its table")
+
+    remove_tenant(
+        r1, "RED", "ipv4-unicast/redistribute-table-direct[table-id='%d']" % second
+    )
+    wait_for(bgp_has(r1, "red", {SHARED: [1]}), "the removed table's path stays")
+    remove_tenant(
+        r1, "RED", "ipv4-unicast/redistribute-table-direct[table-id='%d']" % first
+    )
+    wait_for(bgp_has(r1, "red", {SHARED: None, DIRECT: [0]}), "a path stays")
+    shared_route(r1, first, add=False)
+    shared_route(r1, second, add=False)
 
 
 def test_the_same_tree_after_a_cold_start(tgen):
