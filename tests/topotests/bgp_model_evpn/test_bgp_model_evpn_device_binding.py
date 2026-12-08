@@ -50,7 +50,7 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
 - vxlan4001, configured as an interface, renamed and back: 4001 follows
-  the device under its new name.
+  the device under its new name. The configuration goes again.
 - A port of br4001 whose VNI has no object, visited before vxlan4001,
   does not hide the L3VNI from br4001's VRF move.
 - A device of 4001 whose link is in another namespace counts against
@@ -253,7 +253,11 @@ def device_gone(router, name):
             out = json.loads(router.vtysh_cmd("show interface %s json" % name))
         except ValueError:
             return "show interface %s json gave no JSON answer" % name
-        return None if out == {} else "zebra still has %s" % name
+        if out == {}:
+            return None
+        if out.get(name, {}).get("pseudoInterface"):
+            return "zebra keeps %s as a configured interface without device" % name
+        return "zebra still has %s" % name
 
     return check
 
@@ -1024,24 +1028,31 @@ def test_configured_device_renamed(tgen):
     """vxlan4001 has an interface configuration (zebra keeps its interface
     when the device goes). Renamed vxlan4001r: 4001 is up on vxlan4001r,
     the configured vxlan4001 holds nothing. Renamed back: up on
-    vxlan4001."""
+    vxlan4001. Restored: the interface configuration removed, which zebra
+    allows only for an interface without its device, so the device is
+    vxlan4001r meanwhile. zebra then has no interface vxlan4001 that would
+    outlive the device a later test deletes."""
     r1 = tgen.gears["r1"]
     expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
-    r1.vtysh_cmd(
-        "configure terminal\ninterface vxlan4001\n description l3vni\nexit\nend",
-        raises=True,
-    )
     try:
+        r1.vtysh_cmd(
+            "configure terminal\ninterface vxlan4001\n description l3vni\nexit\nend",
+            raises=True,
+        )
         rename(r1, "vxlan4001", "vxlan4001r")
         expect(lambda: l3vni_up_on(r1, "vxlan4001r", "br4001"), "L3VNI on vxlan4001r")
+        rename(r1, "vxlan4001r", "vxlan4001")
+        expect(
+            lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI on vxlan4001 again"
+        )
     finally:
-        if present(r1, "vxlan4001r"):
-            rename(r1, "vxlan4001r", "vxlan4001")
-    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI on vxlan4001 again")
-    r1.vtysh_cmd(
-        "configure terminal\ninterface vxlan4001\n no description\nexit\nend",
-        raises=True,
-    )
+        if present(r1, "vxlan4001"):
+            rename(r1, "vxlan4001", "vxlan4001r")
+        expect(lambda: l3vni_up_on(r1, "vxlan4001r", "br4001"), "L3VNI on vxlan4001r")
+        r1.vtysh_cmd("configure terminal\nno interface vxlan4001\nend", raises=True)
+        expect(device_gone(r1, "vxlan4001"), "interface vxlan4001 unconfigured")
+        rename(r1, "vxlan4001r", "vxlan4001")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI on vxlan4001")
 
 
 def test_svi_found_past_a_port_without_vni(tgen):
