@@ -1,0 +1,259 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+Tests of snippet.py: a start configuration, a run-time snippet, and the
+edits that take the model from one to the other. python3 -m pytest.
+"""
+
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import snippet  # noqa: E402
+
+BGP = "/frr-bgp:bgp"
+START = (
+    "router bgp 65001\n"
+    " no bgp ebgp-requires-policy\n"
+    " neighbor PG peer-group\n"
+    " neighbor PG remote-as external\n"
+    " neighbor 10.0.0.2 remote-as 65002\n"
+    " neighbor 10.0.0.2 timers 3 10\n"
+    " neighbor 10.0.0.3 peer-group PG\n"
+    " address-family ipv4 unicast\n"
+    "  network 10.0.0.0/24\n"
+    " exit-address-family\n"
+    "exit\n"
+)
+
+
+def apply(start, *snippets):
+    """The edits of the last snippet after the others."""
+    state = snippet.State(start)
+    change = None
+    for text in snippets:
+        change = state.apply(["configure terminal"] + text.strip().split("\n"))
+    return change
+
+
+def merge(tree):
+    return ("merge", BGP, {"frr-bgp:bgp": tree})
+
+
+def test_a_new_setting_is_a_merge_of_it_alone():
+    change = apply(START, "router bgp 65001\n neighbor 10.0.0.2 shutdown")
+    assert change.edits == [
+        merge({"neighbor": [{"address": "10.0.0.2", "admin-state": "disable"}]})
+    ]
+
+
+def test_a_no_form_with_values_removes_the_setting():
+    change = apply(START, "router bgp 65001\n no neighbor 10.0.0.2 timers 3 10")
+    assert change.edits == [
+        ("delete", BGP + "/neighbor[address='10.0.0.2']/timers", None)
+    ]
+
+
+def test_a_no_form_without_the_values_removes_the_setting():
+    change = apply(START, "router bgp 65001\n no neighbor 10.0.0.2 timers")
+    assert change.edits == [
+        ("delete", BGP + "/neighbor[address='10.0.0.2']/timers", None)
+    ]
+
+
+def test_a_list_entry_goes_and_another_comes_in_one_change():
+    change = apply(
+        START,
+        "router bgp 65001\n"
+        " address-family ipv4 unicast\n"
+        "  no network 10.0.0.0/24\n"
+        "  network 10.9.0.0/16",
+    )
+    assert change.edits == [
+        (
+            "delete",
+            BGP + "/address-family/ipv4-unicast/network[prefix='10.0.0.0/24']",
+            None,
+        ),
+        merge(
+            {
+                "address-family": {
+                    "ipv4-unicast": {"network": [{"prefix": "10.9.0.0/16"}]}
+                }
+            }
+        ),
+    ]
+
+
+def test_a_neighbor_removed_goes_with_all_its_settings():
+    change = apply(START, "router bgp 65001\n no neighbor 10.0.0.2")
+    assert change.edits == [("delete", BGP + "/neighbor[address='10.0.0.2']", None)]
+
+
+def test_an_ipv6_neighbor_is_one_however_it_is_spelled():
+    start = "router bgp 1\n neighbor 2001:db8::0002 remote-as 2\n"
+    change = apply(start, "router bgp 1\n no neighbor 2001:DB8::2")
+    assert change.edits == [("delete", BGP + "/neighbor[address='2001:db8::2']", None)]
+
+
+def test_a_no_form_of_something_absent_changes_nothing():
+    change = apply(
+        START,
+        "router bgp 65001\n no neighbor 10.0.0.9\n no neighbor 10.0.0.2 passive",
+    )
+    assert change.edits == []
+    assert len(change.notes) == 1
+
+
+def test_a_setting_that_changes_nothing_is_refused():
+    with pytest.raises(snippet.Refused) as err:
+        apply(START, "router bgp 65001\n neighbor 10.0.0.2 remote-as 65002")
+    assert "changes nothing" in err.value.reason
+
+
+def test_a_later_snippet_sees_what_an_earlier_one_made():
+    change = apply(
+        START,
+        "router bgp 65001\n neighbor 10.0.0.4 remote-as 65004",
+        "router bgp 65001\n no neighbor 10.0.0.4 remote-as 65004",
+    )
+    assert change.edits == [("delete", BGP + "/neighbor[address='10.0.0.4']", None)]
+
+
+def test_a_member_unsetting_a_flag_follows_its_group_again():
+    change = apply(
+        START,
+        "router bgp 65001\n neighbor 10.0.0.3 graceful-shutdown",
+        "router bgp 65001\n neighbor PG graceful-shutdown",
+        "router bgp 65001\n no neighbor 10.0.0.3 graceful-shutdown",
+    )
+    assert change.edits == [
+        ("delete", BGP + "/neighbor[address='10.0.0.3']/graceful-shutdown", None)
+    ]
+
+
+def test_a_member_moved_to_another_group():
+    change = apply(
+        START,
+        "router bgp 65001\n neighbor PG2 peer-group\n neighbor PG2 remote-as internal",
+        "router bgp 65001\n"
+        " no neighbor 10.0.0.3 peer-group PG\n"
+        " neighbor 10.0.0.3 peer-group PG2",
+    )
+    assert change.edits == [
+        merge({"neighbor": [{"address": "10.0.0.3", "peer-group": "PG2"}]})
+    ]
+
+
+def test_a_group_with_members_is_not_removed():
+    with pytest.raises(snippet.Refused) as err:
+        apply(START, "router bgp 65001\n no neighbor PG peer-group")
+    assert err.value.reason == "a peer-group with members removed"
+
+
+def test_turning_off_a_default_family_writes_the_peers_it_leaves():
+    # existing peers keep ipv4-unicast, as classic made them in it
+    change = apply(START, "router bgp 65001\n no bgp default ipv4-unicast")
+    on = {"address-family": {"ipv4-unicast": {"admin-state": "enable"}}}
+    assert change.edits == [
+        merge(
+            {
+                "neighbor-defaults": {
+                    "address-family": {"ipv4-unicast": {"admin-state": "disable"}}
+                },
+                "peer-group": [dict({"name": "PG"}, **on)],
+                "neighbor": [dict({"address": "10.0.0.2"}, **on)],
+            }
+        )
+    ]
+
+
+def test_the_instance_of_a_vrf_is_placed_by_the_emitter():
+    change = apply(START, "router bgp 65001 vrf RED\n neighbor 10.1.0.2 remote-as 3")
+    assert change.edits == [
+        (
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "RED",
+                            "frr-bgp:bgp": {
+                                "autonomous-system": 65001,
+                                "neighbor": [{"address": "10.1.0.2", "remote-as": 3}],
+                            },
+                        }
+                    ]
+                }
+            },
+        )
+    ]
+
+
+def test_an_instance_removed_is_one_delete_and_the_l3vpn_stays():
+    start = START + "router bgp 65001 vrf RED\n neighbor 10.1.0.2 remote-as 3\n"
+    change = apply(start, "no router bgp 65001 vrf RED")
+    assert change.edits == [
+        ("delete", "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp", None)
+    ]
+
+
+def test_the_base_instance_is_not_removed_before_the_others():
+    start = START + "router bgp 65001 vrf RED\n"
+    with pytest.raises(snippet.Refused):
+        apply(start, "no router bgp 65001")
+
+
+def test_router_bgp_without_an_as_enters_the_existing_instance():
+    change = apply(START, "router bgp\n bgp router-id 1.1.1.1")
+    assert change.edits == [merge({"router-id": "1.1.1.1"})]
+
+
+def test_other_lines_are_split_at_the_first_bgp_line():
+    change = apply(
+        START,
+        "ip route 10.5.0.0/16 Null0\n"
+        "router bgp 65001\n"
+        " address-family ipv4 unicast\n"
+        "  redistribute static\n"
+        " exit-address-family\n"
+        "exit\n"
+        "interface lo\n"
+        " ip address 10.5.0.1/32\n"
+        "exit\n"
+        "end\n"
+        "clear bgp *",
+    )
+    assert change.before == ["configure terminal", "ip route 10.5.0.0/16 Null0"]
+    assert change.after == [
+        "interface lo",
+        "ip address 10.5.0.1/32",
+        "exit",
+        "end",
+        "clear bgp *",
+    ]
+    assert change.after_config is True
+
+
+def test_a_line_the_reader_does_not_map_refuses_the_snippet():
+    with pytest.raises(snippet.Refused) as err:
+        apply(START, "router bgp 65001\n bgp frobnicate")
+    assert err.value.line == "bgp frobnicate"
+
+
+def test_the_start_of_a_router_without_bgp_is_empty():
+    change = apply("", "router bgp 7\n neighbor 10.0.0.2 remote-as 8")
+    assert change.edits == [
+        merge(
+            {
+                "autonomous-system": 7,
+                "neighbor": [{"address": "10.0.0.2", "remote-as": 8}],
+            }
+        )
+    ]
