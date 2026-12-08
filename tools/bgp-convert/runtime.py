@@ -163,7 +163,7 @@ def convert_program(
     if bgp_sites and not pres.refusals:
         restart = _restart_after(tree, _first_key(tree, bgp_sites))
         if restart:
-            reason = REASON_RESTART_POLICY if classic_bgp else REASON_RESTART
+            reason = REASON_RESTART_POLICY if conv.policy_stage else REASON_RESTART
             pres.refusals.append((restart, "", reason))
     if not bgp_sites or pres.refusals:
         # held: sites of a program refused for another reason
@@ -229,8 +229,11 @@ class _Routers:
         self.closed = closed
         self.classic = classic_bgp
         self.policy_starts = policy_starts
-        self.kinds = ("policy",) if classic_bgp else sites.KINDS
-        self.order = REASON_POLICY_ORDER if classic_bgp else REASON_ORDER
+        # the stage that converts policy alone: on a classic bgpd, or on a
+        # model bgpd whose BGP sites were converted before
+        self.policy_stage = classic_bgp or model_starts is not None
+        self.kinds = ("policy",) if self.policy_stage else sites.KINDS
+        self.order = REASON_POLICY_ORDER if self.policy_stage else REASON_ORDER
         self.states = {}
         self.policies = {}
 
@@ -239,7 +242,7 @@ class _Routers:
 
     def converts(self, lines):
         """Whether vtysh lines hold something this stage converts."""
-        return self.has_policy(lines) or (not self.classic and has_bgp(lines))
+        return self.has_policy(lines) or (not self.policy_stage and has_bgp(lines))
 
     def run_changes(self, site, routers, pres):
         """[(router, change or None, lines)] of a run, the states moved
