@@ -308,6 +308,47 @@ def test_md5_by_the_password_of_the_group(tgen):
     wait_for(dynamic(r1, R2), "r2 as a dynamic neighbor without the key")
 
 
+def test_md5_on_ranges_of_every_address(tgen):
+    "A password on 0.0.0.0/0 and ::/0 keeps out a neighbor without it."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    commit(
+        r1,
+        {
+            "group": [
+                group("NUM", 65002, **{"tcp-md5-password": "zero-secret"}),
+                {"name": "V6", "tcp-md5-password": "zero-secret"},
+            ]
+        },
+    )
+    replace_ranges(r1, ("0.0.0.0/0", "NUM"), ("::/0", "V6"))
+    wait_for(no_peer(r1, R2), "r2 without the key of 0.0.0.0/0")
+    wait_for(no_peer(r1, R2_V6, afi="ipv6"), "r2 without the key of ::/0")
+    stays_down(r2, R1)
+    stays_down(r2, R1_V6)
+    classic(
+        r2,
+        "router bgp 65002\n neighbor %s password zero-secret\n"
+        " neighbor %s password zero-secret\n" % (R1, R1_V6),
+    )
+    wait_for(dynamic(r1, R2), "r2 with the key of 0.0.0.0/0")
+    wait_for(dynamic(r1, R2_V6, afi="ipv6"), "r2 with the key of ::/0")
+    classic(
+        r2,
+        "router bgp 65002\n no neighbor %s password\n no neighbor %s password\n"
+        % (R1, R1_V6),
+    )
+    remove(r1, "/group[name='NUM']/tcp-md5-password")
+    remove(r1, "/group[name='V6']/tcp-md5-password")
+    replace_ranges(
+        r1, ("192.0.2.2/32", "NUM"), ("192.0.2.3/32", "INT"), ("2001:db8::/64", "V6")
+    )
+    wait_for(dynamic(r1, R2), "r2 back as a dynamic neighbor")
+    wait_for(dynamic(r1, R2_V6, afi="ipv6"), "r2 back over IPv6")
+    wait_for(dynamic(r1, R3), "r3 back as a dynamic neighbor")
+
+
 # A range of a group without remote-as, ranges that overlap, a link-local range.
 REFUSED = [
     (
