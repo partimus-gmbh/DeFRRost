@@ -38,6 +38,12 @@ table-direct 2000.
   select the connected route in RED's table, its removal the static one
   again: RED has the path of the selected route of its table and the one
   of table 2004 throughout, never the path of the route zebra replaced.
+- RED and the base instance redistribute table 2003, which no VRF owns,
+  with the kernel route 10.254.254.6/32 in it; PURPLE redistributes
+  kernel and waits for its VRF. The VRF purple comes with table 2003: the
+  route is purple's own, RED, the base instance and r2 lose it, PURPLE
+  gets it. The VRF goes and the route stays in the table: RED, the base
+  instance and r2 have it again, PURPLE no more.
 - The tree reached by the live commits is the one of a restart of bgpd
   and of a cold start of r1 (same_tree()).
 
@@ -47,6 +53,7 @@ the VRFs: which registration with zebra each tenant has (two tenants,
 one removed, a VRF that comes late) is r1's own state.
 """
 
+import json
 import os
 import sys
 
@@ -104,6 +111,11 @@ SHARED_TABLES = (2001, 2002)
 # a static route of the default VRF in BLUE's table, and one of BLUE
 FOREIGN = "10.254.254.4/32"
 BLUE_STATIC = "10.254.254.5/32"
+# a kernel route of a table that gets an owner and loses it, the VRF
+# that owns it in between and its tenant
+ADOPTED = "10.254.254.6/32"
+ADOPTED_TABLE = 2003
+PURPLE_ADDRESS = "10.0.4.1"
 # a prefix of a static and a connected route of RED and of table 2004
 REPLACED = "10.9.9.0/24"
 REPLACED_ADDRESS = "10.9.9.1/24"
@@ -118,6 +130,7 @@ TENANT_PREFIXES = [
     SHARED,
     FOREIGN,
     BLUE_STATIC,
+    ADOPTED,
     REPLACED,
 ]
 
@@ -604,6 +617,110 @@ def test_the_selected_route_of_a_vrf_table_replaces_its_path(tgen):
             red_static(r1, REPLACED, add=False)
         r1.cmd("ip route del blackhole %s table %d" % (REPLACED, REPLACED_TABLE))
     wait_for(bgp_has(r1, "red", {REPLACED: None, DIRECT: [0]}), "RED after the test")
+
+
+def kernel_has(router, prefix, table):
+    "A check: the kernel table table of router has a route of prefix."
+
+    def check():
+        out = router.cmd("ip -j route show table %d" % table)
+        try:
+            routes = json.loads(out)
+        except ValueError:
+            return "no answer of the kernel for table %d: %r" % (table, out)
+        if prefix.split("/")[0] in [route.get("dst") for route in routes]:
+            return None
+        return "table %d of the kernel: %s" % (table, routes)
+
+    return check
+
+
+def base_table_direct(router, table, add=True):
+    "The base instance's redistribution of table-direct table, added or removed."
+    if add:
+        edit_ok(
+            router,
+            "merge",
+            BGP,
+            {
+                "frr-bgp:bgp": {
+                    "address-family": {
+                        "ipv4-unicast": {
+                            "redistribute-table-direct": [{"table-id": table}]
+                        }
+                    }
+                }
+            },
+        )
+    else:
+        edit_ok(
+            router,
+            "remove",
+            "%s/address-family/ipv4-unicast/redistribute-table-direct[table-id='%d']"
+            % (BGP, table),
+        )
+
+
+def adopted_at(r1, r2, meds, what):
+    "RED, the base instance and r2 have ADOPTED with meds (None: not at all)."
+    wait_for(bgp_has(r1, "red", {ADOPTED: meds, DIRECT: [0]}), "RED: %s" % what)
+    wait_for(bgp_has(r1, None, {ADOPTED: meds}), "the base instance: %s" % what)
+    wait_for(bgp_has(r2, None, {ADOPTED: meds}), "r2: %s" % what)
+
+
+def test_a_table_gets_an_owner_and_loses_it(tgen):
+    """Table 2003 is no VRF's and has ADOPTED: RED and the base instance
+    redistribute it as table-direct, r2 gets it. The VRF purple comes
+    with table 2003: the route is purple's own, no table-direct source,
+    and PURPLE's redistribution of kernel takes it. purple goes, the
+    route stays in the table: it is table-direct again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    direct = {"redistribute-table-direct": [{"table-id": ADOPTED_TABLE}]}
+    purple = {
+        "autonomous-system": 65040,
+        "address-family": {"ipv4-unicast": {"redistribute": [kernel()]}},
+    }
+    kernel_route(r1, ADOPTED, ADOPTED_TABLE)
+    try:
+        commit_tenant(r1, "RED", {"ipv4-unicast": direct})
+        base_table_direct(r1, ADOPTED_TABLE)
+        edit_ok(r1, "merge", SERVICES, l3vpn("PURPLE", "purple", purple))
+        wait_for(instance_is(r1, "purple", {"vrfId": UNLINKED}), "PURPLE does not wait")
+        adopted_at(r1, r2, [0], "the route of a table of none")
+
+        # the table gets its owner
+        make_vrf(r1, "purple", ADOPTED_TABLE, PURPLE_ADDRESS)
+        wait_for(kernel_has(r1, ADOPTED, ADOPTED_TABLE), "the route left the table")
+        wait_for(instance_is(r1, "purple", linked(r1, "purple")), "PURPLE did not link")
+        wait_for(bgp_has(r1, "purple", {ADOPTED: [0]}), "PURPLE's kernel route")
+        adopted_at(r1, r2, None, "the route of purple's own table")
+
+        # the table loses its owner, the route stays in it
+        delete_vrf(r1, "purple")
+        wait_for(
+            instance_is(r1, "purple", {"vrfId": UNLINKED}), "PURPLE did not unlink"
+        )
+        wait_for(kernel_has(r1, ADOPTED, ADOPTED_TABLE), "the route left with the VRF")
+        wait_for(bgp_has(r1, "purple", {ADOPTED: None}), "PURPLE kept the route")
+        adopted_at(r1, r2, [0], "the route of a table of none again")
+
+        # and goes from the table
+        kernel_route(r1, ADOPTED, ADOPTED_TABLE, add=False)
+        adopted_at(r1, r2, None, "the route that left table 2003")
+    finally:
+        edit_ok(r1, "remove", "%s/l3vpn[name='PURPLE']" % SERVICES)
+        base_table_direct(r1, ADOPTED_TABLE, add=False)
+        remove_tenant(
+            r1,
+            "RED",
+            "ipv4-unicast/redistribute-table-direct[table-id='%d']" % ADOPTED_TABLE,
+        )
+        r1.cmd("ip link del purple-if; ip link del purple")
+        r1.cmd("ip route del blackhole %s table %d" % (ADOPTED, ADOPTED_TABLE))
+    wait_for(instance_is(r1, "purple", None), "PURPLE's instance did not end")
+    adopted_at(r1, r2, None, "the route after the test")
 
 
 def test_the_same_tree_after_a_cold_start(tgen):
