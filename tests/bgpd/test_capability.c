@@ -1374,24 +1374,35 @@ static void mp_unset_test(const char *name, const char *desc, safi_t nego_safi,
 	result_print(oldfailed);
 }
 
+/* What a case of open_send_test() configures besides its family. */
+#define OPEN_ORF   (1 << 0) /* prefix ORF both ways in the family */
+#define OPEN_NO_RX (1 << 1) /* addpath receive disabled, no send: no direction */
+
 /*
  * The sending side: build the capabilities of an OPEN for a neighbor with
  * the given family (AFI_UNSPEC: none, as a neighbor whose families are not
- * activated yet) and graceful restart, in both option-length modes. Every
- * capability must pass the receiver's own minimum length (cap_minsizes):
- * ADD-PATH and Paths-Limit carry one or more tuples (RFC 7911 section 4) and
- * so go out only with a family; GR and LLGR may carry none (RFC 4724
- * section 3, RFC 9494 section 3.1) and go out in either case.
+ * activated yet), graceful restart and the Role provider, in both
+ * option-length modes. Every option must hold exactly its capability
+ * (RFC 9072 section 2 where extended) and every capability must pass the
+ * receiver's own minimum length (cap_minsizes). ADD-PATH and Paths-Limit
+ * carry one or more tuples (RFC 7911 section 4) and so go out only with a
+ * family; an ADD-PATH tuple has a direction (1, 2 or 3), so a family with
+ * none has no tuple. GR and LLGR may carry none (RFC 4724 section 3,
+ * RFC 9494 section 3.1) and go out in either case. Role goes out with its
+ * value (RFC 9234 section 4.1).
  */
 static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t safi,
-			   bool ext_opt_params)
+			   bool ext_opt_params, int options)
 {
 	struct peer *p = peer_create_accept(bgp, NULL);
 	struct stream *s = stream_new(BGP_MAX_PACKET_SIZE);
 	bool with_family = afi != AFI_UNSPEC;
+	bool want_addpath = with_family && !(options & OPEN_NO_RX);
+	bool want_orf = with_family && (options & OPEN_ORF);
 	bool addpath = false, paths_limit = false, gr = false, llgr = false;
+	bool orf = false, role = false;
 	int oldfailed = failed;
-	size_t pos, end;
+	size_t pos, end, at;
 
 	p->host = (char *)"bar";
 	SET_FLAG(p->sflags, PEER_STATUS_CAPABILITY_OPEN);
@@ -1399,8 +1410,14 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 	/* a fixed-size capability, its option length in both modes */
 	SET_FLAG(p->flags, PEER_FLAG_ROLE);
 	p->local_role = ROLE_PROVIDER;
-	if (with_family)
+	if (with_family) {
 		p->afc[afi][safi] = 1;
+		if (options & OPEN_ORF)
+			SET_FLAG(p->af_flags[afi][safi],
+				 PEER_FLAG_ORF_PREFIX_SM | PEER_FLAG_ORF_PREFIX_RM);
+		if (options & OPEN_NO_RX)
+			SET_FLAG(p->af_flags[afi][safi], PEER_FLAG_DISABLE_ADDPATH_RX);
+	}
 
 	printf("%s: %s\n", name, desc);
 
@@ -1415,6 +1432,7 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 						: stream_getc_from(s, pos + 1);
 		uint8_t code = stream_getc_from(s, pos + hdr);
 		uint8_t cap_len = stream_getc_from(s, pos + hdr + 1);
+		size_t value = pos + hdr + 2;
 
 		printf("capability %u (%s), length %u\n", code,
 		       lookup_msg(capcode_str, code, "unknown"), cap_len);
@@ -1430,18 +1448,38 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 			       cap_minsizes[code]);
 			failed++;
 		}
+		if (code == CAPABILITY_CODE_ADDPATH)
+			for (at = value; at + 4 <= value + cap_len; at += 4) {
+				uint8_t mode = stream_getc_from(s, at + 3);
+
+				if (mode < 1 || mode > 3) {
+					printf("ADD-PATH tuple with direction %u\n", mode);
+					failed++;
+				}
+			}
+		if (code == CAPABILITY_CODE_ROLE) {
+			role = true;
+			if (cap_len != CAPABILITY_CODE_ROLE_LEN ||
+			    stream_getc_from(s, value) != ROLE_PROVIDER) {
+				printf("Role is not the provider\n");
+				failed++;
+			}
+		}
 
 		addpath |= code == CAPABILITY_CODE_ADDPATH;
 		paths_limit |= code == CAPABILITY_CODE_PATHS_LIMIT;
 		gr |= code == CAPABILITY_CODE_RESTART;
 		llgr |= code == CAPABILITY_CODE_LLGR;
+		orf |= code == CAPABILITY_CODE_ORF;
 		pos += hdr + opt_len;
 	}
 
-	printf("ADD-PATH %s, Paths-Limit %s (expected %s), GR %s, LLGR %s (expected yes)\n",
-	       addpath ? "yes" : "no", paths_limit ? "yes" : "no", with_family ? "yes" : "no",
-	       gr ? "yes" : "no", llgr ? "yes" : "no");
-	if (addpath != with_family || paths_limit != with_family || !gr || !llgr)
+	printf("ADD-PATH %s (expected %s), Paths-Limit %s (expected %s), GR %s, LLGR %s, Role %s (expected yes), ORF %s (expected %s)\n",
+	       addpath ? "yes" : "no", want_addpath ? "yes" : "no", paths_limit ? "yes" : "no",
+	       with_family ? "yes" : "no", gr ? "yes" : "no", llgr ? "yes" : "no",
+	       role ? "yes" : "no", orf ? "yes" : "no", want_orf ? "yes" : "no");
+	if (addpath != want_addpath || paths_limit != with_family || !gr || !llgr || !role ||
+	    orf != want_orf)
 		failed++;
 	/* the flags say what went out */
 	if (!!CHECK_FLAG(p->cap, PEER_CAP_ADDPATH_ADV) != addpath ||
@@ -1452,16 +1490,7 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 
 	stream_free(s);
 
-	if (tty)
-		printf("%s", (failed > oldfailed) ? VT100_RED "failed!" VT100_RESET
-						  : VT100_GREEN "OK" VT100_RESET);
-	else
-		printf("%s", (failed > oldfailed) ? "failed!" : "OK");
-
-	if (failed)
-		printf(" (%u)", failed);
-
-	printf("\n\n");
+	result_print(oldfailed);
 }
 
 int main(void)
@@ -1564,15 +1593,23 @@ int main(void)
 		      SAFI_LABELED_UNICAST, IANA_SAFI_UNICAST);
 
 	open_send_test("OPEN-nofamily", "OPEN of a neighbor with no family", AFI_UNSPEC,
-		       SAFI_UNSPEC, false);
+		       SAFI_UNSPEC, false, 0);
 	open_send_test("OPEN-nofamily-ext",
 		       "OPEN of a neighbor with no family, extended optional parameters",
-		       AFI_UNSPEC, SAFI_UNSPEC, true);
+		       AFI_UNSPEC, SAFI_UNSPEC, true, 0);
 	open_send_test("OPEN-evpn", "OPEN of a neighbor with L2VPN/EVPN", AFI_L2VPN, SAFI_EVPN,
-		       false);
+		       false, 0);
 	open_send_test("OPEN-evpn-ext",
 		       "OPEN of a neighbor with L2VPN/EVPN, extended optional parameters",
-		       AFI_L2VPN, SAFI_EVPN, true);
+		       AFI_L2VPN, SAFI_EVPN, true, 0);
+	open_send_test("OPEN-orf", "OPEN of a neighbor with IPv4 unicast and prefix ORF", AFI_IP,
+		       SAFI_UNICAST, false, OPEN_ORF);
+	open_send_test("OPEN-orf-ext",
+		       "OPEN of a neighbor with IPv4 unicast and prefix ORF, extended optional parameters",
+		       AFI_IP, SAFI_UNICAST, true, OPEN_ORF);
+	open_send_test("OPEN-addpath-none",
+		       "OPEN of a neighbor with IPv4 unicast and no ADD-PATH direction", AFI_IP,
+		       SAFI_UNICAST, false, OPEN_NO_RX);
 
 	printf("failures: %d\n", failed);
 	return failed;

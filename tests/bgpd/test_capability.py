@@ -115,3 +115,10 @@ TestCapability.okfail("OPEN-evpn: OPEN of a neighbor with L2VPN/EVPN")
 TestCapability.okfail(
     "OPEN-evpn-ext: OPEN of a neighbor with L2VPN/EVPN, extended optional parameters"
 )
+TestCapability.okfail("OPEN-orf: OPEN of a neighbor with IPv4 unicast and prefix ORF")
+TestCapability.okfail(
+    "OPEN-orf-ext: OPEN of a neighbor with IPv4 unicast and prefix ORF, extended optional parameters"
+)
+TestCapability.okfail(
+    "OPEN-addpath-none: OPEN of a neighbor with IPv4 unicast and no ADD-PATH direction"
+)
