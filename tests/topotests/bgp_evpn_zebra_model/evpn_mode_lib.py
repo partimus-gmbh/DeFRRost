@@ -81,8 +81,11 @@ def zebra_vnis(router):
 
 
 def remote_vteps(router, vni):
-    "The remote VTEPs zebra has for the L2VNI vni."
-    out = zebra_vni(router, vni)
+    """The remote VTEPs zebra has for the L2VNI vni, None where the show
+    gave no JSON answer (no answer is no absence)."""
+    out = strict_json(router, "show evpn vni %d json" % vni)
+    if not isinstance(out, dict):
+        return None
     return sorted(v["ip"] for v in out.get("remoteVteps", []))
 
 
@@ -105,8 +108,10 @@ def check_no_l2(router, vni):
 
 
 def check_l2_vnis(router, vnis):
-    "zebra has exactly the L2VNIs vnis."
-    out = router.vtysh_cmd("show evpn vni json", isjson=True)
+    "zebra has exactly the L2VNIs vnis, read from an answer of zebra."
+    out = strict_json(router, "show evpn vni json")
+    if not isinstance(out, dict):
+        return "show evpn vni json gave no JSON answer"
     got = sorted(int(v) for v, entry in out.items() if entry.get("type") == "L2")
     return None if got == sorted(vnis) else "L2VNIs %s, not %s" % (got, sorted(vnis))
 
@@ -114,6 +119,8 @@ def check_l2_vnis(router, vnis):
 def check_r1_at_r2(tgen, vni, present):
     "r2 has r1 as a remote VTEP of vni, or not."
     vteps = remote_vteps(tgen.gears["r2"], vni)
+    if vteps is None:
+        return "r2 gave no answer for VNI %d" % vni
     if (LO["r1"] in vteps) == present:
         return None
     return "VNI %d at r2: remote VTEPs %s" % (vni, vteps)
