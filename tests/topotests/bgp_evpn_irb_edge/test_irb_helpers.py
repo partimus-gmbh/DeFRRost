@@ -12,10 +12,10 @@ they must fail when it did not. No topology, the node is a stand-in.
   send one exclusive session with every edit in order and its commit. Of the '% ...' lines
   only mgmtd's two notes pass, no other warning.
 - The helpers offer no edit whose result the caller may drop.
-- edit_refused() fails when the refused edit changed the running or the
-  candidate configuration, on another message, and when the caller's
-  check of what the configuration drives fails: it raises, or it answers
-  anything but None and True.
+- edit_refused() and edits_refused() fail when the refused commit changed
+  the running or the candidate configuration, on another message, and
+  when the caller's check of what the configuration drives fails: it
+  raises, or it answers anything but None and True.
 - config_loads_ok() fails on a load of frr.conf that did not exit 0 and
   when no load ran.
 - No suite of the fork configures through vtysh on its own: each such
@@ -45,6 +45,7 @@ from lib.mgmt_edit import (
     edit_ok,
     edit_refused,
     edits_ok,
+    edits_refused,
 )
 
 ROOT = "/frr-services:services"
@@ -107,6 +108,16 @@ class Node:
 
 def refuse(node, message="refused for a reason", unchanged=None):
     edit_refused(node, "merge", ROOT, {"bad": True}, message, ROOT, unchanged)
+
+
+def refuse_all(node, message="refused for a reason", unchanged=None):
+    "edits_refused() of a commit whose second edit is refused, with two roots."
+    edits = [("merge", ROOT, {"good": True}), ("merge", ROOT, {"bad": True})]
+    edits_refused(node, edits, message, [ROOT, ROOT + "/other"], unchanged)
+
+
+# every helper that checks a refused commit
+REFUSERS = pytest.mark.parametrize("refuser", [refuse, refuse_all])
 
 
 def test_config_passes():
@@ -331,43 +342,55 @@ def test_no_unchecked_edit():
     test that drops it goes on without the configuration. Every name listed
     here has its tests above that it fails when the commit did not take."""
     public = sorted(name for name in vars(mgmt_edit) if name.startswith("edit"))
-    assert public == ["edit_ok", "edit_refused", "edits_ok"], public
+    assert public == ["edit_ok", "edit_refused", "edits_ok", "edits_refused"], public
 
 
-def test_edit_refused_passes():
-    refuse(Node())
+@REFUSERS
+def test_edit_refused_passes(refuser):
+    refuser(Node())
 
 
+@REFUSERS
 @pytest.mark.parametrize("store", ["running", "candidate"])
-def test_edit_refused_fails_when_the_edit_was_applied(store):
+def test_edit_refused_fails_when_the_edit_was_applied(refuser, store):
     with pytest.raises(AssertionError, match="changed the %s config" % store):
-        refuse(Node(applies=store))
+        refuser(Node(applies=store))
 
 
-def test_edit_refused_fails_on_another_message():
+@REFUSERS
+def test_edit_refused_fails_on_another_message(refuser):
     with pytest.raises(AssertionError):
-        refuse(Node(), message="another")
+        refuser(Node(), message="another")
 
 
-def test_edit_refused_checks_what_the_configuration_drives():
+def test_edits_refused_fails_when_the_commit_was_taken():
+    "A commit without the refused edit is taken: no refusal message."
+    with pytest.raises(AssertionError):
+        edits_refused(Node(), EDITS, "refused for a reason", [ROOT])
+
+
+@REFUSERS
+def test_edit_refused_checks_what_the_configuration_drives(refuser):
     def routes_changed():
         raise AssertionError("routes changed")
 
     with pytest.raises(AssertionError, match="routes changed"):
-        refuse(Node(), unchanged=routes_changed)
+        refuser(Node(), unchanged=routes_changed)
 
 
+@REFUSERS
 @pytest.mark.parametrize("answer", [None, True])
-def test_edit_refused_passes_with_a_check_that_holds(answer):
+def test_edit_refused_passes_with_a_check_that_holds(refuser, answer):
     "A check that asserts by itself (None) or answers True passes."
-    refuse(Node(), unchanged=lambda: answer)
+    refuser(Node(), unchanged=lambda: answer)
 
 
+@REFUSERS
 @pytest.mark.parametrize("answer", [False, "AS 65002 where 65001 was due", 0])
-def test_edit_refused_fails_with_a_check_that_answers_no(answer):
+def test_edit_refused_fails_with_a_check_that_answers_no(refuser, answer):
     "A check that answers False, or anything but None and True, fails."
     with pytest.raises(AssertionError, match="the check answered"):
-        refuse(Node(), unchanged=lambda: answer)
+        refuser(Node(), unchanged=lambda: answer)
 
 
 def loads_of(*loads):
