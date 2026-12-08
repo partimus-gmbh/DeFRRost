@@ -210,12 +210,20 @@ def svi_mac(r1, vni):
     return r1.cmd_raises("cat /sys/class/net/br%d/address" % vni).strip()
 
 
+# What r2_paths() gives where r2 printed no EVPN table (a failed show, no
+# EVPN instance): bgpd prints the count of prefixes with every table
+NO_TABLE = "no EVPN table at r2"
+
+
 def r2_paths(tgen, net, rd):
     """The paths of r1's RT-5 of net under rd at r2, each as its next hops
-    and its Router's MAC communities; None without the route."""
-    out = tgen.gears["r2"].vtysh_cmd(
-        "show bgp l2vpn evpn route detail type prefix json", isjson=True
+    and its Router's MAC communities; None without the route, NO_TABLE
+    without the table."""
+    out = tgen.gears["r2"].vtysh_json(
+        "show bgp l2vpn evpn route detail type prefix json"
     )
+    if out is None or "numPrefix" not in out:
+        return NO_TABLE
     entry = out.get(rd)
     route = entry.get(rt5(net)) if isinstance(entry, dict) else None
     if not isinstance(route, dict):
@@ -235,11 +243,12 @@ def r2_paths(tgen, net, rd):
 
 
 def rt5_gone(tgen, net, rd):
-    "A check: r1's RT-5 of net under rd is not at r2."
+    """A check: r1's RT-5 of net under rd is not in r2's EVPN table, which
+    r2 printed."""
 
     def check():
         got = r2_paths(tgen, net, rd)
-        return None if not got else "RT-5 of %s under %s at r2: %s" % (net, rd, got)
+        return None if got is None else "RT-5 of %s under %s at r2: %s" % (net, rd, got)
 
     return check
 

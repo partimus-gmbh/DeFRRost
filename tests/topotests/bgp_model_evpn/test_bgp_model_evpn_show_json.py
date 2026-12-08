@@ -33,7 +33,7 @@ import os
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, vtysh_lines
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -271,10 +271,15 @@ def check_backend(r1):
 
 
 def base_instance(r1, present):
-    "A check: bgpd runs the base instance (present) or none (its classic line)."
+    """A check: bgpd runs the base instance (present) or none (its classic
+    line), read from a state text that bgpd printed: vtysh exits 0 and
+    prints no "%" line."""
 
     def check():
-        runs = ("router bgp %d" % AS) in r1.vtysh_cmd("show bgp state-text")
+        status, out = vtysh_lines(r1, ["show bgp state-text"])
+        if status or any(line.startswith("%") for line in out.splitlines()):
+            return "no state text (exit %s): %r" % (status, out)
+        runs = ("router bgp %d" % AS) in out
         return None if runs == present else "the base instance runs: %s" % runs
 
     return check
@@ -292,8 +297,8 @@ def mismatch(r1, command, due):
         return "%s, expected %s" % (answer, value)
     if kind == "key" and (not isinstance(answer, dict) or value not in answer):
         return "%s, expected an object with %s" % (answer, value)
-    if kind == "object" and not isinstance(answer, dict):
-        return "%s, expected an object" % answer
+    if kind == "object" and (not isinstance(answer, dict) or "warning" in answer):
+        return "%s, expected an object that is no warning" % answer
     if kind == "refused":
         if answer != {"warning": value}:
             return "%s, expected the warning %s" % (answer, value)
