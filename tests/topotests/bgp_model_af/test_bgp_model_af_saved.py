@@ -29,6 +29,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from af_lib import (
+    BGP,
     INSTANCE,
     MODULE,
     NOT_BUILT,
@@ -60,7 +61,7 @@ NOT_LOADED = "The YANG section of %s was not loaded, it is saved in %s" % (
 ENTRY = {
     "address-family": {"ipv4-unicast": {"vpn-leaking": {"export-srv6-sid": "auto"}}}
 }
-ENTRY_PATH = "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/export-srv6-sid"
+ENTRY_PATH = BGP + "/address-family/ipv4-unicast/vpn-leaking/export-srv6-sid"
 
 
 @pytest.fixture(scope="module")
@@ -73,11 +74,13 @@ def tgen(request):
 
 def saved(router, tree):
     """frr.conf of router: the text part it started with, then tree as the
-    YANG section, as write memory saves it."""
+    YANG section (tree the BGP of l3vpn default), as write memory saves
+    it."""
     text = router.cmd_raises("sed '/^%s/,$d' %s" % (DIVIDER, CONF))
     if not text.endswith("\n"):
         text += "\n"
-    section = json.dumps({MODULE: tree}, indent=2)
+    services = {"l3vpn": [{"name": "default", MODULE: tree}]}
+    section = json.dumps({"frr-services:services": services}, indent=2)
     write_file(router, CONF, "%s%s\n%s\n" % (text, DIVIDER, section))
 
 
