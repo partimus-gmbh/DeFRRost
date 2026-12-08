@@ -73,11 +73,7 @@ LIST_KEYS = {
 
 # Unbuilt keys and why.
 EVPN_REASON = "l2vpn evpn: EVPN lives in frr-services, the converter does not take it"
-BINDING_REASON = (
-    "a policy binding other than a neighbor's import route-map: the converter's"
-    " reader does not take it"
-)
-REDIST_MAP_REASON = "a route-map of redistribute: not built in a model bgpd"
+ALLOWAS_MAP_REASON = "a route-map of allowas-in: not built in a model bgpd"
 SUMMARY_REASON = (
     "aggregate-address summary: the helper abbreviates summary-only, the"
     " converter's reader does not take the abbreviation"
@@ -650,11 +646,16 @@ class _Reader:
                         words += [str(key), str(value)]
                 else:
                     words = str(attr).split()
-                if "route-map" in words:
-                    raise NotBuilt("attribute", REDIST_MAP_REASON)
-                if len(words) != 2 or words[0] != "metric":
+                pairs = dict(zip(words[::2], words[1::2]))
+                if len(words) % 2 or len(pairs) != len(words) // 2:
                     raise NotBuilt("attribute", OPTION_REASON % ("attribute", attr))
-                entry["metric"] = int(words[1])
+                for key, value in pairs.items():
+                    if key == "metric":
+                        entry["metric"] = int(value)
+                    elif key == "route-map":
+                        entry["route-map"] = value
+                    else:
+                        raise NotBuilt("attribute", OPTION_REASON % ("attribute", attr))
             if red.get("delete", False):
                 inst.af_remove(family, "redistribute", entry["protocol"])
             else:
@@ -814,13 +815,15 @@ class _Reader:
                 link = self.router
             key = links[link][addr_type].split("/")[0]
             inst.family = family
-            if "route_map" in peer_dict:
-                raise NotBuilt("route_map", BINDING_REASON)
             p = inst.peer(key)
             if peer_dict.get("delete"):
-                inst.peer_remove(p, "default-originate/enabled", family)
+                # classic: the no form drops the route-map with the setting
+                inst.peer_remove(p, "default-originate", family)
             else:
-                _put(p.af.setdefault(family, {}), "default-originate/enabled", True)
+                tree = p.af.setdefault(family, {})
+                _put(tree, "default-originate/enabled", True)
+                if "route_map" in peer_dict:
+                    _put(tree, "default-originate/route-map", peer_dict["route_map"])
 
     def neighbor_families(self, inst, data, addr_type):
         """The family settings (classic __create_bgp_unicast_address_family)."""
@@ -899,23 +902,26 @@ class _Reader:
             tree = p.af.setdefault(inst.cur(), {})
         if "shutdown" in peer:
             p.leaves["admin-state"] = "disable" if peer["shutdown"] else "enable"
-        for plist in peer.get("prefix_lists") or []:
-            if plist.get("name"):
-                raise NotBuilt("prefix_lists", BINDING_REASON)
-        for rmap in peer.get("route_maps") or []:
-            if not rmap.get("name"):
-                continue
-            if rmap.get("direction", "in") != "in":
-                raise NotBuilt("route_maps", BINDING_REASON)
-            if rmap.get("delete", False):
-                inst.peer_remove(p, "import-route-map", inst.cur())
-                tree = p.af.setdefault(inst.cur(), {})
-            else:
-                tree["import-route-map"] = rmap["name"]
+        for kind in ("prefix_lists", "route_maps"):
+            for binding in peer.get(kind) or []:
+                if not binding.get("name"):
+                    continue
+                direction = binding.get("direction", "in")
+                if direction not in ("in", "out"):
+                    raise NotBuilt(kind, OPTION_REASON % ("direction", direction))
+                leaf = "%s-%s" % (
+                    "import" if direction == "in" else "export",
+                    "prefix-list" if kind == "prefix_lists" else "route-map",
+                )
+                if binding.get("delete", False):
+                    inst.peer_remove(p, leaf, inst.cur())
+                    tree = p.af.setdefault(inst.cur(), {})
+                else:
+                    tree[leaf] = binding["name"]
         allowas = peer.get("allowas-in")
         if allowas:
             if allowas.get("route_map"):
-                raise NotBuilt("allowas-in", BINDING_REASON)
+                raise NotBuilt("allowas-in", ALLOWAS_MAP_REASON)
             if allowas.get("delete", False):
                 inst.peer_remove(p, "allow-own-as", inst.cur())
                 tree = p.af.setdefault(inst.cur(), {})
