@@ -17,6 +17,14 @@
  *   uses no index, so it waits for none, and the fragment's release of k2
  *   wakes nobody and gives k2 to nobody.
  *
+ * The reservations follow the claims:
+ * - with the router-id 10.0.0.2 bd200's RD 10.0.0.2:k3 reserves and
+ *   claims k3, every other index is held, and a holder waits for any
+ *   index;
+ * - the router-id becomes 10.0.0.3: bd200's RD uses no index, it gives k3
+ *   back and k3 is reserved no longer, so the waiter gets k3 with no
+ *   commit in between.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -189,7 +197,7 @@ static void wait_cases(void)
 	snprintfrr(rd, sizeof(rd), "10.0.0.2:%u", index);
 	check("the router-id moves the RD onto the fragment's index: blocked",
 	      reason_is(200, "RD conflict", rd, "an ES fragment") &&
-		      reason_is(100, "none", "", "") && !bgp_rd_index_reserved(index));
+		      reason_is(100, "none", "", "") && bgp_rd_index_reserved(index));
 
 	run_now = true;
 	bgp_rd_index_release(index, &frag);
@@ -220,6 +228,54 @@ static void wait_cases(void)
 	check("a bridge domain whose RD uses no index waits for none: the release wakes nobody",
 	      events_run == 0 && bgp_rd_index_holder(index2) == NULL &&
 		      reason_is(200, "none", "", ""));
+}
+
+/* the index the waiter of the reservation cases got, 0: none */
+static uint16_t granted_index;
+
+static void test_holder_granted(void *object, uint16_t index)
+{
+	granted_index = index;
+}
+
+static void reservation_cases(void)
+{
+	static int filler, waiter;
+	struct in_addr router_id;
+	uint16_t index = 0, k3 = 30, i;
+	unsigned int count = 0;
+
+	inet_pton(AF_INET, "10.0.0.2", &router_id);
+	bgp_router_id_static_set(base, router_id);
+	commit(k3);
+	check("a configured RD that is router-id:index reserves and claims it",
+	      reason_is(200, "none", "", "") && held_by_tree(k3) && bgp_rd_index_reserved(k3));
+
+	/* every index an allocation gives held, then one holder waits for any */
+	while (bgp_rd_index_alloc(&index, BGP_RD_INDEX_TEST, &filler))
+		count++;
+	bgp_rd_index_release(0, &filler);
+	bgp_rd_index_on_grant(BGP_RD_INDEX_TEST, test_holder_granted);
+	granted_index = 0;
+	check("with every other index held, a holder waits for any index",
+	      count > 0 && !bgp_rd_index_alloc(&index, BGP_RD_INDEX_TEST, &waiter) &&
+		      bgp_rd_index_waiting(&waiter, NULL));
+
+	/* the grant as bgpd's event runs it, after the router-id change */
+	inet_pton(AF_INET, "10.0.0.3", &router_id);
+	bgp_router_id_static_set(base, router_id);
+	bgp_rd_index_grant();
+	if (granted_index != k3)
+		printf("the waiter got %u, reserved %d\n", granted_index,
+		       bgp_rd_index_reserved(k3));
+	check("the router-id moves the RD off its index: it is reserved no longer, the waiter gets it",
+	      !bgp_rd_index_reserved(k3) && granted_index == k3 &&
+		      !bgp_rd_index_waiting(&waiter, NULL));
+
+	bgp_rd_index_on_grant(BGP_RD_INDEX_TEST, NULL);
+	bgp_rd_index_release(granted_index, &waiter);
+	for (i = 1; i != 0; i++)
+		bgp_rd_index_release(i, &filler);
 }
 
 int main(int argc, char **argv)
@@ -254,6 +310,7 @@ int main(int argc, char **argv)
 	bgp_router_id_static_set(base, router_id);
 
 	wait_cases();
+	reservation_cases();
 
 	printf("end.\n");
 	bgp_model_evpn_terminate();
