@@ -750,6 +750,13 @@ static void ospf_finish_final(struct ospf *ospf)
 			ospf_redist_del(ospf, i, red->instance);
 		}
 	}
+	/* the names of the distribute-lists go with the instance */
+	for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+		free(DISTRIBUTE_NAME(ospf, i));
+		DISTRIBUTE_NAME(ospf, i) = NULL;
+		DISTRIBUTE_LIST(ospf, i) = NULL;
+	}
+
 	red = ospf_redist_lookup(ospf, DEFAULT_ROUTE, 0);
 	if (red) {
 		ospf_routemap_unset(red);
