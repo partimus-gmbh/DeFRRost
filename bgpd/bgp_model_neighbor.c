@@ -2412,8 +2412,7 @@ static bool range_layers(const struct lyd_node *inst, const char *name,
  * the tree lacks or gives to another group goes (a move is a removal
  * and an add), an entry of the tree comes with the password its group
  * resolves, a changed password of a group changes the keys of all its
- * entries; the limit is the tree's maximum. The listener follows the
- * table. The dynamic neighbors are not the table's: the apply decides
+ * entries; the limit is the tree's maximum. The dynamic neighbors are not the table's: the apply decides
  * their fate (dynamics_depart()).
  */
 static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
@@ -2462,7 +2461,6 @@ static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
 	node = yang_dnode_get(inst, "dynamic-neighbors/maximum");
 	bgp->dynamic_neighbors_limit = node ? yang_dnode_get_uint16(node, NULL)
 					    : BGP_DYNAMIC_NEIGHBORS_LIMIT_DEFAULT;
-	(void)bgp_listen_follow(bgp, BGP_CFG_OK);
 }
 
 /*
@@ -2666,9 +2664,13 @@ void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *inst)
 
 	assert(bgp_session_held());
 
-	/* the ranges first, then the dynamic neighbors the tree no longer has */
+	/*
+	 * the ranges first, then the dynamic neighbors the tree no longer has,
+	 * then the listener, which counts the dynamic neighbors that stay
+	 */
 	ranges_apply(bgp, inst);
 	dynamics_depart(bgp, inst);
+	(void)bgp_listen_follow(bgp, BGP_CFG_OK);
 
 	/* the peers the tree's entries name by their key, no call */
 	wanted = hash_create(peer_key, peer_same, "BGP model kept peers");
