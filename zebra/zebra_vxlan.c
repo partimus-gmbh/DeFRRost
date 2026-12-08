@@ -4413,12 +4413,10 @@ void zebra_vxlan_print_vni(struct vty *vty, struct zebra_vrf *zvrf, vni_t vni,
 	if (use_json)
 		json = json_object_new_object();
 
-	if (!zebra_evpn_on()) {
-		if (use_json)
-			vty_json_empty(vty, json);
-		return;
-	}
-
+	/*
+	 * Also while EVPN is off: an L3VNI exists then (down for
+	 * evpn-disabled), as an L2VNI kept local.
+	 */
 	args[0] = vty;
 	args[1] = json;
 
