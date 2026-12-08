@@ -247,6 +247,38 @@ static void prefer_global_apply(const struct af_at *at)
 		bgp_af_nexthop_prefer_global_unset(at->bgp, at->afi, at->safi);
 }
 
+/* The route-map an entry names (NULL: none). */
+static const char *route_map_want(const struct lyd_node *entry)
+{
+	return bgp_model_written(entry, "route-map") ? yang_dnode_get_string(entry, "route-map")
+						     : NULL;
+}
+
+/* Whether a held route-map name is the one wanted (NULL: none). */
+static bool route_map_same(const char *has, const char *want)
+{
+	return has ? want && !strcmp(has, want) : !want;
+}
+
+/*
+ * rib-route-map, the classic table-map: written through its setters,
+ * which give zebra the routes of the family again.
+ */
+static void rib_map_apply(const struct af_at *at)
+{
+	const char *want = built(at, "rib-route-map") &&
+					   bgp_model_written(at->node, "rib-route-map")
+				   ? yang_dnode_get_string(at->node, "rib-route-map")
+				   : NULL;
+
+	if (route_map_same(at->bgp->table_map[at->afi][at->safi].name, want))
+		return;
+	if (want)
+		bgp_af_table_map_set(at->bgp, at->afi, at->safi, want);
+	else
+		bgp_af_table_map_unset(at->bgp, at->afi, at->safi);
+}
+
 /*
  * The global UPA: one owner of originate-for-all-prefixes, drop and
  * maximum-routes (unset: 0, no limit). Off: the routes are taken back
@@ -370,19 +402,6 @@ static uint32_t label_index_want(const struct lyd_node *entry)
 static bool backdoor_want(const struct af_at *at, const struct lyd_node *entry)
 {
 	return built(at, "network/backdoor") && entry_onoff(entry, "backdoor");
-}
-
-/* The route-map an entry names (NULL: none). */
-static const char *route_map_want(const struct lyd_node *entry)
-{
-	return bgp_model_written(entry, "route-map") ? yang_dnode_get_string(entry, "route-map")
-						     : NULL;
-}
-
-/* Whether a held route-map name is the one wanted (NULL: none). */
-static bool route_map_same(const char *has, const char *want)
-{
-	return has ? want && !strcmp(has, want) : !want;
 }
 
 /* The entry of the tree of the network of p, NULL where the tree has none. */
@@ -1092,6 +1111,7 @@ void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst)
 		distance_apply(at);
 		prefer_global_apply(at);
 		upa_apply(at);
+		rib_map_apply(at);
 	}
 	/* pass I */
 	for (i = 0; i < count; i++)
