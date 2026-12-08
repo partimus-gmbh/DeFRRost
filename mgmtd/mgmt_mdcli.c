@@ -109,7 +109,6 @@ static void candidate_reset(void)
 {
 	struct nb_config *candidate = mdcli_candidate();
 
-	/* a copy that fails leaves the candidate as it is, and so changed */
 	yang_dnode_copy_engine(&candidate->dnode, running_config->dnode, CLI_ENGINE_MD);
 }
 
@@ -576,6 +575,7 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 	struct mdcli_pos pos;
 	enum mdcli_walk r;
 	bool member;
+	LY_ERR err;
 	int i = 0;
 
 	if (!mdcli_writable(s)) {
@@ -635,9 +635,10 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 			if (member && lysc_is_userordered(set->dnodes[k]->schema) &&
 			    restore_ordered(candidate, set->dnodes[k]))
 				continue;
-			if (lyd_dup_single(set->dnodes[k], NULL,
-					   LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS, &dup))
-				continue;
+			/* as yang_dnode_dup(): a copy fails only when memory does */
+			err = lyd_dup_single(set->dnodes[k], NULL,
+					     LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS, &dup);
+			assert(!err);
 			while (lyd_parent(dup))
 				dup = lyd_parent(dup);
 			yang_config_merge(&candidate->dnode, dup, LYD_MERGE_DESTRUCT);

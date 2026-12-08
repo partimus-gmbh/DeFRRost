@@ -255,7 +255,6 @@ int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n)
 	struct lyd_node *tree = NULL;
 	const char *path, *cmtid;
 	char errmsg[BUFSIZ];
-	LY_ERR err;
 	unsigned long slot;
 	char *end;
 
@@ -284,8 +283,7 @@ int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n)
 	}
 
 	backup = change_begin();
-	err = yang_dnode_copy_engine(&candidate->dnode, tree, CLI_ENGINE_MD);
+	yang_dnode_copy_engine(&candidate->dnode, tree, CLI_ENGINE_MD);
 	lyd_free_all(tree);
-	return change_end(s->vty, backup,
-			  err ? "The commit cannot be copied to the candidate" : NULL);
+	return change_end(s->vty, backup, NULL);
 }
