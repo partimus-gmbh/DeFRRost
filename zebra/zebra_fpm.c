@@ -1593,7 +1593,8 @@ static int zfpm_trigger_rmac_update(struct zebra_mac *rmac,
 			   reason, &rmac->macaddr);
 	}
 
-	vxlan_if = zl3vni_map_to_vxlan_if(zl3vni);
+	/* the L3VNI's own device, none while it has none */
+	vxlan_if = zl3vni->vxlan_if;
 	svi_if = zl3vni_map_to_svi_if(zl3vni);
 
 	memset(&key, 0, sizeof(key));

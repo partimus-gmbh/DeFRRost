@@ -2740,8 +2740,8 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 			   sticky ? "sticky " : "", macaddr, mac, zevpn, &vtep_ip, zevpn->vni);
 }
 
-void zebra_vxlan_stale_remote_mac_add(struct ethaddr *macaddr, struct ipaddr vtep_ip, bool sticky,
-				      vni_t vni)
+void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
+				      struct ipaddr vtep_ip, bool sticky, vni_t vni)
 {
 	struct zebra_evpn *zevpn;
 	struct zebra_l3vni *zl3vni = NULL;
@@ -2749,13 +2749,19 @@ void zebra_vxlan_stale_remote_mac_add(struct ethaddr *macaddr, struct ipaddr vte
 	/* Restore remote Router-MAC */
 	zl3vni = zl3vni_lookup(vni);
 	if (zl3vni) {
+		if (zl3vni->vxlan_if != ifp) {
+			if (IS_ZEBRA_DEBUG_VXLAN)
+				zlog_debug("EVPN-GR: RMAC %pEA of L3VNI %u on %s, not its device",
+					   macaddr, vni, ifp->name);
+			return;
+		}
 		zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, macaddr, vtep_ip);
 		return;
 	}
 
 	/* Restore remote MAC */
 	zevpn = zebra_evpn_lookup(vni);
-	if (!zevpn || !zevpn->vxlan_if) {
+	if (!zevpn || !zevpn->vxlan_if || zevpn->vxlan_if != ifp) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("EVPN-GR: Add of remote %sMAC %pEA VNI %u, could not find EVPN inst/intf (%p)",
 				   sticky ? "sticky " : "", macaddr, vni, zevpn);

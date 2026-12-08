@@ -353,9 +353,15 @@ extern void zebra_vxlan_check_readd_rmac(struct interface *ifp, struct ethaddr *
 
 extern void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx);
 extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);
-extern void zebra_vxlan_stale_hrep_add(struct ipaddr vtep_ip, vni_t vni);
-extern void zebra_vxlan_stale_remote_mac_add(struct ethaddr *macaddr, struct ipaddr vtep_ip,
-					     bool sticky, vni_t vni);
+/*
+ * Graceful restart: restore an entry zebra finds on the VXLAN device ifp
+ * for vni into the object of vni that ifp is bound to, none if ifp is not
+ * the VNI's device.
+ */
+extern void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_ip,
+				       vni_t vni);
+extern void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
+					     struct ipaddr vtep_ip, bool sticky, vni_t vni);
 extern void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time);
 #ifdef __cplusplus
 }

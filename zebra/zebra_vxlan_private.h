@@ -166,7 +166,8 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
 /*
  * Why an L3VNI is down, ZL3VNI_UP while it is up. The checks go in this
  * order, the first that fails is the reason: EVPN is on (zebra_evpn_on()),
- * the L3VNI's VRF exists, a VXLAN device carries it and is oper up, the
+ * the L3VNI's VRF exists, it is bound to a VXLAN device (none while several
+ * carry its VNI: ambiguous, see zebra_vxlan_vni_device()) that is oper up, the
  * device is a port of a bridge, an SVI is associated that the device
  * reaches on that bridge (zebra_vxlan_bound_via()) and is oper up, and the
  * SVI is in the L3VNI's VRF: an SVI of another tenant would announce the
@@ -179,6 +180,7 @@ enum zl3vni_down_reason {
 	ZL3VNI_EVPN_DISABLED,
 	ZL3VNI_NO_VRF,
 	ZL3VNI_NO_VXLAN_DEVICE,
+	ZL3VNI_AMBIGUOUS,
 	ZL3VNI_VXLAN_DEVICE_DOWN,
 	ZL3VNI_NO_BRIDGE,
 	ZL3VNI_NO_SVI,
@@ -187,9 +189,22 @@ enum zl3vni_down_reason {
 };
 
 extern enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni);
+/*
+ * Whether the L3VNI is up: zl3vni_down_reason() is ZL3VNI_UP. It does not
+ * tell an ambiguous VNI from one without a device, which costs a walk of
+ * the interfaces: only the shows ask for that.
+ */
+extern bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni);
 
 /* The reason's name in show output, NULL for ZL3VNI_UP. */
 extern const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason);
+
+/*
+ * The shows of a VNI that several devices carry (ZL3VNI_AMBIGUOUS, an
+ * L2VNI that has no object for it): the devices' names in the field
+ * ambiguousVxlanIntfs, as a line in text. Nothing if one or none does.
+ */
+extern void zebra_vxlan_vni_ambiguity_show(vni_t vni, struct vty *vty, json_object *json);
 
 /*
  * Logs a warning when the L3VNI's SVI is found in another VRF than the
@@ -201,7 +216,7 @@ extern void zl3vni_svi_vrf_check(struct zebra_l3vni *zl3vni);
 
 static inline int is_l3vni_oper_up(struct zebra_l3vni *zl3vni)
 {
-	return zl3vni && zl3vni_down_reason(zl3vni) == ZL3VNI_UP;
+	return zl3vni && zl3vni_oper_up(zl3vni);
 }
 
 static inline const char *zl3vni_state2str(struct zebra_l3vni *zl3vni)
@@ -259,15 +274,14 @@ extern vni_t vni_id_from_svi(struct interface *ifp, struct interface *br_if);
 
 /*
  * The device binding of an EVPN object, an L2VNI's zevpn and an L3VNI
- * alike: the first device that carries the VNI binds it (its vxlan_if),
- * and no other device takes it while that device exists.
+ * alike: the one device that carries the VNI binds it (its vxlan_if),
+ * none while several do (zebra_vxlan_vni_device()).
  *
  * zebra_vxlan_bound_via(): whether the object of vni bound to the device
  * bound is reached from the bridge br_if, on a VLAN-aware bridge from its
  * VLAN vid: bound is a port of br_if that maps vni to vid. Every lookup
  * from a bridge, an SVI or a port to an EVPN object takes the object only
- * through its bound device: a second device with the same VNI on another
- * bridge or VLAN reaches nothing.
+ * through its bound device.
  */
 extern bool zebra_vxlan_bound_via(const struct interface *bound, vni_t vni,
 				  const struct interface *br_if, vlanid_t vid);

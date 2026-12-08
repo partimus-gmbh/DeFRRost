@@ -470,7 +470,7 @@ done:
 		return ZNS_WALK_CONTINUE;
 
 	zevpn = zebra_evpn_lookup(vni_id);
-	/* the EVPN of its bound device only, a second one reaches none */
+	/* the EVPN of its bound device only, another device reaches none */
 	in_param->zevpn = zevpn && zevpn->vxlan_if == tmp_if ? zevpn : NULL;
 	return ZNS_WALK_STOP;
 }
@@ -566,7 +566,7 @@ done:
 		return ZNS_WALK_CONTINUE;
 
 	zevpn = zebra_evpn_lookup(vni_id);
-	/* the EVPN of its bound device only, a second one reaches none */
+	/* the EVPN of its bound device only, another device reaches none */
 	in_param->zevpn = zevpn && zevpn->vxlan_if == tmp_if ? zevpn : NULL;
 	return ZNS_WALK_STOP;
 }

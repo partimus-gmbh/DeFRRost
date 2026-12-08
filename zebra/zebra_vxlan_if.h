@@ -74,6 +74,33 @@ extern int zebra_vxlan_if_update(struct interface *ifp,
 				 struct zebra_vxlan_if_update_ctx *ctx);
 extern int zebra_vxlan_if_add(struct interface *ifp);
 
+/*
+ * The device of a VNI. An EVPN object of a VNI (an L2VNI's zevpn, an
+ * L3VNI) is bound to a VXLAN device only while that device alone carries
+ * the VNI, whatever bridge, VLAN or state the devices have. While two or
+ * more carry it, the object has no device: it is down as if its device
+ * were gone, and shown as ambiguous with the devices' names. When one
+ * device is left, it binds the object as a device added then does. No
+ * device is preferred over another: every lookup of an object through a
+ * device asks for the object's device.
+ *
+ * zebra_vxlan_vni_carriers(): the VXLAN devices that carry vni, but
+ * except (a device that is going, or NULL): how many, and the first two
+ * with their VNI entries.
+ *
+ * zebra_vxlan_vni_device(): the one device that carries vni (but except),
+ * NULL if none or several do.
+ */
+struct zebra_vni_carriers {
+	unsigned int count;
+	struct interface *ifp[2];
+	struct zebra_vxlan_vni *vnip[2];
+};
+
+extern void zebra_vxlan_vni_carriers(vni_t vni, const struct interface *except,
+				     struct zebra_vni_carriers *c);
+extern struct interface *zebra_vxlan_vni_device(vni_t vni, const struct interface *except);
+
 #ifdef __cplusplus
 }
 #endif

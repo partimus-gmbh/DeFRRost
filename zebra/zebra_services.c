@@ -736,7 +736,11 @@ static void zsvc_snapshot_refresh(const char *cause)
 			   cause, darr_len(zsvc_vni_devs), darr_len(zsvc_vlan_svis));
 }
 
-/* The VXLAN devices carrying vni: the first one, and how many there are. */
+/*
+ * The VXLAN devices carrying vni, as zebra_vxlan_vni_carriers() counts them
+ * (every VXLAN device with vni in its VNIs), from the snapshot: the first
+ * one, and how many there are.
+ */
 static const struct zsvc_vni_dev *zsvc_snapshot_find(vni_t vni, unsigned int *count)
 {
 	struct zsvc_vni_dev key = { .vni = vni };
@@ -839,6 +843,7 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 		return;
 	}
 
+	/* the device of the VNI as EVPN binds it (zebra_vxlan_vni_device()) */
 	dev = zsvc_snapshot_find(id, &count);
 	if (count != 1) {
 		b->state = count ? ZSVC_SVI_AMBIGUOUS : ZSVC_SVI_NO_VXLAN;

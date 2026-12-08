@@ -2099,10 +2099,17 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    Displays VRF to L3VNI mapping. It also displays L3VNI associated
    router-mac, svi interface and vxlan interface, and for an L3VNI that is
    down the reason (JSON key ``downReason``, also in ``show evpn vni``):
-   ``evpn-disabled``, ``no-vrf``, ``no-vxlan-device``, ``vxlan-device-down``,
-   ``no-bridge`` (the VXLAN device is no port of a bridge), ``no-svi`` (no
-   SVI up on the device's bridge and VLAN), ``svi-down`` or ``vrf-mismatch``
-   (the SVI is in another VRF).
+   ``evpn-disabled``, ``no-vrf``, ``no-vxlan-device``, ``ambiguous``,
+   ``vxlan-device-down``, ``no-bridge`` (the VXLAN device is no port of a
+   bridge), ``no-svi`` (no SVI up on the device's bridge and VLAN),
+   ``svi-down`` or ``vrf-mismatch`` (the SVI is in another VRF).
+
+   A VNI that two or more VXLAN devices carry (Linux allows this on
+   different UDP ports) is bound to none of them: zebra takes it down as if
+   its device were gone, logs a warning and shows it with the reason
+   ``ambiguous`` and the devices in ``ambiguousVxlanIntfs`` (``show evpn
+   vni`` shows an L2VNI so too). When one device is left, the VNI comes up
+   on it as on a new device. No device is preferred.
    User can get that information as JSON format when ``json`` keyword
    at the end of cli is presented.
 

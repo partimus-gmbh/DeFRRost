@@ -778,7 +778,11 @@ void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 
 	old_zevpn = acc_bd->zevpn;
 	acc_bd->zevpn = zebra_evpn_lookup(vni_id);
-	/* the EVPN of the VNI if this device binds it (or none does) */
+	/*
+	 * the EVPN of the VNI if this device binds it (or none does): a
+	 * device that makes the VNI ambiguous is referenced before its add
+	 * takes the EVPN down (zebra_vxlan_vni_device())
+	 */
 	if (acc_bd->zevpn && acc_bd->zevpn->vxlan_if && acc_bd->zevpn->vxlan_if != vxlan_zif->ifp)
 		acc_bd->zevpn = NULL;
 	if (acc_bd->zevpn == old_zevpn)
@@ -828,8 +832,8 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 	if (!acc_bd)
 		return;
 	/*
-	 * A second device with the VLAN's VNI took no reference
-	 * (zebra_evpn_vl_vxl_ref()): its deref leaves the first one's.
+	 * Another device with the VLAN's VNI took no reference
+	 * (zebra_evpn_vl_vxl_ref()): its deref leaves the one that did.
 	 */
 	if (acc_bd->vni == vni_id && acc_bd->vxlan_zif && acc_bd->vxlan_zif != vxlan_zif)
 		return;
