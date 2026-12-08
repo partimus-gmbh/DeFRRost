@@ -7,7 +7,7 @@
 The capability leaves of the model's neighbors and the plain rows,
 seen at r2 (classic). r1 (AS 65001, model) has r2 twice, at its IPv4
 address and at its IPv6 address (for the extended next hop capability),
-both in peer-group G (remote-as 65002).
+both in group G (remote-as 65002).
 
 Each leaf is set at the neighbor, set to the other value at the neighbor,
 removed, set at the group, and set at the neighbor to the other value
@@ -78,7 +78,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 UNSUPPORTED = "OPEN Message Error/Unsupported Capability"
 CONFIG_CHANGE = "Cease/Other Configuration Change"
-G = "/peer-group[name='G']"
+G = "/group[name='G']"
 
 
 def at(address):
@@ -109,7 +109,7 @@ def set_neighbor(r1, path, value, address=R2):
 def set_group(r1, path, value):
     entry = {"name": "G"}
     entry.update(nested(path, value))
-    commit(r1, {"peer-group": [entry]})
+    commit(r1, {"group": [entry]})
 
 
 def unset_both(r1, path, address=R2):
@@ -172,10 +172,10 @@ def test_both_sessions_come_up(tgen):
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": 65002}]
+    tree["group"] = [{"name": "G", "remote-as": 65002}]
     tree["neighbor"] = [
-        {"address": R2, "peer-group": "G"},
-        {"address": R2_6, "peer-group": "G"},
+        {"address": R2, "group": "G"},
+        {"address": R2_6, "group": "G"},
     ]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 never reached r1 over IPv4")

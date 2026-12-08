@@ -6,7 +6,7 @@
 """
 The cost of a commit with many interface neighbors
 (test_bgp_model_neighbor_cost for address neighbors): with 10, 100 and 1000
-interface neighbors in one peer-group, one commit of an unrelated leaf of the
+interface neighbors in one group, one commit of an unrelated leaf of the
 instance. Each pass of a commit (the departures, the release, the apply)
 resolves every interface neighbor by its interface name, a hash lookup
 (peer_lookup_by_conf_if(), bgpd/bgpd.c) and not a walk over the instance's list
@@ -73,7 +73,7 @@ def add_neighbors(r1, have, want):
             r1,
             {
                 "interface-neighbor": [
-                    {"interface": interface(index), "peer-group": "G"}
+                    {"interface": interface(index), "group": "G"}
                     for index in range(first, last)
                 ]
             },
@@ -107,7 +107,7 @@ def test_an_unrelated_commit_by_the_number_of_interface_neighbors(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     tree = dict(INSTANCE)
-    tree["peer-group"] = [
+    tree["group"] = [
         {"name": "G", "remote-as": "external", "transport": {"passive-mode": True}}
     ]
     commit(r1, tree)

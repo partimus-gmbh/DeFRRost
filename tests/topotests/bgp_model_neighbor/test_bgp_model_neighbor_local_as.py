@@ -6,7 +6,7 @@
 """
 local-as of the model's neighbors, seen at the other routers.
 
-r1 (AS 65001, model) has r2 (AS 65002) in peer-group G and r3 (AS 65003)
+r1 (AS 65001, model) has r2 (AS 65002) in group G and r3 (AS 65003)
 in none. r2 takes whatever AS r1 opens with (remote-as auto), so its
 remoteAs is the AS of r1's OPEN. r2 announces 10.2.0.0/24, r3
 10.3.0.0/24: r2 sees in the AS path of 10.3.0.0/24 what r1 sends
@@ -55,7 +55,7 @@ from neighbor_lib import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 R2_PATH = "/neighbor[address='%s']" % R2
-G_PATH = "/peer-group[name='G']"
+G_PATH = "/group[name='G']"
 # r1 refuses nothing here; r2 refuses r1's OPEN with this (bgp_debug.c)
 BAD_PEER_AS = "OPEN Message Error/Bad Peer AS"
 
@@ -141,9 +141,9 @@ def test_without_local_as(tgen):
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": 65002}]
+    tree["group"] = [{"name": "G", "remote-as": 65002}]
     tree["neighbor"] = [
-        {"address": R2, "peer-group": "G"},
+        {"address": R2, "group": "G"},
         {"address": R3, "remote-as": 65003},
     ]
     commit(r1, tree)
@@ -158,7 +158,7 @@ def test_as_number_of_the_group(tgen):
     change(
         tgen,
         lambda: commit(
-            r1, {"peer-group": [{"name": "G", "local-as": {"as-number": 65100}}]}
+            r1, {"group": [{"name": "G", "local-as": {"as-number": 65100}}]}
         ),
     )
     seen(tgen, 65100, "65100 65001 65003", "65001 65100 65002")

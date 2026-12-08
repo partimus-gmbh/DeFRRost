@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The neighbors of the default instance and of the views in the model
- * (frr-bgp): the apply of the neighbors and peer-groups a tree holds to the
+ * (frr-bgp): the apply of the neighbors and groups a tree holds to the
  * peers bgpd runs.
  *
  * The BGP of a tenant (an instance of its VRF, the
  * tree entry /frr-services:services/l3vpn/frr-bgp:bgp) takes the same
  * functions where they say a view: its neighbors, interface neighbors and
- * peer-groups, resolved inside the tenant. Its addresses are its VRF's (no
+ * groups, resolved inside the tenant. Its addresses are its VRF's (no
  * address is shared with another instance), its listener follows its
  * neighbors (bgp_listen_follow(), bgpd/bgp_neighbor_cfg.c).
  *
@@ -25,7 +25,7 @@
  * Make the peers of bgp, the default instance or a view (the instance is a
  * parameter, one code path), what the tree inst (the frr-bgp:bgp node of
  * l3vpn default or the view's entry) says of its neighbors, interface neighbors and
- * peer-groups. Each neighbor of either kind is
+ * groups. Each neighbor of either kind is
  * resolved over its layers (bgp_model_inherited()) and compared with what
  * its peer holds; only a difference calls a setter. The session actions
  * of all calls are planned per peer before the first one: only while the
@@ -49,7 +49,7 @@ extern void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *i
 
 /*
  * The dynamic neighbor of bgp at su, a connection from a range of the
- * peer-group group (bgp_listen_range.h), made from the running tree: its
+ * group group (bgp_listen_range.h), made from the running tree: its
  * values resolve over the layers of a member of group that sets nothing
  * itself (none, group, neighbor-defaults), the same owners as a configured
  * neighbor's set them, it is a member of group and has

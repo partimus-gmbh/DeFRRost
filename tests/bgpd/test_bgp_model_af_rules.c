@@ -26,7 +26,7 @@
  *   every node bgpd builds there in l3vpn default included; an l3vpn
  *   without BGP taken;
  * - the instance leaves of a tenant taken (and its neighbors and
- *   peer-groups too), its AS its own or the one of l3vpn default, its
+ *   groups too), its AS its own or the one of l3vpn default, its
  *   instance rules with the values of all-instances, the default VRF
  *   l3vpn default's alone;
  * - the families of a tenant taken with the rules of the families of
@@ -1195,12 +1195,12 @@ static void tenant_instance_cases(void)
 	refused("tenant instance: a tenant without an AS beside l3vpn default without BGP",
 		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\"},{\"name\":\"t1\",\"frr-bgp:bgp\":{\"router-id\":\"192.0.2.1\"}}]}}",
 		"l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
-	/* a tenant's neighbors and peer-groups are built */
+	/* a tenant's neighbors and groups are built */
 	accepted("tenant neighbor: a neighbor of a tenant is built",
 		 TENANT(TENANT_AS
 			",\"neighbor\":[{\"address\":\"192.0.2.9\",\"remote-as\":65009}]"));
-	accepted("tenant neighbor: a peer-group of a tenant is built",
-		 TENANT(TENANT_AS ",\"peer-group\":[{\"name\":\"PG\"}]"));
+	accepted("tenant neighbor: a group of a tenant is built",
+		 TENANT(TENANT_AS ",\"group\":[{\"name\":\"PG\"}]"));
 	refused("tenant instance: router-id 0.0.0.0 of a tenant",
 		TENANT(TENANT_AS ",\"router-id\":\"0.0.0.0\""),
 		"l3vpn t1: router-id 0.0.0.0 is no BGP identifier: remove router-id to let zebra choose one");

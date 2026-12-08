@@ -19,7 +19,7 @@ over the IPv6 link-local addresses.
 - committed again with an unrelated change: r2's session stays;
 - removed: r2 receives Cease "peer de-configured" and stays down; made
   again: up again;
-- a member of a peer-group: the group's admin-state disable shuts it down,
+- a member of a group: the group's admin-state disable shuts it down,
   the member's own enable brings it back, the override removed shuts it
   down again;
 - the interface down and up: the session goes and comes back. r1 takes
@@ -66,7 +66,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 R1_IF = "r1-eth0"
 R2_IF = "r2-eth0"
 IFACE = "/interface-neighbor[interface='%s']" % R1_IF
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 
 
 @pytest.fixture(scope="module")
@@ -250,8 +250,8 @@ def test_a_member_takes_the_group_value_and_its_override(tgen):
         "admin-state": "disable",
         "shutdown-message": "group",
     }
-    tree = entries(**{"peer-group": "G"})
-    tree["peer-group"] = [group]
+    tree = entries(**{"group": "G"})
+    tree["group"] = [group]
     commit(r1, tree)
     remove(r1, IFACE + "/remote-as")
     wait_for(shut_down_with(r2, "group"), "the group's disable is not at r2")

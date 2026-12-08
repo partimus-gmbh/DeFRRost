@@ -6,7 +6,7 @@
 """
 The identity and capability leaves on an interface neighbor of
 the model, seen at r2 (classic). r1 (AS 65001, bgpd --model) has
-the interface neighbor r1-eth0 in peer-group G (remote-as external); r2
+the interface neighbor r1-eth0 in group G (remote-as external); r2
 (AS 65002) has the interface neighbor r2-eth0. The link has no IPv4
 addresses: the session runs over the IPv6 link-local addresses and r2
 receives extended next hop.
@@ -64,7 +64,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 R1_IF = "r1-eth0"
 R2_IF = "r2-eth0"
 IFACE = "/interface-neighbor[interface='%s']" % R1_IF
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 # r2 refuses r1's OPEN with this (bgpd/bgp_debug.c)
 BAD_PEER_AS = "OPEN Message Error/Bad Peer AS"
 # the classic line of r1's local-as (bgp_config_write_peer_global(), bgp_vty.c)
@@ -97,7 +97,7 @@ def at_group(r1, path, value):
     "Commit value at path of G."
     entry = {"name": "G"}
     entry.update(nested(path, value))
-    commit(r1, {"peer-group": [entry]})
+    commit(r1, {"group": [entry]})
 
 
 def apply_at(r1, where, path, value):
@@ -167,8 +167,8 @@ def test_the_session_comes_up(tgen):
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": "external"}]
-    tree["interface-neighbor"] = [{"interface": R1_IF, "peer-group": "G"}]
+    tree["group"] = [{"name": "G", "remote-as": "external"}]
+    tree["interface-neighbor"] = [{"interface": R1_IF, "group": "G"}]
     commit(r1, tree)
     wait_for(talks(r2, R2_IF, True), "r2 never reached r1", count=90)
     wait_for(opened_with(r2, 65001), "r1 opened with another AS")
@@ -216,7 +216,7 @@ def test_local_as(tgen, where, data, asn, line):
     shown = [text for _, _, _, text in LOCAL_AS_STEPS if text]
     before = session(r2, R2_IF)
     if where == "group":
-        commit(r1, {"peer-group": [{"name": "G", "local-as": data}]})
+        commit(r1, {"group": [{"name": "G", "local-as": data}]})
     elif where == "neighbor":
         commit(r1, {"interface-neighbor": [{"interface": R1_IF, "local-as": data}]})
     elif where == "neighbor-unset":

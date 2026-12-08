@@ -4,7 +4,7 @@
  */
 
 /*
- * The logical peer-group of a model neighbor, see bgp_membership.h.
+ * The logical group of a model neighbor, see bgp_membership.h.
  */
 
 #include <zebra.h>
@@ -16,7 +16,7 @@
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_updgrp.h"
 
-DEFINE_MTYPE_STATIC(BGPD, BGP_MEMBERSHIP, "BGP peer-group membership");
+DEFINE_MTYPE_STATIC(BGPD, BGP_MEMBERSHIP, "BGP group membership");
 
 static int membership_cmp(void *a, void *b)
 {

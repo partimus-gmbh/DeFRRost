@@ -879,7 +879,7 @@ def established_count(tgen):
 
 def test_neighbor_evpn_domain(tgen):
     """The neighbor's service domain named (the only domain), in a
-    peer-group without members, and unset: r2's session is not reset and
+    group without members, and unset: r2's session is not reset and
     r2 sees r1's routes as before (bgpd's state text has no line for the
     leaf, nothing else to see). A domain that does not exist is refused by
     its leafref, and a neighbor of a view that names one by bgpd's rule:
@@ -908,7 +908,7 @@ def test_neighbor_evpn_domain(tgen):
     expect(view_is(tgen, LIVE["view"]), "r1 with the domain named")
     unchanged()
     group = {"name": "EVPN", "remote-as": "internal", "domain": ["dc"]}
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"peer-group": [group]}})
+    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"group": [group]}})
     unchanged()
     view = {
         "name": "v1",
@@ -924,7 +924,7 @@ def test_neighbor_evpn_domain(tgen):
         TOP,
         unchanged,
     )
-    edit_ok(r1, "remove", BGP + "/peer-group[name='EVPN']")
+    edit_ok(r1, "remove", BGP + "/group[name='EVPN']")
     edit_ok(r1, "remove", leaf)
     expect(view_is(tgen, LIVE["view"]), "r1 with the domain unset")
     unchanged()

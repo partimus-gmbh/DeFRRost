@@ -10,7 +10,7 @@ running and with bgpd stopped.
 - A neighbor at ::ffff:192.0.2.2, an IPv4 address in IPv6 spelling: bgpd
   would run an IPv6 peer that no IPv4 connection from 192.0.2.2 finds,
   beside a second entry 192.0.2.2 for the same neighbor.
-- A peer-group named 192.0.2.99, 2001:db8::99 or local: a route-map's
+- A group named 192.0.2.99, 2001:db8::99 or local: a route-map's
   `match peer` reads such a name as an address or as the word local
   (route_match_peer_compile(), bgpd/bgp_routemap.c), never as the group.
 
@@ -45,21 +45,21 @@ MAPPED = (
     "neighbor ::ffff:192.0.2.2: an IPv4 address in IPv6 spelling, which no IPv4 "
     "connection finds: write it as 192.0.2.2"
 )
-READS_AS = "a route-map's match peer reads this name as %s, not as a peer-group"
+READS_AS = "a route-map's match peer reads this name as %s, not as a group"
 AS_ADDRESS = READS_AS % "an address"
 AS_LOCAL = READS_AS % "the word local"
 
 REFUSED = [
     ({"neighbor": [{"address": "::ffff:192.0.2.2", "remote-as": 65002}]}, MAPPED),
     (
-        {"peer-group": [{"name": "192.0.2.99", "remote-as": "external"}]},
-        "peer-group 192.0.2.99: " + AS_ADDRESS,
+        {"group": [{"name": "192.0.2.99", "remote-as": "external"}]},
+        "group 192.0.2.99: " + AS_ADDRESS,
     ),
     (
-        {"peer-group": [{"name": "2001:db8::99", "remote-as": "external"}]},
-        "peer-group 2001:db8::99: " + AS_ADDRESS,
+        {"group": [{"name": "2001:db8::99", "remote-as": "external"}]},
+        "group 2001:db8::99: " + AS_ADDRESS,
     ),
-    ({"peer-group": [{"name": "local"}]}, "peer-group local: " + AS_LOCAL),
+    ({"group": [{"name": "local"}]}, "group local: " + AS_LOCAL),
 ]
 
 IDS = ["ipv4-in-ipv6-spelling", "group-ipv4", "group-ipv6", "group-local"]
@@ -100,8 +100,8 @@ def test_the_ordinary_spellings_are_taken(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     tree = dict(INSTANCE)
-    tree["peer-group"] = [{"name": "G", "remote-as": "external"}]
-    tree["neighbor"] = [{"address": "192.0.2.2", "peer-group": "G"}]
+    tree["group"] = [{"name": "G", "remote-as": "external"}]
+    tree["neighbor"] = [{"address": "192.0.2.2", "group": "G"}]
     commit(r1, tree)
 
     def shown():

@@ -590,7 +590,7 @@ bool bgp_model_view_has(const char *path)
 }
 
 /*
- * The settings of an instance, outside the neighbors, peer-groups and
+ * The settings of an instance, outside the neighbors, groups and
  * address families, and of /frr-bgp:bgp, that the model has and bgpd does
  * not build yet. A tree that writes a leaf below one of them itself is
  * refused, so that no commit succeeds that changes nothing in bgpd. A
@@ -598,8 +598,8 @@ bool bgp_model_view_has(const char *path)
  * of an l3vpn) are the ones of not_built_instance, the rows of
  * /frr-bgp:bgp the ones of not_built.
  *
- * The neighbors, interface neighbors and peer-groups of the BGP of an
- * l3vpn and the neighbors and peer-groups of a view are checked leaf by leaf against the leaf table
+ * The neighbors, interface neighbors and groups of the BGP of an
+ * l3vpn and the neighbors and groups of a view are checked leaf by leaf against the leaf table
  * (bgp_model_neighbor_leaves), the address families of every instance
  * against the tables of bgpd/bgp_model_af_rules.c. A view's interface
  * neighbors are refused before with their own text (view_validate()).
@@ -688,7 +688,7 @@ static const struct lyd_node *first_set_below(const struct lyd_node *node)
  * The families of the neighbors of inst that its kind has not (labeled
  * unicast in a view or tenant, the families of l3vpn default only in a
  * tenant, bgp_model_fam_of_kind()): the first node that a neighbor,
- * interface neighbor, peer-group or the neighbor-defaults of inst sets in
+ * interface neighbor, group or the neighbor-defaults of inst sets in
  * such a family is refused as not of the family. The families of the
  * instance itself are its tables' (bgp_model_af_validate()). The default
  * instance has every family: nothing to refuse.
@@ -702,7 +702,7 @@ static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, 
 	if (kind == BGP_MODEL_AF_IN_BASE)
 		return NB_OK;
 	LY_LIST_FOR (lyd_child(inst), entry) {
-		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		if (!is_named(entry, "neighbor") && !is_named(entry, "group") &&
 		    !is_named(entry, "neighbor-defaults") &&
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
@@ -728,7 +728,7 @@ static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, 
 /*
  * The service domain of a session in an instance that exchanges no EVPN
  * routes of a domain (a view, the BGP of an l3vpn other than default): the
- * first neighbor, interface neighbor or peer-group of inst that writes it is
+ * first neighbor, interface neighbor or group of inst that writes it is
  * refused by the path of the leaf. l3vpn default has EVPN: nothing to refuse.
  */
 static int neighbor_domain_of_kind(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
@@ -739,7 +739,7 @@ static int neighbor_domain_of_kind(const struct lyd_node *inst, char *errmsg, si
 	if (bgp_model_instance_kind(inst) == BGP_MODEL_AF_IN_BASE)
 		return NB_OK;
 	LY_LIST_FOR (lyd_child(inst), entry) {
-		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		if (!is_named(entry, "neighbor") && !is_named(entry, "group") &&
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
 		item = bgp_model_item_next(entry, "domain", NULL);
@@ -754,7 +754,7 @@ static int neighbor_domain_of_kind(const struct lyd_node *inst, char *errmsg, si
 
 /*
  * node: an instance (a view, the BGP of an l3vpn), which has the rows of an
- * instance. Its neighbors and peer-groups are checked leaf by leaf
+ * instance. Its neighbors and groups are checked leaf by leaf
  * (neighbors_validate()). Then the address families of the instance
  * (bgp_model_af_validate()).
  */
@@ -1018,7 +1018,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
  */
 const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	LEAF("remote-as", false, BGP_MODEL_IDENTITY),
-	{ .path = "peer-group", .member_only = true, .owner = BGP_MODEL_MEMBERSHIP },
+	{ .path = "group", .member_only = true, .owner = BGP_MODEL_MEMBERSHIP },
 	LEAF("admin-state", true, BGP_MODEL_ADMIN),
 	LEAF("shutdown-message", false, BGP_MODEL_ADMIN),
 	LEAF("enforce-first-as", true, BGP_MODEL_PLAIN),
@@ -1222,12 +1222,12 @@ const struct lyd_node *bgp_model_peer_group(const struct lyd_node *inst, const c
 	 */
 	if (strchr(name, '\'') && strchr(name, '"')) {
 		LY_LIST_FOR (lyd_child(inst), entry)
-			if (is_named(entry, "peer-group") &&
+			if (is_named(entry, "group") &&
 			    !strcmp(yang_dnode_get_string(entry, "name"), name))
 				return entry;
 		return NULL;
 	}
-	schema = lys_find_path(NULL, inst->schema, "peer-group", 0);
+	schema = lys_find_path(NULL, inst->schema, "group", 0);
 	if (!schema)
 		return NULL;
 	snprintfrr(keys, sizeof(keys), "[name=%c%s%c]", quote, name, quote);
@@ -1245,9 +1245,9 @@ void bgp_model_layers_of(const struct lyd_node *entry, struct bgp_model_layers *
 	layers->own = entry;
 	layers->group = NULL;
 	layers->defaults = inst ? yang_dnode_get(inst, "neighbor-defaults") : NULL;
-	/* a peer-group has no peer-group leaf */
-	if (!is_named(entry, "peer-group") && bgp_model_written(entry, "peer-group"))
-		group = yang_dnode_get_string(entry, "peer-group");
+	/* a group has no group leaf */
+	if (!is_named(entry, "group") && bgp_model_written(entry, "group"))
+		group = yang_dnode_get_string(entry, "group");
 	if (!group)
 		return;
 	layers->group = bgp_model_peer_group(inst, group);
@@ -1363,10 +1363,10 @@ bool bgp_model_remote_as_refused(const char *remote_as, const char *group, char 
 	if (remote_as)
 		return false;
 	if (group)
-		snprintfrr(text, size,
-			   "remote-as: neither the neighbor nor its peer-group %s sets it", group);
+		snprintfrr(text, size, "remote-as: neither the neighbor nor its group %s sets it",
+			   group);
 	else
-		strlcpy(text, "remote-as: a neighbor needs it, from itself or from its peer-group",
+		strlcpy(text, "remote-as: a neighbor needs it, from itself or from its group",
 			size);
 	return true;
 }
@@ -1403,13 +1403,13 @@ bool bgp_model_group_name_refused(const char *name, char *text, size_t size)
 	/* as route_match_peer_compile() reads the argument of match peer */
 	if (!strcmp(name, "local")) {
 		strlcpy(text,
-			"a route-map's match peer reads this name as the word local, not as a peer-group",
+			"a route-map's match peer reads this name as the word local, not as a group",
 			size);
 		return true;
 	}
 	if (str2sockunion(name, &su) == 0) {
 		strlcpy(text,
-			"a route-map's match peer reads this name as an address, not as a peer-group",
+			"a route-map's match peer reads this name as an address, not as a group",
 			size);
 		return true;
 	}
@@ -1654,14 +1654,14 @@ bool bgp_model_is_interface_neighbor(const struct lyd_node *entry)
 }
 
 /*
- * "neighbor ADDRESS", "interface-neighbor INTERFACE" or "peer-group NAME":
+ * "neighbor ADDRESS", "interface-neighbor INTERFACE" or "group NAME":
  * entry by its list and key, in front of a refusal of it.
  */
 static void entry_label(const struct lyd_node *entry, char *buf, size_t size)
 {
 	const char *key = "address";
 
-	if (is_named(entry, "peer-group"))
+	if (is_named(entry, "group"))
 		key = "name";
 	else if (bgp_model_is_interface_neighbor(entry))
 		key = "interface";
@@ -1698,7 +1698,7 @@ bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, const cha
 
 	if (bgp_model_peer_group(inst, name)) {
 		strlcpy(text,
-			"a peer-group has the same name: bgpd finds a neighbor on an interface and a peer-group by one name",
+			"a group has the same name: bgpd finds a neighbor on an interface and a group by one name",
 			size);
 		return true;
 	}
@@ -1764,7 +1764,7 @@ static void relative_path(const struct lyd_node *entry, const struct lyd_node *n
 }
 
 /*
- * The first leaf that entry (a neighbor or peer-group of the default
+ * The first leaf that entry (a neighbor or group of the default
  * instance) writes itself and the leaf table lacks: bgpd would not apply
  * it.
  */
@@ -1908,7 +1908,7 @@ static bool neighbor_identity_refused(const struct lyd_node *neighbor,
 }
 
 /*
- * The local-as options of each neighbor (of either kind) and peer-group
+ * The local-as options of each neighbor (of either kind) and group
  * entry, layer by layer, and its as-number in an instance with a
  * confederation identifier.
  */
@@ -1920,7 +1920,7 @@ static int local_as_layers_validate(const struct lyd_node *inst, char *errmsg, s
 	bool options, as_number;
 
 	LY_LIST_FOR (lyd_child(inst), entry) {
-		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		if (!is_named(entry, "neighbor") && !is_named(entry, "group") &&
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
 		as_number = bgp_model_written(entry, "local-as/as-number");
@@ -2294,7 +2294,7 @@ static bool family_session_rules_refused(const struct lyd_node *neighbor,
 }
 
 /*
- * prefix-limit/ of each neighbor (either kind) and peer-group entry of
+ * prefix-limit/ of each neighbor (either kind) and group entry of
  * inst, layer by layer: no option without the maximum it belongs to.
  */
 static int prefix_limit_layers_validate(const struct lyd_node *inst, char *errmsg,
@@ -2307,7 +2307,7 @@ static int prefix_limit_layers_validate(const struct lyd_node *inst, char *errms
 	size_t i, o;
 
 	LY_LIST_FOR (lyd_child(inst), entry) {
-		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		if (!is_named(entry, "neighbor") && !is_named(entry, "group") &&
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
 		for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
@@ -2337,7 +2337,7 @@ static int prefix_limit_layers_validate(const struct lyd_node *inst, char *errms
 /*
  * The shared rules on the resolved values of a neighbor over layers: entry
  * is the neighbor's own entry, or for the dynamic neighbors of a range the
- * peer-group they resolve from (layers without an own entry). Its parent
+ * group they resolve from (layers without an own entry). Its parent
  * is the instance, its schema has the families. The text of a refusal in
  * text, without the label of the neighbor.
  */
@@ -2350,7 +2350,7 @@ static bool resolved_refused(const struct lyd_node *entry, const struct bgp_mode
 	size_t i;
 
 	remote_as = bgp_model_inherited_string(layers, "remote-as", NULL);
-	group = bgp_model_inherited_string(layers, "peer-group", NULL);
+	group = bgp_model_inherited_string(layers, "group", NULL);
 	refused = bgp_model_remote_as_refused(remote_as, group, text, size);
 	/* the YANG counts characters, the message goes out in at most so many bytes */
 	message = bgp_model_inherited_string(layers, "shutdown-message", "");
@@ -2406,7 +2406,7 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 	return NB_ERR_VALIDATION;
 }
 
-/* The rules of a peer-group of an instance on its own entry. */
+/* The rules of a group of an instance on its own entry. */
 static int group_validate(const struct lyd_node *group, char *errmsg, size_t errmsg_len)
 {
 	const char *name = yang_dnode_get_string(group, "name");
@@ -2414,15 +2414,15 @@ static int group_validate(const struct lyd_node *group, char *errmsg, size_t err
 
 	if (!bgp_model_group_name_refused(name, text, sizeof(text)))
 		return NB_OK;
-	snprintfrr(errmsg, errmsg_len, "peer-group %s: %s", name, text);
+	snprintfrr(errmsg, errmsg_len, "group %s: %s", name, text);
 	return NB_ERR_VALIDATION;
 }
 
 /*
- * The neighbors, interface neighbors and peer-groups of inst (the BGP of
+ * The neighbors, interface neighbors and groups of inst (the BGP of
  * an l3vpn or a view):
  * first a leaf bgpd does not build, in any of them, then the rules of each
- * peer-group, then those of each neighbor of either kind.
+ * group, then those of each neighbor of either kind.
  */
 static int neighbors_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
@@ -2430,7 +2430,7 @@ static int neighbors_validate(const struct lyd_node *inst, char *errmsg, size_t 
 	int ret = NB_OK;
 
 	LY_LIST_FOR (lyd_child(inst), entry) {
-		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		if (!is_named(entry, "neighbor") && !is_named(entry, "group") &&
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
 		leaf = neighbor_not_built(entry);
@@ -2443,7 +2443,7 @@ static int neighbors_validate(const struct lyd_node *inst, char *errmsg, size_t 
 	if (ret == NB_OK)
 		ret = prefix_limit_layers_validate(inst, errmsg, errmsg_len);
 	LY_LIST_FOR (lyd_child(inst), entry)
-		if (ret == NB_OK && is_named(entry, "peer-group"))
+		if (ret == NB_OK && is_named(entry, "group"))
 			ret = group_validate(entry, errmsg, errmsg_len);
 	/* both kinds of neighbor */
 	LY_LIST_FOR (lyd_child(inst), entry)
@@ -2510,13 +2510,13 @@ static bool range_group_refused(const struct lyd_node *group, const struct bgp_m
 
 	if (!bgp_model_inherited_string(layers, "remote-as", NULL)) {
 		snprintfrr(text, size,
-			   "peer-group %s sets no remote-as: a dynamic neighbor takes its remote-as from the peer-group of its range",
+			   "group %s sets no remote-as: a dynamic neighbor takes its remote-as from the group of its range",
 			   name);
 		return true;
 	}
 	if (bgp_model_inherited(layers, "transport/bind-interface")) {
 		snprintfrr(text, size,
-			   "peer-group %s resolves transport/bind-interface: a dynamic neighbor's connection comes in on any interface of the instance, so it is bound to none",
+			   "group %s resolves transport/bind-interface: a dynamic neighbor's connection comes in on any interface of the instance, so it is bound to none",
 			   name);
 		return true;
 	}
@@ -2531,7 +2531,7 @@ static bool range_group_refused(const struct lyd_node *group, const struct bgp_m
 			return false;
 	}
 	snprintfrr(text, size,
-		   "peer-group %s enables no address family: bgpd accepts no dynamic neighbor without one",
+		   "group %s enables no address family: bgpd accepts no dynamic neighbor without one",
 		   name);
 	return true;
 }
@@ -2545,7 +2545,7 @@ static bool range_group_refused(const struct lyd_node *group, const struct bgp_m
 static int range_validate(const struct lyd_node *inst, const struct lyd_node *range, char *errmsg,
 			  size_t errmsg_len)
 {
-	const char *name = yang_dnode_get_string(range, "peer-group");
+	const char *name = yang_dnode_get_string(range, "group");
 	struct bgp_model_layers layers = {
 		.group = bgp_model_peer_group(inst, name),
 		.defaults = yang_dnode_get(inst, "neighbor-defaults"),
@@ -2560,7 +2560,7 @@ static int range_validate(const struct lyd_node *inst, const struct lyd_node *ra
 		snprintfrr(errmsg, errmsg_len, "%s: %s", label, text);
 		return NB_ERR_VALIDATION;
 	}
-	/* the leafref refuses a range of a peer-group the instance has not */
+	/* the leafref refuses a range of a group the instance has not */
 	if (!layers.group)
 		return NB_OK;
 	if (range_group_refused(layers.group, &layers, name, text, sizeof(text))) {
@@ -2569,7 +2569,7 @@ static int range_validate(const struct lyd_node *inst, const struct lyd_node *ra
 	}
 	if (!resolved_refused(layers.group, &layers, text, sizeof(text)))
 		return NB_OK;
-	snprintfrr(errmsg, errmsg_len, "%s: peer-group %s: %s", label, name, text);
+	snprintfrr(errmsg, errmsg_len, "%s: group %s: %s", label, name, text);
 	return NB_ERR_VALIDATION;
 }
 
@@ -2648,7 +2648,7 @@ static size_t ranges_nested(struct range_at *all, size_t count, size_t *outer)
 
 /*
  * The ranges of one instance do not overlap: an address finds one range
- * and with it one peer-group, as classic refuses (bgp_listen_range_set_check()).
+ * and with it one group, as classic refuses (bgp_listen_range_set_check()).
  * The same prefix twice is one entry of the list.
  */
 static int ranges_overlap_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
@@ -2667,7 +2667,7 @@ static int ranges_overlap_validate(const struct lyd_node *inst, char *errmsg, si
 	if (inner < count) {
 		range_label(all[inner].range, label, sizeof(label));
 		snprintfrr(errmsg, errmsg_len,
-			   "%s: lies in the range %s: the ranges of an instance do not overlap, so that an address has one peer-group",
+			   "%s: lies in the range %s: the ranges of an instance do not overlap, so that an address has one group",
 			   label, yang_dnode_get_string(all[outer].range, "prefix"));
 		ret = NB_ERR_VALIDATION;
 	}
@@ -3227,7 +3227,7 @@ int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t 
  *   leaf of the instance is built.
  * - An AS: l3vpn default its own, every other l3vpn its own or the one of
  *   l3vpn default.
- * - Its neighbors, interface neighbors and peer-groups (neighbors_validate()),
+ * - Its neighbors, interface neighbors and groups (neighbors_validate()),
  *   the rules that ask the session type with the instance's AS
  *   (bgp_model_instance_as()), then its ranges of dynamic neighbors
  *   (ranges_validate()).

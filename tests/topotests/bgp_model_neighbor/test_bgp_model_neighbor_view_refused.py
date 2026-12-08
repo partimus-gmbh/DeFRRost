@@ -14,7 +14,7 @@ Refused, each naming what it is about:
   share the listening socket of the default VRF and its TCP MD5 key per
   address, and one of them takes a connection from the address;
 - an interface neighbor of a view;
-- a member of a view's peer-group that has no remote-as, beside a group
+- a member of a view's group that has no remote-as, beside a group
   of the same name with remote-as in l3vpn default: the view's
   neighbor resolves in the view.
 
@@ -65,7 +65,7 @@ VIEW_INTERFACE = (
     "a view has no interface neighbors: it shares the interfaces of the default "
     "VRF with l3vpn default, use a neighbor by its address"
 )
-REMOTE_AS = "remote-as: neither the neighbor nor its peer-group %s sets it"
+REMOTE_AS = "remote-as: neither the neighbor nor its group %s sets it"
 
 R4 = "192.0.2.4"
 
@@ -98,8 +98,8 @@ REFUSED = [
             "view": [
                 view(
                     **{
-                        "peer-group": [{"name": "G"}],
-                        "neighbor": [{"address": R4, "peer-group": "G"}],
+                        "group": [{"name": "G"}],
+                        "neighbor": [{"address": R4, "group": "G"}],
                     }
                 )
             ]
@@ -152,7 +152,7 @@ def test_the_view_neighbor_runs(tgen):
         " neighbor %s timers connect 1\n" % (R1, R1),
     )
     tree = dict(INSTANCE)
-    tree["peer-group"] = [{"name": "G", "remote-as": "external"}]
+    tree["group"] = [{"name": "G", "remote-as": "external"}]
     tree["view"] = [view(neighbor=[{"address": R2, "remote-as": 65002}])]
     commit(r1, tree)
     wait_for(talks_to(r2, R1, VIEW_AS), "r2 does not talk to the view", count=90)

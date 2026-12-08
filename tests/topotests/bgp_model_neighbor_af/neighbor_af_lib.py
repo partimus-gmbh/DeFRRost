@@ -120,10 +120,10 @@ def put(r1, tree):
 
 
 def tree_of(neighbors, groups=None):
-    "r1's instance with the neighbor and peer-group entries given (copied)."
+    "r1's instance with the neighbor and group entries given (copied)."
     tree = copy.deepcopy(INSTANCE)
     if groups:
-        tree["peer-group"] = copy.deepcopy(groups)
+        tree["group"] = copy.deepcopy(groups)
     tree["neighbor"] = copy.deepcopy(neighbors)
     return tree
 
@@ -455,9 +455,9 @@ def set_leaf(entry, path, value):
 
 
 def entry_of(tree, layer):
-    "The entry of layer in tree: the peer-group G ('group') or the neighbor r2."
+    "The entry of layer in tree: the group G ('group') or the neighbor r2."
     if layer == "group":
-        return tree["peer-group"][0]
+        return tree["group"][0]
     return tree["neighbor"][0]
 
 

@@ -20,7 +20,7 @@ which of r1's instances talks to it. r2 announces 10.2.0.0/24, r3
   r2 is told once each time, with the reason and text; r3's session
   stays.
 - The layers of a view resolve in the view: its neighbor-defaults
-  admin-state disable, enable and unset; its peer-group G disable with a
+  admin-state disable, enable and unset; its group G disable with a
   text, the member's override enable, the override removed, G enable and
   unset. r3 (base) is never touched.
 - One group name in the base instance and in the view, two groups: the
@@ -89,7 +89,7 @@ R1_V6 = "2001:db8::1"
 R3_V6 = "2001:db8::3"
 # paths below the view
 R2_IN_VIEW = "/neighbor[address='%s']" % R2
-G_IN_VIEW = "/peer-group[name='G']"
+G_IN_VIEW = "/group[name='G']"
 DEFAULTS_IN_VIEW = "/neighbor-defaults"
 
 
@@ -268,7 +268,7 @@ def test_the_view_peer_group_and_an_override(tgen):
     commit_view(
         r1,
         **{
-            "peer-group": [
+            "group": [
                 {
                     "name": "G",
                     "remote-as": "external",
@@ -276,7 +276,7 @@ def test_the_view_peer_group_and_an_override(tgen):
                     "shutdown-message": "view group",
                 }
             ],
-            "neighbor": [{"address": R2, "peer-group": "G"}],
+            "neighbor": [{"address": R2, "group": "G"}],
         }
     )
     wait_for(shut_down_with(r2, before2, "view group"), "r2 was not told the group's")
@@ -287,7 +287,7 @@ def test_the_view_peer_group_and_an_override(tgen):
     remove_view(r1, R2_IN_VIEW + "/admin-state")
     wait_for(shut_down_with(r2, before2, "view group"), "the group's did not come back")
     before2 = session(r2, R1)
-    commit_view(r1, **{"peer-group": [{"name": "G", "admin-state": "enable"}]})
+    commit_view(r1, **{"group": [{"name": "G", "admin-state": "enable"}]})
     wait_for(back_up(r2, R1, before2), "G enabled did not bring r2 up", count=90)
     before2 = session(r2, R1)
     remove_view(r1, G_IN_VIEW + "/admin-state")
@@ -305,13 +305,13 @@ def test_one_group_name_in_the_base_and_the_view(tgen):
     commit(
         r1,
         {
-            "peer-group": [
+            "group": [
                 {"name": "G", "remote-as": "external", "timers": {"holdtime": 60}}
             ],
-            "neighbor": [{"address": R3, "peer-group": "G"}],
+            "neighbor": [{"address": R3, "group": "G"}],
         },
     )
-    commit_view(r1, **{"peer-group": [{"name": "G", "timers": {"holdtime": 30}}]})
+    commit_view(r1, **{"group": [{"name": "G", "timers": {"holdtime": 30}}]})
     for router, hold in ((r2, 30000), (r3, 60000)):
         before = session(router, R1)
         router.vtysh_cmd("clear bgp %s" % R1)

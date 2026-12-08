@@ -15,7 +15,7 @@ exchanges IPv4 and IPv6 unicast with it.
   Cease (the type is in the OPEN).
 - send best-selected 1 (a new type: one Cease), then 2 (the count is not in
   the OPEN: the session stays): both paths.
-- send through its states at the peer-group G and its member r2 (all,
+- send through its states at the group G and its member r2 (all,
   best-per-neighbor-as, unset): what bgpd runs with, one Cease per change
   of the resolved type, none where it stays.
 - receive through its states at G and r2: r2 sees r1 advertise receive or
@@ -109,7 +109,7 @@ def tree(v4=None, group=None, families=None):
     if group is None:
         entry["remote-as"] = 65002
     else:
-        entry["peer-group"] = "G"
+        entry["group"] = "G"
         groups = [
             {"name": "G", "remote-as": 65002, "address-family": {"ipv4-unicast": group}}
         ]

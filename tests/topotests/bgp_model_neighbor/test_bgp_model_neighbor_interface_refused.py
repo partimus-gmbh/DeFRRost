@@ -8,7 +8,7 @@ The interface neighbors that mgmtd refuses, with bgpd running and
 with bgpd stopped, from the same code (bgpd/bgp_model_rules.c): an
 interface neighbor of a view (out of scope: a view shares the interfaces of
 the default VRF with l3vpn default), an interface neighbor and a
-peer-group of one name (bgpd looks both up by it), a leaf bgpd does not
+group of one name (bgpd looks both up by it), a leaf bgpd does not
 build yet (by its path), and the rules of every neighbor (remote-as, the
 shutdown message in bytes). Each refused commit leaves running and
 candidate as they were, and with bgpd running, what bgpd holds ("show bgp
@@ -42,10 +42,10 @@ VIEW = (
     "VRF with l3vpn default, use a neighbor by its address"
 )
 SAME_NAME = (
-    "a peer-group has the same name: bgpd finds a neighbor on an interface and a "
-    "peer-group by one name"
+    "a group has the same name: bgpd finds a neighbor on an interface and a "
+    "group by one name"
 )
-REMOTE_AS = "remote-as: neither the neighbor nor its peer-group %s sets it"
+REMOTE_AS = "remote-as: neither the neighbor nor its group %s sets it"
 ENHE = (
     "capability/extended-next-hop false: an interface neighbor carries IPv4 routes "
     "with an IPv6 next hop (RFC 8950)"
@@ -116,8 +116,8 @@ def mgmtd_log(router):
 # What the refusals build on: G with remote-as and its member on r1-eth0.
 BASE = {
     "autonomous-system": 65001,
-    "peer-group": [{"name": "G", "remote-as": "external"}],
-    "interface-neighbor": [{"interface": "r1-eth0", "peer-group": "G"}],
+    "group": [{"name": "G", "remote-as": "external"}],
+    "interface-neighbor": [{"interface": "r1-eth0", "group": "G"}],
 }
 
 
@@ -147,12 +147,12 @@ REFUSED = [
         "[interface='r1-eth0']: " + VIEW,
     ),
     (
-        {"peer-group": [{"name": "r1-eth0", "remote-as": "external"}]},
+        {"group": [{"name": "r1-eth0", "remote-as": "external"}]},
         "interface-neighbor r1-eth0: " + SAME_NAME,
     ),
     (
         {
-            "peer-group": [{"name": "r1-eth9", "remote-as": "external"}],
+            "group": [{"name": "r1-eth9", "remote-as": "external"}],
             "interface-neighbor": interface_neighbor(
                 "r1-eth9", **{"remote-as": "external"}
             ),
@@ -161,8 +161,8 @@ REFUSED = [
     ),
     (
         {
-            "peer-group": [{"name": "H"}],
-            "interface-neighbor": interface_neighbor("r1-eth8", **{"peer-group": "H"}),
+            "group": [{"name": "H"}],
+            "interface-neighbor": interface_neighbor("r1-eth8", **{"group": "H"}),
         },
         "interface-neighbor r1-eth8: " + REMOTE_AS % "H",
     ),
@@ -195,8 +195,8 @@ REFUSED = [
 
 IDS = [
     "view-interface-neighbor",
-    "peer-group-named-as-an-interface-neighbor",
-    "interface-neighbor-named-as-a-peer-group",
+    "group-named-as-an-interface-neighbor",
+    "interface-neighbor-named-as-a-group",
     "remote-as-unresolved",
     "leaf-not-built",
     "extended-next-hop-false",

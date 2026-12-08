@@ -6,7 +6,7 @@
 """
 The plain rows of a neighbor in its families (one leaf, one setting of
 bgpd) and the rows whose owner holds them alone, each through every state
-at the peer-group G and its member r2 (classic, AS 65002, route refresh,
+at the group G and its member r2 (classic, AS 65002, route refresh,
 passive toward r1): what bgpd runs with, as the classic writer prints it
 in the block of the family, and r2's session.
 
@@ -189,9 +189,7 @@ def tgen(request):
 
 
 def tree():
-    return tree_of(
-        [{"address": R2, "peer-group": "G"}], [{"name": "G", "remote-as": 65002}]
-    )
+    return tree_of([{"address": R2, "group": "G"}], [{"name": "G", "remote-as": 65002}])
 
 
 def test_the_session_comes(tgen):
@@ -327,7 +325,7 @@ def test_accept_own_resets(tgen):
 
 NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
 LAYER_PATHS = {
-    "group": BGP + "/peer-group[name='G']",
+    "group": BGP + "/group[name='G']",
     "neighbor": BGP + "/neighbor[address='%s']" % R2,
 }
 

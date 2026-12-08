@@ -105,7 +105,7 @@ def test_a_range_of_a_view(tgen):
         "name": "v1",
         "autonomous-system": 65010,
         "ebgp-requires-policy": False,
-        "peer-group": [group("G", "external")],
+        "group": [group("G", "external")],
     }
     view.update(ranges(("192.0.2.2/32", "G")))
     commit(r1, {"view": [view]})
@@ -130,7 +130,7 @@ def test_a_range_of_a_tenant(tgen):
     tenant = {
         "autonomous-system": 65001,
         "ebgp-requires-policy": False,
-        "peer-group": [group("G", 65003)],
+        "group": [group("G", 65003)],
     }
     tenant.update(ranges(("198.51.100.0/24", "G")))
     edit_ok(

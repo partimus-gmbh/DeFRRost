@@ -32,7 +32,7 @@ r1's next connection (bgp_collision_detect()) until its hold time runs
 out: the step after one that keeps a router out would wait for that, not
 for r1.
 
-Both are members of r1's peer-group G. The group's arm is installed
+Both are members of r1's group G. The group's arm is installed
 first, then r3 sets the other arm itself, and removes it again: both
 directions, the session at r3 each time, r2's session untouched by r3's
 changes. A change of the hop count of ttl-security only moves the
@@ -69,7 +69,7 @@ from neighbor_lib import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 R3_PATH = "/neighbor[address='%s']" % R3
 # The NOTIFICATION of a reset by a configuration change (bgp_debug.c)
 CONFIG_CHANGE = "Cease/Other Configuration Change"
@@ -165,7 +165,7 @@ def test_the_group_multihop_reaches_both(tgen):
         " neighbor %s ebgp-multihop 254\n neighbor %s passive\n" % (R1, R1),
     )
     tree = dict(INSTANCE)
-    tree["peer-group"] = [
+    tree["group"] = [
         {
             "name": "G",
             "remote-as": "external",
@@ -174,8 +174,8 @@ def test_the_group_multihop_reaches_both(tgen):
         }
     ]
     tree["neighbor"] = [
-        {"address": R2, "peer-group": "G"},
-        {"address": R3, "peer-group": "G"},
+        {"address": R2, "group": "G"},
+        {"address": R3, "group": "G"},
     ]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 (takes only TTL 255) never reached r1")
@@ -227,7 +227,7 @@ def test_the_group_moves_to_ttl_security(tgen):
     remove(r1, GROUP + "/ebgp-multihop")
     wait_for(one_reset(r3, before3), "r3 was not reset once to TTL 1")
     drops = min_ttl_drops(r1)
-    commit(r1, {"peer-group": [{"name": "G", "ttl-security-hops": 1}]})
+    commit(r1, {"group": [{"name": "G", "ttl-security-hops": 1}]})
     wait_for(established(r2, R1), "r2 did not come up under G's ttl-security")
     wait_for(kept_out(r1, drops), "r1 does not ask r3 for TTL 255")
 
@@ -272,6 +272,6 @@ def test_a_new_hop_count_of_ttl_security_keeps_the_sessions(tgen):
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     before2 = session(r2, R1)
-    commit(r1, {"peer-group": [{"name": "G", "ttl-security-hops": 2}]})
+    commit(r1, {"group": [{"name": "G", "ttl-security-hops": 2}]})
     wait_for(up(r1, r3), "r3 did not come up under 2 hops")
     wait_for(stays_up(r2, R1, before2), "a new hop count reset r2's session")

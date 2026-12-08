@@ -7,7 +7,7 @@
  * A model neighbor, by its address or on an interface (the kind is part of
  * its key, nothing else differs), is a peer in no bgpd peer-group: every value it runs
  * with is resolved from the tree (bgp_model_inherited(), the layers own,
- * peer-group, neighbor-defaults) and set by the owner of its leaves. An
+ * group, neighbor-defaults) and set by the owner of its leaves. An
  * owner compares what the peer holds as configuration (never a value a
  * session or an operational event wrote) with the resolved target, calls
  * nothing where they agree, and names for each transition the session
@@ -277,7 +277,7 @@ struct neighbor_want {
 	enum peer_asn_type as_type;
 	as_t as;
 	char as_str[ASN_STRING_MAX_SIZE];
-	/* peer-group: the name of the peer-group, NULL for none */
+	/* group: the name of the group, NULL for none */
 	const char *group;
 	/* admin-state: the text, NULL for none */
 	bool disabled;
@@ -365,7 +365,7 @@ static const struct {
 	enum bgp_model_owner owner;
 } owned[] = {
 	{ "remote-as", BGP_MODEL_IDENTITY },
-	{ "peer-group", BGP_MODEL_MEMBERSHIP },
+	{ "group", BGP_MODEL_MEMBERSHIP },
 	{ "admin-state", BGP_MODEL_ADMIN },
 	{ "shutdown-message", BGP_MODEL_ADMIN },
 	{ "timers/keepalive", BGP_MODEL_TIMERS },
@@ -566,7 +566,7 @@ static bool identity_want(const char *text, struct neighbor_want *want)
 	return asn_str2asn(text, &want->as);
 }
 
-/* peer-group: the logical peer-group the peer is in. */
+/* group: the logical group the peer is in. */
 static bool membership_differs(const struct peer *peer, const struct neighbor_want *want)
 {
 	return !text_equal(peer->membership ? peer->membership->name : NULL, want->group);
@@ -992,12 +992,12 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 		return;
 	}
 	bgp_model_layers_of(entry, &want->layers);
-	want->group = bgp_model_inherited_string(&want->layers, "peer-group", NULL);
+	want->group = bgp_model_inherited_string(&want->layers, "group", NULL);
 	want_resolve(entry, want);
 }
 
 /*
- * The values of want over want->layers, its key and peer-group set: entry
+ * The values of want over want->layers, its key and group set: entry
  * is the own entry, or for a dynamic neighbor the peer-group of its range
  * (its schema has the families of the instance). want->skip where the
  * shared rules should have refused it, logged.
@@ -1661,7 +1661,7 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 	if (identity_resets(peer, want))
 		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_REMOTE_AS_CHANGE, NULL);
 	local_as_plan(peer, want, &plan);
-	/* peer-group, timers and software-version: no session action */
+	/* group, timers and software-version: no session action */
 	families_plan(peer, want, &plan);
 	for (i = 0; i < array_size(flag_rows); i++)
 		if (flag_rows[i].action != BGP_SESSION_NONE && flag_differs(peer, want, i))
@@ -1739,7 +1739,7 @@ static void identity_apply(struct bgp *bgp, const struct neighbor_want *want)
 		&out);
 }
 
-/* peer-group: the swap; the update groups and the inbound policy follow, the session stays. */
+/* group: the swap; the update groups and the inbound policy follow, the session stays. */
 static void membership_apply(struct bgp *bgp, const struct neighbor_want *want)
 {
 	struct bgp_membership *membership = NULL;
@@ -2033,7 +2033,7 @@ static void attributes_apply(const struct neighbor_want *want)
 
 /*
  * The owners of one peer of either kind in their order: remote-as,
- * local-as, peer-group, families, timers, software-version, capability
+ * local-as, group, families, timers, software-version, capability
  * match, plain rows, TTL, source, BFD, password, RTT shutdown, graceful
  * restart, role, attributes, the families' settings, admin-state.
  */
@@ -2102,14 +2102,14 @@ static void neighbor_make(struct bgp *bgp, struct neighbor_want *want)
 		neighbor_plan_write(want);
 }
 
-/* The memberships of the tree's peer-groups that bgp does not have yet. */
+/* The memberships of the tree's groups that bgp does not have yet. */
 static void memberships_make(struct bgp *bgp, const struct lyd_node *inst)
 {
 	const struct lyd_node *entry;
 	const char *name;
 
 	LY_LIST_FOR (lyd_child(inst), entry) {
-		if (!is_named(entry, "peer-group"))
+		if (!is_named(entry, "group"))
 			continue;
 		name = yang_dnode_get_string(entry, "name");
 		if (!bgp_membership_lookup(bgp, name))
@@ -2117,7 +2117,7 @@ static void memberships_make(struct bgp *bgp, const struct lyd_node *inst)
 	}
 }
 
-/* The memberships whose peer-group the tree no longer has: no member is left in them. */
+/* The memberships whose group the tree no longer has: no member is left in them. */
 static void memberships_end(struct bgp *bgp, const struct lyd_node *inst)
 {
 	struct bgp_membership *membership;
@@ -2393,7 +2393,7 @@ static const struct lyd_node *range_entry(const struct lyd_node *inst, const str
 }
 
 /*
- * The layers a dynamic neighbor of the peer-group name of inst resolves
+ * The layers a dynamic neighbor of the group name of inst resolves
  * over: no own entry, the group, neighbor-defaults. false where the tree
  * has no such group (the leafref of a range refuses that).
  */
@@ -2408,7 +2408,7 @@ static bool range_layers(const struct lyd_node *inst, const char *name,
 
 /*
  * The table of ranges of bgp (bgp_listen_range.h) as inst says: an entry
- * the tree lacks or gives to another peer-group goes (a move is a removal
+ * the tree lacks or gives to another group goes (a move is a removal
  * and an add), an entry of the tree comes with the password its group
  * resolves, a changed password of a group changes the keys of all its
  * entries; the limit is the tree's maximum. The listener follows the
@@ -2428,7 +2428,7 @@ static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
 
 	for (ALL_LIST_ELEMENTS(bgp->listen_ranges, lnode, nnode, range)) {
 		node = range_entry(inst, &range->prefix);
-		if (node && !strcmp(yang_dnode_get_string(node, "peer-group"), range->group))
+		if (node && !strcmp(yang_dnode_get_string(node, "group"), range->group))
 			continue;
 		prefix = range->prefix;
 		group = XSTRDUP(MTYPE_BGP_MODEL_NEIGHBOR, range->group);
@@ -2438,10 +2438,9 @@ static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
 
 	for (node = range_next(inst, NULL); node; node = range_next(inst, node)) {
 		range_prefix(node, &prefix);
-		group = yang_dnode_get_string(node, "peer-group");
+		group = yang_dnode_get_string(node, "group");
 		if (!range_layers(inst, group, &layers)) {
-			zlog_err("BGP model: range %pFX: no peer-group %s, not applied", &prefix,
-				 group);
+			zlog_err("BGP model: range %pFX: no group %s, not applied", &prefix, group);
 			continue;
 		}
 		password = bgp_model_inherited_string(&layers, "tcp-md5-password", NULL);
@@ -2464,7 +2463,7 @@ static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
 }
 
 /*
- * The want of a dynamic neighbor at address su of the peer-group group of
+ * The want of a dynamic neighbor at address su of the group group of
  * inst: its key, its layers (range_layers()) and its values. false where
  * the tree has no such group or the shared rules should have refused it
  * (logged).
@@ -2529,11 +2528,11 @@ static const char *dynamic_want_of(const struct lyd_node *inst, struct peer *pee
 	if (!range)
 		return "no range covers its address";
 	/* a range of another group moves it, as a configured neighbor (membership_apply()) */
-	group = yang_dnode_get_string(range, "peer-group");
+	group = yang_dnode_get_string(range, "group");
 	if (!dynamic_resolve(inst, group, &peer->connection->su, peer->host, want))
-		return "its peer-group does not resolve";
+		return "its group does not resolve";
 	if (identity_resets(peer, want))
-		return "the remote-as of its peer-group no longer accepts its session";
+		return "the remote-as of its group no longer accepts its session";
 	want->peer = peer;
 	return NULL;
 }
@@ -2606,7 +2605,7 @@ struct peer *bgp_model_dynamic_neighbor_make(struct bgp *bgp, const char *group,
 	/* as a configured neighbor's connection is refused (bgp_accept()) */
 	if (want.disabled || CHECK_FLAG(bgp->flags, BGP_FLAG_SHUTDOWN) || !want_has_family(&want)) {
 		if (bgp_debug_neighbor_events(NULL))
-			zlog_debug("Dynamic Neighbor %s rejected - peer-group %s is disabled or has no family",
+			zlog_debug("Dynamic Neighbor %s rejected - group %s is disabled or has no family",
 				   address, group);
 		return NULL;
 	}

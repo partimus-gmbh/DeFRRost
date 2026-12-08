@@ -5,7 +5,7 @@
 #
 """
 The plain rows whose effect does not show in a route of this
-topology, each through every state at the peer-group G and at its member
+topology, each through every state at the group G and at its member
 r2 (layers_lib.steps()).
 
 - wait-for-rpki-cache: no change touches the session; with it true and no
@@ -100,8 +100,8 @@ def test_the_session_comes_up(tgen):
     classic_peer(r2, 65002, PASSIVE)
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": 65002}]
-    tree["neighbor"] = [{"address": R2, "peer-group": "G"}]
+    tree["group"] = [{"name": "G", "remote-as": 65002}]
+    tree["neighbor"] = [{"address": R2, "group": "G"}]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 never reached r1")
 

@@ -2,7 +2,7 @@
 /*
  * The neighbors of the BGP model as mgmtd and bgpd read and check them
  * (bgpd/bgp_model_rules.c), on trees of the real schema (frr-bgp):
- * - the resolver at each layer (the neighbor, its peer-group,
+ * - the resolver at each layer (the neighbor, its group,
  *   neighbor-defaults, the default), for a leaf alone, each unit and a
  *   leaf-list, with the readers of a bool, a number, a string and an enum;
  * - each rule on values, with its text;
@@ -10,7 +10,7 @@
  *   accepted, what it does not build is refused by the path of the leaf,
  *   and the rules refuse on resolved values;
  * - the leaf table against the schema: every leaf below neighbor and
- *   peer-group is either a row of the table or refused as not built, so
+ *   group is either a row of the table or refused as not built, so
  *   that a new leaf of the schema cannot be taken and ignored.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -38,9 +38,9 @@ struct zebra_privs_t bgpd_privs = {};
 
 #define NOT_BUILT "this setting is not built yet in bgpd, remove it from the configuration"
 
-#define REMOTE_AS_G "remote-as: neither the neighbor nor its peer-group G sets it"
+#define REMOTE_AS_G "remote-as: neither the neighbor nor its group G sets it"
 
-#define REMOTE_AS_NONE "remote-as: a neighbor needs it, from itself or from its peer-group"
+#define REMOTE_AS_NONE "remote-as: a neighbor needs it, from itself or from its group"
 
 #define PASSWORD_82 "tcp-md5-password has 82 bytes: a TCP MD5 key holds at most 80 bytes of UTF-8"
 #define PROFILE_64                                                                                \
@@ -168,19 +168,19 @@ static void not_built(const char *name, const char *json, const char *leaf)
 static const char layered[] = BGP(
 	"\"neighbor-defaults\":{\"admin-state\":\"disable\",\"enforce-first-as\":true,"
 	"\"timers\":{\"holdtime\":90}},"
-	"\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"enforce-first-as\":false,"
+	"\"group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"enforce-first-as\":false,"
 	"\"shutdown-message\":\"group\",\"timers\":{\"keepalive\":20},"
 	"\"local-as\":{\"as-number\":65100,\"dual-as\":true},"
 	"\"transport\":{\"source-interface\":\"eth0\"},\"ebgp-multihop\":5,"
 	"\"discard-attributes\":[5,6]}],"
 	"\"neighbor\":["
-	"{\"address\":\"192.0.2.1\",\"peer-group\":\"G\",\"admin-state\":\"enable\","
+	"{\"address\":\"192.0.2.1\",\"group\":\"G\",\"admin-state\":\"enable\","
 	"\"timers\":{\"connect-retry\":7},\"local-as\":{\"prepend-on-receive\":false},"
 	"\"transport\":{\"source-address\":\"192.0.2.100\"},\"ttl-security-hops\":2,"
 	"\"discard-attributes\":[7]},"
-	"{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"},"
+	"{\"address\":\"192.0.2.2\",\"group\":\"G\"},"
 	"{\"address\":\"192.0.2.3\",\"remote-as\":65003},"
-	"{\"address\":\"192.0.2.4\",\"peer-group\":\"G\",\"local-as\":{\"as-number\":65200}}]");
+	"{\"address\":\"192.0.2.4\",\"group\":\"G\",\"local-as\":{\"as-number\":65200}}]");
 
 static void layers_of_entry(const struct lyd_node *tree, const char *xpath,
 			    struct bgp_model_layers *layers)
@@ -230,12 +230,12 @@ static void resolver_cases(void)
 	layers_of_entry(tree, NEIGHBOR("192.0.2.2"), &n2);
 	layers_of_entry(tree, NEIGHBOR("192.0.2.3"), &n3);
 	layers_of_entry(tree, NEIGHBOR("192.0.2.4"), &n4);
-	layers_of_entry(tree, BASE "/peer-group[name='G']", &group);
+	layers_of_entry(tree, BASE "/group[name='G']", &group);
 
 	check("layers: a member has its group and neighbor-defaults",
 	      n1.group == group.own && n1.defaults && n1.own != n1.group);
 	check("layers: a neighbor in no group has none", !n3.group && n3.defaults == n1.defaults);
-	check("layers: a peer-group has no group layer", !group.group && group.defaults);
+	check("layers: a group has no group layer", !group.group && group.defaults);
 
 	/* a leaf alone */
 	check("alone: the neighbor's own value",
@@ -270,10 +270,10 @@ static void resolver_cases(void)
 	check("string: remote-as from the group, a number of its own",
 	      !strcmp(bgp_model_inherited_string(&n2, "remote-as", ""), "external") &&
 		      !strcmp(bgp_model_inherited_string(&n3, "remote-as", ""), "65003"));
-	check("peer-group: only the neighbor's own",
-	      !strcmp(bgp_model_inherited_string(&n1, "peer-group", ""), "G") &&
-		      !bgp_model_inherited_string(&n3, "peer-group", NULL));
-	check("a peer-group resolves from itself and neighbor-defaults",
+	check("group: only the neighbor's own",
+	      !strcmp(bgp_model_inherited_string(&n1, "group", ""), "G") &&
+		      !bgp_model_inherited_string(&n3, "group", NULL));
+	check("a group resolves from itself and neighbor-defaults",
 	      bgp_model_inherited(&group, "enforce-first-as") == group.own &&
 		      bgp_model_inherited_is(&group, "admin-state", "disable", "enable"));
 
@@ -431,11 +431,10 @@ static void value_rule_cases(void)
 static void walk_cases(void)
 {
 	accepted("walk: every basic leaf at a group and a member",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"," BASIC_LEAVES "}],"
-		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"," BASIC_LEAVES
+		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"," BASIC_LEAVES "}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"," BASIC_LEAVES
 		     "}]"));
-	accepted("walk: an empty peer-group of l3vpn default",
-		 BGP("\"peer-group\":[{\"name\":\"G\"}]"));
+	accepted("walk: an empty group of l3vpn default", BGP("\"group\":[{\"name\":\"G\"}]"));
 	/* outbound-route-filter is not built */
 	not_built("walk: a neighbor leaf that is not built",
 		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv6-unicast\":"
@@ -443,9 +442,9 @@ static void walk_cases(void)
 		  BASE "/neighbor[address='192.0.2.2']/address-family/ipv6-unicast"
 		       "/outbound-route-filter");
 	/* a family leaf of a group that is not built */
-	not_built("walk: a peer-group leaf that is not built",
-		  BGP("\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{\"outbound-route-filter\":\"receive\"}}}]"),
-		  BASE "/peer-group[name='G']/address-family/ipv4-unicast/outbound-route-filter");
+	not_built("walk: a group leaf that is not built",
+		  BGP("\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{\"outbound-route-filter\":\"receive\"}}}]"),
+		  BASE "/group[name='G']/address-family/ipv4-unicast/outbound-route-filter");
 	not_built("walk: a family leaf that is not built",
 		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
 		      ",\"address-family\":{\"ipv4-unicast\":{\"outbound-route-filter\":\"receive\"}}}]"),
@@ -457,8 +456,8 @@ static void walk_cases(void)
 		      ",\"address-family\":{\"ipv4-vpn\":{\"encapsulation-srv6\":true}}}]"),
 		  BASE "/neighbor[address='192.0.2.2']/address-family/ipv4-vpn/encapsulation-srv6");
 	not_built("walk: encapsulation-mpls of a VPN family written false",
-		  BGP("\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"ipv6-vpn\":{\"encapsulation-mpls\":false}}}]"),
-		  BASE "/peer-group[name='G']/address-family/ipv6-vpn/encapsulation-mpls");
+		  BGP("\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv6-vpn\":{\"encapsulation-mpls\":false}}}]"),
+		  BASE "/group[name='G']/address-family/ipv6-vpn/encapsulation-mpls");
 	not_built("walk: the encapsulation of a unicast family",
 		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
 		      ",\"address-family\":{\"ipv4-unicast\":{\"encapsulation\":\"srv6\"}}}]"),
@@ -477,42 +476,42 @@ static void walk_cases(void)
 		  BASE
 		  "/interface-neighbor[interface='eth0']/address-family/ipv6-unicast/outbound-route-filter");
 	accepted("walk: a range of dynamic neighbors",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\","
-		     "\"peer-group\":\"G\"}]}"));
-	/* the neighbors and peer-groups of a view are built (view_cases()) */
+		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\","
+		     "\"group\":\"G\"}]}"));
+	/* the neighbors and groups of a view are built (view_cases()) */
 	accepted("walk: a neighbor of a view",
 		 TOP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
 		     "\"neighbor\":[" NEIGHBOR_REMOTE "}]}]"));
-	accepted("walk: a peer-group of a view with its name only",
+	accepted("walk: a group of a view with its name only",
 		 TOP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
-		     "\"peer-group\":[{\"name\":\"G\"}]}]"));
+		     "\"group\":[{\"name\":\"G\"}]}]"));
 	/* the neighbors of a tenant are built (tenant_cases()) */
 	accepted("walk: a neighbor of the BGP of a tenant",
 		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
 		 "\"autonomous-system\":65010,\"neighbor\":[" NEIGHBOR_REMOTE "}]}}]}}");
 
-	refused_default("walk: remote-as from neither the neighbor nor its peer-group",
-			BGP("\"peer-group\":[{\"name\":\"G\"}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+	refused_default("walk: remote-as from neither the neighbor nor its group",
+			BGP("\"group\":[{\"name\":\"G\"}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"),
 			"neighbor 192.0.2.2: " REMOTE_AS_G);
-	accepted("walk: remote-as from the peer-group",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\"}],"
-		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"));
-	refused_default("walk: a shutdown message of 256 bytes from the peer-group",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+	accepted("walk: remote-as from the group",
+		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"internal\"}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"));
+	refused_default("walk: a shutdown message of 256 bytes from the group",
+			BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
 			    "\"shutdown-message\":\"" TOO_LONG "\"}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"),
 			"neighbor 192.0.2.2: % Shutdown message size exceeded 255");
 	refused_default("walk: a shutdown message of 256 bytes of the neighbor",
 			BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"shutdown-message\":\"" TOO_LONG
 			    "\"}]"),
 			"neighbor 192.0.2.2: % Shutdown message size exceeded 255");
-	accepted("walk: the same message at a peer-group without members",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"shutdown-message\":\"" TOO_LONG "\"}]"));
+	accepted("walk: the same message at a group without members",
+		 BGP("\"group\":[{\"name\":\"G\",\"shutdown-message\":\"" TOO_LONG "\"}]"));
 	refused_default("walk: labeled unicast of the group beside unicast of neighbor-defaults",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+			BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
 			    "\"address-family\":{\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"),
 			"neighbor 192.0.2.2: " BOTH("ipv4", "IPv4"));
 	accepted("walk: labeled unicast where neighbor-defaults disables unicast",
 		 BGP("\"neighbor-defaults\":{\"address-family\":{\"ipv4-unicast\":"
@@ -527,16 +526,16 @@ static void walk_cases(void)
 			"neighbor 192.0.2.2: " BOTH("ipv6", "IPv6"));
 
 	accepted("walk: every transport leaf at a group and a member",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"," TRANSPORT_LEAVES
+		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"," TRANSPORT_LEAVES
 		     ",\"ebgp-multihop\":3}],"
-		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"," TRANSPORT_LEAVES
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"," TRANSPORT_LEAVES
 		     ",\"ttl-security-hops\":2}]"));
 	accepted("walk: a password of 80 bytes",
 		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"tcp-md5-password\":\"" E40 "\"}]"));
-	refused_default("walk: a password of 82 bytes from the peer-group",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+	refused_default("walk: a password of 82 bytes from the group",
+			BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
 			    "\"tcp-md5-password\":\"" E41 "\"}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"),
 			"neighbor 192.0.2.2: " PASSWORD_82);
 	refused_default("walk: a password of 82 bytes of the neighbor",
 			BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"tcp-md5-password\":\"" E41 "\"}]"),
@@ -544,23 +543,23 @@ static void walk_cases(void)
 	accepted("walk: a BFD profile of 63 bytes",
 		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"bfd\":{\"enabled\":true,"
 		     "\"profile\":\"" E31 "x\"}}]"));
-	refused_default("walk: a BFD profile of 64 bytes from the peer-group, BFD off",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+	refused_default("walk: a BFD profile of 64 bytes from the group, BFD off",
+			BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
 			    "\"bfd\":{\"profile\":\"" E32 "\"}}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"),
 			"neighbor 192.0.2.2: " PROFILE_64);
 	refused_default("walk: ip-transparent without a source",
 			BGP("\"neighbor\":[" NEIGHBOR_REMOTE
 			    ",\"transport\":{\"ip-transparent\":true}}]"),
 			"neighbor 192.0.2.2: " TRANSPARENT);
 	accepted("walk: ip-transparent of the group, the source of the member",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
 		     "\"transport\":{\"ip-transparent\":true}}],"
-		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\","
 		     "\"transport\":{\"source-interface\":\"eth0\"}}]"));
 	refused_default("walk: ip-transparent of the member, no source at any layer",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\"}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+			BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"internal\"}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\","
 			    "\"transport\":{\"ip-transparent\":true}}]"),
 			"neighbor 192.0.2.2: " TRANSPARENT);
 }
@@ -689,8 +688,8 @@ static void session_value_cases(void)
 
 /* r2 in G, which writes the leaves of group; r2 writes the leaves of member. */
 #define SESSION_MEMBER(group, member)                                                             \
-	BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002" group "}],"                     \
-	    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"" member "}]")
+	BGP("\"group\":[{\"name\":\"G\",\"remote-as\":65002" group "}],"                          \
+	    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"" member "}]")
 
 static void session_walk_cases(void)
 {
@@ -750,8 +749,8 @@ static void session_walk_cases(void)
 			    "\"discard-attributes\":[5]}]"),
 			"neighbor 192.0.2.2: discard-attributes: 5 (LOCAL_PREF) is for an external "
 			"neighbor only: remote-as external can be a member AS of the confederation");
-	accepted("session walk: an overlap at a peer-group without members",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"discard-attributes\":[8],"
+	accepted("session walk: an overlap at a group without members",
+		 BGP("\"group\":[{\"name\":\"G\",\"discard-attributes\":[8],"
 		     "\"treat-as-withdraw-attributes\":[8]}]"));
 
 	/* the resolver on the new leaves: the member's own mode, the group's list whole */
@@ -786,7 +785,7 @@ static void session_walk_cases(void)
 	"l3vpn default, use a neighbor by its address"
 
 #define INTERFACE_SAME_NAME                                                                       \
-	"a peer-group has the same name: bgpd finds a neighbor on an interface and a peer-group " \
+	"a group has the same name: bgpd finds a neighbor on an interface and a group "           \
 	"by one name"
 
 /* The texts of the rule of the kind on the capability and transport leaves. */
@@ -818,8 +817,8 @@ static void interface_rule_case(const char *name, const char *group_leaves, cons
 	bool refuses;
 
 	snprintfrr(json, sizeof(json),
-		   BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"%s}],"
-		       "\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"%s}]"),
+		   BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"%s}],"
+		       "\"interface-neighbor\":[{\"interface\":\"eth0\",\"group\":\"G\"%s}]"),
 		   group_leaves, own_leaves);
 	tree = tree_of(json);
 	layers_of_entry(tree, INTERFACE("eth0"), &layers);
@@ -874,13 +873,13 @@ static void interface_walk_cases(void)
 	accepted("interface walk: ipv6-only true and false",
 		 BGP("\"interface-neighbor\":[{\"interface\":\"eth0\",\"remote-as\":\"external\",\"ipv6-only\":true},{\"interface\":\"eth1\",\"remote-as\":65002,\"ipv6-only\":false}]"));
 	accepted("interface walk: every basic leaf at a group and an interface member",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"," BASIC_LEAVES
-		     "}],\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"," BASIC_LEAVES
+		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"," BASIC_LEAVES
+		     "}],\"interface-neighbor\":[{\"interface\":\"eth0\",\"group\":\"G\"," BASIC_LEAVES
 		     "}]"));
 	accepted("interface walk: an interface neighbor beside an address neighbor of a group",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}],\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"}]"));
+		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}],\"interface-neighbor\":[{\"interface\":\"eth0\",\"group\":\"G\"}]"));
 	refused_default("interface walk: remote-as from neither the interface neighbor nor its group",
-			BGP("\"peer-group\":[{\"name\":\"G\"}],\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"}]"),
+			BGP("\"group\":[{\"name\":\"G\"}],\"interface-neighbor\":[{\"interface\":\"eth0\",\"group\":\"G\"}]"),
 			INTERFACE_PREFIX REMOTE_AS_G);
 	refused_default("interface walk: a shutdown message of 256 bytes of an interface neighbor",
 			BGP("\"interface-neighbor\":[{\"interface\":\"eth0\",\"remote-as\":\"external\",\"shutdown-message\":\"" TOO_LONG
@@ -889,8 +888,8 @@ static void interface_walk_cases(void)
 	refused_default("interface walk: both of IPv6 at an interface neighbor",
 			BGP("\"interface-neighbor\":[{\"interface\":\"eth0\",\"remote-as\":\"external\",\"address-family\":{\"ipv6-unicast\":{\"admin-state\":\"enable\"},\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"),
 			INTERFACE_PREFIX BOTH("ipv6", "IPv6"));
-	refused_default("interface walk: an interface neighbor named as a peer-group",
-			BGP("\"peer-group\":[{\"name\":\"eth0\",\"remote-as\":\"external\"}],\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
+	refused_default("interface walk: an interface neighbor named as a group",
+			BGP("\"group\":[{\"name\":\"eth0\",\"remote-as\":\"external\"}],\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
 				",\"remote-as\":\"external\"") "]"),
 			INTERFACE_PREFIX INTERFACE_SAME_NAME);
 	refused("interface walk: an interface neighbor of a view",
@@ -912,16 +911,16 @@ static void interface_walk_cases(void)
 }
 
 /*
- * The spelling of a neighbor's address and the name of a peer-group, and a
- * peer-group found by its key whatever quotes its name holds.
+ * The spelling of a neighbor's address and the name of a group, and a
+ * group found by its key whatever quotes its name holds.
  */
 
 #define MAPPED                                                                                    \
 	"an IPv4 address in IPv6 spelling, which no IPv4 connection finds: write it as 192.0.2.2"
 
-#define AS_ADDRESS "a route-map's match peer reads this name as an address, not as a peer-group"
+#define AS_ADDRESS "a route-map's match peer reads this name as an address, not as a group"
 
-#define AS_LOCAL "a route-map's match peer reads this name as the word local, not as a peer-group"
+#define AS_LOCAL "a route-map's match peer reads this name as the word local, not as a group"
 
 /* The rule on name refuses it with want, or (want NULL) takes it. */
 static void name_case(const char *name, const char *want)
@@ -930,7 +929,7 @@ static void name_case(const char *name, const char *want)
 	char label[128];
 	bool refuses = bgp_model_group_name_refused(name, text, sizeof(text));
 
-	snprintfrr(label, sizeof(label), "rule peer-group name: %s", name);
+	snprintfrr(label, sizeof(label), "rule group name: %s", name);
 	check(label, want ? refuses && !strcmp(text, want) : !refuses);
 }
 
@@ -960,22 +959,21 @@ static void address_name_cases(void)
 	refused_default("walk: a neighbor at an IPv4 address in IPv6 spelling",
 			BGP("\"neighbor\":[{\"address\":\"::ffff:192.0.2.2\",\"remote-as\":65002}]"),
 			"neighbor ::ffff:192.0.2.2: " MAPPED);
-	refused_default("walk: a peer-group named as an address",
-			BGP("\"peer-group\":[{\"name\":\"192.0.2.99\",\"remote-as\":\"external\"}]"),
-			"peer-group 192.0.2.99: " AS_ADDRESS);
-	refused_default("walk: a peer-group named local",
-			BGP("\"peer-group\":[{\"name\":\"local\"}]"),
-			"peer-group local: " AS_LOCAL);
+	refused_default("walk: a group named as an address",
+			BGP("\"group\":[{\"name\":\"192.0.2.99\",\"remote-as\":\"external\"}]"),
+			"group 192.0.2.99: " AS_ADDRESS);
+	refused_default("walk: a group named local", BGP("\"group\":[{\"name\":\"local\"}]"),
+			"group local: " AS_LOCAL);
 	/* remote-as only from the group: a group not found is refused for it */
 	accepted("walk: a member of a group whose name holds a single quote",
-		 BGP("\"peer-group\":[{\"name\":\"G\"},{\"name\":\"it's\",\"remote-as\":\"external\"}],"
-		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"it's\"}]"));
+		 BGP("\"group\":[{\"name\":\"G\"},{\"name\":\"it's\",\"remote-as\":\"external\"}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"it's\"}]"));
 	accepted("walk: a member of a group whose name holds both quotes",
-		 BGP("\"peer-group\":[{\"name\":\"a'b\\\"c\",\"remote-as\":\"external\"}],"
-		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"a'b\\\"c\"}]"));
+		 BGP("\"group\":[{\"name\":\"a'b\\\"c\",\"remote-as\":\"external\"}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"a'b\\\"c\"}]"));
 	refused_default("walk: a member of a group without remote-as among groups with it",
-			BGP("\"peer-group\":[{\"name\":\"G\"},{\"name\":\"H\",\"remote-as\":\"external\"}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			BGP("\"group\":[{\"name\":\"G\"},{\"name\":\"H\",\"remote-as\":\"external\"}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"),
 			"neighbor 192.0.2.2: " REMOTE_AS_G);
 }
 
@@ -1018,7 +1016,7 @@ static bool is_leaf(const struct lysc_node *node)
 static void table_cases(void)
 {
 	const struct lysc_node *neighbor = schema_at(NULL, BASE_SCHEMA "/neighbor");
-	const struct lysc_node *group = schema_at(NULL, BASE_SCHEMA "/peer-group");
+	const struct lysc_node *group = schema_at(NULL, BASE_SCHEMA "/group");
 	const struct lysc_node *defaults = schema_at(NULL, BASE_SCHEMA "/neighbor-defaults");
 	const struct bgp_model_neighbor_leaf *row;
 	bool of_neighbor = true, of_group = true, of_defaults = true, of_unit = true;
@@ -1083,7 +1081,7 @@ static void table_cases(void)
 			units_known = false;
 		}
 	check("table: every row is one leaf of neighbor, with its owner's name", of_neighbor);
-	check("table: every row is a leaf of peer-group, but a member's peer-group", of_group);
+	check("table: every row is a leaf of group, but a member's group", of_group);
 	check("table: neighbor-defaults has a row's leaf exactly where the row says", of_defaults);
 	check("table: a row of a unit is a leaf of the unit", of_unit);
 	check("table: the leaves of the units are leaves of neighbor", units_known);
@@ -1161,7 +1159,7 @@ static const char *companion_of(const char *entry, const char *path, char *xpath
 }
 
 /*
- * A tree with entry (a neighbor, interface neighbor or the peer-group G,
+ * A tree with entry (a neighbor, interface neighbor or the group G,
  * with its own remote-as, of l3vpn default, a view or a tenant)
  * and the leaf of path below it, with implicit defaults. With beside, the
  * sibling a rule needs beside the leaf is written too (companion_of()).
@@ -1310,7 +1308,7 @@ static bool refused_by_its_rule(const char *entry, const char *path, const char 
 }
 
 /*
- * Every leaf below list (neighbor or peer-group of l3vpn default, a view or
+ * Every leaf below list (neighbor or group of l3vpn default, a view or
  * a tenant): a tree that writes it alone is refused as not built where the
  * table lacks it, by its path. A leaf in a family the instance has not (a
  * view's, a tenant's) is refused as not of the family. A leaf the table has
@@ -1549,33 +1547,33 @@ static void capability_value_cases(void)
 static void capability_walk_cases(void)
 {
 	accepted("capability walk: every capability leaf at a group and a member",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002," CAPABILITY_LEAVES "}],"
-		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"," CAPABILITY_LEAVES
+		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":65002," CAPABILITY_LEAVES "}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"," CAPABILITY_LEAVES
 		     "}]"));
 	refused_default("capability walk: a local-as option of the neighbor under the group's as-number",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+			BGP("\"group\":[{\"name\":\"G\",\"remote-as\":65002,"
 			    "\"local-as\":{\"as-number\":65100}}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\","
 			    "\"local-as\":{\"dual-as\":true}}]"),
 			"neighbor 192.0.2.2: " OPTIONS_ONLY);
-	refused_default("capability walk: a local-as option at a peer-group without members",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"local-as\":{\"prepend-on-receive\":false}}]"),
-			"peer-group G: " OPTIONS_ONLY);
+	refused_default("capability walk: a local-as option at a group without members",
+			BGP("\"group\":[{\"name\":\"G\",\"local-as\":{\"prepend-on-receive\":false}}]"),
+			"group G: " OPTIONS_ONLY);
 	refused_default("capability walk: local-as of the group is the instance's AS",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+			BGP("\"group\":[{\"name\":\"G\",\"remote-as\":65002,"
 			    "\"local-as\":{\"as-number\":65001}}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"),
 			"neighbor 192.0.2.2: local-as/as-number 65001 is the instance's autonomous-system");
 	refused_default("capability walk: ignore-received-capabilities of the group, strict-match of the member",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+			BGP("\"group\":[{\"name\":\"G\",\"remote-as\":65002,"
 			    "\"capability\":{\"ignore-received-capabilities\":true}}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\","
 			    "\"capability\":{\"strict-match\":true}}]"),
 			"neighbor 192.0.2.2: " MATCH_BOTH);
 	accepted("capability walk: the member turns the group's ignore-received-capabilities off",
-		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":65002,"
 		     "\"capability\":{\"ignore-received-capabilities\":true}}],"
-		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\","
 		     "\"capability\":{\"ignore-received-capabilities\":false,"
 		     "\"strict-match\":true}}]"));
 	refused_default("capability walk: strict mode without a role",
@@ -1586,9 +1584,9 @@ static void capability_walk_cases(void)
 			    "\"local-as\":{\"as-number\":65100},\"local-role\":\"peer\"}]"),
 			"neighbor 192.0.2.2: local-role needs an external session, this one is internal");
 	refused_default("capability walk: a role of the group on remote-as auto",
-			BGP("\"peer-group\":[{\"name\":\"G\",\"local-role\":\"provider\"}],"
+			BGP("\"group\":[{\"name\":\"G\",\"local-role\":\"provider\"}],"
 			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"auto\","
-			    "\"peer-group\":\"G\"}]"),
+			    "\"group\":\"G\"}]"),
 			"neighbor 192.0.2.2: local-role needs an external session, remote-as auto leaves "
 			"the type to the peer's OPEN");
 	refused_default("capability walk: one-administrative-domain on an internal session",
@@ -1611,10 +1609,10 @@ static void capability_walk_cases(void)
 			BGP(CONFED "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
 				   "\"local-as\":{\"as-number\":65100}}]"),
 			"neighbor 192.0.2.2: " LOCAL_AS_CONFED);
-	refused_default("capability walk: local-as of a peer-group without members in a confederation",
+	refused_default("capability walk: local-as of a group without members in a confederation",
 			BGP(CONFED
-			    "\"peer-group\":[{\"name\":\"G\",\"local-as\":{\"as-number\":65100}}]"),
-			"peer-group G: " LOCAL_AS_CONFED);
+			    "\"group\":[{\"name\":\"G\",\"local-as\":{\"as-number\":65100}}]"),
+			"group G: " LOCAL_AS_CONFED);
 	refused_default("capability walk: local-as of an interface neighbor in a confederation",
 			BGP(CONFED
 			    "\"interface-neighbor\":[{\"interface\":\"eth1\",\"remote-as\":\"external\","
@@ -1645,8 +1643,8 @@ static void capability_walk_cases(void)
 
 /* The interface neighbor eth0, member of G (remote-as remote and group), with own. */
 #define INTERFACE_MEMBER(remote, group, own)                                                      \
-	BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":" remote group "}],"                   \
-	    "\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"" own "}]")
+	BGP("\"group\":[{\"name\":\"G\",\"remote-as\":" remote group "}],"                        \
+	    "\"interface-neighbor\":[{\"interface\":\"eth0\",\"group\":\"G\"" own "}]")
 
 /*
  * The rules of the capability and transport leaves and the rule of the kind on an interface
@@ -1723,27 +1721,27 @@ static void interface_merged_walk_cases(void)
 
 /*
  * The neighbors of a view: built leaf by leaf, resolved inside the view
- * (its peer-groups, its neighbor-defaults), and the rule of the addresses
+ * (its groups, its neighbor-defaults), and the rule of the addresses
  * of the default VRF across l3vpn default and the views.
  */
 static void view_cases(void)
 {
 	accepted("view: a group and a member of a view, with an override",
 		 TOP(VIEW1(
-			 "\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"admin-state\":\"disable\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\",\"admin-state\":\"enable\",\"transport\":{\"passive-mode\":true}}]")));
+			 "\"group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"admin-state\":\"disable\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\",\"admin-state\":\"enable\",\"transport\":{\"passive-mode\":true}}]")));
 	/* outbound-route-filter is not built */
 	not_built("view: a neighbor leaf of a view that is not built",
 		  TOP(VIEW1(
 			  "\"neighbor\":[" NEIGHBOR_REMOTE
 			  ",\"address-family\":{\"ipv4-unicast\":{\"outbound-route-filter\":\"receive\"}}}]")),
 		  "view v1: /frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']/address-family/ipv4-unicast/outbound-route-filter");
-	refused("view: a member resolves the peer-group of its view, not l3vpn default's",
-		BASE_TOP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}]",
-			 VIEW1("\"peer-group\":[{\"name\":\"G\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]")),
+	refused("view: a member resolves the group of its view, not l3vpn default's",
+		BASE_TOP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"}]",
+			 VIEW1("\"group\":[{\"name\":\"G\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]")),
 		"view v1: neighbor 192.0.2.2: " REMOTE_AS_G);
 	accepted("view: l3vpn default's group of the name without remote-as does not count",
-		 BASE_TOP("\"peer-group\":[{\"name\":\"G\"}]",
-			  VIEW1("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]")));
+		 BASE_TOP("\"group\":[{\"name\":\"G\"}]",
+			  VIEW1("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]")));
 	/*
 	 * labeled unicast is not of a view, which this case relies on to show
 	 * the view's neighbor-defaults resolved: the family is refused before
@@ -1845,18 +1843,18 @@ static void not_of_family(const char *name, const char *json, const char *leaf)
 				    rr) "},"                                                                                    \
 					"\"l2vpn-evpn\":{" FAMILY_EVERY(rr) FAMILY_ROUTES "}}"
 /* G with remote-as remote and its member 192.0.2.2, both with FAMILY_FAMILIES(rr, sort) */
-#define FAMILY_EVERYWHERE(remote, rr, sort)                                                             \
-	BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":" remote "," FAMILY_FAMILIES(                \
-		rr,                                                                                     \
-		sort) "}],"                                                                             \
-		      "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"," FAMILY_FAMILIES( \
-			      rr, sort) "}]")
+#define FAMILY_EVERYWHERE(remote, rr, sort)                                                                        \
+	BGP("\"group\":[{\"name\":\"G\",\"remote-as\":" remote                                                     \
+	    "," FAMILY_FAMILIES(rr,                                                                                \
+				sort) "}],"                                                                        \
+				      "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"," FAMILY_FAMILIES( \
+					      rr, sort) "}]")
 
 /* The member 192.0.2.2 of G with remote-as remote at G, the family leaves group and own. */
 #define FAMILY_MEMBER(remote, group, own)                                                         \
-	BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":" remote ",\"address-family\":{" group \
+	BGP("\"group\":[{\"name\":\"G\",\"remote-as\":" remote ",\"address-family\":{" group      \
 	    "}}],"                                                                                \
-	    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","                      \
+	    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\","                           \
 	    "\"address-family\":{" own "}}]")
 
 #define FAMILY_PREFIX "neighbor 192.0.2.2: address-family/"
@@ -2009,7 +2007,7 @@ static void family_walk_cases(void)
 	refused_default(
 		"family walk: remove-private-as of the group toward a member of the confederation",
 		BGP(CONFED
-		    "\"peer-group\":[{\"name\":\"G\",\"remote-as\":65010,\"address-family\":{\"ipv4-vpn\":{\"remove-private-as\":\"replace-all\"}}}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+		    "\"group\":[{\"name\":\"G\",\"remote-as\":65010,\"address-family\":{\"ipv4-vpn\":{\"remove-private-as\":\"replace-all\"}}}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"),
 		FAMILY_NOT_EXTERNAL("ipv4-vpn", "remove-private-as",
 				    "this one is to a member AS of the confederation"));
 	refused_default("family walk: remove-private-as where local-as makes the session internal",
@@ -2049,7 +2047,7 @@ static void family_walk_cases(void)
 			  ",\"address-family\":{\"ipv4-vpn\":{\"dampening\":{\"enabled\":true}}}}]"),
 		      "/address-family/ipv4-vpn/dampening/enabled");
 	not_of_family("family walk: weight in l2vpn-evpn is not of the family",
-		      BGP("\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"l2vpn-evpn\":{\"weight\":5}}}]"),
+		      BGP("\"group\":[{\"name\":\"G\",\"address-family\":{\"l2vpn-evpn\":{\"weight\":5}}}]"),
 		      "/address-family/l2vpn-evpn/weight");
 	not_of_family("family walk: link-local-next-hop-unchanged in ipv6-multicast is not of the family",
 		      BGP("\"neighbor\":[" NEIGHBOR_REMOTE
@@ -2086,7 +2084,7 @@ static bool family_rows_in(const char *name)
  * (bgp_model_neighbor_af_family()): every pair bgpd holds for a peer
  * (FOREACH_AFI_SAFI and the unspecified ones) has an answer without
  * stopping the program (l2vpn-evpn included),
- * and every family container of the schema below a neighbor, a peer-group
+ * and every family container of the schema below a neighbor, a group
  * and an interface neighbor is either applied by the walks with rows in the
  * table, or has no row (its leaves are refused, schema_cases()).
  */
@@ -2094,11 +2092,11 @@ static void families_cases(void)
 {
 	static const char *const lists[] = {
 		BASE_SCHEMA "/neighbor/address-family",
-		BASE_SCHEMA "/peer-group/address-family",
+		BASE_SCHEMA "/group/address-family",
 		BASE_SCHEMA "/interface-neighbor/address-family",
-		/* the six families of a view's neighbor and peer-group */
+		/* the six families of a view's neighbor and group */
 		"/frr-bgp:bgp/view/neighbor/address-family",
-		"/frr-bgp:bgp/view/peer-group/address-family",
+		"/frr-bgp:bgp/view/group/address-family",
 	};
 	const char *name, *labeled, *lu_name, *lu_labeled;
 	const struct lysc_node *container, *family;
@@ -2169,9 +2167,9 @@ static void families_cases(void)
 static void family_view_cases(void)
 {
 	accepted("family view: the family leaves at a group and a member of a view",
-		 TOP(VIEW1("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,\"address-family\":{\"ipv4-unicast\":" FAMILY_UNICAST_ENTRY(
+		 TOP(VIEW1("\"group\":[{\"name\":\"G\",\"remote-as\":65002,\"address-family\":{\"ipv4-unicast\":" FAMILY_UNICAST_ENTRY(
 			 "false",
-			 FAMILY_EXTERNAL) "}}}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+			 FAMILY_EXTERNAL) "}}}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\","
 					  /* multicast, labeled unicast is not of a view */
 					  "\"address-family\":{\"ipv6-multicast\":" FAMILY_UNICAST_ENTRY(
 						  "false", "") "}}}]")));
@@ -2190,17 +2188,17 @@ static void family_view_cases(void)
 
 /*
  * Labeled unicast is a family of l3vpn default alone: what a neighbor,
- * peer-group or the neighbor-defaults of a view or a tenant sets in it is
+ * group or the neighbor-defaults of a view or a tenant sets in it is
  * refused as not of the family, before every other refusal of the instance;
  * its implicit default is no setting, the other families stay.
  */
 static void labeled_unicast_cases(void)
 {
-	refused("labeled unicast: a peer-group of a view in labeled unicast",
-		TOP(VIEW1("\"peer-group\":[{\"name\":\"G\",\"address-family\":{"
+	refused("labeled unicast: a group of a view in labeled unicast",
+		TOP(VIEW1("\"group\":[{\"name\":\"G\",\"address-family\":{"
 			  "\"ipv6-labeled-unicast\":{\"route-reflector-client\":true}}}]")),
 		LABELED_VIEW
-		"peer-group[name='G']/address-family/ipv6-labeled-unicast/route-reflector-client: " BGP_MODEL_NOT_OF_FAMILY);
+		"group[name='G']/address-family/ipv6-labeled-unicast/route-reflector-client: " BGP_MODEL_NOT_OF_FAMILY);
 	refused("labeled unicast: the neighbor-defaults of a view in labeled unicast",
 		TOP(VIEW1("\"neighbor-defaults\":{\"address-family\":{"
 			  "\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}")),
@@ -2282,11 +2280,11 @@ static void tenant_cases(void)
 	accepted("tenant: a group and a member of a tenant, with an override",
 		 TENANT_TREE("",
 			     TENANT_L3VPN("t1",
-					  "\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"admin-state\":\"disable\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\",\"admin-state\":\"enable\",\"transport\":{\"passive-mode\":true}}]")));
-	refused("tenant: a member resolves the peer-group of its tenant, not l3vpn default's",
-		TENANT_TREE(",\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}]",
+					  "\"group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"admin-state\":\"disable\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\",\"admin-state\":\"enable\",\"transport\":{\"passive-mode\":true}}]")));
+	refused("tenant: a member resolves the group of its tenant, not l3vpn default's",
+		TENANT_TREE(",\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"}]",
 			    TENANT_L3VPN("t1",
-					 "\"peer-group\":[{\"name\":\"G\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]")),
+					 "\"group\":[{\"name\":\"G\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]")),
 		TENANT_PREFIX REMOTE_AS_G);
 	refused("tenant: local-as of a tenant's neighbor is l3vpn default's AS the tenant runs with",
 		TENANT_TREE("", TENANT_L3VPN("t1", "\"neighbor\":[" NEIGHBOR_REMOTE
@@ -2351,7 +2349,7 @@ static void tenant_cases(void)
 
 /*
  * The service domain of a session: a session leaf a member inherits from
- * its peer-group, at most one, and only in l3vpn default.
+ * its group, at most one, and only in l3vpn default.
  */
 
 #define DOMAIN_DC "{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}"
@@ -2369,9 +2367,8 @@ static void tenant_cases(void)
 /* The same with the tenant t1, whose BGP is body. */
 #define DOMAIN_TENANT_TREE(body)                                                                  \
 	"{" DOMAIN_SVC(DOMAIN_DEFAULT("") "," TENANT_L3VPN("t1", body)) "}"
-#define DOMAIN_GROUP                                                                              \
-	"\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"domain\":[\"dc\"]}]"
-#define DOMAIN_MEMBER "{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}"
+#define DOMAIN_GROUP  "\"group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"domain\":[\"dc\"]}]"
+#define DOMAIN_MEMBER "{\"address\":\"192.0.2.2\",\"group\":\"G\"}"
 #define DOMAIN_OWN    NEIGHBOR_REMOTE ",\"domain\":[\"dc\"]}"
 
 /* The rules refuse the tree of json for the domain of an instance other than l3vpn default. */
@@ -2413,14 +2410,14 @@ static void domain_cases(void)
 
 	accepted("domain: a neighbor's own in l3vpn default",
 		 DOMAIN_TREE(",\"neighbor\":[" DOMAIN_OWN "]"));
-	accepted("domain: a peer-group's and its member's in l3vpn default",
+	accepted("domain: a group's and its member's in l3vpn default",
 		 DOMAIN_TREE("," DOMAIN_GROUP ",\"neighbor\":[" DOMAIN_MEMBER "]"));
 	accepted("domain: an interface neighbor's own in l3vpn default",
 		 DOMAIN_TREE(",\"interface-neighbor\":[{\"interface\":\"eth0\","
 			     "\"remote-as\":\"external\",\"domain\":[\"dc\"]}]"));
 
 	tree = tree_of(DOMAIN_TREE("," DOMAIN_GROUP ",\"neighbor\":[" DOMAIN_MEMBER
-				   ",{\"address\":\"192.0.2.3\",\"peer-group\":\"G\","
+				   ",{\"address\":\"192.0.2.3\",\"group\":\"G\","
 				   "\"domain\":[\"dc\"]},"
 				   "{\"address\":\"192.0.2.4\",\"remote-as\":65004}]"));
 	layers_of_entry(tree, NEIGHBOR("192.0.2.2"), &member);
@@ -2428,7 +2425,7 @@ static void domain_cases(void)
 	layers_of_entry(tree, NEIGHBOR("192.0.2.4"), &alone);
 	from = bgp_model_inherited(&member, "domain");
 	items_of(from, "domain", items, sizeof(items));
-	check("domain: a member that writes none has its peer-group's",
+	check("domain: a member that writes none has its group's",
 	      from && from == member.group && !strcmp(items, "dc"));
 	from = bgp_model_inherited(&own, "domain");
 	items_of(from, "domain", items, sizeof(items));
@@ -2446,13 +2443,13 @@ static void domain_cases(void)
 	domain_refused("domain: a neighbor of a view",
 		       DOMAIN_VIEW_TREE("\"neighbor\":[" DOMAIN_OWN "]"),
 		       "/frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']/domain");
-	domain_refused("domain: a peer-group of a view", DOMAIN_VIEW_TREE(DOMAIN_GROUP),
-		       "/frr-bgp:bgp/view[name='v1']/peer-group[name='G']/domain");
+	domain_refused("domain: a group of a view", DOMAIN_VIEW_TREE(DOMAIN_GROUP),
+		       "/frr-bgp:bgp/view[name='v1']/group[name='G']/domain");
 	domain_refused("domain: a neighbor of a tenant",
 		       DOMAIN_TENANT_TREE("\"neighbor\":[" DOMAIN_OWN "]"),
 		       TENANT_PATH "neighbor[address='192.0.2.2']/domain");
-	domain_refused("domain: a peer-group of a tenant", DOMAIN_TENANT_TREE(DOMAIN_GROUP),
-		       TENANT_PATH "peer-group[name='G']/domain");
+	domain_refused("domain: a group of a tenant", DOMAIN_TENANT_TREE(DOMAIN_GROUP),
+		       TENANT_PATH "group[name='G']/domain");
 	domain_refused("domain: an interface neighbor of a tenant",
 		       DOMAIN_TENANT_TREE("\"interface-neighbor\":[{\"interface\":\"eth0\","
 					  "\"remote-as\":\"external\",\"domain\":[\"dc\"]}]"),
@@ -2506,17 +2503,17 @@ static void domain_cases(void)
 																      "\"ipv6-unreachability\":{\"admin-state\":\"disable\",\"allow-own-as\":3},"             \
 																      "\"link-state\":{\"admin-state\":\"enable\"}}"
 /* G and its member 192.0.2.2, both with FAMILY_SESSION_FAMILIES(send), in an instance with head */
-#define FAMILY_SESSION_EVERYWHERE(head, send)                                                                   \
-	BGP(head "\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002," FAMILY_SESSION_FAMILIES(                \
-		send) "}],"                                                                                     \
-		      "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"," FAMILY_SESSION_FAMILIES( \
+#define FAMILY_SESSION_EVERYWHERE(head, send)                                                              \
+	BGP(head "\"group\":[{\"name\":\"G\",\"remote-as\":65002," FAMILY_SESSION_FAMILIES(                \
+		send) "}],"                                                                                \
+		      "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"," FAMILY_SESSION_FAMILIES( \
 			      send) "}]")
 
 /* The member 192.0.2.2 of G (remote-as 65002) in an instance with head, the leaves group and own. */
 #define FAMILY_SESSION_MEMBER(head, group, own)                                                   \
-	BGP(head "\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,\"address-family\":{" group \
+	BGP(head "\"group\":[{\"name\":\"G\",\"remote-as\":65002,\"address-family\":{" group      \
 		 "}}],"                                                                           \
-		 "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","                 \
+		 "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\","                      \
 		 "\"address-family\":{" own "}}]")
 
 #define FAMILY_SESSION_PER_AS(family)                                                             \
@@ -2668,7 +2665,7 @@ static void family_session_walk_cases(void)
 			FAMILY_SESSION_MEMBER("",
 					      "\"ipv4-unreachability\":{\"prefix-limit\":{\"warning-only\":true}}",
 					      ""),
-			"peer-group G: " FAMILY_SESSION_OPTIONS("ipv4-unreachability"));
+			"group G: " FAMILY_SESSION_OPTIONS("ipv4-unreachability"));
 	accepted("family session walk: the member's maximum alone under the group's limit with options",
 		 FAMILY_SESSION_MEMBER("",
 				       "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":10,\"restart-interval\":5,\"warning-threshold\":50}}",
@@ -2712,22 +2709,21 @@ int main(int argc, char **argv)
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     BASE_SCHEMA "/neighbor", NEIGHBOR("192.0.2.2"));
-	schema_cases("schema: every leaf below peer-group is built or refused by its path",
-		     BASE_SCHEMA "/peer-group", BASE "/peer-group[name='G']");
+	schema_cases("schema: every leaf below group is built or refused by its path",
+		     BASE_SCHEMA "/group", BASE "/group[name='G']");
 	schema_cases("schema: every leaf below interface-neighbor is built or refused by its path",
 		     BASE_SCHEMA "/interface-neighbor", INTERFACE("eth0"));
 	schema_cases("schema: every leaf below a view's neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/view/neighbor",
 		     "/frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']");
-	schema_cases("schema: every leaf below a view's peer-group is built or refused by its path",
-		     "/frr-bgp:bgp/view/peer-group",
-		     "/frr-bgp:bgp/view[name='v1']/peer-group[name='G']");
+	schema_cases("schema: every leaf below a view's group is built or refused by its path",
+		     "/frr-bgp:bgp/view/group", "/frr-bgp:bgp/view[name='v1']/group[name='G']");
 	schema_cases("schema: every leaf below a tenant's neighbor is built or refused by its path",
 		     "/frr-services:services/l3vpn/frr-bgp:bgp/neighbor",
 		     TENANT_PATH "neighbor[address='192.0.2.2']");
-	schema_cases("schema: every leaf below a tenant's peer-group is built or refused by its path",
-		     "/frr-services:services/l3vpn/frr-bgp:bgp/peer-group",
-		     TENANT_PATH "peer-group[name='G']");
+	schema_cases("schema: every leaf below a tenant's group is built or refused by its path",
+		     "/frr-services:services/l3vpn/frr-bgp:bgp/group",
+		     TENANT_PATH "group[name='G']");
 	schema_cases("schema: every leaf below a tenant's interface neighbor is built or refused by its path",
 		     "/frr-services:services/l3vpn/frr-bgp:bgp/interface-neighbor",
 		     TENANT_PATH "interface-neighbor[interface='eth0']");

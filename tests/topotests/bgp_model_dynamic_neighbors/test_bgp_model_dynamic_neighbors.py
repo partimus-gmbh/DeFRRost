@@ -91,7 +91,7 @@ GROUPS = [
 
 
 def member_of(r1, address, name):
-    "A check: r1's peer at address is a member of the peer-group name."
+    "A check: r1's peer at address is a member of the group name."
 
     def check():
         got = neighbor(r1, address).get("peerGroup")
@@ -136,7 +136,7 @@ def test_each_kind_of_remote_as_is_accepted(tgen):
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     data = dict(INSTANCE)
-    data["peer-group"] = GROUPS
+    data["group"] = GROUPS
     data.update(ranges(("192.0.2.2/32", "NUM"), ("192.0.2.3/32", "INT")))
     commit(r1, data)
     classic_to(r2, 65002)
@@ -191,7 +191,7 @@ def test_a_setting_that_acts_on_no_session_keeps_it(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = session(r2, R1)
-    commit(r1, {"peer-group": [group("NUM", 65002, description="dynamic")]})
+    commit(r1, {"group": [group("NUM", 65002, description="dynamic")]})
     wait_for(stays_up(r2, R1, before), "r2's session after a description")
 
 
@@ -202,16 +202,12 @@ def test_a_setting_that_resets_resets_once(tgen):
     before = session(r2, R1)
     commit(
         r1,
-        {
-            "peer-group": [
-                group("NUM", 65002, **{"open-extended-optional-parameters": True})
-            ]
-        },
+        {"group": [group("NUM", 65002, **{"open-extended-optional-parameters": True})]},
     )
     wait_for(told(r2, R1, before, CONFIG_CHANGE), "r2 after a resetting setting")
     wait_for(dynamic(r1, R2), "r2 back as a dynamic neighbor")
     before = session(r2, R1)
-    remove(r1, "/peer-group[name='NUM']/open-extended-optional-parameters")
+    remove(r1, "/group[name='NUM']/open-extended-optional-parameters")
     wait_for(told(r2, R1, before, CONFIG_CHANGE), "r2 after the setting went")
 
 
@@ -249,10 +245,10 @@ def test_a_disabled_group_shuts_its_neighbors_down(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = session(r2, R1)
-    commit(r1, {"peer-group": [group("NUM", 65002, **{"admin-state": "disable"})]})
+    commit(r1, {"group": [group("NUM", 65002, **{"admin-state": "disable"})]})
     wait_for(told_down(r2, R1, before, ADMIN_SHUTDOWN), "r2 after the group's shutdown")
     stays_down(r2, R1)
-    remove(r1, "/peer-group[name='NUM']/admin-state")
+    remove(r1, "/group[name='NUM']/admin-state")
     wait_for(dynamic(r1, R2), "r2 back as a dynamic neighbor")
 
 
@@ -301,16 +297,14 @@ def test_md5_by_the_password_of_the_group(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(
-        r1, {"peer-group": [group("NUM", 65002, **{"tcp-md5-password": "dyn-secret"})]}
-    )
+    commit(r1, {"group": [group("NUM", 65002, **{"tcp-md5-password": "dyn-secret"})]})
     wait_for(no_peer(r1, R2), "r2 without the key")
     stays_down(r2, R1)
     classic(r2, "router bgp 65002\n neighbor %s password dyn-secret\n" % R1)
     wait_for(established(r2, R1), "r2 with the key")
     wait_for(dynamic(r1, R2), "r2 as a dynamic neighbor with the key")
     classic(r2, "router bgp 65002\n no neighbor %s password\n" % R1)
-    remove(r1, "/peer-group[name='NUM']/tcp-md5-password")
+    remove(r1, "/group[name='NUM']/tcp-md5-password")
     wait_for(dynamic(r1, R2), "r2 as a dynamic neighbor without the key")
 
 
@@ -318,24 +312,20 @@ def test_md5_by_the_password_of_the_group(tgen):
 REFUSED = [
     (
         {
-            "peer-group": [{"name": "BARE"}],
+            "group": [{"name": "BARE"}],
             "dynamic-neighbors": {
-                "range": [{"prefix": "198.51.100.0/24", "peer-group": "BARE"}]
+                "range": [{"prefix": "198.51.100.0/24", "group": "BARE"}]
             },
         },
-        "peer-group BARE sets no remote-as: a dynamic neighbor takes its remote-as "
-        "from the peer-group of its range",
+        "group BARE sets no remote-as: a dynamic neighbor takes its remote-as "
+        "from the group of its range",
     ),
     (
-        {
-            "dynamic-neighbors": {
-                "range": [{"prefix": "192.0.2.0/24", "peer-group": "EXT"}]
-            }
-        },
-        "the ranges of an instance do not overlap, so that an address has one peer-group",
+        {"dynamic-neighbors": {"range": [{"prefix": "192.0.2.0/24", "group": "EXT"}]}},
+        "the ranges of an instance do not overlap, so that an address has one group",
     ),
     (
-        {"dynamic-neighbors": {"range": [{"prefix": "fe80::/64", "peer-group": "V6"}]}},
+        {"dynamic-neighbors": {"range": [{"prefix": "fe80::/64", "group": "V6"}]}},
         "lies in fe80::/10: a range takes no link-local addresses",
     ),
 ]

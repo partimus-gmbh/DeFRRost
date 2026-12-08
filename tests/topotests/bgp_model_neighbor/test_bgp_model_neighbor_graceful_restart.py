@@ -8,7 +8,7 @@ graceful-restart/mode of a model neighbor, seen at r2 (classic,
 helper by default) as the mode r1 announces in its OPEN ("remoteGrMode":
 Restart, Helper or Disable).
 
-- Every mode to every mode at the neighbor, then at its peer-group: each
+- Every mode to every mode at the neighbor, then at its group: each
   change resets the session once (one NOTIFICATION at r2), but one
   between unset and the mode the instance gives (helper), which keeps the
   session.
@@ -129,8 +129,8 @@ def test_the_session_comes_up_in_the_instances_mode(tgen):
     classic_peer(r2, 65002, PASSIVE)
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": 65002}]
-    tree["neighbor"] = [{"address": R2, "peer-group": "G"}]
+    tree["group"] = [{"name": "G", "remote-as": 65002}]
+    tree["neighbor"] = [{"address": R2, "group": "G"}]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 never reached r1")
     wait_for(remote_mode(r2, "helper"), "r1 does not announce the instance's mode")

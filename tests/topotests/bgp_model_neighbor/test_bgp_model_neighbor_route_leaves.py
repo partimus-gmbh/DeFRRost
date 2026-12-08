@@ -5,7 +5,7 @@
 #
 """
 The plain rows that change the routes r1 sends to r2, each
-through every state at the peer-group G and at its member r2
+through every state at the group G and at its member r2
 (layers_lib.steps()).
 
 r3 (classic, AS 65003) sends r1 203.0.113.0/24 and 198.51.100.0/24, the
@@ -153,9 +153,9 @@ def test_the_routes_come(tgen):
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": 65002}]
+    tree["group"] = [{"name": "G", "remote-as": 65002}]
     tree["neighbor"] = [
-        {"address": R2, "peer-group": "G"},
+        {"address": R2, "group": "G"},
         {"address": R3, "remote-as": 65003},
     ]
     commit(r1, tree)

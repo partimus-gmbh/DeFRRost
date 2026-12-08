@@ -10,7 +10,7 @@ other end (r2 and r3, classic).
 - remote-as auto takes an iBGP OPEN (r3 in r1's AS) and an eBGP OPEN (r2),
   and an unrelated commit afterwards leaves both sessions: the OPEN
   rewrote the peer's AS, and r1 compares the configured mode, not it.
-- A move between two peer-groups of equal values keeps the session (r2's
+- A move between two groups of equal values keeps the session (r2's
   uptime grows), and what reads the group sees the move: the update
   groups of r1 and `clear bgp peer-group H`.
 - One commit with admin-state disable, a shutdown text and a new
@@ -162,16 +162,16 @@ def test_a_move_between_equal_groups_keeps_the_session(tgen):
     commit(
         r1,
         {
-            "peer-group": [dict(equal, name="G"), dict(equal, name="H")],
+            "group": [dict(equal, name="G"), dict(equal, name="H")],
             "neighbor": [
-                {"address": R2, "peer-group": "G"},
-                {"address": R3, "peer-group": "G"},
+                {"address": R2, "group": "G"},
+                {"address": R3, "group": "G"},
             ],
         },
     )
     wait_for(grouped(r1, True), "r2 and r3 are not in one update group in G")
     before2 = session(r2, R1)
-    commit(r1, {"neighbor": [{"address": R2, "peer-group": "H"}]})
+    commit(r1, {"neighbor": [{"address": R2, "group": "H"}]})
     wait_for(stays_up(r2, R1, before2), "the move touched r2's session")
     wait_for(grouped(r1, False), "the update groups did not see the move")
     assert neighbor(r1, R2).get("peerGroup") == "H", neighbor(r1, R2)

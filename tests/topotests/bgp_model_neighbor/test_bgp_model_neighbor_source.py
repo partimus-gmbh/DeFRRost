@@ -57,7 +57,7 @@ BY_INTERFACE = "10.0.0.1"
 INTERFACE = "src0"
 
 NEIGHBOR = "/neighbor[address='%s']" % R2
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 
 
 @pytest.fixture(scope="module")
@@ -119,7 +119,7 @@ def test_the_address_of_the_neighbor_over_the_group_interface(tgen):
         % (BY_ADDRESS, BY_ADDRESS, BY_INTERFACE, BY_INTERFACE, BY_INTERFACE),
     )
     tree = dict(INSTANCE)
-    tree["peer-group"] = [
+    tree["group"] = [
         {
             "name": "G",
             "remote-as": 65002,
@@ -128,7 +128,7 @@ def test_the_address_of_the_neighbor_over_the_group_interface(tgen):
         }
     ]
     tree["neighbor"] = [
-        {"address": R2, "peer-group": "G", "transport": {"source-address": BY_ADDRESS}}
+        {"address": R2, "group": "G", "transport": {"source-address": BY_ADDRESS}}
     ]
     commit(r1, tree)
     wait_for(up_by(r2, BY_ADDRESS, BY_INTERFACE), "r1 did not connect from its address")

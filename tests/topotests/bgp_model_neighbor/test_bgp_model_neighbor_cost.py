@@ -5,7 +5,7 @@
 #
 """
 The cost of a commit with many neighbors with 10, 100 and 1000 neighbors in one
-peer-group, one commit of an unrelated leaf of the instance. The test logs, for
+group, one commit of an unrelated leaf of the instance. The test logs, for
 each size, the time of the whole commit as vtysh sees it (mgmtd's and bgpd's
 validation, the apply and the session release) and the time bgpd logs for
 its apply with the release ("BGP model: the commit applied in N us",
@@ -68,7 +68,7 @@ def add_neighbors(r1, have, want):
             r1,
             {
                 "neighbor": [
-                    {"address": address(index), "peer-group": "G"}
+                    {"address": address(index), "group": "G"}
                     for index in range(first, last)
                 ]
             },
@@ -102,7 +102,7 @@ def test_an_unrelated_commit_by_the_number_of_neighbors(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     tree = dict(INSTANCE)
-    tree["peer-group"] = [
+    tree["group"] = [
         {"name": "G", "remote-as": "external", "transport": {"passive-mode": True}}
     ]
     commit(r1, tree)

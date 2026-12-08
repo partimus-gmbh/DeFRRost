@@ -11,7 +11,7 @@ those of bgp_model_neighbor (neighbor_lib.py).
 
 What a commit does is observed where it shows: at r2 and r3 (their
 sessions, the count of established sessions, the NOTIFICATIONs and their
-Cease subcode) and in what r1's bgpd runs (its summary and peer-group
+Cease subcode) and in what r1's bgpd runs (its summary and group
 shows). A show that fails or lacks its container fails the check.
 """
 
@@ -57,7 +57,7 @@ ADMIN_SHUTDOWN = "Cease/Administrative Shutdown"
 
 
 def group(name, remote_as, **leaves):
-    "A peer-group entry name with remote-as and leaves."
+    "A group entry name with remote-as and leaves."
     entry = {"name": name, "remote-as": remote_as}
     entry.update(leaves)
     return entry
@@ -65,7 +65,7 @@ def group(name, remote_as, **leaves):
 
 def ranges(*pairs, maximum=None):
     "dynamic-neighbors with the ranges of pairs (prefix, group) and maximum."
-    data = {"range": [{"prefix": prefix, "peer-group": name} for prefix, name in pairs]}
+    data = {"range": [{"prefix": prefix, "group": name} for prefix, name in pairs]}
     if maximum is not None:
         data["maximum"] = maximum
     return {"dynamic-neighbors": data}

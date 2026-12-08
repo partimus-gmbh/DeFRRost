@@ -5,7 +5,7 @@
 #
 """
 route-reflector-client (RFC 4456) of a neighbor in IPv4 unicast, through
-every state at the peer-group G and its member r2.
+every state at the group G and its member r2.
 
 r1, r2 and r3 are in AS 65001 (internal sessions). r3 sends r1
 203.0.113.0/24; r1 reflects it to r2 exactly while r2 resolves to a
@@ -74,7 +74,7 @@ def reflected(r2, present):
 
 def tree():
     return tree_of(
-        [{"address": R2, "peer-group": "G"}, {"address": R3, "remote-as": 65001}],
+        [{"address": R2, "group": "G"}, {"address": R3, "remote-as": 65001}],
         [{"name": "G", "remote-as": "internal"}],
     )
 

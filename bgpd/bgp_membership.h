@@ -4,7 +4,7 @@
  */
 
 /*
- * The logical peer-group of a model neighbor. A model neighbor is a peer in
+ * The logical group of a model neighbor. A model neighbor is a peer in
  * no bgpd peer-group (peer->group NULL): its settings are resolved from the
  * tree. What still needs the group is its name: `match peer NAME` and
  * `match src-peer NAME`, the update groups (members of different groups
