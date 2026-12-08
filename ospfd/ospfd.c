@@ -676,7 +676,10 @@ void ospf_terminate(void)
 	/* Cleanup route maps */
 	route_map_finish();
 
-	/* reverse prefix_list_init */
+	/* reverse access_list_init_new() and prefix_list_init() */
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
+	access_list_reset();
 	prefix_list_add_hook(NULL);
 	prefix_list_delete_hook(NULL);
 	prefix_list_reset();
