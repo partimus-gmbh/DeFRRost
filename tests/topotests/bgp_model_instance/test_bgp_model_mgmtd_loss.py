@@ -723,14 +723,12 @@ def test_a_new_bgpd_takes_the_snapshot_before_any_commit(tgen):
         restore(r1)
 
 
-# r1's frr.conf for the single daemon load: a text part with a route-map, and a YANG section
-SPLIT_TEXT = """log timestamp precision 6
+# r1's frr.conf for the single daemon load: a text part with a precision other than
+# the topology's 6, and a YANG section
+SPLIT_TEXT = """log timestamp precision 5
 !
 interface r1-eth0
  ip address 192.0.2.1/24
-exit
-!
-route-map TEXT_PART permit 10
 exit
 !
 """
@@ -755,8 +753,8 @@ def test_a_single_daemon_load_leaves_the_section_to_mgmtd(tgen):
     kept = r1.cmd_raises("cat " + REJECTED)
     why = "sidecar: vtysh -b -d bgpd wrote %r into it" % kept
     assert kept == SENTINEL, why
-    running = r1.vtysh_cmd("show running-config", daemon="bgpd")
-    assert "route-map TEXT_PART permit 10" in running, running
+    shown = r1.vtysh_cmd("show logging", daemon="bgpd")
+    assert "Timestamp precision: 5" in shown.splitlines(), shown
     status, out = vtysh_status(r1, "-b -d mgmtd")
     assert status == 0, "vtysh -b -d mgmtd exited %s\n%s" % (status, out)
     assert mgmtd_trees(r1).get(BASE_KEY) == SPLIT_BGP

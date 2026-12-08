@@ -17,7 +17,13 @@ import json
 
 import pytest
 from lib.md_cli import md_ok
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, vtysh_lines
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    native_edit_ok,
+    vtysh_lines,
+)
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -408,11 +414,11 @@ def test_aliases(tgen):
     assert shown() == []
 
 
-def test_a_route_map_of_the_classic_cli_uses_a_list_of_the_model(tgen):
-    """Route-maps and prefix-lists are still made by the classic commands, also
-    for a bgpd in model mode. A route-map clause names a list of the model.
-    The classic commands commit in bgpd from a candidate of their own: the
-    list mgmtd sent stays (lib/mgmt_be_client.c)."""
+def test_a_route_map_of_the_model_uses_a_list_of_the_model(tgen):
+    """A route-map and a prefix-list of mgmtd reach a bgpd in model mode
+    (mgmtd's native edit: they have no front end of the model yet). A
+    route-map clause names an as-path list of the model. Their text is no
+    command of bgpd in model mode."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -431,31 +437,70 @@ def test_a_route_map_of_the_classic_cli_uses_a_list_of_the_model(tgen):
         },
     )
     assert lines(r1, start) == held
-    status, out = vtysh_lines(
-        r1,
-        [
-            "configure terminal",
-            "ip prefix-list PL1 seq 5 permit 10.0.0.0/8 le 24",
-            "route-map RM1 permit 10",
-            "match as-path APRM",
-            "match ip address prefix-list PL1",
-            "set local-preference 200",
+    for line in (
+        "ip prefix-list PL1 seq 5 permit 10.0.0.0/8 le 24",
+        "route-map RM1 permit 10",
+    ):
+        status, out, err = r1.net.cmd_status(
+            "vtysh -d bgpd -c 'configure terminal' -c '%s'" % line, warn=False
+        )
+        out += err
+        assert status != 0 and "Unknown command" in out, "%s: %s" % (line, out)
+    rm1 = {
+        "name": "RM1",
+        "entry": [
+            {
+                "sequence": 10,
+                "action": "permit",
+                "match-condition": [
+                    {
+                        "condition": "frr-bgp-route-map:as-path-list",
+                        "rmap-match-condition": {"frr-bgp-route-map:list-name": "APRM"},
+                    },
+                    {
+                        "condition": "frr-route-map:ipv4-prefix-list",
+                        "rmap-match-condition": {"list-name": "PL1"},
+                    },
+                ],
+                "set-action": [
+                    {
+                        "action": "frr-bgp-route-map:set-local-preference",
+                        "rmap-set-action": {"frr-bgp-route-map:local-pref": "200"},
+                    }
+                ],
+            }
         ],
+    }
+    pl1 = {
+        "type": "ipv4",
+        "name": "PL1",
+        "entry": [
+            {
+                "sequence": 5,
+                "action": "permit",
+                "ipv4-prefix": "10.0.0.0/8",
+                "ipv4-prefix-length-lesser-or-equal": 24,
+            }
+        ],
+    }
+    native_edit_ok(
+        r1,
+        "merge",
+        "/",
+        {
+            "frr-route-map:lib": {"route-map": [rm1]},
+            "frr-filter:lib": {"prefix-list": [pl1]},
+        },
     )
-    assert status == 0 and "Unknown command" not in out, out
-    shown = r1.vtysh_cmd("show route-map RM1")
+    shown = r1.vtysh_cmd("show route-map RM1", daemon="bgpd")
     for text in ("as-path APRM", "ip address prefix-list PL1", "local-preference 200"):
         assert text in shown, shown
-    assert "10.0.0.0/8 le 24" in r1.vtysh_cmd("show ip prefix-list PL1")
-    running = r1.vtysh_cmd("show running-config")
-    assert (
-        "route-map RM1 permit 10" in running and "match as-path APRM" in running
-    ), running
+    assert "10.0.0.0/8 le 24" in r1.vtysh_cmd("show ip prefix-list PL1", daemon="bgpd")
     assert lines(r1, start) == held
-    status, out = vtysh_lines(
-        r1, ["configure terminal", "no route-map RM1", "no ip prefix-list PL1"]
-    )
-    assert status == 0, out
+    native_edit_ok(r1, "remove", "/frr-route-map:lib/route-map[name='RM1']")
+    native_edit_ok(r1, "remove", "/frr-filter:lib/prefix-list[type='ipv4'][name='PL1']")
+    shown = r1.vtysh_cmd("show route-map RM1", daemon="bgpd")
+    assert "'route-map RM1' not found" in shown, shown
     assert lines(r1, start) == held
     edit_ok(r1, "delete", POLICY + "/as-path-list[name='APRM']")
     assert lines(r1, start) == []

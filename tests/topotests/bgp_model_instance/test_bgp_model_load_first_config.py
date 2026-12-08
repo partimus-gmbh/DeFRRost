@@ -10,10 +10,8 @@ configuration from mgmtd yet.
 A model-mode bgpd asks mgmtd for its full configuration first
 (mgmt_be_client_cbs.config_first). While mgmtd holds it back (a lock on
 running holds up the init of a backend) bgpd has no transaction open, and a
-line of a load would run at once: a `match alias` of an alias that only
-the first configuration brings would be refused, and the route-map entry
-would stay without its match, an entry that matches every route. A line of
-a vtysh session waits until the first configuration is applied (lib/vty.c,
+line of a load would run at once, before what the first configuration
+brings. A line of a vtysh session waits until the first configuration is applied (lib/vty.c,
 vtysh_nb_wait()), at most 60 seconds; without mgmtd it gives up once per
 session and says why.
 """
@@ -47,22 +45,16 @@ GAVE_UP = "the first configuration from mgmtd was not applied within"
 NO_MGMTD = "no connection to mgmtd"
 
 # the text part of frr.conf that the loads of this module read
-TEXT = """log timestamp precision 6
+# (bgpd in model mode has no route-map or list commands: mgmtd owns them)
+TEXT = """log timestamp precision 4
 !
 interface r1-eth0
  ip address 192.0.2.1/24
 exit
 !
-ip prefix-list FIRST seq 5 permit 192.0.2.0/24
-!
-route-map IMPORT permit 10
- match alias CUST
-exit
-!
 """
-ROUTE_MAP = "route-map IMPORT permit 10"
-MATCH = "match alias CUST"
-PREFIX_LIST = "ip prefix-list FIRST seq 5 permit 192.0.2.0/24"
+# the precision of TEXT, frr.conf of the topology has 6
+PRECISION = 4
 
 
 @pytest.fixture(scope="module")
@@ -109,21 +101,16 @@ def wait_state(router, lines):
     return "bgpd does not show %s: %s" % (missing, got) if missing else None
 
 
-def bgpd_running(router):
-    return router.vtysh_cmd("show running-config", daemon="bgpd")
-
-
-def entry_lines(running, head):
-    "The lines of the block that starts with head in running, without head."
-    lines = [line.strip() for line in running.splitlines()]
-    if head not in lines:
-        return None
-    block = []
-    for line in lines[lines.index(head) + 1 :]:
-        if line in ("exit", "!"):
-            break
-        block.append(line)
-    return block
+def bgpd_precision(router):
+    "The timestamp precision bgpd logs with (lib/log_vty.c, show logging)."
+    out = router.vtysh_cmd("show logging", daemon="bgpd")
+    found = [
+        line.split(":", 1)[1].strip()
+        for line in out.splitlines()
+        if line.startswith("Timestamp precision:")
+    ]
+    assert len(found) == 1, out
+    return int(found[0])
 
 
 def seed(router):
@@ -268,8 +255,7 @@ def service_load(router, path):
 def test_a_service_load_waits_for_the_first_configuration(tgen):
     """bgpd restarts alone while a file lock on mgmtd's running holds up
     its first configuration, and the service load of frr.conf runs: the
-    load waits for the first configuration, and the route-map entry keeps
-    its match of the alias that only the first configuration brings."""
+    load waits for the first configuration and then runs its lines."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -289,16 +275,13 @@ def test_a_service_load_waits_for_the_first_configuration(tgen):
         with open(path) as text:
             out = text.read()
         assert wait_local_as(r1, 65001) is None
-        running = bgpd_running(r1)
-        entry = entry_lines(running, ROUTE_MAP)
-        why = "match: bgpd runs %r with %s, %r was due\n%s\nload:\n%s" % (
-            ROUTE_MAP,
-            entry,
-            MATCH,
-            running,
+        precision = bgpd_precision(r1)
+        why = "precision: bgpd logs with %s, %s was due\nload:\n%s" % (
+            precision,
+            PRECISION,
             out,
         )
-        assert entry is not None and MATCH in entry, why
+        assert precision == PRECISION, why
         bad = rejections(out)
         why = "loader output: the load reported %s\n%s" % (bad, out)
         assert not bad, why
@@ -336,8 +319,11 @@ def test_a_load_without_mgmtd_gives_up_once_and_says_why(tgen):
             gave_up = records(r1, "bgpd", offset, (GAVE_UP, NO_MGMTD))
             why = "record: %d records of a wait given up" % len(gave_up)
             assert len(gave_up) == 1, why
-            running = bgpd_running(r1)
-            why = "bgpd does not run %r\n%s" % (PREFIX_LIST, running)
-            assert PREFIX_LIST in running, why
+            precision = bgpd_precision(r1)
+            why = "bgpd logs with precision %s, the file has %s" % (
+                precision,
+                PRECISION,
+            )
+            assert precision == PRECISION, why
     finally:
         restore(r1)
