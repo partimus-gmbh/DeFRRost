@@ -2292,6 +2292,7 @@ static struct zebra_evpn_bd_decl *zsvc_bd_decls(const struct lyd_node *services)
 				bd->flood_disable = zsvc_resolve_flooding(dom) ==
 						    ZSVC_FLOOD_DISABLE;
 				bd->subnet = zsvc_resolve_advertise_subnet(dom);
+				strlcpy(bd->vrf, zsvc_l3vpn_vrf(l3vpn, NULL), sizeof(bd->vrf));
 			}
 		}
 	}

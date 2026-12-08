@@ -6736,13 +6736,12 @@ static void zebra_evpn_model_change(bool was_on, bool replay)
 static void zevpn_model_settings_one(struct hash_bucket *bucket, void *arg)
 {
 	struct zebra_evpn *zevpn = bucket->data;
-	bool subnet = zevpn->advertise_subnet;
 	bool head_end = zebra_evpn_flooding_head_end(zevpn);
 	bool global_changed = *(bool *)((void **)arg)[2];
 
 	zebra_evpn_model_vni_settings(zevpn);
-	if (subnet != !!zevpn->advertise_subnet)
-		zebra_evpn_subnets_sync(zevpn);
+	/* the setting or the l3vpn's VRF may have changed, a sync sends only changes */
+	zebra_evpn_subnets_sync(zevpn);
 	if (global_changed || head_end != zebra_evpn_flooding_head_end(zevpn))
 		zebra_evpn_handle_flooding_remote_vteps(bucket, arg);
 }
@@ -6757,6 +6756,18 @@ void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
 	zevpn->flood_ctrl = bd && bd->flood_disable ? VXLAN_FLOOD_DISABLED
 						    : VXLAN_FLOOD_INHERIT_GLOBAL;
 	zevpn->advertise_subnet = bd && bd->subnet;
+}
+
+bool zebra_evpn_subnets_vrf_ok(const struct zebra_evpn *zevpn)
+{
+	const struct zebra_evpn_bd_decl *bd;
+	struct vrf *vrf;
+
+	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
+		return true;
+	bd = zevpn_bd_decl(zevpn->vni);
+	vrf = vrf_lookup_by_id(zevpn->vrf_id);
+	return bd && vrf && strmatch(vrf->name, bd->vrf);
 }
 
 /*
@@ -6877,7 +6888,8 @@ static bool zevpn_decl_same(const struct zebra_evpn_decl *decl)
 		a = &decl->bds[i];
 		b = &zevpn_declared_bds[i];
 		if (a->vni != b->vni || strcmp(a->owner, b->owner) ||
-		    a->flood_disable != b->flood_disable || a->subnet != b->subnet)
+		    a->flood_disable != b->flood_disable || a->subnet != b->subnet ||
+		    strcmp(a->vrf, b->vrf))
 			return false;
 	}
 	/* in the tree's order, which a commit that changes none keeps */
