@@ -1992,6 +1992,119 @@ def test_section_without_mgmtd(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
+def test_write_memory_without_mgmtd(tgen):
+    """mgmtd does not run: write memory fails with a message and leaves
+    frr.conf as it was, the section included, and its backup too."""
+    r1 = tgen.gears["r1"]
+    assert "[OK]" in r1.vtysh_cmd("write memory")
+    before = r1.cmd_raises("cat " + CONF)
+    assert split(before)[1] == EXPECTED, before
+    backup = r1.cmd("cat %s.sav" % CONF)
+    mgmtd = r1.claim_locked_pidfile("/var/run/frr/mgmtd.pid")
+    assert mgmtd is not None, "mgmtd does not run"
+    try:
+        assert mgmtd.signal("TERM"), "mgmtd ended before it was stopped"
+        _, running = topotest.run_and_expect(mgmtd.running, False, count=30, wait=1)
+        assert not running, "mgmtd still runs"
+        out = r1.vtysh_cmd("write memory")
+        assert "[OK]" not in out, out
+        assert "mgmtd did not give its configuration whole" in out, out
+        assert r1.cmd_raises("cat " + CONF) == before
+        assert r1.cmd("cat %s.sav" % CONF) == backup
+    finally:
+        mgmtd.close()
+        # the start loads the file as it was before the save, either way
+        write_daemon_file(r1, CONF, before)
+        restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+# A mgmtd that answers vtysh's collection of the configuration with a text
+# part and the start of a YANG section. Mode "cut" ends the connection in
+# the middle of the section, mode "whole" sends all of it and the result.
+FAKE_WRITER = r"""
+import os, socket, sys
+
+path, mode = sys.argv[1:3]
+if os.path.exists(path):
+    os.unlink(path)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(5)
+head = b"hostname fake\n!\nyang-config json\n{\n"
+tail = b'  "frr-services:services": {\n    "l3vpn": [{"name": "F", "vrf": "f"}]\n  }\n}\n'
+while True:
+    conn, _ = srv.accept()
+    buf = b""
+    while True:
+        data = conn.recv(65536)
+        if not data:
+            break
+        buf += data
+        while b"\0" in buf:
+            line, buf = buf.split(b"\0", 1)
+            if line != b"do write terminal":
+                conn.sendall(b"\0\0\0\0")
+            elif mode == "cut":
+                conn.sendall(head)
+                conn.close()
+                break
+            else:
+                conn.sendall(head + tail + b"\0\0\0\0")
+        if conn.fileno() < 0:
+            break
+"""
+
+
+def test_write_without_the_whole_section(tgen):
+    """mgmtd's connection ends in the middle of its YANG section while vtysh
+    -w collects the configuration: vtysh fails and leaves the file as it
+    was. The same mgmtd sending all of it gets the file replaced."""
+    r1 = tgen.gears["r1"]
+    sockdir = "/tmp/fakewrite"
+    confdir = "/tmp/fakewrite-conf"
+    conf = confdir + "/frr.conf"
+    old = "! the file before the save\n"
+    script = topotest.get_file(FAKE_WRITER)
+    fake = None
+    try:
+        for mode in ("cut", "whole"):
+            r1.cmd(
+                "rm -rf %s %s; mkdir -p %s %s" % (sockdir, confdir, sockdir, confdir)
+            )
+            write_daemon_file(r1, conf, old)
+            fake = start_held(r1, script, "%s/mgmtd.vty %s" % (sockdir, mode))
+            wait = (
+                "for i in $(seq 50); do [ -S %s/mgmtd.vty ] && break; sleep 0.1; done"
+            )
+            r1.cmd(wait % sockdir)
+            status, out, err = r1.net.cmd_status(
+                "timeout 60 vtysh --vty_socket %s --config_dir %s -w"
+                % (sockdir, confdir),
+                warn=False,
+            )
+            stop_held(r1, fake)
+            fake = None
+            saved = r1.cmd("cat " + conf)
+            if mode == "cut":
+                assert status != 0, (out + err, saved)
+                assert "[OK]" not in out + err, out + err
+                assert "mgmtd did not give its configuration whole" in out + err
+                assert saved == old, (saved, out + err)
+            else:
+                assert status == 0, (out + err, saved)
+                assert "[OK]" in out, out + err
+                text, section = split(saved)
+                assert "hostname fake" in text.splitlines(), saved
+                assert section == {
+                    MODULE: {"l3vpn": [{"name": "F", "vrf": "f"}]}
+                }, saved
+    finally:
+        stop_held(r1, fake)
+        os.unlink(script)
+        r1.cmd("rm -rf %s %s" % (sockdir, confdir))
+
+
 def test_startup_without_section(tgen):
     """Startup (vtysh -b) starts from no configuration: a frr.conf without a
     section starts without frr-services, whatever was configured before."""
