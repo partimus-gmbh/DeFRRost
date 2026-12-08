@@ -20,7 +20,7 @@ prefix-list AP permits. r2 observes.
 import os
 
 import pytest
-from lib.mgmt_edit import config, config_loads_ok
+from lib.mgmt_edit import config_loads_ok, native_edit_ok
 from lib.topogen import Topogen, TopoRouter
 from munet.testing.util import retry
 
@@ -30,10 +30,45 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 A, B, C = "2001:db8:1::/64", "2001:db8:2::/64", "2001:db8:3::/64"
 L30, L31 = "2001:db8:30::1/128", "2001:db8:31::1/128"
-RS_TEXT = """route-map RS permit 10
- match ipv6 address prefix-list PL
- set metric-type type-1
-"""
+RS_XPATH = "/frr-route-map:lib/route-map[name='RS']"
+RS = {
+    "name": "RS",
+    "entry": [
+        {
+            "sequence": 10,
+            "action": "permit",
+            "match-condition": [
+                {
+                    "condition": "frr-route-map:ipv6-prefix-list",
+                    "rmap-match-condition": {"list-name": "PL"},
+                }
+            ],
+            "set-action": [
+                {
+                    "action": "frr-ospf-route-map:metric-type",
+                    "rmap-set-action": {"frr-ospf-route-map:metric-type": "type-1"},
+                }
+            ],
+        }
+    ],
+}
+
+
+def xpath(kind, name):
+    "The xpath of the IPv6 list kind (prefix-list, access-list) name."
+    return "/frr-filter:lib/%s[type='ipv6'][name='%s']" % (kind, name)
+
+
+def ipv6_list(name, *entries):
+    "An IPv6 list name with entries, (sequence, prefix) each, as model data."
+    return {
+        "type": "ipv6",
+        "name": name,
+        "entry": [
+            {"sequence": seq, "action": "permit", "ipv6-prefix": prefix}
+            for seq, prefix in entries
+        ],
+    }
 
 
 @pytest.fixture(scope="module")
@@ -113,21 +148,22 @@ def test_converged(tgen):
 def test_list_edit_changes_routes(tgen):
     "An entry added to PL and to EX through mgmtd: r2 gets B and lo 31."
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(
+    native_edit_ok(
         r1,
-        "configure terminal\n"
-        "ipv6 prefix-list PL seq 15 permit 2001:db8:2::/64\n"
-        "ipv6 access-list EX seq 10 permit 2001:db8:31::1/128\n",
+        "merge",
+        "/",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [ipv6_list("PL", (15, B))],
+                "access-list": [ipv6_list("EX", (10, L31))],
+            }
+        },
     )
     assert (
         wait_routes(r2, {A: "E1", B: "E1", C: "E1", L30: "IE", L31: "IE"}, []) is None
     )
-    config(
-        r1,
-        "configure terminal\n"
-        "no ipv6 prefix-list PL seq 15 permit 2001:db8:2::/64\n"
-        "no ipv6 access-list EX seq 10 permit 2001:db8:31::1/128\n",
-    )
+    native_edit_ok(r1, "remove", xpath("prefix-list", "PL") + "/entry[sequence='15']")
+    native_edit_ok(r1, "remove", xpath("access-list", "EX") + "/entry[sequence='10']")
     assert wait_routes(r2, {A: "E1", C: "E1", L30: "IE"}, [B, L31]) is None
 
 
@@ -135,14 +171,18 @@ def test_bound_objects_removed_deny(tgen):
     """RS and EX removed while bound: r2 gets no external and no prefix of
     area 1. Both back: r2 gets the same routes again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(r1, "configure terminal\nno route-map RS\nno ipv6 access-list EX\n")
+    native_edit_ok(r1, "remove", RS_XPATH)
+    native_edit_ok(r1, "remove", xpath("access-list", "EX"))
     assert wait_ospf6d_map(r1, "RS", False) is None
     assert wait_routes(r2, {}, [A, B, C, L30, L31]) is None
-    config(
+    native_edit_ok(
         r1,
-        "configure terminal\n"
-        + RS_TEXT
-        + "ipv6 access-list EX seq 5 permit 2001:db8:30::1/128\n",
+        "merge",
+        "/",
+        {
+            "frr-filter:lib": {"access-list": [ipv6_list("EX", (5, L30))]},
+            "frr-route-map:lib": {"route-map": [RS]},
+        },
     )
     assert wait_routes(r2, {A: "E1", C: "E1", L30: "IE"}, [B, L31]) is None
 
@@ -151,14 +191,13 @@ def test_advertise_list_edit(tgen):
     """An entry of r3's AP removed through r3's mgmtd: r3 no longer
     advertises lo 31. Back: r1 gets it again."""
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
-    config(
-        r3,
-        "configure terminal\nno ipv6 prefix-list AP seq 10 permit 2001:db8:31::1/128\n",
-    )
+    native_edit_ok(r3, "remove", xpath("prefix-list", "AP") + "/entry[sequence='10']")
     assert wait_routes(r1, {L30: "IA"}, [L31]) is None
-    config(
+    native_edit_ok(
         r3,
-        "configure terminal\nipv6 prefix-list AP seq 10 permit 2001:db8:31::1/128\n",
+        "merge",
+        "/",
+        {"frr-filter:lib": {"prefix-list": [ipv6_list("AP", (10, L31))]}},
     )
     assert wait_routes(r1, {L30: "IA", L31: "IA"}, []) is None
 
