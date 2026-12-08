@@ -5926,8 +5926,13 @@ bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
 	if (!CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX))
 		return false;
 
-	/* an inbound replay runs: the check waits for its end (bgp_maximum_prefix_defer()) */
-	if (!always && CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED))
+	/*
+	 * An inbound replay runs: every check waits for its end, also one a
+	 * later commit asks for (always), as the old routes are still counted.
+	 * The end of the replay checks with the limit then in force
+	 * (bgp_maximum_prefix_defer_end()).
+	 */
+	if (CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED))
 		return false;
 
 	/* the count, with the rejected routes walked only where a check runs */
