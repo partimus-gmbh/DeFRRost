@@ -496,3 +496,15 @@ def test_import_of_a_vrf_without_an_instance_is_refused():
         "router bgp 1 vrf a\n address-family ipv4 unicast\n  import vrf b\n"
     )
     assert lines[0][0] == 3 and "without a BGP instance" in lines[0][2]
+
+
+def test_a_capability_default_after_a_peer_is_refused():
+    assert bgp(
+        "router bgp 1\n bgp default link-local-capability\n neighbor 10.0.0.2 remote-as 2\n"
+    )["neighbor-defaults"] == {"capability": {"link-local-next-hop": True}}
+    assert (
+        "only to later peers"
+        in refusals(
+            "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n bgp default link-local-capability\n"
+        )[0][2]
+    )

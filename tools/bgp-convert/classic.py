@@ -1218,6 +1218,7 @@ class Reader:
             value = no if neg else yes
             if value is None:
                 raise Refused("no form of %s" % text)
+            self._at_creation(leaf)
             put(self.inst.leaves, leaf, value)
             return
         m = re.fullmatch(r"bgp default (\S+)", text)
@@ -1250,9 +1251,22 @@ class Reader:
             m = re.fullmatch(pattern, text)
             if m:
                 for leaf, value in func(m):
+                    self._at_creation(leaf)
                     put(self.inst.leaves, leaf, value)
                 return
         self._instance_af(words, text)
+
+    def _at_creation(self, leaf):
+        """Classic gives the capability defaults to a peer when it is made
+        (peer_create()), the model to every peer: equal only while no peer
+        is made before the line."""
+        if leaf.startswith("neighbor-defaults/capability/") and (
+            self.inst.peers or self.inst.groups
+        ):
+            raise Refused(
+                "a capability default after peers are made (classic gives it "
+                "only to later peers)"
+            )
 
     def _family(self, words):
         words = list(words)
