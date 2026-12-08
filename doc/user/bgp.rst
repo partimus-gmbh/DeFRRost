@@ -41,6 +41,13 @@ be specified (:ref:`common-invocation-options`).
 
    Note that this option implies the --no_kernel option, and no learned routes will be installed into the linux kernel.
 
+   An address that cannot be bound while bgpd applies its first
+   configuration ends bgpd, as upstream FRR does. An address that cannot be
+   bound later, when an instance asks for a listener, is logged and does not
+   end bgpd: the instance listens on the other addresses, and the address is
+   bound when it appears on an interface of the VRF or at the next demand of
+   an instance.
+
 .. code-block:: shell
 
    # /usr/lib/frr/bgpd -d -f /some-folder/bgpd.conf -l 100.0.1.2 -l fd00::2:2

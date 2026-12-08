@@ -3070,6 +3070,13 @@ extern int bgp_delete(struct bgp *bgp);
 
 extern int bgp_handle_socket(struct bgp *bgp, struct vrf *vrf,
 			     vrf_id_t old_vrf_id, bool create);
+/*
+ * The address p appeared in the VRF vrf_id: where it is a -l address of a
+ * listener that is wanted (the one of the default VRF while an instance
+ * needs it, the one of a VRF instance that listens) and has no socket on
+ * it, the socket is made.
+ */
+extern void bgp_listen_address_add(vrf_id_t vrf_id, const struct prefix *p);
 
 extern void bgp_router_id_zebra_bump(vrf_id_t vrf_id, const struct prefix *prefix);
 extern void bgp_router_id_zebra_pending_apply(struct bgp *bgp);
