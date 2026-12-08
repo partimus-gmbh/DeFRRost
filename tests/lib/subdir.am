@@ -407,16 +407,6 @@ tests_lib_test_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_routemap_clauses_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_routemap_clauses_SOURCES = tests/lib/test_routemap_clauses.c
-# the modules that augment frr-route-map with clauses, as their daemons embed them
-nodist_tests_lib_test_routemap_clauses_SOURCES = \
-	yang/frr-bgp-types.yang.c \
-	yang/frr-bgp-filter.yang.c \
-	yang/frr-bgp-route-map.yang.c \
-	yang/frr-ospf-route-map.yang.c \
-	yang/frr-ospf6-route-map.yang.c \
-	yang/frr-pim-route-map.yang.c \
-	yang/frr-zebra-route-map.yang.c \
-	# end
 EXTRA_DIST += tests/lib/test_routemap_clauses.py
 
 check_PROGRAMS += tests/lib/test_routemap_runtime
@@ -431,11 +421,6 @@ tests_lib_test_policy_hold_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_policy_hold_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_hold_SOURCES = tests/lib/test_policy_hold.c
-nodist_tests_lib_test_policy_hold_SOURCES = \
-	yang/frr-ospf-route-map.yang.c \
-	yang/frr-ospf6-route-map.yang.c \
-	yang/frr-zebra-route-map.yang.c \
-	# end
 EXTRA_DIST += tests/lib/test_policy_hold.py
 
 check_PROGRAMS += tests/lib/test_policy_hold_no_engine

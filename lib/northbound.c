@@ -1396,6 +1396,30 @@ bool nb_is_operation_allowed(struct nb_node *nb_node, enum nb_operation oper)
 	return true;
 }
 
+/*
+ * The policy roots: mgmtd sends a backend the whole subtree of a root it
+ * subscribes to, and a process that loads a root loads every module that
+ * augments it (nb_init()).
+ */
+static const char *const nb_policy_roots[] = {
+	"/frr-filter:lib",
+	"/frr-route-map:lib",
+};
+
+/* Whether xpath is a policy root or below one. */
+static bool nb_xpath_in_policy_root(const char *xpath)
+{
+	size_t len;
+
+	for (size_t i = 0; i < array_size(nb_policy_roots); i++) {
+		len = strlen(nb_policy_roots[i]);
+		if (!strncmp(xpath, nb_policy_roots[i], len) &&
+		    (xpath[len] == '\0' || xpath[len] == '/'))
+			return true;
+	}
+	return false;
+}
+
 enum nb_change_result nb_candidate_edit_config_change(struct nb_config *candidate_config,
 						      enum nb_operation operation, const char *xpath,
 						      const char *value, bool in_backend)
@@ -1406,7 +1430,11 @@ enum nb_change_result nb_candidate_edit_config_change(struct nb_config *candidat
 	/* Find the northbound node associated to the data path. */
 	nb_node = nb_node_find(xpath);
 	if (!nb_node) {
-		if (in_backend) {
+		/*
+		 * A backend gets the nodes of other daemons below the roots it
+		 * subscribes to, but every node of a policy root is loaded.
+		 */
+		if (in_backend && !nb_xpath_in_policy_root(xpath)) {
 			DEBUGD(&nb_dbg_cbs_config, "%s: ignoring non-handled path: %s", __func__,
 			       xpath);
 			return NB_CHANGE_OK;
@@ -3496,10 +3524,60 @@ int nb_assure_module(const char *module_name)
 	return NB_ERR_NOT_FOUND;
 }
 
+/*
+ * The modules that augment a policy root with what other daemons apply:
+ * the clauses of a route-map, the BGP lists. A process that loads a root
+ * loads every augment of it, the ones it does not implement without
+ * callbacks: the nodes are held, and an entry with a clause the process
+ * does not apply never matches (lib/routemap_northbound.c).
+ */
+#define NB_AUGMENT_HELD(var, module)                                                              \
+	static const struct frr_yang_module_info var = {                                          \
+		.name = module,                                                                   \
+		.ignore_cfg_cbs = true,                                                           \
+		.nodes = { { .xpath = NULL } },                                                   \
+	}
+
+NB_AUGMENT_HELD(nb_bgp_filter_held, "frr-bgp-filter");
+NB_AUGMENT_HELD(nb_bgp_route_map_held, "frr-bgp-route-map");
+NB_AUGMENT_HELD(nb_ospf_route_map_held, "frr-ospf-route-map");
+NB_AUGMENT_HELD(nb_ospf6_route_map_held, "frr-ospf6-route-map");
+NB_AUGMENT_HELD(nb_pim_route_map_held, "frr-pim-route-map");
+NB_AUGMENT_HELD(nb_zebra_route_map_held, "frr-zebra-route-map");
+
+static const struct nb_policy_augment {
+	const char *root;
+	const struct frr_yang_module_info *held;
+} nb_policy_augments[] = {
+	{ "frr-filter", &nb_bgp_filter_held },
+	{ "frr-route-map", &nb_bgp_route_map_held },
+	{ "frr-route-map", &nb_ospf_route_map_held },
+	{ "frr-route-map", &nb_ospf6_route_map_held },
+	{ "frr-route-map", &nb_pim_route_map_held },
+	{ "frr-route-map", &nb_zebra_route_map_held },
+};
+
+/* Load the augments of every policy root loaded that are not loaded yet. */
+static size_t nb_load_policy_augments(struct yang_module *loaded[])
+{
+	const struct nb_policy_augment *aug;
+	size_t n = 0;
+
+	for (size_t i = 0; i < array_size(nb_policy_augments); i++) {
+		aug = &nb_policy_augments[i];
+		if (!yang_module_find(aug->root) || yang_module_find(aug->held->name))
+			continue;
+		loaded[n] = yang_module_load(aug->held->name, NULL);
+		loaded[n]->frr_info = aug->held;
+		n++;
+	}
+	return n;
+}
+
 void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
 	     size_t nmodules, bool load_library)
 {
-	struct yang_module *loaded[nmodules + 2];
+	struct yang_module *loaded[nmodules + 2 + array_size(nb_policy_augments)];
 
 	/*
 	 * Currently using this explicit compile feature in libyang2 leads to
@@ -3523,6 +3601,7 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 		loaded[i] = yang_module_load(modules[i]->name, modules[i]->features);
 		loaded[i]->frr_info = modules[i];
 	}
+	nmodules += nb_load_policy_augments(&loaded[nmodules]);
 
 	/* Load the host module if it is not already. */
 	if (!yang_module_find("frr-host")) {

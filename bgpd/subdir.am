@@ -250,12 +250,9 @@ clippy_scan += \
 	# end
 
 nodist_bgpd_bgpd_SOURCES = \
-	yang/frr-bgp-types.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-bmp.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/frr-services.yang.c \
-	yang/frr-bgp-filter.yang.c \
-	yang/frr-bgp-route-map.yang.c \
 	# end

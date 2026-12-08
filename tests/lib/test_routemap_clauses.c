@@ -239,8 +239,8 @@ enum backend_edit {
 };
 
 /*
- * What a backend whose schema has frr-route-map but maybe not the
- * module of condition does with the edit that creates an entry keyed by
+ * What a backend whose schema has frr-route-map, and so every module
+ * that augments it (nb_init()), does with the edit that creates an entry keyed by
  * it, as lib/mgmt_be_client.c makes it (in_backend true).
  */
 static enum backend_edit edit_in_backend(const char *condition)
@@ -270,10 +270,12 @@ static enum backend_edit edit_in_backend(const char *condition)
 
 static void identity_key_cases(void)
 {
-	check("identity keys: a backend without frr-bgp-route-map drops an entry keyed by its identity, without an error",
-	      edit_in_backend("frr-bgp-route-map:match-community") == BACKEND_DROPS);
+	check("identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by its identity",
+	      edit_in_backend("frr-bgp-route-map:match-community") == BACKEND_TAKES);
 	check("identity keys: the same backend takes an entry keyed by an identity of frr-route-map",
 	      edit_in_backend("frr-route-map:match-tag") == BACKEND_TAKES);
+	check("identity keys: the same backend refuses an entry keyed by an identity no module has",
+	      edit_in_backend("frr-no-such-route-map:match-x") == BACKEND_REFUSES);
 }
 
 /* The schema of every clause module and of the leafref module, outside the daemon's context. */

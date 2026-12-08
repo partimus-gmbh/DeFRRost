@@ -28,9 +28,10 @@ class TestRoutemapClauses(frrtest.TestMultiOut):
 
 
 CASES = [
-    "identity keys: a backend without frr-bgp-route-map drops an entry keyed by its identity, "
-    "without an error",
+    "identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by "
+    "its identity",
     "identity keys: the same backend takes an entry keyed by an identity of frr-route-map",
+    "identity keys: the same backend refuses an entry keyed by an identity no module has",
     "schema: every match and set identity of the six modules has exactly one row of its kind",
     "schema: every row is a match or set identity of its module",
     "operands: the operands of every row are the leaves of its case",
