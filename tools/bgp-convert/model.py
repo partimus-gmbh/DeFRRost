@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+Writing the classic state of classic.py as the fork's model data (the JSON
+of a YANG section, RFC 7951).
+
+Values are written where classic configuration set them. The one place
+where the model's inheritance and the classic order of lines differ, the
+families a peer is in, is written as the smallest set of admin-state
+leaves under which the model's inheritance (neighbor, its peer-group,
+neighbor-defaults, the leaf's default) gives each peer the families the
+classic lines left it in.
+"""
+
+import json
+
+# The families a neighbor is in when no layer says (YANG defaults of
+# neighbor-defaults/address-family/*/admin-state).
+MODEL_DEFAULT_ACTIVE = {"ipv4-unicast"}
+
+# Order of the families in the output, as in the YANG.
+FAMILY_ORDER = [
+    "ipv4-unicast",
+    "ipv4-multicast",
+    "ipv4-labeled-unicast",
+    "ipv6-unicast",
+    "ipv6-multicast",
+    "ipv6-labeled-unicast",
+    "ipv4-vpn",
+    "ipv6-vpn",
+    "ipv4-flowspec",
+    "ipv6-flowspec",
+    "l2vpn-evpn",
+]
+
+
+def place_instance(doc, kind, name, tree):
+    """Put an instance's subtree into the document. The only place that
+    knows where an instance lives in the model: the base instance is
+    frr-bgp:bgp, a view is an entry of its view list, the instance of a
+    VRF is the bgp of the l3vpn of that name."""
+    if kind == "base":
+        base = doc.setdefault("frr-bgp:bgp", {})
+        merged = dict(tree)
+        merged.update(base)
+        base.clear()
+        base.update(merged)
+    elif kind == "view":
+        views = doc.setdefault("frr-bgp:bgp", {}).setdefault("view", [])
+        entry = {"name": name}
+        entry.update(tree)
+        views.append(entry)
+    elif kind == "vrf":
+        l3vpns = doc.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
+        l3vpns.append({"name": name, "frr-bgp:bgp": tree})
+    else:
+        raise ValueError("instance kind %s" % kind)
+
+
+def place_all_instances(doc, tree):
+    """Settings for all instances (all-instances of the base container)."""
+    if tree:
+        doc.setdefault("frr-bgp:bgp", {})["all-instances"] = tree
+
+
+def _ordered_families(families):
+    return [f for f in FAMILY_ORDER if f in families]
+
+
+def _activation(inst):
+    """admin-state leaves per peer and per neighbor-defaults: dicts of
+    family to "enable" or "disable"."""
+    families = set(inst.default_af) | MODEL_DEFAULT_ACTIVE
+    for peer in list(inst.groups.values()) + list(inst.peers.values()):
+        families |= peer.active
+    families = {f for f in families if inst.has_family(f)}
+
+    defaults = {}
+    for family in families:
+        on = family in inst.default_af
+        if on != (family in MODEL_DEFAULT_ACTIVE):
+            defaults[family] = "enable" if on else "disable"
+
+    def resolved_default(family):
+        return family in inst.default_af
+
+    per_peer = {}
+    for group in inst.groups.values():
+        per_peer[id(group)] = {
+            f: ("enable" if f in group.active else "disable")
+            for f in families
+            if (f in group.active) != resolved_default(f)
+        }
+    for peer in inst.peers.values():
+        group = inst.groups.get(peer.group) if peer.group else None
+        explicit = {}
+        for family in families:
+            if group is not None:
+                inherited = family in group.active
+            else:
+                inherited = resolved_default(family)
+            if (family in peer.active) != inherited:
+                explicit[family] = "enable" if family in peer.active else "disable"
+        per_peer[id(peer)] = explicit
+    return defaults, per_peer
+
+
+def _peer_tree(peer, key_name, admin):
+    entry = {key_name: peer.key}
+    if peer.group:
+        entry["peer-group"] = peer.group
+    entry.update(peer.leaves)
+    afs = {}
+    for family in _ordered_families(set(peer.af) | set(admin)):
+        tree = {}
+        if family in admin:
+            tree["admin-state"] = admin[family]
+        tree.update(peer.af.get(family, {}))
+        if tree:
+            afs[family] = tree
+    if afs:
+        entry["address-family"] = afs
+    return entry
+
+
+def instance_tree(inst):
+    """The model subtree of one classic instance."""
+    tree = {"autonomous-system": inst.asn}
+    leaves = dict(inst.leaves)
+    if "router-id" in leaves:
+        tree["router-id"] = leaves.pop("router-id")
+    defaults, per_peer = _activation(inst)
+    if defaults:
+        nd = leaves.setdefault("neighbor-defaults", {})
+        afs = nd.setdefault("address-family", {})
+        for family in _ordered_families(defaults):
+            afs[family] = {"admin-state": defaults[family]}
+    tree.update(leaves)
+    groups = [_peer_tree(g, "name", per_peer[id(g)]) for g in inst.groups.values()]
+    neighbors = [
+        _peer_tree(p, "address", per_peer[id(p)])
+        for p in inst.peers.values()
+        if p.kind == "neighbor"
+    ]
+    ifaces = [
+        _peer_tree(p, "interface", per_peer[id(p)])
+        for p in inst.peers.values()
+        if p.kind == "interface-neighbor"
+    ]
+    if groups:
+        tree["peer-group"] = groups
+    if neighbors:
+        tree["neighbor"] = neighbors
+    if ifaces:
+        tree["interface-neighbor"] = ifaces
+    afs = {f: inst.af[f] for f in _ordered_families(inst.af) if inst.af[f]}
+    if afs:
+        tree["address-family"] = afs
+    return tree
+
+
+def document(result):
+    """The model data of a classic.Result: a dict, empty when the file has
+    no BGP."""
+    doc = {}
+    for inst in result.instances.values():
+        place_instance(doc, inst.kind, inst.name, instance_tree(inst))
+    tree = dict(result.all_instances)
+    if result.interfaces:
+        tree["interface"] = [
+            dict({"name": name}, **leaves) for name, leaves in result.interfaces.items()
+        ]
+    place_all_instances(doc, tree)
+    return doc
+
+
+def dumps(doc):
+    """The JSON text of a section, as the existing converted files have it."""
+    return json.dumps(doc, indent=2)
