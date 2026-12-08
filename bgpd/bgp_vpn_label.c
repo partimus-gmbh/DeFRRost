@@ -278,10 +278,20 @@ void bgp_vpn_label_zebra_lost(void)
 	struct bgp *bgp;
 	afi_t afi;
 
+	vpn_leak_hold_take();
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
-		for (afi = AFI_IP; afi < AFI_MAX; afi++)
-			UNSET_FLAG(bgp->vpn_policy[afi].flags,
-				   BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+			struct vpn_policy *policy = &bgp->vpn_policy[afi];
+
+			if (!bgp_vpn_label_is_reserved(policy))
+				continue;
+			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+			/* what was exported with the label goes with it */
+			if (afi <= AFI_IP6 && !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+				vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi,
+						   bgp_get_default(), bgp);
+		}
+	vpn_leak_hold_release();
 	bgp_vpn_label_retry_stop();
 }
 

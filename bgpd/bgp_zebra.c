@@ -68,8 +68,6 @@
 /* All information about zebra. */
 struct zclient *bgp_zclient = NULL;
 struct zclient *bgp_zclient_sync;
-static bool bgp_zebra_label_manager_connect(void);
-static void bgp_zebra_label_manager_lost(void);
 
 /* hook to indicate vrf status change for SNMP */
 DEFINE_HOOK(bgp_vrf_status_changed, (struct bgp *bgp, struct interface *ifp),
@@ -3652,6 +3650,19 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	/* the MPLS entries of the labels the zebra that went dropped */
 	bgp_mplsvpn_nh_labels_zebra_replay();
 
+	/*
+	 * The label manager session is up as well (the two share fate,
+	 * zclient_share_fate(), and it connects first): the manual export
+	 * labels are reserved first, before the pool asks for a chunk that
+	 * could hold one of them (their owner installs the exports of each
+	 * family that gets its label), then the pool asks for the labels its
+	 * requesters wait for, and the exports run.
+	 */
+	bgp_vpn_label_reserve_all();
+	bgp_lp_event_zebra_up();
+	if (bgp_get_default())
+		vpn_leak_postchange_all();
+
 	/* A new connection starts without the route notifications */
 	bm->route_notify_requested = false;
 	bgp_zebra_route_notify_sync();
@@ -3722,8 +3733,14 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 		bgp->srv6_locator = NULL;
 	}
 
-	/* the label manager went with zebra */
-	bgp_zebra_label_manager_lost();
+	/*
+	 * The label manager session went with it (the two share fate): the
+	 * reservations of the manual labels, the chunks of the pool and every
+	 * label given from them are gone. Nothing is published with one of
+	 * them from now on, the connection asks for all of them again.
+	 */
+	bgp_vpn_label_zebra_lost();
+	bgp_lp_event_zebra_down();
 }
 
 void bgp_zebra_process_remote_routes_for_l2vni(struct event *e)
@@ -5017,107 +5034,36 @@ void bgp_if_init(void)
 
 static bool bgp_zebra_label_manager_ready(void)
 {
-	return (bgp_zclient_sync->sock > 0);
-}
-
-static void bgp_start_label_manager(struct event *start)
-{
-	if (!bgp_zebra_label_manager_ready() &&
-	    !bgp_zebra_label_manager_connect())
-		event_add_timer(bm->master, bgp_start_label_manager, NULL, 1,
-				&bm->t_bgp_start_label_manager);
-}
-
-/*
- * zebra went, and its label manager with it: every range it gave is gone.
- * The registrations of the manual export labels are forgotten (as the SIDs
- * are, vpn_leak_zebra_vrf_sids_forget()), and the synchronous connection,
- * whose socket would otherwise stay open on a zebra that is no more, is
- * closed: the label manager is connected again when zebra is back
- * (bgp_start_label_manager()), which registers the manual labels again,
- * hands the pool its new chunks (bgp_lp_event_zebra_up()) and runs the
- * exports. Until then the labels of the pool stay in use
- * (bgp_lp_event_zebra_down()) and an export with a manual label waits.
- */
-static void bgp_zebra_label_manager_lost(void)
-{
-	/* the reservations; what zebra installed stays with the other session */
-	bgp_vpn_label_zebra_lost();
-
-	if (!bgp_zclient_sync || !bgp_zebra_label_manager_ready())
-		return;
-
-	zclient_stop(bgp_zclient_sync);
-	bgp_lp_event_zebra_down();
-	event_add_timer(bm->master, bgp_start_label_manager, NULL, 1,
-			&bm->t_bgp_start_label_manager);
+	return bgp_zclient_sync && bgp_zclient_sync->sock >= 0;
 }
 
 #ifdef DEV_BUILD
 /*
- * A test hook, in a development build: close bgpd's synchronous (label
- * manager) session to zebra as its loss does; it connects again a second
- * later. zebra's EVPN state, which the asynchronous session owns, stays.
+ * A test hook, in a development build: one of bgpd's two sessions to zebra
+ * ends, its socket shut down as a peer that went leaves it. The two share
+ * fate: zebra closes the other one, bgpd drops both and connects both
+ * again.
  */
-DEFUN_HIDDEN (test_bgp_zebra_label_manager_reconnect,
-	      test_bgp_zebra_label_manager_reconnect_cmd,
-	      "test bgp zebra label-manager reconnect",
+DEFUN_HIDDEN (test_bgp_zebra_session_end,
+	      test_bgp_zebra_session_end_cmd,
+	      "test bgp zebra session-end <ordinary|label-manager>",
 	      "Test\n"
 	      BGP_STR
 	      "Zebra\n"
-	      "The synchronous label manager session\n"
-	      "Close it, connect again\n")
+	      "End one session to zebra\n"
+	      "The ordinary session\n"
+	      "The synchronous label manager session\n")
 {
-	bgp_zebra_label_manager_lost();
+	struct zclient *zc = strmatch(argv[4]->text, "ordinary") ? bgp_zclient : bgp_zclient_sync;
+
+	if (!zc || zc->sock < 0) {
+		vty_out(vty, "%% The session is not connected\n");
+		return CMD_WARNING;
+	}
+	shutdown(zc->sock, SHUT_RDWR);
 	return CMD_SUCCESS;
 }
 #endif /* DEV_BUILD */
-
-static bool bgp_zebra_label_manager_connect(void)
-{
-	/* Connect to label manager. */
-	if (zclient_socket_connect(bgp_zclient_sync) < 0) {
-		zlog_warn("%s: failed connecting synchronous zclient!",
-			  __func__);
-		return false;
-	}
-	/* make socket non-blocking */
-	set_nonblocking(bgp_zclient_sync->sock);
-
-	/* Send hello to notify zebra this is a synchronous client */
-	if (zclient_send_hello(bgp_zclient_sync) == ZCLIENT_SEND_FAILURE) {
-		zlog_warn("%s: failed sending hello for synchronous zclient!",
-			  __func__);
-		close(bgp_zclient_sync->sock);
-		bgp_zclient_sync->sock = -1;
-		return false;
-	}
-
-	/* Connect to label manager */
-	if (lm_label_manager_connect(bgp_zclient_sync, 0) != 0) {
-		zlog_warn("%s: failed connecting to label manager!", __func__);
-		if (bgp_zclient_sync->sock > 0) {
-			close(bgp_zclient_sync->sock);
-			bgp_zclient_sync->sock = -1;
-		}
-		return false;
-	}
-
-	/*
-	 * the manual export labels first, before the pool asks for a chunk
-	 * that could hold one of them (their owner installs the exports of
-	 * each family that gets its label)
-	 */
-	bgp_vpn_label_reserve_all();
-
-	/* tell label pool that zebra is connected */
-	bgp_lp_event_zebra_up();
-
-	/* tell BGP L3VPN that label manager is available */
-	if (bgp_get_default())
-		vpn_leak_postchange_all();
-	return true;
-}
 
 static void bgp_zebra_capabilities(struct zclient_capabilities *cap)
 {
@@ -5146,8 +5092,8 @@ void bgp_zebra_init(struct event_loop *master, unsigned short instance)
 	/* the replay request as a test hook */
 	bgp_model_evpn_vty_init();
 #ifdef DEV_BUILD
-	/* the close of the synchronous session as a test hook */
-	install_element(ENABLE_NODE, &test_bgp_zebra_label_manager_reconnect_cmd);
+	/* the end of one session to zebra as a test hook */
+	install_element(ENABLE_NODE, &test_bgp_zebra_session_end_cmd);
 #endif
 
 	hook_register_prio(if_real, 0, bgp_ifp_create);
@@ -5174,9 +5120,12 @@ void bgp_zebra_init(struct event_loop *master, unsigned short instance)
 	bgp_zclient_sync->session_id = 1;
 	bgp_zclient_sync->privs = &bgpd_privs;
 
-	if (!bgp_zebra_label_manager_ready())
-		event_add_timer(master, bgp_start_label_manager, NULL, 1,
-				&bm->t_bgp_start_label_manager);
+	/*
+	 * One fate for both: the label manager session connects first, a
+	 * failure of either drops both (bgp_zebra_disconnected()) and both
+	 * connect again (bgp_zebra_connected())
+	 */
+	zclient_share_fate(bgp_zclient, bgp_zclient_sync);
 }
 
 void bgp_zebra_destroy(void)

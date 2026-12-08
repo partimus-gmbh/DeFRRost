@@ -338,7 +338,7 @@ int bgp_reg_for_label_callback(mpls_label_t new_label, void *labelid,
 	}
 
 	/*
-	 * An invalidation (a reconnection of zebra, bgp_lp_event_zebra_up()):
+	 * An invalidation (the loss of the sessions to zebra, bgp_lp_event_zebra_down()):
 	 * the label is no longer the pool's, which may give it to another
 	 * requester, and the pool has queued the request of this dest again.
 	 * The dest holds no label until that one comes: it stays a requester

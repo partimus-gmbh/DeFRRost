@@ -1706,7 +1706,7 @@ static int bgp_mplsvpn_get_label_per_nexthop_cb(mpls_label_t label,
 		/*
 		 * previously-allocated label is now invalid
 		 * eg: zebra deallocated the labels and notifies it
-		 * (a reconnection of the label manager). A mapping zebra
+		 * (the loss of the sessions to zebra). A mapping zebra
 		 * still holds goes with it: the label may be another
 		 * requester's next.
 		 */
@@ -5385,8 +5385,8 @@ static int bgp_mplsvpn_nh_label_bind_get_local_label_cb(mpls_label_t label,
 	/*
 	 * An entry that is freed cancels its request
 	 * (bgp_mplsvpn_nh_label_bind_free()), so a callback is of a live
-	 * entry: the first label, or the label of a reconnection of zebra
-	 * (bgp_lp_event_zebra_up()) for an entry in use, which is not freed
+	 * entry: the first label, or the label of a reconnection to zebra
+	 * after a loss (bgp_lp_event_zebra_down()) for an entry in use, which is not freed
 	 * here under its paths.
 	 */
 	bmnc->allocation_in_progress = false;

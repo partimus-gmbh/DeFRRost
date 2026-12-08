@@ -132,19 +132,6 @@ static wq_item_status lp_cbq_docallback(struct work_queue *wq, void *data)
 		return WQ_SUCCESS;
 
 	/*
-	 * A grant queued before zebra went is not delivered while it is away:
-	 * its owner would publish a label zebra cannot install. The label
-	 * stays the requester's in the pool's records, so the reconnection
-	 * invalidates it and asks again (bgp_lp_event_zebra_up()), as for a
-	 * label that was delivered.
-	 */
-	if (lcbq->allocated && lp->zebra_away) {
-		if (lcbq->type == LP_TYPE_BGP_LU)
-			bgp_dest_unlock_node(lcbq->labelid);
-		return WQ_SUCCESS;
-	}
-
-	/*
 	 * The requester is alive: every owner cancels
 	 * its request before its memory goes (bgp_lp_cancel() and
 	 * bgp_lp_release_instance_lu() neutralize a queued item). Its VRF is
@@ -434,10 +421,6 @@ static mpls_label_t get_label_from_pool(void *labelid)
 	struct lp_chunk *chunk;
 	int debug = BGP_DEBUG(labelpool, LABELPOOL);
 
-	/* no new label while zebra is away */
-	if (lp->zebra_away)
-		return MPLS_LABEL_NONE;
-
 	/*
 	 * Find a free label
 	 */
@@ -652,9 +635,6 @@ static uint32_t lp_free_count(void)
 	struct lp_chunk *chunk;
 	uint32_t free_count = 0;
 
-	/* none to give while zebra is away (the retry waits for it) */
-	if (lp->zebra_away)
-		return 0;
 	for (ALL_LIST_ELEMENTS_RO(lp->chunks, node, chunk))
 		free_count += chunk->nfree;
 	return free_count;
@@ -841,8 +821,7 @@ enum bgp_lp_take bgp_lp_label_take(mpls_label_t label, void *holder)
 	struct lp_chunk *chunk;
 	uint32_t index;
 
-	/* a chunk of a zebra that went is no chunk zebra knows */
-	if (!lp || lp->zebra_away)
+	if (!lp)
 		return BGP_LP_TAKE_NOT_OWNED;
 	chunk = lp_chunk_of(label, NULL);
 	if (!chunk)
@@ -901,8 +880,8 @@ static void bgp_nh_lp_release(struct bgp_label_per_nexthop_cache *blnc,
  * holds or is promised goes back to the pool with its ledger entry. Every
  * requester whose labelid is memory of its own calls this before that
  * memory goes, in whatever state its request is: in flight, assigned with
- * the callback still queued, or invalidated by a reconnection of zebra
- * (bgp_lp_event_zebra_up()). A callback guarded only by a lookup of the
+ * the callback still queued, or invalidated by the loss of the sessions to
+ * zebra (bgp_lp_event_zebra_down()). A callback guarded only by a lookup of the
  * VRF ID could otherwise reach a new instance of the same VRF with the
  * labelid of the old one. Not for LP_TYPE_BGP_LU: its labelid is a dest
  * that holds a lock, see bgp_lp_release_instance_lu().
@@ -1093,58 +1072,41 @@ void bgp_lp_event_chunk(uint32_t first, uint32_t last)
 }
 
 /*
- * continue using allocated labels until zebra returns
- * and grant no new one: a free slot of a chunk of the
- * zebra that went is no label the next zebra installs anything for. A
- * request waits, and is served after the reconnection (bgp_lp_event_zebra_up()).
- *
- * The chunks go now, with the session that was given them (zebra takes
- * them back when it goes): a chunk asked for from here on is of the next
- * session, also one asked for before the pool hears of the connection
- * (the manual labels are reserved first, and their exports ask).
+ * bgpd's sessions to zebra went, both (they share fate, zclient_share_fate()):
+ * zebra took back every chunk of the pool, and with them every label. At
+ * once, not at the next connection:
+ * - a grant still queued is cancelled: it is never delivered, also not
+ *   after the sessions are back
+ * - every label of the pool is invalidated (the invalidation queued for
+ *   its requester, who withdraws what it published with it) and its
+ *   requester waits for a label of the next session
+ * - the chunks go
+ * Until the connection (bgp_lp_event_zebra_up()) the pool has no label to
+ * give, and a chunk asked for is refused.
  */
 void bgp_lp_event_zebra_down(void)
 {
-	lp->zebra_away = true;
-	list_delete_all_node(lp->chunks);
-	lp->pending_count = 0;
-}
-
-/*
- * Inform owners of previously-allocated labels that their labels
- * are not valid. Request chunk from zebra large enough to satisfy
- * previously-allocated labels plus any outstanding requests.
- */
-void bgp_lp_event_zebra_up(void)
-{
-	unsigned int labels_needed;
+	struct work_queue_item *item;
+	struct lp_cbq_item *q;
 	void *labelid;
 	struct lp_lcb *lcb;
 
-	lp->reconnect_count++;
-	lp->zebra_away = false;
+	if (!lp)
+		return;
 
-	/*
-	 * Invalidate any existing labels and requeue them as requests
-	 * first, whatever the new zebra gives: a label
-	 * of the old allocation is not used on, the new zebra never reserved
-	 * it. The chunk for the requests is asked for below.
-	 */
+	STAILQ_FOREACH (item, &lp->callback_q->items, wq) {
+		q = item->data;
+		if (!q || !q->allocated || !q->labelid)
+			continue;
+		if (q->type == LP_TYPE_BGP_LU)
+			bgp_dest_unlock_node(q->labelid);
+		q->labelid = NULL;
+	}
+
 	while (!skiplist_first(lp->inuse, NULL, &labelid)) {
-
-		/*
-		 * Get LCB
-		 */
 		if (!skiplist_search(lp->ledger, labelid, (void **)&lcb)) {
-
 			if (lcb->label != MPLS_LABEL_NONE) {
-				/*
-				 * invalidate
-				 */
-				struct lp_cbq_item *q;
-
-				q = XCALLOC(MTYPE_BGP_LABEL_CBQ,
-					sizeof(struct lp_cbq_item));
+				q = XCALLOC(MTYPE_BGP_LABEL_CBQ, sizeof(struct lp_cbq_item));
 				q->cbfunc = lcb->cbfunc;
 				q->type = lcb->type;
 				q->label = lcb->label;
@@ -1156,11 +1118,7 @@ void bgp_lp_event_zebra_up(void)
 				lcb->label = MPLS_LABEL_NONE;
 			}
 
-			/*
-			 * request queue
-			 */
-			struct lp_fifo *lf = XCALLOC(MTYPE_BGP_LABEL_FIFO,
-				sizeof(struct lp_fifo));
+			struct lp_fifo *lf = XCALLOC(MTYPE_BGP_LABEL_FIFO, sizeof(struct lp_fifo));
 
 			lf->lcb = *lcb;
 			check_bgp_lu_cb_lock(lcb);
@@ -1170,11 +1128,26 @@ void bgp_lp_event_zebra_up(void)
 		skiplist_delete_first(lp->inuse);
 	}
 
-	/*
-	 * one chunk for every request that waits where
-	 * it fits; a refused one arms the retry (lp_chunk_ask()), and the
-	 * requests wait without a label of the old zebra
-	 */
+	list_delete_all_node(lp->chunks);
+	lp->pending_count = 0;
+}
+
+/*
+ * bgpd's sessions to zebra are back (and the manual labels reserved): one
+ * chunk for every request that waits where it fits. A refused one arms
+ * the retry (lp_chunk_ask()). A request of the new session made before
+ * this (an export of a manual label just reserved) may have its chunk
+ * already: its labels are counted, nothing of it is invalidated.
+ */
+void bgp_lp_event_zebra_up(void)
+{
+	unsigned int labels_needed;
+
+	if (!lp)
+		return;
+
+	lp->reconnect_count++;
+
 	labels_needed = lp_fifo_count(&lp->requests);
 	while (lp->next_chunksize < labels_needed && (lp->next_chunksize << 1) <= LP_CHUNK_SIZE_MAX)
 		lp->next_chunksize <<= 1;
