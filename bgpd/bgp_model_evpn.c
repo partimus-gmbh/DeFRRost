@@ -2235,6 +2235,7 @@ bool bgp_model_evpn_replay_all_done(uint8_t ready, bool complete, uint32_t id)
 	 * ask for one, so ask again, later each time.
 	 */
 	if (complete) {
+		event_cancel(&mevpn.t_replay_again);
 		mevpn.replay_again_ms = 0;
 		return true;
 	}
