@@ -18,6 +18,8 @@ import ipaddress
 import os
 import re
 
+import classic
+
 RMAP = "frr-route-map:lib"
 FILTER = "frr-filter:lib"
 BGP_POLICY = "frr-bgp-policy:bgp-policy"
@@ -104,11 +106,68 @@ def _set(name, value):
     return {"action": name, "rmap-set-action": value}
 
 
-def _comm_list(name, exact):
+def _comm_list(name, how):
     data = {"comm-list-name": name}
-    if exact:
-        data["comm-list-name-exact-match"] = True
+    if how:
+        data["comm-list-name-" + how.strip()] = True
     return data
+
+
+# The kind of list a match or set clause of a BGP community names.
+COMM_KINDS = {
+    "community": "community-list",
+    "large-community": "large-community-list",
+    "extcommunity": "extended-community-list",
+}
+
+# match evpn route-type: the numbers classic takes for the names
+EVPN_ROUTE_TYPES = {
+    "1": "ead",
+    "2": "macip",
+    "3": "multicast",
+    "4": "es",
+    "5": "prefix",
+}
+
+
+def _is_ip(word, version):
+    try:
+        return ipaddress.ip_address(word).version == version
+    except ValueError:
+        return False
+
+
+def _peer(m):
+    """match peer and match src-peer: an address, local or an interface."""
+    word, base = m[2], BGP_RMAP + m[1] + "-"
+    if word == "local" and m[1] == "peer":
+        value = {base + "local": True}
+    elif _is_ip(word, 4):
+        value = {base + "ipv4-address": word}
+    elif _is_ip(word, 6):
+        value = {base + "ipv6-address": word}
+    else:
+        value = {base + "interface": word}
+    return _cond(BGP_RMAP + m[1], value)
+
+
+def _next_hop(m):
+    """match ip|ipv6 next-hop NAME: an access-list, or for IPv6 an
+    address."""
+    af = _af(m[1])
+    if af == "ipv6" and _is_ip(m[2], 6):
+        return (
+            _cond(BGP_RMAP + "ipv6-nexthop", {BGP_RMAP + "ipv6-address": m[2]}),
+            None,
+        )
+    return (
+        _cond("frr-route-map:%s-next-hop-list" % af, {"list-name": m[2]}),
+        ("access-list", (af, m[2])),
+    )
+
+
+def _tag(word):
+    return 0 if word == "untagged" else int(word)
 
 
 _COMMUNITY_WORDS = (
@@ -179,21 +238,114 @@ CLAUSES = [
         ),
     ),
     (
-        r"match tag (\d+)",
-        lambda m: (_cond("frr-route-map:match-tag", {"tag": int(m[1])}), None),
+        r"match tag (\d+|untagged)",
+        lambda m: (_cond("frr-route-map:match-tag", {"tag": _tag(m[1])}), None),
     ),
     (
         r"match metric (\d+)",
         lambda m: (_cond("frr-route-map:match-metric", {"metric": int(m[1])}), None),
     ),
     (
-        r"match (community|large-community) (\S+)( exact-match)?",
+        r"match (community|large-community|extcommunity) (\S+)( exact-match| any)?",
         lambda m: (
             _cond(
                 BGP_RMAP + "match-" + m[1],
                 {BGP_RMAP + "comm-list": _comm_list(m[2], m[3])},
             ),
-            (m[1] + "-list", m[2]),
+            (COMM_KINDS[m[1]], m[2]),
+        ),
+    ),
+    (
+        r"match alias (\S+)",
+        lambda m: (_cond(BGP_RMAP + "match-alias", {BGP_RMAP + "alias": m[1]}), None),
+    ),
+    (
+        r"match aspa (upstream|downstream) (valid|invalid|unknown)",
+        lambda m: (
+            _cond(
+                BGP_RMAP + "aspa",
+                {BGP_RMAP + "aspa-direction": m[1], BGP_RMAP + "aspa-state": m[2]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match evpn route-type (ead|macip|multicast|es|prefix|[1-5])",
+        lambda m: (
+            _cond(
+                BGP_RMAP + "evpn-route-type",
+                {BGP_RMAP + "evpn-route-type": EVPN_ROUTE_TYPES.get(m[1], m[1])},
+            ),
+            None,
+        ),
+    ),
+    (r"match (peer|src-peer) (\S+)", lambda m: (_peer(m), None)),
+    (
+        r"match (ip|ipv6) next-hop prefix-list (\S+)",
+        lambda m: (
+            _cond(
+                "frr-route-map:%s-next-hop-prefix-list" % _af(m[1]),
+                {"list-name": m[2]},
+            ),
+            ("prefix-list", (_af(m[1]), m[2])),
+        ),
+    ),
+    (
+        r"match (ip|ipv6) next-hop type (blackhole)",
+        lambda m: (
+            _cond(
+                "frr-route-map:%s-next-hop-type" % _af(m[1]),
+                {"%s-next-hop-type" % _af(m[1]): m[2]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match (ip|ipv6) next-hop address (\S+)",
+        lambda m: (
+            _cond(
+                BGP_RMAP + "%s-nexthop" % _af(m[1]),
+                {BGP_RMAP + "%s-address" % _af(m[1]): m[2]},
+            ),
+            None,
+        ),
+    ),
+    (r"match (ip|ipv6) next-hop (\S+)", _next_hop),
+    (
+        r"match source-protocol (\S+)",
+        lambda m: (
+            _cond(BGP_RMAP + "source-protocol", {BGP_RMAP + "source-protocol": m[1]}),
+            None,
+        ),
+    ),
+    (
+        r"match (ip|ipv6) multicast-(source|group) prefix-list (\S+)",
+        lambda m: (
+            _cond(
+                "frr-pim-route-map:%s-multicast-%s-prefix-list" % (_af(m[1]), m[2]),
+                {"frr-pim-route-map:list-name": m[3]},
+            ),
+            ("prefix-list", (_af(m[1]), m[3])),
+        ),
+    ),
+    (
+        r"match (ip|ipv6) multicast-(source|group) (\S+)",
+        lambda m: (
+            _cond(
+                "frr-pim-route-map:%s-multicast-%s" % (_af(m[1]), m[2]),
+                {"frr-pim-route-map:%s-multicast-%s-address" % (_af(m[1]), m[2]): m[3]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"match multicast-interface (\S+)",
+        lambda m: (
+            _cond(
+                "frr-pim-route-map:multicast-interface",
+                {"frr-pim-route-map:multicast-interface": m[1]},
+            ),
+            None,
         ),
     ),
     (
@@ -276,11 +428,98 @@ CLAUSES = [
         lambda m: (_set(BGP_RMAP + "set-origin", {BGP_RMAP + "origin": m[1]}), None),
     ),
     (
-        r"set as-path (prepend|exclude) ((?:\d+ ?)+)",
+        r"set as-path (prepend|exclude) ((?:\d+(?:\.\d+)? ?)+)",
         lambda m: (
             _set(
                 BGP_RMAP + "as-path-" + m[1],
                 {BGP_RMAP + m[1] + "-as-path": " ".join(m[2].split())},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set as-path exclude all",
+        lambda m: (
+            _set(BGP_RMAP + "as-path-exclude", {BGP_RMAP + "exclude-as-path": "all"}),
+            None,
+        ),
+    ),
+    (
+        r"set as-path prepend last-as (\d+)",
+        lambda m: (
+            _set(BGP_RMAP + "as-path-prepend", {BGP_RMAP + "last-as": int(m[1])}),
+            None,
+        ),
+    ),
+    (
+        r"set as-path exclude (as-path-access-list (\S+))",
+        lambda m: (
+            _set(BGP_RMAP + "as-path-exclude", {BGP_RMAP + "exclude-as-path": m[1]}),
+            ("as-path-list", m[2]),
+        ),
+    ),
+    (
+        r"set extcommunity (soo|nt) ((?:\S+ ?)+)",
+        lambda m: (
+            _set(
+                BGP_RMAP + "set-extcommunity-" + m[1],
+                {BGP_RMAP + "extcommunity-" + m[1]: " ".join(m[2].split())},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set atomic-aggregate",
+        lambda m: (
+            _set(
+                BGP_RMAP + "atomic-aggregate", {BGP_RMAP + "atomic-aggregate": [None]}
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set evpn gateway-ip (ipv4|ipv6) (\S+)",
+        lambda m: (
+            _set(
+                BGP_RMAP + "set-evpn-gateway-ip-" + m[1],
+                {BGP_RMAP + "evpn-gateway-ip-" + m[1]: m[2]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set l3vpn next-hop encapsulation (gre|gretap)",
+        lambda m: (
+            _set(
+                BGP_RMAP + "set-l3vpn-nexthop-encapsulation",
+                {BGP_RMAP + "l3vpn-nexthop-encapsulation": m[1]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set (ip|ipv6) vpn next-hop (\S+)",
+        lambda m: (
+            _set(
+                BGP_RMAP + "%s-vpn-address" % _af(m[1]),
+                {BGP_RMAP + "%s-address" % _af(m[1]): m[2]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set (min|max)-metric (\d+)",
+        lambda m: (
+            _set("frr-route-map:set-%s-metric" % m[1], {m[1] + "-metric": int(m[2])}),
+            None,
+        ),
+    ),
+    (
+        r"set forwarding-address (\S+)",
+        lambda m: (
+            _set(
+                "frr-ospf6-route-map:forwarding-address",
+                {"frr-ospf6-route-map:ipv6-address": m[1]},
             ),
             None,
         ),
@@ -349,35 +588,36 @@ CLAUSES = [
         lambda m: (_set("frr-route-map:ipv4-next-hop", {"ipv4-address": m[1]}), None),
     ),
     (
-        r"set comm-list (\S+) (delete|add|replace)",
+        r"set comm-list (?:(delete|add|replace) (\S+)|(\S+) (delete|add|replace))",
         lambda m: (
             _set(
-                BGP_RMAP + "comm-list-" + m[2],
-                {BGP_RMAP + "comm-list-name-" + m[2]: m[1]},
+                BGP_RMAP + "comm-list-" + (m[1] or m[4]),
+                {BGP_RMAP + "comm-list-name-" + (m[1] or m[4]): m[2] or m[3]},
             ),
-            ("community-list", m[1]),
+            ("community-list", m[2] or m[3]),
         ),
     ),
     (
-        r"set extended-comm-list (\S+) delete",
+        r"set extended-comm-list (?:(\S+) delete|delete (\S+))",
         lambda m: (
             _set(
                 BGP_RMAP + "extended-comm-list-delete",
-                {BGP_RMAP + "comm-list-name": m[1]},
+                {BGP_RMAP + "comm-list-name": m[1] or m[2]},
             ),
-            ("extcommunity-list", m[1]),
+            ("extended-community-list", m[1] or m[2]),
         ),
     ),
     (
-        r"set tag (\d+)",
-        lambda m: (_set("frr-route-map:set-tag", {"tag": int(m[1])}), None),
+        r"set tag (\d+|untagged)",
+        lambda m: (_set("frr-route-map:set-tag", {"tag": _tag(m[1])}), None),
     ),
     (
         r"set sr-te color (\d+)",
         lambda m: (_set("frr-route-map:set-sr-te-color", {"policy": m[1]}), None),
     ),
     (
-        r"set aigp-metric (\d+|igp-metric)",
+        # vtysh takes "aigp" for aigp-metric
+        r"set aigp(?:-metric)? (\d+|igp-metric)",
         lambda m: (
             _set(BGP_RMAP + "aigp-metric", {BGP_RMAP + "aigp-metric": m[1]}),
             None,
@@ -418,16 +658,6 @@ CLAUSES = [
         ),
     ),
     (
-        r"match (ip|ipv6) multicast-group prefix-list (\S+)",
-        lambda m: (
-            _cond(
-                "frr-pim-route-map:%s-multicast-group-prefix-list" % _af(m[1]),
-                {"frr-pim-route-map:list-name": m[2]},
-            ),
-            ("prefix-list", (_af(m[1]), m[2])),
-        ),
-    ),
-    (
         r"set ipv6 next-hop local (\S+)",
         lambda m: (_set("frr-route-map:ipv6-next-hop", {"ipv6-address": m[1]}), None),
     ),
@@ -448,7 +678,8 @@ def read(text, path, bgp_lists=True):
     res = Read(path, bgp_lists)
     entry = None  # the route-map entry whose lines follow
     for lineno, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
+        # vtysh reads the words, whatever the space between them
+        line = " ".join(raw.split())
         indented = raw[:1].isspace()
         if entry is not None:
             # vtysh stays in the entry over comments and blank lines
@@ -512,8 +743,10 @@ def _top(res, lineno, line):
             _entries(obj).append(entry)
         entry["action"] = m[2]
         return (obj, entry)
-    if re.match(r"route-map vpn ", line):
-        # a binding of BGP's VPN leaking
+    if re.match(r"route-map vpn ", line) or re.fullmatch(
+        r"route-map \S+ (in|out) \S+", line
+    ):
+        # a binding of BGP's VPN leaking, or of RIP to an interface
         return None
     if re.match(r"route-map ", line):
         raise ValueError("a route-map line the converter does not know")
@@ -545,13 +778,26 @@ def _top(res, lineno, line):
         _entries(obj).append({"sequence": seq, "action": m[3], "regex": m[4]})
         return None
     m = re.fullmatch(
-        r"bgp (community|large-community)-list (standard|expanded) (\S+)%s %s (.+)"
-        % (_SEQ, _ACT),
+        r"bgp (community|large-community|extcommunity)-list "
+        r"(?:(standard|expanded) (\S+)|(\d+))%s %s (.+)" % (_SEQ, _ACT),
         line,
     )
     if m:
         res.lines.add(lineno)
-        _bgp_list(res, lineno, m)
+        if m[4]:
+            # a number names a standard list up to 99, an expanded one above
+            number = int(m[4])
+            if not 1 <= number <= 500:
+                raise ValueError("a list number out of range")
+            kind = "standard" if number < 100 else "expanded"
+        else:
+            kind = m[2]
+        _bgp_list(res, lineno, m[1], kind, m[3] or m[4], m[5], m[6], m[7])
+        return None
+    m = re.fullmatch(r"bgp community alias (\S+) (\S+)", line)
+    if m:
+        res.lines.add(lineno)
+        _alias(res, lineno, m[1], m[2])
         return None
     if re.match(r"bgp (as-path|community|large-community|extcommunity)", line):
         res.lines.add(lineno)
@@ -642,47 +888,56 @@ def _access_list(res, lineno, af, name, rest):
         raise ValueError("an access-list line the converter does not know")
     seq = int(m[1]) if m[1] else _next_seq(obj)
     item = {"sequence": seq, "action": m[2]}
-    if af == "ipv4" and " " in m[3]:
-        item.update(_cisco(m[3]))
-    elif " " in m[3]:
-        raise ValueError("an access-list line the converter does not know")
-    elif m[3] == "any":
+    value = m[3]
+    zebra = re.fullmatch(r"(\S+/\d+)( exact-match)?", value)
+    if value == "any":
         item["any"] = [None]
     elif af == "mac":
-        if not re.fullmatch(r"[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}", m[3]):
+        if not re.fullmatch(r"[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}", value):
             raise ValueError("a MAC address the converter does not know")
-        item["mac"] = m[3].lower()
+        item["mac"] = value.lower()
+    elif zebra:
+        net = ipaddress.ip_network(zebra[1], strict=False)
+        if "ipv%d" % net.version != af:
+            raise ValueError("a prefix of the other family")
+        item[af + "-prefix"] = str(net)
+        if zebra[2]:
+            item[af + "-exact-match"] = True
     else:
-        item[af + "-prefix"] = str(ipaddress.ip_network(m[3], strict=False))
+        item.update(_cisco(value, af))
     _entries(obj).append(item)
 
 
-_IPV4 = r"\d+\.\d+\.\d+\.\d+"
-
-
-def _cisco_value(words, prefix=""):
+def _cisco_value(words, af, dest=False):
     """One address of a cisco-style access-list: host A, A WILDCARD or any,
     as the leaves of frr-filter, and the words left."""
+    lead = "" if af == "ipv4" else "ipv6-"
+    side = "destination-" if dest else ""
+    version = 4 if af == "ipv4" else 6
     if words[:1] == ["any"]:
-        return {(prefix or "source-") + "any": [None]}, words[1:]
-    if words[:1] == ["host"] and len(words) > 1 and re.fullmatch(_IPV4, words[1]):
-        return {prefix + "host": words[1]}, words[2:]
-    if len(words) > 1 and all(re.fullmatch(_IPV4, w) for w in words[:2]):
+        return {lead + (side or "source-") + "any": [None]}, words[1:]
+    if words[:1] == ["host"] and len(words) > 1 and _is_ip(words[1], version):
+        return {lead + side + "host": words[1]}, words[2:]
+    if len(words) > 1 and all(_is_ip(w, version) for w in words[:2]):
         net = {"address": words[0], "mask": words[1]}
-        return {prefix + "network": net}, words[2:]
+        return {lead + side + "network": net}, words[2:]
     raise ValueError("an access-list line the converter does not know")
 
 
-def _cisco(text):
-    """The cisco-style forms of an IPv4 access-list: standard (an address)
-    or extended (ip, a source and a destination)."""
+def _cisco(text, af):
+    """The cisco-style forms of an access-list: standard (an address, a
+    host or an address with its wildcard) or extended (ip or ipv6, a
+    source and a destination)."""
     words = text.split()
-    extended = words[0] == "ip"
-    value, words = _cisco_value(words[1:] if extended else words)
+    version = 4 if af == "ipv4" else 6
+    if len(words) == 1 and _is_ip(words[0], version):
+        words = ["host"] + words
+    extended = words[0] == ("ip" if af == "ipv4" else "ipv6")
+    value, words = _cisco_value(words[1:] if extended else words, af)
     if extended:
-        dest, words = _cisco_value(words, "destination-")
+        dest, words = _cisco_value(words, af, True)
         value.update(dest)
-    if words:
+    if words or (not extended and any(k.endswith("any") for k in value)):
         raise ValueError("an access-list line the converter does not know")
     return value
 
@@ -703,19 +958,22 @@ WELL_KNOWN = {
 }
 
 
-def _bgp_list(res, lineno, m):
-    large = m[1] == "large-community"
-    kind = "large-community-list" if large else "community-list"
-    obj = res._obj(kind, m[3], lineno, lambda: {"name": m[3], "type": m[2]})
-    if obj.data["type"] != m[2]:
+def _bgp_list(res, lineno, which, type_, name, seq, action, rest):
+    """A line of a community, large-community or extcommunity list."""
+    kind = COMM_KINDS[which]
+    obj = res._obj(kind, name, lineno, lambda: {"name": name, "type": type_})
+    if obj.data["type"] != type_:
         raise ValueError("standard and expanded under one name")
-    seq = int(m[4]) if m[4] else _next_seq(obj)
-    item = {"sequence": seq, "action": m[5]}
-    if m[2] == "expanded":
-        item["regex"] = m[6]
+    seq = int(seq) if seq else _next_seq(obj)
+    item = {"sequence": seq, "action": action}
+    large = which == "large-community"
+    if type_ == "expanded":
+        item["regex"] = rest
+    elif which == "extcommunity":
+        item.update(_ext_values(rest.split()))
     else:
         values, known = [], []
-        for word in m[6].split():
+        for word in rest.split():
             if not large and word in WELL_KNOWN:
                 known.append(WELL_KNOWN[word])
                 continue
@@ -739,6 +997,49 @@ def _bgp_list(res, lineno, m):
         if known:
             item["well-known"] = known
     _entries(obj).append(item)
+
+
+def _ext_values(words):
+    """The values of a standard extcommunity-list line: rt and soo, each
+    before its value, as the model's route-target and route-origin
+    sets."""
+    out = {}
+    if not words or len(words) % 2:
+        raise ValueError("an extcommunity value without its type")
+    for i in range(0, len(words), 2):
+        which, value = words[i], words[i + 1]
+        if which not in ("rt", "soo"):
+            raise ValueError(
+                "an extcommunity of type %s: the schema holds route targets "
+                "and route origins only" % which
+            )
+        try:
+            case, admin, num = classic.parse_admin(value)
+        except classic.Refused as err:
+            raise ValueError(str(err))
+        container = "route-target" if which == "rt" else "route-origin"
+        out.setdefault(container, {}).setdefault(case, []).append(
+            {"global-admin": admin, "local-admin": num}
+        )
+    return out
+
+
+def _alias(res, lineno, community, alias):
+    """bgp community alias: a community of two or three numbers."""
+    parts = community.split(":")
+    if not all(p.isdigit() for p in parts) or len(parts) not in (2, 3):
+        raise ValueError("an alias of a value that is no community")
+    if len(parts) == 2:
+        kind, keys = "community-alias", ("global-admin", "local-admin")
+    else:
+        kind = "large-community-alias"
+        keys = ("global-admin", "local-data-1", "local-data-2")
+    key = tuple(int(p) for p in parts)
+    data = dict(zip(keys, key))
+    data["alias"] = alias
+    # a later alias of the community replaces the earlier one
+    res.objects.pop((kind, key), None)
+    res._obj(kind, key, lineno, lambda: data)
 
 
 def collect(reads):
