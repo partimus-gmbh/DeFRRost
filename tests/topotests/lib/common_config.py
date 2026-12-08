@@ -2670,7 +2670,7 @@ def delete_route_maps(tgen, input_dict):
     return create_route_maps(tgen, input_dict)
 
 
-def create_bgp_community_lists(tgen, input_dict, build=False, model=False):
+def create_bgp_community_lists(tgen, input_dict, build=False):
     """
     Create bgp community-list or large-community-list on the devices as per
     the arguments passed. Takes list of communities in input.
@@ -2679,9 +2679,9 @@ def create_bgp_community_lists(tgen, input_dict, build=False, model=False):
     * `tgen` : Topogen object
     * `input_dict` : Input dict data, required when configuring from testcase
     * `build` : Only for initial setup phase this is set as True.
-    * `model` : Send the input to mgmtd as model data (lib/policy_model.py)
-      instead of classic commands, for routers whose daemons take policy
-      from mgmtd.
+    A router that runs a classic bgpd (runs_classic_bgpd()) gets the lists
+    as its text, any other router as model data of mgmtd
+    (lib/policy_model.py).
     Usage
     -----
     input_dict_1 = {
@@ -2701,11 +2701,31 @@ def create_bgp_community_lists(tgen, input_dict, build=False, model=False):
     result = create_bgp_community_lists(tgen, input_dict_1)
     """
 
-    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-    if model:
-        from lib import policy_model
+    from lib import policy_model
 
-        return policy_model.configure(tgen, "bgp_community_lists", input_dict, build)
+    classic = {r: d for r, d in input_dict.items() if runs_classic_bgpd(tgen, r)}
+    model = {r: d for r, d in input_dict.items() if r not in classic}
+    result = True
+    if model:
+        result = policy_model.configure(tgen, "bgp_community_lists", model, build)
+    if result is True and classic:
+        result = bgp_community_list_lines(tgen, classic, build)
+    return result
+
+
+def runs_classic_bgpd(tgen, rname):
+    """True when router rname runs a bgpd without --model, as start_topology()
+    starts it without bgp_model: that bgpd takes its BGP lists as text."""
+    router = tgen.net[rname]
+    options = (router.daemons_options.get("bgpd") or "").split()
+    return router.daemons.get("bgpd") == 1 and "--model" not in options
+
+
+def bgp_community_list_lines(tgen, input_dict, build=False):
+    """The community and large community lists of input_dict (as for
+    create_bgp_community_lists()) as the text of a classic bgpd."""
+
+    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
     result = False
     input_dict = deepcopy(input_dict)
     try:
