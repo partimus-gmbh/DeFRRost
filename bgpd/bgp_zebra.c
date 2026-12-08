@@ -3677,6 +3677,7 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	 */
 	bgp_vpn_label_reserve_all();
 	bgp_lp_event_zebra_up();
+	bgp_label_fec_reconnected();
 	if (bgp_get_default())
 		vpn_leak_postchange_all();
 
@@ -3761,6 +3762,7 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	 * asks for all of them again.
 	 */
 	bgp_lp_event_zebra_down();
+	bgp_label_fec_registrations_lost();
 
 	/* the sources send what they still have in the next session */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
