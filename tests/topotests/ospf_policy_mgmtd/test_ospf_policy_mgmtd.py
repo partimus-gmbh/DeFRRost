@@ -14,12 +14,13 @@ configuration in ospfd.conf, which ospfd reads itself.
     r1 --- s1 --- r2 --- s2 --- r3
 """
 
+import json
 import os
 import subprocess
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import backend_init_held, config, config_loads_ok
+from lib.mgmt_edit import backend_init_held, config, config_loads_ok, native_edit_ok
 from lib.topogen import Topogen, TopoRouter
 from munet.testing.util import retry
 
@@ -41,20 +42,52 @@ router ospf
  distribute-list DL out static
 """
 
-RC_TEXT = """route-map RC permit 10
- on-match goto 20
-route-map RC deny 20
- match ip address prefix-list LO2
-route-map RC permit 30
-"""
+RC = {
+    "name": "RC",
+    "entry": [
+        {"sequence": 10, "action": "permit", "exit-policy": "goto", "goto-value": 20},
+        {
+            "sequence": 20,
+            "action": "deny",
+            "match-condition": [
+                {
+                    "condition": "frr-route-map:ipv4-prefix-list",
+                    "rmap-match-condition": {"list-name": "LO2"},
+                }
+            ],
+        },
+        {"sequence": 30, "action": "permit"},
+    ],
+}
+RC_XPATH = "/frr-route-map:lib/route-map[name='RC']"
+DIVIDER = "yang-config json"
 
 A, B, C, Z = "10.0.1.0", "10.0.2.0", "10.0.3.0", "10.0.5.0"
 # permitted by RS, denied by DL
 E = "10.0.6.0"
 LO1, LO2 = "10.9.1.1", "10.9.2.1"
+LOCAL = "127.0.0.1/32"
 WARN = (
     "route-map RS sequence 5: frr-zebra-route-map:src-address is not applied by OSPF,"
 )
+
+
+def list_xpath(kind, name):
+    "The xpath of the IPv4 list kind (prefix-list, access-list) name."
+    return "/frr-filter:lib/%s[type='ipv4'][name='%s']" % (kind, name)
+
+
+def list_entry(kind, name, sequence, prefix, action="permit"):
+    """Entry sequence of the IPv4 list kind name as model data: prefix
+    "any" for an access-list entry that matches every prefix."""
+    entry = {"sequence": sequence, "action": action}
+    if prefix == "any":
+        entry["any"] = [None]
+    else:
+        entry["ipv4-prefix"] = prefix
+    return {
+        "frr-filter:lib": {kind: [{"type": "ipv4", "name": name, "entry": [entry]}]}
+    }
 
 
 @pytest.fixture(scope="module")
@@ -207,9 +240,8 @@ def test_list_entry_replaced_in_one_commit(tgen):
     "permit A to permit B: r2 loses A and gains B, no other LSA of r1 changes."
     r2 = tgen.gears["r2"]
     before = externals(r2, "1.1.1.1")
-    config(
-        tgen.gears["r1"],
-        "configure terminal\nip prefix-list PL seq 5 permit 10.0.2.0/24\n",
+    native_edit_ok(
+        tgen.gears["r1"], "merge", "/", list_entry("prefix-list", "PL", 5, B + "/24")
     )
     assert wait_externals(r2, "1.1.1.1", [B, C, LO1], [A, Z, E, LO2]) is None
     after = externals(r2, "1.1.1.1")
@@ -222,9 +254,12 @@ def test_goto_value_edit(tgen):
     "on-match goto 20 to 30 skips the deny entry 20: LO2 appears at r2."
     r2 = tgen.gears["r2"]
     assert wait_externals(r2, "1.1.1.1", [LO1], [LO2]) is None
-    config(
+    goto = {"sequence": 10, "action": "permit", "exit-policy": "goto", "goto-value": 30}
+    native_edit_ok(
         tgen.gears["r1"],
-        "configure terminal\nroute-map RC permit 10\n on-match goto 30\n",
+        "merge",
+        "/",
+        {"frr-route-map:lib": {"route-map": [{"name": "RC", "entry": [goto]}]}},
     )
     assert wait_externals(r2, "1.1.1.1", [LO1, LO2], []) is None
 
@@ -293,7 +328,7 @@ def test_policy_deleted_while_ospfd_stopped(tgen):
     "RC deleted while ospfd does not run: ospfd starts without it."
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     r1.net.killRouterDaemons(["ospfd"])
-    config(r1, "configure terminal\nno route-map RC\n")
+    native_edit_ok(r1, "remove", RC_XPATH)
     start(r1, ["ospfd"], replay_config=False)
     loader = feed_ospfd(r1, OSPF_R1)
     assert wait_exited(loader) is None
@@ -301,7 +336,7 @@ def test_policy_deleted_while_ospfd_stopped(tgen):
     assert wait_ospfd_map(r1, "RS", True) is None
     assert wait_ospfd_map(r1, "RC", False) is None
     assert wait_externals(r2, "1.1.1.1", [B, C], [LO1, LO2], origin=r1) is None
-    config(r1, "configure terminal\n" + RC_TEXT)
+    native_edit_ok(r1, "merge", "/", {"frr-route-map:lib": {"route-map": [RC]}})
     assert wait_externals(r2, "1.1.1.1", [B, C, LO1], [LO2]) is None
 
 
@@ -323,24 +358,30 @@ def test_policy_deleted_while_mgmtd_down(tgen):
         assert wait_externals(r2, "1.1.1.1", [B, C], [LO1, LO2]) is None
     finally:
         put_config(r1, saved)
-    config(r1, "configure terminal\n" + RC_TEXT)
+    native_edit_ok(r1, "merge", "/", {"frr-route-map:lib": {"route-map": [RC]}})
     assert wait_externals(r2, "1.1.1.1", [B, C, LO1], [LO2]) is None
 
 
 def without_policy(text, maps=None):
-    """text without its route-maps (the blocks of maps, or all), and without
-    its access- and prefix-lists when maps is None."""
-    kept, skip = [], False
-    for line in text.splitlines():
-        if line.startswith("route-map "):
-            skip = maps is None or line.split()[1] in maps
-        elif maps is None and line.startswith(("ip prefix-list ", "access-list ")):
-            continue
-        if not skip:
-            kept.append(line)
-        elif not line.startswith(" "):
-            skip = line != "exit"
-    return "\n".join(kept) + "\n"
+    """text, a saved frr.conf, without the route-maps of its YANG section
+    (those of maps, or all), and without its access- and prefix-lists when
+    maps is None. A section left empty is left out."""
+    lines = text.splitlines(True)
+    at = [i for i, line in enumerate(lines) if line.strip() == DIVIDER]
+    assert at, "no YANG section in %s" % text
+    head = "".join(lines[: at[0]])
+    doc = json.loads("".join(lines[at[0] + 1 :]))
+    if maps is None:
+        doc.pop("frr-route-map:lib", None)
+        doc.pop("frr-filter:lib", None)
+    else:
+        rmaps = doc.get("frr-route-map:lib", {}).get("route-map", [])
+        kept = [rmap for rmap in rmaps if rmap["name"] not in maps]
+        assert len(kept) < len(rmaps), "no route-map of %s in %s" % (maps, text)
+        doc["frr-route-map:lib"]["route-map"] = kept
+    if not doc:
+        return head
+    return head + DIVIDER + "\n" + json.dumps(doc, indent=2) + "\n"
 
 
 def put_config(router, text):
@@ -392,11 +433,13 @@ def test_replacement_interrupted_then_commit(tgen):
     start_missing(r1)
     assert daemon(r1, "ospfd").pid == ospfd.pid, "ospfd was restarted"
     # the file holds PL as test_cold_start_matches_live wrote it: B, not A
-    config(r1, "configure terminal\nip prefix-list PL seq 20 permit 10.0.1.0/24\n")
+    native_edit_ok(r1, "merge", "/", list_entry("prefix-list", "PL", 20, A + "/24"))
     assert wait_ospfd_map(r1, "RS", True) is None
     assert wait_ospfd_map(r1, "RC", True) is None
     assert wait_externals(r2, "1.1.1.1", [A, B, C, LO1], [Z, E, LO2]) is None
-    config(r1, "configure terminal\nno ip prefix-list PL seq 20\n")
+    native_edit_ok(
+        r1, "remove", list_xpath("prefix-list", "PL") + "/entry[sequence='20']"
+    )
     assert wait_externals(r2, "1.1.1.1", [B, C, LO1], [A, Z, E, LO2]) is None
 
 
@@ -416,15 +459,12 @@ def wait_vty(router, port, admitted):
 def test_access_class_follows_list(tgen):
     "access-class VTY on ospfd's TCP vty follows edits of VTY in mgmtd."
     r1 = tgen.gears["r1"]
-    config(
-        r1,
-        "configure terminal\naccess-list VTY seq 5 permit 127.0.0.1/32\n"
-        "line vty\n access-class VTY\n",
-    )
+    native_edit_ok(r1, "merge", "/", list_entry("access-list", "VTY", 5, LOCAL))
+    config(r1, "configure terminal\nline vty\n access-class VTY\n")
     assert wait_vty(r1, 2604, True) is None
-    config(r1, "configure terminal\naccess-list VTY seq 5 deny 127.0.0.1/32\n")
+    native_edit_ok(r1, "merge", "/", list_entry("access-list", "VTY", 5, LOCAL, "deny"))
     assert wait_vty(r1, 2604, False) is None
-    config(r1, "configure terminal\naccess-list VTY seq 5 permit 127.0.0.1/32\n")
+    native_edit_ok(r1, "merge", "/", list_entry("access-list", "VTY", 5, LOCAL))
     assert wait_vty(r1, 2604, True) is None
 
 
@@ -435,9 +475,9 @@ def test_access_class_absent_refuses(tgen):
     r1 = tgen.gears["r1"]
     config(r1, "configure terminal\nline vty\n access-class VTYX\n")
     assert wait_vty(r1, 2604, False) is None
-    config(r1, "configure terminal\naccess-list VTYX seq 5 permit 127.0.0.1/32\n")
+    native_edit_ok(r1, "merge", "/", list_entry("access-list", "VTYX", 5, LOCAL))
     assert wait_vty(r1, 2604, True) is None
-    config(r1, "configure terminal\nno access-list VTYX\n")
+    native_edit_ok(r1, "remove", list_xpath("access-list", "VTYX"))
     assert wait_vty(r1, 2604, False) is None
     config(r1, "configure terminal\nline vty\n access-class VTY\n")
     assert wait_vty(r1, 2604, True) is None
@@ -479,9 +519,9 @@ def test_absent_distribute_list_denies(tgen):
     config(r1, "configure terminal\nrouter ospf\n distribute-list DLX out static\n")
     assert wait_externals(r2, "1.1.1.1", [LO1], [A, B, C, Z, E, LO2]) is None
     # PL permits B, C and E since test_list_entry_replaced_in_one_commit
-    config(r1, "configure terminal\naccess-list DLX seq 5 permit any\n")
+    native_edit_ok(r1, "merge", "/", list_entry("access-list", "DLX", 5, "any"))
     assert wait_externals(r2, "1.1.1.1", [B, C, E, LO1], [A, Z, LO2]) is None
-    config(r1, "configure terminal\nno access-list DLX\n")
+    native_edit_ok(r1, "remove", list_xpath("access-list", "DLX"))
     assert wait_externals(r2, "1.1.1.1", [LO1], [A, B, C, Z, E, LO2]) is None
     config(r1, "configure terminal\nrouter ospf\n distribute-list DL out static\n")
     assert wait_externals(r2, "1.1.1.1", [B, C, LO1], [A, Z, E, LO2]) is None
@@ -506,9 +546,11 @@ def test_absent_neighbor_filter_denies(tgen):
     assert wait_full(r3, "2.2.2.2", True) is None
     config(r3, "configure terminal\ninterface r3-eth0\n ip ospf neighbor-filter NF3\n")
     assert wait_full(r3, "2.2.2.2", False) is None
-    config(r3, "configure terminal\nip prefix-list NF3 seq 5 permit 192.168.2.2/32\n")
+    native_edit_ok(
+        r3, "merge", "/", list_entry("prefix-list", "NF3", 5, "192.168.2.2/32")
+    )
     assert wait_full(r3, "2.2.2.2", True) is None
-    config(r3, "configure terminal\nno ip prefix-list NF3\n")
+    native_edit_ok(r3, "remove", list_xpath("prefix-list", "NF3"))
     assert wait_full(r3, "2.2.2.2", False) is None
     config(r3, "configure terminal\ninterface r3-eth0\n no ip ospf neighbor-filter\n")
     assert wait_full(r3, "2.2.2.2", True) is None
