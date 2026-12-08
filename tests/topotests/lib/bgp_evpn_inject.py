@@ -14,23 +14,29 @@ Run as a script in the namespace of a host next to the router:
     python3 bgp_evpn_inject.py LOCAL_IP PEER_IP AS
 
 It opens the session (iBGP, AS for both ends) and keeps it up with
-KEEPALIVEs until it is terminated or the router closes it. Each line N
-(a number from 1 to 6553) on its standard input is a round of three
-UPDATEs on that session, the RDs LOCAL_IP:10N+x:
+KEEPALIVEs until it is terminated or the router closes it. Round N (a
+number from 1 to 6553) uses the RDs LOCAL_IP:10N+x and comes in two lines
+on its standard input, so that the caller can see the router hold the
+routes of the first before it sends the second:
 
-1. the well-formed route PRIOR (RT-3, RD 10N+1) alone, which the router
-   accepts,
-2. PRIOR again, the well-formed route NEW (RT-3, RD 10N+3) and a malformed
-   RT-2 (MAC Address Length 47, RD 10N+2), in one UPDATE,
-3. the well-formed route SENTINEL (RT-3, RD 10N+9) alone: when the router
-   holds it, it has processed the UPDATE before.
+- "install N": one UPDATE with the well-formed routes PRIOR (RT-3, RD
+  10N+1) and MATCH (RT-2 of the MAC MATCH_MAC without an IP address, RD
+  10N+2), which the router accepts.
+- "round N": two UPDATEs.
+  1. PRIOR again, the well-formed route NEW (RT-3, RD 10N+3), MATCH's key
+     in a malformed RT-2 (its whole key, the label cut to one octet) and
+     an RT-2 malformed before its key ends (MAC Address Length 47, RD
+     10N+4), in one UPDATE,
+  2. the well-formed route SENTINEL (RT-3, RD 10N+9) alone: when the
+     router holds it, it has processed the UPDATE before.
 
 So the routes of a round the router holds tell its handling apart: PRIOR,
-NEW and SENTINEL where only the malformed route is left out, SENTINEL
-alone where the whole UPDATE is withdrawn, PRIOR and SENTINEL where the
-UPDATE would be ignored. A NOTIFICATION of the router is logged as
-"received NOTIFICATION" with its code and subcode in hex. The progress
-goes to stderr.
+NEW and SENTINEL without MATCH where only the malformed routes are left
+out and the one with a key withdraws it, SENTINEL alone where the whole
+UPDATE is withdrawn, PRIOR, SENTINEL and MATCH where the UPDATE would be
+ignored. A NOTIFICATION of the router is logged as "received
+NOTIFICATION" with its code and subcode in hex. The progress goes to
+stderr.
 """
 
 import socket
@@ -44,6 +50,9 @@ HEADER_LEN = 19
 OPEN, UPDATE, NOTIFICATION, KEEPALIVE = 1, 2, 3, 4
 AFI_L2VPN, SAFI_EVPN = 25, 70
 HOLD = 30
+MATCH_MAC = "00:00:5e:00:53:98"
+# the VNI of MATCH's label (the raw VNI in the 24-bit field)
+MATCH_VNI = 100
 
 
 def log(fmt, *args):
@@ -90,6 +99,19 @@ def mac_ip_bad_mac_length(ip, number):
     value = rd_type1(ip, number) + b"\x00" * 10 + struct.pack("!I", 0)
     value += struct.pack("!B", 47) + bytes.fromhex("00005e005399")
     value += struct.pack("!B", 0) + b"\x00\x00\x01"
+    return route(2, value)
+
+
+def mac_only(ip, number, label_octets=3):
+    """RT-2 of MATCH_MAC without an IP address: the key of 30 octets (RD,
+    ESI 0, Ethernet Tag 0, MAC Address Length 48, the MAC, IP Address
+    Length 0) and the first label_octets of the label MATCH_VNI. With 3 it
+    is well-formed (33 octets), with fewer the route is malformed with its
+    whole key (bgp_evpn_nlri_keyed_malformed())."""
+    value = rd_type1(ip, number) + b"\x00" * 10 + struct.pack("!I", 0)
+    value += struct.pack("!B", 48) + bytes.fromhex(MATCH_MAC.replace(":", ""))
+    value += struct.pack("!B", 0)
+    value += struct.pack("!I", MATCH_VNI)[1:][:label_octets]
     return route(2, value)
 
 
@@ -164,36 +186,49 @@ def keepalives(sock, lock):
             return
 
 
-def round_updates(local_ip, number):
-    "The three UPDATEs of the round number (see the head of the file)."
+def install_updates(local_ip, number):
+    "The UPDATE of the step install of round number (see the head of the file)."
     base = 10 * number
-    prior = imet(local_ip, base + 1)
     return [
-        update_message(local_ip, [prior]),
+        update_message(
+            local_ip, [imet(local_ip, base + 1), mac_only(local_ip, base + 2)]
+        )
+    ]
+
+
+def round_updates(local_ip, number):
+    "The two UPDATEs of the step round of round number (see the head of the file)."
+    base = 10 * number
+    return [
         update_message(
             local_ip,
             [
-                prior,
+                imet(local_ip, base + 1),
                 imet(local_ip, base + 3),
-                mac_ip_bad_mac_length(local_ip, base + 2),
+                mac_only(local_ip, base + 2, label_octets=1),
+                mac_ip_bad_mac_length(local_ip, base + 4),
             ],
         ),
         update_message(local_ip, [imet(local_ip, base + 9)]),
     ]
 
 
+STEPS = {"install": install_updates, "round": round_updates}
+
+
 def rounds(sock, lock, local_ip):
-    "A round per line of the standard input, until it ends."
+    "A step of a round per line of the standard input, until it ends."
     for line in sys.stdin:
-        number = int(line)
+        step, number = line.split()
+        number = int(number)
         try:
             with lock:
-                for update in round_updates(local_ip, number):
+                for update in STEPS[step](local_ip, number):
                     sock.sendall(update)
         except OSError as err:
-            log("round %d failed: %s", number, err)
+            log("%s %d failed: %s", step, number, err)
             return
-        log("sent round %d", number)
+        log("sent %s %d", step, number)
 
 
 def main():
