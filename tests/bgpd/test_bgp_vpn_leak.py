@@ -39,6 +39,7 @@ for case in [
     "the route target of an RD, AS 0 in asdot+",
     "the RD index, none left, a VRF-to-VRF export",
     "the RD index, none left, a router-id change",
+    "a VPN route of two transports, withdrawn, every import taken back",
     "the end of an importer, BLUE, the only importer of GREEN, ends",
     "the end of an importer, GREEN may export to the VPN afterwards",
     "the hidden default instance, its unimport at the end of the process",
