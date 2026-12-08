@@ -565,6 +565,19 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 	}
 }
 
+/*
+ * The SNMP statistics of a VRF exist while it leaks to or from the VPN
+ * (is_bgp_vrf_mplsvpn()): made and freed when the flags change. A new label
+ * or label mode is a change of the VRF's configuration.
+ */
+static void bgp_vpn_snmp_follow(struct bgp *bgp, bool flags_changed, bool label_changed)
+{
+	if (flags_changed)
+		bgp_snmp_init_stats_call(bgp);
+	else if (label_changed)
+		bgp_snmp_update_last_changed_call(bgp);
+}
+
 unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 				  const struct bgp_vpn_policy_want *want, bool note_missing,
 				  struct bgp_cfg_out *out)
@@ -572,6 +585,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	struct bgp_vpn_policy_want cur;
 	unsigned int dirs = 0, acts;
 	bool rt_import_changed, rd_changed;
+	bool flags_changed, label_changed;
 	/* read before the write frees the old list */
 	bool rt_export_changed;
 	/* the RD bgp exports with before the write */
@@ -586,6 +600,9 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 
 	/* equality before anything is withdrawn (the RD by its bytes) */
 	rd_changed = !bgp_vpn_rd_same(&cur, want);
+	flags_changed = cur.export_vpn != want->export_vpn || cur.import_vpn != want->import_vpn;
+	label_changed = !bgp_vpn_label_same(&cur, want) ||
+			cur.label_per_nexthop != want->label_per_nexthop;
 	rt_export_changed = !bgp_vpn_rt_same(cur.rt[BGP_VPN_POLICY_DIR_TOVPN],
 					     want->rt[BGP_VPN_POLICY_DIR_TOVPN]);
 	if (cur.export_vpn != want->export_vpn || rd_changed ||
@@ -627,6 +644,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 			bgp_vpn_policy_write(bgp, afi, &cur, want, note_missing, out);
 		else if (!bgp_vpn_str_same(cur.rd_pretty, want->rd_pretty))
 			bgp_vpn_rd_spelling_write(&bgp->vpn_policy[afi], want->rd_pretty);
+		bgp_vpn_snmp_follow(bgp, flags_changed, label_changed);
 		return dirs;
 	}
 
@@ -665,6 +683,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	 * prune is the release's
 	 */
 	vpn_leak_hold_release();
+	bgp_vpn_snmp_follow(bgp, flags_changed, label_changed);
 	return dirs;
 }
 
@@ -743,8 +762,7 @@ static void bgp_vpn_label_export_mode_apply(struct bgp *bgp, afi_t afi, bool per
 
 	bgp_vpn_policy_get(bgp, afi, &want);
 	want.label_per_nexthop = per_nexthop;
-	if (bgp_vpn_policy_apply(bgp, afi, &want, false, NULL))
-		bgp_snmp_update_last_changed_call(bgp);
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 }
 
 enum bgp_cfg_result bgp_vpn_label_export_mode_set(struct bgp *bgp, afi_t afi, bool per_nexthop)
@@ -787,8 +805,7 @@ enum bgp_cfg_result bgp_vpn_label_export_set(struct bgp *bgp, afi_t afi, bool la
 	bgp_vpn_policy_get(bgp, afi, &want);
 	want.label_auto = label_auto;
 	want.label = label_auto ? MPLS_LABEL_NONE : label;
-	if (bgp_vpn_policy_apply(bgp, afi, &want, false, NULL))
-		bgp_snmp_update_last_changed_call(bgp);
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 	return BGP_CFG_OK;
 }
 
@@ -814,8 +831,7 @@ enum bgp_cfg_result bgp_vpn_label_export_unset(struct bgp *bgp, afi_t afi)
 	bgp_vpn_policy_get(bgp, afi, &want);
 	want.label_auto = false;
 	want.label = MPLS_LABEL_NONE;
-	if (bgp_vpn_policy_apply(bgp, afi, &want, false, NULL))
-		bgp_snmp_update_last_changed_call(bgp);
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 	return BGP_CFG_OK;
 }
 
@@ -1402,8 +1418,6 @@ static void bgp_vpn_imexport_apply(struct bgp *bgp, afi_t afi, enum vpn_policy_d
 	else
 		want.import_vpn = yes;
 	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
-
-	bgp_snmp_init_stats_call(bgp);
 }
 
 enum bgp_cfg_result bgp_vpn_import_set(struct bgp *bgp, afi_t afi)

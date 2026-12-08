@@ -214,7 +214,10 @@ extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_
  * the release, of this hold or of the caller's. Returns the changed
  * directions, bit (1 << dir). An import off before and after
  * is written and nothing else: no hold, no withdrawal, no install, no
- * peer asked.
+ * peer asked. Last, after the release of its own hold, the SNMP statistics
+ * follow: the hook bgp_snmp_init_stats when the import or the export of VPN
+ * routes was switched, else the hook bgp_snmp_update_last_changed when the
+ * label or its mode changed.
  */
 extern unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 					 const struct bgp_vpn_policy_want *want, bool note_missing,
@@ -436,8 +439,8 @@ extern enum bgp_cfg_result bgp_vrf_import_unset(struct bgp *bgp, afi_t afi, cons
  * The set of import (export) sets BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT
  * (BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT), the removal clears it; the prune of
  * the VPN table (vpn_leak_no_retain()) after an import ended is the
- * release's. Each of the four then calls the hook bgp_snmp_init_stats for
- * bgp, also when nothing changed.
+ * release's. The transition (bgp_vpn_policy_apply()) calls the hook
+ * bgp_snmp_init_stats when the flag changes.
  */
 extern enum bgp_cfg_result bgp_vpn_imexport_set_check(const struct bgp *bgp, afi_t afi,
 						      struct bgp_cfg_out *out);
