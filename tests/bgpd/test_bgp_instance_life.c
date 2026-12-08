@@ -2050,16 +2050,20 @@ static void hidden_cases(void)
 	end();
 
 	/*
-	 * the flags are still set at the socket, and clear at the export,
-	 * which runs behind the setter
+	 * the setter takes the instance back before the attempt at the
+	 * socket: the flags are clear there, so that the instance it takes
+	 * back needs the listener (bgp_check_main_socket()). They are clear at
+	 * the export too, which runs behind the setter.
 	 */
 	begin("router bgp 65001, the hidden default instance has that number");
 	outcome(command("router bgp 65001"), CMD_SUCCESS, "", 4, BGP_NODE, bgp);
 	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
 	call = socket_due(1, bgp, vrf);
-	if (call)
+	if (call) {
 		due("the flags of a hidden instance at the socket",
-		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
+		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
+		due("the number at the socket", call->as, 65001);
+	}
 	call = call_due(2, CALL_EXPORT, bgp, "");
 	if (call)
 		due("the flags of a hidden instance at the export",
