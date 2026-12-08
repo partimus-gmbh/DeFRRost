@@ -1057,13 +1057,29 @@ static void bgp_show_nexthops_detail(struct vty *vty, struct bgp *bgp,
 
 /*
  * The key of a cache entry in the JSON of the cache: its address, followed
- * by what tells it from the other entries of that address: its SR-TE color
- * and whether it is the gateway IP of EVPN type-5 routes. An ordinary next
- * hop is keyed by its address alone.
+ * by each field of bgp_nexthop_cache_compare() that tells it from the other
+ * entries of that address: the prefix length of an import check prefix
+ * shorter than a host route, the interface of a link-local next hop, its
+ * SR-TE color, and whether it is the gateway IP of EVPN type-5 routes. An
+ * ordinary next hop is keyed by its address alone.
  */
 static void bnc_json_key(const struct bgp_nexthop_cache *bnc, char *buf, size_t len)
 {
+	uint8_t host = bnc->prefix.family == AF_INET ? IPV4_MAX_BITLEN : IPV6_MAX_BITLEN;
+	struct interface *ifp;
+
 	inet_ntop(bnc->prefix.family, &bnc->prefix.u.prefix, buf, len);
+	if (bnc->prefix.prefixlen < host)
+		snprintfrr(buf + strlen(buf), len - strlen(buf), "/%u", bnc->prefix.prefixlen);
+	if (bnc->ifindex_ipv6_ll) {
+		ifp = if_lookup_by_index(bnc->ifindex_ipv6_ll, bnc->bgp->vrf_id);
+		if (ifp)
+			snprintfrr(buf + strlen(buf), len - strlen(buf), " interface %s",
+				   ifp->name);
+		else
+			snprintfrr(buf + strlen(buf), len - strlen(buf), " ifindex %u",
+				   bnc->ifindex_ipv6_ll);
+	}
 	if (bnc->srte_color)
 		snprintfrr(buf + strlen(buf), len - strlen(buf), " color %u", bnc->srte_color);
 	if (bnc->is_evpn_gwip_nexthop)
@@ -1074,7 +1090,7 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 			     bool detail, bool uj)
 {
 	char buf[PREFIX2STR_BUFFER];
-	char key[PREFIX2STR_BUFFER + 32];
+	char key[PREFIX2STR_BUFFER + IFNAMSIZ + 64];
 	time_t tbuf;
 	char timebuf[32];
 	struct peer *peer;

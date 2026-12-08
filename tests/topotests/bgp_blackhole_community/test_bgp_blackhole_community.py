@@ -112,7 +112,7 @@ def test_bgp_blackhole_community():
 
         expected = {
             "ipv6": {
-                "fe80::202:ff:fe00:99": {
+                "fe80::202:ff:fe00:99 interface r4-eth0": {
                     "valid": True,
                     "complete": True,
                     "igpMetric": 0,
