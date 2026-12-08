@@ -365,8 +365,8 @@ extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);
 /*
  * Graceful restart: restore an entry zebra finds on the VXLAN device ifp
  * for vni into the object of vni that ifp is bound to, none if ifp is not
- * the VNI's device. An entry of a VNI that several devices carry is
- * removed from the kernel (zebra_vxlan_stale_row_ambiguous()).
+ * the VNI's device. An entry of an admitted VNI that several devices
+ * carry is removed from the kernel (zebra_vxlan_stale_row_ambiguous()).
  */
 extern bool zebra_vxlan_stale_row_ambiguous(const struct interface *ifp, vni_t vni,
 					    const struct ethaddr *mac,
