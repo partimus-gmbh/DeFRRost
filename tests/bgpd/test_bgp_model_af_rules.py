@@ -54,6 +54,8 @@ BUILT = [
     "aggregate/summary-only",
     "aggregate/origin",
     "aggregate/matching-med-only",
+    "aggregate/route-map",
+    "aggregate/suppress-route-map",
     "aggregate/unreachable-prefix-announcement/enabled",
     "aggregate/unreachable-prefix-announcement/drop",
     "aggregate/unreachable-prefix-announcement/maximum-routes",

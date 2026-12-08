@@ -892,6 +892,10 @@ static const struct {
 	  "\"vpn-leaking\":{\"import-route-map\":\"%s\"}", IN_BASE | IN_TENANT },
 	{ "the export map of the leaking", "ipv6-unicast",
 	  "\"vpn-leaking\":{\"export-route-map\":\"%s\"}", IN_BASE | IN_TENANT },
+	{ "the map of an aggregate", "ipv4-unicast",
+	  "\"aggregate\":[{\"prefix\":\"192.0.2.0/24\",\"route-map\":\"%s\"}]", IN_ALL },
+	{ "the suppress map of an aggregate", "ipv6-unicast",
+	  "\"aggregate\":[{\"prefix\":\"2001:db8::/64\",\"suppress-route-map\":\"%s\"}]", IN_ALL },
 };
 
 /* The family of an instance of kind with body, as parts. */

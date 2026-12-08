@@ -39,6 +39,8 @@ R1 = "192.0.2.1"
 R2 = "192.0.2.2"
 N1 = "10.1.1.0/24"
 N2 = "10.1.2.0/24"
+# the aggregate of N1 and N2
+AGGREGATE = "10.1.0.0/16"
 VN = "10.1.3.0/24"
 RD = "65000:7"
 # a connected route of r1
@@ -124,6 +126,29 @@ def metric_map(name, metric):
         ],
     }
     return {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}}
+
+
+def prefix_map(name, plist_name):
+    "Route-map name: entry 10 permits what the IPv4 prefix-list plist_name matches."
+    condition = {
+        "condition": "frr-route-map:ipv4-prefix-list",
+        "rmap-match-condition": {"list-name": plist_name},
+    }
+    entry = {"sequence": 10, "action": "permit", "match-condition": [condition]}
+    return {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}}
+
+
+def prefix_lists(*pairs):
+    "The IPv4 prefix-lists of pairs (name, the prefix it permits)."
+    lists = [
+        {
+            "type": "ipv4",
+            "name": name,
+            "entry": [{"sequence": 5, "action": "permit", "ipv4-prefix": prefix}],
+        }
+        for name, prefix in pairs
+    ]
+    return {"frr-filter:lib": {"prefix-list": lists}}
 
 
 def bgp(data):
@@ -443,6 +468,89 @@ def test_numbered_redistribute_route_map(tgen, lst, key, value, line):
             (
                 remove(entry, map_xpath("M"), map_xpath("N")),
                 [state_has(r1, line, False)],
+            ),
+        ],
+    )
+
+
+def test_aggregate_route_map(tgen):
+    """The route-map M of the aggregate of N1 and N2 and M in one commit:
+    r2 has the aggregate with M's MED; an edit of M alone changes it, the
+    removal of the binding takes it away."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    entry = UNICAST + "/aggregate[prefix='%s']" % AGGREGATE
+    steps(
+        tgen,
+        [
+            (
+                merge(unicast({"aggregate": [{"prefix": AGGREGATE}]})),
+                [med_is(r2, AGGREGATE, 0)],
+            ),
+            (
+                merge(
+                    joined(
+                        metric_map("M", 50),
+                        unicast(
+                            {"aggregate": [{"prefix": AGGREGATE, "route-map": "M"}]}
+                        ),
+                    )
+                ),
+                [med_is(r2, AGGREGATE, 50)],
+            ),
+            (merge(metric_map("M", 70)), [med_is(r2, AGGREGATE, 70)]),
+            (remove(entry + "/route-map"), [med_is(r2, AGGREGATE, 0)]),
+            (remove(entry, map_xpath("M")), [med_is(r2, AGGREGATE, ABSENT)]),
+        ],
+    )
+
+
+def test_aggregate_suppress_route_map(tgen):
+    """The suppress map S of the aggregate of N1 and N2 and S in one
+    commit: r2 lacks the network S permits (N1). An edit of S alone to
+    another list moves the suppression to N2, the removal of the binding
+    gives r2 both."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    entry = UNICAST + "/aggregate[prefix='%s']" % AGGREGATE
+    lists = prefix_lists(("P1", N1), ("P2", N2))
+    plists = [FILTER + "/prefix-list[type='ipv4'][name='%s']" % n for n in ("P1", "P2")]
+    steps(
+        tgen,
+        [
+            (
+                merge(unicast({"aggregate": [{"prefix": AGGREGATE}]})),
+                [med_is(r2, AGGREGATE, 0), med_is(r2, N1, 0), med_is(r2, N2, 0)],
+            ),
+            (
+                merge(
+                    joined(
+                        prefix_map("S", "P1"),
+                        lists,
+                        unicast(
+                            {
+                                "aggregate": [
+                                    {"prefix": AGGREGATE, "suppress-route-map": "S"}
+                                ]
+                            }
+                        ),
+                    )
+                ),
+                [med_is(r2, N1, ABSENT), med_is(r2, N2, 0), med_is(r2, AGGREGATE, 0)],
+            ),
+            (
+                merge(prefix_map("S", "P2")),
+                [med_is(r2, N1, 0), med_is(r2, N2, ABSENT)],
+            ),
+            (
+                remove(entry + "/suppress-route-map"),
+                [med_is(r2, N1, 0), med_is(r2, N2, 0), med_is(r2, AGGREGATE, 0)],
+            ),
+            (
+                remove(entry, map_xpath("S"), *plists),
+                [med_is(r2, AGGREGATE, ABSENT), med_is(r2, N1, 0)],
             ),
         ],
     )

@@ -144,6 +144,16 @@ CASES = [
     "built: the export map of the leaking of a tenant",
     "built: the export map of the leaking changed to another map",
     "built: the export map of the leaking naming a map not in the tree",
+    "built: the map of an aggregate of l3vpn default",
+    "built: the map of an aggregate of a view",
+    "built: the map of an aggregate of a tenant",
+    "built: the map of an aggregate changed to another map",
+    "built: the map of an aggregate naming a map not in the tree",
+    "built: the suppress map of an aggregate of l3vpn default",
+    "built: the suppress map of an aggregate of a view",
+    "built: the suppress map of an aggregate of a tenant",
+    "built: the suppress map of an aggregate changed to another map",
+    "built: the suppress map of an aggregate naming a map not in the tree",
     "schema: all-instances has no route-map-change-delay",
 ]
 
