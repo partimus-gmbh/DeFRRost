@@ -2355,6 +2355,30 @@ static int bgp_input_modifier(struct peer *peer, const struct prefix *p, struct 
 	return RMAP_PERMIT;
 }
 
+/*
+ * Whether the inbound policy of peer in afi and safi (the wire family)
+ * rejects a route stored as it came (ain at dest): the input filter and
+ * the route-map rmap_name (NULL: the inbound one), given what bgp_update()
+ * gives them, the destination (in the table of its RD for the families of
+ * RDs, which match rd reads) and the labels (match vni). Both run, so that
+ * attr holds what the route-map made of it. The count of rejected routes
+ * and the show of them ask this, so that they reject what arrival does.
+ */
+static bool bgp_input_policy_denies(struct peer *peer, struct bgp_dest *dest,
+				    struct bgp_adj_in *ain, struct attr *attr, afi_t afi,
+				    safi_t safi, const char *rmap_name)
+{
+	const struct prefix *p = bgp_dest_get_prefix(dest);
+	struct bgp_labels *labels = ain->labels;
+	bool filtered, denied;
+
+	filtered = bgp_input_filter(peer, p, attr, afi, safi) == FILTER_DENY;
+	denied = bgp_input_modifier(peer, p, attr, afi, safi, rmap_name,
+				    labels ? labels->label : NULL, labels ? labels->num_labels : 0,
+				    dest, NULL) == RMAP_DENY;
+	return filtered || denied;
+}
+
 static int bgp_output_modifier(struct peer *peer, const struct prefix *p,
 			       struct attr *attr, afi_t afi, safi_t safi,
 			       const char *rmap_name)
@@ -5809,35 +5833,19 @@ static uint32_t bgp_filtered_routes_count_table(struct peer *peer, afi_t afi, sa
 						struct bgp_table *table)
 {
 	uint32_t count = 0;
-	bool filtered = false;
 	struct bgp_dest *dest;
 	struct bgp_adj_in *ain;
 	struct attr attr = {};
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		for (ain = dest->adj_in; ain; ain = ain->next) {
-			const struct prefix *rn_p = bgp_dest_get_prefix(dest);
-
 			/* Only this peer's routes count against its limit */
 			if (ain->peer != peer)
 				continue;
 
 			bgp_attr_dup_into(&attr, ain->attr);
-
-			filtered = false;
-
-			if (bgp_input_filter(peer, rn_p, &attr, afi, safi)
-			    == FILTER_DENY)
-				filtered = true;
-
-			if (bgp_input_modifier(peer, rn_p, &attr, afi, safi,
-					       ROUTE_MAP_IN_NAME(&peer->filter[afi][safi]), NULL,
-					       0, NULL, NULL) == RMAP_DENY)
-				filtered = true;
-
-			if (filtered)
+			if (bgp_input_policy_denies(peer, dest, ain, &attr, afi, safi, NULL))
 				count++;
-
 			bgp_attr_flush(&attr);
 		}
 	}
@@ -5876,10 +5884,7 @@ bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
 	iana_safi_t pkt_safi;
 	/* the prefix count of the wire family is the one of its RIB */
 	safi_t pfx_rcd_safi = bgp_rib_safi(safi);
-	uint32_t pcount = (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_FORCE))
-				  ? bgp_filtered_routes_count(peer, afi, safi) +
-					    peer->pcount[afi][pfx_rcd_safi]
-				  : peer->pcount[afi][pfx_rcd_safi];
+	uint32_t pcount;
 	struct peer_connection *connection = peer->connection;
 
 	if (!CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX))
@@ -5888,6 +5893,11 @@ bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
 	/* an inbound replay runs: the check waits for its end (bgp_maximum_prefix_defer()) */
 	if (!always && CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED))
 		return false;
+
+	/* the count, with the rejected routes walked only where a check runs */
+	pcount = peer->pcount[afi][pfx_rcd_safi];
+	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_FORCE))
+		pcount += bgp_filtered_routes_count(peer, afi, safi);
 
 	if (pcount > peer->pmax[afi][safi]) {
 		if (CHECK_FLAG(peer->af_sflags[afi][safi],
@@ -5996,6 +6006,17 @@ void bgp_maximum_prefix_defer_end(struct peer *peer, afi_t afi, safi_t safi)
 	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED);
 	if (peer_established(peer->connection) && peer->afc[afi][safi])
 		bgp_maximum_prefix_overflow(peer, afi, safi, 1);
+}
+
+/*
+ * A route the inbound policy rejected at its arrival: where the limit
+ * counts rejected routes (force), those stored before the policy count
+ * (bgp_filtered_routes_count()), so the check runs as for an accepted one.
+ */
+static void bgp_maximum_prefix_rejected_check(struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_FORCE))
+		bgp_maximum_prefix_overflow(peer, afi, safi, 0);
 }
 
 /*
@@ -6727,6 +6748,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	if (bgp_input_filter(peer, p, attr, afi, orig_safi) == FILTER_DENY) {
 		peer->stat_pfx_filter++;
 		reason = "filter;";
+		bgp_maximum_prefix_rejected_check(peer, afi, orig_safi);
 		goto filtered;
 	}
 
@@ -6781,6 +6803,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		peer->stat_pfx_filter++;
 		reason = "route-map;";
 		bgp_attr_flush(&new_attr);
+		bgp_maximum_prefix_rejected_check(peer, afi, orig_safi);
 		goto filtered;
 	}
 
@@ -18636,21 +18659,12 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 
 				bgp_attr_dup_into(&attr, ain->attr);
 				bgp_attr_dup_into(&attr_unchanged, ain->attr);
-				route_filtered = false;
-
-				/* Filter prefix using distribute list,
-				 * filter list or prefix list
-				 */
+				/* the inbound policy as arrival runs it */
 				const struct prefix *rn_p =
 					bgp_dest_get_prefix(dest);
-				if ((bgp_input_filter(peer, rn_p, &attr, afi,
-						      safi))
-				    == FILTER_DENY)
-					route_filtered = true;
-
-				/* Filter prefix using route-map */
-				ret = bgp_input_modifier(peer, rn_p, &attr, afi, safi, rmap_name,
-							 NULL, 0, NULL, NULL);
+				route_filtered = bgp_input_policy_denies(peer, dest, ain, &attr,
+									 afi, safi, rmap_name);
+				ret = route_filtered ? RMAP_DENY : RMAP_PERMIT;
 
 				if (type == bgp_show_adj_route_filtered &&
 					!route_filtered && ret != RMAP_DENY) {
