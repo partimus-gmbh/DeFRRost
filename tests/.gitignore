@@ -62,6 +62,7 @@ frr_northbound*
 /bgpd/test_mpath
 /bgpd/test_orf_defer
 /bgpd/test_orf_instance
+/bgpd/test_bgp_conditional_adv
 /bgpd/test_packet
 /bgpd/test_peer_attr
 /bgpd/test_rmap_set_words
