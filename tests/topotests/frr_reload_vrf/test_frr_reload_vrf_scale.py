@@ -245,9 +245,7 @@ def test_batch_delete_fallback(tgen):
     # Roll back with a vtysh that rejects the batch file. The batch applies
     # nothing, so every knob below has to be removed by the fallback - which is
     # the property worth testing, not just that the warning got logged.
-    bindir = R.make_failing_batch_vtysh(
-        r1, os.path.join(tgen.logdir, "r1", "shim-bin")
-    )
+    bindir = R.make_failing_batch_vtysh(r1, os.path.join(tgen.logdir, "r1", "shim-bin"))
     res = R.apply_and_verify(
         r1,
         conf,

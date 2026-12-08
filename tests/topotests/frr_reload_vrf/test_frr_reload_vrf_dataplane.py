@@ -67,11 +67,7 @@ NUM_MCAST_VRFS = int(os.environ.get("DP_NUM_MCAST_VRFS", "2"))
 # knobs — those belong under "router pim [vrf]" now, and putting "ip pim ..."
 # under "vrf vrfN" in a reload target trips frr-reload's legacy PIM rewrite
 # for digit-bearing VRF names.
-DP_KNOBS = [
-    k
-    for k in (K.ZEBRA_KNOBS + K.STATIC_KNOBS)
-    if k["id"] != "vni"
-]
+DP_KNOBS = [k for k in (K.ZEBRA_KNOBS + K.STATIC_KNOBS) if k["id"] != "vni"]
 
 
 def setup_module(module):
@@ -192,43 +188,103 @@ def _diag_unicast(tgen, v):
     vrf = D.vrf_name(v)
     logger.info("==== DIAG vrf%s ====", v)
     for pe in (pe1, pe2):
-        logger.info("[%s] ip route vrf %s:\n%s", pe.name, vrf,
-                    pe.run("ip route show vrf {}".format(vrf)))
-        logger.info("[%s] show ip route vrf %s:\n%s", pe.name, vrf,
-                    pe.vtysh_cmd("show ip route vrf {}".format(vrf)))
-        logger.info("[%s] show bgp vrf %s ipv4 unicast:\n%s", pe.name, vrf,
-                    pe.vtysh_cmd("show bgp vrf {} ipv4 unicast".format(vrf)))
-        logger.info("[%s] show bgp l2vpn evpn:\n%s", pe.name,
-                    pe.vtysh_cmd("show bgp l2vpn evpn"))
-        logger.info("[%s] show evpn vni %s:\n%s", pe.name, D.l3vni(v),
-                    pe.vtysh_cmd("show evpn vni {}".format(D.l3vni(v))))
-        logger.info("[%s] show evpn rmac vni all:\n%s", pe.name,
-                    pe.vtysh_cmd("show evpn rmac vni all"))
-        logger.info("[%s] ip -d link (brl3/vxl3):\n%s", pe.name,
-                    pe.run("ip -d link show | grep -A2 -E 'brl3{}|vxl3{}'".format(v, v)))
-        logger.info("[%s] bridge fdb (vxl3%s):\n%s", pe.name, v,
-                    pe.run("bridge fdb show dev vxl3{}".format(v)))
-        logger.info("[%s] ip route (underlay 10.0.0.0/24):\n%s", pe.name,
-                    pe.run("ip route show 10.0.0.0/24"))
-        logger.info("[%s] ip -br link master %s:\n%s", pe.name, vrf,
-                    pe.run("ip -br link show master {}".format(vrf)))
-        logger.info("[%s] ip -br addr (eth%s):\n%s", pe.name, D.access_ifidx(v),
-                    pe.run("ip -br addr show {}-eth{}".format(pe.name, D.access_ifidx(v))))
-        logger.info("[%s] fwd sysctls:\n%s", pe.name,
-                    pe.run("sysctl net.ipv4.ip_forward "
-                           "net.ipv4.conf.all.forwarding "
-                           "net.ipv4.conf.{}.forwarding "
-                           "net.ipv4.conf.{}-eth{}.rp_filter".format(
-                               vrf, pe.name, D.access_ifidx(v))))
-        logger.info("[%s] ip neigh dev brl3%s:\n%s", pe.name, v,
-                    pe.run("ip neigh show dev brl3{}".format(v)))
-        logger.info("[%s] full fdb vxl3%s:\n%s", pe.name, v,
-                    pe.run("bridge fdb show | grep -i "
-                           "$(cat /sys/class/net/vxl3{}/address)".format(v)))
-        logger.info("[%s] underlay routes (root):\n%s", pe.name,
-                    pe.run("ip route show root 10.0.0.0/24"))
-    logger.info("[pe1] ping underlay pe2 lo:\n%s",
-                pe1.run("ping -c2 -w3 -I 10.0.0.1 10.0.0.2"))
+        logger.info(
+            "[%s] ip route vrf %s:\n%s",
+            pe.name,
+            vrf,
+            pe.run("ip route show vrf {}".format(vrf)),
+        )
+        logger.info(
+            "[%s] show ip route vrf %s:\n%s",
+            pe.name,
+            vrf,
+            pe.vtysh_cmd("show ip route vrf {}".format(vrf)),
+        )
+        logger.info(
+            "[%s] show bgp vrf %s ipv4 unicast:\n%s",
+            pe.name,
+            vrf,
+            pe.vtysh_cmd("show bgp vrf {} ipv4 unicast".format(vrf)),
+        )
+        logger.info(
+            "[%s] show bgp l2vpn evpn:\n%s",
+            pe.name,
+            pe.vtysh_cmd("show bgp l2vpn evpn"),
+        )
+        logger.info(
+            "[%s] show evpn vni %s:\n%s",
+            pe.name,
+            D.l3vni(v),
+            pe.vtysh_cmd("show evpn vni {}".format(D.l3vni(v))),
+        )
+        logger.info(
+            "[%s] show evpn rmac vni all:\n%s",
+            pe.name,
+            pe.vtysh_cmd("show evpn rmac vni all"),
+        )
+        logger.info(
+            "[%s] ip -d link (brl3/vxl3):\n%s",
+            pe.name,
+            pe.run("ip -d link show | grep -A2 -E 'brl3{}|vxl3{}'".format(v, v)),
+        )
+        logger.info(
+            "[%s] bridge fdb (vxl3%s):\n%s",
+            pe.name,
+            v,
+            pe.run("bridge fdb show dev vxl3{}".format(v)),
+        )
+        logger.info(
+            "[%s] ip route (underlay 10.0.0.0/24):\n%s",
+            pe.name,
+            pe.run("ip route show 10.0.0.0/24"),
+        )
+        logger.info(
+            "[%s] ip -br link master %s:\n%s",
+            pe.name,
+            vrf,
+            pe.run("ip -br link show master {}".format(vrf)),
+        )
+        logger.info(
+            "[%s] ip -br addr (eth%s):\n%s",
+            pe.name,
+            D.access_ifidx(v),
+            pe.run("ip -br addr show {}-eth{}".format(pe.name, D.access_ifidx(v))),
+        )
+        logger.info(
+            "[%s] fwd sysctls:\n%s",
+            pe.name,
+            pe.run(
+                "sysctl net.ipv4.ip_forward "
+                "net.ipv4.conf.all.forwarding "
+                "net.ipv4.conf.{}.forwarding "
+                "net.ipv4.conf.{}-eth{}.rp_filter".format(
+                    vrf, pe.name, D.access_ifidx(v)
+                )
+            ),
+        )
+        logger.info(
+            "[%s] ip neigh dev brl3%s:\n%s",
+            pe.name,
+            v,
+            pe.run("ip neigh show dev brl3{}".format(v)),
+        )
+        logger.info(
+            "[%s] full fdb vxl3%s:\n%s",
+            pe.name,
+            v,
+            pe.run(
+                "bridge fdb show | grep -i "
+                "$(cat /sys/class/net/vxl3{}/address)".format(v)
+            ),
+        )
+        logger.info(
+            "[%s] underlay routes (root):\n%s",
+            pe.name,
+            pe.run("ip route show root 10.0.0.0/24"),
+        )
+    logger.info(
+        "[pe1] ping underlay pe2 lo:\n%s", pe1.run("ping -c2 -w3 -I 10.0.0.1 10.0.0.2")
+    )
 
 
 def _check_unicast(tgen, vrfs):
@@ -244,9 +300,7 @@ def _pim_rp_ready(pe1, v):
     grp = D.mcast_group(v)
     vrf = D.vrf_name(v)
 
-    rp = pe1.vtysh_cmd(
-        "show ip pim vrf {} rp-info json".format(vrf), isjson=True
-    )
+    rp = pe1.vtysh_cmd("show ip pim vrf {} rp-info json".format(vrf), isjson=True)
     if isinstance(rp, dict):
         for _rp_addr, rows in rp.items():
             if not isinstance(rows, list):
@@ -280,18 +334,14 @@ def _pim_forwarding_ready(pe1, v):
 
     rp_active = _pim_rp_ready(pe1, v)
 
-    igmp = pe1.vtysh_cmd(
-        "show ip igmp vrf {} groups json".format(vrf), isjson=True
-    )
+    igmp = pe1.vtysh_cmd("show ip igmp vrf {} groups json".format(vrf), isjson=True)
     igmp_joined = grp in str(igmp) if isinstance(igmp, dict) else False
     if not igmp_joined:
         text = pe1.vtysh_cmd("show ip igmp vrf {} groups".format(vrf))
         igmp_joined = any(grp in ln for ln in text.splitlines())
 
     # pim join with IGMP is the pim_igmp_vrf signal for a local receiver.
-    join = pe1.vtysh_cmd(
-        "show ip pim vrf {} join json".format(vrf), isjson=True
-    )
+    join = pe1.vtysh_cmd("show ip pim vrf {} join json".format(vrf), isjson=True)
     joined = False
     if isinstance(join, dict):
         blob = str(join)
@@ -299,9 +349,7 @@ def _pim_forwarding_ready(pe1, v):
             "protocolIgmp" in blob or "IGMP" in blob or igmp_joined
         )
 
-    state = pe1.vtysh_cmd(
-        "show ip pim vrf {} state json".format(vrf), isjson=True
-    )
+    state = pe1.vtysh_cmd("show ip pim vrf {} state json".format(vrf), isjson=True)
     s_g = False
     if isinstance(state, dict):
         g = state.get(grp)
@@ -317,9 +365,7 @@ def _pim_forwarding_ready(pe1, v):
         missing.append("rp")
     if not membership:
         missing.append("igmp/join")
-    detail = ",".join(missing) if missing else (
-        "ok" + ("" if s_g else " (no s,g yet)")
-    )
+    detail = ",".join(missing) if missing else ("ok" + ("" if s_g else " (no s,g yet)"))
     return (not missing, detail)
 
 
@@ -348,21 +394,20 @@ def _check_multicast(tgen, vrfs):
                     "loop-rp{}|vni '".format(vrf, v)
                 ),
             )
-        assert ok, "PIM RP not active for {} in vrf{}".format(
-            D.mcast_group(v), v
-        )
+        assert ok, "PIM RP not active for {} in vrf{}".format(D.mcast_group(v), v)
 
     with McastTesterHelper(tgen) as helper:
         for v in vrfs:
             grp = D.mcast_group(v)
-            src = D.host_name("pe1", v)             # 10.v.1.10
-            rcv = D.host_name("pe1", v, rx=True)    # 10.v.201.10
+            src = D.host_name("pe1", v)  # 10.v.1.10
+            rcv = D.host_name("pe1", v, rx=True)  # 10.v.201.10
             # Same order as pim_igmp_vrf: join, brief settle, then source.
             helper.run(rcv, [grp, "{}-eth0".format(rcv)])
             topotest.sleep(1, "IGMP join settle before source in vrf{}".format(v))
             helper.run(src, ["--send=0.7", grp, "{}-eth0".format(src)])
 
         for v in vrfs:
+
             def _ready(pe1=pe1, v=v):
                 ok, _detail = _pim_forwarding_ready(pe1, v)
                 return ok
@@ -371,21 +416,31 @@ def _check_multicast(tgen, vrfs):
             detail = _pim_forwarding_ready(pe1, v)[1]
             if not ok:
                 vrf = D.vrf_name(v)
-                for cmd in ("show ip pim vrf {} interface".format(vrf),
-                            "show ip pim vrf {} rp-info".format(vrf),
-                            "show ip igmp vrf {} groups".format(vrf),
-                            "show ip pim vrf {} state".format(vrf),
-                            "show ip pim vrf {} join".format(vrf),
-                            "show ip mroute vrf {}".format(vrf)):
+                for cmd in (
+                    "show ip pim vrf {} interface".format(vrf),
+                    "show ip pim vrf {} rp-info".format(vrf),
+                    "show ip igmp vrf {} groups".format(vrf),
+                    "show ip pim vrf {} state".format(vrf),
+                    "show ip pim vrf {} join".format(vrf),
+                    "show ip mroute vrf {}".format(vrf),
+                ):
                     logger.info("[pe1] %s:\n%s", cmd, pe1.vtysh_cmd(cmd))
-                logger.info("[pe1] running-config (pim/vrf%s):\n%s", v,
-                            pe1.run("vtysh -c 'show running-config' | "
-                                    "grep -nE 'vrf {}$|router pim| rp |ip pim|"
-                                    "ip igmp|loop-rp{}|vni '".format(vrf, v)))
+                logger.info(
+                    "[pe1] running-config (pim/vrf%s):\n%s",
+                    v,
+                    pe1.run(
+                        "vtysh -c 'show running-config' | "
+                        "grep -nE 'vrf {}$|router pim| rp |ip pim|"
+                        "ip igmp|loop-rp{}|vni '".format(vrf, v)
+                    ),
+                )
                 for h in (D.host_name("pe1", v), D.host_name("pe1", v, rx=True)):
-                    logger.info("[%s] addr/route:\n%s\n%s", h,
-                                tgen.gears[h].run("ip -br addr"),
-                                tgen.gears[h].run("ip route"))
+                    logger.info(
+                        "[%s] addr/route:\n%s\n%s",
+                        h,
+                        tgen.gears[h].run("ip -br addr"),
+                        tgen.gears[h].run("ip route"),
+                    )
             assert ok, "PIM not signaled for {} in vrf{} (missing: {})".format(
                 D.mcast_group(v), v, detail
             )
@@ -424,9 +479,7 @@ def test_underlay_and_evpn_converge(tgen):
 
     # BGP EVPN session to the RR is up.
     def _evpn_up():
-        out = pe1.vtysh_cmd(
-            "show bgp l2vpn evpn summary json", isjson=True
-        )
+        out = pe1.vtysh_cmd("show bgp l2vpn evpn summary json", isjson=True)
         peers = out.get("peers", {}) if isinstance(out, dict) else {}
         return bool(peers) and all(
             p.get("state") == "Established" for p in peers.values()
@@ -472,9 +525,7 @@ def test_reload_apply_knobs(tgen):
 
     # spot-check knobs landed in a couple of tenant VRFs
     for v in (1, NUM_VRFS):
-        R.assert_lines_present(
-            pe1, [ln for kn in DP_KNOBS for ln in kn["lines"](v)]
-        )
+        R.assert_lines_present(pe1, [ln for kn in DP_KNOBS for ln in kn["lines"](v)])
     _assert_daemons_healthy(tgen)
 
     # dataplane intact
@@ -498,9 +549,7 @@ def test_reload_rollback_knobs(tgen):
     logger.info("dataplane rollback used batch path in %.2fs", res.elapsed)
 
     for v in (1, NUM_VRFS):
-        R.assert_lines_absent(
-            pe1, [ln for kn in DP_KNOBS for ln in kn["lines"](v)]
-        )
+        R.assert_lines_absent(pe1, [ln for kn in DP_KNOBS for ln in kn["lines"](v)])
     _assert_daemons_healthy(tgen)
 
     # dataplane still intact after rollback
