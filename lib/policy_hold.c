@@ -25,6 +25,8 @@ struct policy_hold_rec {
 
 /* the begins not ended yet */
 static unsigned int hold_depth;
+/* the daemon released the hold from its own applied point: the end calls nothing again */
+static bool dispatched;
 /* what changed under the hold, one record per (kind, afi, name) */
 static struct policy_hold_rec *records;
 /* the engines that run in this process, by enum policy_object */
@@ -126,15 +128,16 @@ static bool map_in_tree(const struct lyd_node *tree, const char *name)
 	return yang_dnode_exists(tree, xpath);
 }
 
-void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
+/*
+ * The release of what the hold recorded and what changes names: the hooks,
+ * once per name, then the kept objects freed. The hold is not active
+ * while it runs: what a hook does acts at once.
+ */
+static void hold_release(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
 {
 	struct nb_config_cb *cb;
 	struct policy_hold_rec *rec;
 	uint i;
-
-	assert(hold_depth > 0);
-	if (--hold_depth > 0)
-		return;
 
 	if (changes)
 		RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
@@ -168,4 +171,25 @@ void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node 
 	darr_foreach_p (records, rec)
 		XFREE(MTYPE_POLICY_HOLD, rec->name);
 	darr_free(records);
+}
+
+void policy_hold_dispatch(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
+{
+	unsigned int depth = hold_depth;
+
+	assert(hold_depth > 0 && !dispatched);
+	hold_depth = 0;
+	hold_release(changes, old_tree);
+	hold_depth = depth;
+	dispatched = true;
+}
+
+void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
+{
+	assert(hold_depth > 0);
+	if (--hold_depth > 0)
+		return;
+	/* after a dispatch only what was recorded since, the transaction's changes are done */
+	hold_release(dispatched ? NULL : changes, old_tree);
+	dispatched = false;
 }
