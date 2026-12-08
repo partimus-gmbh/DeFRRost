@@ -14,8 +14,9 @@ r2:
   replay failing (a test command of a development build, set while mgmtd
   is stopped, so before zebra reads anything): the replay is incomplete,
   bgpd keeps the MAC it has from the old zebra and r2 keeps it;
-- the kernel reads working again, a full replay that completes: the MAC
-  zebra no longer has is gone at r2.
+- bgpd asks again by itself, with a growing interval while the reads
+  fail; the kernel reads working again, a full replay completes without
+  any other event: the MAC zebra no longer has is gone at r2.
 
 r1 has the tenant RED with br100 (VNI 100) in VRF RED. A host that never
 sends sits behind dummy100 in br100: a static entry of r1's bridge.
@@ -230,8 +231,9 @@ def test_base_and_bridge_domain(tgen):
 def test_incomplete_replay_keeps_then_complete_replay_drops(tgen):
     """The silent host's MAC removed while zebra is stopped; zebra back
     with its kernel reads failing: the replay is incomplete, bgpd keeps the
-    MAC (r2 has it). The reads working again and a full replay asked: it
-    completes, and the MAC zebra no longer has is gone at r2."""
+    MAC (r2 has it) and asks again later, not in a loop. The reads working
+    again, with no other event: a full replay completes, and the MAC zebra
+    no longer has is gone at r2."""
     r1 = tgen.gears["r1"]
     if "Unknown command" in r1.vtysh_cmd("no " + FAIL_READS):
         pytest.skip("zebra has no EVPN replay test command (no development build)")
@@ -269,20 +271,29 @@ def test_incomplete_replay_keeps_then_complete_replay_drops(tgen):
         silent_at_r2(tgen, ["10.0.0.1:100"])() is None
     ), "an incomplete replay dropped the silent host"
 
-    r1.vtysh_cmd("no " + FAIL_READS)
+    # bgpd asks again with an interval that grows: no loop of requests
+    incompletes = log_of(r1, "bgpd")[bgpd_at:].count(INCOMPLETE)
+    assert 1 <= incompletes <= 20, "%d incomplete replays at bgpd" % incompletes
+
     done_at = len(log_of(r1, "bgpd"))
-    r1.vtysh_cmd("test bgp evpn zebra-replay all")
+    r1.vtysh_cmd("no " + FAIL_READS)
 
     def complete_done():
+        "A full replay asked by bgpd itself completes after the reads work."
         log = log_of(r1, "bgpd")[done_at:]
-        lines = [ln for ln in log.splitlines() if "Rx EVPN_REPLAY_DONE vrf" in ln]
-        if not lines:
-            return "no DONE of the full replay yet"
-        if any("(incomplete)" in ln for ln in lines):
-            return "the full replay is incomplete: %s" % lines
+        lines = [
+            ln
+            for ln in log.splitlines()
+            if "Rx EVPN_REPLAY_DONE vrf" in ln and " scope 0 " in ln
+        ]
+        if not any(
+            "(incomplete)" not in ln and "(not ready)" not in ln for ln in lines
+        ):
+            return "no complete DONE of a full replay yet: %s" % lines
         return None
 
-    expect(complete_done, "no complete full replay")
+    # the interval between the requests reaches 30 seconds
+    expect(complete_done, "no complete full replay without a new event", count=120)
     expect(
         silent_at_r2(tgen, []),
         "the MAC zebra no longer has stays at r2 after a complete replay",
