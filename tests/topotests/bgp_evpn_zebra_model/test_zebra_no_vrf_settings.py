@@ -108,7 +108,11 @@ def log_length(router):
 
 def check_fec_logged(router, state, at):
     """zebra logged GREEN's FEC nexthop resolution changing to state after
-    the log length at. The setting has no show: debug zebra mpls logs it."""
+    the log length at. The setting has no show: debug zebra mpls logs it.
+    It reaches no label forwarding entry of GREEN: FEC registrations and
+    static label bindings are of the default VRF, so this sees the setting
+    alone, its effect on forwarding is checked in the default VRF by
+    zebra_fec_nexthop_resolution/test_zebra_fec_direct_nexthop.py."""
     log = router.run("cat %s/zebra.log" % router.gearlogdir)[at:]
     text = FEC_LOG % state
     return None if text in log else "no %r" % text
