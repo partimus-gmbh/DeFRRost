@@ -25,6 +25,7 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_bmp.h"
 #include "zebra/zebra_cli.h"
+#include "ospfd/ospf_routemap_cli.h"
 #include "zebra/zebra_services.h"
 
 /* mgmt options, we use GNU getopt library. */
@@ -230,6 +231,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	/* the BMP of the instances, which bgpd takes with its bmp module */
 	&frr_bgp_bmp_cli_info,
 	&zebra_route_map_info,
+	&frr_ospf_route_map_cli_info,
 	&ietf_key_chain_cli_info,
 	&ietf_key_chain_deviation_info,
 	&ietf_srv6_types_info,
