@@ -102,13 +102,16 @@ TestCapability.okfail(
     "DynCap-SAFI: Dynamic Capability Message, GR, LLGR and Paths-Limit with IANA SAFIs"
 )
 TestCapability.okfail(
+    "DynCapMP-set: Dynamic Capability Message, MP SET of IPv4 multicast, configured, not negotiated"
+)
+TestCapability.okfail(
+    "DynCapMP-set-nego: Dynamic Capability Message, MP SET of IPv6 unicast, negotiated"
+)
+TestCapability.okfail(
+    "DynCapMP-unset: Dynamic Capability Message, MP UNSET of IPv6 unicast, negotiated"
+)
+TestCapability.okfail(
     "DynCapMP-unset-lu: Dynamic Capability Message, MP UNSET of IPv4 labeled unicast, never negotiated"
-)
-TestCapability.okfail(
-    "DynCapMP-unset-unicast: Dynamic Capability Message, MP UNSET of IPv4 unicast, never negotiated"
-)
-TestCapability.okfail(
-    "DynCapMP-unset-replay: Dynamic Capability Message, MP UNSET of IPv6 unicast during its enhanced refresh"
 )
 TestCapability.okfail("OPEN-nofamily: OPEN of a neighbor with no family")
 TestCapability.okfail(
