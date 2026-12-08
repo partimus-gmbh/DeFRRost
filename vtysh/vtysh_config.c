@@ -283,6 +283,19 @@ void vtysh_config_dump_yang_section(void)
 	yang_section_len = 0;
 }
 
+/* Drop what the daemons gave without writing it anywhere. */
+void vtysh_config_discard(void)
+{
+	FILE *of = gvty->of, *of_saved = gvty->of_saved;
+
+	gvty->of = NULL;
+	gvty->of_saved = NULL;
+	vtysh_config_dump();
+	vtysh_config_dump_yang_section();
+	gvty->of = of;
+	gvty->of_saved = of_saved;
+}
+
 void vtysh_config_parse_line(void *arg, const char *line)
 {
 	char c;
