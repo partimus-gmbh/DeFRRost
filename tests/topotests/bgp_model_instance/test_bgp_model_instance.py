@@ -7,7 +7,9 @@
 The base BGP instance through the model.
 
 r1 runs bgpd in model mode (bgpd --model): the instance is made and ended
-by a commit of /frr-bgp:bgp, the classic `router bgp` is no command there
+by a commit of the BGP of l3vpn default
+(/frr-services:services/l3vpn[name='default']/frr-bgp:bgp, the settings of
+all instances at /frr-bgp:bgp), the classic `router bgp` is no command there
 and bgpd writes no BGP text. r2 runs bgpd as before: the classic command
 makes the instance and the running configuration shows it.
 """
@@ -16,14 +18,24 @@ import json
 
 import pytest
 from lib import vty_recorder
-from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused, vtysh_lines
+from lib.mgmt_edit import (
+    config,
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    vtysh_lines,
+)
 from lib.topogen import Topogen
 from lib.vty_recorder import CMD_ERR_NO_MATCH, CMD_SUCCESS
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 
 
@@ -124,7 +136,7 @@ def test_another_as_is_refused_while_the_instance_runs(tgen):
         "merge",
         BGP,
         {MODULE: {"autonomous-system": 65002}},
-        "The base instance runs with AS 65001",
+        "l3vpn default: its BGP runs with AS 65001: remove it before giving it AS 65002",
         BGP,
         unchanged=lambda: wait_local_as(r1, 65001) is None,
     )
@@ -141,7 +153,7 @@ def test_the_model_ends_the_instance_and_makes_another(tgen):
     assert wait_local_as(r1, 65002) is None
 
 
-# The on/off settings of the instance: the leaf below /frr-bgp:bgp, the value
+# The on/off settings of the instance: the leaf below BGP, the value
 # that differs from its default, and the classic line that bgpd shows for it
 # in "show bgp state-text" (the state bgpd runs with, as classic text).
 ONOFF = [
@@ -607,9 +619,9 @@ def test_a_setting_of_the_daemon_reaches_bgpd(tgen, path, value, line):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert line not in state_lines(r1), "%s is shown before the commit" % line
-    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": nested(path, value)}})
+    edit_ok(r1, "merge", TOP, {MODULE: {"all-instances": nested(path, value)}})
     assert line in state_lines(r1), state_lines(r1)
-    edit_ok(r1, "delete", "%s/all-instances/%s" % (BGP, path))
+    edit_ok(r1, "delete", "%s/all-instances/%s" % (TOP, path))
     assert line not in state_lines(r1), state_lines(r1)
 
 
@@ -682,7 +694,7 @@ def test_the_instance_wins_over_the_setting_of_all_instances(tgen, path, everyon
 
     assert shown() == [], state_lines(r1)
     # for all instances: the instance, which writes nothing, has it
-    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": nested(path, everyone[0])}})
+    edit_ok(r1, "merge", TOP, {MODULE: {"all-instances": nested(path, everyone[0])}})
     assert shown() == [everyone[1]], state_lines(r1)
     # the instance's own value wins
     edit_ok(r1, "merge", BGP, {MODULE: nested(path, own[0])})
@@ -690,7 +702,7 @@ def test_the_instance_wins_over_the_setting_of_all_instances(tgen, path, everyon
     # the instance writes none any more: the one of all instances again
     edit_ok(r1, "delete", "%s/%s" % (BGP, path))
     assert shown() == [everyone[1]], state_lines(r1)
-    edit_ok(r1, "delete", "%s/all-instances/%s" % (BGP, path))
+    edit_ok(r1, "delete", "%s/all-instances/%s" % (TOP, path))
     assert shown() == [], state_lines(r1)
 
 
@@ -732,8 +744,8 @@ def test_saved_settings_are_there_after_a_restart(tgen):
         "graceful-restart": {"restart-time": 77, "mode": "restarter"},
         "confederation": {"identifier": 65100, "member-as": [65101, 65102]},
         "neighbor-defaults": {"timers": {"keepalive": 10, "holdtime": 30}},
-        "all-instances": {"session-dscp": 40, "graceful-shutdown": True},
     }
+    everyone = {"all-instances": {"session-dscp": 40, "graceful-shutdown": True}}
     lines = [
         "router bgp 65002",
         "bgp router-id 10.9.9.9",
@@ -746,7 +758,7 @@ def test_saved_settings_are_there_after_a_restart(tgen):
         "bgp session-dscp 40",
         "bgp graceful-shutdown",
     ]
-    edit_ok(r1, "merge", BGP, {MODULE: data})
+    edits_ok(r1, [("merge", BGP, {MODULE: data}), ("merge", TOP, {MODULE: everyone})])
     assert wait_lines(r1, lines) is None
     assert "[OK]" in r1.vtysh_cmd("write memory")
     r1.stop()

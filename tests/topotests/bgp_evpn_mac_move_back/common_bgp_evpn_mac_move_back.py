@@ -31,8 +31,8 @@
 # entries live in one FDB, told apart by the source VNI).
 #
 # PE1 and PE2 run bgpd --model: BGP and EVPN are the YANG section of their
-# frr.conf, VNIs 100 and 200 the bridge domains bd100 and bd200 of the
-# tenant RED.
+# frr.conf, VNIs 100 and 200 the bridge domains bd100 and bd200 of l3vpn
+# default.
 #
 
 import functools
@@ -42,7 +42,7 @@ import time
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.frr_conf_yang import yang_section
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -66,6 +66,8 @@ MODE = None
 CWD = None
 
 SERVICES = "/frr-services:services"
+# the instance of the default VRF: the BGP of l3vpn default
+BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
 
 
 def build_topo(tgen):
@@ -84,10 +86,6 @@ def vxlan_dev(vni):
 def _setup_unaware(pe, name):
     for vni in VNIS:
         pe.cmd_raises(f"ip link add br{vni} type bridge stp_state 0")
-        # A model bgpd publishes a bridge domain only while its SVI is in
-        # the tenant's VRF, and a VLAN-unaware bridge that is up is its own
-        # SVI: the bridges are in RED, the VRF of the tenant.
-        pe.cmd_raises(f"ip link set br{vni} master RED")
         pe.cmd_raises(
             f"ip link add vxlan{vni} type vxlan id {vni} dstport 4789 "
             f"local {VTEP[name]} nolearning"
@@ -158,8 +156,6 @@ def setup(mod, mode, cwd):
         mode
     ]
     for name in ("PE1", "PE2"):
-        tgen.net[name].cmd_raises("ip link add RED type vrf table 10")
-        tgen.net[name].cmd_raises("ip link set RED up")
         setup_pe(tgen.net[name], name)
         # A bridge outside EVPN for FdbMonitor's sentinel entry
         pe = tgen.net[name]
@@ -340,12 +336,20 @@ def _reread(pe):
     """Make zebra re-read the kernel FDB, as a restart does: EVPN off and on
     again. With the model, EVPN is on while the tree declares the domain:
     the services go in one commit (zebra cleans up every VNI) and come back
-    as frr.conf has them in the next (the full replay reads the FDB)."""
+    as frr.conf has them in the next (the full replay reads the FDB). The
+    BGP of l3vpn default, which holds the bridge domains, stays as running
+    has it: its sessions are not what is re-read."""
     r = get_topogen().gears[pe]
     services = yang_section(os.path.join(CWD, f"{pe}/frr.conf"))[
         "frr-services:services"
     ]
-    edit_ok(r, "remove", SERVICES)
+    services["l3vpn"] = [
+        {k: v for k, v in e.items() if k != "frr-bgp:bgp"} for e in services["l3vpn"]
+    ]
+    base = datastore(r, "running", BGP)
+    assert "frr-bgp:bgp" in base, "%s: no BGP in l3vpn default: %s" % (pe, base)
+    only_base = {"l3vpn": [dict({"name": "default"}, **base)]}
+    edit_ok(r, "replace", SERVICES, {"frr-services:services": only_base})
     edit_ok(r, "merge", SERVICES, {"frr-services:services": services})
 
 

@@ -117,17 +117,17 @@ def up(tgen, names):
 
 
 def family(name, data):
-    "data in the family name of the base instance, for a merge below /frr-bgp:bgp."
+    "data in the family name of the base instance, for a merge into its BGP."
     return {"address-family": {name: data}}
 
 
 def commit(r1, data):
-    "Merge data below /frr-bgp:bgp of r1 and commit it: it must succeed."
+    "Merge data into r1's BGP of l3vpn default and commit it: it must succeed."
     edit_ok(r1, "merge", BGP, {MODULE: data})
 
 
 def remove(r1, path):
-    "Remove the node /frr-bgp:bgp/address-family/ + path of r1 (also an absent one)."
+    "Remove address-family/ + path of r1's base instance (also an absent one)."
     edit_ok(r1, "remove", BGP + "/address-family/" + path)
 
 

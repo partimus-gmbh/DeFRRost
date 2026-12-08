@@ -58,13 +58,15 @@ from evpn_mode_lib import (
     log_length,
     remote_vteps,
     services,
+    services_beside_bgp,
     zebra_log,
     zebra_vni,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 VRF_LIB = "/frr-vrf:lib"
 LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001 prefix-routes-only\nexit-vrf\n"
 IGNORED = "VRF BLUE: its l3vni-id 4001 is ignored, EVPN mode model"
@@ -288,7 +290,7 @@ def test_vni_new_owner_retired_and_admitted(tgen):
         bgpd_at = len(bgpd_log(r1))
         before = evpn_counters(r1)
         assert before is not None, "show zebra client json has no BGP client"
-        edit_ok(r1, "replace", ROOT, services((100,), l3vpn=l3vpn))
+        services_beside_bgp(r1, "replace", services((100,), l3vpn=l3vpn), MODEL_BGP)
         expect(check_log, r1, "L2-VNI 100 has a new owner, retired", 1, at)
         expect(check_log, r1, "Send EVPN_REPLAY_DONE scope l2vni VNI 100", 1, at)
         expect(

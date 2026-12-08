@@ -20,10 +20,14 @@ import json
 import os
 
 from lib import topotest
+from lib.mgmt_edit import edits_ok
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
+# The instance of the default VRF: the BGP of l3vpn default, an entry of
+# the services like the tenants.
+DEFAULT_BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 
 
@@ -39,6 +43,14 @@ def add_vni(router, vni, vrf=None):
     router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
     router.cmd_raises("ip link set br%d up" % vni)
     router.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+def services_beside_bgp(router, op, data, bgp):
+    """Replace (op "replace", data the new services) or remove (op
+    "remove", data None) router's services in one commit that keeps the BGP
+    of l3vpn default as bgp ({"frr-bgp:bgp": ...}): every service changes
+    but the instance of the default VRF. It must succeed."""
+    edits_ok(router, [(op, ROOT, data), ("merge", DEFAULT_BGP, bgp)])
 
 
 def del_vni(router, vni):
@@ -217,9 +229,9 @@ def bridge_domain(name, vni):
 
 def services(vnis, l3vpn="RED", admin_state=None):
     "The domain dc and the tenant l3vpn with a bridge domain per VNI."
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     if admin_state:
-        domain["vxlan"] = {"admin-state": admin_state}
+        domain["transport"]["vxlan"]["admin-state"] = admin_state
     return {
         MODULE: {
             "domain": [domain],

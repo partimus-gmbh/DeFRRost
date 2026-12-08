@@ -3,7 +3,7 @@
  * The RD index claims of the bridge domain objects of a model bgpd
  * (bgpd/bgp_model_evpn.c), driven through the passes of one commit as
  * bgp_model.c runs them (reserve, release, apply, requests) on trees of the
- * real schema, with a base instance 65001 and router-id 10.0.0.1 and no
+ * real schema, with l3vpn default 65001 and router-id 10.0.0.1 and no
  * zebra:
  * - two bridge domains swap their rd auto-index in one commit: both claims
  *   hold, each VNI derives its RD from the other's old index;
@@ -110,9 +110,9 @@ static void commit_rds(const char *rd100, const char *rd200)
 	struct lyd_node *dnode = NULL;
 
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"},"
-		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
-		   "\"l3vpn\":[{\"name\":\"RED\",\"vpls\":["
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
+		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"
+		   "\"router-id\":\"10.0.0.1\"}},{\"name\":\"RED\",\"vpls\":["
 		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,%s}}]},"
 		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,%s}}]}"
 		   "]}]}}",
@@ -332,7 +332,7 @@ int main(int argc, char **argv)
 	bgp_pthreads_run();
 
 	if (bgp_get(&base, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0) {
-		printf("no base instance\n");
+		printf("no default instance\n");
 		return 1;
 	}
 	inet_pton(AF_INET, "10.0.0.1", &router_id);

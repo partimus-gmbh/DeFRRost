@@ -50,6 +50,7 @@ from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
+    TOP,
     backend,
     delete_vrf,
     established,
@@ -63,7 +64,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 TOPOLOGY = "ifflags"
 MODULE = "frr-bgp:bgp"
-INTERFACES = BGP + "/all-instances/interface"
+INTERFACES = TOP + "/all-instances/interface"
 
 # r1 as r2's neighbor
 R1 = "192.0.2.1"
@@ -136,7 +137,7 @@ def entry_path(name, leaf=None):
 
 
 def commit(r1, name, **leaves):
-    edit_ok(r1, "merge", BGP, entry(name, **leaves))
+    edit_ok(r1, "merge", TOP, entry(name, **leaves))
 
 
 def remove(r1, name, leaf=None):
@@ -497,7 +498,7 @@ def test_a_name_that_names_no_interface_is_refused(tgen):
         assert bgpd_flags(r1) == {}, bgpd_flags(r1)
 
     edit_refused(
-        r1, "merge", BGP, entry(long_name, mpls_forwarding=True), text, BGP, unchanged
+        r1, "merge", TOP, entry(long_name, mpls_forwarding=True), text, TOP, unchanged
     )
     commit(r1, "r1-fifteen-char", mpls_forwarding=True)
     remove(r1, "r1-fifteen-char")
@@ -506,7 +507,7 @@ def test_a_name_that_names_no_interface_is_refused(tgen):
     wait_for(backend(r1, present=False), "bgpd did not stop")
     try:
         edit_refused(
-            r1, "merge", BGP, entry(long_name, mpls_forwarding=True), text, BGP
+            r1, "merge", TOP, entry(long_name, mpls_forwarding=True), text, TOP
         )
     finally:
         r1.net.startRouterDaemons(["bgpd"])

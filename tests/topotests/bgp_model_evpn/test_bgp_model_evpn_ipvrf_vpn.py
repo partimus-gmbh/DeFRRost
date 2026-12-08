@@ -33,6 +33,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -41,12 +42,15 @@ from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 RED_NET = "10.10.1.0"
 EXTRA = "10.10.9.0"
@@ -164,7 +168,7 @@ def services(*tenants):
     "The domain dc, tenants and MARK with its default route off."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": list(tenants) + [mark(False)],
         }
     }
@@ -525,8 +529,8 @@ def backend(r1):
 
 
 def put(r1, tree):
-    "The services tree becomes tree."
-    edit_ok(r1, "replace", ROOT, tree)
+    "The services tree becomes tree, beside the BGP of l3vpn default."
+    edit_ok(r1, "replace", ROOT, with_base(tree, BASE))
 
 
 #
@@ -794,7 +798,7 @@ def test_tenant_removed_in_one_commit(tgen, order):
     put(r1, services(red()))
     expect(red_view_is(tgen, LIVE["red"]), "RED at r2 before", count=90)
     at = stream_start(tgen)
-    with deliver(r1, list(order), [("replace", ROOT, services())]):
+    with deliver(r1, list(order), [("replace", ROOT, with_base(services(), BASE))]):
         pass
     expect(red_at_r2(tgen, False, False), "RED stays at r2")
     expect(nothing_of_red_at_r1(r1), "RED stays in r1")

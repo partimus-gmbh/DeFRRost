@@ -55,8 +55,9 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # Every router runs bgpd --model: BGP is the YANG section of its frr.conf
 # (r14 has none), and a change of a test is a commit of the tree.
-BGP = "/frr-bgp:bgp"
 SERVICES = "/frr-services:services"
+# the instance of the default VRF: the BGP of l3vpn default
+BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
 VRF1 = SERVICES + "/l3vpn[name='vrf1']/frr-bgp:bgp"
 UNICAST = "/address-family/ipv4-unicast"
 
@@ -67,7 +68,7 @@ def unicast(data):
 
 
 def base_data(data):
-    "The merge data of data in the base instance."
+    "The merge data of data in the BGP of l3vpn default (at BGP)."
     return {"frr-bgp:bgp": data}
 
 

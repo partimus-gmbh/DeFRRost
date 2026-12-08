@@ -1344,6 +1344,20 @@ tests_bgpd_test_bgp_evpn_type5_safi_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_type5_safi_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_type5_safi_SOURCES = tests/bgpd/test_bgp_evpn_type5_safi.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_type5_safi.py
+# what a model bgpd refuses of a candidate that ends the default instance
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_default_end
+endif
+tests_bgpd_test_bgp_model_default_end_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_default_end_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_default_end_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_default_end_SOURCES = tests/bgpd/test_bgp_model_default_end.c
+nodist_tests_bgpd_test_bgp_model_default_end_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_default_end.py
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_policy
 endif

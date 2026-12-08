@@ -1267,6 +1267,8 @@ static int mgmt_be_send_subscribe(struct mgmt_be_client *client)
 {
 	const struct mgmt_be_client_cbs *cbs = &client->cbs;
 	struct mgmt_msg_subscribe *msg;
+	const struct lys_module *module;
+	uint32_t idx;
 	int ret;
 	uint i;
 
@@ -1291,12 +1293,21 @@ static int mgmt_be_send_subscribe(struct mgmt_be_client *client)
 		mgmt_msg_native_add_str(msg, cbs->rpc_xpaths[i]);
 	msg->nrpc = cbs->nrpc_xpaths;
 
+	/* the modules of the paths mgmtd may send this client */
+	idx = 0;
+	while ((module = ly_ctx_get_module_iter(ly_native_ctx, &idx))) {
+		if (!module->implemented)
+			continue;
+		mgmt_msg_native_add_str(msg, module->name);
+		msg->nmodules++;
+	}
+
 	/* only a client that asked for it, and only while it holds nothing */
 	msg->fresh = cbs->config_first && !client->holds_config;
 
-	debug_be_client("Sending SUBSCRIBE name: %s xpaths: config %d oper: %d notify: %d rpc: %d fresh: %s",
+	debug_be_client("Sending SUBSCRIBE name: %s xpaths: config %d oper: %d notify: %d rpc: %d modules: %u fresh: %s",
 			client->name, cbs->nconfig_xpaths, cbs->noper_xpaths, cbs->nnotify_xpaths,
-			cbs->nrpc_xpaths, msg->fresh ? "yes" : "no");
+			cbs->nrpc_xpaths, msg->nmodules, msg->fresh ? "yes" : "no");
 
 	ret = be_client_send_native_msg(client, msg, mgmt_msg_native_get_msg_len(msg), false);
 	mgmt_msg_native_free_msg(msg);

@@ -29,6 +29,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -36,12 +37,15 @@ from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 RED_NET = "10.10.1.0"
 RED_RD = "10.0.0.1:4001"
@@ -80,7 +84,7 @@ def services(rd=None):
         "vpls": [{"name": "bd100", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}],
     }
     return {
-        MODULE: {"domain": [{"name": "dc", "transport": ["vxlan"]}], "l3vpn": [red]}
+        MODULE: {"domain": [{"name": "dc", "transport": {"vxlan": {}}}], "l3vpn": [red]}
     }
 
 
@@ -298,7 +302,7 @@ def test_ip_vrf_live(tgen):
     r1 = tgen.gears["r1"]
     expect(backend(r1), "bgpd is no backend")
     edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(rt5_rds(tgen, [RED_RD]), "RED's subnet", count=90)
     expect(r1_red_has(r1, R2_NETS[:1]), "r2's subnet not imported", count=90)
@@ -320,7 +324,7 @@ def test_conflict_withdraws_and_keeps_imports(tgen):
     keeps r2's subnet and imports r2's new one."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     index = int(FRAGMENT["rd"].split(":")[1])
-    edit_ok(r1, "replace", ROOT, services({"auto-index": index}))
+    edit_ok(r1, "replace", ROOT, with_base(services({"auto-index": index}), BASE))
     expect(rt5_rds(tgen, []), "RED's subnet stays at r2 under the RD RED lost")
     expect(
         l3vni_has(
@@ -340,7 +344,7 @@ def test_conflict_ends(tgen):
     """RED's rd removed: RED's subnet under 10.0.0.1:4001 again, no
     conflict shown, both of r2's subnets kept."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(l3vni_has(r1, modelReason="none", rdConflict=None), "RED still blocked")
     expect(rt5_rds(tgen, [RED_RD]), "RED's subnet back")
     expect(r1_red_has(r1, R2_NETS), "r1 lost r2's subnets")
@@ -370,13 +374,13 @@ def test_index_edit_without_l3vni(tgen):
     try:
         expect(l3vni_gone(r1), "RED keeps its L3VNI")
         expect(vrf_rd_is(r1, RED_RD), "RED's RD without its L3VNI")
-        edit_ok(r1, "replace", ROOT, services({"auto-index": index}))
+        edit_ok(r1, "replace", ROOT, with_base(services({"auto-index": index}), BASE))
         expect(
             vrf_rd_is(r1, "%s:%d" % (LO["r1"], index)),
             "RED shows the RD of the index before",
         )
     finally:
-        edit_ok(r1, "replace", ROOT, services())
+        edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
         if "yes" not in r1.cmd("ip link show vxlan4001 >/dev/null 2>&1 && echo yes"):
             add_vxlan4001(r1)
     expect(rt5_rds(tgen, [RED_RD]), "RED's subnet back")

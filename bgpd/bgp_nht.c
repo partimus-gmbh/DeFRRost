@@ -215,7 +215,7 @@ void bgp_replace_nexthop_by_peer(struct peer_connection *from, struct peer_conne
 		ifindex = from->su.sin6.sin6_scope_id;
 
 	afi = family2afi(pp.family);
-	bncp = bnc_find(&from_peer->bgp->nexthop_cache_table[afi], &pp, 0, ifindex);
+	bncp = bnc_find(&from_peer->bgp->nexthop_cache_table[afi], &pp, 0, ifindex, false);
 
 	if (!sockunion2hostprefix(&to->su, &pt))
 		return;
@@ -227,7 +227,7 @@ void bgp_replace_nexthop_by_peer(struct peer_connection *from, struct peer_conne
 	ifindex = 0;
 	if (to_peer->conf_if && IN6_IS_ADDR_LINKLOCAL(&to->su.sin6.sin6_addr))
 		ifindex = to->su.sin6.sin6_scope_id;
-	bnct = bnc_find(&to_peer->bgp->nexthop_cache_table[afi], &pt, 0, ifindex);
+	bnct = bnc_find(&to_peer->bgp->nexthop_cache_table[afi], &pt, 0, ifindex, false);
 
 	if (bnct != bncp)
 		return;
@@ -294,8 +294,7 @@ void bgp_unlink_nexthop_by_peer(struct peer *peer)
 		if (afi == AFI_IP6 && peer->conf_if &&
 		    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
 			ifindex = peer->connection->su.sin6.sin6_scope_id;
-		bnc = bnc_find(&peer->bgp->nexthop_cache_table[afi], &p, 0,
-			       ifindex);
+		bnc = bnc_find(&peer->bgp->nexthop_cache_table[afi], &p, 0, ifindex, false);
 	}
 
 	if (!bnc)
@@ -322,6 +321,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	uint32_t srte_color = 0;
 	int is_bgp_static_route = 0;
 	ifindex_t ifindex = 0;
+	bool evpn_gwip = false;
 
 	if (pi) {
 		is_bgp_static_route = ((pi->type == ZEBRA_ROUTE_BGP)
@@ -404,6 +404,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		}
 
 		srte_color = bgp_path_info_get_srte_color(pi);
+		evpn_gwip = is_route_parent_evpn(pi);
 
 	} else if (peer) {
 		/*
@@ -439,9 +440,9 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	else
 		tree = &bgp_nexthop->nexthop_cache_table[afi];
 
-	bnc = bnc_find(tree, &p, srte_color, ifindex);
+	bnc = bnc_find(tree, &p, srte_color, ifindex, evpn_gwip);
 	if (!bnc) {
-		bnc = bnc_new(tree, &p, srte_color, ifindex);
+		bnc = bnc_new(tree, &p, srte_color, ifindex, evpn_gwip);
 		bnc->afi = afi;
 		bnc->bgp = bgp_nexthop;
 		if (BGP_DEBUG(nht, NHT))
@@ -457,9 +458,6 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 				   bnc->ifindex_ipv6_ll, bnc->path_count,
 				   bnc->nht_info, &bnc->resolved_prefix);
 	}
-
-	if (pi && is_route_parent_evpn(pi))
-		bnc->is_evpn_gwip_nexthop = true;
 
 	if (is_bgp_static_route && !CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE)) {
 		SET_FLAG(bnc->flags, BGP_STATIC_ROUTE);
@@ -597,7 +595,7 @@ void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer)
 		    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
 			ifindex = peer->connection->su.sin6.sin6_scope_id;
 		bnc = bnc_find(&peer->bgp->nexthop_cache_table[family2afi(p.family)], &p, 0,
-			       ifindex);
+			       ifindex, false);
 	}
 
 	if (!bnc) {
@@ -896,7 +894,6 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 			 * re-notifies the FSM on an UP transition.
 			 */
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
-			SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 			SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 
 			bnc_nexthop_free(bnc);
@@ -906,9 +903,19 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 			nh->vrf_id = ifp->vrf->vrf_id;
 			bnc->nexthop = nh;
 			bnc->nexthop_num = 1;
+
+			/* a gateway IP also needs its MAC/IP route */
+			if (!bnc->is_evpn_gwip_nexthop || bgp_evpn_is_gateway_ip_resolved(bnc)) {
+				SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+				UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+			} else {
+				UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+				SET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+			}
 		} else {
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 			SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 			bnc_nexthop_free(bnc);
 			bnc->nexthop = NULL;
@@ -1003,7 +1010,7 @@ void bgp_nht_interface_events(struct peer *peer)
 		ifindex = peer->connection->su.sin6.sin6_scope_id;
 
 	table = &bgp->nexthop_cache_table[AFI_IP6];
-	bnc = bnc_find(table, &p, 0, ifindex);
+	bnc = bnc_find(table, &p, 0, ifindex, false);
 	if (!bnc)
 		return;
 
@@ -1016,7 +1023,7 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 			struct zapi_route *nhr)
 {
 	struct bgp_nexthop_cache_head *tree = NULL;
-	struct bgp_nexthop_cache *bnc_nhc, *bnc_import;
+	struct bgp_nexthop_cache *bnc_nhc, *bnc_gwip, *bnc_import;
 	struct bgp *bgp, *bgp_default;
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
@@ -1034,17 +1041,21 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 	afi = family2afi(match->family);
 	tree = &bgp->nexthop_cache_table[afi];
 
-	bnc_nhc = bnc_find(tree, match, nhr->srte_color, 0);
+	/* the address may be tracked as a next hop and as a gateway IP */
+	bnc_nhc = bnc_find(tree, match, nhr->srte_color, 0, false);
 	if (bnc_nhc)
 		bgp_process_nexthop_update(bnc_nhc, nhr, false);
-	else if (BGP_DEBUG(nht, NHT))
+	bnc_gwip = bnc_find(tree, match, nhr->srte_color, 0, true);
+	if (bnc_gwip)
+		bgp_process_nexthop_update(bnc_gwip, nhr, false);
+	if (!bnc_nhc && !bnc_gwip && BGP_DEBUG(nht, NHT))
 		zlog_debug("parse nexthop update %pFX(%u)(%s): bnc info not found for nexthop cache",
 			   &nhr->prefix, nhr->srte_color,
 			   bgp->name_pretty);
 
 	tree = &bgp->import_check_table[afi];
 
-	bnc_import = bnc_find(tree, match, nhr->srte_color, 0);
+	bnc_import = bnc_find(tree, match, nhr->srte_color, 0, false);
 	if (bnc_import) {
 		bgp_process_nexthop_update(bnc_import, nhr, true);
 
@@ -1080,7 +1091,7 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 	 * a more efficient and elegant way.
 	 *
 	 * The walk below is only useful when colored entries exist. The
-	 * cache tree is keyed by (srte_color, ifindex, prefix), so colored
+	 * cache tree is keyed by (srte_color, kind, ifindex, prefix), so colored
 	 * entries always sort at the end of the tree: if the last entry is
 	 * colorless, there is no colored entry at all and the walk can be
 	 * skipped. Without this check, every colorless NH update walks the
@@ -1395,6 +1406,7 @@ static void unregister_zebra_rnh(struct bgp_nexthop_cache *bnc)
 {
 	struct bgp_nexthop_cache *import;
 	struct bgp_nexthop_cache *nexthop;
+	struct bgp_nexthop_cache *gwip;
 
 	struct bgp *bgp = bnc->bgp;
 
@@ -1407,17 +1419,15 @@ static void unregister_zebra_rnh(struct bgp_nexthop_cache *bnc)
 		return;
 	}
 
-	import = bnc_find(&bgp->import_check_table[bnc->afi], &bnc->prefix, 0,
-			  0);
-	nexthop = bnc_find(&bgp->nexthop_cache_table[bnc->afi], &bnc->prefix, 0,
-			   0);
+	import = bnc_find(&bgp->import_check_table[bnc->afi], &bnc->prefix, 0, 0, false);
+	nexthop = bnc_find(&bgp->nexthop_cache_table[bnc->afi], &bnc->prefix, 0, 0, false);
+	gwip = bnc_find(&bgp->nexthop_cache_table[bnc->afi], &bnc->prefix, 0, 0, true);
 
 	/*
-	 * If this entry has both a import and a nexthop entry
-	 * then let's not send the unregister quite as of yet
-	 * wait until we only have 1 left
+	 * zebra tracks the address once for all of these entries: let's not
+	 * send the unregister quite as of yet while another one is left
 	 */
-	if (import && nexthop)
+	if ((import && import != bnc) || (nexthop && nexthop != bnc) || (gwip && gwip != bnc))
 		return;
 
 	sendmsg_zebra_rnh(bnc, ZEBRA_NEXTHOP_UNREGISTER);
@@ -1837,7 +1847,7 @@ void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
 	    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
 		ifindex = peer->connection->su.sin6.sin6_scope_id;
 
-	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex);
+	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex, false);
 	if (!bnc)
 		return;
 
@@ -1887,7 +1897,7 @@ void bgp_nht_dereg_enhe_cap_intfs(struct peer *peer)
 	    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
 		ifindex = peer->connection->su.sin6.sin6_scope_id;
 
-	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex);
+	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex, false);
 	if (!bnc)
 		return;
 

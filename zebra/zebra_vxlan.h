@@ -52,7 +52,7 @@ static inline bool is_evpn_enabled(void)
 /*
  * A VNI is admitted (zebra makes its zevpn and announces it) while EVPN is
  * on: in classic mode every VNI, in model mode the VNI of a bridge domain
- * of frr-services while the domain's vxlan/admin-state is enable.
+ * of frr-services while the domain's transport/vxlan/admin-state is enable.
  * While EVPN is off zebra keeps the local zevpns classic has then (made by
  * an L3VNI to L2VNI transition, kept over a client's disconnect); EVPN
  * going on in model mode retires those not admitted.
@@ -141,10 +141,11 @@ extern void zebra_evpn_vrf_state_changed(struct zebra_vrf *zvrf);
 struct zebra_evpn;
 extern void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn);
 /*
- * Whether zevpn's subnets may be announced for its tenant VRF: in model
- * mode only where that is the VRF of the l3vpn that declares it.
+ * Whether the VRF zevpn is bound into (its SVI's) is the VRF of the l3vpn
+ * that declares it, always in classic mode: only there are its subnets
+ * announced and is it a member of the VRF's L3VNI.
  */
-extern bool zebra_evpn_subnets_vrf_ok(const struct zebra_evpn *zevpn);
+extern bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn);
 
 /* The duplicate address detection settings of zvrf, as one set. */
 extern void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t time,

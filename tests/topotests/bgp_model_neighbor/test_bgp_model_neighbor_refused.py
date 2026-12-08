@@ -29,7 +29,9 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF, and the top that holds the views.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 
 # mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
@@ -142,7 +144,8 @@ BOTH_V6 = {
     "ipv6-labeled-unicast": {"admin-state": "enable"},
 }
 
-# The data of a merge below /frr-bgp:bgp and the text it is refused with.
+# The data of a merge below BGP (below TOP for a view, edit_path()) and
+# the text it is refused with.
 # A not-built refusal names the path of the leaf: the leaf is checked by
 # its last part, the path in front of it is libyang's.
 # outbound-route-filter is refused (weight is built)
@@ -241,6 +244,11 @@ def test_the_configuration_loads(tgen):
     config_loads_ok(tgen.gears["r1"])
 
 
+def edit_path(data):
+    "The path below which data is merged: TOP for a view, else BGP."
+    return TOP if "view" in data else BGP
+
+
 def test_the_base_instance_runs(tgen):
     "The instance with G and its member, which bgpd takes."
     if tgen.routers_have_failure():
@@ -257,13 +265,14 @@ def test_refused_with_bgpd(tgen, data, message):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" in adapters(r1)
+    path = edit_path(data)
     edit_refused(
         r1,
         "merge",
-        BGP,
+        path,
         {MODULE: data},
         message,
-        BGP,
+        path,
         unchanged=state_unchanged(r1, state_text(r1)),
     )
 
@@ -282,7 +291,8 @@ def test_refused_while_bgpd_is_away(tgen, data, message):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" not in adapters(r1)
-    edit_refused(r1, "merge", BGP, {MODULE: data}, message, BGP)
+    path = edit_path(data)
+    edit_refused(r1, "merge", path, {MODULE: data}, message, path)
 
 
 def test_bgpd_takes_the_configuration_at_its_start(tgen):

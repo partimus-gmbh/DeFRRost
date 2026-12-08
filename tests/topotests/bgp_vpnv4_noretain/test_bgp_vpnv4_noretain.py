@@ -30,7 +30,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 
 # Required to instantiate the topology builder class.
 
@@ -39,7 +39,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # r1 and r2 run bgpd --model: BGP is the YANG section of their frr.conf,
 # and a change of a test is a commit of the tree
-BGP = "/frr-bgp:bgp"
+# the instance of the default VRF: the BGP of l3vpn default
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 SERVICES = "/frr-services:services"
 
 # the vpn-leaking of IPv4 unicast of r1's vrf2 as the tree has it now, None
@@ -59,7 +60,7 @@ def import_rt(address, number):
 
 
 def retain_commit(router, value):
-    "retain-all-vpn-routes of IPv4 VPN of router's base instance."
+    "retain-all-vpn-routes of IPv4 VPN of router's BGP of l3vpn default."
     edit_ok(
         router,
         "merge",
@@ -74,11 +75,17 @@ def retain_commit(router, value):
 
 def vrf2_commit(router, vpn):
     """r1's vrf2 with the vpn-leaking vpn (None: vrf2 has no BGP, classic
-    no router bgp 65500 vrf vrf2), the other l3vpns as frr.conf has them:
-    the services replaced whole, so that a list or a leaf that the classic
-    command removes is gone."""
+    no router bgp 65500 vrf vrf2), the other l3vpns as frr.conf has them
+    and the BGP of l3vpn default as running has it (retain_commit()
+    changes it): the services replaced whole, so that a list or a leaf
+    that the classic command removes is gone."""
     VRF2_VPN[0] = vpn
     services = section("r1")["frr-services:services"]
+    default = [entry for entry in services["l3vpn"] if entry["name"] == "default"]
+    assert len(default) == 1, services
+    base = datastore(router, "running", BGP)
+    assert "frr-bgp:bgp" in base, base
+    default[0]["frr-bgp:bgp"] = base["frr-bgp:bgp"]
     if vpn is not None:
         services["l3vpn"].append(
             {

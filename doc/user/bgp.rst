@@ -129,19 +129,97 @@ LABEL MANAGER
 BGP in model mode
 -----------------
 
-With :option:`--model` bgpd is a backend of mgmtd for the BGP of the base
-instance and its views (``/frr-bgp:bgp``), for ``frr-bgp-policy`` and for
-the BGP of each tenant (the ``vrf`` leaf and the ``frr-bgp:bgp`` node of an
-entry of ``/frr-services:services/l3vpn``, which the module ``frr-bgp``
-augments). bgpd builds a tenant's instance in its VRF from that node.
-bgpd also receives the EVPN and domain nodes of the services that its
-validation reads, so that it checks the same tree as mgmtd. The MD-CLI
-configures all of them (:ref:`md-cli`), mgmtd holds and saves their
-configuration, and a bgpd that starts again receives all of it from
-mgmtd. Other classic commands of bgpd,
-such as route maps, prefix lists and the logging commands, stay with bgpd:
-vtysh loads them from the text part of the configuration file as for a
-classic bgpd.
+With :option:`--model` bgpd is a backend of mgmtd for the modules ``frr-bgp``
+and ``frr-bgp-policy``. bgpd also receives the EVPN and domain nodes of the
+services that its validation reads, so that it checks the same tree as mgmtd.
+The MD-CLI configures them (:ref:`md-cli`), mgmtd holds and saves their
+configuration, and a bgpd that starts again receives all of it from mgmtd.
+Other classic commands of bgpd, such as route maps, prefix lists and the
+logging commands, stay with bgpd: vtysh loads them from the text part of the
+configuration file as for a classic bgpd.
+
+Every BGP instance except a view is the ``frr-bgp:bgp`` of an l3vpn of
+``frr-services``, which the module ``frr-bgp`` augments, and runs in the VRF
+of that l3vpn:
+
+- The default instance, in the default VRF, is
+  ``/frr-services:services/l3vpn[name='default']/frr-bgp:bgp``. The l3vpn
+  named ``default`` is the default VRF and takes no ``vrf`` leaf. Only this
+  instance has the VPN, flowspec, EVPN and link-state families and the SRv6
+  headend behavior: they are refused in the other l3vpns. Where its ``bgp``
+  writes any leaf, it needs its own ``autonomous-system``: a commit without
+  one is refused.
+- The instance of any other l3vpn (a tenant) runs in the l3vpn's VRF
+  (``vrf``, else the l3vpn name). Without an ``autonomous-system`` it takes
+  the AS of ``l3vpn default``.
+- ``/frr-bgp:bgp`` holds only the views (``view``) and the settings for all
+  instances (``all-instances``). A view runs in the default VRF with its own
+  AS. It is not named ``default`` or ``all``, nor as an l3vpn or the VRF of
+  one.
+
+An instance runs while its ``bgp`` writes a leaf or has a list entry, and
+also while its l3vpn declares an L3VNI (``l3vni`` in the EVPN settings of a
+domain of the l3vpn), with nothing written in ``bgp``: such a tenant runs BGP
+with the AS of ``l3vpn default``, and ``l3vpn default`` with an L3VNI runs BGP
+and needs its own ``autonomous-system``. Where a
+setting names an instance, such as ``import-from-instance`` of a family's
+``vpn-leaking``, it names the l3vpn: the default instance is ``default``.
+
+A neighbor exchanges the EVPN routes of the service domain named by its
+``domain``, a session setting like ``remote-as``: a leaf-list with at most one
+entry, inherited from the neighbor's peer-group. Unset everywhere, it is the
+only domain. Only the default instance exchanges the EVPN routes of a domain,
+a ``domain`` in a view or a tenant is refused. EVPN of the default VRF itself
+is described in :ref:`evpn-default-vrf`.
+
+An instance takes no automatic RD index of its own. The RD of an l3vpn's
+IP-VRF comes from the EVPN settings of the l3vpn, the RDs of the VPN export
+are configured.
+
+The default instance belongs to the services tree. A commit that replaces or
+removes the whole ``/frr-services:services``, or its ``l3vpn`` list, removes
+the default instance with it and ends its sessions, unless the new tree holds
+``l3vpn default`` with its ``bgp``. This holds for every way to replace the
+tree: ``load replace`` and ``edit replace`` of the MD-CLI, ``frr-reload.py
+--reload`` and a ``yang-config json replace`` section
+(:ref:`md-cli-persistence`). The L3VNI counts as well: a new tree that keeps
+the L3VNI of an l3vpn and drops its ``bgp`` keeps that l3vpn's instance
+running. For ``l3vpn default`` such a tree is refused, as the instance then
+has no ``autonomous-system``, and the running instance and its sessions stay
+as they are. To end the default instance, remove its L3VNI with its ``bgp``.
+
+An example with the default instance and one EVPN neighbor, a tenant with one
+neighbor and a view, loaded in the MD-CLI from a JSON file:
+
+.. code-block:: frr
+
+   /!md-cli
+   edit-config exclusive
+   load merge /etc/frr/bgp.json
+   commit
+   quit-config
+
+with :file:`/etc/frr/bgp.json`:
+
+.. code-block:: json
+
+   {"frr-services:services":{
+     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
+     "l3vpn":[
+       {"name":"default",
+        "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"192.0.2.1",
+          "neighbor":[{"address":"192.0.2.2","remote-as":"internal",
+                       "domain":["dc"],
+                       "address-family":{"l2vpn-evpn":{"admin-state":"enable"}}}]}},
+       {"name":"T10","vrf":"t10",
+        "frr-bgp:bgp":{
+          "neighbor":[{"address":"10.0.10.2","remote-as":65010}]}}]},
+    "frr-bgp:bgp":{
+      "view":[{"name":"monitor","autonomous-system":65100,
+               "neighbor":[{"address":"198.51.100.2","remote-as":65200}]}]}}
+
+The tenant ``T10`` runs in VRF ``t10`` with AS 65000, the view ``monitor``
+with AS 65100 in the default VRF.
 
 A bgpd in model mode prints no BGP configuration in its own ``show
 running-config``: mgmtd holds it, and mgmtd's writer prints it in the
@@ -170,11 +248,13 @@ once, bgpd can see the loss of mgmtd before its own signal and exit with 75.
 
 A new bgpd gets its initial configuration from mgmtd: everything mgmtd's
 running datastore holds below ``/frr-bgp:bgp`` and
-``/frr-bgp-policy:bgp-policy``, the BGP of tenants not. Until that is
-complete, mgmtd sends the new bgpd no other configuration: a commit in that
+``/frr-bgp-policy:bgp-policy``, the ``vrf`` and ``bgp`` of every l3vpn and the
+EVPN settings of ``frr-services`` that bgpd checks a commit against (the
+``evpn`` container and the ``domain`` list of the services, the ``evpn`` and
+``domain`` of each l3vpn and the ``domain`` of each bridge domain). Until that
+is complete, mgmtd sends the new bgpd no other configuration: a commit in that
 time leaves bgpd out, and the initial configuration carries the changes of
-the commit. This
-holds for configuration only, the notification selectors are sent at the
+the commit. This holds for configuration only, the notification selectors are sent at the
 registration. A validate (without commit) in that time does not reach bgpd,
 it checks only what mgmtd checks.
 

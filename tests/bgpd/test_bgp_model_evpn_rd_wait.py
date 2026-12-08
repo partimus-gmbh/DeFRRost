@@ -26,6 +26,7 @@ CASES = [
     "the IP-VRF whose index another holder has holds no RD",
     "granted, before the retry: the IP-VRF holds the index, not yet an RD",
     "after the retry the IP-VRF holds its RD, derived from the index",
+    "the default instance without an IP-VRF shows that none is declared",
 ]
 
 for case in CASES:

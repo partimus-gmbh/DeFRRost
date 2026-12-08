@@ -7,10 +7,11 @@
 BGP views through the model (/frr-bgp:bgp/view[name]).
 
 r1 runs bgpd --model. A view is made, changed and ended by commits of
-/frr-bgp:bgp, independent of the base instance. bgpd's state is read from
-`show bgp state-text`, where each instance is a block of its own from its
-`router bgp AS [view NAME]` line to its `exit`, and from the classic
-`show bgp views` and `show ip bgp view NAME json`.
+/frr-bgp:bgp, independent of the base instance (the BGP of l3vpn
+default). bgpd's state is read from `show bgp state-text`, where each
+instance is a block of its own from its `router bgp AS [view NAME]` line
+to its `exit`, and from the classic `show bgp views` and
+`show ip bgp view NAME json`.
 
 r1 has a Linux VRF "red": a view of its name runs in the default VRF.
 
@@ -26,9 +27,12 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
-VIEW = BGP + "/view[name='%s']"
+VIEW = TOP + "/view[name='%s']"
 # the key of the base instance in blocks()
 BASE = ""
 
@@ -167,7 +171,7 @@ def test_a_view_runs_without_the_base_instance(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_instances(r1, None, {}) is None
-    edit_ok(r1, "merge", BGP, view_as("v1", 65010))
+    edit_ok(r1, "merge", TOP, view_as("v1", 65010))
     assert wait_instances(r1, None, {"v1": 65010}) is None
 
 
@@ -175,7 +179,7 @@ def test_two_views_and_the_base_instance_side_by_side(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", BGP, view_as("v2", 65020))
+    edit_ok(r1, "merge", TOP, view_as("v2", 65020))
     assert wait_instances(r1, None, {"v1": 65010, "v2": 65020}) is None
     edit_ok(r1, "merge", BGP, {MODULE: {"autonomous-system": 65001}})
     assert wait_instances(r1, 65001, {"v1": 65010, "v2": 65020}) is None
@@ -187,11 +191,11 @@ def test_each_view_ends_alone(tgen):
     r1 = tgen.gears["r1"]
     edit_ok(r1, "delete", VIEW % "v1")
     assert wait_instances(r1, 65001, {"v2": 65020}) is None
-    edit_ok(r1, "merge", BGP, view_as("v1", 65010))
+    edit_ok(r1, "merge", TOP, view_as("v1", 65010))
     assert wait_instances(r1, 65001, {"v1": 65010, "v2": 65020}) is None
     edit_ok(r1, "delete", VIEW % "v2")
     assert wait_instances(r1, 65001, {"v1": 65010}) is None
-    edit_ok(r1, "merge", BGP, view_as("v2", 65020))
+    edit_ok(r1, "merge", TOP, view_as("v2", 65020))
     assert wait_instances(r1, 65001, {"v1": 65010, "v2": 65020}) is None
 
 
@@ -266,7 +270,7 @@ def test_a_setting_reaches_its_view_only(tgen, path, start, steps):
     assert shown("v1") == [], block(r1, "v1")
     nowhere_else()
     for value, line in steps:
-        edit_ok(r1, "merge", BGP, view("v1", **nested(path, value)))
+        edit_ok(r1, "merge", TOP, view("v1", **nested(path, value)))
         assert shown("v1") == ([line] if line else []), block(r1, "v1")
         nowhere_else()
     # removed: the default, which bgpd does not show
@@ -282,7 +286,7 @@ def test_the_classic_show_of_a_view_has_its_settings(tgen):
     edit_ok(
         r1,
         "merge",
-        BGP,
+        TOP,
         view("v1", **{"router-id": "10.9.9.9", "default-local-preference": 250}),
     )
     table = show_json(r1, "show ip bgp view v1 json")
@@ -312,20 +316,20 @@ def test_a_view_inherits_from_all_instances(tgen):
     edit_ok(
         r1,
         "merge",
-        BGP,
+        TOP,
         {MODULE: {"all-instances": {"graceful-restart": {"restart-time": 99}}}},
     )
     for name in ("v1", "v2", BASE):
         assert shown(name) == [start + " 99"], block(r1, name)
     # the view's own value wins, in that view only
-    edit_ok(r1, "merge", BGP, view("v1", **{"graceful-restart": {"restart-time": 77}}))
+    edit_ok(r1, "merge", TOP, view("v1", **{"graceful-restart": {"restart-time": 77}}))
     assert shown("v1") == [start + " 77"], block(r1, "v1")
     for name in ("v2", BASE):
         assert shown(name) == [start + " 99"], block(r1, name)
     # the view writes none any more: the one of all instances again
     edit_ok(r1, "delete", VIEW % "v1" + "/graceful-restart/restart-time")
     assert shown("v1") == [start + " 99"], block(r1, "v1")
-    edit_ok(r1, "delete", BGP + "/all-instances/graceful-restart/restart-time")
+    edit_ok(r1, "delete", TOP + "/all-instances/graceful-restart/restart-time")
     for name in ("v1", "v2", BASE):
         assert shown(name) == [], block(r1, name)
 
@@ -339,13 +343,13 @@ def test_advertise_after_fib_install_of_all_instances_does_not_reach_a_view(tgen
     edit_ok(
         r1,
         "merge",
-        BGP,
+        TOP,
         {MODULE: {"all-instances": {"advertise-after-fib-install": True}}},
     )
     assert line in block(r1, BASE), block(r1, BASE)
     for name in ("v1", "v2"):
         assert line not in block(r1, name), block(r1, name)
-    edit_ok(r1, "delete", BGP + "/all-instances/advertise-after-fib-install")
+    edit_ok(r1, "delete", TOP + "/all-instances/advertise-after-fib-install")
     assert line not in block(r1, BASE), block(r1, BASE)
 
 
@@ -365,10 +369,10 @@ def test_another_as_of_a_running_view_is_refused(tgen):
     edit_refused(
         r1,
         "merge",
-        BGP,
+        TOP,
         view_as("v1", 65011),
         "The view v1 runs with AS 65010: remove it before giving it AS 65011",
-        BGP,
+        TOP,
         unchanged=unchanged_instances(r1),
     )
 
@@ -377,7 +381,6 @@ def test_another_as_of_a_running_view_is_refused(tgen):
 RESERVED = [
     ("default", "'default' is reserved"),
     ("all", "'all' is reserved"),
-    ("base", "'base' is reserved"),
 ]
 
 
@@ -389,10 +392,10 @@ def test_a_reserved_view_name_is_refused(tgen, name, message):
     edit_refused(
         r1,
         "merge",
-        BGP,
+        TOP,
         view_as(name, 65030),
         message,
-        BGP,
+        TOP,
         unchanged=unchanged_instances(r1),
     )
 
@@ -404,13 +407,25 @@ def test_a_view_named_as_a_vrf_runs_in_the_default_vrf(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", BGP, view_as("red", 65030))
+    edit_ok(r1, "merge", TOP, view_as("red", 65030))
     views = {"v1": 65010, "v2": 65020, "red": 65030}
     assert wait_instances(r1, 65001, views) is None
     table = show_json(r1, "show ip bgp view red json")
     assert table.get("vrfId") == 0, table
     assert table.get("vrfName") == "red", table
     edit_ok(r1, "delete", VIEW % "red")
+    assert wait_instances(r1, 65001, {"v1": 65010, "v2": 65020}) is None
+
+
+def test_a_view_named_base_runs(tgen):
+    "base names no instance: a view of that name runs. It ends again."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_ok(r1, "merge", TOP, view_as("base", 65030))
+    views = {"v1": 65010, "v2": 65020, "base": 65030}
+    assert wait_instances(r1, 65001, views) is None
+    edit_ok(r1, "delete", VIEW % "base")
     assert wait_instances(r1, 65001, {"v1": 65010, "v2": 65020}) is None
 
 
@@ -441,10 +456,10 @@ def test_a_running_view_is_refused_what_the_base_instance_is(tgen, leaves, messa
     edit_refused(
         r1,
         "merge",
-        BGP,
+        TOP,
         view("v1", **leaves),
         message,
-        BGP,
+        TOP,
         unchanged=unchanged_instances(r1),
     )
 
@@ -457,10 +472,10 @@ def test_a_view_is_refused_in_the_commit_that_makes_it(tgen, leaves, message):
     edit_refused(
         r1,
         "merge",
-        BGP,
+        TOP,
         view_as("v3", 65030, **leaves),
         message,
-        BGP,
+        TOP,
         unchanged=unchanged_instances(r1),
     )
 
@@ -469,11 +484,11 @@ def test_the_update_delay_pair_of_a_view_and_all_instances(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", BGP, view("v1", **{"update-delay": {"establish-wait": 20}}))
+    edit_ok(r1, "merge", TOP, view("v1", **{"update-delay": {"establish-wait": 20}}))
     edit_ok(
         r1,
         "merge",
-        BGP,
+        TOP,
         {MODULE: {"all-instances": {"update-delay": {"maximum-delay": 90}}}},
     )
     assert "update-delay 90 20" in block(r1, "v1"), block(r1, "v1")
@@ -486,14 +501,14 @@ def test_the_update_delay_pair_of_a_view_and_all_instances(tgen):
     edit_refused(
         r1,
         "merge",
-        BGP,
+        TOP,
         {MODULE: {"all-instances": {"update-delay": {"maximum-delay": 10}}}},
         "update-delay less than the establish-wait",
-        BGP,
+        TOP,
         unchanged=kept,
     )
     edit_ok(r1, "delete", VIEW % "v1" + "/update-delay")
-    edit_ok(r1, "delete", BGP + "/all-instances/update-delay")
+    edit_ok(r1, "delete", TOP + "/all-instances/update-delay")
     for name in ("v1", "v2"):
         assert not [line for line in block(r1, name) if line.startswith("update-delay")]
 
@@ -510,8 +525,8 @@ def test_the_views_are_there_after_a_restart(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", BGP, view("v1", **{"router-id": "10.9.9.9"}))
-    edit_ok(r1, "merge", BGP, view("v2", **{"default-local-preference": 222}))
+    edit_ok(r1, "merge", TOP, view("v1", **{"router-id": "10.9.9.9"}))
+    edit_ok(r1, "merge", TOP, view("v2", **{"default-local-preference": 222}))
     v1_lines = ["router bgp 65010 view v1", "bgp router-id 10.9.9.9"]
     v2_lines = ["router bgp 65020 view v2", "bgp default local-preference 222"]
     assert wait_lines(r1, "v1", v1_lines) is None

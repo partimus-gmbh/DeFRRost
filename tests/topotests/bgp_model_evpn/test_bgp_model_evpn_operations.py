@@ -33,7 +33,9 @@ sits behind r1-eth1 too: a static entry of r1's br100.
 The tests run in order and each starts from the state the one before left.
 """
 
+import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -41,6 +43,10 @@ from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused, edits_
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -49,10 +55,11 @@ AS = 4200000001
 AS_LOW = AS & 0xFFFF
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 DOMAIN = ROOT + "/domain[name='dc']"
 L3VPN = ROOT + "/l3vpn[name='RED']"
+# the top of frr-bgp: the views and all-instances
+TOP = "/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='192.168.1.2']"
 # the MAC that h1 and h2 both use for the detection of a duplicate
 MOVING_MAC = "00:00:5e:00:53:31"
@@ -85,7 +92,7 @@ def services(vnis):
     "The domain dc and the tenant RED with a bridge domain per VNI."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [
                 {
                     "name": "RED",
@@ -110,7 +117,7 @@ def bd_data(vni, evpn):
 
 def domain_data(**fields):
     "The tree of the domain dc with fields."
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     domain.update(fields)
     return {MODULE: {"domain": [domain]}}
 
@@ -187,15 +194,33 @@ def expect(check, what, count=60, wait=1):
 #
 
 
+def show_json(router, command):
+    """The JSON object of a show: a show that fails or answers no JSON
+    object fails the test, it is never read as an empty answer."""
+    out = router.vtysh_cmd(command)
+    try:
+        data = json.loads(out)
+    except ValueError as error:
+        raise AssertionError(
+            "%s: %s: no JSON (%s):\n%s" % (router.name, command, error, out)
+        )
+    assert isinstance(data, dict), "%s: %s: no JSON object: %s" % (
+        router.name,
+        command,
+        out,
+    )
+    return data
+
+
 def r1_routes_at_r2(tgen, kind):
     """r1's routes of type kind (multicast, macip, ead) in r2's EVPN
     table: {rd: [(prefix, extended communities)]}, the paths with r1's
     VTEP address as next hop, the communities of those paths only. Not by
     the prefix: an EAD route's prefix carries no VTEP address (r2 shows
     0.0.0.0 there)."""
-    out = tgen.gears["r2"].vtysh_cmd(
-        "show bgp l2vpn evpn route type %s json" % kind, isjson=True
-    )
+    command = "show bgp l2vpn evpn route type %s json" % kind
+    out = show_json(tgen.gears["r2"], command)
+    assert "numPrefix" in out, "r2: %s: no route count: %s" % (command, out)
     found = {}
     for rd, entry in out.items():
         if not isinstance(entry, dict):
@@ -278,8 +303,9 @@ def r1_vtep_at_r2(tgen, vni, present):
 
 
 def bgp_vni(router, vni):
-    "router's bgpd on the VNI (show bgp l2vpn evpn vni N json), {} if it has none."
-    return router.vtysh_cmd("show bgp l2vpn evpn vni %d json" % vni, isjson=True)
+    """router's bgpd on the VNI (show bgp l2vpn evpn vni N json), {} if it
+    has none. A failed show fails the test."""
+    return show_json(router, "show bgp l2vpn evpn vni %d json" % vni)
 
 
 def vni_has(r1, vni, **fields):
@@ -353,7 +379,7 @@ def view_is(tgen, want):
 
 
 def test_base_and_bridge_domains(tgen):
-    "The base instance with a four-byte AS, the domain and bd100, bd200."
+    "The BGP of l3vpn default with a four-byte AS, the domain and bd100, bd200."
     r1 = tgen.gears["r1"]
     expect(backends(r1, ["bgpd", "zebra"]), "bgpd or zebra is no backend")
     edit_ok(r1, "merge", BGP, BASE)
@@ -644,20 +670,24 @@ def test_multihoming_ead_es_route_target(tgen):
 
 
 def test_vxlan_admin_state(tgen):
-    """The domain's vxlan admin-state disable: zebra admits no VNI, bgpd's
+    """The domain's transport vxlan admin-state disable: zebra admits no VNI, bgpd's
     EVPN is off (it reads the admin state from the tree), r2 loses r1's
     RT-3 and r1's bgpd holds no VNI; enable: back; unset (the schema's
     enable): stays."""
     r1 = tgen.gears["r1"]
-    state = DOMAIN + "/vxlan/admin-state"
+    state = DOMAIN + "/transport/vxlan/admin-state"
     both = ["10.0.0.1:100", "10.0.0.1:200"]
-    edit_ok(r1, "merge", ROOT, domain_data(vxlan={"admin-state": "disable"}))
+    edit_ok(
+        r1, "merge", ROOT, domain_data(transport={"vxlan": {"admin-state": "disable"}})
+    )
     expect(rt3_rds(tgen, []), "admin-state disable")
     expect(
         lambda: None if "vni" not in bgp_vni(r1, 100) else bgp_vni(r1, 100),
         "bgpd holds VNI 100 with admin-state disable",
     )
-    edit_ok(r1, "merge", ROOT, domain_data(vxlan={"admin-state": "enable"}))
+    edit_ok(
+        r1, "merge", ROOT, domain_data(transport={"vxlan": {"admin-state": "enable"}})
+    )
     expect(rt3_rds(tgen, both), "admin-state enable")
     expect(
         vni_has(r1, 100, inKernel="True"), "VNI 100 not live with admin-state enable"
@@ -692,7 +722,7 @@ FULL_TREE = {
         "domain": [
             {
                 "name": "dc",
-                "transport": ["vxlan"],
+                "transport": {"vxlan": {}},
                 "evpn": {
                     "mac-vrf-site-of-origin": {
                         "as2": {"global-admin": 65000, "local-admin": 55}
@@ -780,7 +810,7 @@ def test_cold_start_against_live_edit(tgen):
     daemon of r1 stopped and started with the written configuration: r2
     sees r1's routes and r1's bgpd holds its VNIs as they were live."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, FULL_TREE)
+    edit_ok(r1, "replace", ROOT, with_base(FULL_TREE, BASE))
     expect(rt3_rds(tgen, ["65000:7", "10.0.0.1:9"]), "the live tree at r2")
     expect(r1_vtep_at_r2(tgen, 300, False), "bd300 floods by RT-3")
     expect(
@@ -833,12 +863,14 @@ def established_count(tgen):
 
 
 def test_neighbor_evpn_domain(tgen):
-    """The domain of the neighbor's EVPN family named (the only domain) and
-    unset: r2's session is not reset and r2 sees r1's routes as before
-    (bgpd's state text has no line for the leaf, nothing else to see). A
-    domain that does not exist is refused by its leafref, nothing changes."""
+    """The neighbor's service domain named (the only domain), in a
+    peer-group without members, and unset: r2's session is not reset and
+    r2 sees r1's routes as before (bgpd's state text has no line for the
+    leaf, nothing else to see). A domain that does not exist is refused by
+    its leafref, and a neighbor of a view that names one by bgpd's rule:
+    nothing changes."""
     r1 = tgen.gears["r1"]
-    leaf = NEIGHBOR + "/address-family/l2vpn-evpn/domain"
+    leaf = NEIGHBOR + "/domain[.='dc']"
     expect(lambda: check_session(tgen), "no session")
     expect(view_is(tgen, LIVE["view"]), "r1 before the domain leaf")
     count = established_count(tgen)
@@ -849,21 +881,35 @@ def test_neighbor_evpn_domain(tgen):
         assert check_session(tgen) is None, check_session(tgen)
         assert r1_view(tgen) == LIVE["view"], "r1's routes at r2 changed"
 
-    family = {"address": "192.168.1.2", "address-family": {"l2vpn-evpn": {}}}
-    family["address-family"]["l2vpn-evpn"]["domain"] = "dc"
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [family]}})
+    def neighbor(*domains):
+        entry = {"address": "192.168.1.2", "domain": list(domains)}
+        return {"frr-bgp:bgp": {"neighbor": [entry]}}
+
+    # refused while the neighbor names none: the list takes one entry
+    edit_refused(
+        r1, "merge", BGP, neighbor("no-such-domain"), "no-such-domain", BGP, unchanged
+    )
+    edit_ok(r1, "merge", BGP, neighbor("dc"))
     expect(view_is(tgen, LIVE["view"]), "r1 with the domain named")
     unchanged()
-    family["address-family"]["l2vpn-evpn"]["domain"] = "no-such-domain"
+    group = {"name": "EVPN", "remote-as": "internal", "domain": ["dc"]}
+    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"peer-group": [group]}})
+    unchanged()
+    view = {
+        "name": "v1",
+        "autonomous-system": 65010,
+        "neighbor": [{"address": "192.168.9.2", "remote-as": 65011, "domain": ["dc"]}],
+    }
     edit_refused(
         r1,
         "merge",
-        BGP,
-        {"frr-bgp:bgp": {"neighbor": [family]}},
-        "no-such-domain",
-        BGP,
+        TOP,
+        {"frr-bgp:bgp": {"view": [view]}},
+        "only l3vpn default exchanges the EVPN routes of a service domain",
+        TOP,
         unchanged,
     )
+    edit_ok(r1, "remove", BGP + "/peer-group[name='EVPN']")
     edit_ok(r1, "remove", leaf)
     expect(view_is(tgen, LIVE["view"]), "r1 with the domain unset")
     unchanged()

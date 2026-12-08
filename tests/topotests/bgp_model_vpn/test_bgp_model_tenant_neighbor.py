@@ -104,7 +104,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # the text of bgpd/bgp_model.h (BGP_MODEL_SHARED_INTERFACE) with its front
 SHARED_IFACE = (
-    "interface-neighbor r1-eth2 is in the base instance and in l3vpn RED: an "
+    "interface-neighbor r1-eth2 is in l3vpn default and in l3vpn RED: an "
     "interface is in one VRF at a time, so it is the interface neighbor of one "
     "instance at most"
 )

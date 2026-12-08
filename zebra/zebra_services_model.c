@@ -484,8 +484,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 
 	/* a domain */
 	{ "domain", SVC_Z | SVC_B },
-	{ "domain/transport", SVC_Z },
-	{ "domain/vxlan/admin-state", SVC_Z },
+	{ "domain/transport/vxlan/admin-state", SVC_Z },
 	{ "domain/evpn/default-gateway-community/receive", SVC_Z },
 	{ "domain/evpn/arp-nd-community/send", SVC_Z },
 	{ "domain/evpn/arp-nd-community/default-router-flag", SVC_Z },

@@ -2,15 +2,15 @@
 /*
  * bgpd as a backend of mgmtd for the BGP model (frr-bgp).
  *
- * The base instance (/frr-bgp:bgp) is one northbound object
- * (F_NB_CB_FINISH_OBJECT): its finish gets the node as it was and as it
- * is and calls the setters of the configuration API (bgp_global_cfg.h)
- * where the two differ. The views (/frr-bgp:bgp/view) belong to the same
- * object: its finish compares each with the view bgpd runs. What bgpd
- * refuses is refused by the validation of the candidate, before anything
- * is applied. Each tenant (/frr-services:services/l3vpn) is an object too,
- * and a commit is applied once, whole, by the first finish
- * of its transaction (bgp_model_commit_apply()).
+ * The top of the model (/frr-bgp:bgp: the views and all-instances) is one
+ * northbound object (F_NB_CB_FINISH_OBJECT), and so is each l3vpn entry
+ * (/frr-services:services/l3vpn), whose frr-bgp:bgp is the instance of
+ * its VRF: the one of the l3vpn named default is the default instance.
+ * A commit is applied once, whole, by the first finish of its transaction
+ * (bgp_model_commit_apply()): it compares the tree as it was and as it is
+ * with the instances bgpd runs and calls the setters of the configuration
+ * API (bgp_global_cfg.h) where they differ. What bgpd refuses is refused
+ * by the validation of the candidate, before anything is applied.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -48,8 +48,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_commit_hold.h"
 
-#define BGP_BASE "/frr-bgp:bgp"
-/* the tenants' object is their l3vpn entry */
+/* the l3vpns' object is their entry */
 #define L3VPN "/frr-services:services/l3vpn"
 
 static bool model_mode;
@@ -138,12 +137,14 @@ static bool has_setting(const struct bgp *bgp, const char *path)
 	return bgp->inst_type != BGP_INSTANCE_TYPE_VIEW || bgp_model_view_has(path);
 }
 
-/* The AS of the base instance in a tree, 0 when the tree gives it none. */
+/* The AS of l3vpn default in a tree, 0 where it has no BGP or no AS. */
 static as_t base_as(const struct lyd_node *root)
 {
-	if (!root || !yang_dnode_exists(root, BGP_BASE "/autonomous-system"))
+	const struct lyd_node *base = bgp_model_base(root);
+
+	if (!base || !yang_dnode_exists(base, "autonomous-system"))
 		return 0;
-	return yang_dnode_get_uint32(root, BGP_BASE "/autonomous-system");
+	return yang_dnode_get_uint32(base, "autonomous-system");
 }
 
 /* The notation a tree gives the AS numbers of the instance: plain when not written. */
@@ -186,7 +187,6 @@ static void bgp_model_notation_apply(struct bgp *bgp, const struct lyd_node *ins
 	bgp->as_pretty = XSTRDUP(MTYPE_BGP_NAME, as_text_in(want, bgp->as, text, sizeof(text)));
 }
 
-/* The base instance as it was (old) and as it is (new), either can be NULL. */
 /*
  * The on/off settings of an instance: the leaf (below the instance), the
  * value the leaf has when it is not written (a fixed one, or the one of the
@@ -1250,9 +1250,10 @@ static void bgp_model_gr_mode_apply(struct bgp *bgp, const struct lyd_node *inst
  * its own: the families of neighbor-defaults in the table of the families
  * (bgp_model.h). The model refuses unicast together with labeled unicast
  * of one address family (a must), so a commit that moves from one to the
- * other needs the removals first. A family the schema has in the base
- * instance only is no leaf of a view, and a view is left as bgpd makes it
- * there.
+ * other needs the removals first. A family the instance's kind has not
+ * (bgp_model_fam_of_kind(): the families of l3vpn default only, which a
+ * view's schema lacks and the rules refuse in a tenant) is left as bgpd
+ * makes it there.
  */
 static bool default_af_of(const struct bgp *bgp, enum bgp_model_fam fam)
 {
@@ -1264,7 +1265,8 @@ static bool default_af_of(const struct bgp *bgp, enum bgp_model_fam fam)
 	else if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 		kind = BGP_MODEL_AF_IN_TENANT;
 
-	return CHECK_FLAG(row->lists, BGP_MODEL_FAM_IN_DEFAULTS) && CHECK_FLAG(row->kinds, kind);
+	return CHECK_FLAG(row->lists, BGP_MODEL_FAM_IN_DEFAULTS) && CHECK_FLAG(row->kinds, kind) &&
+	       bgp_model_fam_of_kind(fam, kind);
 }
 
 static bool default_af_want(const struct lyd_node *inst, enum bgp_model_fam fam)
@@ -1361,17 +1363,17 @@ static void bgp_model_process_apply(const struct lyd_node *all)
 }
 
 /* bgp_model_next_view(), in bgpd/bgp_model_rules.c. */
-static const struct lyd_node *next_view(const struct lyd_node *base, const struct lyd_node *at)
+static const struct lyd_node *next_view(const struct lyd_node *top, const struct lyd_node *at)
 {
-	return bgp_model_next_view(base, at);
+	return bgp_model_next_view(top, at);
 }
 
-/* The view of a tree by its name, NULL where it has none. */
-static const struct lyd_node *tree_view(const struct lyd_node *base, const char *name)
+/* The view of a tree (top: its /frr-bgp:bgp) by its name, NULL where it has none. */
+static const struct lyd_node *tree_view(const struct lyd_node *top, const char *name)
 {
 	const struct lyd_node *view;
 
-	for (view = next_view(base, NULL); view; view = next_view(base, view))
+	for (view = next_view(top, NULL); view; view = next_view(top, view))
 		if (!strcmp(yang_dnode_get_string(view, "name"), name))
 			return view;
 	return NULL;
@@ -1412,11 +1414,11 @@ static bool vrf_instance_stays(const struct bgp *bgp, const struct lyd_node *new
 /*
  * What bgpd refuses of a view of the candidate, whether it runs or is made
  * by the commit, beyond the rules that read only the candidate
- * (bgp_model_instance_rules(), which ran before). was_base: /frr-bgp:bgp
+ * (bgp_model_instance_rules(), which ran before). was_top: /frr-bgp:bgp
  * of the running configuration, NULL where it has none, new: the whole
  * candidate.
- * - The AS of a view does not change while it runs, as for the base
- *   instance.
+ * - The AS of a view does not change while it runs, as for the BGP of an
+ *   l3vpn.
  * - A view that is made takes no name of a BGP instance that is no view
  *   and runs after the commit (one that EVPN made for a VRF,
  *   vrf_instance_stays()): the classic command refuses it as a mismatch.
@@ -1426,11 +1428,11 @@ static bool vrf_instance_stays(const struct bgp *bgp, const struct lyd_node *new
  *   is made, so the same tree is taken in whichever order bgpd hears of
  *   zebra's VRFs and of mgmtd's configuration.
  */
-static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd_node *was_base,
+static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd_node *was_top,
 				   const struct lyd_node *new, char *errmsg, size_t errmsg_len)
 {
 	const char *name = yang_dnode_get_string(view, "name");
-	const struct lyd_node *was_view = tree_view(was_base, name);
+	const struct lyd_node *was_view = tree_view(was_top, name);
 	as_t is = yang_dnode_get_uint32(view, "autonomous-system");
 	struct bgp *other;
 	as_t was;
@@ -1460,21 +1462,20 @@ static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd
  * where the classic `no router bgp AS view NAME` would end it (its check,
  * for the instance that bgp_lookup() gives as there), and each view of the
  * candidate is checked by bgp_model_view_validate(). new: the whole
- * candidate, base its /frr-bgp:bgp.
+ * candidate, top its /frr-bgp:bgp, was_top the one of the running tree.
  */
-static int bgp_model_views_validate(const struct lyd_node *new, const struct lyd_node *base,
-				    const struct lyd_node *was_base, char *errmsg,
-				    size_t errmsg_len)
+static int bgp_model_views_validate(const struct lyd_node *new, const struct lyd_node *top,
+				    const struct lyd_node *was_top, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *view;
 	struct bgp *bgp;
 	int nb_ret;
 
-	for (view = next_view(was_base, NULL); view; view = next_view(was_base, view)) {
+	for (view = next_view(was_top, NULL); view; view = next_view(was_top, view)) {
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 		const char *name = yang_dnode_get_string(view, "name");
 
-		if (tree_view(base, name))
+		if (tree_view(top, name))
 			continue;
 		bgp = bgp_lookup(yang_dnode_get_uint32(view, "autonomous-system"), name);
 		if (!bgp)
@@ -1485,8 +1486,8 @@ static int bgp_model_views_validate(const struct lyd_node *new, const struct lyd
 		}
 		bgp_cfg_out_fini(&out);
 	}
-	for (view = next_view(base, NULL); view; view = next_view(base, view)) {
-		nb_ret = bgp_model_view_validate(view, was_base, new, errmsg, errmsg_len);
+	for (view = next_view(top, NULL); view; view = next_view(top, view)) {
+		nb_ret = bgp_model_view_validate(view, was_top, new, errmsg, errmsg_len);
 		if (nb_ret != NB_OK)
 			return nb_ret;
 	}
@@ -1494,11 +1495,13 @@ static int bgp_model_views_validate(const struct lyd_node *new, const struct lyd
 }
 
 /*
- * The tenants. The
+ * The l3vpns. The
  * mapping is service key -> VRF -> instance: an l3vpn entry (its name) has
- * a VRF (bgp_model_tenant_vrf()), bgpd runs the BGP of the tenant as the
+ * a VRF (bgp_model_tenant_vrf()), bgpd runs the BGP of the l3vpn as the
  * instance of that VRF, and that instance belongs to the service that
- * made it. A service that moves to another VRF is the end of its instance
+ * made it. The l3vpn named default is the default VRF, its instance the
+ * default one (bgp_get_default()); every other l3vpn is a tenant, whose
+ * instance is one of type VRF. A service that moves to another VRF is the end of its instance
  * and the make of another one; a service that comes to a VRF whose
  * instance another service had (two services swapping their VRFs, one
  * taking the VRF of one removed) gets a new instance there: the old one
@@ -1506,7 +1509,7 @@ static int bgp_model_views_validate(const struct lyd_node *new, const struct lyd
  * the service, never the VRF it had.
  */
 
-/* The instance bgpd runs for the VRF vrf, NULL where it runs none. */
+/* The instance bgpd runs for the VRF vrf of a tenant, NULL where it runs none. */
 static struct bgp *running_tenant(const char *vrf)
 {
 	struct bgp *bgp = bgp_lookup_vrf_instance(vrf, false);
@@ -1548,7 +1551,7 @@ static bool tenant_stays(const struct bgp_model_tenant_index *old,
 	return was && is && !strcmp(tenant_name(was), tenant_name(is));
 }
 
-/* The AS of the BGP of a tenant (node) in the tree of root: its own, else the base's. */
+/* The AS of the BGP of an l3vpn (node) in the tree of root: its own, else the one of default. */
 static as_t tenant_as(const struct lyd_node *root, const struct lyd_node *node)
 {
 	if (yang_dnode_exists(node, "autonomous-system"))
@@ -1559,7 +1562,7 @@ static as_t tenant_as(const struct lyd_node *root, const struct lyd_node *node)
 /* The settings of all instances in the tree of root, NULL where it has none. */
 static const struct lyd_node *all_instances(const struct lyd_node *root)
 {
-	return root ? yang_dnode_get(root, BGP_BASE "/all-instances") : NULL;
+	return root ? yang_dnode_get(root, BGP_MODEL_TOP "/all-instances") : NULL;
 }
 
 /*
@@ -1568,13 +1571,14 @@ static const struct lyd_node *all_instances(const struct lyd_node *root)
  * - An instance of a VRF that ends (its service goes, moves, or another
  *   service comes to its VRF) is never refused: its IP-VRF, the one thing
  *   the classic command refuses for, is unpublished by the apply before
- *   the instance ends (bgp_model_evpn_release()), and so are the IP-VRFs
- *   of every tenant where the base instance ends.
+ *   the instance ends (bgp_model_evpn_release()), and so are all IP-VRFs,
+ *   the default VRF's among them, where the default instance ends.
  * - The AS of an instance that stays does not change while it runs, as
- *   for the base instance and the views: the end of the instance with all
- *   it holds is asked for by removing its BGP.
- * A tenant on the default VRF is refused by the YANG (the name "default",
- * which is fixed, for the l3vpn's vrf and name), not by what zebra says.
+ *   for the default instance and the views: the end of the instance with
+ *   all it holds is asked for by removing its BGP.
+ * No tenant is on the default VRF: the YANG gives that VRF to the l3vpn
+ * named default alone (no other l3vpn takes the vrf default), not what
+ * zebra says.
  */
 static int bgp_model_tenants_validate(const struct lyd_node *old, const struct lyd_node *new,
 				      char *errmsg, size_t errmsg_len)
@@ -1613,14 +1617,19 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
  *   (bgp_model_instance_rules(), bgpd/bgp_model_rules.c): mgmtd runs the
  *   same at the commit, so they refuse with the same text there, also
  *   while bgpd is away.
- * - The AS of the base instance does not change while the instance is
- *   there. Giving it another one means ending it with all it holds, and
- *   that is asked for by removing it, in a commit of its own.
- * - The base instance ends only where the classic command would end it
- *   (the check of `no router bgp`).
+ * - The AS of the default instance (the BGP of l3vpn default) does not
+ *   change while the instance is there. Giving it another one means
+ *   ending it with all it holds, and that is asked for by removing it, in
+ *   a commit of its own.
+ * - The end of the default instance is refused for nothing the apply
+ *   ends before it: without the BGP of l3vpn default EVPN is off, and
+ *   every IP-VRF, the default VRF's among them, is unpublished
+ *   (bgp_model_evpn_release()) before the instance ends; the leaks of
+ *   every tenant are written before as well. A tenant that would still
+ *   need it (its AS, an import from it) is refused by the rules.
  * - A bgpd started without the RIB is not told to install routes in it.
- * - The views as bgp_model_views_validate() says, independent of the base
- *   instance.
+ * - The views as bgp_model_views_validate() says, independent of the
+ *   default instance.
  * - The tenants as bgp_model_tenants_validate() says.
  *   They run also for a change of only the vrf leaf of an l3vpn entry
  *   (frr_bgp_info.validate_on).
@@ -1636,10 +1645,9 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 {
 	as_t was = base_as(running_config->dnode);
 	as_t is = base_as(candidate->dnode);
-	const struct lyd_node *base = NULL, *all = NULL, *was_base = NULL;
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	enum bgp_cfg_result ret;
-	struct bgp *bgp;
+	const struct lyd_node *top = bgp_model_top(candidate->dnode);
+	const struct lyd_node *was_top = bgp_model_top(running_config->dnode);
+	const struct lyd_node *all = all_instances(candidate->dnode);
 	int nb_ret;
 
 	if (!model_mode)
@@ -1647,26 +1655,11 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 	nb_ret = bgp_model_instance_rules(candidate, changes, errmsg, errmsg_len);
 	if (nb_ret != NB_OK)
 		return nb_ret;
-	if (candidate->dnode)
-		base = yang_dnode_get(candidate->dnode, BGP_BASE);
-	if (running_config->dnode)
-		was_base = yang_dnode_get(running_config->dnode, BGP_BASE);
-	if (base)
-		all = yang_dnode_get(base, "all-instances");
-	bgp = bgp_get_default();
 	if (was && is && was != is) {
 		snprintf(errmsg, errmsg_len,
-			 "The base instance runs with AS %u: remove it before giving it AS %u",
-			 was, is);
+			 "l3vpn %s: its BGP runs with AS %u: remove it before giving it AS %u",
+			 BGP_MODEL_L3VPN_DEFAULT, was, is);
 		return NB_ERR_VALIDATION;
-	}
-	if (was && !is && bgp) {
-		ret = bgp_global_instance_unset_check(bgp, &out);
-		if (ret != BGP_CFG_OK) {
-			out_line(&out, errmsg, errmsg_len);
-			return NB_ERR_VALIDATION;
-		}
-		bgp_cfg_out_fini(&out);
 	}
 	if (no_fib_start && written_itself(all, "install-routes-in-rib") &&
 	    yang_dnode_get_bool(all, "install-routes-in-rib")) {
@@ -1675,14 +1668,14 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 			 no_fib_start);
 		return NB_ERR_VALIDATION;
 	}
-	nb_ret = bgp_model_views_validate(candidate->dnode, base, was_base, errmsg, errmsg_len);
+	nb_ret = bgp_model_views_validate(candidate->dnode, top, was_top, errmsg, errmsg_len);
 	if (nb_ret != NB_OK)
 		return nb_ret;
 	return bgp_model_tenants_validate(running_config->dnode, candidate->dnode, errmsg,
 					  errmsg_len);
 }
 
-/* The settings of an instance that runs, the base instance or a view. */
+/* The settings of an instance that runs, the BGP of an l3vpn or a view. */
 static void bgp_model_settings_apply(struct bgp *bgp, const struct lyd_node *inst,
 				     const struct lyd_node *all)
 {
@@ -1691,7 +1684,7 @@ static void bgp_model_settings_apply(struct bgp *bgp, const struct lyd_node *ins
 	 * neighbor has before its instance's rows here and remote-as
 	 * (bgp_model_instances_neighbors_apply(), after the rows of every
 	 * instance) change it. Each instance's own rows decide its neighbors'
-	 * sort: the base instance's rows touch no view's neighbor.
+	 * sort: the default instance's rows touch no view's neighbor.
 	 */
 	bgp_model_neighbors_release(bgp, inst);
 	bgp_model_notation_apply(bgp, inst);
@@ -1739,29 +1732,26 @@ static void bgp_model_view_apply(const struct lyd_node *view, const struct lyd_n
 	/* its neighbors after all rows: instances_neighbors_apply() */
 	if (bgp && ret == BGP_CFG_OK)
 		bgp_model_settings_apply(bgp, view, all);
-	/* a refusal is a defect of the validation, as for the base instance */
+	/* a refusal is a defect of the validation, as for the BGP of an l3vpn */
 	out_line(&out, text, sizeof(text));
 	if (ret != BGP_CFG_OK)
 		zlog_err("BGP model: the view %s was not made (%s)", name, text);
 }
 
 /*
- * The views of the tree (new: /frr-bgp:bgp, NULL where the tree has none)
- * against the views bgpd runs: a view that the tree no longer has ends,
- * each view of the tree is made where needed and gets its settings. The
- * base instance is not looked at: either runs without the other.
+ * The views bgpd runs that the tree (top: /frr-bgp:bgp, NULL where the tree
+ * has none) no longer has end: in pass R, before any instance is made, so
+ * that an instance made with the name of such a view finds it free.
  */
-static void bgp_model_views_apply(const struct lyd_node *new)
+static void bgp_model_views_end(const struct lyd_node *top)
 {
-	const struct lyd_node *all = new ? yang_dnode_get(new, "all-instances") : NULL;
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct listnode *node, *nnode;
-	const struct lyd_node *view;
 	struct bgp *bgp;
 	char text[256];
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		if (bgp->inst_type != BGP_INSTANCE_TYPE_VIEW || tree_view(new, bgp->name))
+		if (bgp->inst_type != BGP_INSTANCE_TYPE_VIEW || tree_view(top, bgp->name))
 			continue;
 		/* for a view the setter ends it without a refusal */
 		if (bgp_global_instance_unset(bgp, &out) != BGP_CFG_OK) {
@@ -1770,63 +1760,20 @@ static void bgp_model_views_apply(const struct lyd_node *new)
 		}
 		bgp_cfg_out_fini(&out);
 	}
-	for (view = next_view(new, NULL); view; view = next_view(new, view))
-		bgp_model_view_apply(view, all);
 }
 
-static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_node *new)
+/*
+ * Each view of the tree (top: /frr-bgp:bgp, NULL where the tree has none)
+ * is made where bgpd runs none of its name and gets its settings. The
+ * default instance is not looked at: either runs without the other.
+ */
+static void bgp_model_views_apply(const struct lyd_node *top)
 {
-	const struct lyd_node *all = new ? yang_dnode_get(new, "all-instances") : NULL;
-	bool was = old && yang_dnode_exists(old, "autonomous-system");
-	bool is = new && yang_dnode_exists(new, "autonomous-system");
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	enum bgp_cfg_result ret = BGP_CFG_OK;
-	struct bgp *bgp = NULL;
-	char as_pretty[ASN_STRING_MAX_SIZE];
-	enum asnotation_mode notation;
-	char text[256];
-	as_t as;
+	const struct lyd_node *all = top ? yang_dnode_get(top, "all-instances") : NULL;
+	const struct lyd_node *view;
 
-	/*
-	 * The settings of the process first: the instance that is made opens
-	 * its listening sockets with them (the DSCP). Where the instance ends
-	 * they follow its end, so that a RIB setting of the same commit does
-	 * not hand the routes of the ending instance to zebra first.
-	 */
-	if (!was || is)
-		bgp_model_process_apply(all);
-	if (was && !is) {
-		bgp = bgp_get_default();
-		if (bgp)
-			ret = bgp_global_instance_unset(bgp, &out);
-		bgp_model_process_apply(all);
-	} else if (is && !was) {
-		as = yang_dnode_get_uint32(new, "autonomous-system");
-		notation = base_notation(new);
-		as_text_in(notation, as, as_pretty, sizeof(as_pretty));
-		/* plain is what an instance has without a word about it */
-		ret = bgp_global_instance_set(as, as_pretty, NULL, BGP_INSTANCE_TYPE_DEFAULT,
-					      notation == ASNOTATION_PLAIN ? ASNOTATION_UNDEFINED
-									   : notation,
-					      &bgp, &out);
-	} else if (is) {
-		bgp = bgp_get_default();
-	}
-	/*
-	 * The neighbors after the instance rows, after all rows:
-	 * bgp_model_instances_neighbors_apply().
-	 */
-	if (is && bgp && ret == BGP_CFG_OK)
-		bgp_model_settings_apply(bgp, new, all);
-	/*
-	 * The validation of the candidate refuses what the setters refuse. A
-	 * refusal here is a defect of that validation: say so loudly, the
-	 * commit is published all the same.
-	 */
-	out_line(&out, text, sizeof(text));
-	if (ret != BGP_CFG_OK)
-		zlog_err("BGP model: the base instance was not %s (%s)", is ? "made" : "ended",
-			 text);
+	for (view = next_view(top, NULL); view; view = next_view(top, view))
+		bgp_model_view_apply(view, all);
 }
 
 /*
@@ -1841,15 +1788,16 @@ static void applied_in(const struct timeval *start, const char *what)
 }
 
 /*
- * act for every instance that runs and leaks (the base instance, the BGP
- * of a tenant) with its node of new as bgp_model_leak_policies_apply()
- * says (NULL: the instance ends or has no node).
+ * act for every instance that runs and leaks (the BGP of an l3vpn: the
+ * default instance, the instance of a tenant) with its node of new as
+ * bgp_model_leak_policies_apply() says (NULL: the instance ends or has no
+ * node).
  */
 static void leak_instances_each(const struct bgp_model_tenant_index *old_idx,
 				const struct lyd_node *new,
 				void (*act)(struct bgp *bgp, const struct lyd_node *inst))
 {
-	const struct lyd_node *base = new ? yang_dnode_get(new, BGP_BASE) : NULL;
+	const struct lyd_node *base = bgp_model_base(new);
 	struct bgp_model_tenant_index *new_idx = bgp_model_tenant_index_new(new);
 	const struct lyd_node *inst, *l3vpn;
 	struct listnode *node;
@@ -1857,7 +1805,8 @@ static void leak_instances_each(const struct bgp_model_tenant_index *old_idx,
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-			inst = base && yang_dnode_exists(base, "autonomous-system") ? base : NULL;
+			/* the service of the default VRF is always the same */
+			inst = base;
 		} else if (tenant_running(bgp)) { /* no lookup of the instance at hand */
 			l3vpn = bgp_model_tenant_index_find(new_idx, bgp->name);
 			if (old_idx && !tenant_stays(old_idx, new_idx, bgp->name))
@@ -1873,18 +1822,19 @@ static void leak_instances_each(const struct bgp_model_tenant_index *old_idx,
 
 /*
  * The leak policy of every instance of a VRF, written before any instance
- * ends (bgp_leak_hold.h): the end of an instance, the base
+ * ends (bgp_leak_hold.h): the end of an instance, the default
  * instance's above all (bgp_global_instance_unset() refuses while an
- * instance of a VRF has a leak flag, bgp_delete() hides the base while one
- * imports), never meets an old dependency, so a final tree the rules took
- * is never refused here, and the model never makes a hidden base
- * instance.
+ * instance of a VRF has a leak flag, bgp_delete() hides the default
+ * instance while one imports), never meets an old dependency, so a final
+ * tree the rules took is never refused here, and the model never makes a
+ * hidden default instance.
  *
  * The policy is the one of the tree
  * (bgp_model_vpn_apply(), bgpd/bgp_model_vpn.c). Pass R (old_idx: the
  * index of the running tree): every instance that runs gets its final
- * policy where it stays (the base instance where new has its AS, a tenant
- * whose service keeps BGP on its VRF), the empty one where it ends. Pass
+ * policy where it stays (the default instance where l3vpn default of new
+ * has BGP, a tenant whose service keeps BGP on its VRF), the empty one
+ * where it ends. Pass
  * I (old_idx NULL), after the makes: every instance that runs is the new
  * tree's, the made ones get theirs, the others find theirs in place. All
  * inside the leak hold of the apply: what changed is withdrawn at once
@@ -1907,14 +1857,31 @@ static void bgp_model_leak_policies_apply(const struct bgp_model_tenant_index *o
 		leak_instances_each(old_idx, new, bgp_model_vpn_imports_apply);
 }
 
-/*
- * Pass R of the tenants: every instance of a VRF that the tree does not
- * keep for the same service ends, before the base instance ends and
- * before any instance is made, so a service that comes to a VRF
- * finds it free.
- */
-static void bgp_model_tenants_end(const struct lyd_node *old, const struct lyd_node *new)
+/* Whether the BGP of l3vpn (an entry with BGP) is the default instance. */
+static bool l3vpn_is_default(const struct lyd_node *l3vpn)
 {
+	return bgp_model_instance_kind(bgp_model_tenant_bgp(l3vpn)) == BGP_MODEL_AF_IN_BASE;
+}
+
+/* The instance bgpd runs for the BGP of l3vpn (an entry with BGP), NULL where it runs none. */
+static struct bgp *running_l3vpn(const struct lyd_node *l3vpn)
+{
+	if (l3vpn_is_default(l3vpn))
+		return bgp_get_default();
+	return running_tenant(bgp_model_tenant_vrf(l3vpn));
+}
+
+/*
+ * Pass R of the l3vpns: every instance of a VRF that the tree does not
+ * keep for the same service ends, then the default instance where l3vpn
+ * default of new has no BGP: last, after every tenant that leaked with it,
+ * and before any instance is made, so a service that comes to a VRF finds
+ * it free. was, is: whether l3vpn default of old and of new has BGP.
+ */
+static void bgp_model_l3vpns_end(const struct lyd_node *old, const struct lyd_node *new, bool was,
+				 bool is)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 	char text[256];
@@ -1923,68 +1890,89 @@ static void bgp_model_tenants_end(const struct lyd_node *old, const struct lyd_n
 	struct bgp_model_tenant_index *new_idx = bgp_model_tenant_index_new(new);
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+		struct bgp_cfg_out one = BGP_CFG_OUT_INIT;
 
 		/* the instance at hand, not found again by its name */
 		if (!tenant_running(bgp) || tenant_stays(old_idx, new_idx, bgp->name))
 			continue;
 		/* a refusal is a defect of the validation (bgp_model_tenants_validate()) */
-		if (bgp_global_instance_unset(bgp, &out) != BGP_CFG_OK) {
-			out_line(&out, text, sizeof(text));
+		if (bgp_global_instance_unset(bgp, &one) != BGP_CFG_OK) {
+			out_line(&one, text, sizeof(text));
 			zlog_err("BGP model: the BGP of VRF %s was not ended (%s)", bgp->name,
 				 text);
 		}
-		bgp_cfg_out_fini(&out);
+		bgp_cfg_out_fini(&one);
 	}
 	bgp_model_tenant_index_free(&old_idx);
 	bgp_model_tenant_index_free(&new_idx);
+
+	bgp = was && !is ? bgp_get_default() : NULL;
+	/* a refusal is a defect of the validation (bgp_model_validate_candidate()) */
+	if (bgp && bgp_global_instance_unset(bgp, &out) != BGP_CFG_OK) {
+		out_line(&out, text, sizeof(text));
+		zlog_err("BGP model: the BGP of l3vpn %s was not ended (%s)",
+			 BGP_MODEL_L3VPN_DEFAULT, text);
+	}
+	bgp_cfg_out_fini(&out);
 }
 
 /*
- * Pass I of the tenants, after the base instance and the views: each tenant of
- * the tree with BGP is made where bgpd runs no instance of its VRF, with its AS
- * (its own, else the base instance's) and its notation, then its settings by
- * the code of the base instance and the views (bgp_model_settings_apply(), the
- * instance as a parameter), with the settings of all instances of the tree. The
- * instance links to its VRF where bgpd knows it, else when zebra announces it
- * (bgp_vrf_enable()); a VRF that goes and comes back changes nothing of the
- * tree, so nothing here. A tenant gets no listener before it has a neighbor;
- * its leaking follows the makes (bgp_model_leak_policies_apply()).
+ * Pass I of the l3vpns, in the order of bgp_model_tenant_next_bgp(): the
+ * default instance first, wherever the tree has l3vpn default, so that it
+ * runs before the tenants that leak with it, then each tenant. Each
+ * l3vpn of the tree with BGP is made where bgpd runs no instance of its
+ * VRF (for l3vpn default the default instance, for a tenant one of type
+ * VRF), with its AS (its own, for a tenant else the one of l3vpn default)
+ * and its notation, then its settings by the code of every instance
+ * (bgp_model_settings_apply(), the instance as a parameter), with the
+ * settings of all instances of the tree. The instance of a tenant links to
+ * its VRF where bgpd knows it, else when zebra announces it
+ * (bgp_vrf_enable()); a VRF that goes and comes back changes nothing of
+ * the tree, so nothing here. A tenant gets no listener before it has a
+ * neighbor; the leaking follows the makes (bgp_model_leak_policies_apply()).
  */
-static void bgp_model_tenants_apply(const struct lyd_node *new)
+static void bgp_model_l3vpns_apply(const struct lyd_node *new)
 {
 	const struct lyd_node *all = all_instances(new);
 	const struct lyd_node *l3vpn, *node;
 	char as_pretty[ASN_STRING_MAX_SIZE];
 	enum asnotation_mode notation;
 	enum bgp_cfg_result ret;
-	const char *vrf;
+	bool dflt;
 	struct bgp *bgp;
 	char text[256];
 	as_t as;
 
-	/* the tenants with BGP */
 	for (l3vpn = bgp_model_tenant_next_bgp(new, NULL); l3vpn;
 	     l3vpn = bgp_model_tenant_next_bgp(new, l3vpn)) {
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 		node = bgp_model_tenant_bgp(l3vpn);
-		vrf = bgp_model_tenant_vrf(l3vpn);
-		bgp = running_tenant(vrf);
+		dflt = l3vpn_is_default(l3vpn);
+		bgp = running_l3vpn(l3vpn);
 		ret = BGP_CFG_OK;
 		if (!bgp) {
 			as = tenant_as(new, node);
 			notation = base_notation(node);
 			as_text_in(notation, as, as_pretty, sizeof(as_pretty));
-			ret = bgp_global_instance_set(as, as_pretty, vrf, BGP_INSTANCE_TYPE_VRF,
+			/* plain is what an instance has without a word about it */
+			ret = bgp_global_instance_set(as, as_pretty,
+						      dflt ? NULL : bgp_model_tenant_vrf(l3vpn),
+						      dflt ? BGP_INSTANCE_TYPE_DEFAULT
+							   : BGP_INSTANCE_TYPE_VRF,
 						      notation == ASNOTATION_PLAIN
 							      ? ASNOTATION_UNDEFINED
 							      : notation,
 						      &bgp, &out);
 		}
+		/* the neighbors after all rows: instances_neighbors_apply() */
 		if (bgp && ret == BGP_CFG_OK)
 			bgp_model_settings_apply(bgp, node, all);
-		/* a refusal is a defect of the validation, as for the base instance */
+		/*
+		 * The validation of the candidate refuses what the setters
+		 * refuse. A refusal here is a defect of that validation: say so
+		 * loudly, the commit is published all the same.
+		 */
 		out_line(&out, text, sizeof(text));
 		if (ret != BGP_CFG_OK)
 			zlog_err("BGP model: the BGP of l3vpn %s was not made (%s)",
@@ -1993,73 +1981,57 @@ static void bgp_model_tenants_apply(const struct lyd_node *new)
 }
 
 /*
- * The neighbors of the instances of the default VRF that run after the
- * rows (new: /frr-bgp:bgp): base_apply() and views_apply() have ended,
- * made and set every instance, the views the tree no longer has ended with
- * their neighbors. Then every instance loses the neighbors its entry lacks
- * before any of them makes one, so that an address that moves between them
- * in one commit is free where it is made (the rules refuse it in two of
- * them, bgpd refuses its make where another holds it). The removals come
- * after the rows of every instance: a removal is told what the commit decided for
- * its instance (a silent shutdown tells nothing, bgp_session_unconfig()),
- * and it is told at once, so it must not run before that decision.
+ * The neighbors of the instances that run after the rows (top:
+ * /frr-bgp:bgp of new, the views): l3vpns_apply() and views_apply() have
+ * ended, made and set every instance, the views and l3vpns the tree no
+ * longer has ended with their neighbors. Then every instance loses the
+ * neighbors its entry lacks before any of them makes one, so that an
+ * address that moves between them in one commit is free where it is made
+ * (the rules refuse it in two of them, bgpd refuses its make where another
+ * holds it). The removals come after the rows of every instance: a
+ * removal is told what the commit decided for its instance (a silent
+ * shutdown tells nothing, bgp_session_unconfig()), and it is told at once,
+ * so it must not run before that decision.
  */
-static void bgp_model_instances_neighbors_apply(const struct lyd_node *new,
-						/* the tenants of the tree */
-						const struct lyd_node *root)
+static void bgp_model_instances_neighbors_each(
+	const struct lyd_node *top, const struct lyd_node *new,
+	void (*act)(struct bgp *bgp, const struct lyd_node *inst, const struct lyd_node *all))
 {
-	const struct lyd_node *view;
-	struct bgp *base = new && yang_dnode_exists(new, "autonomous-system") ? bgp_get_default()
-									      : NULL;
+	const struct lyd_node *all = all_instances(new);
+	const struct lyd_node *l3vpn, *view;
 	struct bgp *bgp;
-	const struct lyd_node *all = new ? yang_dnode_get(new, "all-instances") : NULL;
-	const struct lyd_node *l3vpn, *tenant;
 
-	if (base)
-		bgp_model_neighbors_depart(base, new);
-	for (view = next_view(new, NULL); view; view = next_view(new, view)) {
+	for (l3vpn = bgp_model_tenant_next_bgp(new, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(new, l3vpn)) {
+		bgp = running_l3vpn(l3vpn);
+		if (bgp)
+			act(bgp, bgp_model_tenant_bgp(l3vpn), all);
+	}
+	for (view = next_view(top, NULL); view; view = next_view(top, view)) {
 		bgp = running_view(yang_dnode_get_string(view, "name"));
 		if (bgp)
-			bgp_model_neighbors_depart(bgp, view);
+			act(bgp, view, all);
 	}
-	/* the tenants with BGP */
-	for (l3vpn = bgp_model_tenant_next_bgp(root, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next_bgp(root, l3vpn)) {
-		tenant = bgp_model_tenant_bgp(l3vpn);
-		bgp = running_tenant(bgp_model_tenant_vrf(l3vpn));
-		if (bgp)
-			bgp_model_neighbors_depart(bgp, tenant);
-	}
-	if (base)
-		bgp_model_late_unsets_apply(base, new, all);
-	for (view = next_view(new, NULL); view; view = next_view(new, view)) {
-		bgp = running_view(yang_dnode_get_string(view, "name"));
-		if (bgp)
-			bgp_model_late_unsets_apply(bgp, view, all);
-	}
-	/* the tenants with BGP */
-	for (l3vpn = bgp_model_tenant_next_bgp(root, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next_bgp(root, l3vpn)) {
-		tenant = bgp_model_tenant_bgp(l3vpn);
-		bgp = running_tenant(bgp_model_tenant_vrf(l3vpn));
-		if (bgp)
-			bgp_model_late_unsets_apply(bgp, tenant, all);
-	}
-	if (base)
-		bgp_model_neighbors_apply(base, new);
-	for (view = next_view(new, NULL); view; view = next_view(new, view)) {
-		bgp = running_view(yang_dnode_get_string(view, "name"));
-		if (bgp)
-			bgp_model_neighbors_apply(bgp, view);
-	}
-	/* the tenants with BGP */
-	for (l3vpn = bgp_model_tenant_next_bgp(root, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next_bgp(root, l3vpn)) {
-		tenant = bgp_model_tenant_bgp(l3vpn);
-		bgp = running_tenant(bgp_model_tenant_vrf(l3vpn));
-		if (bgp)
-			bgp_model_neighbors_apply(bgp, tenant);
-	}
+}
+
+static void neighbors_depart(struct bgp *bgp, const struct lyd_node *inst,
+			     const struct lyd_node *all)
+{
+	bgp_model_neighbors_depart(bgp, inst);
+}
+
+static void neighbors_apply(struct bgp *bgp, const struct lyd_node *inst,
+			    const struct lyd_node *all)
+{
+	bgp_model_neighbors_apply(bgp, inst);
+}
+
+static void bgp_model_instances_neighbors_apply(const struct lyd_node *top,
+						const struct lyd_node *new)
+{
+	bgp_model_instances_neighbors_each(top, new, neighbors_depart);
+	bgp_model_instances_neighbors_each(top, new, bgp_model_late_unsets_apply);
+	bgp_model_instances_neighbors_each(top, new, neighbors_apply);
 }
 
 /* The entry of the interface name in all (all-instances), NULL where it has none. */
@@ -2118,14 +2090,15 @@ static void bgp_model_interfaces_apply(const struct lyd_node *all)
 /*
  * The tree, old (the running one, NULL: empty) against new (the one
  * committed, NULL: empty), for every instance in one pass:
- * - pass R: the leak policy of every instance (the
- *   tree's where it stays, none where it ends), then the tenants'
- *   instances that end, then the base instance where it ends (in
- *   base_apply());
- * - pass I: the settings of the process, the base instance made and its
- *   rows (base_apply(), so that what is made after listens with the
- *   process's settings), the views, the tenants made and their rows, then
- *   the neighbors of every instance after all rows.
+ * - pass R: the leak policy of every instance (the tree's where it stays,
+ *   none where it ends), then the instances of the l3vpns that end, the
+ *   tenants' first and the default instance last (l3vpns_end()), then the
+ *   views that end;
+ * - pass I: the settings of the process (so that what is made after
+ *   listens with them, and a RIB setting does not hand the routes of an
+ *   instance that ended to zebra first), the instances of the l3vpns made
+ *   and their rows, the default instance first (l3vpns_apply()), the
+ *   views, then the neighbors of every instance after all rows.
  * The sessions are held over the whole apply, instance rows included:
  * each peer gets one session action at its end (bgp_session_hold.h). The
  * leaks are held as well (bgp_leak_hold.h): what the apply publishes is
@@ -2136,8 +2109,8 @@ static void bgp_model_interfaces_apply(const struct lyd_node *all)
  */
 static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct lyd_node *new)
 {
-	const struct lyd_node *was = old ? yang_dnode_get(old, BGP_BASE) : NULL;
-	const struct lyd_node *is = new ? yang_dnode_get(new, BGP_BASE) : NULL;
+	const struct lyd_node *top = bgp_model_top(new);
+	const struct lyd_node *all = all_instances(new);
 
 	/* the running tree indexed once for pass R */
 	struct bgp_model_tenant_index *old_idx;
@@ -2152,28 +2125,29 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	bgp_model_tenant_index_free(&old_idx);
 	/* pass R: the EVPN objects the final tree ends, before the instances end */
 	bgp_model_evpn_release(new);
-	bgp_model_tenants_end(old, new);
+	bgp_model_l3vpns_end(old, new, bgp_model_base(old) != NULL, bgp_model_base(new) != NULL);
+	bgp_model_views_end(top);
 
-	bgp_model_base_apply(was, is);
-	bgp_model_views_apply(is);
-	bgp_model_tenants_apply(new);
+	bgp_model_process_apply(all);
+	bgp_model_l3vpns_apply(new);
+	bgp_model_views_apply(top);
 	/* the policies of the instances made, the rest in place */
 	bgp_model_leak_policies_apply(NULL, new);
 	/* before the neighbors, whose next hops read the flags */
-	bgp_model_interfaces_apply(is ? yang_dnode_get(is, "all-instances") : NULL);
+	bgp_model_interfaces_apply(all);
 	/* pass I: the domain and the L2VNIs, after the instances, before the neighbors */
 	bgp_model_evpn_apply(new);
 	/* the neighbors of every instance after all rows */
-	bgp_model_instances_neighbors_apply(is, new);
+	bgp_model_instances_neighbors_apply(top, new);
 }
 
 /*
  * One apply per transaction: every object of a
- * commit (the base instance, each l3vpn entry) has a finish, the lib
+ * commit (/frr-bgp:bgp, each l3vpn entry) has a finish, the lib
  * calls them in an order of its own (deleted objects first, then by the
- * address of their nodes), and the order the instances need (the base
- * before what the tenants leak, the tenants' leaks gone before the base
- * ends) is not that one. So the first finish of a transaction applies the
+ * address of their nodes), and the order the instances need (the default
+ * instance before what the tenants leak, the tenants' leaks gone before
+ * the default instance ends) is not that one. So the first finish of a transaction applies the
  * whole tree and the others find it applied. by is the object whose
  * finish runs, for the debug log.
  */
@@ -2209,8 +2183,8 @@ static void bgp_model_commit_apply(const struct lyd_node *old, const struct lyd_
 }
 
 /*
- * The finish of every object of bgpd: the base instance (/frr-bgp:bgp)
- * and the l3vpn entries (frr_services_bgpd_info). The running tree is
+ * The finish of every object of bgpd: /frr-bgp:bgp (the views and
+ * all-instances) and the l3vpn entries (frr_services_bgpd_info). The running tree is
  * replaced only after the finishes: it is the old tree.
  */
 static void bgp_model_object_finish(struct nb_cb_apply_finish_args *args)
@@ -2221,11 +2195,11 @@ static void bgp_model_object_finish(struct nb_cb_apply_finish_args *args)
 const struct frr_yang_module_info frr_bgp_info = {
 	.name = "frr-bgp",
 	.validate_candidate = bgp_model_validate_candidate,
-	/* a tenant's identity is a node of frr-services */
+	/* an l3vpn's identity is a node of frr-services */
 	.validate_on = bgp_model_validate_on,
 	.nodes = {
 		{
-			.xpath = BGP_BASE,
+			.xpath = BGP_MODEL_TOP,
 			.cbs.apply_finish = bgp_model_object_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
@@ -2237,9 +2211,10 @@ const struct frr_yang_module_info frr_bgp_info = {
 
 /*
  * frr-services is zebra's module: bgpd implements only the l3vpn entries,
- * as objects. An entry is the tenant: its vrf leaf
- * names the tenant's VRF, its frr-bgp:bgp node (frr-bgp augments it, and
- * those nodes are below the object) holds the tenant's BGP. The rest of
+ * as objects. An entry is the l3vpn: its vrf leaf
+ * names its VRF, its frr-bgp:bgp node (frr-bgp augments it, and
+ * those nodes are below the object) holds its BGP, the default instance
+ * for the l3vpn named default. The rest of
  * the module has no callbacks in bgpd (ignore_cfg_cbs) and bgpd does not
  * subscribe to it.
  */
@@ -2279,7 +2254,7 @@ const struct frr_yang_module_info frr_services_bgpd_info = {
  * nodes of the entry, which are zebra's.
  */
 static const char *const bgp_config_xpaths[] = {
-	BGP_BASE,
+	BGP_MODEL_TOP,
 	"/frr-bgp-policy:bgp-policy",
 	L3VPN "/vrf",
 	L3VPN "/frr-bgp:bgp",

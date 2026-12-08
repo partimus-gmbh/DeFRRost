@@ -117,7 +117,7 @@ static enum zapi_evpn_mode zevpn_mode = ZAPI_EVPN_MODE_UNSET;
 /*
  * What frr-services declares, written only by zebra_evpn_services_declare()
  * in every mode, applied in model mode only: a domain (EVPN on), whether
- * its vxlan/admin-state is enable (the VNIs admitted), and the L2VNIs of
+ * its transport/vxlan/admin-state is enable (the VNIs admitted), and the L2VNIs of
  * the bridge domains (darr, sorted, no duplicates).
  */
 static bool zevpn_declared_domain;
@@ -2889,8 +2889,8 @@ static void zevpn_add_to_l3vni_list(struct hash_bucket *bucket, void *ctxt)
 	struct zebra_evpn *zevpn = (struct zebra_evpn *)bucket->data;
 	struct zebra_l3vni *zl3vni = (struct zebra_l3vni *)ctxt;
 
-	/* a member while bound to an SVI of the VRF, see zebra_evpn_svi_bind() */
-	if (zevpn->svi_if && zevpn->vrf_id == zl3vni_vrf_id(zl3vni))
+	/* a member as zebra_evpn_l3vni_member() says */
+	if (zevpn->vrf_id == zl3vni_vrf_id(zl3vni) && zebra_evpn_l3vni_member(zevpn))
 		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
 }
 
@@ -6842,6 +6842,8 @@ static void zevpn_model_settings_one(struct hash_bucket *bucket, void *arg)
 	bool global_changed = *(bool *)((void **)arg)[2];
 
 	zebra_evpn_model_vni_settings(zevpn);
+	/* the l3vpn's VRF may have changed: the membership follows */
+	zebra_evpn_l3vni_membership_sync(zevpn);
 	/* the setting or the l3vpn's VRF may have changed, a sync sends only changes */
 	zebra_evpn_subnets_sync(zevpn);
 	if (global_changed || head_end != zebra_evpn_flooding_head_end(zevpn))
@@ -6860,7 +6862,7 @@ void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
 	zevpn->advertise_subnet = bd && bd->subnet;
 }
 
-bool zebra_evpn_subnets_vrf_ok(const struct zebra_evpn *zevpn)
+bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
 {
 	const struct zebra_evpn_bd_decl *bd;
 	struct vrf *vrf;
@@ -7108,8 +7110,9 @@ bool zebra_evpn_l3vni_admitted(vni_t vni)
 /*
  * What the mode's owner wants realized: in model mode the l3vpns' L3VNIs
  * while EVPN is on, the domain's vxlan is enabled and the VRF of the name
- * is active; otherwise the legacy records whose VRF exists (also a VRF
- * without its device, which keeps the L3VNI over a disable).
+ * is active, the default VRF's (l3vpn default) like any other; otherwise
+ * the legacy records whose VRF exists (also a VRF without its device,
+ * which keeps the L3VNI over a disable).
  */
 static struct zsvc_l3vni *zevpn_l3_wanted(void)
 {
@@ -7121,7 +7124,7 @@ static struct zsvc_l3vni *zevpn_l3_wanted(void)
 			return NULL;
 		darr_foreach_p (zevpn_declared_l3vnis, l3) {
 			vrf = vrf_lookup_by_name(l3->vrf);
-			if (vrf && vrf->info && vrf_is_enabled(vrf) && vrf->vrf_id != VRF_DEFAULT)
+			if (vrf && vrf->info && vrf_is_enabled(vrf))
 				*darr_append(wanted) = *l3;
 		}
 		return wanted;

@@ -40,6 +40,7 @@ from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, vtysh_lines, v
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
+    TOP,
     SERVICES,
     NO_PEERS,
     UNLINKED,
@@ -56,7 +57,7 @@ from tenant_lib import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 L3VPN = SERVICES + "/l3vpn[name='%s']"
-VIEW = BGP + "/view[name='%s']"
+VIEW = TOP + "/view[name='%s']"
 # the error-message of the view's name in yang/frr-bgp.yang
 NO_VIEW_NAME = "The name of an l3vpn or of its VRF is no view name."
 
@@ -167,7 +168,7 @@ def test_a_view_of_a_staying_tenants_vrf_is_refused(tgen):
         assert no_view(r1, "blue")() is None, blocks(r1)
         assert instance_is(r1, "blue", {"as": 65010})() is None, vrfs(r1)
 
-    edit_refused(r1, "merge", BGP, view_as("blue", 65010), NO_VIEW_NAME, BGP, unchanged)
+    edit_refused(r1, "merge", TOP, view_as("blue", 65010), NO_VIEW_NAME, TOP, unchanged)
 
 
 def test_a_tenant_becomes_a_view_in_one_commit(tgen):
@@ -180,7 +181,7 @@ def test_a_tenant_becomes_a_view_in_one_commit(tgen):
         r1,
         [
             ("remove", L3VPN % "OLD", None),
-            ("merge", BGP, view_as("blue", 65010)),
+            ("merge", TOP, view_as("blue", 65010)),
         ],
     )
     wait_for(instance_is(r1, "blue", None), "the instance of blue stayed")
@@ -217,7 +218,7 @@ def test_a_tenant_moves_and_a_view_takes_its_old_vrf(tgen):
         r1,
         [
             ("merge", SERVICES, l3vpn("NEW", "green")),
-            ("merge", BGP, view_as("blue", 65030)),
+            ("merge", TOP, view_as("blue", 65030)),
         ],
     )
     wait_for(instance_is(r1, "blue", None), "the instance of blue stayed")

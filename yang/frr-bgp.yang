@@ -45,9 +45,10 @@ module frr-bgp {
   description
     "BGP configuration of FRR.
 
-     Instances: /bgp is the base instance in the default VRF and holds
-     the settings for all instances (bgp/all-instances). Each tenant
-     runs its own instance in services/l3vpn[name]/bgp. Instances do
+     Instances: each l3vpn runs its own instance in
+     services/l3vpn[name]/bgp, the l3vpn named 'default' the one of the
+     default VRF. /bgp holds the views and the settings for all
+     instances (bgp/all-instances). Instances do
      not inherit from each other, except where a setting under
      all-instances says so.
 
@@ -104,6 +105,13 @@ module frr-bgp {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-08 {
+    description
+      "The instance of the default VRF is the bgp of the l3vpn named
+       'default', which import-from-instance names 'default'; /frr-bgp:bgp
+       holds the views and all-instances only. A neighbor's domain is a
+       session setting.";
+  }
   revision 2026-12-04 {
     description
       "Initial revision of the fork's model, reshaped from proteus-bgp.";
@@ -860,6 +868,20 @@ module frr-bgp {
       description
         "Remote link identifier of this session in BGP-LS. Unset: none.";
     }
+
+    leaf-list domain {
+      type leafref {
+        path "/frr-svc:services/frr-svc:domain/frr-svc:name";
+      }
+      max-elements 1;
+      description
+        "Service domain whose EVPN routes are exchanged with the peer. A
+         neighbor that writes none has its peer-group's. At most one, as
+         one domain is supported. Only the BGP of l3vpn default exchanges
+         the EVPN routes of a domain: refused in a view and in any other
+         l3vpn.
+         Unset everywhere: the only domain.";
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -1568,7 +1590,7 @@ module frr-bgp {
 
   grouping peer-base-address-families {
     description
-      "Families that only neighbors of the base instance exchange.";
+      "Families that only neighbors of l3vpn default exchange.";
     container ipv4-vpn {
       description
         "VPN-IPv4 (AFI 1, SAFI 128, RFC 4364).";
@@ -1610,14 +1632,6 @@ module frr-bgp {
         "EVPN (AFI 25, SAFI 70, RFC 7432).";
       uses peer-af-unicast;
       uses peer-af-prefix-lists;
-      leaf domain {
-        type leafref {
-          path "/frr-svc:services/frr-svc:domain/frr-svc:name";
-        }
-        description
-          "Service domain whose EVPN routes are exchanged with the peer.
-           Unset everywhere: the only domain (one domain is supported).";
-      }
     }
     container link-state {
       description
@@ -2079,7 +2093,7 @@ module frr-bgp {
   grouping af-vpn-leaking {
     description
       "Route leaking between this instance's unicast table, the VPN
-       table of the base instance and other instances.";
+       table of l3vpn default and other instances.";
     container vpn-leaking {
       description
         "Leaking of routes of this family.";
@@ -2087,10 +2101,10 @@ module frr-bgp {
         type boolean;
         default "false";
         description
-          "Routes of this table are exported to the base instance's VPN
-           table with export-route-distinguisher, export-route-target and
+          "Routes of this table are exported to the VPN table of l3vpn
+           default with export-route-distinguisher, export-route-target and
            export-label: true needs all three (a commit without one is
-           refused), and the base instance's AS.";
+           refused), and the AS of l3vpn default.";
       }
       leaf import-from-vpn {
         type boolean;
@@ -2098,7 +2112,7 @@ module frr-bgp {
         description
           "VPN routes carrying an import-route-target are imported into
            this table: true needs one import-route-target at least, and
-           the base instance's AS.";
+           the AS of l3vpn default.";
       }
       container export-route-distinguisher {
         frr-cli:compact-form "route-distinguisher";
@@ -2106,8 +2120,8 @@ module frr-bgp {
           "RD of the exported routes. Unset: none, and export-to-vpn
            needs one (there is no automatic RD for the VPN export). Two
            instances must not export with the same RD (RFC 4364 section
-           4.2): a commit with the same RD in two instances (the base
-           instance and the tenants; the two families of one instance may
+           4.2): a commit with the same RD in two instances (any two
+           l3vpns; the two families of one instance may
            share it) is refused. The cases are distinct RDs: as2 65000:7
            and as4 65000:7 differ.";
         uses frr-vpn-types:route-distinguisher {
@@ -2202,10 +2216,11 @@ module frr-bgp {
         key "instance";
         description
           "Routes of another instance's table of the same family are
-           imported, and stay in this router: they pass through the base
-           instance's VPN table with a label that keeps them from the
+           imported, and stay in this router: they pass through the VPN
+           table of l3vpn default with a label that keeps them from the
            VPN peers, as classic import vrf does. The instance named is
-           base or an l3vpn with BGP, not this one. A family that imports
+           an l3vpn with BGP ('default' for the default VRF), not this
+           one. A family that imports
            from instances, and a family another instance imports, leak
            nothing with the VPN table: export-to-vpn and import-from-vpn
            written true, import-route-target, export-label,
@@ -2218,19 +2233,11 @@ module frr-bgp {
            the as4 route target 65000:7). A family that only imports
            writes no RD and no export-route-target.";
         leaf instance {
-          type union {
-            type enumeration {
-              enum base {
-                description
-                  "The base instance.";
-              }
-            }
-            type leafref {
-              path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
-            }
+          type leafref {
+            path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
           }
           description
-            "The instance: base or an l3vpn.";
+            "The instance: an l3vpn.";
         }
       }
     }
@@ -2248,10 +2255,10 @@ module frr-bgp {
 
   grouping af-srv6-sid-export {
     description
-      "SRv6 SID of unicast routes of the base instance.";
+      "SRv6 SID of unicast routes of l3vpn default.";
     container srv6-sid-export {
       description
-        "Unicast routes of the base instance are advertised with an SRv6
+        "Unicast routes of l3vpn default are advertised with an SRv6
          SID (RFC 9252 section 5, global table).";
       leaf sid {
         type srv6-sid-allocation;
@@ -2418,7 +2425,7 @@ module frr-bgp {
 
   grouping vpn-af {
     description
-      "Settings of a VPN family of the base instance.";
+      "Settings of a VPN family of l3vpn default.";
     uses vpn-static-routes;
     uses af-best-path;
     uses af-distance;
@@ -2434,7 +2441,7 @@ module frr-bgp {
 
   grouping flowspec-af {
     description
-      "Settings of a flowspec family of the base instance.";
+      "Settings of a flowspec family of l3vpn default.";
     leaf-list install-interface {
       type interface-name-ref;
       description
@@ -2445,7 +2452,7 @@ module frr-bgp {
 
   grouping base-address-families {
     description
-      "Families only the base instance has.";
+      "Families only l3vpn default has.";
     container ipv4-vpn {
       description
         "VPN-IPv4 table.";
@@ -2794,7 +2801,7 @@ module frr-bgp {
 
   grouping bgp-instance {
     description
-      "A BGP instance: the base instance or a tenant's.";
+      "A BGP instance: of an l3vpn or a view.";
 
     leaf autonomous-system {
       type as-number;
@@ -3569,88 +3576,9 @@ module frr-bgp {
 
   container bgp {
     description
-      "BGP. The base instance runs while autonomous-system is set.";
-
-    uses bgp-instance {
-      augment "address-family" {
-        description
-          "Families of the base instance only.";
-        uses base-address-families;
-      }
-      augment "neighbor/address-family" {
-        description
-          "Families of neighbors of the base instance only.";
-        uses peer-base-address-families;
-      }
-      augment "interface-neighbor/address-family" {
-        description
-          "Families of neighbors of the base instance only.";
-        uses peer-base-address-families;
-      }
-      augment "peer-group/address-family" {
-        description
-          "Families of neighbors of the base instance only.";
-        uses peer-base-address-families;
-      }
-      augment "address-family/ipv4-unicast" {
-        description
-          "SRv6 SIDs of the global table.";
-        uses af-srv6-sid-export;
-      }
-      augment "address-family/ipv6-unicast" {
-        description
-          "SRv6 SIDs of the global table.";
-        uses af-srv6-sid-export;
-      }
-      augment "srv6" {
-        description
-          "SRv6 settings of the base instance only.";
-        leaf encapsulation-behavior {
-          type enumeration {
-            enum h-encaps {
-              description
-                "H.Encaps (RFC 8986 section 5.1).";
-            }
-            enum h-encaps-red {
-              description
-                "H.Encaps.Red (RFC 8986 section 5.2).";
-            }
-          }
-          default "h-encaps";
-          description
-            "Headend behavior for SRv6 routes, for all instances.";
-        }
-      }
-      augment "neighbor-defaults/address-family" {
-        description
-          "Families of the base instance only.";
-        container ipv4-vpn {
-          description
-            "VPN-IPv4.";
-          uses neighbor-af-default;
-        }
-        container ipv6-vpn {
-          description
-            "VPN-IPv6.";
-          uses neighbor-af-default;
-        }
-        container ipv4-flowspec {
-          description
-            "IPv4 flowspec.";
-          uses neighbor-af-default;
-        }
-        container ipv6-flowspec {
-          description
-            "IPv6 flowspec.";
-          uses neighbor-af-default;
-        }
-        container l2vpn-evpn {
-          description
-            "EVPN.";
-          uses neighbor-af-default;
-        }
-      }
-    }
+      "BGP of the router: the views and the settings for every
+       instance. The instance of the default VRF is the bgp of the
+       l3vpn named 'default'.";
 
     list view {
       key "name";
@@ -3659,16 +3587,16 @@ module frr-bgp {
          its own in the default VRF, with its own AS, neighbors and
          tables. A view installs no routes in the RIB, resolves no next
          hops through zebra and leaks no routes to other instances. It
-         runs while it is in this list, with or without the base
-         instance. Settings of all-instances reach a view as they reach
-         the base instance. Not taken in a view, also not from
+         runs while it is in this list, with or without l3vpn default.
+         Settings of all-instances reach a view as they reach the
+         instance of an l3vpn. Not taken in a view, also not from
          all-instances: advertise-after-fib-install,
          advertise-after-fib-install-delay and
          graceful-restart/rib-stale-time (refused, the view installs
          nothing to wait for or to keep). A view is never the instance of
          a VRF: a VRF of its name, there before the view or made after
-         it, leaves it in the default VRF. The views and the base instance share the
-         addresses of the default VRF: an address is a neighbor of one
+         it, leaves it in the default VRF. The views and l3vpn default
+         share the addresses of the default VRF: an address is a neighbor of one
          of them (refused in a second one), and a view has no interface
          neighbors (refused). Peer-groups and neighbor-defaults of a view
          are the view's own.";
@@ -3682,9 +3610,6 @@ module frr-bgp {
         }
         must ". != 'all'" {
           error-message "'all' is reserved (show bgp view all names every instance).";
-        }
-        must ". != 'base'" {
-          error-message "'base' is reserved (it names the base instance where an instance is referenced).";
         }
         must "not(/frr-svc:services/frr-svc:l3vpn[frr-svc:name = current()]"
            + " or /frr-svc:services/frr-svc:l3vpn[frr-svc:vrf = current()])" {
@@ -3910,7 +3835,7 @@ module frr-bgp {
         }
         container routing-table {
           description
-            "The IPv4 and IPv6 unicast tables of the base instance
+            "The IPv4 and IPv6 unicast tables of l3vpn default
              (TABLE_DUMP_V2).";
           uses mrt-dump-file;
         }
@@ -3979,21 +3904,112 @@ module frr-bgp {
 
   augment "/frr-svc:services/frr-svc:l3vpn" {
     description
-      "BGP of a tenant.";
+      "BGP of an l3vpn.";
     container bgp {
       description
-        "BGP instance of the tenant, in its VRF (vrf, else the l3vpn
-         name). It runs while it writes a leaf or has a list entry; an
-         l3vpn without either has no BGP. The instance belongs to the
-         l3vpn: a change of the VRF ends it and makes a new one in the
-         other VRF, and an l3vpn that takes the VRF of another gets a new
-         instance there. An l3vpn named 'base' is refused (that name
-         stands for the base instance where an instance is referenced),
-         and so is a tenant on the default VRF under any name.";
+        "BGP instance of the l3vpn, in its VRF (vrf, else the l3vpn
+         name). The l3vpn named 'default' holds the instance of the
+         default VRF, which is the one that has the VPN, EVPN and
+         flowspec families. It runs while it writes a leaf or has a list
+         entry, or while the l3vpn declares an L3VNI (l3vni in the EVPN
+         settings of a domain of the l3vpn); an l3vpn without any of the
+         three has no BGP. An l3vpn that runs BGP for its L3VNI alone
+         takes the AS of l3vpn default; l3vpn default with an L3VNI needs
+         its own, also when its bgp is removed while the L3VNI stays. The
+         instance belongs to the l3vpn: a change of the VRF ends it and
+         makes a new one in the other VRF, and an l3vpn that takes the VRF
+         of another gets a new instance there. The instance of l3vpn
+         default is made before and ended after those of the other
+         l3vpns.";
       uses bgp-instance {
         refine "autonomous-system" {
           description
-            "AS of the instance. Unset: the base instance's AS.";
+            "AS of the instance. Unset: the AS of l3vpn default, which
+             needs its own.";
+        }
+        augment "address-family" {
+          description
+            "Families of l3vpn default only, refused in other l3vpns.";
+          uses base-address-families;
+        }
+        augment "neighbor/address-family" {
+          description
+            "Families of neighbors of l3vpn default only, refused in
+             other l3vpns.";
+          uses peer-base-address-families;
+        }
+        augment "interface-neighbor/address-family" {
+          description
+            "Families of neighbors of l3vpn default only, refused in
+             other l3vpns.";
+          uses peer-base-address-families;
+        }
+        augment "peer-group/address-family" {
+          description
+            "Families of neighbors of l3vpn default only, refused in
+             other l3vpns.";
+          uses peer-base-address-families;
+        }
+        augment "address-family/ipv4-unicast" {
+          description
+            "SRv6 SIDs of the global table, l3vpn default only, refused
+             in other l3vpns.";
+          uses af-srv6-sid-export;
+        }
+        augment "address-family/ipv6-unicast" {
+          description
+            "SRv6 SIDs of the global table, l3vpn default only, refused
+             in other l3vpns.";
+          uses af-srv6-sid-export;
+        }
+        augment "srv6" {
+          description
+            "SRv6 settings of l3vpn default only, refused in other
+             l3vpns.";
+          leaf encapsulation-behavior {
+            type enumeration {
+              enum h-encaps {
+                description
+                  "H.Encaps (RFC 8986 section 5.1).";
+              }
+              enum h-encaps-red {
+                description
+                  "H.Encaps.Red (RFC 8986 section 5.2).";
+              }
+            }
+            default "h-encaps";
+            description
+              "Headend behavior for SRv6 routes, for all instances.";
+          }
+        }
+        augment "neighbor-defaults/address-family" {
+          description
+            "Families of l3vpn default only, refused in other l3vpns.";
+          container ipv4-vpn {
+            description
+              "VPN-IPv4.";
+            uses neighbor-af-default;
+          }
+          container ipv6-vpn {
+            description
+              "VPN-IPv6.";
+            uses neighbor-af-default;
+          }
+          container ipv4-flowspec {
+            description
+              "IPv4 flowspec.";
+            uses neighbor-af-default;
+          }
+          container ipv6-flowspec {
+            description
+              "IPv6 flowspec.";
+            uses neighbor-af-default;
+          }
+          container l2vpn-evpn {
+            description
+              "EVPN.";
+            uses neighbor-af-default;
+          }
         }
       }
     }

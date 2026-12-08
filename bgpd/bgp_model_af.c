@@ -3,7 +3,7 @@
  * The scalar settings of the address families of an instance of the BGP
  * model (frr-bgp): maximum-paths, dampening, distance, the global
  * unreachable prefix announcement (UPA) and prefer-global-next-hop, of the
- * base instance and of the views; and the lists: network with the rd
+ * default instance and of the views; and the lists: network with the rd
  * lists of VPN, aggregate, the four redistribute lists (not of a view) and
  * distance-by-source. The same in the BGP of a tenant (no VPN family, no
  * labeled unicast there), the instance a parameter: what a tenant's families hold
@@ -759,7 +759,7 @@ static void aggregates_install(struct af_at *at)
 }
 
 /*
- * Redistribution, of IPv4 and IPv6 unicast of the base instance and of
+ * Redistribution, of IPv4 and IPv6 unicast of the default instance and of
  * the BGP of a tenant: the
  * route type of a protocol of the list redistribute by the AFI
  * (ZEBRA_ROUTE_MAX: none, eigrp in IPv6, which the shared rules refuse).
@@ -1022,7 +1022,7 @@ void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
 	const struct lyd_node *afs = yang_dnode_get(inst, "address-family");
 	struct af_at ats[BGP_MODEL_AF_COUNT] = {};
-	unsigned int kind = bgp_model_af_kind(inst);
+	unsigned int kind = bgp_model_instance_kind(inst);
 	char xpath[XPATH_MAXLEN];
 	bool recalculate = false;
 	const struct bgp_model_fam_row *row;

@@ -40,6 +40,7 @@ from tenant_lib import (
     BASE,
     BGP,
     SERVICES,
+    TOP,
     backend,
     blocks,
     instance_is,
@@ -180,7 +181,7 @@ def test_the_tenant_wins_over_the_setting_of_all_instances(tgen, path, everyone,
     assert shown() == [], red_lines(r1)
     # for all instances: the tenant, which writes nothing, has it
     edit_ok(
-        r1, "merge", BGP, {"frr-bgp:bgp": {"all-instances": nested(path, everyone[0])}}
+        r1, "merge", TOP, {"frr-bgp:bgp": {"all-instances": nested(path, everyone[0])}}
     )
     assert shown() == [everyone[1]], red_lines(r1)
     # the tenant's own value wins
@@ -189,7 +190,7 @@ def test_the_tenant_wins_over_the_setting_of_all_instances(tgen, path, everyone,
     # the tenant writes none any more: the one of all instances again
     remove_red(r1, path)
     assert shown() == [everyone[1]], red_lines(r1)
-    edit_ok(r1, "delete", "%s/all-instances/%s" % (BGP, path))
+    edit_ok(r1, "delete", "%s/all-instances/%s" % (TOP, path))
     assert shown() == [], red_lines(r1)
 
 
@@ -216,7 +217,7 @@ def test_the_fib_install_of_a_tenant(tgen):
     edit_ok(
         r1,
         "merge",
-        BGP,
+        TOP,
         {"frr-bgp:bgp": {"all-instances": {"advertise-after-fib-install-delay": 700}}},
     )
     assert shown() == ["bgp suppress-fib-pending 700"], red_lines(r1)
@@ -224,7 +225,7 @@ def test_the_fib_install_of_a_tenant(tgen):
     assert shown() == [], red_lines(r1)
     remove_red(r1, "advertise-after-fib-install")
     assert shown() == [], red_lines(r1)
-    edit_ok(r1, "delete", BGP + "/all-instances/advertise-after-fib-install-delay")
+    edit_ok(r1, "delete", TOP + "/all-instances/advertise-after-fib-install-delay")
 
 
 def test_a_wait_of_the_tenant_against_the_delay_of_all_instances(tgen):
@@ -236,7 +237,7 @@ def test_a_wait_of_the_tenant_against_the_delay_of_all_instances(tgen):
     edit_ok(
         r1,
         "merge",
-        BGP,
+        TOP,
         {"frr-bgp:bgp": {"all-instances": {"update-delay": {"maximum-delay": 10}}}},
     )
     before = red_lines(r1)
@@ -252,13 +253,13 @@ def test_a_wait_of_the_tenant_against_the_delay_of_all_instances(tgen):
     edit_ok(
         r1,
         "merge",
-        BGP,
+        TOP,
         {"frr-bgp:bgp": {"all-instances": {"update-delay": {"maximum-delay": 30}}}},
     )
     commit_red(r1, {"update-delay": {"establish-wait": 20}})
     assert "update-delay 30 20" in red_lines(r1), red_lines(r1)
     remove_red(r1, "update-delay")
-    edit_ok(r1, "delete", BGP + "/all-instances/update-delay")
+    edit_ok(r1, "delete", TOP + "/all-instances/update-delay")
 
 
 if __name__ == "__main__":

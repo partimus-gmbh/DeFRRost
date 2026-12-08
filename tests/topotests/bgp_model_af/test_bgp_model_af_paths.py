@@ -229,7 +229,7 @@ def test_a_tree_under_two_maximums(tgen):
     wait_for(hops_are(r1, EBGP, [R2, R3]), "the eBGP multipath under -e 2")
     wait_for(hops_are(r1, IBGP, [R4, R5]), "the iBGP multipath under -e 2")
     log = log_since(r1, at)
-    assert "/frr-bgp:bgp/address-family/ipv4-unicast/" + CLAMP in log, log
+    assert BGP + "/address-family/ipv4-unicast/" + CLAMP in log, log
 
     # a commit that leaves maximum-paths alone logs no clamp again
     at = log_length(r1)

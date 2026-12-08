@@ -23,6 +23,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -30,12 +31,15 @@ from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 ROUTER_ID = "10.0.0.1"
 RED_NET = "10.10.1.0"
 RED_RD = "10.0.0.1:4001"
@@ -82,7 +86,7 @@ def services(pip=None):
         "frr-bgp:bgp": REDISTRIBUTE,
     }
     return {
-        MODULE: {"domain": [{"name": "dc", "transport": ["vxlan"]}], "l3vpn": [red]}
+        MODULE: {"domain": [{"name": "dc", "transport": {"vxlan": {}}}], "l3vpn": [red]}
     }
 
 
@@ -262,7 +266,7 @@ def test_base_instance_and_tenant(tgen):
     r1 = tgen.gears["r1"]
     expect(backend(r1), "bgpd is no backend")
     edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(l3vni_has(r1, originatorIp=RED_VTEP, rmac=RED_VRR), "RED's anycast MAC")
     expect(rt5_carries(tgen, ROUTER_ID, svi_mac(r1)), "RED as unset", count=90)
@@ -274,7 +278,12 @@ def test_address_of_the_other_family_with_a_mac(tgen):
     once."""
     r1 = tgen.gears["r1"]
     at = log_length(r1)
-    edit_ok(r1, "replace", ROOT, services({"address": RED_OTHER, "mac": RED_MAC}))
+    edit_ok(
+        r1,
+        "replace",
+        ROOT,
+        with_base(services({"address": RED_OTHER, "mac": RED_MAC}), BASE),
+    )
     expect(
         l3vni_has(
             r1,
@@ -304,7 +313,7 @@ def test_unset(tgen):
     "advertise-primary-ip unset: the router ID and the SVI's MAC, nothing logged."
     r1 = tgen.gears["r1"]
     at = log_length(r1)
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(l3vni_has(r1, sysIPConfigured=None, sysIPNotApplied=None), "unset")
     expect(rt5_carries(tgen, ROUTER_ID, svi_mac(r1)), "RED as unset")
     expect(logged(r1, at, 0), "a line with the address unset")

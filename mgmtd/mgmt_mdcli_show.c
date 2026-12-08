@@ -166,6 +166,14 @@ static void render_children(struct vty *vty, const struct lyd_node *first, enum 
 	}
 }
 
+/* The model-driven configuration cannot be copied to be shown. */
+static void mdcli_copy_failed(struct vty *vty)
+{
+	vty_out(vty, "%% The configuration cannot be copied to show it: %s\n",
+		ly_errmsg(ly_native_ctx));
+	ly_err_clean(ly_native_ctx, NULL);
+}
+
 /* The tree as JSON or XML: the node at xpath with its parents, or all top
  * nodes the region shows.
  */
@@ -195,7 +203,10 @@ static void render_data(struct vty *vty, const struct lyd_node *tree, const stru
 		if (top)
 			lyd_print_mem(&out, top, format, options);
 	} else if (pos->region == MDCLI_CONFIGURE) {
-		top = yang_dnode_dup_engine(tree, CLI_ENGINE_MD);
+		if (yang_dnode_dup_engine(tree, CLI_ENGINE_MD, &top)) {
+			mdcli_copy_failed(vty);
+			return;
+		}
 		if (top)
 			lyd_print_mem(&out, top, format, options | LYD_PRINT_SIBLINGS);
 	} else if (tree) {
@@ -242,7 +253,10 @@ void mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 	}
 
 	if (pos->region == MDCLI_CONFIGURE) {
-		top = yang_dnode_dup_engine(tree, CLI_ENGINE_MD);
+		if (yang_dnode_dup_engine(tree, CLI_ENGINE_MD, &top)) {
+			mdcli_copy_failed(vty);
+			return;
+		}
 		render_children(vty, top, fmt, 0, prefix, detail);
 		lyd_free_all(top);
 	} else if (tree) {
@@ -254,25 +268,41 @@ void mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
  * compare
  */
 
-struct lyd_node *mdcli_candidate_diff(void)
+/*
+ * The diff of the candidate against running, NULL when they are equal. A
+ * failure, of the copies of the two or of the diff, is not "equal": it
+ * returns libyang's error, and its messages stay in the context's error list
+ * for the caller to print.
+ */
+LY_ERR mdcli_candidate_diff(struct lyd_node **diff)
 {
-	struct lyd_node *run, *cand, *diff = NULL;
+	struct lyd_node *run = NULL, *cand = NULL;
+	LY_ERR err;
 
-	run = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
-	cand = yang_dnode_dup_engine(mdcli_candidate()->dnode, CLI_ENGINE_MD);
-	if (lyd_diff_siblings(run, cand, 0, &diff))
-		diff = NULL;
+	*diff = NULL;
+	ly_err_clean(ly_native_ctx, NULL);
+	err = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD, &run);
+	if (!err)
+		err = yang_dnode_dup_engine(mdcli_candidate()->dnode, CLI_ENGINE_MD, &cand);
+	if (!err)
+		err = lyd_diff_siblings(run, cand, 0, diff);
 	lyd_free_all(run);
 	lyd_free_all(cand);
-	return diff;
+	return err;
 }
 
+/* A candidate that cannot be compared counts as changed: commit sends it to
+ * mgmtd, which says what is wrong with it.
+ */
 bool mdcli_candidate_dirty(void)
 {
-	struct lyd_node *diff = mdcli_candidate_diff();
+	struct lyd_node *diff;
+	bool dirty;
 
+	dirty = mdcli_candidate_diff(&diff) != LY_SUCCESS || diff;
+	ly_err_clean(ly_native_ctx, NULL);
 	lyd_free_all(diff);
-	return diff != NULL;
+	return dirty;
 }
 
 static const char *diff_op(const struct lyd_node *n)
@@ -394,6 +424,17 @@ static void render_diff(struct vty *vty, const struct lyd_node *first, enum mdcl
 		}
 		if (!(sn->nodetype & (LYS_CONTAINER | LYS_LIST)))
 			continue;
+		/*
+		 * A list entry and a presence container are data of their own
+		 * and count once, beside their leaves. A container without
+		 * presence only holds its children.
+		 */
+		if (sn->nodetype == LYS_LIST || (sn->flags & LYS_PRESENCE)) {
+			if (mark == '+')
+				cnt->added++;
+			else if (mark == '-')
+				cnt->deleted++;
+		}
 		if (sn->nodetype == LYS_LIST)
 			add_keys(n, path, sizeof(path));
 		if (fmt == MDCLI_FMT_TREE) {
@@ -418,8 +459,10 @@ int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n)
 	struct diff_counts cnt = {};
 	const struct mdcli_pos *pos = &s->pos;
 	struct lyd_node *diff, *start = NULL;
+	char errmsg[BUFSIZ] = "";
 	bool summary = false;
 	const char *prefix;
+	LY_ERR err;
 
 	if (s->mode == MDCLI_MODE_NONE) {
 		vty_out(s->vty,
@@ -443,7 +486,13 @@ int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return CMD_WARNING;
 	}
 
-	diff = mdcli_candidate_diff();
+	err = mdcli_candidate_diff(&diff);
+	if (err != LY_SUCCESS) {
+		vty_out(s->vty, "%% The candidate cannot be compared with running: %s\n%s",
+			ly_strerrcode(err),
+			yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+		return CMD_WARNING;
+	}
 	if (diff && pos->xpath[0]) {
 		start = mdcli_find(diff, pos->xpath);
 		start = start ? lyd_child(start) : NULL;

@@ -1077,6 +1077,9 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
 	assert(!ccreq->target);
 	ccreq->target = nb_config_dup_engines(mgmt_ds_get_nb_config(ccreq->dst_ds_ctx), nb_config,
 					      ccreq->engines);
+	if (!ccreq->target)
+		return txn_set_config_error(txn_req, MGMTD_INTERNAL_ERROR,
+					    "Unable to copy the configuration of the commit");
 	nb_config = ccreq->target;
 
 	/*

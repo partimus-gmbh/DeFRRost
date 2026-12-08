@@ -16,8 +16,8 @@ that two FRR routers with IPv6-only EVPN peering and IPv6 VTEPs can
 exchange type-3 routes and install remote VTEPs.
 
 r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
-frr.conf. Each declares VNI 101 as the bridge domain bd101 of the tenant
-RED.
+frr.conf. Each declares VNI 101 as the bridge domain bd101 of l3vpn
+default.
 """
 
 import json
@@ -62,14 +62,8 @@ def setup_module(mod):
         )
         return pytest.skip("Kernel too old for EVPN NETNS test")
 
-    # A bridge domain belongs to a tenant, and a model bgpd publishes it only
-    # while its SVI is in the tenant's VRF; a VLAN-unaware bridge that is up
-    # is its own SVI. So bridge-101 is in RED, the VRF of the tenant.
     cmds_vxlan = [
-        "ip link add RED type vrf table 10",
-        "ip link set RED up",
         "ip link add name bridge-101 up type bridge stp_state 0",
-        "ip link set bridge-101 master RED",
         ("up", "bridge-101"),
         "ip link add name vxlan-101 type vxlan id 101 dstport 4789 dev {0}-eth0 local {1}",
         "ip link set dev vxlan-101 master bridge-101",

@@ -38,6 +38,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from af_lib import commit_top
 from lists_lib import R2, R2_PREFIX, start, up
 from scalars_lib import (
     commit,
@@ -219,7 +220,7 @@ def test_lists_stay_while_another_instance_changes(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
     commit(r1, base_lists())
-    commit(r1, view([]))
+    commit_top(r1, view([]))
     wait_for(lines_are(r1, V4, ["network %s" % NETWORK], "network"), "the network")
     wait_for(
         lines_are(r1, V4, ["aggregate-address %s" % AGGREGATE], "aggregate-address"),
@@ -246,7 +247,7 @@ def test_lists_stay_while_another_instance_changes(tgen):
 
     for i in range(len(VIEW_NETWORKS)):
         networks = VIEW_NETWORKS[: i + 1]
-        commit(r1, view(networks))
+        commit_top(r1, view(networks))
         wait_for(
             lines_are(r1, V4, ["network %s" % p for p in networks], "network", VIEW),
             "the view's networks in bgpd",

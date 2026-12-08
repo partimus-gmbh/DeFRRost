@@ -5,7 +5,7 @@
 #
 """
 Which of r1's instances takes a connection that r2 opens. r1
-(bgpd --model) runs the base instance (AS 65001) and the view v1 (AS
+(bgpd --model) runs the BGP of l3vpn default (AS 65001) and the view v1 (AS
 65010); its neighbor r2 is passive and has a TCP MD5 password, so only a
 connection r2 opens, signed, and accepted by the instance that holds r2's
 address can bring the session up. r2 (classic, remote-as external) shows
@@ -32,7 +32,6 @@ import os
 import sys
 
 import pytest
-from lib.mgmt_edit import edit_ok
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -40,15 +39,13 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from interface_lib import told
 from neighbor_lib import (
-    BGP,
     INSTANCE,
-    MODULE,
     R1,
     R2,
     backend,
     commit,
     loads_ok,
-    remove,
+    replace,
     session,
     start,
     wait_for,
@@ -63,8 +60,8 @@ from view_lib import (
     md5_unexpected_grows,
     stays_down,
     talks_to,
+    remove_view,
     view,
-    view_path,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -88,18 +85,13 @@ def tgen(request):
 
 
 def tree(base=True, in_base=False, in_view=False):
-    """The whole of r1's /frr-bgp:bgp: the base instance (base), the view
-    v1, and r2 in the base instance (in_base) or in the view (in_view)."""
+    """The whole of r1's BGP: the BGP of l3vpn default (base), the view
+    v1, and r2 in l3vpn default (in_base) or in the view (in_view)."""
     data = dict(INSTANCE) if base else {}
     if in_base:
         data["neighbor"] = [R2_PASSIVE]
     data["view"] = [view(neighbor=[R2_PASSIVE]) if in_view else view()]
     return data
-
-
-def replace(r1, data):
-    "Replace r1's /frr-bgp:bgp by data in one commit."
-    edit_ok(r1, "replace", BGP, {MODULE: data})
 
 
 def test_the_configuration_loads(tgen):
@@ -123,7 +115,7 @@ def test_after_the_removal_no_instance_takes_it(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = session(r2, R1)
-    remove(r1, view_path() + "/neighbor[address='%s']" % R2)
+    remove_view(r1, "/neighbor[address='%s']" % R2)
     wait_for(told(r2, R1, before, DECONFIGURED), "r2 was not told the removal")
     unexpected = md5_unexpected(r1)
     wait_for(md5_unexpected_grows(r1, unexpected), "r1 still has r2's key")

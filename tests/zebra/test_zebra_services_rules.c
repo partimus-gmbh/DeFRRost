@@ -147,10 +147,10 @@ static void not_built(const char *name, const char *json, const char *xpath)
  */
 
 #define SVC(body) "{\"frr-services:services\":{" body "}}"
-#define DOMAIN_DC "{\"name\":\"dc\",\"transport\":[\"vxlan\"]}"
+#define DOMAIN_DC "{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}"
 #define DOM_ONLY  "\"domain\":[" DOMAIN_DC "]"
 #define DOM_EVPN(body)                                                                            \
-	"\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],\"evpn\":{" body "}}]"
+	"\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}},\"evpn\":{" body "}}]"
 /* the tenant t1 in the domain dc, its IP-VRF with body */
 #define IPVRF(body)                                                                               \
 	DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{" body      \
@@ -206,8 +206,9 @@ static void not_built(const char *name, const char *json, const char *xpath)
  */
 #define BUILT_TREE_WITH(node, dom, tenant, bd)                                                             \
 	SVC("\"evpn\":{" COMMUNITIES node "},"                                                             \
-	    "\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],"                                      \
-	    "\"vxlan\":{\"admin-state\":\"enable\"},\"evpn\":{" COMMUNITIES dom "}}],"                     \
+	    "\"domain\":[{\"name\":\"dc\","                                                                \
+	    "\"transport\":{\"vxlan\":{\"admin-state\":\"enable\"}},\"evpn\":{" COMMUNITIES dom            \
+	    "}}],"                                                                                         \
 	    "\"l3vpn\":[{\"name\":\"t1\"," tenant "\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"            \
 	    "\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
 	    "}}]}]}]")
@@ -446,6 +447,58 @@ static void not_built_rows(void)
 }
 
 /*
+ * The transport of a domain: one container with exactly one kind.
+ */
+
+/* The tree of json does not parse: libyang refuses it before any rule. */
+static void unparsed(const char *name, const char *json)
+{
+	struct lyd_node *tree = parsed(json);
+
+	check(name, tree == NULL);
+	lyd_free_all(tree);
+}
+
+static void transport_cases(void)
+{
+	struct lyd_node *tree;
+	const char *state;
+
+	unparsed("transport: a domain without a transport", SVC("\"domain\":[{\"name\":\"dc\"}]"));
+	unparsed("transport: a transport without a kind",
+		 SVC("\"domain\":[{\"name\":\"dc\",\"transport\":{}}]"));
+	unparsed("transport: the transport as a list of names",
+		 SVC("\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}]"));
+	unparsed("transport: the VXLAN settings beside the transport",
+		 SVC("\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}},"
+		     "\"vxlan\":{\"admin-state\":\"disable\"}}]"));
+
+	tree = parsed(SVC(DOM_ONLY));
+	state = tree && yang_dnode_exists(tree, X_DOM "/transport/vxlan/admin-state")
+			? yang_dnode_get_string(tree, X_DOM "/transport/vxlan/admin-state")
+			: NULL;
+	check("transport: an empty vxlan is the transport, its admin-state enable",
+	      state && strmatch(state, "enable"));
+	lyd_free_all(tree);
+
+	tree = parsed(SVC("\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{"
+			  "\"admin-state\":\"disable\"}}}]"));
+	state = tree && yang_dnode_exists(tree, X_DOM "/transport/vxlan/admin-state")
+			? yang_dnode_get_string(tree, X_DOM "/transport/vxlan/admin-state")
+			: NULL;
+	check("transport: the admin-state below the vxlan transport",
+	      state && strmatch(state, "disable"));
+	lyd_free_all(tree);
+
+	/* the VNIs exist where the domain's transport is VXLAN */
+	accepted("transport: a tenant's L3VNI and a bridge domain's VNI in a VXLAN domain",
+		 SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}],"
+			      "\"vpls\":[{\"name\":\"bd100\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"));
+}
+
+/*
  * One domain; a VNI once per domain.
  */
 
@@ -455,12 +508,12 @@ static void rule_cases(void)
 						   NULL };
 
 	refused_with("one domain: two domains",
-		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":[\"vxlan\"]},"
-			 "{\"name\":\"west\",\"transport\":[\"vxlan\"]}]"),
+		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":{\"vxlan\":{}}},"
+			 "{\"name\":\"west\",\"transport\":{\"vxlan\":{}}}]"),
 		     two_domains);
 	refused_with("one domain: two domains, each with a bridge domain of its own VNI",
-		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":[\"vxlan\"]},"
-			 "{\"name\":\"west\",\"transport\":[\"vxlan\"]}],"
+		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":{\"vxlan\":{}}},"
+			 "{\"name\":\"west\",\"transport\":{\"vxlan\":{}}}],"
 			 "\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
 			 "{\"name\":\"a\",\"domain\":[{\"name\":\"east\",\"evpn\":{\"vni\":100}}]},"
 			 "{\"name\":\"b\",\"domain\":[{\"name\":\"west\",\"evpn\":{\"vni\":200}}]}]}]"),
@@ -800,6 +853,7 @@ int main(int argc, char **argv)
 
 	table_cases();
 	built_cases();
+	transport_cases();
 	not_built_rows();
 	rule_cases();
 	row_and_order_cases();

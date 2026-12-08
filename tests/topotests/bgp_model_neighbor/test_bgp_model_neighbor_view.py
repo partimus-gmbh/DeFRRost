@@ -59,7 +59,6 @@ from neighbor_lib import (
     log_since,
     neighbor,
     not_established,
-    remove,
     restart_bgpd,
     session,
     stays_up,
@@ -80,7 +79,7 @@ from view_lib import (
     route_via,
     talks_to,
     view,
-    view_path,
+    remove_view,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -88,9 +87,10 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 # r1's and r3's IPv6 addresses on the switch (frr-dual-stack.conf, identity_lib.start_dual_stack())
 R1_V6 = "2001:db8::1"
 R3_V6 = "2001:db8::3"
-R2_IN_VIEW = view_path() + "/neighbor[address='%s']" % R2
-G_IN_VIEW = view_path() + "/peer-group[name='G']"
-DEFAULTS_IN_VIEW = view_path() + "/neighbor-defaults"
+# paths below the view
+R2_IN_VIEW = "/neighbor[address='%s']" % R2
+G_IN_VIEW = "/peer-group[name='G']"
+DEFAULTS_IN_VIEW = "/neighbor-defaults"
 
 
 @pytest.fixture(scope="module")
@@ -189,7 +189,7 @@ def test_the_view_hands_its_routes_on(tgen):
     wait_for(route_via(r2, NET3, "%s 65003" % VIEW_AS), "r2 lacks r3's route")
     wait_for(route_via(r3, NET2, "%s 65002" % VIEW_AS), "r3 lacks r2's route")
     wait_for(stays_up(r3, R1, before3), "the view touched r3's base session")
-    remove(r1, view_path() + "/neighbor[address='%s']" % R3_V6)
+    remove_view(r1, "/neighbor[address='%s']" % R3_V6)
     wait_for(not_established(r3, R1_V6), "r3's view session stayed")
     wait_for(has_route(r2, NET3, present=False), "r2 kept r3's route")
 
@@ -208,7 +208,7 @@ def test_the_view_neighbor_changed(tgen):
     wait_for(shut_down_with(r2, before2, "view work"), "r2 was not told once")
     wait_for(has_route(r1, NET2, present=False, name=VIEW), "r1's view kept r2's route")
     before2 = session(r2, R1)
-    remove(r1, R2_IN_VIEW + "/admin-state")
+    remove_view(r1, R2_IN_VIEW + "/admin-state")
     wait_for(back_up(r2, R1, before2), "r2 did not come back", count=90)
     wait_for(talks_to(r2, R1, VIEW_AS), "r2 does not talk to the view")
     assert session(r2, R1)["notes"] == before2["notes"], neighbor(r2, R1)
@@ -220,7 +220,7 @@ def test_the_view_neighbor_removed_and_made_again(tgen):
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     before2, before3 = session(r2, R1), session(r3, R1)
-    remove(r1, R2_IN_VIEW)
+    remove_view(r1, R2_IN_VIEW)
     wait_for(told(r2, R1, before2, DECONFIGURED), "r2 was not told the removal")
     wait_for(not_established(r2, R1), "r2's session stayed")
     wait_for(has_route(r1, NET2, present=False, name=VIEW), "r1's view kept r2's route")
@@ -253,7 +253,7 @@ def test_the_view_neighbor_defaults(tgen):
     commit_view(r1, **{"neighbor-defaults": {"admin-state": "enable"}})
     wait_for(back_up(r2, R1, before2), "r2 did not come back", count=90)
     before2 = session(r2, R1)
-    remove(r1, DEFAULTS_IN_VIEW + "/admin-state")
+    remove_view(r1, DEFAULTS_IN_VIEW + "/admin-state")
     wait_for(stays_up(r2, R1, before2), "the unset default touched r2's session")
     wait_for(stays_up(r3, R1, before3), "the view's defaults touched r3's session")
 
@@ -284,13 +284,13 @@ def test_the_view_peer_group_and_an_override(tgen):
     commit_view(r1, neighbor=[{"address": R2, "admin-state": "enable"}])
     wait_for(back_up(r2, R1, before2), "the override did not bring r2 up", count=90)
     before2 = session(r2, R1)
-    remove(r1, R2_IN_VIEW + "/admin-state")
+    remove_view(r1, R2_IN_VIEW + "/admin-state")
     wait_for(shut_down_with(r2, before2, "view group"), "the group's did not come back")
     before2 = session(r2, R1)
     commit_view(r1, **{"peer-group": [{"name": "G", "admin-state": "enable"}]})
     wait_for(back_up(r2, R1, before2), "G enabled did not bring r2 up", count=90)
     before2 = session(r2, R1)
-    remove(r1, G_IN_VIEW + "/admin-state")
+    remove_view(r1, G_IN_VIEW + "/admin-state")
     wait_for(stays_up(r2, R1, before2), "G's admin-state unset touched r2's session")
     wait_for(stays_up(r3, R1, before3), "the view's group touched r3's session")
 
@@ -348,7 +348,7 @@ def test_the_view_removed_with_its_neighbors(tgen):
     before2, before3 = session(r2, R1), session(r3, R1)
     before3_v6 = session(r3, R1_V6)
     at = log_length(r1)
-    remove(r1, view_path())
+    remove_view(r1)
     wait_for(told(r2, R1, before2, ADMIN_SHUTDOWN), "r2 was not told the end")
     wait_for(told(r3, R1_V6, before3_v6, ADMIN_SHUTDOWN), "r3 was not told the end")
     wait_for(not_established(r2, R1), "r2's session stayed")

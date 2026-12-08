@@ -25,6 +25,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from af_lib import commit_top
 from scalars_lib import (
     EBGP,
     IBGP,
@@ -155,10 +156,10 @@ def test_prefer_global_in_multicast_and_a_view(tgen):
     v6u = "address-family ipv6 unicast"
     data = {"name": "v1", "autonomous-system": 65010}
     data.update(family("ipv6-unicast", {"prefer-global-next-hop": True}))
-    commit(r1, {"view": [data]})
+    commit_top(r1, {"view": [data]})
     wait_for(lines_are(r1, v6u, line, "nexthop", view), "the view true")
     data.update(family("ipv6-unicast", {"prefer-global-next-hop": False}))
-    commit(r1, {"view": [data]})
+    commit_top(r1, {"view": [data]})
     wait_for(lines_are(r1, v6u, [], "nexthop", view), "the view false")
     # the base instance keeps its own value
     wait_for(v6_hop_is_global(r1, False), "the base instance unset")

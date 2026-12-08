@@ -99,9 +99,10 @@ extern const struct lyd_node *bgp_model_shared(const struct lyd_node *inst,
 
 /*
  * The views of a tree, one after the other: the first with at NULL, the one
- * behind at else. base: /frr-bgp:bgp of the tree, NULL where it has none.
+ * behind at else. top: /frr-bgp:bgp of the tree (bgp_model_top()), NULL
+ * where it has none.
  */
-extern const struct lyd_node *bgp_model_next_view(const struct lyd_node *base,
+extern const struct lyd_node *bgp_model_next_view(const struct lyd_node *top,
 						  const struct lyd_node *at);
 
 /* A refusal in errmsg as one of the view name: "view NAME: " in front. */
@@ -128,7 +129,7 @@ extern bool bgp_update_delay_wait_refused(uint16_t update_delay, uint16_t establ
 					  char *text, size_t size);
 
 /*
- * The neighbors of the base instance.
+ * The neighbors of the default instance.
  *
  * A neighbor takes a setting it does not write from the peer-group its
  * peer-group leaf names, then from the instance's neighbor-defaults where
@@ -360,7 +361,7 @@ extern bool bgp_model_attribute_both_refused(uint8_t code, bool discard, bool wi
 					     size_t size);
 
 /*
- * An interface neighbor (interface-neighbor of the base instance) is the
+ * An interface neighbor (interface-neighbor of the default instance) is the
  * peer at the other end of an interface: bgpd derives its address from the
  * interface (an IPv4 /30 or /31, else the IPv6 link-local address learned
  * from router advertisements). The kind of a neighbor is part of its key:
@@ -389,14 +390,14 @@ extern bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, co
 						 size_t size);
 /*
  * An interface neighbor of a view is refused: a view
- * shares the interfaces of the default VRF with the base instance, and zebra
+ * shares the interfaces of the default VRF with the default instance, and zebra
  * keeps one router advertisement request per interface, bgpd one receiver
  * of the interface events.
  */
 #define BGP_MODEL_VIEW_INTERFACE_NEIGHBOR                                                         \
-	"a view has no interface neighbors: it shares the interfaces of the default VRF with the base instance, use a neighbor by its address"
+	"a view has no interface neighbors: it shares the interfaces of the default VRF with l3vpn default, use a neighbor by its address"
 /*
- * One address neighbor in two instances of the default VRF (the base
+ * One address neighbor in two instances of the default VRF (the default
  * instance and a view, or two views) is refused,
  * after "neighbor ADDRESS is in FIRST and in SECOND: ": they share one
  * listening socket, one TCP MD5 key per address on it, and a connection
@@ -404,7 +405,7 @@ extern bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, co
  * (BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE, also in classic).
  */
 #define BGP_MODEL_SHARED_ADDRESS                                                                  \
-	"the base instance and the views share the addresses of the default VRF, an address is a neighbor of one of them"
+	"l3vpn default and the views share the addresses of the default VRF, an address is a neighbor of one of them"
 
 /*
  * The refusals of a setting bgpd does not take, after the path of its node
@@ -417,8 +418,12 @@ extern bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, co
 #define BGP_MODEL_NOT_OF_FAMILY                                                                   \
 	"bgpd has no such setting in this address family of this instance, remove it from the configuration"
 
+/* The refusal of a session's service domain outside l3vpn default. */
+#define BGP_MODEL_DOMAIN_BASE_ONLY                                                                \
+	"only l3vpn default exchanges the EVPN routes of a service domain, remove it from the configuration"
+
 /*
- * The address families of an instance (address-family below the base
+ * The address families of an instance (address-family below the default
  * instance, a view or the BGP of a tenant), bgpd/bgp_model_af_rules.c.
  */
 enum bgp_model_af {
@@ -428,7 +433,7 @@ enum bgp_model_af {
 	BGP_MODEL_AF_IPV6_UNICAST,
 	BGP_MODEL_AF_IPV6_MULTICAST,
 	BGP_MODEL_AF_IPV6_LABELED_UNICAST,
-	/* only the base instance has the families from here on */
+	/* only l3vpn default has the families from here on */
 	BGP_MODEL_AF_IPV4_VPN,
 	BGP_MODEL_AF_IPV6_VPN,
 	BGP_MODEL_AF_IPV4_FLOWSPEC,
@@ -443,14 +448,58 @@ enum bgp_model_af {
  */
 extern const char *bgp_model_af_name(enum bgp_model_af af);
 
-/* The kinds of instance, as bits of a row. */
+/*
+ * The kinds of instance, as bits of a row: the BGP of l3vpn default (the
+ * instance of the default VRF, BASE), a view, the BGP of any other l3vpn
+ * (TENANT).
+ */
 #define BGP_MODEL_AF_IN_BASE   0x01
 #define BGP_MODEL_AF_IN_VIEW   0x02
 #define BGP_MODEL_AF_IN_TENANT 0x04
 #define BGP_MODEL_AF_IN_ALL    0x07
 
-/* The kind of inst: the base instance (/frr-bgp:bgp), a view or the BGP of a tenant. */
-extern unsigned int bgp_model_af_kind(const struct lyd_node *inst);
+/*
+ * The kind of inst, an entry of view or the frr-bgp:bgp node of an l3vpn:
+ * BASE where the l3vpn is named default, TENANT for every other l3vpn.
+ * bgp_model_instance_xpath() is its inverse.
+ */
+extern unsigned int bgp_model_instance_kind(const struct lyd_node *inst);
+
+/*
+ * The node of an instance of kind (BGP_MODEL_AF_IN_*) as an xpath in
+ * xpath, for the tree of root (any node of it, NULL for an empty tree):
+ * - BASE: /frr-services:services/l3vpn[name='default']/frr-bgp:bgp, name
+ *   is not read;
+ * - TENANT: the frr-bgp:bgp node of the l3vpn whose VRF (vrf, else its
+ *   name) is name, the first in the tree; where none is, the one of the
+ *   l3vpn named name, which is then written without vrf. The VRF default
+ *   is the one of l3vpn default;
+ * - VIEW: /frr-bgp:bgp/view[name='NAME'].
+ * A key is written in the quote it does not hold. -1 where no node can hold
+ * it: a tenant whose VRF no l3vpn has, while an l3vpn of that name has
+ * another VRF, a name that holds both quotes or that the type of its key
+ * refuses (a VRF name an l3vpn name cannot be), a kind of none of the
+ * three, or an xpath longer than size. 0 else.
+ */
+extern int bgp_model_instance_xpath(unsigned int kind, const char *name,
+				    const struct lyd_node *root, char *xpath, size_t size);
+
+/*
+ * The node of the model's top: the views and all-instances, never an
+ * instance. bgp_model_top(): the node in the tree of root (any node of it,
+ * or NULL), NULL where the tree has none.
+ */
+#define BGP_MODEL_TOP "/frr-bgp:bgp"
+extern const struct lyd_node *bgp_model_top(const struct lyd_node *root);
+
+/*
+ * The l3vpn that is the default VRF, and the node of its BGP, the
+ * instance of the default VRF. bgp_model_base(): that node in the tree of
+ * root where the l3vpn has BGP (bgp_model_tenant_bgp()), else NULL.
+ */
+#define BGP_MODEL_L3VPN_DEFAULT "default"
+#define BGP_MODEL_BASE		"/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+extern const struct lyd_node *bgp_model_base(const struct lyd_node *root);
 
 /*
  * The address families of the model: ONE table (bgpd/bgp_model_af_rules.c,
@@ -509,9 +558,12 @@ struct bgp_model_fam_row {
 	/* BGP_MODEL_AF_IN_*: the kinds of instance whose schema has it in those lists */
 	unsigned int kinds;
 	/*
-	 * bgpd takes it in the base instance only, where the schema has it in
-	 * every kind: labeled unicast (classic enters its node in the default
-	 * instance only, address_family_ipv4_safi() in bgpd/bgp_vty.c)
+	 * bgpd takes it in the BGP of l3vpn default only, where the schema has
+	 * it in other kinds too (the rules refuse it there): labeled unicast,
+	 * in every kind (classic enters its node in the default instance only,
+	 * address_family_ipv4_safi() in bgpd/bgp_vty.c), and the VPN,
+	 * flowspec, EVPN, unreachability and link-state families, in the BGP
+	 * of every l3vpn
 	 */
 	bool base_only;
 	/* neighbor-defaults/address-family/<name>/admin-state enables it where unset */
@@ -569,35 +621,36 @@ extern bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char 
 				 enum bgp_model_af af, unsigned int kind);
 
 /*
- * Whether an instance of kind has the family af. Labeled unicast is a family of the base instance
- * alone: classic enters its node in the default instance only
- * (address_family_ipv4_safi() in bgpd/bgp_vty.c), the YANG has it in every
- * instance. Of a family its kind has not, no table has a row
+ * Whether an instance of kind has the family af: false for a family that
+ * is base_only (its row) in an instance other than the BGP of l3vpn
+ * default. Labeled unicast: classic enters its node in the default
+ * instance only (address_family_ipv4_safi() in bgpd/bgp_vty.c), the YANG
+ * has it in every instance. Of a family its kind has not, no table has a row
  * (bgp_model_af_row_has() is false there), and every node that the
  * instance, or a neighbor, peer-group or neighbor-defaults of it, writes in
- * that family is refused as not of the family. BGP_MODEL_AF_COUNT (no
- * family of an instance, l2vpn-evpn of a neighbor): true, the YANG decides.
- * bgp_model_fam_of_kind() of its family.
+ * that family is refused as not of the family. bgp_model_fam_of_kind() of
+ * its family. BGP_MODEL_AF_COUNT: true. The families of the neighbors alone
+ * (l2vpn-evpn, the unreachability families) have no af: ask
+ * bgp_model_fam_of_kind() for them.
  */
 extern bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind);
 /*
- * The same for a family of the table (base_only of its row): false only
- * for labeled unicast in a view or a tenant; true for BGP_MODEL_FAM_COUNT,
- * the YANG decides.
+ * The same for a family of the table (base_only of its row): false for
+ * labeled unicast in a view or a tenant and for the families of l3vpn
+ * default only in a tenant; true for BGP_MODEL_FAM_COUNT, the YANG decides.
  */
 extern bool bgp_model_fam_of_kind(enum bgp_model_fam fam, unsigned int kind);
 
-/* The family of the container name below address-family, BGP_MODEL_AF_COUNT for none. */
-extern enum bgp_model_af bgp_model_af_by_name(const char *name);
-
 /*
- * The tenants (/frr-services:services/l3vpn[name]): the service key is the
+ * The l3vpns (/frr-services:services/l3vpn[name]): the service key is the
  * name of the entry, the VRF its vrf leaf, else its name
  * (bgp_model_tenant_vrf(), as zebra reads it), and bgpd runs the BGP of
- * the tenant as the instance of that VRF. A tenant has BGP where its
- * frr-bgp:bgp node writes a leaf itself or has a list entry
- * (bgp_model_tenant_bgp(), the node or NULL): an l3vpn entry alone has the
- * node with its defaults only and makes no instance.
+ * the l3vpn as the instance of that VRF. The l3vpn named default is the
+ * default VRF (it takes no vrf leaf) and its BGP the default instance,
+ * every other l3vpn is a tenant. An l3vpn has BGP where its frr-bgp:bgp
+ * node writes a leaf itself or has a list entry (bgp_model_tenant_bgp(),
+ * the node or NULL): an l3vpn entry alone has the node with its defaults
+ * only and makes no instance.
  */
 #define BGP_MODEL_SERVICES "/frr-services:services"
 
@@ -612,9 +665,14 @@ extern const struct lyd_node *bgp_model_tenant_bgp(const struct lyd_node *l3vpn)
 extern const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root,
 						    const struct lyd_node *at);
 /*
- * The l3vpn entries with BGP (bgp_model_tenant_bgp()) of a tree, in its
- * order, the first with at NULL: the walk of every pass over the tenants'
- * instances. A walk that checks every service (the reserved name base)
+ * The l3vpn entries with BGP (bgp_model_tenant_bgp()) of a tree, the
+ * first with at NULL: l3vpn default first, wherever the tree has it, then
+ * the others in the order of the tree, which is by name (the l3vpn list is
+ * not ordered-by user: libyang keeps it sorted by its key, whatever order
+ * the entries were written in). The walk of every pass over the
+ * instances of the l3vpns: a pass that makes instances makes the default
+ * instance before the tenants, which leak with it, and a pass that ends
+ * them walks it backwards (bgp_model.c). A walk that checks every service
  * uses bgp_model_tenant_next().
  */
 extern const struct lyd_node *bgp_model_tenant_next_bgp(const struct lyd_node *root,
@@ -635,11 +693,11 @@ extern void bgp_model_tenant_index_free(struct bgp_model_tenant_index **idx);
 /* A refusal in errmsg as one of the l3vpn: "l3vpn NAME: " in front. */
 extern int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t errmsg_len);
 
-/* The refusals of the shared rules of a tenant, after "l3vpn NAME: ". */
-#define BGP_MODEL_TENANT_NAMED_BASE                                                               \
-	"the name base stands for the base instance where frr-bgp names an instance, no l3vpn can take it"
+/* The refusals of the shared rules of an l3vpn, after "l3vpn NAME: ". */
+#define BGP_MODEL_DEFAULT_NO_AS                                                                   \
+	"the BGP of l3vpn default needs an AS: write autonomous-system in it"
 #define BGP_MODEL_TENANT_NO_AS                                                                    \
-	"the BGP of a tenant needs an AS: write autonomous-system in it or in the base instance"
+	"the BGP of an l3vpn needs an AS: write autonomous-system in it or in l3vpn default"
 
 /*
  * The nodes of frr-services whose change runs the rules of frr-bgp
@@ -649,14 +707,14 @@ extern const char *const bgp_model_validate_on[];
 
 /*
  * The AS an instance of a tree runs with: its
- * own autonomous-system, else for the BGP of a tenant the base instance's
- * of the same tree, else 0. The rules that ask a neighbor's session type
+ * own autonomous-system, else for the BGP of a tenant the one of l3vpn
+ * default of the same tree, else 0. The rules that ask a neighbor's session type
  * read it.
  */
 extern uint32_t bgp_model_instance_as(const struct lyd_node *inst);
 
 /*
- * One interface is the interface neighbor of two instances (the base
+ * One interface is the interface neighbor of two instances (the default
  * instance, the BGP of a tenant), refused as "interface-neighbor NAME is
  * in A and in B: " and this text. Which VRF the interface is in now is
  * kernel state: bgpd shows a neighbor whose interface, source interface
@@ -668,7 +726,7 @@ extern uint32_t bgp_model_instance_as(const struct lyd_node *inst);
 
 /*
  * The VPN leaking of an instance (vpn-leaking below ipv4-unicast and
- * ipv6-unicast of the base instance and of the BGP of a tenant). A view
+ * ipv6-unicast of the default instance and of the BGP of a tenant). A view
  * has none (the tables: not of its family).
  *
  * The export-route-distinguisher of vpn (a vpn-leaking container, NULL:
@@ -713,7 +771,7 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 	"VPN import needs a route target to import: write import-route-target"
 /* of the BGP of a tenant */
 #define BGP_MODEL_VPN_NO_BASE                                                                     \
-	"VPN leaking goes through the VPN table of the base instance: write its autonomous-system"
+	"VPN leaking goes through the VPN table of l3vpn default: write its BGP with its autonomous-system"
 /* behind "export-route-distinguisher RD is in A and in B: " */
 #define BGP_MODEL_VPN_SHARED_RD                                                                   \
 	"an RD names the routes of one instance (RFC 4364 section 4.2), so two instances cannot export with it"
@@ -726,12 +784,12 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
  * in bgp_model_instance_rules()). The refusals follow the path of the node
  * and ": ", or the value and the two users.
  * A leaf only bgpd applies (a row of zebra's table of EVPN service
- * leaves with the owner bgpd alone), written itself, with no base instance
+ * leaves with the owner bgpd alone), written itself, with no default instance
  * with an AS. A row zebra owns too (the domain, the VNI of a bridge
  * domain) and a default need nothing of bgpd.
  */
 #define BGP_MODEL_EVPN_NO_BASE                                                                    \
-	"bgpd applies this EVPN setting in the EVPN of the base instance: write the base instance's autonomous-system"
+	"bgpd applies this EVPN setting in the EVPN of l3vpn default: write its BGP with its autonomous-system"
 /* a setting of an IP-VRF (l3vpn/domain/evpn) without the l3vni of the entry */
 #define BGP_MODEL_EVPN_NO_L3VNI                                                                   \
 	"an IP-VRF exists only with an L3VNI: write l3vni in the same domain entry"
@@ -758,10 +816,10 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 	"the automatic RD takes the VNI as its index, which is at most 65535: write rd auto-index or an RD"
 /* behind "rd RD of A is the automatic RD of B: " */
 #define BGP_MODEL_EVPN_AUTO_RD_TAKEN                                                              \
-	"the base instance's router-id and the index make this RD: write another RD or index"
+	"the router-id of l3vpn default and the index make this RD: write another RD or index"
 /*
  * The steps of the last walk that compares the configured ipv4 RDs of the
- * base instance's router-id with the automatic indexes (the rules of the
+ * default instance's router-id with the automatic indexes (the rules of the
  * RDs, run by bgp_model_instance_rules()): at most one per configured RD
  * and one per index. For the unit test of that bound.
  */
@@ -779,10 +837,10 @@ extern bool bgp_evpn_primary_ip_usable(const struct ipaddr *ip);
 
 /*
  * bgpd/bgp_model_vpn.c, bgpd only: the leak policy of both unicast
- * families of bgp (the base instance or the BGP of a tenant) as inst, its
+ * families of bgp (the default instance or the BGP of a tenant) as inst, its
  * node of the tree, writes it (NULL: none, the instance ends or leaks
  * nothing), through the transition the classic commands use
- * (bgp_vpn_policy_apply()); of the base instance also retain-all-vpn-routes
+ * (bgp_vpn_policy_apply()); of the default instance also retain-all-vpn-routes
  * of its VPN families. Called inside the leak hold of the apply.
  */
 struct bgp;
@@ -792,17 +850,17 @@ extern void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst);
  * The import between instances (vpn-leaking/import-from-instance below
  * ipv4-unicast and ipv6-unicast, classic `import vrf NAME`).
  *
- * An entry names an instance by its service key: base for the base
- * instance, else the name of an l3vpn. bgp_model_vpn_import_vrf(): the VRF
- * bgpd runs the named instance in, in the tree of entry (the default VRF's
- * name for base, the l3vpn's effective VRF), NULL where the l3vpn has no
- * BGP. A reference follows the service, never a VRF it had.
+ * An entry names an instance by its service key: the name of an l3vpn,
+ * default for the default instance. bgp_model_vpn_import_vrf(): the VRF
+ * bgpd runs the named instance in, in the tree of entry (the l3vpn's
+ * effective VRF, the default VRF's name for default), NULL where the l3vpn
+ * has no BGP. A reference follows the service, never a VRF it had.
  *
- * bgp_model_instance_key(): the key that names inst (the base instance's
- * node or the BGP of a tenant) in an entry: "base" or its l3vpn's name.
+ * bgp_model_instance_key(): the key that names inst (the BGP of an l3vpn)
+ * in an entry: its l3vpn's name.
  *
- * bgp_model_vpn_imported(): an instance of the tree of root (the base
- * instance or the BGP of a tenant) names key in an entry of family
+ * bgp_model_vpn_imported(): an instance of the tree of root (the BGP of an
+ * l3vpn) names key in an entry of family
  * ("ipv4-unicast", "ipv6-unicast"): the instance of key is a source of
  * that family.
  */
@@ -827,7 +885,7 @@ extern bool bgp_model_vpn_imported(const struct lyd_node *root, const char *fami
  */
 #define BGP_MODEL_VPN_IMPORT_SELF "an instance does not import from itself"
 #define BGP_MODEL_VPN_IMPORT_NO_BGP                                                               \
-	"the l3vpn it names has no BGP: an instance imports from the base instance or from an l3vpn with BGP"
+	"the l3vpn it names has no BGP: an instance imports from an l3vpn with BGP"
 #define BGP_MODEL_VPN_IMPORTER_LEAKS                                                              \
 	"the family imports from instances (import-from-instance), which excludes leaking with the VPN table in it"
 #define BGP_MODEL_VPN_SOURCE_LEAKS                                                                \
@@ -836,7 +894,7 @@ extern bool bgp_model_vpn_imported(const struct lyd_node *root, const char *fami
 	"another instance imports this family (import-from-instance), which needs the RD of its routes: write export-route-distinguisher"
 
 /*
- * bgpd/bgp_model_vpn.c, bgpd only. The import lists of bgp (the base
+ * bgpd/bgp_model_vpn.c, bgpd only. The import lists of bgp (the default
  * instance or the BGP of a tenant) against inst, its node of the final
  * tree (NULL: the instance ends), through the setters of `import vrf`
  * (bgp_vpn_cfg.h), inside the leak hold of the apply:
@@ -889,7 +947,7 @@ extern int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size
 
 /*
  * bgpd/bgp_model_af.c, bgpd only: the scalars and the lists of the
- * families of an instance that runs (the base instance or a view, inst its
+ * families of an instance that runs (the default instance or a view, inst its
  * node of the tree), each compared with what bgpd holds.
  */
 struct bgp;
@@ -1044,8 +1102,10 @@ extern bool bgp_model_neighbor_not_of_family(const char *path);
  * Whether entry (a neighbor, interface neighbor or peer-group entry of any
  * instance) has the family container family ("ipv4-vpn"): a neighbor of a
  * view has the families of every instance, the VPN, flowspec, EVPN,
- * unreachability and link-state ones are of the base instance only (the
- * YANG augments them there). Read from the schema: a path of a family the
+ * unreachability and link-state ones are of l3vpn default only (the YANG
+ * augments them into every l3vpn, the rules refuse them outside default,
+ * and an entry of another kind has them not: bgp_model_fam_of_kind(), so
+ * labeled unicast is no family of a view's or a tenant's entry either). Read from the schema: a path of a family the
  * entry lacks is no path of its tree, and asking a tree for it fails.
  */
 extern bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family);
@@ -1081,7 +1141,7 @@ extern bool bgp_model_prefix_limit_options_refused(const char *family, bool maxi
 
 /*
  * The rules of frr-bgp that read nothing but the candidate: what bgpd
- * would refuse of the base instance and of the views, whether they run or
+ * would refuse of the default instance and of the views, whether they run or
  * not, the neighbors and the address families that bgpd does not build in
  * any instance. mgmtd
  * runs them at the commit, also while bgpd is away, and bgpd runs them

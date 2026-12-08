@@ -21,13 +21,17 @@ and are not tested here.
 """
 
 import pytest
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, edits_ok, edits_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
+SERVICES = "/frr-services:services"
 MODULE = "frr-bgp:bgp"
 
 # mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
@@ -123,39 +127,55 @@ def view(**leaves):
     return [entry]
 
 
-# What bgpd refuses of the instances: the data of a merge below
-# /frr-bgp:bgp and the text of the rule. The base instance has no AS while
-# bgpd is away: it is checked all the same.
+def edits(base=None, top=None):
+    """The merges of one commit: base into the BGP of l3vpn default, with
+    its AS (an instance that writes a leaf needs one, its rules come after
+    that), and top into /frr-bgp:bgp."""
+    out = []
+    if base is not None:
+        out.append(("merge", BGP, {MODULE: dict({"autonomous-system": 65001}, **base)}))
+    if top is not None:
+        out.append(("merge", TOP, {MODULE: top}))
+    return out
+
+
+# What bgpd refuses of the instances: the merges of the commit and the
+# text of the rule.
 REFUSED = [
-    ({"router-id": "0.0.0.0"}, ROUTER_ID),
-    ({"shutdown-message": TOO_LONG}, MESSAGE),
+    (edits({"router-id": "0.0.0.0"}), ROUTER_ID),
+    (edits({"shutdown-message": TOO_LONG}), MESSAGE),
     # the wait of the instance, the delay of all instances
     (
-        {
-            "update-delay": {"establish-wait": 20},
-            "all-instances": {"update-delay": {"maximum-delay": 10}},
-        },
+        edits(
+            {"update-delay": {"establish-wait": 20}},
+            {"all-instances": {"update-delay": {"maximum-delay": 10}}},
+        ),
         WAIT,
     ),
-    ({"srv6": {"locator": "loc1"}}, NOT_BUILT),
-    ({"all-instances": {"snmp": {"agentx": True}}}, NOT_BUILT),
-    ({"view": view(**{"router-id": "0.0.0.0"})}, "view v1: " + ROUTER_ID),
-    ({"view": view(**{"shutdown-message": TOO_LONG})}, "view v1: " + MESSAGE),
+    (edits({"srv6": {"locator": "loc1"}}), NOT_BUILT),
+    (edits(top={"all-instances": {"snmp": {"agentx": True}}}), NOT_BUILT),
+    (edits(top={"view": view(**{"router-id": "0.0.0.0"})}), "view v1: " + ROUTER_ID),
+    (
+        edits(top={"view": view(**{"shutdown-message": TOO_LONG})}),
+        "view v1: " + MESSAGE,
+    ),
     # the delay of the view, the wait of all instances
     (
-        {
-            "view": view(**{"update-delay": {"maximum-delay": 10}}),
-            "all-instances": {"update-delay": {"establish-wait": 20}},
-        },
+        edits(
+            top={
+                "view": view(**{"update-delay": {"maximum-delay": 10}}),
+                "all-instances": {"update-delay": {"establish-wait": 20}},
+            }
+        ),
         "view v1: " + WAIT,
     ),
-    ({"view": view(srv6={"locator": "loc1"})}, NOT_BUILT),
+    (edits(top={"view": view(srv6={"locator": "loc1"})}), NOT_BUILT),
     (
-        {"view": view(**{"advertise-after-fib-install": True})},
+        edits(top={"view": view(**{"advertise-after-fib-install": True})}),
         NOT_OF_VIEW % "advertise-after-fib-install",
     ),
     (
-        {"view": view(**{"graceful-restart": {"rib-stale-time": 60}})},
+        edits(top={"view": view(**{"graceful-restart": {"rib-stale-time": 60}})}),
         NOT_OF_VIEW % "graceful-restart/rib-stale-time",
     ),
 ]
@@ -177,13 +197,10 @@ IDS = [
 # What mgmtd accepts while bgpd is away, and what bgpd shows of it: the
 # base instance takes the delay of all instances with its own wait, the
 # view takes the delay alone.
-ACCEPTED = {
-    "autonomous-system": 65001,
-    "router-id": "10.9.9.9",
-    "update-delay": {"establish-wait": 20},
-    "all-instances": {"update-delay": {"maximum-delay": 90}},
-    "view": view(),
-}
+ACCEPTED = edits(
+    {"router-id": "10.9.9.9", "update-delay": {"establish-wait": 20}},
+    {"all-instances": {"update-delay": {"maximum-delay": 90}}, "view": view()},
+)
 HELD = {
     "router bgp 65001": ["bgp router-id 10.9.9.9", "update-delay 90 20"],
     "router bgp 65010 view v1": ["update-delay 90"],
@@ -207,13 +224,13 @@ def test_bgpd_stops(tgen):
     assert wait_no_backend(r1) is None
 
 
-@pytest.mark.parametrize("data,message", REFUSED, ids=IDS)
-def test_mgmtd_refuses_while_bgpd_is_away(tgen, data, message):
+@pytest.mark.parametrize("commit,message", REFUSED, ids=IDS)
+def test_mgmtd_refuses_while_bgpd_is_away(tgen, commit, message):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" not in adapters(r1)
-    edit_refused(r1, "merge", BGP, {MODULE: data}, message, BGP)
+    edits_refused(r1, commit, message, [SERVICES, TOP])
 
 
 def test_mgmtd_accepts_while_bgpd_is_away(tgen):
@@ -221,7 +238,7 @@ def test_mgmtd_accepts_while_bgpd_is_away(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" not in adapters(r1)
-    edit_ok(r1, "merge", BGP, {MODULE: ACCEPTED})
+    edits_ok(r1, ACCEPTED)
 
 
 def test_bgpd_takes_the_configuration_at_its_start(tgen):
@@ -239,18 +256,12 @@ def test_bgpd_takes_the_configuration_at_its_start(tgen):
     assert failed == [], failed
 
 
-@pytest.mark.parametrize("data,message", REFUSED, ids=IDS)
-def test_the_same_refusals_with_bgpd(tgen, data, message):
+@pytest.mark.parametrize("commit,message", REFUSED, ids=IDS)
+def test_the_same_refusals_with_bgpd(tgen, commit, message):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_backend(r1) is None
-    edit_refused(
-        r1,
-        "merge",
-        BGP,
-        {MODULE: data},
-        message,
-        BGP,
-        unchanged=instances_are(r1, HELD),
+    edits_refused(
+        r1, commit, message, [SERVICES, TOP], unchanged=instances_are(r1, HELD)
     )

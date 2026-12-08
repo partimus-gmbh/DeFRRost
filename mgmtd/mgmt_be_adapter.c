@@ -179,11 +179,55 @@ static bool mgmt_be_xpath_prefix(const char *map_path, const char *xpath)
 }
 
 /*
- * Get the mask of clients interested in an xpath.
+ * Whether the client has implemented every YANG module the data path xpath
+ * names. A subscription to a tree matches the nodes other modules add to it
+ * by augments too, and a client that lacks such a module cannot take them.
+ */
+static bool be_adapter_has_modules_of(const struct mgmt_be_client_adapter *adapter,
+				      const char *xpath)
+{
+	const char *s = xpath;
+	char *const *module;
+	size_t len;
+	bool found;
+
+	while (*s) {
+		if (*s == '[') {
+			s = frrstr_skip_over_char(s + 1, ']');
+			if (!s)
+				return false;
+			continue;
+		}
+		if (*s++ != '/')
+			continue;
+		len = strcspn(s, ":/[");
+		if (s[len] == ':') {
+			found = false;
+			darr_foreach_p (adapter->modules, module) {
+				if (strlen(*module) == len && !strncmp(*module, s, len)) {
+					found = true;
+					break;
+				}
+			}
+			if (!found)
+				return false;
+		}
+		s += len;
+	}
+	return true;
+}
+
+/*
+ * Get the mask of clients interested in an xpath. For configuration, the
+ * clients that take a change of the data path xpath: a client that
+ * subscribed to it and has every module it names. A commit and the
+ * configuration of a client that connects both ask here.
  */
 uint64_t mgmt_be_interested_clients(const char *xpath, enum mgmt_be_xpath_subscr_type type,
 				    const char *dbg_user)
 {
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
 	struct mgmt_be_xpath_map *maps = NULL, *map;
 	uint64_t clients = 0;
 	const char *typ = "providers";
@@ -213,6 +257,16 @@ uint64_t mgmt_be_interested_clients(const char *xpath, enum mgmt_be_xpath_subscr
 			_dbg_nf("%s: xpath: '%s' matched map-prefix: '%s' clients: %s %pMBM",
 				dbg_user, xpath, map->xpath_prefix, typ, &map->clients);
 			clients |= map->clients;
+		}
+	}
+
+	if (type == MGMT_BE_XPATH_SUBSCR_TYPE_CFG) {
+		FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
+			if (be_adapter_has_modules_of(adapter, xpath))
+				continue;
+			_dbg_nf("%s: xpath: '%s' names a module client %pMBI lacks", dbg_user,
+				xpath, &id);
+			UNSET_IDBIT(clients, id);
 		}
 	}
 
@@ -246,21 +300,17 @@ bool mgmt_is_mgmtd_interested(const char *xpath)
 
 
 /*
- * This function is inefficient. For each xpath it walks the global map list.
- * We should keep a separate per-client map and use that here.
- *
- * NOTE: Fix this when removing the global constant maps used for bootstrapping.
+ * Whether the configuration of a connecting client holds the node at xpath:
+ * the same answer as for a commit that changes it.
  */
 static bool be_client_wants_cfg(const char *xpath, mgmt_be_client_id_t id)
 {
-	struct mgmt_be_xpath_map *map;
+	uint64_t clients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG,
+						      "init-config");
 
-	darr_foreach_p (be_cfg_xpath_map, map) {
-		if (IS_IDBIT_SET(map->clients, id) &&
-		    mgmt_be_xpath_prefix(map->xpath_prefix, xpath)) {
-			_dbg_nf("init-config: %pMBI: WANTS: %s", &id, xpath);
-			return true;
-		}
+	if (IS_IDBIT_SET(clients, id)) {
+		_dbg_nf("init-config: %pMBI: WANTS: %s", &id, xpath);
+		return true;
 	}
 	_dbg_nf("init-config: %pMBI: unwanted: %s", &id, xpath);
 	return false;
@@ -471,7 +521,8 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 		msg_conn_disconnect(adapter->conn, false);
 		return;
 	}
-	if (darr_len(s) != (1u + msg->nconfig + msg->noper + msg->nnotify + msg->nrpc)) {
+	if (darr_len(s) !=
+	    (1u + msg->nconfig + msg->noper + msg->nnotify + msg->nrpc + msg->nmodules)) {
 		_log_err("Corrupt subscribe msg from '%s': len == %u", adapter->name, darr_len(s));
 		msg_conn_disconnect(adapter->conn, false);
 		goto done;
@@ -481,7 +532,7 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 	_dbg("\"%s\" now known as \"%s\"", adapter->name, new_name);
 	darr_in_strdup(adapter->name, new_name);
 
-	for (j = i; j < darr_len(s); j++) {
+	for (j = i; j < darr_len(s) - msg->nmodules; j++) {
 		if (!be_adapter_subscribe_prefix_ok(s[j]))
 			_log_warn("invalid xpath prefix: %s", s[j]);
 	}
@@ -539,6 +590,10 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 	for (j = 0; j < msg->nrpc; j++)
 		be_adapter_register_client_xpath(adapter->id, s[i++],
 						 MGMT_BE_XPATH_SUBSCR_TYPE_RPC);
+
+	darr_ensure_avail(adapter->modules, msg->nmodules);
+	for (j = 0; j < msg->nmodules; i++, j++)
+		*darr_append(adapter->modules) = darr_strdup(s[i]);
 
 	/* Now add our notify-select strings to the global ADT */
 	if (darr_len(adapter->notify_xpaths))
@@ -753,6 +808,7 @@ static void be_adapter_delete(struct mgmt_be_client_adapter *adapter)
 		mgmt_be_adapters_by_id[adapter->id] = NULL;
 	}
 	darr_free_free(adapter->notify_xpaths);
+	darr_free_free(adapter->modules);
 	LIST_REMOVE(adapter, link);
 	event_cancel(&adapter->conn_init_ev);
 	msg_server_conn_delete(adapter->conn);

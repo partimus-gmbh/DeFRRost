@@ -18,6 +18,7 @@
 #define _FRR_MODEL_DRIVEN_H_
 
 #include <stdbool.h>
+#include <libyang/libyang.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -72,10 +73,20 @@ extern bool yang_xpath_engine(const char *xpath, enum cli_engine *engine);
  */
 extern unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct lyd_node *b);
 
-/* A copy of the top-level trees of tree (and its siblings) that engine owns,
- * NULL when there are none.
+/* A copy in *dup of the top-level trees of tree (and its siblings) that
+ * engine owns, NULL when there are none. A copy that fails is no copy: it
+ * returns libyang's error, *dup is NULL and libyang's messages stay in the
+ * context's error list.
  */
-extern struct lyd_node *yang_dnode_dup_engine(const struct lyd_node *tree, enum cli_engine engine);
+extern LY_ERR yang_dnode_dup_engine(const struct lyd_node *tree, enum cli_engine engine,
+				    struct lyd_node **dup);
+
+/* Replace the top-level trees of *dst that engine owns with a copy of those
+ * of src, as yang_dnode_replace_engine(). When the copy fails, *dst stays as
+ * it is, the failure is logged and libyang's error returned.
+ */
+extern LY_ERR yang_dnode_copy_engine(struct lyd_node **dst, const struct lyd_node *src,
+				     enum cli_engine engine);
 
 /* Replace the top-level trees of *tree that engine owns with src, which is
  * consumed and may be NULL. The nodes of src keep their flags, LYD_NEW
@@ -86,16 +97,17 @@ extern void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *s
 
 /* A copy of base whose trees of the engines in the set engines are those of
  * src: what running becomes when a commit of these engines takes the
- * candidate src.
+ * candidate src. NULL when a copy fails.
  */
 extern struct nb_config *nb_config_dup_engines(const struct nb_config *base,
 					       const struct nb_config *src, unsigned int engines);
 
 /* Replace the trees of the engines in the set engines of dst with those of
- * src.
+ * src. The trees of an engine whose copy fails stay as they are in dst, and
+ * the answer is libyang's error of the last such copy.
  */
-extern void nb_config_copy_engines(struct nb_config *dst, const struct nb_config *src,
-				   unsigned int engines);
+extern LY_ERR nb_config_copy_engines(struct nb_config *dst, const struct nb_config *src,
+				     unsigned int engines);
 
 /*
  * The line that ends the text configuration of a file. A loader merges the

@@ -4,16 +4,16 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The BGP of a tenant never runs on the default VRF. Its name is "default",
-fixed, and the YANG of frr-services refuses it for the vrf and the name of
-an l3vpn: the refusal reads the tree alone, not what zebra announces.
+The default VRF is the l3vpn named "default", no other: the YANG of
+frr-services refuses the VRF default for any other l3vpn and a vrf leaf in
+l3vpn default. The refusal reads the tree alone, not what zebra announces.
 
-r1 runs bgpd --model and the VRF red.
+r1 runs bgpd --model, the BGP of l3vpn default and the VRF red.
 
 - A move of only the vrf leaf of the running tenant RED to default is
   refused. RED runs on in red, linked, with its AS and router-id, and
   zebra runs RED in red.
-- An l3vpn named default with BGP is refused the same.
+- A vrf leaf in l3vpn default is refused the same.
 - With bgpd stopped mgmtd refuses the same, and a bgpd started again takes
   mgmtd's running.
 """
@@ -44,9 +44,9 @@ from tenant_lib import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# the error-messages of the musts on the l3vpn's vrf and name (frr-services.yang)
-VRF_RESERVED = "'default' is reserved."
-NAME_RESERVED = "'default' is reserved (it names the default VRF)."
+# the error-messages of the musts on the l3vpn's vrf (frr-services.yang)
+VRF_IS_DEFAULT = "The default VRF is the l3vpn named 'default'."
+DEFAULT_TAKES_NO_VRF = "The l3vpn named 'default' is the default VRF and takes no vrf."
 
 
 @pytest.fixture(scope="module")
@@ -91,6 +91,10 @@ def test_the_tenant_runs(tgen):
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
     edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"autonomous-system": 65001}})
+    wait_for(
+        instance_is(r1, "default", {"as": 65001}),
+        "the BGP of l3vpn default does not run in the default VRF",
+    )
     edit_ok(
         r1,
         "merge",
@@ -102,8 +106,8 @@ def test_the_tenant_runs(tgen):
 
 # the edits onto the default VRF and the refusal of each
 ONTO_DEFAULT = (
-    (l3vpn("RED", "default"), VRF_RESERVED),
-    (l3vpn("default", bgp={"autonomous-system": 65011}), NAME_RESERVED),
+    (l3vpn("RED", "default"), VRF_IS_DEFAULT),
+    (l3vpn("default", "blue"), DEFAULT_TAKES_NO_VRF),
 )
 
 

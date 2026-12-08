@@ -664,9 +664,15 @@ struct mgmt_msg_commit_reply {
  *	   configuration carries every commit the client did not get. 0 keeps
  *	   the old order: the client may get a commit before its full
  *	   configuration.
+ * @nmodules: Number of YANG module names that end the strings: the modules
+ *	      the client has implemented. mgmtd sends the client the change of
+ *	      a configuration path only when the client has every module the
+ *	      path names (mgmt_be_interested_clients()): a subscription to a
+ *	      tree does not take what a module the client lacks adds to it.
  * @strings: A sequence of strings that starts with the name of the client
  *	     followed by @nconfig xpath prefxies, then by @noper xpath
- *	     prefixes, finally by @nrpc xpath prefixes.
+ *	     prefixes, then by @nnotify xpath prefixes, then by @nrpc xpath
+ *	     prefixes, finally by @nmodules module names.
  *
  * Changing this layout needs mgmtd and its backends of the same version.
  */
@@ -677,7 +683,9 @@ struct mgmt_msg_subscribe {
 	uint16_t nnotify; /* notif path count */
 	uint16_t nrpc;	  /* rpc path count */
 	uint8_t fresh;
-	uint8_t resv2[7];
+	uint8_t resv1;
+	uint16_t nmodules; /* module name count */
+	uint8_t resv2[4];
 
 	alignas(8) char strings[];
 };

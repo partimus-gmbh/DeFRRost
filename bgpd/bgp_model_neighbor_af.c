@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The settings of a neighbor of the base instance or of a view in its
+ * The settings of a neighbor of the default instance or of a view in its
  * address families, in the model: the policy side, see
  * bgp_model_neighbor.h, and the session side (below). The leaves that
  * name a route-map, list or filter are not built: the shared rules refuse
@@ -203,11 +203,6 @@ static const struct af_leaf {
 	{ AP_COUNT, IN_ROUTES, BGP_MODEL_ADDPATH },
 	{ AP_RX, IN_ROUTES, BGP_MODEL_PLAIN },
 	{ AP_LIMIT, IN_ROUTES, BGP_MODEL_PLAIN },
-	/*
-	 * The service domain of the EVPN family: the only domain there is
-	 * (one per node, the leafref names it), so nothing to apply.
-	 */
-	{ "domain", FAM_EVPN, BGP_MODEL_PLAIN },
 };
 
 /* The values of remove-private-as and the flag each is (one flag each, bgp_vty.c). */

@@ -27,18 +27,29 @@ import subprocess
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import backend_init_held, config, config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    backend_init_held,
+    config,
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+)
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 BGP_MODULE = "frr-bgp:bgp"
 POLICY = "/frr-bgp-policy:bgp-policy"
 POLICY_MODULE = "frr-bgp-policy:bgp-policy"
-MODULES = (BGP_MODULE, POLICY_MODULE)
+SERVICES_MODULE = "frr-services:services"
+# the key of the BGP of l3vpn default in bgp_trees()
+BASE_KEY = "l3vpn default"
 CONF = "/etc/frr/frr.conf"
 REJECTED = CONF + ".yang-rejected"
 
@@ -65,17 +76,65 @@ def tgen(request):
 #
 
 
-def local_as(router):
-    "The AS of the base instance of router, None when it has none."
+def daemon_show(router, daemon, command):
+    """The output of command in daemon. A daemon vtysh cannot reach or a
+    command that fails fails the test: its output is never read as an
+    empty answer."""
+    status, out, err = router.net.cmd_status(
+        "vtysh -d %s -c '%s'" % (daemon, command), warn=False
+    )
+    assert status == 0, "%s: %s in %s failed (%d): %s%s" % (
+        router.name,
+        command,
+        daemon,
+        status,
+        out,
+        err,
+    )
+    return out
+
+
+def json_object(router, command, text):
+    "The JSON object of text, the output of command. Anything else fails the test."
     try:
-        return json.loads(router.vtysh_cmd("show ip bgp json")).get("localAS")
-    except ValueError:
+        data = json.loads(text)
+    except ValueError as error:
+        raise AssertionError(
+            "%s: %s: no JSON (%s):\n%s" % (router.name, command, error, text)
+        )
+    assert isinstance(data, dict), "%s: %s: no JSON object: %s" % (
+        router.name,
+        command,
+        text,
+    )
+    return data
+
+
+# The answers of show ip bgp json where bgpd runs no default instance:
+# none at all (bgpd/bgp_vty.c, bgp_vty_find_and_parse_afi_safi_bgp()) and
+# a hidden one (bgpd/bgp_route.c, bgp_show()).
+NO_DEFAULT_INSTANCE = ({"warning": "Default BGP instance not found"}, {})
+
+
+def local_as(router):
+    """The AS of the default instance of router, None when bgpd answers
+    that it has none (NO_DEFAULT_INSTANCE). A failed or malformed answer,
+    or any other object without localAS, fails the test."""
+    command = "show ip bgp json"
+    data = json_object(router, command, daemon_show(router, "bgpd", command))
+    if data in NO_DEFAULT_INSTANCE:
         return None
+    assert "localAS" in data, "%s: %s: no localAS: %s" % (router.name, command, data)
+    return data["localAS"]
 
 
 @retry(retry_timeout=30)
 def wait_local_as(router, want):
-    got = local_as(router)
+    "bgpd runs the default instance with AS want: a failed show is not yet."
+    try:
+        got = local_as(router)
+    except AssertionError as error:
+        return "no answer: %s" % error
     return None if got == want else "AS %s where %s was due" % (got, want)
 
 
@@ -138,26 +197,46 @@ def pruned(data):
     return data
 
 
-def bgp_trees(text):
-    "The BGP modules of a JSON dump of configuration, pruned."
-    data = json.loads(text) if text.strip() else {}
-    return {name: pruned(data[name]) for name in MODULES if pruned(data.get(name))}
+def bgp_trees(data):
+    """The BGP configuration of a JSON dump of configuration, pruned: the
+    BGP of l3vpn default (BASE_KEY), /frr-bgp:bgp (BGP_MODULE) and the
+    policy module (POLICY_MODULE), each where it holds something."""
+    l3vpns = data.get(SERVICES_MODULE, {}).get("l3vpn", [])
+    base = [entry.get(BGP_MODULE) for entry in l3vpns if entry.get("name") == "default"]
+    assert len(base) <= 1, "l3vpn default more than once: %s" % l3vpns
+    found = {
+        BASE_KEY: base[0] if base else None,
+        BGP_MODULE: data.get(BGP_MODULE),
+        POLICY_MODULE: data.get(POLICY_MODULE),
+    }
+    return {name: pruned(tree) for name, tree in found.items() if pruned(tree)}
 
 
 def bgpd_trees(router):
     """What bgpd holds of the BGP modules: its running configuration
-    (lib/northbound_cli.c, show configuration running)."""
-    return bgp_trees(router.vtysh_cmd("show configuration running json bgpd"))
+    (lib/northbound_cli.c, show configuration running). An empty
+    configuration prints nothing: bgpd must have answered."""
+    command = "show configuration running json bgpd"
+    out = daemon_show(router, "bgpd", command)
+    return bgp_trees(json_object(router, command, out) if out.strip() else {})
 
 
 def mgmtd_trees(router):
-    "What mgmtd's running datastore holds of the BGP modules."
-    return bgp_trees(router.vtysh_cmd("show mgmt datastore-contents running json"))
+    """What mgmtd's running datastore holds of the BGP modules. Running
+    always holds r1's interface: an empty answer fails."""
+    command = "show mgmt datastore-contents running json"
+    return bgp_trees(
+        json_object(router, command, daemon_show(router, "mgmtd", command))
+    )
 
 
 @retry(retry_timeout=30)
 def wait_bgpd_trees(router, want):
-    got = bgpd_trees(router)
+    "bgpd holds the trees want: a failed show is not yet."
+    try:
+        got = bgpd_trees(router)
+    except AssertionError as error:
+        return "no answer: %s" % error
     return None if got == pruned(want) else "bgpd holds %s" % got
 
 
@@ -252,6 +331,7 @@ def seed(router):
     """r1's base: the instance with AS 65001 and no policy data, saved to
     frr.conf. The text part of the fixture's frr.conf has interfaces only."""
     edit_ok(router, "remove", POLICY)
+    edit_ok(router, "remove", TOP)
     edit_ok(router, "replace", BGP, {BGP_MODULE: {"autonomous-system": 65001}})
     assert "[OK]" in router.vtysh_cmd("write memory")
     assert wait_local_as(router, 65001) is None
@@ -433,7 +513,7 @@ LIST_B = as_path_list("B", "deny", "^65020_")
 ALIAS = {"global-admin": 65001, "local-admin": 100, "alias": "CUST"}
 INSTANCE = {"autonomous-system": 65001, "default-local-preference": 100}
 FULL = {
-    BGP_MODULE: INSTANCE,
+    BASE_KEY: INSTANCE,
     POLICY_MODULE: {"as-path-list": [LIST_A, LIST_B], "community-alias": [ALIAS]},
 }
 FULL_LINES = [
@@ -449,7 +529,7 @@ FULL_LINES = [
         pytest.param(
             [POLICY + "/as-path-list[name='A']"],
             {
-                BGP_MODULE: INSTANCE,
+                BASE_KEY: INSTANCE,
                 POLICY_MODULE: {"as-path-list": [LIST_B], "community-alias": [ALIAS]},
             },
             id="without-list-A",
@@ -498,7 +578,7 @@ def test_deletions_while_bgpd_is_away_reach_the_new_bgpd(tgen, deletions, want):
             # An empty initial configuration shows as nothing: an ordinary
             # commit after it reaches bgpd, and bgpd holds that alone.
             edit_ok(r1, "merge", BGP, {BGP_MODULE: {"autonomous-system": 65001}})
-            only_as = {BGP_MODULE: {"autonomous-system": 65001}}
+            only_as = {BASE_KEY: {"autonomous-system": 65001}}
             assert wait_bgpd_trees(r1, only_as) is None
             assert mgmtd_trees(r1) == pruned(only_as)
             assert wait_local_as(r1, 65001) is None
@@ -515,14 +595,19 @@ def test_a_refused_snapshot_ends_bgpd_once(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r2 = tgen.gears["r2"]
-    leaf = BGP + "/all-instances/install-routes-in-rib"
+    leaf = TOP + "/all-instances/install-routes-in-rib"
     install = {"install-routes-in-rib": True}
-    refused = {"autonomous-system": 65003, "all-instances": install}
     done = False
     try:
         kill(r2, "bgpd")
         assert wait_backend(r2, "bgpd", connected=False) is None
-        edit_ok(r2, "merge", BGP, {BGP_MODULE: refused})
+        edits_ok(
+            r2,
+            [
+                ("merge", BGP, {BGP_MODULE: {"autonomous-system": 65003}}),
+                ("merge", TOP, {BGP_MODULE: {"all-instances": install}}),
+            ],
+        )
         mgmtd_offset = log_offset(r2, "mgmtd")
         bgpd_offset = log_offset(r2, "bgpd")
         # bgpd takes its snapshot after the harness saw it start
@@ -599,7 +684,8 @@ def test_a_new_bgpd_takes_the_snapshot_before_any_commit(tgen):
     try:
         kill(r1, "bgpd")
         assert wait_backend(r1, "bgpd", connected=False) is None
-        edit_ok(r1, "replace", BGP, dscp)
+        # the instance goes, the DSCP of all instances comes
+        edits_ok(r1, [("remove", BGP, None), ("replace", TOP, dscp)])
         offset = log_offset(r1, "mgmtd")
         with backend_init_held(r1):
             start(r1, ["bgpd"], replay_config=False)
@@ -612,7 +698,7 @@ def test_a_new_bgpd_takes_the_snapshot_before_any_commit(tgen):
         assert wait_local_as(r1, 65001) is None
         why = "listen TOS: the listener does not have the DSCP of the snapshot"
         assert wait_listen_tos(r1, 40 << 2) is None, why
-        edit_ok(r1, "remove", BGP + "/all-instances/session-dscp")
+        edit_ok(r1, "remove", TOP + "/all-instances/session-dscp")
         all_run(r1)
     finally:
         restore(r1)
@@ -640,7 +726,8 @@ def test_a_single_daemon_load_leaves_the_section_to_mgmtd(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    section = json.dumps({BGP_MODULE: SPLIT_BGP}) + "\n"
+    l3vpn = {"name": "default", BGP_MODULE: SPLIT_BGP}
+    section = json.dumps({SERVICES_MODULE: {"l3vpn": [l3vpn]}}) + "\n"
     write_file(r1, CONF, SPLIT_TEXT + "yang-config json\n" + section)
     write_file(r1, REJECTED, SENTINEL)
     status, out = vtysh_status(r1, "-b -d bgpd")
@@ -653,7 +740,7 @@ def test_a_single_daemon_load_leaves_the_section_to_mgmtd(tgen):
     assert "route-map TEXT_PART permit 10" in running, running
     status, out = vtysh_status(r1, "-b -d mgmtd")
     assert status == 0, "vtysh -b -d mgmtd exited %s\n%s" % (status, out)
-    assert mgmtd_trees(r1).get(BGP_MODULE) == SPLIT_BGP
+    assert mgmtd_trees(r1).get(BASE_KEY) == SPLIT_BGP
     all_run(r1)
 
 
