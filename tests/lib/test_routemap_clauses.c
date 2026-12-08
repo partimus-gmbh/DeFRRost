@@ -268,6 +268,22 @@ static enum backend_edit edit_in_backend(const char *condition)
 	return what;
 }
 
+/*
+ * The process loads frr-route-map alone, as mgmtd does: nb_init() loads every
+ * module that augments it with clauses.
+ */
+static void augment_cases(void)
+{
+	bool all = true;
+
+	for (size_t m = 0; m < array_size(clause_modules); m++)
+		if (!yang_module_find(clause_modules[m])) {
+			printf("   %s is not loaded\n", clause_modules[m]);
+			all = false;
+		}
+	check("augments: a process that loads frr-route-map has every module of its clauses", all);
+}
+
 static void identity_key_cases(void)
 {
 	check("identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by its identity",
@@ -1064,6 +1080,7 @@ int main(int argc, char **argv)
 	if (argc > 1 && !strcmp(argv[1], "rows")) {
 		print_rows();
 	} else {
+		augment_cases();
 		identity_key_cases();
 		ctx = schema_context();
 		schema_cases(ctx);

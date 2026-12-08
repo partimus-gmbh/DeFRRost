@@ -28,6 +28,7 @@ class TestRoutemapClauses(frrtest.TestMultiOut):
 
 
 CASES = [
+    "augments: a process that loads frr-route-map has every module of its clauses",
     "identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by "
     "its identity",
     "identity keys: the same backend takes an entry keyed by an identity of frr-route-map",
