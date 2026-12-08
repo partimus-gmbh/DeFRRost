@@ -608,8 +608,8 @@ def test_the_set_clauses_of_route_maps():
         " set origin incomplete\n"
         " set as-path prepend 200 300\n"
         " set weight 500\n"
-        " set large-community 1:2:3 4:5:6 additive\n"
         " set large-comm-list LC delete\n"
+        " set large-community 1:2:3 4:5:6 additive\n"
         " set extcommunity rt 65000:100 10.0.0.1:2\n"
         " set ipv6 next-hop prefer-global\n"
     )
@@ -621,11 +621,11 @@ def test_the_set_clauses_of_route_maps():
         setting(BGP + "set-origin", {BGP + "origin": "incomplete"}),
         setting(BGP + "as-path-prepend", {BGP + "prepend-as-path": "200 300"}),
         setting(BGP + "weight", {BGP + "weight": 500}),
+        setting(BGP + "large-comm-list-delete", {BGP + "comm-list-name": "LC"}),
         setting(
             BGP + "set-large-community",
             {BGP + "large-community-string": "1:2:3 4:5:6 additive"},
         ),
-        setting(BGP + "large-comm-list-delete", {BGP + "comm-list-name": "LC"}),
         setting(
             BGP + "set-extcommunity-rt",
             {BGP + "extcommunity-rt": "65000:100 10.0.0.1:2"},

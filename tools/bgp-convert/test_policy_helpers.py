@@ -134,6 +134,9 @@ def rmap(*entries):
 
 
 CORPUS = {
+    "set.community.num with a well-known name": rmap(
+        {"action": "permit", "set": {"community": {"num": "no-export"}}}
+    ),
     "prefix-lists": {
         "prefix_lists": {
             "ipv4": {
@@ -347,14 +350,16 @@ CORPUS = {
 # Inputs the comparison cannot hold, by key: "converter" when its reader
 # refuses a line the classic helper writes while the model takes the input,
 # "model" when lib/policy_model.py refuses it (the converter refuses the
-# line too: classic has no such form, or the schema no such value).
+# line too: classic has no such form, or the schema no such value),
+# "helper" when lib/policy_model.py refuses an input whose line the
+# converter maps.
 UNBUILT = {
     "set.extcommunity.delete": (
         "model",
         rmap({"action": "permit", "set": {"extcommunity": {"rt": "1:1", "delete": 1}}}),
     ),
     "set.path.as_action replace": (
-        "model",
+        "helper",
         rmap(
             {
                 "action": "permit",
@@ -363,7 +368,7 @@ UNBUILT = {
         ),
     ),
     "set.metric not a number": (
-        "model",
+        "helper",
         rmap({"action": "permit", "set": {"metric": "+10"}}),
     ),
     "set.metric-type not type-1 or type-2": (
@@ -377,10 +382,6 @@ UNBUILT = {
     "set.ipv6.nexthop an address alone": (
         "model",
         rmap({"action": "permit", "set": {"ipv6": {"nexthop": "2001:db8::1"}}}),
-    ),
-    "set.community.num with a well-known name": (
-        "converter",
-        rmap({"action": "permit", "set": {"community": {"num": "no-export"}}}),
     ),
     "bgp_community_lists.value not a community": (
         "model",
@@ -422,6 +423,10 @@ def test_an_unbuilt_key_is_refused_as_listed(tmp_path, key):
     if who == "converter":
         assert refusals, text
         assert yanglint(model(data)) is None
+    elif who == "helper":
+        assert refusals == [], text
+        with pytest.raises(policy_model.Refused):
+            model(data)
     else:
         assert refusals, text
         with pytest.raises(policy_model.Refused):
