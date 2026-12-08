@@ -19,6 +19,9 @@ CASES = [
     "the RD edited onto the second fragment's index: blocked",
     "the router-id moves the RD off every index: no conflict",
     "a bridge domain whose RD uses no index waits for none: the release wakes nobody",
+    "a configured RD that is router-id:index reserves and claims it",
+    "with every other index held, a holder waits for any index",
+    "the router-id moves the RD off its index: it is reserved no longer, the waiter gets it",
 ]
 
 for case in CASES:
