@@ -15,6 +15,7 @@ CASES = [
     "the fixture without a redistribution",
     "a withdrawal, the SRv6 service of another prefix",
     "table-direct sources across a session of zebra",
+    "table-direct sources of one prefix with BGP-LS",
     "redistribute connected",
     "redistribute connected given twice",
     "redistribute connected with a route-map in place",
