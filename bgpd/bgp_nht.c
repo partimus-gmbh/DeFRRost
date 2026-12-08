@@ -127,6 +127,17 @@ static int bgp_isvalid_nexthop_for_mpls(struct bgp_nexthop_cache *bnc,
 			 bgp_isvalid_nexthop_for_mplsovergre(bnc, path))));
 }
 
+/*
+ * Whether the labels of the path are those of an L3VPN, which its next hop
+ * must carry: a unicast path imported from a VPN table. The label of a path
+ * imported from EVPN is a VNI, its next hop is a VTEP or a gateway IP.
+ */
+static bool bgp_path_has_l3vpn_labels(struct bgp_path_info *path)
+{
+	return path->sub_type == BGP_ROUTE_IMPORTED && BGP_PATH_INFO_NUM_LABELS(path) &&
+	       !is_route_parent_evpn(path);
+}
+
 static bool bgp_isvalid_nexthop_for_l3vpn(struct bgp_nexthop_cache *bnc,
 					  struct bgp_path_info *path)
 {
@@ -558,9 +569,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		 pi->sub_type == BGP_ROUTE_IMPORTED &&
 		 CHECK_FLAG(bnc->flags, BGP_NEXTHOP_ULTIMATE))
 		return bgp_isvalid_nexthop(bnc);
-	else if (safi == SAFI_UNICAST && pi &&
-		 pi->sub_type == BGP_ROUTE_IMPORTED &&
-		 BGP_PATH_INFO_NUM_LABELS(pi) && !bnc->is_evpn_gwip_nexthop)
+	else if (safi == SAFI_UNICAST && pi && bgp_path_has_l3vpn_labels(pi))
 		return bgp_isvalid_nexthop_for_l3vpn(bnc, pi);
 	else if (safi == SAFI_MPLS_VPN && pi &&
 		 pi->sub_type != BGP_ROUTE_IMPORTED)
@@ -1580,27 +1589,15 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 * In case of unicast routes that were imported from vpn
 		 * and that have labels, they are valid only if there are
 		 * nexthops with labels
-		 *
-		 * If the nexthop is EVPN gateway-IP,
-		 * do not check for a valid label.
 		 */
 
 		bool bnc_is_valid_nexthop = false;
 		bool old_path_valid = false;
 		bool exported_again;
-		struct bgp_route_evpn *bre =
-			bgp_attr_get_evpn_overlay(path->attr);
 
-		if (safi == SAFI_UNICAST &&
-		    path->sub_type == BGP_ROUTE_IMPORTED &&
-		    BGP_PATH_INFO_NUM_LABELS(path) &&
-		    !(bre && bre->type == OVERLAY_INDEX_GATEWAY_IP)) {
-			bnc_is_valid_nexthop =
-				bgp_isvalid_nexthop_for_l3vpn(bnc, path)
-					? true
-					: false;
-		} else if (safi == SAFI_MPLS_VPN &&
-			   path->sub_type != BGP_ROUTE_IMPORTED) {
+		if (safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(path)) {
+			bnc_is_valid_nexthop = bgp_isvalid_nexthop_for_l3vpn(bnc, path);
+		} else if (safi == SAFI_MPLS_VPN && path->sub_type != BGP_ROUTE_IMPORTED) {
 			/* avoid not redistributing mpls vpn routes */
 			bnc_is_valid_nexthop = true;
 		} else {
