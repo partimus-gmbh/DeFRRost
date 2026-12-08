@@ -166,8 +166,14 @@ def hidden_state(r1):
 
 
 def shown_json(replies, line):
-    "The reply to line, a JSON document."
-    return strict_json(vty_recorder.text(replies[line].output))
+    "The reply to line, a JSON document of a show that succeeded."
+    reply = replies[line]
+    assert reply.code == vty_recorder.CMD_SUCCESS, "%r: %s %r" % (
+        line,
+        vty_recorder.code_name(reply.code),
+        reply.output,
+    )
+    return strict_json(vty_recorder.text(reply.output))
 
 
 def test_hidden_default_instance(tgen):
