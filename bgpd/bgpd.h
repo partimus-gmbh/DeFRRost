@@ -965,6 +965,8 @@ struct bgp {
 
 	/* BGP redistribute configuration. */
 	struct list *redist[AFI_MAX][ZEBRA_ROUTE_MAX];
+	/* paths of it may be BGP_PATH_REDIST_UNCONFIRMED */
+	bool redist_unconfirmed[AFI_MAX];
 
 	/* Allocate MPLS labels */
 	uint8_t allocate_mpls_labels[AFI_MAX][SAFI_MAX];
