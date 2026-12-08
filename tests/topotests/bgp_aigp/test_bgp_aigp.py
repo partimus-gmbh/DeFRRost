@@ -53,7 +53,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import retry
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import datastore, edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd]
 
@@ -374,12 +374,24 @@ def test_bgp_aigp_running_config():
     assert " bgp bestpath aigp\n" in output, "r1, bgp bestpath aigp not displayed"
 
     output = r7.vtysh_cmd("show running-config")
-    for line in (
-        " neighbor 192.168.7.101 aigp\n",
-        " set aigp-metric igp-metric\n",
-        " set aigp-metric 72\n",
-    ):
-        assert line in output, "r7, {} not displayed".format(line.strip())
+    assert (
+        " neighbor 192.168.7.101 aigp\n" in output
+    ), "r7, neighbor 192.168.7.101 aigp not displayed"
+
+    running = datastore(r7, "running", "/frr-route-map:lib")
+    metrics = {
+        (rmap["name"], entry["sequence"]): action["rmap-set-action"].get(
+            "frr-bgp-route-map:aigp-metric"
+        )
+        for rmap in running["frr-route-map:lib"]["route-map"]
+        for entry in rmap.get("entry", [])
+        for action in entry.get("set-action", [])
+        if action["action"] == "frr-bgp-route-map:aigp-metric"
+    }
+    for key, value in ((("rmap", 10), "igp-metric"), (("rmap", 20), "72")):
+        assert (
+            metrics.get(key) == value
+        ), "r7, {} set aigp-metric {} not in running: {}".format(key, value, metrics)
     assert (
         " neighbor 192.168.7.102 aigp\n" not in output
     ), "r7, neighbor 192.168.7.102 aigp displayed"
