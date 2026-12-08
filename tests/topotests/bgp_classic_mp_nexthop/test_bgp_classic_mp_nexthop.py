@@ -28,7 +28,9 @@ def setup_module(mod):
         router.cmd(
             "sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0"
         )
-        router.load_frr_config(os.path.join(CWD, name, "frr.conf"))
+        router.load_frr_config(
+            os.path.join(CWD, name, "frr.conf"), extra_daemons=[("bgpd", "--model")]
+        )
     tgen.start_router()
 
 

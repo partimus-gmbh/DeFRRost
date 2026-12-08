@@ -54,7 +54,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -128,7 +130,9 @@ def test_bgp_show_aggregate_address():
         }
         return topotest.json_cmp(output, expected)
 
-    _, result = topotest.run_and_expect(_check_aggregate_populated, None, count=30, wait=1)
+    _, result = topotest.run_and_expect(
+        _check_aggregate_populated, None, count=30, wait=1
+    )
     assert result is None, "Aggregate 172.16.255.0/24 not populated as expected"
 
     # Test show specific aggregate prefix
@@ -144,9 +148,9 @@ def test_bgp_show_aggregate_address():
         }
     }
     result = topotest.json_cmp(output, expected)
-    assert result is None, "show bgp aggregate-address prefix output mismatch: {}".format(
-        result
-    )
+    assert (
+        result is None
+    ), "show bgp aggregate-address prefix output mismatch: {}".format(result)
 
     # Test non-existent aggregate returns empty
     output = json.loads(
