@@ -71,7 +71,7 @@ def test_bgp_peer_last_reset():
             router.vtysh_cmd("show bgp neighbor {} json".format(neighbor))
         )
         expected = {
-            neighbor:{
+            neighbor: {
                 "bgpState": "Established",
             }
         }
@@ -82,7 +82,7 @@ def test_bgp_peer_last_reset():
             router.vtysh_cmd("show bgp neighbor {} json".format(neighbor))
         )
         expected = {
-            neighbor:{
+            neighbor: {
                 "lastResetDueTo": "Admin. shutdown",
             }
         }
@@ -93,13 +93,12 @@ def test_bgp_peer_last_reset():
             router.vtysh_cmd("show bgp neighbor {} json".format(neighbor))
         )
         expected = {
-            neighbor:{
+            neighbor: {
                 "lastResetDueTo": "Admin. shutdown",
                 "downLastResetDueTo": "Update source change",
             }
         }
         return topotest.json_cmp(output, expected)
-
 
     step("r1: check BGP session is established")
     test_func = functools.partial(_bgp_check_neighbor, r1, "192.168.12.2")

@@ -78,8 +78,8 @@ def setup_module(mod):
 
     tgen.gears["r1"].run("ip link add blue type vrf table 10")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['r1'].tgen,
-        tgen.gears['r1'].name,
+        tgen.gears["r1"].tgen,
+        tgen.gears["r1"].name,
         "blue",
         True,
     )
@@ -116,7 +116,7 @@ def expect_bgp_route(router, iptype, route, missing=False):
         topotest.router_json_cmp,
         tgen.gears[router],
         "show {} route json".format(iptype),
-        expected_output
+        expected_output,
     )
 
     _, result = topotest.run_and_expect(test_func, None, count=130, wait=1)
@@ -149,11 +149,13 @@ def test_route_change_convergence():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_cmd("""
+    tgen.gears["r1"].vtysh_cmd(
+        """
         configure terminal
         no ip route 10.254.254.2/32 lo table 2000
         ip route 10.254.254.10/32 lo table 2000
-    """)
+    """
+    )
 
     # Check R2
     expect_bgp_route("r2", "ip", "10.254.254.2/32", missing=True)
@@ -170,7 +172,8 @@ def test_configuration_removal_convergence():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_cmd("""
+    tgen.gears["r1"].vtysh_cmd(
+        """
         configure terminal
         router bgp 65001
          address-family ipv4 unicast
@@ -183,7 +186,8 @@ def test_configuration_removal_convergence():
           no redistribute table-direct 2000
          exit-address-family
         exit
-    """)
+    """
+    )
 
     # Check R2
     expect_bgp_route("r2", "ip", "10.254.254.1/32", missing=True)

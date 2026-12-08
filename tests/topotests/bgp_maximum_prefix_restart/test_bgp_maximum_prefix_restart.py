@@ -117,7 +117,8 @@ def test_bgp_maximum_prefix_regular_neighbor():
         output = json.loads(r1.vtysh_cmd("show ip bgp json"))
         routes = output.get("routes", {})
         r2_routes = sum(
-            1 for prefix, data in routes.items() 
+            1
+            for prefix, data in routes.items()
             if any(path.get("peerId") == "192.168.1.2" for path in data)
         )
         return r2_routes >= 3
@@ -209,7 +210,8 @@ def test_bgp_maximum_prefix_peer_group():
         output = json.loads(r1.vtysh_cmd("show ip bgp json"))
         routes = output.get("routes", {})
         r3_routes = sum(
-            1 for prefix, data in routes.items() 
+            1
+            for prefix, data in routes.items()
             if any(path.get("peerId") == "192.168.2.2" for path in data)
         )
         return r3_routes >= 3

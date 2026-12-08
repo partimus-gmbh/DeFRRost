@@ -165,9 +165,7 @@ def test_bgp_unnumbered_subif_sessions():
     step("Verify BGP sessions on R1 subinterfaces reach Established")
 
     def _check_r1():
-        return _bgp_summary_check(
-            tgen.gears["r1"], ["r1-eth0.100", "r1-eth0.200"]
-        )
+        return _bgp_summary_check(tgen.gears["r1"], ["r1-eth0.100", "r1-eth0.200"])
 
     test_func = functools.partial(_check_r1)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
@@ -176,9 +174,7 @@ def test_bgp_unnumbered_subif_sessions():
     step("Verify BGP sessions on R2 subinterfaces reach Established")
 
     def _check_r2():
-        return _bgp_summary_check(
-            tgen.gears["r2"], ["r2-eth0.100", "r2-eth0.200"]
-        )
+        return _bgp_summary_check(tgen.gears["r2"], ["r2-eth0.100", "r2-eth0.200"])
 
     test_func = functools.partial(_check_r2)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
@@ -296,9 +292,7 @@ def test_bgp_unnumbered_subif_link_restore():
     step("Verify both BGP sessions on R1 re-establish")
 
     def _check_r1():
-        return _bgp_summary_check(
-            tgen.gears["r1"], ["r1-eth0.100", "r1-eth0.200"]
-        )
+        return _bgp_summary_check(tgen.gears["r1"], ["r1-eth0.100", "r1-eth0.200"])
 
     test_func = functools.partial(_check_r1)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)

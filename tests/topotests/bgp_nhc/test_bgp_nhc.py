@@ -78,7 +78,9 @@ def test_bgp_r6_peers():
 
     test_func = functools.partial(_bgp_r6_peers_check)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "r6 does not have expected peer states (r7/r8 Established, r1 Idle)"
+    assert (
+        result is None
+    ), "r6 does not have expected peer states (r7/r8 Established, r1 Idle)"
 
     r6.vtysh_cmd(
         """

@@ -87,7 +87,9 @@ def test_bgp_session_blocked_without_ipv6():
         except (KeyError, TypeError):
             return False
 
-    success, _ = topotest.run_and_expect(functools.partial(check), True, count=30, wait=1)
+    success, _ = topotest.run_and_expect(
+        functools.partial(check), True, count=30, wait=1
+    )
     assert success, "BGP session should be blocked without IPv6 addresses"
 
 
@@ -123,9 +125,14 @@ def test_bgp_session_established_with_ipv6():
     def check():
         bgp = run_frr_cmd(r1, "show bgp vrf all summary json", isjson=True)
         try:
-            return bgp["default"]["ipv4Unicast"]["peers"]["10.0.0.2"]["state"] == "Established"
+            return (
+                bgp["default"]["ipv4Unicast"]["peers"]["10.0.0.2"]["state"]
+                == "Established"
+            )
         except (KeyError, TypeError):
             return False
 
-    success, _ = topotest.run_and_expect(functools.partial(check), True, count=60, wait=1)
+    success, _ = topotest.run_and_expect(
+        functools.partial(check), True, count=60, wait=1
+    )
     assert success, "BGP session should establish with IPv6 addresses"
