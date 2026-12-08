@@ -50,7 +50,7 @@ static void check(const char *name, bool ok)
 }
 
 /* the session objects of the test, never freed */
-static struct zserv sessions[16];
+static struct zserv sessions[64];
 static unsigned int nsessions;
 
 /*
