@@ -240,9 +240,10 @@ def ead_evi_at_r2(tgen):
 
 
 def bridge_domain(r1, vni):
-    "bgpd's VNI vni at r1, None where bgpd gave no answer or no VNI."
+    """bgpd's VNI vni at r1, None where bgpd gave no answer or no VNI. bgpd
+    prints the number of one VNI as a string."""
     out = r1.vtysh_json("show bgp l2vpn evpn vni %d json" % vni)
-    return out if out and out.get("vni") == vni else None
+    return out if out and out.get("vni") == str(vni) else None
 
 
 def bridge_domain_rts(r1):
