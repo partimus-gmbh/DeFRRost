@@ -4,8 +4,10 @@
  * address families, in the model: the policy side, see
  * bgp_model_neighbor.h, and the session side (below). Of the leaves that
  * name a route-map, list or filter those of name_rows[] are built, each
- * in the families whose node of the classic CLI has its command: the
- * shared rules refuse the others.
+ * in the families whose node of the classic CLI has its command, and
+ * conditional advertisement (the unit conditional-advertisement/, one
+ * setter pair) in unicast, multicast, labeled unicast and VPN: the shared
+ * rules refuse the others.
  *
  * Each leaf resolves over the layers of its neighbor (bgp_model_inherited():
  * own, group; neighbor-defaults has no such leaf) and is compared with
@@ -154,6 +156,9 @@ static const struct af_flag_row {
 #define ORIGINATE_MAP  "default-originate/route-map"
 #define ALLOW_OWN     "allow-own-as"
 #define ALLOW_OWN_MAP  "allow-own-as-route-map"
+#define COND_AMAP      "conditional-advertisement/advertise-route-map"
+#define COND_SENSE     "conditional-advertisement/condition"
+#define COND_CMAP      "conditional-advertisement/condition-route-map"
 #define SOO_KEY	      "site-of-origin/as2/global-admin"
 #define DAMP_ON	      "dampening/enabled"
 #define DAMP_HALF     "dampening/half-life"
@@ -190,6 +195,9 @@ static const struct af_leaf {
 	{ "site-of-origin/as4/global-admin", IN_ROUTES, BGP_MODEL_SOO },
 	{ "site-of-origin/as4/local-admin", IN_ROUTES, BGP_MODEL_SOO },
 	{ PRIVATE_AS, IN_TABLES, BGP_MODEL_PRIVATE_AS },
+	{ COND_AMAP, IN_TABLES, BGP_MODEL_COND_ADV },
+	{ COND_SENSE, IN_TABLES, BGP_MODEL_COND_ADV },
+	{ COND_CMAP, IN_TABLES, BGP_MODEL_COND_ADV },
 	{ WEIGHT, IN_TABLES, BGP_MODEL_PLAIN },
 	/* unreachability has it too */
 	{ PMAX_OUT, IN_OUT_MAX, BGP_MODEL_PLAIN },
@@ -290,6 +298,13 @@ struct af_want {
 	uint16_t weight_value;
 	/* 0: none */
 	uint32_t pmax_out;
+	/*
+	 * conditional advertisement: the advertise-map (NULL: none), with the
+	 * condition map and sense of its layer; values of the tree
+	 */
+	const char *cond_amap;
+	const char *cond_cmap;
+	bool cond_exist;
 	bool originate;
 	/* the route-map of default-originate, a value of the tree; NULL: none */
 	const char *originate_map;
@@ -569,6 +584,11 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 			zlog_err("BGP model: remove-private-as %s is no value bgpd knows", text);
 		want->weight = af_written(layers, fam, WEIGHT);
 		want->weight_value = af_number(layers, fam, WEIGHT, 0);
+		/* the unit: the layer that writes the advertise-map gives all three */
+		want->cond_amap = af_string(layers, fam, COND_AMAP);
+		want->cond_cmap = af_string(layers, fam, COND_CMAP);
+		text = af_string(layers, fam, COND_SENSE);
+		want->cond_exist = !text || strcmp(text, "non-exist") != 0;
 	}
 	/* unreachability has advertised-prefix-limit too */
 	if (has_leaf(fam, IN_OUT_MAX))
@@ -827,6 +847,23 @@ static bool originate_differs(const struct peer *peer, size_t fam, const struct 
 	if (!want->originate_map || !name)
 		return want->originate_map != name;
 	return strcmp(want->originate_map, name) != 0;
+}
+
+/*
+ * Conditional advertisement: the advertise-map, the condition map and the
+ * sense, set by one call (peer_advertise_map_set()), which starts the
+ * scan of the family again.
+ */
+static bool cond_adv_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	const struct bgp_filter *filter =
+		&peer->filter[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi];
+
+	if (!want->cond_amap || !filter->advmap.aname)
+		return want->cond_amap != filter->advmap.aname;
+	return strcmp(want->cond_amap, filter->advmap.aname) != 0 || !filter->advmap.cname ||
+	       !want->cond_cmap || strcmp(want->cond_cmap, filter->advmap.cname) != 0 ||
+	       filter->advmap.condition != want->cond_exist;
 }
 
 static bool pmax_out_differs(const struct peer *peer, size_t fam, const struct af_want *want)
@@ -1249,6 +1286,9 @@ static void family_release(struct peer *peer, const char *address, size_t fam,
 		if (!want->weight && held(peer, fam, PEER_FLAG_WEIGHT))
 			value_call(address, fam, WEIGHT,
 				   bgp_neighbor_af_weight_unset(peer, afi, safi));
+		if (!want->cond_amap && cond_adv_differs(peer, fam, want))
+			applied(address, fam, COND_AMAP,
+				bgp_neighbor_af_advertise_map_unset(peer, afi, safi, &out), &out);
 	}
 	/* unreachability has advertised-prefix-limit too */
 	if (has_leaf(fam, IN_OUT_MAX) && !want->pmax_out &&
@@ -1317,6 +1357,17 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 		if (want->weight && weight_differs(peer, fam, want))
 			value_call(address, fam, WEIGHT,
 				   bgp_neighbor_af_weight_set(peer, afi, safi, want->weight_value));
+		/* outbound: the update group advertises again, no session action */
+		if (want->cond_amap && cond_adv_differs(peer, fam, want))
+			applied(address, fam, COND_AMAP,
+				bgp_neighbor_af_advertise_map_set(peer, afi, safi, want->cond_amap,
+								  route_map_lookup_by_name(
+									  want->cond_amap),
+								  want->cond_cmap,
+								  route_map_lookup_by_name(
+									  want->cond_cmap),
+								  want->cond_exist, &out),
+				&out);
 	}
 	/* unreachability has advertised-prefix-limit too */
 	if (has_leaf(fam, IN_OUT_MAX) && want->pmax_out && pmax_out_differs(peer, fam, want))
