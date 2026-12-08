@@ -471,6 +471,8 @@ static const struct {
 	  "ipv4-unicast/srv6-sid-export/behavior-dt46" },
 	{ "\"ipv6-unicast\":{\"vpn-leaking\":{\"export-srv6-sid\":\"auto\"}}",
 	  "ipv6-unicast/vpn-leaking/export-srv6-sid" },
+	{ "\"ipv6-unicast\":{\"srv6-sid-export\":{\"sid\":\"auto\"}}",
+	  "ipv6-unicast/srv6-sid-export/sid" },
 	{ "\"ipv4-flowspec\":{\"install-interface\":[\"eth1\"]}",
 	  "ipv4-flowspec/install-interface" },
 	{ "\"ipv6-flowspec\":{\"install-interface\":[\"eth1\"]}",
@@ -549,6 +551,12 @@ static void walk_cases(void)
 	refused("walk: the default value written itself",
 		BGP(AF("\"ipv4-unicast\":{\"srv6-sid-export\":{\"behavior-dt46\":false}}")),
 		BASE_AF "ipv4-unicast/srv6-sid-export/behavior-dt46: " BGP_MODEL_NOT_BUILT);
+	refused("walk: the route-map of the SRv6 SID of the global table",
+		"{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM\"}]},"
+		"\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"
+		"\"autonomous-system\":65001," AF(
+			"\"ipv4-unicast\":{\"srv6-sid-export\":{\"route-map\":\"RM\"}}") "}}]}}",
+		BASE_AF "ipv4-unicast/srv6-sid-export/route-map: " BGP_MODEL_NOT_BUILT);
 	accepted("walk: a network of l3vpn default with backdoor",
 		 BGP(AF("\"ipv4-unicast\":{\"network\":[{" P4 ",\"backdoor\":true}]}")));
 	refused("walk: a leaf of a view",
