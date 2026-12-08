@@ -15,6 +15,12 @@ while zebra is away.
   the routes the zebra before installed; staticd stays and gives the new
   zebra each route again: zebra has all six routes selected and installed,
   those of red and blue as those of the default VRF.
+- Two routes of red through recursive gateways, written before zebra
+  stops: 203.0.113.9/32 through 198.18.0.1, which no route covers, and
+  203.0.113.10/32 through 198.18.1.1, which a kernel route of red covers.
+  After zebra came back the kernel route moves to the other gateway:
+  staticd hears of both changes from the new zebra, red has 203.0.113.9/32
+  and no longer 203.0.113.10/32.
 """
 
 import json
@@ -22,6 +28,7 @@ import json
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons
+from lib.mgmt_edit import config
 from lib.topogen import Topogen
 from lib.topotest import platform_has_vrf
 
@@ -82,6 +89,28 @@ def routes_in_zebra(router):
     return check
 
 
+def recursive_routes(router, present, absent):
+    """A check: red's table has the route present as a selected and
+    installed static route, and has no route absent."""
+
+    def check():
+        output = json.loads(router.vtysh_cmd("show ip route vrf red json"))
+        if present not in output:
+            return "red has no %s: %s" % (present, sorted(output))
+        if not any(
+            entry.get("protocol") == "static"
+            and entry.get("selected")
+            and entry.get("installed")
+            for entry in output[present]
+        ):
+            return "red's %s is no installed static: %s" % (present, output[present])
+        if absent in output:
+            return "red still has %s: %s" % (absent, output[absent])
+        return None
+
+    return check
+
+
 def staticd_connected(router):
     "A check: staticd is a client of zebra."
     output = json.loads(router.vtysh_cmd("show zebra client json"))
@@ -94,6 +123,29 @@ def test_routes_in_place(tgen):
     r1 = tgen.gears["r1"]
 
     _, result = topotest.run_and_expect(routes_in_zebra(r1), None, count=60, wait=1)
+    assert result is None, "before zebra stops: %s" % result
+
+
+def test_recursive_routes_before(tgen):
+    """Two routes of red through recursive gateways: the covered one is
+    installed, the uncovered one is not."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    r1.cmd_raises("ip route add 198.18.1.0/24 via 192.0.2.2 dev r1-eth0 vrf red")
+    config(
+        r1,
+        "configure terminal\n"
+        "ip route 203.0.113.9/32 198.18.0.1 vrf red\n"
+        "ip route 203.0.113.10/32 198.18.1.1 vrf red\n",
+    )
+    _, result = topotest.run_and_expect(
+        recursive_routes(r1, "203.0.113.10/32", "203.0.113.9/32"),
+        None,
+        count=60,
+        wait=1,
+    )
     assert result is None, "before zebra stops: %s" % result
 
 
@@ -115,6 +167,33 @@ def test_zebra_restart(tgen):
 
     _, result = topotest.run_and_expect(routes_in_zebra(r1), None, count=60, wait=1)
     assert result is None, "after zebra came back: %s" % result
+
+    _, result = topotest.run_and_expect(
+        recursive_routes(r1, "203.0.113.10/32", "203.0.113.9/32"),
+        None,
+        count=60,
+        wait=1,
+    )
+    assert result is None, "after zebra came back: %s" % result
+
+
+def test_recursive_routes_after(tgen):
+    """The kernel route of red moves from the one gateway to the other
+    after zebra came back: staticd hears of both changes from the new
+    zebra."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    r1.cmd_raises("ip route add 198.18.0.0/24 via 192.0.2.2 dev r1-eth0 vrf red")
+    r1.cmd_raises("ip route del 198.18.1.0/24 vrf red")
+    _, result = topotest.run_and_expect(
+        recursive_routes(r1, "203.0.113.9/32", "203.0.113.10/32"),
+        None,
+        count=60,
+        wait=1,
+    )
+    assert result is None, "after the gateways changed: %s" % result
 
 
 def test_memory_leak(tgen):
