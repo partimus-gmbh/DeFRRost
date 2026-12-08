@@ -30,7 +30,10 @@ native_edit_ok() and native_edit_refused() send one edit through
 mgmtd's native frontend (lib/fe_client.py), committed at once. An edit of
 the root "/" changes the modules of every engine in one commit: a
 route-map, its lists and the BGP binding that names the map, say, which
-no front end of vtysh puts into one commit.
+no front end of vtysh puts into one commit. native_edit_result() is the
+one exception to the rule above: it is for a library helper that returns
+a refusal to its caller as the classic helpers do (lib/policy_model.py),
+never for a test.
 
 backend_init_held() holds up the configuration mgmtd sends a backend
 that connects, for a test of what a daemon does before it has it.
@@ -353,6 +356,13 @@ def native_edit_ok(node, op, xpath, data=None):
         out,
     )
     return out
+
+
+def native_edit_result(node, op, xpath, data=None):
+    """A native edit of mgmtd's frontend at xpath, committed at once, for
+    a library helper that reports a refusal as its return value: the exit
+    status (0 when mgmtd took it, changed or not) and the output."""
+    return _native_edit(node, op, xpath, data)
 
 
 def native_edit_refused(node, op, xpath, data, message, roots, unchanged=None):

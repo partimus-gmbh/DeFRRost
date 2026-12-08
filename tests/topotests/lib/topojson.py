@@ -306,13 +306,15 @@ def linux_intf_config_from_json(tgen, topo=None):
                 )
 
 
-def build_config_from_json(tgen, topo=None, save_bkup=True):
+def build_config_from_json(tgen, topo=None, save_bkup=True, model=False):
     """
     Reads initial configuraiton from JSON for each router, builds
     configuration and loads its to router.
 
     * `tgen`: Topogen object
     * `topo`: json file data, or use tgen.json_topo if None
+    * `model`: route-maps, prefix-lists and community lists as model data,
+      see create_route_maps()
     """
 
     func_dict = OrderedDict(
@@ -338,7 +340,10 @@ def build_config_from_json(tgen, topo=None, save_bkup=True):
     for func_type in func_dict.keys():
         logger.info("Checking for {} configuration in input data".format(func_type))
 
-        func_dict.get(func_type)(tgen, data, build=True)
+        if func_type in ("prefix_lists", "bgp_community_list", "route_maps"):
+            func_dict.get(func_type)(tgen, data, build=True, model=model)
+        else:
+            func_dict.get(func_type)(tgen, data, build=True)
 
     routers = sorted(topo["routers"].keys())
     result = load_config_to_routers(tgen, routers, save_bkup)
