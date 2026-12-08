@@ -1621,8 +1621,12 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
  *   change while the instance is there. Giving it another one means
  *   ending it with all it holds, and that is asked for by removing it, in
  *   a commit of its own.
- * - The default instance ends only where the classic command would end
- *   it (the check of `no router bgp`): not while a tenant imports from it.
+ * - The end of the default instance is refused for nothing the apply
+ *   ends before it: without the BGP of l3vpn default EVPN is off, and
+ *   every IP-VRF, the default VRF's among them, is unpublished
+ *   (bgp_model_evpn_release()) before the instance ends; the leaks of
+ *   every tenant are written before as well. A tenant that would still
+ *   need it (its AS, an import from it) is refused by the rules.
  * - A bgpd started without the RIB is not told to install routes in it.
  * - The views as bgp_model_views_validate() says, independent of the
  *   default instance.
@@ -1644,9 +1648,6 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 	const struct lyd_node *top = bgp_model_top(candidate->dnode);
 	const struct lyd_node *was_top = bgp_model_top(running_config->dnode);
 	const struct lyd_node *all = all_instances(candidate->dnode);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	enum bgp_cfg_result ret;
-	struct bgp *bgp;
 	int nb_ret;
 
 	if (!model_mode)
@@ -1654,20 +1655,11 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 	nb_ret = bgp_model_instance_rules(candidate, changes, errmsg, errmsg_len);
 	if (nb_ret != NB_OK)
 		return nb_ret;
-	bgp = bgp_get_default();
 	if (was && is && was != is) {
 		snprintf(errmsg, errmsg_len,
 			 "l3vpn %s: its BGP runs with AS %u: remove it before giving it AS %u",
 			 BGP_MODEL_L3VPN_DEFAULT, was, is);
 		return NB_ERR_VALIDATION;
-	}
-	if (was && !is && bgp) {
-		ret = bgp_global_instance_unset_check(bgp, &out);
-		if (ret != BGP_CFG_OK) {
-			out_line(&out, errmsg, errmsg_len);
-			return NB_ERR_VALIDATION;
-		}
-		bgp_cfg_out_fini(&out);
 	}
 	if (no_fib_start && written_itself(all, "install-routes-in-rib") &&
 	    yang_dnode_get_bool(all, "install-routes-in-rib")) {
