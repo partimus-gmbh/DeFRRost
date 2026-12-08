@@ -336,6 +336,11 @@ static enum bgp_model_af af_of(const char *name)
 #define FAM_UPA (FAM_V4U | FAM_V6U)
 /* prefer-global-next-hop: IPv6 unicast and multicast */
 #define FAM_PREFER_GLOBAL (FAM_V6U | FAM_V6M)
+/*
+ * rib-route-map: classic table-map, of IPv4 unicast and multicast and IPv6
+ * unicast
+ */
+#define FAM_RIB_MAP (FAM_V4U | FAM_V4M | FAM_V6U)
 /* distance-by-source: unicast and multicast */
 #define FAM_DBS (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
 /*
@@ -406,6 +411,7 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("unreachable-prefix-announcement/maximum-routes", FAM_UPA, IN_RUNS),
 	ROW_IN("unreachable-prefix-announcement/drop", FAM_UPA, IN_RUNS),
 	ROW_IN("prefer-global-next-hop", FAM_PREFER_GLOBAL, IN_RUNS),
+	ROW_IN("rib-route-map", FAM_RIB_MAP, IN_RUNS),
 	/*
 	 * the VPN leaking of the default instance and the BGP of a tenant
 	 * (bgpd/bgp_model_vpn.c), with its rules (vpn_leaking_validate() in
@@ -449,8 +455,6 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 /* What bgpd does not build yet. */
 const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	/* not built in any kind of instance */
-	/* af-best-path */
-	ROW("rib-route-map", FAM_UNI | FAM_VPN),
 	/* af-distance-by-source; the access-list names a policy object, not built */
 	ROW("distance-by-source/access-list", FAM_DBS),
 	/*
@@ -475,6 +479,8 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 
 /* What bgpd has not in a family, or not in a kind of instance. */
 const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
+	/* classic has no table-map there */
+	ROW("rib-route-map", (FAM_UNI | FAM_VPN) & ~FAM_RIB_MAP),
 	/* IPv4 only; labeled unicast reads the one of unicast (FAM_BACKDOOR) */
 	ROW("network/backdoor", FAM_V6U | FAM_V6M | FAM_V4LU | FAM_V6LU),
 	/* classic has no aggregate in IPv6 multicast */
