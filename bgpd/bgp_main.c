@@ -600,6 +600,13 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 			frr_help_exit(1);
 		}
 	}
+	/*
+	 * Classic: the route-maps and access- and prefix-lists come from
+	 * mgmtd, bgpd's text binds them by name. A model bgpd takes them
+	 * through its own client (bgp_model_init()).
+	 */
+	if (!bgp_model_mode())
+		bgpd_di.flags |= FRR_POLICY_BACKEND;
 	if (skip_runas)
 		memset(&bgpd_privs, 0, sizeof(bgpd_privs));
 
