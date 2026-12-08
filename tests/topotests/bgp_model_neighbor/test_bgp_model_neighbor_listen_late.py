@@ -17,6 +17,9 @@ the session comes up only through a listener of 198.51.100.1.
 - 198.51.100.1 added to r1-eth0: r1 listens on it, r2 comes up.
 - Restored: the view, the address and r2's instance are removed, and the
   listener of the default VRF closes with the view's last neighbor.
+- A file load (vtysh -f) whose YANG section gives the view its first
+  neighbor while 198.51.100.1 is absent: bgpd stays up. The section is
+  applied right after the text part, while bgpd's timer of the file runs.
 """
 
 import json
@@ -30,8 +33,10 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.topogen import Topogen
+from lib.topotest import write_daemon_file
 from neighbor_lib import (
     R1,
+    TOP,
     backend,
     classic,
     commit,
@@ -166,4 +171,26 @@ def test_restored(tgen):
     remove_view(r1, name=VIEW)
     r1.cmd_raises("ip addr del %s/24 dev r1-eth0" % LATE)
     classic(r2, "no router bgp 65002\n")
+    wait_for(backend(r1), "bgpd is no backend of mgmtd")
+
+
+def test_a_file_load_leaves_bgpd_up(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    commit(r1, {"view": [view(VIEW, 65001)]})
+    wait_for(view_runs(r1), "the view did not come")
+    wait_for(listens(r1, []), "a view alone has a listener")
+    section = {TOP[1:]: {"view": [view(VIEW, 65001, neighbor=[NEIGHBOR])]}}
+    path = "/etc/frr/late.conf"
+    write_daemon_file(
+        r1, path, "!\nyang-config json\n" + json.dumps(section, indent=2) + "\n"
+    )
+    status, out, err = r1.net.cmd_status("vtysh -f " + path, warn=False)
+    assert status == 0, "vtysh -f %s: %s %s" % (path, out, err)
+    wait_for(listens(r1, [R1]), "r1 did not listen on the address it has")
+    wait_for(view_runs(r1), "bgpd does not answer for the view")
+    assert view_neighbor(r1, R2_LATE, VIEW), "the view has no neighbor %s" % R2_LATE
+    remove_view(r1, name=VIEW)
+    wait_for(listens(r1, []), "the view's removal did not close the listener")
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
