@@ -176,12 +176,24 @@ void zebra_vxlan_vni_carriers(vni_t vni, const struct interface *except,
 	zebra_ns_ifp_walk_all(vni_carriers_ns, &find);
 }
 
+/*
+ * Whether ifp may bind the object of a VNI it alone carries: not while its
+ * link is in another namespace than the EVPN instance's. It is a carrier
+ * all the same (zebra_vxlan_vni_carriers()).
+ */
+static bool vni_device_eligible(const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	return zif && !zif->l2info.vxl.link_other_ns;
+}
+
 struct interface *zebra_vxlan_vni_device(vni_t vni, const struct interface *except)
 {
 	struct zebra_vni_carriers c;
 
 	zebra_vxlan_vni_carriers(vni, except, &c);
-	return c.count == 1 ? c.ifp[0] : NULL;
+	return c.count == 1 && vni_device_eligible(c.ifp[0]) ? c.ifp[0] : NULL;
 }
 
 /*
@@ -641,6 +653,12 @@ static int zebra_vxlan_if_add_vni(struct interface *ifp, struct zebra_vxlan_vni 
 	zebra_vxlan_vni_carriers(vni, gone, &carriers);
 	if (carriers.count > 1) {
 		vni_ambiguous(vni, &carriers);
+		return 0;
+	}
+	if (!vni_device_eligible(ifp)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u of intf %s(%u): link in another namespace, not bound",
+				   vni, ifp->name, ifp->ifindex);
 		return 0;
 	}
 
