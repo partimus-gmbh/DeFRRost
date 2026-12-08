@@ -2190,7 +2190,8 @@ module frr-bgp {
           }
           enum per-next-hop {
             description
-              "One label per next hop of the exported routes.";
+              "One label per next hop of the exported routes. bgpd
+               refuses it, the label per next hop is not built yet.";
           }
         }
         default "per-vrf";
@@ -3867,7 +3868,8 @@ module frr-bgp {
           description
             "VPN routes received on the interface get a local label and
              are re-advertised with it (inter-AS option B, RFC 4364
-             section 10).";
+             section 10). bgpd refuses true, the label swap is not built
+             yet.";
         }
       }
     }

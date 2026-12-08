@@ -610,7 +610,7 @@ static const char *const not_built_instance[] = {
 	"dynamic-neighbors",
 };
 
-/* all-instances/interface is built (interfaces_validate()) */
+/* all-instances/interface is built but its label swap (interfaces_validate()) */
 static const char *const not_built[] = {
 	"all-instances/snmp",
 	"all-instances/mrt-dump",
@@ -2954,6 +2954,7 @@ static int l3vpns_validate(const struct lyd_node *tree, const struct lyd_node *a
  * interface has a name of 1 to IFNAMSIZ - 1 characters (lib finds none by
  * a longer one, if_lookup_by_name_all_vrf()). A name that cannot name an
  * interface would be a commit that changes nothing, so it is refused.
+ * l3vpn-multi-domain-switching true is not built: its label swap is not.
  */
 static int interfaces_validate(const struct lyd_node *all, char *errmsg, size_t errmsg_len)
 {
@@ -2967,12 +2968,19 @@ static int interfaces_validate(const struct lyd_node *all, char *errmsg, size_t 
 		if (!is_named(entry, "interface"))
 			continue;
 		len = strlen(yang_dnode_get_string(entry, "name"));
-		if (len >= 1 && len < IFNAMSIZ)
-			continue;
-		yang_dnode_get_path(entry, xpath, sizeof(xpath));
-		snprintfrr(errmsg, errmsg_len, "%s: an interface name has 1 to %d characters",
-			   xpath, IFNAMSIZ - 1);
-		return NB_ERR_VALIDATION;
+		if (len < 1 || len >= IFNAMSIZ) {
+			yang_dnode_get_path(entry, xpath, sizeof(xpath));
+			snprintfrr(errmsg, errmsg_len,
+				   "%s: an interface name has 1 to %d characters", xpath,
+				   IFNAMSIZ - 1);
+			return NB_ERR_VALIDATION;
+		}
+		/* the label swap of an interface is not built, false is taken */
+		if (yang_dnode_exists(entry, "l3vpn-multi-domain-switching") &&
+		    yang_dnode_get_bool(entry, "l3vpn-multi-domain-switching"))
+			return not_built_refused(yang_dnode_get(entry,
+								"l3vpn-multi-domain-switching"),
+						 errmsg, errmsg_len);
 	}
 	return NB_OK;
 }
