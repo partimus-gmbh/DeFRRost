@@ -38,6 +38,7 @@ frr_northbound*
 /bgpd/test_bgp_instance_cfg_rules
 /bgpd/test_bgp_instance_cli
 /bgpd/test_bgp_model_af_rules
+/bgpd/test_bgp_model_bmp_rules
 /bgpd/test_bgp_model_dynamic_apply
 /bgpd/test_bgp_model_dynamic_rules
 /bgpd/test_bgp_model_vpn_rules
