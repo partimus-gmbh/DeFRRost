@@ -5960,13 +5960,26 @@ bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
 	return false;
 }
 
+/*
+ * The wait is kept on the wire family whose routes the replay runs: of
+ * unicast and labeled unicast, the one the peer has (bgp_peer_rx_safi()),
+ * whichever of the two a setting was written in. The end of the walk of
+ * the unicast RIB names it the same way.
+ */
+static safi_t prefix_wait_safi(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return bgp_peer_rx_safi(peer, afi, bgp_rib_safi(safi));
+}
+
 void bgp_maximum_prefix_defer(struct peer *peer, afi_t afi, safi_t safi)
 {
+	safi = prefix_wait_safi(peer, afi, safi);
 	SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED);
 }
 
 void bgp_maximum_prefix_defer_end(struct peer *peer, afi_t afi, safi_t safi)
 {
+	safi = prefix_wait_safi(peer, afi, safi);
 	if (!CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED))
 		return;
 	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED);
