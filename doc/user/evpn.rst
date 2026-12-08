@@ -542,6 +542,38 @@ prefixes will then be exported into EVPN as Type-5 routes as a result of the
     exit-address-family
    exit
 
+.. _evpn-default-vrf:
+
+EVPN in the default VRF
+-----------------------
+
+In frr-services the default VRF is the l3vpn named ``default``. It holds
+bridge domains and an IP-VRF like any tenant: a bridge domain under it is
+bound to the SVI of its bridge in the default VRF, and an ``l3vni`` in its
+entry of a domain gives the default VRF an L3VNI, with symmetric IRB for its
+bridge domains and IP prefix routes from the BGP of ``l3vpn default``. That
+instance is the EVPN instance as well. The automatic RD of the default VRF's
+IP-VRF is ``<router-id>:<l3vni>`` (or ``rd auto-index``), taken from the same
+index space as every other automatic RD.
+
+A bridge domain is linked to the L3VNI of its own l3vpn only, and only through
+its SVI. A bridge domain without an SVI is L2 only: zebra reports its VNI in the
+default VRF whichever l3vpn declares it, and it is linked to no L3VNI, also not
+to the default VRF's.
+
+Two things are left to the operator when the default VRF has an IP-VRF:
+
+* IP prefix routes imported into the default VRF are installed in the same
+  table that carries the underlay. An imported route that covers the address
+  of a remote VTEP, or a more specific one, can take the traffic to that VTEP
+  into the overlay. FRR does not filter such imports: keep the VTEP addresses
+  out of the prefixes other nodes advertise, or filter them with an inbound
+  route-map of the EVPN sessions.
+* Every route of the default VRF's BGP table is exported as an IP prefix route
+  where advertising is enabled, the underlay prefixes the instance holds among
+  them. Filter what is exported with ``export-route-map`` of the family in
+  ``ip-prefix-routes``.
+
 .. _evpn-irb-sets:
 
 IRB addresses and anycast gateways
