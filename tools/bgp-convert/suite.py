@@ -61,11 +61,14 @@ class SuiteResult:
         self.loaded = {}  # program -> lines of loads converted to edits
         # the conversion of the policy alone, when the BGP is not converted
         self.policy_only = None
-        # router -> the policy modules' data of its start, and the routers
-        # whose start policy is not known as (path, reason)
+        # router -> {folder of its files: the policy modules' data of its
+        # start}, and the routers whose start policy is not known as (path,
+        # reason)
         self.policy_starts = {}
         self.policy_start_problems = []
         self.zebra_maps = {}
+        # files with policy that name no router
+        self.unplaced = []
 
     @property
     def has_bgp(self):
@@ -111,9 +114,11 @@ class PolicyResult:
         self.notes = []
         self.policy_starts = {}
         self.policy_start_problems = []
-        # router -> the model data of the BGP a model bgpd starts from
+        # router -> {folder: the model data of the BGP a model bgpd starts
+        # from}
         self.model_starts = {}
         self.zebra_maps = {}
+        self.unplaced = []
 
     @property
     def ok(self):
@@ -181,8 +186,8 @@ def convert_suite(suite_dir):
         model_suite = True in modes.values()
         sres.policy_only = convert_policy(texts, model_suite)
         if model_suite and False in modes.values():
-            for router, doc in sorted(sres.policy_only.policy_starts.items()):
-                if policy.BGP_POLICY in doc:
+            for router, docs in sorted(sres.policy_only.policy_starts.items()):
+                if any(policy.BGP_POLICY in doc for doc in docs.values()):
                     sres.policy_only.refuse(router, 0, "", MIXED_MODES)
         _policy_programs(suite_dir, sres.policy_only, modes, model_suite)
     return sres
@@ -201,14 +206,18 @@ def convert_policy(texts, model_bgp=False):
     _unpaired_policy(pres, unpaired, texts, bgp_lists=model_bgp)
     if model_bgp:
         for rel, text in sorted(texts.items()):
-            parts = rel.split("/")
             _, doc = conffile.split_section(text)
             bgp = {k: v for k, v in (doc or {}).items() if k not in policy.MODULES}
-            if len(parts) != 2 or not bgp:
+            place = _place(rel)
+            if not bgp:
                 continue
-            if parts[0] in pres.model_starts:
-                pres.policy_start_problems.append((rel, MODEL_START % parts[0]))
-            pres.model_starts[parts[0]] = bgp
+            if place is None:
+                pres.unplaced.append(rel)
+                continue
+            folders = pres.model_starts.setdefault(place[0], {})
+            if place[1] in folders:
+                pres.policy_start_problems.append((rel, MODEL_START % place[0]))
+            folders[place[1]] = bgp
     return pres
 
 
@@ -216,9 +225,48 @@ def zebra_maps(texts):
     """Router -> the route-maps its files bind in zebra."""
     out = {}
     for rel, text in texts.items():
-        parts = rel.split("/")
-        if len(parts) == 2:
-            out.setdefault(parts[0], set()).update(policy.read(text, rel).zebra_maps)
+        place = _place(rel)
+        if place is not None:
+            out.setdefault(place[0], set()).update(policy.read(text, rel).zebra_maps)
+    return out
+
+
+def _place(rel):
+    """(router, folder) of a file of a suite: the router is the directory
+    the file is in, the folder the path above it. None for a file at the
+    top of the suite."""
+    parts = rel.split("/")
+    if len(parts) < 2:
+        return None
+    return parts[-2], "/".join(parts[:-2])
+
+
+def program_starts(starts, src):
+    """The start of each router for one test program, of starts (router ->
+    {folder: start}): the start all its folders agree on, else that of the
+    one folder the program names, else None (not known)."""
+    try:
+        strings = [
+            node.value
+            for node in ast.walk(ast.parse(src))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+    except SyntaxError:
+        strings = []
+    named = {
+        folder
+        for docs in starts.values()
+        for folder in docs
+        if folder and any(("/%s/" % folder) in "/%s/" % s.strip("/") for s in strings)
+    }
+    out = {}
+    for router, docs in starts.items():
+        values = list(docs.values())
+        if all(v == values[0] for v in values):
+            out[router] = values[0]
+            continue
+        chosen = [f for f in docs if f in named]
+        out[router] = docs[chosen[0]] if len(chosen) == 1 else None
     return out
 
 
@@ -252,9 +300,12 @@ def _policy_programs(suite_dir, pres, modes, model_suite):
                 {},
                 None,
                 classic_bgp=classic_bgp,
-                policy_starts=pres.policy_starts,
-                model_starts=None if classic_bgp else pres.model_starts,
+                policy_starts=program_starts(pres.policy_starts, src),
+                model_starts=(
+                    None if classic_bgp else program_starts(pres.model_starts, src)
+                ),
                 zebra_maps=pres.zebra_maps,
+                starts_closed=not pres.unplaced,
             )
         except SyntaxError as err:
             if sites.POLICY_TEXT.search(src):
@@ -282,13 +333,16 @@ def _program_result(res, rel, prog):
 def _start_policy(res, section, objects):
     """Record the start policy of the router whose section is section: the
     router is the directory a test program names it by."""
-    parts = section.split("/")
-    if len(parts) != 2:
-        return
+    place = _place(section)
     doc = policy.modules(objects)
-    known = res.policy_starts.setdefault(parts[0], doc)
+    if place is None:
+        if doc:
+            res.unplaced.append(section)
+        return
+    router, folder = place
+    known = res.policy_starts.setdefault(router, {}).setdefault(folder, doc)
     if known != doc:
-        res.policy_start_problems.append((section, POLICY_START % parts[0]))
+        res.policy_start_problems.append((section, POLICY_START % router))
 
 
 def _unpaired_policy(res, unpaired, texts, bgp_lists):
@@ -513,8 +567,9 @@ def _runtime(sres, rel, src, starts, start_problems):
             src,
             starts,
             sres.loadable,
-            policy_starts=sres.policy_starts,
+            policy_starts=program_starts(sres.policy_starts, src),
             zebra_maps=sres.zebra_maps,
+            starts_closed=not sres.unplaced,
         )
     except SyntaxError as err:
         sres.refuse(rel, err.lineno or 0, "", PROGRAM_PARSE)
