@@ -498,6 +498,10 @@ void zebra_mpls_fec_nexthop_resolution_update(struct zebra_vrf *zvrf)
 	struct route_node *rn;
 	struct zebra_fec *fec;
 
+	if (IS_ZEBRA_DEBUG_MPLS)
+		zlog_debug("VRF %s: FEC nexthop resolution %s, reevaluate FECs", zvrf_name(zvrf),
+			   zvrf->zebra_mpls_fec_nexthop_resolution ? "on" : "off");
+
 	for (af = AFI_IP; af < AFI_MAX; af++) {
 		if (zvrf->fec_table[af] == NULL)
 			continue;
