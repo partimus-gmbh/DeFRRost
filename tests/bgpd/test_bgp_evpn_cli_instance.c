@@ -1114,8 +1114,8 @@ static uint64_t watch_ead_evi(void)
 	return (bgp_mh_info->enable_ead_evi_rx ? 1 : 0) | (bgp_mh_info->enable_ead_evi_tx ? 2 : 0);
 }
 
-static void ead_evi_one(const char *instance, const char *line, const char *start,
-			const char *callee, uint64_t at_the_call)
+static void ead_evi_one(const char *instance, const char *line, const char *start, int result,
+			const char *text, const char *callee, uint64_t at_the_call, uint64_t after)
 {
 	const struct due due[] = { { callee, NULL } };
 	int n = callee ? 1 : 0;
@@ -1125,26 +1125,32 @@ static void ead_evi_one(const char *instance, const char *line, const char *star
 	watch = watch_ead_evi;
 	ret = evpn_command(instance, line);
 	watch = NULL;
-	answer_due(ret, CMD_SUCCESS, "");
+	answer_due(ret, result, text);
 	calls_due("after it", due, n);
 	watched_due("the receipt 1 and the sending 2", &at_the_call, n);
+	probe_due("after it", "the receipt 1 and the sending 2", watch_ead_evi(), after);
 	probe_end_case(line, start);
 }
 
 static void ead_evi_case(void)
 {
 	probe_due("the fixture", "receipt and sending on", watch_ead_evi(), 3);
-	ead_evi_one(INST_DEF, "disable-ead-evi-rx", "the default instance",
-		    "bgp_evpn_switch_ead_evi_rx", 2);
-	ead_evi_one(INST_DEF, "disable-ead-evi-rx", "in place", NULL, 0);
-	ead_evi_one(INST_DEF, "no disable-ead-evi-rx", "the default instance",
-		    "bgp_evpn_switch_ead_evi_rx", 3);
-	ead_evi_one(INST_DEF, "no disable-ead-evi-rx", "in place", NULL, 0);
-	/* the process's state, from the node of any instance */
-	ead_evi_one(INST_RED, "disable-ead-evi-tx", "RED", "bgp_evpn_switch_ead_evi_tx", 1);
-	ead_evi_one(INST_RED, "disable-ead-evi-tx", "in place", NULL, 0);
-	ead_evi_one(INST_DEF, "no disable-ead-evi-tx", "the default instance after RED",
-		    "bgp_evpn_switch_ead_evi_tx", 3);
+	ead_evi_one(INST_DEF, "disable-ead-evi-rx", "the default instance", CMD_SUCCESS, "",
+		    "bgp_evpn_switch_ead_evi_rx", 2, 2);
+	ead_evi_one(INST_DEF, "disable-ead-evi-rx", "in place", CMD_SUCCESS, "", NULL, 0, 2);
+	/* the process's settings: only the EVPN instance writes them */
+	ead_evi_one(INST_RED, "no disable-ead-evi-rx", "refused in RED", CMD_WARNING, EVPN_ONLY,
+		    NULL, 0, 2);
+	ead_evi_one(INST_DEF, "no disable-ead-evi-rx", "the default instance", CMD_SUCCESS, "",
+		    "bgp_evpn_switch_ead_evi_rx", 3, 3);
+	ead_evi_one(INST_DEF, "no disable-ead-evi-rx", "in place", CMD_SUCCESS, "", NULL, 0, 3);
+	ead_evi_one(INST_RED, "disable-ead-evi-tx", "refused in RED", CMD_WARNING, EVPN_ONLY, NULL,
+		    0, 3);
+	ead_evi_one(INST_DEF, "disable-ead-evi-tx", "the default instance", CMD_SUCCESS, "",
+		    "bgp_evpn_switch_ead_evi_tx", 1, 1);
+	ead_evi_one(INST_DEF, "disable-ead-evi-tx", "in place", CMD_SUCCESS, "", NULL, 0, 1);
+	ead_evi_one(INST_DEF, "no disable-ead-evi-tx", "the default instance", CMD_SUCCESS, "",
+		    "bgp_evpn_switch_ead_evi_tx", 3, 3);
 	between("disable-ead-evi-rx and -tx");
 }
 

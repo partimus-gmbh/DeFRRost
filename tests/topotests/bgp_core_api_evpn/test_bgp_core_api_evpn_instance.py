@@ -25,8 +25,9 @@ recorded table of the same name under vty_rows_instance/, taken from the code
 before the commands were moved (pytest option --vty-record) and never
 written by a comparing run. Each table ends with the configuration it
 started from, so the tables pass alone and in any order. The multihoming
-settings and the EAD-ES route-targets are the process's: they show in the
-l2vpn evpn node of every instance.
+settings and the EAD-ES route-targets are the process's: only the EVPN
+instance of the process sets them, another instance's command is refused,
+and they show in the l2vpn evpn node of the EVPN instance only.
 
 Seen in the tables: a
 removal that names another value than the one in place (`no flooding
@@ -155,15 +156,18 @@ MULTIHOMING = [
     (DEF, "use-es-l3nhg"),
     (DEF, "no use-es-l3nhg"),
     (RED, "use-es-l3nhg"),
+    (DEF, "use-es-l3nhg"),
     (DEF, "disable-ead-evi-rx"),
     (DEF, "disable-ead-evi-rx"),
     (RED, "no disable-ead-evi-rx"),
+    (DEF, "no disable-ead-evi-rx"),
     (RED, "disable-ead-evi-tx"),
+    (DEF, "disable-ead-evi-tx"),
     (DEF, "no disable-ead-evi-tx"),
     (DEF, "ead-es-frag evi-limit 10"),
     (RED, "ead-es-frag evi-limit 20"),
     (DEF, "no ead-es-frag evi-limit 99"),
-    (DEF, "no ead-es-frag evi-limit 20"),
+    (DEF, "no ead-es-frag evi-limit 10"),
 ]
 
 RESOLVE = [
