@@ -32,6 +32,11 @@ UNPAIRED_POLICY = (
 SECTION_POLICY = "the section of the file holds route-maps or lists already"
 POLICY_START = "router %s has policy in two files: its start policy is not known"
 PROGRAM_PARSE = "the test program does not parse"
+MIXED_MODES = (
+    "programs of the suite start bgpd classic and in model mode: the lists "
+    "of BGP cannot be read by both"
+)
+MODEL_START = "router %s has BGP in the sections of two files: its start is not known"
 
 # A daemon's own file, and the daemons whose name in a file name makes it
 # a per-daemon file of another name.
@@ -105,6 +110,8 @@ class PolicyResult:
         self.notes = []
         self.policy_starts = {}
         self.policy_start_problems = []
+        # router -> the model data of the BGP a model bgpd starts from
+        self.model_starts = {}
 
     @property
     def ok(self):
@@ -165,33 +172,75 @@ def convert_suite(suite_dir):
     texts = read_texts(suite_dir)
     sres = _convert_model(suite_dir, texts)
     if not sres.ok:
-        sres.policy_only = convert_policy(texts)
-        _policy_programs(suite_dir, sres.policy_only)
+        modes = {}
+        for path in test_programs(suite_dir):
+            with open(path, errors="replace") as f:
+                modes[path] = starts_model(f.read())
+        model_suite = True in modes.values()
+        sres.policy_only = convert_policy(texts, model_suite)
+        if model_suite and False in modes.values():
+            for router, doc in sorted(sres.policy_only.policy_starts.items()):
+                if policy.BGP_POLICY in doc:
+                    sres.policy_only.refuse(router, 0, "", MIXED_MODES)
+        _policy_programs(suite_dir, sres.policy_only, modes, model_suite)
     return sres
 
 
-def convert_policy(texts):
+def convert_policy(texts, model_bgp=False):
     """The policy of every router moved into its section, every other line
-    left: BGP, the lists of BGP and every binding stay for a classic bgpd."""
+    left. For a classic bgpd, BGP, the lists of BGP and every binding stay
+    as text. A suite whose bgpd runs in model mode already has its BGP in
+    the sections: the lists of BGP move there too."""
     pres = PolicyResult()
     found, unpaired = routers(texts)
     for section, files in found:
-        _policy_router(pres, section, files, texts, bgp_lists=False)
-    _unpaired_policy(pres, unpaired, texts, bgp_lists=False)
+        _policy_router(pres, section, files, texts, bgp_lists=model_bgp)
+    _unpaired_policy(pres, unpaired, texts, bgp_lists=model_bgp)
+    if model_bgp:
+        for rel, text in sorted(texts.items()):
+            parts = rel.split("/")
+            _, doc = conffile.split_section(text)
+            bgp = {k: v for k, v in (doc or {}).items() if k not in policy.MODULES}
+            if len(parts) != 2 or not bgp:
+                continue
+            if parts[0] in pres.model_starts:
+                pres.policy_start_problems.append((rel, MODEL_START % parts[0]))
+            pres.model_starts[parts[0]] = bgp
     return pres
 
 
-def _policy_programs(suite_dir, pres):
+def starts_model(src):
+    """Whether a test program starts bgpd in model mode: True when a start
+    call of it gives --model, False when it starts daemons without it,
+    None when it starts none itself."""
+    found = None
+    for m in re.finditer(r"\.(load_frr_config|load_config|loadConf)\(", src):
+        call = src[m.end() - 1 : _call_end(src, m.end() - 1)]
+        if "--model" in call:
+            return True
+        found = False
+    return found
+
+
+def _policy_programs(suite_dir, pres, modes, model_suite):
     """The run-time policy of the test programs of a policy-only suite as
-    edits, bgpd left classic: the new programs, their sites and refusals
-    to pres."""
+    edits: the new programs, their sites and refusals to pres. A program
+    that starts no daemon itself runs bgpd as the suite's other programs
+    do."""
     for path in test_programs(suite_dir):
         rel = os.path.relpath(path, suite_dir)
         with open(path, errors="replace") as f:
             src = f.read()
+        mode = modes.get(path)
+        classic_bgp = not (mode or (mode is None and model_suite))
         try:
             prog = runtime.convert_program(
-                src, {}, None, classic_bgp=True, policy_starts=pres.policy_starts
+                src,
+                {},
+                None,
+                classic_bgp=classic_bgp,
+                policy_starts=pres.policy_starts,
+                model_starts=None if classic_bgp else pres.model_starts,
             )
         except SyntaxError as err:
             if sites.POLICY_TEXT.search(src):

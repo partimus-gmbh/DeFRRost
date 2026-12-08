@@ -39,6 +39,7 @@ import re
 
 import classic
 import flow
+import model
 import policy
 import policyedit
 import sites
@@ -66,6 +67,10 @@ REASON_POLICY_TEXT = "run-time policy configuration"
 REASON_RESTART = (
     "a daemon restart after a run-time change (classic bgpd reads its file "
     "again, mgmtd keeps the change)"
+)
+REASON_MODEL_START = (
+    "run-time BGP text for a model bgpd that starts from the model data of "
+    "its section"
 )
 REASON_RESTART_POLICY = (
     "a daemon restart after a run-time policy change (the daemon reads its "
@@ -97,7 +102,12 @@ def has_bgp(lines):
 
 
 def convert_program(
-    src, start_texts, files=None, classic_bgp=False, policy_starts=None
+    src,
+    start_texts,
+    files=None,
+    classic_bgp=False,
+    policy_starts=None,
+    model_starts=None,
 ):
     """Convert the run-time sites of a test program. start_texts: router
     name -> classic start text of that router's BGP. files: the files of
@@ -105,12 +115,14 @@ def convert_program(
     load at run time turns into edits. classic_bgp: the routers keep a
     classic bgpd, only their policy lines become edits. policy_starts:
     router name -> the policy modules' data of its start
-    (policy.modules()), read from start_texts when not given. A
+    (policy.modules()), read from start_texts when not given.
+    model_starts: router name -> the model data of the BGP a model bgpd
+    starts from, for routers whose start is not classic text. A
     ProgramResult whose src is the new program (unchanged when there is
     nothing to do), or with refusals."""
     pres = ProgramResult()
     pres.src = src
-    conv = _Routers(start_texts, classic_bgp, policy_starts)
+    conv = _Routers(start_texts, classic_bgp, policy_starts, model_starts)
     found, loose, prog = sites.analyse(src, files, conv.kinds)
     for lineno, detail, reason in loose:
         what = REASON_POLICY_TEXT if reason.startswith("policy") else REASON_TEXT
@@ -191,8 +203,9 @@ class _Routers:
     """The states of the routers of a program, BGP and policy, moved on
     by the runs of its sites."""
 
-    def __init__(self, start_texts, classic_bgp, policy_starts):
+    def __init__(self, start_texts, classic_bgp, policy_starts, model_starts):
         self.start_texts = start_texts
+        self.model_starts = model_starts or {}
         self.classic = classic_bgp
         self.policy_starts = policy_starts
         self.kinds = ("policy",) if classic_bgp else sites.KINDS
@@ -246,16 +259,21 @@ class _Routers:
         that is not there, as the start conversion does: refused with the
         first such name. A classic bgpd binds by name late."""
         state = self.states.get(router)
-        if state is None:
-            text = self.start_texts.get(router, "")
+        if state is None and router in self.model_starts:
+            refs = model.bindings(self.model_starts[router])
         else:
-            text = snippet.render(state.events, state.headers)
-        refs = classic.read(text).refs
+            if state is None:
+                text = self.start_texts.get(router, "")
+            else:
+                text = snippet.render(state.events, state.headers)
+            refs = classic.read(text).refs
         objects = policy.objects_of_modules(self._policy(router).document())
         for _, line, reason in policy.undefined(objects, refs):
             raise snippet.Refused(line, reason)
 
     def _bgp(self, router):
+        if router in self.model_starts:
+            raise snippet.Refused("router %s" % router, REASON_MODEL_START)
         if router not in self.states:
             try:
                 self.states[router] = snippet.State(self.start_texts.get(router, ""))
