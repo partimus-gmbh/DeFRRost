@@ -611,6 +611,40 @@ def test_svi_of_a_bridge_domain_goes_and_returns(tgen):
     default_vrf_whole(tgen)
 
 
+def bd300_published(r1, reason):
+    """A check: r1's bgpd shows RED's bd300 with the model reason reason,
+    live where it has none."""
+
+    def check():
+        want = {"modelReason": reason}
+        if reason == "none":
+            want["inKernel"] = "True"
+        return topotest.json_cmp(show(r1, "show bgp l2vpn evpn vni 300 json"), want)
+
+    return check
+
+
+def test_tenant_bridge_domain_with_its_svi_in_the_default_vrf(tgen):
+    """RED's bd300 gets the VLAN device vlan300 as its SVI, which is in the
+    default VRF: bgpd keeps bd300 unpublished for the wrong VRF, and
+    neither zebra nor bgpd links it to the default L3VNI, the L3VNI of
+    another l3vpn; also not where the default L3VNI comes after the SVI.
+    The SVI gone: bd300 is published again."""
+    r1 = tgen.gears["r1"]
+    add_vlan_svi(r1, 300)
+    expect(bd300_published(r1, "wrong VRF"), "bd300 with its SVI in the default VRF")
+    expect(l2vnis_of_l3vni(r1, [100, 200]), "bd300 linked to the default L3VNI")
+    put(r1, services(ipvrf=False))
+    expect(l3vni_at_r1(r1, present=False), "the L3VNI stays at r1")
+    put(r1, services())
+    expect(l3vni_at_r1(r1), "the default L3VNI back")
+    expect(l2vnis_of_l3vni(r1, [100, 200]), "bd300 linked to the L3VNI that came")
+    r1.cmd_raises("ip link del vlan300")
+    r1.cmd_raises("bridge vlan del vid 300 dev br300 self")
+    expect(bd300_published(r1, "none"), "bd300 without the SVI")
+    default_vrf_whole(tgen)
+
+
 def test_l3vni_of_default_removed_and_added(tgen):
     """The IP-VRF of l3vpn default removed: zebra and bgpd drop the L3VNI,
     r2 loses r1's RT-5 and h1's host route, h1 goes out without the L3
