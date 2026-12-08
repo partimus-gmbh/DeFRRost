@@ -34,7 +34,6 @@
 
 #include "base64.h"
 #include "command.h"
-#include "lib_errors.h"
 #include "model_driven.h"
 #include "northbound.h"
 #include "vty.h"
@@ -52,12 +51,7 @@ static int yang_section_write(struct vty *vty)
 	char *json = NULL;
 	size_t len;
 
-	if (yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD, &root)) {
-		flog_err(EC_LIB_LIBYANG, "%s cannot be written, it cannot be copied: %s", SECTION,
-			 ly_errmsg(ly_native_ctx));
-		vty_out(vty, "%% %s cannot be written, it cannot be copied\n", SECTION);
-		return 0;
-	}
+	root = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
 	/*
 	 * Printing a valid tree to memory fails only when memory does: a
 	 * configuration written without its section would lose the
@@ -149,16 +143,12 @@ DEFUN_HIDDEN(yang_section_data, yang_section_data_cmd,
 	return CMD_SUCCESS;
 }
 
-/* dst with a copy of src merged into it, -1 when it is not copied or does not merge */
+/* dst with a copy of src merged into it, -1 when it does not merge */
 static int merge_copy(struct lyd_node **dst, const struct lyd_node *src)
 {
-	struct lyd_node *dup = NULL;
-
 	if (!src)
 		return 0;
-	if (lyd_dup_siblings(src, NULL, LYD_DUP_RECURSIVE, &dup))
-		return -1;
-	return yang_config_merge(dst, dup, LYD_MERGE_DESTRUCT) ? -1 : 0;
+	return yang_config_merge(dst, yang_dnode_dup(src), LYD_MERGE_DESTRUCT) ? -1 : 0;
 }
 
 DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
@@ -204,11 +194,8 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	target = NULL;
 	if (!ret && replace) {
 		target = tree;
-	} else if (!ret && yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD, &target)) {
-		vty_out(vty, "%% The configuration cannot be copied to merge %s into it\n",
-			SECTION);
-		ret = -1;
 	} else if (!ret) {
+		target = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
 		if (merge_copy(&target, tree)) {
 			vty_out(vty, "%% %s does not merge into the configuration\n", SECTION);
 			ret = -1;

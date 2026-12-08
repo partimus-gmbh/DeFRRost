@@ -166,14 +166,6 @@ static void render_children(struct vty *vty, const struct lyd_node *first, enum 
 	}
 }
 
-/* The model-driven configuration cannot be copied to be shown. */
-static void mdcli_copy_failed(struct vty *vty)
-{
-	vty_out(vty, "%% The configuration cannot be copied to show it: %s\n",
-		ly_errmsg(ly_native_ctx));
-	ly_err_clean(ly_native_ctx, NULL);
-}
-
 /* The tree as JSON or XML: the node at xpath with its parents, or all top
  * nodes the region shows.
  */
@@ -185,15 +177,18 @@ static void render_data(struct vty *vty, const struct lyd_node *tree, const stru
 	struct lyd_node *dup = NULL, *top = NULL, *node = NULL;
 	struct ly_set *set = NULL;
 	char *out = NULL;
+	LY_ERR err;
 
 	if (pos->xpath[0]) {
 		/* every instance the place selects, a leaf-list's all of them */
 		if (tree && !lyd_find_xpath(tree, pos->xpath, &set)) {
 			for (uint32_t k = 0; k < set->count; k++) {
 				node = set->dnodes[k];
-				if (lyd_dup_single(node, NULL,
-						   LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS, &dup))
-					continue;
+				/* as yang_dnode_dup(): a copy fails only when memory does */
+				err = lyd_dup_single(node, NULL,
+						     LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS,
+						     &dup);
+				assert(!err);
 				while (lyd_parent(dup))
 					dup = lyd_parent(dup);
 				yang_config_merge(&top, dup, LYD_MERGE_DESTRUCT);
@@ -203,10 +198,7 @@ static void render_data(struct vty *vty, const struct lyd_node *tree, const stru
 		if (top)
 			lyd_print_mem(&out, top, format, options);
 	} else if (pos->region == MDCLI_CONFIGURE) {
-		if (yang_dnode_dup_engine(tree, CLI_ENGINE_MD, &top)) {
-			mdcli_copy_failed(vty);
-			return;
-		}
+		top = yang_dnode_dup_engine(tree, CLI_ENGINE_MD);
 		if (top)
 			lyd_print_mem(&out, top, format, options | LYD_PRINT_SIBLINGS);
 	} else if (tree) {
@@ -253,10 +245,7 @@ void mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 	}
 
 	if (pos->region == MDCLI_CONFIGURE) {
-		if (yang_dnode_dup_engine(tree, CLI_ENGINE_MD, &top)) {
-			mdcli_copy_failed(vty);
-			return;
-		}
+		top = yang_dnode_dup_engine(tree, CLI_ENGINE_MD);
 		render_children(vty, top, fmt, 0, prefix, detail);
 		lyd_free_all(top);
 	} else if (tree) {
@@ -270,22 +259,19 @@ void mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 
 /*
  * The diff of the candidate against running, NULL when they are equal. A
- * failure, of the copies of the two or of the diff, is not "equal": it
- * returns libyang's error, and its messages stay in the context's error list
- * for the caller to print.
+ * failure is not "equal": it returns libyang's error, and its messages stay
+ * in the context's error list for the caller to print.
  */
 LY_ERR mdcli_candidate_diff(struct lyd_node **diff)
 {
-	struct lyd_node *run = NULL, *cand = NULL;
+	struct lyd_node *run, *cand;
 	LY_ERR err;
 
 	*diff = NULL;
 	ly_err_clean(ly_native_ctx, NULL);
-	err = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD, &run);
-	if (!err)
-		err = yang_dnode_dup_engine(mdcli_candidate()->dnode, CLI_ENGINE_MD, &cand);
-	if (!err)
-		err = lyd_diff_siblings(run, cand, 0, diff);
+	run = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
+	cand = yang_dnode_dup_engine(mdcli_candidate()->dnode, CLI_ENGINE_MD);
+	err = lyd_diff_siblings(run, cand, 0, diff);
 	lyd_free_all(run);
 	lyd_free_all(cand);
 	return err;
