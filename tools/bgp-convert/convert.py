@@ -69,6 +69,10 @@ def validate(text, yang_dirs):
         "frr-bgp-route-map.yang",
         "frr-filter.yang",
         "frr-bgp-policy.yang",
+        "frr-ospf-route-map.yang",
+        "frr-ospf6-route-map.yang",
+        "frr-pim-route-map.yang",
+        "frr-zebra-route-map.yang",
     ):
         for d in yang_dirs:
             if os.path.exists(os.path.join(d, name)):
