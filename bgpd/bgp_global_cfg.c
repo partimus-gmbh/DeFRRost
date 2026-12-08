@@ -1131,9 +1131,6 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 		return BGP_CFG_REFUSED;
 	}
 
-	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-		bgp_need_listening(bgp);
-
 	/*
 	 * The leaks waiting for this instance are
 	 * the caller's: bgp_global_instance_leak() for the classic command,
@@ -1143,6 +1140,10 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 		UNSET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
 		UNSET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 	}
+
+	/* a base instance listens while it is there, also one hidden until now */
+	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		bgp_need_listening(bgp);
 	/* Pending: handle when user tries to change a view to vrf n vv.
 	 */
 	/* for an instance that carries the mark of one that EVPN made,

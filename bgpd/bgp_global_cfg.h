@@ -484,7 +484,8 @@ extern enum bgp_cfg_result bgp_global_ipv6_auto_ra_unset(void);
  * bgp is set, and then bgp_handle_socket() is called for bgp with the VRF
  * that bgp_vrf_lookup_by_instance_type() gives, VRF_UNKNOWN and "create".
  * What that call answers is not looked at. Also called by commands of a
- * peer in the classic CLI.
+ * peer in the classic CLI. For a view the flag is its need of the socket
+ * it shares with the base instance (bgp_handle_socket()).
  */
 extern void bgp_need_listening(struct bgp *bgp);
 
