@@ -667,7 +667,9 @@ extern const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root,
 /*
  * The l3vpn entries with BGP (bgp_model_tenant_bgp()) of a tree, the
  * first with at NULL: l3vpn default first, wherever the tree has it, then
- * the others in the order of the tree. The walk of every pass over the
+ * the others in the order of the tree, which is by name (the l3vpn list is
+ * not ordered-by user: libyang keeps it sorted by its key, whatever order
+ * the entries were written in). The walk of every pass over the
  * instances of the l3vpns: a pass that makes instances makes the default
  * instance before the tenants, which leak with it, and a pass that ends
  * them walks it backwards (bgp_model.c). A walk that checks every service

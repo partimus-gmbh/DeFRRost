@@ -2770,7 +2770,7 @@ const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root, const 
 	return NULL;
 }
 
-/* The l3vpn entries with BGP other than default, in the order of the tree, after at. */
+/* The l3vpn entries with BGP other than default, by name (the order of the tree), after at. */
 static const struct lyd_node *tenant_next_bgp(const struct lyd_node *root,
 					      const struct lyd_node *at)
 {
