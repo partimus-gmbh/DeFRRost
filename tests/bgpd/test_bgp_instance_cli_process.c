@@ -95,6 +95,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
 
 #include "tests/bgpd/test_bgp_instance_cli.h"
@@ -1242,6 +1243,54 @@ static void interface_case(const struct if_command *command, bool set, bool up)
 	probe_end_case(name, set ? "both flags set" : "both flags clear");
 }
 
+/* The index of the interface of the cases while it carries a link-local next hop. */
+#define LL_IFINDEX 4711
+
+/*
+ * The connection to a zebra registers the next hops of the default
+ * instance anew: a link-local next hop of the interface is
+ * no registration with zebra but an event of its interface, which reads
+ * the interface as the interface events do. carrier: the interface is
+ * operative, else it is up without its link (no carrier), and the
+ * next hop is valid only where carrier.
+ */
+static void ll_replay_case(bool carrier)
+{
+	struct bgp *bgp = instance[0];
+	struct bgp_nexthop_cache *bnc;
+	struct event ev;
+	struct prefix p;
+	bool ours;
+
+	assert(str2prefix("fe80::1/128", &p));
+	if_set_index(probe_ifp, LL_IFINDEX);
+	probe_ifp->flags = carrier ? LINK_UP : IFF_UP;
+	assert(CHECK_FLAG(probe_ifp->status, ZEBRA_INTERFACE_LINKDETECTION));
+	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, LL_IFINDEX, false);
+	bnc->bgp = bgp;
+	SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
+
+	probe_call("the next hops registered with a zebra that came back");
+	bgp_nht_registrations_lost(bgp);
+	bgp_nht_register_nexthops(bgp);
+	/* the event of the interface is queued, so it comes before any wait */
+	do {
+		assert(event_fetch(bm->master, &ev));
+		ours = ev.arg == bgp && ev.u.val == LL_IFINDEX;
+		event_call(&ev);
+	} while (!ours);
+	probe_due("after it", "the next hop registered",
+		  CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED), BGP_NEXTHOP_REGISTERED);
+	probe_due("after it", "the next hop valid", CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID),
+		  carrier ? BGP_NEXTHOP_VALID : 0);
+
+	bnc_free(bnc);
+	probe_ifp->flags = 0;
+	if_set_index(probe_ifp, IFINDEX_INTERNAL);
+	probe_end_case("a link-local next hop at a connection to zebra",
+		       carrier ? "the interface operative" : "the interface up without carrier");
+}
+
 /*
  * The same on an interface without BGP data: refused with a text, no
  * call, and the interface still has no BGP data.
@@ -1422,6 +1471,8 @@ void instance_cli_cases_process(struct bgp *bgp, struct bgp *red)
 		for (up = 0; up < 2; up++)
 			interface_no_data_case(&if_commands[i], up);
 	}
+	for (up = 0; up < 2; up++)
+		ll_replay_case(up);
 	if_delete(&probe_ifp);
 
 	for (n = 0; n < INSTANCES; n++)

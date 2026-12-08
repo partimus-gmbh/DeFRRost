@@ -116,6 +116,12 @@ for command in INTERFACE:
             "%s, the interface is %s, no BGP data" % (command, link)
         )
 
+# A link-local next hop registered anew with a zebra that came back.
+for link in ["the interface up without carrier", "the interface operative"]:
+    TestBgpInstanceCliProcess.okfail(
+        "a link-local next hop at a connection to zebra, %s" % link
+    )
+
 # The shutdown message of an instance: its bytes, and in how many words.
 MESSAGES = [
     "255 bytes in one word",
