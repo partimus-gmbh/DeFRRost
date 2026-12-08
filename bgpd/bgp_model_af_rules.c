@@ -372,6 +372,10 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("redistribute-table/metric", FAM_REDIST_V4, IN_REDIST),
 	ROW_IN("redistribute-table-direct", FAM_REDIST, IN_REDIST),
 	ROW_IN("redistribute-table-direct/metric", FAM_REDIST, IN_REDIST),
+	ROW_IN("redistribute/route-map", FAM_REDIST, IN_REDIST),
+	ROW_IN("redistribute-ospf-instance/route-map", FAM_REDIST_V4, IN_REDIST),
+	ROW_IN("redistribute-table/route-map", FAM_REDIST_V4, IN_REDIST),
+	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, IN_REDIST),
 	ROW_IN("distance-by-source", FAM_DBS, IN_RUNS),
 	ROW_IN("distance-by-source/distance", FAM_DBS, IN_RUNS),
 	/* the VPN families are of the default instance alone */
@@ -446,11 +450,6 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW("aggregate/route-map", FAM_AGGR),
 	/* af-best-path */
 	ROW("rib-route-map", FAM_UNI | FAM_VPN),
-	/* af-redistribute, not in a view; the route-maps name policy objects, not built */
-	ROW_IN("redistribute/route-map", FAM_REDIST, IN_NOT_VIEW),
-	ROW_IN("redistribute-ospf-instance/route-map", FAM_REDIST_V4, IN_NOT_VIEW),
-	ROW_IN("redistribute-table/route-map", FAM_REDIST_V4, IN_NOT_VIEW),
-	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, IN_NOT_VIEW),
 	/* af-distance-by-source; the access-list names a policy object, not built */
 	ROW("distance-by-source/access-list", FAM_DBS),
 	/*
