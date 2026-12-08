@@ -10,7 +10,9 @@
  * (bgp_model_commit_apply()): it compares the tree as it was and as it is
  * with the instances bgpd runs and calls the setters of the configuration
  * API (bgp_global_cfg.h) where they differ. What bgpd refuses is refused
- * by the validation of the candidate, before anything is applied.
+ * by the validation of the candidate, before anything is applied. The
+ * route-maps and lists of the transaction reach their hooks inside the
+ * same commit, after the tree (bgp_model_transaction_applied()).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -26,6 +28,7 @@
 /* no label */
 #include "mpls.h"
 #include "northbound.h"
+#include "policy_hold.h"
 #include "printfrr.h"
 #include "vrf.h"
 #include "yang.h"
@@ -2138,8 +2141,8 @@ static void bgp_model_bmp_instances_apply(const struct lyd_node *new)
  * leaks are held as well (bgp_leak_hold.h): what the apply publishes is
  * published once, under the final policies, at the release, before the
  * sessions act. Both, and the EVPN routes, by the
- * outer hold of the transaction that bgp_model_commit_apply() takes around
- * this (bgp_commit_hold.h).
+ * outer hold of the transaction that bgp_model_commit_apply() takes before
+ * this and bgp_model_transaction_applied() releases (bgp_commit_hold.h).
  */
 static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct lyd_node *new)
 {
@@ -2177,6 +2180,11 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	bgp_model_bmp_instances_apply(new);
 }
 
+/* the commit of the transaction holds bgpd (bgp_model_commit_apply()) until it is applied */
+static bool commit_open;
+/* when that commit started, for its cost */
+static struct timeval commit_start;
+
 /*
  * One apply per transaction: every object of a
  * commit (/frr-bgp:bgp, each l3vpn entry) has a finish, the lib
@@ -2185,7 +2193,8 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
  * instance before what the tenants leak, the tenants' leaks gone before
  * the default instance ends) is not that one. So the first finish of a transaction applies the
  * whole tree and the others find it applied. by is the object whose
- * finish runs, for the debug log.
+ * finish runs, for the debug log. The hold it takes stays until the
+ * transaction is applied (bgp_model_transaction_applied()).
  */
 static void bgp_model_commit_apply(const struct lyd_node *old, const struct lyd_node *new,
 				   const struct lyd_node *by)
@@ -2193,7 +2202,6 @@ static void bgp_model_commit_apply(const struct lyd_node *old, const struct lyd_
 	static uint64_t done;
 	uint64_t transaction = nb_transaction_open();
 	char xpath[XPATH_MAXLEN];
-	struct timeval start;
 
 	yang_dnode_get_path(by, xpath, sizeof(xpath));
 	if (transaction && transaction == done) {
@@ -2204,18 +2212,41 @@ static void bgp_model_commit_apply(const struct lyd_node *old, const struct lyd_
 	done = transaction;
 	zlog_debug("BGP model: transaction %llu is applied once, by the finish of %s",
 		   (unsigned long long)transaction, xpath);
-	monotime(&start);
+	monotime(&commit_start);
 	/*
 	 * one owner of the transaction: the outer hold
-	 * (sessions, leaks, EVPN) around everything the commit does, its
-	 * release the last act of the apply (bgp_commit_hold.h)
+	 * (sessions, leaks, EVPN) around everything the commit does, the
+	 * policy hooks included, its release the last act of the transaction
+	 * (bgp_commit_hold.h)
 	 */
 	bgp_commit_hold_take();
+	commit_open = true;
 	bgp_model_tree_apply_held(old, new);
+}
+
+/*
+ * The transaction is applied: the route-maps and lists it changed reach
+ * their hooks here, once per name (policy_hold_dispatch()), inside the
+ * hold of the commit, so that a session action they need (an inbound
+ * replay, a reset where the peer can neither resend nor stores) is one
+ * action with the other changes of the commit. A transaction of policy
+ * alone has no finish of bgpd: it takes the hold here. Then the hold is
+ * released, and the replays the commit needs go to zebra.
+ */
+static int bgp_model_transaction_applied(const struct nb_transaction_applied_args *args)
+{
+	bool tree = commit_open;
+
+	if (!tree)
+		bgp_commit_hold_take();
+	commit_open = false;
+	policy_hold_dispatch(args->changes, args->old_tree);
 	bgp_commit_hold_release();
-	/* the replays the apply needs, after the release of its hold */
 	bgp_model_evpn_requests();
-	applied_in(&start, "the commit");
+	/* the cost of a commit of the tree, its policy and release included */
+	if (tree)
+		applied_in(&commit_start, "the commit");
+	return 0;
 }
 
 /*
@@ -2426,6 +2457,7 @@ void bgp_model_init(struct event_loop *master, void (*end)(void))
 	if (!model_mode)
 		return;
 	hook_register(frr_defaults_change, bgp_model_defaults_change);
+	hook_register(nb_transaction_applied, bgp_model_transaction_applied);
 	if (bgp_option_check(BGP_OPT_NO_ZEBRA))
 		no_fib_start = "-Z/--no_zebra";
 	else if (bgp_option_check(BGP_OPT_NO_FIB))

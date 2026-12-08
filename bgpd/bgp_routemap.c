@@ -5000,7 +5000,13 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	    && (strcmp(rmap_name, filter->map[RMAP_IN].name) == 0)) {
 		filter->map[RMAP_IN].map = map;
 
-		if (route_update && peer_established(peer->connection)) {
+		/*
+		 * a model mode: the inbound replay of the peer, inside the hold
+		 * of the commit that changed the map (planned there, once)
+		 */
+		if (route_update && bgp_model_mode())
+			peer_on_policy_change(peer, afi, safi, 0);
+		else if (route_update && peer_established(peer->connection)) {
 			if (CHECK_FLAG(peer->af_flags[afi][safi],
 				       PEER_FLAG_SOFT_RECONFIG)) {
 				if (bgp_debug_update(peer, NULL, NULL, 1))
@@ -5425,19 +5431,36 @@ static void bgp_route_map_mark_update(const char *rmap_name)
 	}
 }
 
+/*
+ * A map changed. In a model mode its hooks run inside the commit that
+ * changed it (bgp_model_transaction_applied()): every user of the map
+ * takes it at once, under the hold of the commit. Classic: the users take
+ * it when the route-map update timer fires.
+ */
+static void bgp_route_map_changed(const char *rmap_name)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	if (!bgp_model_mode()) {
+		if (route_map_mark_updated(rmap_name) == 0)
+			bgp_route_map_mark_update(rmap_name);
+		return;
+	}
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_route_map_process_update(bgp, rmap_name, true);
+	vpn_policy_routemap_event(rmap_name);
+}
+
 static void bgp_route_map_add(const char *rmap_name)
 {
-	if (route_map_mark_updated(rmap_name) == 0)
-		bgp_route_map_mark_update(rmap_name);
-
+	bgp_route_map_changed(rmap_name);
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
 }
 
 static void bgp_route_map_delete(const char *rmap_name)
 {
-	if (route_map_mark_updated(rmap_name) == 0)
-		bgp_route_map_mark_update(rmap_name);
-
+	bgp_route_map_changed(rmap_name);
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_DELETED);
 }
 
@@ -5461,9 +5484,7 @@ bool bgp_route_map_has_extcommunity_rt(const struct route_map *map)
 
 static void bgp_route_map_event(const char *rmap_name)
 {
-	if (route_map_mark_updated(rmap_name) == 0)
-		bgp_route_map_mark_update(rmap_name);
-
+	bgp_route_map_changed(rmap_name);
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
 }
 
