@@ -208,6 +208,9 @@ void eigrp_update_receive(struct eigrp *eigrp, struct ip *iph,
 			  &nbr->src,
 			  ifindex2ifname(nbr->ei->ifp->ifindex, eigrp->vrf_id));
 
+		/* a restart that did not end is replaced */
+		if (nbr->nbr_gr_prefixes)
+			list_delete(&nbr->nbr_gr_prefixes);
 		/* get all prefixes from neighbor from topology table */
 		nbr_prefixes = eigrp_neighbor_prefixes_lookup(eigrp, nbr);
 		graceful_restart = 1;
@@ -220,6 +223,9 @@ void eigrp_update_receive(struct eigrp *eigrp, struct ip *iph,
 			  &nbr->src,
 			  ifindex2ifname(nbr->ei->ifp->ifindex, eigrp->vrf_id));
 
+		/* a restart that did not end is replaced */
+		if (nbr->nbr_gr_prefixes)
+			list_delete(&nbr->nbr_gr_prefixes);
 		/* get all prefixes from neighbor from topology table */
 		nbr_prefixes = eigrp_neighbor_prefixes_lookup(eigrp, nbr);
 		/* save prefixes to neighbor for later use */
@@ -1017,7 +1023,9 @@ void eigrp_update_send_GR(struct eigrp_neighbor *nbr, enum GR_type gr_type,
 		listnode_add(prefixes, pe2);
 	}
 
-	/* save prefixes to neighbor */
+	/* save prefixes to neighbor, replacing those of an earlier restart */
+	if (nbr->nbr_gr_prefixes_send)
+		list_delete(&nbr->nbr_gr_prefixes_send);
 	nbr->nbr_gr_prefixes_send = prefixes;
 	/* indicate, that this is first GR Update packet chunk */
 	nbr->nbr_gr_packet_type = EIGRP_PACKET_PART_FIRST;
