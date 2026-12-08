@@ -19,6 +19,8 @@ mgmtd, bgpd --model) against what zebra sends, seen at the classic VTEP r2:
   remote MAC of r2 left on either device, bgpd withdraws it, r2 loses its
   routes) until one device is left, the second (in another bridge) or
   the first (the second in br100 too), and then up on the one left;
+- the second device made while r1's zebra is away, zebra started
+  gracefully: the flood entry and r2's MAC the kernel kept leave vxlan100;
 - the domain's VXLAN admin-state disable and an RD change in one commit
   while r1's zebra is stopped: bgpd publishes nothing, under neither RD;
   zebra started and both undone: bd100 is back with its silent host.
@@ -516,6 +518,40 @@ def test_first_device_of_the_vni_deleted(tgen):
             add_device(r1, "vxlan100", 100, 4789, "br100")
     expect(device_gone(r1, "vxlan100b"), "zebra keeps vxlan100b")
     expect(up_on(tgen, "vxlan100"), "VNI 100 not up on vxlan100 again")
+
+
+def test_second_device_while_zebra_is_away(tgen):
+    """VNI 100 up on vxlan100: r1's kernel floods to r2 and has R2_MAC.
+    r1's zebra stopped, the kernel keeps both. vxlan100b made in br100b
+    while zebra is away, zebra started gracefully (it takes the kernel's
+    entries as its own): VNI 100 is ambiguous, and the flood entry and
+    R2_MAC leave vxlan100. vxlan100b deleted: VNI 100 is up on vxlan100
+    with both. zebra started once more without the graceful start."""
+    r1 = tgen.gears["r1"]
+    options = r1.net.daemons_options.get("zebra", "")
+    expect(up_on(tgen, "vxlan100"), "VNI 100 not up on vxlan100")
+    try:
+        r1.net.killRouterDaemons(["zebra"])
+        assert hrep_to_r2(r1, "vxlan100"), "the kernel lost the flood entry"
+        assert r2_mac_to_r2(r1, "vxlan100"), "the kernel lost r2's MAC"
+        add_vni(r1, 100, "RED", suffix="b", port=4790)
+        r1.net.daemons_options["zebra"] = (options + " -K 60").strip()
+        error = r1.net.startRouterDaemons(["zebra"])
+        assert error == "", "starting zebra: %s" % error
+        expect(
+            ambiguous(r1, ["vxlan100", "vxlan100b"]),
+            "VNI 100 not ambiguous after the restart",
+        )
+    finally:
+        r1.run("ip link del vxlan100b")
+        r1.run("ip link del br100b")
+    expect(device_gone(r1, "vxlan100b"), "zebra keeps vxlan100b")
+    expect(up_on(tgen, "vxlan100"), "VNI 100 not up on vxlan100 again")
+    r1.net.killRouterDaemons(["zebra"])
+    r1.net.daemons_options["zebra"] = options
+    error = r1.net.startRouterDaemons(["zebra"])
+    assert error == "", "starting zebra: %s" % error
+    expect(up_on(tgen, "vxlan100"), "VNI 100 not up after zebra started")
 
 
 def test_vxlan_disabled_and_rd_changed_while_zebra_is_stopped(tgen):
