@@ -2632,10 +2632,13 @@ static int zl3vni_from_svi_ns(struct interface *tmp_if, void *_in_param)
 	vni_id = zebra_vxlan_if_access_vlan_vni_find(zif, in_param->br_if);
 	if (vni_id) {
 		in_param->zl3vni = zl3vni_lookup(vni_id);
-		/* the L3VNI of its bound device only, another device reaches none */
+		/*
+		 * the L3VNI of its bound device only: a device whose VNI has
+		 * none bound to it reaches nothing, another port may
+		 */
 		if (in_param->zl3vni && in_param->zl3vni->vxlan_if != tmp_if)
 			in_param->zl3vni = NULL;
-		found = 1;
+		found = in_param->zl3vni != NULL;
 	}
 
 done:
