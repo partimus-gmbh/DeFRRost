@@ -77,10 +77,12 @@ extern void bgp_vpn_label_reserve_all(void);
 /* A refused reservation waits for the retry timer. */
 extern bool bgp_vpn_label_retry_armed(void);
 /*
- * The label manager session went: the reservations are gone with it. The
- * retry stops: the next connection of the label manager
- * reserves again (bgp_vpn_label_reserve_all()); a setter meanwhile arms it
- * again, and it asks in vain until then.
+ * The sessions to zebra went: the reservations are gone with them, and
+ * what a family exported with its manual label is withdrawn (another
+ * client may reserve the label before bgpd is back). The retry stops: the
+ * next connection reserves again (bgp_vpn_label_reserve_all()), and a
+ * family that gets its label exports again; a setter meanwhile arms the
+ * retry again, and it asks in vain until then.
  */
 extern void bgp_vpn_label_zebra_lost(void);
 /*
