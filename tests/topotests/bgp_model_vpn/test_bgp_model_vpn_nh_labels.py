@@ -417,6 +417,208 @@ def test_zebra_away_long(tgen):
     wait_for(steady(r1, r2), "RED's labels after zebra came back", count=120)
 
 
+# NETR's next hop without its /32
+NETR_NH_ADDR = "192.0.2.50"
+ETH1_FLAGS = "%s/all-instances/interface[name='r1-eth1']" % BGP
+
+
+def kernel_has_mpls(router):
+    "The kernel of router has MPLS: zebra can install its entries."
+    out = router.run("test -e /proc/sys/net/mpls/platform_labels && echo yes")
+    return out.strip() == "yes"
+
+
+def installed_lsps(r1):
+    """zebra's BGP MPLS entries at r1: in-label to (whether zebra has the
+    entry installed, its BGP next hops), each next hop (gateway,
+    interface, out-label stack, installed). None where zebra did not answer
+    or answered something that is no MPLS table."""
+    out = vtysh_json(r1, "show mpls table json")
+    if not isinstance(out, dict):
+        return None
+    lsps = {}
+    for entry in out.values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("inLabel"), int):
+            return None
+        hops = [
+            (
+                hop.get("nexthop"),
+                hop.get("interface"),
+                tuple(hop.get("outLabelStack", [])),
+                hop.get("installed") is True,
+            )
+            for hop in entry.get("nexthops", [])
+            if hop.get("type", "").lower() == "bgp"
+        ]
+        if hops:
+            lsps[entry["inLabel"]] = (entry.get("installed") is True, hops)
+    return lsps
+
+
+def lsp_wrong(lsps, label, gateway, interface, out=()):
+    """Why zebra's entry of label is not the one installed entry to gateway
+    on interface with the out-label stack out, or None."""
+    if label not in lsps:
+        return "zebra has no BGP entry of %s" % label
+    installed, hops = lsps[label]
+    want = [(gateway, interface, tuple(out), True)]
+    if installed and hops == want:
+        return None
+    return "zebra's entry of %s: installed %s, %s, not %s" % (
+        label,
+        installed,
+        hops,
+        want,
+    )
+
+
+def lsps_to(lsps, gateway):
+    "The labels of zebra's BGP entries with a next hop to gateway."
+    return sorted(
+        label for label, (_, hops) in lsps.items() if any(h[0] == gateway for h in hops)
+    )
+
+
+def held_label(r2, prefix):
+    """r2's label of RED's prefix from one valid path with one label, or
+    (None, the reason there is none)."""
+    out = vtysh_json(r2, "show bgp ipv4 vpn rd %s %s json" % (RED_RD, prefix))
+    if out is None:
+        return None, "r2 did not answer"
+    paths = out.get(RED_RD, {}).get("paths", [])
+    if len(paths) != 1:
+        return None, "r2 has %d paths of %s" % (len(paths), prefix)
+    if paths[0].get("valid") is not True:
+        return None, "r2's path of %s is not valid" % prefix
+    labels = paths[0].get("remoteLabels") or []
+    if len(labels) != 1:
+        return None, "r2: %s has the labels %s" % (prefix, labels)
+    return labels[0], None
+
+
+def red_prefixes_at_r2(r2):
+    """The prefixes r2 holds under RED's RD, None where r2 did not answer
+    with its VPN table (r2 originates VPN routes: it is never empty)."""
+    out = vtysh_json(r2, "show bgp ipv4 vpn json")
+    routes = out.get("routes") if isinstance(out, dict) else None
+    rds = routes.get("routeDistinguishers") if isinstance(routes, dict) else None
+    if not isinstance(rds, dict) or not rds:
+        return None
+    return sorted(rds.get(RED_RD, {}))
+
+
+def forwarded_installed(r1, r2, prefix, gateway, interface="r1-eth1"):
+    """A check: r2 holds one label for prefix from a valid path, and zebra
+    has that label installed to gateway on interface, its label taken off."""
+
+    def check():
+        label, why = held_label(r2, prefix)
+        if why:
+            return why
+        lsps = installed_lsps(r1)
+        if lsps is None:
+            return "zebra did not answer"
+        return lsp_wrong(lsps, label, gateway, interface)
+
+    return check
+
+
+def bgpd_resolution(r1, vrf, address):
+    """bgpd's resolution of its next hop address in vrf: a list of
+    (gateway, interface), None where bgpd has no valid entry of it."""
+    out = vtysh_json(r1, "show bgp vrf %s nexthop %s json" % (vrf, address))
+    entry = out.get("ipv4", {}).get(address) if isinstance(out, dict) else None
+    if not isinstance(entry, dict) or entry.get("valid") is not True:
+        return None
+    return [
+        (hop.get("ip"), hop.get("interfaceName")) for hop in entry.get("nexthops", [])
+    ]
+
+
+def bgpd_interface_flags(r1, name):
+    """The lines of bgpd's flags of the interface name in its state text,
+    None where bgpd did not answer with its configuration."""
+    text = r1.vtysh_cmd("show bgp state-text")
+    if "router bgp " not in text:
+        return None
+    lines, current = [], False
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("interface "):
+            current = line.split()[1] == name
+        elif line in ("exit", "!"):
+            current = False
+        elif current:
+            lines.append(line)
+    return sorted(lines)
+
+
+def mpls_forwarding_on_eth1(r1, value):
+    "mpls-forwarding of r1-eth1: True, False, or None for no entry of r1-eth1."
+    if value is None:
+        edit_ok(r1, "remove", ETH1_FLAGS)
+        return
+    edit_ok(
+        r1,
+        "merge",
+        BGP,
+        {
+            MODULE: {
+                "all-instances": {
+                    "interface": [{"name": "r1-eth1", "mpls-forwarding": value}]
+                }
+            }
+        },
+    )
+
+
+def test_mpls_forwarding_keeps_a_recursive_gateway(tgen):
+    """mpls-forwarding written true, false and removed on r1-eth1, the
+    interface NETR's next hop 192.0.2.50 resolves through recursively (via
+    10.0.3.3): bgpd keeps the resolution zebra gave, NETR keeps its label
+    and zebra forwards it to 10.0.3.3, with no entry to 192.0.2.50 on the
+    link."""
+    r1, r2, _ = routers(tgen)
+    assert kernel_has_mpls(r1), "r1's kernel has no MPLS: zebra installs nothing"
+    wait_for(forwarded_installed(r1, r2, NETR, G1), "NETR's label to 10.0.3.3")
+    label, why = held_label(r2, NETR)
+    assert why is None, why
+
+    def kept():
+        got = bgpd_resolution(r1, "red", NETR_NH_ADDR)
+        if got != [(G1, "r1-eth1")]:
+            return "bgpd resolves %s through %s" % (NETR_NH_ADDR, got)
+        now, why = held_label(r2, NETR)
+        if why:
+            return why
+        if now != label:
+            return "r2 holds %s for NETR, not %s" % (now, label)
+        lsps = installed_lsps(r1)
+        if lsps is None:
+            return "zebra did not answer"
+        wrong = lsp_wrong(lsps, label, G1, "r1-eth1")
+        if wrong:
+            return wrong
+        on_link = lsps_to(lsps, NETR_NH_ADDR)
+        return "zebra forwards %s to %s" % (on_link, NETR_NH_ADDR) if on_link else None
+
+    try:
+        for value in (True, False, None):
+            mpls_forwarding_on_eth1(r1, value)
+            want = ["mpls bgp forwarding"] if value else []
+
+            def flags_written():
+                got = bgpd_interface_flags(r1, "r1-eth1")
+                return None if got == want else "bgpd runs r1-eth1 with %s" % got
+
+            # the flag and the walk of the next hops over r1-eth1 are one
+            # event of bgpd: once the flag shows, the walk has run
+            wait_for(flags_written, "mpls-forwarding %s on r1-eth1" % value)
+            wait_for(kept, "NETR after mpls-forwarding %s on r1-eth1" % value)
+    finally:
+        edit_ok(r1, "remove", ETH1_FLAGS)
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))
