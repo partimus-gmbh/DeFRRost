@@ -23,7 +23,10 @@ mgmtd, bgpd --model) against what zebra sends, seen at the classic VTEP r2:
   gracefully: the flood entry and r2's MAC the kernel kept leave vxlan100;
 - the domain's VXLAN admin-state disable and an RD change in one commit
   while r1's zebra is stopped: bgpd publishes nothing, under neither RD;
-  zebra started and both undone: bd100 is back with its silent host.
+  zebra started and both undone: bd100 is back with its silent host;
+- a neighbor of br100 that moves to another MAC while r1's zebra is
+  stopped: r2 holds the MAC/IP route of the neighbor's IP under the new
+  MAC only once zebra replayed it.
 
 r1 has the tenant RED with br100 (VNI 100) in VRF RED. A host that never
 sends sits behind dummy100 in br100: a static entry of r1's bridge. r2 has
@@ -34,6 +37,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import re
 
 import pytest
 from lib import topotest
@@ -602,6 +606,78 @@ def test_vxlan_disabled_and_rd_changed_while_zebra_is_stopped(tgen):
     )
     expect(rt3_at_r2(tgen, ["10.0.0.1:100"]), "RT-3 of 100 not back")
     expect(silent_at_r2(tgen, ["10.0.0.1:100"]), "the silent host not back")
+
+
+HOST_IP = "10.10.100.50"
+MOVED_MACS = ("00:00:5e:00:53:52", "00:00:5e:00:53:53")
+MACIP = re.compile(r"^\[2\]:\[\d+\]:\[48\]:\[([0-9a-f:]{17})\]:\[32\]:\[([0-9.]+)\]$")
+
+
+def macs_of_ip_at_r2(tgen, ip):
+    """The MACs of r1's MAC/IP routes of ip at r2, sorted, None where r2
+    gave no table."""
+    out = tgen.gears["r2"].vtysh_json("show bgp l2vpn evpn route type macip json")
+    if out is None or "numPrefix" not in out:
+        return None
+    macs = []
+    for rd, entry in out.items():
+        if not isinstance(entry, dict) or not rd.startswith(LO["r1"] + ":"):
+            continue
+        for prefix in entry:
+            found = MACIP.match(prefix)
+            if found and found.group(2) == ip:
+                macs.append(found.group(1))
+    return sorted(macs)
+
+
+def ip_at_r2_with(tgen, ip, macs):
+    "A check: r1's MAC/IP routes of ip at r2 are under exactly the MACs macs."
+
+    def check():
+        got = macs_of_ip_at_r2(tgen, ip)
+        if got is None:
+            return "r2 gave no table"
+        return None if got == sorted(macs) else "%s at r2 with %s" % (ip, got)
+
+    return check
+
+
+def test_neighbor_moved_to_another_mac_while_zebra_is_stopped(tgen):
+    """br100 has an address, HOST_IP a neighbor with the first MAC (both
+    MACs static entries of dummy100): r2 has its MAC/IP route with that
+    MAC. r1's zebra stopped, the neighbor moved to the second MAC, zebra
+    started: r2 has the route of HOST_IP with the second MAC only."""
+    r1 = tgen.gears["r1"]
+    old, new = MOVED_MACS
+    try:
+        r1.cmd_raises("ip addr add 10.10.100.1/24 dev br100")
+        for mac in MOVED_MACS:
+            r1.cmd_raises("bridge fdb add %s dev dummy100 master static" % mac)
+        r1.cmd_raises(
+            "ip neigh replace %s lladdr %s dev br100 nud reachable" % (HOST_IP, old)
+        )
+        expect(ip_at_r2_with(tgen, HOST_IP, [old]), "the neighbor is not at r2")
+
+        r1.net.killRouterDaemons(["zebra"])
+        expect(backends(r1, ["zebra"], present=False), "zebra did not stop")
+        r1.cmd_raises(
+            "ip neigh replace %s lladdr %s dev br100 nud reachable" % (HOST_IP, new)
+        )
+        error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
+        assert error == "", "starting zebra: %s" % error
+        expect(backends(r1, ["zebra"]), "zebra did not come back")
+        expect(lambda: check_session(tgen), "no session after zebra started")
+        expect(
+            ip_at_r2_with(tgen, HOST_IP, [new]),
+            "r2 does not hold the neighbor under its new MAC alone",
+            count=90,
+        )
+    finally:
+        r1.run("ip neigh del %s dev br100" % HOST_IP)
+        for mac in MOVED_MACS:
+            r1.run("bridge fdb del %s dev dummy100 master static" % mac)
+        r1.run("ip addr del 10.10.100.1/24 dev br100")
+    expect(ip_at_r2_with(tgen, HOST_IP, []), "the neighbor stays at r2")
 
 
 def test_memory_leaks(tgen):
