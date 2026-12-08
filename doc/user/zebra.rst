@@ -534,6 +534,14 @@ to find the next route table to use to look for a route match.  As such if
 your VRF table does not have a default blackhole route with a high metric
 VRF route lookup will leave the table specified by the VRF, which is undesirable.
 
+Each VRF needs a table of its own. *Zebra* does not take the table of a Linux
+VRF device that names the main table of the default VRF (254, or the table
+given with :option:`--routing-table`) or the table of another VRF: that VRF
+stays down, its daemons do not see it, and *Zebra* logs a warning and shows
+the reason with :clicmd:`show vrf [json]`. Of two VRF devices on one table, the one that came
+first keeps it. The VRF comes up without a restart once its device is made
+again on a free table or the other VRF goes.
+
 Some commands in relationship to VRF:
 
 .. clicmd:: vrf VRF
@@ -543,6 +551,11 @@ Some commands in relationship to VRF:
    *Zebra* does not create Linux VRF.
    The network administrator can however decide to provision this command in
    configuration file to provide more clarity about the intended configuration.
+
+.. clicmd:: show vrf [json]
+
+   The VRFs *Zebra* knows, with the id and table of those that are up, and for
+   a VRF that stays down because its table is not free, the table and why.
 
 .. clicmd:: show ip route vrf VRF
 
