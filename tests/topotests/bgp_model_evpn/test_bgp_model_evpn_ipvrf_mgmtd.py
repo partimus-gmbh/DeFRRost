@@ -407,6 +407,8 @@ def test_mgmtd_stopped(tgen):
     expect(bgpd_ended, "bgpd did not end with mgmtd")
     log = r1.run("cat %s/bgpd.log" % r1.gearlogdir)
     assert "bgpd ends: the connection to mgmtd is lost" in log, "no line in bgpd's log"
+    # bgpd ended as it should: its log takes no test marker until it runs again
+    r1.net.daemonsEndedByTest(["bgpd"])
     expect(session(tgen, False), "r2's session stays up")
 
     def r1_routes_gone():

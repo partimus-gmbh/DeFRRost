@@ -729,7 +729,9 @@ def scenario_killed_daemons_restored():
     """A daemon the test killed with killRouterDaemons() is not reported
     as crashed by checkRouterRunning(), and check_router_status() starts
     it again and clears its mark. A crashed daemon is reported, and
-    check_router_status() starts it too. An ospfd is killed by the test
+    check_router_status() starts it too, then fails naming it and leaves
+    the error with tgen. A daemon the test recorded as ended by what it did
+    (daemonsEndedByTest()) is no crash either. An ospfd is killed by the test
     only when each of its instances is."""
     # pylint: disable=import-outside-toplevel
     from lib.common_config import check_router_status
@@ -768,12 +770,19 @@ def scenario_killed_daemons_restored():
         def __init__(self, net):
             self.net = net
 
+        def check_router_running(self):
+            return self.net.checkRouterRunning()
+
         def startDaemons(self, daemons):
             return self.net.startRouterDaemons(daemons)
 
     class Tgen:
         def __init__(self, gears):
             self.gears = gears
+            self.errorsd = {}
+
+        def set_error(self, message, code=None):
+            self.errorsd[code] = message
 
         def routers(self):
             return self.gears
@@ -806,11 +815,19 @@ def scenario_killed_daemons_restored():
         assert r1.checkRouterRunning() == ""
         assert r1.daemonsNotRunning() == []
 
-        # crashed: reported, and started again as well
+        # crashed: reported before the restart, started again as well,
+        # and the caller fails
         stop(r1.procs[-1])
         assert r1.checkRouterRunning() == "r1: Daemon bgpd not running"
         assert r1.daemonsNotRunning() == ["bgpd"]
-        assert check_router_status(tgen) is True
+        try:
+            check_router_status(tgen)
+        except AssertionError as error:
+            assert "r1: Daemon bgpd not running" in str(error), error
+        else:
+            assert False, "check_router_status() passed over a crash"
+        assert tgen.errorsd == {"router_error": "r1: Daemon bgpd not running"}
+        tgen.errorsd.clear()
         assert r1.started == ["bgpd", "bgpd"], r1.started
         assert r1.checkRouterRunning() == ""
 
@@ -819,6 +836,23 @@ def scenario_killed_daemons_restored():
         assert r1.killed_by_test == {"bgpd"}
         assert check_router_status(tgen) is True
         assert r1.started == ["bgpd", "bgpd", "bgpd"], r1.started
+
+        # ended by what the test did (a daemon it needs was stopped): it can
+        # be recorded only once it ended, then it is no crash and is started
+        try:
+            r1.daemonsEndedByTest(["bgpd"])
+        except AssertionError as error:
+            assert "still run" in str(error), error
+        else:
+            assert False, "a running daemon recorded as ended"
+        assert r1.killed_by_test == set()
+        stop(r1.procs[-1])
+        r1.daemonsEndedByTest("bgpd")
+        assert r1.killed_by_test == {"bgpd"}
+        assert r1.checkRouterRunning() == "", "an ended daemon taken for a crash"
+        assert check_router_status(tgen) is True
+        assert r1.started == ["bgpd"] * 4, r1.started
+        assert r1.killed_by_test == set()
 
         # instances: killed by the test when each instance is
         r1.daemons["ospfd"] = 1
@@ -836,7 +870,7 @@ def scenario_killed_daemons_restored():
         assert r1.checkRouterRunning() == ""
         assert r1.daemonsNotRunning() == ["ospfd"]
         assert check_router_status(tgen) is True
-        assert r1.started == ["bgpd", "bgpd", "bgpd", "ospfd"], r1.started
+        assert r1.started == ["bgpd"] * 4 + ["ospfd"], r1.started
         assert r1.killed_by_test == set()
         assert r1.checkRouterRunning() == ""
         assert sorted(listed(r1)) == ["bgpd", "ospfd-1", "ospfd-2", "zebra"]

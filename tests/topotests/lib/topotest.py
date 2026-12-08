@@ -1836,9 +1836,9 @@ class Router(Node):
             "bfd_dplane_listener": 0,
         }
         self.daemon_instances = {"ospfd": []}
-        # The daemons a test killed with killRouterDaemons() and has not
-        # started again, by the names they were killed for (bgpd, ospfd,
-        # ospfd-1). daemonsNotRunning() lists them, checkRouterRunning()
+        # The daemons a test killed with killRouterDaemons(), or recorded as
+        # ended by what it did (daemonsEndedByTest()), and has not started
+        # again, by the names they were killed for (bgpd, ospfd, ospfd-1). daemonsNotRunning() lists them, checkRouterRunning()
         # does not report them as crashed (daemonKilledByTest()).
         self.killed_by_test = set()
         # {daemon: path} of the file log each FRR daemon was started with
@@ -3014,8 +3014,9 @@ class Router(Node):
         return sizes
 
     def file_logs_without(self, text, sizes):
-        """The daemons of sizes (file_log_sizes()) that run and whose file
-        log has no text after its size, sorted. The text is sent at a level
+        """The daemons of sizes (file_log_sizes()) whose file log has no
+        text after its size, sorted, but for a daemon a test killed since
+        the sizes were taken: one that died on its own is in the list. The text is sent at a level
         below informational, which the daemons write before they answer
         (lib/zlog.c): the files are read again for two seconds only for a
         busy system. Reads only what came after the sizes, and asks which
@@ -3040,8 +3041,18 @@ class Router(Node):
             time.sleep(0.1)
             missing = without()
         if missing:
+            # a daemon a test stopped writes no more; one that died on
+            # its own lacks the text as well and is reported
             running = {name for name, _ in self.listDaemons()}
-            missing = [dfname for dfname in missing if dfname in running]
+            missing = [
+                dfname
+                for dfname in missing
+                if dfname in running
+                or not (
+                    dfname in self.killed_by_test
+                    or self.daemonKilledByTest(re.sub(r"-[0-9]+$", "", dfname))
+                )
+            ]
         return sorted(missing)
 
     def check_daemon(self, daemon, reportLeaks=True, traces="", instance=None):
@@ -3147,6 +3158,26 @@ class Router(Node):
             for name in self.killed_by_test
             if name not in daemons and re.sub(r"-[0-9]+$", "", name) not in daemons
         }
+
+    def daemonsEndedByTest(self, daemons):
+        """Record daemons (program or instance names) that ended because of
+        what the test did on purpose, as killRouterDaemons() records the
+        ones it kills: a daemon that ends with another it needs (a bgpd in
+        model mode ends with its connection to mgmtd). checkRouterRunning()
+        and the log checks take them as stopped by the test until
+        startRouterDaemons() starts them again. A daemon that still runs is
+        not recorded: the call fails, so a test cannot excuse a daemon
+        before it ended."""
+        if isinstance(daemons, str):
+            daemons = [daemons]
+        running = {name for name, _ in self.listDaemons()}
+        runs = [
+            d
+            for d in daemons
+            if any(name == d or name.startswith(d + "-") for name in running)
+        ]
+        assert not runs, "%s: %s still run, they did not end" % (self.name, runs)
+        self.killed_by_test.update(daemons)
 
     def daemonKilledByTest(self, daemon):
         """Whether a test killed daemon (a program name) with
