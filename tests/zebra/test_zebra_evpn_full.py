@@ -26,6 +26,9 @@ CASES = [
     "a request kept before the configuration was read, a new session at the flush: no answer to it",
     "the kernel reads of an aborted read end unseen in the next read",
     "only the running read's own kernel reads count, with their retries",
+    "the echo of a SYNC carries the id of its session's last SYNC",
+    "a SYNC of a session gone since is echoed to nobody",
+    "EVPN off: the SYNC waiting for its echo is dropped",
 ]
 
 for case in CASES:

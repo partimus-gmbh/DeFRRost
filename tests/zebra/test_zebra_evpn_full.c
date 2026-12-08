@@ -483,6 +483,61 @@ static void kernel_reads_of_the_running_read(void)
 	zevpn_book_fini(&book);
 }
 
+/*
+ * The echo of a SYNC goes to the session that asked it, with the id of
+ * its last SYNC: one echo follows every SYNC of the session.
+ */
+static void sync_echo_of_its_session(void)
+{
+	struct zevpn_full_book book = {};
+	uint32_t id = 0;
+	bool ok;
+
+	zevpn_book_sync(&book, A, 5);
+	zevpn_book_sync(&book, A, 6);
+	ok = zevpn_book_take_sync(&book, A, &id) && id == 6;
+	ok = ok && !zevpn_book_take_sync(&book, A, &id);
+	check("the echo of a SYNC carries the id of its session's last SYNC", ok);
+	zevpn_book_fini(&book);
+}
+
+/*
+ * A SYNC of a session gone since (its close before the advertisement
+ * engine went idle) is echoed to nobody: not to the next session, which
+ * asked for no echo.
+ */
+static void sync_of_a_gone_client(void)
+{
+	struct zevpn_full_book book = {};
+	uint32_t id = 0;
+	bool ok;
+
+	zevpn_book_sync(&book, A, 5);
+	zevpn_book_client_gone(&book, A);
+	ok = !zevpn_book_take_sync(&book, B, &id) && !zevpn_book_take_sync(&book, A, &id);
+	/* while A is still listed, a newer B gets zebra's messages: no echo to B */
+	zevpn_book_sync(&book, A, 7);
+	ok = ok && !zevpn_book_take_sync(&book, B, &id);
+	zevpn_book_sync(&book, B, 8);
+	ok = ok && zevpn_book_take_sync(&book, B, &id) && id == 8;
+	check("a SYNC of a session gone since is echoed to nobody", ok);
+	zevpn_book_fini(&book);
+}
+
+/* EVPN off: no read answers, the SYNC waiting for one is not echoed. */
+static void sync_dropped_when_evpn_goes_off(void)
+{
+	struct zevpn_full_book book = {};
+	uint32_t id = 0;
+	bool ok;
+
+	zevpn_book_sync(&book, A, 5);
+	zevpn_book_abort(&book);
+	ok = !zevpn_book_take_sync(&book, A, &id);
+	check("EVPN off: the SYNC waiting for its echo is dropped", ok);
+	zevpn_book_fini(&book);
+}
+
 int main(int argc, char **argv)
 {
 	request_after_the_adds();
@@ -500,6 +555,9 @@ int main(int argc, char **argv)
 	held_client_replaced();
 	old_read_ends_in_a_new_read();
 	kernel_reads_of_the_running_read();
+	sync_echo_of_its_session();
+	sync_of_a_gone_client();
+	sync_dropped_when_evpn_goes_off();
 
 	printf("end.\n");
 	return failed;
