@@ -54,6 +54,7 @@ for case in [
     "a paths limit of a family not active, held, sends nothing",
     "an activation and its paths limit are sent from the final families",
     "the limit check waits for the end of the replay from storage",
+    "a limit changed during a replay is checked at the replay's end",
     "a cancelled replay of unicast ends the wait of the limit check",
     "a cancelled replay of labeled unicast ends the wait of the limit check",
     "an EVPN route its RD admits is not counted as rejected",

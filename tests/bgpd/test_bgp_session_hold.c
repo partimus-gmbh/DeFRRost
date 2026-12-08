@@ -1420,6 +1420,56 @@ static void af_pmax_deferred_case(void)
 }
 
 /*
+ * A lowered limit and a replay from storage, held, as in
+ * af_pmax_deferred_case(), then a second commit that changes only the
+ * limit while the replay still runs: the check keeps waiting for the
+ * replay (the old routes are still counted), and the check at its end
+ * reads the newest limit.
+ */
+static void af_pmax_second_limit_case(void)
+{
+	struct kept_session kept;
+	uint64_t flags = peer_a->af_flags[AFI_IP][SAFI_UNICAST];
+
+	case_start("a limit changed alone while the replay of an earlier commit runs");
+	kept = session_up(peer_a, 0);
+	SET_FLAG(peer_a->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	peer_a->pcount[AFI_IP][SAFI_UNICAST] = 20;
+	bgp_session_hold();
+	peer_maximum_prefix_set(peer_a, AFI_IP, SAFI_UNICAST, 30, MAXIMUM_PREFIX_THRESHOLD_DEFAULT,
+				0, 0, false);
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 7);
+	bgp_session_release();
+	probe_due("after the first release", "the check waiting",
+		  CHECK_FLAG(peer_a->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_PREFIX_DEFERRED),
+		  PEER_STATUS_PREFIX_DEFERRED);
+	bgp_session_hold();
+	peer_maximum_prefix_set(peer_a, AFI_IP, SAFI_UNICAST, 15, MAXIMUM_PREFIX_THRESHOLD_DEFAULT,
+				0, 0, false);
+	bgp_session_release();
+	nothing_due("after the second release");
+	probe_due("after the second release", "the check waiting",
+		  CHECK_FLAG(peer_a->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_PREFIX_DEFERRED),
+		  PEER_STATUS_PREFIX_DEFERRED);
+	bgp_maximum_prefix_defer_end(peer_a, AFI_IP, SAFI_UNICAST);
+	probe_due("at the end of the replay", "the number of NOTIFICATIONs", seen.sends, 1);
+	if (seen.sends > 0)
+		probe_due("at the end of the replay", "the subcode", seen.send[0].sub_code,
+			  BGP_NOTIFY_CEASE_MAX_PREFIX);
+	probe_set_running(false);
+	bgp_soft_reconfig_table_task_cancel(bgp, NULL, peer_a);
+	session_down(peer_a, &kept);
+	UNSET_FLAG(peer_a->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	peer_a->af_sflags[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->pcount[AFI_IP][SAFI_UNICAST] = 0;
+	peer_maximum_prefix_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_weight_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_a->af_flags[AFI_IP][SAFI_UNICAST] = flags;
+	kept_to(peer_a, &kept.kept);
+	case_end("a limit changed during a replay is checked at the replay's end");
+}
+
+/*
  * A lowered limit and a new weight in IPv4 unicast or labeled unicast, one
  * commit toward a peer that stores its routes, on a session of dynamic
  * capability with IPv6 unicast besides: the replay from storage runs on
@@ -2019,6 +2069,7 @@ int main(void)
 	af_paths_limit_not_negotiated_case(false, true);
 	af_activate_limit_case();
 	af_pmax_deferred_case();
+	af_pmax_second_limit_case();
 	af_pmax_cancel_case(SAFI_UNICAST);
 	af_pmax_cancel_case(SAFI_LABELED_UNICAST);
 	af_pmax_evpn_rd_case();
