@@ -94,28 +94,24 @@ def _conf_path(tgen, rname="r1"):
 
 
 def _base_lines(n):
-    """Base config: hostname, global prereqs, and n empty vrf stanzas."""
+    """Base config: hostname, n empty vrf stanzas and the global policy."""
     lines = ["hostname r1", "!"]
-    lines += K.global_prereqs()
-    lines.append("!")
     for i in range(1, n + 1):
         lines.append("vrf {}".format(K.vrf_name(i)))
         lines.append("exit-vrf")
         lines.append("!")
-    return lines
+    return lines + K.yang_section()
 
 
 def _full_lines(n, knobs, routes_v4=0, routes_v6=0):
     """Base config plus n vrf stanzas populated with `knobs` (+ static routes)."""
     lines = ["hostname r1", "!"]
-    lines += K.global_prereqs()
-    lines.append("!")
     for i in range(1, n + 1):
         if routes_v4 or routes_v6:
             lines += K.vrf_stanza_scale_routes(i, routes_v4, routes_v6, knobs)
         else:
             lines += K.vrf_stanza(i, knobs)
-    return lines
+    return lines + K.yang_section()
 
 
 def _assert_daemons_healthy(tgen):

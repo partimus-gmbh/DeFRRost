@@ -22,15 +22,13 @@ pe2 starts with no import RTs. Type-5s are in the EVPN table (received)
 but not in the tenant VRF. Applying the scale import list through
 ``frr-reload.py --reload`` packs RTLIST, maps the matching RT once per
 chunk, and installs the prefixes in the VRF. Rolling the list back uses
-the batched ``vtysh -f`` delete (packed ``no route-target import ...``
-plus batched ``no route-map``) and withdraws those VRF copies.
-
-Dummy route-map sequences on pe2 exist only so the rollback delta also
-covers the tools batched route-map path from the same reload.
+the batched ``vtysh -f`` delete (packed ``no route-target import ...``)
+and withdraws those VRF copies.
 """
 
 from functools import partial
 import ipaddress
+import json
 import os
 import sys
 
@@ -53,7 +51,6 @@ from lib.evpn import (
     evpn_plumb_l3vni,
     evpn_reload_has_packed_rtlist,
     evpn_rt_config_lines,
-    evpn_routemap_stanza_lines,
     evpn_scale_rt_list,
     evpn_verify_bgp_vrf_prefixes,
     evpn_verify_evpn_peer_established,
@@ -83,11 +80,47 @@ PREFIX_COUNT = int(os.environ.get("FRR_RELOAD_RT_PREFIXES", "8"))
 RT_LIMIT = os.environ.get("FRR_RELOAD_RT_LIMIT")
 RT_LIMIT = int(RT_LIMIT) if RT_LIMIT else None
 RELOAD_TIMEOUT = float(os.environ.get("FRR_RELOAD_RT_TIMEOUT", "120"))
-ROUTEMAP = "RT_SCALE_BATCH"
-ROUTEMAP_SEQS = (10, 20, 30)
 
 IMPORT_RTS = evpn_scale_rt_list(limit=RT_LIMIT)
 MATCH_RT = IMPORT_RTS[0]
+# pe1's advertise route-map and its prefix-list, the YANG section of its file
+PE1_POLICY = {
+    "frr-filter:lib": {
+        "prefix-list": [
+            {
+                "type": "ipv4",
+                "name": "EVPN_T5",
+                "entry": [
+                    {
+                        "sequence": 5,
+                        "action": "permit",
+                        "ipv4-prefix": "198.51.100.0/24",
+                        "ipv4-prefix-length-lesser-or-equal": 32,
+                    }
+                ],
+            }
+        ]
+    },
+    "frr-route-map:lib": {
+        "route-map": [
+            {
+                "name": "EVPN_T5_EXPORT",
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "permit",
+                        "match-condition": [
+                            {
+                                "condition": "frr-route-map:ipv4-prefix-list",
+                                "rmap-match-condition": {"list-name": "EVPN_T5"},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    },
+}
 PREFIXES = [
     "{}/32".format(ipaddress.IPv4Address(int(ipaddress.IPv4Address(PREFIX_NET)) + i))
     for i in range(PREFIX_COUNT)
@@ -114,9 +147,6 @@ def test_scale_rt_helpers():
     packed = "route-target import {} {}".format(rts[0], rts[1])
     assert evpn_reload_has_packed_rtlist(packed, "import", rts, delete=False)
     assert evpn_reload_has_packed_rtlist("no " + packed, "import", rts, delete=True)
-    stanzas = evpn_routemap_stanza_lines(ROUTEMAP, (10, 20))
-    assert "route-map {} permit 10".format(ROUTEMAP) in stanzas
-    assert "route-map {} permit 20".format(ROUTEMAP) in stanzas
 
 
 def _wait(func, count=60, wait=1):
@@ -177,18 +207,15 @@ def pe1_config():
             " exit-address-family",
             "exit",
             "!",
-            "ip prefix-list EVPN_T5 seq 5 permit 198.51.100.0/24 le 32",
-            "route-map EVPN_T5_EXPORT permit 10",
-            " match ip address prefix-list EVPN_T5",
-            "exit",
-            "!",
+            "yang-config json",
         ]
     )
+    lines.extend(json.dumps(PE1_POLICY, indent=2).splitlines())
     return lines
 
 
 def pe2_config(include_import_rts):
-    """Importer. Scale import RTs + dummy route-maps are the reload delta."""
+    """Importer. Scale import RTs are the reload delta."""
     lines = _pe_common("pe2", PE2_IP, PE1_IP)
     lines.extend(
         [
@@ -212,8 +239,6 @@ def pe2_config(include_import_rts):
             "!",
         ]
     )
-    if include_import_rts:
-        lines.extend(evpn_routemap_stanza_lines(ROUTEMAP, ROUTEMAP_SEQS))
     return lines
 
 
@@ -297,9 +322,6 @@ def test_evpn_scale_rt_import_then_withdraw(tgen):
     )
     running = f_reload.running_config(pe2)
     assert evpn_count_running_rt_lines(running, "import") == len(IMPORT_RTS)
-    f_reload.assert_lines_present(
-        pe2, ["route-map {} permit {}".format(ROUTEMAP, seq) for seq in ROUTEMAP_SEQS]
-    )
 
     step("Matching import RT installs Type-5s into pe2 VRF BGP and RIB")
     _wait(
@@ -310,7 +332,7 @@ def test_evpn_scale_rt_import_then_withdraw(tgen):
     # Received EVPN copies stay; import mapped them, it did not duplicate them.
     _wait(partial(evpn_verify_type5_prefixes, pe2, PREFIXES, True))
 
-    step("frr-reload: remove import RTs + dummy route-maps (batched RTLIST delete)")
+    step("frr-reload: remove import RTs (batched RTLIST delete)")
     del_result = f_reload.apply_and_verify(
         pe2,
         target,
@@ -323,16 +345,8 @@ def test_evpn_scale_rt_import_then_withdraw(tgen):
     ), "expected packed no route-target import RTLIST in batch delete:\n{}".format(
         del_result.output
     )
-    assert (
-        "no route-map {}".format(ROUTEMAP) in del_result.output
-    ), "expected batched no route-map {} in reload output:\n{}".format(
-        ROUTEMAP, del_result.output
-    )
     assert "vtysh (exec file) exited with status 2" not in del_result.output
     assert evpn_count_running_rt_lines(f_reload.running_config(pe2), "import") == 0
-    f_reload.assert_lines_absent(
-        pe2, ["route-map {} permit {}".format(ROUTEMAP, seq) for seq in ROUTEMAP_SEQS]
-    )
 
     step("Import RT gone: VRF copies withdrawn, EVPN Type-5s still from pe1")
     _wait(
