@@ -2465,8 +2465,81 @@ static void range_label(const struct lyd_node *range, char *buf, size_t size)
 }
 
 /*
- * The rules of one range of inst: its dynamic neighbors resolve as a
- * member of its peer-group that sets nothing itself (layers without an own
+ * A range whose addresses no connection comes from: inside fe80::/10
+ * (link-local, a session on a link is an interface neighbor) or inside
+ * ::ffff:0:0/96 (an IPv4 connection comes with its IPv4 address, as for a
+ * neighbor, bgp_model_neighbor_address_refused()). A range that contains
+ * such a part (::/0) has other addresses too.
+ */
+static bool range_prefix_refused(const struct prefix *range, char *text, size_t size)
+{
+	struct prefix link_local, mapped;
+
+	/* prefix_match() reads the bytes only */
+	if (range->family != AF_INET6)
+		return false;
+	str2prefix("fe80::/10", &link_local);
+	str2prefix("::ffff:0:0/96", &mapped);
+	if (prefix_match(&link_local, range)) {
+		strlcpy(text,
+			"lies in fe80::/10: a range takes no link-local addresses, a session on a link is an interface-neighbor",
+			size);
+		return true;
+	}
+	if (prefix_match(&mapped, range)) {
+		strlcpy(text,
+			"lies in ::ffff:0:0/96, IPv4 addresses in IPv6 spelling, which no IPv4 connection finds: write the range as IPv4",
+			size);
+		return true;
+	}
+	return false;
+}
+
+/*
+ * What the dynamic neighbors of the group name need beyond the rules of a
+ * neighbor, on layers: a remote-as, which only the group can give them
+ * (neighbor-defaults has none); no bind-interface, since the connection
+ * comes in on any interface of the instance; a family enabled, without
+ * which bgpd accepts none of them (peer_lookup_dynamic_neighbor()).
+ */
+static bool range_group_refused(const struct lyd_node *group, const struct bgp_model_layers *layers,
+				const char *name, char *text, size_t size)
+{
+	char path[XPATH_MAXLEN];
+	size_t i;
+
+	if (!bgp_model_inherited_string(layers, "remote-as", NULL)) {
+		snprintfrr(text, size,
+			   "peer-group %s sets no remote-as: a dynamic neighbor takes its remote-as from the peer-group of its range",
+			   name);
+		return true;
+	}
+	if (bgp_model_inherited(layers, "transport/bind-interface")) {
+		snprintfrr(text, size,
+			   "peer-group %s resolves transport/bind-interface: a dynamic neighbor's connection comes in on any interface of the instance, so it is bound to none",
+			   name);
+		return true;
+	}
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+		if (!bgp_model_entry_has_family(group, bgp_model_fam(i)->name))
+			continue;
+		snprintfrr(path, sizeof(path), "address-family/%s/admin-state",
+			   bgp_model_fam(i)->name);
+		if (bgp_model_inherited_is(layers, path, "enable",
+					   bgp_model_fam(i)->defaults_enable ? "enable"
+									     : "disable"))
+			return false;
+	}
+	snprintfrr(text, size,
+		   "peer-group %s enables no address family: bgpd accepts no dynamic neighbor without one",
+		   name);
+	return true;
+}
+
+/*
+ * The rules of one range of inst: its prefix, what its group needs for
+ * dynamic neighbors, then the group as their neighbor. They resolve as a
+ * member of the group that sets nothing itself (layers without an own
  * entry), and are refused for what such a member would be.
  */
 static int range_validate(const struct lyd_node *inst, const struct lyd_node *range, char *errmsg,
@@ -2478,15 +2551,128 @@ static int range_validate(const struct lyd_node *inst, const struct lyd_node *ra
 		.defaults = yang_dnode_get(inst, "neighbor-defaults"),
 	};
 	char text[512], label[XPATH_MAXLEN];
+	struct prefix prefix;
 
+	range_label(range, label, sizeof(label));
+	yang_dnode_get_prefix(&prefix, range, "prefix");
+	apply_mask(&prefix);
+	if (range_prefix_refused(&prefix, text, sizeof(text))) {
+		snprintfrr(errmsg, errmsg_len, "%s: %s", label, text);
+		return NB_ERR_VALIDATION;
+	}
 	/* the leafref refuses a range of a peer-group the instance has not */
 	if (!layers.group)
 		return NB_OK;
+	if (range_group_refused(layers.group, &layers, name, text, sizeof(text))) {
+		snprintfrr(errmsg, errmsg_len, "%s: %s", label, text);
+		return NB_ERR_VALIDATION;
+	}
 	if (!resolved_refused(layers.group, &layers, text, sizeof(text)))
 		return NB_OK;
-	range_label(range, label, sizeof(label));
 	snprintfrr(errmsg, errmsg_len, "%s: peer-group %s: %s", label, name, text);
 	return NB_ERR_VALIDATION;
+}
+
+/* A range of an instance, for the rules of overlap. */
+struct range_at {
+	struct prefix prefix;
+	/* 0 for l3vpn default or the one instance checked, then each view in the order of the tree */
+	size_t order;
+	/* the name of the view, NULL for an l3vpn */
+	const char *view;
+	const struct lyd_node *range;
+};
+
+/* By family, then address, the shorter prefix first (it contains the longer), then order. */
+static int range_at_cmp(const void *a, const void *b)
+{
+	const struct range_at *x = a, *y = b;
+	int cmp;
+
+	if (x->prefix.family != y->prefix.family)
+		return x->prefix.family < y->prefix.family ? -1 : 1;
+	cmp = memcmp(&x->prefix.u.prefix, &y->prefix.u.prefix, prefix_blen(&x->prefix));
+	if (cmp)
+		return cmp;
+	if (x->prefix.prefixlen != y->prefix.prefixlen)
+		return x->prefix.prefixlen < y->prefix.prefixlen ? -1 : 1;
+	return (x->order > y->order) - (x->order < y->order);
+}
+
+/* The ranges of inst into at from count on; with at NULL only counted. The new count. */
+static size_t ranges_of(const struct lyd_node *inst, size_t order, const char *view,
+			struct range_at *at, size_t count)
+{
+	const struct lyd_node *dynamic = yang_dnode_get(inst, "dynamic-neighbors");
+	const struct lyd_node *range;
+
+	if (!dynamic)
+		return count;
+	LY_LIST_FOR (lyd_child(dynamic), range) {
+		if (!is_named(range, "range"))
+			continue;
+		if (at) {
+			at[count] =
+				(struct range_at){ .order = order, .view = view, .range = range };
+			yang_dnode_get_prefix(&at[count].prefix, range, "prefix");
+			apply_mask(&at[count].prefix);
+		}
+		count++;
+	}
+	return count;
+}
+
+/*
+ * Sorts the count ranges of all and finds the first that lies in another
+ * (in the order of the sort): its index, and in *outer the one it lies in;
+ * count where none does. Two prefixes are nested or apart: a range that
+ * lies in an earlier one lies in the earlier one that ends last, which is
+ * the last that did not lie in another.
+ */
+static size_t ranges_nested(struct range_at *all, size_t count, size_t *outer)
+{
+	size_t last = 0, i;
+
+	qsort(all, count, sizeof(*all), range_at_cmp);
+	for (i = 1; i < count; i++) {
+		/* prefix_match() reads the bytes only */
+		if (all[last].prefix.family == all[i].prefix.family &&
+		    prefix_match(&all[last].prefix, &all[i].prefix)) {
+			*outer = last;
+			return i;
+		}
+		last = i;
+	}
+	return count;
+}
+
+/*
+ * The ranges of one instance do not overlap: an address finds one range
+ * and with it one peer-group, as classic refuses (bgp_listen_range_set_check()).
+ * The same prefix twice is one entry of the list.
+ */
+static int ranges_overlap_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
+{
+	size_t count = ranges_of(inst, 0, NULL, NULL, 0);
+	struct range_at *all;
+	char label[XPATH_MAXLEN];
+	size_t inner, outer = 0;
+	int ret = NB_OK;
+
+	if (count < 2)
+		return NB_OK;
+	all = XCALLOC(MTYPE_TMP, count * sizeof(*all));
+	ranges_of(inst, 0, NULL, all, 0);
+	inner = ranges_nested(all, count, &outer);
+	if (inner < count) {
+		range_label(all[inner].range, label, sizeof(label));
+		snprintfrr(errmsg, errmsg_len,
+			   "%s: lies in the range %s: the ranges of an instance do not overlap, so that an address has one peer-group",
+			   label, yang_dnode_get_string(all[outer].range, "prefix"));
+		ret = NB_ERR_VALIDATION;
+	}
+	XFREE(MTYPE_TMP, all);
+	return ret;
 }
 
 /* The ranges of inst (the BGP of an l3vpn or a view), after its neighbors. */
@@ -2501,7 +2687,63 @@ static int ranges_validate(const struct lyd_node *inst, char *errmsg, size_t err
 		if (is_named(range, "range") &&
 		    range_validate(inst, range, errmsg, errmsg_len) != NB_OK)
 			return NB_ERR_VALIDATION;
-	return NB_OK;
+	return ranges_overlap_validate(inst, errmsg, errmsg_len);
+}
+
+/* "l3vpn default" or "view NAME", for a refusal. */
+static void range_owner_label(const struct range_at *entry, char *buf, size_t size)
+{
+	if (entry->view)
+		snprintfrr(buf, size, "view %s", entry->view);
+	else
+		snprintfrr(buf, size, "l3vpn %s", BGP_MODEL_L3VPN_DEFAULT);
+}
+
+/*
+ * The ranges of l3vpn default (base, NULL where it has none) and the views
+ * (below top) overlap no range of another of them: they share the
+ * listening socket of the default VRF and its TCP MD5 key per prefix, and
+ * the instance that took a connection would be the first of bgpd's list.
+ * After the rules of each instance, so that two ranges that overlap are of
+ * two instances. Tenants have their own VRF: their ranges may overlap any.
+ */
+static int shared_ranges_validate(const struct lyd_node *base, const struct lyd_node *top,
+				  char *errmsg, size_t errmsg_len)
+{
+	char first[128], second[128], label[XPATH_MAXLEN], how[XPATH_MAXLEN];
+	const struct lyd_node *view;
+	struct range_at *all;
+	size_t count, order, inner, outer = 0;
+	int ret = NB_OK;
+
+	count = base ? ranges_of(base, 0, NULL, NULL, 0) : 0;
+	for (view = bgp_model_next_view(top, NULL); view; view = bgp_model_next_view(top, view))
+		count = ranges_of(view, 0, NULL, NULL, count);
+	if (count < 2)
+		return NB_OK;
+
+	all = XCALLOC(MTYPE_TMP, count * sizeof(*all));
+	count = base ? ranges_of(base, 0, NULL, all, 0) : 0;
+	order = 1;
+	for (view = bgp_model_next_view(top, NULL); view; view = bgp_model_next_view(top, view))
+		count = ranges_of(view, order++, yang_dnode_get_string(view, "name"), all, count);
+	inner = ranges_nested(all, count, &outer);
+	if (inner < count) {
+		range_owner_label(&all[inner], first, sizeof(first));
+		range_owner_label(&all[outer], second, sizeof(second));
+		range_label(all[inner].range, label, sizeof(label));
+		if (prefix_same(&all[inner].prefix, &all[outer].prefix))
+			snprintfrr(how, sizeof(how), "is a range of %s too", second);
+		else
+			snprintfrr(how, sizeof(how), "lies in the range %s of %s",
+				   yang_dnode_get_string(all[outer].range, "prefix"), second);
+		snprintfrr(errmsg, errmsg_len,
+			   "%s: %s: %s: l3vpn default and the views share the listening socket and the TCP MD5 keys of the default VRF, so a range of one of them overlaps no range of another",
+			   first, label, how);
+		ret = NB_ERR_VALIDATION;
+	}
+	XFREE(MTYPE_TMP, all);
+	return ret;
 }
 
 /*
@@ -4172,9 +4414,10 @@ static int dynamic_neighbors_not_built(const struct lyd_node *tree, const struct
 /*
  * /frr-bgp:bgp first: what bgpd does not build of all-instances, its
  * interfaces, each view. Then the BGP of each l3vpn (l3vpns_validate()),
- * the addresses that l3vpn default and the views share, the interface
+ * the addresses and the ranges that l3vpn default and the views share, the interface
  * neighbors across the instances, the VPN leaking and the imports between
- * the instances, the EVPN settings of frr-services.
+ * the instances, the EVPN settings of frr-services. Last the ranges of
+ * dynamic neighbors as not built.
  */
 int bgp_model_instance_rules(const struct nb_config *candidate,
 			     const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
@@ -4199,6 +4442,8 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	/* after the rules of each instance */
 	if (ret == NB_OK)
 		ret = shared_addresses_validate(base, top, errmsg, errmsg_len);
+	if (ret == NB_OK)
+		ret = shared_ranges_validate(base, top, errmsg, errmsg_len);
 	/* an interface neighbor of one instance, after the rules of each instance */
 	if (ret == NB_OK)
 		ret = interface_neighbors_validate(tree, errmsg, errmsg_len);
