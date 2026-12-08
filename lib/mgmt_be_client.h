@@ -185,6 +185,13 @@ extern void mgmt_be_client_destroy(struct mgmt_be_client *client);
  */
 extern bool mgmt_be_client_config_awaited(bool *connected);
 
+/*
+ * mgmt_be_client_config_awaited(), and the client subscribed to the subtree
+ * at xpath (one of its config_xpaths): what the process holds there is
+ * not known yet.
+ */
+extern bool mgmt_be_client_subtree_awaited(const char *xpath);
+
 /* The first configuration arrived (mgmt_be_client_config_awaited()). */
 DECLARE_HOOK(mgmt_be_client_config_arrived, (), ());
 
