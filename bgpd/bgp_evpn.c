@@ -2634,6 +2634,20 @@ static int update_evpn_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 		bgp_path_info_add(dest, tmp_pi);
 	} else {
 		tmp_pi = local_pi;
+		/*
+		 * zebra's add of a local MAC/IP says what the address is: the
+		 * path keeps it for a rebuild (bgp_evpn_update_type2_route_entry()),
+		 * also where it is reused for another MAC.
+		 */
+		if (add && vpn_rt && evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
+			struct bgp_path_info_extra_evpn *evpn =
+				bgp_evpn_path_info_extra_get(tmp_pi)->evpn;
+
+			if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_SVI_IP))
+				SET_FLAG(evpn->af_flags, BGP_EVPN_MACIP_TYPE_SVI_IP);
+			else
+				UNSET_FLAG(evpn->af_flags, BGP_EVPN_MACIP_TYPE_SVI_IP);
+		}
 		/* the IP's local path of a VNI table under another MAC changes too */
 		if (!CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED) &&
 		    attrhash_cmp(tmp_pi->attr, attr) &&
