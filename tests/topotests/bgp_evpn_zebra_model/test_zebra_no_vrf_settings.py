@@ -7,8 +7,10 @@
 """
 no vrf GREEN while GREEN's kernel device stays removes zebra's settings of
 GREEN, not only their configuration: zebra no longer applies GREEN's
-router-id, its route-map filter of static routes and its L3VNI record, and
-all three set again apply again.
+router-id, its route-map filter of static routes, its L3VNI record, its
+fec-nexthop-resolution and its no ip nht resolve-via-default (the
+traditional profile of the topotests resolves over the default route
+unless told not to), and all of them set again apply again.
 
 r1 has the kernel VRF GREEN with the VXLAN device of VNI 4005 in br4005,
 a static route 10.99.0.0/24 in GREEN that the route-map DENY filters, and a
@@ -17,6 +19,7 @@ classic bgpd with advertise-all-vni.
 The tests run in order and each starts from the state the one before left.
 """
 
+import json
 import os
 import sys
 
@@ -43,8 +46,11 @@ SETTINGS = (
     " ip router-id %s\n"
     " ip protocol static route-map DENY\n"
     " vni %d\n"
+    " mpls fec nexthop-resolution\n"
+    " no ip nht resolve-via-default\n"
     "exit-vrf\n" % (VRF, ROUTER_ID, L3VNI)
 )
+FEC_LOG = "VRF %s: FEC nexthop resolution %%s, reevaluate FECs" % VRF
 
 
 @pytest.fixture(scope="module")
@@ -87,10 +93,33 @@ def check_filtered(router, filtered):
     return topotest.json_cmp(out, {PREFIX: [want]})
 
 
-def check_applied(router):
+def check_nht(router, on):
+    "zebra resolves GREEN's IPv4 next hops over the default route (on) or not."
+    try:
+        out = json.loads(router.vtysh_cmd("show ip nht vrf %s json" % VRF))
+    except ValueError:
+        return "no JSON answer"
+    return topotest.json_cmp(out, {VRF: {"ipv4": {"resolveViaDefault": on}}})
+
+
+def log_length(router):
+    return len(router.run("cat %s/zebra.log" % router.gearlogdir))
+
+
+def check_fec_logged(router, state, at):
+    """zebra logged GREEN's FEC nexthop resolution changing to state after
+    the log length at. The setting has no show: debug zebra mpls logs it."""
+    log = router.run("cat %s/zebra.log" % router.gearlogdir)[at:]
+    text = FEC_LOG % state
+    return None if text in log else "no %r" % text
+
+
+def check_applied(router, at):
     expect(check_router_id, router, ROUTER_ID)
     expect(check_filtered, router, True)
     expect(check_vni_type, router, L3VNI, "L3")
+    expect(check_nht, router, False)
+    expect(check_fec_logged, router, "on", at)
 
 
 def test_settings_applied(tgen):
@@ -99,25 +128,33 @@ def test_settings_applied(tgen):
     r1 = tgen.gears["r1"]
     expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
     expect(check_filtered, r1, False)
+    expect(check_nht, r1, True)
+    at = log_length(r1)
     config(r1, SETTINGS)
-    check_applied(r1)
+    check_applied(r1, at)
 
 
 def test_no_vrf_removes_the_settings(tgen):
     """no vrf GREEN while its kernel device stays: zebra has no router-id
-    of GREEN, selects its static route and has 4005 as an L2VNI."""
+    of GREEN, selects its static route, has 4005 as an L2VNI, resolves
+    GREEN's next hops over the default route again, as the profile does,
+    and has turned FEC nexthop resolution of GREEN off."""
     r1 = tgen.gears["r1"]
+    at = log_length(r1)
     config(r1, "configure terminal\nno vrf %s\n" % VRF)
     expect(check_router_id, r1, None)
     expect(check_filtered, r1, False)
     expect(check_vni_type, r1, L3VNI, "L2")
+    expect(check_nht, r1, True)
+    expect(check_fec_logged, r1, "off", at)
 
 
 def test_settings_set_again(tgen):
-    "The three set again: zebra applies them again."
+    "All set again: zebra applies them again."
     r1 = tgen.gears["r1"]
+    at = log_length(r1)
     config(r1, SETTINGS)
-    check_applied(r1)
+    check_applied(r1, at)
 
 
 def test_memory_leaks(tgen):
