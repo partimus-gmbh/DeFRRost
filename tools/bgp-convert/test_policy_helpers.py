@@ -587,3 +587,59 @@ def test_the_helpers_own_refusals_are_kept():
     ):
         with pytest.raises(policy_model.Refused):
             model(data)
+
+
+def test_clauses_as_mgmtd_prints_them_are_the_same_clauses():
+    # libyang leaves out the module of an identity of the leaf's own module
+    content = {
+        "route-map": [
+            {
+                "name": "M",
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "permit",
+                        "match-condition": [
+                            {
+                                "condition": "ipv6-prefix-list",
+                                "rmap-match-condition": {"list-name": "P"},
+                            }
+                        ],
+                        "set-action": [
+                            {
+                                "action": "set-metric",
+                                "rmap-set-action": {"value": 5},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    reset_seq()
+    changes = policy_model.changes_of(
+        "route_maps",
+        "r1",
+        rmap(
+            {
+                "action": "permit",
+                "seq_id": 10,
+                "match": {"ipv6": {"prefix_lists": "Q"}},
+                "set": {"metric": 7},
+            }
+        )["route_maps"],
+    )
+    (entry,) = policy_model.apply(content, changes)["route-map"][0]["entry"]
+    assert [c["rmap-match-condition"] for c in entry["match-condition"]] == [
+        {"list-name": "Q"}
+    ]
+    assert [c["rmap-set-action"] for c in entry["set-action"]] == [{"value": 7}]
+    changes = policy_model.changes_of(
+        "route_maps",
+        "r1",
+        rmap({"action": "permit", "seq_id": 10, "set": {"metric": 7, "delete": 1}})[
+            "route_maps"
+        ],
+    )
+    (entry,) = policy_model.apply(content, changes)["route-map"][0]["entry"]
+    assert "set-action" not in entry
