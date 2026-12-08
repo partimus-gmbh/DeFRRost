@@ -32,24 +32,38 @@ sys.path.append(os.path.join(CWD, "../lib/"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import config_loads_ok, edit_ok
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# configured only once BGP is up, so the initial dump sees negotiated peers
-BMP_TARGET_CFG = """
-configure terminal
-router bgp 65501
- bmp targets bmp1
-  bmp monitor ipv4 unicast pre-policy
-  bmp monitor ipv6 unicast pre-policy
-  bmp monitor ipv4 unicast post-policy
-  bmp monitor ipv6 unicast post-policy
-  bmp monitor ipv4 unicast loc-rib
-  bmp monitor ipv6 unicast loc-rib
-  bmp connect 192.0.2.10 port 1789 min-retry 100 max-retry 10000
- exit
-exit
-"""
+# committed only once BGP is up, so the initial dump sees negotiated peers
+BMP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/frr-bgp-bmp:bmp"
+BMP_TARGET = {
+    "frr-bgp-bmp:bmp": {
+        "station-group": [
+            {
+                "name": "bmp1",
+                "monitor": [
+                    {
+                        "address-family": family,
+                        "adj-rib-in-pre-policy": True,
+                        "adj-rib-in-post-policy": True,
+                        "loc-rib": True,
+                    }
+                    for family in ("ipv4-unicast", "ipv6-unicast")
+                ],
+                "connect": [
+                    {
+                        "host": "192.0.2.10",
+                        "port": 1789,
+                        "min-retry": 100,
+                        "max-retry": 10000,
+                    }
+                ],
+            }
+        ]
+    }
+}
 
 
 def build_topo(tgen):
@@ -70,12 +84,20 @@ def setup_module(mod):
 
     for rname, router in tgen.routers().items():
         logger.info("Loading router %s" % rname)
-        router.load_frr_config(
-            os.path.join(CWD, "{}/frr.conf".format(rname)),
-            [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "-M bmp")],
-        )
+        if rname == "r1":
+            # BGP and BMP through the model
+            router.load_frr_config(
+                os.path.join(CWD, "r1/frr.conf"),
+                extra_daemons=[("bgpd", "--model -M bmp")],
+            )
+        else:
+            router.load_frr_config(
+                os.path.join(CWD, "{}/frr.conf".format(rname)),
+                [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "-M bmp")],
+            )
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():
@@ -131,7 +153,7 @@ def test_bmp_locrib_eor_once_per_afi_safi():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_cmd(BMP_TARGET_CFG)
+    edit_ok(tgen.gears["r1"], "merge", BMP, BMP_TARGET)
 
     bmp1 = tgen.gears["bmp1"]
     log_file = os.path.join(tgen.logdir, "bmp1", "bmp.log")
