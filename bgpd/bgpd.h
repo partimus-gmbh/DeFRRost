@@ -1927,6 +1927,12 @@ struct peer {
 #define PEER_CAP_AF_OPEN_RCV		(1U << 19)
 #define PEER_CAP_ADDPATH_AF_TX_OPEN_RCV (1U << 20)
 #define PEER_CAP_ADDPATH_AF_RX_OPEN_RCV (1U << 21)
+/*
+ * Our OPEN of this session listed the family (MP): its ADD-PATH tuple, or
+ * none, is what the peer judges a capability message of the family by
+ * (peer_af_addpath_as_opened()).
+ */
+#define PEER_CAP_AF_OPEN_ADV (1U << 22)
 
 	/* Global configuration flags. */
 	/*
@@ -4034,6 +4040,18 @@ extern void peer_open_carried_change(struct peer *peer);
  * the peer's.
  */
 extern bool peer_af_activation_dynamic(const struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * Whether our ADD-PATH configuration of afi, safi is what our OPEN of this
+ * session announced for the family, where that OPEN listed it. The peer
+ * decides on its activation of the family by that OPEN
+ * (peer_af_activation_dynamic() at its end): where our send or receive
+ * came on since, the family it brings up by a capability message could
+ * lack a direction a new OPEN gives, and the receiver of that message
+ * resets the session instead. Where our OPEN did not list the family the
+ * peer took both directions as announced and activated without ADD-PATH
+ * only where it has neither: nothing to reconcile.
+ */
+extern bool peer_af_addpath_as_opened(const struct peer *peer, afi_t afi, safi_t safi);
 extern bool bgp_path_attribute_discard(struct peer *peer, char *buf,
 				       size_t size);
 extern bool bgp_path_attribute_treat_as_withdraw(struct peer *peer, char *buf,

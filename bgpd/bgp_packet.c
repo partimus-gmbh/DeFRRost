@@ -4327,6 +4327,18 @@ static int bgp_capability_msg_parse(struct peer_connection *connection, uint8_t 
 
 			if (action == CAPABILITY_ACTION_SET) {
 				peer->afc_recv[afi][safi] = 1;
+				/*
+				 * The peer brought the family up by our OPEN:
+				 * where our ADD-PATH changed since, only a new
+				 * OPEN gives the family what it would have.
+				 */
+				if (peer->afc[afi][safi] &&
+				    !peer_af_addpath_as_opened(peer, afi, safi)) {
+					peer_set_last_reset(peer, PEER_DOWN_AF_ACTIVATE);
+					bgp_notify_send(connection, BGP_NOTIFY_CEASE,
+							BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+					return BGP_Stop;
+				}
 				if (peer->afc[afi][safi]) {
 					peer->afc_nego[afi][safi] = 1;
 					update_group_adjust_peer(peer_af_find(peer, afi, safi));
