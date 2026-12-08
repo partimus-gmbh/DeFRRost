@@ -15,6 +15,9 @@ CASES = [
     "an IP added with the first MAC is advertised",
     "a delete of the IP with the second MAC takes the VNI's path",
     "and withdraws the global route of the first MAC",
+    "an IP added with a host MAC is no SVI address",
+    "added with an SVI MAC and the SVI flag it is an SVI address",
+    "added with the host MAC again it is no SVI address",
 ]
 
 for case in CASES:

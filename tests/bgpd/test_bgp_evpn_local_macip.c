@@ -8,7 +8,10 @@
  * - an IP added with a first MAC, then deleted with a second MAC (zebra
  *   learnt the second while bgpd did not hear it, and removes it): the
  *   VNI's path of the IP goes, and with it the global route of the first
- *   MAC, not only the one of the MAC the delete names.
+ *   MAC, not only the one of the MAC the delete names;
+ * - an IP added with a host MAC, then with an SVI MAC and zebra's SVI
+ *   flag: the VNI's path of the IP is an SVI address; added with the host
+ *   MAC again, without the flag: it is no SVI address any more.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -130,6 +133,14 @@ static struct bgp_path_info *vni_path(struct bgpevpn *vpn, const char *ip_text)
 	return pi;
 }
 
+static bool vni_path_is_svi(struct bgpevpn *vpn, const char *ip_text)
+{
+	struct bgp_path_info *pi = vni_path(vpn, ip_text);
+
+	return pi && pi->extra && pi->extra->evpn &&
+	       CHECK_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_TYPE_SVI_IP);
+}
+
 static int add(const char *mac_text, const char *ip_text, uint8_t flags)
 {
 	struct ethaddr mac;
@@ -161,6 +172,20 @@ static void delete_cases(struct bgpevpn *vpn)
 	      del(M2, "10.10.100.50") == 0 && !vni_path(vpn, "10.10.100.50"));
 	check("and withdraws the global route of the first MAC",
 	      !global_route(vpn, M1, "10.10.100.50"));
+}
+
+static void svi_cases(struct bgpevpn *vpn)
+{
+	check("an IP added with a host MAC is no SVI address",
+	      add(M1, "10.10.100.60", 0) == 0 && vni_path(vpn, "10.10.100.60") &&
+		      !vni_path_is_svi(vpn, "10.10.100.60"));
+	check("added with an SVI MAC and the SVI flag it is an SVI address",
+	      add(M2, "10.10.100.60", ZEBRA_MACIP_TYPE_SVI_IP) == 0 &&
+		      global_route(vpn, M2, "10.10.100.60") &&
+		      vni_path_is_svi(vpn, "10.10.100.60"));
+	check("added with the host MAC again it is no SVI address",
+	      add(M1, "10.10.100.60", 0) == 0 && global_route(vpn, M1, "10.10.100.60") &&
+		      vni_path(vpn, "10.10.100.60") && !vni_path_is_svi(vpn, "10.10.100.60"));
 }
 
 int main(int argc, char **argv)
@@ -202,8 +227,10 @@ int main(int argc, char **argv)
 	if (commit() && bgp_evpn_local_vni_add(base, 100, &vtep, VRF_DEFAULT, mcast, 0) == 0)
 		vpn = bgp_evpn_lookup_vni(base, 100);
 	check("bd100 is live with its RD", vpn && is_vni_live(vpn) && bgp_evpn_vni_held_rd(vpn));
-	if (vpn && is_vni_live(vpn) && bgp_evpn_vni_held_rd(vpn))
+	if (vpn && is_vni_live(vpn) && bgp_evpn_vni_held_rd(vpn)) {
 		delete_cases(vpn);
+		svi_cases(vpn);
+	}
 
 	printf("end.\n");
 	bgp_model_evpn_terminate();
