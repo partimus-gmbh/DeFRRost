@@ -13,6 +13,7 @@ class TestBgpAfCliRedistribute(frrtest.TestMultiOut):
 
 CASES = [
     "the fixture without a redistribution",
+    "a withdrawal, the SRv6 service of another prefix",
     "redistribute connected",
     "redistribute connected given twice",
     "redistribute connected with a route-map in place",
