@@ -3279,6 +3279,8 @@ struct bmp_active *bmp_active_get(struct bmp_targets *bt, const char *hostname, 
 
 void bmp_active_put(struct bmp_active *ba)
 {
+	/* a lookup still out would answer into the freed connection */
+	resolver_cancel(&ba->resq);
 	event_cancel(&ba->t_timer);
 	event_cancel(&ba->t_read);
 	event_cancel(&ba->t_write);
