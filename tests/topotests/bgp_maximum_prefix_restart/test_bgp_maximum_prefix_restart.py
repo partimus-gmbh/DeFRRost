@@ -43,6 +43,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -75,7 +76,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -117,7 +118,8 @@ def test_bgp_maximum_prefix_regular_neighbor():
         output = json.loads(r1.vtysh_cmd("show ip bgp json"))
         routes = output.get("routes", {})
         r2_routes = sum(
-            1 for prefix, data in routes.items() 
+            1
+            for prefix, data in routes.items()
             if any(path.get("peerId") == "192.168.1.2" for path in data)
         )
         return r2_routes >= 3
@@ -127,13 +129,29 @@ def test_bgp_maximum_prefix_regular_neighbor():
     assert result, "r1 doesn't have 3 routes from r2"
 
     step("Set maximum-prefix to 1 on r1 (below received count of 3)")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        neighbor 192.168.1.2 maximum-prefix 1
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify session goes down due to prefix count exceeded")
@@ -152,13 +170,29 @@ def test_bgp_maximum_prefix_regular_neighbor():
     assert result is None, "Session didn't go down when hitting maximum-prefix"
 
     step("Increase maximum-prefix to 5 on r1 (above received count)")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        neighbor 192.168.1.2 maximum-prefix 5
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {"prefix-limit": {"maximum": 5}}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify session recovers and becomes Established")
@@ -209,7 +243,8 @@ def test_bgp_maximum_prefix_peer_group():
         output = json.loads(r1.vtysh_cmd("show ip bgp json"))
         routes = output.get("routes", {})
         r3_routes = sum(
-            1 for prefix, data in routes.items() 
+            1
+            for prefix, data in routes.items()
             if any(path.get("peerId") == "192.168.2.2" for path in data)
         )
         return r3_routes >= 3
@@ -219,13 +254,29 @@ def test_bgp_maximum_prefix_peer_group():
     assert result, "r1 doesn't have 3 routes from r3"
 
     step("Set maximum-prefix to 1 on r1 peer-group (below received count of 3)")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        neighbor PG maximum-prefix 1
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {
+                                    "name": "PG",
+                                    "address-family": {
+                                        "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify session goes down due to prefix count exceeded")
@@ -244,13 +295,29 @@ def test_bgp_maximum_prefix_peer_group():
     assert result is None, "Session didn't go down when hitting maximum-prefix"
 
     step("Increase maximum-prefix to 5 on r1 peer-group (above received count)")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        neighbor PG maximum-prefix 5
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {
+                                    "name": "PG",
+                                    "address-family": {
+                                        "ipv4-unicast": {"prefix-limit": {"maximum": 5}}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify session recovers and becomes Established")
@@ -276,13 +343,10 @@ def test_bgp_maximum_prefix_peer_group_unset():
     r3 = tgen.gears["r3"]
 
     step("Remove peer-group maximum-prefix first on r1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        no neighbor PG maximum-prefix
-        """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PG']/address-family",
     )
 
     # Wait for session to be established
@@ -296,13 +360,29 @@ def test_bgp_maximum_prefix_peer_group_unset():
     assert result is None, "BGP session failed to establish"
 
     step("Set maximum-prefix to 1 on r1 peer (override peer-group)")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        neighbor 192.168.2.2 maximum-prefix 1
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.2.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify session goes down")
@@ -321,13 +401,10 @@ def test_bgp_maximum_prefix_peer_group_unset():
     assert result is None, "Session didn't go down"
 
     step("Unset maximum-prefix on r1 peer (inherit from peer-group with no limit)")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        no neighbor 192.168.2.2 maximum-prefix
-        """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.2.2']/address-family",
     )
 
     step("Verify session recovers")
@@ -376,25 +453,38 @@ def test_bgp_maximum_prefix_labeled_unicast():
             {"bgpState": "Idle", "lastResetDueTo": "Reached received prefix count"}
         )
 
-    def _r1_set_lu_maximum_prefix(limit):
-        r1.vtysh_cmd(
-            """
-            configure terminal
-            router bgp 65001
-            address-family ipv4 labeled-unicast
-            neighbor 192.168.3.2 maximum-prefix {}
-            """.format(
-                limit
-            )
-        )
-
     step("Verify labeled-unicast session between r1 and r4 with 3 routes")
     test_func = functools.partial(_bgp_lu_established, 3)
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=3)
     assert result is None, "Labeled-unicast session with r4 failed to establish"
 
     step("Set labeled-unicast maximum-prefix to 1 on r1 (below received count of 3)")
-    _r1_set_lu_maximum_prefix(1)
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.3.2",
+                                    "address-family": {
+                                        "ipv4-labeled-unicast": {
+                                            "prefix-limit": {"maximum": 1}
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     step("Verify session goes down due to prefix count exceeded")
     test_func = functools.partial(_bgp_lu_prefix_exceeded)
@@ -404,7 +494,32 @@ def test_bgp_maximum_prefix_labeled_unicast():
     ), "Labeled-unicast session didn't go down when maximum-prefix was set below the count"
 
     step("Increase labeled-unicast maximum-prefix to 5 on r1 (above received count)")
-    _r1_set_lu_maximum_prefix(5)
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.3.2",
+                                    "address-family": {
+                                        "ipv4-labeled-unicast": {
+                                            "prefix-limit": {"maximum": 5}
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     step("Verify session recovers with 3 routes")
     test_func = functools.partial(_bgp_lu_established, 3)
@@ -431,7 +546,32 @@ def test_bgp_maximum_prefix_labeled_unicast():
     ), "Labeled-unicast session didn't go down when receiving more than maximum-prefix"
 
     step("Increase labeled-unicast maximum-prefix to 10 on r1 (above received count)")
-    _r1_set_lu_maximum_prefix(10)
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.3.2",
+                                    "address-family": {
+                                        "ipv4-labeled-unicast": {
+                                            "prefix-limit": {"maximum": 10}
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     step("Verify session recovers with 6 routes")
     test_func = functools.partial(_bgp_lu_established, 6)
