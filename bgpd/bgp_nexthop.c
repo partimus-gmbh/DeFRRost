@@ -1055,10 +1055,26 @@ static void bgp_show_nexthops_detail(struct vty *vty, struct bgp *bgp,
 		json_object_object_add(json, "nexthops", json_gates);
 }
 
+/*
+ * The key of a cache entry in the JSON of the cache: its address, followed
+ * by what tells it from the other entries of that address: its SR-TE color
+ * and whether it is the gateway IP of EVPN type-5 routes. An ordinary next
+ * hop is keyed by its address alone.
+ */
+static void bnc_json_key(const struct bgp_nexthop_cache *bnc, char *buf, size_t len)
+{
+	inet_ntop(bnc->prefix.family, &bnc->prefix.u.prefix, buf, len);
+	if (bnc->srte_color)
+		snprintfrr(buf + strlen(buf), len - strlen(buf), " color %u", bnc->srte_color);
+	if (bnc->is_evpn_gwip_nexthop)
+		strlcat(buf, " evpn-gateway-ip", len);
+}
+
 static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nexthop_cache *bnc,
 			     bool detail, bool uj)
 {
 	char buf[PREFIX2STR_BUFFER];
+	char key[PREFIX2STR_BUFFER + 32];
 	time_t tbuf;
 	char timebuf[32];
 	struct peer *peer;
@@ -1184,7 +1200,8 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 		bgp_show_nexthop_paths(vty, bgp, bnc, json_nexthop);
 
 	if (uj) {
-		vty_out(vty, "\"%s\":", buf);
+		bnc_json_key(bnc, key, sizeof(key));
+		vty_out(vty, "\"%s\":", key);
 		vty_json_no_pretty(vty, json_nexthop);
 	}
 }
@@ -1194,7 +1211,6 @@ static void bgp_show_nexthops(struct vty *vty, struct bgp *bgp, bool import_tabl
 {
 	struct bgp_nexthop_cache *bnc;
 	struct bgp_nexthop_cache_head(*tree)[AFI_MAX];
-	bool found = false;
 	bool firstafi = true;
 	bool firstnh = true;
 
@@ -1216,10 +1232,9 @@ static void bgp_show_nexthops(struct vty *vty, struct bgp *bgp, bool import_tabl
 			if (uj)
 				vty_out(vty, "%s", firstnh ? "" : ",");
 			bgp_show_nexthop(vty, bgp, bnc, detail, uj);
-			found = true;
 			firstnh = false;
 		}
-		if (found && uj)
+		if (uj)
 			vty_out(vty, "}");
 		return;
 	}
@@ -1279,6 +1294,8 @@ static int show_ip_bgp_nexthop_table(struct vty *vty, const char *name, const ch
 			  bnc) {
 			if (prefix_cmp(&bnc->prefix, &nhop))
 				continue;
+			if (uj && found)
+				vty_out(vty, ",");
 			bgp_show_nexthop(vty, bgp, bnc, true, uj);
 			found = true;
 		}
