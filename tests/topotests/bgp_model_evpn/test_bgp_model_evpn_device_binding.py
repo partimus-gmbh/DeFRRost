@@ -6,9 +6,9 @@
 
 """
 The device binding of zebra's EVPN objects with a model bgpd on r1: an L3VNI
-and an L2VNI are bound to the first device that carries their VNI, events of
-another device with the same VNI do not change them, and an L3VNI is up only
-while the SVI its device leads to is in its VRF.
+and an L2VNI are bound to the one device that carries their VNI, a VNI that
+two devices carry is down and shown as ambiguous until one is left, and an
+L3VNI is up only while the SVI its device leads to is in its VRF.
 
 - RED's L3VNI 4001 on a device whose SVI is in BLUE stays down for
   vrf-mismatch and is not sent to bgpd, and comes up when the SVI moves to
@@ -17,12 +17,16 @@ while the SVI its device leads to is in its VRF.
   (show evpn vni and show vrf vni, zebra warns once) and comes up again.
 - With two MAC-VLANs up on the L3VNI's SVI, the one going down leaves the
   other as the router MAC.
-- A second device with 4001 does not take it, its removal leaves 4001 up on
-  the first; the first deleted, the second takes it.
+- A second device with 4001 takes the L3VNI down as ambiguous (bgpd gets
+  a delete). The second deleted: up on the first again. The first deleted
+  instead: up on the second.
 - A device that is up before it is attached to an up bridge with a
   MAC-VLAN brings the L3VNI up with the MAC-VLAN's MAC.
-- On a VLAN-aware bridge, the removal of a second device's mapping of an
-  L2VNI's VLAN keeps the first device's access VLAN.
+- On a VLAN-aware bridge, a second device on the VLAN of L2VNI 110 takes it
+  down as ambiguous, also when the first goes down and up meanwhile. Either
+  device deleted: 110 is up on the other one with the VLAN, bd110 is live.
+- zebra restarted with two devices of 4001 and of 110: both are ambiguous,
+  and up again once the second devices are deleted.
 - A MAC-VLAN of the L3VNI's SVI in another VRF gives no router MAC, neither
   when it comes up nor when the one in use goes down.
 - The SVI of bd110 moves to BLUE and back with no other event: zebra's
@@ -35,7 +39,9 @@ while the SVI its device leads to is in its VRF.
 
 r1 has the VRFs RED and BLUE, vxlan4001 in br4001 (also with the port d4001
 that keeps the bridge up) and the VLAN-aware bridge brv in RED with vxlan110
-and vxlan110b on VLAN 10. r2 is a classic VTEP.
+on VLAN 10. The second devices (vxlan4001b, vxlan110b, on UDP port 4790: the
+kernel refuses a second device of a VNI on the same port) exist only inside
+the tests that make them. r2 is a classic VTEP.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -60,7 +66,6 @@ LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 MAC_V0 = "00:00:5e:00:01:01"
 MAC_V1 = "00:00:5e:00:01:02"
 MAC_V2 = "00:00:5e:00:01:03"
-AMBIGUOUS = "VNI 4001 of interface vxlan4001b is bound to vxlan4001 already: ambiguous"
 VRF_MISMATCH = "L3VNI 4001 of VRF RED is down: its SVI br4001 is in VRF BLUE"
 
 BASE = {
@@ -322,48 +327,120 @@ def test_anycast_mac_stays_with_another_macvlan(tgen):
     expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V0), "router MAC v0")
 
 
-def test_second_device_does_not_take_the_l3vni(tgen):
-    """vxlan4001b carries 4001 in br4001b of RED: zebra keeps 4001 on
-    vxlan4001 and says the ambiguity. vxlan4001b deleted: 4001 stays up on
-    vxlan4001, no L3VNI delete is sent."""
-    r1 = tgen.gears["r1"]
-    at = log_length(r1)
-    add_bridge(r1, "br4001b", "RED")
-    add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
-    expect(lambda: None if log_count(r1, AMBIGUOUS, at) else "no ambiguity", "said")
-    kernel_marker(r1, "mark4001b")
-    assert check_l3vni(r1, vxlanIntf="vxlan4001", sviIntf="br4001") is None, l3vni(r1)
-
-    deletes = l3vni_counts(r1)[1]
-    r1.cmd_raises("ip link del vxlan4001b")
-    expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
-    kernel_marker(r1, "mark4001c")
-    assert check_l3vni(r1, state="Up", vxlanIntf="vxlan4001") is None, l3vni(r1)
-    assert l3vni_counts(r1)[1] == deletes, l3vni_counts(r1)
+BOTH_4001 = ["vxlan4001", "vxlan4001b"]
+BOTH_110 = ["vxlan110", "vxlan110b"]
 
 
-def test_first_device_deleted_second_takes(tgen):
-    """vxlan4001b again, then vxlan4001 deleted: 4001 is bound to
-    vxlan4001b and up with br4001b."""
-    r1 = tgen.gears["r1"]
-    add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
-    r1.cmd_raises("ip link del vxlan4001")
-    expect(device_gone(r1, "vxlan4001"), "vxlan4001 deleted")
-    expect(
-        lambda: check_l3vni(r1, state="Up", vxlanIntf="vxlan4001b", sviIntf="br4001b"),
-        "L3VNI on vxlan4001b",
+def present(router, name):
+    "Whether the kernel has the device name."
+    status, _, _ = router.net.cmd_status("ip link show %s" % name, warn=False)
+    return status == 0
+
+
+def ambiguity_said(router, vni, names, at):
+    "zebra warned after the log offset at that the devices names carry vni."
+    log = router.run("cat %s/zebra.log" % router.gearlogdir)[at:]
+    for line in log.splitlines():
+        if "VNI %d is carried by" % vni in line and "ambiguous" in line:
+            if all(name in line for name in names):
+                return None
+    return "zebra did not say that %s carry VNI %d" % (names, vni)
+
+
+def check_ambiguous(out, vni, kind, names, **fields):
+    """A show evpn vni N json answer: vni of type kind is down as ambiguous,
+    carried by exactly the devices names, with fields."""
+    want = {"vni": vni, "type": kind, "downReason": "ambiguous"}
+    want.update(fields)
+    result = topotest.json_cmp(out, want)
+    if result is not None:
+        return result
+    got = sorted(out.get("ambiguousVxlanIntfs", []))
+    if got != sorted(names):
+        return "ambiguous devices %s, not %s" % (got, sorted(names))
+    return None
+
+
+def l3vni_ambiguous(router):
+    return check_ambiguous(
+        l3vni(router), 4001, "L3", BOTH_4001, state="Down", vxlanIntf="None"
     )
 
 
+def l3vni_up_on(router, dev, svi):
+    "zebra's L3VNI 4001 is up on dev with svi, with no ambiguity."
+    return check_l3vni(
+        router,
+        state="Up",
+        vxlanIntf=dev,
+        sviIntf=svi,
+        downReason=None,
+        ambiguousVxlanIntfs=None,
+    )
+
+
+def test_second_device_takes_the_l3vni_down(tgen):
+    """vxlan4001b carries 4001 too, in br4001b of RED: the L3VNI has no
+    device, it is down as ambiguous with both devices, zebra says so and
+    sends bgpd an L3VNI delete. vxlan4001b deleted: 4001 is up on vxlan4001
+    with br4001 again and bgpd gets an L3VNI add."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    adds, deletes = l3vni_counts(r1)
+    at = log_length(r1)
+    try:
+        add_bridge(r1, "br4001b", "RED")
+        add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
+        expect(lambda: ambiguity_said(r1, 4001, BOTH_4001, at), "ambiguity said")
+        expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous")
+        expect(
+            lambda: None if l3vni_counts(r1)[1] > deletes else "no L3VNI delete",
+            "L3VNI delete sent",
+        )
+        adds = l3vni_counts(r1)[0]
+    finally:
+        r1.run("ip link del vxlan4001b")
+        r1.run("ip link del br4001b")
+    expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    expect(
+        lambda: None if l3vni_counts(r1)[0] > adds else "no L3VNI add",
+        "L3VNI add sent",
+    )
+
+
+def test_first_device_deleted_second_takes(tgen):
+    """vxlan4001b in br4001b again: ambiguous. vxlan4001 deleted: 4001 is
+    up on vxlan4001b with br4001b, as on a new device. Restored: vxlan4001b
+    deleted, vxlan4001 made again in br4001: up on vxlan4001."""
+    r1 = tgen.gears["r1"]
+    try:
+        add_bridge(r1, "br4001b", "RED")
+        add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
+        expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous")
+        r1.cmd_raises("ip link del vxlan4001")
+        expect(device_gone(r1, "vxlan4001"), "vxlan4001 deleted")
+        expect(lambda: l3vni_up_on(r1, "vxlan4001b", "br4001b"), "L3VNI on vxlan4001b")
+    finally:
+        r1.run("ip link del vxlan4001b")
+        r1.run("ip link del br4001b")
+        if not present(r1, "vxlan4001"):
+            add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
+    expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+
+
 def test_device_up_before_attach(tgen):
-    """vxlan4001b deleted: 4001 has no device. A new vxlan4001 is up before
+    """vxlan4001 deleted: 4001 has no device. A new vxlan4001 is up before
     it is attached to br4001 (up through d4001, with v0 up): attached, 4001
     is up with br4001 and v0's MAC."""
     r1 = tgen.gears["r1"]
-    r1.cmd_raises("ip link del vxlan4001b")
-    r1.cmd_raises("ip link del br4001b")
-    expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
-    expect(lambda: check_l3vni(r1, state="Down"), "L3VNI down")
+    r1.cmd_raises("ip link del vxlan4001")
+    expect(device_gone(r1, "vxlan4001"), "vxlan4001 deleted")
+    expect(
+        lambda: check_l3vni(r1, state="Down", downReason="no-vxlan-device"),
+        "L3VNI down",
+    )
 
     r1.cmd_raises(
         "ip link add vxlan4001 type vxlan id 4001 dstport 4789 local %s nolearning"
@@ -379,29 +456,122 @@ def test_device_up_before_attach(tgen):
     )
 
 
-def test_second_device_vlan_mapping_removed(tgen):
-    """vxlan110b maps VNI 110 to VLAN 10 of brv too, then its mapping is
-    removed: VLAN 10 of brv keeps VNI 110 on vxlan110 (the SVI's neighbors
-    find the VNI through it)."""
-    r1 = tgen.gears["r1"]
+def vni110(router):
+    return router.vtysh_cmd("show evpn vni 110 json", isjson=True)
 
-    def access_vlan():
-        out = r1.vtysh_cmd("show evpn access-vlan brv 10 json", isjson=True)
-        return topotest.json_cmp(out, {"vlan": 10, "vxlanIf": "vxlan110", "vni": 110})
 
-    expect(
-        lambda: topotest.json_cmp(
-            r1.vtysh_cmd("show evpn vni 110 json", isjson=True),
-            {"type": "L2", "vxlanInterface": "vxlan110"},
-        ),
-        "L2VNI 110",
+def access_vlan(router, dev):
+    "VLAN 10 of brv is VNI 110's on dev (show evpn access-vlan)."
+    out = router.vtysh_cmd("show evpn access-vlan brv 10 json", isjson=True)
+    return topotest.json_cmp(out, {"vlan": 10, "vxlanIf": dev, "vni": 110})
+
+
+def l2vni_up_on(router, dev):
+    "zebra's L2VNI 110 is on dev with VLAN 10 of brv, bgpd's bd110 is live."
+    result = topotest.json_cmp(
+        vni110(router),
+        {
+            "vni": 110,
+            "type": "L2",
+            "vxlanInterface": dev,
+            "downReason": None,
+            "ambiguousVxlanIntfs": None,
+        },
     )
-    expect(access_vlan, "access VLAN 10")
-    add_vxlan(r1, "vxlan110b", 110, 4790, "brv")
-    vlan_port(r1, "vxlan110b", 10)
-    r1.cmd_raises("bridge vlan del dev vxlan110b vid 10")
-    kernel_marker(r1, "mark110")
-    assert access_vlan() is None, access_vlan()
+    if result is not None:
+        return "zebra: %s" % result
+    result = access_vlan(router, dev)
+    if result is not None:
+        return "access VLAN: %s" % result
+    return check_bd110(router, "RED", "none", True)
+
+
+def l2vni_ambiguous(router):
+    "zebra's VNI 110 is down as ambiguous, bgpd's bd110 is not live."
+    result = check_ambiguous(vni110(router), 110, "L2", BOTH_110)
+    if result is not None:
+        return "zebra: %s" % result
+    out = bgpd_vni(router, 110)
+    if out is None:
+        return "bgpd gave no answer"
+    if out.get("inKernel", "False") != "False":
+        return "bd110 is live: %s" % out
+    return None
+
+
+def add_vxlan110b(router):
+    add_vxlan(router, "vxlan110b", 110, 4790, "brv")
+    vlan_port(router, "vxlan110b", 10)
+
+
+def test_second_device_takes_the_l2vni_down(tgen):
+    """vxlan110 down, vxlan110b maps VNI 110 to VLAN 10 of brv too,
+    vxlan110 up again: VNI 110 is down as ambiguous with both devices and
+    bgpd's bd110 is not live. vxlan110b deleted: 110 is up on vxlan110,
+    VLAN 10 of brv is 110's on vxlan110 (the SVI's neighbors find the VNI
+    through it) and bd110 is live."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110")
+    try:
+        r1.cmd_raises("ip link set vxlan110 down")
+        add_vxlan110b(r1)
+        expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous")
+        r1.cmd_raises("ip link set vxlan110 up")
+        kernel_marker(r1, "mark110a")
+        expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous with vxlan110 up")
+    finally:
+        r1.run("ip link del vxlan110b")
+        r1.run("ip link set vxlan110 up")
+    expect(device_gone(r1, "vxlan110b"), "vxlan110b deleted")
+    expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110 again")
+
+
+def test_first_l2_device_deleted_second_takes(tgen):
+    """vxlan110b on VLAN 10 of brv again: ambiguous. vxlan110 deleted: 110
+    is up on vxlan110b with VLAN 10 and bd110 is live. Restored: vxlan110b
+    deleted, vxlan110 made again on VLAN 10."""
+    r1 = tgen.gears["r1"]
+    try:
+        add_vxlan110b(r1)
+        expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous")
+        r1.cmd_raises("ip link del vxlan110")
+        expect(device_gone(r1, "vxlan110"), "vxlan110 deleted")
+        expect(lambda: l2vni_up_on(r1, "vxlan110b"), "L2VNI 110 on vxlan110b")
+    finally:
+        r1.run("ip link del vxlan110b")
+        if not present(r1, "vxlan110"):
+            add_vxlan(r1, "vxlan110", 110, 4789, "brv")
+            vlan_port(r1, "vxlan110", 10)
+    expect(device_gone(r1, "vxlan110b"), "vxlan110b deleted")
+    expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110 again")
+
+
+def test_zebra_restart_with_two_devices(tgen):
+    """vxlan4001b in br4001b and vxlan110b on VLAN 10 of brv, then r1's
+    zebra restarted: L3VNI 4001 and L2VNI 110 are down as ambiguous. The
+    second devices deleted: both are up on the first ones again. zebra
+    starts with frr.conf replayed: the tests after this one read zebra's
+    vxlan debug lines."""
+    r1 = tgen.gears["r1"]
+    try:
+        add_bridge(r1, "br4001b", "RED")
+        add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
+        add_vxlan110b(r1)
+        expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous")
+        expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous")
+        r1.net.killRouterDaemons(["zebra"])
+        error = r1.net.startRouterDaemons(["zebra"])
+        assert error == "", "starting zebra: %s" % error
+        expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous after the restart")
+        expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous after the restart")
+    finally:
+        r1.run("ip link del vxlan4001b")
+        r1.run("ip link del br4001b")
+        r1.run("ip link del vxlan110b")
+    expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
+    expect(device_gone(r1, "vxlan110b"), "vxlan110b deleted")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110")
 
 
 def test_detached_device_takes_the_l3vni_down(tgen):

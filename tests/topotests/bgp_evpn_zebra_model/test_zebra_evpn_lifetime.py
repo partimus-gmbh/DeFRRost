@@ -14,8 +14,8 @@ objects, with a model bgpd on r1:
 - the removal of the whole domain drops the multicast (S,G)
   reference of a VNI as the removal of its bridge domain does (one
   destructor);
-- a second device that carries a bound VNI does not take it,
-  and its removal leaves the VNI with its first device;
+- a second device that carries a bound VNI takes it down as ambiguous,
+  and its removal brings the VNI up on the first device again;
 - a commit that changes nothing zebra applies of EVPN
   skips the reconcile;
 - bgpd --model with an instance number (-I) refuses to start.
@@ -73,7 +73,7 @@ BASE = {
     }
 }
 SG = "zebra VxLAN multicast group"
-AMBIGUOUS = "VNI 100 of interface vxlan100b is bound to vxlan100 already: ambiguous"
+AMBIGUOUS = "VNI 100 is carried by"
 UNCHANGED = "the declared EVPN state is unchanged, no reconcile"
 REFUSED = "bgpd --model runs without -I"
 
@@ -185,11 +185,23 @@ def test_whole_domain_removal_drops_sg(tgen):
     expect(check_sg_count, r1, lambda n: n == 0)
 
 
-def test_second_device_does_not_take_the_vni(tgen):
+def check_ambiguous(router):
+    "zebra's VNI 100 is down as ambiguous on vxlan100 and vxlan100b."
+    out = zebra_vni(router, 100)
+    result = topotest.json_cmp(
+        out, {"vni": 100, "type": "L2", "downReason": "ambiguous"}
+    )
+    if result is not None:
+        return result
+    got = sorted(out.get("ambiguousVxlanIntfs", []))
+    return None if got == ["vxlan100", "vxlan100b"] else "ambiguous on %s" % got
+
+
+def test_second_device_takes_the_vni_down(tgen):
     """bd100 declared on vxlan100. vxlan100b carries VNI 100 on another
-    port in a bridge of its own: zebra keeps 100 on vxlan100 and says the
-    ambiguity. vxlan100b deleted: VNI 100 stays, on vxlan100. The second
-    device does not take the VNI and its removal does not destroy it."""
+    port in a bridge of its own: VNI 100 is down as ambiguous with both
+    devices and zebra says so. vxlan100b deleted: VNI 100 is up on
+    vxlan100 again."""
     r1 = tgen.gears["r1"]
     edit_ok(r1, "replace", ROOT, services((100,)))
     expect(check_l2_vnis, r1, [100])
@@ -197,18 +209,20 @@ def test_second_device_does_not_take_the_vni(tgen):
         lambda: topotest.json_cmp(zebra_vni(r1, 100), {"vxlanInterface": "vxlan100"})
     )
     at = log_length(r1)
-    r1.cmd_raises("ip link add br100b type bridge")
-    r1.cmd_raises(
-        "ip link add vxlan100b type vxlan id 100 dstport 4790 local 10.0.0.1 nolearning"
-    )
-    r1.cmd_raises("ip link set vxlan100b master br100b addrgenmode none")
-    r1.cmd_raises("ip link set br100b up")
-    r1.cmd_raises("ip link set vxlan100b up")
-    expect(lambda: None if log_count(r1, AMBIGUOUS, at) else "no ambiguity said")
-    assert topotest.json_cmp(zebra_vni(r1, 100), {"vxlanInterface": "vxlan100"}) is None
-
-    r1.cmd_raises("ip link del vxlan100b")
-    r1.cmd_raises("ip link del br100b")
+    try:
+        r1.cmd_raises("ip link add br100b type bridge")
+        r1.cmd_raises(
+            "ip link add vxlan100b type vxlan id 100 dstport 4790"
+            " local 10.0.0.1 nolearning"
+        )
+        r1.cmd_raises("ip link set vxlan100b master br100b addrgenmode none")
+        r1.cmd_raises("ip link set br100b up")
+        r1.cmd_raises("ip link set vxlan100b up")
+        expect(lambda: None if log_count(r1, AMBIGUOUS, at) else "no ambiguity said")
+        expect(check_ambiguous, r1)
+    finally:
+        r1.run("ip link del vxlan100b")
+        r1.run("ip link del br100b")
 
     def device_gone():
         out = r1.vtysh_cmd("show interface vxlan100b json", isjson=True)
@@ -216,7 +230,12 @@ def test_second_device_does_not_take_the_vni(tgen):
 
     expect(device_gone)
     expect(check_vni_type, r1, 100, "L2")
-    assert topotest.json_cmp(zebra_vni(r1, 100), {"vxlanInterface": "vxlan100"}) is None
+    expect(
+        lambda: topotest.json_cmp(
+            zebra_vni(r1, 100),
+            {"vxlanInterface": "vxlan100", "downReason": None},
+        )
+    )
     expect(check_l2_vnis, r1, [100])
 
 

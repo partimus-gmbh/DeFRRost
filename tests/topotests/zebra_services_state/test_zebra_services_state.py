@@ -226,24 +226,99 @@ def test_second_domain_refused(tgen):
     assert "t20" not in _state(r1)
 
 
+def _present(r1, name):
+    "Whether the kernel has the device name."
+    status, _, _ = r1.net.cmd_status(f"ip link show {name}", warn=False)
+    return status == 0
+
+
+def _add_vxlan100(r1, name, port, bridge=None):
+    "A VXLAN device name of VNI 100 on the UDP port port, in bridge, up."
+    r1.cmd_raises(
+        f"ip link add {name} type vxlan id 100 dstport {port}"
+        " local 10.0.0.1 nolearning"
+    )
+    if bridge:
+        r1.cmd_raises(f"ip link set {name} master {bridge} addrgenmode none")
+    r1.cmd_raises(f"ip link set {name} up")
+
+
+def _zebra_vni100(r1, devices):
+    """zebra's VNI 100 (show evpn vni 100 json) is down as ambiguous on
+    exactly devices, or, with no devices, is shown with no ambiguity. A
+    failed show is no answer."""
+
+    def check():
+        try:
+            out = json.loads(r1.vtysh_cmd("show evpn vni 100 json"))
+        except ValueError:
+            return "show evpn vni 100 json gave no JSON answer"
+        if not isinstance(out, dict):
+            return "show evpn vni 100 json: %s" % out
+        if not devices:
+            return topotest.json_cmp(
+                out, {"downReason": None, "ambiguousVxlanIntfs": None}
+            )
+        result = topotest.json_cmp(
+            out, {"vni": 100, "type": "L2", "downReason": "ambiguous"}
+        )
+        if result is not None:
+            return result
+        got = sorted(out.get("ambiguousVxlanIntfs", []))
+        return None if got == sorted(devices) else "ambiguous on %s" % got
+
+    _, result = topotest.run_and_expect(check, None, count=10, wait=1)
+    assert result is None, result
+
+
 def test_ambiguous_vni(tgen):
     """A second VXLAN device carrying VNI 100 (another UDP port): the VNI
-    no longer names one device on this node, so web stays unbound until
-    the device goes."""
+    no longer names one device on this node, so web stays unbound and zebra
+    shows VNI 100 ambiguous with both devices, until the device goes."""
     r1 = tgen.gears["r1"]
     _start(r1, _tenant10())
     _svi_state(r1, "TENANT-10", "web", "resolved")
-    r1.cmd_raises(
-        "ip link add vxlan100b type vxlan id 100 dstport 4790"
-        " local 10.0.0.1 nolearning"
-    )
     try:
+        _add_vxlan100(r1, "vxlan100b", 4790)
         _svi_state(r1, "TENANT-10", "web", "ambiguous")
         irb = _state(r1)["TENANT-10"]["vpls"]["web"]["irb"]
         assert "oper-mac" not in irb["unique"] and "oper-svi" not in irb, irb
+        _zebra_vni100(r1, ["vxlan100", "vxlan100b"])
     finally:
-        r1.cmd_raises("ip link del vxlan100b")
+        r1.run("ip link del vxlan100b")
     _svi_state(r1, "TENANT-10", "web", "resolved")
+    _zebra_vni100(r1, [])
+
+
+def test_ambiguous_vni_first_device_deleted(tgen):
+    """vxlan100b (another UDP port) in br100 next to vxlan100: web is
+    ambiguous. vxlan100 deleted: web is bound through vxlan100b's bridge
+    br100. Restored: vxlan100b deleted, vxlan100 made again in br100."""
+    r1 = tgen.gears["r1"]
+    _start(r1, _tenant10())
+    _svi_state(r1, "TENANT-10", "web", "resolved")
+    try:
+        _add_vxlan100(r1, "vxlan100b", 4790, "br100")
+        _svi_state(r1, "TENANT-10", "web", "ambiguous")
+        _zebra_vni100(r1, ["vxlan100", "vxlan100b"])
+        r1.cmd_raises("ip link del vxlan100")
+        _expect_state(
+            r1,
+            {
+                "TENANT-10": {
+                    "vpls": {
+                        "web": {"irb": {"svi-state": "resolved", "oper-svi": "br100"}}
+                    }
+                }
+            },
+        )
+        _zebra_vni100(r1, [])
+    finally:
+        r1.run("ip link del vxlan100b")
+        if not _present(r1, "vxlan100"):
+            _add_vxlan100(r1, "vxlan100", 4789, "br100")
+    _svi_state(r1, "TENANT-10", "web", "resolved")
+    _zebra_vni100(r1, [])
 
 
 def test_configured_gateway_mac(tgen):
