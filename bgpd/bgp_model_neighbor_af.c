@@ -811,7 +811,7 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 	bool opened = status == OpenSent || status == OpenConfirm;
 	bool incoming = !established && peer_incoming(peer);
 	bool dynamic = established && peer_cap_dynamic_nego(peer);
-	bool resets = false, carried = false, type, rx, limit, nego;
+	bool resets = false, carried = false, type, rx, limit, nego, own;
 	size_t fam;
 
 	for (fam = 0; fam < AF_COUNT; fam++) {
@@ -820,10 +820,16 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 		type = owns_send_slot(fam) && addpath_type_differs(peer, fam, &wants[fam]);
 		rx = rx_differs(peer, fam, &wants[fam]);
 		limit = paths_limit_differs(peer, fam, &wants[fam]);
-		/* an Established session keeps what it did not negotiate (peer_change_action()) */
+		/*
+		 * An Established session keeps what it did not negotiate
+		 * (peer_change_action()). The send slot of unicast is labeled
+		 * unicast's too (bgp_cfg_safi()); receive and its paths limit
+		 * are the wire family's own (peer_af_flag_change()).
+		 */
 		nego = bgp_peer_in_negotiated(peer, bgp_model_fam(fam)->afi,
 					      bgp_model_fam(fam)->safi);
-		resets = resets || (nego && (type || rx || (limit && !dynamic)));
+		own = peer->afc_nego[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi];
+		resets = resets || (nego && type) || (own && (rx || (limit && !dynamic)));
 		carried = carried || type || rx || limit;
 	}
 	if ((established && resets) || ((opened || incoming) && carried))
