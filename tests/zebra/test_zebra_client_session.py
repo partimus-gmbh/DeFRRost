@@ -15,6 +15,8 @@ CASES = [
     "bgpd's own graceful restart sweeps its remote MACs it did not refresh",
     "a restart handed over sweeps the remote MACs the old life left",
     "a restart handed over keeps the remote MACs the new life sent",
+    "a restart handed over sweeps the remote VTEPs the old life left",
+    "a restart handed over keeps a VTEP sent in the second of the close",
     "a second close under the inherited timer goes when the timer fires",
     "a lookup of a protocol and instance finds the newest session",
     "the synchronous session takes no graceful restart state",
