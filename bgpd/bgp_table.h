@@ -397,15 +397,21 @@ static inline uint64_t bgp_table_version(struct bgp_table *table)
 	return bgp_table_version_owner(table)->version;
 }
 
-/* Find the subtree of the prefix p
+/*
+ * Walk the destinations at or below the prefix p, in the order of
+ * bgp_route_next():
  *
- * This will return the first node that belongs the the subtree of p. Including
- * p itself, if it is in the tree.
+ *	for (dest = bgp_table_subtree_first(table, p); dest;
+ *	     dest = bgp_table_subtree_next(dest, p))
  *
- * If the subtree is not present in the table, NULL is returned.
+ * The root of the subtree, and any node between it and a destination, can
+ * be a trie node that holds no destination: the walk goes through them.
+ * Each call returns its destination locked and releases the one it was
+ * given. A unique-mode table has no subtree: the walk is p itself, if it
+ * is in the table.
  */
-struct bgp_dest *bgp_table_subtree_lookup(const struct bgp_table *table,
-					  const struct prefix *p);
+struct bgp_dest *bgp_table_subtree_first(const struct bgp_table *table, const struct prefix *p);
+struct bgp_dest *bgp_table_subtree_next(struct bgp_dest *dest, const struct prefix *p);
 
 static inline struct bgp_aggregate *
 bgp_dest_get_bgp_aggregate_info(struct bgp_dest *dest)
