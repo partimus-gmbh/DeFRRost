@@ -351,6 +351,8 @@ class BMPPeerDownNotification(BMPPerPeerMessage):
                 "bmp_log_type": "peer down",
             },
         }
+        if data:
+            msg["reason"] = data[0]
 
         # XXX: dissect the bgp open message
 

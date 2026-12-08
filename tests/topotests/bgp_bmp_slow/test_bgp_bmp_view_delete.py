@@ -15,6 +15,8 @@
 # views viewn and viewz with zebra's router ID. viewn has the neighbor R2.
 # The target of the default instance imports viewn, its session goes to bmp1.
 #
+# - R2 resets the session with a NOTIFICATION before the collector connects:
+#   the neighbor's last reset is one R2 made.
 # - zebra's router ID changes while viewn's neighbor is up: viewz takes it,
 #   viewn keeps the one it runs with until its last established neighbor
 #   goes.
@@ -22,11 +24,15 @@
 #   would change then. The collector gets the Peer Down of the neighbor and
 #   then the Peer Down of viewn's Loc-RIB, under the router ID of its Peer
 #   Up, and nothing of viewn after that: the last Loc-RIB notification of
-#   viewn is a Peer Down.
+#   viewn is a Peer Down. The neighbor's Peer Down reports the deletion
+#   (RFC 7854 section 4.9, reason 5: monitoring ends for configuration
+#   reasons), not its last reset, with the time of the deletion.
 
 import json
 import os
 import sys
+import time
+from datetime import datetime
 
 import pytest
 
@@ -47,6 +53,11 @@ VIEWN_AS = 65010
 OLD_ID = "10.255.0.1"
 NEW_ID = "10.255.0.9"
 LOCRIB = "loc-rib instance"
+REMOTE_RESET = "BGP Notification received"
+# RFC 7854 section 4.9
+BMP_PEERDOWN_ENDMONITOR = 5
+# the neighbor's session is older than this when viewn is deleted
+MIN_UPTIME_MS = 5000
 
 
 def build_topo(tgen):
@@ -127,6 +138,17 @@ def _router_id(router, view):
     )
 
 
+def _neighbor(router):
+    "r1's view of viewn's neighbor, None unless bgpd answered with it."
+    out = router.vtysh_json("show bgp view viewn neighbors {} json".format(R2_IP))
+    return out.get(R2_IP) if out is not None else None
+
+
+def _peer_down_time(msg):
+    "The timestamp of a Peer Down as seconds since the epoch."
+    return datetime.fromisoformat(msg["timestamp"]).timestamp()
+
+
 def _neighbor_state(router):
     peers = (
         _vtysh_json(router, "show bgp view viewn summary json")
@@ -186,6 +208,20 @@ def test_session_up():
         lambda: _neighbor_state(r1), "Established", count=60, wait=1
     )
     assert state == "Established", "viewn's neighbor is %s" % state
+
+    # R2 resets the session: r1's last reset of the neighbor is R2's
+    tgen.gears["r2"].vtysh_cmd("clear bgp {}".format("192.0.2.1"))
+
+    def reset_by_r2():
+        n = _neighbor(r1)
+        if n is None:
+            return None
+        return {"state": n.get("bgpState"), "reset": n.get("lastResetDueTo")}
+
+    want = {"state": "Established", "reset": REMOTE_RESET}
+    _, got = topotest.run_and_expect(reset_by_r2, want, count=60, wait=1)
+    assert got == want, "viewn's neighbor after R2's reset: %s" % got
+
     assert _router_id(r1, "viewn") == OLD_ID, "viewn does not run with %s" % OLD_ID
 
     _configure(
@@ -237,16 +273,35 @@ def test_router_id_waits_for_neighbor():
 
 
 def test_deleted_view_ends_with_peer_down():
-    """viewn is deleted. bmp1 gets the Peer Down of its neighbor, then the
-    Peer Down of its Loc-RIB under the router ID of its Peer Up, and nothing
-    of viewn after that."""
+    """viewn is deleted. bmp1 gets one Peer Down of its neighbor, for the
+    deletion and at its time, then the Peer Down of its Loc-RIB under the
+    router ID of its Peer Up, and nothing of viewn after that."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
 
+    # the session is old enough for its start to be told from the deletion
+    def old_enough():
+        n = _neighbor(r1)
+        if n is None or n.get("bgpState") != "Established":
+            return None
+        return n.get("bgpTimerUpMsec", 0) >= MIN_UPTIME_MS
+
+    _, old = topotest.run_and_expect(old_enough, True, count=30, wait=1)
+    assert old, "viewn's neighbor is not up for %d ms: %s" % (
+        MIN_UPTIME_MS,
+        _neighbor(r1),
+    )
+    neighbor = _neighbor(r1)
+    assert (
+        neighbor.get("lastResetDueTo") == REMOTE_RESET
+    ), "viewn's neighbor's last reset is %s, not R2's" % neighbor.get("lastResetDueTo")
+
     base_seq = _mark(tgen, r1, "172.31.0.1/32")
+    deleting = time.time()
     _configure(r1, ["no router bgp {} view viewn".format(VIEWN_AS)])
+    deleted = time.time()
 
     def viewn_configured():
         "Whether viewn's own block is in the running configuration."
@@ -294,6 +349,28 @@ def test_deleted_view_ends_with_peer_down():
     neighbor = [m.get("bmp_log_type") for m in _messages(tgen) if _viewn_neighbor(m)]
     assert neighbor and neighbor[-1] == "peer down", (
         "bmp1's last message of viewn's neighbor is not its Peer Down: %s" % neighbor
+    )
+
+    downs = [
+        m for m in msgs if _viewn_neighbor(m) and m.get("bmp_log_type") == "peer down"
+    ]
+    assert len(downs) == 1, "bmp1 got %d Peer Downs of viewn's neighbor: %s" % (
+        len(downs),
+        downs,
+    )
+    assert (
+        downs[0].get("reason") == BMP_PEERDOWN_ENDMONITOR
+    ), "the neighbor's Peer Down has reason %s, not the end of monitoring (%d)" % (
+        downs[0].get("reason"),
+        BMP_PEERDOWN_ENDMONITOR,
+    )
+    when = _peer_down_time(downs[0])
+    assert (
+        deleting - 1 <= when <= deleted + 1
+    ), "the neighbor's Peer Down is timed %s, viewn was deleted between %s and %s" % (
+        downs[0]["timestamp"],
+        datetime.fromtimestamp(deleting),
+        datetime.fromtimestamp(deleted),
     )
 
 
