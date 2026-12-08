@@ -42,6 +42,17 @@ CASES = [
     "make: a disabled group makes no peer",
     "make: a view with a range is taken",
     "make: the view makes the peer of its range",
+    "live: a range removed removes its dynamic neighbors",
+    "live: a range narrowed removes the neighbors it no longer covers",
+    "live: a range moved to another group removes its neighbors",
+    "live: a wider range of the same group keeps the neighbors",
+    "live: a setting of the group and of neighbor-defaults reaches the neighbors",
+    "live: a disabled group shuts its neighbors down",
+    "live: a limit lowered below the count keeps the neighbors",
+    "live: a configured neighbor at a dynamic neighbor's address takes it",
+    "live: a neighbor of a view at a dynamic neighbor's address takes it",
+    "live: a changed remote-as of the group removes its neighbors",
+    "live: a password of the group reaches its neighbors and its ranges",
 ]
 
 for case in CASES:
