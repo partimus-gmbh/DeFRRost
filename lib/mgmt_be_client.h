@@ -107,6 +107,12 @@ struct mgmt_be_client_cbs {
 	uint nnotify_xpaths;
 	const char *const *rpc_xpaths;
 	uint nrpc_xpaths;
+	/*
+	 * Opt out: the client forwards none of the process's YANG
+	 * notifications to mgmtd, whose schema lacks the modules of a process
+	 * that is a backend only for the policy roots (lib/mgmt_be_policy.h).
+	 */
+	bool no_notifications;
 };
 
 /***************************************************************

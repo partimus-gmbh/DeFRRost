@@ -23,6 +23,8 @@ static struct mgmt_be_client_cbs policy_client_cbs = {
 	/* mgmtd owns the policy roots: its snapshot replaces them */
 	.replace_xpaths = policy_config_xpaths,
 	.nreplace_xpaths = array_size(policy_config_xpaths),
+	/* the daemon's own modules are not in mgmtd's schema */
+	.no_notifications = true,
 };
 
 static struct mgmt_be_client *policy_client;
