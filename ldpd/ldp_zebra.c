@@ -674,6 +674,9 @@ ldp_zebra_connected(struct zclient *zclient)
 {
 	zebra_registered = false;
 
+	/* lde installs what zebra holds for ldpd beyond the routes it hears */
+	main_imsg_compose_lde(IMSG_ZEBRA_UP, 0, NULL, 0);
+
 	/* if MPLS was already enabled and we are re-connecting, register again
 	 */
 	if (CHECK_FLAG(vty_conf->flags, F_LDPD_ENABLED))
@@ -683,6 +686,76 @@ ldp_zebra_connected(struct zclient *zclient)
 
 	ldp_sync_zebra_init();
 }
+
+/*
+ * The ordinary session and lde's label manager session share fate: zebra
+ * closes both when one closes, and gives ldpd's label chunks back. Both
+ * are lost when either fails; they come back the label manager session
+ * first. ldpd waits for it while this is set.
+ */
+static bool ldp_zebra_waits_for_lm;
+
+/*
+ * Both sessions are lost (the ordinary one failed, or lde's did): the
+ * ordinary one ends and waits, lde drops its session and its labels and
+ * connects its session again. Once per loss: a loss lde reports while
+ * ldpd waits happened before lde heard of this one.
+ */
+void ldp_zebra_lost(void)
+{
+	if (ldp_zebra_waits_for_lm)
+		return;
+	ldp_zebra_waits_for_lm = true;
+	zclient_stop(ldp_zclient);
+	main_imsg_compose_lde(IMSG_ZEBRA_LOST, 0, NULL, 0);
+}
+
+/* lde's label manager session is up with a label chunk: ldpd connects. */
+void ldp_zebra_lm_up(void)
+{
+	if (!ldp_zebra_waits_for_lm)
+		return;
+	ldp_zebra_waits_for_lm = false;
+	if (zclient_start(ldp_zclient) < 0)
+		ldp_zebra_lost();
+}
+
+static void ldp_zebra_disconnected(struct zclient *zclient)
+{
+	ldp_zebra_lost();
+}
+
+#ifdef DEV_BUILD
+/*
+ * A test hook, in a development build: one of ldpd's two sessions to zebra
+ * ends. The ordinary one has its socket shut down, as a peer that went
+ * leaves it; lde ends the label manager one as when a request on it
+ * fails. zebra closes the other one, ldpd drops both and connects both
+ * again.
+ */
+DEFUN_HIDDEN (test_ldp_zebra_session_end,
+	      test_ldp_zebra_session_end_cmd,
+	      "test mpls ldp zebra session-end <ordinary|label-manager>",
+	      "Test\n"
+	      "MPLS information\n"
+	      "Label Distribution Protocol\n"
+	      "Zebra\n"
+	      "End one session to zebra\n"
+	      "The ordinary session\n"
+	      "The synchronous label manager session of lde\n")
+{
+	if (strmatch(argv[5]->text, "label-manager")) {
+		main_imsg_compose_lde(IMSG_LM_END, 0, NULL, 0);
+		return CMD_SUCCESS;
+	}
+	if (ldp_zclient->sock < 0) {
+		vty_out(vty, "%% The session is not connected\n");
+		return CMD_WARNING;
+	}
+	shutdown(ldp_zclient->sock, SHUT_RDWR);
+	return CMD_SUCCESS;
+}
+#endif /* DEV_BUILD */
 
 static void
 ldp_zebra_filter_update(struct access_list *access)
@@ -723,6 +796,11 @@ void ldp_zebra_init(struct event_loop *mst)
 
 	/* set callbacks */
 	ldp_zclient->zebra_connected = ldp_zebra_connected;
+	ldp_zclient->zebra_disconnected = ldp_zebra_disconnected;
+
+#ifdef DEV_BUILD
+	install_element(ENABLE_NODE, &test_ldp_zebra_session_end_cmd);
+#endif
 
 	/* Access list initialize. */
 	access_list_add_hook(ldp_zebra_filter_update);
