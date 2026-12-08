@@ -18,7 +18,7 @@ from r2.
 import os
 
 import pytest
-from lib.mgmt_edit import config
+from lib.mgmt_edit import native_edit_ok
 from lib.topogen import Topogen, TopoRouter
 from munet.testing.util import retry
 
@@ -27,6 +27,25 @@ pytestmark = [pytest.mark.ldpd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 FIRST, SECOND = "2.2.2.2/32", "2.2.2.22/32"
+ADV_XPATH = "/frr-filter:lib/access-list[type='ipv4'][name='ADV']"
+
+
+def adv(*entries):
+    "The access-list ADV with entries, (sequence, prefix) each, as model data."
+    return {
+        "frr-filter:lib": {
+            "access-list": [
+                {
+                    "type": "ipv4",
+                    "name": "ADV",
+                    "entry": [
+                        {"sequence": seq, "action": "permit", "ipv4-prefix": prefix}
+                        for seq, prefix in entries
+                    ],
+                }
+            ]
+        }
+    }
 
 
 @pytest.fixture(scope="module")
@@ -83,9 +102,9 @@ def test_converged(tgen):
 def test_list_edit_changes_labels(tgen):
     "An entry added to ADV through mgmtd: r1 gets the second label too, and back."
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(r2, "configure terminal\naccess-list ADV seq 10 permit 2.2.2.22/32\n")
+    native_edit_ok(r2, "merge", "/", adv((10, SECOND)))
     assert wait_labels(r1, [FIRST, SECOND], []) is None
-    config(r2, "configure terminal\nno access-list ADV seq 10 permit 2.2.2.22/32\n")
+    native_edit_ok(r2, "remove", ADV_XPATH + "/entry[sequence='10']")
     assert wait_labels(r1, [FIRST], [SECOND]) is None
 
 
@@ -93,9 +112,9 @@ def test_bound_list_removed_denies(tgen):
     """ADV removed while bound: r2 advertises no label for its loopback
     addresses. Back: r1 gets the first label again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(r2, "configure terminal\nno access-list ADV\n")
+    native_edit_ok(r2, "remove", ADV_XPATH)
     assert wait_labels(r1, [], [FIRST, SECOND]) is None
-    config(r2, "configure terminal\naccess-list ADV seq 5 permit 2.2.2.2/32\n")
+    native_edit_ok(r2, "merge", "/", adv((5, FIRST)))
     assert wait_labels(r1, [FIRST], [SECOND]) is None
 
 
