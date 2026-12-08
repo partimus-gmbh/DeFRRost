@@ -2509,12 +2509,12 @@ static const struct lyd_node *range_covering(const struct lyd_node *inst, const 
 }
 
 /*
- * The want of the dynamic neighbor peer of the tree inst into want. NULL
- * where it stays one, else why the tree no longer has it: no range covers
- * its address, the covering range names another peer-group than its
- * membership, its group does not resolve, or its remote-as resolves to
- * one its session would not be accepted under as it is (its next
- * connection is made with the new one).
+ * The want of the dynamic neighbor peer of the tree inst into want, as a
+ * member of the group of the range that covers it (another group than its
+ * membership is a move). NULL where it stays one, else why the tree no
+ * longer has it: no range covers its address, its group does not resolve,
+ * or its remote-as resolves to one its session would not be accepted
+ * under as it is (its next connection is made with the new one).
  */
 static const char *dynamic_want_of(const struct lyd_node *inst, struct peer *peer,
 				   struct neighbor_want *want)
@@ -2528,9 +2528,8 @@ static const char *dynamic_want_of(const struct lyd_node *inst, struct peer *pee
 	range = range_covering(inst, &host);
 	if (!range)
 		return "no range covers its address";
+	/* a range of another group moves it, as a configured neighbor (membership_apply()) */
 	group = yang_dnode_get_string(range, "peer-group");
-	if (!peer->membership || strcmp(peer->membership->name, group))
-		return "its range names another peer-group";
 	if (!dynamic_resolve(inst, group, &peer->connection->su, peer->host, want))
 		return "its peer-group does not resolve";
 	if (identity_resets(peer, want))
