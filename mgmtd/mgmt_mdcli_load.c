@@ -236,11 +236,10 @@ int mdcli_cmd_load(struct mdcli_session *s, struct mdcli_word *w, int n)
 	if (!merge) {
 		yang_dnode_replace_engine(&candidate->dnode, tree, CLI_ENGINE_MD);
 	} else if (tree) {
-		if (yang_config_merge(&candidate->dnode, tree, LYD_MERGE_DESTRUCT)) {
-			lyd_free_all(tree);
+		/* a destructive merge consumes tree, also when it fails */
+		if (yang_config_merge(&candidate->dnode, tree, LYD_MERGE_DESTRUCT))
 			return change_end(s->vty, backup,
 					  yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
-		}
 		lyd_new_implicit_all(&candidate->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
 	}
 	return change_end(s->vty, backup, NULL);
