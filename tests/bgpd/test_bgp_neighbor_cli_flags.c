@@ -403,9 +403,9 @@ static void flags_capability_cases(void)
 
 /*
  * Extended next-hop of one neighbor. Set: the start of router
- * advertisements, the session reset (its event), then the capability with
- * the flag set. Removed: the capability with the flag still set, then the
- * end of router advertisements and the session reset.
+ * advertisements, then the session reset (its event). Removed: the end of
+ * router advertisements and the session reset. No dynamic capability goes:
+ * the change reaches the session by its next OPEN.
  */
 static void flags_enhe_cases(void)
 {
@@ -422,11 +422,9 @@ static void flags_enhe_cases(void)
 	probe_due("after it", "the flag", CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE),
 		  PEER_FLAG_CAPABILITY_ENHE);
 	probe_due("after it", "the reset cause", peer->last_reset, PEER_DOWN_CAPABILITY_CHANGE);
-	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 3);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 2);
 	flags_logged_due("first", 0, "bgp_zebra_initiate_radv", (uintptr_t)peer);
 	flags_event_due("second", 1, 0, peer);
-	flags_capability_due("third", 2, peer, CAPABILITY_CODE_ENHE, CAPABILITY_ACTION_SET);
-	probe_due("at the capability", "the flag", at.flag_at[2][0], PEER_FLAG_CAPABILITY_ENHE);
 	flags_unwatch();
 	flags_kept_to(&kept);
 	probe_end_case("flags", "extended-nexthop set");
@@ -440,11 +438,9 @@ static void flags_enhe_cases(void)
 		  CMD_SUCCESS);
 	flags_answer_due("");
 	probe_due("after it", "the flag", CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE), 0);
-	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 3);
-	flags_capability_due("first", 0, peer, CAPABILITY_CODE_ENHE, CAPABILITY_ACTION_UNSET);
-	probe_due("at the capability", "the flag", at.flag_at[0][0], PEER_FLAG_CAPABILITY_ENHE);
-	flags_logged_due("second", 1, "bgp_zebra_terminate_radv", (uintptr_t)peer);
-	flags_event_due("third", 2, 0, peer);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 2);
+	flags_logged_due("first", 0, "bgp_zebra_terminate_radv", (uintptr_t)peer);
+	flags_event_due("second", 1, 0, peer);
 	flags_unwatch();
 	flags_kept_to(&kept);
 	probe_end_case("flags", "extended-nexthop removed");
@@ -476,8 +472,7 @@ static void flags_enhe_interface_cases(void)
 
 /*
  * Extended next-hop on the group: per member in the order of the list the
- * start of router advertisements and the session reset, then the
- * capability to each member, each with its flag set.
+ * start of router advertisements and the session reset, no capability.
  */
 static void flags_enhe_group_case(void)
 {
@@ -499,7 +494,7 @@ static void flags_enhe_group_case(void)
 	flags_answer_due("");
 	probe_due("after it", "the flag of the group",
 		  CHECK_FLAG(conf->flags, PEER_FLAG_CAPABILITY_ENHE), PEER_FLAG_CAPABILITY_ENHE);
-	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 6);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 4);
 	probe_due("after it", "the number of events", probe_event_adds(), 2);
 	for (i = 0; i < 2; i++) {
 		probe_due("after it", "the flag of a member",
@@ -508,10 +503,6 @@ static void flags_enhe_group_case(void)
 		flags_logged_due("a start of advertisements", 2 * i, "bgp_zebra_initiate_radv",
 				 (uintptr_t)members[i]);
 		flags_event_due("an event", 2 * i + 1, i, members[i]);
-		flags_capability_due("a capability", 4 + i, members[i], CAPABILITY_CODE_ENHE,
-				     CAPABILITY_ACTION_SET);
-		probe_due("at a capability", "the flag of its member", at.flag_at[4 + i][i],
-			  PEER_FLAG_CAPABILITY_ENHE);
 	}
 	flags_unwatch();
 	flags_kept_to(&kept_conf);

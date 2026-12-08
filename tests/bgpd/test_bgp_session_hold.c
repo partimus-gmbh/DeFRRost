@@ -2079,9 +2079,9 @@ static void af_pmax_vpn_case(void)
 
 /*
  * The extended next hop and an outbound flag of IPv4 unicast in one commit
- * on a session of dynamic capability: at the release the capability, then
- * IPv4 unicast's update group adjusted and its table announced once. The
- * sender's own OUT joins the family's.
+ * on a session of dynamic capability: at the release one Cease
+ * "configuration change", no capability and no outbound work (the next hops
+ * of every family change, which only an OPEN gives).
  */
 static void af_enhe_out_case(void)
 {
@@ -2099,12 +2099,11 @@ static void af_enhe_out_case(void)
 	nothing_due("while held");
 	probe_due("while held", "the number of acts", seen.acts, 0);
 	bgp_session_release();
-	nothing_due("after the release");
-	probe_due("after the release", "the number of acts", seen.acts, 3);
-	cap_due("after the release", 0, peer_a, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ENHE,
-		CAPABILITY_ACTION_SET);
-	act_due("after the release", 1, "update_group_adjust_peer", peer_a, AFI_IP, SAFI_UNICAST);
-	act_due("after the release", 2, "bgp_announce_route", peer_a, AFI_IP, SAFI_UNICAST);
+	probe_due("after the release", "the number of NOTIFICATIONs", seen.sends, 1);
+	if (seen.sends > 0)
+		probe_due("after the release", "the subcode", seen.send[0].sub_code,
+			  BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+	probe_due("after the release", "the number of acts", seen.acts, 0);
 	probe_set_running(false);
 	stream_fifo_clean(peer_a->connection->obuf);
 	session_down(peer_a, &kept);
@@ -2113,7 +2112,7 @@ static void af_enhe_out_case(void)
 	peer_a->af_cap[AFI_IP][SAFI_UNICAST] = af_cap;
 	bgp_cfg_out_fini(&out);
 	kept_to(peer_a, &kept.kept);
-	case_end("the extended next hop's outbound change is the family's one");
+	case_end("the extended next hop's change is one reset, dynamic capability or not");
 }
 
 static struct peer *lookup(const char *address)

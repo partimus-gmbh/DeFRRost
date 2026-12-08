@@ -262,19 +262,11 @@ enum bgp_cfg_result bgp_neighbor_capability_fqdn_unset(struct peer *peer, struct
 /* The body of upstream FRR's neighbor_capability_enhe (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_capability_enhe_set(struct peer *peer, struct bgp_cfg_out *out)
 {
-	enum bgp_cfg_result ret;
-
 	/* kept: on a neighbor on an interface the command does nothing */
 	if (peer->conf_if)
 		return BGP_CFG_OK;
 
-	ret = bgp_neighbor_flag_set(peer, PEER_FLAG_CAPABILITY_ENHE, out);
-
-	/* kept: sent also behind a refusal of the flag step */
-	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ENHE,
-				     CAPABILITY_ACTION_SET);
-
-	return ret;
+	return bgp_neighbor_flag_set(peer, PEER_FLAG_CAPABILITY_ENHE, out);
 }
 
 enum bgp_cfg_result bgp_neighbor_capability_enhe_unset_rule(bool on_interface, const char *name,
@@ -295,17 +287,14 @@ enum bgp_cfg_result bgp_neighbor_capability_enhe_unset_check(struct peer *peer, 
 	return bgp_neighbor_capability_enhe_unset_rule(peer->conf_if != NULL, name, out);
 }
 
-/* The body of upstream FRR's no_neighbor_capability_enhe (bgp_vty.c). */
+/*
+ * The body of upstream FRR's no_neighbor_capability_enhe (bgp_vty.c). The
+ * next hops of every family change with the capability: like a family, it
+ * reaches a session by its OPEN only (peer_flag_modify_action()), with the
+ * dynamic capability too.
+ */
 enum bgp_cfg_result bgp_neighbor_capability_enhe_unset(struct peer *peer, struct bgp_cfg_out *out)
 {
-	/*
-	 * Send dynamic UNSET while PEER_FLAG_CAPABILITY_ENHE is still set.
-	 * bgp_capability_send() only encodes ENHE TLVs when that flag is set;
-	 * bgp_neighbor_flag_unset() clears it on members first.
-	 */
-	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ENHE,
-				     CAPABILITY_ACTION_UNSET);
-
 	return bgp_neighbor_flag_unset(peer, PEER_FLAG_CAPABILITY_ENHE, out);
 }
 

@@ -99,9 +99,8 @@ static const struct flag_row {
  * reason: what the setter records on a change, read from peer_flag_modify()
  * and peer_flag_modify_action(): PEER_FLAG_CAPABILITY_ENHE,
  * PEER_FLAG_EXTENDED_OPT_PARAMS and PEER_FLAG_AIGP are peer_change_reset
- * (a Cease "configuration change" or a reset); ENHE gets the reason
- * capability change, and none where the dynamic capability is advertised
- * and received (dynamic_keeps). FQDN and DONT_CAPABILITY are
+ * (a Cease "configuration change" or a reset, with the dynamic capability
+ * too); ENHE gets the reason capability change. FQDN and DONT_CAPABILITY are
  * peer_change_none: they reach the session at its next OPEN, as in the
  * classic CLI; the hostname setters also send the dynamic capability.
  */
@@ -114,15 +113,13 @@ static const struct capability_flag_row {
 	enum bgp_cfg_result (*unset)(struct peer *peer, struct bgp_cfg_out *out);
 	enum bgp_session_action action;
 	uint8_t reason;
-	bool dynamic_keeps;
 } capability_flag_rows[] = {
 	{ .path = "capability/extended-next-hop",
 	  .flag = PEER_FLAG_CAPABILITY_ENHE,
 	  .set = bgp_neighbor_capability_enhe_set,
 	  .unset = bgp_neighbor_capability_enhe_unset,
 	  .action = BGP_SESSION_RESET,
-	  .reason = PEER_DOWN_CAPABILITY_CHANGE,
-	  .dynamic_keeps = true },
+	  .reason = PEER_DOWN_CAPABILITY_CHANGE },
 	{ .path = "capability/hostname",
 	  .flag = PEER_FLAG_CAPABILITY_FQDN,
 	  .value = true,
@@ -1105,15 +1102,12 @@ static void local_as_plan(const struct peer *peer, const struct neighbor_want *w
 static void capability_plain_plan(const struct peer *peer, const struct neighbor_want *want,
 				  struct neighbor_plan *plan)
 {
-	bool dynamic = CHECK_FLAG(peer->cap, PEER_CAP_DYNAMIC_RCV) &&
-		       CHECK_FLAG(peer->cap, PEER_CAP_DYNAMIC_ADV);
 	const struct capability_flag_row *row;
 	size_t i;
 
 	for (i = 0; i < array_size(capability_flag_rows); i++) {
 		row = &capability_flag_rows[i];
-		if (row->action == BGP_SESSION_NONE || !capability_flag_differs(peer, want, i) ||
-		    (row->dynamic_keeps && dynamic))
+		if (row->action == BGP_SESSION_NONE || !capability_flag_differs(peer, want, i))
 			continue;
 		plan_raise(plan, row->action, row->reason, NULL);
 	}

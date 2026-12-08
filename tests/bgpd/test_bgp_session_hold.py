@@ -81,6 +81,6 @@ for case in [
     "an attribute list change toward a peer without refresh is one reset",
     "a reset for a family not negotiated does not happen",
     "a limit check after a replay that ended at once waits for nothing",
-    "the extended next hop's outbound change is the family's one",
+    "the extended next hop's change is one reset, dynamic capability or not",
 ]:
     TestBgpSessionHold.okfail("session hold, %s" % case)
