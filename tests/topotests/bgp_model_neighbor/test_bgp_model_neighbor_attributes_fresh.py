@@ -43,12 +43,14 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
+    bgp_set,
     classic,
     classic_peer,
     established,
     loads_ok,
     log_length,
     log_since,
+    policy,
     session,
     start,
     stays_up,
@@ -185,7 +187,16 @@ def test_the_routes_come(tgen):
     loads_ok(tgen)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic(r2, "route-map MARK permit 10\n set community 65002:1\n")
+    mark = [bgp_set("set-community", "community-string", "65002:1")]
+    policy(
+        r2,
+        [
+            {
+                "name": "MARK",
+                "entry": [{"sequence": 10, "action": "permit", "set-action": mark}],
+            }
+        ],
+    )
     classic_peer(
         r2,
         65002,

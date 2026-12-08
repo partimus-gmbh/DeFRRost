@@ -46,11 +46,13 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
+    bgp_set,
     classic,
     commit,
     established,
     loads_ok,
     neighbor,
+    policy,
     remove,
     session,
     stays_up,
@@ -103,11 +105,20 @@ def test_sessions_come_up(tgen):
         " neighbor %s timers connect 1\n"
         " neighbor %s oad\n" % (R1, R1, R1),
     )
+    local_pref = [bgp_set("set-local-preference", "local-pref", "200")]
+    policy(
+        r3,
+        [
+            {
+                "name": "LP",
+                "entry": [
+                    {"sequence": 10, "action": "permit", "set-action": local_pref}
+                ],
+            }
+        ],
+    )
     classic(
         r3,
-        "route-map LP permit 10\n"
-        " set local-preference 200\n"
-        "exit\n"
         "router bgp 65001\n"
         " no bgp network import-check\n"
         " neighbor %s remote-as 65001\n"

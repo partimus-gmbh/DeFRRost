@@ -38,11 +38,12 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
-    classic,
+    bgp_set,
     classic_peer,
     commit,
     established,
     loads_ok,
+    policy,
     remove,
     session,
     start,
@@ -139,11 +140,18 @@ def test_the_route_comes_with_both_attributes(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(
+    mark = [
+        bgp_set("set-community", "community-string", "65002:1"),
+        bgp_set("set-large-community", "large-community-string", "65002:1:1"),
+    ]
+    policy(
         r2,
-        "route-map MARK permit 10\n"
-        " set community 65002:1\n"
-        " set large-community 65002:1:1\n",
+        [
+            {
+                "name": "MARK",
+                "entry": [{"sequence": 10, "action": "permit", "set-action": mark}],
+            }
+        ],
     )
     classic_peer(
         r2,

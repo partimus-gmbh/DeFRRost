@@ -41,12 +41,13 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
-    classic,
+    bgp_set,
     classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
+    policy,
     session,
     start,
     wait_for,
@@ -133,13 +134,22 @@ def test_the_routes_come(tgen):
         "  network %s\n"
         " exit-address-family\n" % OWN,
     )
-    classic(
+    loop = {"sequence": 5, "action": "permit", "ipv4-prefix": LOOPED}
+    prepend = {
+        "sequence": 10,
+        "action": "permit",
+        "match-condition": [
+            {
+                "condition": "frr-route-map:ipv4-prefix-list",
+                "rmap-match-condition": {"list-name": "LOOP"},
+            }
+        ],
+        "set-action": [bgp_set("as-path-prepend", "prepend-as-path", "65002")],
+    }
+    policy(
         r3,
-        "ip prefix-list LOOP seq 5 permit %s\n"
-        "route-map OUT permit 10\n"
-        " match ip address prefix-list LOOP\n"
-        " set as-path prepend 65002\n"
-        "route-map OUT permit 20\n" % LOOPED,
+        [{"name": "OUT", "entry": [prepend, {"sequence": 20, "action": "permit"}]}],
+        [{"type": "ipv4", "name": "LOOP", "entry": [loop]}],
     )
     classic_peer(
         r3,

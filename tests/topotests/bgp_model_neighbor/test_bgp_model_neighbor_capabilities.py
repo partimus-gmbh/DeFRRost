@@ -63,11 +63,13 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
+    bgp_set,
     classic,
     commit,
     established,
     loads_ok,
     neighbor,
+    policy,
     remove,
     session,
     stays_up,
@@ -153,11 +155,18 @@ def test_both_sessions_come_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    aigp = [bgp_set("aigp-metric", "aigp-metric", "10")]
+    policy(
+        r2,
+        [
+            {
+                "name": "AIGP",
+                "entry": [{"sequence": 10, "action": "permit", "set-action": aigp}],
+            }
+        ],
+    )
     classic(
         r2,
-        "route-map AIGP permit 10\n"
-        " set aigp-metric 10\n"
-        "exit\n"
         "router bgp 65002\n"
         " no bgp ebgp-requires-policy\n"
         " no bgp network import-check\n"
