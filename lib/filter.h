@@ -148,7 +148,6 @@ struct access_master {
 extern void access_list_init(void);
 extern void access_list_init_new(bool in_backend);
 
-extern void filter_cli_mark_lib_initialized(void);
 extern void access_list_reset(void);
 extern void access_list_add_hook(void (*func)(struct access_list *));
 extern void access_list_delete_hook(void (*func)(struct access_list *));
@@ -252,27 +251,6 @@ struct plist_dup_args {
  * \param pda the arguments to check.
  */
 bool plist_is_dup(const struct lyd_node *dnode, struct plist_dup_args *pda);
-
-/* filter_cli.c */
-struct lyd_node;
-struct vty;
-
-extern int access_list_cmp(const struct lyd_node *dnode1,
-			   const struct lyd_node *dnode2);
-extern void access_list_show(struct vty *vty, const struct lyd_node *dnode,
-			     bool show_defaults);
-extern void access_list_remark_show(struct vty *vty,
-				    const struct lyd_node *dnode,
-				    bool show_defaults);
-extern int prefix_list_cmp(const struct lyd_node *dnode1,
-			   const struct lyd_node *dnode2);
-extern void prefix_list_show(struct vty *vty, const struct lyd_node *dnode,
-			     bool show_defaults);
-extern void prefix_list_remark_show(struct vty *vty,
-				    const struct lyd_node *dnode,
-				    bool show_defaults);
-
-void filter_cli_init(void);
 
 #ifdef __cplusplus
 }

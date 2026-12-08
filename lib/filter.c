@@ -1142,11 +1142,6 @@ void access_list_init_new(bool in_backend)
 	access_list_init_ipv6();
 	access_list_init_mac();
 	policy_hold_engine_set(POLICY_ACCESS_LIST, true);
-
-	if (!in_backend) {
-		/* we do not want to handle config commands in the backend */
-		filter_cli_init();
-	}
 }
 
 void access_list_init(void)

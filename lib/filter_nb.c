@@ -1713,7 +1713,6 @@ const struct frr_yang_module_info frr_filter_info = {
 			.cbs = {
 				.modify = lib_access_list_remark_modify,
 				.destroy = lib_access_list_remark_destroy,
-				.cli_show = access_list_remark_show,
 			}
 		},
 		{
@@ -1722,8 +1721,6 @@ const struct frr_yang_module_info frr_filter_info = {
 				.create = lib_access_list_entry_create,
 				.destroy = lib_access_list_entry_destroy,
 				.apply_finish = lib_access_list_entry_apply_finish,
-				.cli_cmp = access_list_cmp,
-				.cli_show = access_list_show,
 			}
 		},
 		{
@@ -1918,7 +1915,6 @@ const struct frr_yang_module_info frr_filter_info = {
 			.cbs = {
 				.modify = lib_prefix_list_remark_modify,
 				.destroy = lib_prefix_list_remark_destroy,
-				.cli_show = prefix_list_remark_show,
 			}
 		},
 		{
@@ -1927,8 +1923,6 @@ const struct frr_yang_module_info frr_filter_info = {
 				.create = lib_prefix_list_entry_create,
 				.destroy = lib_prefix_list_entry_destroy,
 				.apply_finish = lib_prefix_list_entry_apply_finish,
-				.cli_cmp = prefix_list_cmp,
-				.cli_show = prefix_list_show,
 			}
 		},
 		{
@@ -1996,28 +1990,6 @@ const struct frr_yang_module_info frr_filter_cli_info = {
 	.name = "frr-filter",
 	.ignore_cfg_cbs = true,
 	.nodes = {
-		{
-			.xpath = "/frr-filter:lib/access-list/remark",
-			.cbs.cli_show = access_list_remark_show,
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry",
-			.cbs = {
-				.cli_cmp = access_list_cmp,
-				.cli_show = access_list_show,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/remark",
-			.cbs.cli_show = prefix_list_remark_show,
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry",
-			.cbs = {
-				.cli_cmp = prefix_list_cmp,
-				.cli_show = prefix_list_show,
-			}
-		},
 		{
 			.xpath = NULL,
 		},

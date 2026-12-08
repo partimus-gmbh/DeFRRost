@@ -33,7 +33,6 @@ lib_libfrr_la_SOURCES = \
 	lib/explicit_bzero.c \
 	lib/ferr.c \
 	lib/filter.c \
-	lib/filter_cli.c \
 	lib/filter_nb.c \
 	lib/filter_rules.c \
 	lib/flex_algo.c \
@@ -188,7 +187,6 @@ clippy_scan += \
 	lib/affinitymap_cli.c \
 	lib/host_cli.c \
 	lib/if.c \
-	lib/filter_cli.c \
 	lib/if_rmap.c \
 	lib/keychain_cli.c \
 	lib/log_cli.c \
