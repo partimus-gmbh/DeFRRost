@@ -229,6 +229,22 @@ POLICY_TOP = re.compile(
 )
 
 POLICY_REASON = "a binding of a route-map or a list: not built in a model bgpd"
+DELAY_TIMER_REASON = (
+    "the route-map delay timer: a router that sets it keeps a classic bgpd"
+)
+# The families of a neighbor whose bindings a model bgpd builds (the
+# rows of name_rows[] in bgpd/bgp_model_neighbor_af.c, AF_UNICAST in
+# bgpd/bgp_model_rules.c), and the families of the bindings of an
+# instance's family (bgp_model_af_built in bgpd/bgp_model_af_rules.c).
+RIB_MAP_FAMILIES = {"ipv4-unicast", "ipv4-multicast", "ipv6-unicast"}
+# A neighbor's binding: (the leaf of its direction, the kind of object it
+# names, the context its map is applied in)
+NEIGHBOR_BINDINGS = {
+    "route-map": ("%s-route-map", "route-map", "bgp-%s"),
+    "prefix-list": ("%s-prefix-list", "prefix-list", None),
+    "distribute-list": ("%s-access-list", "access-list", None),
+    "filter-list": ("%s-as-path-list", "as-path-list", None),
+}
 
 
 class Refused(Exception):
@@ -288,8 +304,9 @@ class Result:
         self.refusals = []
         self.bgp_lines = 0
         self.comments_dropped = 0
-        # import route-maps of neighbor families: (lineno, text, map name)
-        self.map_refs = []
+        # the policy objects the BGP names: (lineno, text, kind, key, the
+        # context of a route-map's binding or None)
+        self.refs = []
 
     def refuse(self, lineno, text, reason, follows=False):
         self.refusals.append((lineno, text, reason, follows))
@@ -1033,10 +1050,6 @@ GLOBAL = [
     ),
     (r"bgp session-dscp %s" % _N, lambda m: [("session-dscp", int(m.group(1)))]),
     (
-        r"bgp route-map delay-timer %s" % _N,
-        lambda m: [("route-map-change-delay", int(m.group(1)))],
-    ),
-    (
         r"bgp suppress-fib-pending %s" % _N,
         lambda m: [("advertise-after-fib-install-delay", int(m.group(1)))],
     ),
@@ -1309,6 +1322,8 @@ class Reader:
             return
         if neg:
             raise Refused("no form in a start configuration: %s" % text)
+        if text.startswith("bgp route-map delay-timer "):
+            raise Refused(DELAY_TIMER_REASON)
         if text.startswith("dump bgp "):
             raise Refused("MRT dump: all-instances/mrt-dump is not built in bgpd")
         for pattern, func in GLOBAL:
@@ -1496,10 +1511,30 @@ class Reader:
     def _instance_af(self, words, text):
         family = self._cur_family()
         first = words[0]
-        if re.search(r"\broute-map\b|\btable-map\b|\bsuppress-map\b", text) or (
-            first == "distance" and len(words) == 4 and words[1] != "bgp"
-        ):
+        if text.startswith("bgp route-map delay-timer "):
+            raise Refused(DELAY_TIMER_REASON)
+        if (
+            first not in ("network", "aggregate-address", "redistribute", "table-map")
+            and not text.startswith("route-map vpn ")
+            and re.search(r"\broute-map\b|\bsuppress-map\b", text)
+        ) or (first == "distance" and len(words) == 4 and words[1] != "bgp"):
             raise Refused(POLICY_REASON)
+        if first == "table-map":
+            if len(words) != 2 or family not in RIB_MAP_FAMILIES:
+                raise Refused(POLICY_REASON)
+            self._af_leaves([("rib-route-map", words[1])])
+            self._ref("route-map", words[1], "bgp-rib")
+            return
+        if first == "route-map":
+            m = re.fullmatch(r"route-map vpn (import|export) (\S+)", text)
+            if not m or family not in UNICAST:
+                raise Refused(POLICY_REASON)
+            if self.inst.kind == "view":
+                raise Refused(VIEW_REASON)
+            tree = self._af_tree().setdefault("vpn-leaking", {})
+            tree[m[1] + "-route-map"] = m[2]
+            self._ref("route-map", m[2], "bgp-leak")
+            return
         if self.inst.kind == "view" and (
             first in VIEW_REFUSED
             or (first == "network" and family in ("ipv4-vpn", "ipv6-vpn"))
@@ -1565,6 +1600,9 @@ class Reader:
                 entry["label-index"] = parse_int(rest.pop(0), 0, 1048560)
             elif word == "backdoor":
                 entry["backdoor"] = True
+            elif word == "route-map" and rest:
+                entry["route-map"] = rest.pop(0)
+                self._ref("route-map", entry["route-map"], "bgp-network")
             else:
                 raise Refused("network option %s" % word)
         self._af_tree().setdefault("network", []).append(entry)
@@ -1609,9 +1647,15 @@ class Reader:
             ):
                 raise Refused("redistribute %s in family %s" % (proto, family))
             lst, entry = "redistribute", {"protocol": REDIST[proto]}
-        if rest[:1] == ["metric"] and len(rest) == 2:
-            entry["metric"] = parse_int(rest[1], 0, 4294967295)
-            rest = []
+        while len(rest) >= 2 and rest[0] in ("metric", "route-map"):
+            word, value = rest.pop(0), rest.pop(0)
+            if word in entry:
+                raise Refused("redistribute option %s twice" % word)
+            if word == "metric":
+                entry["metric"] = parse_int(value, 0, 4294967295)
+            else:
+                entry["route-map"] = value
+                self._ref("route-map", value, "bgp-redistribute")
         if rest:
             raise Refused("redistribute option %s" % " ".join(rest))
         self._af_tree().setdefault(lst, []).append(entry)
@@ -1633,6 +1677,16 @@ class Reader:
                 entry["matching-med-only"] = True
             elif word == "origin" and rest and rest[0] in ("igp", "egp", "incomplete"):
                 entry["origin"] = rest.pop(0)
+            elif word in ("route-map", "suppress-map") and rest:
+                if family == "ipv6-multicast":
+                    raise Refused(POLICY_REASON)
+                leaf = "route-map" if word == "route-map" else "suppress-route-map"
+                entry[leaf] = rest.pop(0)
+                self._ref(
+                    "route-map",
+                    entry[leaf],
+                    "bgp-aggregate" if word == "route-map" else "bgp-suppress",
+                )
             else:
                 raise Refused("aggregate-address option %s" % word)
         self._af_tree().setdefault("aggregate", []).append(entry)
@@ -1795,10 +1849,7 @@ class Reader:
         if setting == "activate":
             self._activate(peer, True)
             return
-        m = re.fullmatch(r"route-map (\S+) in", setting)
-        if m and self._cur_family() in ROUTES:
-            put(peer.af.setdefault(self._cur_family(), {}), "import-route-map", m[1])
-            self.res.map_refs.append((lineno, text, m[1]))
+        if self._neighbor_binding(peer, setting):
             return
         if PEER_AF_POLICY.match(setting):
             raise Refused(POLICY_REASON)
@@ -1824,6 +1875,50 @@ class Reader:
                     put(tree, leaf, value)
                 return
         raise Refused("no rule for this form")
+
+    def _ref(self, kind, key, context=None):
+        """Record a name the BGP binds, at the line being read."""
+        self.res.refs.append(self.line[:2] + (kind, key, context))
+
+    def _neighbor_binding(self, peer, setting):
+        """A binding of a neighbor's family that a model bgpd builds: set
+        it, True. False for any other setting."""
+        family = self._cur_family()
+        if family not in ROUTES:
+            return False
+        af = "ipv6" if family.startswith("ipv6") else "ipv4"
+        tree = peer.af.setdefault(family, {})
+        m = re.fullmatch(
+            r"(route-map|prefix-list|distribute-list|filter-list) (\S+) (in|out)",
+            setting,
+        )
+        if m:
+            leaf, kind, context = NEIGHBOR_BINDINGS[m[1]]
+            direction = "import" if m[3] == "in" else "export"
+            other = {"prefix-list": "access-list", "access-list": "prefix-list"}.get(
+                kind
+            )
+            if other and "%s-%s" % (direction, other) in tree:
+                raise Refused(
+                    "a prefix-list and a distribute-list of one direction "
+                    "(classic refuses the second)"
+                )
+            put(tree, leaf % direction, m[2])
+            key = (af, m[2]) if kind in ("prefix-list", "access-list") else m[2]
+            self._ref(kind, key, context and context % direction)
+            return True
+        m = re.fullmatch(r"unsuppress-map (\S+)", setting)
+        if m:
+            put(tree, "unsuppress-route-map", m[1])
+            self._ref("route-map", m[1], "bgp-unsuppress")
+            return True
+        m = re.fullmatch(r"default-originate route-map (\S+)", setting)
+        if m:
+            put(tree, "default-originate/enabled", True)
+            put(tree, "default-originate/route-map", m[1])
+            self._ref("route-map", m[1], "bgp-default-originate")
+            return True
+        return False
 
     def _neighbor_no(self, key, setting):
         peer = self._peer(key)
