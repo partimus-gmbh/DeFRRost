@@ -29,7 +29,6 @@ instance has the import route-target 65001:301 configured, without
 """
 
 import functools
-import json
 import os
 
 import pytest
@@ -102,16 +101,12 @@ def routers():
     return tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
 
 
-def vtysh_json(router, cmd):
-    try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
-    except ValueError:
-        return {}
-
-
 def vpn_paths(router, rd, prefix):
-    "The paths of prefix under rd in the VPN table of router ([] when none)."
-    output = vtysh_json(router, "show bgp ipv4 vpn rd {} {} json".format(rd, prefix))
+    """The paths of prefix under rd in the VPN table of router ([] when
+    none), None where bgpd did not answer (TopoRouter.vtysh_json())."""
+    output = router.vtysh_json("show bgp ipv4 vpn rd {} {} json".format(rd, prefix))
+    if output is None:
+        return None
     return output.get(rd, {}).get("paths", [])
 
 
@@ -143,8 +138,8 @@ def green_next_hop(r1, r3, next_hop):
 
     def check():
         paths = vpn_paths(r1, GREEN_RD, GREEN_NET)
-        if len(paths) != 1:
-            return "r1 has {} paths of GREEN's route".format(len(paths))
+        if paths is None or len(paths) != 1:
+            return "r1 has {} paths of GREEN's route".format(paths and len(paths))
         self_mark = paths[0].get("announceNexthopSelf", False)
         if self_mark != (next_hop is None):
             return "r1: GREEN's route announces next hop self: {}".format(self_mark)
@@ -153,8 +148,8 @@ def green_next_hop(r1, r3, next_hop):
             if got != [next_hop]:
                 return "r1: GREEN's route has the next hops {}".format(got)
         paths = vpn_paths(r3, GREEN_RD, GREEN_NET)
-        if len(paths) != 1:
-            return "r3 has {} paths of GREEN's route".format(len(paths))
+        if paths is None or len(paths) != 1:
+            return "r3 has {} paths of GREEN's route".format(paths and len(paths))
         got = [nh.get("ip") for nh in paths[0].get("nexthops", [])]
         want = [next_hop or R1_TO_R3]
         if got != want:
@@ -168,8 +163,10 @@ def base_has(r1, present):
     "A check: r2's route in the default VRF's unicast table of r1, or not."
 
     def check():
-        routes = vtysh_json(r1, "show bgp ipv4 unicast json").get("routes", {})
-        if (REMOTE_NET in routes) == present:
+        output = r1.vtysh_json("show bgp ipv4 unicast json")
+        if output is None or "routes" not in output:
+            return "r1 printed no table of the base"
+        if (REMOTE_NET in output["routes"]) == present:
             return None
         return "r1's base {} {}".format("lacks" if present else "has", REMOTE_NET)
 
@@ -178,7 +175,9 @@ def base_has(r1, present):
 
 def zebra_lacks(r1):
     "A check: zebra's default VRF has no route of r2's prefix from BGP."
-    output = vtysh_json(r1, "show ip route {} json".format(REMOTE_NET))
+    output = r1.vtysh_json("show ip route {} json".format(REMOTE_NET))
+    if output is None:
+        return "zebra did not answer about {}".format(REMOTE_NET)
     for route in output.get(REMOTE_NET, []):
         if route.get("protocol") == "bgp":
             return "zebra has {} from bgp".format(REMOTE_NET)
@@ -186,15 +185,29 @@ def zebra_lacks(r1):
 
 
 def refreshes_to_r2(r1):
-    "The ROUTE-REFRESH messages r1 sent r2."
-    output = vtysh_json(r1, "show bgp neighbors {} json".format(R2))
-    return output.get(R2, {}).get("messageStats", {}).get("routeRefreshSent", 0)
+    """The ROUTE-REFRESH messages r1 sent r2, once r1's output queue toward
+    r2 is empty: bgpd counts a message when it writes it, and a message it
+    queued must be counted before the count says what it asked. None where
+    bgpd did not show r2."""
+
+    def drained():
+        output = r1.vtysh_json("show bgp neighbors {} json".format(R2))
+        if output is None or R2 not in output:
+            return "r1 did not show its neighbor r2"
+        depth = output[R2].get("messageStats", {}).get("depthOutq")
+        return None if depth == 0 else "r1's queue toward r2 holds {}".format(depth)
+
+    expect(drained, "r1's output toward r2")
+    output = r1.vtysh_json("show bgp neighbors {} json".format(R2))
+    if output is None or R2 not in output:
+        return None
+    return output[R2].get("messageStats", {}).get("routeRefreshSent")
 
 
 def established(router, address):
     def check():
-        output = vtysh_json(router, "show bgp neighbors {} json".format(address))
-        state = output.get(address, {}).get("bgpState")
+        output = router.vtysh_json("show bgp neighbors {} json".format(address))
+        state = (output or {}).get(address, {}).get("bgpState")
         return None if state == "Established" else "{}: {}".format(address, state)
 
     return check
@@ -230,30 +243,32 @@ def test_export_next_hop_live():
 def test_replay_by_interest():
     """
     A route-target staged in GREEN, which imports nothing, changes no
-    interest; BLUE's import of 65001:301 does. r1 sends r2 one
-    ROUTE-REFRESH over both, and BLUE gets r2's route. The count after the
-    import is the barrier: the refresh of the import went after anything
-    the staged edit sent.
+    interest; BLUE's import of 65001:301 does. r1 sends r2 no
+    ROUTE-REFRESH for the staged target, and exactly one once BLUE has
+    r2's route. bgpd asks the peers before the command returns, so the
+    count read after a command (refreshes_to_r2()) holds what it asked.
     """
     r1, _, _ = routers()
     before = refreshes_to_r2(r1)
+    assert before is not None, "r1 did not show its neighbor r2"
     green(r1, "rt vpn import 65001:777")
+    got = refreshes_to_r2(r1)
+    assert got == before, "the staged target: {} refreshes to r2, not {}".format(
+        got, before
+    )
     blue(r1, "rt vpn import 65001:301", "import vpn")
 
-    def one_more():
-        got = refreshes_to_r2(r1)
-        return None if got > before else "r1 sent r2 {} refreshes".format(got)
-
-    expect(one_more, "no ROUTE-REFRESH for BLUE's import")
-    assert refreshes_to_r2(r1) == before + 1, "r1 sent r2 {} refreshes, not {}".format(
-        refreshes_to_r2(r1), before + 1
-    )
-
     def blue_has():
-        routes = vtysh_json(r1, "show bgp vrf BLUE ipv4 unicast json").get("routes", {})
-        return None if REMOTE_NET in routes else "BLUE lacks {}".format(REMOTE_NET)
+        output = r1.vtysh_json("show bgp vrf BLUE ipv4 unicast json")
+        if output is None or "routes" not in output:
+            return "r1 printed no table of BLUE"
+        if REMOTE_NET in output["routes"]:
+            return None
+        return "BLUE lacks {}".format(REMOTE_NET)
 
     expect(blue_has, "r2's route in BLUE")
+    got = refreshes_to_r2(r1)
+    assert got == before + 1, "r1 sent r2 {} refreshes, not {}".format(got, before + 1)
 
     blue(r1, "no import vpn", "no rt vpn import")
     green(r1, "no rt vpn import")

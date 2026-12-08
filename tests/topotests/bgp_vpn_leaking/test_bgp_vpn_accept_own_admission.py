@@ -30,7 +30,6 @@ start of the same configuration.
   admitted again.
 """
 
-import json
 import os
 
 import pytest
@@ -94,18 +93,12 @@ def routers():
     return tgen.gears["r1"], tgen.gears["r2"]
 
 
-def vtysh_json(router, cmd):
-    "The JSON of cmd at router; a reply that is no JSON (a daemon away) fails the test."
-    output = router.vtysh_cmd(cmd)
-    try:
-        return json.loads(output or "{}")
-    except ValueError:
-        assert False, "{}: {} answered {!r}".format(router.name, cmd, output)
-
-
 def reflected_paths(r1):
-    "The paths of RED's route under RED's RD in r1's VPN table that r2 sent."
-    output = vtysh_json(r1, "show bgp ipv4 vpn rd {} {} json".format(RED_RD, RED_NET))
+    """The paths of RED's route under RED's RD in r1's VPN table that r2
+    sent, None where bgpd did not answer (TopoRouter.vtysh_json())."""
+    output = r1.vtysh_json("show bgp ipv4 vpn rd {} {} json".format(RED_RD, RED_NET))
+    if output is None:
+        return None
     return [
         path
         for path in output.get(RED_RD, {}).get("paths", [])
@@ -114,12 +107,18 @@ def reflected_paths(r1):
 
 
 def blue_has_bgp(r1):
-    output = vtysh_json(r1, "show bgp vrf BLUE ipv4 unicast json")
-    return RED_NET in output.get("routes", {})
+    "Whether BLUE's table has RED_NET, None where bgpd printed no table of BLUE."
+    output = r1.vtysh_json("show bgp vrf BLUE ipv4 unicast json")
+    if output is None or "routes" not in output:
+        return None
+    return RED_NET in output["routes"]
 
 
 def blue_has_zebra(r1):
-    output = vtysh_json(r1, "show ip route vrf BLUE {} json".format(RED_NET))
+    "Whether zebra's BLUE has RED_NET, None where zebra did not answer."
+    output = r1.vtysh_json("show ip route vrf BLUE {} json".format(RED_NET))
+    if output is None:
+        return None
     return RED_NET in output
 
 
@@ -127,8 +126,9 @@ def admitted(r1):
     "A check: r2's path in r1's VPN table, its import in BLUE and in zebra."
 
     def check():
-        if len(reflected_paths(r1)) != 1:
-            return "r1 holds {} paths of r2".format(len(reflected_paths(r1)))
+        paths = reflected_paths(r1)
+        if paths is None or len(paths) != 1:
+            return "r1 holds {} paths of r2".format(paths and len(paths))
         if not blue_has_bgp(r1):
             return "BLUE lacks {}".format(RED_NET)
         if not blue_has_zebra(r1):
@@ -142,11 +142,16 @@ def refused(r1):
     "A check: no path of r2 in r1's VPN table, nothing of it in BLUE or zebra."
 
     def check():
-        if reflected_paths(r1):
+        paths, bgp, zebra = reflected_paths(r1), blue_has_bgp(r1), blue_has_zebra(r1)
+        if None in (paths, bgp, zebra):
+            return "no answer: r1's paths {}, BLUE {}, zebra {}".format(
+                paths, bgp, zebra
+            )
+        if paths:
             return "r1 holds r2's path"
-        if blue_has_bgp(r1):
+        if bgp:
             return "BLUE has {}".format(RED_NET)
-        if blue_has_zebra(r1):
+        if zebra:
             return "zebra's BLUE has {}".format(RED_NET)
         return None
 
@@ -171,13 +176,15 @@ def vpn(r1, *lines):
 
 
 def neighbor(r1):
-    return vtysh_json(r1, "show bgp neighbors {} json".format(R2)).get(R2, {})
+    "bgpd's answer about r2, {} where the show failed or did not show r2."
+    return (r1.vtysh_json("show bgp neighbors {} json".format(R2)) or {}).get(R2, {})
 
 
 def fresh_session(r1):
     """The cold start of the configuration: a new session to r2 (the
     connection count advances), its routes received anew."""
-    before = neighbor(r1).get("connectionsEstablished", 0)
+    before = neighbor(r1).get("connectionsEstablished")
+    assert before is not None, "r1 did not show r2"
     r1.vtysh_cmd("clear bgp {}".format(R2))
 
     def new_one():
@@ -216,7 +223,7 @@ def test_first_import_gives_admission():
     vrf(r1, "IMPV", "import vrf S")
 
     def s_exports_9():
-        leak = vtysh_json(r1, "show bgp vrf S ipv4 unicast route-leak json")
+        leak = r1.vtysh_json("show bgp vrf S ipv4 unicast route-leak json") or {}
         rts = leak.get("exportRts")
         return None if rts == "65001:9" else "S exports {}".format(rts)
 

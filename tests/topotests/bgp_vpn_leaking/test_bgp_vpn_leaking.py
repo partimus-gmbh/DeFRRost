@@ -52,7 +52,6 @@ left:
   own.
 """
 
-import json
 import os
 
 import pytest
@@ -146,18 +145,12 @@ def routers():
     return [tgen.gears[name] for name in ["r1", "r2", "r3", "r4"]]
 
 
-def vtysh_json(router, cmd):
-    "The JSON of cmd at router; a reply that is no JSON (a daemon away) fails the test."
-    output = router.vtysh_cmd(cmd)
-    try:
-        return json.loads(output or "{}")
-    except ValueError:
-        assert False, "{}: {} answered {!r}".format(router.name, cmd, output)
-
-
 def vpn_paths(router, rd, prefix):
-    "The paths of prefix under rd in the VPN table of router ([] when none)."
-    output = vtysh_json(router, "show bgp ipv4 vpn rd {} {} json".format(rd, prefix))
+    """The paths of prefix under rd in the VPN table of router ([] when
+    none), None where bgpd did not answer (TopoRouter.vtysh_json())."""
+    output = router.vtysh_json("show bgp ipv4 vpn rd {} {} json".format(rd, prefix))
+    if output is None:
+        return None
     return output.get(rd, {}).get("paths", [])
 
 
@@ -165,7 +158,10 @@ def vpn_has(router, rd, prefix, present=True):
     "A check: router's VPN table has prefix under rd, or has it not."
 
     def check():
-        if bool(vpn_paths(router, rd, prefix)) == present:
+        paths = vpn_paths(router, rd, prefix)
+        if paths is None:
+            return "{}: no answer about {} {}".format(router.name, rd, prefix)
+        if bool(paths) == present:
             return None
         return "{} {} {} {}".format(
             router.name, "lacks" if present else "has", rd, prefix
@@ -175,13 +171,19 @@ def vpn_has(router, rd, prefix, present=True):
 
 
 def vpn_prefix_nowhere(router, prefix):
-    "A check: no RD of router's VPN table has prefix."
+    """A check: no RD of router's VPN table has prefix. bgpd prints {} for
+    a VPN table without RDs, else the tables by RD under routes."""
 
     def check():
-        output = vtysh_json(router, "show bgp ipv4 vpn json")
-        for rd, table in (
-            output.get("routes", {}).get("routeDistinguishers", {}).items()
-        ):
+        output = router.vtysh_json("show bgp ipv4 vpn json")
+        if output is None:
+            return "{}: no answer about its VPN table".format(router.name)
+        if output == {}:
+            return None
+        tables = output.get("routes", {}).get("routeDistinguishers")
+        if tables is None:
+            return "{}: no VPN table in {}".format(router.name, output)
+        for rd, table in tables.items():
             if prefix in table:
                 return "{} has {} under {}".format(router.name, prefix, rd)
         return None
@@ -189,16 +191,25 @@ def vpn_prefix_nowhere(router, prefix):
     return check
 
 
+def table_has(router, command, prefix, present):
+    """None where the BGP table command prints has prefix (present) or has
+    it not, else what differs. A show that printed no table fails both."""
+    output = router.vtysh_json(command)
+    if output is None or "routes" not in output:
+        return "{}: no table from {}".format(router.name, command)
+    if (prefix in output["routes"]) == present:
+        return None
+    return "{}: {} {} {}".format(
+        router.name, command, "lacks" if present else "has", prefix
+    )
+
+
 def vrf_has(router, vrf, prefix, present=True):
     "A check: the BGP table of vrf at router has prefix, or has it not."
 
     def check():
-        output = vtysh_json(router, "show bgp vrf {} ipv4 unicast json".format(vrf))
-        if (prefix in output.get("routes", {})) == present:
-            return None
-        return "{} vrf {} {} {}".format(
-            router.name, vrf, "lacks" if present else "has", prefix
-        )
+        command = "show bgp vrf {} ipv4 unicast json".format(vrf)
+        return table_has(router, command, prefix, present)
 
     return check
 
@@ -207,7 +218,9 @@ def zebra_has(router, vrf, prefix, present=True):
     "A check: zebra's table of vrf at router has prefix, or has it not."
 
     def check():
-        output = vtysh_json(router, "show ip route vrf {} {} json".format(vrf, prefix))
+        output = router.vtysh_json("show ip route vrf {} {} json".format(vrf, prefix))
+        if output is None:
+            return "zebra of {}: no answer about vrf {}".format(router.name, vrf)
         if (prefix in output) == present:
             return None
         return "zebra of {} vrf {} {} {}".format(
@@ -221,10 +234,7 @@ def ce_has(r4, prefix, present=True):
     "A check: the CE r4 has prefix, or has it not."
 
     def check():
-        output = vtysh_json(r4, "show bgp ipv4 unicast json")
-        if (prefix in output.get("routes", {})) == present:
-            return None
-        return "r4 {} {}".format("lacks" if present else "has", prefix)
+        return table_has(r4, "show bgp ipv4 unicast json", prefix, present)
 
     return check
 
@@ -259,28 +269,36 @@ def vpn(r1, *lines):
 
 
 def neighbor(router, address):
-    return vtysh_json(router, "show bgp neighbors {} json".format(address)).get(
-        address, {}
-    )
+    """bgpd's answer about the neighbor address, None where the show failed
+    or did not show it."""
+    output = router.vtysh_json("show bgp neighbors {} json".format(address))
+    if output is None:
+        return None
+    return output.get(address)
 
 
 def established(router, address):
     def check():
-        state = neighbor(router, address).get("bgpState")
+        state = (neighbor(router, address) or {}).get("bgpState")
         return None if state == "Established" else "{}: {}".format(address, state)
 
     return check
 
 
 def refreshes_at_r2(r2):
-    "The ROUTE-REFRESH messages r2 received from r1."
-    stats = neighbor(r2, "10.0.12.1").get("messageStats", {})
-    return stats.get("routeRefreshRecv", 0)
+    "The ROUTE-REFRESH messages r2 received from r1, None where r2 did not show r1."
+    peer = neighbor(r2, "10.0.12.1")
+    if peer is None:
+        return None
+    return peer.get("messageStats", {}).get("routeRefreshRecv")
 
 
 def connections(r1):
-    "The sessions r1 established with r2 so far."
-    return neighbor(r1, R2).get("connectionsEstablished", 0)
+    "The sessions r1 established with r2 so far, None where r1 did not show r2."
+    peer = neighbor(r1, R2)
+    if peer is None:
+        return None
+    return peer.get("connectionsEstablished")
 
 
 # the networks of RED, one more for each barrier
@@ -354,6 +372,7 @@ def test_retain_off_asks_no_peer():
     r1, r2, r3, _ = routers()
     expect(vpn_has(r1, NOBODY_RD, NOBODY_NET), "r2's other route at r1")
     before = refreshes_at_r2(r2)
+    assert before is not None, "r2 did not show r1"
     retain(r1, False)
     expect(vpn_has(r1, NOBODY_RD, NOBODY_NET, False), "the prune at r1")
     expect(vpn_has(r3, NOBODY_RD, NOBODY_NET, False), "the prune at r3")
@@ -381,6 +400,7 @@ def test_staged_import_asks_no_peer():
     barrier(r1, r2)
     before = refreshes_at_r2(r2)
     sessions = connections(r1)
+    assert None not in (before, sessions), "r1 and r2 did not show each other"
     vrf(r1, "RED", "rt vpn import 65001:888")
     barrier(r1, r2)
     vrf(r1, "RED", "no rt vpn import 65001:888")
@@ -394,10 +414,12 @@ def test_staged_import_asks_no_peer():
 def fresh_session(r1):
     "A new session to r2: the connection count advances, r2's routes come anew."
     before = connections(r1)
+    assert before is not None, "r1 did not show r2"
     r1.vtysh_cmd("clear bgp {}".format(R2))
 
     def new_one():
-        if connections(r1) <= before:
+        now = connections(r1)
+        if now is None or now <= before:
             return "no new session to r2"
         return established(r1, R2)()
 
@@ -502,7 +524,9 @@ def test_base_import_route_target_changed():
 
 
 def route_leak(r1, name):
-    return vtysh_json(r1, "show bgp vrf {} ipv4 unicast route-leak json".format(name))
+    return (
+        r1.vtysh_json("show bgp vrf {} ipv4 unicast route-leak json".format(name)) or {}
+    )
 
 
 def test_automatic_source_left_by_its_importer():
