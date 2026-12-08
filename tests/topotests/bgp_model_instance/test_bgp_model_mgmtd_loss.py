@@ -76,17 +76,65 @@ def tgen(request):
 #
 
 
-def local_as(router):
-    "The AS of the base instance of router, None when it has none."
+def daemon_show(router, daemon, command):
+    """The output of command in daemon. A daemon vtysh cannot reach or a
+    command that fails fails the test: its output is never read as an
+    empty answer."""
+    status, out, err = router.net.cmd_status(
+        "vtysh -d %s -c '%s'" % (daemon, command), warn=False
+    )
+    assert status == 0, "%s: %s in %s failed (%d): %s%s" % (
+        router.name,
+        command,
+        daemon,
+        status,
+        out,
+        err,
+    )
+    return out
+
+
+def json_object(router, command, text):
+    "The JSON object of text, the output of command. Anything else fails the test."
     try:
-        return json.loads(router.vtysh_cmd("show ip bgp json")).get("localAS")
-    except ValueError:
+        data = json.loads(text)
+    except ValueError as error:
+        raise AssertionError(
+            "%s: %s: no JSON (%s):\n%s" % (router.name, command, error, text)
+        )
+    assert isinstance(data, dict), "%s: %s: no JSON object: %s" % (
+        router.name,
+        command,
+        text,
+    )
+    return data
+
+
+# The answers of show ip bgp json where bgpd runs no default instance:
+# none at all (bgpd/bgp_vty.c, bgp_vty_find_and_parse_afi_safi_bgp()) and
+# a hidden one (bgpd/bgp_route.c, bgp_show()).
+NO_DEFAULT_INSTANCE = ({"warning": "Default BGP instance not found"}, {})
+
+
+def local_as(router):
+    """The AS of the default instance of router, None when bgpd answers
+    that it has none (NO_DEFAULT_INSTANCE). A failed or malformed answer,
+    or any other object without localAS, fails the test."""
+    command = "show ip bgp json"
+    data = json_object(router, command, daemon_show(router, "bgpd", command))
+    if data in NO_DEFAULT_INSTANCE:
         return None
+    assert "localAS" in data, "%s: %s: no localAS: %s" % (router.name, command, data)
+    return data["localAS"]
 
 
 @retry(retry_timeout=30)
 def wait_local_as(router, want):
-    got = local_as(router)
+    "bgpd runs the default instance with AS want: a failed show is not yet."
+    try:
+        got = local_as(router)
+    except AssertionError as error:
+        return "no answer: %s" % error
     return None if got == want else "AS %s where %s was due" % (got, want)
 
 
@@ -149,11 +197,10 @@ def pruned(data):
     return data
 
 
-def bgp_trees(text):
+def bgp_trees(data):
     """The BGP configuration of a JSON dump of configuration, pruned: the
     BGP of l3vpn default (BASE_KEY), /frr-bgp:bgp (BGP_MODULE) and the
     policy module (POLICY_MODULE), each where it holds something."""
-    data = json.loads(text) if text.strip() else {}
     l3vpns = data.get(SERVICES_MODULE, {}).get("l3vpn", [])
     base = [entry.get(BGP_MODULE) for entry in l3vpns if entry.get("name") == "default"]
     assert len(base) <= 1, "l3vpn default more than once: %s" % l3vpns
@@ -167,18 +214,29 @@ def bgp_trees(text):
 
 def bgpd_trees(router):
     """What bgpd holds of the BGP modules: its running configuration
-    (lib/northbound_cli.c, show configuration running)."""
-    return bgp_trees(router.vtysh_cmd("show configuration running json bgpd"))
+    (lib/northbound_cli.c, show configuration running). An empty
+    configuration prints nothing: bgpd must have answered."""
+    command = "show configuration running json bgpd"
+    out = daemon_show(router, "bgpd", command)
+    return bgp_trees(json_object(router, command, out) if out.strip() else {})
 
 
 def mgmtd_trees(router):
-    "What mgmtd's running datastore holds of the BGP modules."
-    return bgp_trees(router.vtysh_cmd("show mgmt datastore-contents running json"))
+    """What mgmtd's running datastore holds of the BGP modules. Running
+    always holds r1's interface: an empty answer fails."""
+    command = "show mgmt datastore-contents running json"
+    return bgp_trees(
+        json_object(router, command, daemon_show(router, "mgmtd", command))
+    )
 
 
 @retry(retry_timeout=30)
 def wait_bgpd_trees(router, want):
-    got = bgpd_trees(router)
+    "bgpd holds the trees want: a failed show is not yet."
+    try:
+        got = bgpd_trees(router)
+    except AssertionError as error:
+        return "no answer: %s" % error
     return None if got == pruned(want) else "bgpd holds %s" % got
 
 
