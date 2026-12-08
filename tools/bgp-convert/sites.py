@@ -17,14 +17,15 @@ Forms found:
   apply_raw_config(TGEN, {"ROUTER": {"raw_config": [LINE, ...]}})
       lib/common_config.py, the lines run after `configure terminal`
 
-ROUTER is tgen.gears["r1"] (or any subscript by a constant name), or a
-local name bound once to such a subscript in the same function or at the
-top of the module.
+ROUTER is a router of the topology (tgen.gears["r1"])
+as the execution of the program over its constants (flow.py) finds it,
+or a name the source binds once to a subscript by a constant name.
 
-A site is static when its text is a constant and it runs once at a place
-the source fixes: in a test function or setup_module, not in a loop, a
-condition, a nested function or a helper. pytest runs the test functions
-of a module in the order of the source.
+A site's runs are the executions of it that flow.py finds. A site is
+refused when one of its runs is not fixed by the source: its text or its
+router not known, under a condition or in a loop the source does not
+decide, or in a function that runs where the source does not say (a check
+handed to run_and_expect, a callback, teardown_module).
 
 A vtysh call that reads a file (`vtysh -f FILE`, `vtysh -b`) is no site:
 config_loads() names the files its statement shows, for the suite to
@@ -34,6 +35,8 @@ check against the files it rewrites.
 import ast
 import re
 import shlex
+
+import flow
 
 VTYSH_METHODS = {"vtysh_cmd", "vtysh_multicmd"}
 SHELL_METHODS = {"cmd", "cmd_raises", "run", "cmd_status", "cmd_nostatus"}
@@ -72,6 +75,11 @@ MESSAGE_CALLS = {
 }
 
 
+UNSEEN = "in a function the source does not run at a fixed place"
+TOO_LONG = "in a program too long to run over its constants"
+NOT_FIXED = "in a loop or under a condition the source does not fix"
+
+
 class Site:
     """One call that configures a router at run time."""
 
@@ -88,6 +96,7 @@ class Site:
         self.daemon = None
         self.alone = False
         self.detail = ""
+        self.runs = []  # (flow.Run, router name -> vtysh lines)
 
     def refuse(self, reason, detail=""):
         if self.reason is None:
@@ -160,6 +169,9 @@ class _Finder(ast.NodeVisitor):
         self.exec_spans = []
         self.loads = []  # (lineno, file names its statement shows)
         self.strings = []  # (string node, whether a message shows it)
+        self.candidates = {}  # call node -> form
+        self.where = {}
+        self.covered_nodes = set()
 
     # ------------------------------------------------------------ helpers
 
@@ -213,39 +225,6 @@ class _Finder(ast.NodeVisitor):
                     return None
             return self._binding_scope(None).get(node.id)
         return None
-
-    def _order(self, site):
-        """Refuse the site when the source does not fix when it runs."""
-        func = None
-        for node in self.stack:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if func is not None:
-                    site.refuse("in a nested function")
-                    return
-                func = node
-            elif isinstance(node, ast.Lambda):
-                site.refuse("in a lambda")
-                return
-            elif isinstance(node, ast.ClassDef):
-                site.refuse("in a class")
-                return
-            elif func is not None and isinstance(
-                node, (ast.For, ast.AsyncFor, ast.While, ast.comprehension)
-            ):
-                site.refuse("in a loop")
-                return
-            elif func is not None and isinstance(node, (ast.If, ast.IfExp)):
-                site.refuse("under a condition")
-                return
-            elif func is not None and isinstance(node, ast.ExceptHandler):
-                site.refuse("in an exception handler")
-                return
-        if func is None:
-            site.refuse("at the top of the module")
-            return
-        site.function = func.name
-        if not (func.name.startswith("test_") or func.name == "setup_module"):
-            site.refuse("in a helper function", func.name)
 
     # ------------------------------------------------------------- visits
 
@@ -310,110 +289,204 @@ class _Finder(ast.NodeVisitor):
 
     def visit_Call(self, node):
         name = _call_name(node)
-        site = None
+        form = None
         if isinstance(node.func, ast.Attribute) and name in VTYSH_METHODS:
-            site = self._vtysh_site(node, name)
+            form = name
         elif isinstance(node.func, ast.Attribute) and name in SHELL_METHODS:
-            site = self._shell_site(node, name)
+            form = "%s(vtysh -c)" % name
         elif name == RAW_CONFIG:
-            site = self._raw_site(node)
-        if site is not None:
-            self.sites.append(site)
+            form = RAW_CONFIG
+        if form is not None and node.args:
+            self.candidates[node] = form
+            self.where[node] = self._where(node)
         self.generic_visit(node)
 
-    def _new_site(self, node, form):
+    def _where(self, node):
+        """The statement of a call, whether it is alone in its block, the
+        router its receiver names in the source, and why its place is not
+        fixed when no execution says otherwise."""
         parent = self.stack[-1] if self.stack else None
         stmt = parent if isinstance(parent, ast.Expr) else None
-        site = Site(node, form, stmt)
+        alone = False
         if stmt is not None and len(self.stack) > 1:
             owner = self.stack[-2]
             for field in ("body", "orelse", "finalbody"):
                 block = getattr(owner, field, None)
                 if isinstance(block, list) and any(x is stmt for x in block):
-                    site.alone = len(block) == 1
-        self._order(site)
-        if stmt is None:
-            site.refuse("the result of the call is used")
-        return site
+                    alone = len(block) == 1
+        router = None
+        if isinstance(node.func, ast.Attribute):
+            router = self._router(node.func.value)
+        return stmt, alone, router, None, self._function()
 
-    def _vtysh_site(self, node, name):
-        if not node.args:
-            return None
-        text = static_text(node.args[0])
-        if text is None:
-            if not _mentions_config(self.src, node.args[0]):
-                return None
-            site = self._new_site(node, name)
-            site.refuse("the text is built at run time")
-            return site
-        lines = text.split("\n")
-        if not _is_config(lines):
-            self.exec_spans.append(_span(node))
-            return None
-        site = self._new_site(node, name)
-        site.quote = node.args[0]
-        for kw in node.keywords:
-            if kw.arg == "daemon":
-                site.refuse("vtysh to one daemon")
-        router = self._router(node.func.value)
-        if router is None:
-            site.refuse("the router is not known from the source")
-        else:
-            site.routers[router] = lines
-        return site
-
-    def _shell_site(self, node, name):
-        if not node.args:
-            return None
-        text = static_text(node.args[0])
-        if text is None:
-            seg = ast.get_source_segment(self.src, node.args[0]) or ""
-            if "vtysh" not in seg or not _mentions_config(self.src, node.args[0]):
-                return None
-            site = self._new_site(node, "%s(vtysh -c)" % name)
-            site.refuse("the text is built at run time")
-            return site
-        parsed = shell_vtysh_lines(text)
-        if parsed is None:
-            if "vtysh" in text and _is_config(re.split(r"\n|-c ", text)):
-                site = self._new_site(node, "%s(vtysh -c)" % name)
-                site.refuse("a shell line beyond a vtysh call")
-                return site
-            return None
-        daemon, lines = parsed
-        if not _is_config(lines):
-            self.exec_spans.append(_span(node))
-            return None
-        site = self._new_site(node, "%s(vtysh -c)" % name)
-        site.quote = node.args[0]
-        site.daemon = daemon
-        if daemon is not None:
-            site.refuse("vtysh to one daemon")
-        router = self._router(node.func.value)
-        if router is None:
-            site.refuse("the router is not known from the source")
-        else:
-            site.routers[router] = lines
-        return site
-
-    def _raw_site(self, node):
-        if len(node.args) < 2:
-            return None
-        site = self._new_site(node, RAW_CONFIG)
-        try:
-            data = ast.literal_eval(node.args[1])
-        except ValueError:
-            site.refuse("the text is built at run time")
-            return site
-        if not isinstance(data, dict):
-            site.refuse("the text is built at run time")
-            return site
-        for router, conf in data.items():
-            raw = conf.get("raw_config") if isinstance(conf, dict) else None
-            if not isinstance(raw, list) or set(conf) != {"raw_config"}:
-                site.refuse("apply_raw_config with more than raw_config")
+    def make_sites(self, prog):
+        """The sites of the program from its execution."""
+        unseen = prog.unseen()
+        runs = {}
+        for run in prog.runs:
+            runs.setdefault(run.node, []).append(run)
+        covered = set()
+        for run in prog.runs:
+            if flow._known(run.text) and not self._hidden(run.node, prog, unseen):
+                covered |= run.nodes
+        self.covered_nodes = covered
+        bgp = set(self.bgp_strings)
+        for node, form in self.candidates.items():
+            stmt, alone, router, reason, func = self.where[node]
+            site = Site(node, form, stmt)
+            site.alone = alone
+            hidden = False
+            if isinstance(func, ast.Lambda):
+                hidden, func = True, None
+            site.function = func.name if func is not None else None
+            site.runs = []
+            mine = runs.get(node, [])
+            outer = func
+            while outer is not None:
+                if outer in unseen:
+                    hidden = True
+                outer = prog.funcs.get(outer)
+            if func is None and not hidden:
+                hidden = True
+                why = "at the top of the module"
+            else:
+                why = UNSEEN
+            if prog.too_long:
+                hidden, why = True, TOO_LONG
+            if hidden or not mine:
+                site = self._static_site(node, form, site, why)
+                if site is not None:
+                    self.sites.append(site)
                 continue
-            site.routers[router] = ["configure terminal"] + list(raw)
+            parsed = [self._parse_run(site, run, router) for run in mine]
+            partly = any(p is None and run.nodes & bgp for p, run in zip(parsed, mine))
+            if not any(p is not None and p["config"] for p in parsed):
+                unknown = any(p is None for p in parsed)
+                if partly or (
+                    unknown and (form == RAW_CONFIG or self._mentions(node, form))
+                ):
+                    site.refuse("the text is built at run time")
+                    self.sites.append(site)
+                else:
+                    self.exec_spans.append(_span(node))
+                continue
+            for run, p in zip(mine, parsed):
+                if p is None:
+                    site.refuse("the text is built at run time")
+                    continue
+                if not p["config"]:
+                    continue
+                if not run.certain:
+                    site.refuse(NOT_FIXED)
+                if p.get("problem"):
+                    site.refuse(p["problem"])
+                if p["routers"] is None:
+                    site.refuse("the router is not known from the source")
+                site.runs.append((run, p["routers"] or {}))
+            if site.runs:
+                first = site.runs[0][1]
+                if all(r == first for _, r in site.runs):
+                    site.routers = dict(first)
+            site.quote = node.args[0] if form != RAW_CONFIG else None
+            self.sites.append(site)
+
+    def _hidden(self, node, prog, unseen):
+        """Whether the runs of a send do not count: it is at the top of the
+        module or in a function whose execution the source does not fix."""
+        func = self.where[node][4]
+        if func is None or isinstance(func, ast.Lambda) or prog.too_long:
+            return True
+        while func is not None:
+            if func in unseen:
+                return True
+            func = prog.funcs.get(func)
+        return False
+
+    def _mentions(self, node, form):
+        arg = node.args[0] if form != RAW_CONFIG else node.args[-1]
+        if form.endswith("(vtysh -c)"):
+            seg = ast.get_source_segment(self.src, arg) or ""
+            if "vtysh" not in seg:
+                return False
+        return _mentions_config(self.src, arg)
+
+    def _parse_run(self, site, run, static_router):
+        """A run's routers and lines: {"config", "routers", "problem"}, None
+        when its text is not fixed."""
+        form = site.form
+        out = {"config": False, "routers": None, "problem": None}
+        if form == RAW_CONFIG:
+            data = run.text
+            if not isinstance(data, dict) or not flow._known(data):
+                return None
+            routers = {}
+            for router, conf in data.items():
+                raw = conf.get("raw_config") if isinstance(conf, dict) else None
+                if not isinstance(raw, list) or set(conf) != {"raw_config"}:
+                    out["problem"] = "apply_raw_config with more than raw_config"
+                    continue
+                if not all(isinstance(x, str) for x in raw):
+                    return None
+                routers[str(router)] = ["configure terminal"] + [str(x) for x in raw]
+            out["config"] = True
+            out["routers"] = routers
+            return out
+        text = run.text
+        if not isinstance(text, str):
+            return None
+        if form.endswith("(vtysh -c)"):
+            parsed = shell_vtysh_lines(text)
+            if parsed is None:
+                if "vtysh" in text and _is_config(re.split(r"\n|-c ", text)):
+                    out["config"] = True
+                    out["problem"] = "a shell line beyond a vtysh call"
+                    out["routers"] = {}
+                return out
+            daemon, lines = parsed
+            if daemon is not None:
+                out["problem"] = "vtysh to one daemon"
+        else:
+            lines = str(text).split("\n")
+            if any(kw.arg == "daemon" for kw in site.node.keywords):
+                out["problem"] = "vtysh to one daemon"
+        if not _is_config(lines):
+            return out
+        out["config"] = True
+        name = run.router.name if isinstance(run.router, flow.Router) else static_router
+        if name is not None:
+            out["routers"] = {name: [str(x) for x in lines]}
+        return out
+
+    def _static_site(self, node, form, site, reason):
+        """A site no execution reaches, as its source shows it: None when
+        it is no configuration."""
+        if form == RAW_CONFIG:
+            site.refuse(reason or UNSEEN)
+            return site
+        text = static_text(node.args[0])
+        if text is None:
+            if not self._mentions(node, form):
+                return None
+            site.refuse("the text is built at run time")
+            return site
+        if form.endswith("(vtysh -c)"):
+            parsed = shell_vtysh_lines(text)
+            if parsed is None:
+                if "vtysh" in text and _is_config(re.split(r"\n|-c ", text)):
+                    site.refuse("a shell line beyond a vtysh call")
+                    return site
+                return None
+            lines = parsed[1]
+        else:
+            lines = text.split("\n")
+        if not _is_config(lines):
+            self.exec_spans.append(_span(node))
+            return None
+        site.quote = node.args[0]
+        site.refuse(reason or UNSEEN)
+        router = self.where[node][2]
+        if router is not None:
+            site.routers[router] = lines
         return site
 
 
@@ -463,20 +536,31 @@ def _is_config(lines):
 
 
 def find(src):
-    """The sites of a test program and the BGP-looking strings no static
-    site covers: (sites, [(lineno, detail, reason)])."""
+    """The sites of a test program and the BGP-looking strings no site
+    covers: (sites, [(lineno, detail, reason)])."""
+    found, loose, _ = analyse(src)
+    return found, loose
+
+
+def analyse(src):
+    """find(), and the execution of the program (flow.Program)."""
     tree = ast.parse(src)
     finder = _Finder(src)
     finder.visit(tree)
+    prog = flow.run(src, tree, finder.candidates)
+    finder.make_sites(prog)
+    finder.sites.sort(key=lambda s: (s.node.lineno, s.node.col_offset))
     covered = [site.span for site in finder.sites] + finder.exec_spans
     loose = []
     for node in finder.bgp_strings:
         start = (node.lineno, node.col_offset)
         if any(a <= start < b for a, b in covered):
             continue
+        if node in finder.covered_nodes:
+            continue
         reason, detail = _loose_reason(finder, tree, node)
         loose.append((node.lineno, detail, reason))
-    return finder.sites, loose
+    return finder.sites, loose, prog
 
 
 def config_loads(src):
