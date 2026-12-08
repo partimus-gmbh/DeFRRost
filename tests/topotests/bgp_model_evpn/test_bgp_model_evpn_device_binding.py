@@ -636,8 +636,8 @@ def l2vni_ambiguous(router):
     out = bgpd_vni(router, 110)
     if out is None:
         return "bgpd gave no answer"
-    if out.get("inKernel", "False") != "False":
-        return "bd110 is live: %s" % out
+    if str(out.get("vni")) != "110" or out.get("inKernel") != "False":
+        return "bd110 is not held, or live: %s" % out
     return None
 
 

@@ -50,6 +50,7 @@ from evpn_mode_lib import (
     log_count,
     log_length,
     services,
+    strict_json,
     zebra_allocations,
     zebra_vni,
 )
@@ -225,8 +226,11 @@ def test_second_device_takes_the_vni_down(tgen):
         r1.run("ip link del br100b")
 
     def device_gone():
-        out = r1.vtysh_cmd("show interface vxlan100b json", isjson=True)
-        return None if "vxlan100b" not in out else "zebra still has vxlan100b"
+        "show interface answers {} for one zebra does not have, a failed show none"
+        out = strict_json(r1, "show interface vxlan100b json")
+        if out is None:
+            return "show interface vxlan100b json gave no JSON answer"
+        return None if out == {} else "zebra still has vxlan100b"
 
     expect(device_gone)
     expect(check_vni_type, r1, 100, "L2")
