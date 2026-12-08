@@ -69,6 +69,9 @@ DEFAULT_IPVRF = {
 }
 
 
+# the L3VNI of RED's IP-VRF where it has one (vxlan4001 in br4001, RED's L3 SVI)
+RED_L3VNI = 4001
+
 # a configured RD of a bridge domain that is r1's router-id:1, the index the
 # first instance took when every instance took one at its creation
 RD_ONE = {"ipv4": {"administrator": "10.0.0.1", "assigned-number": 1}}
@@ -89,11 +92,13 @@ def services(
     ipvrf=True,
     red_rd=None,
     unicast=False,
+    red_ipvrf=False,
 ):
     """The domain dc, l3vpn default with the bridge domains of default_vnis,
     its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis, each
-    with the RD red_rd where given. With unicast the session to r2 carries
-    IPv4 unicast as well."""
+    with the RD red_rd where given, and with the IP-VRF of the L3VNI
+    RED_L3VNI where red_ipvrf. With unicast the session to r2 carries IPv4
+    unicast as well."""
     default = {"name": "default"}
     if default_vnis:
         default["vpls"] = [vpls(vni) for vni in default_vnis]
@@ -112,6 +117,8 @@ def services(
     red = {"name": "RED"}
     if red_vnis:
         red["vpls"] = [vpls(vni, red_rd) for vni in red_vnis]
+    if red_ipvrf:
+        red["domain"] = [{"name": "dc", "evpn": {"l3vni": RED_L3VNI}}]
     return {
         MODULE: {
             "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
@@ -156,6 +163,28 @@ def add_svi_less_vni(router, vni):
     router.cmd_raises("ip link set vxlan%d up" % vni)
 
 
+def add_vlan_vxlan(router, vni):
+    """The VXLAN device of vni in the VLAN-aware bridge br<vni> on VLAN
+    vni (add_svi_less_vni() made the bridge)."""
+    router.cmd_raises(
+        "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
+        % (vni, vni, LO[router.name])
+    )
+    router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
+    router.cmd_raises("bridge vlan del vid 1 dev vxlan%d" % vni)
+    router.cmd_raises("bridge vlan add vid %d dev vxlan%d pvid untagged" % (vni, vni))
+    router.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+def add_vlan_svi(router, vni):
+    "The VLAN device vlan<vni> of VLAN vni on the bridge br<vni>: its SVI."
+    router.cmd_raises("bridge vlan add vid %d dev br%d self" % (vni, vni))
+    router.cmd_raises(
+        "ip link add link br%d name vlan%d type vlan id %d" % (vni, vni, vni)
+    )
+    router.cmd_raises("ip link set vlan%d up" % vni)
+
+
 def build_topo(tgen):
     "r1 and r2 on s1, h1 behind r1's br100."
     switch = tgen.add_switch("s1")
@@ -183,6 +212,7 @@ def tgen(request):
         add_bridge_vni(router, 4000)
         add_bridge_vni(router, 200)
     add_bridge_vni(r2, 300)
+    add_bridge_vni(r1, RED_L3VNI, vrf="RED")
     add_bridge_vni(r1, 100, address="10.10.100.1/24")
     r1.cmd_raises("ip link set r1-eth1 master br100")
     r1.cmd_raises("ip link set r1-eth1 up")
@@ -394,16 +424,19 @@ def session_down(tgen):
     return None if state != "Established" else "r2 to r1 established"
 
 
-def l2vnis_of_l3vni(r1, want):
-    """A check: the L2VNIs r1's zebra and r1's bgpd link to the L3VNI 4000
-    are exactly want."""
+def l2vnis_of_l3vni(r1, want, l3vni=4000):
+    """A check: r1's zebra and r1's bgpd run the L3VNI l3vni and link
+    exactly the L2VNIs want to it."""
 
     def check():
-        zebra = sorted(show(r1, "show evpn vni 4000 json").get("l2Vnis", []))
-        bgp = sorted(show(r1, "show bgp l2vpn evpn vni 4000 json").get("l2Vnis", []))
-        if zebra == sorted(want) and bgp == sorted(want):
+        zebra = show(r1, "show evpn vni %d json" % l3vni)
+        bgp = show(r1, "show bgp l2vpn evpn vni %d json" % l3vni)
+        if zebra.get("type") != "L3" or bgp.get("type") != "L3":
+            return "r1 runs no L3VNI %d: zebra %s, bgpd %s" % (l3vni, zebra, bgp)
+        got = (sorted(zebra.get("l2Vnis", [])), sorted(bgp.get("l2Vnis", [])))
+        if got == (sorted(want), sorted(want)):
             return None
-        return "L2VNIs of 4000: zebra %s, bgpd %s, not %s" % (zebra, bgp, want)
+        return "L2VNIs of %d: zebra %s, bgpd %s, not %s" % (l3vni, got[0], got[1], want)
 
     return check
 
@@ -498,14 +531,16 @@ def test_bridge_domain_without_svi_links_to_no_ip_vrf(tgen):
 
 def test_bridge_domain_moves_between_default_and_a_tenant(tgen):
     """bd200 moves to RED in one commit, after its bridge moved into VRF
-    RED: zebra binds it into RED, bgpd publishes it there, it leaves the
-    default L3VNI and r2 keeps r1 as its VTEP. Back to default the same
-    way, the commit first: it is back in the default L3VNI."""
+    RED, and RED gets an IP-VRF: zebra binds bd200 into RED, bgpd publishes
+    it there, it leaves the default L3VNI for RED's, and r2 keeps r1 as its
+    VTEP. RED's bd300 has no SVI and links to neither. Back to default the
+    same way, the commit first: it is back in the default L3VNI."""
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link set br200 master RED")
-    put(r1, services(default_vnis=(100,), red_vnis=(200, 300)))
+    put(r1, services(default_vnis=(100,), red_vnis=(200, 300), red_ipvrf=True))
     expect(vni_at_r1(r1, 200, "RED", "br200"), "bd200 in RED")
     expect(l2vnis_of_l3vni(r1, [100]), "bd200 still in the default L3VNI")
+    expect(l2vnis_of_l3vni(r1, [200], RED_L3VNI), "the L2VNIs of RED's L3VNI")
     expect(r1_vtep_at_r2(tgen, 200), "r1 as a VTEP of VNI 200 at r2 in RED")
     put(r1, services())
     r1.cmd_raises("ip link set br200 nomaster")
@@ -513,6 +548,67 @@ def test_bridge_domain_moves_between_default_and_a_tenant(tgen):
     expect(vni_at_r1(r1, 200, "default", "br200"), "bd200 back in default")
     expect(l2vnis_of_l3vni(r1, [100, 200]), "bd200 not back in the default L3VNI")
     expect(r1_vtep_at_r2(tgen, 200), "r1 as a VTEP of VNI 200 at r2 in default")
+
+
+def vni_away_at_r1(r1, vni):
+    """A check: r1's zebra runs no VNI vni and r1's bgpd has it not live;
+    both show their VNI 100."""
+
+    def check():
+        zebra = show(r1, "show evpn vni json")
+        bgp = show(r1, "show bgp l2vpn evpn vni json")
+        if "100" not in zebra or "100" not in bgp:
+            return "r1 shows no VNI list: zebra %s, bgpd %s" % (zebra, bgp)
+        live = bgp.get(str(vni), {}).get("inKernel")
+        if str(vni) in zebra or live == "True":
+            return "VNI %d at r1: zebra %s, bgpd live %s" % (
+                vni,
+                zebra.get(str(vni)),
+                live,
+            )
+        return None
+
+    return check
+
+
+def vni_without_svi_at_r1(r1, vni):
+    """A check: r1's zebra binds vni into the default VRF without an SVI,
+    and r1's bgpd publishes it (live, no reason)."""
+
+    def check():
+        zebra = show(r1, "show evpn vni %d json" % vni)
+        if zebra.get("vni") != vni or "sviInterface" in zebra:
+            return "VNI %d at r1's zebra: %s" % (vni, zebra)
+        return vni_at_r1(r1, vni, "default")()
+
+    return check
+
+
+def test_svi_of_a_bridge_domain_goes_and_returns(tgen):
+    """bd500 of l3vpn default is on a VLAN-aware bridge whose VLAN device
+    vlan500 is its SVI: it links to the default L3VNI. Its VXLAN device
+    goes, then its SVI, and the device comes back without the SVI: bd500
+    is L2 only, published and linked to no L3VNI, in zebra and in bgpd.
+    The SVI back: linked again."""
+    r1 = tgen.gears["r1"]
+    add_svi_less_vni(r1, 500)
+    add_vlan_svi(r1, 500)
+    put(r1, services(default_vnis=(100, 200, 500)))
+    expect(vni_at_r1(r1, 500, "default", "vlan500"), "bd500 with its SVI")
+    expect(l2vnis_of_l3vni(r1, [100, 200, 500]), "bd500 not linked through its SVI")
+    r1.cmd_raises("ip link del vxlan500")
+    expect(vni_away_at_r1(r1, 500), "bd500 without its VXLAN device")
+    r1.cmd_raises("ip link del vlan500")
+    add_vlan_vxlan(r1, 500)
+    expect(vni_without_svi_at_r1(r1, 500), "bd500 back without its SVI")
+    expect(l2vnis_of_l3vni(r1, [100, 200]), "bd500 linked without an SVI")
+    add_vlan_svi(r1, 500)
+    expect(vni_at_r1(r1, 500, "default", "vlan500"), "bd500 with its SVI again")
+    expect(l2vnis_of_l3vni(r1, [100, 200, 500]), "bd500 not linked again")
+    put(r1, services())
+    for dev in ("vlan500", "vxlan500", "br500"):
+        r1.cmd_raises("ip link del %s" % dev)
+    default_vrf_whole(tgen)
 
 
 def test_l3vni_of_default_removed_and_added(tgen):
