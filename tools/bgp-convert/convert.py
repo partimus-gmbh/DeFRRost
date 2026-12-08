@@ -60,7 +60,14 @@ def validate(text, yang_dirs):
     for d in yang_dirs:
         paths += ["-p", d]
     mods = []
-    for name in ("frr-bgp.yang", "frr-services.yang"):
+    for name in (
+        "frr-bgp.yang",
+        "frr-services.yang",
+        "frr-route-map.yang",
+        "frr-bgp-route-map.yang",
+        "frr-filter.yang",
+        "frr-bgp-policy.yang",
+    ):
         for d in yang_dirs:
             if os.path.exists(os.path.join(d, name)):
                 mods.append(os.path.join(d, name))

@@ -17,6 +17,7 @@ import os
 import re
 
 import conffile
+import policy
 import runtime
 import sites
 
@@ -74,7 +75,9 @@ def convert_suite(suite_dir):
         with open(path, errors="replace") as f:
             text = f.read()
         classic_texts[rel] = text
-        fres = conffile.FileResult(rel, text)
+        fres = conffile.FileResult(
+            rel, text, per_daemon=os.path.basename(rel) == "bgpd.conf"
+        )
         if not fres.has_bgp and fres.ok:
             continue
         if fres.result is None and "router bgp" not in text:
@@ -116,10 +119,12 @@ def convert_suite(suite_dir):
         if any(conffile.classic_divider(line) for line in ztext.splitlines()):
             sres.refuse(zrel, 0, "", "zebra.conf has a YANG section already")
             continue
+        doc, texts = _router_policy(sres, rel, fres, classic_texts)
         sres.outputs[rel] = (
             fres.kept_text or "! BGP: the YANG section of zebra.conf (bgpd --model)\n"
         )
-        sres.outputs[zrel] = conffile.with_section(ztext, fres.doc)
+        sres.outputs.update(texts)
+        sres.outputs[zrel] = conffile.with_section(texts.get(zrel, ztext), doc)
     if not sres.has_bgp:
         return sres
     starts, start_problems = runtime.start_texts(suite_dir, classic_texts)
@@ -159,6 +164,44 @@ def convert_suite(suite_dir):
     ):
         sres.refuse("test_*.py", 0, "", START_REASON)
     return sres
+
+
+def _router_policy(sres, rel, fres, classic_texts):
+    """The policy of the router of the per-daemon bgpd.conf rel, read from
+    all its daemon files: (the document of its section, the new text of
+    the files of the daemons that take policy from mgmtd)."""
+    folder = os.path.dirname(rel)
+    reads, held, texts = [], [], {}
+    for other in sorted(classic_texts):
+        name = os.path.basename(other)
+        if os.path.dirname(other) != folder or not re.fullmatch(
+            r"([a-z0-9]+d|zebra)\.conf", name
+        ):
+            continue
+        read = fres.policy if other == rel else policy.read(classic_texts[other], other)
+        reads.append(read)
+        if name[: -len(".conf")] not in policy.FROM_MGMTD:
+            continue
+        held.append(read)
+        if other != rel:
+            for lineno, text, reason in read.refusals:
+                sres.refuse(other, lineno, text, reason)
+            if read.lines:
+                texts[other] = policy.without_lines(classic_texts[other], read.lines)
+    _, differ = policy.collect(reads)
+    for refusal in differ:
+        sres.refuse(*refusal)
+    objects, _ = policy.collect(held)
+    lines = {}
+    for lineno, text, name in fres.result.map_refs:
+        lines.setdefault(name, (lineno, text))
+    for kind, key in policy.unresolved(objects, list(lines)):
+        name = key if isinstance(key, str) else " ".join(key)
+        lineno, text = lines.get(key, (0, "")) if kind == "route-map" else (0, "")
+        sres.refuse(rel, lineno, text, policy.UNDEFINED % (kind, name))
+    doc = dict(fres.doc)
+    doc.update(policy.modules(objects))
+    return doc, texts
 
 
 # --------------------------------------------------------------------------
@@ -293,7 +336,7 @@ def model_start(src, per_daemon):
     """The test program with bgpd started in model mode: (new source,
     [(line, reason)] for starts it cannot rewrite)."""
     out, pos, problems, found = [], 0, [], False
-    for m in re.finditer(r"\.(load_frr_config|load_config)\(", src):
+    for m in re.finditer(r"\.(load_frr_config|load_config|loadConf)\(", src):
         if m.start() < pos:
             continue
         lineno = src.count("\n", 0, m.start()) + 1
@@ -325,6 +368,21 @@ def model_start(src, per_daemon):
                 if trail.endswith(","):
                     trail, sep = trail[:-1], ", "
                 new_inner = trail + sep + "extra_daemons=[%s]" % MODEL_ARG
+            found = True
+        elif m.group(1) == "loadConf":
+            # loadConf(daemon, source=None, param=None): the per-daemon start
+            # of lib/topotest.py
+            if not args or args[0] not in BGPD_NAMES:
+                continue
+            if len(args) == 1:
+                new_inner = inner.rstrip().rstrip(",") + ', None, "--model"'
+            elif len(args) == 2 and "=" not in args[1]:
+                new_inner = inner.rstrip().rstrip(",") + ', "--model"'
+            else:
+                problems.append(
+                    (lineno, START_REASON + ": loadConf of bgpd with options")
+                )
+                continue
             found = True
         else:
             if not args or "RD_BGP" not in args[0]:

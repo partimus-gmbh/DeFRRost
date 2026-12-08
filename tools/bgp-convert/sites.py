@@ -266,7 +266,11 @@ class _Finder(ast.NodeVisitor):
             text = "\n".join(
                 line for line in node.value.splitlines() if "show " not in line
             )
-            if BGP_TEXT.search(text) and not self._in_message():
+            if (
+                BGP_TEXT.search(text)
+                and not self._in_message()
+                and not self._show_argument()
+            ):
                 self.bgp_strings.append(node)
             in_log = self._in_log()
             self.strings.append((node, in_log))
@@ -274,6 +278,41 @@ class _Finder(ast.NodeVisitor):
                 not in_log
             ):
                 self._load(node)
+
+    def _show_argument(self):
+        """A string of the list a for loop runs over, whose variable the
+        loop appends to a show command and else only appends to other
+        strings or compares: an argument of the show, no configuration."""
+        if len(self.stack) < 2:
+            return False
+        seq, loop = self.stack[-1], self.stack[-2]
+        if not (
+            isinstance(seq, (ast.List, ast.Tuple))
+            and isinstance(loop, ast.For)
+            and loop.iter is seq
+            and isinstance(loop.target, ast.Name)
+        ):
+            return False
+        name = loop.target.id
+        nodes = [n for stmt in loop.body for n in ast.walk(stmt)]
+        read, shown = set(), False
+        for n in nodes:
+            if (
+                isinstance(n, ast.BinOp)
+                and isinstance(n.op, ast.Add)
+                and isinstance(n.left, ast.Constant)
+                and isinstance(n.left.value, str)
+            ):
+                parts = list(ast.walk(n.right))
+                read.update(id(c) for c in parts)
+                if "show " in n.left.value and any(
+                    isinstance(c, ast.Name) and c.id == name for c in parts
+                ):
+                    shown = True
+            if isinstance(n, ast.Compare):
+                read.update(id(c) for c in ast.walk(n))
+        uses = [n for n in nodes if isinstance(n, ast.Name) and n.id == name]
+        return shown and all(id(u) in read for u in uses)
 
     def _in_log(self):
         """A string a message call or an assertion shows: formatting is

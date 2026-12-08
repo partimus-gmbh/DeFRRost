@@ -219,14 +219,14 @@ BLOCK_WORDS = {
     "end",
 }
 
-# Top-level BGP lines that define policy objects. A model bgpd does not take
-# them as text (frr-bgp-policy), they are refused until policy is converted.
+# Top-level BGP lines that define policy objects (frr-bgp-policy). They are
+# kept as text here, policy.py reads them with the other policy objects.
 POLICY_TOP = re.compile(
     r"^bgp (as-path access-list|community-list|extcommunity-list|"
     r"large-community-list|community alias) "
 )
 
-POLICY_REASON = "names a route-map or a list: policy is not converted yet"
+POLICY_REASON = "a binding of a route-map or a list: not built in a model bgpd"
 
 
 class Refused(Exception):
@@ -286,6 +286,8 @@ class Result:
         self.refusals = []
         self.bgp_lines = 0
         self.comments_dropped = 0
+        # import route-maps of neighbor families: (lineno, text, map name)
+        self.map_refs = []
 
     def refuse(self, lineno, text, reason, follows=False):
         self.refusals.append((lineno, text, reason, follows))
@@ -1270,6 +1272,9 @@ class Reader:
             )
             self.res.interfaces.setdefault(self.interface, {})[leaf] = True
             return
+        if POLICY_TOP.match(text):
+            self.res.kept.append((lineno, raw))
+            return
         if words and (
             words[0] == "bgp" or words[:2] in (["no", "bgp"], ["dump", "bgp"])
         ):
@@ -1291,10 +1296,6 @@ class Reader:
         if neg:
             words = words[1:]
         text = " ".join(words)
-        if POLICY_TOP.match(text):
-            raise Refused(
-                "a BGP list or alias (frr-bgp-policy): policy is not converted yet"
-            )
         if text.startswith("bgp snmp "):
             raise Refused("SNMP: all-instances/snmp is not built in bgpd")
         if text in GLOBAL_BOOL:
@@ -1790,6 +1791,11 @@ class Reader:
             return
         if setting == "activate":
             self._activate(peer, True)
+            return
+        m = re.fullmatch(r"route-map (\S+) in", setting)
+        if m and self._cur_family() in ROUTES:
+            put(peer.af.setdefault(self._cur_family(), {}), "import-route-map", m[1])
+            self.res.map_refs.append((lineno, text, m[1]))
             return
         if PEER_AF_POLICY.match(setting):
             raise Refused(POLICY_REASON)
