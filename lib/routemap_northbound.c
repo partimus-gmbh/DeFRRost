@@ -469,8 +469,8 @@ lib_route_map_entry_goto_value_destroy(struct nb_cb_destroy_args *args)
  * installs the same rule, so that the engine would keep one of the two
  * the tree holds (the rule table is lib/routemap_clauses.c).
  */
-static int rmap_clause_validate(const struct lyd_node *dnode, bool set, char *errmsg,
-				size_t errmsg_len)
+static int rmap_clause_validate(const struct nb_context *context, const struct lyd_node *dnode,
+				bool set, char *errmsg, size_t errmsg_len)
 {
 	const char *key = set ? "action" : "condition";
 	const struct routemap_clause *row, *other;
@@ -479,7 +479,7 @@ static int rmap_clause_validate(const struct lyd_node *dnode, bool set, char *er
 	row = routemap_clause_by_value(yang_dnode_get_string(dnode, "%s", key));
 	if (!row)
 		return NB_OK;
-	if (!routemap_clause_runtime_ok(row, errmsg, errmsg_len))
+	if (!(context && context->snapshot) && !routemap_clause_runtime_ok(row, errmsg, errmsg_len))
 		return NB_ERR_VALIDATION;
 
 	LY_LIST_FOR (lyd_child(lyd_parent(dnode)), sibling) {
@@ -508,7 +508,8 @@ static int rmap_value_validate(struct nb_cb_modify_args *args, bool set, bool ge
 {
 	const char *value = yang_dnode_get_string(args->dnode, NULL);
 
-	if (!generic || route_map_rule_compiles(set, rule, value))
+	if (!generic || (args->context && args->context->snapshot) ||
+	    route_map_rule_compiles(set, rule, value))
 		return NB_OK;
 	snprintfrr(args->errmsg, args->errmsg_len, "%s %s: the value \"%s\" is not valid here",
 		   set ? "set" : "match", rule, value);
@@ -557,7 +558,8 @@ static int rmap_clause_create(struct nb_cb_create_args *args, bool set)
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		return rmap_clause_validate(args->dnode, set, args->errmsg, args->errmsg_len);
+		return rmap_clause_validate(args->context, args->dnode, set, args->errmsg,
+					    args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		/* NOTHING */

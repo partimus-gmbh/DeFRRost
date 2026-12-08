@@ -78,6 +78,16 @@ struct mgmt_be_client {
 	 */
 	bool config_arrived;
 
+	/*
+	 * Of this connection, set at its subscribe: it asked for the full
+	 * configuration first and that has not arrived yet
+	 * (mgmt_msg_cfg_init_done), so a transaction meanwhile is mgmtd's
+	 * snapshot (nb_context.snapshot). replaced: a transaction of that
+	 * snapshot replaced the client's replace_xpaths.
+	 */
+	bool snapshot_pending;
+	bool snapshot_replaced;
+
 	struct mgmt_be_client_cbs cbs;
 	uintptr_t user_data;
 };
@@ -416,6 +426,36 @@ static bool be_client_change_edit_config(struct nb_config *candidate_config, con
 	return error;
 }
 
+/* Take what *tree holds at xpath out of it. False on a failed lookup. */
+static bool be_client_subtree_drop(struct lyd_node **tree, const char *xpath)
+{
+	struct lyd_node *node;
+	struct ly_set *set;
+
+	if (!*tree)
+		return true;
+	if (lyd_find_xpath(*tree, xpath, &set))
+		return false;
+	for (uint32_t k = 0; k < set->count; k++) {
+		node = set->dnodes[k];
+		/* the first top-level node: the next is first now */
+		if (node == *tree)
+			*tree = node->next;
+		lyd_free_tree(node);
+	}
+	ly_set_free(set, NULL);
+	return true;
+}
+
+/* Take what config holds at the client's replace roots out of it. False on a failure. */
+static bool be_client_subtrees_drop(struct mgmt_be_client *client, struct nb_config *config)
+{
+	for (uint i = 0; i < client->cbs.nreplace_xpaths; i++)
+		if (!be_client_subtree_drop(&config->dnode, client->cbs.replace_xpaths[i]))
+			return false;
+	return true;
+}
+
 /**
  * be_txn_config_prepare() - Prepare to apply the given configuration.
  * @client_ctx: The backend client context.
@@ -454,6 +494,7 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	num_processed = 0;
 	nb_ctx.client = NB_CLIENT_CLI;
 	nb_ctx.user = (void *)client_ctx->user_data;
+	nb_ctx.snapshot = client_ctx->snapshot_pending;
 	err_buf[0] = 0;
 
 	debug_be_client("Creating new txn-id %" PRIu64, txn_id);
@@ -474,6 +515,17 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	if (!txn) {
 		log_err_be_client("Failed to create txn for txn_id: %" PRIu64, txn_id);
 		return true;
+	}
+
+	/* mgmtd's snapshot replaces what the client holds at its replace roots */
+	if (client_ctx->snapshot_pending && client_ctx->cbs.nreplace_xpaths &&
+	    !be_client_subtrees_drop(client_ctx, txn->candidate_config)) {
+		log_err_be_client("client %s: txn-id %" PRIu64
+				  ": its subtrees could not be taken out of the candidate",
+				  client_ctx->name, txn_id);
+		disconnect = true;
+		error = true;
+		goto done;
 	}
 
 	/* Apply the list of config changes to the candidate config */
@@ -655,24 +707,14 @@ static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
 					       struct lyd_node **tree)
 {
 	const uint32_t dup_flags = LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS | LYD_DUP_WITH_FLAGS;
-	struct lyd_node *node, *dup;
+	struct lyd_node *dup;
 	struct ly_set *set;
 
 	for (uint i = 0; i < client->cbs.nconfig_xpaths; i++) {
 		const char *xpath = client->cbs.config_xpaths[i];
 
-		if (*tree) {
-			if (lyd_find_xpath(*tree, xpath, &set))
-				return false;
-			for (uint32_t k = 0; k < set->count; k++) {
-				node = set->dnodes[k];
-				/* the first top-level node: the next is first now */
-				if (node == *tree)
-					*tree = node->next;
-				lyd_free_tree(node);
-			}
-			ly_set_free(set, NULL);
-		}
+		if (!be_client_subtree_drop(tree, xpath))
+			return false;
 		if (!running_config->dnode)
 			continue;
 		if (lyd_find_xpath(running_config->dnode, xpath, &set))
@@ -741,6 +783,8 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	gettimeofday(&apply_nb_cfg_start, NULL);
 	/* before the apply: a partial apply also leaves configuration behind */
 	client_ctx->holds_config = true;
+	if (client_ctx->snapshot_pending)
+		client_ctx->snapshot_replaced = true;
 	nb_candidate_commit_apply(txn->nb_txn, err_buf, sizeof(err_buf) - 1);
 	be_client_shared_candidate_sync(client_ctx, before);
 	gettimeofday(&apply_nb_cfg_end, NULL);
@@ -1182,6 +1226,40 @@ static void be_client_handle_notify_select(struct mgmt_be_client *client, void *
  *
  * We don't create transactions with native messaging.
  */
+/*
+ * mgmtd holds nothing of what the client subscribed to: it sends no
+ * transaction, only CFG_INIT_DONE. What the client still holds at its
+ * replace roots (from before a loss of mgmtd) goes in one transaction of
+ * its own. False when that failed: the next connection does it again.
+ */
+static bool be_client_snapshot_empty(struct mgmt_be_client *client)
+{
+	struct nb_context context = { .client = NB_CLIENT_CLI, .snapshot = true };
+	uint64_t before = running_config->version;
+	struct nb_config *candidate;
+	char errmsg[BUFSIZ] = "";
+	int ret;
+
+	candidate = nb_config_dup(running_config);
+	if (!be_client_subtrees_drop(client, candidate)) {
+		log_err_be_client("client %s: its subtrees could not be taken out of the candidate",
+				  client->name);
+		nb_config_free(candidate);
+		return false;
+	}
+	client->holds_config = true;
+	ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
+	nb_config_free(candidate);
+	if (ret == NB_OK)
+		be_client_shared_candidate_sync(client, before);
+	else if (ret != NB_ERR_NO_CHANGES) {
+		log_err_be_client("client %s: removing what mgmtd no longer holds failed: %s",
+				  client->name, errmsg);
+		return false;
+	}
+	return true;
+}
+
 static void be_client_handle_native_msg(struct mgmt_be_client *client,
 					struct mgmt_msg_header *msg,
 					size_t msg_len)
@@ -1201,6 +1279,13 @@ static void be_client_handle_native_msg(struct mgmt_be_client *client,
 		break;
 	case MGMT_MSG_CODE_CFG_INIT_DONE:
 		debug_be_client("initial config of client %s complete", client->name);
+		if (client->snapshot_pending && client->cbs.nreplace_xpaths &&
+		    !client->snapshot_replaced && !be_client_snapshot_empty(client)) {
+			/* not replaced: this connection does not count as having it */
+			msg_conn_disconnect(&client->client.conn, true);
+			break;
+		}
+		client->snapshot_pending = false;
 		conn_init_done = true;
 		if (!client->config_arrived) {
 			client->config_arrived = true;
@@ -1302,8 +1387,15 @@ static int mgmt_be_send_subscribe(struct mgmt_be_client *client)
 		msg->nmodules++;
 	}
 
-	/* only a client that asked for it, and only while it holds nothing */
-	msg->fresh = cbs->config_first && !client->holds_config;
+	/*
+	 * Only a client that asked for it, and only while it holds nothing,
+	 * unless mgmtd's configuration replaces what it holds: then on every
+	 * connection, so mgmtd leaves it out of a commit until that
+	 * configuration is applied (mgmtd/mgmt_be_adapter.h, cfg_pending).
+	 */
+	msg->fresh = cbs->config_first && (!client->holds_config || cbs->nreplace_xpaths);
+	client->snapshot_pending = msg->fresh;
+	client->snapshot_replaced = false;
 
 	debug_be_client("Sending SUBSCRIBE name: %s xpaths: config %d oper: %d notify: %d rpc: %d modules: %u fresh: %s",
 			client->name, cbs->nconfig_xpaths, cbs->noper_xpaths, cbs->nnotify_xpaths,
