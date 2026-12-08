@@ -3718,10 +3718,12 @@ void bmp_targets_listeners_sweep(struct bmp_targets *bt,
 void bmp_active_config_set(struct bmp_active *ba, unsigned int minretry, unsigned int maxretry,
 			   const char *ifsrc)
 {
-	if (ifsrc != ba->ifsrc) {
+	if (!ifsrc != !ba->ifsrc || (ifsrc && strcmp(ifsrc, ba->ifsrc))) {
 		XFREE(MTYPE_TMP, ba->ifsrc);
 		if (ifsrc)
 			ba->ifsrc = XSTRDUP(MTYPE_TMP, ifsrc);
+		/* the address of the old source binds no further connection */
+		sockunion_init(&ba->addrsrc);
 	}
 	ba->minretry = minretry;
 	ba->maxretry = maxretry;
