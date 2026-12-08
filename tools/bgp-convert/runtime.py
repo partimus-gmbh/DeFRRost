@@ -108,6 +108,7 @@ def convert_program(
     classic_bgp=False,
     policy_starts=None,
     model_starts=None,
+    zebra_maps=None,
 ):
     """Convert the run-time sites of a test program. start_texts: router
     name -> classic start text of that router's BGP. files: the files of
@@ -117,12 +118,13 @@ def convert_program(
     router name -> the policy modules' data of its start
     (policy.modules()), read from start_texts when not given.
     model_starts: router name -> the model data of the BGP a model bgpd
-    starts from, for routers whose start is not classic text. A
+    starts from, for routers whose start is not classic text.
+    zebra_maps: router name -> the route-maps its start binds in zebra. A
     ProgramResult whose src is the new program (unchanged when there is
     nothing to do), or with refusals."""
     pres = ProgramResult()
     pres.src = src
-    conv = _Routers(start_texts, classic_bgp, policy_starts, model_starts)
+    conv = _Routers(start_texts, classic_bgp, policy_starts, model_starts, zebra_maps)
     found, loose, prog = sites.analyse(src, files, conv.kinds)
     for lineno, detail, reason in loose:
         what = REASON_POLICY_TEXT if reason.startswith("policy") else REASON_TEXT
@@ -203,9 +205,12 @@ class _Routers:
     """The states of the routers of a program, BGP and policy, moved on
     by the runs of its sites."""
 
-    def __init__(self, start_texts, classic_bgp, policy_starts, model_starts):
+    def __init__(
+        self, start_texts, classic_bgp, policy_starts, model_starts, zebra_maps
+    ):
         self.start_texts = start_texts
         self.model_starts = model_starts or {}
+        self.zebra_maps = zebra_maps or {}
         self.classic = classic_bgp
         self.policy_starts = policy_starts
         self.kinds = ("policy",) if classic_bgp else sites.KINDS
@@ -290,7 +295,9 @@ class _Routers:
             else:
                 text = self.start_texts.get(router, "")
                 doc = policy.modules(policy.read(text, router).objects)
-            self.policies[router] = policyedit.State(doc, not self.classic)
+            self.policies[router] = policyedit.State(
+                doc, not self.classic, self.zebra_maps.get(router, ())
+            )
         return self.policies[router]
 
 

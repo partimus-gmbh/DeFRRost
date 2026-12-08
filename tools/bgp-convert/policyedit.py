@@ -171,10 +171,10 @@ def document(objects):
     return doc
 
 
-def _read_one(line, text):
+def _read_one(line, text, zebra_maps=()):
     """The one object policy.read() makes of line: (kind, key, data).
     Refused with the reader's reason, text the line of the site."""
-    res = policy.read(line, "")
+    res = policy.read(line, "", zebra_maps=zebra_maps)
     if res.refusals:
         raise snippet.Refused(text, res.refusals[0][2])
     if len(res.objects) != 1:
@@ -196,7 +196,10 @@ def _by_key(nodes, leaf, value):
 class State:
     """The policy of one router as model data."""
 
-    def __init__(self, doc=None, bgp_lists=True):
+    def __init__(self, doc=None, bgp_lists=True, zebra_maps=()):
+        """zebra_maps: the route-maps zebra binds, whose match
+        source-protocol from vtysh is zebra's clause."""
+        self.zebra_maps = set(zebra_maps)
         self.objects = objects_of(doc or {})
         if not bgp_lists:
             self.objects = {
@@ -273,7 +276,7 @@ class State:
         if words[0] == "no":
             self._no_clause(entry, data, words[1:], text, notes)
             return
-        _, _, read = _read_one("%s\n %s\n" % (entry, text), text)
+        _, _, read = _read_one("%s\n %s\n" % (entry, text), text, self.zebra_maps)
         new = read["entry"][0]
         for leaf in ("description", "call"):
             if leaf in new:
