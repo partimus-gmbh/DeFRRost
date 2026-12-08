@@ -853,11 +853,33 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 	}
 
 	frr_each (bgp_nexthop_cache, table, bnc) {
-		if (!(bnc->nexthop_num == 1 && bnc->nexthop &&
-		      bnc->nexthop->ifindex == ifp->ifindex) &&
-		    (bnc->ifindex_ipv6_ll != ifp->ifindex))
+		/* tracked by the events of ifp, never by zebra */
+		bool tracked_here = bnc->ifindex_ipv6_ll == ifp->ifindex;
+		bool through_ifp = bnc->nexthop_num == 1 && bnc->nexthop &&
+				   bnc->nexthop->ifindex == ifp->ifindex;
+
+		if (!tracked_here && !through_ifp)
 			continue;
 
+		if (!tracked_here && up) {
+			/*
+			 * zebra resolves this next hop, through ifp: its
+			 * resolution, a gateway on ifp or ifp alone, stays the
+			 * one zebra gave, and zebra tells a change of it. Only
+			 * the paths are evaluated again: their validity can
+			 * follow the state and the flags of ifp
+			 * (bgp_isvalid_nexthop_for_ebgp()).
+			 */
+			bnc->change_flags = 0;
+			evaluate_paths(bnc);
+			continue;
+		}
+
+		/*
+		 * A next hop tracked here has ifp as its resolution while ifp
+		 * is up. One that zebra resolves through ifp alone is
+		 * unreachable once ifp is down, until zebra resolves it anew.
+		 */
 		bnc->last_update = monotime(NULL);
 		bnc->change_flags = 0;
 
