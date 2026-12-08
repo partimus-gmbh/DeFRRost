@@ -560,3 +560,38 @@ def test_a_capability_default_after_a_peer_is_refused():
             "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n bgp default link-local-capability\n"
         )[0][2]
     )
+
+
+VIEW_LINES = [
+    "redistribute connected",
+    "redistribute table-direct 2200",
+    "redistribute ospf 2",
+    "import vpn",
+    "rt vpn both 65000:1",
+    "import vrf red",
+]
+
+
+def test_what_a_view_does_not_take_is_refused():
+    for line in VIEW_LINES:
+        text = "router bgp 65000 view RS\n address-family ipv4 unicast\n  %s\n" % line
+        assert refusals(text) == [(3, line, classic.VIEW_REASON)], line
+    text = (
+        "router bgp 65000 view RS\n address-family ipv4 vpn\n"
+        "  network 10.0.0.0/24 rd 1:1 label 10\n"
+    )
+    assert [r[2] for r in refusals(text)] == [classic.VIEW_REASON]
+
+
+def test_the_base_instance_takes_redistribute_and_networks():
+    b = bgp(
+        "router bgp 65000\n address-family ipv4 unicast\n  redistribute connected\n"
+        "  network 10.0.0.0/24\n"
+    )
+    af = b["address-family"]["ipv4-unicast"]
+    assert af["redistribute"] == [{"protocol": "connected"}]
+    v = bgp(
+        "router bgp 65000 view RS\n address-family ipv4 unicast\n"
+        "  network 10.0.0.0/24\n"
+    )["view"][0]
+    assert v["address-family"]["ipv4-unicast"]["network"] == [{"prefix": "10.0.0.0/24"}]
