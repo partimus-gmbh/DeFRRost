@@ -257,3 +257,68 @@ def test_the_start_of_a_router_without_bgp_is_empty():
             }
         )
     ]
+
+
+VRF = (
+    "router bgp 1\n"
+    "!\n"
+    "router bgp 1 vrf RED\n"
+    " address-family ipv4 unicast\n"
+    "  rd vpn export 1:1\n"
+    "  rt vpn both 1:1 1:2\n"
+    "  export vpn\n"
+    "  import vpn\n"
+    " exit-address-family\n"
+)
+LEAK = (
+    "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp"
+    "/address-family/ipv4-unicast/vpn-leaking/"
+)
+
+
+def test_lists_of_imported_groupings_have_their_keys():
+    change = apply(
+        VRF, "router bgp 1 vrf RED\n address-family ipv4 unicast\n  rt vpn import 1:3"
+    )
+    leaking = change.edits[0][2]["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    assert leaking["address-family"]["ipv4-unicast"]["vpn-leaking"] == {
+        "import-route-target": {"as2": [{"global-admin": 1, "local-admin": 3}]}
+    }
+
+
+def test_a_no_form_of_a_value_already_set_undoes_the_line():
+    change = apply(
+        VRF,
+        "router bgp 1 vrf RED\n address-family ipv4 unicast\n  no rt vpn both 1:1 1:2",
+    )
+    assert change.edits == [
+        ("delete", LEAK + "export-route-target", None),
+        ("delete", LEAK + "import-route-target", None),
+    ]
+
+
+def test_a_no_form_that_undoes_a_line_in_part_is_refused():
+    with pytest.raises(snippet.Refused) as err:
+        apply(
+            VRF,
+            "router bgp 1 vrf RED\n address-family ipv4 unicast\n  no rt vpn both 1:2",
+        )
+    assert err.value.reason == "a no form that undoes a line in part"
+
+
+def test_a_no_form_undoes_every_line_that_set_the_setting():
+    change = apply(
+        START,
+        "router bgp 65001\n neighbor 10.0.0.2 timers 5 15",
+        "router bgp 65001\n no neighbor 10.0.0.2 timers 5 15",
+    )
+    assert change.edits == [
+        ("delete", BGP + "/neighbor[address='10.0.0.2']/timers", None)
+    ]
+
+
+def test_a_no_form_of_a_top_level_line_undoes_it():
+    change = apply(
+        "bgp advertisement-delay 30\nrouter bgp 1\n", "no bgp advertisement-delay"
+    )
+    assert change.edits == [("delete", BGP + "/all-instances", None)]
