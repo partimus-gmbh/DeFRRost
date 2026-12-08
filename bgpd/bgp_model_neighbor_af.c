@@ -604,7 +604,8 @@ static void wants_resolve(const struct bgp_model_layers *layers, struct af_want 
 	size_t fam, lu;
 
 	for (fam = 0; fam < AF_COUNT; fam++) {
-		if (bgp_model_entry_has_family(layers->own, bgp_model_fam(fam)->name))
+		if (bgp_model_entry_has_family(bgp_model_layers_entry(layers),
+					       bgp_model_fam(fam)->name))
 			family_resolve(layers, fam, &wants[fam]);
 		else
 			memset(&wants[fam], 0, sizeof(wants[fam]));

@@ -84,6 +84,7 @@
 #include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_ls_ted.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_rd_index.h"
 
@@ -5992,13 +5993,28 @@ struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
 	return peer;
 }
 
+/* The new dynamic neighbor peer of bgp takes its place under the limit. */
+static struct peer *dynamic_neighbor_counted(struct bgp *bgp, struct peer *peer)
+{
+	int dncount = bgp_dynamic_neighbor_count_up(bgp);
+	const char *group = peer_group_name(peer);
+
+	if (bgp_debug_neighbor_events(peer))
+		zlog_debug("%s Dynamic Neighbor added, group %s count %d", peer->host,
+			   group ? group : "-", dncount);
+
+	if (dncount == bgp->dynamic_neighbors_limit)
+		zlog_warn("Dynamic Neighbor %s added as last connection. %s reached its maximum listen limit %d",
+			  peer->host, bgp->name_pretty, bgp->dynamic_neighbors_limit);
+	return peer;
+}
+
 struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp, union sockunion *su)
 {
 	const struct bgp_listen_range *listen_range;
 	struct peer_group *group;
 	struct peer *peer;
 	struct prefix prefix;
-	int dncount;
 
 	if (!sockunion2hostprefix(su, &prefix))
 		return NULL;
@@ -6008,13 +6024,9 @@ struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp, union sockunion *su)
 	if (!listen_range)
 		return NULL;
 
-	group = peer_group_lookup(bgp, listen_range->group);
-	if (!group)
-		return NULL;
-
 	if (bgp_debug_neighbor_events(NULL))
 		zlog_debug("Dynamic Neighbor %pFX matches group %s listen range %pFX", &prefix,
-			   group->name, &listen_range->prefix);
+			   listen_range->group, &listen_range->prefix);
 
 	/* Are we within the listen limit? */
 	if (!bgp_dynamic_neighbor_room(bgp)) {
@@ -6023,6 +6035,18 @@ struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp, union sockunion *su)
 				   bgp->dynamic_neighbors_limit);
 		return NULL;
 	}
+
+	/* the model makes it from its tree: model mode has no bgpd peer-group */
+	if (bgp_model_mode()) {
+		peer = bgp_model_dynamic_neighbor_make(bgp, listen_range->group, su);
+		if (!peer)
+			return NULL;
+		return dynamic_neighbor_counted(bgp, peer);
+	}
+
+	group = peer_group_lookup(bgp, listen_range->group);
+	if (!group)
+		return NULL;
 
 	/* Ensure group is not disabled. */
 	if (CHECK_FLAG(group->conf->flags, PEER_FLAG_SHUTDOWN)) {
@@ -6045,17 +6069,7 @@ struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp, union sockunion *su)
 	/* Create dynamic peer and bind to associated group. */
 	peer = peer_create_bind_dynamic_neighbor(bgp, su, group);
 	assert(peer);
-
-	dncount = bgp_dynamic_neighbor_count_up(bgp);
-
-	if (bgp_debug_neighbor_events(peer))
-		zlog_debug("%s Dynamic Neighbor added, group %s count %d",
-			   peer->host, group->name, dncount);
-
-	if (dncount == bgp->dynamic_neighbors_limit)
-		zlog_warn("Dynamic Neighbor %s added as last connection. %s reached its maximum listen limit %d",
-			  peer->host, bgp->name_pretty, bgp->dynamic_neighbors_limit);
-	return peer;
+	return dynamic_neighbor_counted(bgp, peer);
 }
 
 /* Every dynamic neighbor gives its place back, with or without a group. */

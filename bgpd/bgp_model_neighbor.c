@@ -35,12 +35,14 @@
 #include "linklist.h"
 #include "log.h"
 #include "memory.h"
+#include "northbound.h"
 #include "sockunion.h"
 #include "yang.h"
 #include "yang_wrappers.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_listen_range.h"
 #include "bgpd/bgp_membership.h"
@@ -958,10 +960,30 @@ static bool family_of_entry(const struct lyd_node *entry, enum bgp_model_fam fam
  * none yet). A neighbor the shared rules should have refused is logged and
  * skipped: its peer is neither changed nor removed.
  */
+static void want_resolve(const struct lyd_node *entry, struct neighbor_want *want);
+
 static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 			     struct neighbor_want *want)
 {
-	struct bgp_model_layers layers;
+	memset(want, 0, sizeof(*want));
+	if (!neighbor_key(bgp, entry, want)) {
+		want->skip = true;
+		return;
+	}
+	bgp_model_layers_of(entry, &want->layers);
+	want->group = bgp_model_inherited_string(&want->layers, "peer-group", NULL);
+	want_resolve(entry, want);
+}
+
+/*
+ * The values of want over want->layers, its key and peer-group set: entry
+ * is the own entry, or for a dynamic neighbor the peer-group of its range
+ * (its schema has the families of the instance). want->skip where the
+ * shared rules should have refused it, logged.
+ */
+static void want_resolve(const struct lyd_node *entry, struct neighbor_want *want)
+{
+	const struct bgp_model_layers *layers = &want->layers;
 	const struct flag_row *row;
 	const char *remote;
 	char path[128];
@@ -969,35 +991,26 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 	bool on, latest;
 	size_t i;
 
-	memset(want, 0, sizeof(*want));
-	if (!neighbor_key(bgp, entry, want)) {
-		want->skip = true;
-		return;
-	}
-	bgp_model_layers_of(entry, &layers);
-	want->layers = layers;
-
-	remote = bgp_model_inherited_string(&layers, "remote-as", NULL);
+	remote = bgp_model_inherited_string(layers, "remote-as", NULL);
 	if (!remote || !identity_want(remote, want)) {
 		zlog_err("BGP model: neighbor %s: remote-as %s does not resolve, not applied",
 			 want->address, remote ? remote : "(none)");
 		want->skip = true;
 		return;
 	}
-	want->group = bgp_model_inherited_string(&layers, "peer-group", NULL);
 
-	want->disabled = bgp_model_inherited_is(&layers, "admin-state", "disable", "enable");
-	want->message = bgp_model_inherited_string(&layers, "shutdown-message", NULL);
+	want->disabled = bgp_model_inherited_is(layers, "admin-state", "disable", "enable");
+	want->message = bgp_model_inherited_string(layers, "shutdown-message", NULL);
 
 	/* each resolves alone and raw, then the keepalive is clamped once */
-	want->holdtime = bgp_model_inherited_number(&layers, "timers/holdtime", DFLT_BGP_HOLDTIME);
-	keepalive = bgp_model_inherited_number(&layers, "timers/keepalive", DFLT_BGP_KEEPALIVE);
+	want->holdtime = bgp_model_inherited_number(layers, "timers/holdtime", DFLT_BGP_HOLDTIME);
+	keepalive = bgp_model_inherited_number(layers, "timers/keepalive", DFLT_BGP_KEEPALIVE);
 	want->keepalive = MIN(keepalive, want->holdtime / 3);
 
 	/* enablement and encoding resolve alone, the flags follow from both, as for the instance */
-	on = bgp_model_inherited_bool(&layers, "capability/software-version",
+	on = bgp_model_inherited_bool(layers, "capability/software-version",
 				      bgp_profile_bool(BGP_PROFILE_BOOL_SOFT_VERSION));
-	latest = bgp_model_inherited_bool(&layers, "capability/software-version-latest-encoding",
+	latest = bgp_model_inherited_bool(layers, "capability/software-version-latest-encoding",
 					  false);
 	bgp_model_soft_version_flags(on, latest, &want->soft_version_old, &want->soft_version_new);
 
@@ -1009,7 +1022,7 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 		}
 		snprintfrr(path, sizeof(path), "address-family/%s/admin-state",
 			   bgp_model_fam(i)->name);
-		want->families[i] = bgp_model_inherited_is(&layers, path, "enable",
+		want->families[i] = bgp_model_inherited_is(layers, path, "enable",
 							   bgp_model_fam(i)->defaults_enable
 								   ? "enable"
 								   : "disable");
@@ -1017,19 +1030,19 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 
 	for (i = 0; i < array_size(flag_rows); i++) {
 		row = &flag_rows[i];
-		want->flags[i] = bgp_model_inherited_bool(&layers, row->path,
+		want->flags[i] = bgp_model_inherited_bool(layers, row->path,
 							  row->profile != BGP_PROFILE_BOOL_NONE
 								  ? bgp_profile_bool(row->profile)
 								  : row->dflt);
 	}
-	want->connect_retry = bgp_model_inherited_number(&layers, CONNECT_RETRY,
+	want->connect_retry = bgp_model_inherited_number(layers, CONNECT_RETRY,
 							 DFLT_BGP_CONNECT_RETRY);
-	if (!transport_resolve(&layers, want))
+	if (!transport_resolve(layers, want))
 		want->skip = true;
-	session_resolve(&layers, want);
-	capability_resolve(&layers, want);
+	session_resolve(layers, want);
+	capability_resolve(layers, want);
 	if (want->conf_if)
-		want->v6only = bgp_model_inherited_bool(&layers, "ipv6-only", false);
+		want->v6only = bgp_model_inherited_bool(layers, "ipv6-only", false);
 }
 
 static void plan_raise(struct neighbor_plan *plan, enum bgp_session_action action, uint8_t reason,
@@ -2387,6 +2400,75 @@ static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
 	bgp->dynamic_neighbors_limit = node ? yang_dnode_get_uint16(node, NULL)
 					    : BGP_DYNAMIC_NEIGHBORS_LIMIT_DEFAULT;
 	(void)bgp_listen_follow(bgp, BGP_CFG_OK);
+}
+
+/*
+ * The want of a dynamic neighbor at address su of the peer-group group of
+ * inst: its key, its layers (range_layers()) and its values. false where
+ * the tree has no such group or the shared rules should have refused it
+ * (logged).
+ */
+static bool dynamic_resolve(const struct lyd_node *inst, const char *group,
+			    const union sockunion *su, const char *address,
+			    struct neighbor_want *want)
+{
+	memset(want, 0, sizeof(*want));
+	want->su = *su;
+	want->address = address;
+	if (!range_layers(inst, group, &want->layers))
+		return false;
+	want->group = yang_dnode_get_string(want->layers.group, "name");
+	want_resolve(want->layers.group, want);
+	return !want->skip;
+}
+
+/* Whether want enables a family. */
+static bool want_has_family(const struct neighbor_want *want)
+{
+	size_t i;
+
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++)
+		if (want->families[i])
+			return true;
+	return false;
+}
+
+struct peer *bgp_model_dynamic_neighbor_make(struct bgp *bgp, const char *group,
+					     union sockunion *su)
+{
+	const struct lyd_node *inst;
+	struct neighbor_want want;
+	char address[SU_ADDRSTRLEN];
+	struct peer *peer;
+
+	inst = running_config->dnode ? bgp_model_instance_node(running_config->dnode, bgp) : NULL;
+	if (!inst)
+		return NULL;
+	sockunion2str(su, address, sizeof(address));
+	if (!dynamic_resolve(inst, group, su, address, &want))
+		return NULL;
+	/* as a configured neighbor's connection is refused (bgp_accept()) */
+	if (want.disabled || CHECK_FLAG(bgp->flags, BGP_FLAG_SHUTDOWN) || !want_has_family(&want)) {
+		if (bgp_debug_neighbor_events(NULL))
+			zlog_debug("Dynamic Neighbor %s rejected - peer-group %s is disabled or has no family",
+				   address, group);
+		return NULL;
+	}
+
+	peer = peer_create(su, NULL, bgp, want.as, want.as_type, NULL, true,
+			   want.as_str[0] ? want.as_str : NULL, CONNECTION_INCOMING);
+	if (!peer)
+		return NULL;
+	SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_NEIGHBOR);
+	want.peer = peer;
+	/* its owners as for a configured neighbor; it has no session to act on yet */
+	bgp_session_hold_new(peer);
+	neighbor_owners_apply(bgp, &want);
+	bgp_session_release();
+	/* never reset: the cause peer_create() gave only while it has no family */
+	if (peer_active(peer->connection) == BGP_PEER_ACTIVE)
+		peer->last_reset = PEER_DOWN_NONE;
+	return peer;
 }
 
 void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *inst)

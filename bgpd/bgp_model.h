@@ -154,6 +154,22 @@ struct bgp_model_layers {
 extern void bgp_model_layers_of(const struct lyd_node *entry, struct bgp_model_layers *layers);
 
 /*
+ * The entry whose schema the layers resolve on: the own entry, for the
+ * layers of a dynamic neighbor (no own entry) the peer-group of its range.
+ */
+static inline const struct lyd_node *bgp_model_layers_entry(const struct bgp_model_layers *layers)
+{
+	return layers->own ? layers->own : layers->group;
+}
+
+/*
+ * The node of the running instance bgp in the tree of root: the frr-bgp:bgp
+ * node of its l3vpn or the entry of its view. NULL where root has none.
+ */
+extern const struct lyd_node *bgp_model_instance_node(const struct lyd_node *root,
+						      const struct bgp *bgp);
+
+/*
  * The peer-group entry name of the instance inst, NULL where it has none.
  * Found by its key, so that a walk over the neighbors does not walk the
  * instance once per neighbor.
