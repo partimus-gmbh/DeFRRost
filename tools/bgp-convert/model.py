@@ -201,3 +201,68 @@ def document(result):
 def dumps(doc):
     """The JSON text of a section, as the existing converted files have it."""
     return json.dumps(doc, indent=2)
+
+
+# The leaves of a family that bind a policy object, as classic.py records
+# their names: leaf -> (kind, context). The list kinds are keyed by the
+# family's address family.
+_FAMILY_BINDINGS = {
+    "import-route-map": ("route-map", "bgp-import"),
+    "export-route-map": ("route-map", "bgp-export"),
+    "import-prefix-list": ("prefix-list", None),
+    "export-prefix-list": ("prefix-list", None),
+    "import-access-list": ("access-list", None),
+    "export-access-list": ("access-list", None),
+    "import-as-path-list": ("as-path-list", None),
+    "export-as-path-list": ("as-path-list", None),
+    "unsuppress-route-map": ("route-map", "bgp-unsuppress"),
+    "rib-route-map": ("route-map", "bgp-rib"),
+}
+# the route-maps of the entries of a family's lists, by the list
+_ENTRY_BINDINGS = {
+    ("vpn-leaking", "import-route-map"): "bgp-leak",
+    ("vpn-leaking", "export-route-map"): "bgp-leak",
+    ("default-originate", "route-map"): "bgp-default-originate",
+    ("network", "route-map"): "bgp-network",
+    ("aggregate", "route-map"): "bgp-aggregate",
+    ("aggregate", "suppress-route-map"): "bgp-suppress",
+}
+
+
+def bindings(doc):
+    """The names the BGP of model data binds, as classic.Result.refs
+    records those of its text: (0, text, kind, key, context)."""
+    out = []
+
+    def walk(node, family, parent):
+        if isinstance(node, list):
+            for item in node:
+                walk(item, family, parent)
+            return
+        if not isinstance(node, dict):
+            return
+        af = "ipv6" if family and family.startswith("ipv6") else "ipv4"
+        for leaf, value in node.items():
+            if leaf in FAMILY_ORDER:
+                walk(value, leaf, leaf)
+                continue
+            text = "%s %s" % (leaf, value)
+            group = parent
+            if parent.startswith("redistribute"):
+                group = "redistribute"
+            elif parent.startswith("rd-"):
+                group = "network"
+            if (group, leaf) in _ENTRY_BINDINGS:
+                context = _ENTRY_BINDINGS[(group, leaf)]
+                out.append((0, text, "route-map", value, context))
+            elif group == "redistribute" and leaf == "route-map":
+                out.append((0, text, "route-map", value, "bgp-redistribute"))
+            elif family and leaf in _FAMILY_BINDINGS:
+                kind, context = _FAMILY_BINDINGS[leaf]
+                key = (af, value) if kind in ("prefix-list", "access-list") else value
+                out.append((0, text, kind, key, context))
+            else:
+                walk(value, family, leaf)
+
+    walk(doc, None, "")
+    return out
