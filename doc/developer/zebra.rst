@@ -33,7 +33,10 @@ label it has given back. Graceful restart keeps a closed client's routes
 stale, never its MPLS entries. A daemon that sees one of its sessions
 fail drops both and connects both again, the label manager session
 first: ``zclient_share_fate()`` in ``lib/zclient.h`` does this for a
-daemon that holds both sessions in one process. After a loss the daemon
+daemon that holds both sessions in one process. **ldpd** holds them in
+two, its parent the ordinary session and lde the label manager session,
+and does the same over its own pipe: the parent connects again once lde
+has its session and a label chunk. After a loss the daemon
 asks for its label chunks and reservations again and installs its labels
 anew, as after a restart of **zebra**; it keeps no label of the old
 sessions.
