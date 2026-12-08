@@ -511,6 +511,17 @@ CHANGES = {
         {"bgp": {"local_as": "100", "vrf": "RED", "delete": True}},
     ),
     "router-id": (STARTS["router-id"], _nbr(router_id="2.2.2.2")),
+    "router-id-without-as": (STARTS["router-id"], {"bgp": {"router_id": "2.2.2.2"}}),
+    "neighbor-without-as": (
+        BASE,
+        {
+            "bgp": dict(
+                (k, v)
+                for k, v in _nbr({"password": "x"})["bgp"].items()
+                if k != "local_as"
+            )
+        },
+    ),
     "del-router-id": (STARTS["router-id"], _nbr(del_router_id=True)),
     "compare-med-off": (STARTS["compare-med"], _nbr(bgp_always_compare_med=False)),
     "accept-as-sets": (BASE, _nbr(bgp_accept_as_sets=True)),
