@@ -1787,8 +1787,8 @@ struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 			"BE-client", debug_check_be_client());
 
 	/* Hook to receive notifications */
-	hook_register_arg(nb_notification_tree_send, mgmt_be_send_notification,
-			  client);
+	if (!client->cbs.no_notifications)
+		hook_register_arg(nb_notification_tree_send, mgmt_be_send_notification, client);
 
 	debug_be_client("Initialized client '%s'", client_name);
 
@@ -1810,8 +1810,8 @@ void mgmt_be_client_destroy(struct mgmt_be_client *client)
 
 	debug_be_client("Destroying MGMTD Backend Client '%s'", client->name);
 
-	hook_unregister_arg(nb_notification_tree_send,
-			    mgmt_be_send_notification, client);
+	if (!client->cbs.no_notifications)
+		hook_unregister_arg(nb_notification_tree_send, mgmt_be_send_notification, client);
 
 	nb_oper_cancel_all_walks();
 	msg_client_cleanup(&client->client);
