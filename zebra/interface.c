@@ -1640,6 +1640,13 @@ static void set_ifindex(struct interface *ifp, ifindex_t ifi_index,
 					EC_LIB_INTERFACE,
 					"interface rename detected on up interface: index %d was renamed from %s to %s, results are uncertain!",
 					ifi_index, oifp->name, ifp->name);
+			/*
+			 * a VXLAN device is gone under its old name as a
+			 * deleted one is: its VNIs let go of it, also where
+			 * the interface stays (configured)
+			 */
+			else if (IS_ZEBRA_IF_VXLAN(oifp))
+				zebra_l2_vxlanif_del(oifp);
 			if_delete_update(&oifp);
 		}
 	}
