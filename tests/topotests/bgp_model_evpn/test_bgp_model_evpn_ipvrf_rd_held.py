@@ -19,8 +19,10 @@ an automatic RD of r1's router ID. r2 is a classic VTEP of RED that
 redistributes its connected subnets of RED into EVPN, which r1 imports.
 
 RED's rd auto-index is set to the index of the segment's fragment: RED is
-in RD conflict. It is removed again: RED originates under 10.0.0.1:4001
-again.
+in RD conflict, and both forms of `show bgp vrf RED vni` say it has no
+RD. It is removed again: RED originates under 10.0.0.1:4001 again. Then,
+with r1's vxlan4001 deleted (RED has no L3VNI), the auto-index is set to
+a free index: RED's RD in both forms is the one of the new index.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -227,6 +229,39 @@ def l3vni_has(r1, **fields):
     return check
 
 
+def vrf_rd_text(r1):
+    "The RD line of `show bgp vrf RED vni` at r1, None where there is none."
+    for line in r1.vtysh_cmd("show bgp vrf RED vni").splitlines():
+        if line.strip().startswith("RD:"):
+            return line.strip()[len("RD:") :].strip()
+    return None
+
+
+def vrf_rd_is(r1, rd):
+    """A check: both forms of `show bgp vrf RED vni` at r1 show the RD rd,
+    or no RD where rd is None."""
+
+    def check():
+        out = vtysh_json(r1, "show bgp vrf RED vni json")
+        if out is None or out.get("type") != "L3":
+            return "no answer of r1's bgpd: %s" % out
+        if rd is None:
+            if "rd" in out or "rdNone" not in out:
+                return "RED has an RD in the JSON: %s" % out
+        elif out.get("rd") != rd:
+            return "RED's RD in the JSON: %s" % out
+        text = vrf_rd_text(r1)
+        if text is None:
+            return "no RD line in the text form"
+        if rd is None and not text.startswith("none, "):
+            return "RED has an RD in the text form: %s" % text
+        if rd is not None and text != rd:
+            return "RED's RD in the text form: %s" % text
+        return None
+
+    return check
+
+
 def fragment_rds(r1):
     "The RDs of the fragments of r1's local ESs (show bgp l2vpn evpn es detail json)."
 
@@ -295,6 +330,7 @@ def test_conflict_withdraws_and_keeps_imports(tgen):
         ),
         "RED's L3VNI does not show its conflict",
     )
+    expect(vrf_rd_is(r1, None), "RED shows an RD in conflict")
     expect(r1_red_has(r1, R2_NETS[:1]), "r1 dropped r2's subnet with its RD")
     add_subnet(r2, "red3", "10.20.2.1/24")
     expect(r1_red_has(r1, R2_NETS), "r1 imports nothing while in RD conflict")
@@ -308,6 +344,55 @@ def test_conflict_ends(tgen):
     expect(l3vni_has(r1, modelReason="none", rdConflict=None), "RED still blocked")
     expect(rt5_rds(tgen, [RED_RD]), "RED's subnet back")
     expect(r1_red_has(r1, R2_NETS), "r1 lost r2's subnets")
+    expect(vrf_rd_is(r1, RED_RD), "RED's RD shown")
+
+
+def add_vxlan4001(r1):
+    "r1's vxlan4001 in br4001 again, up."
+    r1.cmd_raises(
+        "ip link add vxlan4001 type vxlan id 4001 dstport 4789 local %s nolearning"
+        % LO["r1"]
+    )
+    r1.cmd_raises("ip link set vxlan4001 master br4001 addrgenmode none")
+    r1.cmd_raises("ip link set vxlan4001 up")
+
+
+def test_index_edit_without_l3vni(tgen):
+    """r1's vxlan4001 deleted: RED has no L3VNI, its RD stays shown. Its
+    auto-index set to a free index: both forms show the RD of the new
+    index, not the one of the index before. The device back and the
+    index removed: RED's subnet at r2 under 10.0.0.1:4001 again."""
+    r1 = tgen.gears["r1"]
+    index = 4097
+    taken = [rd for rd in fragment_rds(r1) if rd]
+    assert "%s:%d" % (LO["r1"], index) not in taken, taken
+    r1.cmd_raises("ip link del vxlan4001")
+    try:
+        expect(l3vni_gone(r1), "RED keeps its L3VNI")
+        expect(vrf_rd_is(r1, RED_RD), "RED's RD without its L3VNI")
+        edit_ok(r1, "replace", ROOT, services({"auto-index": index}))
+        expect(
+            vrf_rd_is(r1, "%s:%d" % (LO["r1"], index)),
+            "RED shows the RD of the index before",
+        )
+    finally:
+        edit_ok(r1, "replace", ROOT, services())
+        if "yes" not in r1.cmd("ip link show vxlan4001 >/dev/null 2>&1 && echo yes"):
+            add_vxlan4001(r1)
+    expect(rt5_rds(tgen, [RED_RD]), "RED's subnet back")
+    expect(vrf_rd_is(r1, RED_RD), "RED's RD shown again")
+
+
+def l3vni_gone(r1):
+    "A check: r1's bgpd shows RED without an L3VNI."
+
+    def check():
+        out = vtysh_json(r1, "show bgp vrf RED vni json")
+        if out is None or out.get("type") != "L3":
+            return "no answer of r1's bgpd: %s" % out
+        return None if out.get("vni") == "N/A" else "RED's L3VNI: %s" % out.get("vni")
+
+    return check
 
 
 def test_memory_leaks(tgen):
