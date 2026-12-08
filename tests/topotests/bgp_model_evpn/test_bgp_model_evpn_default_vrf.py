@@ -666,6 +666,41 @@ def test_l3vni_of_default_removed_and_added(tgen):
     default_vrf_whole(tgen)
 
 
+def default_pip_is(r1, want):
+    "A check: r1's bgpd shows advertisePip want for the default instance."
+
+    def check():
+        out = show(r1, "show bgp vrf default vni json")
+        if out.get("type") != "L3":
+            return "no answer of r1's bgpd: %s" % out
+        got = out.get("advertisePip")
+        return None if got == want else "advertisePip of the default instance: %s" % got
+
+    return check
+
+
+def test_advertise_pip_of_default_without_ip_vrf(tgen):
+    """The default instance shows the primary IP advertised as l3vpn
+    default leaves it unset, with and without its IP-VRF and after any
+    history: after the IP-VRF went, at a start of bgpd without it, and with
+    it again."""
+    r1 = tgen.gears["r1"]
+    expect(default_pip_is(r1, "Enabled"), "with the IP-VRF")
+    put(r1, services(ipvrf=False))
+    expect(l3vni_at_r1(r1, present=False), "the L3VNI stays at r1")
+    expect(default_pip_is(r1, "Enabled"), "after the IP-VRF went")
+    r1.net.killRouterDaemons(["bgpd"])
+    expect(lambda: session_down(tgen), "the session stays with bgpd stopped")
+    error = r1.net.startRouterDaemons(["bgpd"])
+    assert not error, "starting bgpd: %s" % error
+    expect(lambda: check_backend(r1), "bgpd is no backend again", count=90)
+    expect(lambda: check_session(tgen), "no session after the restart", count=90)
+    expect(default_pip_is(r1, "Enabled"), "at a start without the IP-VRF")
+    put(r1, services())
+    expect(default_pip_is(r1, "Enabled"), "with the IP-VRF again")
+    default_vrf_whole(tgen)
+
+
 def test_default_bgp_ended_while_its_ip_vrf_is_published(tgen):
     """One commit removes the BGP and the IP-VRF of l3vpn default while
     the IP-VRF is published: bgpd unpublishes it before the default
