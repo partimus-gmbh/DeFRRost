@@ -8040,6 +8040,52 @@ void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx)
 }
 
 /*********************** EVPN graceful restart *******************/
+/*
+ * An entry zebra wrote on the VXLAN device ifp for vni (a flood entry:
+ * mac all zero, or a remote MAC or router MAC), found by a graceful
+ * restart while several devices carry vni: the VNI is down as ambiguous,
+ * no object takes the entry, and the stale sweep, which walks the
+ * objects, would never see it. It leaves the kernel now, through ifp's
+ * bridge, as zebra would have removed it when the VNI became ambiguous.
+ * False: vni is not ambiguous, the entry is not touched.
+ */
+bool zebra_vxlan_stale_row_ambiguous(const struct interface *ifp, vni_t vni,
+				     const struct ethaddr *mac, const struct ipaddr *vtep_ip)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct zebra_if *br_zif;
+	const struct zebra_vxlan_vni *vnip;
+	struct zebra_vni_carriers c;
+	struct interface *br_ifp;
+	vlanid_t vid = 0;
+
+	zebra_vxlan_vni_carriers(vni, NULL, &c);
+	if (c.count < 2 || !zif)
+		return false;
+
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("EVPN-GR: VNI %u is ambiguous, remove %pEA VTEP %pIA from %s", vni, mac,
+			   vtep_ip, ifp->name);
+
+	if (is_zero_mac(mac)) {
+		dplane_vtep_delete(ifp, vtep_ip, vni);
+		return true;
+	}
+
+	br_ifp = zif->brslave_info.br_if;
+	if (!br_ifp) {
+		/* the device's own entry, the bridge's went with the port */
+		dplane_rem_mac_net_del(ifp, ifp, mac, vni, vtep_ip);
+		return true;
+	}
+	br_zif = br_ifp->info;
+	vnip = zebra_vxlan_if_vni_find(zif, vni);
+	if (vnip && br_zif && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
+		vid = vnip->access_vlan;
+	dplane_rem_mac_del(ifp, br_ifp, vid, mac, vni, (struct ipaddr *)vtep_ip);
+	return true;
+}
+
 void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_ip, vni_t vni)
 {
 	struct zebra_evpn *zevpn = NULL;
@@ -8050,6 +8096,7 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("EVPN-GR: Add HREP %pIA, VNI %u,could not find EVPN inst/intf (%p)",
 				   &vtep_ip, vni, zevpn);
+		zebra_vxlan_stale_row_ambiguous(ifp, vni, &(struct ethaddr){}, &vtep_ip);
 		return;
 	}
 
