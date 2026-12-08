@@ -183,9 +183,15 @@ def instance_tree(inst):
     return tree
 
 
-def document(result):
+def document(result, pins=None):
     """The model data of a classic.Result: a dict, empty when the file has
-    no BGP."""
+    no BGP. With the RDs of import sources (source_rds()), pins as
+    there."""
+    return document_rds(result, pins)[0]
+
+
+def document_rds(result, pins=None):
+    """document() and what source_rds() returns: (doc, pins, notes)."""
     doc = {}
     for inst in result.instances.values():
         place_instance(doc, inst.kind, inst.name, instance_tree(inst))
@@ -195,7 +201,140 @@ def document(result):
             dict({"name": name}, **leaves) for name, leaves in result.interfaces.items()
         ]
     place_all_instances(doc, tree)
-    return doc
+    pins, notes = source_rds(doc, pins)
+    return doc, pins, notes
+
+
+# ---------------------------------------------------- RDs of import sources
+
+# The leaves of a family's vpn-leaking that make it leak with the VPN table
+# or import from instances: a family with one keeps no RD of a source.
+_LEAKING = (
+    "import-from-instance",
+    "import-route-target",
+    "export-label",
+    "export-label-allocation",
+    "export-next-hop",
+)
+
+
+def _l3vpn_bgps(doc):
+    """The bgp of each l3vpn of doc that has one, by the l3vpn's name."""
+    return {
+        entry["name"]: entry["frr-bgp:bgp"]
+        for entry in doc.get("frr-services:services", {}).get("l3vpn", [])
+        if "frr-bgp:bgp" in entry
+    }
+
+
+def _leaking(bgp, family):
+    return bgp.get("address-family", {}).get(family, {}).get("vpn-leaking", {})
+
+
+def leaks_nothing(vpn):
+    """vpn (a vpn-leaking container) neither imports nor leaks with the VPN
+    table."""
+    if vpn.get("export-to-vpn") is True or vpn.get("import-from-vpn") is True:
+        return False
+    return not any(vpn.get(leaf) for leaf in _LEAKING)
+
+
+def _rd_texts(node, out):
+    """The ADMIN:NUMBER of every RD and route target below node."""
+    if isinstance(node, dict):
+        for admin, num in (
+            ("administrator", "assigned-number"),
+            ("global-admin", "local-admin"),
+        ):
+            if admin in node and num in node:
+                out.add("%s:%s" % (node[admin], node[num]))
+        for value in node.values():
+            _rd_texts(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            _rd_texts(value, out)
+    return out
+
+
+def _new_rd(bgp, base, used):
+    """An RD for a source: ROUTER-ID:N with the router ID of the instance,
+    else of the default instance, else AS:N; N the lowest from 1 that
+    gives none of used."""
+    router_id = bgp.get("router-id") or (base or {}).get("router-id")
+    asn = bgp["autonomous-system"]
+    if router_id:
+        case, admin = "ipv4", router_id
+    else:
+        case, admin = ("as2" if asn <= 65535 else "as4"), asn
+    num = 1
+    while "%s:%d" % (admin, num) in used:
+        num += 1
+    return {case: {"administrator": admin, "assigned-number": num}}
+
+
+def _rd_text(rd):
+    (value,) = rd.values()
+    return "%s:%s" % (value["administrator"], value["assigned-number"])
+
+
+def source_rds(doc, pins=None):
+    """Write export-route-distinguisher on each family of an l3vpn that
+    another l3vpn imports (import-from-instance) and that has none: the
+    model needs it, classic generates one from the router ID and an index
+    of the order the instances were made. The RD is the one pinned for the
+    family, else the one of the instance's other family, else a new one
+    (_new_rd()) that is no RD or route target of doc and no RD pinned. The
+    sources take new RDs in the order of their names (default first), so
+    the RDs follow from the configuration, not from the order of its
+    blocks.
+
+    pins: {(l3vpn name, family): RD} of a state before (an RD written stays
+    as long as the instance does, so that a later source does not move it
+    and an import made again finds it). A pinned family that is no source
+    any more keeps its RD while it neither imports nor leaks with the VPN
+    table (leaks_nothing()). Returns (pins, notes): the pins of the l3vpns that
+    still have a bgp, and a line per l3vpn that got a new RD."""
+    bgps = _l3vpn_bgps(doc)
+    sources = set()
+    for name, bgp in bgps.items():
+        for family in bgp.get("address-family", {}):
+            for entry in _leaking(bgp, family).get("import-from-instance", []):
+                src = entry["instance"]
+                if src in bgps and src != name:
+                    sources.add((src, family))
+    pins = {k: v for k, v in (pins or {}).items() if k[0] in bgps}
+    used = _rd_texts(doc, set()) | {_rd_text(rd) for rd in pins.values()}
+    of_instance = {name: rd for (name, _), rd in sorted(pins.items())}
+    made = {}
+    for name, family in sorted(
+        sources | set(pins),
+        key=lambda k: (k[0] != DEFAULT_L3VPN, k[0], FAMILY_ORDER.index(k[1])),
+    ):
+        bgp = bgps[name]
+        vpn = _leaking(bgp, family)
+        if "export-route-distinguisher" in vpn:
+            continue
+        if (name, family) not in sources and not leaks_nothing(vpn):
+            continue
+        rd = pins.get((name, family)) or of_instance.get(name)
+        if rd is None:
+            rd = _new_rd(bgp, bgps.get(DEFAULT_L3VPN), used)
+            used.add(_rd_text(rd))
+            of_instance[name] = rd
+        if (name, family) not in pins:
+            made.setdefault(name, []).append(family)
+        pins[(name, family)] = rd
+        afs = bgp.setdefault("address-family", {})
+        afs.setdefault(family, {}).setdefault("vpn-leaking", {})[
+            "export-route-distinguisher"
+        ] = json.loads(json.dumps(rd))
+        bgp["address-family"] = {f: afs[f] for f in _ordered_families(afs)}
+    notes = [
+        "RD %s written on l3vpn %s (%s), which another instance imports"
+        % (_rd_text(pins[(name, families[0])]), name, ", ".join(families))
+        for name, families in sorted(made.items())
+    ]
+    return pins, notes
 
 
 def dumps(doc):

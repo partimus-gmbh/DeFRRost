@@ -226,13 +226,22 @@ def render(events, headers):
     return "\n".join(out) + "\n"
 
 
-def document(events, headers, committed=True):
+def document(events, headers, committed=True, pins=None):
     """The model data of a sequence of events: (doc, refusals). committed:
-    False for a state that only a comparison sees."""
+    False for a state that only a comparison sees. pins: the RDs of import
+    sources of the state before (model.source_rds())."""
+    doc, refusals, _, _ = document_rds(events, headers, committed, pins)
+    return doc, refusals
+
+
+def document_rds(events, headers, committed=True, pins=None):
+    """document() with what model.source_rds() returns: (doc, refusals,
+    pins, notes)."""
     res = classic.read(render(events, headers), committed)
     if res.refusals:
-        return None, res.refusals
-    return model.document(res), []
+        return None, res.refusals, pins, []
+    doc, pins, notes = model.document_rds(res, pins)
+    return doc, [], pins, notes
 
 
 class Change:
@@ -264,10 +273,12 @@ class State:
         if start.refusals:
             lineno, line, reason, _ = start.refusals[0]
             raise Refused(line, reason)
-        doc, refusals = document(self.events, self.headers)
+        doc, refusals, pins, _ = document_rds(self.events, self.headers)
         if refusals or doc != model.document(start):
             raise Refused("", "the start configuration does not replay")
         self.doc = doc
+        # the RDs written on import sources, kept while their instance is
+        self.pins = pins
 
     # ------------------------------------------------------------ apply
 
@@ -369,11 +380,14 @@ class State:
                 raise Refused(text, detail)
             self._cancel(rec, words[1:], text, detail, change)
             rec = self._reader(ctx)
-        doc, refusals = document(self.events, self.headers)
+        doc, refusals, pins, notes = document_rds(
+            self.events, self.headers, pins=self.pins
+        )
         if refusals:
             lineno, line, reason, _ = refusals[0]
             raise Refused(line, reason)
-        self.doc = doc
+        self.doc, self.pins = doc, pins
+        change.notes += notes
         change.edits = edits(before_doc, doc)
         if change.positive and not change.edits:
             raise Refused(
@@ -496,19 +510,19 @@ class State:
                 and _canonical(_body(ev.text.split()))[:keylen] == pwords[:keylen]
             )
         ]
-        base, refusals = document(bare, self.headers, False)
-        with_new, refusals2 = document(bare + [new], self.headers, False)
+        base, refusals = document(bare, self.headers, False, self.pins)
+        with_new, refusals2 = document(bare + [new], self.headers, False, self.pins)
         if refusals or refusals2:
             return removed
         target = footprint(base, with_new)
         while target:
             left = [e for e in self.events if not any(e is r for r in removed)]
-            now, _ = document(left, self.headers, False)
+            now, _ = document(left, self.headers, False, self.pins)
             for ev in mine:
                 if any(ev is r for r in removed):
                     continue
                 without, refusals = document(
-                    [e for e in left if e is not ev], self.headers, False
+                    [e for e in left if e is not ev], self.headers, False, self.pins
                 )
                 if refusals:
                     continue
