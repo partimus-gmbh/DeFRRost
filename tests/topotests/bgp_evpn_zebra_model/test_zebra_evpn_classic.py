@@ -52,7 +52,8 @@ from evpn_mode_lib import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 NEW_LOCAL = "10.0.0.11"
 VNI_HASH = "VNI hash"
 CLASSIC_BGP = (

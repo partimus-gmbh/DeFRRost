@@ -58,7 +58,8 @@ from evpn_mode_lib import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 ALL = (100, 200, 300)
 DECLARED = (100, 300)
 # r2 keeps the routes of a restarting r1 up to its restart time (120 s)
@@ -83,7 +84,7 @@ def classic_bgp(gr):
 
 
 def model_bgp(gr):
-    "r1's frr-bgp tree: the base instance and r2 on the link."
+    "r1's BGP of l3vpn default with r2 on the link."
     base = {
         "autonomous-system": 65000,
         "router-id": "10.0.0.1",
