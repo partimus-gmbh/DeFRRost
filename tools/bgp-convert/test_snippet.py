@@ -363,4 +363,3 @@ def test_a_top_level_line_after_a_family_of_the_instance():
     assert change.edits == [
         ("merge", TOP, {"frr-bgp:bgp": {"all-instances": {"advertisement-delay": 30}}})
     ]
-

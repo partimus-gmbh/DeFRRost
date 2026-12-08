@@ -952,13 +952,25 @@ INSTANCE = [
     ),
 ]
 
-# Instance lines refused with a known reason.
+# Settings a model bgpd refuses at the commit, as it refuses them: a file
+# that needs one stays classic.
+SRV6_REASON = "SRv6: a model bgpd refuses every SRv6 setting"
+PER_NEXT_HOP_REASON = (
+    "label vpn export allocation-mode per-nexthop: a model bgpd refuses"
+    " export-label-allocation per-next-hop"
+)
+MULTI_DOMAIN_REASON = (
+    "mpls bgp l3vpn-multi-domain-switching: a model bgpd refuses"
+    " l3vpn-multi-domain-switching true"
+)
+
 # Instance lines refused with a known reason, and whether the line opens a
 # block of its own (whose lines follow the refusal).
 INSTANCE_REFUSED = [
     (r"bgp listen .*", "dynamic neighbors: not built in the model yet", False),
-    (r"segment-routing srv6", "SRv6: not built in the model yet", True),
-    (r"(segment-routing|sid) .*", "SRv6: not built in the model yet", False),
+    (r"segment-routing srv6", SRV6_REASON, True),
+    (r"(segment-routing|sid) .*", SRV6_REASON, False),
+    (r"bgp bestpath prefer-mpls-over-srv6", SRV6_REASON, False),
     (r"bmp targets .*", "BMP: not in the model yet", True),
     (r"bmp .*", "BMP: not in the model yet", False),
     (r"(vnc|vrf-policy) .*", "VNC: no model", True),
@@ -1191,6 +1203,9 @@ class Reader:
             self.res.bgp_lines += 1
             if not self.interface:
                 self.res.refuse(lineno, text, "mpls bgp outside an interface")
+                return
+            if text.endswith("switching"):
+                self.res.refuse(lineno, text, MULTI_DOMAIN_REASON)
                 return
             leaf = (
                 "mpls-forwarding"
@@ -1567,8 +1582,7 @@ class Reader:
             )
             return
         if text == "label vpn export allocation-mode per-nexthop":
-            tree["export-label-allocation"] = "per-next-hop"
-            return
+            raise Refused(PER_NEXT_HOP_REASON)
         m = re.fullmatch(r"nexthop vpn export (\S+)", text)
         if m and is_address(m.group(1)):
             tree["export-next-hop"] = m.group(1)
@@ -1688,6 +1702,8 @@ class Reader:
             return
         if PEER_AF_POLICY.match(setting):
             raise Refused(POLICY_REASON)
+        if re.fullmatch(r"encapsulation-(srv6|srv6-relax|mpls)", setting):
+            raise Refused(SRV6_REASON)
         for pattern, func in SESSION:
             m = re.fullmatch(pattern, setting)
             if m:
