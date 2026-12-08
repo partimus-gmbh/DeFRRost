@@ -8749,8 +8749,8 @@ DEFPY_YANG (match_vpn_dataplane,
 /* Initialization of route map. */
 void bgp_route_map_init(void)
 {
-	/* in a model mode mgmtd owns the route-maps: no commands for them */
-	route_map_init_new(bgp_model_mode());
+	/* mgmtd owns the route-maps: no commands for them */
+	route_map_init_new(true);
 
 	route_map_add_hook(bgp_route_map_add);
 	route_map_delete_hook(bgp_route_map_delete);

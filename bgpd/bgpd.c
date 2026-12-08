@@ -10673,8 +10673,8 @@ void bgp_init(unsigned short instance)
 	bgp_ethernetvpn_init();
 	bgp_flowspec_vty_init();
 
-	/* Access list initialize, in a model mode without commands (mgmtd). */
-	access_list_init_new(bgp_model_mode());
+	/* Access list initialize, without commands: mgmtd owns the lists. */
+	access_list_init_new(true);
 	access_list_add_hook(peer_distribute_update);
 	access_list_delete_hook(peer_distribute_update);
 
