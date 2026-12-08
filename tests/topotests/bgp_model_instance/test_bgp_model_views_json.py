@@ -16,13 +16,16 @@ other characters JSON escapes are in the unit test of %pSJ
 import json
 
 import pytest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 NAME = 'q"u'
 
@@ -69,16 +72,16 @@ def test_a_view_with_a_double_quote(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        BGP,
-        {
-            MODULE: {
-                "autonomous-system": 65001,
-                "view": [{"name": NAME, "autonomous-system": 65040}],
-            }
-        },
+        [
+            ("merge", BGP, {MODULE: {"autonomous-system": 65001}}),
+            (
+                "merge",
+                TOP,
+                {MODULE: {"view": [{"name": NAME, "autonomous-system": 65040}]}},
+            ),
+        ],
     )
     assert wait_view(r1) is None
 

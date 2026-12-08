@@ -24,14 +24,17 @@ one that does not is shown as the classic line.
 import json
 
 import pytest
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import config, edit_ok, edits_ok
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 # the key of the base instance in blocks()
 BASE = ""
@@ -177,7 +180,13 @@ def test_the_instances_follow_a_change_of_the_profile(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     view = {"name": VIEW, "autonomous-system": 65100}
-    edit_ok(r1, "merge", BGP, {MODULE: {"autonomous-system": 65001, "view": [view]}})
+    edits_ok(
+        r1,
+        [
+            ("merge", BGP, {MODULE: {"autonomous-system": 65001}}),
+            ("merge", TOP, {MODULE: {"view": [view]}}),
+        ],
+    )
     assert wait_instances(r1) is None
     for name, lines in blocks(r1).items():
         assert timers(lines) == [], (name, lines)

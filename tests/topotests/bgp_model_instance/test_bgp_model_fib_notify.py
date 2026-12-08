@@ -22,7 +22,8 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 
 
@@ -87,8 +88,9 @@ def test_the_model_ends_the_notification_with_the_instance(tgen):
     assert wait_local_as(r1, 65001) is None
     assert wait_notified(r1, True) is None
 
-    # the instance goes while the setting is on
-    edit_ok(r1, "delete", BGP + "/autonomous-system")
+    # the instance goes while the setting is on: its BGP goes whole, an
+    # instance that writes a leaf needs its AS
+    edit_ok(r1, "delete", BGP)
     assert wait_local_as(r1, None) is None
     assert wait_notified(r1, False) is None
 
@@ -104,6 +106,7 @@ def test_the_model_ends_the_notification_with_the_instance(tgen):
     edit_ok(r1, "delete", BGP + "/advertise-after-fib-install")
     assert wait_notified(r1, False) is None
 
+    # the AS was its last leaf: the instance goes with it
     edit_ok(r1, "delete", BGP + "/autonomous-system")
     assert wait_local_as(r1, None) is None
 

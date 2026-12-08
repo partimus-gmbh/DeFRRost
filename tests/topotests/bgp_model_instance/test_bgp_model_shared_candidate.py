@@ -34,7 +34,10 @@ from munet.testing.util import retry
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 # the first test sets precision 6 in bgpd's own vty, the batches 3 and 4
 # A classic command of bgpd that its own running configuration prints: a
@@ -113,9 +116,9 @@ def state_text(router):
     return [line.strip() for line in out.splitlines()]
 
 
-def batch_around_a_commit(router, ending, command, data):
+def batch_around_a_commit(router, ending, command, path, data):
     """The child stages command in a batch of bgpd's vty, mgmtd commits data
-    (a merge at /frr-bgp:bgp), the batch ends as ending says. Returns the
+    (a merge at path), the batch ends as ending says. Returns the
     child's replies and bgpd's running configuration between the staging
     and the commit of mgmtd."""
     fifos = {
@@ -141,7 +144,7 @@ def batch_around_a_commit(router, ending, command, data):
     )
     router.cmd_raises(FIFO_WAIT + "cat " + fifos["staged"])
     staged_running = bgpd_running(router)
-    edit_ok(router, "merge", BGP, data)
+    edit_ok(router, "merge", path, data)
     router.cmd_raises(FIFO_WAIT + "sh -c 'echo go > %s'" % fifos["go"])
     out = router.cmd_raises(FIFO_WAIT + "cat " + fifos["result"])
     return json.loads(out), staged_running
@@ -165,7 +168,7 @@ def test_a_batch_that_ends_after_a_commit_of_mgmtd(tgen):
     r1 = tgen.gears["r1"]
     command = PRECISION % 3
     replies, staged_running = batch_around_a_commit(
-        r1, "end", command, {MODULE: {"autonomous-system": 65001}}
+        r1, "end", command, BGP, {MODULE: {"autonomous-system": 65001}}
     )
     for line, (output, code) in replies.items():
         assert code == 0, "%r: code %s: %s" % (line, code, output)
@@ -187,6 +190,7 @@ def test_a_session_that_closes_in_its_batch_after_a_commit_of_mgmtd(tgen):
         r1,
         "close",
         command,
+        TOP,
         {MODULE: {"view": [{"name": "v1", "autonomous-system": 65010}]}},
     )
     for line, (output, code) in replies.items():
