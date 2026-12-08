@@ -22,12 +22,11 @@ from lib.mgmt_edit import config_loads_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
-# r2, which limits the EVPN routes it takes from r1, runs bgpd --model: BGP
-# and EVPN are the YANG section of its frr.conf. r1 stays classic: it
-# advertises the routes of the default VRF as EVPN prefix routes
-# (advertise ipv4 unicast in the base instance), and the model has IP
-# prefix routes only in the IP-VRF of a tenant.
-MODEL = ("r2",)
+# r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
+# frr.conf. r1 advertises the routes of the default VRF as EVPN prefix
+# routes from the IP-VRF of l3vpn default (L3VNI 10), r2 limits the EVPN
+# routes it takes from r1.
+MODEL = ("r1", "r2")
 
 
 def setup_module(mod):
@@ -79,7 +78,7 @@ def teardown_module(mod):
 
 
 def test_the_configuration_loads():
-    "r2's frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
@@ -87,6 +86,32 @@ def test_the_configuration_loads():
 
     for name in MODEL:
         config_loads_ok(tgen.gears[name])
+
+
+def test_r1_runs_the_l3vni_of_the_default_vrf():
+    "r1's zebra and bgpd run VNI 10 as the L3VNI of l3vpn default, the routes' source."
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+
+    def _l3vni():
+        zebra = r1.vtysh_cmd("show evpn vni 10 json", isjson=True)
+        bgp = r1.vtysh_cmd("show bgp l2vpn evpn vni 10 json", isjson=True)
+        want_zebra = {"vni": 10, "type": "L3", "tenantVrf": "default", "state": "Up"}
+        want_bgp = {
+            "vni": "10",
+            "type": "L3",
+            "inKernel": "True",
+            "modelL3vpn": "default",
+            "modelReason": "none",
+        }
+        return topotest.json_cmp(zebra, want_zebra) or topotest.json_cmp(bgp, want_bgp)
+
+    _, result = topotest.run_and_expect(_l3vni, None, count=60, wait=1)
+    assert result is None, "r1 runs no L3VNI 10 in the default VRF: %s" % result
 
 
 def test_bgp_evpn_maximum_prefix():
