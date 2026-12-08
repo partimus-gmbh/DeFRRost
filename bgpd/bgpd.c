@@ -771,23 +771,21 @@ void bgp_tcp_keepalive_unset(struct bgp *bgp)
  * configuration and a peer changed to it present the same AS, and a
  * restart sends the OPEN the edit sent.
  *
- * Without a confederation: the instance's AS. In one: the identifier for
- * a neighbor outside it, which is external or a number that is neither
- * the instance's AS nor a member of the confederation; the instance's own
- * AS for internal, for such a member, for the instance's AS and for auto.
- * auto is decided before the OPEN that teaches the neighbor's AS: it
- * reaches the own AS and the members, an AS outside the confederation
- * needs its number or external. What an OPEN taught
- * (peer_remote_as_learn()) never counts.
+ * Without a confederation: the instance's AS. In one, RFC 5065 sends the
+ * member AS to a member and the identifier to a neighbor outside. The
+ * identifier goes only to a neighbor given by a number that is neither
+ * the instance's AS nor a member of the confederation. A neighbor whose
+ * AS is not known before its OPEN (internal, external, auto) is sent the
+ * instance's own AS, as upstream FRR does when it makes such a peer: so
+ * external reaches the members, and a neighbor outside the confederation
+ * is given by its number. This holds for a peer-group member too, by the
+ * group's remote-as. What an OPEN taught (peer_remote_as_learn()) never
+ * counts.
  */
 as_t peer_local_as_derive(struct bgp *bgp, as_t as, enum peer_asn_type as_type)
 {
 	if (!CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION))
 		return bgp->as;
-	if (CHECK_FLAG(as_type, AS_AUTO))
-		return bgp->as;
-	if (as_type == AS_EXTERNAL)
-		return bgp->confed_id;
 	if (as_type == AS_SPECIFIED && as != bgp->as && !bgp_confederation_peers_check(bgp, as))
 		return bgp->confed_id;
 	return bgp->as;

@@ -2071,6 +2071,12 @@ Defining Peers
    peers ASN is the same as mine as specified under the :clicmd:`router bgp ASN`
    command the connection will be denied.
 
+   In a confederation, a neighbor given as ``internal``, ``external`` or
+   ``auto`` is sent the member AS of this router in the OPEN, because its AS
+   is not known before the OPEN. So ``external`` reaches the other member
+   ASes of the confederation. A neighbor outside the confederation is given
+   by its AS number: only then is it sent the confederation identifier.
+
 .. clicmd:: neighbor PEER remote-as auto
 
    The neighbor's ASN is detected automatically from the OPEN message.
