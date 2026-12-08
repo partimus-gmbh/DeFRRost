@@ -200,7 +200,11 @@ Compare, validate, commit
    member of an ordered list that moved, with the member now before it.
    ``flat``
    gives each line its path from the context, ``full-context`` its absolute
-   path, ``summary`` the counts only.
+   path, ``summary`` the counts only. The counts take each list entry, each
+   presence container and each leaf and leaf-list value that the
+   difference adds, removes or changes once: a new list entry with three
+   leaves is four additions, a new domain with ``transport vxlan`` two (the
+   entry and ``vxlan``). A container without presence does not count.
 
 .. clicmd:: validate
 

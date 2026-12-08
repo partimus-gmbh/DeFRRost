@@ -424,6 +424,17 @@ static void render_diff(struct vty *vty, const struct lyd_node *first, enum mdcl
 		}
 		if (!(sn->nodetype & (LYS_CONTAINER | LYS_LIST)))
 			continue;
+		/*
+		 * A list entry and a presence container are data of their own
+		 * and count once, beside their leaves. A container without
+		 * presence only holds its children.
+		 */
+		if (sn->nodetype == LYS_LIST || (sn->flags & LYS_PRESENCE)) {
+			if (mark == '+')
+				cnt->added++;
+			else if (mark == '-')
+				cnt->deleted++;
+		}
 		if (sn->nodetype == LYS_LIST)
 			add_keys(n, path, sizeof(path));
 		if (fmt == MDCLI_FMT_TREE) {
