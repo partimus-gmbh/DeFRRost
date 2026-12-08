@@ -21,7 +21,6 @@ vrf NAME ... json), in zebra's table of the VRF (show ip route vrf NAME
 json) and in what bgpd runs with (show bgp state-text).
 """
 
-import json
 import os
 
 from lib.mgmt_edit import config_loads_ok, edit_ok
@@ -135,27 +134,33 @@ def remove_tenant(router, name, path):
     edit_ok(router, "remove", "%s/address-family/%s" % (tenant_path(name), path))
 
 
+# What a reader gives for a show that did not answer
+NO_ANSWER = "no answer"
+
+
 def vtysh_json(router, cmd):
-    "The JSON answer of router to cmd, {} where it answers none (a daemon away)."
-    try:
-        return json.loads(router.vtysh_cmd(cmd))
-    except ValueError:
-        return {}
+    """The JSON answer of router to cmd, None where it answers none (a
+    daemon away, a refusal, a warning object): TopoRouter.vtysh_json()."""
+    return router.vtysh_json(cmd)
 
 
 def afi_of(prefix):
     return "ipv6" if ":" in prefix else "ipv4"
 
 
-def bgp_routes(router, vrf, afi="ipv4"):
+def bgp_routes(router, vrf, afi="ipv4", among=None):
     """The routes of router's BGP table of IPv4 or IPv6 unicast of the
     VRF vrf (None: the base instance): per prefix the MED of each path,
-    sorted (a path without one: 0)."""
+    sorted (a path without one: 0). Only the prefixes of among where it
+    is given. None where the show printed no table of that instance."""
     where = "vrf %s " % vrf if vrf else ""
     out = vtysh_json(router, "show bgp %s%s unicast json" % (where, afi))
+    if out is None or "routes" not in out:
+        return None
     return {
         prefix: sorted(path.get("metric", 0) for path in paths)
-        for prefix, paths in out.get("routes", {}).items()
+        for prefix, paths in out["routes"].items()
+        if among is None or prefix in among
     }
 
 
@@ -165,6 +170,8 @@ def bgp_has(router, vrf, want, afi="ipv4"):
 
     def check():
         got = bgp_routes(router, vrf, afi)
+        if got is None:
+            return "%s: no %s table of %s" % (router.name, afi, vrf or "the base")
         differ = {
             prefix: got.get(prefix)
             for prefix, meds in want.items()
@@ -184,18 +191,26 @@ def bgp_has(router, vrf, want, afi="ipv4"):
 
 def zebra_route(router, vrf, prefix):
     """The selected BGP route of prefix in zebra's table of the VRF vrf
-    (None: the default VRF), {} where it has none."""
+    (None: the default VRF), {} where it has none, None where zebra did
+    not answer."""
     where = "vrf %s " % vrf if vrf else ""
     cmd = "show %s route %s%s json" % ("ipv6" if ":" in prefix else "ip", where, prefix)
-    for route in vtysh_json(router, cmd).get(prefix, []):
+    out = vtysh_json(router, cmd)
+    if out is None:
+        return None
+    for route in out.get(prefix, []):
         if route.get("protocol") == "bgp" and route.get("selected"):
             return route
     return {}
 
 
 def zebra_distance(router, vrf, prefix):
-    "The distance of the BGP route of prefix in zebra's table of vrf, None: no route."
-    return zebra_route(router, vrf, prefix).get("distance")
+    """The distance of the BGP route of prefix in zebra's table of vrf,
+    None: no route, NO_ANSWER: zebra did not answer."""
+    route = zebra_route(router, vrf, prefix)
+    if route is None:
+        return NO_ANSWER
+    return route.get("distance")
 
 
 def zebra_has(router, vrf, want):

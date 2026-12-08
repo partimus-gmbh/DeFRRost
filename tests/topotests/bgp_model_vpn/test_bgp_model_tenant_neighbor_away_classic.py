@@ -97,6 +97,7 @@ def test_interfaces_moved_into_the_vrf_are_not_shown(tgen):
     r1.cmd_raises("ip link set r1-eth0 up")
     wait_for(away(r1, "r1-eth0", {}), "r1-eth0 in red is still shown")
     text = r1.vtysh_cmd("show bgp vrf red neighbors %s" % PEER)
+    assert "BGP neighbor is %s," % PEER in text, text
     assert "is not in VRF" not in text, text
 
 

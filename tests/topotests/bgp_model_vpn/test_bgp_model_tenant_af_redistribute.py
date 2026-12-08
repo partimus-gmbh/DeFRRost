@@ -405,16 +405,8 @@ def test_the_same_tree_after_a_cold_start(tgen):
             "red": bgp_routes(r1, "red"),
             "red6": bgp_routes(r1, "red", "ipv6"),
             "blue": bgp_routes(r1, "blue"),
-            "base": {
-                prefix: meds
-                for prefix, meds in bgp_routes(r1, None).items()
-                if prefix in TENANT_PREFIXES
-            },
-            "r2": {
-                prefix: meds
-                for prefix, meds in bgp_routes(r2, None).items()
-                if prefix in TENANT_PREFIXES
-            },
+            "base": bgp_routes(r1, None, among=TENANT_PREFIXES),
+            "r2": bgp_routes(r2, None, among=TENANT_PREFIXES),
         }
 
     want = {

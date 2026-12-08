@@ -317,8 +317,12 @@ def test_two_services_swap_their_vrfs(tgen):
 
 def tenants(router):
     """What bgpd runs of the tenants: per VRF its AS, router-id, whether it
-    is linked, and its state text."""
+    is linked, and its state text. None where bgpd printed no list of
+    instances."""
     texts = blocks(router)
+    instances = vrfs(router)
+    if instances is None:
+        return None
     return {
         name: {
             "as": got.get("as"),
@@ -326,7 +330,7 @@ def tenants(router):
             "linked": got.get("vrfId") != UNLINKED,
             "text": texts.get("vrf %s" % name),
         }
-        for name, got in vrfs(router).items()
+        for name, got in instances.items()
         if name != "default"
     }
 
@@ -372,6 +376,7 @@ def test_the_base_instance_ends_beside_a_tenant_of_its_own_as(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = tenants(r1)
+    assert before, before
     edit_ok(r1, "delete", BGP)
     wait_for(instance_is(r1, "default", None), "the base instance stayed")
     wait_for(established(r2, R1, up=False), "r2 kept its session")
