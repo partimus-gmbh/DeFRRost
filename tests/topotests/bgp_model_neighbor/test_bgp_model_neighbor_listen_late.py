@@ -38,10 +38,9 @@ from neighbor_lib import (
     established,
     loads_ok,
     neighbor,
-    remove,
     wait_for,
 )
-from view_lib import view, view_neighbor, view_path
+from view_lib import remove_view, view, view_neighbor
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -162,9 +161,9 @@ def test_restored(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    remove(r1, view_path(VIEW) + "/neighbor[address='%s']" % R2_LATE)
+    remove_view(r1, "/neighbor[address='%s']" % R2_LATE, name=VIEW)
     wait_for(listens(r1, []), "the view's last neighbor did not close the listener")
-    remove(r1, view_path(VIEW))
+    remove_view(r1, name=VIEW)
     r1.cmd_raises("ip addr del %s/24 dev r1-eth0" % LATE)
     classic(r2, "no router bgp 65002\n")
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
