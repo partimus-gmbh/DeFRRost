@@ -235,6 +235,64 @@ def test_a_program_looking_for_bgp_in_the_running_configuration_is_refused(
     assert [r[3] for r in sres.refusals] == [suite.RUNNING_CONFIG_REASON]
 
 
+def test_bgp_text_in_a_regular_expression_on_the_running_configuration_is_found():
+    src = (
+        "def test_x():\n"
+        '    cfg = r1.vtysh_cmd("show running-config")\n'
+        '    assert re.search(r"address-family\\s+ipv4\\s+unreachability", cfg)\n'
+        '    assert re.search(r"neighbor\\s+192\\.168\\.12\\.2\\s+activate", cfg)\n'
+        '    assert re.findall(r"^\\s*router\\s+bgp\\s+\\d+", cfg, re.M)\n'
+        '    assert re.search(r"(?:interface|neighbor)\\s+\\S+\\s+remote-as", cfg)\n'
+        '    PEER = re.compile(r"neighbor\\s+10\\.0\\.0\\.2\\s+bfd")\n'
+        "    assert PEER.search(cfg)\n"
+    )
+    assert [lineno for lineno, _ in sites.running_config_checks(src)] == [
+        3,
+        4,
+        5,
+        6,
+        7,
+    ]
+
+
+def test_other_text_in_a_regular_expression_on_the_running_configuration_is_no_check():
+    src = (
+        "def test_x():\n"
+        '    cfg = r1.vtysh_cmd("show running-config")\n'
+        '    assert re.search(r"ip\\s+route\\s+10\\.0\\.0\\.0/8\\s+Null0", cfg)\n'
+        '    assert re.search(r"interface\\s+r1-eth0", cfg)\n'
+        '    assert re.search(r"ipv6\\s+address\\s+[0-9a-f:]+/64", cfg)\n'
+        '    assert not re.search(r"debug\\s+(zebra|ospf)", cfg)\n'
+        '    assert re.search(r"[(", "x") is None\n'
+    )
+    assert sites.running_config_checks(src) == []
+    src = (
+        "def test_x():\n"
+        '    out = r1.vtysh_cmd("show bgp summary")\n'
+        '    assert re.search(r"neighbor\\s+10\\.0\\.0\\.2\\s+activate", out)\n'
+    )
+    assert sites.running_config_checks(src) == []
+
+
+def test_a_program_with_bgp_in_a_regular_expression_on_the_running_configuration_is_refused(
+    tmp_path,
+):
+    sres = _suite(
+        tmp_path,
+        {"r1/frr.conf": INTEGRATED},
+        '    cfg = r1.vtysh_cmd("show running-config")\n'
+        '    assert re.search(r"neighbor\\s+10\\.0\\.0\\.2\\s+remote-as\\s+2", cfg)\n',
+    )
+    assert [r[3] for r in sres.refusals] == [suite.RUNNING_CONFIG_REASON]
+    sres = _suite(
+        tmp_path / "other",
+        {"r1/frr.conf": INTEGRATED},
+        '    cfg = r1.vtysh_cmd("show running-config")\n'
+        '    assert re.search(r"interface\\s+r1-eth0", cfg)\n',
+    )
+    assert sres.ok
+
+
 PER_DAEMON = {
     "r1/zebra.conf": "interface r1-eth0\n ip address 10.0.0.1/24\n",
     "r1/bgpd.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
