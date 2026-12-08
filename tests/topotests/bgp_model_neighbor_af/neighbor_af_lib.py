@@ -27,7 +27,7 @@ import os
 import sys
 
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok, edit_ok
+from lib.mgmt_edit import config, config_loads_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -42,8 +42,13 @@ R2 = "192.0.2.2"
 R1_S2 = "198.51.100.1"
 R3 = "198.51.100.3"
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
+# the nodes of a tree of put() that are TOP's, not the instance's
+TOP_NODES = ("view", "all-instances")
 
 # r1's instance: no policy needed for eBGP, an administrative shutdown that
 # stays one at the other end, every neighbor tried every second.
@@ -101,8 +106,17 @@ def backend(router, present=True):
 
 
 def put(r1, tree):
-    "Replace r1's /frr-bgp:bgp by tree in one commit: it must succeed."
-    edit_ok(r1, "replace", BGP, {MODULE: tree})
+    """Replace r1's BGP by tree in one commit: it must succeed. The views
+    and all-instances of tree replace those of TOP (none in tree: TOP
+    goes), the rest is the BGP of l3vpn default."""
+    base = {key: value for key, value in tree.items() if key not in TOP_NODES}
+    top = {key: value for key, value in tree.items() if key in TOP_NODES}
+    edits = [("replace", BGP, {MODULE: base})]
+    if top:
+        edits.append(("replace", TOP, {MODULE: top}))
+    else:
+        edits.append(("remove", TOP, None))
+    edits_ok(r1, edits)
 
 
 def tree_of(neighbors, groups=None):

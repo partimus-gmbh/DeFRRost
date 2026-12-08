@@ -32,11 +32,11 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib.mgmt_edit import edit_refused
 from neighbor_af_lib import (
-    BGP,
     INSTANCE,
     MODULE,
     R1,
     R2,
+    TOP,
     after_change,
     backend,
     classic,
@@ -196,4 +196,4 @@ def test_reflector_client_of_external_refused_in_the_view(tgen):
         lines = family_lines(r1, V4, VIEW_HEADER)
         assert "neighbor %s route-reflector-client" % R2 not in lines, lines
 
-    edit_refused(r1, "merge", BGP, data, NOT_INTERNAL, BGP, unchanged)
+    edit_refused(r1, "merge", TOP, data, NOT_INTERNAL, TOP, unchanged)

@@ -65,7 +65,8 @@ PRIVATE = "neighbor %s remove-private-AS" % R2
 CEASE_CHANGE = "received from neighbor %s 6/6" % R1
 BAD_PEER_AS = "received from neighbor %s 2/2" % R1
 NOT_INTERNAL = (
-    "neighbor 192.0.2.2: address-family/ipv4-unicast/route-reflector-client "
+    "l3vpn default: neighbor 192.0.2.2: "
+    "address-family/ipv4-unicast/route-reflector-client "
     "needs an internal session, this one is external"
 )
 
