@@ -1290,3 +1290,73 @@ def test_a_list_a_set_clause_deletes_from_is_an_extended_community_list():
     res = policy.read("route-map M permit 10\n set extended-comm-list E delete\n", "f")
     (obj,) = res.objects.values()
     assert obj.refs == [("extended-community-list", "E")]
+
+
+def test_the_run_time_forms_the_schema_holds_are_mapped():
+    for line, node in (
+        (
+            "match community-limit 3",
+            match(BGP + "match-community-limit", {BGP + "community-limit": 3}),
+        ),
+        (
+            "match extcommunity-limit 1024",
+            match(BGP + "match-extcommunity-limit", {BGP + "extcommunity-limit": 1024}),
+        ),
+        (
+            "match as-path-count 2",
+            match(BGP + "match-as-path-count", {BGP + "as-path-count": 2}),
+        ),
+        ("match rpki invalid", match(BGP + "rpki", {BGP + "rpki": "invalid"})),
+        (
+            "match rpki-extcommunity notfound",
+            match(BGP + "rpki-extcommunity", {BGP + "rpki-extcommunity": "notfound"}),
+        ),
+        (
+            "match local-preference 40",
+            match(BGP + "match-local-preference", {BGP + "local-preference": 40}),
+        ),
+        (
+            "set extcommunity evpn rmac 02:00:00:00:00:0A",
+            setting(
+                BGP + "set-extcommunity-evpn-rmac",
+                {BGP + "extcommunity-evpn-rmac": "02:00:00:00:00:0A"},
+            ),
+        ),
+        (
+            "set local-pref 50",
+            setting(BGP + "set-local-preference", {BGP + "local-pref": "50"}),
+        ),
+        (
+            "set local 50",
+            setting(BGP + "set-local-preference", {BGP + "local-pref": "50"}),
+        ),
+        (
+            "set aigp-metric +1",
+            setting(BGP + "aigp-metric", {BGP + "aigp-metric": "+1"}),
+        ),
+        (
+            "set aigp-m 10",
+            setting(BGP + "aigp-metric", {BGP + "aigp-metric": "10"}),
+        ),
+        (
+            "match multicast-source-interface r1-eth0",
+            match(
+                PIM + "multicast-source-interface",
+                {PIM + "multicast-source-interface": "r1-eth0"},
+            ),
+        ),
+    ):
+        assert sets_of(" %s\n" % line) == [node], line
+
+
+def test_values_the_schema_does_not_hold_are_refused_with_its_range():
+    for line, reason in (
+        ("match community-limit 1025", "community-limit 0..1024"),
+        ("match extcommunity-limit 65535", "extcommunity-limit 0..1024"),
+        ("match as-path-count 256", "as-path-count 0..255"),
+    ):
+        res = policy.read("route-map M permit 10\n %s\n" % line, "f")
+        assert res.refusals == [(2, line, policy.SCHEMA_RANGE % reason)], line
+    for line in ("set aigp-metric -1", "set extcommunity evpn rmac 0200.0000.000a"):
+        res = policy.read("route-map M permit 10\n %s\n" % line, "f")
+        assert [r[:2] for r in res.refusals] == [(2, line)], line

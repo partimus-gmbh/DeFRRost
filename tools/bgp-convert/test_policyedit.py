@@ -403,8 +403,8 @@ def test_a_route_map_and_a_list_of_one_site_merge_per_module():
 
 
 def test_a_clause_the_reader_does_not_map_refuses_with_its_reason():
-    err = refusal("route-map RM permit 10\n match rpki valid\n")
-    assert err.line == "match rpki valid"
+    err = refusal("route-map RM permit 10\n set frobnicate 5\n")
+    assert err.line == "set frobnicate 5"
     assert err.reason == policy.UNMAPPED
 
 
@@ -629,3 +629,42 @@ def test_an_extended_community_list_and_an_alias_at_run_time():
     assert [e[:2] for e in apply("no bgp extcommunity-list E\n", start)] == [
         ("delete", "/frr-bgp-policy:bgp-policy/extended-community-list[name='E']")
     ]
+
+
+def test_no_forms_of_the_run_time_clauses_without_their_value():
+    start_text = (
+        "route-map RM permit 10\n"
+        " match rpki valid\n"
+        " match as-path-count 2\n"
+        " match community-limit 3\n"
+        " match multicast-source-interface r1-eth0\n"
+        " set extcommunity evpn rmac 02:00:00:00:00:0a\n"
+        " set aigp-metric +1\n"
+    )
+    for line, identity in (
+        ("no match rpki", "match-condition[condition='frr-bgp-route-map:rpki']"),
+        (
+            "no match as-path-count",
+            "match-condition[condition='frr-bgp-route-map:match-as-path-count']",
+        ),
+        (
+            "no match community-limit",
+            "match-condition[condition='frr-bgp-route-map:match-community-limit']",
+        ),
+        (
+            "no match multicast-source-interface",
+            "match-condition[condition='frr-pim-route-map:multicast-source-interface']",
+        ),
+        (
+            "no set extcommunity evpn rmac",
+            "set-action[action='frr-bgp-route-map:set-extcommunity-evpn-rmac']",
+        ),
+        (
+            "no set aigp-metric",
+            "set-action[action='frr-bgp-route-map:aigp-metric']",
+        ),
+    ):
+        text = "route-map RM permit 10\n %s\n" % line
+        assert deletes(text, start_text) == [
+            RMAP + "/route-map[name='RM']/entry[sequence='10']/" + identity
+        ], line
