@@ -127,6 +127,7 @@ bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi);
  * Bring the subnets BGP has of the VNI in line with advertise-subnet and
  * the addresses of its SVI: send the new ones, withdraw those that went,
  * all of them from the VRF they were sent in once the VNI's VRF changed.
+ * None is sent for a VRF zebra_evpn_subnets_vrf_ok() refuses.
  */
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn);
 /* Send BGP every subnet prefix it has of the VNI again (a replay). */

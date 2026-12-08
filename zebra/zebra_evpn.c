@@ -334,7 +334,8 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 	struct connected *c;
 	bool moved = zevpn->subnets_vrf_id != zevpn->vrf_id;
 
-	if (zevpn->advertise_subnet && zevpn->svi_if) {
+	/* an SVI in another tenant's VRF announces nothing there */
+	if (zevpn->advertise_subnet && zevpn->svi_if && zebra_evpn_subnets_vrf_ok(zevpn)) {
 		frr_each (if_connected, zevpn->svi_if->connected, c) {
 			struct prefix q;
 

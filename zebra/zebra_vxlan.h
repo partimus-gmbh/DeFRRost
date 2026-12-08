@@ -66,6 +66,8 @@ struct zebra_evpn_bd_decl {
 	char owner[160];
 	bool flood_disable; /* resolved flooding: disable */
 	bool subnet;	    /* advertise-subnet-prefix-route */
+	/* the VRF of the l3vpn, the only one its subnets are announced for */
+	char vrf[VRF_NAMSIZ + 1];
 };
 
 /*
@@ -138,6 +140,11 @@ extern void zebra_evpn_vrf_state_changed(struct zebra_vrf *zvrf);
  */
 struct zebra_evpn;
 extern void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn);
+/*
+ * Whether zevpn's subnets may be announced for its tenant VRF: in model
+ * mode only where that is the VRF of the l3vpn that declares it.
+ */
+extern bool zebra_evpn_subnets_vrf_ok(const struct zebra_evpn *zevpn);
 
 /* The duplicate address detection settings of zvrf, as one set. */
 extern void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t time,
