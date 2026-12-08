@@ -592,6 +592,11 @@ static void mevpn_configured_rd_yields(uint16_t index)
  * a configured RD that holds it. So which object is in conflict follows
  * from the tree and the router ID alone, the same after a restart of
  * bgpd, whether it heard the router ID before the tree or after.
+ *
+ * The reservations are the indexes the objects want, set again here: the
+ * objects are the tree's, and a configured RD that stops being
+ * router-id:index (a router-id change) reserves its index no longer, so a
+ * waiter for any index may get it.
  */
 static void mevpn_claims(struct bgp *base)
 {
@@ -599,20 +604,26 @@ static void mevpn_claims(struct bgp *base)
 	struct mevpn_ipvrf *ip;
 	struct mevpn_bd *bd;
 
+	/* the reservations whole before any index is given back */
+	bgp_rd_index_reserve_begin();
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
 		/* a configured RD reserves its index while it is router-id:index */
 		if (!bd->rd_auto)
 			bd->want_index = mevpn_index_of(bd, router_id);
-		/* one that wants no index holds none and waits for none */
-		if (bd->claim != bd->want_index || !bd->want_index)
-			mevpn_claim_release(bd);
+		bgp_rd_index_reserve(bd->want_index);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		if (!ip->rd_auto)
 			ip->want_index = mevpn_rd_index_of(false, 0, &ip->prd, router_id);
+		bgp_rd_index_reserve(ip->want_index);
+	}
+	/* one that wants no index holds none and waits for none */
+	frr_each (mevpn_bds, &mevpn.bds, bd)
+		if (bd->claim != bd->want_index || !bd->want_index)
+			mevpn_claim_release(bd);
+	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
 		if (ip->claim != ip->want_index || !ip->want_index)
 			mevpn_ipvrf_claim_release(ip);
-	}
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
 		if (!bd->rd_auto)
 			continue;
@@ -633,6 +644,7 @@ static void mevpn_claims(struct bgp *base)
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
 		if (!ip->rd_auto)
 			mevpn_ipvrf_claim_take(ip, router_id);
+	bgp_rd_index_reserve_end();
 }
 
 /*
@@ -1683,8 +1695,10 @@ void bgp_model_evpn_reserve(const struct lyd_node *new)
 
 	mevpn_init();
 	bgp_rd_index_reserve_begin();
-	if (!mevpn_tree_on(new))
+	if (!mevpn_tree_on(new)) {
+		bgp_rd_index_reserve_end();
 		return;
+	}
 	/* the router-id the final tree writes, else the one the base runs with */
 	if (base_node && bgp_model_written_itself(base_node, "router-id"))
 		yang_dnode_get_ipv4(&router_id, base_node, "router-id");
@@ -1701,6 +1715,7 @@ void bgp_model_evpn_reserve(const struct lyd_node *new)
 	}
 	darr_free(decls);
 	reserve_ipvrfs(new, base, router_id);
+	bgp_rd_index_reserve_end();
 }
 
 /* bd ends: unpublished, its VNI freed, its index given back. */

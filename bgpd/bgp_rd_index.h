@@ -40,11 +40,13 @@
  *   publishes what it holds back, without a configuration commit. A kind
  *   without a grant function keeps waiting. The order among waiters is
  *   the order they came in; no fairness is promised beyond it.
- * - Reservations (model): the indexes the final tree's auto RDs use, set
- *   at the start of an apply (bgp_rd_index_reserve_begin(), then
- *   bgp_rd_index_reserve() per index). The dynamic allocation skips them.
- *   bgp_rd_index_reserve() names the holder already on the index, if any.
- *   Who is told of a release does not depend on them.
+ * - Reservations (model): the indexes the tree's RDs use, set whole at
+ *   the start of an apply from the final tree and again wherever the
+ *   model recalculates its claims (bgp_rd_index_reserve_begin(),
+ *   bgp_rd_index_reserve() per index, bgp_rd_index_reserve_end()). The
+ *   dynamic allocation skips them. bgp_rd_index_reserve() names the holder
+ *   already on the index, if any. Who is told of a release does not
+ *   depend on them.
  * - Index 0 is never given: 0 in a holder's field means "no index", and
  *   such a holder derives no auto RD and originates nothing under one.
  */
@@ -98,11 +100,13 @@ extern const struct bgp_rd_index_holder *bgp_rd_index_holder(uint16_t index);
 /* Whether object waits for an index; *index is the one it waits for, 0: any. */
 extern bool bgp_rd_index_waiting(const void *object, uint16_t *index);
 
-/* Reservations: begin drops every reservation; reserve adds one and
- * returns the holder on that index (NULL when free), which keeps it.
+/* Reservations, set whole: begin drops every reservation; reserve adds
+ * one and returns the holder on that index (NULL when free), which keeps
+ * it; end gives what the set no longer reserves to the waiters.
  */
 extern void bgp_rd_index_reserve_begin(void);
 extern const struct bgp_rd_index_holder *bgp_rd_index_reserve(uint16_t index);
+extern void bgp_rd_index_reserve_end(void);
 extern bool bgp_rd_index_reserved(uint16_t index);
 
 /*
