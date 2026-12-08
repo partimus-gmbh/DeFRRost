@@ -24,3 +24,8 @@ TestBgpConfedSession.okfail(
 TestBgpConfedSession.okfail(
     "identifier set: an external neighbor outside the confederation is reset"
 )
+TestBgpConfedSession.okfail("internal in a confederation is internal before its OPEN")
+TestBgpConfedSession.okfail(
+    "external in a confederation is external until a member opens it"
+)
+TestBgpConfedSession.okfail("auto in a confederation takes its sort from the OPEN")
