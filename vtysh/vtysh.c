@@ -2887,7 +2887,7 @@ DEFUNSH(VTYSH_PBRD, vtysh_exit_pbr_map, vtysh_exit_pbr_map_cmd, "exit",
 DEFUNSH(VTYSH_PBRD, vtysh_quit_pbr_map, vtysh_quit_pbr_map_cmd, "quit",
 	"Exit current mode and down to previous mode\n")
 {
-	return vtysh_exit_rmap(self, vty, argc, argv);
+	return vtysh_exit_pbr_map(self, vty, argc, argv);
 }
 #endif /* HAVE_PBRD */
 
