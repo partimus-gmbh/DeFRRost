@@ -21,6 +21,7 @@ CASES = [
     "families: the receive RIB of every row is bgpd's (bgp_rib_safi())",
     "families: labeled unicast alone is received into another family's RIB, unicast's",
     "families: labeled unicast alone is of the base instance only",
+    "families: each family has its wire pair and its leaves, as written apart",
     "families: every family of a neighbor has leaves, no other family has",
 ]
 

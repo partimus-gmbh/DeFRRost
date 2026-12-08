@@ -338,6 +338,58 @@ static void rib_cases(void)
 	check("families: labeled unicast alone is of the base instance only", kind_ok);
 }
 
+/*
+ * The families written out here, apart from the table they check: the
+ * schema's container, the wire pair of RFC 4760 and its successors, and
+ * the leaves the schema gives a neighbor of the family (0: no neighbor
+ * has it). A table that swaps two pairs or two masks keeps its round
+ * trips and its counts; it does not keep these.
+ */
+static const struct {
+	const char *name;
+	afi_t afi;
+	safi_t safi;
+	unsigned int leaves;
+} oracle[] = {
+	{ "ipv4-unicast", AFI_IP, SAFI_UNICAST, BGP_MODEL_FAM_LEAVES_UNICAST },
+	{ "ipv4-multicast", AFI_IP, SAFI_MULTICAST, BGP_MODEL_FAM_LEAVES_UNICAST },
+	{ "ipv4-labeled-unicast", AFI_IP, SAFI_LABELED_UNICAST, BGP_MODEL_FAM_LEAVES_UNICAST },
+	{ "ipv6-unicast", AFI_IP6, SAFI_UNICAST,
+	  BGP_MODEL_FAM_LEAVES_UNICAST | BGP_MODEL_FAM_LEAVES_V6U },
+	{ "ipv6-multicast", AFI_IP6, SAFI_MULTICAST, BGP_MODEL_FAM_LEAVES_UNICAST },
+	{ "ipv6-labeled-unicast", AFI_IP6, SAFI_LABELED_UNICAST, BGP_MODEL_FAM_LEAVES_UNICAST },
+	{ "ipv4-vpn", AFI_IP, SAFI_MPLS_VPN, BGP_MODEL_FAM_LEAVES_VPN },
+	{ "ipv6-vpn", AFI_IP6, SAFI_MPLS_VPN, BGP_MODEL_FAM_LEAVES_VPN },
+	{ "ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, BGP_MODEL_FAM_LEAVES_FLOWSPEC },
+	{ "ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, BGP_MODEL_FAM_LEAVES_FLOWSPEC },
+	{ "l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, BGP_MODEL_FAM_LEAVES_EVPN },
+	{ "ipv4-unreachability", AFI_IP, SAFI_UNREACH, BGP_MODEL_FAM_LEAVES_UNREACH },
+	{ "ipv6-unreachability", AFI_IP6, SAFI_UNREACH, BGP_MODEL_FAM_LEAVES_UNREACH },
+	{ "link-state", AFI_BGP_LS, SAFI_BGP_LS, BGP_MODEL_FAM_LEAVES_LS },
+};
+
+static void oracle_cases(void)
+{
+	const struct bgp_model_fam_row *row;
+	enum bgp_model_fam fam;
+	bool ok = true;
+	size_t i;
+
+	for (i = 0; i < array_size(oracle); i++) {
+		fam = bgp_model_fam_by_name(oracle[i].name);
+		row = bgp_model_fam(fam);
+		if (fam == BGP_MODEL_FAM_COUNT || row->afi != oracle[i].afi ||
+		    row->safi != oracle[i].safi || row->leaves != oracle[i].leaves ||
+		    bgp_model_fam_by_pair(oracle[i].afi, oracle[i].safi) != fam) {
+			printf("%s: the row has %u/%u, leaves %#x\n", oracle[i].name,
+			       (unsigned int)row->afi, (unsigned int)row->safi, row->leaves);
+			ok = false;
+		}
+	}
+	check("families: each family has its wire pair and its leaves, as written apart",
+	      ok && array_size(oracle) == BGP_MODEL_FAM_COUNT);
+}
+
 static void leaves_cases(void)
 {
 	const struct bgp_model_fam_row *row;
@@ -368,6 +420,7 @@ int main(int argc, char **argv)
 	instance_cases();
 	lookup_cases();
 	rib_cases();
+	oracle_cases();
 	leaves_cases();
 
 	printf("end.\n");
