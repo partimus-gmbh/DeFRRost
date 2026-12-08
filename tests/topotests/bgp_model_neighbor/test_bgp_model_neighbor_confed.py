@@ -20,6 +20,13 @@ other member 65003.
   confederation-external link, and r2's route with r1's member AS in a
   confederation segment. An AS not known before the OPEN is sent the
   member AS, a number outside the confederation the identifier.
+
+An edit of the confederation resets each Established session whose OPEN
+would differ, and it comes back with the AS of the edit, seen at r2:
+- r2 in the AS of the identifier (internal at both ends, auto at r2): a
+  new identifier makes it external, r2 sees r1 as the new identifier.
+- r2 (auto at r2) added to the members: r2 sees r1 as its member AS, and
+  removed again, as the identifier.
 """
 
 import os
@@ -43,6 +50,7 @@ from neighbor_lib import (
     established,
     loads_ok,
     neighbor,
+    remove,
     restart_bgpd,
     session,
     start,
@@ -52,6 +60,8 @@ from neighbor_lib import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CONFEDERATION = 64500
+# the identifier r1 is given by an edit
+NEW_IDENTIFIER = 64510
 R2_ROUTE = "10.2.0.0/24"
 R3_ROUTE = "10.3.0.0/24"
 # r2's route at r3: r1's member AS in a confederation segment, then r2
@@ -118,6 +128,38 @@ def opened_as(router, address, asn, link):
         )
 
     return check
+
+
+def opened_with(router, address, asn):
+    """A check: router's session to address is Established and the other
+    end opened it with asn."""
+
+    def check():
+        got = neighbor(router, address)
+        if not got:
+            return "%s: no neighbor %s" % (router.name, address)
+        if got.get("bgpState") == "Established" and got.get("remoteAs") == asn:
+            return None
+        return "%s: the session to %s is %s, AS %s, not AS %s" % (
+            router.name,
+            address,
+            got.get("bgpState"),
+            got.get("remoteAs"),
+            asn,
+        )
+
+    return check
+
+
+def r2_restored(tgen, r2_as):
+    """r2's instance of AS r2_as replaced by its first one (AS 65002 with r1
+    by the identifier), r1's group G back to 65002, and every session and
+    path as the first test left them."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    commit(r1, {"peer-group": [{"name": "G", "remote-as": 65002}]})
+    classic(r2, "no router bgp %s\n" % r2_as)
+    classic_router(r2, 65002, CONFEDERATION, R2_ROUTE)
+    seen(tgen)
 
 
 def came_back(router, before):
@@ -216,3 +258,88 @@ def test_external_member_after_a_restart(tgen):
     wait_for(came_back(r2, before2), "r2 did not take r1's OPEN after the restart")
     wait_for(came_back(r3, before3), "r3 did not take r1's OPEN after the restart")
     seen(tgen)
+
+
+def test_identifier_edit_resets_a_neighbor_at_the_identifier(tgen):
+    """r2 in the AS of the identifier is an internal neighbor of r1. A new
+    identifier makes it external: r1 resets the session and opens it with
+    the new identifier, in front of the paths it sends."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    classic(r2, "no router bgp 65002\n")
+    classic_router(r2, CONFEDERATION, "auto", R2_ROUTE)
+    commit(r1, {"peer-group": [{"name": "G", "remote-as": CONFEDERATION}]})
+    wait_for(
+        opened_as(r2, R1, CONFEDERATION, "nbrInternalLink"),
+        "r2 did not see r1 in the AS of the identifier",
+    )
+    before = session(r2, R1)
+    commit(r1, {"confederation": {"identifier": NEW_IDENTIFIER}})
+    wait_for(came_back(r2, before), "r1 kept the session of the old identifier")
+    wait_for(
+        opened_as(r2, R1, NEW_IDENTIFIER, "nbrExternalLink"),
+        "r2 did not see r1 as the new identifier",
+    )
+    wait_for(
+        path_has(r2, R3_ROUTE, "aspath", "%s" % NEW_IDENTIFIER),
+        "r2 did not get r3's route behind the new identifier",
+    )
+    commit(r1, {"confederation": {"identifier": CONFEDERATION}})
+    r2_restored(tgen, CONFEDERATION)
+
+
+def test_member_list_edit_resets_the_neighbor_of_the_member(tgen):
+    """r2 (65002, auto toward r1) by its number at r1 is outside the
+    confederation and sees r1 as the identifier. 65002 added to r1's
+    members makes it a member: r1 resets the session and opens it with its
+    member AS. With r2 a member too, r3's route reaches r2 in a
+    confederation segment. 65002 removed again (r2 out of the
+    confederation first), r2 sees the identifier again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    member = " bgp confederation identifier %s\n bgp confederation peers 65001\n" % (
+        CONFEDERATION
+    )
+    classic(r2, "router bgp 65002\n neighbor %s remote-as auto\n" % R1)
+    wait_for(
+        opened_with(r2, R1, CONFEDERATION),
+        "r2 did not see r1 as the identifier",
+    )
+    wait_for(
+        path_has(r2, R3_ROUTE, "aspath", "%s" % CONFEDERATION),
+        "r2 did not get r3's route behind the identifier",
+    )
+    before = session(r2, R1)
+    commit(r1, {"confederation": {"member-as": [65002]}})
+    wait_for(came_back(r2, before), "r1 kept the session to a new member")
+    wait_for(opened_with(r2, R1, 65001), "r2 did not see r1 as its member AS")
+    classic(r2, "router bgp 65002\n" + member)
+    wait_for(
+        opened_as(r2, R1, 65001, "nbrConfedExternalLink"),
+        "r2, a member too, did not see r1 as a member AS",
+    )
+    wait_for(
+        path_has(r2, R3_ROUTE, "aspath", "(65001 65003)"),
+        "r2 did not get r3's route in a confederation segment",
+    )
+    classic(
+        r2,
+        "router bgp 65002\n"
+        " no bgp confederation peers 65001\n"
+        " no bgp confederation identifier %s\n" % CONFEDERATION,
+    )
+    wait_for(opened_with(r2, R1, 65001), "r2 out of the confederation lost r1")
+    before = session(r2, R1)
+    remove(r1, "/confederation/member-as[.='65002']")
+    wait_for(came_back(r2, before), "r1 kept the session to a removed member")
+    wait_for(
+        opened_with(r2, R1, CONFEDERATION),
+        "r2 did not see r1 as the identifier again",
+    )
+    wait_for(
+        path_has(r2, R3_ROUTE, "aspath", "%s" % CONFEDERATION),
+        "r2 did not get r3's route behind the identifier again",
+    )
+    r2_restored(tgen, 65002)
