@@ -2230,12 +2230,15 @@ static void peer_address_claim(struct peer *peer)
 }
 
 /*
- * The address neighbor peer goes: the neighbors on an interface that wait
- * for an address it held derive again, at a start (as
- * bgp_start_interface_nbrs() starts them for a new address). Every path
- * that ends a configured address neighbor calls it, also the end of its
- * instance (bgp_delete()): the waiting neighbors of an instance that ends
- * go with it and are not started, those of its siblings are.
+ * The configured neighbor peer goes or gives up its address: the neighbors
+ * on an interface that wait for an address it held derive again, at a
+ * start (as bgp_start_interface_nbrs() starts them for a new address).
+ * Every holder peer_address_held() finds counts, an address neighbor and
+ * an interface neighbor alike: every path that ends a configured neighbor
+ * calls it, also the end of its instance (bgp_delete()), and so does an
+ * interface neighbor whose derived address changes. The waiting neighbors
+ * of an instance that ends go with it and are not started, those of its
+ * siblings are.
  */
 static void peer_address_free(struct peer *peer)
 {
@@ -2252,7 +2255,7 @@ static void peer_address_free(struct peer *peer)
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			continue;
 		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, other))
-			if (other->conf_if && peer_is_config_node(other) &&
+			if (other != peer && other->conf_if && peer_is_config_node(other) &&
 			    CHECK_FLAG(other->sflags, PEER_STATUS_ADDR_HELD) &&
 			    !peer_established(other->connection))
 				BGP_EVENT_ADD(other->connection, BGP_Start);
@@ -2553,6 +2556,9 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 			connection->su = new_su;
 			bgp_connection_hash_add(connection);
 			listnode_add_sort(peer->bgp->peer, peer);
+			/* the address it held is free: who waits for it derives again */
+			if (old_su.sa.sa_family != AF_UNSPEC)
+				peer_address_free(peer);
 		}
 	} else if (listnode_lookup(peer->bgp->peer, peer)) {
 		/* the same address, given back by the address neighbor that held it */
@@ -3840,7 +3846,7 @@ int peer_delete(struct peer *peer)
 		 * the neighbors on an interface that waited for its address,
 		 * also of the siblings of an instance that ends
 		 */
-		if (!accept_peer && !peer->conf_if && !bm->terminating)
+		if (!accept_peer && !bm->terminating)
 			peer_address_free(peer);
 		/* its advertise-maps no longer count */
 		FOREACH_AFI_SAFI (afi, safi)
