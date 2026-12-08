@@ -22,6 +22,10 @@
  *   one (the upstream suite bgp_vpnv4_ebgp_vpn_auto counts one chunk).
  * - A grant queued from a free label when zebra goes: not delivered while
  *   zebra is away, the requester gets a label of the new zebra after.
+ * - The label manager connects again and a request comes before the pool
+ *   hears of it (the manual labels are reserved first, and their exports
+ *   ask): the chunk it gets is of the new session, and the pool keeps it,
+ *   serves from it and gives it back.
  *
  * The process is the one of the classic CLI probes, without zebra: the
  * label manager is the stand-ins of test_bgp_labelpool_retry.h. The run
@@ -103,10 +107,12 @@ bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bo
 
 /* the ranges given back */
 static int chunk_releases;
+static uint32_t last_release_first;
 
 void __wrap_bgp_zebra_release_label_range(uint32_t start, uint32_t end)
 {
 	chunk_releases++;
+	last_release_first = start;
 }
 
 /* The requesters and what their callback was told. */
@@ -247,6 +253,7 @@ static void reconnect_case(void)
 	due("the next size grown past the block", bm->labelpool.next_chunksize > CHUNK_MIN);
 
 	/* zebra comes back with the same block, the old chunk gone with it */
+	bgp_lp_event_zebra_down();
 	block_left = CHUNK_MIN;
 	new_first = next_first;
 	invalidations = 0;
@@ -313,6 +320,38 @@ static void queued_grant_case(void)
 	end();
 }
 
+static void chunk_of_new_session_case(void)
+{
+	uint32_t given_first, given_end;
+
+	begin("a chunk given before the pool hears of the connection is kept");
+	chunk_requests = 0;
+	chunk_releases = 0;
+	block_left = 4 * CHUNK_MIN;
+	ask(1);
+	serve();
+	due("a label of the first chunk", label_of[0] != MPLS_LABEL_NONE);
+
+	/* zebra goes and comes back; a request before the pool is told */
+	bgp_lp_event_zebra_down();
+	given_first = next_first;
+	label_of[1] = MPLS_LABEL_NONE;
+	bgp_lp_get(LP_TYPE_VRF, &requester[1], granted);
+	given_end = next_first;
+	due("a chunk of the new session given", given_end > given_first);
+
+	bgp_lp_event_zebra_up();
+	run_callbacks();
+	serve();
+	due("both served from that chunk", label_of[0] >= given_first && label_of[0] < given_end &&
+						   label_of[1] >= given_first &&
+						   label_of[1] < given_end);
+	cancel(2);
+	due("that chunk given back to zebra",
+	    chunk_releases == 1 && last_release_first == given_first);
+	end();
+}
+
 /*
  * A request that needs a chunk gets it at once, and is
  * served by the next run. Cancelled before that run (a commit that asks
@@ -347,6 +386,7 @@ int main(void)
 	connection_chunk_case();
 	cancelled_before_served_case();
 	queued_grant_case();
+	chunk_of_new_session_case();
 
 	cli_process_shutdown();
 	return failed;
