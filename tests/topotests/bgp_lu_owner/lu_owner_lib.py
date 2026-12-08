@@ -29,7 +29,6 @@ A promise is observed where it shows, each separately: r1's selected path
 sends).
 """
 
-import json
 import os
 
 from lib import topotest
@@ -97,9 +96,19 @@ def wait_for(check, what, count=60, wait=1):
     assert result is None, "%s: %s" % (what, result)
 
 
+# What an observer gives for a show that did not answer
+NO_ANSWER = "no answer"
+
+
 def vtysh_json(router, command):
-    "router's JSON answer to command, {} for none."
-    return json.loads(router.vtysh_cmd(command) or "{}")
+    """router's JSON object answer to command, None where it printed none
+    or a warning object (TopoRouter.vtysh_json())."""
+    return router.vtysh_json(command)
+
+
+def count_of(items):
+    "len(items), NO_ANSWER where the observer got no answer."
+    return NO_ANSWER if items in (None, NO_ANSWER) else len(items)
 
 
 def backend(router, present=True):
@@ -115,15 +124,18 @@ def backend(router, present=True):
 
 
 def neighbor(router, address):
-    "bgpd's answer about one neighbor, {} if none."
-    return vtysh_json(router, "show bgp neighbors %s json" % address).get(address, {})
+    "bgpd's answer about one neighbor, None where it did not show it."
+    reply = vtysh_json(router, "show bgp neighbors %s json" % address)
+    if reply is None:
+        return None
+    return reply.get(address)
 
 
 def established(router, address):
     "A check: router's session to address is Established."
 
     def check():
-        got = neighbor(router, address).get("bgpState")
+        got = (neighbor(router, address) or {}).get("bgpState")
         return (
             None
             if got == "Established"
@@ -139,13 +151,17 @@ def established(router, address):
 
 
 def notifications(router, address):
-    "The NOTIFICATIONs router received from address."
-    return neighbor(router, address).get("messageStats", {}).get("notificationsRecv", 0)
+    "The NOTIFICATIONs router received from address, None where it did not show it."
+    return counter(router, address, "notificationsRecv")
 
 
 def counter(router, address, key):
-    "One message counter of router toward address (messageStats)."
-    return neighbor(router, address).get("messageStats", {}).get(key, 0)
+    """One message counter of router toward address (messageStats), None
+    where router did not show address."""
+    peer = neighbor(router, address)
+    if peer is None:
+        return None
+    return peer.get("messageStats", {}).get(key)
 
 
 # ---- r1's configuration in the two modes ----
@@ -302,15 +318,20 @@ def step(tgen, model, **changes):
 
 
 def r1_paths(r1, prefix, afi="ipv4"):
-    "r1's paths of prefix in the unicast RIB, which holds labeled unicast too."
-    return vtysh_json(r1, "show bgp %s unicast %s json" % (afi, prefix)).get(
-        "paths", []
-    )
+    """r1's paths of prefix in the unicast RIB, which holds labeled unicast
+    too; None where bgpd did not answer."""
+    reply = vtysh_json(r1, "show bgp %s unicast %s json" % (afi, prefix))
+    if reply is None:
+        return None
+    return reply.get("paths", [])
 
 
 def r1_selected(r1, prefix):
     "r1's selected path of prefix as (peer, weight), None without one."
-    for path in r1_paths(r1, prefix):
+    paths = r1_paths(r1, prefix)
+    if paths is None:
+        return NO_ANSWER
+    for path in paths:
         if path.get("bestpath", {}).get("overall"):
             return (path.get("peer", {}).get("peerId"), path.get("weight", 0))
     return None
@@ -318,27 +339,38 @@ def r1_selected(r1, prefix):
 
 def r1_path_from(r1, prefix, address):
     "r1's path of prefix from address, None without one."
-    for path in r1_paths(r1, prefix):
+    paths = r1_paths(r1, prefix)
+    if paths is None:
+        return NO_ANSWER
+    for path in paths:
         if path.get("peer", {}).get("peerId") == address:
             return path
     return None
 
 
+# What zebra_next_hop() gives for a BGP route without a next hop
+NO_HOP = "a BGP route without a next hop"
+
+
 def zebra_next_hop(r1, prefix, afi="ip"):
-    "The next hop of the BGP route of prefix in r1's zebra, None without one."
-    for route in vtysh_json(r1, "show %s route %s json" % (afi, prefix)).get(
-        prefix, []
-    ):
+    """The next hop of the BGP route of prefix in r1's zebra, None without
+    a BGP route, NO_HOP for a BGP route without a next hop."""
+    reply = vtysh_json(r1, "show %s route %s json" % (afi, prefix))
+    if reply is None:
+        return NO_ANSWER
+    for route in reply.get(prefix, []):
         if route.get("protocol") != "bgp":
             continue
         hops = route.get("nexthops", [])
-        return hops[0].get("ip") if hops else None
+        return hops[0].get("ip") if hops else NO_HOP
     return None
 
 
 def r3_aspaths(r3, prefix):
-    "The AS paths of r3's paths of prefix, sorted."
+    "The AS paths of r3's paths of prefix, sorted; NO_ANSWER where bgpd did not answer."
     route = vtysh_json(r3, "show bgp ipv4 unicast %s json" % prefix)
+    if route is None:
+        return NO_ANSWER
     return sorted(
         path.get("aspath", {}).get("string", "") for path in route.get("paths", [])
     )
@@ -356,7 +388,10 @@ def is_now(observe, want, what):
 
 def v6_used(r1):
     "Which next hop r1 uses of V6 from r2: 'global', 'link-local' or None."
-    for path in r1_paths(r1, V6, "ipv6"):
+    paths = r1_paths(r1, V6, "ipv6")
+    if paths is None:
+        return NO_ANSWER
+    for path in paths:
         for hop in path.get("nexthops", []):
             if hop.get("used"):
                 return hop.get("scope")
@@ -366,8 +401,8 @@ def v6_used(r1):
 def zebra_v6_kind(r1):
     "Of which kind the next hop of V6 in r1's zebra is: 'global', 'link-local' or None."
     hop = zebra_next_hop(r1, V6, "ipv6")
-    if hop is None:
-        return None
+    if hop in (None, NO_ANSWER, NO_HOP):
+        return hop
     return "link-local" if hop.lower().startswith("fe80") else "global"
 
 
@@ -380,7 +415,7 @@ def observation(tgen):
         "selected": r1_selected(r1, LEARNED),
         "zebra": zebra_next_hop(r1, LEARNED),
         "r3": r3_aspaths(r3, LEARNED),
-        "r3 shared": len(r3_aspaths(r3, SHARED)),
+        "r3 shared": count_of(r3_aspaths(r3, SHARED)),
         "v6": v6_used(r1),
         "zebra v6": zebra_v6_kind(r1),
     }
@@ -404,6 +439,7 @@ def cold_start(tgen, model):
     in place at the end."""
     r1 = tgen.gears["r1"]
     live = observation(tgen)
+    assert NO_ANSWER not in live.values(), "a show did not answer: %s" % live
     # r3's routes are read on sessions after each restart
     peers = [(tgen.gears[name], "192.0.2.1") for name in ("r2", "r4", "r5")]
     peers.append((tgen.gears["r3"], R1_TO_R3))
@@ -456,8 +492,8 @@ def converged(tgen, model):
     wait_for(
         is_now(lambda: r3_aspaths(r3, LEARNED), ["65001 65002"], "r3"), "sent to r3"
     )
-    wait_for(is_now(lambda: len(r1_paths(r1, SHARED)), 3, "r1"), "three paths")
-    wait_for(is_now(lambda: len(r3_aspaths(r3, SHARED)), 1, "r3"), "one at r3")
+    wait_for(is_now(lambda: count_of(r1_paths(r1, SHARED)), 3, "r1"), "three paths")
+    wait_for(is_now(lambda: count_of(r3_aspaths(r3, SHARED)), 1, "r3"), "one at r3")
 
 
 def policy_edit(tgen, model):
@@ -466,15 +502,17 @@ def policy_edit(tgen, model):
     unicast RIB, where the routes are). r3 and zebra keep their route."""
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     updates = counter(r1, R2, "updatesRecv")
+    assert updates is not None, "r1 did not show r2"
     step(tgen, model, keep=True)
 
     # the routes stored: r2 answered the refill with its routes again
     def refilled():
         got = counter(r1, R2, "updatesRecv")
-        return None if got > updates else "r1 got no UPDATE again from r2"
+        return None if got and got > updates else "r1 got no UPDATE again from r2"
 
     wait_for(refilled, "keep-pre-policy-routes")
     notes = notifications(r2, "192.0.2.1")
+    assert notes is not None, "r2 did not show r1"
     for weight in (100, 200):
         step(tgen, model, weight=weight)
         wait_for(
@@ -520,14 +558,18 @@ def deactivation(tgen, model):
     they come back."""
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     notes = notifications(r2, "192.0.2.1")
+    assert notes is not None, "r2 did not show r1"
     step(tgen, model, lu=False)
     wait_for(
         is_now(lambda: r1_path_from(r1, LEARNED, R2), None, "r1"), "r1's path gone"
     )
     wait_for(is_now(lambda: zebra_next_hop(r1, LEARNED), None, "zebra"), "route gone")
     wait_for(is_now(lambda: r3_aspaths(r3, LEARNED), [], "r3"), "gone at r3")
-    wait_for(is_now(lambda: len(r1_paths(r1, SHARED)), 2, "r1"), "r2's SHARED gone")
-    assert neighbor(r1, R2).get("bgpState") == "Established", "the session went"
+    wait_for(
+        is_now(lambda: count_of(r1_paths(r1, SHARED)), 2, "r1"), "r2's SHARED gone"
+    )
+    peer = neighbor(r1, R2) or {}
+    assert peer.get("bgpState") == "Established", "the session went"
     assert notifications(r2, "192.0.2.1") == notes, "r2's session was reset"
     step(tgen, model, lu=True)
     wait_for(is_now(lambda: r1_selected(r1, LEARNED), (R2, 200), "r1"), "back at r1")
@@ -535,7 +577,9 @@ def deactivation(tgen, model):
     wait_for(
         is_now(lambda: r3_aspaths(r3, LEARNED), ["65001 65002"], "r3"), "back at r3"
     )
-    wait_for(is_now(lambda: len(r1_paths(r1, SHARED)), 3, "r1"), "three paths again")
+    wait_for(
+        is_now(lambda: count_of(r1_paths(r1, SHARED)), 3, "r1"), "three paths again"
+    )
 
 
 def prefer_global(tgen, model):
@@ -565,6 +609,6 @@ def addpath_count(tgen, model):
     for count, paths in ((1, 2), (2, 3), (1, 2), (None, 1)):
         step(tgen, model, addpath=count)
         wait_for(
-            is_now(lambda: len(r3_aspaths(r3, SHARED)), paths, "r3"),
+            is_now(lambda: count_of(r3_aspaths(r3, SHARED)), paths, "r3"),
             "best-selected %s: paths at r3" % count,
         )
