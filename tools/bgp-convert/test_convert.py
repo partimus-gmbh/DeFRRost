@@ -699,6 +699,15 @@ def test_import_of_a_vrf_without_an_instance_is_refused():
     assert lines[0][0] == 3 and "without a BGP instance" in lines[0][2]
 
 
+def test_an_import_of_the_default_vrf_names_the_l3vpn_default():
+    doc = doc_of(
+        "router bgp 1\n"
+        "router bgp 1 vrf a\n address-family ipv4 unicast\n  import vrf default\n"
+    )
+    leaking = l3vpn(doc, "a")["address-family"]["ipv4-unicast"]["vpn-leaking"]
+    assert leaking["import-from-instance"] == [{"instance": "default"}]
+
+
 def test_a_capability_default_after_a_peer_is_refused():
     assert bgp(
         "router bgp 1\n bgp default link-local-capability\n neighbor 10.0.0.2 remote-as 2\n"
