@@ -62,6 +62,24 @@ nodist_tests_zebra_test_zebra_services_resolve_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_services_resolve.py \
 	# end
+# zebra's client sessions of one protocol and instance, all of zebra but its main()
+if ZEBRA
+if LINUX
+check_PROGRAMS += tests/zebra/test_zebra_client_session
+endif
+endif
+if !LINUX
+PYTEST_IGNORE += --ignore=zebra/test_zebra_client_session.py
+endif
+tests_zebra_test_zebra_client_session_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_client_session_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_client_session_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_client_session_SOURCES = tests/zebra/test_zebra_client_session.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_client_session.py \
+	# end
 # the book of zebra's full EVPN replays: which request joins which read
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_full
