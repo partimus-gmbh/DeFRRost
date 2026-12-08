@@ -1396,7 +1396,7 @@ static void mp_unset_replay_test(void)
 	struct peer_af *paf;
 	int oldfailed = failed;
 	uint32_t left;
-	bool timer;
+	bool timer, limit;
 	int ret;
 
 	p->host = (char *)"mp-unset-replay";
@@ -1430,6 +1430,25 @@ static void mp_unset_replay_test(void)
 	if (ret == BGP_Stop || left || timer)
 		failed++;
 	event_cancel(&paf->t_refresh_stalepath);
+
+	/*
+	 * The peer takes IPv6 again (the state its MP SET gives): an UPDATE
+	 * over a warning-only limit of 1 is checked at once, no replay ends
+	 * a wait first.
+	 */
+	p->afc_recv[AFI_IP6][SAFI_UNICAST] = 1;
+	p->afc_nego[AFI_IP6][SAFI_UNICAST] = 1;
+	SET_FLAG(p->af_flags[AFI_IP6][SAFI_UNICAST],
+		 PEER_FLAG_MAX_PREFIX | PEER_FLAG_MAX_PREFIX_WARNING);
+	p->pmax[AFI_IP6][SAFI_UNICAST] = 1;
+	p->pcount[AFI_IP6][SAFI_UNICAST] = 2;
+	bgp_maximum_prefix_overflow(p, AFI_IP6, SAFI_UNICAST, 0);
+	limit = CHECK_FLAG(p->af_sflags[AFI_IP6][SAFI_UNICAST], PEER_STATUS_PREFIX_LIMIT);
+	printf("after the reactivation, 2 routes over a limit of 1: %s (expected reached)\n",
+	       limit ? "reached" : "not checked");
+	if (!limit)
+		failed++;
+	p->pcount[AFI_IP6][SAFI_UNICAST] = 0;
 
 	result_print(oldfailed);
 }
