@@ -95,7 +95,8 @@ def test_bgpd_is_a_backend_in_model_mode(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     assert wait_backend(tgen.gears["r1"]) is None
-    assert "bgpd" not in tgen.gears["r2"].vtysh_cmd("show mgmt backend-adapter all")
+    # a classic bgpd is a backend too: it takes its route-maps and lists from mgmtd
+    assert wait_backend(tgen.gears["r2"]) is None
 
 
 def test_the_configuration_loads(tgen):
