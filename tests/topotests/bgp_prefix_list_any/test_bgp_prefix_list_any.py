@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok, edits_ok
 
 
 def setup_module(mod):
@@ -73,24 +74,96 @@ def test_bgp_route_map_prefix_list():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Can't converge initial topology"
 
-    r2.vtysh_cmd(
-        """
-        configure terminal
-            ip prefix-list r1-2 seq 5 deny any
-            ipv6 prefix-list r1-2 seq 5 deny any
-    """
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv6'][name='r1-2']/entry[sequence='5']/ipv6-prefix",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='r1-2']/entry[sequence='5']/ipv4-prefix",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "r1-2",
+                                "entry": [
+                                    {"sequence": 5, "action": "deny", "any": [None]}
+                                ],
+                            },
+                            {
+                                "type": "ipv6",
+                                "name": "r1-2",
+                                "entry": [
+                                    {"sequence": 5, "action": "deny", "any": [None]}
+                                ],
+                            },
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     test_func = functools.partial(_bgp_prefixes_sent, 3)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Only 3 prefixes MUST be advertised, seeing more"
 
-    r2.vtysh_cmd(
-        """
-        configure terminal
-            ip prefix-list r1-2 seq 5 permit 10.10.10.10/32
-            ipv6 prefix-list r1-2 seq 5 permit 2001:db8:10::10/128
-    """
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv6'][name='r1-2']/entry[sequence='5']/any",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='r1-2']/entry[sequence='5']/any",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "r1-2",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "10.10.10.10/32",
+                                    }
+                                ],
+                            },
+                            {
+                                "type": "ipv6",
+                                "name": "r1-2",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv6-prefix": "2001:db8:10::10/128",
+                                    }
+                                ],
+                            },
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     test_func = functools.partial(_bgp_prefixes_sent, 4)
@@ -140,12 +213,27 @@ def test_prefix_list_created_after_inbound_binding():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)
     assert result is None, "Route should be filtered while test-inbound is undefined"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         ipv6 prefix-list test-inbound seq 10 permit 2001:db8:10::1/128
-        end
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv6",
+                        "name": "test-inbound",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv6-prefix": "2001:db8:10::1/128",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_route_present, r1, True)

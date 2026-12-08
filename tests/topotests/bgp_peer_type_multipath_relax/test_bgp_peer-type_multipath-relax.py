@@ -60,6 +60,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -112,7 +113,9 @@ def setup_module(mod):
             TopoRouter.RD_STATIC, os.path.join(CWD, "{}/staticd.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     # After loading the configurations, this function loads configured daemons.
@@ -354,8 +357,22 @@ def test_bgp_peer_type_multipath_relax_test3():
     r1 = tgen.gears["r1"]
 
     logger.info("Toggle peer-type multipath-relax and verify the changes")
-    r1.vtysh_cmd(
-        "conf\n router bgp 64510\n no bgp bestpath peer-type multipath-relax\n"
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "best-path": {"multipath": {"allow-ebgp-and-ibgp": False}}
+                        },
+                    }
+                ]
+            }
+        },
     )
     # This file verifies "multipath" is not set
     reffile = os.path.join(CWD, "r1/not-multipath.json")
@@ -377,7 +394,23 @@ def test_bgp_peer_type_multipath_relax_test4():
 
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd("conf\n router bgp 64510\n bgp bestpath peer-type multipath-relax\n")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "best-path": {"multipath": {"allow-ebgp-and-ibgp": True}}
+                        },
+                    }
+                ]
+            }
+        },
+    )
     reffile = os.path.join(CWD, "r1/multipath.json")
     expected = json.loads(open(reffile).read())
     test_func = functools.partial(
@@ -452,7 +485,23 @@ def test_bgp_peer_type_multipath_relax_test7():
 
     # When other config allows recursively resolved eBGP next hops,
     # such next hops in all-eBGP multipaths should be valid
-    r1.vtysh_cmd("conf\n router bgp 64510\n neighbor 10.0.4.2 ebgp-multihop\n")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [{"address": "10.0.4.2", "ebgp-multihop": 255}]
+                        },
+                    }
+                ]
+            }
+        },
+    )
     reffile = os.path.join(CWD, "r1/prefix3-recursive.json")
     expected = json.loads(open(reffile).read())
     test_func = functools.partial(
