@@ -240,11 +240,15 @@ int ospf6_abr_originate_summary_to_area(struct ospf6_route *route,
 			ospf6_area_lookup(route->path.area_id, area->ospf6);
 		assert(route_area);
 
+		/*
+		 * A list named here that is absent denies every prefix (the
+		 * apply of NULL denies): it may not have arrived yet, and once
+		 * it does its hook runs the ABR again (ospf6_filter_update(),
+		 * ospf6_plist_update()).
+		 */
 		/* Check export-list */
-		if (EXPORT_LIST(route_area)
-		    && access_list_apply(EXPORT_LIST(route_area),
-					 &route->prefix)
-			       == FILTER_DENY) {
+		if (EXPORT_NAME(route_area) &&
+		    access_list_apply(EXPORT_LIST(route_area), &route->prefix) == FILTER_DENY) {
 			if (IS_OSPF6_DEBUG_ABR)
 				zlog_debug("%s: prefix (%s:%u:%u)%pFX was denied by export-list",
 					   __func__, OSPF6_DEBUG_VRF(area->ospf6), &route->prefix);
@@ -252,10 +256,9 @@ int ospf6_abr_originate_summary_to_area(struct ospf6_route *route,
 		}
 
 		/* Check output prefix-list */
-		if (PREFIX_LIST_OUT(route_area)
-		    && prefix_list_apply(PREFIX_LIST_OUT(route_area),
-					 &route->prefix)
-			       != PREFIX_PERMIT) {
+		if (PREFIX_NAME_OUT(route_area) &&
+		    prefix_list_apply(PREFIX_LIST_OUT(route_area), &route->prefix) !=
+			    PREFIX_PERMIT) {
 			if (IS_OSPF6_DEBUG_ABR)
 				zlog_debug("%s: prefix (%s:%u:%u)%pFX was denied by prefix-list out",
 					   __func__, OSPF6_DEBUG_VRF(area->ospf6), &route->prefix);
@@ -263,9 +266,8 @@ int ospf6_abr_originate_summary_to_area(struct ospf6_route *route,
 		}
 
 		/* Check import-list */
-		if (IMPORT_LIST(area)
-		    && access_list_apply(IMPORT_LIST(area), &route->prefix)
-			       == FILTER_DENY) {
+		if (IMPORT_NAME(area) &&
+		    access_list_apply(IMPORT_LIST(area), &route->prefix) == FILTER_DENY) {
 			if (IS_OSPF6_DEBUG_ABR)
 				zlog_debug("%s: prefix (%s:%u:%u)%pFX was denied by import-list",
 					   __func__, OSPF6_DEBUG_VRF(area->ospf6), &route->prefix);
@@ -273,9 +275,8 @@ int ospf6_abr_originate_summary_to_area(struct ospf6_route *route,
 		}
 
 		/* Check input prefix-list */
-		if (PREFIX_LIST_IN(area)
-		    && prefix_list_apply(PREFIX_LIST_IN(area), &route->prefix)
-			       != PREFIX_PERMIT) {
+		if (PREFIX_NAME_IN(area) &&
+		    prefix_list_apply(PREFIX_LIST_IN(area), &route->prefix) != PREFIX_PERMIT) {
 			if (IS_OSPF6_DEBUG_ABR)
 				zlog_debug("%s: prefix (%s:%u:%u)%pFX was denied by prefix-list in",
 					   __func__, OSPF6_DEBUG_VRF(area->ospf6), &route->prefix);
