@@ -135,6 +135,27 @@ def classic(router, text):
     config(router, "configure terminal\n" + text)
 
 
+def bgp_set(action, leaf, value):
+    "A set-action of bgpd's route-map clauses (frr-bgp-route-map)."
+    return {
+        "action": "frr-bgp-route-map:" + action,
+        "rmap-set-action": {"frr-bgp-route-map:" + leaf: value},
+    }
+
+
+def policy(router, route_maps, prefix_lists=()):
+    """Merge route_maps and prefix_lists (entries of frr-route-map's and
+    frr-filter's lists) into router's mgmtd in one commit. Every daemon of
+    router, a classic bgpd too, takes its policy from there."""
+    edits = []
+    if prefix_lists:
+        filters = {"frr-filter:lib": {"prefix-list": list(prefix_lists)}}
+        edits.append(("merge", "/frr-filter:lib", filters))
+    maps = {"frr-route-map:lib": {"route-map": list(route_maps)}}
+    edits.append(("merge", "/frr-route-map:lib", maps))
+    edits_ok(router, edits)
+
+
 def classic_peer(router, local_as, extra=""):
     """router's classic instance with r1 as neighbor, which it tries every
     second, plus the lines of extra."""
