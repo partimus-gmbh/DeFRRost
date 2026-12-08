@@ -960,6 +960,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 	AF_LEAF(f, "next-hop-self/enabled", BGP_MODEL_NEXT_HOP),                                  \
 		AF_LEAF(f, "next-hop-self/force", BGP_MODEL_NEXT_HOP),                            \
 		AF_LEAF(f, "allow-own-as", BGP_MODEL_ALLOW_OWN_AS),                               \
+		AF_LEAF(f, "allow-own-as-route-map", BGP_MODEL_ALLOW_OWN_AS),                     \
 		AF_SOO(f, "as2/global-admin"), AF_SOO(f, "as2/local-admin"),                      \
 		AF_SOO(f, "ipv4/global-admin"), AF_SOO(f, "ipv4/local-admin"),                    \
 		AF_SOO(f, "as4/global-admin"), AF_SOO(f, "as4/local-admin")
@@ -1020,7 +1021,8 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 /* unreachability: the limits and allow-own-as, its routes are not installed */
 #define AF_UNREACH(f)                                                                             \
 	AF_PREFIX_LIMIT(f), AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN),               \
-		AF_LEAF(f, "allow-own-as", BGP_MODEL_ALLOW_OWN_AS)
+		AF_LEAF(f, "allow-own-as", BGP_MODEL_ALLOW_OWN_AS),                               \
+		AF_LEAF(f, "allow-own-as-route-map", BGP_MODEL_ALLOW_OWN_AS)
 
 /*
  * The leaves of a neighbor that bgpd builds, each with whether
@@ -2163,7 +2165,8 @@ static bool filter_conflict_refused(const struct bgp_model_layers *layers, const
  * remove-private-as, which bgpd applies toward an external session only,
  * external only), next-hop-unchanged against next-hop-self, a
  * prefix-list against an access-list of the same direction, the
- * route-map of default-originate only with default-originate, and
+ * route-maps of default-originate and allow-own-as only with
+ * default-originate and allow-own-as, and
  * dampening's suppress-threshold not below its reuse-threshold. A family
  * that is disabled counts: bgpd holds its settings all the same.
  */
@@ -2218,6 +2221,13 @@ static bool family_rules_refused(const struct lyd_node *neighbor,
 			snprintfrr(text, size,
 				   AF_PREFIX "%s/default-originate/route-map: "
 					     "needs default-originate/enabled true",
+				   family);
+			return true;
+		}
+		if (family_leaf_written(layers, family, "allow-own-as-route-map") &&
+		    !family_leaf_written(layers, family, "allow-own-as")) {
+			snprintfrr(text, size,
+				   AF_PREFIX "%s/allow-own-as-route-map: needs allow-own-as",
 				   family);
 			return true;
 		}
