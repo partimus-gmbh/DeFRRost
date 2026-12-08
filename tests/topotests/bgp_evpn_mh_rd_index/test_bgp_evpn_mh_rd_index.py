@@ -17,7 +17,8 @@ holds its index from before the fill.
 While the space is full r1 gets:
 - the Ethernet segment es-id 1 on hostbond1 (in VLAN 100 of br0): its
   fragment has no index;
-- VNI 100 (vx100, VLAN 100 of br0): a classic L2VNI without an index;
+- VNI 100 (vx100, VLAN 100 of br0): a classic L2VNI without an index,
+  with the static MAC HOST_MAC on the port d100: a local MAC route;
 - VNI 200 (vx200, VLAN 200 of br0) with the configured RD 65000:200,
   which uses no index, later removed: it has no index either;
 - the tenant RED (VRF RED, L3VNI 4000 on br4000) with a connected prefix
@@ -49,6 +50,7 @@ ESI = "03:44:38:39:ff:ff:01:00:00:01"
 EXPLICIT_RD = "65000:200"
 NO_INDEX = "no free RD index"
 RMAC = "52:54:00:00:01:a0"
+HOST_MAC = "00:00:5e:00:53:41"
 
 
 def build_topo(tgen):
@@ -201,10 +203,27 @@ def r1_shows(r1):
     return "; ".join(missing) or None
 
 
+def text_rd(text):
+    'An RD of a text show as rds_shown() has it: RD, or ("none", reason).'
+    if text.startswith("none, "):
+        return ("none", text[len("none, ") :])
+    return text
+
+
+def text_line(r1, command, label):
+    "What follows label on its line of command's text at r1, None where none."
+    for line in r1.vtysh_cmd(command).splitlines():
+        if line.strip().startswith(label):
+            return line.strip()[len(label) :].strip()
+    return None
+
+
 def rds_shown(r1):
     """What r1 shows as the RD of each object: {object: RD, or ("none",
-    reason)}, the objects vni100, vni200, red (the L3VNI 4000) and es.
-    None where a show did not answer."""
+    reason)}, the objects vni100, vni200, red (the L3VNI 4000) and es, and
+    in the text form of `show bgp vrf RED vni` (red text), the fragment RD
+    of the segment's ES-EVI of VNI 100 in both forms of the ES-EVI detail
+    (es-evi, es-evi text). None where a show did not answer."""
     shown = {}
     for name, command in (
         ("vni100", "show bgp l2vpn evpn vni 100 json"),
@@ -221,11 +240,30 @@ def rds_shown(r1):
             shown["es"] = es["rd"] if "rd" in es else ("none", es.get("rdNone"))
     if "es" not in shown:
         return None
+    text = text_line(r1, "show bgp vrf RED vni", "RD:")
+    if text is None:
+        return None
+    shown["red text"] = text_rd(text)
+    evis = show_list(r1, "show bgp l2vpn evpn es-evi vni 100 json detail")
+    for evi in evis or []:
+        if evi.get("esi") == ESI and evi.get("vni") == 100:
+            shown["es-evi"] = evi.get("esFragmentRd") or (
+                "none",
+                evi.get("esFragmentRdNone"),
+            )
+    text = text_line(r1, "show bgp l2vpn evpn es-evi vni 100 detail", "ES fragment RD:")
+    if "es-evi" not in shown or text is None:
+        return None
+    shown["es-evi text"] = text_rd(text)
     return shown
 
 
 def rds_shown_are(r1, want):
-    "A check: r1 shows the RDs want (rds_shown())."
+    """A check: r1 shows the RDs want (rds_shown()), the text form of RED
+    and the ES-EVI's fragment RD as want has RED and the segment."""
+    want = dict(want)
+    want["red text"] = want["red"]
+    want["es-evi"] = want["es-evi text"] = want["es"]
 
     def check():
         got = rds_shown(r1)
@@ -279,6 +317,12 @@ def make_devices(r1):
     r1.cmd_raises("bridge vlan add vid 100 dev hostbond1")
     r1.cmd_raises("ip link set hostbond1 up")
     r1.cmd_raises("ip link set r1-eth1 up")
+    r1.cmd_raises("ip link add d100 type dummy")
+    r1.cmd_raises("ip link set d100 master br0")
+    r1.cmd_raises("bridge vlan del vid 1 dev d100")
+    r1.cmd_raises("bridge vlan add vid 100 pvid untagged dev d100")
+    r1.cmd_raises("ip link set d100 up")
+    r1.cmd_raises("bridge fdb add %s dev d100 vlan 100 master static" % HOST_MAC)
 
 
 OBJECTS_CONFIG = (
@@ -377,29 +421,29 @@ def test_explicit_rd_removed_sends_nothing(tgen):
 
 def test_release_brings_each_object_up(tgen):
     """The test holder gives its indexes back: with no commit in between,
-    r2 gets the RT-3 of VNIs 100 and 200, the ES route and the EAD per ES
-    route of the segment and the IP prefix route of RED, each kind under
-    one RD of r1 with an index: the segment's two routes under one RD, and
-    VNI 100, VNI 200, RED and the segment each under its own. VNI 100's
-    EAD per EVI route and a MAC route of h1 go under VNI 100's RD where
-    they are there. r1 shows each object with the RD its routes go under."""
+    r2 gets the RT-3 of VNIs 100 and 200, VNI 100's EAD per EVI route and
+    MAC routes, the ES route and the EAD per ES route of the segment and
+    the IP prefix route of RED, each kind under one RD of r1 with an
+    index: the segment's two routes under one RD, VNI 100's three kinds
+    under one RD, and VNI 100, VNI 200, RED and the segment each under its
+    own. r1 shows each object with the RD its routes go under."""
     r1 = tgen.gears["r1"]
     r1.vtysh_cmd("test bgp rd-index release all")
-    kinds = ("rt3-100", "rt3-200", "es", "ead-es", "rt5")
+    kinds = ("rt3-100", "ead-evi-100", "rt2-100", "rt3-200", "es", "ead-es", "rt5")
 
     def all_up():
         got = kinds_at(tgen.gears["r2"])
         if got is None:
             return "no answer of r2's bgpd"
         missing = [k for k in kinds if k not in got]
-        extra = [k for k in got if k not in kinds + ("ead-evi-100", "rt2-100")]
+        extra = [k for k in got if k not in kinds]
         if missing or extra:
             return "r2 lacks %s, holds %s too: %s" % (missing, extra, got)
         if any(len(rds) != 1 for rds in got.values()):
             return "a kind under more than one RD: %s" % got
         rd = {k: next(iter(rds)) for k, rds in got.items()}
         for k in ("ead-evi-100", "rt2-100"):
-            if k in rd and rd[k] != rd["rt3-100"]:
+            if rd[k] != rd["rt3-100"]:
                 return "%s under %s, VNI 100's RT-3 under %s" % (
                     k,
                     rd[k],
