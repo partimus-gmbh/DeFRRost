@@ -3079,11 +3079,32 @@ static int delete_evpn_type5_route(struct bgp *bgp_vrf, const struct bgp_path_in
  * Delete EVPN route (of type based on prefix) for specified VNI and
  * schedule for processing.
  */
+/* Withdraw vpn's route of p from the global table (2-level: RD, prefix). */
+static void delete_global_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
+				     const struct prefix_evpn *p)
+{
+	struct bgp_dest *global_dest;
+	struct bgp_path_info *pi;
+	afi_t afi = AFI_L2VPN;
+	safi_t safi = SAFI_EVPN;
+
+	global_dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, p, &vpn->prd, NULL);
+	if (!global_dest)
+		return;
+
+	/* Schedule for processing - withdraws to peers happen from this table. */
+	pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
+	if (pi)
+		bgp_process(bgp, global_dest, pi, afi, safi);
+	bgp_dest_unlock_node(global_dest);
+}
+
 static int delete_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
 			     struct prefix_evpn *p)
 {
-	struct bgp_dest *dest, *global_dest;
+	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
+	struct prefix_evpn held_p;
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
 
@@ -3096,22 +3117,20 @@ static int delete_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
 	if (!dest)
 		return 0;
 
-	/* Next, locate route node in the global EVPN routing table. Note that
-	 * this table is a 2-level tree (RD-level + Prefix-level) similar to
-	 * L3VPN routes.
-	 */
-	global_dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, p,
-						  &vpn->prd, NULL);
-	if (global_dest) {
-		/* Delete route entry in the global EVPN table. */
-		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
+	delete_global_evpn_route(bgp, vpn, p);
 
-		/* Schedule for processing - withdraws to peers happen from
-		 * this table.
-		 */
-		if (pi)
-			bgp_process(bgp, global_dest, pi, afi, safi);
-		bgp_dest_unlock_node(global_dest);
+	/*
+	 * The VNI table keys a MAC/IP path by its IP: the path goes below
+	 * whatever MAC it holds, so the global route of that MAC goes too
+	 * where the delete names another one.
+	 */
+	pi = bgp_evpn_published_path(bgp, dest, vpn);
+	if (pi && p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
+	    !is_evpn_prefix_ipaddr_none(p) && pi->extra && pi->extra->evpn &&
+	    memcmp(evpn_type2_path_info_get_mac(pi), &p->prefix.macip_addr.mac, ETH_ALEN)) {
+		build_evpn_type2_prefix(&held_p, evpn_type2_path_info_get_mac(pi),
+					&p->prefix.macip_addr.ip);
+		delete_global_evpn_route(bgp, vpn, &held_p);
 	}
 
 	/* Delete route entry in the VNI route table. This can just be removed.
