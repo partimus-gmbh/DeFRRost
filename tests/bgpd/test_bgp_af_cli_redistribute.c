@@ -91,6 +91,10 @@
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_srv6.h"
+#include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_af_cli.h"
@@ -1902,6 +1906,29 @@ static void fd2_upa_run(const struct fd2_upa_case *c)
 	probe_end_case("redistribute", c->name);
 }
 
+/*
+ * The withdrawal of a redistribution touches the prefixes of its own
+ * paths: a prefix of the table with an SRv6 service and no path of the
+ * type keeps its service.
+ */
+static void redistribute_srv6_kept_case(struct bgp *bgp)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	probe_call("the withdrawal of static, a prefix with an SRv6 service and no static path");
+	assert(str2prefix("10.99.0.0/24", &p));
+	dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	dest->srv6_unicast = XCALLOC(MTYPE_BGP_SRV6_SERVICE, sizeof(*dest->srv6_unicast));
+	bgp_redistribute_withdraw(bgp, AFI_IP, ZEBRA_ROUTE_STATIC, 0);
+	probe_due("after it", "the SRv6 service of the prefix kept", dest->srv6_unicast != NULL,
+		  true);
+	if (dest->srv6_unicast)
+		bgp_srv6_unicast_unregister_route(dest);
+	bgp_dest_unlock_node(dest);
+	probe_end_case("redistribute", "a withdrawal, the SRv6 service of another prefix");
+}
+
 void af_cli_cases_redistribute(struct bgp *bgp, struct bgp *red)
 {
 	size_t i;
@@ -1914,6 +1941,8 @@ void af_cli_cases_redistribute(struct bgp *bgp, struct bgp *red)
 	probe_due("before the cases", "the VRF ID of RED", red->vrf_id, VRF_UNKNOWN);
 	redistribute_clean();
 	probe_end_case("redistribute", "the fixture without a redistribution");
+
+	redistribute_srv6_kept_case(bgp);
 
 	for (i = 0; i < array_size(redistribute_cases); i++)
 		redistribute_run(&redistribute_cases[i]);
