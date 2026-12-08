@@ -24,6 +24,9 @@ check for that). NET3 and NETR share the entry of the gateway 10.0.3.3.
 - The next hop resolves through both gateways (ECMP) and stays valid: NETR
   has the label 101, as a first export gives it; single again: NETR's label
   per next hop.
+- The label manager session alone closes and connects again: zebra still
+  forwards 101 into red and every label r2 holds, and holds no entry of an
+  old label.
 - zebra is away for longer than bgpd's fast reconnection to its ordinary
   session (30 tries a second apart, then every 5 s, lib/zclient.c), so the
   label manager session is back first: once both are back, zebra forwards
@@ -376,6 +379,28 @@ def test_ecmp_change_falls_back(tgen):
     )
     kernel_route(r1, G1)
     wait_for(steady(r1, r2), "NETR's label through one gateway again")
+
+
+def reconnects(r1):
+    out = vtysh_json(r1, "show bgp labelpool summary json")
+    return None if out is None else out.get("reconnects")
+
+
+def test_label_manager_reconnect(tgen):
+    """The label manager session alone closes and connects again: zebra
+    forwards 101 into red and every label r2 holds, and no label that
+    went."""
+    r1, r2, _ = routers(tgen)
+    before = reconnects(r1)
+    assert before is not None, "bgpd did not answer"
+    r1.vtysh_cmd("test bgp zebra label-manager reconnect")
+
+    def connected_again():
+        got = reconnects(r1)
+        return None if got is not None and got > before else "reconnects %s" % got
+
+    wait_for(connected_again, "the label manager did not connect again")
+    wait_for(steady(r1, r2), "RED's labels after the label manager came back")
 
 
 def test_zebra_away_long(tgen):
