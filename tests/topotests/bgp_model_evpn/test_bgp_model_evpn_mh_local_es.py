@@ -12,7 +12,11 @@ segment's bridge domains, equal to it, above it and unset. r2 holds as
 many EAD per ES routes of r1 as the limit splits the bridge domains
 into, each under an RD of its own, carrying at most the limit of route
 targets, together each bridge domain's route target once, and no route
-of an earlier split.
+of an earlier split. And the EAD per EVI route of a bridge domain
+follows its VNI being live: the SVI of bd100 moved to the VRF BLUE (the
+bridge domain is not live, wrong VRF) takes the route away from r2, a
+switch of ead-evi-send off and on meanwhile does not bring it, and the
+SVI back in RED brings it again.
 
 r1 has the VLAN-aware bridge br0 with the VLANs 100, 200 and 300, mapped
 to the VNIs 100, 200 and 300 by the VXLAN devices vx100, vx200 and vx300,
@@ -43,6 +47,7 @@ VNIS = (100, 200, 300)
 # the segment of r1's hostbond1: type 3, es-sys-mac and es-id of r1's frr.conf
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
 EAD_ES_TAG = "[1]:[4294967295]:"
+EAD_EVI_TAG = "[1]:[0]:"
 
 BASE = {
     "frr-bgp:bgp": {
@@ -217,6 +222,29 @@ def ead_es_at_r2(tgen):
     return found
 
 
+def ead_evi_at_r2(tgen):
+    """The RDs of r1's EAD per EVI routes of the segment in r2's EVPN
+    table, sorted, None where r2 gave no answer."""
+    out = tgen.gears["r2"].vtysh_json("show bgp l2vpn evpn route type ead json")
+    if out is None:
+        return None
+    found = []
+    for rd, entry in out.items():
+        if not isinstance(entry, dict):
+            continue
+        for prefix, routes in entry.items():
+            if prefix.startswith(EAD_EVI_TAG) and ESI in prefix:
+                if LO["r1"] in nexthops_of(routes):
+                    found.append(rd)
+    return sorted(found)
+
+
+def bridge_domain(r1, vni):
+    "bgpd's VNI vni at r1, None where bgpd gave no answer or no VNI."
+    out = r1.vtysh_json("show bgp l2vpn evpn vni %d json" % vni)
+    return out if out and out.get("vni") == vni else None
+
+
 def bridge_domain_rts(r1):
     "The export route target of each bridge domain at r1's bgpd, sorted."
     rts = []
@@ -303,6 +331,97 @@ def test_ead_es_route_evi_limit(tgen, limit):
         split_as(tgen, limit or DEFAULT_LIMIT, BASE_RD.get("rd")),
         "ead-es-route-evi-limit %s" % limit,
     )
+
+
+def ead_evi_rds_are(tgen, rds):
+    "A check: r2 holds r1's EAD per EVI routes under exactly rds."
+
+    def check():
+        found = ead_evi_at_r2(tgen)
+        if found is None:
+            return "r2 gave no answer"
+        return (
+            None
+            if found == sorted(rds)
+            else "EAD-EVI at r2 %s, wanted %s"
+            % (
+                found,
+                sorted(rds),
+            )
+        )
+
+    return check
+
+
+def bd100_is(r1, reason, live):
+    "A check: bgpd's bd100 has the reason reason and is live or not."
+
+    def check():
+        out = bridge_domain(r1, 100)
+        if out is None:
+            return "bgpd gave no answer for VNI 100"
+        want = {"modelReason": reason, "inKernel": "True" if live else "False"}
+        return topotest.json_cmp(out, want)
+
+    return check
+
+
+def ead_evi_send(r1, value):
+    "ead-evi-send of the domain dc set to value, removed where value is None."
+    leaf = DOMAIN + "/evpn/multihoming/ead-evi-send"
+    if value is None:
+        edit_ok(r1, "remove", leaf)
+        return
+    mh = {"ead-evi-send": value}
+    edit_ok(
+        r1,
+        "merge",
+        ROOT,
+        {MODULE: {"domain": [{"name": "dc", "evpn": {"multihoming": mh}}]}},
+    )
+
+
+def test_ead_evi_follows_live_vni(tgen):
+    """The SVI br0.100 of bd100 in RED, then in BLUE: bd100 is not live
+    (wrong VRF) and r2 loses r1's EAD per EVI route of VNI 100, keeps those
+    of 200 and 300. ead-evi-send disabled and enabled again: the routes of
+    200 and 300 go and come back, the one of 100 stays away. br0.100 back
+    in RED: bd100 is live and r2 has the route of 100 again."""
+    r1 = tgen.gears["r1"]
+    rds = {}
+    for vni in VNIS:
+        out = bridge_domain(r1, vni)
+        assert out and out.get("rd"), "VNI %d at r1: %s" % (vni, out)
+        rds[vni] = out["rd"]
+    expect(ead_evi_rds_are(tgen, rds.values()), "EAD-EVI of all three")
+    try:
+        r1.cmd_raises("ip link add BLUE type vrf table 20")
+        r1.cmd_raises("ip link set BLUE up")
+        r1.cmd_raises("ip link add link br0 name br0.100 type vlan id 100")
+        r1.cmd_raises("ip link set br0.100 master RED")
+        r1.cmd_raises("ip link set br0.100 up")
+        expect(bd100_is(r1, "none", True), "bd100 live with its SVI in RED")
+        expect(ead_evi_rds_are(tgen, rds.values()), "EAD-EVI with the SVI")
+
+        r1.cmd_raises("ip link set br0.100 master BLUE")
+        expect(bd100_is(r1, "wrong VRF", False), "bd100 not live in BLUE")
+        others = [rds[200], rds[300]]
+        expect(ead_evi_rds_are(tgen, others), "EAD-EVI of 100 gone")
+
+        ead_evi_send(r1, "disable")
+        expect(ead_evi_rds_are(tgen, []), "no EAD-EVI sent")
+        ead_evi_send(r1, None)
+        expect(ead_evi_rds_are(tgen, others), "EAD-EVI of 200 and 300 back")
+
+        r1.cmd_raises("ip link set br0.100 master RED")
+        expect(bd100_is(r1, "none", True), "bd100 live again in RED")
+        expect(ead_evi_rds_are(tgen, rds.values()), "EAD-EVI of 100 back")
+    finally:
+        ead_evi_send(r1, None)
+        r1.cmd("ip link del br0.100")
+        r1.cmd("ip link del BLUE")
+    expect(bd100_is(r1, "none", True), "bd100 live without its SVI")
+    expect(ead_evi_rds_are(tgen, rds.values()), "EAD-EVI without the SVI")
 
 
 def test_memory_leaks(tgen):
