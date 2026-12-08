@@ -62,6 +62,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_label.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
@@ -1675,6 +1676,60 @@ static void af_pmax_replaced_case(void)
 	case_end("a route counted in the RIB is not counted again as rejected");
 }
 
+/*
+ * One EVPN route of r2 stored with its label, which carries the VNI 100
+ * (VXLAN), and an inbound route-map that permits "match evpn vni 100" and
+ * denies the rest: accepted, one route counted. The limit of 1 that counts
+ * the rejected routes holds it: the recount gives the route-map the
+ * labels, as its arrival did, and finds it not rejected.
+ */
+static void af_pmax_evpn_vni_case(void)
+{
+	struct route_map_index *index;
+	struct bgp_labels labels = { .num_labels = 1 };
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+	struct bgp_dest *dest;
+	struct prefix ip;
+	struct attr attr;
+
+	assert(peer_activate(peer_a, AFI_L2VPN, SAFI_EVPN) == 0);
+	event_cancel(&peer_a->connection->t_start);
+	index = route_map_index_get(route_map_get("BY-VNI"), RMAP_PERMIT, 10);
+	assert(route_map_add_match(index, "evpn vni", "100", RMAP_EVENT_MATCH_ADDED) ==
+	       RMAP_COMPILE_SUCCESS);
+	assert(peer_route_map_set(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN, "BY-VNI",
+				  route_map_lookup_by_name("BY-VNI")) == 0);
+	assert(str2prefix_rd("65002:1", &prd));
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	attr.encap_tunneltype = BGP_ENCAP_TYPE_VXLAN;
+	vni2label(100, &labels.label[0]);
+	assert(str2prefix("203.0.113.0/24", &ip));
+	build_type5_prefix_from_ip_prefix(&evp, &ip);
+	dest = bgp_afi_node_get(bgp->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN,
+				(struct prefix *)&evp, &prd);
+	bgp_adj_in_set(dest, peer_a, &attr, 0, &labels);
+	bgp_dest_unlock_node(dest);
+	peer_a->pcount[AFI_L2VPN][SAFI_EVPN] = 1;
+	peer_maximum_prefix_set(peer_a, AFI_L2VPN, SAFI_EVPN, 1, MAXIMUM_PREFIX_THRESHOLD_DEFAULT,
+				0, 0, true);
+
+	case_start("an EVPN route the route-map accepts by the VNI of its label, rejected counted");
+	probe_due("at the check", "over the limit",
+		  bgp_maximum_prefix_overflow(peer_a, AFI_L2VPN, SAFI_EVPN, 1), false);
+	nothing_due("at the check");
+	probe_set_running(false);
+	bgp_clear_adj_in(peer_a, AFI_L2VPN, SAFI_EVPN);
+	UNSET_FLAG(peer_a->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	peer_a->af_sflags[AFI_L2VPN][SAFI_EVPN] = 0;
+	peer_a->pcount[AFI_L2VPN][SAFI_EVPN] = 0;
+	peer_maximum_prefix_unset(peer_a, AFI_L2VPN, SAFI_EVPN);
+	peer_route_map_unset(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN);
+	peer_deactivate(peer_a, AFI_L2VPN, SAFI_EVPN);
+	event_cancel(&peer_a->connection->t_start);
+	case_end("an EVPN route its label's VNI admits is not counted as rejected");
+}
+
 /* A lowered limit alone, held: no replay to wait for, the check runs at the release. */
 static void af_pmax_now_case(void)
 {
@@ -2103,6 +2158,7 @@ int main(void)
 	af_pmax_cancel_case(SAFI_UNICAST);
 	af_pmax_cancel_case(SAFI_LABELED_UNICAST);
 	af_pmax_evpn_rd_case();
+	af_pmax_evpn_vni_case();
 	af_pmax_replaced_case();
 	af_pmax_now_case();
 	af_pmax_clear_case();
