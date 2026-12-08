@@ -40,6 +40,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import subprocess
 
 from lib import topotest
@@ -328,7 +329,7 @@ FE_CLIENT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fe_client
 def _native_edit(node, op, xpath, data):
     """One native edit of running at xpath with data (a dict, None for
     remove and delete): fe_client's exit status and output."""
-    cmd = "%s --edit %s '%s'" % (FE_CLIENT, op, xpath)
+    cmd = "%s --edit %s %s" % (FE_CLIENT, op, shlex.quote(xpath))
     if data is not None:
         path = os.path.join(node.gearlogdir, "native-edit.json")
         with open(path, "w", encoding="utf-8") as out:
