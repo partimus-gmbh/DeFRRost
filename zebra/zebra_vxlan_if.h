@@ -90,7 +90,9 @@ extern int zebra_vxlan_if_add(struct interface *ifp);
  * of a traditional device made without a VNI.
  *
  * zebra_vxlan_vni_device(): the one device that carries vni (but except),
- * NULL if none or several do.
+ * NULL if none or several do, or if the one has its link in another
+ * namespace than the EVPN instance's: such a device counts as a carrier
+ * but binds nothing.
  */
 struct zebra_vni_carriers {
 	unsigned int count;

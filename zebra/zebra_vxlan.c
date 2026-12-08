@@ -2410,14 +2410,6 @@ struct interface *zl3vni_map_to_vxlan_if(struct zebra_l3vni *zl3vni)
 	if (!zif)
 		return NULL;
 
-	/* link of VXLAN interface should be in zebra_evpn_vrf */
-	if (zif->l2info.vxl.link_other_ns) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("Intf %s(%u) VNI %u, link not in same namespace as BGP EVPN core instance",
-				   ifp->name, ifp->ifindex, zl3vni->vni);
-		return NULL;
-	}
-
 	zl3vni->local_vtep_ip = zif->l2info.vxl.vtep_ip;
 	return ifp;
 }
