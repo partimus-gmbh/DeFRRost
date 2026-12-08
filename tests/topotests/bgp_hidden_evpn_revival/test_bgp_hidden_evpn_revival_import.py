@@ -81,19 +81,21 @@ def teardown_module(mod):
 def _evpn_served_by_default(router):
     """A live EVPN default answers with a dict holding "numPrefix" (also for
     an empty table); without an EVPN instance the answer is "{}"."""
-    output = router.vtysh_cmd("show bgp l2vpn evpn json", isjson=True)
-    if not isinstance(output, dict) or "numPrefix" not in output:
+    output = router.vtysh_json("show bgp l2vpn evpn json")
+    if output is None or "numPrefix" not in output:
         return "default instance is not the EVPN instance: {}".format(output)
     return None
 
 
 def _evpn_not_served(router):
-    "No EVPN instance: the hidden default is not one."
-    return (
-        None
-        if _evpn_served_by_default(router) is not None
-        else "EVPN is served while the default is hidden"
-    )
+    """No EVPN instance: the hidden default is not one. bgpd answers "{}"
+    (TopoRouter.vtysh_json()); a show that failed is no such answer."""
+    output = router.vtysh_json("show bgp l2vpn evpn json")
+    if output is None:
+        return "bgpd did not answer about EVPN"
+    if output != {}:
+        return "EVPN is served while the default is hidden: {}".format(output)
+    return None
 
 
 def _bgp_lines(router):
