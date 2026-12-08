@@ -475,9 +475,11 @@ extern unsigned int bgp_model_instance_kind(const struct lyd_node *inst);
  *   l3vpn named name, which is then written without vrf. The VRF default
  *   is the one of l3vpn default;
  * - VIEW: /frr-bgp:bgp/view[name='NAME'].
- * -1 where no node can hold it: a tenant whose VRF no l3vpn has, while an
- * l3vpn of that name has another VRF, a kind of none of the three, or
- * an xpath longer than size. 0 else.
+ * A key is written in the quote it does not hold. -1 where no node can hold
+ * it: a tenant whose VRF no l3vpn has, while an l3vpn of that name has
+ * another VRF, a name that holds both quotes or that the type of its key
+ * refuses (a VRF name an l3vpn name cannot be), a kind of none of the
+ * three, or an xpath longer than size. 0 else.
  */
 extern int bgp_model_instance_xpath(unsigned int kind, const char *name,
 				    const struct lyd_node *root, char *xpath, size_t size);

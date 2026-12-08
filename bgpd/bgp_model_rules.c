@@ -2639,10 +2639,43 @@ unsigned int bgp_model_instance_kind(const struct lyd_node *inst)
 	return is_l3vpn_default(l3vpn) ? BGP_MODEL_AF_IN_BASE : BGP_MODEL_AF_IN_TENANT;
 }
 
+/*
+ * The quote a key predicate holds value in: the one value has not. 0 where
+ * it has both, an XPath literal cannot hold that.
+ */
+static char key_quote(const char *value)
+{
+	if (!strchr(value, '\''))
+		return '\'';
+	if (!strchr(value, '"'))
+		return '"';
+	return 0;
+}
+
+/*
+ * Whether the node at xpath can be made: its keys parse and their types
+ * take their values.
+ */
+static bool instance_xpath_valid(const char *xpath)
+{
+	struct lyd_node *tree = NULL;
+	uint32_t llopts = 0;
+	LY_ERR err;
+
+	/* a scratch tree, freed here: no configuration */
+	ly_temp_log_options(&llopts);
+	err = lyd_new_path(NULL, ly_native_ctx, xpath, NULL, 0, &tree); /* dflt-ok */
+	ly_temp_log_options(NULL);
+	lyd_free_all(tree);
+	return err == LY_SUCCESS;
+}
+
 int bgp_model_instance_xpath(unsigned int kind, const char *name, const struct lyd_node *root,
 			     char *xpath, size_t size)
 {
 	const struct lyd_node *l3vpn, *named = NULL;
+	const char *key;
+	char quote;
 	int len;
 
 	switch (kind) {
@@ -2650,7 +2683,11 @@ int bgp_model_instance_xpath(unsigned int kind, const char *name, const struct l
 		len = snprintfrr(xpath, size, "%s", BGP_MODEL_BASE);
 		break;
 	case BGP_MODEL_AF_IN_VIEW:
-		len = snprintfrr(xpath, size, "%s/view[name='%s']", BGP_MODEL_TOP, name);
+		quote = key_quote(name);
+		if (!quote)
+			return -1;
+		len = snprintfrr(xpath, size, "%s/view[name=%c%s%c]", BGP_MODEL_TOP, quote, name,
+				 quote);
 		break;
 	case BGP_MODEL_AF_IN_TENANT:
 		/* the first l3vpn of the VRF, with or without BGP */
@@ -2664,13 +2701,20 @@ int bgp_model_instance_xpath(unsigned int kind, const char *name, const struct l
 		/* the name of an l3vpn of another VRF is taken */
 		if (!l3vpn && named)
 			return -1;
-		len = snprintfrr(xpath, size, "%s/l3vpn[name='%s']/frr-bgp:bgp", BGP_MODEL_SERVICES,
-				 l3vpn ? yang_dnode_get_string(l3vpn, "name") : name);
+		key = l3vpn ? yang_dnode_get_string(l3vpn, "name") : name;
+		quote = key_quote(key);
+		if (!quote)
+			return -1;
+		len = snprintfrr(xpath, size, "%s/l3vpn[name=%c%s%c]/frr-bgp:bgp",
+				 BGP_MODEL_SERVICES, quote, key, quote);
 		break;
 	default:
 		return -1;
 	}
-	return len >= 0 && (size_t)len < size ? 0 : -1;
+	if (len < 0 || (size_t)len >= size)
+		return -1;
+	/* a name the key's type refuses, as an unmapped VRF's that no l3vpn can have */
+	return instance_xpath_valid(xpath) ? 0 : -1;
 }
 
 const struct lyd_node *bgp_model_top(const struct lyd_node *root)
