@@ -36,6 +36,10 @@
  *   itself waiting, and one more read follows.
  * - The requests answered "not ready" while EVPN is off are parked and
  *   wait for the next read that begins.
+ * - A SYNC (bgpd asks for an echo once the answers to what it sent are
+ *   out, then sweeps what the read did not bring) is a request of its
+ *   session too: its echo carries the id of the session's last SYNC and
+ *   goes to that session only (zevpn_book_take_sync()).
  */
 
 #ifndef _ZEBRA_EVPN_FULL_H
@@ -88,6 +92,14 @@ struct zevpn_full_done {
 	const void *client;
 };
 
+/* A SYNC to echo once the advertisement engine is idle. */
+struct zevpn_full_sync {
+	/* the id of the session's last SYNC, echoed */
+	uint32_t id;
+	/* the session that asked: the only one the echo goes to */
+	const void *client;
+};
+
 struct zevpn_full_book {
 	/* the requests that wait for a read (darr) */
 	struct zevpn_full_waiter *waiters;
@@ -97,6 +109,8 @@ struct zevpn_full_book {
 	struct zevpn_full_req *held;
 	/* the DONEs not sent yet (darr) */
 	struct zevpn_full_done *dones;
+	/* the SYNCs not echoed yet, one per session (darr) */
+	struct zevpn_full_sync *syncs;
 	/* the session the running read sent its adds to; NULL: none, or gone since */
 	const void *client;
 	/* a read runs: it sent its adds and waits for its kernel reads */
@@ -155,6 +169,16 @@ extern void zevpn_book_done(struct zevpn_full_book *book, const struct zevpn_ful
 extern struct zevpn_full_done *zevpn_book_take_dones(struct zevpn_full_book *book,
 						     const void *live);
 
+/* A SYNC id of client: echoed once the advertisement engine is idle. */
+extern void zevpn_book_sync(struct zevpn_full_book *book, const void *client, uint32_t id);
+
+/*
+ * The echo to send now to live: true, *id the id of live's last SYNC.
+ * The SYNCs of another session are dropped: it is gone or never gets
+ * zebra's messages.
+ */
+extern bool zevpn_book_take_sync(struct zevpn_full_book *book, const void *live, uint32_t *id);
+
 /* A read for client starts: its adds are sent from now, it has a new number. */
 extern void zevpn_book_begin(struct zevpn_full_book *book, const void *client);
 
@@ -191,8 +215,8 @@ extern bool zevpn_book_end(struct zevpn_full_book *book);
 
 /*
  * EVPN went off: the read stops, its waiting requests are parked and their
- * DONEs "not ready" queued. The kernel reads of the stopped read end
- * unseen.
+ * DONEs "not ready" queued, the SYNCs are not echoed. The kernel reads of
+ * the stopped read end unseen.
  */
 extern void zevpn_book_abort(struct zevpn_full_book *book);
 

@@ -123,6 +123,36 @@ struct zevpn_full_done *zevpn_book_take_dones(struct zevpn_full_book *book, cons
 	return taken;
 }
 
+void zevpn_book_sync(struct zevpn_full_book *book, const void *client, uint32_t id)
+{
+	struct zevpn_full_sync *sync;
+
+	/* the echo follows every SYNC of the session: one is enough */
+	darr_foreach_p (book->syncs, sync)
+		if (sync->client == client) {
+			sync->id = id;
+			return;
+		}
+	*darr_append(book->syncs) = (struct zevpn_full_sync){
+		.id = id,
+		.client = client,
+	};
+}
+
+bool zevpn_book_take_sync(struct zevpn_full_book *book, const void *live, uint32_t *id)
+{
+	const struct zevpn_full_sync *sync;
+	bool found = false;
+
+	darr_foreach_p (book->syncs, sync)
+		if (live && sync->client == live) {
+			*id = sync->id;
+			found = true;
+		}
+	darr_reset(book->syncs);
+	return found;
+}
+
 void zevpn_book_begin(struct zevpn_full_book *book, const void *client)
 {
 	book->running = true;
@@ -197,6 +227,7 @@ void zevpn_book_abort(struct zevpn_full_book *book)
 	darr_foreach_p (waiters, w)
 		zevpn_book_park(book, w->id, w->client);
 	darr_free(waiters);
+	darr_reset(book->syncs);
 	book->running = false;
 	book->client = NULL;
 	book->inflight = 0;
@@ -223,6 +254,7 @@ void zevpn_book_client_gone(struct zevpn_full_book *book, const void *client)
 	BOOK_DROP(book->parked, client);
 	BOOK_DROP(book->held, client);
 	BOOK_DROP(book->dones, client);
+	BOOK_DROP(book->syncs, client);
 	if (book->client == client)
 		book->client = NULL;
 }
@@ -233,6 +265,7 @@ void zevpn_book_fini(struct zevpn_full_book *book)
 	darr_free(book->parked);
 	darr_free(book->held);
 	darr_free(book->dones);
+	darr_free(book->syncs);
 	book->running = false;
 	book->client = NULL;
 	book->inflight = 0;

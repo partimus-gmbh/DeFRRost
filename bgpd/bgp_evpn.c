@@ -9870,6 +9870,8 @@ void bgp_evpn_zebra_connected(struct bgp *bgp)
 {
 	SET_FLAG(bgp->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
 	if (bgp->evpn_info) {
+		/* the SYNC of an earlier session is echoed to nobody */
+		bgp->evpn_info->zebra_sync_id = 0;
 		darr_free(bgp->evpn_info->zebra_stale);
 		for (uint i = 0; i < darr_len(bgp->evpn_info->zebra_prefixes); i++)
 			*darr_append(bgp->evpn_info->zebra_stale) =
@@ -9936,31 +9938,47 @@ static void bgp_evpn_vni_collect(struct hash_bucket *bucket, void *arg)
  * zebra replayed all of its EVPN state (ZEBRA_EVPN_REPLAY_DONE). Its
  * replies to the policies bgpd sent on its VNI adds (advertise-subnet) may
  * still be on their way: ask for an echo, which follows them, and sweep
- * once it is there.
+ * once it is there. The echo carries a new id: only it sweeps.
  */
 void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete)
 {
-	if (bgp->evpn_info)
-		bgp->evpn_info->zebra_reads_complete = complete;
+	static uint32_t sync_id;
+
+	if (!bgp->evpn_info)
+		return;
+	bgp->evpn_info->zebra_reads_complete = complete;
 	if (!complete)
 		zlog_warn(
 			"EVPN: zebra could not read all of the kernel's MACs and neighbors, keeping the local ones it did not replay");
-	bgp_zebra_evpn_replay_sync(bgp);
+	if (++sync_id == 0)
+		sync_id = 1;
+	bgp->evpn_info->zebra_sync_id = sync_id;
+	bgp_zebra_evpn_replay_sync(bgp, sync_id);
 }
 
 /*
- * zebra echoed the replay (ZEBRA_EVPN_REPLAY_SYNC): what it left out went
- * away while it was down. Drop the L2VNIs and L3VNIs it did not announce,
- * the local MACs and neighbors of the others it did not send if it read
- * them completely, the type-5 prefixes it did not advertise, and the local
- * ESs and ES-EVIs.
+ * zebra echoed the replay (ZEBRA_EVPN_REPLAY_SYNC with id): what it left
+ * out went away while it was down. Only the echo of the SYNC sent last
+ * counts: another one answers a SYNC of an earlier zebra session, or none.
+ * Drop the L2VNIs and L3VNIs it did not announce, the local MACs and
+ * neighbors of the others it did not send if it read them completely, the
+ * type-5 prefixes it did not advertise, and the local ESs and ES-EVIs.
  */
-void bgp_evpn_zebra_replay_synced(struct bgp *bgp)
+void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 {
 	struct bgpevpn **vpns = NULL, **vpnp;
 	struct listnode *node, *next;
 	struct bgp *bgp_vrf;
-	bool complete = bgp->evpn_info && bgp->evpn_info->zebra_reads_complete;
+	bool complete;
+
+	if (!bgp->evpn_info || !id || id != bgp->evpn_info->zebra_sync_id) {
+		if (bgp_debug_zebra(NULL))
+			zlog_debug("EVPN_REPLAY_SYNC id %u is no echo of the SYNC sent, ignored",
+				   id);
+		return;
+	}
+	bgp->evpn_info->zebra_sync_id = 0;
+	complete = bgp->evpn_info->zebra_reads_complete;
 
 	if (bgp->vnihash)
 		hash_iterate(bgp->vnihash, bgp_evpn_vni_collect, &vpns);

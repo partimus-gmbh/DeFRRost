@@ -508,6 +508,11 @@ struct bgp_evpn_info {
 	struct prefix *zebra_stale;
 	/* zebra's replay read the kernel's tables completely */
 	bool zebra_reads_complete;
+	/*
+	 * The id of the EVPN_REPLAY_SYNC sent after zebra's replay and not
+	 * echoed yet, 0: none. Only its echo lets bgpd sweep.
+	 */
+	uint32_t zebra_sync_id;
 
 	/* Detection time(M) */
 	int dad_time;
