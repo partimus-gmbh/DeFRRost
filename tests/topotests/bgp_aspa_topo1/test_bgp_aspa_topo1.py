@@ -37,7 +37,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import datastore, edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -395,16 +395,35 @@ def test_show_bgp_aspa_filter():
 
 
 def test_aspa_match_survives_config_write():
-    """'match aspa' must render back into running-config, or the condition is
-    silently lost on save/restore."""
+    """'match aspa' must be kept in mgmtd's running configuration, or the
+    condition is silently lost on save/restore."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    output = tgen.gears["r2"].vtysh_cmd("show running-config")
-    assert (
-        "match aspa downstream valid" in output
-    ), "'match aspa' missing from running-config:\n{}".format(output)
+    data = datastore(tgen.gears["r2"], "running", "/frr-route-map:lib")
+    assert "frr-route-map:lib" in data, data
+    maps = data["frr-route-map:lib"].get("route-map", [])
+    entries = [
+        entry
+        for rmap in maps
+        if rmap["name"] == "ASPA-IN"
+        for entry in rmap.get("entry", [])
+        if entry["sequence"] == 10
+    ]
+    assert len(entries) == 1, "ASPA-IN 10 missing from running: {}".format(data)
+    conditions = [
+        match.get("rmap-match-condition", {})
+        for match in entries[0].get("match-condition", [])
+        if match["condition"] == "frr-bgp-route-map:aspa"
+    ]
+    want = {
+        "frr-bgp-route-map:aspa-direction": "downstream",
+        "frr-bgp-route-map:aspa-state": "valid",
+    }
+    assert conditions == [want], "'match aspa' of ASPA-IN 10 is {}, expected {}".format(
+        conditions, [want]
+    )
 
 
 if __name__ == "__main__":
