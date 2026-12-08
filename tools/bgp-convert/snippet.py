@@ -190,10 +190,17 @@ class _Recorder(classic.Reader):
 def render(events, headers):
     """The classic text of a sequence of events."""
     out, inst, family = [], None, None
+
+    def leave():
+        # an exit inside a family only leaves the family
+        if family is not None:
+            out.append(" exit-address-family")
+        out.append("exit")
+
     for ev in events:
         if ev.kind == "global":
             if inst is not None:
-                out.append("exit")
+                leave()
                 inst, family = None, None
             if ev.iface:
                 out += ["interface " + ev.iface, " " + ev.text, "exit"]
@@ -202,7 +209,7 @@ def render(events, headers):
             continue
         if ev.inst != inst:
             if inst is not None:
-                out.append("exit")
+                leave()
             out.append(headers[ev.inst])
             inst, family = ev.inst, None
         if ev.kind == "enter":
@@ -215,7 +222,7 @@ def render(events, headers):
             family = ev.family
         out.append("  " + ev.text if family else " " + ev.text)
     if inst is not None:
-        out.append("exit")
+        leave()
     return "\n".join(out) + "\n"
 
 
