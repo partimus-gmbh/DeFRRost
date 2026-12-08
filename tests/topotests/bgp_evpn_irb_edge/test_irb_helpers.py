@@ -8,7 +8,8 @@ The helpers of lib/mgmt_edit.py tell a test whether configuration took:
 they must fail when it did not. No topology, the node is a stand-in.
 
 - config(), edit_ok() and edits_ok() fail on a command vtysh rejects and on a vtysh
-  that exits with an error (it reached no daemon). Of the '% ...' lines
+  that exits with an error (it reached no daemon). edit_ok() and edits_ok()
+  send one exclusive session with every edit in order and its commit. Of the '% ...' lines
   only mgmtd's two notes pass, no other warning.
 - The helpers offer no edit whose result the caller may drop.
 - edit_refused() fails when the refused edit changed the running or the
@@ -26,6 +27,8 @@ import json
 import os
 import re
 import sys
+
+import shlex
 
 import pytest
 
@@ -81,12 +84,14 @@ class Node:
         self.net = Net(self)
         self.status, self.text = status, text
         self.applies = applies
+        self.sent = []
         self.store = {
             "running": {"frr-services:services": {"good": True}},
             "candidate": {"frr-services:services": {"good": True}},
         }
 
     def run_vtysh(self, cmd):
+        self.sent.append(cmd)
         if self.status or self.text:
             return self.status, self.text, ""
         if '"bad"' in cmd:
@@ -274,6 +279,46 @@ def test_edits_ok_fails_on_failed_vtysh():
 def test_edits_ok_fails_on_a_refused_commit():
     with pytest.raises(AssertionError):
         edits_ok(Node(), EDITS + [("merge", ROOT, {"bad": True})])
+
+
+def sessions_sent(node):
+    "The lines of each vtysh node ran (vtysh -c LINE ...), in order."
+    sessions = []
+    for cmd in node.sent:
+        words = shlex.split(cmd)
+        assert words[0] == "vtysh", cmd
+        assert words[1::2] == ["-c"] * (len(words) // 2), cmd
+        sessions.append(words[2::2])
+    return sessions
+
+
+def test_edit_ok_sends_the_edit_and_its_commit():
+    node = Node()
+    edit_ok(node, "merge", ROOT, {"good": True})
+    assert sessions_sent(node) == [
+        [
+            "/!md-cli",
+            "edit-config exclusive",
+            'edit merge %s {"good":true}' % ROOT,
+            "commit",
+            "quit-config",
+        ]
+    ]
+
+
+def test_edits_ok_sends_the_edits_in_order_and_one_commit():
+    node = Node()
+    edits_ok(node, EDITS)
+    assert sessions_sent(node) == [
+        [
+            "/!md-cli",
+            "edit-config exclusive",
+            'edit merge %s {"good":true}' % ROOT,
+            "edit remove %s/other" % ROOT,
+            "commit",
+            "quit-config",
+        ]
+    ]
 
 
 def test_edits_ok_passes_with_the_notes():
