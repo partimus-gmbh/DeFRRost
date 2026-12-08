@@ -14,8 +14,10 @@ command shows and over the whole range of a table's version.
 r1 originates the VPN network 10.1.1.0/24 under the RD 65000:1 and, with
 r2 activated in L2VPN EVPN, EVPN IP prefix routes (RT-5) of its own.
 
-- `show bgp ipv4 vpn version N` takes an N above 2^32 - 1 and shows no
-  route for it.
+- `show bgp ipv4 vpn version N` takes a threshold N above 2^32 - 1, up
+  to the largest the command takes, and shows no route for it, while N 1
+  shows r1's route. (The table's own version stays small: no version
+  above 32 bits is emitted.)
 - r1 originates the RT-5 A, then the RT-5 B: `show bgp all version N json`
   with N the version of B shows B and not A in its EVPN part, with N 1
   both.
@@ -231,16 +233,24 @@ def test_converge():
     expect(functools.partial(check_state, r2, R1, True), "no session")
 
 
-def test_version_above_32_bits():
+def test_version_threshold_above_32_bits():
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    cmd = "show bgp ipv4 vpn version 4294967296 json"
-    out = show_json(r1, cmd)
-    assert out is not None, "r1 did not answer `{}`".format(cmd)
-    got = vpn_pairs(out.get("routes"))
-    assert got == [], "`{}` shows {}".format(cmd, got)
+    for number, want in (
+        (1, [(RD, BACK)]),
+        (2**32, []),
+        (2**63 - 1, []),
+    ):
+        cmd = "show bgp ipv4 vpn version {} json".format(number)
+        out = strict_show(r1, cmd)
+        got = vpn_pairs(out.get("routes"))
+        assert got == want, "`{}` shows {}, not {}".format(cmd, got, want)
+        version = out.get("tableVersion")
+        assert (
+            isinstance(version, int) and version >= 0
+        ), "`{}` shows the table version {!r}".format(cmd, version)
 
 
 def test_evpn_version_filter():
