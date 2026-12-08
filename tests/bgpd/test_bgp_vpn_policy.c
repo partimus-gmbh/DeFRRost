@@ -458,6 +458,90 @@ static void label_predicate_case(void)
 	configure(INST_RED, AF4, "no rd vpn export");
 }
 
+/*
+ * The SNMP statistics of a VRF (bgp_mplsvpn_snmp.c) follow the import and
+ * export of VPN routes: whoever applies the policy, the hooks are called by
+ * the transition itself. The handlers here count the calls and note
+ * whether RED leaks to or from the VPN at the time of the call.
+ */
+static int stats_inits, stats_changes;
+static bool stats_mplsvpn;
+
+static int stats_init_seen(struct bgp *bgp)
+{
+	if (bgp == red) {
+		stats_inits++;
+		stats_mplsvpn = is_bgp_vrf_mplsvpn(bgp);
+	}
+	return 0;
+}
+
+static int stats_change_seen(struct bgp *bgp)
+{
+	if (bgp == red)
+		stats_changes++;
+	return 0;
+}
+
+/* The policy of RED in IPv4 applied as a model bgpd applies it. */
+static void stats_apply(const char *call, bool export_vpn, bool import_vpn, bool per_nexthop)
+{
+	struct bgp_vpn_policy_want want;
+
+	probe_call(call);
+	stats_inits = stats_changes = 0;
+	stats_mplsvpn = false;
+	bgp_vpn_policy_get(red, AFI_IP, &want);
+	want.export_vpn = export_vpn;
+	want.import_vpn = import_vpn;
+	want.label_per_nexthop = per_nexthop;
+	bgp_vpn_policy_apply(red, AFI_IP, &want, false, NULL);
+}
+
+static void snmp_stats_case(void)
+{
+	hook_register(bgp_snmp_init_stats, stats_init_seen);
+	hook_register(bgp_snmp_update_last_changed, stats_change_seen);
+	configure(INST_RED, AF4, "rd vpn export 65001:7");
+
+	stats_apply("bgp_vpn_policy_apply(), export on", true, false, false);
+	probe_due("after it", "the calls of bgp_snmp_init_stats", stats_inits, 1);
+	probe_due("after it", "RED leaking at that call", stats_mplsvpn, true);
+	probe_end_case("the SNMP statistics", "export switched on");
+
+	stats_apply("bgp_vpn_policy_apply(), the same again", true, false, false);
+	probe_due("after it", "the calls of bgp_snmp_init_stats", stats_inits, 0);
+	probe_due("after it", "the calls of bgp_snmp_update_last_changed", stats_changes, 0);
+	probe_end_case("the SNMP statistics", "the same policy again");
+
+	stats_apply("bgp_vpn_policy_apply(), import on", true, true, false);
+	probe_due("after it", "the calls of bgp_snmp_init_stats", stats_inits, 1);
+	probe_due("after it", "RED leaking at that call", stats_mplsvpn, true);
+	probe_end_case("the SNMP statistics", "import switched on as well");
+
+	stats_apply("bgp_vpn_policy_apply(), label mode", true, true, true);
+	probe_due("after it", "the calls of bgp_snmp_init_stats", stats_inits, 0);
+	probe_due("after it", "the calls of bgp_snmp_update_last_changed", stats_changes, 1);
+	probe_end_case("the SNMP statistics", "the label mode changed");
+
+	stats_apply("bgp_vpn_policy_apply(), both off", false, false, false);
+	probe_due("after it", "the calls of bgp_snmp_init_stats", stats_inits, 1);
+	probe_due("after it", "RED leaking at that call", stats_mplsvpn, false);
+	probe_end_case("the SNMP statistics", "import and export switched off");
+
+	probe_call("import vpn");
+	stats_inits = 0;
+	answer_due(command(INST_RED, red, "import vpn"), CMD_SUCCESS, "");
+	probe_due("after it", "the calls of bgp_snmp_init_stats", stats_inits, 1);
+	probe_due("after it", "RED leaking at that call", stats_mplsvpn, true);
+	probe_end_case("the SNMP statistics", "the classic command import vpn");
+
+	configure(INST_RED, AF4, "no import vpn");
+	configure(INST_RED, AF4, "no rd vpn export 65001:7");
+	hook_unregister(bgp_snmp_init_stats, stats_init_seen);
+	hook_unregister(bgp_snmp_update_last_changed, stats_change_seen);
+}
+
 /* The source of an import from a VRF does not leak to or from the VPN. */
 
 static void import_source_case(void)
@@ -732,6 +816,7 @@ int main(void)
 	same_again_case();
 	short_removal_case();
 	label_predicate_case();
+	snmp_stats_case();
 	import_source_case();
 	import_rts_case();
 	hold_case();
