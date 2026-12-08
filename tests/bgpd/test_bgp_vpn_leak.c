@@ -32,6 +32,7 @@
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -61,7 +62,7 @@
 #define ROUTER_ID_B "192.0.2.9/32"
 
 static struct bgp *def, *red, *blue, *green, *orange;
-static struct peer *peer2;
+static struct peer *peer2, *peer3;
 
 /* The stand-ins. */
 
@@ -903,14 +904,24 @@ static void last_extcommunity_case(void)
 }
 
 /*
- * A VPN path sent again with another transport (MPLS, then SRv6) gets a
- * second import in a VRF: leak_update() does not let the one replace the
- * other. The withdrawal of the path takes back both. RED imports 65001:1,
- * its VRF known while the routes come and go.
+ * The imports of VPN paths of two transports (MPLS, SRv6). Two paths
+ * advertised independently (two peers) have an import each in a VRF, and
+ * the withdrawal of one takes back its own import only. One path that the
+ * peer replaces by one of the other transport (the same RD, prefix and
+ * path id) keeps the import of the old transport beside the new one until
+ * the path is withdrawn: leak_update() does not let the one replace the
+ * other. RED imports 65001:1, its VRF known while the routes come and go.
  */
 
-/* peer2 sends own_p with the route-target 65001:1, with an SRv6 service where srv6. */
-static void receive_transport(bool srv6, uint32_t value)
+#define ANY_TRANSPORT -1
+
+/*
+ * from sends own_p under own_rd with the path id given and the route-target
+ * 65001:1: an SRv6 service where srv6, the label value, the MED med where
+ * not 0, the AS path aspath where not NULL.
+ */
+static void receive_vpn(struct peer *from, uint32_t id, bool srv6, uint32_t value, uint32_t med,
+			const char *aspath)
 {
 	struct bgp_attr_srv6_service *service;
 	struct attr attr;
@@ -928,46 +939,147 @@ static void receive_transport(bool srv6, uint32_t value)
 		service->endpoint_behavior = SRV6_ENDPOINT_BEHAVIOR_END_DT4;
 		bgp_attr_set_srv6_l3service(&attr, bgp_attr_srv6_l3service_intern(service));
 	}
+	if (med) {
+		attr.med = med;
+		bgp_attr_set(&attr, BGP_ATTR_MULTI_EXIT_DISC);
+	}
+	if (aspath) {
+		aspath_unintern(&attr.aspath);
+		attr.aspath = aspath_intern(aspath_str2aspath(aspath, ASNOTATION_PLAIN));
+	}
 	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
 	attr.attr_intern_reuse.parsed_attr = &attr;
 	encode_label(value, &label);
 	bgp_set_valid_label(&label);
-	bgp_update(peer2, &own_p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
+	bgp_update(from, &own_p, id, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, &own_rd, &label, 1, 0, NULL, NULL);
 	bgp_attr_unintern_sub(&attr);
 }
 
-/* The imports in RED's table of own_p that are not removed. */
-static int red_imports(void)
+static void withdraw_vpn(struct peer *from, uint32_t id)
 {
-	struct bgp_dest *dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &own_p);
+	mpls_label_t label;
+
+	encode_label(100, &label);
+	bgp_set_valid_label(&label);
+	bgp_withdraw(from, &own_p, id, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		     &own_rd, &label, 1);
+}
+
+/* The live path of own_p under own_rd that from sent with the path id given, NULL if none. */
+static struct bgp_path_info *vpn_path(struct peer *from, uint32_t id)
+{
+	struct bgp_dest *dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN],
+						     SAFI_MPLS_VPN, &own_p, &own_rd);
+	struct bgp_path_info *pi, *found = NULL;
+
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == from && pi->addpath_rx_id == id &&
+		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			found = pi;
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+/*
+ * The live imports in the table of bgp of own_p: of the parent path parent
+ * (NULL: of any), the valid ones only where valid, of the transport asked
+ * for (1 SRv6, 0 not SRv6, ANY_TRANSPORT either).
+ */
+static int imports_of(struct bgp *bgp, const struct bgp_path_info *parent, bool valid,
+		      int transport)
+{
+	struct bgp_dest *dest = bgp_node_lookup(bgp->rib[AFI_IP][SAFI_UNICAST], &own_p);
 	struct bgp_path_info *pi;
 	int n = 0;
 
 	if (!dest)
 		return 0;
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->sub_type == BGP_ROUTE_IMPORTED && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
-			n++;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		if (pi->sub_type != BGP_ROUTE_IMPORTED || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			continue;
+		if (parent &&
+		    (!pi->extra || !pi->extra->vrfleak || pi->extra->vrfleak->parent != parent))
+			continue;
+		if (valid && !CHECK_FLAG(pi->flags, BGP_PATH_VALID))
+			continue;
+		if (transport != ANY_TRANSPORT &&
+		    !!bgp_attr_get_srv6_l3service(pi->attr) != transport)
+			continue;
+		n++;
+	}
 	bgp_dest_unlock_node(dest);
 	return n;
 }
 
+/* The live import of parent in the table of bgp, NULL if none. */
+static struct bgp_path_info *import_of(struct bgp *bgp, const struct bgp_path_info *parent)
+{
+	struct bgp_dest *dest = bgp_node_lookup(bgp->rib[AFI_IP][SAFI_UNICAST], &own_p);
+	struct bgp_path_info *pi, *found = NULL;
+
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->sub_type == BGP_ROUTE_IMPORTED &&
+		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->extra && pi->extra->vrfleak &&
+		    pi->extra->vrfleak->parent == parent)
+			found = pi;
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
 static void two_transports_case(void)
 {
+	struct bgp_path_info *mpls, *srv6, *pi, *old;
+
 	assert(str2prefix_rd("65001:1", &own_rd));
 	assert(str2prefix("10.10.9.0/24", &own_p));
 	configure(INST_RED, AF4, "rt vpn import 65001:1");
 	configure(INST_RED, AF4, "import vpn");
 	red->vrf_id = FAKE_VRF_ID;
 
-	probe_call("a VPN route with an MPLS label, again with an SRv6 service, then withdrawn");
-	receive_transport(false, 100);
-	receive_transport(true, 200);
-	probe_due("before the withdrawal", "the imports in RED", red_imports(), 2);
-	withdraw();
-	probe_due("after it", "the imports in RED", red_imports(), 0);
-	probe_end_case("a VPN route of two transports", "withdrawn, every import taken back");
+	probe_call("an MPLS path from 192.0.2.2, an SRv6 path from 192.0.2.3, the first withdrawn");
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	receive_vpn(peer3, 0, true, 200, 0, NULL);
+	mpls = vpn_path(peer2, 0);
+	srv6 = vpn_path(peer3, 0);
+	probe_due("before the withdrawal", "the two paths", mpls && srv6 && mpls != srv6, true);
+	probe_due("before the withdrawal", "the imports in RED",
+		  imports_of(red, NULL, false, ANY_TRANSPORT), 2);
+	probe_due("before the withdrawal", "the valid MPLS import of the MPLS path",
+		  imports_of(red, mpls, true, false), 1);
+	probe_due("before the withdrawal", "the valid SRv6 import of the SRv6 path",
+		  imports_of(red, srv6, true, true), 1);
+	withdraw_vpn(peer2, 0);
+	probe_due("after it", "the imports in RED", imports_of(red, NULL, false, ANY_TRANSPORT), 1);
+	probe_due("after it", "the valid SRv6 import of the SRv6 path",
+		  imports_of(red, srv6, true, true), 1);
+	withdraw_vpn(peer3, 0);
+	probe_due("after the second withdrawal", "the imports in RED",
+		  imports_of(red, NULL, false, ANY_TRANSPORT), 0);
+	probe_end_case("two VPN paths of two transports",
+		       "one withdrawn, the other keeps its import");
+
+	assert(str2prefix("10.10.13.0/24", &own_p));
+	probe_call("an MPLS path from 192.0.2.2, replaced by an SRv6 path, then withdrawn");
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	old = vpn_path(peer2, 0);
+	receive_vpn(peer2, 0, true, 200, 0, NULL);
+	pi = vpn_path(peer2, 0);
+	probe_due("after the replacement", "the one path replaced in place", pi && pi == old, true);
+	probe_due("after the replacement", "the imports of the path",
+		  imports_of(red, pi, false, ANY_TRANSPORT), 2);
+	probe_due("after the replacement", "its valid SRv6 import",
+		  imports_of(red, pi, true, true), 1);
+	probe_due("after the replacement", "its MPLS import", imports_of(red, pi, false, false), 1);
+	withdraw_vpn(peer2, 0);
+	probe_due("after the withdrawal", "the imports in RED",
+		  imports_of(red, NULL, false, ANY_TRANSPORT), 0);
+	probe_end_case("a VPN path replaced by another transport",
+		       "the old transport's import kept until the withdrawal");
 
 	red->vrf_id = VRF_UNKNOWN;
 	configure(INST_RED, AF4, "no import vpn");
@@ -977,26 +1089,13 @@ static void two_transports_case(void)
 /*
  * The VRF of an RD's owner comes after an accept-own route of that RD,
  * which the default instance imports: the walk that the VRF's coming
- * starts imports it into the default instance, as into a VRF instance.
- * RED owns the RD, BLUE exports the route-target (admission).
+ * starts imports it into the default instance, as into a VRF instance,
+ * with RED as the source of the import. RED owns the RD, BLUE exports the
+ * route-target (admission).
  */
-static int def_imports(void)
-{
-	struct bgp_dest *dest = bgp_node_lookup(def->rib[AFI_IP][SAFI_UNICAST], &own_p);
-	struct bgp_path_info *pi;
-	int n = 0;
-
-	if (!dest)
-		return 0;
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->sub_type == BGP_ROUTE_IMPORTED && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
-			n++;
-	bgp_dest_unlock_node(dest);
-	return n;
-}
-
 static void late_owner_vrf_case(void)
 {
+	struct bgp_path_info *pi, *child;
 	int count;
 
 	assert(str2prefix_rd("65001:1", &own_rd));
@@ -1010,10 +1109,18 @@ static void late_owner_vrf_case(void)
 	receive(true);
 	stored(&count);
 	probe_due("before the VRF", "the paths of peer2", count, 1);
-	probe_due("before the VRF", "the imports in the default instance", def_imports(), 0);
+	probe_due("before the VRF", "the imports in the default instance",
+		  imports_of(def, NULL, false, ANY_TRANSPORT), 0);
 	red->vrf_id = FAKE_VRF_ID;
 	vpn_leak_postchange_all();
-	probe_due("after it", "the imports in the default instance", def_imports(), 1);
+	pi = stored(&count);
+	child = pi ? import_of(def, pi) : NULL;
+	probe_due("after it", "the imports in the default instance",
+		  imports_of(def, NULL, false, ANY_TRANSPORT), 1);
+	probe_due("after it", "the valid import of peer2's path",
+		  pi ? imports_of(def, pi, true, ANY_TRANSPORT) : 0, 1);
+	probe_due("after it", "RED the source of the import",
+		  child && child->extra->vrfleak->bgp_orig == red, true);
 	probe_end_case("the VRF of an RD's owner", "late, the default instance imports");
 
 	withdraw();
@@ -1271,6 +1378,8 @@ int main(void)
 	zebra_router_id(ROUTER_ID_A);
 	assert(def->router_id.s_addr == htonl(0xc0000201));
 	peer2 = lookup(def, "192.0.2.2");
+	peer3 = lookup(def, "192.0.2.3");
+	assert(peer3);
 	assert(peer2 && CHECK_FLAG(peer2->af_flags[AFI_IP][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN));
 	assert(CHECK_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL));
 
