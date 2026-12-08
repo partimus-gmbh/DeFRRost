@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+A topotest suite before and after: its configuration files with BGP and
+the lines of its test programs that start bgpd.
+
+An integrated file (frr.conf and its variants) gets its section at its
+end. A per-daemon bgpd.conf gives its BGP lines to the section at the end
+of the zebra.conf beside it, the file the test library hands to mgmtd as
+its own (tests/topotests/lib/topotest.py, loadConf()). bgpd is started with
+--model where the test program starts it.
+"""
+
+import os
+import re
+
+import conffile
+
+START_REASON = "the start of bgpd in the test program is not recognized"
+
+
+class SuiteResult:
+    def __init__(self, name):
+        self.name = name
+        self.outputs = {}
+        self.files = []
+        self.refusals = []
+        self.notes = []
+        self.runtime_lines = 0
+
+    @property
+    def has_bgp(self):
+        return bool(self.files)
+
+    @property
+    def ok(self):
+        return self.has_bgp and not self.refusals
+
+    def refuse(self, path, lineno, text, reason, follows=False):
+        self.refusals.append((path, lineno, text, reason, follows))
+
+
+def conf_files(suite_dir):
+    for root, dirs, files in os.walk(suite_dir):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for name in sorted(files):
+            if name.endswith(".conf"):
+                yield os.path.join(root, name)
+
+
+def test_programs(suite_dir):
+    return sorted(
+        os.path.join(suite_dir, n)
+        for n in os.listdir(suite_dir)
+        if n.startswith("test_") and n.endswith(".py")
+    )
+
+
+def convert_suite(suite_dir):
+    """Convert one suite: a SuiteResult with the new text of each changed
+    file (paths relative to suite_dir)."""
+    sres = SuiteResult(os.path.basename(os.path.normpath(suite_dir)))
+    per_daemon = []
+    for path in conf_files(suite_dir):
+        rel = os.path.relpath(path, suite_dir)
+        with open(path, errors="replace") as f:
+            text = f.read()
+        fres = conffile.FileResult(rel, text)
+        if not fres.has_bgp and fres.ok:
+            continue
+        if fres.result is None and "router bgp" not in text:
+            continue
+        sres.files.append(rel)
+        for lineno, line, reason, follows in fres.refusals:
+            sres.refuse(rel, lineno, line, reason, follows)
+        if not fres.ok:
+            continue
+        name = os.path.basename(rel)
+        if name == "bgpd.conf":
+            per_daemon.append((rel, fres))
+        elif (
+            name.startswith("bgpd")
+            or re.fullmatch(r"[a-z0-9]+d\.conf", name)
+            or name == "zebra.conf"
+        ):
+            sres.refuse(
+                rel,
+                0,
+                "",
+                "BGP in a per-daemon file whose pairing with mgmtd's file is not known",
+            )
+        else:
+            sres.outputs[rel] = conffile.with_section(fres.kept_text, fres.doc)
+    for rel, fres in per_daemon:
+        zrel = os.path.join(os.path.dirname(rel), "zebra.conf")
+        zpath = os.path.join(suite_dir, zrel)
+        if not os.path.exists(zpath):
+            sres.refuse(
+                rel,
+                0,
+                "",
+                "per-daemon bgpd.conf without a zebra.conf beside it for the section",
+            )
+            continue
+        with open(zpath, errors="replace") as f:
+            ztext = f.read()
+        if any(conffile.classic_divider(line) for line in ztext.splitlines()):
+            sres.refuse(zrel, 0, "", "zebra.conf has a YANG section already")
+            continue
+        sres.outputs[rel] = (
+            fres.kept_text or "! BGP: the YANG section of zebra.conf (bgpd --model)\n"
+        )
+        sres.outputs[zrel] = conffile.with_section(ztext, fres.doc)
+    if not sres.has_bgp:
+        return sres
+    for path in test_programs(suite_dir):
+        rel = os.path.relpath(path, suite_dir)
+        with open(path) as f:
+            src = f.read()
+        sres.runtime_lines += runtime_bgp_lines(src)
+        new, problems = model_start(src, bool(per_daemon))
+        for lineno, reason in problems:
+            sres.refuse(rel, lineno, "", reason)
+        if new != src:
+            sres.outputs[rel] = new
+    if not any(p.endswith(".py") for p in sres.outputs) and not any(
+        r[0].endswith(".py") for r in sres.refusals
+    ):
+        sres.refuse("test_*.py", 0, "", START_REASON)
+    return sres
+
+
+# --------------------------------------------------------------------------
+# The test program
+
+
+def _call_end(src, start):
+    """Index after the parenthesis that closes the call opened at start
+    (the index of its "("), strings and nesting respected."""
+    depth, i, quote = 0, start, None
+    while i < len(src):
+        c = src[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif src.startswith(quote, i):
+                i += len(quote) - 1
+                quote = None
+        elif c in "\"'":
+            quote = src[i : i + 3] if src[i : i + 3] in ('"""', "'''") else c
+            i += len(quote) - 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        elif c == "#":
+            while i < len(src) and src[i] != "\n":
+                i += 1
+        i += 1
+    raise ValueError("unbalanced call")
+
+
+def split_args(text):
+    """The top-level arguments of a call's argument text."""
+    args, depth, cur, quote, i = [], 0, "", None, 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            cur += c
+            if c == "\\" and i + 1 < len(text):
+                cur += text[i + 1]
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "\"'":
+            quote = c
+            cur += c
+        elif c in "([{":
+            depth += 1
+            cur += c
+        elif c in ")]}":
+            depth -= 1
+            cur += c
+        elif c == "," and depth == 0:
+            args.append(cur.strip())
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    if cur.strip():
+        args.append(cur.strip())
+    return args
+
+
+MODEL_ARG = '("bgpd", "--model")'
+
+
+def model_start(src, per_daemon):
+    """The test program with bgpd started in model mode: (new source,
+    [(line, reason)] for starts it cannot rewrite)."""
+    out, pos, problems, found = [], 0, [], False
+    for m in re.finditer(r"\.(load_frr_config|load_config)\(", src):
+        if m.start() < pos:
+            continue
+        lineno = src.count("\n", 0, m.start()) + 1
+        open_at = m.end() - 1
+        end = _call_end(src, open_at)
+        inner = src[open_at + 1 : end - 1]
+        args = split_args(inner)
+        new_inner = None
+        if m.group(1) == "load_frr_config":
+            if any(a.startswith("extra_daemons") for a in args):
+                problems.append((lineno, START_REASON + ": extra_daemons given"))
+                continue
+            daemons = [a for a in args if a.startswith("daemons")]
+            if daemons:
+                if '"bgpd"' not in daemons[0]:
+                    continue
+                new_inner = inner.replace('"bgpd"', MODEL_ARG, 1)
+            else:
+                sep = ", " if inner.strip() else ""
+                trail = inner.rstrip()
+                if trail.endswith(","):
+                    trail, sep = trail[:-1], ", "
+                new_inner = trail + sep + "extra_daemons=[%s]" % MODEL_ARG
+            found = True
+        else:
+            if not args or "RD_BGP" not in args[0]:
+                if args and not args[0].startswith("TopoRouter.RD_") and per_daemon:
+                    problems.append(
+                        (lineno, START_REASON + ": daemon chosen by a variable")
+                    )
+                continue
+            if len(args) == 2:
+                trail = inner.rstrip()
+                if trail.endswith(","):
+                    trail = trail[:-1]
+                new_inner = trail + ', "--model"'
+            elif len(args) == 3 and re.fullmatch(r'"[^"\\]*"', args[2]):
+                options = args[2]
+                at = inner.rindex(options)
+                new_inner = (
+                    inner[:at] + options[:-1] + ' --model"' + inner[at + len(options) :]
+                )
+            else:
+                problems.append(
+                    (lineno, START_REASON + ": bgpd start options not a string")
+                )
+                continue
+            found = True
+        out.append(src[pos : open_at + 1])
+        out.append(new_inner)
+        out.append(")")
+        pos = end
+    out.append(src[pos:])
+    if not found and not problems:
+        return src, []
+    return "".join(out), problems
+
+
+RUNTIME = re.compile(
+    r"""["'][^"'\n]*\b(router bgp|neighbor \S+ \S|address-family |"""
+    r"""no bgp |bgp [a-z]+[ -]|dump bgp|redistribute |network )"""
+)
+
+
+def runtime_bgp_lines(src):
+    """Lines of a test program whose strings look like BGP configuration
+    (run-time sites, not converted), show commands left out."""
+    count = 0
+    for line in src.splitlines():
+        if "show " in line or line.lstrip().startswith("#"):
+            continue
+        if RUNTIME.search(line):
+            count += 1
+    return count
