@@ -77,6 +77,14 @@ struct zebra_l3vni {
  */
 extern struct interface *zl3vni_anycast_if(const struct zebra_l3vni *zl3vni);
 
+/*
+ * The L3VNI's remote router MACs and next hops (and its references to the
+ * shared next hops of a single VXLAN device) out of the kernel and freed,
+ * through the device, bridge and SVI it has. Called before it forgets
+ * them: what was installed through them cannot be removed later.
+ */
+extern void zl3vni_remote_flush(struct zebra_l3vni *zl3vni);
+
 #define IS_ZL3VNI_SVD_BACKED(zl3vni)                                           \
 	(zl3vni->vxlan_if && zl3vni->vxlan_if->info &&                         \
 	 IS_ZEBRA_VXLAN_IF_SVD((struct zebra_if *)zl3vni->vxlan_if->info))

@@ -280,9 +280,10 @@ static void vni_device_rebind(vni_t vni, const struct interface *ifp)
  *
  * zl3vni_bridge_unbind(): the binding to the bridge of its device ends
  * (the device leaves the bridge, moves to another one or its access VLAN
- * changes): bgpd is told the L3VNI is down while EVPN is on, and the
- * L3VNI forgets the bridge, the VLAN, the SVI and the MAC-VLAN. Its
- * device stays bound, a new bridge or VLAN maps them again.
+ * changes): bgpd is told the L3VNI is down while EVPN is on, its remote
+ * router MACs and next hops leave the kernel through what it still has,
+ * and the L3VNI forgets the bridge, the VLAN, the SVI and the MAC-VLAN.
+ * Its device stays bound, a new bridge or VLAN maps them again.
  *
  * zl3vni_device_unbind(): the binding to the device ends (the device is
  * deleted or no longer carries the VNI): the same, and the device and its
@@ -292,6 +293,7 @@ static void zl3vni_bridge_unbind(struct zebra_l3vni *zl3vni)
 {
 	if (zebra_evpn_on())
 		zebra_vxlan_process_l3vni_oper_down(zl3vni);
+	zl3vni_remote_flush(zl3vni);
 	zl3vni_bridge_if_set(zl3vni, NULL, false /* unset */);
 	zl3vni->vid = 0;
 	zl3vni->svi_if = NULL;

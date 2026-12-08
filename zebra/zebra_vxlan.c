@@ -1515,16 +1515,26 @@ static int zl3vni_rmac_uninstall(struct zebra_l3vni *zl3vni,
 	if (!zif)
 		return -1;
 
-	br_ifp = zif->brslave_info.br_if;
+	vni = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
+	if (!vni)
+		return -1;
+
+	/*
+	 * through the bridge and VLAN the L3VNI is bound to, which the
+	 * device may have left already (zl3vni_remote_flush() before the
+	 * binding ends)
+	 */
+	br_ifp = zl3vni->bridge_if;
+	vid = zl3vni->vid;
+	if (!br_ifp) {
+		br_ifp = zif->brslave_info.br_if;
+		vid = vni->access_vlan;
+	}
 	if (br_ifp == NULL)
 		return -1;
 
-	vni = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
-
 	br_zif = (const struct zebra_if *)br_ifp->info;
-	if (IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
-		vid = vni->access_vlan;
-	else
+	if (!br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
 		vid = 0;
 
 	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_del, zrmac, &zrmac->fwd_info.r_vtep_ip,
@@ -3088,6 +3098,16 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 
 	zl3vni_nh_uninstall(zl3vni, n);
 	zl3vni_nh_del(zl3vni, n);
+}
+
+void zl3vni_remote_flush(struct zebra_l3vni *zl3vni)
+{
+	struct l3vni_walk_ctx wctx = { .zl3vni = zl3vni };
+	struct zebra_neigh *n;
+
+	hash_iterate(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &wctx);
+	frr_each_safe (zebra_neigh_db, zl3vni->nh_table, n)
+		zl3vni_del_nh_hash_entry(&wctx, n);
 }
 
 /*
