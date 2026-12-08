@@ -1898,7 +1898,8 @@ static void vty_accept(struct event *event)
 	unsigned int on;
 	int accept_sock = vtyserv->sock;
 	struct prefix p;
-	struct access_list *acl = NULL;
+	struct access_list *acl;
+	const char *acl_name;
 
 	/* We continue hearing vty socket. */
 	vty_event_serv(VTY_SERV, vtyserv);
@@ -1923,36 +1924,21 @@ static void vty_accept(struct event *event)
 	}
 
 	/*
-	 * Until the first configuration from mgmtd is applied, a list a
-	 * process gets from mgmtd is unknown, not absent: a configured
-	 * access-class refuses every connection then, where a missing list
-	 * would admit it.
+	 * VTY's access-class. A list that is absent refuses every connection,
+	 * as a route-map or list that is absent denies its consumer: the list
+	 * may not have arrived yet (a process that gets it from mgmtd, before
+	 * mgmtd's configuration is applied) or the name is wrong. The list is
+	 * looked up per connection, so a list that arrives applies to the next
+	 * one.
 	 */
-	if (((p.family == AF_INET && vty_accesslist_name) ||
-	     (p.family == AF_INET6 && vty_ipv6_accesslist_name)) &&
-	    mgmt_be_client_subtree_awaited("/frr-filter:lib")) {
-		zlog_info("Vty connection refused from %pSU: the access-class list from mgmtd has not arrived yet",
-			  &su);
-		close(vty_sock);
-		return;
-	}
-
-	/* VTY's accesslist apply. */
-	if (p.family == AF_INET && vty_accesslist_name) {
-		if ((acl = access_list_lookup(AFI_IP, vty_accesslist_name))
-		    && (access_list_apply(acl, &p) == FILTER_DENY)) {
-			zlog_info("Vty connection refused from %pSU", &su);
-			close(vty_sock);
-			return;
-		}
-	}
-
-	/* VTY's ipv6 accesslist apply. */
-	if (p.family == AF_INET6 && vty_ipv6_accesslist_name) {
-		if ((acl = access_list_lookup(AFI_IP6,
-					      vty_ipv6_accesslist_name))
-		    && (access_list_apply(acl, &p) == FILTER_DENY)) {
-			zlog_info("Vty connection refused from %pSU", &su);
+	acl_name = p.family == AF_INET	  ? vty_accesslist_name
+		   : p.family == AF_INET6 ? vty_ipv6_accesslist_name
+					  : NULL;
+	if (acl_name) {
+		acl = access_list_lookup(p.family == AF_INET ? AFI_IP : AFI_IP6, acl_name);
+		if (!acl || access_list_apply(acl, &p) == FILTER_DENY) {
+			zlog_info("Vty connection refused from %pSU%s", &su,
+				  acl ? "" : ": its access-class names no list");
 			close(vty_sock);
 			return;
 		}

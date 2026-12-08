@@ -20,9 +20,11 @@
  * reconnect as before.
  *
  * Until the first configuration is applied, the daemon's own
- * configuration file is not read (frr_config_fork()) and a configured
- * access-class refuses TCP connections (lib/vty.c), both bounded by
- * VTY_NB_WAIT_SEC.
+ * configuration file is not read (frr_config_fork()), bounded by
+ * VTY_NB_WAIT_SEC. A binding to an object that is absent, before that or
+ * after it, denies (an access-class refuses TCP connections, lib/vty.c),
+ * and the transaction that brings the object tells its consumers once
+ * (lib/policy_hold.h).
  *
  * The client is named by the daemon and its instance ("ospfd", "ospfd-2"):
  * mgmtd tells a reconnect from a new process by the name.
