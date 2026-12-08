@@ -333,6 +333,23 @@ def test_session_settings():
     assert n["capability"] == {"hostname": False}
 
 
+def test_families_without_neighbor_defaults_are_written():
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 1\n"
+        " address-family link-state\n"
+        "  neighbor 10.0.0.2 activate\n"
+        " exit-address-family\n"
+        " address-family ipv4 unreachability\n"
+        "  neighbor 10.0.0.2 activate\n"
+        " exit-address-family\n"
+    )
+    assert b["neighbor"][0]["address-family"] == {
+        "ipv4-unreachability": {"admin-state": "enable"},
+        "link-state": {"admin-state": "enable"},
+    }
+
+
 def test_no_form_of_a_flag_on_a_member_inherits_the_group():
     # classic peer_flag_modify(): unsetting a flag that is off by default
     # takes the member's override away, the member follows its group
