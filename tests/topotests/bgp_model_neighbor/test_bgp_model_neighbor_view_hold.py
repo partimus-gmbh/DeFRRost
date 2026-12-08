@@ -6,7 +6,7 @@
 """
 The one decision per neighbor and commit (bgpd/bgp_session_hold.h) for the
 neighbor of a view, seen at the other end: r1 (bgpd --model)
-runs the base instance and the view v1 with the neighbor r2 (classic).
+runs the BGP of l3vpn default and the view v1 with the neighbor r2 (classic).
 
 The removals of every instance run after the rows of every instance and
 before any instance makes a neighbor (bgp_model_instances_neighbors_apply(),
@@ -20,7 +20,6 @@ it must come after the shutdown of its instance in the same commit:
   receives one, administrative shutdown, as the shutdown decided.
 """
 
-import json
 import os
 import sys
 
@@ -30,12 +29,11 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import vtysh_lines, vtysh_ok
+from lib.mgmt_edit import edits_ok
 from interface_lib import told
 from neighbor_lib import (
-    BGP,
     INSTANCE,
-    MODULE,
+    TOP,
     R1,
     R2,
     backend,
@@ -44,8 +42,8 @@ from neighbor_lib import (
     loads_ok,
     not_established,
     notifications,
-    remove,
     session,
+    split,
     start,
     wait_for,
 )
@@ -55,6 +53,7 @@ from view_lib import (
     VIEW_AS,
     classic_external,
     talks_to,
+    remove_view,
     view,
     view_path,
 )
@@ -75,8 +74,8 @@ def tgen(request):
 def view_with_r2(r1, r2):
     """The view v1 up (its admin-state and shutdown-sends-notification
     unset) with r2 as its neighbor, r2's session Established."""
-    remove(r1, view_path() + "/admin-state")
-    remove(r1, view_path() + "/shutdown-sends-notification")
+    remove_view(r1, "/admin-state")
+    remove_view(r1, "/shutdown-sends-notification")
     commit(r1, {"view": [view(neighbor=[{"address": R2, "remote-as": 65002}])]})
     wait_for(talks_to(r2, R1, VIEW_AS), "r2 does not talk to the view", count=90)
 
@@ -91,18 +90,12 @@ def shut_down_and_remove(r1, notify):
 
 
 def commit_with_removal(r1, tree):
-    """Merge tree below /frr-bgp:bgp and remove r2 from the view in one
-    commit of the MD-CLI (as one_commit() of test_bgp_model_neighbor_hold):
-    it must succeed."""
-    lines = ["/!md-cli", "edit-config exclusive"]
-    lines.append(
-        "edit merge %s %s" % (BGP, json.dumps({MODULE: tree}, separators=(",", ":")))
-    )
-    lines.append("edit remove %s%s" % (BGP, R2_IN_VIEW))
-    lines += ["commit", "quit-config"]
-    status, out = vtysh_lines(r1, lines)
-    vtysh_ok(r1, "one commit of a merge and a removal", status, out)
-    assert "error" not in out.lower(), out
+    """Merge tree (split() into the BGP of l3vpn default and the top) and
+    remove r2 from the view in one commit of the MD-CLI (as one_commit() of
+    test_bgp_model_neighbor_hold): it must succeed."""
+    edits = [("merge", path, data) for path, data in split(tree)]
+    edits.append(("remove", TOP + R2_IN_VIEW, None))
+    edits_ok(r1, edits)
 
 
 def test_the_configuration_loads(tgen):
