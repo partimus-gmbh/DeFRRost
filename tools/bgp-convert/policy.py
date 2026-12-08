@@ -362,7 +362,7 @@ CLAUSES = [
     ),
     (
         r"set sr-te color (\d+)",
-        lambda m: (_set("frr-route-map:set-sr-te-color", {"policy": int(m[1])}), None),
+        lambda m: (_set("frr-route-map:set-sr-te-color", {"policy": m[1]}), None),
     ),
     (
         r"set aigp-metric (\d+|igp-metric)",
