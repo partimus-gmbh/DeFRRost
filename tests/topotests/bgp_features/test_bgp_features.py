@@ -29,11 +29,30 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 # Required to instantiate the topology builder class.
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospf6d, pytest.mark.ospfd]
+
+
+def set_metric_in_running(router, rmap, sequence):
+    """The set-metric values of entry sequence of route-map rmap in mgmtd's
+    running configuration, None if the map, the entry or its set-metric is
+    not there."""
+    tree = datastore(router, "running", "/frr-route-map:lib")
+    for rm in tree.get("frr-route-map:lib", {}).get("route-map", []):
+        if rm["name"] != rmap:
+            continue
+        for entry in rm.get("entry", []):
+            if entry["sequence"] != sequence:
+                continue
+            for action in entry.get("set-action", []):
+                # mgmtd prints an identity of the list's own module bare
+                if action["action"].split(":")[-1] == "set-metric":
+                    return action.get("rmap-set-action")
+    return None
+
 
 #####################################################
 #
@@ -843,21 +862,17 @@ def test_bgp_metric_config():
     # Checking BGP config - should show the bgp metric settings in the route-maps
     logger.info("Checking BGP configuration for correct 'set metric' values")
 
-    setmetric111 = (
-        tgen.net["r1"].cmd('vtysh -c "show running" | grep "^ set metric 111"').rstrip()
-    )
+    setmetric111 = set_metric_in_running(tgen.gears["r1"], "setmetric-in", 10)
     assertmsg = (
         "'set metric 111' configuration applied to R1, but not visible in configuration"
     )
-    assert setmetric111 == " set metric 111", assertmsg
+    assert setmetric111 == {"value": 111}, assertmsg
 
-    setmetric222 = (
-        tgen.net["r2"].cmd('vtysh -c "show running" | grep "^ set metric 222"').rstrip()
-    )
+    setmetric222 = set_metric_in_running(tgen.gears["r2"], "setmetric-in", 10)
     assertmsg = (
         "'set metric 222' configuration applied to R2, but not visible in configuration"
     )
-    assert setmetric222 == " set metric 222", assertmsg
+    assert setmetric222 == {"value": 222}, assertmsg
 
 
 def test_bgp_metric_add_config():
@@ -871,13 +886,11 @@ def test_bgp_metric_add_config():
 
     logger.info("Checking BGP configuration for correct 'set metric' ADD value")
 
-    setmetricP11 = (
-        tgen.net["r1"].cmd('vtysh -c "show running" | grep "^ set metric +11"').rstrip()
-    )
+    setmetricP11 = set_metric_in_running(tgen.gears["r1"], "addmetric-in", 10)
     assertmsg = (
         "'set metric +11' configuration applied to R1, but not visible in configuration"
     )
-    assert setmetricP11 == " set metric +11", assertmsg
+    assert setmetricP11 == {"add-metric": 11}, assertmsg
 
 
 def test_bgp_metric_subtract_config():
@@ -891,13 +904,11 @@ def test_bgp_metric_subtract_config():
 
     logger.info("Checking BGP configuration for correct 'set metric' SUBTRACT value")
 
-    setmetricM22 = (
-        tgen.net["r2"].cmd('vtysh -c "show running" | grep "^ set metric -22"').rstrip()
-    )
+    setmetricM22 = set_metric_in_running(tgen.gears["r2"], "subtractmetric-in", 10)
     assertmsg = (
         "'set metric -22' configuration applied to R2, but not visible in configuration"
     )
-    assert setmetricM22 == " set metric -22", assertmsg
+    assert setmetricM22 == {"subtract-metric": 22}, assertmsg
 
 
 def test_bgp_set_metric():
