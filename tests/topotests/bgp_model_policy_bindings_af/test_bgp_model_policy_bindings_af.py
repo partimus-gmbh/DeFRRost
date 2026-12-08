@@ -15,6 +15,10 @@ network VN of the RD 65000:7; r2 sends r1 A and B. The maps set a MED
 (or, where a map decides, match a prefix-list): r2, r1's zebra or r1's
 tenant shows what the map did.
 
+r1 redistributes its connected routes, LO among them; the numbered
+redistributions (an OSPF instance, a table) have no routes here and show
+their route-map in what bgpd runs with.
+
 The route-maps are not owned by the MD-CLI: the edits that put a binding
 and its map into one commit go through mgmtd's native frontend
 (lib.mgmt_edit.native_edit_ok), as an edit of the root.
@@ -35,6 +39,8 @@ N1 = "10.1.1.0/24"
 N2 = "10.1.2.0/24"
 VN = "10.1.3.0/24"
 RD = "65000:7"
+# a connected route of r1
+LO = "198.51.100.1/32"
 A = "203.0.113.0/24"
 B = "203.0.114.0/24"
 # no path of the prefix is best
@@ -327,6 +333,102 @@ def test_vpn_network_route_map(tgen):
             (merge(metric_map("M", 70)), [vpn_med_is(r2, RD, VN, 70)]),
             (remove(binding), [vpn_med_is(r2, RD, VN, 0)]),
             (remove(map_xpath("M")), [vpn_med_is(r2, RD, VN, 0)]),
+        ],
+    )
+
+
+def state_has(r1, text, present=True):
+    "A check: a line of what r1's bgpd runs with holds text (or none does)."
+
+    def check():
+        lines = r1.vtysh_cmd("show bgp state-text").splitlines()
+        assert "router bgp 65001" in lines, "no base instance in %s" % lines
+        got = any(text in line for line in lines)
+        if got == present:
+            return None
+        return "a line holds '%s': %s, not %s" % (text, got, present)
+
+    return check
+
+
+def test_redistribute_route_map(tgen):
+    """The route-map M of the redistribution of connected routes and M in
+    one commit: r2 has LO with M's MED; an edit of M alone changes it,
+    the removal of the binding takes it away."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    entry = UNICAST + "/redistribute[protocol='connected']"
+    steps(
+        tgen,
+        [
+            (
+                merge(unicast({"redistribute": [{"protocol": "connected"}]})),
+                [med_is(r2, LO, 0)],
+            ),
+            (
+                merge(
+                    joined(
+                        metric_map("M", 50),
+                        unicast(
+                            {
+                                "redistribute": [
+                                    {"protocol": "connected", "route-map": "M"}
+                                ]
+                            }
+                        ),
+                    )
+                ),
+                [med_is(r2, LO, 50)],
+            ),
+            (merge(metric_map("M", 70)), [med_is(r2, LO, 70)]),
+            (remove(entry + "/route-map"), [med_is(r2, LO, 0)]),
+            (remove(entry, map_xpath("M")), [med_is(r2, LO, ABSENT)]),
+        ],
+    )
+
+
+NUMBERED = [
+    ("redistribute-ospf-instance", "instance", 2, "redistribute ospf 2"),
+    ("redistribute-table", "table-id", 10, "redistribute table 10"),
+    ("redistribute-table-direct", "table-id", 100, "redistribute table-direct 100"),
+]
+
+
+@pytest.mark.parametrize(
+    "lst,key,value,line", NUMBERED, ids=[case[0] for case in NUMBERED]
+)
+def test_numbered_redistribute_route_map(tgen, lst, key, value, line):
+    """The route-map M of a numbered redistribution and M in one commit,
+    then another map N in its place, then none: bgpd runs with each."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    entry = UNICAST + "/%s[%s='%s']" % (lst, key, value)
+    maps = metric_map("M", 50)
+    maps["frr-route-map:lib"]["route-map"] += metric_map("N", 60)["frr-route-map:lib"][
+        "route-map"
+    ]
+    steps(
+        tgen,
+        [
+            (merge(unicast({lst: [{key: value}]})), [state_has(r1, line)]),
+            (
+                merge(joined(maps, unicast({lst: [{key: value, "route-map": "M"}]}))),
+                [state_has(r1, line + " route-map M")],
+            ),
+            (
+                merge(unicast({lst: [{key: value, "route-map": "N"}]})),
+                [state_has(r1, line + " route-map N")],
+            ),
+            (
+                remove(entry + "/route-map"),
+                [state_has(r1, line), state_has(r1, "route-map", False)],
+            ),
+            (
+                remove(entry, map_xpath("M"), map_xpath("N")),
+                [state_has(r1, line, False)],
+            ),
         ],
     )
 
