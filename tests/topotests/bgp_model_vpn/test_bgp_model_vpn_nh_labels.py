@@ -6,7 +6,8 @@
 """
 The labels a bgpd --model exports per next hop, against what zebra
 forwards: the label r2 holds for a route of RED is the one zebra has an
-MPLS entry for, to the gateway the route resolves through now.
+installed MPLS entry for, which pops it to the gateway the route resolves
+through now.
 
 Topology: r1 runs bgpd --model, base AS 65001 with r2 (classic PE, AS 65002,
 eBGP, leak/r2) as its VPN neighbor on r1-eth0. The tenant RED (VRF red,
@@ -173,27 +174,63 @@ def r2_label(r2, prefix):
     return labels[0], None
 
 
+# what a hop's outgoing label stack is when it pops: no stack, or implicit null
+POP = "pop"
+
+
+def hop_of(nh):
+    """A next hop of zebra's MPLS entry as (gateway, interface, outgoing
+    labels, installed): the labels POP where the hop pops, else their
+    stack."""
+    stack = nh.get("outLabelStack", [])
+    out = POP if stack in ([], [3]) else tuple(stack)
+    return (nh.get("nexthop"), nh.get("interface"), out, bool(nh.get("installed")))
+
+
 def zebra_bgp_lsps(r1):
-    """zebra's BGP MPLS entries at r1: in-label to the list of their next
-    hops, each (gateway, interface); None where zebra did not answer."""
+    """zebra's BGP MPLS entries at r1: in-label to (whether zebra has the
+    entry installed, the list of its next hops, each as hop_of() gives
+    it); None where zebra did not answer."""
     out = vtysh_json(r1, "show mpls table json")
     if not isinstance(out, dict):
         return None
     lsps = {}
     for entry in out.values():
         hops = [
-            (nh.get("nexthop"), nh.get("interface"))
+            hop_of(nh)
             for nh in entry.get("nexthops", [])
             if nh.get("type", "").lower() == "bgp"
         ]
         if hops:
-            lsps[entry.get("inLabel")] = hops
+            lsps[entry.get("inLabel")] = (bool(entry.get("installed")), hops)
     return lsps
 
 
+def lsp_is(lsps, label, gateway, interface):
+    """None where zebra's entry of label is installed with one next hop,
+    installed, to gateway on interface, popping the label; else what it
+    is."""
+    want = (True, [(gateway, interface, POP, True)])
+    got = lsps.get(label)
+    if got == want:
+        return None
+    return (
+        "zebra's entry of %s is %s (installed, [(gateway, interface, "
+        "out-labels, installed)]), not %s" % (label, got, want)
+    )
+
+
+def has_mpls(router):
+    "The kernel of router has MPLS (zebra installs its entries)."
+    return (
+        router.run("test -e /proc/sys/net/mpls/conf/lo/input && echo yes").strip()
+        == "yes"
+    )
+
+
 def forwarded(r1, r2, prefix, gateway):
-    """A check: r2 has one label for prefix, and zebra's one entry of that
-    label goes to gateway on r1-eth1."""
+    """A check: r2 has one label for prefix, and zebra's entry of that
+    label is installed, pops it and goes to gateway on r1-eth1 only."""
 
     def check():
         label, why = r2_label(r2, prefix)
@@ -202,31 +239,28 @@ def forwarded(r1, r2, prefix, gateway):
         lsps = zebra_bgp_lsps(r1)
         if lsps is None:
             return "zebra did not answer"
-        if lsps.get(label) != [(gateway, "r1-eth1")]:
-            return "r2 holds %s for %s, zebra forwards it %s, not to %s" % (
-                label,
-                prefix,
-                lsps.get(label),
-                gateway,
-            )
-        return None
+        wrong = lsp_is(lsps, label, gateway, "r1-eth1")
+        return "r2 holds %s for %s: %s" % (label, prefix, wrong) if wrong else None
 
     return check
 
 
 def vrf_label(r1, label):
-    "A check: zebra forwards label into red, and no other BGP label into red."
+    """A check: zebra's entry of label is installed and pops it into red,
+    and no other BGP label goes into red."""
 
     def check():
         lsps = zebra_bgp_lsps(r1)
         if lsps is None:
             return "zebra did not answer"
         into_red = sorted(
-            lbl for lbl, hops in lsps.items() if any(h == (None, "red") for h in hops)
+            lbl
+            for lbl, (_, hops) in lsps.items()
+            if any(h[:2] == (None, "red") for h in hops)
         )
         if into_red != [label]:
             return "zebra forwards %s into red, not [%s]" % (into_red, label)
-        return None
+        return lsp_is(lsps, label, None, "red")
 
     return check
 
@@ -239,7 +273,7 @@ def no_lsp_to(r1, gateway):
         if lsps is None:
             return "zebra did not answer"
         to_it = sorted(
-            lbl for lbl, hops in lsps.items() if any(h[0] == gateway for h in hops)
+            lbl for lbl, (_, hops) in lsps.items() if any(h[0] == gateway for h in hops)
         )
         return "zebra forwards %s to %s" % (to_it, gateway) if to_it else None
 
@@ -261,7 +295,7 @@ def only_held_to(r1, r2, gateway, prefixes):
         if lsps is None:
             return "zebra did not answer"
         to_it = set(
-            lbl for lbl, hops in lsps.items() if any(h[0] == gateway for h in hops)
+            lbl for lbl, (_, hops) in lsps.items() if any(h[0] == gateway for h in hops)
         )
         if not to_it <= held:
             return "zebra forwards %s to %s, r2 holds %s" % (
@@ -336,6 +370,7 @@ def test_configuration_loads(tgen):
 
 def test_instances_come_up(tgen):
     r1, r2, r3 = routers(tgen)
+    assert has_mpls(r1), "r1's kernel has no MPLS: zebra cannot install its entries"
     edit_ok(r1, "merge", BGP, {MODULE: INSTANCE})
     edit_ok(r1, "replace", SERVICES, {"frr-services:services": {"l3vpn": [RED]}})
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
