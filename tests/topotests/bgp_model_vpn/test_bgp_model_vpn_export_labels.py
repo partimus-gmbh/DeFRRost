@@ -407,9 +407,10 @@ def asserting(check, what):
 
 
 def label_refused(r1, label, unchanged=None):
-    """RED's export with label refused: the text is libyang's range error,
-    not asserted (no text of ours); edit_refused() asserts that the
-    running and candidate configurations stay."""
+    """RED's export with label refused by its type: libyang finds no member
+    of the union (a number of 16 or more, or auto) that takes it.
+    edit_refused() asserts that the running and candidate configurations
+    stay."""
     leak = {name: dict(vpn) for name, vpn in LEAK.items()}
     leak["RED"] = export(label=label)
     edit_refused(
@@ -417,7 +418,7 @@ def label_refused(r1, label, unchanged=None):
         "replace",
         SERVICES,
         keeping_default(r1, services(leak)),
-        "",
+        'Invalid union value "%d"' % label,
         SERVICES,
         unchanged,
     )
