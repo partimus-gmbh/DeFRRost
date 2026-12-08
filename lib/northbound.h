@@ -946,6 +946,27 @@ DECLARE_HOOK(nb_notification_tree_send,
 /* A transaction ended (nb_transaction_open()). */
 DECLARE_HOOK(nb_transaction_end, (), ());
 
+/* What nb_transaction_applied hands its functions. */
+struct nb_transaction_applied_args {
+	const struct nb_context *context;
+	/* running before the transaction, NULL when it was empty */
+	const struct lyd_node *old_tree;
+	/* the configuration the transaction made, NULL when it is empty */
+	const struct lyd_node *new_tree;
+	/* the changes between the two */
+	const struct nb_config_cbs *changes;
+};
+
+/*
+ * A transaction is applied: every APPLY callback and every finish ran,
+ * running is not replaced yet. Called once per applied transaction, in
+ * the commit of a vty, of a backend of mgmtd and in mgmtd's own part of a
+ * commit; never for an aborted transaction or one whose APPLY failed.
+ * After its functions the policy hold ends (lib/policy_hold.h): the
+ * daemon's hooks of route-maps and lists have not run yet.
+ */
+DECLARE_HOOK(nb_transaction_applied, (const struct nb_transaction_applied_args *args), (args));
+
 /* Northbound debugging records */
 extern struct debug nb_dbg_cbs_config;
 extern struct debug nb_dbg_cbs_state;
