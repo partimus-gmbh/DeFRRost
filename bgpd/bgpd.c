@@ -6393,6 +6393,8 @@ void bgp_peer_out_redo(struct peer *peer, afi_t afi, safi_t safi, bool force)
 	update_group_adjust_peer(peer_af_find(peer, afi, safi));
 	if (peer_established(peer->connection))
 		bgp_announce_route(peer, afi, safi, force);
+	/* a conditional advertisement goes out with the policy it is part of */
+	bgp_conditional_adv_config_changed(peer, afi, safi);
 }
 
 void bgp_peer_out_redo_all(struct peer *peer)

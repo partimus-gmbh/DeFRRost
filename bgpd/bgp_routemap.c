@@ -5040,14 +5040,20 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	if (filter->usmap.name && (strcmp(rmap_name, filter->usmap.name) == 0))
 		filter->usmap.map = map;
 
-	if (filter->advmap.aname
-	    && (strcmp(rmap_name, filter->advmap.aname) == 0)) {
-		filter->advmap.amap = map;
-	}
-
-	if (filter->advmap.cname
-	    && (strcmp(rmap_name, filter->advmap.cname) == 0)) {
-		filter->advmap.cmap = map;
+	/*
+	 * A model mode sends the conditional advertisement again at a change
+	 * of its maps, as the other outbound bindings
+	 */
+	if ((filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0) ||
+	    (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)) {
+		if (filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0)
+			filter->advmap.amap = map;
+		if (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)
+			filter->advmap.cmap = map;
+		if (route_update && bgp_model_mode()) {
+			peer->advmap_config_change[afi][safi] = true;
+			peer_on_policy_change(peer, afi, safi, 1);
+		}
 	}
 
 	if (peer->default_rmap[afi][safi].name
