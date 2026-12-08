@@ -4009,7 +4009,9 @@ static void peer_group2peer_config_copy(struct peer_group *group,
 {
 	uint64_t flags_tmp;
 	struct peer *conf;
-	bool config_node = peer_is_config_node(peer);
+	/* what the peer is, not configuration: the copy keeps them */
+	uint64_t identity = CHECK_FLAG(peer->flags,
+				       PEER_FLAG_CONFIG_NODE | PEER_FLAG_DYNAMIC_NEIGHBOR);
 
 	conf = group->conf;
 
@@ -4050,9 +4052,7 @@ static void peer_group2peer_config_copy(struct peer_group *group,
 	UNSET_FLAG(peer->flags, ~peer->flags_override);
 	SET_FLAG(peer->flags, flags_tmp);
 	SET_FLAG(peer->flags_invert, conf->flags_invert);
-
-	if (config_node)
-		SET_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE);
+	SET_FLAG(peer->flags, identity);
 
 	/* peer timers apply */
 	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_TIMER)) {
@@ -5954,6 +5954,12 @@ struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
 			   CONNECTION_INCOMING);
 	if (!peer)
 		return NULL;
+	/*
+	 * Dynamic before any of its configuration: its MD5 key is its
+	 * range's (bgp_md5_set()), also for the password the copy below
+	 * installs. Also a "config node" for other things to work.
+	 */
+	SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_NEIGHBOR);
 	peer_defaults_apply(peer);
 
 	/* Link to group */
@@ -5983,11 +5989,6 @@ struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
 		if (taken)
 			bgp_afi_safi_take(bgp, peer, afi, safi);
 	}
-
-	/* Mark as dynamic, but also as a "config node" for other things to
-	 * work.
-	 */
-	SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_NEIGHBOR);
 
 	return peer;
 }

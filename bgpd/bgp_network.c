@@ -239,6 +239,16 @@ int bgp_md5_set(struct peer_connection *connection)
 	/* not at a held address, md5_installed stays false */
 	if (bgp_md5_key_held(connection))
 		return 0;
+	/*
+	 * A dynamic neighbor's key on the listeners is the prefix key of its
+	 * range (bgp_listen_range.h). A key of its own at its address would
+	 * be the range's key itself where the range is that one host, and
+	 * its unset at the deletion would take the range's key away.
+	 */
+	if (peer_dynamic_neighbor(peer)) {
+		peer->md5_installed = peer->password != NULL;
+		return 0;
+	}
 	/* Set the password from listen socket. */
 	ret = bgp_md5_set_password(connection, peer->password, &taken);
 	/*
@@ -271,8 +281,8 @@ static void bgp_update_setsockopt_tcp_keepalive(struct bgp *bgp, int fd)
 int bgp_md5_unset(struct peer_connection *connection)
 {
 	connection->peer->md5_installed = false;
-	/* never the holder's key */
-	if (bgp_md5_key_held(connection))
+	/* never the holder's key, never a range's (bgp_md5_set()) */
+	if (bgp_md5_key_held(connection) || peer_dynamic_neighbor(connection->peer))
 		return 0;
 	/* Unset the password from listen socket. */
 	return bgp_md5_set_password(connection, NULL, NULL);
