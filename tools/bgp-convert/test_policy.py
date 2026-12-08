@@ -297,11 +297,50 @@ def test_an_import_route_map_outside_the_unicast_families_is_not_built():
     assert per_daemon_refusals(text) == [classic.POLICY_REASON]
 
 
-def test_policy_in_an_integrated_file_with_bgp_is_refused():
-    fres = conffile.FileResult("frr.conf", BGPD)
-    assert [r[2] for r in fres.refusals] == [conffile.INTEGRATED_POLICY]
-    fres = conffile.FileResult("frr.conf", "bgp as-path access-list A permit _1_\n")
+def test_an_integrated_file_puts_its_policy_into_its_section():
+    text = "hostname r1\n" + BGPD + "bgp as-path access-list AP permit _1_\n"
+    new, fres = conffile.convert_text(text, "frr.conf")
     assert fres.refusals == []
+    head, doc = new.split("\nyang-config json\n")
+    for word in ("route-map", "prefix-list", "as-path", "router bgp"):
+        assert word not in head, word
+    assert head.startswith("hostname r1\n")
+    doc = json.loads(doc)
+    assert [m["name"] for m in doc["frr-route-map:lib"]["route-map"]] == [
+        "LIES",
+        "bgp-map",
+    ]
+    assert [p["name"] for p in doc["frr-filter:lib"]["prefix-list"]] == ["P"]
+    assert doc["frr-bgp-policy:bgp-policy"]["as-path-list"][0]["name"] == "AP"
+    (neighbor,) = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["neighbor"]
+    assert neighbor["address-family"]["ipv4-unicast"]["import-route-map"] == "bgp-map"
+
+
+def test_a_bound_map_an_integrated_file_does_not_define_is_refused():
+    new, fres = conffile.convert_text(BGPD.replace("bgp-map in", "nomap in"))
+    assert new is None
+    assert [r[:3] for r in fres.refusals] == [
+        (
+            4,
+            "neighbor 192.168.7.10 route-map nomap in",
+            policy.UNDEFINED % ("route-map", "nomap"),
+        )
+    ]
+
+
+def test_an_integrated_file_with_bgp_and_policy_converts_in_a_suite(tmp_path):
+    root = tmp_path / "s"
+    (root / "r1").mkdir(parents=True)
+    (root / "r1" / "frr.conf").write_text(BGPD)
+    (root / "test_s.py").write_text(
+        "def setup_module(mod):\n"
+        "    for rname, router in tgen.routers().items():\n"
+        '        router.load_frr_config("frr.conf")\n'
+    )
+    sres = suite.convert_suite(str(root))
+    assert sres.ok, sres.refusals
+    doc = section(sres.outputs["r1/frr.conf"])
+    assert "frr-route-map:lib" in doc and "frr-services:services" in doc
 
 
 # ------------------------------------------------------- the objects
