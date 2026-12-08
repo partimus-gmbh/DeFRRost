@@ -4474,8 +4474,9 @@ def evpn_vxlan_dynamic_nh_fdb_reject(router):
     )
 
 
-# ids of the barrier's requests: above every id bgpd gives its own requests
-# (they count up from 1), one per request, so a DONE names its request
+# ids of the barrier's requests: the range bgpd keeps for the test hook
+# (MEVPN_REPLAY_ID_TEST, its own requests count up from 1 below it), one per
+# request, so a DONE names its request
 _BARRIER_IDS = iter(range(0xF0000000, 0xFFFFFFFF))
 
 
