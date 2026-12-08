@@ -43,36 +43,40 @@ from lib import topotest
 from lib.checkping import check_ping
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import config_loads_ok
+from .slowmodel import BGPD_MODEL, connect, station_group_merge
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 FAST_IP = "192.0.2.10"
 SLOW_IP = "192.0.2.11"
 BMP_PORT = 1789
 NROUTES = 3000
 
-BMP_TARGET_CFG = """
-configure terminal
-router bgp 65001
- bmp targets bt1
-  bmp monitor ipv4 unicast pre-policy
-  bmp monitor ipv4 unicast post-policy
-  bmp monitor ipv4 unicast loc-rib
-  bmp monitor ipv6 unicast pre-policy
-  bmp monitor ipv6 unicast post-policy
-  bmp monitor ipv6 unicast loc-rib
-  bmp connect 192.0.2.10 port 1789 min-retry 1000 max-retry 30000
-  bmp connect 192.0.2.11 port 1789 min-retry 1000 max-retry 30000
- exit
-exit
-"""
+# the BMP of r1, committed once the RIB is populated
+BMP_TARGET = {
+    "monitor": [
+        {
+            "address-family": family,
+            "adj-rib-in-pre-policy": True,
+            "adj-rib-in-post-policy": True,
+            "loc-rib": True,
+        }
+        for family in ("ipv4-unicast", "ipv6-unicast")
+    ],
+    "connect": [connect(ip, BMP_PORT, 1000, 30000) for ip in (FAST_IP, SLOW_IP)],
+}
 
 
 def build_topo(tgen):
     tgen.add_router("r1")
     tgen.add_router("r2")
-    tgen.add_bmp_server("bmp_fast", ip=FAST_IP, defaultRoute="via 192.0.2.1", port=BMP_PORT)
-    tgen.add_bmp_server("bmp_slow", ip=SLOW_IP, defaultRoute="via 192.0.2.1", port=BMP_PORT)
+    tgen.add_bmp_server(
+        "bmp_fast", ip=FAST_IP, defaultRoute="via 192.0.2.1", port=BMP_PORT
+    )
+    tgen.add_bmp_server(
+        "bmp_slow", ip=SLOW_IP, defaultRoute="via 192.0.2.1", port=BMP_PORT
+    )
 
     s1 = tgen.add_switch("s1")
     s1.add_link(tgen.gears["r1"])
@@ -105,14 +109,19 @@ def setup_module(mod):
 
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "r1/frr.conf"),
-        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "-M bmp")],
+        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, BGPD_MODEL)],
     )
     tgen.gears["r2"].load_frr_config(
         os.path.join(CWD, "r2/frr.conf"),
-        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_SHARP, None), (TopoRouter.RD_BGP, None)],
+        [
+            (TopoRouter.RD_ZEBRA, None),
+            (TopoRouter.RD_SHARP, None),
+            (TopoRouter.RD_BGP, None),
+        ],
     )
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1"])
 
     # Inject scale on r2 with sharpd; `redistribute sharp` advertises them to r1.
     # A route is only redistributed once it is actually FIB-installed, which needs
@@ -123,7 +132,12 @@ def setup_module(mod):
     def _installed(cmd):
         out = tgen.gears["r2"].vtysh_cmd(cmd, isjson=True)
         n = next(
-            (e.get("fib", 0) for e in out.get("routes", []) if e.get("type") == "sharp"), 0
+            (
+                e.get("fib", 0)
+                for e in out.get("routes", [])
+                if e.get("type") == "sharp"
+            ),
+            0,
         )
         logger.info("r2 sharp routes installed (%s): %d" % (cmd, n))
         return n >= NROUTES
@@ -220,7 +234,7 @@ def test_no_route_monitoring_truncation():
     r1 = tgen.gears["r1"]
 
     # populated RIB -> configuring the target walks the whole thing
-    r1.vtysh_cmd(BMP_TARGET_CFG)
+    station_group_merge(r1, "bt1", BMP_TARGET)
 
     def _two_clients():
         c = _parse_bmp_clients(r1)
@@ -253,7 +267,9 @@ def test_no_route_monitoring_truncation():
     c = _parse_bmp_clients(r1)
     fast = c[FAST_IP]["monsent"]
     slow = c[SLOW_IP]["monsent"]
-    logger.info("FINAL MonSent: fast=%d slow=%d (missing %d)" % (fast, slow, fast - slow))
+    logger.info(
+        "FINAL MonSent: fast=%d slow=%d (missing %d)" % (fast, slow, fast - slow)
+    )
 
     assert slow == fast, (
         "route-monitoring truncated: slow collector received only %d of %d "

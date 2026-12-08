@@ -40,7 +40,15 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+from lib.mgmt_edit import config_loads_ok
+from .slowmodel import (
+    BGPD_MODEL,
+    connect,
+    networks,
+    station_group_merge,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 BMPA_IP = "192.0.2.10"
 BMPB_IP = "192.0.2.11"
@@ -77,13 +85,14 @@ def setup_module(mod):
 
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "queue_move/r1/frr.conf"),
-        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "-M bmp")],
+        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, BGPD_MODEL)],
     )
     tgen.gears["r2"].load_frr_config(
         os.path.join(CWD, "queue_move/r2/frr.conf"),
         [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, None)],
     )
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1"])
 
     tgen.gears["bmpa"].start(log_file=_log_file(tgen, "bmpa"))
     tgen.gears["bmpb"].start(log_file=_log_file(tgen, "bmpb"), rcvbuf=RCVBUF)
@@ -105,19 +114,19 @@ def _configure(router, lines):
 
 def _bmp_setup(router):
     "One target, both collectors."
-    lines = [
-        "router bgp 65001",
-        " bmp targets t",
-        "  bmp monitor ipv4 unicast pre-policy",
-        "  bmp monitor ipv6 unicast loc-rib",
-    ]
-    for ip in (BMPA_IP, BMPB_IP):
-        lines.append(
-            "  bmp connect {} port {} min-retry 1000 max-retry 10000".format(
-                ip, BMP_PORT
-            )
-        )
-    _configure(router, lines)
+    station_group_merge(
+        router,
+        "t",
+        {
+            "monitor": [
+                {"address-family": "ipv4-unicast", "adj-rib-in-pre-policy": True},
+                {"address-family": "ipv6-unicast", "loc-rib": True},
+            ],
+            "connect": [
+                connect(ip, BMP_PORT, 1000, 10000) for ip in (BMPA_IP, BMPB_IP)
+            ],
+        },
+    )
 
 
 # What the collectors and the routers show.
@@ -271,23 +280,11 @@ def test_change_while_held():
         )
         held_at = seen[-1]
 
-        def ipv6(line):
-            _configure(
-                r1,
-                [
-                    "router bgp 65001",
-                    " address-family ipv6 unicast",
-                    "  " + line,
-                    " exit-address-family",
-                    "exit",
-                ],
-            )
-
-        ipv6("network " + X)
+        networks(r1, [X])
         _expect_at(tgen, "bmpa", X, "update", mark_a)
-        ipv6("network " + Y)
+        networks(r1, [Y])
         _expect_at(tgen, "bmpa", Y, "update", mark_a)
-        ipv6("no network " + X)
+        networks(r1, [X], present=False)
         _expect_at(tgen, "bmpa", X, "withdraw", mark_a)
 
         s = _session(r1, BMPB_IP)
