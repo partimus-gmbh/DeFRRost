@@ -133,6 +133,17 @@ struct frr_signal_t ospf_signals[] = {
 	},
 };
 
+/*
+ * The clauses of zebra's route-map augment, without callbacks: mgmtd sends
+ * every entry of a map, and an entry with a clause of zebra is inactive
+ * here (lib/routemap_northbound.c).
+ */
+static const struct frr_yang_module_info ospfd_zebra_route_map_info = {
+	.name = "frr-zebra-route-map",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
+
 static const struct frr_yang_module_info *const ospfd_yang_modules[] = {
 	&frr_filter_info,
 	&frr_interface_info,
@@ -141,6 +152,7 @@ static const struct frr_yang_module_info *const ospfd_yang_modules[] = {
 	&frr_ospf_route_map_info,
 	&ietf_key_chain_info,
 	&ietf_key_chain_deviation_info,
+	&ospfd_zebra_route_map_info,
 };
 
 /* actual paths filled in main() */
@@ -158,6 +170,9 @@ static char *state_paths[] = {
 FRR_DAEMON_INFO(ospfd, OSPF,
 	.vty_port = OSPF_VTY_PORT,
 	.proghelp = "Implementation of the OSPFv2 routing protocol.",
+
+	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
 
 	.signals = ospf_signals,
 	.n_signals = array_size(ospf_signals),
@@ -273,7 +288,8 @@ int main(int argc, char **argv)
 	ospf_debug_init();
 	ospf_vrf_init();
 
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 	prefix_list_init();
 	keychain_init();
 

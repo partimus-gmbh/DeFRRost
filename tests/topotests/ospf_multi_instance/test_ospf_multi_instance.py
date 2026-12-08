@@ -396,13 +396,13 @@ def test_multi_instance_default_origination():
 
 
 def test_file_load_refused_batch_ends_on_every_instance():
-    """A vtysh file load that an ospfd instance refuses ends on every
-    instance. ospfd sends no Hello between the start and the end of a
-    configuration load, for 600 seconds at most. Both instances of r2 take
-    the lines of a file and refuse them as a batch at the end of the load:
-    a prefix-list entry with ge below the prefix length. The load fails,
-    and each instance goes on sending Hellos, which shows that its end
-    callback ran. The vtysh of the load talks to the two instances only."""
+    """A refused vtysh file load ends on every ospfd instance. ospfd sends no Hello between the start and the end of a
+    configuration load, for 600 seconds at most. The file holds a
+    prefix-list entry with ge below the prefix length. Prefix-lists are
+    mgmtd's: mgmtd refuses the batch at the end of the load, and both
+    instances get the start and the end of the load. The load fails, and
+    each instance goes on sending Hellos, which shows that its end callback
+    ran. The vtysh of the load talks to mgmtd and the two instances only."""
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
@@ -441,8 +441,9 @@ def test_file_load_refused_batch_ends_on_every_instance():
         return status, out + err
 
     try:
-        step("Give vtysh the two instances of r2 alone, and each one alone")
+        step("Give vtysh mgmtd and the two instances of r2, and each instance alone")
         r2.cmd_raises("mkdir -p %s %s1 %s2" % (sockdir, sockdir, sockdir))
+        r2.cmd_raises("ln -sf /var/run/frr/mgmtd.vty %s/" % sockdir)
         for instance in interfaces:
             sock = "/var/run/frr/ospfd-%d.vty" % instance
             r2.cmd_raises("ln -sf %s %s/" % (sock, sockdir))
@@ -456,7 +457,7 @@ def test_file_load_refused_batch_ends_on_every_instance():
         for instance in interfaces:
             assert expect_hellos(instance, hello_out(instance)), instance
 
-        step("Load a file whose batch both instances refuse")
+        step("Load a file whose batch mgmtd refuses")
         status, out = load("refused", bad)
         sent = {instance: hello_out(instance) for instance in interfaces}
         assert out.count("Invalid prefix range") >= 1, out
@@ -467,8 +468,6 @@ def test_file_load_refused_batch_ends_on_every_instance():
             for instance in interfaces
             if not expect_hellos(instance, sent[instance])
         ]
-        if out.count("Invalid prefix range") < len(interfaces):
-            problems.append("not every instance refused its batch")
         # 124 would be the timeout
         if status in (0, 124):
             problems.append("status %d" % status)
