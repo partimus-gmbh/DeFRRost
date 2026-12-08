@@ -742,6 +742,49 @@ def test_swap_follows_a_gateway_change(tgen):
     wait_for(steady(r1, r2), "RED's routes after the swap test", count=90)
 
 
+def test_unreachable_next_hop_releases_its_label(tgen):
+    """NETR on a label of its own to 10.0.3.30, then its next hop
+    192.0.2.50 unreachable (the kernel route gone, the session and NETR at
+    r1 stay): r2 has NETR no more, zebra has no entry of NETR's label and
+    none to 10.0.3.30, NET3's label stays to 10.0.3.3."""
+    r1, r2, _ = routers(tgen)
+    assert kernel_has_mpls(r1), "r1's kernel has no MPLS: zebra installs nothing"
+    try:
+        kernel_route(r1, G2)
+        wait_for(
+            all_of(
+                forwarded_installed(r1, r2, NETR, G2),
+                forwarded_installed(r1, r2, NET3, G1),
+            ),
+            "NETR's own label to %s" % G2,
+        )
+        label, why = held_label(r2, NETR)
+        assert why is None, why
+        r1.cmd_raises("ip route del %s table 10" % NETR_NH)
+
+        def released():
+            prefixes = red_prefixes_at_r2(r2)
+            if prefixes is None:
+                return "r2 did not answer with its VPN table"
+            if prefixes != [NET3]:
+                return "r2 has %s of RED, not only %s" % (prefixes, NET3)
+            stays = forwarded_installed(r1, r2, NET3, G1)()
+            if stays:
+                return stays
+            lsps = installed_lsps(r1)
+            if lsps is None:
+                return "zebra did not answer"
+            if label in lsps:
+                return "zebra keeps NETR's label %s: %s" % (label, lsps[label])
+            to_g2 = lsps_to(lsps, G2)
+            return "zebra forwards %s to %s" % (to_g2, G2) if to_g2 else None
+
+        wait_for(released, "NETR's label after its next hop went")
+    finally:
+        kernel_route(r1, G1)
+    wait_for(steady(r1, r2), "RED's routes with NETR's next hop back")
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))
