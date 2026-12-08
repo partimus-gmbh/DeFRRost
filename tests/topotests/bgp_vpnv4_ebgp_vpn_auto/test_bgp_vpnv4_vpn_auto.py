@@ -31,6 +31,7 @@ from lib.bgpcheck import (
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edits_ok
 
 # Required to instantiate the topology builder class.
 
@@ -102,7 +103,7 @@ def setup_module(mod):
     _populate_iface()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers.
     tgen.start_router()
@@ -164,12 +165,12 @@ def test_labelpool_release():
     logger.info(
         "Remove multiple vpn session and check whether label got released or no"
     )
-    router.vtysh_cmd(
-        """
-        configure terminal
-        no router bgp 65500 vrf vrf1
-        no router bgp 65500 vrf vrf2
-        """
+    edits_ok(
+        router,
+        [
+            ("delete", "/frr-services:services/l3vpn[name='vrf2']/frr-bgp:bgp", None),
+            ("delete", "/frr-services:services/l3vpn[name='vrf1']/frr-bgp:bgp", None),
+        ],
     )
     expected = [{"first": 80, "last": 207, "size": 128, "numberFree": 125}]
     test_func = functools.partial(

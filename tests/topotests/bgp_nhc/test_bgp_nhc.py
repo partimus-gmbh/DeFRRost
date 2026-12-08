@@ -15,6 +15,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -33,7 +34,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -82,12 +83,24 @@ def test_bgp_r6_peers():
         result is None
     ), "r6 does not have expected peer states (r7/r8 Established, r1 Idle)"
 
-    r6.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65006
-        no neighbor 10.255.16.1 shutdown
-        """
+    edit_ok(
+        r6,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "10.255.16.1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_r6_r1_established():

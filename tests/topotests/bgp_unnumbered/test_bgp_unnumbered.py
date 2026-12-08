@@ -22,6 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -46,7 +47,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -98,12 +101,10 @@ def test_bgp_unnumbered_removal():
     )
 
     step("Remove the neighbor from r1")
-    tgen.gears["r1"].vtysh_cmd(
-        """
-           configure
-           router bgp
-            no neighbor r1-eth0 interface remote-as external
-       """
+    edit_ok(
+        tgen.gears["r1"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0']",
     )
 
     step("Ensure that BGP does not crash")

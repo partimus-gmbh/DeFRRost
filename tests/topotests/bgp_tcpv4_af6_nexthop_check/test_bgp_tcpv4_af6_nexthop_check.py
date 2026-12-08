@@ -12,6 +12,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import run_frr_cmd
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -31,7 +32,7 @@ def setup_module(mod):
     # Load configuration from frr.conf files
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Start routers (this starts the daemons)
     tgen.start_router()
@@ -59,24 +60,44 @@ def test_bgp_session_blocked_without_ipv6():
     r2.run("sysctl -w net.ipv6.conf.r2-eth0.disable_ipv6=1 2>/dev/null || true")
 
     # Reset BGP sessions to trigger nexthop check
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 100
-          neighbor 10.0.0.2 shutdown
-          no neighbor 10.0.0.2 shutdown
-        exit
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "10.0.0.2", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 100
-          neighbor 10.0.0.1 shutdown
-          no neighbor 10.0.0.1 shutdown
-        exit
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "10.0.0.1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def check():

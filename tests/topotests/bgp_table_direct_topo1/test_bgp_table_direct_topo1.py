@@ -34,6 +34,7 @@ from lib.topolog import logger
 
 from lib.pim import McastTesterHelper
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.pimd]
 
@@ -74,7 +75,7 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.gears["r1"].run("ip link add blue type vrf table 10")
     shutdown_bringup_interface_in_kernel(
@@ -172,21 +173,20 @@ def test_configuration_removal_convergence():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-         address-family ipv4 unicast
-          no redistribute table-direct 2000
-         exit-address-family
-        exit
-
-        router bgp 65001 vrf blue
-         address-family ipv4 unicast
-          no redistribute table-direct 2000
-         exit-address-family
-        exit
-    """
+    edits_ok(
+        tgen.gears["r1"],
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='blue']/frr-bgp:bgp/address-family",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+                None,
+            ),
+        ],
     )
 
     # Check R2
