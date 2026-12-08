@@ -25,6 +25,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok, edits_ok
 
 
 def setup_module(mod):
@@ -128,13 +129,39 @@ def test_bgp_evpn_route_map_match_route_type2():
         .cmd(r"ip link show c2-eth0 | awk '/link\/ether/ {print $2}'")
         .rstrip()
     )
+    rt2 = "/frr-route-map:lib/route-map[name='rt2']/entry[sequence='30']"
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rt2",
+                        "entry": [
+                            {
+                                "sequence": 30,
+                                "action": "deny",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:mac-address-list",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:list-name": c2_mac
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     tgen.gears["r1"].vtysh_cmd(
         "\n".join(
             [
                 "configure",
-                "route-map rt2 deny 30",
-                "match mac address %s" % c2_mac,
-                "exit",
                 "router bgp 65001",
                 "address-family l2vpn evpn",
                 "neighbor 192.168.1.2 route-map rt2 in",
@@ -163,13 +190,48 @@ def test_bgp_evpn_route_map_match_route_type2():
     _, result = topotest.run_and_expect(test_func, True, count=60, wait=1)
     assert result is True, "%s is not filtered" % c2_mac
 
+    edits_ok(
+        tgen.gears["r1"],
+        [
+            (
+                "delete",
+                rt2
+                + "/match-condition[condition='frr-bgp-route-map:mac-address-list']",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "rt2",
+                                "entry": [
+                                    {
+                                        "sequence": 30,
+                                        "action": "deny",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-bgp-route-map:evpn-route-type",
+                                                "rmap-match-condition": {
+                                                    "frr-bgp-route-map:evpn-route-type": "macip"
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     tgen.gears["r1"].vtysh_cmd(
         "\n".join(
             [
                 "configure",
-                "route-map rt2 deny 30",
-                "no match mac address %s" % c2_mac,
-                "match evpn route-type macip" "exit",
                 "router bgp 65001",
                 "address-family l2vpn evpn",
                 "neighbor 192.168.1.2 route-map rt2 out",
