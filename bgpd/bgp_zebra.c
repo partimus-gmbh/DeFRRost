@@ -3646,6 +3646,9 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp))
 		bgp_ls_registration_update(bgp);
 
+	/* the MPLS entries of the labels the zebra that went dropped */
+	bgp_mplsvpn_nh_labels_zebra_replay();
+
 	/* A new connection starts without the route notifications */
 	bm->route_notify_requested = false;
 	bgp_zebra_route_notify_sync();
@@ -3673,6 +3676,9 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 
 	/* zebra forgets the route notifications of this connection */
 	bm->route_notify_requested = false;
+
+	/* and the MPLS entries of the next-hop labels and swaps */
+	bgp_mplsvpn_nh_labels_zebra_lost();
 
 	/*
 	 * The router IDs zebra told are those of the zebra that went away.
@@ -5728,10 +5734,14 @@ void bgp_zebra_release_srv6_sid(const struct srv6_sid_ctx *ctx, const char *loca
 	}
 }
 
-void bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label,
-				  ifindex_t ifindex, vrf_id_t vrf_id,
-				  enum lsp_types_t ltype, struct prefix *p,
-				  uint8_t num_labels, mpls_label_t out_labels[])
+/*
+ * True when the message went out (or is buffered): only then may the caller
+ * record what zebra holds. A failure is no session to zebra, which drops
+ * the labels of a client that goes.
+ */
+bool bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label, ifindex_t ifindex, vrf_id_t vrf_id,
+				  enum lsp_types_t ltype, struct prefix *p, uint8_t num_labels,
+				  mpls_label_t out_labels[])
 {
 	struct zapi_labels zl = {};
 	struct zapi_nexthop *znh;
@@ -5764,7 +5774,7 @@ void bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label,
 			znh->labels[i] = out_labels[i];
 	}
 	/* vrf_id is DEFAULT_VRF */
-	zebra_send_mpls_labels(bgp_zclient, cmd, &zl);
+	return zebra_send_mpls_labels(bgp_zclient, cmd, &zl) != ZCLIENT_SEND_FAILURE;
 }
 
 bool bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size,

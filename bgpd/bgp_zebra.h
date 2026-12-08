@@ -182,11 +182,9 @@ extern bool bgp_zebra_request_srv6_sid(const struct srv6_sid_ctx *ctx,
 				       uint32_t *sid_func);
 extern void bgp_zebra_release_srv6_sid(const struct srv6_sid_ctx *ctx, const char *locator_name);
 
-extern void bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label,
-					 ifindex_t index, vrf_id_t vrfid,
-					 enum lsp_types_t ltype,
-					 struct prefix *p, uint8_t num_labels,
-					 mpls_label_t out_labels[]);
+extern bool bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label, ifindex_t index,
+					 vrf_id_t vrfid, enum lsp_types_t ltype, struct prefix *p,
+					 uint8_t num_labels, mpls_label_t out_labels[]);
 extern bool bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size,
 					  bool label_auto);
 extern void bgp_zebra_release_label_range(uint32_t start, uint32_t end);

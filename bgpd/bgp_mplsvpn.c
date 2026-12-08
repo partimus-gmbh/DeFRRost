@@ -1646,7 +1646,12 @@ static bool bgp_mplsvpn_nh_label_source_exports(struct bgp_path_info *pi)
 	       vpn_leak_to_vpn_active(table->bgp, afi, NULL, false);
 }
 
-/* zebra maps the label of blnc to its next hop, a label it had before replaced. */
+/*
+ * zebra maps the label of blnc to its next hop, a label it had before
+ * replaced. Recorded as held only when the message went out: without a
+ * session to zebra nothing is held, and the session's return installs it
+ * (bgp_mplsvpn_nh_labels_zebra_replay()).
+ */
 static void bgp_mplsvpn_nh_label_install(struct bgp_label_per_nexthop_cache *blnc)
 {
 	if (!blnc->nh || blnc->label == MPLS_INVALID_LABEL || blnc->zebra_label == blnc->label)
@@ -1655,9 +1660,21 @@ static void bgp_mplsvpn_nh_label_install(struct bgp_label_per_nexthop_cache *bln
 		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_DELETE, blnc->zebra_label,
 					     blnc->nh->ifindex, blnc->nh->vrf_id, ZEBRA_LSP_BGP,
 					     &blnc->nexthop, 0, NULL);
-	bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_ADD, blnc->label, blnc->nh->ifindex,
-				     blnc->nh->vrf_id, ZEBRA_LSP_BGP, &blnc->nexthop, 0, NULL);
-	blnc->zebra_label = blnc->label;
+	blnc->zebra_label = MPLS_INVALID_LABEL;
+	if (bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_ADD, blnc->label, blnc->nh->ifindex,
+					 blnc->nh->vrf_id, ZEBRA_LSP_BGP, &blnc->nexthop, 0, NULL))
+		blnc->zebra_label = blnc->label;
+}
+
+/* An exporting source of blnc: the label is to be in zebra. */
+static bool bgp_mplsvpn_nh_label_exported(struct bgp_label_per_nexthop_cache *blnc)
+{
+	struct bgp_path_info *pi;
+
+	LIST_FOREACH (pi, &blnc->paths, mplsvpn.blnc.label_nh_thread)
+		if (bgp_mplsvpn_nh_label_source_exports(pi))
+			return true;
+	return false;
 }
 
 /* Called upon reception of a ZAPI Message from zebra, about
@@ -1686,10 +1703,15 @@ static int bgp_mplsvpn_get_label_per_nexthop_cb(mpls_label_t label,
 		/*
 		 * previously-allocated label is now invalid
 		 * eg: zebra deallocated the labels and notifies it
-		 * (a reconnection: the zebra that held
-		 * the mapping is gone with it)
+		 * (a reconnection of the label manager). A mapping zebra
+		 * still holds goes with it: the label may be another
+		 * requester's next.
 		 */
 		blnc->label = MPLS_INVALID_LABEL;
+		if (blnc->zebra_label != MPLS_INVALID_LABEL && blnc->nh)
+			bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_DELETE, blnc->zebra_label,
+						     blnc->nh->ifindex, blnc->nh->vrf_id,
+						     ZEBRA_LSP_BGP, &blnc->nexthop, 0, NULL);
 		blnc->zebra_label = MPLS_INVALID_LABEL;
 	}
 
@@ -1757,10 +1779,12 @@ static void bgp_mplsvpn_nh_label_resolution_update(struct bgp_label_per_nexthop_
 		return;
 	nexthop_free(blnc->nh);
 	blnc->nh = nexthop_dup(bnc->nexthop, NULL);
-	if (blnc->zebra_label != MPLS_INVALID_LABEL && blnc->zebra_label == blnc->label)
-		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_REPLACE, blnc->label,
-					     blnc->nh->ifindex, blnc->nh->vrf_id, ZEBRA_LSP_BGP,
-					     &blnc->nexthop, 0, NULL);
+	if (blnc->zebra_label != MPLS_INVALID_LABEL &&
+	    !bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_REPLACE, blnc->zebra_label,
+					  blnc->nh->ifindex, blnc->nh->vrf_id, ZEBRA_LSP_BGP,
+					  &blnc->nexthop, 0, NULL))
+		/* no session: zebra holds nothing, its return installs the label */
+		blnc->zebra_label = MPLS_INVALID_LABEL;
 }
 
 /*
@@ -5062,8 +5086,10 @@ int bgp_mplsvpn_nh_label_bind_cmp(
 	return 0;
 }
 
-static void bgp_mplsvpn_nh_label_bind_send_nexthop_label(
-	struct bgp_mplsvpn_nh_label_bind_cache *bmnc, int cmd)
+/* The swap of in_label to bmnc's label and next hop; true when it went out. */
+static bool
+bgp_mplsvpn_nh_label_bind_send_nexthop_label(struct bgp_mplsvpn_nh_label_bind_cache *bmnc, int cmd,
+					     mpls_label_t in_label)
 {
 	struct prefix pfx_nh, *p = NULL;
 	uint8_t num_labels = 0, lsp_num_labels;
@@ -5074,7 +5100,7 @@ static void bgp_mplsvpn_nh_label_bind_send_nexthop_label(
 	uint32_t i;
 
 	if (bmnc->nh == NULL)
-		return;
+		return false;
 	nh = bmnc->nh;
 	switch (nh->type) {
 	case NEXTHOP_TYPE_IFINDEX:
@@ -5109,7 +5135,7 @@ static void bgp_mplsvpn_nh_label_bind_send_nexthop_label(
 					 bmnc->new_label, bmnc->orig_label,
 					 &bmnc->nexthop,
 					 nh->nh_label->num_labels + 1);
-				return;
+				return false;
 			}
 			lsp_num_labels = nh->nh_label->num_labels;
 			for (i = 0; i < lsp_num_labels; i++)
@@ -5125,20 +5151,40 @@ static void bgp_mplsvpn_nh_label_bind_send_nexthop_label(
 		}
 		break;
 	case NEXTHOP_TYPE_BLACKHOLE:
-		return;
+		return false;
 	}
-	bgp_zebra_send_nexthop_label(cmd, bmnc->new_label, ifindex, vrf_id,
-				     ZEBRA_LSP_BGP, p, num_labels, &label[0]);
+	return bgp_zebra_send_nexthop_label(cmd, in_label, ifindex, vrf_id, ZEBRA_LSP_BGP, p,
+					    num_labels, &label[0]);
+}
+
+/*
+ * zebra holds the swap of bmnc's label: installed where it is not, a swap
+ * of another in-label taken out first. Recorded only when the message went
+ * out: the session's return installs it (bgp_mplsvpn_nh_labels_zebra_replay()).
+ */
+static void bgp_mplsvpn_nh_label_bind_install(struct bgp_mplsvpn_nh_label_bind_cache *bmnc)
+{
+	if (bmnc->zebra_label == bmnc->new_label)
+		return;
+	if (bmnc->zebra_label != MPLS_INVALID_LABEL)
+		bgp_mplsvpn_nh_label_bind_send_nexthop_label(bmnc, ZEBRA_MPLS_LABELS_DELETE,
+							     bmnc->zebra_label);
+	bmnc->zebra_label = MPLS_INVALID_LABEL;
+	if (bmnc->new_label != MPLS_INVALID_LABEL &&
+	    bgp_mplsvpn_nh_label_bind_send_nexthop_label(bmnc, ZEBRA_MPLS_LABELS_ADD,
+							 bmnc->new_label))
+		bmnc->zebra_label = bmnc->new_label;
 }
 
 void bgp_mplsvpn_nh_label_bind_free(
 	struct bgp_mplsvpn_nh_label_bind_cache *bmnc)
 {
-	if (bmnc->new_label != MPLS_INVALID_LABEL) {
-		bgp_mplsvpn_nh_label_bind_send_nexthop_label(
-			bmnc, ZEBRA_MPLS_LABELS_DELETE);
+	/* zebra loses what it holds, the pool what it granted */
+	if (bmnc->zebra_label != MPLS_INVALID_LABEL)
+		bgp_mplsvpn_nh_label_bind_send_nexthop_label(bmnc, ZEBRA_MPLS_LABELS_DELETE,
+							     bmnc->zebra_label);
+	if (bmnc->new_label != MPLS_INVALID_LABEL)
 		bgp_vpn_nh_lp_release(bmnc, bmnc->new_label);
-	}
 	/*
 	 * The entry goes now, with its request in whatever state
 	 * (bgp_vpn_nh_lp_cancel()). Left to the callback while in flight, it
@@ -5164,6 +5210,7 @@ bgp_mplsvpn_nh_label_bind_new(struct bgp_mplsvpn_nh_label_bind_cache_head *tree,
 	bmnc = XCALLOC(MTYPE_MPLSVPN_NH_LABEL_BIND_CACHE,
 		       sizeof(struct bgp_mplsvpn_nh_label_bind_cache));
 	bmnc->new_label = MPLS_INVALID_LABEL;
+	bmnc->zebra_label = MPLS_INVALID_LABEL;
 	prefix_copy(&bmnc->nexthop, p);
 	bmnc->orig_label = orig_label;
 
@@ -5259,13 +5306,11 @@ static int bgp_mplsvpn_nh_label_bind_get_local_label_cb(mpls_label_t label,
 	 */
 	bmnc->allocation_in_progress = false;
 
-	if (bmnc->new_label != MPLS_INVALID_LABEL)
-		/*
-		 * Create the LSP : <local_label -> bmnc->orig_label,
-		 * via bmnc->prefix, interface bnc->nexthop->ifindex
-		 */
-		bgp_mplsvpn_nh_label_bind_send_nexthop_label(
-			bmnc, ZEBRA_MPLS_LABELS_ADD);
+	/*
+	 * The LSP : <local_label -> bmnc->orig_label, via bmnc->prefix,
+	 * interface bnc->nexthop->ifindex
+	 */
+	bgp_mplsvpn_nh_label_bind_install(bmnc);
 
 	LIST_FOREACH (pi, &(bmnc->paths), mplsvpn.bmnc.nh_label_bind_thread) {
 		/* we can advertise it */
@@ -5364,9 +5409,61 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 	else if (!nexthop_same(pi->nexthop->nexthop, bmnc->nh)) {
 		nexthop_free(bmnc->nh);
 		bmnc->nh = nexthop_dup(pi->nexthop->nexthop, NULL);
-		if (bmnc->new_label != MPLS_INVALID_LABEL)
-			bgp_mplsvpn_nh_label_bind_send_nexthop_label(
-				bmnc, ZEBRA_MPLS_LABELS_REPLACE);
+		if (bmnc->zebra_label != MPLS_INVALID_LABEL &&
+		    !bgp_mplsvpn_nh_label_bind_send_nexthop_label(bmnc, ZEBRA_MPLS_LABELS_REPLACE,
+								  bmnc->zebra_label))
+			/* no session: zebra holds nothing, its return installs it */
+			bmnc->zebra_label = MPLS_INVALID_LABEL;
+	}
+}
+
+/*
+ * The ordinary session to zebra went: zebra dropped the MPLS entries this
+ * client installed, the per-next-hop labels and the swaps alike. Nothing is
+ * recorded as held until the session's return sends them again.
+ */
+void bgp_mplsvpn_nh_labels_zebra_lost(void)
+{
+	struct bgp_label_per_nexthop_cache *blnc;
+	struct bgp_mplsvpn_nh_label_bind_cache *bmnc;
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		for (afi = AFI_IP; afi < AFI_MAX; afi++)
+			frr_each (bgp_label_per_nexthop_cache, &bgp->mpls_labels_per_nexthop[afi],
+				  blnc)
+				blnc->zebra_label = MPLS_INVALID_LABEL;
+		frr_each (bgp_mplsvpn_nh_label_bind_cache, &bgp->mplsvpn_nh_label_bind, bmnc)
+			bmnc->zebra_label = MPLS_INVALID_LABEL;
+	}
+}
+
+/*
+ * The ordinary session to zebra is back: every label that is to be in zebra
+ * is sent, as the VRF labels are (bgp_vpn_label_zebra_reconcile()): the
+ * per-next-hop label of an entry with an exporting source, the swap of an
+ * entry with a path. A label granted while the session was away was
+ * exported with nothing in zebra until now.
+ */
+void bgp_mplsvpn_nh_labels_zebra_replay(void)
+{
+	struct bgp_label_per_nexthop_cache *blnc;
+	struct bgp_mplsvpn_nh_label_bind_cache *bmnc;
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		for (afi = AFI_IP; afi < AFI_MAX; afi++)
+			frr_each (bgp_label_per_nexthop_cache, &bgp->mpls_labels_per_nexthop[afi],
+				  blnc)
+				if (bgp_mplsvpn_nh_label_exported(blnc))
+					bgp_mplsvpn_nh_label_install(blnc);
+		frr_each (bgp_mplsvpn_nh_label_bind_cache, &bgp->mplsvpn_nh_label_bind, bmnc)
+			if (!LIST_EMPTY(&bmnc->paths))
+				bgp_mplsvpn_nh_label_bind_install(bmnc);
 	}
 }
 
