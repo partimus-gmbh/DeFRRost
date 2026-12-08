@@ -882,7 +882,7 @@ R2_LABEL = 2222
 FAR = "192.0.2.60"
 R2_GW1 = "10.0.12.2"
 R2_GW2 = "10.0.12.20"
-ETH0_FLAGS = "%s/all-instances/interface[name='r1-eth0']" % BGP
+ETH0_FLAGS = "%s/all-instances/interface[name='r1-eth0']" % TOP
 R2_CONNECTED_CHECK = "%s/neighbor[address='%s']/connected-check" % (BGP, R2)
 
 
@@ -962,7 +962,7 @@ def test_swap_follows_a_gateway_change(tgen):
         edit_ok(
             r1,
             "merge",
-            BGP,
+            TOP,
             {
                 MODULE: {
                     "all-instances": {
