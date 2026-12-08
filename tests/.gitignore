@@ -143,3 +143,4 @@ frr_northbound*
 /zebra/test_lm_plugin
 /zebra/test_zebra_services_rules
 /zebra/test_zebra_evpn_full
+/zebra/test_zebra_client_session
