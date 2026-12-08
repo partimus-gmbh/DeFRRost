@@ -3712,6 +3712,14 @@ void route_map_counter_decrement(struct route_map *map)
 	}
 }
 
+void route_map_binding_resolve(struct route_map **binding, struct route_map *map)
+{
+	if (*binding == map)
+		return;
+	route_map_counter_increment(map);
+	*binding = map;
+}
+
 DEFUN_HIDDEN(show_route_map_pfx_tbl, show_route_map_pfx_tbl_cmd,
 	     "show route-map RMAP_NAME prefix-table",
 	     SHOW_STR
