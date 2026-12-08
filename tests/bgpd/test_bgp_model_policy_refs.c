@@ -643,70 +643,125 @@ static void not_built(const char *name, const struct parts *parts, const char *l
 #define BOUND_POLICY                                                                              \
 	"\"as-path-list\":[{\"name\":\"P\"," REGEX_ENTRY "},{\"name\":\"Q\"," REGEX_ENTRY "}]"
 
+/* The families of a neighbor, as bits: which take a binding, which refuse it. */
+#define FAM_UNICAST  0x1 /* unicast, multicast and labeled unicast */
+#define FAM_VPN	     0x2
+#define FAM_EVPN     0x4
+#define FAM_FLOWSPEC 0x8
+
+static const struct {
+	const char *name;
+	unsigned int kind;
+} neighbor_families[] = {
+	{ "ipv4-unicast", FAM_UNICAST },
+	{ "ipv4-multicast", FAM_UNICAST },
+	{ "ipv4-labeled-unicast", FAM_UNICAST },
+	{ "ipv6-unicast", FAM_UNICAST },
+	{ "ipv6-multicast", FAM_UNICAST },
+	{ "ipv6-labeled-unicast", FAM_UNICAST },
+	{ "ipv4-vpn", FAM_VPN },
+	{ "ipv6-vpn", FAM_VPN },
+	{ "l2vpn-evpn", FAM_EVPN },
+	{ "ipv4-flowspec", FAM_FLOWSPEC },
+	{ "ipv6-flowspec", FAM_FLOWSPEC },
+};
+
 /*
  * A built binding: its name in the texts of the cases, and its JSON in a
  * family with %s for the name of its map or list (first M or P, then N
- * or Q).
+ * or Q); the families that take it (those whose node of the classic CLI
+ * has its command) and those whose schema has it but that refuse it as
+ * not of the family.
  */
 static const struct {
 	const char *name;
 	const char *json;
 	const char *first;
 	const char *second;
+	unsigned int in;
+	unsigned int not_of;
 } built_bindings[] = {
-	{ "the import map", "\"import-route-map\":\"%s\"", "M", "N" },
-	{ "the export map", "\"export-route-map\":\"%s\"", "M", "N" },
-	{ "the import prefix-list", "\"import-prefix-list\":\"%s\"", "P", "Q" },
-	{ "the export prefix-list", "\"export-prefix-list\":\"%s\"", "P", "Q" },
-	{ "the import access-list", "\"import-access-list\":\"%s\"", "P", "Q" },
-	{ "the export access-list", "\"export-access-list\":\"%s\"", "P", "Q" },
-	{ "the import AS path list", "\"import-as-path-list\":\"%s\"", "P", "Q" },
-	{ "the export AS path list", "\"export-as-path-list\":\"%s\"", "P", "Q" },
+	{ "the import map", "\"import-route-map\":\"%s\"", "M", "N",
+	  FAM_UNICAST | FAM_VPN | FAM_EVPN | FAM_FLOWSPEC },
+	{ "the export map", "\"export-route-map\":\"%s\"", "M", "N",
+	  FAM_UNICAST | FAM_VPN | FAM_EVPN | FAM_FLOWSPEC },
+	{ "the import prefix-list", "\"import-prefix-list\":\"%s\"", "P", "Q",
+	  FAM_UNICAST | FAM_VPN | FAM_FLOWSPEC, FAM_EVPN },
+	{ "the export prefix-list", "\"export-prefix-list\":\"%s\"", "P", "Q",
+	  FAM_UNICAST | FAM_VPN | FAM_FLOWSPEC, FAM_EVPN },
+	{ "the import access-list", "\"import-access-list\":\"%s\"", "P", "Q",
+	  FAM_UNICAST | FAM_VPN, FAM_EVPN },
+	{ "the export access-list", "\"export-access-list\":\"%s\"", "P", "Q",
+	  FAM_UNICAST | FAM_VPN, FAM_EVPN },
+	{ "the import AS path list", "\"import-as-path-list\":\"%s\"", "P", "Q",
+	  FAM_UNICAST | FAM_VPN | FAM_FLOWSPEC, FAM_EVPN },
+	{ "the export AS path list", "\"export-as-path-list\":\"%s\"", "P", "Q",
+	  FAM_UNICAST | FAM_VPN | FAM_FLOWSPEC, FAM_EVPN },
 	{ "the map of default-originate",
-	  "\"default-originate\":{\"enabled\":true,\"route-map\":\"%s\"}", "M", "N" },
+	  "\"default-originate\":{\"enabled\":true,\"route-map\":\"%s\"}", "M", "N", FAM_UNICAST },
 	{ "the map of allow-own-as", "\"allow-own-as\":1,\"allow-own-as-route-map\":\"%s\"", "M",
-	  "N" },
-	{ "the unsuppress map", "\"unsuppress-route-map\":\"%s\"", "M", "N" },
+	  "N", FAM_UNICAST | FAM_VPN | FAM_EVPN },
+	{ "the unsuppress map", "\"unsuppress-route-map\":\"%s\"", "M", "N", FAM_UNICAST | FAM_VPN,
+	  FAM_EVPN },
 };
 
 /*
- * Binding i of built_bindings[] is taken at a neighbor in each family of
- * unicast, multicast and labeled unicast, at a group and inherited by its
- * member, at a member over its group's, at a neighbor of a view and of a
- * tenant.
+ * Binding i of built_bindings[] is taken at a neighbor in each family
+ * that has it and refused as not of the family in each family whose
+ * schema has it but not bgpd; it is taken at a group and inherited by
+ * its member, at a member over its group's, at a neighbor of a view and
+ * of a tenant.
  */
 static void built_binding_cases(size_t i)
 {
-	static const char *const families[] = {
-		"ipv4-unicast", "ipv4-multicast", "ipv4-labeled-unicast",
-		"ipv6-unicast", "ipv6-multicast", "ipv6-labeled-unicast",
-	};
 	struct parts parts = {
 		.maps = M_PREFIX_P AND N_PREFIX_P,
 		.filter = BOUND_FILTER,
 		.policy = BOUND_POLICY,
 	};
 	char first[256], second[256], neighbor[1024], group[1024], name[256], errmsg[1024];
-	bool ok = true;
+	char want[256];
+	bool ok = true, refused_ok = true;
+	unsigned int kind;
 	size_t fam;
+	int ret;
 
 	snprintfrr(first, sizeof(first), built_bindings[i].json, built_bindings[i].first);
 	snprintfrr(second, sizeof(second), built_bindings[i].json, built_bindings[i].second);
-	for (fam = 0; fam < array_size(families); fam++) {
+	for (fam = 0; fam < array_size(neighbor_families); fam++) {
+		kind = neighbor_families[fam].kind;
+		if (!CHECK_FLAG(built_bindings[i].in | built_bindings[i].not_of, kind))
+			continue;
 		snprintfrr(neighbor, sizeof(neighbor),
 			   ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
 			   "\"address-family\":{\"%s\":{%s}}}]",
-			   families[fam], first);
+			   neighbor_families[fam].name, first);
 		parts.bgp = neighbor;
-		if (rules_on(&parts, errmsg, sizeof(errmsg)) != NB_OK) {
-			printf("refused: %s\n", errmsg);
-			ok = false;
+		ret = rules_on(&parts, errmsg, sizeof(errmsg));
+		if (CHECK_FLAG(built_bindings[i].in, kind)) {
+			if (ret != NB_OK) {
+				printf("%s refused: %s\n", neighbor_families[fam].name, errmsg);
+				ok = false;
+			}
+			continue;
+		}
+		snprintfrr(want, sizeof(want), "address-family/%s/", neighbor_families[fam].name);
+		if (ret != NB_ERR_VALIDATION || !strstr(errmsg, want) ||
+		    !strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY)) {
+			printf("%s: got '%s' where not of the family was due\n",
+			       neighbor_families[fam].name, errmsg);
+			refused_ok = false;
 		}
 	}
-	snprintfrr(name, sizeof(name),
-		   "built: %s of a neighbor in each family of unicast, multicast and labeled unicast",
+	snprintfrr(name, sizeof(name), "built: %s of a neighbor in each family that has it",
 		   built_bindings[i].name);
 	check(name, ok);
+	if (built_bindings[i].not_of) {
+		snprintfrr(name, sizeof(name),
+			   "built: %s is not of the families whose classic node lacks it",
+			   built_bindings[i].name);
+		check(name, refused_ok);
+	}
 
 	snprintfrr(group, sizeof(group),
 		   ",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{%s}}}]"
