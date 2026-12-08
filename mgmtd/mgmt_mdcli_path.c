@@ -856,6 +856,7 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 	const char *prefix = "";
 	struct mdcli_leaf leaf;
 	struct mdcli_pos pos;
+	struct vty *quiet;
 	bool first_word;
 	enum mdcli_walk r;
 	int n, i = 0;
@@ -910,7 +911,14 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 		pos = s->pos;
 	}
 
+	/* the messages of the walk are no candidates: they go nowhere */
+	quiet = vty_new();
+	quiet->type = VTY_FILE;
+	quiet->wfd = -1;
+	s->vty = quiet;
 	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
+	s->vty = vty;
+	vty_close(quiet);
 	if (r == MDCLI_WALK_LEAF && i == n) {
 		if (leaf.snode->nodetype & (LYS_LEAF | LYS_LEAFLIST))
 			complete_value(vty, leaf.snode, prefix);
@@ -929,16 +937,17 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 							      .prefix = prefix,
 							      .region = pos.region });
 		}
-	} else if (r == MDCLI_WALK_ERR && i < n) {
-		/* the walk ran out of key values: offer the values a key of a
-		 * closed set takes, else those the candidate has
+	} else if (r == MDCLI_WALK_ERR && i == n && n) {
+		/* the last word is a list without its key values: offer the
+		 * values a key of a closed set takes, else those the candidate
+		 * has
 		 */
 		unsigned int count;
 		const struct lysc_node *list = find_child(mdcli_pos_snode(&pos), pos.region,
-							  w[i].s, &count);
+							  w[n - 1].s, &count);
 		const struct lysc_node *key = list ? lysc_node_child(list) : NULL;
 
-		if (list && count == 1 && list->nodetype == LYS_LIST && i + 1 == n) {
+		if (list && count == 1 && list->nodetype == LYS_LIST) {
 			if (key && lysc_is_key(key) && value_set_closed(key))
 				complete_value(vty, key, prefix);
 			else
