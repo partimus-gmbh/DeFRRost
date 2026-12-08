@@ -20,6 +20,10 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
 - A second device with 4001 takes the L3VNI down as ambiguous (bgpd gets
   a delete). The second deleted: up on the first again. The first deleted
   instead: up on the second.
+- r2 announces a subnet of RED behind its L3VNI 4001: a second device of
+  4001 at r1 takes r2's router MAC, next hop and route out of r1's kernel
+  while vxlan4001 and br4001 stay, one device left brings them back.
+  vxlan4001 leaving br4001 takes them out too.
 - A device that is up before it is attached to an up bridge with a
   MAC-VLAN brings the L3VNI up with the MAC-VLAN's MAC.
 - On a VLAN-aware bridge, a second device on the VLAN of L2VNI 110 takes it
@@ -47,7 +51,8 @@ r1 has the VRFs RED and BLUE, vxlan4001 in br4001 (also with the port d4001
 that keeps the bridge up) and the VLAN-aware bridge brv in RED with vxlan110
 on VLAN 10. The second devices (vxlan4001b, vxlan110b, on UDP port 4790: the
 kernel refuses a second device of a VNI on the same port) exist only inside
-the tests that make them. r2 is a classic VTEP.
+the tests that make them. r2 is a classic VTEP, with devices of 4001 only
+inside the test that makes them.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -434,6 +439,114 @@ def test_first_device_deleted_second_takes(tgen):
             add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
     expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
     expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+
+
+R2_NET = "10.20.1.0/24"
+R2_RED = """configure terminal
+router bgp 65000 vrf RED
+ address-family ipv4 unicast
+  %sredistribute connected
+ exit-address-family
+end
+"""
+
+
+def kernel_rows(router, cmd):
+    "The rows the kernel answers to the ip or bridge command cmd with -j: a failed command fails."
+    out = router.cmd_raises(cmd).strip()
+    return json.loads(out) if out else []
+
+
+def r2_rows_at_r1(router, rmac):
+    """What r1's kernel has of r2's L3VNI 4001 behind its router MAC rmac:
+    the next hop 10.0.0.2 on the SVI br4001, the router MAC's entries on
+    vxlan4001 and the route to r2's subnet in RED's table."""
+    neigh = [
+        row
+        for row in kernel_rows(router, "ip -j neigh show dev br4001")
+        if row.get("dst") == LO["r2"]
+    ]
+    fdb = [
+        row
+        for row in kernel_rows(router, "bridge -j fdb show dev vxlan4001")
+        if row.get("mac") == rmac
+    ]
+    route = kernel_rows(router, "ip -j route show table 10 %s" % R2_NET)
+    return neigh, fdb, route
+
+
+def r2_rows_installed(router, rmac):
+    def check():
+        neigh, fdb, route = r2_rows_at_r1(router, rmac)
+        if not [row for row in neigh if row.get("lladdr") == rmac]:
+            return "no next hop 10.0.0.2 with %s on br4001: %s" % (rmac, neigh)
+        if not [row for row in fdb if row.get("dst") == LO["r2"]]:
+            return "no entry of %s to 10.0.0.2 on vxlan4001: %s" % (rmac, fdb)
+        if not route:
+            return "no route to %s in RED" % R2_NET
+        return None
+
+    return check
+
+
+def r2_rows_removed(router, rmac):
+    def check():
+        neigh, fdb, route = r2_rows_at_r1(router, rmac)
+        if neigh or fdb or route:
+            return "r1's kernel keeps %s" % ((neigh, fdb, route),)
+        return None
+
+    return check
+
+
+def test_ambiguity_removes_the_remote_rows(tgen):
+    """r2 has its L3VNI 4001 up and announces its subnet in RED: r1's
+    kernel has r2's router MAC on vxlan4001, the next hop 10.0.0.2 on
+    br4001 and the route. vxlan4001b makes 4001 ambiguous while vxlan4001
+    and br4001 stay: the three rows go from r1's kernel. vxlan4001b
+    deleted: 4001 is up on vxlan4001 and the rows are back. vxlan4001
+    leaves br4001 and stays up: the rows go (the device's own entry of
+    the router MAC too), back in br4001 they are back."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    try:
+        add_bridge(r2, "br4001", "RED")
+        add_vxlan(r2, "vxlan4001", 4001, 4789, "br4001")
+        r2.cmd_raises("ip link add red2 type dummy")
+        r2.cmd_raises("ip link set red2 master RED")
+        r2.cmd_raises("ip addr add 10.20.1.2/24 dev red2")
+        r2.cmd_raises("ip link set red2 up")
+        r2.vtysh_cmd(R2_RED % "", raises=True)
+        rmac = link_mac(r2, "br4001")
+        expect(r2_rows_installed(r1, rmac), "r2's rows at r1")
+
+        try:
+            add_bridge(r1, "br4001b", "RED")
+            add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
+            expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous")
+            assert present(r1, "vxlan4001") and present(r1, "br4001")
+            expect(r2_rows_removed(r1, rmac), "r2's rows gone with the ambiguity")
+        finally:
+            r1.run("ip link del vxlan4001b")
+            r1.run("ip link del br4001b")
+        expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
+        expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up again")
+        expect(r2_rows_installed(r1, rmac), "r2's rows at r1 again")
+
+        try:
+            r1.cmd_raises("ip link set vxlan4001 nomaster")
+            expect(r2_rows_removed(r1, rmac), "r2's rows gone with the bridge")
+        finally:
+            r1.cmd_raises("ip link set vxlan4001 master br4001")
+        expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up in br4001")
+        expect(r2_rows_installed(r1, rmac), "r2's rows at r1 in br4001")
+    finally:
+        r2.vtysh_cmd(R2_RED % "no ")
+        r2.run("ip link del red2")
+        r2.run("ip link del vxlan4001")
+        r2.run("ip link del br4001")
+    expect(r2_rows_removed(r1, rmac), "r2's rows gone with its L3VNI")
 
 
 def test_device_up_before_attach(tgen):
