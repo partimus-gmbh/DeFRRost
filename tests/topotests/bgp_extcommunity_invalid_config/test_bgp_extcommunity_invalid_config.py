@@ -9,11 +9,14 @@
 Malformed extended community values must be rejected before they are
 committed.
 
-For route-map `set extcommunity rt|soo|nt|color` and for
-`bgp extcommunity-list standard`, submit malformed values and check that:
+For route-map `set extcommunity rt|soo|nt|color` (edits of mgmtd's
+frr-route-map) and for `bgp extcommunity-list standard`, submit malformed
+values and check that:
 
-- the command fails (non-zero vtysh exit status and an error message),
-- the running configuration is unchanged,
+- mgmtd refuses the commit of a route-map edit with the validation's
+  message, and an extcommunity-list command fails (non-zero vtysh exit
+  status and an error message),
+- the running configuration (and mgmtd's route-maps) is unchanged,
 - an existing rule of the same kind is not replaced, and no rule is
   added to an entry that had none (checked against the installed
   route-map rules, not just the configuration text).
@@ -34,10 +37,11 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok, edit_refused
 
 pytestmark = [pytest.mark.bgpd]
 
-# Installed rules for route-map rmap from r1/frr.conf (sorted, as
+# Installed rules for route-map rmap from r1/frr.conf's section (sorted, as
 # _set_clauses() returns them).
 EXPECTED_SET_CLAUSES = {
     10: [
@@ -112,6 +116,36 @@ def _vtysh_config(router, *commands):
     rc, stdout, stderr = router.net.cmd_status(cmd, warn=False)
 
     return rc, stdout + stderr
+
+
+def _rmap_sets(seq, sets):
+    """The merge of route-map rmap's entry seq with the set extcommunity
+    of sets, (kind, value) pairs."""
+    return {
+        "frr-route-map:lib": {
+            "route-map": [
+                {
+                    "name": "rmap",
+                    "entry": [
+                        {
+                            "sequence": seq,
+                            "action": "permit",
+                            "set-action": [
+                                {
+                                    "action": "frr-bgp-route-map:set-extcommunity-"
+                                    + kind,
+                                    "rmap-set-action": {
+                                        "frr-bgp-route-map:extcommunity-" + kind: value
+                                    },
+                                }
+                                for kind, value in sets
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
 
 
 def _running_config(router):
@@ -193,16 +227,14 @@ def test_bgp_route_map_set_extcommunity_malformed(kind, value, seq):
         kind, value, seq
     )
 
-    rc, output = _vtysh_config(
+    edit_refused(
         r1,
-        "route-map rmap permit {}".format(seq),
-        "set extcommunity {} {}".format(kind, value),
+        "merge",
+        "/frr-route-map:lib",
+        _rmap_sets(seq, [(kind, value)]),
+        "Malformed extcommunity {} value".format(kind),
+        "/frr-route-map:lib",
     )
-
-    assert rc != 0, "{} was accepted (exit status 0):\n{}".format(what, output)
-    assert (
-        "Malformed extcommunity {} value".format(kind) in output
-    ), "{} was not rejected by validation:\n{}".format(what, output)
 
     _check_unchanged(r1, baseline, what)
 
@@ -242,14 +274,22 @@ def test_bgp_extcommunity_valid_config_still_accepted():
 
     r1 = tgen.gears["r1"]
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        _rmap_sets(
+            20,
+            [
+                ("rt", "192.168.1.1:100"),
+                ("soo", "65001:200"),
+                ("nt", "10.0.0.1:0 10.0.0.2:0"),
+                ("color", "00:300"),
+            ],
+        ),
+    )
     rc, output = _vtysh_config(
         r1,
-        "route-map rmap permit 20",
-        "set extcommunity rt 192.168.1.1:100",
-        "set extcommunity soo 65001:200",
-        "set extcommunity nt 10.0.0.1:0 10.0.0.2:0",
-        "set extcommunity color 00:300",
-        "exit",
         "bgp extcommunity-list standard nt-list seq 10 permit nt 10.0.0.1:0",
     )
     assert rc == 0, "Valid configuration was rejected:\n{}".format(output)
