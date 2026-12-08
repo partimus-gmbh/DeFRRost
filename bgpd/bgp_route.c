@@ -19333,6 +19333,8 @@ DEFPY(show_ip_bgp_instance_neighbor_advertised_route,
 	int idx = 0;
 	bool first = true;
 	uint16_t show_flags = 0;
+	/* the parser hands an empty prefix where none was given */
+	const struct prefix *match = prefix_str ? prefix : NULL;
 
 	if (detail || prefix_str)
 		SET_FLAG(show_flags, BGP_SHOW_OPT_ROUTES_DETAIL);
@@ -19376,8 +19378,8 @@ DEFPY(show_ip_bgp_instance_neighbor_advertised_route,
 
 	/* peer_adj_routes() prints one JSON object */
 	if (!all)
-		return peer_adj_routes(vty, peer, afi, safi, type, route_map,
-				       prefix_str ? prefix : NULL, show_flags, brief);
+		return peer_adj_routes(vty, peer, afi, safi, type, route_map, match, show_flags,
+				       brief);
 
 	if (uj)
 		vty_out(vty, "{\n");
@@ -19390,7 +19392,7 @@ DEFPY(show_ip_bgp_instance_neighbor_advertised_route,
 			if (!peer->afc[afi][safi])
 				continue;
 
-			show_adj_routes_family(vty, peer, afi, safi, type, route_map, prefix,
+			show_adj_routes_family(vty, peer, afi, safi, type, route_map, match,
 					       show_flags, brief, &first);
 		}
 	} else {
@@ -19399,7 +19401,7 @@ DEFPY(show_ip_bgp_instance_neighbor_advertised_route,
 			if (!peer->afc[afi][safi])
 				continue;
 
-			show_adj_routes_family(vty, peer, afi, safi, type, route_map, prefix,
+			show_adj_routes_family(vty, peer, afi, safi, type, route_map, match,
 					       show_flags, brief, &first);
 		}
 	}
