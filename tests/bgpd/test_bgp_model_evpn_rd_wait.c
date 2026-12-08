@@ -44,7 +44,9 @@
  * events are put aside, not run, and the grant is run by itself): between
  * them the IP-VRF holds the index but its instance has not derived the RD
  * yet, and the gate of its IP prefix routes stays shut. After the retry
- * it is open, under 10.0.0.3:40.
+ * it is open, under 10.0.0.3:40. The default instance, for which the tree
+ * declares no IP-VRF, holds no RD and its show says why: no IP-VRF is
+ * declared, not that no RD index is free.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -512,6 +514,19 @@ static bool vrf_gate_is(struct bgp *red, bool open, const char *router_id, uint1
 	return ok;
 }
 
+/* bgp holds no RD of an IP-VRF, and the show gives reason for it. */
+static bool no_rd_reason_is(struct bgp *bgp, const char *reason)
+{
+	char buf[160];
+	const char *got = bgp_evpn_vrf_rd_none(bgp, buf, sizeof(buf));
+	bool ok = !bgp_evpn_vrf_held_rd(bgp) && got && !strcmp(got, reason);
+
+	if (!ok)
+		printf("%s: RD %s, reason '%s'\n", bgp->name_pretty,
+		       bgp_evpn_vrf_held_rd(bgp) ? "held" : "none", got ? got : "");
+	return ok;
+}
+
 static void ipvrf_cases(void)
 {
 	static int blocker;
@@ -541,6 +556,9 @@ static void ipvrf_cases(void)
 	run_aside();
 	check("after the retry the IP-VRF holds its RD, derived from the index",
 	      vrf_gate_is(red, true, "10.0.0.3", 40));
+
+	check("the default instance without an IP-VRF shows that none is declared",
+	      no_rd_reason_is(base, "no IP-VRF is declared for it"));
 
 	bgp_model_evpn_terminate();
 	bgp_delete(red);
