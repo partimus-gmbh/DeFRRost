@@ -2339,11 +2339,12 @@ void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_
 	}
 }
 
+#ifdef DEV_BUILD
 /*
- * A test hook: ask zebra for a replay, as bgpd does for an object a commit
- * declares. Its answer shows in zebra's client counters
- * (show zebra client json) and in zebra's debug log, its DONE with the id
- * given (0 without one): a test picks an id no request of bgpd's own
+ * A test hook, in a development build: ask zebra for a replay, as bgpd
+ * does for an object a commit declares. Its answer shows in zebra's client
+ * counters (show zebra client json) and in zebra's debug log, its DONE with
+ * the id given (0 without one): a test picks an id no request of bgpd's own
  * carries (they count up from 1), and finds the DONE of its request.
  */
 DEFUN_HIDDEN (test_bgp_evpn_zebra_replay,
@@ -2377,10 +2378,13 @@ DEFUN_HIDDEN (test_bgp_evpn_zebra_replay,
 		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, 0, NULL, id);
 	return CMD_SUCCESS;
 }
+#endif /* DEV_BUILD */
 
 void bgp_model_evpn_vty_init(void)
 {
+#ifdef DEV_BUILD
 	install_element(ENABLE_NODE, &test_bgp_evpn_zebra_replay_cmd);
+#endif
 	/* the RD index space filled and given back, both modes */
 	bgp_rd_index_vty_init();
 }

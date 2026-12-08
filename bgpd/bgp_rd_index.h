@@ -123,7 +123,7 @@ extern void bgp_rd_index_on_grant(enum bgp_rd_index_kind kind, bgp_rd_index_gran
  */
 extern void bgp_rd_index_grant(void);
 
-/* The hidden commands `test bgp rd-index ...` (ENABLE_NODE). */
+/* The hidden commands `test bgp rd-index ...` (ENABLE_NODE), in a development build. */
 extern void bgp_rd_index_vty_init(void);
 
 #endif /* _FRR_BGP_RD_INDEX_H */
