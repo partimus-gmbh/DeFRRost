@@ -222,20 +222,20 @@ NOT_BUILT_CASES += [
 ]
 
 # frr-bgp's rules run before frr-services' in mgmtd (bgpd/bgp_model.h): this
-# module writes no base instance, so a leaf that only bgpd applies is refused
+# module writes no BGP in l3vpn default, so a leaf that only bgpd applies is refused
 # for that; a bridge domain's subnet routes need the tenant's L3VNI. The path
 # is the same.
 NO_BASE = (
-    "bgpd applies this EVPN setting in the EVPN of the base instance: "
-    "write the base instance's autonomous-system"
+    "bgpd applies this EVPN setting in the EVPN of l3vpn default: "
+    "write its BGP with its autonomous-system"
 )
 SUBNET_NO_L3VNI = (
     "subnet routes are IP prefix routes of the tenant's IP-VRF: "
     "write l3vni in the l3vpn's entry of this domain"
 )
 TENANT_NO_AS = (
-    "l3vpn t1: the BGP of a tenant needs an AS: "
-    "write autonomous-system in it or in the base instance"
+    "l3vpn t1: the BGP of an l3vpn needs an AS: "
+    "write autonomous-system in it or in l3vpn default"
 )
 
 
