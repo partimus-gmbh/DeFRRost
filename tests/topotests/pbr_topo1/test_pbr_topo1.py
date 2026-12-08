@@ -586,7 +586,11 @@ def test_pbr_nhg_with_vrf_disable_enable():
             if nexthop.get("targetVrf") != "vrf-chiyoda":
                 return "Nexthop %s is not in vrf-chiyoda" % nexthop.get("nexthop")
             if nexthop.get("valid") != valid:
-                return "Nexthop %s valid=%s, expected=%s" % (nexthop.get("nexthop"), nexthop.get("valid"), valid)
+                return "Nexthop %s valid=%s, expected=%s" % (
+                    nexthop.get("nexthop"),
+                    nexthop.get("valid"),
+                    valid,
+                )
 
         return None
 
@@ -618,7 +622,6 @@ def test_pbr_nhg_with_vrf_disable_enable():
     router.run("ip link add vrf-chiyoda type vrf table 1000")
     router.run("ip link set dev r1-eth3 master vrf-chiyoda")
     shutdown_bringup_interface_in_kernel(router.tgen, router.name, "vrf-chiyoda", True)
-
 
     logger.info("Step 5: Verifying nexthop-group C is valid after VRF is enabled")
 
