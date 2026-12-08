@@ -940,9 +940,9 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
  * The leaves of a neighbor in its family f (none has a neighbor-defaults
  * leaf), one list per set of families: each leaf is in the families whose
  * node of the classic CLI installs its command (bgp_vty_init()), the
- * route-maps, lists and filters aside (not built, but the import
- * route-map of unicast, multicast and labeled unicast); the session side
- * below.
+ * route-maps, lists and filters aside (not built, but the bindings of
+ * unicast, multicast and labeled unicast in AF_UNICAST); the session
+ * side below.
  */
 #define AF_LEAF(f, p, o)    { .path = AF_PREFIX f "/" p, .owner = (o) }
 #define AF_UNIT(f, p, u, o) { .path = AF_PREFIX f "/" p, .unit = (u), .owner = (o) }
@@ -978,6 +978,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 	AF_LEAF(f, "default-originate/enabled", BGP_MODEL_PLAIN),                                 \
 		AF_LEAF(f, "upa", BGP_MODEL_PLAIN),                                               \
 		AF_LEAF(f, "import-route-map", BGP_MODEL_PLAIN),                                  \
+		AF_LEAF(f, "export-route-map", BGP_MODEL_PLAIN),                                  \
 		AF_LEAF(f, "dampening/enabled", BGP_MODEL_DAMPENING),                             \
 		AF_UNIT(f, "dampening/half-life", BGP_MODEL_UNIT_DAMPENING, BGP_MODEL_DAMPENING), \
 		AF_UNIT(f, "dampening/reuse-threshold", BGP_MODEL_UNIT_DAMPENING,                 \
