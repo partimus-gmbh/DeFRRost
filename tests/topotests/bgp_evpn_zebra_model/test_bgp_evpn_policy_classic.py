@@ -83,7 +83,9 @@ def tgen(request):
 def r2_table(tgen):
     """r2's global EVPN table: {rd: {prefix: [the extended communities of
     each path]}}. r2 has no VNI, every route is r1's."""
-    out = tgen.gears["r2"].vtysh_cmd("show bgp l2vpn evpn route json", isjson=True)
+    out = tgen.gears["r2"].vtysh_json("show bgp l2vpn evpn route json")
+    if out is None or "numPrefix" not in out:
+        return None
     table = {}
     for rd, entry in out.items():
         if not isinstance(entry, dict):
@@ -102,13 +104,18 @@ def r2_table(tgen):
 
 
 def rds_of(tgen, prefix):
-    "The RDs under which r2 has prefix."
-    return sorted(rd for rd, prefixes in r2_table(tgen).items() if prefix in prefixes)
+    "The RDs under which r2 has prefix, None where r2 printed no EVPN table."
+    table = r2_table(tgen)
+    if table is None:
+        return None
+    return sorted(rd for rd, prefixes in table.items() if prefix in prefixes)
 
 
 def check_at(tgen, prefix, rds):
     "r2 has prefix under exactly the RDs rds."
     got = rds_of(tgen, prefix)
+    if got is None:
+        return "r2 printed no EVPN table"
     return (
         None if got == sorted(rds) else "%s at r2 under %s, not %s" % (prefix, got, rds)
     )
@@ -120,22 +127,25 @@ def check_present(tgen, prefix):
 
 
 def check_rts(tgen, prefix, rd, rts):
-    "r2's route prefix under rd carries every route target of rts."
-    ecoms = r2_table(tgen).get(rd, {}).get(prefix)
+    """r2's route prefix under rd carries exactly the route targets of rts,
+    on each of its paths (whole RT:ASN:NN words, no more, no fewer)."""
+    table = r2_table(tgen)
+    if table is None:
+        return "r2 printed no EVPN table"
+    ecoms = table.get(rd, {}).get(prefix)
     if not ecoms:
         return "%s not at r2 under %s" % (prefix, rd)
-    missing = [rt for rt in rts if "RT:%s" % rt not in ecoms[0]]
-    return (
-        None
-        if not missing
-        else "%s under %s: %s lacks %s"
-        % (
-            prefix,
-            rd,
-            ecoms[0],
-            missing,
-        )
-    )
+    want = sorted(rts)
+    for ecom in ecoms:
+        got = sorted(word[3:] for word in ecom.split() if word.startswith("RT:"))
+        if got != want:
+            return "%s under %s: the route targets %s, not %s" % (
+                prefix,
+                rd,
+                got,
+                want,
+            )
+    return None
 
 
 def r1_vni(tgen, vni):
@@ -210,7 +220,7 @@ def test_no_vni_withdraws_subnet(tgen):
     expect(check_present, tgen, SUBNET)
 
     config(tgen, EVPN + "no vni 100\n")
-    expect(lambda: None if not rds_of(tgen, SUBNET) else "subnet at r2")
+    expect(lambda: None if rds_of(tgen, SUBNET) == [] else "subnet at r2")
     auto_rd = r1_vni(tgen, 100).get("rd")
     assert auto_rd and auto_rd != "65000:100", r1_vni(tgen, 100)
     expect(check_at, tgen, RT3, [auto_rd])
@@ -267,7 +277,9 @@ def test_late_l3vni_delete(tgen):
     expect(check_r1_vni, tgen, 4002, type="L3", inKernel="True")
     expect(check_present, tgen, RT5)
 
-    r1.vtysh_cmd("test bgp evpn l3vni-delete 4001 vrf RED")
+    # bgpd prints nothing where it processed the delete
+    out = r1.vtysh_cmd("test bgp evpn l3vni-delete 4001 vrf RED")
+    assert out.strip() == "", out
     result = check_r1_vni(tgen, 4002, type="L3", inKernel="True")
     assert result is None, result
     expect(check_present, tgen, RT5)
