@@ -37,6 +37,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -89,22 +90,6 @@ def check_bgp_route_metric(r1, prefix, expected_metric):
     return None
 
 
-def reset_config(r1):
-    """Reset to basic redistribute static config."""
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        no route-map RM_TEST
-        no route-map RM_TEST2
-        no ip prefix-list PL_TEST
-        router bgp 65001
-        address-family ipv4 unicast
-        redistribute static
-        end
-        """
-    )
-
-
 def test_1_add_routemap_to_redistribute():
     """Test 1: redistribute static -> redistribute static route-map X."""
     tgen = get_topogen()
@@ -123,15 +108,63 @@ def test_1_add_routemap_to_redistribute():
 
     step("1. Add route-map that denies the route")
 
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "PL_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "10.0.0.0/24",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "RM_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "deny",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "PL_TEST"
+                                                },
+                                            }
+                                        ],
+                                    },
+                                    {"sequence": 20, "action": "permit"},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        ip prefix-list PL_TEST seq 5 permit 10.0.0.0/24
-        route-map RM_TEST deny 10
-        match ip address prefix-list PL_TEST
-        exit
-        route-map RM_TEST permit 20
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -183,17 +216,42 @@ def test_3_change_routemap():
 
     step("3. Apply permit route-map, then change to deny route-map")
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RM_TEST",
+                        "entry": [{"sequence": 10, "action": "permit"}],
+                    },
+                    {
+                        "name": "RM_TEST2",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {
+                                            "list-name": "PL_TEST"
+                                        },
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    },
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        route-map RM_TEST permit 10
-        match ip address prefix-list PL_TEST
-        exit
-        route-map RM_TEST2 deny 10
-        match ip address prefix-list PL_TEST
-        exit
-        route-map RM_TEST2 permit 20
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -223,7 +281,27 @@ def test_3_change_routemap():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should be withdrawn after changing to deny route-map"
 
-    reset_config(r1)
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST2']", None),
+            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                None,
+            ),
+        ],
+    )
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_4_remove_metric_from_redistribute():
@@ -301,7 +379,15 @@ def test_5_add_metric_to_redistribute():
     _, result = topotest.run_and_expect(_check_metric, None, count=30, wait=1)
     assert result is None, "Route should have metric 200"
 
-    reset_config(r1)
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_6_swap_routemap_for_metric():
@@ -314,14 +400,68 @@ def test_6_swap_routemap_for_metric():
 
     step("6. Start with route-map, switch to metric")
 
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "PL_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "10.0.0.0/24",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "RM_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "PL_TEST"
+                                                },
+                                            }
+                                        ],
+                                        "set-action": [
+                                            {
+                                                "action": "frr-route-map:set-metric",
+                                                "rmap-set-action": {"value": 100},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        ip prefix-list PL_TEST seq 5 permit 10.0.0.0/24
-        route-map RM_TEST permit 10
-        match ip address prefix-list PL_TEST
-        set metric 100
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -351,7 +491,26 @@ def test_6_swap_routemap_for_metric():
     _, result = topotest.run_and_expect(_check_metric_300, None, count=30, wait=1)
     assert result is None, "Route should have metric 300 after switching to metric config"
 
-    reset_config(r1)
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                None,
+            ),
+        ],
+    )
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_6b_swap_metric_for_routemap():
@@ -380,11 +539,21 @@ def test_6b_swap_metric_for_routemap():
     _, result = topotest.run_and_expect(_check_metric_200, None, count=30, wait=1)
     assert result is None, "Route should have metric 200"
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {"name": "RM_TEST", "entry": [{"sequence": 10, "action": "permit"}]}
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        route-map RM_TEST permit 10
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -398,7 +567,16 @@ def test_6b_swap_metric_for_routemap():
     _, result = topotest.run_and_expect(_check_metric_0, None, count=30, wait=1)
     assert result is None, "Route should have metric 0 after switching to route-map (stale metric cleared)"
 
-    reset_config(r1)
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_7_routemap_match_clause_change():
@@ -411,14 +589,37 @@ def test_7_routemap_match_clause_change():
 
     step("7. Create route with tag, use route-map matching tag")
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RM_TEST",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:match-tag",
+                                        "rmap-match-condition": {"tag": 100},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         configure terminal
         no ip route 10.0.0.0/24 Null0
         ip route 10.0.0.0/24 Null0 tag 100
-        route-map RM_TEST permit 10
-        match tag 100
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -434,13 +635,30 @@ def test_7_routemap_match_clause_change():
 
     step("7. Change route-map to match tag 200")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        route-map RM_TEST permit 10
-        match tag 200
-        end
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RM_TEST",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:match-tag",
+                                        "rmap-match-condition": {"tag": 200},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     def _check_gone():
@@ -457,7 +675,16 @@ def test_7_routemap_match_clause_change():
         end
         """
     )
-    reset_config(r1)
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_8_add_match_clause_to_routemap():
@@ -470,11 +697,21 @@ def test_8_add_match_clause_to_routemap():
 
     step("8. Start with permit-all route-map, add restrictive match")
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {"name": "RM_TEST", "entry": [{"sequence": 10, "action": "permit"}]}
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        route-map RM_TEST permit 10
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -488,13 +725,30 @@ def test_8_add_match_clause_to_routemap():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should be present with permit-all route-map"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        route-map RM_TEST permit 10
-        match tag 999
-        end
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RM_TEST",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:match-tag",
+                                        "rmap-match-condition": {"tag": 999},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     def _check_gone():
@@ -503,7 +757,16 @@ def test_8_add_match_clause_to_routemap():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should be withdrawn after adding non-matching clause"
 
-    reset_config(r1)
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_9_remove_match_clause_from_routemap():
@@ -516,12 +779,35 @@ def test_9_remove_match_clause_from_routemap():
 
     step("9. Start with restrictive match, remove it")
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RM_TEST",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:match-tag",
+                                        "rmap-match-condition": {"tag": 999},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        route-map RM_TEST permit 10
-        match tag 999
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -535,13 +821,10 @@ def test_9_remove_match_clause_from_routemap():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should not match tag 999"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        route-map RM_TEST permit 10
-        no match tag
-        end
-        """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-route-map:lib/route-map[name='RM_TEST']/entry[sequence='10']/match-condition[condition='frr-route-map:match-tag']",
     )
 
     def _check_present():
@@ -550,7 +833,16 @@ def test_9_remove_match_clause_from_routemap():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should appear after removing match clause"
 
-    reset_config(r1)
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_10_prefixlist_change():
@@ -563,13 +855,62 @@ def test_10_prefixlist_change():
 
     step("10. Use prefix-list in route-map, then change prefix-list")
 
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "PL_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "10.0.0.0/24",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "RM_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "PL_TEST"
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        ip prefix-list PL_TEST seq 5 permit 10.0.0.0/24
-        route-map RM_TEST permit 10
-        match ip address prefix-list PL_TEST
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -583,13 +924,21 @@ def test_10_prefixlist_change():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should match prefix-list"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        no ip prefix-list PL_TEST seq 5
-        ip prefix-list PL_TEST seq 5 permit 10.1.0.0/24
-        end
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "PL_TEST",
+                        "entry": [{"sequence": 5, "ipv4-prefix": "10.1.0.0/24"}],
+                    }
+                ]
+            }
+        },
     )
 
     def _check_gone():
@@ -598,7 +947,26 @@ def test_10_prefixlist_change():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should be withdrawn after prefix-list change"
 
-    reset_config(r1)
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                None,
+            ),
+        ],
+    )
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_11_prefixlist_action_change():
@@ -611,13 +979,62 @@ def test_11_prefixlist_action_change():
 
     step("11. Change prefix-list from permit to deny")
 
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "PL_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "10.0.0.0/24",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "RM_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "PL_TEST"
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        ip prefix-list PL_TEST seq 5 permit 10.0.0.0/24
-        route-map RM_TEST permit 10
-        match ip address prefix-list PL_TEST
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -631,14 +1048,24 @@ def test_11_prefixlist_action_change():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should match permit prefix-list"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        no ip prefix-list PL_TEST seq 5
-        ip prefix-list PL_TEST seq 5 deny 10.0.0.0/24
-        ip prefix-list PL_TEST seq 10 permit any
-        end
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "PL_TEST",
+                        "entry": [
+                            {"sequence": 5, "action": "deny"},
+                            {"sequence": 10, "action": "permit", "any": [None]},
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     def _check_gone():
@@ -647,7 +1074,26 @@ def test_11_prefixlist_action_change():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should be withdrawn after prefix-list deny"
 
-    reset_config(r1)
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                None,
+            ),
+        ],
+    )
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_12_add_set_metric_to_routemap():
@@ -660,11 +1106,21 @@ def test_12_add_set_metric_to_routemap():
 
     step("12. Add set metric to existing route-map")
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {"name": "RM_TEST", "entry": [{"sequence": 10, "action": "permit"}]}
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        route-map RM_TEST permit 10
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -678,13 +1134,30 @@ def test_12_add_set_metric_to_routemap():
     _, result = topotest.run_and_expect(_check_metric_0, None, count=30, wait=1)
     assert result is None, "Route should have default metric"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        route-map RM_TEST permit 10
-        set metric 150
-        end
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RM_TEST",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 150},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     def _check_metric_150():
@@ -693,7 +1166,16 @@ def test_12_add_set_metric_to_routemap():
     _, result = topotest.run_and_expect(_check_metric_150, None, count=30, wait=1)
     assert result is None, "Route should have metric 150"
 
-    reset_config(r1)
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_13_change_set_metric_value():
@@ -706,12 +1188,35 @@ def test_13_change_set_metric_value():
 
     step("13. Change set metric value")
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RM_TEST",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 100},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        route-map RM_TEST permit 10
-        set metric 100
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
@@ -725,13 +1230,30 @@ def test_13_change_set_metric_value():
     _, result = topotest.run_and_expect(_check_metric_100, None, count=30, wait=1)
     assert result is None, "Route should have metric 100"
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        route-map RM_TEST permit 10
-        set metric 250
-        end
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RM_TEST",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 250},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     def _check_metric_250():
@@ -740,7 +1262,16 @@ def test_13_change_set_metric_value():
     _, result = topotest.run_and_expect(_check_metric_250, None, count=30, wait=1)
     assert result is None, "Route should have metric 250"
 
-    reset_config(r1)
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_14_redistribute_with_routemap_and_metric():
@@ -753,13 +1284,62 @@ def test_14_redistribute_with_routemap_and_metric():
 
     step("14. Configure redistribute with both route-map and metric")
 
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "PL_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "10.0.0.0/24",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "RM_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "PL_TEST"
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        ip prefix-list PL_TEST seq 5 permit 10.0.0.0/24
-        route-map RM_TEST permit 10
-        match ip address prefix-list PL_TEST
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST metric 100
@@ -791,7 +1371,26 @@ def test_14_redistribute_with_routemap_and_metric():
     _, result = topotest.run_and_expect(_check_metric_0, None, count=30, wait=1)
     assert result is None, "Metric should be cleared when switching to route-map only"
 
-    reset_config(r1)
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                None,
+            ),
+        ],
+    )
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 def test_15_redistribute_routemap_metric_to_metric_only():
@@ -804,14 +1403,68 @@ def test_15_redistribute_routemap_metric_to_metric_only():
 
     step("15. Start with route-map and metric, switch to metric only")
 
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "PL_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "10.0.0.0/24",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "RM_TEST",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "PL_TEST"
+                                                },
+                                            }
+                                        ],
+                                        "set-action": [
+                                            {
+                                                "action": "frr-route-map:set-metric",
+                                                "rmap-set-action": {"value": 999},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
         configure terminal
-        ip prefix-list PL_TEST seq 5 permit 10.0.0.0/24
-        route-map RM_TEST permit 10
-        match ip address prefix-list PL_TEST
-        set metric 999
-        exit
         router bgp 65001
         address-family ipv4 unicast
         redistribute static route-map RM_TEST metric 100
@@ -842,7 +1495,26 @@ def test_15_redistribute_routemap_metric_to_metric_only():
     _, result = topotest.run_and_expect(_check_metric_200, None, count=30, wait=1)
     assert result is None, "Route should have metric 200 after removing route-map"
 
-    reset_config(r1)
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                None,
+            ),
+        ],
+    )
+    r1.vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65001
+        address-family ipv4 unicast
+        redistribute static
+        end
+        """
+    )
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 from functools import partial
 
 pytestmark = [pytest.mark.bgpd]
@@ -421,12 +422,33 @@ def test_bgp_remove_private_as():
 
         router = tgen.gears["r3"]
 
-        router.vtysh_cmd(
-            """
-            configure terminal
-            route-map r1 permit 20
-            match as-path-count 2
-            """
+        edit_ok(
+            router,
+            "merge",
+            "/frr-route-map:lib",
+            {
+                "frr-route-map:lib": {
+                    "route-map": [
+                        {
+                            "name": "r1",
+                            "entry": [
+                                {
+                                    "sequence": 20,
+                                    "action": "permit",
+                                    "match-condition": [
+                                        {
+                                            "condition": "frr-bgp-route-map:match-as-path-count",
+                                            "rmap-match-condition": {
+                                                "frr-bgp-route-map:as-path-count": 2
+                                            },
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
         )
 
         router.vtysh_cmd(
@@ -476,12 +498,10 @@ def test_bgp_remove_private_as():
             pytest.skip(tgen.errors)
 
         router = tgen.gears["r3"]
-        router.vtysh_cmd(
-            """
-            configure terminal
-            route-map r1 permit 20
-            no match as-path-count
-            """
+        edit_ok(
+            router,
+            "delete",
+            "/frr-route-map:lib/route-map[name='r1']/entry[sequence='20']/match-condition[condition='frr-bgp-route-map:match-as-path-count']",
         )
 
         test_func = partial(_bgp_count_two)

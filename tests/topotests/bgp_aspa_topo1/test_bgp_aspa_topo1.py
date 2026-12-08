@@ -37,6 +37,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -235,19 +236,54 @@ def test_aspa_direction_matters():
 
     step("re-evaluate the same prefix as a downstream path")
 
-    tgen.gears["r2"].vtysh_cmd(
-        """
-        configure terminal
-         route-map ASPA-IN permit 10
-          match aspa downstream valid
-         exit
-         route-map ASPA-IN permit 20
-          match aspa downstream invalid
-         exit
-         route-map ASPA-IN permit 30
-          match aspa downstream unknown
-         exit
-        """
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "ASPA-IN",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:aspa",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:aspa-direction": "downstream"
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "sequence": 20,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:aspa",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:aspa-direction": "downstream"
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "sequence": 30,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:aspa",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:aspa-direction": "downstream"
+                                        },
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
     )
     tgen.gears["r2"].vtysh_cmd("clear bgp * soft in")
 
