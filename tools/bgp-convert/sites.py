@@ -401,9 +401,23 @@ def _call_name(node):
     return None
 
 
+# BGP configuration in the source of an expression.
+SOURCE_BGP = re.compile(
+    r"\b(router bgp|neighbor \S+ \S|address-family \S|bgp [a-z]|"
+    r"redistribute \S|network \S|timers bgp )"
+)
+
+
 def _mentions_config(src, node):
-    seg = ast.get_source_segment(src, node) or ""
-    return bool(re.search(r"conf(igure)?\s+t", seg)) or bool(BGP_TEXT.search(seg))
+    """Whether an expression built at run time shows BGP configuration. One
+    that does not and is built from BGP strings leaves those strings at no
+    site, which find() reports."""
+    seg = (ast.get_source_segment(src, node) or "").replace("\\n", "\n")
+    return (
+        "show " not in seg
+        and bool(re.search(r"\bconf(igure)?\b|router bgp", seg))
+        and bool(SOURCE_BGP.search(seg))
+    )
 
 
 def _is_config(lines):
