@@ -19111,8 +19111,10 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 		if (json_ar &&
 		    (type == bgp_show_adj_route_advertised || type == bgp_show_adj_route_received))
 			json_object_free(json_ar);
-		if (first == false && json_routes)
-			vty_out(vty, "}");
+		/* the object of the RDs with routes: {} where no RD has one */
+		if (use_json &&
+		    (type == bgp_show_adj_route_advertised || type == bgp_show_adj_route_received))
+			vty_out(vty, first ? "{}" : "}");
 	} else {
 		show_adj_route(vty, peer, table, afi, safi, type, rmap_name, json, json_ar,
 			       show_flags, &header1, &header2, rd_str, match, &output_count,
