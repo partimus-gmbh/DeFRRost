@@ -765,6 +765,64 @@ def test_gateway_ip_and_next_hop_of_one_address(tgen):
     default_vrf_whole(tgen)
 
 
+TOP = "/frr-bgp:bgp"
+GR = TOP + "/all-instances/graceful-restart"
+
+
+def selected_at(router, prefix, nexthop):
+    """A check: router's default BGP instance has a valid best path of
+    prefix and its zebra the BGP route of it installed via nexthop. A path
+    that waits for its selection is no best path."""
+
+    def check():
+        bgp = show(router, "show bgp ipv4 unicast json")
+        rib = show(router, "show ip route json")
+        if "routes" not in bgp or ANCHOR[router.name] not in rib:
+            return "%s answers no table: BGP %s, zebra %s" % (router.name, bgp, rib)
+        paths = bgp["routes"].get(prefix, [])
+        best = [p for p in paths if p.get("valid") and p.get("bestpath")]
+        routes = [
+            r
+            for r in rib.get(prefix, [])
+            if r.get("protocol") == "bgp"
+            and r.get("installed")
+            and any(nh.get("ip") == nexthop for nh in r.get("nexthops", []))
+        ]
+        if best and routes:
+            return None
+        return "%s %s: BGP %s, zebra %s" % (router.name, prefix, paths, rib.get(prefix))
+
+    return check
+
+
+def test_graceful_restart_of_bgpd(tgen):
+    """bgpd restarts as a graceful restarter. Its session to r2 carries
+    EVPN only, so IPv4 unicast ends its wait at once, and r2's RT-5 is
+    imported into the default VRF while EVPN still waits for r2's
+    End-of-RIB: the end of EVPN's wait selects it in the default instance,
+    which is the EVPN instance and an IP-VRF."""
+    r1 = tgen.gears["r1"]
+    edit_ok(
+        r1,
+        "merge",
+        TOP,
+        {"frr-bgp:bgp": {"all-instances": {"graceful-restart": {"mode": "restarter"}}}},
+    )
+    expect(lambda: check_session(tgen), "no session as a restarter", count=90)
+    expect(selected_at(r1, R2_NET, LO["r2"]), "r2's RT-5 before the restart")
+    r1.net.killRouterDaemons(["bgpd"])
+    expect(lambda: session_down(tgen), "the session stays with bgpd stopped")
+    error = r1.net.startRouterDaemons(["bgpd"])
+    assert not error, "starting bgpd: %s" % error
+    expect(lambda: check_backend(r1), "bgpd is no backend again", count=90)
+    expect(lambda: check_session(tgen), "no session after the restart", count=90)
+    expect(
+        selected_at(r1, R2_NET, LO["r2"]), "r2's RT-5 not selected after the restart"
+    )
+    edit_ok(r1, "remove", GR)
+    default_vrf_whole(tgen)
+
+
 def test_memory_leaks(tgen):
     if not tgen.is_memleak_enabled():
         pytest.skip("Memory leak test/report is disabled")
