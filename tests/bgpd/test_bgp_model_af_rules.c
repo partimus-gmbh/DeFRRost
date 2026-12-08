@@ -1354,7 +1354,7 @@ static bool xpath_is(const struct lyd_node *tree, unsigned int kind, const char 
 static void instance_xpath_cases(void)
 {
 	struct lyd_node *tree = tree_of(
-		"{\"frr-bgp:bgp\":{\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010}]},\"frr-services:services\":{\"l3vpn\":[" L3VPN_ZZ(
+		"{\"frr-bgp:bgp\":{\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010},{\"name\":\"west'1\",\"autonomous-system\":65011}]},\"frr-services:services\":{\"l3vpn\":[" L3VPN_ZZ(
 			TENANT_AS) "," L3VPN_BLUE(TENANT_AS) "," L3VPN_DEFAULT(TENANT_AS) "]}}");
 	const char *l3vpn = "/frr-services:services/l3vpn";
 	const struct lyd_node *node;
@@ -1382,6 +1382,18 @@ static void instance_xpath_cases(void)
 	      xpath_is(tree, BGP_MODEL_AF_IN_TENANT, "BLUE", NULL));
 	check("xpath: no kind of none of the three",
 	      xpath_is(tree, BGP_MODEL_AF_IN_ALL, "v1", NULL));
+
+	node = yang_dnode_get(tree, "/frr-bgp:bgp/view[name=\"west'1\"]");
+	ok = node && round_trip(tree, node, BGP_MODEL_AF_IN_VIEW, "west'1");
+	ok = xpath_is(tree, BGP_MODEL_AF_IN_VIEW, "west'1", "/frr-bgp:bgp/view[name=\"west'1\"]") &&
+	     ok;
+	check("xpath: a view name with a quote is written in the other quote", ok);
+	check("xpath: a name with both quotes cannot be written",
+	      xpath_is(tree, BGP_MODEL_AF_IN_VIEW, "a'b\"c", NULL));
+	ok = xpath_is(tree, BGP_MODEL_AF_IN_TENANT, "_blue", NULL);
+	ok = xpath_is(NULL, BGP_MODEL_AF_IN_TENANT, "_blue", NULL) && ok;
+	ok = xpath_is(tree, BGP_MODEL_AF_IN_VIEW, "a b", NULL) && ok;
+	check("xpath: a name the type of its key refuses has no xpath", ok);
 	lyd_free_all(tree);
 }
 
