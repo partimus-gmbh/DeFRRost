@@ -35,7 +35,8 @@ static void add_keys(const struct lyd_node *entry, char *out, size_t size)
 		if (!lysc_is_key(k->schema))
 			break;
 		strlcat(out, " ", size);
-		mdcli_add_value(out, size, lyd_get_value(k), !mdcli_is_numeric(k->schema));
+		mdcli_add_value(out, size, mdcli_value_out(k->schema, lyd_get_value(k)),
+				!mdcli_is_numeric(k->schema));
 	}
 }
 
@@ -75,18 +76,19 @@ static bool has_values(const struct lyd_node *n, bool detail)
 }
 
 static void out_leaf_line(struct vty *vty, const struct lyd_node *n, enum mdcli_format fmt,
-			  int depth, const char *path)
+			  int depth, const char *path, enum mdcli_region region)
 {
-	char val[XPATH_MAXLEN] = "";
+	char val[XPATH_MAXLEN] = "", name[256];
 
 	if (fmt == MDCLI_FMT_TREE) {
 		indent(vty, depth + 1);
-		vty_out(vty, "%s", n->schema->name);
+		vty_out(vty, "%s", mdcli_name(n->schema, region, name, sizeof(name)));
 	} else {
 		vty_out(vty, "    %s", path);
 	}
 	if (!mdcli_leaf_is_empty(n->schema)) {
-		mdcli_add_value(val, sizeof(val), lyd_get_value(n), false);
+		mdcli_add_value(val, sizeof(val), mdcli_value_out(n->schema, lyd_get_value(n)),
+				false);
 		vty_out(vty, " %s", val);
 	}
 	vty_out(vty, "\n");
@@ -94,14 +96,14 @@ static void out_leaf_line(struct vty *vty, const struct lyd_node *n, enum mdcli_
 
 /* All values of a leaf-list in one line, printed at its first instance. */
 static void out_leaflist_line(struct vty *vty, const struct lyd_node *n, enum mdcli_format fmt,
-			      int depth, const char *path, bool detail)
+			      int depth, const char *path, bool detail, enum mdcli_region region)
 {
 	const struct lyd_node *v;
-	char val[XPATH_MAXLEN];
+	char val[XPATH_MAXLEN], name[256];
 
 	if (fmt == MDCLI_FMT_TREE) {
 		indent(vty, depth + 1);
-		vty_out(vty, "%s [", n->schema->name);
+		vty_out(vty, "%s [", mdcli_name(n->schema, region, name, sizeof(name)));
 	} else {
 		vty_out(vty, "    %s [", path);
 	}
@@ -109,45 +111,49 @@ static void out_leaflist_line(struct vty *vty, const struct lyd_node *n, enum md
 		if (!shows(v, detail))
 			continue;
 		val[0] = '\0';
-		mdcli_add_value(val, sizeof(val), lyd_get_value(v), false);
+		mdcli_add_value(val, sizeof(val), mdcli_value_out(v->schema, lyd_get_value(v)),
+				false);
 		vty_out(vty, "%s%s", v == n ? "" : " ", val);
 	}
 	vty_out(vty, "]\n");
 }
 
 static void render_children(struct vty *vty, const struct lyd_node *first, enum mdcli_format fmt,
-			    int depth, const char *prefix, bool detail)
+			    int depth, const char *prefix, bool detail, enum mdcli_region region)
 {
 	const struct lyd_node *n;
 
 	LY_LIST_FOR (first, n) {
 		const struct lysc_node *sn = n->schema;
-		char path[XPATH_MAXLEN];
+		char path[XPATH_MAXLEN], buf[256];
+		const char *name;
 
 		if (is_key(n) || !shows(n, detail))
 			continue;
-		snprintfrr(path, sizeof(path), "%s%s%s", prefix, *prefix ? " " : "", sn->name);
+		name = mdcli_name(sn, region, buf, sizeof(buf));
+		snprintfrr(path, sizeof(path), "%s%s%s", prefix, *prefix ? " " : "", name);
 
 		switch (sn->nodetype) {
 		case LYS_LEAF:
-			out_leaf_line(vty, n, fmt, depth, path);
+			out_leaf_line(vty, n, fmt, depth, path, region);
 			break;
 		case LYS_LEAFLIST:
 			if (n->prev != n && n->prev->next && n->prev->schema == sn)
 				break;
-			out_leaflist_line(vty, n, fmt, depth, path, detail);
+			out_leaflist_line(vty, n, fmt, depth, path, detail, region);
 			break;
 		case LYS_CONTAINER:
 		case LYS_LIST: {
 			char head[XPATH_MAXLEN];
 
 			if (fmt == MDCLI_FMT_TREE) {
-				strlcpy(head, sn->name, sizeof(head));
+				strlcpy(head, name, sizeof(head));
 				if (sn->nodetype == LYS_LIST)
 					add_keys(n, head, sizeof(head));
 				indent(vty, depth + 1);
 				vty_out(vty, "%s {\n", head);
-				render_children(vty, lyd_child(n), fmt, depth + 1, "", detail);
+				render_children(vty, lyd_child(n), fmt, depth + 1, "", detail,
+						region);
 				indent(vty, depth + 1);
 				vty_out(vty, "}\n");
 				break;
@@ -157,7 +163,8 @@ static void render_children(struct vty *vty, const struct lyd_node *first, enum 
 			if (!has_values(n, detail))
 				vty_out(vty, "    %s\n", path);
 			else
-				render_children(vty, lyd_child(n), fmt, depth + 1, path, detail);
+				render_children(vty, lyd_child(n), fmt, depth + 1, path, detail,
+						region);
 			break;
 		}
 		default:
@@ -226,7 +233,7 @@ bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 {
 	const char *prefix = fmt == MDCLI_FMT_FULL ? pos->disp : "";
 	struct lyd_node *node = NULL, *top;
-	char errmsg[BUFSIZ];
+	char errmsg[BUFSIZ], name[256];
 	LY_ERR err;
 
 	if (fmt == MDCLI_FMT_JSON || fmt == MDCLI_FMT_XML)
@@ -243,26 +250,30 @@ bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 			return true;
 		if (node->schema->nodetype == LYS_LEAF) {
 			/* info of one leaf: its line */
-			out_leaf_line(vty, node, MDCLI_FMT_FLAT, 0, node->schema->name);
+			out_leaf_line(vty, node, MDCLI_FMT_FLAT, 0,
+				      mdcli_name(node->schema, pos->region, name, sizeof(name)),
+				      pos->region);
 			return true;
 		}
 		if (node->schema->nodetype == LYS_LEAFLIST) {
 			while (node->prev != node && node->prev->next &&
 			       node->prev->schema == node->schema)
 				node = node->prev;
-			out_leaflist_line(vty, node, MDCLI_FMT_FLAT, 0, node->schema->name, detail);
+			out_leaflist_line(vty, node, MDCLI_FMT_FLAT, 0,
+					  mdcli_name(node->schema, pos->region, name, sizeof(name)),
+					  detail, pos->region);
 			return true;
 		}
-		render_children(vty, lyd_child(node), fmt, 0, prefix, detail);
+		render_children(vty, lyd_child(node), fmt, 0, prefix, detail, pos->region);
 		return true;
 	}
 
 	if (pos->region == MDCLI_CONFIGURE) {
 		top = yang_dnode_dup_engine(tree, CLI_ENGINE_MD);
-		render_children(vty, top, fmt, 0, prefix, detail);
+		render_children(vty, top, fmt, 0, prefix, detail, pos->region);
 		lyd_free_all(top);
 	} else if (tree) {
-		render_children(vty, lyd_first_sibling(tree), fmt, 0, prefix, detail);
+		render_children(vty, lyd_first_sibling(tree), fmt, 0, prefix, detail, pos->region);
 	}
 	return true;
 }
@@ -359,15 +370,17 @@ static void render_diff_leaf(struct vty *vty, const struct lyd_node *n, enum mdc
 	const struct lysc_node *sn = n->schema;
 	const char *op = diff_op(n);
 	char mark = op_mark(op);
-	char val[XPATH_MAXLEN] = "", text[XPATH_MAXLEN];
-	const char *name = fmt == MDCLI_FMT_TREE ? sn->name : path;
+	char val[XPATH_MAXLEN] = "", text[XPATH_MAXLEN], buf[256];
+	const char *name = fmt == MDCLI_FMT_TREE
+				   ? mdcli_name(sn, MDCLI_CONFIGURE, buf, sizeof(buf))
+				   : path;
 	const struct lyd_meta *orig;
 	bool empty = mdcli_leaf_is_empty(sn);
 
 	if (!strcmp(op, "none"))
 		return;
 	if (!empty)
-		mdcli_add_value(val, sizeof(val), lyd_get_value(n), false);
+		mdcli_add_value(val, sizeof(val), mdcli_value_out(sn, lyd_get_value(n)), false);
 	orig = lyd_find_meta(n->meta, NULL, "yang:orig-value");
 	if (!strcmp(op, "replace") && sn->nodetype == LYS_LEAFLIST) {
 		/*
@@ -380,7 +393,7 @@ static void render_diff_leaf(struct vty *vty, const struct lyd_node *n, enum mdc
 		char where[XPATH_MAXLEN] = "";
 
 		if (prev && *prev)
-			mdcli_add_value(where, sizeof(where), prev, false);
+			mdcli_add_value(where, sizeof(where), mdcli_value_out(sn, prev), false);
 		snprintfrr(text, sizeof(text), "%s %s (moved %s%s)", name, val,
 			   *where ? "after " : "first", where);
 		diff_line(vty, '~', fmt == MDCLI_FMT_TREE ? depth : 0, text);
@@ -390,7 +403,8 @@ static void render_diff_leaf(struct vty *vty, const struct lyd_node *n, enum mdc
 	if (!strcmp(op, "replace") && orig) {
 		char old[XPATH_MAXLEN] = "";
 
-		mdcli_add_value(old, sizeof(old), lyd_get_meta_value(orig), false);
+		mdcli_add_value(old, sizeof(old), mdcli_value_out(sn, lyd_get_meta_value(orig)),
+				false);
 		snprintfrr(text, sizeof(text), "%s %s", name, old);
 		diff_line(vty, '-', fmt == MDCLI_FMT_TREE ? depth : 0, text);
 		mark = '+';
@@ -412,11 +426,13 @@ static void render_diff(struct vty *vty, const struct lyd_node *first, enum mdcl
 	LY_LIST_FOR (first, n) {
 		const struct lysc_node *sn = n->schema;
 		char mark = op_mark(diff_op(n));
-		char path[XPATH_MAXLEN], text[XPATH_MAXLEN];
+		char path[XPATH_MAXLEN], text[XPATH_MAXLEN], buf[256];
+		const char *name;
 
 		if (is_key(n) || !diff_shows(n))
 			continue;
-		snprintfrr(path, sizeof(path), "%s%s%s", prefix, *prefix ? " " : "", sn->name);
+		name = mdcli_name(sn, MDCLI_CONFIGURE, buf, sizeof(buf));
+		snprintfrr(path, sizeof(path), "%s%s%s", prefix, *prefix ? " " : "", name);
 
 		if (sn->nodetype & (LYS_LEAF | LYS_LEAFLIST)) {
 			render_diff_leaf(vty, n, fmt, depth, path, cnt);
@@ -438,7 +454,7 @@ static void render_diff(struct vty *vty, const struct lyd_node *first, enum mdcl
 		if (sn->nodetype == LYS_LIST)
 			add_keys(n, path, sizeof(path));
 		if (fmt == MDCLI_FMT_TREE) {
-			strlcpy(text, sn->name, sizeof(text));
+			strlcpy(text, name, sizeof(text));
 			if (sn->nodetype == LYS_LIST)
 				add_keys(n, text, sizeof(text));
 			strlcat(text, " {", sizeof(text));

@@ -270,26 +270,195 @@ void mdcli_each_child(const struct lysc_node *parent, enum mdcli_region region, 
 	}
 }
 
+/*
+ * Names. A child is named by its name or by module:name, the module that
+ * defines it. Where several children of one parent carry a name (an augment
+ * adds a node of a name the parent has, two modules have a top-level node of
+ * one name), the bare name is ambiguous: module:name reaches each of them,
+ * and output names them so. The identities a leaf takes follow the same
+ * rule.
+ */
+
 struct find_arg {
+	const char *module; /* NULL for a bare name */
+	size_t module_len;
 	const char *name;
 	const struct lysc_node *found;
+	unsigned int count;
+	struct vty *vty; /* lists the matches when set */
 };
+
+static bool module_is(const struct lys_module *module, const char *name, size_t len)
+{
+	return strlen(module->name) == len && !strncmp(module->name, name, len);
+}
 
 static void find_fn(const struct lysc_node *c, void *arg)
 {
 	struct find_arg *fa = arg;
 
-	if (!fa->found && !strcmp(c->name, fa->name))
+	if (strcmp(c->name, fa->name))
+		return;
+	if (fa->module && !module_is(c->module, fa->module, fa->module_len))
+		return;
+	if (fa->vty)
+		vty_out(fa->vty, " %s:%s", c->module->name, c->name);
+	if (!fa->found)
 		fa->found = c;
+	fa->count++;
 }
 
+/* The child word names, NULL for none. *count tells how many children the
+ * word fits, more than one only for a bare name.
+ */
 static const struct lysc_node *find_child(const struct lysc_node *parent, enum mdcli_region region,
-					  const char *name)
+					  const char *word, unsigned int *count)
 {
-	struct find_arg fa = { .name = name };
+	const char *colon = strchr(word, ':');
+	struct find_arg fa = { .name = word };
 
+	if (colon) {
+		fa.module = word;
+		fa.module_len = colon - word;
+		fa.name = colon + 1;
+	}
 	mdcli_each_child(parent, region, find_fn, &fa);
+	*count = fa.count;
 	return fa.found;
+}
+
+static void out_ambiguous(struct vty *vty, const struct lysc_node *parent,
+			  enum mdcli_region region, const char *name)
+{
+	struct find_arg fa = { .name = name, .vty = vty };
+
+	vty_out(vty, "%% %s is ambiguous here, name one of:", name);
+	mdcli_each_child(parent, region, find_fn, &fa);
+	vty_out(vty, "\n");
+}
+
+const char *mdcli_name(const struct lysc_node *snode, enum mdcli_region region, char *buf,
+		       size_t size)
+{
+	struct find_arg fa = { .name = snode->name };
+
+	mdcli_each_child(lysc_data_parent(snode), region, find_fn, &fa);
+	if (fa.count < 2)
+		return snode->name;
+	snprintfrr(buf, size, "%s:%s", snode->module->name, snode->name);
+	return buf;
+}
+
+/* The type of a leaf or leaf-list, that of the target for a leafref. */
+static const struct lysc_type *leaf_type(const struct lysc_node *snode)
+{
+	const struct lysc_type *type;
+
+	if (!(snode->nodetype & (LYS_LEAF | LYS_LEAFLIST)))
+		return NULL;
+	type = ((const struct lysc_node_leaf *)snode)->type;
+	if (type->basetype == LY_TYPE_LEAFREF)
+		type = ((const struct lysc_type_leafref *)type)->realtype;
+	return type;
+}
+
+static void idents_add(const struct lysc_ident ***set, struct lysc_ident *const *idents)
+{
+	LYA_COUNT_T k;
+
+	for (k = 0; k < LYA_COUNT(idents); k++) {
+		const struct lysc_ident *id = idents[k];
+		bool seen = false;
+
+		for (uint32_t j = 0; j < darr_len(*set) && !seen; j++)
+			seen = (*set)[j] == id;
+		if (seen)
+			continue;
+		/* a value names an identity of an implemented module only */
+		if (id->module->implemented)
+			*darr_append(*set) = id;
+		idents_add(set, id->derived);
+	}
+}
+
+/* The identities a leaf of snode takes (a darr), NULL for a type that is
+ * no identityref.
+ */
+static const struct lysc_ident **leaf_idents(const struct lysc_node *snode)
+{
+	const struct lysc_type *type = leaf_type(snode);
+	const struct lysc_type_identityref *it;
+	const struct lysc_ident **set = NULL;
+	LYA_COUNT_T k;
+
+	if (!type || type->basetype != LY_TYPE_IDENT)
+		return NULL;
+	it = (const struct lysc_type_identityref *)type;
+	for (k = 0; k < LYA_COUNT(it->bases); k++)
+		idents_add(&set, it->bases[k]->derived);
+	return set;
+}
+
+/* The identities of set word names: module:name or a bare name. With vty
+ * set, each is listed as module:name.
+ */
+static const struct lysc_ident *idents_find(const struct lysc_ident **set, const char *word,
+					    unsigned int *count, struct vty *vty)
+{
+	const char *colon = strchr(word, ':');
+	const char *name = colon ? colon + 1 : word;
+	const struct lysc_ident *found = NULL;
+
+	*count = 0;
+	for (uint32_t k = 0; k < darr_len(set); k++) {
+		if (strcmp(set[k]->name, name))
+			continue;
+		if (colon && !module_is(set[k]->module, word, colon - word))
+			continue;
+		if (vty)
+			vty_out(vty, " %s:%s", set[k]->module->name, set[k]->name);
+		if (!found)
+			found = set[k];
+		(*count)++;
+	}
+	return found;
+}
+
+bool mdcli_value_in(struct vty *vty, const struct lysc_node *snode, const char *word, char *buf,
+		    size_t size, const char **value)
+{
+	const struct lysc_ident **set = leaf_idents(snode);
+	const struct lysc_ident *id;
+	unsigned int count;
+
+	*value = word;
+	if (!set)
+		return true;
+	id = idents_find(set, word, &count, NULL);
+	if (count == 1) {
+		snprintfrr(buf, size, "%s:%s", id->module->name, id->name);
+		*value = buf;
+	} else if (count > 1) {
+		vty_out(vty, "%% %s is ambiguous for %s, name one of:", word, snode->name);
+		idents_find(set, word, &count, vty);
+		vty_out(vty, "\n");
+	} else {
+		vty_out(vty, "%% %s is no value of %s\n", word, snode->name);
+	}
+	darr_free(set);
+	return count == 1;
+}
+
+const char *mdcli_value_out(const struct lysc_node *snode, const char *value)
+{
+	const struct lysc_ident **set = leaf_idents(snode);
+	const char *colon = strchr(value, ':');
+	unsigned int count = 0;
+
+	if (set && colon)
+		idents_find(set, colon + 1, &count, NULL);
+	darr_free(set);
+	return count == 1 ? colon + 1 : value;
 }
 
 static size_t key_count(const struct lysc_node *list)
@@ -366,6 +535,7 @@ static enum mdcli_walk walk_list(struct mdcli_session *s, struct mdcli_pos *pos,
 {
 	const struct lysc_node *k;
 	size_t nkeys = key_count(snode);
+	char name[256];
 
 	if (*i + (int)nkeys > n) {
 		vty_out(s->vty, "%% %s needs %zu key value%s\n", snode->name, nkeys,
@@ -374,16 +544,49 @@ static enum mdcli_walk walk_list(struct mdcli_session *s, struct mdcli_pos *pos,
 	}
 	add_xpath_node(pos->xpath, sizeof(pos->xpath), snode);
 	strlcat(pos->disp, " ", sizeof(pos->disp));
-	strlcat(pos->disp, snode->name, sizeof(pos->disp));
+	strlcat(pos->disp, mdcli_name(snode, pos->region, name, sizeof(name)), sizeof(pos->disp));
 	LY_LIST_FOR (lysc_node_child(snode), k) {
+		char buf[XPATH_MAXLEN];
+		const char *value;
+
 		if (!lysc_is_key(k))
 			continue;
-		mdcli_add_predicate(pos->xpath, sizeof(pos->xpath), k->name, w[*i].s);
+		if (!mdcli_value_in(s->vty, k, w[*i].s, buf, sizeof(buf), &value))
+			return MDCLI_WALK_ERR;
+		mdcli_add_predicate(pos->xpath, sizeof(pos->xpath), k->name, value);
 		strlcat(pos->disp, " ", sizeof(pos->disp));
-		mdcli_add_value(pos->disp, sizeof(pos->disp), w[*i].s, !mdcli_is_numeric(k));
+		mdcli_add_value(pos->disp, sizeof(pos->disp), mdcli_value_out(k, value),
+				!mdcli_is_numeric(k));
 		(*i)++;
 	}
 	return MDCLI_WALK_END;
+}
+
+/* A value of the leaf: an identity in its module:name form. */
+static bool leaf_value(struct mdcli_session *s, struct mdcli_leaf *leaf, const char *word)
+{
+	char buf[XPATH_MAXLEN];
+	const char *value;
+	size_t len;
+
+	if (leaf->nvals >= MDCLI_WORDS) {
+		vty_out(s->vty, "%% Too many values for %s\n", leaf->snode->name);
+		return false;
+	}
+	if (!mdcli_value_in(s->vty, leaf->snode, word, buf, sizeof(buf), &value))
+		return false;
+	if (value != word) {
+		len = strlen(value) + 1;
+		if (leaf->valbuf_len + len > sizeof(leaf->valbuf)) {
+			vty_out(s->vty, "%% Too many values for %s\n", leaf->snode->name);
+			return false;
+		}
+		memcpy(leaf->valbuf + leaf->valbuf_len, value, len);
+		value = leaf->valbuf + leaf->valbuf_len;
+		leaf->valbuf_len += len;
+	}
+	leaf->vals[leaf->nvals++] = value;
+	return true;
 }
 
 static enum mdcli_walk walk_leaf(struct mdcli_session *s, struct mdcli_pos *pos,
@@ -394,23 +597,24 @@ static enum mdcli_walk walk_leaf(struct mdcli_session *s, struct mdcli_pos *pos,
 	strlcpy(leaf->xpath, pos->xpath, sizeof(leaf->xpath));
 	add_xpath_node(leaf->xpath, sizeof(leaf->xpath), snode);
 	leaf->nvals = 0;
+	leaf->valbuf_len = 0;
 	leaf->bracketed = false;
 	if (mdcli_leaf_is_empty(snode))
 		return MDCLI_WALK_LEAF;
 	if (*i < n && mdcli_word_is(&w[*i], "[")) {
 		leaf->bracketed = true;
-		for ((*i)++; *i < n && !mdcli_word_is(&w[*i], "]"); (*i)++) {
-			if (leaf->nvals >= MDCLI_WORDS)
+		for ((*i)++; *i < n && !mdcli_word_is(&w[*i], "]"); (*i)++)
+			if (!leaf_value(s, leaf, w[*i].s))
 				return MDCLI_WALK_ERR;
-			leaf->vals[leaf->nvals++] = w[*i].s;
-		}
 		if (*i >= n) {
 			vty_out(s->vty, "%% A ] is missing\n");
 			return MDCLI_WALK_ERR;
 		}
 		(*i)++;
 	} else if (*i < n) {
-		leaf->vals[leaf->nvals++] = w[(*i)++].s;
+		if (!leaf_value(s, leaf, w[*i].s))
+			return MDCLI_WALK_ERR;
+		(*i)++;
 	}
 	return MDCLI_WALK_LEAF;
 }
@@ -419,7 +623,9 @@ enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos, struc
 			   int n, int *i, struct mdcli_leaf *leaf, struct nb_cfg_change **changes)
 {
 	const struct lysc_node *snode;
+	unsigned int count;
 	enum mdcli_walk r;
+	char name[256];
 
 	while (*i < n) {
 		if (pos->region == MDCLI_ROOT) {
@@ -438,16 +644,23 @@ enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos, struc
 			vty_out(s->vty, "%% The path is too deep\n");
 			return MDCLI_WALK_ERR;
 		}
-		snode = find_child(mdcli_pos_snode(pos), pos->region, w[*i].s);
-		if (!snode || w[*i].quoted)
+		if (w[*i].quoted)
 			return MDCLI_WALK_STOP;
+		snode = find_child(mdcli_pos_snode(pos), pos->region, w[*i].s, &count);
+		if (!snode)
+			return MDCLI_WALK_STOP;
+		if (count > 1) {
+			out_ambiguous(s->vty, mdcli_pos_snode(pos), pos->region, w[*i].s);
+			return MDCLI_WALK_ERR;
+		}
 		(*i)++;
 
 		switch (snode->nodetype) {
 		case LYS_CONTAINER:
 			add_xpath_node(pos->xpath, sizeof(pos->xpath), snode);
 			strlcat(pos->disp, " ", sizeof(pos->disp));
-			strlcat(pos->disp, snode->name, sizeof(pos->disp));
+			strlcat(pos->disp, mdcli_name(snode, pos->region, name, sizeof(name)),
+				sizeof(pos->disp));
 			break;
 		case LYS_LIST:
 			r = walk_list(s, pos, snode, w, n, i);
@@ -504,15 +717,18 @@ static void out_first_sentence(struct vty *vty, const char *dsc)
 struct names_arg {
 	struct vty *vty;
 	const char *prefix;
+	enum mdcli_region region;
 };
 
 static void names_fn(const struct lysc_node *c, void *arg)
 {
 	struct names_arg *na = arg;
+	char buf[256];
+	const char *name = mdcli_name(c, na->region, buf, sizeof(buf));
 
-	if (strncmp(c->name, na->prefix, strlen(na->prefix)))
+	if (strncmp(name, na->prefix, strlen(na->prefix)))
 		return;
-	vty_out(na->vty, "%s\t", c->name);
+	vty_out(na->vty, "%s\t", name);
 	out_first_sentence(na->vty, c->dsc);
 	vty_out(na->vty, "\n");
 }
@@ -525,15 +741,47 @@ static void out_words(struct vty *vty, const char *const *words, const char *hel
 			vty_out(vty, "%s\t%s\n", *words, help);
 }
 
+/* A leaf whose values completion can list: a boolean, an enumeration or
+ * an identityref.
+ */
+static bool value_set_closed(const struct lysc_node *snode)
+{
+	const struct lysc_type *type = leaf_type(snode);
+
+	return type && (type->basetype == LY_TYPE_BOOL || type->basetype == LY_TYPE_ENUM ||
+			type->basetype == LY_TYPE_IDENT);
+}
+
 static void complete_value(struct vty *vty, const struct lysc_node *snode, const char *prefix)
 {
-	const struct lysc_type *type = ((const struct lysc_node_leaf *)snode)->type;
+	const struct lysc_type *type = leaf_type(snode);
 	static const char *const bools[] = { "true", "false", NULL };
 	const struct lysc_type_enum *et;
+	const struct lysc_ident **set;
 	LYA_COUNT_T k;
 
+	if (!type)
+		return;
 	if (type->basetype == LY_TYPE_BOOL) {
 		out_words(vty, bools, "", prefix);
+		return;
+	}
+	if (type->basetype == LY_TYPE_IDENT) {
+		set = leaf_idents(snode);
+		for (uint32_t j = 0; j < darr_len(set); j++) {
+			char canon[XPATH_MAXLEN];
+			const char *word;
+
+			snprintfrr(canon, sizeof(canon), "%s:%s", set[j]->module->name,
+				   set[j]->name);
+			word = mdcli_value_out(snode, canon);
+			if (strncmp(word, prefix, strlen(prefix)))
+				continue;
+			vty_out(vty, "%s\t", word);
+			out_first_sentence(vty, set[j]->dsc);
+			vty_out(vty, "\n");
+		}
+		darr_free(set);
 		return;
 	}
 	if (type->basetype != LY_TYPE_ENUM)
@@ -555,6 +803,7 @@ static void complete_keys(struct vty *vty, const struct mdcli_pos *pos,
 	char xpath[XPATH_MAXLEN];
 	struct ly_set *set = NULL;
 	const struct lyd_node *key;
+	const char *value;
 
 	if (!candidate->dnode)
 		return;
@@ -568,9 +817,10 @@ static void complete_keys(struct vty *vty, const struct mdcli_pos *pos,
 		key = lyd_child(set->dnodes[k]);
 		if (!key || !lysc_is_key(key->schema))
 			continue;
-		if (strncmp(lyd_get_value(key), prefix, strlen(prefix)))
+		value = mdcli_value_out(key->schema, lyd_get_value(key));
+		if (strncmp(value, prefix, strlen(prefix)))
 			continue;
-		mdcli_add_value(word, sizeof(word), lyd_get_value(key), false);
+		mdcli_add_value(word, sizeof(word), value, false);
 		vty_out(vty, "%s\tan entry of %s\n", word, list->name);
 	}
 	ly_set_free(set, NULL);
@@ -675,15 +925,25 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 			if (first_word && s->mode != MDCLI_MODE_NONE)
 				out_words(vty, commands_edit, "", prefix);
 			mdcli_each_child(mdcli_pos_snode(&pos), pos.region, names_fn,
-					 &(struct names_arg){ .vty = vty, .prefix = prefix });
+					 &(struct names_arg){ .vty = vty,
+							      .prefix = prefix,
+							      .region = pos.region });
 		}
 	} else if (r == MDCLI_WALK_ERR && i < n) {
-		/* the walk ran out of key values: offer those the candidate has */
+		/* the walk ran out of key values: offer the values a key of a
+		 * closed set takes, else those the candidate has
+		 */
+		unsigned int count;
 		const struct lysc_node *list = find_child(mdcli_pos_snode(&pos), pos.region,
-							  w[i].s);
+							  w[i].s, &count);
+		const struct lysc_node *key = list ? lysc_node_child(list) : NULL;
 
-		if (list && list->nodetype == LYS_LIST && i + 1 == n)
-			complete_keys(vty, &pos, list, prefix);
+		if (list && count == 1 && list->nodetype == LYS_LIST && i + 1 == n) {
+			if (key && lysc_is_key(key) && value_set_closed(key))
+				complete_value(vty, key, prefix);
+			else
+				complete_keys(vty, &pos, list, prefix);
+		}
 	}
 	XFREE(MTYPE_TMP, buf);
 }

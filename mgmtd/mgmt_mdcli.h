@@ -105,6 +105,9 @@ struct mdcli_leaf {
 	int nvals;
 	/* the values were in brackets: they replace a leaf-list */
 	bool bracketed;
+	/* the values that are no word as typed: identities as module:name */
+	char valbuf[XPATH_MAXLEN];
+	size_t valbuf_len;
 };
 
 /* mgmt_mdcli_path.c */
@@ -123,6 +126,21 @@ extern void mdcli_add_value(char *out, size_t size, const char *value, bool alwa
  */
 extern LY_ERR mdcli_find(const struct lyd_node *tree, const char *xpath, struct lyd_node **node);
 extern void mdcli_add_predicate(char *xpath, size_t size, const char *key, const char *value);
+/* The name of snode in region: module:name where a sibling carries its
+ * name, else the bare name. Uses buf for the qualified form.
+ */
+extern const char *mdcli_name(const struct lysc_node *snode, enum mdcli_region region, char *buf,
+			      size_t size);
+/* The value of a leaf of snode that word names, *value: an identity as
+ * module:name (in buf), any other word as it is. False, with a message,
+ * for a word that names no identity the leaf takes, or several.
+ */
+extern bool mdcli_value_in(struct vty *vty, const struct lysc_node *snode, const char *word,
+			   char *buf, size_t size, const char **value);
+/* A value of a leaf of snode as output shows it: an identity by its bare
+ * name where no other identity the leaf takes has that name.
+ */
+extern const char *mdcli_value_out(const struct lysc_node *snode, const char *value);
 
 typedef void (*mdcli_child_fn)(const struct lysc_node *c, void *arg);
 extern void mdcli_each_child(const struct lysc_node *parent, enum mdcli_region region,
