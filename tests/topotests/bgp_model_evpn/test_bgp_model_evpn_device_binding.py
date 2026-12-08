@@ -35,6 +35,8 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
   and once for GREEN, BLUE again without the SVI back in RED is no news.
 - On a VLAN-unaware bridge the SVI is the bridge: a VLAN child of it in
   the L3VNI's VRF brings no L3VNI up, one in another VRF moves no L2VNI.
+- br4001 back in RED after v0 went down and up while it was in BLUE: the
+  router MAC is v0's.
 - A device that leaves its bridge, which stays up with another port, takes
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
@@ -830,6 +832,33 @@ def test_vlan_child_of_an_unaware_bridge_is_no_svi(tgen):
         r1.run("ip link del br120")
         edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/vpls[name='bd120']")
     expect(device_gone(r1, "vxlan120"), "vxlan120 deleted")
+
+
+def test_svi_back_in_its_vrf_takes_the_macvlan(tgen):
+    """br4001 in BLUE, br4001-v0 (in RED) goes down and up meanwhile: it is
+    no anycast MAC of an SVI in another VRF. br4001 back in RED: the L3VNI
+    is up with v0's MAC as the router MAC, not the SVI's."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V0), "router MAC v0")
+    try:
+        r1.cmd_raises("ip link set br4001 master BLUE")
+        expect(
+            lambda: check_l3vni(r1, state="Down", downReason="vrf-mismatch"),
+            "L3VNI down for vrf-mismatch",
+        )
+        r1.cmd_raises("ip link set br4001-v0 down")
+        r1.cmd_raises("ip link set br4001-v0 up")
+        kernel_marker(r1, "markv0back")
+    finally:
+        r1.cmd_raises("ip link set br4001 master RED")
+        r1.cmd_raises("ip link set br4001-v0 up")
+    expect(
+        lambda: check_l3vni(r1, state="Up", sviIntf="br4001", downReason=None),
+        "L3VNI up in RED",
+    )
+    # zebra chooses the router MAC where it brings the L3VNI up
+    result = check_l3vni(r1, state="Up", routerMac=MAC_V0)
+    assert result is None, result
 
 
 def test_memory_leaks(tgen):
