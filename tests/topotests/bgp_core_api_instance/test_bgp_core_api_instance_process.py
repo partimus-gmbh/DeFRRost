@@ -23,7 +23,8 @@ instances anew does not take it back: every table takes back what it
 stored in its own last rows, also the instances that local_mac removes.
 
 The local MAC of a VNI needs a VNI that zebra knows. local_mac has none,
-so every command that reaches the VNI answers with its error.
+so every setting that reaches the VNI answers with its error, and every
+removal succeeds: a VNI that is not live has no route to withdraw.
 local_mac_vni has one: its test gives r1 a VXLAN device, lets the default
 instance advertise all VNIs and waits for the VNI. That table starts from
 the configuration r1 starts with and those two lines.

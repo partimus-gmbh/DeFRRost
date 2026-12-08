@@ -24,8 +24,9 @@ With a model bgpd (r1, bgpd --model):
   replaced before the next value.
 - `bgp local-mac`: the hidden action exists in the enable node of a
   model bgpd and refuses as the classic command does: without the base
-  instance, and for a VNI that is not live. Its positive case at a peer
-  needs a live VNI and is in test_bgp_model_evpn_bridge_domains.py.
+  instance, and a setting for a VNI that is not live. A removal for such
+  a VNI succeeds: it has no route to withdraw. Its positive case at a
+  peer needs a live VNI and is in test_bgp_model_evpn_bridge_domains.py.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -414,16 +415,17 @@ def test_local_mac_without_the_base(tgen):
 
 
 def test_local_mac_vni_not_live(tgen):
-    """With the base instance, a VNI that is not live is refused as the classic
-    command refuses it, in both directions."""
+    """With the base instance, a setting for a VNI that is not live is
+    refused as the classic command refuses it, its removal succeeds."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", BGP, BASE)
     expect(base_instance(r1, True), "the base instance was not made")
-    for line in (LOCAL_MAC, NO_LOCAL_MAC):
-        out = r1.vtysh_cmd(line)
-        assert NOT_LIVE in out, "%s: %s" % (line, out)
+    out = r1.vtysh_cmd(LOCAL_MAC)
+    assert NOT_LIVE in out, "%s: %s" % (LOCAL_MAC, out)
+    out = r1.vtysh_cmd(NO_LOCAL_MAC)
+    assert "%" not in out and NOT_LIVE not in out, "%s: %s" % (NO_LOCAL_MAC, out)
 
 
 def test_memory_leaks(tgen):
