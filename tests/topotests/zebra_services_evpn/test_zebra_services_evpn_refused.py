@@ -11,6 +11,7 @@ No EVPN setting of frr-services is taken and ignored.
   of the leaf, the IP-VRF entry of a tenant in a domain also bare.
 - One domain only; a VNI once per domain, over the bridge domains and
   the L3VNIs.
+- A domain has exactly one transport, written as one container.
 - The built leaves are taken, with zebra applying them (the setting in use
   of the bridge domain, read from zebra).
 
@@ -466,6 +467,26 @@ def test_refused_with_the_daemons(tgen, data, message):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     edit_refused(r1, "merge", ROOT, data, message, ROOT)
+
+
+def test_the_transport_is_one_container(tgen):
+    """The domain keeps exactly one transport: removing it is refused by
+    the schema, and so is the transport written as a list of names."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_refused(
+        r1, "remove", X_DOM + "/transport/vxlan", None, 'Mandatory choice "kind"', ROOT
+    )
+    edit_refused(
+        r1,
+        "merge",
+        ROOT,
+        {MODULE: {"domain": [{"name": "dc", "transport": ["vxlan"]}]}},
+        'container "transport"',
+        ROOT,
+    )
+    wait_for(vxlan_enabled(r1), "the domain's vxlan admin-state")
 
 
 def test_the_daemons_stop(tgen):
