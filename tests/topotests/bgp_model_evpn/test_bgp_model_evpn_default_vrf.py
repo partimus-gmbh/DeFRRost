@@ -1211,6 +1211,181 @@ def test_rt2_asymmetric_only_of_default_at_a_start(tgen):
     default_vrf_whole(tgen)
 
 
+#
+# advertise-primary-ip of the IP-VRF of l3vpn default
+#
+
+# The anycast VTEP address of the default VRF's VNIs while the primary IP
+# is tested: r1's tunnel source on lo, which r2 reaches by a static route,
+# and the anycast (VRR) MAC of the macvlan br4000-v0 on the L3VNI's SVI.
+ANYCAST = "10.0.0.100"
+VRR_MAC = "00:00:5e:00:01:10"
+# the VNIs of r1's default VRF, each with vxlan<vni> in br<vni>
+DEFAULT_VRF_VNIS = (4000, 100, 200)
+
+
+def tunnel_source(r1, local):
+    """r1's VXLAN devices of the default VRF made again with the tunnel
+    source local, each in its bridge, whose MAC is held so that it does
+    not follow its ports."""
+    for vni in DEFAULT_VRF_VNIS:
+        mac = r1.cmd_raises("cat /sys/class/net/br%d/address" % vni).strip()
+        r1.cmd_raises("ip link set br%d address %s" % (vni, mac))
+        r1.cmd("ip link del vxlan%d" % vni)
+        r1.cmd_raises(
+            "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
+            % (vni, vni, local)
+        )
+        r1.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
+        r1.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+def anycast_vtep(tgen, on):
+    """r1's VNIs of the default VRF on the anycast VTEP address with the
+    anycast MAC on br4000, and r2's route to that address; or all of it
+    back to the fixture's: tunnel source 10.0.0.1, no macvlan."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    if on:
+        r1.cmd_raises("ip addr add %s/32 dev lo" % ANYCAST)
+        config(r2, "configure terminal\nip route %s/32 192.168.1.1\n" % ANYCAST)
+        tunnel_source(r1, ANYCAST)
+        r1.cmd_raises(
+            "ip link add link br4000 name br4000-v0 type macvlan mode private"
+        )
+        r1.cmd_raises("ip link set dev br4000-v0 address %s" % VRR_MAC)
+        r1.cmd_raises("ip link set dev br4000-v0 up")
+        return
+    r1.cmd("ip link del br4000-v0")
+    tunnel_source(r1, LO["r1"])
+    r1.cmd("ip addr del %s/32 dev lo" % ANYCAST)
+    route = "ip route %s/32 192.168.1.1" % ANYCAST
+    if route in r2.vtysh_cmd("show running-config"):
+        config(r2, "configure terminal\nno %s\n" % route)
+
+
+def svi_mac(r1):
+    "The MAC of br4000, r1's SVI of the L3VNI: the primary MAC unset."
+    return r1.cmd_raises("cat /sys/class/net/br4000/address").strip()
+
+
+def default_pip_state(r1, enabled):
+    """A check: r1's bgpd shows the default instance's IP-VRF with the
+    primary IP advertised (enabled) or not, the anycast tunnel source and
+    MAC, and the primary pair 10.0.0.1 (the router ID) and br4000's MAC."""
+
+    def check():
+        out = show(r1, "show bgp vrf default vni json")
+        want = {
+            "type": "L3",
+            "vni": "4000",
+            "advertisePip": "Enabled" if enabled else "Disabled",
+            "originatorIp": ANYCAST,
+            "rmac": VRR_MAC,
+            "sysIP": LO["r1"],
+            "sysMac": svi_mac(r1),
+        }
+        return topotest.json_cmp(out, want)
+
+    return check
+
+
+def path_form(path):
+    "The next hops and the Router's MAC communities of a path."
+    ecoms = path.get("extendedCommunity", {}).get("string", "").split()
+    return (
+        [nh.get("ip") for nh in path.get("nexthops", [])],
+        [ecom for ecom in ecoms if ecom.startswith("Rmac:")],
+    )
+
+
+def rt5_form_at_r2(tgen, nexthop, rmac):
+    """A check: the path r2 selects of r1's RT-5 of R1_NET under r1's RD
+    of the IP-VRF carries the next hop nexthop and the Router's MAC rmac
+    (None: br4000's MAC of the moment)."""
+    r1 = tgen.gears["r1"]
+    address, length = R1_NET.split("/")
+
+    def check():
+        path = selected_path_at_r2(
+            tgen, "prefix", DEFAULT_RD, "[%s]:[%s]" % (length, address)
+        )
+        if path is None:
+            return "r2 selects no RT-5 of %s from r1" % R1_NET
+        want = ([nexthop], ["Rmac:%s" % (rmac or svi_mac(r1))])
+        got = path_form(path)
+        return None if got == want else "RT-5 of %s: %s, not %s" % (R1_NET, got, want)
+
+    return check
+
+
+def h1_anycast_at_r2(tgen):
+    """A check: the path r2 selects of r1's MAC/IP route of h1 carries the
+    L3VNI label, the anycast VTEP address as next hop and the anycast MAC
+    as Router's MAC, whatever the primary IP says."""
+
+    def check():
+        h1_speaks(tgen)
+        path = h1_path_at_r2(tgen)
+        if path is None:
+            return "r2 selects no MAC/IP route of %s from r1" % H1
+        got = (path.get("vni"), path_form(path))
+        want = ("100/4000", ([ANYCAST], ["Rmac:%s" % VRR_MAC]))
+        return None if got == want else "h1 at r2: %s, not %s" % (got, want)
+
+    return check
+
+
+def pip_is(tgen, enabled, what):
+    """The default instance's IP-VRF with the primary IP advertised
+    (enabled) or not, as r1 shows it, as r2 receives its RT-5 (the router
+    ID and br4000's MAC, or the anycast address and MAC) and installs it,
+    and h1's symmetric MAC/IP route on the anycast pair either way."""
+    r1 = tgen.gears["r1"]
+    nexthop = LO["r1"] if enabled else ANYCAST
+    expect(default_pip_state(r1, enabled), "%s: r1's IP-VRF" % what)
+    expect(
+        rt5_form_at_r2(tgen, nexthop, None if enabled else VRR_MAC),
+        "%s: r1's RT-5 at r2" % what,
+    )
+    expect(l3vni_route_at_r2(tgen, R1_NET, nexthop), "%s: R1_NET in r2's RIB" % what)
+    expect(h1_anycast_at_r2(tgen), "%s: h1's MAC/IP route at r2" % what)
+    expect(l3vni_route_at_r2(tgen, H1 + "/32", ANYCAST), "%s: h1 in r2's RIB" % what)
+
+
+def pip(advertise):
+    "The evpn leaves of the IP-VRF with advertise-primary-ip advertise."
+    return {"advertise-primary-ip": {"advertise": advertise}}
+
+
+def test_advertise_primary_ip_of_default(tgen):
+    """The VNIs of the default VRF on an anycast VTEP address, the anycast
+    MAC on the L3VNI's SVI. advertise-primary-ip of l3vpn default's
+    IP-VRF: unset, r1's RT-5 at r2 with the router ID and br4000's MAC;
+    disable, with the anycast address and MAC; enable, the router ID
+    again; disable again; at a start of bgpd with disable, the same;
+    unset, the router ID. h1's symmetric MAC/IP route carries the anycast
+    pair in every state. The fixture's tunnel source back at the end."""
+    r1 = tgen.gears["r1"]
+    try:
+        put(r1, services())
+        anycast_vtep(tgen, True)
+        pip_is(tgen, True, "unset")
+        put(r1, services(ipvrf_evpn=pip("disable")))
+        pip_is(tgen, False, "disable")
+        put(r1, services(ipvrf_evpn=pip("enable")))
+        pip_is(tgen, True, "enable")
+        put(r1, services(ipvrf_evpn=pip("disable")))
+        pip_is(tgen, False, "disable again")
+        restart_bgpd(tgen)
+        pip_is(tgen, False, "disable at a start")
+        put(r1, services())
+        pip_is(tgen, True, "unset again")
+    finally:
+        put(r1, services())
+        anycast_vtep(tgen, False)
+    default_vrf_whole(tgen)
+
+
 def test_memory_leaks(tgen):
     if not tgen.is_memleak_enabled():
         pytest.skip("Memory leak test/report is disabled")
