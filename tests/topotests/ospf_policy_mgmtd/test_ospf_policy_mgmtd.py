@@ -428,6 +428,77 @@ def test_access_class_follows_list(tgen):
     assert wait_vty(r1, 2604, True) is None
 
 
+def test_ospfd_alone_while_others_run(tgen):
+    """ospfd started alone while mgmtd holds the policy, with the load of
+    frr.conf the start runs: r2 gets the live set from the new process."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    live = externals(r2, "1.1.1.1")
+    r1.net.killRouterDaemons(["ospfd"])
+    start(r1, ["ospfd"])
+    absent = [p for p in (A, B, C, Z, E, LO1, LO2) if p not in live]
+    assert wait_externals(r2, "1.1.1.1", list(live), absent, origin=r1) is None
+
+
+def test_ospfd_alone_targeted_load(tgen):
+    """vtysh -b -d ospfd loads ospfd's part of frr.conf and no part of
+    mgmtd's: ospfd binds to the policy mgmtd already holds and sends it,
+    and r2 gets the live set."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    live = externals(r2, "1.1.1.1")
+    r1.net.killRouterDaemons(["ospfd"])
+    start(r1, ["ospfd"], replay_config=False)
+    assert wait_daemon(r1, "ospfd") is None
+    status, out, _ = r1.net.cmd_status("vtysh -b -d ospfd", stderr=subprocess.STDOUT)
+    assert status == 0, out
+    assert wait_ospfd_map(r1, "RS", True) is None
+    assert wait_ospfd_map(r1, "RC", True) is None
+    absent = [p for p in (A, B, C, Z, E, LO1, LO2) if p not in live]
+    assert wait_externals(r2, "1.1.1.1", list(live), absent, origin=r1) is None
+
+
+def test_absent_distribute_list_denies(tgen):
+    """ospfd's distribute-list names a list mgmtd does not hold: no static
+    route of r1 reaches r2. The commit that makes the list tells ospfd,
+    and r2 gets them."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    config(r1, "configure terminal\nrouter ospf\n distribute-list DLX out static\n")
+    assert wait_externals(r2, "1.1.1.1", [LO1], [A, B, C, Z, E, LO2]) is None
+    # PL permits B, C and E since test_list_entry_replaced_in_one_commit
+    config(r1, "configure terminal\naccess-list DLX seq 5 permit any\n")
+    assert wait_externals(r2, "1.1.1.1", [B, C, E, LO1], [A, Z, LO2]) is None
+    config(r1, "configure terminal\nno access-list DLX\n")
+    assert wait_externals(r2, "1.1.1.1", [LO1], [A, B, C, Z, E, LO2]) is None
+    config(r1, "configure terminal\nrouter ospf\n distribute-list DL out static\n")
+    assert wait_externals(r2, "1.1.1.1", [B, C, LO1], [A, Z, E, LO2]) is None
+
+
+@retry(retry_timeout=60, retry_sleep=0.5)
+def wait_full(router, rid, full):
+    "router has rid as a neighbor in state Full, or not."
+    out = router.vtysh_cmd("show ip ospf neighbor json", isjson=True)
+    if not isinstance(out, dict) or "neighbors" not in out:
+        return "no neighbor table: %s" % out
+    states = [n.get("nbrState", "") for n in out["neighbors"].get(rid, [])]
+    is_full = any(state.startswith("Full") for state in states)
+    return None if is_full == full else "%s: %s" % (rid, states)
+
+
+def test_absent_neighbor_filter_denies(tgen):
+    """r3's neighbor filter names a list mgmtd does not hold: r3 takes no
+    neighbor on r3-eth0. The commit that makes the list tells ospfd, and
+    the adjacency with r2 comes back."""
+    r3 = tgen.gears["r3"]
+    assert wait_full(r3, "2.2.2.2", True) is None
+    config(r3, "configure terminal\ninterface r3-eth0\n ip ospf neighbor-filter NF3\n")
+    assert wait_full(r3, "2.2.2.2", False) is None
+    config(r3, "configure terminal\nip prefix-list NF3 seq 5 permit 192.168.2.2/32\n")
+    assert wait_full(r3, "2.2.2.2", True) is None
+    config(r3, "configure terminal\nno ip prefix-list NF3\n")
+    assert wait_full(r3, "2.2.2.2", False) is None
+    config(r3, "configure terminal\ninterface r3-eth0\n no ip ospf neighbor-filter\n")
+    assert wait_full(r3, "2.2.2.2", True) is None
+
+
 def test_memory_leak(tgen):
     if not tgen.is_memleak_enabled():
         pytest.skip("memory leak test disabled")
