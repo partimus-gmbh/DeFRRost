@@ -16,6 +16,8 @@ Forms found:
       SHELL is `vtysh [-d DAEMON] -c LINE -c LINE ...`
   apply_raw_config(TGEN, {"ROUTER": {"raw_config": [LINE, ...]}})
       lib/common_config.py, the lines run after `configure terminal`
+  config(ROUTER, TEXT)
+      lib/mgmt_edit.py, TEXT is vtysh input from `configure terminal` on
 
 ROUTER is a router of the topology (tgen.gears["r1"], tgen.net["r1"])
 as the execution of the program over its constants (flow.py) finds it,
@@ -51,6 +53,17 @@ import flow
 VTYSH_METHODS = {"vtysh_cmd", "vtysh_multicmd"}
 SHELL_METHODS = {"cmd", "cmd_raises", "run", "cmd_status", "cmd_nostatus"}
 RAW_CONFIG = "apply_raw_config"
+# config(ROUTER, TEXT) of lib/mgmt_edit.py: TEXT from configure terminal on
+MGMT_CONFIG = "config"
+MGMT_IMPORT = re.compile(r"from lib\.mgmt_edit import \(?[^)]*?\bconfig\b", re.S)
+
+
+def text_arg(node, form):
+    """The argument of a site's call that holds its text."""
+    if form == RAW_CONFIG:
+        return node.args[-1]
+    return node.args[1] if form == MGMT_CONFIG else node.args[0]
+
 
 # A string that looks like BGP configuration, the measure of what a site
 # must cover (stage one's measure of run-time strings).
@@ -405,6 +418,13 @@ class _Finder(ast.NodeVisitor):
             form = "%s(vtysh -c)" % name
         elif name == RAW_CONFIG:
             form = RAW_CONFIG
+        elif (
+            isinstance(node.func, ast.Name)
+            and name == MGMT_CONFIG
+            and len(node.args) == 2
+            and MGMT_IMPORT.search(self.src)
+        ):
+            form = MGMT_CONFIG
         if form is not None and node.args:
             self.candidates[node] = form
             self.where[node] = self._where(node)
@@ -424,7 +444,9 @@ class _Finder(ast.NodeVisitor):
                 if isinstance(block, list) and any(x is stmt for x in block):
                     alone = len(block) == 1
         router = None
-        if isinstance(node.func, ast.Attribute):
+        if self.candidates.get(node) == MGMT_CONFIG:
+            router = self._router(node.args[0])
+        elif isinstance(node.func, ast.Attribute):
             router = self._router(node.func.value)
         return stmt, alone, router, None, self._function()
 
@@ -496,7 +518,7 @@ class _Finder(ast.NodeVisitor):
                 first = site.runs[0][1]
                 if all(r == first for _, r in site.runs):
                     site.routers = dict(first)
-            site.quote = node.args[0] if form != RAW_CONFIG else None
+            site.quote = text_arg(node, form) if form != RAW_CONFIG else None
             self.sites.append(site)
 
     def _hidden(self, node, prog, unseen):
@@ -512,7 +534,7 @@ class _Finder(ast.NodeVisitor):
         return False
 
     def _mentions(self, node, form):
-        arg = node.args[0] if form != RAW_CONFIG else node.args[-1]
+        arg = text_arg(node, form)
         if form.endswith("(vtysh -c)"):
             seg = ast.get_source_segment(self.src, arg) or ""
             if "vtysh" not in seg:
@@ -598,7 +620,7 @@ class _Finder(ast.NodeVisitor):
         if form == RAW_CONFIG:
             site.refuse(reason or UNSEEN)
             return site
-        text = static_text(node.args[0])
+        text = static_text(text_arg(node, form))
         if text is None:
             if not self._mentions(node, form):
                 return None
@@ -617,7 +639,7 @@ class _Finder(ast.NodeVisitor):
         if not _is_config(lines):
             self.exec_spans.append(_span(node))
             return None
-        site.quote = node.args[0]
+        site.quote = text_arg(node, form)
         site.refuse(reason or UNSEEN)
         router = self.where[node][2]
         if router is not None:
