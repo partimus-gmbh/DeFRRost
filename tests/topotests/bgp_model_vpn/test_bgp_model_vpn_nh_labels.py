@@ -24,15 +24,16 @@ check for that). NET3 and NETR share the entry of the gateway 10.0.3.3.
 - The next hop resolves through both gateways (ECMP) and stays valid: NETR
   has the label 101, as a first export gives it; single again: NETR's label
   per next hop.
-- The label manager session alone closes and connects again: zebra still
-  forwards 101 into red and every label r2 holds, and holds no entry of an
-  old label.
-- zebra is away for longer than bgpd's fast reconnection to its ordinary
-  session (30 tries a second apart, then every 5 s, lib/zclient.c), so the
-  label manager session is back first: once both are back, zebra forwards
-  every label r2 holds. bgpd follows what the new zebra resolves: NETR's
-  next hop through 10.0.3.30 moves NETR to a label of its own there, and
-  a route for RED's network 192.0.2.70/32 makes r2 have that network.
+- bgpd's two sessions to zebra share fate: the end of its label manager
+  session, or of its ordinary session, ends both, and both connect again.
+  Right after, zebra has both sessions anew, has installed 101 into red
+  and every label r2 holds, and holds no entry of an old label.
+- zebra is away for longer than bgpd's fast reconnection (30 tries a
+  second apart, then every 5 s, lib/zclient.c): once both sessions are
+  back, zebra forwards every label r2 holds. bgpd follows what the new
+  zebra resolves: NETR's next hop through 10.0.3.30 moves NETR to a label
+  of its own there, and a route for RED's network 192.0.2.70/32 makes r2
+  have that network.
 """
 
 import json
@@ -65,7 +66,7 @@ NETR = "198.51.100.0/24"
 NETR_NH = "192.0.2.50/32"
 RED_RD = "65001:1"
 FALLBACK = 101
-# longer than the fast reconnection of the ordinary session (30 s)
+# longer than the fast reconnection of bgpd's sessions (30 s)
 ZEBRA_AWAY_S = 45
 
 INSTANCE = {
@@ -389,21 +390,152 @@ def reconnects(r1):
     return None if out is None else out.get("reconnects")
 
 
-def test_label_manager_reconnect(tgen):
-    """The label manager session alone closes and connects again: zebra
-    forwards 101 into red and every label r2 holds, and no label that
-    went."""
+def connect_age(text):
+    "Seconds since a session connected from zebra's HH:MM:SS, None past a day."
+    try:
+        hours, minutes, seconds = (int(part) for part in text.split(":"))
+    except (AttributeError, ValueError):
+        return None
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def bgp_sessions(r1):
+    """bgpd's sessions zebra has: a list of (session id, asynchronous,
+    seconds since it connected), None where zebra did not answer with its
+    clients."""
+    out = vtysh_json(r1, "show zebra client json")
+    if not isinstance(out, dict) or not isinstance(out.get("bgp", []), list):
+        return None
+    return sorted(
+        (
+            session.get("sessionId"),
+            session.get("asynchronous"),
+            connect_age(session.get("connectTime")),
+        )
+        for session in out.get("bgp", [])
+        if isinstance(session, dict)
+    )
+
+
+def both_sessions(r1, since=None):
+    """A check: zebra has bgpd's ordinary session (id 0) and its label
+    manager session (id 1), one of each, both connected after the
+    monotonic time since (when given)."""
+
+    def check():
+        sessions = bgp_sessions(r1)
+        if sessions is None:
+            return "zebra did not answer with its clients"
+        if [(sid, asynchronous) for sid, asynchronous, _ in sessions] != [
+            (0, True),
+            (1, False),
+        ]:
+            return "zebra has the sessions of bgpd %s" % sessions
+        if since is None:
+            return None
+        elapsed = time.monotonic() - since
+        for sid, _, age in sessions:
+            if age is None or age > elapsed:
+                return (
+                    "bgpd's session %s connected %s s ago, before the end %.1f s ago"
+                    % (
+                        sid,
+                        age,
+                        elapsed,
+                    )
+                )
+        return None
+
+    return check
+
+
+def sessions_older_than(r1, seconds):
+    "A check: both sessions of bgpd connected more than seconds ago."
+
+    def check():
+        sessions = bgp_sessions(r1)
+        if sessions is None:
+            return "zebra did not answer with its clients"
+        if len(sessions) != 2 or any(
+            age is None or age <= seconds for _, _, age in sessions
+        ):
+            return "bgpd's sessions %s" % sessions
+        return None
+
+    return check
+
+
+def vrf_label_installed(r1, label):
+    """A check: zebra has label installed into red, and no other BGP label
+    into red."""
+
+    def check():
+        lsps = installed_lsps(r1)
+        if lsps is None:
+            return "zebra did not answer"
+        into_red = sorted(
+            lbl
+            for lbl, (_, hops) in lsps.items()
+            if any(h[0] is None and h[1] == "red" for h in hops)
+        )
+        if into_red != [label]:
+            return "zebra forwards %s into red, not [%s]" % (into_red, label)
+        installed, hops = lsps[label]
+        if not installed or not all(h[3] for h in hops):
+            return "zebra's entry of %s into red is not installed: %s" % (label, hops)
+        return None
+
+    return check
+
+
+def installed_after(r1, r2, since):
+    """Both sessions back after since, and right after it what zebra has
+    installed is what r2 holds: NET3's and NETR's one label to 10.0.3.3,
+    101 into red, no entry to 10.0.3.30."""
+    return all_of(
+        both_sessions(r1, since),
+        forwarded_installed(r1, r2, NET3, G1),
+        forwarded_installed(r1, r2, NETR, G1),
+        same_label(r2, (NET3, NETR)),
+        only_held_to(r1, r2, G1, (NET3, NETR)),
+        no_lsp_to(r1, G2),
+        vrf_label_installed(r1, FALLBACK),
+    )
+
+
+def end_one_session(tgen, which):
+    """The end of one of bgpd's sessions to zebra (its socket shut down, as
+    a peer that went would leave it) ends both; both connect again, and
+    the labels are installed as before."""
     r1, r2, _ = routers(tgen)
+    assert kernel_has_mpls(r1), "r1's kernel has no MPLS: zebra installs nothing"
+    wait_for(installed_after(r1, r2, None), "RED's labels before the end")
+    # an old session is then told from a new one by its age
+    wait_for(sessions_older_than(r1, 2), "bgpd's sessions older than 2 s")
     before = reconnects(r1)
     assert before is not None, "bgpd did not answer"
-    r1.vtysh_cmd("test bgp zebra label-manager reconnect")
+    since = time.monotonic()
+    r1.vtysh_cmd("test bgp zebra session-end %s" % which)
 
     def connected_again():
         got = reconnects(r1)
         return None if got is not None and got > before else "reconnects %s" % got
 
-    wait_for(connected_again, "the label manager did not connect again")
-    wait_for(steady(r1, r2), "RED's labels after the label manager came back")
+    wait_for(connected_again, "bgpd's sessions did not connect again")
+    wait_for(
+        installed_after(r1, r2, since),
+        "RED's labels after the end of the %s session" % which,
+    )
+
+
+def test_label_manager_session_end(tgen):
+    "The label manager session ends: the ordinary one ends with it."
+    end_one_session(tgen, "label-manager")
+
+
+def test_ordinary_session_end(tgen):
+    "The ordinary session ends: the label manager session ends with it."
+    end_one_session(tgen, "ordinary")
 
 
 # a network of RED, advertised while the RIB has a route for it (the
@@ -429,8 +561,9 @@ def red_has_at_r2(r2, prefix, has=True):
 
 
 def test_zebra_away_long(tgen):
-    """zebra stopped for longer than the fast reconnection of the ordinary
-    session, then started: zebra forwards every label r2 holds. bgpd hears
+    """zebra stopped for longer than bgpd's fast reconnection, then
+    started: both sessions come back, and zebra forwards every label r2
+    holds, installed, 101 into red too. bgpd hears
     the new zebra's resolutions: NETR's next hop through 10.0.3.30 gives
     NETR a label zebra has installed there while NET3's stays to 10.0.3.3,
     and a kernel route for the network NETI, made after zebra came back,
@@ -457,15 +590,16 @@ def test_zebra_away_long(tgen):
         },
     )
     try:
+        since = time.monotonic()
         r1.net.killRouterDaemons(["zebra"])
-        # the length of the outage is the case: the ordinary session falls
-        # back to its slow reconnection, the label manager's stays at a second
+        # the length of the outage is the case: both sessions fall back to
+        # the slow reconnection
         time.sleep(ZEBRA_AWAY_S)
         error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
         assert error == "", "r1: starting zebra: %s" % error
         kernel_route(r1, G1)
         wait_for(
-            all_of(steady(r1, r2), red_has_at_r2(r2, NETI, has=False)),
+            all_of(installed_after(r1, r2, since), red_has_at_r2(r2, NETI, has=False)),
             "RED's labels after zebra came back",
             count=120,
         )
