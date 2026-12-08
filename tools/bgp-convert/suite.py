@@ -341,7 +341,7 @@ def _router_policy(sres, rel, fres, classic_texts):
     objects, texts = _read_router(sres, files, classic_texts, True, [fres.policy])
     # bgpd.conf's kept text is its FileResult's
     texts.pop(rel, None)
-    for lineno, text, reason in policy.undefined(objects, fres.result.map_refs):
+    for lineno, text, reason in policy.undefined(objects, fres.result.refs):
         sres.refuse(rel, lineno, text, reason)
     doc = dict(fres.doc)
     doc.update(policy.modules(objects))

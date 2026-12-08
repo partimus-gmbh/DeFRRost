@@ -60,8 +60,8 @@ def router(tmp_path, files, program=PROGRAM):
 
 
 def all_protocol_copy(tmp_path):
-    """r1 of all_protocol_startup without its filter-lists, which a model
-    bgpd has not built."""
+    """r1 of all_protocol_startup without its filter-lists, which name
+    as-path lists the router does not define."""
     root = tmp_path / "aps"
     shutil.copytree(ALL_PROTOCOL, root)
     bgpd = root / "r1" / "bgpd.conf"
@@ -78,17 +78,12 @@ def all_protocol_copy(tmp_path):
 # ------------------------------------------------------------- one router
 
 
-def test_all_protocol_startup_is_refused_by_its_filter_lists_only():
+def test_all_protocol_startup_is_refused_by_its_undefined_as_path_lists():
     sres = suite.convert_suite(ALL_PROTOCOL)
     assert sres.refusals, "the suite was converted"
-    assert {(r[0], r[3]) for r in sres.refusals} == {
-        ("r1/bgpd.conf", classic.POLICY_REASON)
-    }
-    assert sorted(r[2].split()[2] for r in sres.refusals) == [
-        "filter-list",
-        "filter-list",
-        "filter-list",
-        "filter-list",
+    assert sorted({(r[0], r[3]) for r in sres.refusals}) == [
+        ("r1/bgpd.conf", policy.UNDEFINED % ("as-path-list", "bgp-filter-v4")),
+        ("r1/bgpd.conf", policy.UNDEFINED % ("as-path-list", "bgp-filter-v6")),
     ]
 
 

@@ -13,7 +13,9 @@ object in several files is one object when the data is equal. Every daemon
 takes route-maps and lists from mgmtd: its file loses their text.
 """
 
+import functools
 import ipaddress
+import os
 import re
 
 RMAP = "frr-route-map:lib"
@@ -28,6 +30,11 @@ UNDEFINED = (
     "names %s %s that the router does not define "
     "(classic denies the routes, the model refuses the reference)"
 )
+NOT_APPLIED = "route-map %s entry %d: %s is not applied by a %s binding"
+
+CLAUSES_C = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "routemap_clauses.c"
+)
 
 _SEQ = r"(?: seq (\d+))?"
 _ACT = r"(permit|deny)"
@@ -41,6 +48,7 @@ class Obj:
         self.path = path
         self.lineno = lineno
         self.refs = []  # (kind, key) a clause names
+        self.clauses = []  # (entry sequence, identity, line) of a route-map
 
 
 class Read:
@@ -307,6 +315,9 @@ def _top(res, lineno, line):
         entry = {"sequence": int(m[3]), "action": m[2]}
         _entries(obj).append(entry)
         return (obj, entry)
+    if re.match(r"route-map vpn ", line):
+        # a binding of BGP's VPN leaking
+        return None
     if re.match(r"route-map ", line):
         raise ValueError("a route-map line the converter does not know")
     m = re.fullmatch(r"(ip|ipv6) prefix-list (\S+) (.*)", line)
@@ -371,6 +382,9 @@ def _clause(res, entry, lineno, line):
             node, ref = build(m)
             key = "match-condition" if "condition" in node else "set-action"
             data.setdefault(key, []).append(node)
+            obj.clauses.append(
+                (data["sequence"], node.get("condition") or node["action"], line)
+            )
             if ref:
                 obj.refs.append(ref)
             return
@@ -503,36 +517,94 @@ def collect(reads):
     return objects, refusals
 
 
-def unresolved(objects, maps):
-    """The references the model refuses: (kind, key) of every map in maps
-    and every list or map those maps name, that is not in objects."""
-    missing, seen, todo = [], set(), [("route-map", m) for m in maps]
-    while todo:
-        ref = todo.pop(0)
-        if ref in seen:
+@functools.lru_cache()
+def clause_table(path=CLAUSES_C):
+    """The rows of lib/routemap_clauses.c, the inventory the model checks a
+    bound map with: ({"module:identity": (set clause, daemons, flags, rank,
+    attribute)}, {context name: the set clauses it keeps: ALL, NONE or
+    RIB})."""
+    with open(path) as f:
+        text = re.sub(r"/\*.*?\*/", "", f.read(), flags=re.S)
+    mods = dict(re.findall(r'#define (MOD_\w+)\s+"([^"]+)"', text))
+    rows = {}
+    body = text[text.index("routemap_clauses[] = {") :]
+    body = body[: body.index("\n};")]
+    for row in re.split(r"\n\s*\{ (?=MOD_)", body)[1:]:
+        m = re.match(
+            r'(MOD_\w+), "([^"]+)", (CL_MATCH|CL_SET),\s*"[^"]*",\s*([^,]+),', row
+        )
+        if not m:
             continue
-        seen.add(ref)
-        obj = objects.get(ref)
-        if obj is None:
-            missing.append(ref)
-        elif ref[0] == "route-map":
+        daemons = set(re.findall(r"D_(\w+)", m[4]))
+        flags = set(re.findall(r"\.flags = (\w+)", row))
+        rank = re.search(r'RANK\((\w+), "([^"]+)"\)', row)
+        rows["%s:%s" % (mods[m[1]], m[2])] = (
+            m[3] == "CL_SET",
+            daemons,
+            flags,
+            rank[1] if rank else None,
+            rank[2] if rank else None,
+        )
+    contexts = dict(
+        re.findall(
+            r'\[ROUTEMAP_CTX_\w+\] = \{ "([^"]+)", \w+, ROUTEMAP_SETS_(\w+)', text
+        )
+    )
+    return rows, contexts
+
+
+def _not_applied(row, context):
+    """Whether a binding of context drops the clause of row, as
+    routemap_clause_honoured() decides for the daemon of the context."""
+    rows, contexts = clause_table()
+    is_set, daemons, flags, _, _ = row
+    if "BGP" not in daemons:
+        return True
+    if not is_set:
+        return False
+    sets = contexts[context]
+    if sets == "RIB":
+        return not ({"F_RIB", "ROUTEMAP_CLAUSE_F_RIB_SET"} & flags)
+    return sets == "NONE"
+
+
+def undefined(objects, refs):
+    """The refusals (lineno, text, reason) of the names the BGP binds,
+    refs as (lineno, text, kind, key, context): a name objects lack, and a
+    clause of a bound map, or a map it calls, that the context of the
+    binding does not apply. Each at the first binding line that reaches
+    it."""
+    out, seen = [], set()
+    rows, _ = clause_table()
+
+    def refuse(what, lineno, text, reason):
+        if what not in seen:
+            seen.add(what)
+            out.append((lineno, text, reason))
+
+    for lineno, text, kind, key, context in refs:
+        todo, walked = [(kind, key)], set()
+        while todo:
+            ref = todo.pop(0)
+            if ref in walked:
+                continue
+            walked.add(ref)
+            obj = objects.get(ref)
+            if obj is None:
+                name = ref[1] if isinstance(ref[1], str) else " ".join(ref[1])
+                refuse(ref, lineno, text, UNDEFINED % (ref[0], name))
+                continue
+            if ref[0] != "route-map":
+                continue
             todo.extend(obj.refs)
-    return missing
-
-
-def undefined(objects, map_refs):
-    """The refusals (lineno, text, reason) of the bound names of map_refs,
-    (lineno, text, map name) of the lines that bind them, that objects
-    lack: a missing map at its first binding line, a list that a bound map
-    names without a line."""
-    lines = {}
-    for lineno, text, name in map_refs:
-        lines.setdefault(name, (lineno, text))
-    out = []
-    for kind, key in unresolved(objects, list(lines)):
-        name = key if isinstance(key, str) else " ".join(key)
-        lineno, text = lines.get(key, (0, "")) if kind == "route-map" else (0, "")
-        out.append((lineno, text, UNDEFINED % (kind, name)))
+            for seq, identity, line in obj.clauses if context else ():
+                if _not_applied(rows[identity], context):
+                    refuse(
+                        (ref, seq, line, context),
+                        lineno,
+                        text,
+                        NOT_APPLIED % (ref[1], seq, line, context),
+                    )
     return out
 
 

@@ -48,7 +48,7 @@ class FileResult:
             if not per_daemon:
                 self.refusals += [
                     r + (False,)
-                    for r in policy.undefined(self.policy.objects, self.result.map_refs)
+                    for r in policy.undefined(self.policy.objects, self.result.refs)
                 ]
                 self.doc.update(policy.modules(self.policy.objects))
             self.kept_text = _kept_text(kept)
