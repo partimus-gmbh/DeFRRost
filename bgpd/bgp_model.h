@@ -26,6 +26,14 @@ extern bool bgp_model_mode(void);
 extern void bgp_model_mode_set(void);
 
 /*
+ * The end of a commit of the model: the function bgp_model_init() puts on
+ * the hook nb_transaction_applied. Public for a program that applies a
+ * tree without the lib's transaction, inside a policy hold of its own.
+ */
+struct nb_transaction_applied_args;
+extern int bgp_model_transaction_applied(const struct nb_transaction_applied_args *args);
+
+/*
  * In model mode: connect to mgmtd as the backend of the BGP model. When an
  * open connection to mgmtd closes, end is called from an event of master: it
  * ends bgpd and does not return.

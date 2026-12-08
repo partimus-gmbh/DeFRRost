@@ -2233,7 +2233,7 @@ static void bgp_model_commit_apply(const struct lyd_node *old, const struct lyd_
  * alone has no finish of bgpd: it takes the hold here. Then the hold is
  * released, and the replays the commit needs go to zebra.
  */
-static int bgp_model_transaction_applied(const struct nb_transaction_applied_args *args)
+int bgp_model_transaction_applied(const struct nb_transaction_applied_args *args)
 {
 	bool tree = commit_open;
 
