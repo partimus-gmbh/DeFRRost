@@ -210,6 +210,12 @@ enum bgp_model_unit {
 	 */
 	BGP_MODEL_UNIT_PREFIX_LIMIT,
 	BGP_MODEL_UNIT_ADDPATH,
+	/*
+	 * Below a family container: conditional-advertisement/advertise-route-map
+	 * keys the condition and condition-route-map beside it (one classic
+	 * command sets all three).
+	 */
+	BGP_MODEL_UNIT_COND_ADV,
 };
 
 /*
@@ -271,6 +277,8 @@ enum bgp_model_owner {
 	 */
 	BGP_MODEL_PREFIX_LIMIT,
 	BGP_MODEL_ADDPATH,
+	/* the unit conditional-advertisement/ of a family */
+	BGP_MODEL_COND_ADV,
 };
 
 /* The name of an owner, "plain" for BGP_MODEL_PLAIN. */

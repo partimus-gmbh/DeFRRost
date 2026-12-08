@@ -864,6 +864,18 @@ static const char *const addpath_others[] = {
 	NULL,
 };
 
+/* the condition goes with the advertise-map of its layer (unit_layers_validate()) */
+static const char *const cond_adv_keys[] = {
+	"conditional-advertisement/advertise-route-map",
+	NULL,
+};
+
+static const char *const cond_adv_others[] = {
+	"conditional-advertisement/condition",
+	"conditional-advertisement/condition-route-map",
+	NULL,
+};
+
 static const struct {
 	const char *const *keys;
 	const char *const *others;
@@ -877,6 +889,7 @@ static const struct {
 	[BGP_MODEL_UNIT_DAMPENING] = { damp_keys, damp_others, true },
 	[BGP_MODEL_UNIT_PREFIX_LIMIT] = { prefix_limit_keys, prefix_limit_others, true },
 	[BGP_MODEL_UNIT_ADDPATH] = { addpath_keys, addpath_others, true },
+	[BGP_MODEL_UNIT_COND_ADV] = { cond_adv_keys, cond_adv_others, true },
 };
 
 #define AF_PREFIX "address-family/"
@@ -920,6 +933,7 @@ static const char *const owner_names[] = {
 	[BGP_MODEL_DAMPENING] = "dampening",
 	[BGP_MODEL_PREFIX_LIMIT] = "prefix-limit",
 	[BGP_MODEL_ADDPATH] = "addpath",
+	[BGP_MODEL_COND_ADV] = "conditional-advertisement",
 };
 
 const char *bgp_model_owner_name(enum bgp_model_owner owner)
@@ -939,13 +953,14 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 /*
  * The leaves of a neighbor in its family f (none has a neighbor-defaults
  * leaf), one list per set of families: each leaf is in the families whose
- * node of the classic CLI installs its command (bgp_vty_init()), the
- * maps of conditional advertisement aside (not built); the session side
- * below.
+ * node of the classic CLI installs its command (bgp_vty_init()); the
+ * session side below.
  */
 #define AF_LEAF(f, p, o)    { .path = AF_PREFIX f "/" p, .owner = (o) }
 #define AF_UNIT(f, p, u, o) { .path = AF_PREFIX f "/" p, .unit = (u), .owner = (o) }
 #define AF_SOO(f, p)	    AF_UNIT(f, "site-of-origin/" p, BGP_MODEL_UNIT_SOO, BGP_MODEL_SOO)
+#define AF_COND_ADV(f, p)                                                                         \
+	AF_UNIT(f, "conditional-advertisement/" p, BGP_MODEL_UNIT_COND_ADV, BGP_MODEL_COND_ADV)
 /* every family of a neighbor */
 #define AF_EVERY(f)                                                                               \
 	AF_LEAF(f, "route-reflector-client", BGP_MODEL_PLAIN),                                    \
@@ -971,7 +986,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_SOO(f, "as2/global-admin"), AF_SOO(f, "as2/local-admin"),                      \
 		AF_SOO(f, "ipv4/global-admin"), AF_SOO(f, "ipv4/local-admin"),                    \
 		AF_SOO(f, "as4/global-admin"), AF_SOO(f, "as4/local-admin")
-/* unicast, multicast, labeled unicast and VPN */
+/* unicast, multicast, labeled unicast and VPN; conditional advertisement as well */
 #define AF_TABLES(f)                                                                              \
 	AF_LEAF(f, "remove-private-as", BGP_MODEL_PRIVATE_AS),                                    \
 		AF_LEAF(f, "as-override", BGP_MODEL_PLAIN),                                       \
@@ -983,7 +998,9 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN),                           \
 		AF_LEAF(f, "import-access-list", BGP_MODEL_PLAIN),                                \
 		AF_LEAF(f, "export-access-list", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "unsuppress-route-map", BGP_MODEL_PLAIN)
+		AF_LEAF(f, "unsuppress-route-map", BGP_MODEL_PLAIN),                              \
+		AF_COND_ADV(f, "advertise-route-map"), AF_COND_ADV(f, "condition"),               \
+		AF_COND_ADV(f, "condition-route-map")
 /* unicast, multicast and labeled unicast */
 #define AF_UNICAST(f)                                                                             \
 	AF_LEAF(f, "default-originate/enabled", BGP_MODEL_PLAIN),                                 \
@@ -2351,18 +2368,46 @@ static bool family_session_rules_refused(const struct lyd_node *neighbor,
 	return false;
 }
 
-/*
- * prefix-limit/ of each neighbor (either kind) and group entry of
- * inst, layer by layer: no option without the maximum it belongs to.
- */
-static int prefix_limit_layers_validate(const struct lyd_node *inst, char *errmsg,
-					size_t errmsg_len)
+/* Whether entry writes one of the leaves of paths below family. */
+static bool entry_writes_any(const struct lyd_node *entry, const char *family,
+			     const char *const *paths)
 {
-	char text[512], label[128], path[XPATH_MAXLEN];
+	char path[XPATH_MAXLEN];
+	size_t o;
+
+	for (o = 0; paths[o]; o++) {
+		snprintfrr(path, sizeof(path), AF_PREFIX "%s/%s", family, paths[o]);
+		if (bgp_model_written(entry, path))
+			return true;
+	}
+	return false;
+}
+
+static bool cond_adv_alone_refused(const char *family, bool advertise, bool condition, char *text,
+				   size_t size)
+{
+	if (advertise || !condition)
+		return false;
+	snprintfrr(text, size,
+		   AF_PREFIX
+		   "%s/conditional-advertisement: condition and condition-route-map are set only beside advertise-route-map",
+		   family);
+	return true;
+}
+
+/*
+ * The units of each neighbor (either kind) and group entry of inst,
+ * layer by layer, whose other leaves the YANG takes without their key: no
+ * option of prefix-limit/ without the maximum it belongs to, no condition
+ * of conditional-advertisement/ without its advertise-route-map.
+ */
+static int unit_layers_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
+{
+	char text[512], label[128];
 	const struct lyd_node *entry;
 	const char *family;
-	bool options;
-	size_t i, o;
+	bool refused;
+	size_t i;
 
 	LY_LIST_FOR (lyd_child(inst), entry) {
 		if (!is_named(entry, "neighbor") && !is_named(entry, "group") &&
@@ -2370,19 +2415,23 @@ static int prefix_limit_layers_validate(const struct lyd_node *inst, char *errms
 			continue;
 		for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
 			family = bgp_model_fam(i)->name;
-			if (!bgp_model_entry_has_family(entry, family) ||
-			    !family_has_leaf(family, "prefix-limit/maximum"))
+			if (!bgp_model_entry_has_family(entry, family))
 				continue;
-			options = false;
-			for (o = 0; prefix_limit_others[o]; o++) {
-				snprintfrr(path, sizeof(path), AF_PREFIX "%s/%s", family,
-					   prefix_limit_others[o]);
-				options = options || bgp_model_written(entry, path);
-			}
-			snprintfrr(path, sizeof(path), AF_PREFIX "%s/prefix-limit/maximum", family);
-			if (!bgp_model_prefix_limit_options_refused(family,
-								    bgp_model_written(entry, path),
-								    options, text, sizeof(text)))
+			refused = family_has_leaf(family, "prefix-limit/maximum") &&
+				  bgp_model_prefix_limit_options_refused(
+					  family,
+					  entry_writes_any(entry, family, prefix_limit_keys),
+					  entry_writes_any(entry, family, prefix_limit_others),
+					  text, sizeof(text));
+			refused = refused ||
+				  (family_has_leaf(family, cond_adv_keys[0]) &&
+				   cond_adv_alone_refused(family,
+							  entry_writes_any(entry, family,
+									   cond_adv_keys),
+							  entry_writes_any(entry, family,
+									   cond_adv_others),
+							  text, sizeof(text)));
+			if (!refused)
 				continue;
 			entry_label(entry, label, sizeof(label));
 			snprintfrr(errmsg, errmsg_len, "%s: %s", label, text);
@@ -2499,7 +2548,7 @@ static int neighbors_validate(const struct lyd_node *inst, char *errmsg, size_t 
 	}
 	ret = local_as_layers_validate(inst, errmsg, errmsg_len);
 	if (ret == NB_OK)
-		ret = prefix_limit_layers_validate(inst, errmsg, errmsg_len);
+		ret = unit_layers_validate(inst, errmsg, errmsg_len);
 	LY_LIST_FOR (lyd_child(inst), entry)
 		if (ret == NB_OK && is_named(entry, "group"))
 			ret = group_validate(entry, errmsg, errmsg_len);
