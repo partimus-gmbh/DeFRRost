@@ -3776,6 +3776,16 @@ DEFPY (bgp_evpn_use_es_l3nhg,
        NO_STR
        "use L3 nexthop group for host routes with ES destination\n")
 {
+	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
+
+	if (!bgp)
+		return CMD_WARNING;
+	result = bgp_evpn_mh_settings_check(bgp, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
+
 	if (no)
 		return bgp_cfg_vty_result(vty, bgp_evpn_use_es_l3nhg_unset(), NULL);
 	return bgp_cfg_vty_result(vty, bgp_evpn_use_es_l3nhg_set(), NULL);
@@ -3787,6 +3797,16 @@ DEFPY (bgp_evpn_ead_evi_rx_disable,
        NO_STR
        "Activate PE on EAD-ES even if EAD-EVI is not received\n")
 {
+	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
+
+	if (!bgp)
+		return CMD_WARNING;
+	result = bgp_evpn_mh_settings_check(bgp, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
+
 	if (no)
 		return bgp_cfg_vty_result(vty, bgp_evpn_disable_ead_evi_rx_unset(), NULL);
 	return bgp_cfg_vty_result(vty, bgp_evpn_disable_ead_evi_rx_set(), NULL);
@@ -3798,6 +3818,16 @@ DEFPY (bgp_evpn_ead_evi_tx_disable,
        NO_STR
        "Don't advertise EAD-EVI for local ESs\n")
 {
+	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
+
+	if (!bgp)
+		return CMD_WARNING;
+	result = bgp_evpn_mh_settings_check(bgp, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
+
 	if (no)
 		return bgp_cfg_vty_result(vty, bgp_evpn_disable_ead_evi_tx_unset(), NULL);
 	return bgp_cfg_vty_result(vty, bgp_evpn_disable_ead_evi_tx_set(), NULL);
@@ -6192,7 +6222,15 @@ DEFPY(bgp_evpn_ead_ess_frag_evi_limit, bgp_evpn_ead_es_frag_evi_limit_cmd,
       "EVIs per-fragment\n"
       "limit\n")
 {
+	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
+
+	if (!bgp)
+		return CMD_WARNING;
+	result = bgp_evpn_mh_settings_check(bgp, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
 
 	/* the removal names the limit it removes */
 	if (no)
@@ -6545,6 +6583,7 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	struct bgp_evpn_cfgd_rt *cfgd_rt;
 	const char *autort_mode_str;
 	char rt_buf[RT_ADDRSTRLEN];
+	bool mh_owner = bgp == bgp_get_evpn();
 
 	if (bgp->advertise_all_vni)
 		vty_out(vty, "  advertise-all-vni\n");
@@ -6572,24 +6611,25 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	if (bgp->resolve_overlay_index)
 		vty_out(vty, "  enable-resolve-overlay-index\n");
 
-	if (bgp_mh_info->evi_per_es_frag != BGP_EVPN_MAX_EVI_PER_ES_FRAG)
+	/* the process's multihoming settings: the EVPN instance's only */
+	if (mh_owner && bgp_mh_info->evi_per_es_frag != BGP_EVPN_MAX_EVI_PER_ES_FRAG)
 		vty_out(vty, "  ead-es-frag evi-limit %u\n", bgp_mh_info->evi_per_es_frag);
 
-	if (bgp_mh_info->host_routes_use_l3nhg != BGP_EVPN_MH_USE_ES_L3NHG_DEF) {
+	if (mh_owner && bgp_mh_info->host_routes_use_l3nhg != BGP_EVPN_MH_USE_ES_L3NHG_DEF) {
 		if (bgp_mh_info->host_routes_use_l3nhg)
 			vty_out(vty, "  use-es-l3nhg\n");
 		else
 			vty_out(vty, "  no use-es-l3nhg\n");
 	}
 
-	if (bgp_mh_info->enable_ead_evi_rx != BGP_EVPN_MH_EAD_EVI_RX_DEF) {
+	if (mh_owner && bgp_mh_info->enable_ead_evi_rx != BGP_EVPN_MH_EAD_EVI_RX_DEF) {
 		if (bgp_mh_info->enable_ead_evi_rx)
 			vty_out(vty, "  no disable-ead-evi-rx\n");
 		else
 			vty_out(vty, "  disable-ead-evi-rx\n");
 	}
 
-	if (bgp_mh_info->enable_ead_evi_tx != BGP_EVPN_MH_EAD_EVI_TX_DEF) {
+	if (mh_owner && bgp_mh_info->enable_ead_evi_tx != BGP_EVPN_MH_EAD_EVI_TX_DEF) {
 		if (bgp_mh_info->enable_ead_evi_tx)
 			vty_out(vty, "  no disable-ead-evi-tx\n");
 		else
@@ -6638,7 +6678,7 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	}
 
 	/* EAD ES export route-target */
-	if (listcount(bgp_mh_info->ead_es_export_rtl)) {
+	if (mh_owner && listcount(bgp_mh_info->ead_es_export_rtl)) {
 		struct ecommunity *ecom;
 		char *ecom_str;
 		struct listnode *node;

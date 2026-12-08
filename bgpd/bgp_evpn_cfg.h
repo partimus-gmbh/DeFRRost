@@ -278,8 +278,11 @@ extern enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, a
  * CLI: [no$no] disable-ead-evi-tx
  * CLI: [no$no] ead-es-frag evi-limit (1-1000)$limit
  *
- * Multihoming settings of the process (bgp_mh_info), from the node of any
- * instance. No check, the classic commands refuse nothing.
+ * Multihoming settings of the process (bgp_mh_info). Only the EVPN
+ * instance of the process (bgp_get_evpn()) sets them: the check of each
+ * command refuses another instance (bgp_evpn_instance_rule()), the
+ * running configuration writes them under the EVPN instance only, and
+ * they end at each change of the EVPN instance (bgp_set_evpn()).
  *
  * Each goes through the domain primitive.
  *
@@ -298,6 +301,8 @@ extern enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, a
  * is the one in place, else changes nothing and gives
  * BGP_EVPN_VALUE_MISMATCH with BGP_CFG_OK.
  */
+extern enum bgp_cfg_result bgp_evpn_mh_settings_check(const struct bgp *bgp,
+						      struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_evpn_use_es_l3nhg_set(void);
 extern enum bgp_cfg_result bgp_evpn_use_es_l3nhg_unset(void);
 extern enum bgp_cfg_result bgp_evpn_disable_ead_evi_rx_set(void);
@@ -377,8 +382,9 @@ extern enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset(struct bgp *bgp_vrf);
  *
  * The export route-targets of the EAD-ES routes of the process
  * (bgp_mh_info->ead_es_export_rtl). The check of each form refuses unless
- * bgp has EVPN on (bgp_evpn_instance_rule()); the handler parses the
- * route-target after the check.
+ * bgp has EVPN on and is the EVPN instance (bgp_evpn_instance_rule(), as
+ * bgp_evpn_mh_settings_check()); the handler parses the route-target
+ * after the check.
  *
  * The set TAKES rt: a route-target the list has already is freed and
  * nothing is called; else bgp_evpn_mh_config_ead_export_rt() adds it. The
@@ -689,7 +695,7 @@ bgp_evpn_vrf_auto_rt_all_unset_rule(enum bgp_evpn_autort_cfgd old_import,
  * is on already, nothing. The removal clears
  * advertise_all_vni, makes the default instance the EVPN instance
  * (bgp_set_evpn(bgp_get_default()), which ends the multihoming settings
- * where an instance of a VRF had the role), calls bgp_zebra_advertise_all_vni(bgp,
+ * where the role changes), calls bgp_zebra_advertise_all_vni(bgp,
  * 0) and bgp_evpn_cleanup_on_disable(bgp); when it is off in bgp, nothing
  * (the EVPN instance stays what it is).
  */
