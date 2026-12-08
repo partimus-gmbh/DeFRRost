@@ -197,6 +197,19 @@ static void zebra_connected(struct zclient *zclient)
 	static_fixup_vrf_ids(vrf);
 
 	/*
+	 * A VRF stays enabled across a session of zebra, and the VRF_ADD of
+	 * the next zebra does not enable it again: each VRF that is up gives
+	 * the new zebra its registrations and routes as its enabling gave
+	 * them to the zebra before (static_vrf_enable()).
+	 */
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		if (vrf->vrf_id == VRF_DEFAULT || !vrf_is_enabled(vrf))
+			continue;
+		static_zebra_vrf_register(vrf);
+		static_fixup_vrf_ids(vrf);
+	}
+
+	/*
 	 * It's possible that staticd connected after config was read
 	 * in.
 	 */
