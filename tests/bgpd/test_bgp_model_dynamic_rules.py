@@ -57,10 +57,10 @@ CASES = [
     "shared: l3vpn default and a view side by side",
     "shared: tenants overlap each other and l3vpn default",
     "shared: a tenant whose VRF does not exist",
-    "not built: the maximum alone",
-    "not built: a range of a view",
-    "not built: a range of a tenant",
-    "not built: a neighbor's refusal comes first",
+    "taken: the maximum alone",
+    "taken: a range of a view",
+    "taken: a range of a tenant",
+    "taken: a neighbor's refusal still counts",
 ]
 
 for case in CASES:
