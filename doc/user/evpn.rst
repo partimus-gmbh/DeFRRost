@@ -573,18 +573,32 @@ its SVI. A bridge domain without an SVI is L2 only: zebra reports its VNI in the
 default VRF whichever l3vpn declares it, and it is linked to no L3VNI, also not
 to the default VRF's.
 
-Two things are left to the operator when the default VRF has an IP-VRF:
+Two things are left to the operator when the default VRF has an IP-VRF. FRR
+has no guard for either, and in model mode neither of the two policy places
+that classic offers for them can be configured yet: an EVPN neighbor has no
+inbound route-map, and a commit with the ``export-route-map`` of a family in
+``ip-prefix-routes`` is refused.
 
 * IP prefix routes imported into the default VRF are installed in the same
   table that carries the underlay. An imported route that covers the address
   of a remote VTEP, or a more specific one, can take the traffic to that VTEP
-  into the overlay. FRR does not filter such imports: keep the VTEP addresses
-  out of the prefixes other nodes advertise, or filter them with an inbound
-  route-map of the EVPN sessions.
-* Every route of the default VRF's BGP table is exported as an IP prefix route
-  where advertising is enabled, the underlay prefixes the instance holds among
-  them. Filter what is exported with ``export-route-map`` of the family in
-  ``ip-prefix-routes``.
+  into the overlay. Keep the VTEP addresses out of the prefixes the other
+  nodes advertise.
+* Where advertising is enabled for a family, the best path of every prefix in
+  the default instance's table of that family goes out as an IP prefix route,
+  the underlay prefixes the instance holds among them. Not exported are the
+  routes the default VRF imported from EVPN and the routes an aggregate
+  suppresses. What goes out is therefore what the table holds: the routes of
+  the instance's ``network`` statements and of its redistribution, each with
+  its route-map, and the routes its neighbors of that family send. Keep the
+  underlay prefixes out of these, or leave the family's IP prefix routes
+  disabled.
+
+The BGP of ``l3vpn default`` and its IP-VRF end together: one commit that
+removes both is taken, and bgpd withdraws the IP-VRF before the default
+instance ends. A commit that removes only the ``bgp`` while the ``l3vni`` of
+``l3vpn default`` stays is refused: the L3VNI keeps the instance, which then
+has no ``autonomous-system``.
 
 .. _evpn-irb-sets:
 
