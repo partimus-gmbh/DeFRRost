@@ -19,6 +19,9 @@ bgpd, zebra and the kernel:
 - ead-evi-receive with es-host-routes-use-nexthop-group off: the host
   route goes through r2 whether r2 is an active VTEP or not, the MAC
   only when it is.
+- an aggregate in RED whose one contributor is h2's host route goes
+  when h2 leaves, after es-host-routes-use-nexthop-group changed the
+  attributes of the host route.
 
 h2's MAC is in r2's bridge before r2's zebra makes hostbond1 a segment:
 the first test sees it in r2's zebra as a MAC of the port alone, then
@@ -70,6 +73,8 @@ LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 ESI = "03:44:38:39:ff:ff:02:00:00:01"
 H2 = "10.10.100.12"
 R2_GW = "10.10.100.2"
+# an aggregate in RED whose one contributor is h2's host route
+AGGREGATE = "10.10.100.8/29"
 
 BASE = {
     "frr-bgp:bgp": {
@@ -772,6 +777,73 @@ def test_ead_evi_receive_without_nexthop_group(tgen):
     evpn = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
     config(r2, evpn + "no disable-ead-evi-tx\n")
     expect(r2_is_vtep(tgen, True, True, not reject), "the EAD per EVI route back")
+
+
+def red_routes(r1):
+    "The routes of bgpd's table of VRF RED, None where the show fails."
+    out = r1.vtysh_cmd("show bgp vrf RED ipv4 unicast json", isjson=True)
+    return out.get("routes") if isinstance(out.get("routes"), dict) else None
+
+
+def red_has(r1, prefix, present):
+    "A check: bgpd's table of VRF RED has prefix, or not (present)."
+
+    def check():
+        routes = red_routes(r1)
+        if routes is None:
+            return "no table of VRF RED at bgpd"
+        if (prefix in routes) != present:
+            return "%s in RED: %s" % (prefix, routes.get(prefix))
+        return None
+
+    return check
+
+
+def test_aggregate_after_the_host_route_changed(tgen):
+    """RED aggregates AGGREGATE, whose one contributor is h2's host route.
+    es-host-routes-use-nexthop-group disable changes the attributes of
+    the imported host route; h2's address then leaves r2: the aggregate
+    goes with its last contributor."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    start_from(tgen, {}, True)
+
+    def learnt():
+        tgen.gears["h2"].run("ping -c 1 -W 1 %s" % R2_GW)
+        return host_known(tgen)
+
+    expect(learnt, "h2's host route at r1", count=90)
+    expect(host_route_through_group(tgen, True), "unset")
+    edit_ok(
+        r1,
+        "merge",
+        ROOT,
+        {
+            MODULE: {
+                "l3vpn": [
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {"aggregate": [{"prefix": AGGREGATE}]}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
+    )
+    expect(red_has(r1, AGGREGATE, True), "the aggregate of h2's host route")
+
+    multihoming(r1, {"es-host-routes-use-nexthop-group": "disable"})
+    expect(host_route_through_group(tgen, False), "the host route changed")
+    expect(red_has(r1, AGGREGATE, True), "the aggregate after the change")
+
+    r2.cmd_raises("ip neigh del %s dev br100" % H2)
+    expect(red_has(r1, H2 + "/32", False), "h2's host route stays")
+    expect(red_has(r1, AGGREGATE, False), "the aggregate without a contributor")
+
+    edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/frr-bgp:bgp")
+    multihoming_unset(r1)
 
 
 def test_memory_leaks(tgen):
