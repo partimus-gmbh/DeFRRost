@@ -30,6 +30,13 @@ static inline int is_evpn_enabled(void)
 	return bgp ? EVPN_ENABLED(bgp) : 0;
 }
 
+/*
+ * Whether the paths of afi and safi of bgp_vrf are sources of its IP prefix
+ * routes: the best path (this one), every path (gateway-ip, the one
+ * below). Only the unicast and the VPN families are: a path of another
+ * SAFI of the AFI (multicast, labeled unicast) comes through the same
+ * arrival code and is no source, whatever is advertised.
+ */
 static inline int advertise_type5_routes_bestpath(const struct bgp *bgp_vrf, afi_t afi, safi_t safi)
 {
 	uint16_t flags = bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
@@ -44,7 +51,7 @@ static inline int advertise_type5_routes_bestpath(const struct bgp *bgp_vrf, afi
 		return 0;
 	}
 
-	if (!bgp_vrf->l3vni)
+	if (safi != SAFI_UNICAST || !bgp_vrf->l3vni)
 		return 0;
 
 	if (afi == AFI_IP && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST))
@@ -60,10 +67,7 @@ static inline int advertise_type5_routes_multipath(const struct bgp *bgp_vrf, af
 {
 	uint16_t flags = bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
 
-	if (safi == SAFI_MPLS_VPN)
-		return 0;
-
-	if (!bgp_vrf->l3vni)
+	if (safi != SAFI_UNICAST || !bgp_vrf->l3vni)
 		return 0;
 
 	if (afi == AFI_IP && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP))
