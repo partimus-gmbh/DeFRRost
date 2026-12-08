@@ -556,7 +556,7 @@ static const char *start_name(bool set)
  * address of the command and no IP address. The giving has no flags, the
  * sequence number of the command and the ESI of all zero, the taking the
  * state "active". A negative answer of the call makes the command print
- * its error and warn. The command itself stores nothing, whatever the
+ * its error and warn. The instance's state stays as it was, whatever the
  * answer is.
  */
 struct mac_command {

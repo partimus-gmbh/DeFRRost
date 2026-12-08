@@ -2391,6 +2391,7 @@ void bgp_model_terminate(void)
 	event_cancel(&bgp_model_end_ev);
 	/* the flags kept by interface name */
 	bgp_interface_names_fini();
+	bgp_local_mac_overrides_fini();
 	bgp_model_evpn_terminate();
 	if (!bgp_be_client)
 		return;
