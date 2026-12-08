@@ -254,25 +254,38 @@ void mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
  * compare
  */
 
-struct lyd_node *mdcli_candidate_diff(void)
+/*
+ * The diff of the candidate against running, NULL when they are equal. A
+ * failure is not "equal": it returns libyang's error, and its messages stay
+ * in the context's error list for the caller to print.
+ */
+LY_ERR mdcli_candidate_diff(struct lyd_node **diff)
 {
-	struct lyd_node *run, *cand, *diff = NULL;
+	struct lyd_node *run, *cand;
+	LY_ERR err;
 
+	*diff = NULL;
+	ly_err_clean(ly_native_ctx, NULL);
 	run = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
 	cand = yang_dnode_dup_engine(mdcli_candidate()->dnode, CLI_ENGINE_MD);
-	if (lyd_diff_siblings(run, cand, 0, &diff))
-		diff = NULL;
+	err = lyd_diff_siblings(run, cand, 0, diff);
 	lyd_free_all(run);
 	lyd_free_all(cand);
-	return diff;
+	return err;
 }
 
+/* A candidate that cannot be compared counts as changed: commit sends it to
+ * mgmtd, which says what is wrong with it.
+ */
 bool mdcli_candidate_dirty(void)
 {
-	struct lyd_node *diff = mdcli_candidate_diff();
+	struct lyd_node *diff;
+	bool dirty;
 
+	dirty = mdcli_candidate_diff(&diff) != LY_SUCCESS || diff;
+	ly_err_clean(ly_native_ctx, NULL);
 	lyd_free_all(diff);
-	return diff != NULL;
+	return dirty;
 }
 
 static const char *diff_op(const struct lyd_node *n)
@@ -418,8 +431,10 @@ int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n)
 	struct diff_counts cnt = {};
 	const struct mdcli_pos *pos = &s->pos;
 	struct lyd_node *diff, *start = NULL;
+	char errmsg[BUFSIZ] = "";
 	bool summary = false;
 	const char *prefix;
+	LY_ERR err;
 
 	if (s->mode == MDCLI_MODE_NONE) {
 		vty_out(s->vty,
@@ -443,7 +458,13 @@ int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return CMD_WARNING;
 	}
 
-	diff = mdcli_candidate_diff();
+	err = mdcli_candidate_diff(&diff);
+	if (err != LY_SUCCESS) {
+		vty_out(s->vty, "%% The candidate cannot be compared with running: %s\n%s",
+			ly_strerrcode(err),
+			yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+		return CMD_WARNING;
+	}
 	if (diff && pos->xpath[0]) {
 		start = mdcli_find(diff, pos->xpath);
 		start = start ? lyd_child(start) : NULL;
