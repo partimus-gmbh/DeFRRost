@@ -284,8 +284,11 @@ configured members. The classic counterpart is ``bgp listen range``.
   at once. A connection beyond it is refused. Lowering it ends no session:
   new connections are refused until the number is below the new value.
 - A dynamic neighbor ends with its session, and with the range that covers
-  it: a range removed, or one that names another group, ends the sessions
-  of its dynamic neighbors (the remote connects again into the new group).
+  it: a range removed ends the sessions of its dynamic neighbors. A range
+  that names another group moves its dynamic neighbors into that group, as
+  a configured neighbor that changes its ``peer-group``: a session stays
+  unless the new group's settings end it (another ``remote-as`` that does
+  not accept it, another ``tcp-md5-password``, a setting that resets).
   A session that ends by a reset of the group's settings comes back when
   the remote connects again.
 - A changed ``remote-as`` of the group, as of a configured neighbor, ends
