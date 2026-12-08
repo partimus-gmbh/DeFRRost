@@ -291,6 +291,8 @@ NOT_BUILT = [
     (BGP, {"srv6": {"locator": "loc1"}}),
     (BGP, {"srv6": {"srv6-only": True}}),
     (BGP, {"srv6": {"encapsulation-behavior": "h-encaps-red"}}),
+    (BGP, {"srv6": {"vpn-sid": "auto"}}),
+    (BGP, {"best-path": {"prefer-mpls-over-srv6": False}}),
     (TOP, {"all-instances": {"snmp": {"agentx": True}}}),
     (TOP, {"all-instances": {"snmp": {"traps": {"rfc4273": True}}}}),
     (

@@ -11,7 +11,8 @@ of a view is accepted and ignored.
   its instance leaves (bgp_model_vpn/). What it does
   not build yet is refused by the path of the node (bgpd/bgp_model_rules.c,
   which mgmtd compiles): of the vpn-leaking of a family its
-  SID and route-maps. It builds the neighbors and the rest of the
+  SID and route-maps, and every SRv6 node (srv6, best-path
+  prefer-mpls-over-srv6, a neighbor's encapsulation). It builds the neighbors and the rest of the
   families;
   labeled unicast of a tenant's neighbor or neighbor-defaults is refused
   as not of the family.
@@ -143,6 +144,56 @@ CASES = [
         + "address-family/ipv4-unicast/vpn-leaking/export-srv6-sid: "
         + NOT_BUILT,
         "tenant-vpn-leaking",
+    ),
+    # bgpd builds no SRv6, a value written as its default counts too
+    (
+        SERVICES,
+        tenant({"srv6": {"locator": "loc1"}}),
+        TENANT + "srv6/locator: " + NOT_BUILT,
+        "tenant-srv6-locator",
+    ),
+    (
+        SERVICES,
+        tenant({"srv6": {"srv6-only": True}}),
+        TENANT + "srv6/srv6-only: " + NOT_BUILT,
+        "tenant-srv6-only",
+    ),
+    (
+        SERVICES,
+        tenant({"srv6": {"vpn-sid": 7}}),
+        TENANT + "srv6/vpn-sid: " + NOT_BUILT,
+        "tenant-srv6-vpn-sid",
+    ),
+    (
+        SERVICES,
+        tenant({"srv6": {"encapsulation-behavior": "h-encaps"}}),
+        TENANT + "srv6/encapsulation-behavior: " + NOT_BUILT,
+        "tenant-srv6-encapsulation-behavior",
+    ),
+    (
+        SERVICES,
+        tenant({"best-path": {"prefer-mpls-over-srv6": True}}),
+        TENANT + "best-path/prefer-mpls-over-srv6: " + NOT_BUILT,
+        "tenant-prefer-mpls-over-srv6",
+    ),
+    (
+        SERVICES,
+        tenant(
+            {
+                "neighbor": [
+                    {
+                        "address": "192.0.2.9",
+                        "remote-as": 65009,
+                        "address-family": {"ipv6-unicast": {"encapsulation": "srv6"}},
+                    }
+                ]
+            }
+        ),
+        TENANT
+        + "neighbor[address='192.0.2.9']/address-family/ipv6-unicast"
+        + "/encapsulation: "
+        + NOT_BUILT,
+        "tenant-neighbor-encapsulation",
     ),
     (
         SERVICES,

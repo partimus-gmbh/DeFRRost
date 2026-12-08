@@ -18,6 +18,9 @@ in a new session. Where it did not (neither side has the family, or r1
 has it and r2 not) no route of the family can have come and the session
 stays (the setting acts at the activation).
 
+The SRv6 leaves of a family are refused at commit at either layer, and
+bgpd runs on without them.
+
 Where a setting acts on routes, a module of its own observes the routes
 (test_bgp_model_neighbor_af_next_hop.py, _inbound.py, _labeled.py,
 _reflector.py); the writer's line is what these rows show.
@@ -32,7 +35,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.mgmt_edit import edit_refused
 from neighbor_af_lib import (
+    BGP,
+    MODULE,
     R1,
     R2,
     after_change,
@@ -47,6 +53,7 @@ from neighbor_af_lib import (
     session,
     set_leaf,
     start,
+    state_text,
     steps,
     tree_of,
     wait_for,
@@ -167,15 +174,6 @@ ROWS = [
         False,
         N + "nexthop-local",
         flag(N + "nexthop-local unchanged"),
-    ),
-    (
-        VPN4,
-        "ipv4-vpn",
-        "encapsulation-mpls",
-        True,
-        False,
-        N + "encapsulation-mpls",
-        flag(N + "encapsulation-mpls"),
     ),
 ]
 
@@ -325,3 +323,50 @@ def test_accept_own_resets(tgen):
     accept_own_walk(
         r1, r2, data, [("neighbor", True, True), ("neighbor", None, None)], False
     )
+
+
+NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
+LAYER_PATHS = {
+    "group": BGP + "/peer-group[name='G']",
+    "neighbor": BGP + "/neighbor[address='%s']" % R2,
+}
+
+# (family container, leaf, value): bgpd builds no SRv6, a value written
+# false counts too
+SRV6_LEAVES = [
+    ("ipv4-vpn", "encapsulation-srv6", True),
+    ("ipv4-vpn", "encapsulation-mpls", True),
+    ("ipv6-vpn", "encapsulation-srv6", False),
+    ("ipv6-vpn", "encapsulation-mpls", False),
+    ("ipv4-unicast", "encapsulation", "srv6"),
+    ("ipv6-unicast", "encapsulation", "srv6-relax"),
+]
+
+
+def no_encapsulation(r1):
+    "bgpd runs r1's instance without any encapsulation line."
+    lines = state_text(r1).splitlines()
+    assert "router bgp 65001" in lines, lines
+    assert not [line for line in lines if "encapsulation" in line], lines
+
+
+@pytest.mark.parametrize(
+    "family,leaf,value", SRV6_LEAVES, ids=[row[0] + "/" + row[1] for row in SRV6_LEAVES]
+)
+def test_srv6_leaf_refused(tgen, family, leaf, value):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    path = "address-family/%s/%s" % (family, leaf)
+    for layer, at in LAYER_PATHS.items():
+        data = tree()
+        set_leaf(entry_of(data, layer), path, value)
+        edit_refused(
+            r1,
+            "replace",
+            BGP,
+            {MODULE: data},
+            "%s/%s: %s" % (at, path, NOT_BUILT),
+            BGP,
+            lambda: no_encapsulation(r1),
+        )
