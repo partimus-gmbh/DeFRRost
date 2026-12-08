@@ -26,6 +26,7 @@
 #include "bfd.h"
 #include "hash.h"
 #include "jhash.h"
+#include "lib_errors.h"
 #include "table.h"
 #include "lib/json.h"
 #include "lib/sockopt.h"
@@ -56,6 +57,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_network.h"
+#include "mgmt_be_client.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_nht.h"
@@ -160,38 +162,100 @@ static bool bgp_others_need_main_socket(const struct bgp *bgp)
 }
 
 /*
+ * Whether bgpd applies its first configuration: in model mode until mgmtd's
+ * first configuration is applied, in the classic one while bgpd reads its
+ * configuration.
+ */
+static bool bgp_starting(void)
+{
+	return mgmt_be_client_config_awaited(NULL) || bgp_config_inprocess();
+}
+
+/*
+ * The sockets of the listener of the default VRF on address (NULL: the
+ * wildcard of each family) that are missing, for bgp, which needs it. Those
+ * that are open stay (bgp_socket()). An address that cannot be bound while
+ * bgpd starts ends the process, as upstream FRR does. Later the process
+ * goes on: the listener is wanted all the same, and the address is bound
+ * when it appears (bgp_listen_address_add()) or at the next demand.
+ */
+static int bgp_main_socket_open_on(struct bgp *bgp, const char *address)
+{
+	if (bgp_socket(bgp, bm->port, address) == 0)
+		return 0;
+
+	if (bgp_starting()) {
+		flog_err(EC_LIB_SOCKET,
+			 "%s: no usable addresses please check other programs usage of specified port %d",
+			 __func__, bm->port);
+		flog_err_sys(EC_LIB_SOCKET, "%s: Program cannot continue", __func__);
+		exit(-1);
+	}
+	flog_err(EC_LIB_SOCKET,
+		 "%s: no listener on %s port %d: tried again when the address appears and at the next demand",
+		 __func__, address ? address : "any address", bm->port);
+	return BGP_ERR_INVALID_VALUE;
+}
+
+/* Each -l address, or the wildcard where bgpd was given none. */
+static int bgp_main_socket_open(struct bgp *bgp)
+{
+	struct listnode *node;
+	char *address;
+	int ret = 0;
+
+	if (list_isempty(bm->addresses))
+		return bgp_main_socket_open_on(bgp, NULL);
+	for (ALL_LIST_ELEMENTS_RO(bm->addresses, node, address))
+		if (bgp_main_socket_open_on(bgp, address) < 0)
+			ret = BGP_ERR_INVALID_VALUE;
+	return ret;
+}
+
+/*
  * The listener of the default VRF, shared by the base instance and the
- * views: it opens where bgp needs it (create), it closes where bgp no
- * longer does or ends and no other instance needs it.
+ * views. Its state is the sockets in bm->listen_sockets (of no instance)
+ * against what the instances want (bgp_needs_main_socket()): a demand
+ * (create) of an instance that needs it opens each socket that is missing,
+ * the end of a need closes every socket where no other instance needs it.
  */
 static int bgp_check_main_socket(bool create, struct bgp *bgp)
 {
-	static int bgp_server_main_created;
-	struct listnode *node;
-	char *address;
-
-	if (create && bgp_needs_main_socket(bgp)) {
-		if (bgp_server_main_created)
-			return 0;
-		if (list_isempty(bm->addresses)) {
-			if (bgp_socket(bgp, bm->port, NULL) < 0)
-				return BGP_ERR_INVALID_VALUE;
-		} else {
-			for (ALL_LIST_ELEMENTS_RO(bm->addresses, node, address))
-				if (bgp_socket(bgp, bm->port, address) < 0)
-					return BGP_ERR_INVALID_VALUE;
-		}
-		bgp_server_main_created = 1;
-		return 0;
-	}
-	if (create || !bgp_server_main_created)
-		return 0;
-	if (bgp_others_need_main_socket(bgp))
-		return 0;
-
-	bgp_close();
-	bgp_server_main_created = 0;
+	if (create)
+		return bgp_needs_main_socket(bgp) ? bgp_main_socket_open(bgp) : 0;
+	if (!bgp_others_need_main_socket(bgp))
+		bgp_close();
 	return 0;
+}
+
+/* An instance of the default VRF that needs its listener, NULL for none. */
+static struct bgp *bgp_main_socket_needed_by(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (bgp_needs_main_socket(bgp))
+			return bgp;
+	return NULL;
+}
+
+void bgp_listen_address_add(vrf_id_t vrf_id, const struct prefix *p)
+{
+	struct bgp *bgp;
+
+	if (bgp_option_check(BGP_OPT_NO_LISTEN))
+		return;
+	if (vrf_id == VRF_DEFAULT) {
+		bgp = bgp_main_socket_needed_by();
+	} else {
+		bgp = bgp_lookup_by_vrf_id(vrf_id);
+		if (bgp && (bgp->inst_type != BGP_INSTANCE_TYPE_VRF ||
+			    !CHECK_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN)))
+			bgp = NULL;
+	}
+	if (bgp)
+		bgp_listen_address_open(bgp, p);
 }
 
 void bgp_session_reset(struct peer *peer)
@@ -5006,6 +5070,7 @@ int bgp_handle_socket(struct bgp *bgp, struct vrf *vrf, vrf_id_t old_vrf_id,
 {
 	struct listnode *node;
 	char *address;
+	int ret = 0;
 
 	/* Create BGP server socket, if listen mode not disabled */
 	if (!bgp || bgp_option_check(BGP_OPT_NO_LISTEN))
@@ -5036,17 +5101,16 @@ int bgp_handle_socket(struct bgp *bgp, struct vrf *vrf, vrf_id_t old_vrf_id,
 		 */
 		if (vrf->vrf_id == VRF_UNKNOWN)
 			return 0;
-		if (list_isempty(bm->addresses)) {
-			if (bgp_socket(bgp, bm->port, NULL) < 0)
-				return BGP_ERR_INVALID_VALUE;
-		} else {
-			/* an address served keeps its one socket */
-			for (ALL_LIST_ELEMENTS_RO(bm->addresses, node, address))
-				if (!bgp_vrf_listens_on(bgp, address) &&
-				    bgp_socket(bgp, bm->port, address) < 0)
-					return BGP_ERR_INVALID_VALUE;
-		}
-		return 0;
+		if (list_isempty(bm->addresses))
+			return bgp_socket(bgp, bm->port, NULL) < 0 ? BGP_ERR_INVALID_VALUE : 0;
+		/*
+		 * an address served keeps its one socket (bgp_socket()), an
+		 * address that fails leaves the others to be tried
+		 */
+		for (ALL_LIST_ELEMENTS_RO(bm->addresses, node, address))
+			if (bgp_socket(bgp, bm->port, address) < 0)
+				ret = BGP_ERR_INVALID_VALUE;
+		return ret;
 	} else
 		return bgp_check_main_socket(create, bgp);
 }

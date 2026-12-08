@@ -365,11 +365,14 @@ static int bgp_interface_address_add(ZAPI_CALLBACK_ARGS)
 
 	bgp_evpn_handle_pip_ip_change(ifc->ifp);
 
+	/*
+	 * a -l address of the VRF that its listener lacked can be bound now,
+	 * also in the default VRF where only views want it
+	 */
+	bgp_listen_address_add(vrf_id, ifc->address);
+
 	if (!bgp)
 		return 0;
-
-	/* a -l address of the VRF that its listener lacked can be bound now */
-	bgp_vrf_listen_address_add(bgp, ifc->address);
 
 	if (if_is_operative(ifc->ifp)) {
 		bgp_connected_add(bgp, ifc);

@@ -1394,7 +1394,32 @@ static int bgp_listener(int sock, struct sockaddr *sa, socklen_t salen,
 	return 0;
 }
 
-/* IPv6 supported version of BGP server socket setup.  */
+/*
+ * Whether the listeners of bgp's VRF have one on the address of sa: one
+ * of bgp, an instance of a VRF, or one of the default VRF, which the base
+ * instance and the views share.
+ */
+static bool bgp_listens_on_sockaddr(const struct bgp *bgp, const struct sockaddr *sa)
+{
+	const struct bgp *owner = bgp->vrf_id != VRF_DEFAULT ? bgp : NULL;
+	struct bgp_listener *listener;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener))
+		if (listener->bgp == owner &&
+		    sockunion_same(&listener->su, (const union sockunion *)sa))
+			return true;
+	return false;
+}
+
+/*
+ * The listen sockets of bgp's VRF on address (NULL: the wildcard of each
+ * family), on port. A socket that is open stays and none is made beside
+ * it: a demand opens what is missing. Answers 0 where at least one socket
+ * listens on the address afterwards, -1 where none does. The caller
+ * decides what a failure means (bgp_main_socket_open_on()), the process
+ * goes on here.
+ */
 int bgp_socket(struct bgp *bgp, unsigned short port, const char *address)
 {
 	struct addrinfo *ainfo;
@@ -1427,6 +1452,11 @@ int bgp_socket(struct bgp *bgp, unsigned short port, const char *address)
 
 		if (ainfo->ai_family != AF_INET && ainfo->ai_family != AF_INET6)
 			continue;
+
+		if (bgp_listens_on_sockaddr(bgp, ainfo->ai_addr)) {
+			++count;
+			continue;
+		}
 
 		frr_with_privs(&bgpd_privs) {
 			sock = vrf_socket(ainfo->ai_family,
@@ -1461,24 +1491,15 @@ int bgp_socket(struct bgp *bgp, unsigned short port, const char *address)
 			close(sock);
 	}
 	freeaddrinfo(ainfo_save);
-	if (count == 0 && bgp->inst_type != BGP_INSTANCE_TYPE_VRF) {
-		flog_err(
-			EC_LIB_SOCKET,
-			"%s: no usable addresses please check other programs usage of specified port %d",
-			__func__, port);
-		flog_err_sys(EC_LIB_SOCKET, "%s: Program cannot continue",
-			     __func__);
-		exit(-1);
-	}
 
-	return 0;
+	return count ? 0 : -1;
 }
 
 /*
  * Whether bgp has a listen socket of its own (one of a VRF instance) on
  * address, one of the -l addresses; NULL: on any address.
  */
-bool bgp_vrf_listens_on(const struct bgp *bgp, const char *address)
+static bool bgp_vrf_listens_on(const struct bgp *bgp, const char *address)
 {
 	struct bgp_listener *listener;
 	struct listnode *node;
@@ -1498,7 +1519,7 @@ bool bgp_vrf_listens_on(const struct bgp *bgp, const char *address)
  * wildcard). The need is per address: a VRF that lacked an address when
  * its sockets were made (the bind failed, the others were made) still
  * needs that one. Never for the default VRF, whose listeners are of no
- * instance (bgp_handle_socket() makes them once).
+ * instance (bgp_handle_socket() makes the missing ones at each demand).
  */
 bool bgp_vrf_listens_everywhere(const struct bgp *bgp)
 {
@@ -1514,27 +1535,22 @@ bool bgp_vrf_listens_everywhere(const struct bgp *bgp)
 }
 
 /*
- * The address p appeared in the VRF of bgp: where it is a -l address that
- * bgp, an instance of the VRF that listens (BGP_FLAG_VRF_MAY_LISTEN), has
- * no socket on (its bind failed while the VRF lacked the address), the
- * socket is made now. The default VRF does not get here: bgpd does not
- * start without each of its -l addresses (bgp_socket()).
+ * The address p appeared in the VRF of bgp, whose listeners are wanted
+ * (the caller's part, bgp_listen_address_add()): where it is a -l address
+ * that has no socket (its bind failed while the VRF lacked the address),
+ * the socket is made now.
  */
-void bgp_vrf_listen_address_add(struct bgp *bgp, const struct prefix *p)
+void bgp_listen_address_open(struct bgp *bgp, const struct prefix *p)
 {
 	union sockunion su, added;
 	struct listnode *node;
 	char *address;
 
-	if (bgp_option_check(BGP_OPT_NO_LISTEN) || bgp->inst_type != BGP_INSTANCE_TYPE_VRF ||
-	    !CHECK_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN) || bgp->vrf_id == VRF_UNKNOWN)
-		return;
 	if (p->family != AF_INET && p->family != AF_INET6)
 		return;
 	prefix2sockunion(p, &added);
 	for (ALL_LIST_ELEMENTS_RO(bm->addresses, node, address)) {
-		if (str2sockunion(address, &su) < 0 || !sockunion_same(&su, &added) ||
-		    bgp_vrf_listens_on(bgp, address))
+		if (str2sockunion(address, &su) < 0 || !sockunion_same(&su, &added))
 			continue;
 		bgp_socket(bgp, bm->port, address);
 	}
