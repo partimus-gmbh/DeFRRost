@@ -905,6 +905,14 @@ extern void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst);
  */
 extern bool bgp_model_local_as_options_refused(bool as_number, bool options, char *text,
 					       size_t size);
+/*
+ * local-as/as-number at one layer (as_number: the layer writes it) in an
+ * instance with a confederation identifier (confed_id, 0: none): refused.
+ * bgpd sends the local-as in the OPEN and starts the AS path with the
+ * identifier, so the neighbor would discard the updates by their first AS.
+ */
+extern bool bgp_model_local_as_confederation_refused(bool as_number, uint32_t confed_id,
+						     char *text, size_t size);
 /* The resolved local-as/as-number is not the instance's AS (instance_as 0: none). */
 extern bool bgp_model_local_as_refused(uint32_t local_as, uint32_t instance_as, char *text,
 				       size_t size);

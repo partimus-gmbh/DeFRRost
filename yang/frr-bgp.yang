@@ -334,7 +334,10 @@ module frr-bgp {
         frr-cli:compact-form "as-number";
         description
           "AS used toward the peer. Not the instance's AS (refused).
-           Unset: the instance's AS, the other leaves have no effect.";
+           Refused in an instance with a confederation identifier: the
+           OPEN would carry this AS and the AS path start with the
+           identifier. Unset: the instance's AS, the other leaves have
+           no effect.";
       }
       leaf prepend-on-receive {
         type boolean;
