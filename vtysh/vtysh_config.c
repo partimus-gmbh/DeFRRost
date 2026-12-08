@@ -448,32 +448,8 @@ void vtysh_config_parse_line(void *arg, const char *line)
 		else if (strncmp(line, "affinity-map",
 				 strlen("affinity-map")) == 0)
 			config = config_get(AFFMAP_NODE, line);
-		else if (strncmp(line, "route-map", strlen("route-map")) == 0)
-			config = config_get(RMAP_NODE, line);
-		else if (strncmp(line, "no route-map", strlen("no route-map"))
-			 == 0)
-			config = config_get(RMAP_NODE, line);
 		else if (strncmp(line, "pbr-map", strlen("pbr-map")) == 0)
 			config = config_get(PBRMAP_NODE, line);
-		else if (strncmp(line, "access-list", strlen("access-list"))
-			 == 0)
-			config = config_get(ACCESS_NODE, line);
-		else if (strncmp(line, "ipv6 access-list",
-				 strlen("ipv6 access-list"))
-			 == 0)
-			config = config_get(ACCESS_IPV6_NODE, line);
-		else if (strncmp(line, "mac access-list",
-				 strlen("mac access-list"))
-			 == 0)
-			config = config_get(ACCESS_MAC_NODE, line);
-		else if (strncmp(line, "ip prefix-list",
-				 strlen("ip prefix-list"))
-			 == 0)
-			config = config_get(PREFIX_NODE, line);
-		else if (strncmp(line, "ipv6 prefix-list",
-				 strlen("ipv6 prefix-list"))
-			 == 0)
-			config = config_get(PREFIX_IPV6_NODE, line);
 		else if (strncmp(line, "bgp as-path access-list",
 				 strlen("bgp as-path access-list"))
 			 == 0)
