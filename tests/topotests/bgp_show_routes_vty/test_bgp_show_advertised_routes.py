@@ -47,7 +47,10 @@ def test_bgp_show_advertised_routes_detail():
         output = r1.vtysh_cmd(
             "show bgp ipv4 unicast neighbor 192.168.1.2 advertised-routes"
         )
-        return [output.find("Total number of prefixes 1") == -1, output.find("777") == -1]
+        return [
+            output.find("Total number of prefixes 1") == -1,
+            output.find("777") == -1,
+        ]
 
     test_func = functools.partial(
         _bgp_check_metric,
@@ -85,6 +88,7 @@ def test_bgp_show_advertised_routes_detail():
     _, result = topotest.run_and_expect(test_func, [False, True], count=30, wait=1)
     assert result[0] == False, "No routes"
     assert result[1] == True, "Wrong metric"
+
 
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]

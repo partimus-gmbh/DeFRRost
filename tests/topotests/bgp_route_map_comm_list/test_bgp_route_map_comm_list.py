@@ -25,7 +25,6 @@ def build_topo(tgen):
     switch.add_link(tgen.gears["r2"])
 
 
-
 def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
@@ -41,6 +40,7 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
 
 def test_bgp_route_map_comm_list():
     tgen = get_topogen()
@@ -184,9 +184,9 @@ def test_bgp_route_map_comm_list():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Can't converge initially"
 
-
     success, result = topotest.run_and_expect(_verify_bgp_rib, None, count=15, wait=1)
-    assert  result is None, "Failed"
+    assert result is None, "Failed"
+
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))

@@ -61,9 +61,9 @@ def test_bgp_aggregate_address_zebra_announce():
     def _bgp_aggregate_address_has_metric(router, metric):
         output = json.loads(router.vtysh_cmd("show ip route 10.0.10.0/24 json"))
         expected = {
-	    "10.0.10.0/24":[
-	        {
-	            "metric": metric,
+            "10.0.10.0/24": [
+                {
+                    "metric": metric,
                 }
             ]
         }

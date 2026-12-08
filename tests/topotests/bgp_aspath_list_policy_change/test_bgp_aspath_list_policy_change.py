@@ -104,6 +104,7 @@ neighbor 192.168.2.2 filter-list BLOCK_AS65002 in
 
     # Wait for BGP to converge and verify route is blocked
     logger.info("Step 3: Verify route from r3 (AS 65002) is blocked")
+
     def _route_blocked():
         output = json.loads(r2.vtysh_cmd("show bgp ipv4 unicast json"))
         # Check that route 10.0.0.0/24 with AS 65002 is not present
@@ -130,6 +131,7 @@ bgp as-path access-list BLOCK_AS65002 seq 10 permit _65002_
     )
 
     logger.info("Step 5: Verify route automatically appears without manual clear")
+
     # The route should automatically appear due to policy change notification
     def _route_appears():
         output = json.loads(r2.vtysh_cmd("show bgp ipv4 unicast json"))
@@ -145,9 +147,13 @@ bgp as-path access-list BLOCK_AS65002 seq 10 permit _65002_
     test_func = functools.partial(_route_appears)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)
 
-    assert result is None, "Route 10.0.0.0/24 with AS 65002 should appear automatically after policy change"
+    assert (
+        result is None
+    ), "Route 10.0.0.0/24 with AS 65002 should appear automatically after policy change"
 
-    logger.info("Test passed: Route automatically re-evaluated after AS-path list change")
+    logger.info(
+        "Test passed: Route automatically re-evaluated after AS-path list change"
+    )
 
 
 def test_bgp_aspath_list_policy_change_peer_group():
@@ -179,7 +185,7 @@ address-family ipv4 unicast
 no neighbor 192.168.2.2 filter-list BLOCK_AS65002 in
     """
     )
-    
+
     # Create peer-group and configure
     r2.vtysh_cmd(
         """
@@ -203,6 +209,7 @@ neighbor 192.168.2.2 peer-group PG1
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)
 
     logger.info("Step 2: Verify route is blocked")
+
     def _route_blocked():
         output = json.loads(r2.vtysh_cmd("show bgp ipv4 unicast json"))
         if "routes" in output:
@@ -228,6 +235,7 @@ bgp as-path access-list PG_FILTER seq 10 permit _65002_
     )
 
     logger.info("Step 4: Verify route automatically appears for peer-group member")
+
     def _route_appears():
         output = json.loads(r2.vtysh_cmd("show bgp ipv4 unicast json"))
         if "routes" in output:
@@ -242,7 +250,9 @@ bgp as-path access-list PG_FILTER seq 10 permit _65002_
     test_func = functools.partial(_route_appears)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)
 
-    assert result is None, "Route 10.0.0.0/24 should appear automatically for peer-group member after policy change"
+    assert (
+        result is None
+    ), "Route 10.0.0.0/24 should appear automatically for peer-group member after policy change"
 
     logger.info("Test passed: Peer-group member routes automatically re-evaluated")
 
@@ -250,4 +260,3 @@ bgp as-path access-list PG_FILTER seq 10 permit _65002_
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))
-
