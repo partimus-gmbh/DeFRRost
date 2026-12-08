@@ -259,7 +259,6 @@ struct bgp_master {
 	uint32_t outq_limit;
 
 	struct event *t_bgp_sync_label_manager;
-	struct event *t_bgp_start_label_manager;
 
 	struct event *t_bgp_zebra_route;
 

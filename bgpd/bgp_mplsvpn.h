@@ -63,9 +63,8 @@ extern void vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from,
 			       afi_t afi);
 /* see bgp_mplsvpn.c */
 extern void bgp_mplsvpn_path_nh_resolution_changed(struct bgp_path_info *path);
-/* the ordinary session to zebra went, and is back: see bgp_mplsvpn.c */
+/* the sessions to zebra went: see bgp_mplsvpn.c */
 extern void bgp_mplsvpn_nh_labels_zebra_lost(void);
-extern void bgp_mplsvpn_nh_labels_zebra_replay(void);
 extern bool vpn_leak_retain_unwanted(struct bgp *bgp, struct attr *attr, afi_t afi, safi_t safi);
 /*
  * What a path of the VPN table is, by its own evidence: the subtype tells

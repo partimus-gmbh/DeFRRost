@@ -1649,8 +1649,8 @@ static bool bgp_mplsvpn_nh_label_source_exports(struct bgp_path_info *pi)
 /*
  * zebra maps the label of blnc to its next hop, a label it had before
  * replaced. Recorded as held only when the message went out: without a
- * session to zebra nothing is held, and the session's return installs it
- * (bgp_mplsvpn_nh_labels_zebra_replay()).
+ * session to zebra nothing is held. The sessions' loss takes the label too
+ * (bgp_lp_event_zebra_down()), the next one is installed at its grant.
  */
 static void bgp_mplsvpn_nh_label_install(struct bgp_label_per_nexthop_cache *blnc)
 {
@@ -1664,17 +1664,6 @@ static void bgp_mplsvpn_nh_label_install(struct bgp_label_per_nexthop_cache *bln
 	if (bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_ADD, blnc->label, blnc->nh->ifindex,
 					 blnc->nh->vrf_id, ZEBRA_LSP_BGP, &blnc->nexthop, 0, NULL))
 		blnc->zebra_label = blnc->label;
-}
-
-/* An exporting source of blnc: the label is to be in zebra. */
-static bool bgp_mplsvpn_nh_label_exported(struct bgp_label_per_nexthop_cache *blnc)
-{
-	struct bgp_path_info *pi;
-
-	LIST_FOREACH (pi, &blnc->paths, mplsvpn.blnc.label_nh_thread)
-		if (bgp_mplsvpn_nh_label_source_exports(pi))
-			return true;
-	return false;
 }
 
 static void vpn_leak_from_vrf_withdraw_vpn_path(struct bgp *to_bgp, struct bgp *from_bgp,
@@ -1767,8 +1756,8 @@ static int bgp_mplsvpn_get_label_per_nexthop_cb(mpls_label_t label,
  * follows resolved, the one the tracking of its next hop gives now, and
  * zebra's entry of the label (*zebra_label) follows it: replace() sends the
  * entry anew for the new resolution. Without a session zebra holds nothing,
- * and the session's return installs the label
- * (bgp_mplsvpn_nh_labels_zebra_replay()). Every label entry follows the
+ * and the label went with the session (bgp_lp_event_zebra_down()). Every
+ * label entry follows the
  * resolution of its next hop here, before anything else of an export or a
  * selection.
  */
@@ -5245,7 +5234,8 @@ static bool bgp_mplsvpn_nh_label_bind_replace(void *entry, mpls_label_t label)
 /*
  * zebra holds the swap of bmnc's label: installed where it is not, a swap
  * of another in-label taken out first. Recorded only when the message went
- * out: the session's return installs it (bgp_mplsvpn_nh_labels_zebra_replay()).
+ * out: the label goes with the sessions (bgp_lp_event_zebra_down()), the next
+ * one is installed at its grant.
  */
 static void bgp_mplsvpn_nh_label_bind_install(struct bgp_mplsvpn_nh_label_bind_cache *bmnc)
 {
@@ -5498,9 +5488,10 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 }
 
 /*
- * The ordinary session to zebra went: zebra dropped the MPLS entries this
- * client installed, the per-next-hop labels and the swaps alike. Nothing is
- * recorded as held until the session's return sends them again.
+ * The sessions to zebra went: zebra dropped the MPLS entries this client
+ * installed, the per-next-hop labels and the swaps alike, and gave their
+ * labels back. Nothing is recorded as held; a label of the next session is
+ * installed at its grant.
  */
 void bgp_mplsvpn_nh_labels_zebra_lost(void)
 {
@@ -5517,33 +5508,6 @@ void bgp_mplsvpn_nh_labels_zebra_lost(void)
 				blnc->zebra_label = MPLS_INVALID_LABEL;
 		frr_each (bgp_mplsvpn_nh_label_bind_cache, &bgp->mplsvpn_nh_label_bind, bmnc)
 			bmnc->zebra_label = MPLS_INVALID_LABEL;
-	}
-}
-
-/*
- * The ordinary session to zebra is back: every label that is to be in zebra
- * is sent, as the VRF labels are (bgp_vpn_label_zebra_reconcile()): the
- * per-next-hop label of an entry with an exporting source, the swap of an
- * entry with a path. A label granted while the session was away was
- * exported with nothing in zebra until now.
- */
-void bgp_mplsvpn_nh_labels_zebra_replay(void)
-{
-	struct bgp_label_per_nexthop_cache *blnc;
-	struct bgp_mplsvpn_nh_label_bind_cache *bmnc;
-	struct listnode *node;
-	struct bgp *bgp;
-	afi_t afi;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		for (afi = AFI_IP; afi < AFI_MAX; afi++)
-			frr_each (bgp_label_per_nexthop_cache, &bgp->mpls_labels_per_nexthop[afi],
-				  blnc)
-				if (bgp_mplsvpn_nh_label_exported(blnc))
-					bgp_mplsvpn_nh_label_install(blnc);
-		frr_each (bgp_mplsvpn_nh_label_bind_cache, &bgp->mplsvpn_nh_label_bind, bmnc)
-			if (!LIST_EMPTY(&bmnc->paths))
-				bgp_mplsvpn_nh_label_bind_install(bmnc);
 	}
 }
 

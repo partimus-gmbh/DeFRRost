@@ -30,8 +30,8 @@
  *   (bgp_vpn_lp_cancel()).
  * - INSTALLED in zebra: tovpn_zebra_vrf_label_last_sent, the label zebra
  *   maps to the VRF for the family (MPLS_LABEL_NONE: none). zebra drops
- *   what a client installed when the client's ordinary session goes, so it
- *   is MPLS_LABEL_NONE again at its disconnection. What zebra should hold
+ *   what a client installed when the client's sessions go, so it is
+ *   MPLS_LABEL_NONE again at their loss. What zebra should hold
  *   is computed (bgp_vpn_label_zebra_wanted()) and sent where it differs:
  *   on every change of eligibility (export, RD, route targets, label, VRF
  *   device), after a reconnection. A label leaves zebra before it leaves its owner:
@@ -77,21 +77,16 @@ extern void bgp_vpn_label_reserve_all(void);
 /* A refused reservation waits for the retry timer. */
 extern bool bgp_vpn_label_retry_armed(void);
 /*
- * The sessions to zebra went: the reservations are gone with them, and
- * what a family exported with its manual label is withdrawn (another
- * client may reserve the label before bgpd is back). The retry stops: the
+ * The sessions to zebra went: the VRF labels zebra held and the
+ * reservations are gone with them, and what a family exported with its
+ * manual label is withdrawn (another client may reserve the label before
+ * bgpd is back). None is recorded as installed until the connection sends
+ * them (bgp_vpn_label_zebra_reconcile()). The retry stops: the
  * next connection reserves again (bgp_vpn_label_reserve_all()), and a
  * family that gets its label exports again; a setter meanwhile arms the
  * retry again, and it asks in vain until then.
  */
 extern void bgp_vpn_label_zebra_lost(void);
-/*
- * The ordinary session went: the VRF labels zebra held are gone with it,
- * and none is recorded as installed until the session's return sends them
- * (bgp_vpn_label_zebra_reconcile()). A reconnection of the label manager
- * alone leaves them in zebra.
- */
-extern void bgp_vpn_label_zebra_installed_lost(void);
 
 /*
  * The label zebra should map to the VRF of bgp for afi: the label of the
