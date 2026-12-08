@@ -7,7 +7,7 @@
 """
 With a model bgpd: zebra has EVPN
 on for a declared domain, admits only the VNIs of the bridge domains while
-the domain's vxlan/admin-state is enable, and replays its state per object
+the domain's transport/vxlan/admin-state is enable, and replays its state per object
 on bgpd's request (ZEBRA_EVPN_REPLAY).
 
 r1 runs bgpd --model with only a base instance and a neighbor (r2, the
@@ -255,7 +255,7 @@ def test_undeclared_device_no_zevpn(tgen):
 
 
 def test_admin_state_disable_retires_enable_admits(tgen):
-    """vxlan/admin-state disable admits no VNI and EVPN stays on; enable
+    """transport/vxlan/admin-state disable admits no VNI and EVPN stays on; enable
     admits the declared ones again."""
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", ROOT, services(DECLARED, admin_state="disable"))

@@ -114,7 +114,7 @@ def services(leaf):
     "The frr-services config of one leaf."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [
                 {
                     "name": "T10",

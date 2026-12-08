@@ -74,7 +74,7 @@ def services(evpn):
     "The domain dc and the tenant RED with bd100, its entry's evpn evpn."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [
                 {
                     "name": "RED",

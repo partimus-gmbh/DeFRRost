@@ -82,7 +82,7 @@ def services(pip=None):
         "frr-bgp:bgp": REDISTRIBUTE,
     }
     return {
-        MODULE: {"domain": [{"name": "dc", "transport": ["vxlan"]}], "l3vpn": [red]}
+        MODULE: {"domain": [{"name": "dc", "transport": {"vxlan": {}}}], "l3vpn": [red]}
     }
 
 

@@ -86,7 +86,7 @@ def services(*tenants):
     "The domain dc and tenants."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": list(tenants),
         }
     }

@@ -76,6 +76,11 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-08 {
+    description
+      "A domain's transport is one container with exactly one kind, the
+       vxlan presence container, which holds the VXLAN settings.";
+  }
   revision 2026-12-06 {
     description
       "The address of advertise-primary-ip takes either address family,
@@ -921,29 +926,25 @@ module frr-services {
           "Domain name.";
       }
 
-      leaf-list transport {
-        type enumeration {
-          enum vxlan {
-            description
-              "VXLAN data plane.";
-          }
-        }
-        min-elements 1;
-        max-elements 1;
+      container transport {
         description
-          "Transports of this domain. One for now; lifting max-elements
-           later is a compatible change (RFC 7950 section 11).";
-      }
-
-      container vxlan {
-        when "../transport = 'vxlan'";
-        description
-          "VXLAN transport.";
-        leaf admin-state {
-          type admin-state;
-          default "enable";
+          "The transport of this domain: exactly one, the case of kind
+           that is present.";
+        choice kind {
+          mandatory true;
           description
-            "Operational shutdown of the transport.";
+            "The kind of transport. A new kind is a new case.";
+          container vxlan {
+            presence "The domain's data plane is VXLAN.";
+            description
+              "VXLAN transport.";
+            leaf admin-state {
+              type admin-state;
+              default "enable";
+              description
+                "Operational shutdown of the transport.";
+            }
+          }
         }
       }
 
@@ -1137,7 +1138,7 @@ module frr-services {
             "EVPN of the tenant in this domain.";
           leaf l3vni {
             when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
-               + "/frr-svc:transport = 'vxlan'";
+               + "/frr-svc:transport/frr-svc:vxlan";
             type vni;
             description
               "L3VNI of the tenant (VXLAN domains). Unset: no symmetric
@@ -1234,7 +1235,7 @@ module frr-services {
               "EVPN parameters in this domain.";
             leaf vni {
               when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
-                 + "/frr-svc:transport = 'vxlan'";
+                 + "/frr-svc:transport/frr-svc:vxlan";
               type vni;
               mandatory true;
               description

@@ -164,7 +164,7 @@ def services(*tenants):
     "The domain dc, tenants and MARK with its default route off."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": list(tenants) + [mark(False)],
         }
     }

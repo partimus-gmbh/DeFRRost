@@ -1530,7 +1530,7 @@ with :file:`/etc/frr/services.json`:
 .. code-block:: json
 
    {"frr-services:services":{
-     "domain":[{"name":"dc","transport":["vxlan"]}],
+     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
      "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
        "domain":[{"name":"dc","evpn":{"vni":100}}],
        "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},

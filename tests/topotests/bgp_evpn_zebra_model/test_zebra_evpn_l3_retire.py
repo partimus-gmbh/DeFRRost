@@ -90,7 +90,7 @@ MODEL_BGP = {
 }
 SERVICES = {
     MODULE: {
-        "domain": [{"name": "dc", "transport": ["vxlan"]}],
+        "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
         "l3vpn": [
             {
                 "name": "RED",

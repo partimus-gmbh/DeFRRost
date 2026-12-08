@@ -73,7 +73,7 @@ def bd(vni, rd=None, export=None, flooding=None):
 
 def services(*bds, domain_evpn=None):
     "The domain dc and the tenant RED with the bridge domains bds."
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     if domain_evpn:
         domain["evpn"] = domain_evpn
     return {MODULE: {"domain": [domain], "l3vpn": [{"name": "RED", "vpls": list(bds)}]}}

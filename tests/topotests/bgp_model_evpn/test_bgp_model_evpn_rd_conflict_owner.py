@@ -94,7 +94,7 @@ def services(*bds):
     "The domain dc and the tenant RED with the bridge domains bds."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [{"name": "RED", "vpls": list(bds)}],
         }
     }

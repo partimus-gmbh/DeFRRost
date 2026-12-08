@@ -2306,8 +2306,19 @@ static struct zebra_evpn_bd_decl *zsvc_bd_decls(const struct lyd_node *services)
 }
 
 /*
+ * Whether the domain dom carries traffic: its transport is not shut down
+ * (transport/vxlan/admin-state, enable where unset). The one reading of the
+ * transport, for the declared EVPN state and for the domain's settings.
+ */
+static bool zsvc_domain_enabled(const struct lyd_node *dom)
+{
+	return !yang_dnode_exists(dom, "transport/vxlan") ||
+	       yang_dnode_get_enum(dom, "transport/vxlan/admin-state") == 0;
+}
+
+/*
  * The declared EVPN state, from the whole tree of the commit: the domain
- * (EVPN on in model mode; validation allows one), its vxlan/admin-state
+ * (EVPN on in model mode; validation allows one), its transport's admin-state
  * (enable admits the VNIs, disable none), the bridge domains' VNIs with
  * their flooding and subnet advertisement, the l3vpns' L3VNIs by VRF name,
  * the domain's DAD and what only a model bgpd's mode applies (logged as
@@ -2337,9 +2348,8 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 		dom = yang_dnode_get(args->tree, "/frr-services:services/domain");
 	}
 	decl.domain = dom != NULL;
-	/* as zsvc_domain_finish() reads it */
-	if (dom && yang_dnode_exists(dom, "vxlan"))
-		decl.enabled = yang_dnode_get_enum(dom, "vxlan/admin-state") == 0;
+	if (dom)
+		decl.enabled = zsvc_domain_enabled(dom);
 	decl.bds = zsvc_bd_decls(services);
 	decl.l3vnis = zsvc_l3vni_declared(services);
 	zsvc_resolve_dad(dom, &decl.dad);
@@ -2384,8 +2394,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 		strlcpy(dom->name, name, sizeof(dom->name));
 		zsvc_domains_add(&zsvc_domains, dom);
 	}
-	dom->enabled = !yang_dnode_exists(args->dnode, "vxlan") ||
-		       yang_dnode_get_enum(args->dnode, "vxlan/admin-state") == 0;
+	dom->enabled = zsvc_domain_enabled(args->dnode);
 	zsvc_settings_load(&dom->settings, yang_dnode_get(args->dnode, "evpn"));
 
 	/* The transport's admin-state gates every bridge domain in it. */

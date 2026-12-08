@@ -147,10 +147,10 @@ static void not_built(const char *name, const char *json, const char *xpath)
  */
 
 #define SVC(body) "{\"frr-services:services\":{" body "}}"
-#define DOMAIN_DC "{\"name\":\"dc\",\"transport\":[\"vxlan\"]}"
+#define DOMAIN_DC "{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}"
 #define DOM_ONLY  "\"domain\":[" DOMAIN_DC "]"
 #define DOM_EVPN(body)                                                                            \
-	"\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],\"evpn\":{" body "}}]"
+	"\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}},\"evpn\":{" body "}}]"
 /* the tenant t1 in the domain dc, its IP-VRF with body */
 #define IPVRF(body)                                                                               \
 	DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{" body      \
@@ -206,8 +206,9 @@ static void not_built(const char *name, const char *json, const char *xpath)
  */
 #define BUILT_TREE_WITH(node, dom, tenant, bd)                                                             \
 	SVC("\"evpn\":{" COMMUNITIES node "},"                                                             \
-	    "\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],"                                      \
-	    "\"vxlan\":{\"admin-state\":\"enable\"},\"evpn\":{" COMMUNITIES dom "}}],"                     \
+	    "\"domain\":[{\"name\":\"dc\","                                                                \
+	    "\"transport\":{\"vxlan\":{\"admin-state\":\"enable\"}},\"evpn\":{" COMMUNITIES dom            \
+	    "}}],"                                                                                         \
 	    "\"l3vpn\":[{\"name\":\"t1\"," tenant "\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"            \
 	    "\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
 	    "}}]}]}]")
@@ -507,12 +508,12 @@ static void rule_cases(void)
 						   NULL };
 
 	refused_with("one domain: two domains",
-		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":[\"vxlan\"]},"
-			 "{\"name\":\"west\",\"transport\":[\"vxlan\"]}]"),
+		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":{\"vxlan\":{}}},"
+			 "{\"name\":\"west\",\"transport\":{\"vxlan\":{}}}]"),
 		     two_domains);
 	refused_with("one domain: two domains, each with a bridge domain of its own VNI",
-		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":[\"vxlan\"]},"
-			 "{\"name\":\"west\",\"transport\":[\"vxlan\"]}],"
+		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":{\"vxlan\":{}}},"
+			 "{\"name\":\"west\",\"transport\":{\"vxlan\":{}}}],"
 			 "\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
 			 "{\"name\":\"a\",\"domain\":[{\"name\":\"east\",\"evpn\":{\"vni\":100}}]},"
 			 "{\"name\":\"b\",\"domain\":[{\"name\":\"west\",\"evpn\":{\"vni\":200}}]}]}]"),

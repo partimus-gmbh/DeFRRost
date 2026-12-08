@@ -217,9 +217,9 @@ def bridge_domain(name, vni):
 
 def services(vnis, l3vpn="RED", admin_state=None):
     "The domain dc and the tenant l3vpn with a bridge domain per VNI."
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     if admin_state:
-        domain["vxlan"] = {"admin-state": admin_state}
+        domain["transport"]["vxlan"]["admin-state"] = admin_state
     return {
         MODULE: {
             "domain": [domain],

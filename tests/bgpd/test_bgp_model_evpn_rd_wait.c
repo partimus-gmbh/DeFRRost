@@ -153,7 +153,7 @@ static void commit(unsigned int index)
 
 	snprintfrr(json, sizeof(json),
 		   "{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
+		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
 		   "\"l3vpn\":[{\"name\":\"RED\",\"vpls\":["
 		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
 		   "\"rd\":{\"auto-index\":10}}}]},"
@@ -474,7 +474,7 @@ static void commit_ipvrf(void)
 {
 	const char *json =
 		"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-		"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
+		"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
 		"\"l3vpn\":[{\"name\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
 		"\"l3vni\":4000,\"rd\":{\"auto-index\":40}}}]}]}}";
 	struct lyd_node *dnode = NULL;
