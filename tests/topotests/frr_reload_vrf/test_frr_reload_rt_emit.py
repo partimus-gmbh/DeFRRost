@@ -69,7 +69,6 @@ DEFAULT_AF = (
     "address-family l2vpn evpn",
 )
 VRF_CTX = ("vrf vrf1",)
-ROUTE_MAP_CTX = ("route-map RM permit 10",)
 BGP_VRF_V4_AF = (
     "router bgp 4200000102 vrf GREEN",
     "address-family ipv4 unicast",
@@ -249,27 +248,10 @@ def test_vrf_context_still_grouped(reload):
     assert " no vni 4002" in text
 
 
-def test_route_map_group_closes_like_lines_to_config(reload):
-    """Batching groups clauses in one stanza and closes with exit, matching lines_to_config."""
-    entries = [
-        (ROUTE_MAP_CTX, "set metric 10"),
-        (ROUTE_MAP_CTX, "match tag 20"),
-    ]
-    text = _text(reload.emit_grouped_config(entries, True))
-    assert text.count("route-map RM permit 10") == 1
-    assert " no set metric 10" in text
-    assert " no match tag 20" in text
-    single = "\n".join(reload.lines_to_config(ROUTE_MAP_CTX, "set metric 10", True))
-    assert single.rstrip().endswith("exit")
-    assert text.rstrip().endswith("exit")
-
-
 @pytest.mark.parametrize(
     "entry",
     [
         (VRF_CTX, "vni 4001"),
-        (ROUTE_MAP_CTX, "set metric 10"),
-        (ROUTE_MAP_CTX, None),
         (VNI_CTX, "route-target import 1:1"),
     ],
 )
@@ -312,7 +294,6 @@ def test_add_symmetric_packing(reload):
     [
         (("no ipv6 forwarding",), None),
         (("ip route 192.0.2.0/24 192.0.2.1",), None),
-        (("no ip prefix-list PL",), None),
         (("no bgp community-list standard CL",), None),
         (("router bgp 65000",), None),
         (("router bgp 65000",), "no bgp default ipv4-unicast"),
@@ -524,8 +505,6 @@ def test_vni_rt_is_batched_but_not_packed(reload):
         (("vrf vrf1",), None, True),
         (("vrf vrf1", "rpki"), None, True),
         (("vrf vrf1", "rpki"), "rpki polling_period 10", True),
-        (("route-map RM permit 10",), None, True),
-        (("route-map RM permit 10",), "set metric 10", True),
         (VRF_AF, "route-target import 1:1", True),
         (DEFAULT_AF, "route-target import 1:1", True),
         (VNI_CTX, "route-target import 1:1", True),
@@ -535,7 +514,7 @@ def test_vni_rt_is_batched_but_not_packed(reload):
     ],
 )
 def test_delete_via_vtysh_file_gate(reload, ctx_keys, line, expect):
-    """Scaled VRF, route-map, RT, and whole-VRF deletes use vtysh -f."""
+    """Scaled VRF, RT, and whole-VRF deletes use vtysh -f."""
     assert reload.delete_via_vtysh_file(ctx_keys, line) is expect
 
 
@@ -554,18 +533,16 @@ def test_network_deletes_emit_one_af_stanza(reload):
 
 
 def test_mixed_batch_keeps_rtlist_and_other_stanzas(reload):
-    """One batch file can mix packed RTs, VRF VNI unsets, and whole route-map deletes."""
+    """One batch file can mix packed RTs and VRF VNI unsets."""
     entries = [
         (VRF_AF, "route-target import 1:1"),
         (VRF_AF, "route-target import 1:2"),
         (VRF_CTX, "vni 4001"),
-        (ROUTE_MAP_CTX, None),
     ]
     blocks = reload.emit_grouped_config(entries, True)
     text = _text(blocks)
     assert "no route-target import 1:1 1:2" in text
     assert " no vni 4001" in text
-    assert "no route-map RM permit 10" in text
     assert text.count("router bgp") == 1
 
 

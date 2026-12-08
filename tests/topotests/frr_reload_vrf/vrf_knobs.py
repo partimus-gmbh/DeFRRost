@@ -42,6 +42,7 @@ Intentionally excluded (documented, not silently dropped):
 """
 
 import ipaddress
+import json
 
 # ---------------------------------------------------------------------------
 # Per-VRF deterministic address / id helpers
@@ -130,6 +131,7 @@ def ssmpingd6(i):
 
 # Global (non-VRF) objects the knobs reference. They must exist in the target
 # config or the daemon will reject the referencing command.
+YANG_SECTION = "yang-config json"
 RMAP_PROTO = "RM-PROTO"
 RMAP_NHT = "RM-NHT"
 PLIST4_RP = "PL4-RP"
@@ -140,24 +142,64 @@ PLIST6_RP = "PL6-RP"
 PLIST6_SPT = "PL6-SPT"
 
 
-def global_prereqs():
-    """Route-maps and prefix-lists referenced by the VRF knobs.
+def _prefix_list(family, name, prefix, le):
+    return {
+        "type": family,
+        "name": name,
+        "entry": [
+            {
+                "sequence": 5,
+                "action": "permit",
+                family + "-prefix": prefix,
+                family + "-prefix-length-lesser-or-equal": le,
+            }
+        ],
+    }
 
-    Emitted once, outside any vrf stanza. These are *not* VRF knobs, so
-    frr-reload will not batch-delete them; they simply have to exist.
+
+def global_policy():
+    """Route-maps and prefix-lists referenced by the VRF knobs, as the data
+    of their modules.
+
+    They are *not* VRF knobs, so frr-reload will not batch-delete them;
+    they simply have to exist.
     """
-    return [
-        "route-map {} permit 10".format(RMAP_PROTO),
-        "exit",
-        "route-map {} permit 10".format(RMAP_NHT),
-        "exit",
-        "ip prefix-list {} seq 5 permit 239.0.0.0/8 le 32".format(PLIST4_RP),
-        "ip prefix-list {} seq 5 permit 232.0.0.0/8 le 32".format(PLIST4_SSM),
-        "ip prefix-list {} seq 5 permit 238.0.0.0/8 le 32".format(PLIST4_SPT),
-        "ip prefix-list {} seq 5 permit 10.0.0.0/8 le 32".format(PLIST4_REG),
-        "ipv6 prefix-list {} seq 5 permit ff05::/16 le 128".format(PLIST6_RP),
-        "ipv6 prefix-list {} seq 5 permit ff3e::/32 le 128".format(PLIST6_SPT),
-    ]
+    return {
+        "frr-filter:lib": {
+            "prefix-list": [
+                _prefix_list("ipv4", PLIST4_RP, "239.0.0.0/8", 32),
+                _prefix_list("ipv4", PLIST4_SSM, "232.0.0.0/8", 32),
+                _prefix_list("ipv4", PLIST4_SPT, "238.0.0.0/8", 32),
+                _prefix_list("ipv4", PLIST4_REG, "10.0.0.0/8", 32),
+                _prefix_list("ipv6", PLIST6_RP, "ff05::/16", 128),
+                _prefix_list("ipv6", PLIST6_SPT, "ff3e::/32", 128),
+            ]
+        },
+        "frr-route-map:lib": {
+            "route-map": [
+                {"name": name, "entry": [{"sequence": 10, "action": "permit"}]}
+                for name in (RMAP_PROTO, RMAP_NHT)
+            ]
+        },
+    }
+
+
+def yang_section(data=None):
+    """The lines of a YANG section holding data and the global policy, for
+    the end of a configuration file."""
+    doc = dict(data or {})
+    doc.update(global_policy())
+    return [YANG_SECTION] + json.dumps(doc, indent=2).splitlines()
+
+
+def split_yang_section(text):
+    """(the text of a configuration before its YANG section, the section's
+    data or None)."""
+    lines = text.splitlines()
+    if YANG_SECTION not in lines:
+        return text, None
+    at = lines.index(YANG_SECTION)
+    return "\n".join(lines[:at]) + "\n", json.loads("\n".join(lines[at + 1 :]))
 
 
 # ---------------------------------------------------------------------------

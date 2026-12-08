@@ -38,6 +38,7 @@ then rolls it back in one VRF EVPN AF batch.
 """
 
 import ipaddress
+import json
 import os
 import sys
 
@@ -73,6 +74,52 @@ STATIC_ROUTE_COUNT = 1200
 IMPORT_RTS = evpn_scale_rt_list()
 IMPORT_RT_COUNT = len(IMPORT_RTS)
 RELOAD_TIMEOUT = float(os.environ.get("FRR_RELOAD_RT_TIMEOUT", "120"))
+
+# The advertise route-map and its prefix-list, the YANG section of the file
+POLICY = {
+    "frr-filter:lib": {
+        "prefix-list": [
+            {
+                "type": "ipv4",
+                "name": "SVC_SVC_PREFIXES",
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "permit",
+                        "ipv4-prefix": "172.16.1.0/24",
+                    },
+                    {
+                        "sequence": 20,
+                        "action": "permit",
+                        "ipv4-prefix": "198.18.0.0/16",
+                        "ipv4-prefix-length-lesser-or-equal": 32,
+                    },
+                ],
+            }
+        ]
+    },
+    "frr-route-map:lib": {
+        "route-map": [
+            {
+                "name": "SVC_EXPORT",
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "permit",
+                        "match-condition": [
+                            {
+                                "condition": "frr-route-map:ipv4-prefix-list",
+                                "rmap-match-condition": {
+                                    "list-name": "SVC_SVC_PREFIXES"
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    },
+}
 
 
 def setup_module(module):
@@ -149,14 +196,10 @@ def _config(include_import_rts):
             " exit-address-family",
             "exit",
             "!",
-            "ip prefix-list SVC_SVC_PREFIXES seq 10 permit 172.16.1.0/24",
-            "ip prefix-list SVC_SVC_PREFIXES seq 20 permit 198.18.0.0/16 le 32",
-            "route-map SVC_EXPORT permit 10",
-            " match ip address prefix-list SVC_SVC_PREFIXES",
-            "exit",
-            "!",
+            "yang-config json",
         ]
     )
+    lines.extend(json.dumps(POLICY, indent=2).splitlines())
     return lines
 
 

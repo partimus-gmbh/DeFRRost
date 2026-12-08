@@ -392,15 +392,12 @@ def _check_multicast(tgen, vrfs):
 
 
 def _inject_dp_knobs(cfg_text, vrf_indices, knobs):
-    """Return config lines = running-config + global prereqs + knobs in vrf<i>."""
-    prereqs = K.global_prereqs()
+    """Return config lines = running-config + knobs in vrf<i>, with the
+    global policy added to its YANG section."""
+    text, section = K.split_yang_section(cfg_text)
     out = []
-    inserted = False
-    for ln in cfg_text.splitlines():
+    for ln in text.splitlines():
         out.append(ln)
-        if not inserted and ln.strip() == "!":
-            out += prereqs + ["!"]
-            inserted = True
         m = re.match(r"^vrf (vrf\d+)$", ln.strip())
         if m:
             idx = int(m.group(1)[3:])
@@ -408,9 +405,7 @@ def _inject_dp_knobs(cfg_text, vrf_indices, knobs):
                 for kn in knobs:
                     for kl in kn["lines"](idx):
                         out.append(" " + kl)
-    if not inserted:  # no '!' seen; prepend prereqs
-        out = prereqs + out
-    return out
+    return out + K.yang_section(section)
 
 
 # ---------------------------------------------------------------------------
