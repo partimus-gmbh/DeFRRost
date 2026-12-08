@@ -72,15 +72,12 @@
  * shut down at the release gets none of its acts: its next session
  * negotiates and sends what the configuration ends with. Else, after its
  * action, it gets each act once, in this order:
- * 1. the capability messages, the families' (MP) first, else in the
- *    order of their first record, each once and built from the values the
- *    configuration ends with: a family's MP SET or UNSET where its
- *    advertisement at the end differs from the one before the first
- *    record (an UNSET and a SET where it was removed and added again);
- *    for the other codes the last action, with an UNSET before a SET
- *    where an UNSET was recorded (the paths limit that went: the receiver
- *    clears all limits at the UNSET); a family act that sending one asks
- *    for (the extended next hop's OUT) joins the neighbor's acts below;
+ * 1. the capability messages, in the order of their first record, each
+ *    once and built from the values the configuration ends with: the
+ *    last action, with an UNSET before a SET where an UNSET was recorded
+ *    (the paths limit that went: the receiver clears all limits at the
+ *    UNSET); a family act that sending one asks for (the extended next
+ *    hop's OUT) joins the neighbor's acts below;
  * 2. per family, OUT once (forced where any record was);
  * 3. IN once (REFILL where any record was);
  * 4. PMAX_CHECK: with an IN the check waits from before the replay starts

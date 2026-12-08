@@ -2647,10 +2647,9 @@ enum bgp_cfg_result bgp_neighbor_af_paths_limit_set(struct peer *peer, afi_t afi
 	/*
 	 * The session hears of the limit of a family it negotiated (the wire
 	 * family's own setting): one it has not gets it with the OPEN that
-	 * brings it. Held, the release judges by the families the commit ends
-	 * with (bgp_session_hold.c), a family it activates included.
+	 * brings it, which a family's activation resets for.
 	 */
-	if (changed && (peer->afc_nego[afi][safi] || bgp_session_held()))
+	if (changed && peer->afc_nego[afi][safi])
 		bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
 				    CAPABILITY_ACTION_SET);
 	/* the limit is in the OPEN, which may be out already */
@@ -2676,7 +2675,7 @@ enum bgp_cfg_result bgp_neighbor_af_paths_limit_unset(struct peer *peer, afi_t a
 	 * Withdraw the capability (clears all limits), and advertise it
 	 * again with the limits still configured for other AFI/SAFIs.
 	 */
-	if (changed && (peer->afc_nego[afi][safi] || bgp_session_held())) {
+	if (changed && peer->afc_nego[afi][safi]) {
 		bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
 				    CAPABILITY_ACTION_UNSET);
 		bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
