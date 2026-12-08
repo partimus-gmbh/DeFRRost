@@ -76,23 +76,21 @@ static bool zebra_redistribute_table_is_own(const struct route_node *rn,
  * A route of a table that is no VRF's own is a `table-direct` source,
  * whichever VRF put it there. A VRF's own table is none, also for a route
  * another VRF put there (`ip route ... table N` of the default VRF, N the
- * table of a VRF). The main table can be the own table of two VRFs, the
- * default VRF's and that of a VRF device on table 254 (zebra refuses any
- * other overlap of tables): the table's info names the one that came last.
+ * table of a VRF). A table is the own table of one VRF at most (zebra keeps
+ * a VRF down whose device names a table that is not free): the table's info
+ * names it.
  */
 static bool zebra_redistribute_is_table_direct(const struct route_node *rn)
 {
 	struct rib_table_info *info = srcdest_rnode_table_info(rn);
 
-	return !zebra_redistribute_table_is_own(rn, info->zvrf) &&
-	       !zebra_redistribute_table_is_own(rn, zebra_vrf_lookup_by_id(VRF_DEFAULT));
+	return !zebra_redistribute_table_is_own(rn, info->zvrf);
 }
 
 /*
  * A route of the VRF vrf_id in that VRF's own table: one that the VRF's
- * registrations of a route type take, also where the table is the own
- * table of another VRF too. A route another VRF put into the table is
- * redistributed by none.
+ * registrations of a route type take. A route another VRF put into the
+ * table is redistributed by none.
  */
 static bool zebra_redistribute_in_own_table(const struct route_node *rn,
 					    const struct route_entry *re, vrf_id_t vrf_id)
