@@ -1139,6 +1139,10 @@ static const struct {
 	{ "local-as/dual-as", "local-as/as-number", "65003" },
 	{ "default-originate/route-map", "default-originate/enabled", "true" },
 	{ "allow-own-as-route-map", "allow-own-as", "1" },
+	{ "conditional-advertisement/condition-route-map",
+	  "conditional-advertisement/advertise-route-map", "M" },
+	{ "conditional-advertisement/condition", "conditional-advertisement/advertise-route-map",
+	  "M" },
 };
 
 /*
