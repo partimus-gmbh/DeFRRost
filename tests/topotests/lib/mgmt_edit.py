@@ -26,6 +26,12 @@ away that may not be there, use
 edit_ok() with "remove", which mgmtd applies to an absent node too
 ("delete" fails on one).
 
+native_edit_ok() and native_edit_refused() send one edit through
+mgmtd's native frontend (lib/fe_client.py), committed at once. An edit of
+the root "/" changes the modules of every engine in one commit: a
+route-map, its lists and the BGP binding that names the map, say, which
+no front end of vtysh puts into one commit.
+
 backend_init_held() holds up the configuration mgmtd sends a backend
 that connects, for a test of what a daemon does before it has it.
 """
@@ -312,6 +318,79 @@ def edits_refused(node, edits, message, roots, unchanged=None):
         result = unchanged()
         assert result is None or result is True, (
             "the refused edits changed what the configuration drives: the check answered %r"
+            % (result,)
+        )
+
+
+FE_CLIENT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fe_client.py")
+
+
+def _native_edit(node, op, xpath, data):
+    """One native edit of running at xpath with data (a dict, None for
+    remove and delete): fe_client's exit status and output."""
+    cmd = "%s --edit %s '%s'" % (FE_CLIENT, op, xpath)
+    if data is not None:
+        path = os.path.join(node.gearlogdir, "native-edit.json")
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump(data, out)
+        cmd += " --data %s" % path
+    status, out, err = node.net.cmd_status(cmd, warn=False)
+    return status, out + err
+
+
+def native_edit_ok(node, op, xpath, data=None):
+    """A native edit of mgmtd's frontend at xpath, committed at once: it
+    must succeed and change the configuration. Returns the output."""
+    status, out = _native_edit(node, op, xpath, data)
+    assert (
+        status == 0 and "CHANGED" in out.split()
+    ), "%s: native edit %s %s failed, exit %s\n%s" % (
+        node.name,
+        op,
+        xpath,
+        status,
+        out,
+    )
+    return out
+
+
+def native_edit_refused(node, op, xpath, data, message, roots, unchanged=None):
+    """A native edit that mgmtd must refuse with message in its text: the
+    running and the candidate configuration below each of roots are as
+    before, and unchanged() passes as for edit_refused()."""
+    what = "native edit %s %s" % (op, xpath)
+    assert message, "%s: the text of the refusal is needed" % what
+    before = {
+        (name, root): datastore(node, name, root)
+        for name in ("running", "candidate")
+        for root in roots
+    }
+    status, out = _native_edit(node, op, xpath, data)
+    assert status == 3 and "REFUSED" in out, "%s: %s was not refused, exit %s\n%s" % (
+        node.name,
+        what,
+        status,
+        out,
+    )
+    assert message in out, "%s: %s refused, not with %r but with\n%s" % (
+        node.name,
+        what,
+        message,
+        out,
+    )
+    for (name, root), tree in before.items():
+        after = datastore(node, name, root)
+        assert after == tree, "the refused %s changed the %s config of %s: %s -> %s" % (
+            what,
+            name,
+            root,
+            tree,
+            after,
+        )
+    if unchanged:
+        result = unchanged()
+        assert result is None or result is True, (
+            "the refused edit changed what the configuration drives: the check answered %r"
             % (result,)
         )
 
