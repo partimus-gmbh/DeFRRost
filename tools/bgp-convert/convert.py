@@ -15,8 +15,10 @@ suite with a refused file is left as it is.
   convert.py suites [-o DIR] [--write] [--report FILE] [--list FILE]
                     [--validate YANGDIR[:YANGDIR...]] TOPOTESTS [SUITE...]
 
-suites converts the named suites (all with BGP in a .conf file when none
-are named, or the names in --list). -o DIR writes the converted files
+suites converts the named suites (every suite with a .conf file when none
+are named, or the names in --list). A suite whose BGP is not converted
+gets its policy converted alone ("policy only"), its BGP and its test
+programs left as they are. -o DIR writes the converted files
 under DIR/SUITE/, --write writes them into the suites. --validate checks
 every section with yanglint against the YANG modules in the given
 directories (frr-bgp, frr-services and what they import). --black BLACK
@@ -101,10 +103,7 @@ def suite_names(args):
         path = os.path.join(args.topotests, name)
         if not os.path.isdir(path) or name == "lib":
             continue
-        if any(
-            "router bgp" in open(p, errors="replace").read()
-            for p in suite.conf_files(path)
-        ):
+        if any(True for _ in suite.conf_files(path)):
             names.append(name)
     return names
 
@@ -114,21 +113,23 @@ def cmd_suites(args):
     results = []
     for name in suite_names(args):
         sres = suite.convert_suite(os.path.join(args.topotests, name))
-        if yang_dirs and sres.ok:
-            for rel, text in sres.outputs.items():
+        if yang_dirs:
+            # the refusal goes to the conversion that wrote the section
+            res = sres if sres.ok else sres.policy_only
+            for rel, text in sres.written.items():
                 if SECTION_SPLIT in text:
                     err = validate(text, yang_dirs)
                     if err:
-                        sres.refuse(rel, 0, "", "yanglint: " + err.splitlines()[0])
+                        res.refuse(rel, 0, "", "yanglint: " + err.splitlines()[0])
         results.append(sres)
-        if sres.ok and (args.output or args.write):
+        if sres.written and (args.output or args.write):
             base = (
                 os.path.join(args.output, name)
                 if args.output
                 else os.path.join(args.topotests, name)
             )
             written = []
-            for rel, text in sres.outputs.items():
+            for rel, text in sres.written.items():
                 path = os.path.join(base, rel)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w") as f:
@@ -143,23 +144,32 @@ def cmd_suites(args):
     if args.json:
         with open(args.json, "w") as f:
             json.dump([summary(s) for s in results], f, indent=1)
-    done = sum(1 for s in results if s.ok)
+    states = collections.Counter(s.state for s in results)
     print(
-        "%d suites, %d converted, %d refused"
-        % (len(results), done, len(results) - done)
+        "%d suites, %d converted, %d policy only, %d refused, %d unchanged"
+        % (
+            len(results),
+            states["converted"],
+            states["policy only"],
+            states["refused"],
+            states["unchanged"],
+        )
     )
     return 0
 
 
 def summary(sres):
+    pres = sres.policy_only
     return {
         "suite": sres.name,
+        "state": sres.state,
         "ok": sres.ok,
         "files": sres.files,
         "runtime_lines": sres.runtime_lines,
         "sites": [list(x) for x in sres.sites],
         "notes": sres.notes,
         "refusals": [list(r) for r in sres.refusals],
+        "policy_refusals": [list(r) for r in pres.refusals] if pres else [],
     }
 
 
@@ -179,11 +189,19 @@ def report(results, args):
                 reason_suites[r[3]].add(s.name)
         if len(mine) == 1:
             blocking[next(iter(mine))] += 1
+    states = collections.Counter(s.state for s in results)
     lines = [
         "# Converter report",
         "",
         "Suites read: %d, with BGP in a config file: %d."
         % (len(results), len(with_bgp)),
+        "Converted: %d. Policy only: %d. Refused: %d. Unchanged: %d."
+        % (
+            states["converted"],
+            states["policy only"],
+            states["refused"],
+            states["unchanged"],
+        ),
         "Suites converted completely (files and bgpd start): %d. Refused: %d."
         % (len(ok), len(with_bgp) - len(ok)),
         "Config files with BGP: %d, in converted suites: %d." % (files, files_ok),
@@ -202,25 +220,57 @@ def report(results, args):
             "- %d lines, %d suites, %d alone: %s"
             % (n, len(reason_suites[reason]), blocking[reason], reason)
         )
+    lines += _policy_report(results)
     lines += _runtime_report(with_bgp)
     lines += ["", "## Suites", ""]
-    for s in with_bgp:
-        state = "converted" if s.ok else "refused"
+    for s in results:
+        if s.state == "unchanged":
+            continue
         done = sum(1 for site in s.sites if site[3] == "converted")
         extra = " (run-time sites converted: %d)" % done if done and s.ok else ""
-        lines.append("- %s: %s%s" % (s.name, state, extra))
+        lines.append("- %s: %s%s" % (s.name, s.state, extra))
         for note in s.notes:
             lines.append("  - note: %s" % note)
-        for path, lineno, text, reason, follows in s.refusals:
-            if follows:
-                continue
-            where = "%s:%d" % (path, lineno) if lineno else path
-            lines.append(
-                "  - %s: `%s`: %s" % (where, text, reason)
-                if text
-                else "  - %s: %s" % (where, reason)
-            )
+        lines += _refusal_lines(s.refusals, "BGP: " if s.policy_only else "")
+        if s.policy_only:
+            lines += _refusal_lines(s.policy_only.refusals, "policy: ")
     return "\n".join(lines) + "\n"
+
+
+def _refusal_lines(refusals, label):
+    lines = []
+    for path, lineno, text, reason, follows in refusals:
+        if follows:
+            continue
+        where = "%s:%d" % (path, lineno) if lineno else path
+        lines.append(
+            "  - %s%s: `%s`: %s" % (label, where, text, reason)
+            if text
+            else "  - %s%s: %s" % (label, where, reason)
+        )
+    return lines
+
+
+def _policy_report(results):
+    """Why the policy of a suite whose BGP is not converted is refused."""
+    reasons = collections.Counter()
+    reason_suites = collections.defaultdict(set)
+    for s in results:
+        if s.policy_only is None:
+            continue
+        for r in s.policy_only.refusals:
+            reasons[r[3]] += 1
+            reason_suites[r[3]].add(s.name)
+    lines = [
+        "",
+        "## Policy-only refusal reasons (lines, suites)",
+        "",
+    ]
+    for reason, n in reasons.most_common():
+        lines.append(
+            "- %d lines, %d suites: %s" % (n, len(reason_suites[reason]), reason)
+        )
+    return lines
 
 
 def _edits(sres):

@@ -20,6 +20,7 @@ RMAP = "frr-route-map:lib"
 FILTER = "frr-filter:lib"
 BGP_POLICY = "frr-bgp-policy:bgp-policy"
 BGP_RMAP = "frr-bgp-route-map:"
+MODULES = {RMAP, FILTER, BGP_POLICY}
 
 UNMAPPED = "a policy line the converter does not map yet"
 DIFFERS = "%s %s is defined differently in %s and %s"
@@ -46,8 +47,9 @@ class Read:
     """The policy of one file: objects by (kind, key), the line numbers they
     took, and the refused lines."""
 
-    def __init__(self, path):
+    def __init__(self, path, bgp_lists=True):
         self.path = path
+        self.bgp_lists = bgp_lists
         self.objects = {}
         self.lines = set()
         self.refusals = []  # (lineno, text, reason)
@@ -264,9 +266,10 @@ def _af(word):
     return "ipv4" if word == "ip" else "ipv6"
 
 
-def read(text, path):
-    """The policy objects of one file's text."""
-    res = Read(path)
+def read(text, path, bgp_lists=True):
+    """The policy objects of one file's text. Without bgp_lists the lists
+    of BGP are not read: their lines stay for a classic bgpd."""
+    res = Read(path, bgp_lists)
     entry = None  # the route-map entry whose lines follow
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -320,6 +323,8 @@ def _top(res, lineno, line):
     if m:
         res.lines.add(lineno)
         _access_list(res, lineno, "mac", m[1], m[2])
+        return None
+    if not res.bgp_lists:
         return None
     m = re.fullmatch(r"bgp as-path access-list (\S+)%s %s (.+)" % (_SEQ, _ACT), line)
     if m:
