@@ -59,6 +59,7 @@ static int bmp_route_update_bgpbmp(struct bmp_targets *bt, afi_t afi, safi_t saf
 static void bmp_send_all_bgp(struct peer *peer, bool down);
 static struct bmp_imported_bgp *bmp_imported_bgp_find(struct bmp_targets *bt, char *name);
 static bool bmp_bgp_deleted(struct bgp *bgp);
+static bool bmp_targets_monitors(struct bmp_targets *bt, struct bgp *bgp);
 static struct bgp *bmp_imported_bgp_instance(const struct bmp_imported_bgp *bib);
 static void bmp_stats_per_instance(struct bgp *bgp, struct bmp_targets *bt);
 static void bmp_bgp_peer_vrf(struct bmp_bgp_peer *bbpeer, struct bgp *bgp);
@@ -119,8 +120,6 @@ DECLARE_HASH(bmp_peerh, struct bmp_bgp_peer, bpi,
 		bmp_bgp_peer_cmp, bmp_bgp_peer_hash);
 
 struct bmp_peerh_head bmp_peerh;
-
-DECLARE_LIST(bmp_mirrorq, struct bmp_mirrorq, bmi);
 
 /* listener management */
 
@@ -276,6 +275,7 @@ static struct bmp *bmp_new(struct bmp_targets *bt, int bmp_sock)
 	bmp_session_add_tail(&bt->sessions, new);
 	bmp_fanq_cursor_attach(&bt->updlist, &new->queuepos);
 	bmp_fanq_cursor_attach(&bt->locupdlist, &new->locrib_queuepos);
+	bmp_fanq_cursor_attach(&bt->mirrorq, &new->mirrorpos);
 	return new;
 }
 
@@ -933,52 +933,95 @@ static void bmp_send_all_safe(struct bmp_bgp *bmpbgp, struct stream *s)
 #define BMP_MIRROR_INFO_CODE_ERRORPDU   0
 #define BMP_MIRROR_INFO_CODE_LOSTMSGS   1
 
-static struct bmp_mirrorq *bmp_pull_mirror(struct bmp *bmp)
+_Static_assert(offsetof(struct bmp_mirrorq, fqi_entry) == 0,
+	       "struct bmp_fanq_item first in struct bmp_mirrorq");
+
+static inline struct bmp_mirrorq *bmp_mirrorq_of(struct bmp_fanq_item *item)
 {
-	struct bmp_mirrorq *bmq;
-
-	bmq = bmp->mirrorpos;
-	if (!bmq)
-		return NULL;
-
-	bmp->mirrorpos = bmp_mirrorq_next(&bmp->targets->bmpbgp->mirrorq, bmq);
-
-	bmq->refcount--;
-	if (!bmq->refcount) {
-		bmp->targets->bmpbgp->mirror_qsize -= sizeof(*bmq) + bmq->len;
-		bmp_mirrorq_del(&bmp->targets->bmpbgp->mirrorq, bmq);
-	}
-	return bmq;
+	return (struct bmp_mirrorq *)item;
 }
 
+static inline struct bmp_fanq_item *bmp_mirrorq_item(struct bmp_mirrorq *bmq)
+{
+	return (struct bmp_fanq_item *)bmq;
+}
+
+static void bmp_mirrorq_free(struct bmp_fanq *q, struct bmp_fanq_item *item)
+{
+	struct bmp_mirrorq *bmq = bmp_mirrorq_of(item);
+
+	XFREE(MTYPE_BMP_MIRRORQ, bmq);
+}
+
+static const struct bmp_fanq_ops bmp_mirrorq_ops = {
+	.free = bmp_mirrorq_free,
+};
+
+/* the session's next mirrored packet; at refcount 0 it has left the queue
+ * and the caller frees it
+ */
+static struct bmp_mirrorq *bmp_pull_mirror(struct bmp *bmp)
+{
+	struct bmp_fanq_item *item = bmp_fanq_pull(&bmp->mirrorpos);
+
+	return item ? bmp_mirrorq_of(item) : NULL;
+}
+
+/* bytes and packets in the mirror queues of the instance's targets */
+static size_t bmp_mirror_qsize(struct bmp_bgp *bmpbgp)
+{
+	struct bmp_targets *bt;
+	size_t size = 0;
+
+	frr_each (bmp_targets, &bmpbgp->targets, bt)
+		size += bmp_fanq_bytes(&bt->mirrorq);
+	return size;
+}
+
+static size_t bmp_mirror_qcount(struct bmp_bgp *bmpbgp)
+{
+	struct bmp_targets *bt;
+	size_t count = 0;
+
+	frr_each (bmp_targets, &bmpbgp->targets, bt)
+		count += bmp_fanq_count(&bt->mirrorq);
+	return count;
+}
+
+static void bmp_mirror_dropped(struct bmp_fanq_cursor *cursor)
+{
+	struct bmp *bmp = container_of(cursor, struct bmp, mirrorpos);
+
+	zlog_warn("bmp[%s] lost mirror messages due to buffer size limit", bmp->remote);
+	bmp->mirror_lost = true;
+	pullwr_bump(bmp->pullwr);
+}
+
+/*
+ * Over the instance's limit, the oldest packet of all its targets' queues
+ * goes, and with it the whole backlog of each session that has not read it.
+ * Those sessions send Messages Lost next (bmp_wrmirror_lost()).
+ */
 static void bmp_mirror_cull(struct bmp_bgp *bmpbgp)
 {
-	while (bmpbgp->mirror_qsize > bmpbgp->mirror_qsizelimit) {
-		struct bmp_mirrorq *bmq, *inner;
-		struct bmp_targets *bt;
-		struct bmp *bmp;
+	while (bmp_mirror_qsize(bmpbgp) > bmpbgp->mirror_qsizelimit) {
+		struct bmp_targets *bt, *oldest_bt = NULL;
+		struct bmp_mirrorq *oldest = NULL;
 
-		bmq = bmp_mirrorq_first(&bmpbgp->mirrorq);
+		frr_each (bmp_targets, &bmpbgp->targets, bt) {
+			struct bmp_fanq_item *first = bmp_fanq_first(&bt->mirrorq);
 
-		frr_each(bmp_targets, &bmpbgp->targets, bt) {
-			if (!bt->mirror)
+			if (!first)
 				continue;
-			frr_each(bmp_session, &bt->sessions, bmp) {
-				if (bmp->mirrorpos != bmq)
-					continue;
-
-				while ((inner = bmp_pull_mirror(bmp))) {
-					if (!inner->refcount)
-						XFREE(MTYPE_BMP_MIRRORQ,
-								inner);
-				}
-
-				zlog_warn("bmp[%s] lost mirror messages due to buffer size limit",
-						bmp->remote);
-				bmp->mirror_lost = true;
-				pullwr_bump(bmp->pullwr);
+			if (!oldest || bmp_mirrorq_of(first)->seq < oldest->seq) {
+				oldest = bmp_mirrorq_of(first);
+				oldest_bt = bt;
 			}
 		}
+		if (!oldest)
+			break;
+
+		bmp_fanq_drop_first(&oldest_bt->mirrorq, bmp_mirror_dropped);
 	}
 }
 
@@ -1009,49 +1052,44 @@ static int bmp_mirror_packet(struct peer_connection *connection, uint8_t type, b
 		return 0;
 
 	/*
-	 * mirrorq is per-VRF (per bmp_bgp) and is shared by all targets
-	 * inside that VRF.  qitem->refcount tracks the number of sessions,
-	 * across all mirror-enabled matching targets in that VRF, that still
-	 * need to consume this packet.
+	 * Each mirroring target of any instance that monitors the peer's
+	 * instance queues its own copy, read by all its sessions.
 	 */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
-		struct bmp_mirrorq *qitem = NULL;
+		bool queued = false;
 
 		bmpbgp = bmp_bgp_find(bgp_vrf);
 		if (!bmpbgp)
 			continue;
 
 		frr_each (bmp_targets, &bmpbgp->targets, bt) {
-			if (!bt->mirror)
+			struct bmp_mirrorq *qitem;
+
+			if (!bt->mirror || !bmp_fanq_cursor_count(&bt->mirrorq))
+				continue;
+			if (!bmp_targets_monitors(bt, peer->bgp))
 				continue;
 
-			if (bgp_vrf != peer->bgp && !bmp_imported_bgp_find(bt, peer->bgp->name))
-				continue;
+			qitem = XCALLOC(MTYPE_BMP_MIRRORQ, sizeof(*qitem) + size);
+			qitem->seq = bmpbgp->mirror_seq++;
+			qitem->peerid = peer->qobj_node.nid;
+			qitem->tv = tv;
+			qitem->len = size;
+			qitem->size = sizeof(*qitem) + size;
+			memcpy(qitem->data, packet->data, size);
+			bmp_fanq_push(&bt->mirrorq, bmp_mirrorq_item(qitem));
+			queued = true;
 
-			frr_each (bmp_session, &bt->sessions, bmp) {
-				if (!qitem) {
-					qitem = XCALLOC(MTYPE_BMP_MIRRORQ, sizeof(*qitem) + size);
-					qitem->peerid = peer->qobj_node.nid;
-					qitem->tv = tv;
-					qitem->len = size;
-					memcpy(qitem->data, packet->data, size);
-				}
-				qitem->refcount++;
-				if (!bmp->mirrorpos)
-					bmp->mirrorpos = qitem;
+			frr_each (bmp_session, &bt->sessions, bmp)
 				pullwr_bump(bmp->pullwr);
-			}
 		}
 
-		if (!qitem)
+		if (!queued)
 			continue;
-
-		bmpbgp->mirror_qsize += sizeof(*qitem) + size;
-		bmp_mirrorq_add_tail(&bmpbgp->mirrorq, qitem);
 
 		bmp_mirror_cull(bmpbgp);
 
-		bmpbgp->mirror_qsizemax = MAX(bmpbgp->mirror_qsizemax, bmpbgp->mirror_qsize);
+		bmpbgp->mirror_qsizemax = MAX(bmpbgp->mirror_qsizemax, bmp_mirror_qsize(bmpbgp));
 	}
 	return 0;
 }
@@ -1111,6 +1149,11 @@ static bool bmp_wrmirror(struct bmp *bmp, struct pullwr *pullwr)
 		zlog_info("bmp: skipping mirror message for deleted peer");
 		goto out;
 	}
+	/* the target stopped monitoring the peer's instance after the packet
+	 * was queued: its Peer Down is out
+	 */
+	if (!bmp_targets_monitors(bmp->targets, peer->bgp))
+		goto out;
 
 	peer_type_flag = bmp_get_peer_type_vrf(bmp->targets->bgp->vrf_id);
 
@@ -2572,17 +2615,13 @@ static void bmp_accept(struct event *event)
 
 static void bmp_close(struct bmp *bmp)
 {
-	struct bmp_mirrorq *bmq;
-
 	event_cancel(&bmp->t_read);
 
 	if (bmp->active)
 		bmp_active_disconnected(bmp->active);
 
-	while ((bmq = bmp_pull_mirror(bmp)))
-		if (!bmq->refcount)
-			XFREE(MTYPE_BMP_MIRRORQ, bmq);
 	/* gives back what the session did not read */
+	bmp_fanq_cursor_detach(&bmp->mirrorpos);
 	bmp_fanq_cursor_detach(&bmp->queuepos);
 	bmp_fanq_cursor_detach(&bmp->locrib_queuepos);
 
@@ -2642,7 +2681,6 @@ static struct bmp_bgp *bmp_bgp_get(struct bgp *bgp)
 	bmpbgp->vrf_state = vrf_state_unknown;
 	bmpbgp->mirror_qsizelimit = ~0UL;
 	bmp_targets_init(&bmpbgp->targets);
-	bmp_mirrorq_init(&bmpbgp->mirrorq);
 	bmp_bgph_add(&bmp_bgph, bmpbgp);
 
 	return bmpbgp;
@@ -2662,7 +2700,6 @@ static void bmp_bgp_put(struct bmp_bgp *bmpbgp)
 		bmp_targets_put(bt);
 	}
 
-	bmp_mirrorq_fini(&bmpbgp->mirrorq);
 	XFREE(MTYPE_BMP, bmpbgp);
 }
 
@@ -3007,6 +3044,7 @@ struct bmp_targets *bmp_targets_get(struct bgp *bgp, const char *name)
 	bmp_fanq_init(&bt->updlist, &bmp_queue_ops, &bt->updhash);
 	bmp_rbtree_init(&bt->locupdhash);
 	bmp_fanq_init(&bt->locupdlist, &bmp_queue_ops, &bt->locupdhash);
+	bmp_fanq_init(&bt->mirrorq, &bmp_mirrorq_ops, NULL);
 	bmp_actives_init(&bt->actives);
 	bmp_listeners_init(&bt->listeners);
 	bmp_imported_bgps_init(&bt->imported_bgps);
@@ -3063,6 +3101,7 @@ void bmp_targets_put(struct bmp_targets *bt)
 	bmp_rbtree_fini(&bt->updhash);
 	bmp_fanq_fini(&bt->locupdlist);
 	bmp_rbtree_fini(&bt->locupdhash);
+	bmp_fanq_fini(&bt->mirrorq);
 
 	XFREE(MTYPE_BMP_ACLNAME, bt->acl_name);
 	XFREE(MTYPE_BMP_ACLNAME, bt->acl6_name);
@@ -4070,8 +4109,7 @@ DEFPY(show_bmp,
 		vty_out(vty, "BMP state for BGP %s:\n\n",
 				bmpbgp->bgp->name_pretty);
 		vty_out(vty, "  Route Mirroring %9zu bytes (%zu messages) pending\n",
-				bmpbgp->mirror_qsize,
-				bmp_mirrorq_count(&bmpbgp->mirrorq));
+			bmp_mirror_qsize(bmpbgp), bmp_mirror_qcount(bmpbgp));
 		vty_out(vty, "                  %9zu bytes maximum buffer used\n",
 				bmpbgp->mirror_qsizemax);
 		if (bmpbgp->mirror_qsizelimit != ~0UL)

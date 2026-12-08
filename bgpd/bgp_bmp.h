@@ -72,16 +72,17 @@ struct bmp_queue_entry {
  * receivers.  So, this goes directly off packet RX/TX handling instead of
  * grabbing bits from tables.
  *
- * There is *one* queue for each "struct bgp *" where we throw everything on,
- * with a size limit.  Refcount works the same as for monitoring above.
+ * Each bmp_target that mirrors has its own fan-out queue of the packets of
+ * the instances it monitors, read like the monitoring queues above.  The
+ * size limit is per BGP instance, over the queues of all its targets.
  */
 
-PREDECL_LIST(bmp_mirrorq);
-
 struct bmp_mirrorq {
-	struct bmp_mirrorq_item bmi;
+	/* first: the queue's links, refcount and size */
+	struct bmp_fanq_item;
 
-	size_t refcount;
+	/* order of the packets of the instance, over all its targets */
+	uint64_t seq;
 	uint64_t peerid;
 	struct timeval tv;
 
@@ -120,7 +121,7 @@ struct bmp {
 	 */
 	struct bmp_fanq_cursor locrib_queuepos;
 	struct bmp_fanq_cursor queuepos;
-	struct bmp_mirrorq *mirrorpos;
+	struct bmp_fanq_cursor mirrorpos;
 	bool mirror_lost;
 
 	/* enum BMP_AFI_* */
@@ -239,6 +240,8 @@ struct bmp_targets {
 	struct bmp_rbtree_head locupdhash;
 	struct bmp_fanq locupdlist;
 
+	struct bmp_fanq mirrorq;
+
 	struct bmp_imported_bgps_head imported_bgps;
 
 	uint64_t cnt_accept, cnt_aclrefused;
@@ -307,9 +310,11 @@ struct bmp_bgp {
 
 	struct bmp_targets_head targets;
 
-	struct bmp_mirrorq_head mirrorq;
-	size_t mirror_qsize, mirror_qsizemax;
+	/* the next bmp_mirrorq.seq */
+	uint64_t mirror_seq;
+	size_t mirror_qsizemax;
 
+	/* over the mirror queues of all targets */
 	size_t mirror_qsizelimit;
 };
 
