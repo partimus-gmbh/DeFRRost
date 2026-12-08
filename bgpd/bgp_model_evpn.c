@@ -231,9 +231,25 @@ struct mevpn_ipdecl {
 static struct mevpn_ipvrfs_head mevpn_ipvrfs_list;
 static struct mevpn_ipvrfs_l3vni_head mevpn_ipvrfs_by_l3vni;
 
+/* An RD of the tree as the reservations read it: auto with its index, or configured. */
+struct mevpn_tree_rd {
+	bool rd_auto;
+	uint16_t want_index;
+	struct prefix_rd prd;
+};
+
 static struct {
 	bool inited;
 	struct mevpn_bds_head bds;
+	/*
+	 * An apply runs, from bgp_model_evpn_reserve() to the end of
+	 * bgp_model_evpn_apply(): the reservations are set from the RDs of
+	 * its final tree (tree_rds), whoever sets them, also a router-id
+	 * change inside it, before the objects are made and read. Else from
+	 * the objects, which are the tree's then.
+	 */
+	bool applying;
+	struct mevpn_tree_rd *tree_rds;
 	/* EVPN on in bgpd: the base instance's evpn_model_domain */
 	bool on;
 	/* the apply of this commit turned it on: the full replay follows */
@@ -585,6 +601,39 @@ static void mevpn_configured_rd_yields(uint16_t index)
 }
 
 /*
+ * The reservations set whole, the waiters not served yet
+ * (bgp_rd_index_reserve_end()): the indexes the RDs of the final tree use
+ * with the router-id router_id. While an apply runs, the RDs of its tree;
+ * else the objects', whose configured RDs' want_index follows router_id.
+ */
+static void mevpn_reserve_begin(struct in_addr router_id)
+{
+	const struct mevpn_tree_rd *t;
+	struct mevpn_ipvrf *ip;
+	struct mevpn_bd *bd;
+
+	bgp_rd_index_reserve_begin();
+	if (mevpn.applying) {
+		darr_foreach_p (mevpn.tree_rds, t)
+			bgp_rd_index_reserve(
+				mevpn_rd_index_of(t->rd_auto, t->want_index, &t->prd, router_id));
+		return;
+	}
+	frr_each (mevpn_bds, &mevpn.bds, bd)
+		bgp_rd_index_reserve(mevpn_index_of(bd, router_id));
+	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
+		bgp_rd_index_reserve(
+			mevpn_rd_index_of(ip->rd_auto, ip->want_index, &ip->prd, router_id));
+}
+
+/* The apply ends: its objects are made and read, the reservations' source again. */
+static void mevpn_apply_end(void)
+{
+	mevpn.applying = false;
+	darr_free(mevpn.tree_rds);
+}
+
+/*
  * The claims of every object to the indexes their RDs use now: first
  * every claim that changes is given back (a swap of indexes between two
  * objects never meets itself), then each object claims (an object whose
@@ -604,8 +653,8 @@ static void mevpn_configured_rd_yields(uint16_t index)
  * from the tree and the router ID alone, the same after a restart of
  * bgpd, whether it heard the router ID before the tree or after.
  *
- * The reservations are the indexes the objects want, set again here: the
- * objects are the tree's, and a configured RD that stops being
+ * The reservations are set again here, from the final tree
+ * (mevpn_reserve_begin()): a configured RD that stops being
  * router-id:index (a router-id change) reserves its index no longer, so a
  * waiter for any index may get it.
  */
@@ -615,19 +664,15 @@ static void mevpn_claims(struct bgp *base)
 	struct mevpn_ipvrf *ip;
 	struct mevpn_bd *bd;
 
-	/* the reservations whole before any index is given back */
-	bgp_rd_index_reserve_begin();
-	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		/* a configured RD reserves its index while it is router-id:index */
+	/* a configured RD wants its index while it is router-id:index */
+	frr_each (mevpn_bds, &mevpn.bds, bd)
 		if (!bd->rd_auto)
 			bd->want_index = mevpn_index_of(bd, router_id);
-		bgp_rd_index_reserve(bd->want_index);
-	}
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
+	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
 		if (!ip->rd_auto)
 			ip->want_index = mevpn_rd_index_of(false, 0, &ip->prd, router_id);
-		bgp_rd_index_reserve(ip->want_index);
-	}
+	/* the reservations whole before any index is given back */
+	mevpn_reserve_begin(router_id);
 	/* one that wants no index holds none and waits for none */
 	frr_each (mevpn_bds, &mevpn.bds, bd)
 		if (bd->claim != bd->want_index || !bd->want_index)
@@ -1689,57 +1734,61 @@ static void mevpn_ipvrfs_release(const struct lyd_node *new, bool on)
 /* the passes of one apply                                            */
 /* ------------------------------------------------------------------ */
 
-/* The indexes of the RDs of the IP-VRFs of new reserved, with the router-id router_id. */
-static void reserve_ipvrfs(const struct lyd_node *new, const struct bgp *base,
-			   struct in_addr router_id)
+/* The RD of entry, a domain entry of vni, appended to the RDs of the tree. */
+static void mevpn_tree_rd_add(const struct lyd_node *entry, vni_t vni,
+			      enum asnotation_mode asnotation)
 {
-	struct mevpn_ipdecl *decls = mevpn_ipdecls(new), *d;
+	struct mevpn_tree_rd *t = darr_append(mevpn.tree_rds);
 	char pretty[RD_ADDRSTRLEN];
-	struct prefix_rd prd;
-	uint16_t want_index, index;
-	bool rd_auto;
 
-	darr_foreach_p (decls, d) {
-		mevpn_rd_parse(d->entry, d->l3vni, base ? base->asnotation : ASNOTATION_PLAIN,
-			       &rd_auto, &prd, pretty, sizeof(pretty), &want_index);
-		index = mevpn_rd_index_of(rd_auto, want_index, &prd, router_id);
-		if (index)
-			bgp_rd_index_reserve(index);
-	}
-	darr_free(decls);
+	mevpn_rd_parse(entry, vni, asnotation, &t->rd_auto, &t->prd, pretty, sizeof(pretty),
+		       &t->want_index);
+}
+
+/*
+ * The router-id the apply of new ends with: the one the tree writes; else
+ * zebra's where the tree drops a written one (the base instance's rows
+ * set it so), the base's own where it keeps none, zebra's for a base the
+ * apply makes.
+ */
+static struct in_addr mevpn_final_router_id(const struct lyd_node *new, const struct bgp *base)
+{
+	const struct lyd_node *base_node = new ? yang_dnode_get(new, "/frr-bgp:bgp") : NULL;
+	struct in_addr router_id = {};
+
+	if (base_node && bgp_model_written_itself(base_node, "router-id"))
+		yang_dnode_get_ipv4(&router_id, base_node, "router-id");
+	else if (!base)
+		router_id = bm->router_id_zebra;
+	else if (base->router_id_static.s_addr != INADDR_ANY)
+		router_id = base->router_id_zebra;
+	else
+		router_id = base->router_id;
+	return router_id;
 }
 
 void bgp_model_evpn_reserve(const struct lyd_node *new)
 {
-	const struct lyd_node *base_node = new ? yang_dnode_get(new, "/frr-bgp:bgp") : NULL;
-	struct mevpn_decl *decls, *d;
-	struct in_addr router_id = {};
 	struct bgp *base = mevpn_base();
-	struct mevpn_bd tmp;
-	uint16_t index;
+	enum asnotation_mode asnotation = base ? base->asnotation : ASNOTATION_PLAIN;
+	struct mevpn_ipdecl *ipdecls, *ipd;
+	struct mevpn_decl *decls, *d;
 
 	mevpn_init();
-	bgp_rd_index_reserve_begin();
-	if (!mevpn_tree_on(new)) {
-		bgp_rd_index_reserve_end();
-		return;
+	/* the RDs of the final tree, the reservations' source until the apply ends */
+	darr_reset(mevpn.tree_rds);
+	mevpn.applying = true;
+	if (mevpn_tree_on(new)) {
+		decls = mevpn_decls(new);
+		darr_foreach_p (decls, d)
+			mevpn_tree_rd_add(d->entry, d->vni, asnotation);
+		darr_free(decls);
+		ipdecls = mevpn_ipdecls(new);
+		darr_foreach_p (ipdecls, ipd)
+			mevpn_tree_rd_add(ipd->entry, ipd->l3vni, asnotation);
+		darr_free(ipdecls);
 	}
-	/* the router-id the final tree writes, else the one the base runs with */
-	if (base_node && bgp_model_written_itself(base_node, "router-id"))
-		yang_dnode_get_ipv4(&router_id, base_node, "router-id");
-	else if (base)
-		router_id = base->router_id;
-	decls = mevpn_decls(new);
-	darr_foreach_p (decls, d) {
-		memset(&tmp, 0, sizeof(tmp));
-		tmp.vni = d->vni;
-		mevpn_rd_read(&tmp, d->entry, base ? base->asnotation : ASNOTATION_PLAIN);
-		index = mevpn_index_of(&tmp, router_id);
-		if (index)
-			bgp_rd_index_reserve(index);
-	}
-	darr_free(decls);
-	reserve_ipvrfs(new, base, router_id);
+	mevpn_reserve_begin(mevpn_final_router_id(new, base));
 	bgp_rd_index_reserve_end();
 }
 
@@ -1818,6 +1867,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	mevpn_init();
 	if (!base || !mevpn_tree_on(new)) {
 		mevpn.on = false;
+		mevpn_apply_end();
 		return;
 	}
 	if (!base->evpn_model_domain) {
@@ -1912,6 +1962,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 		mevpn_ipvrf_evaluate(ip);
 	}
 	darr_free(ipdecls);
+	mevpn_apply_end();
 }
 
 void bgp_model_evpn_requests(void)
@@ -1986,6 +2037,7 @@ void bgp_model_evpn_terminate(void)
 	if (!mevpn.inited)
 		return;
 	event_cancel(&mevpn.t_retry);
+	mevpn_apply_end();
 	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE, NULL);
 	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE_IPVRF, NULL);
 	while ((bd = mevpn_bds_pop(&mevpn.bds))) {

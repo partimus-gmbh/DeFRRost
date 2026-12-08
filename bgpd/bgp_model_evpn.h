@@ -185,7 +185,9 @@ extern void bgp_model_evpn_zebra_connected(void);
 /*
  * The passes of one apply of the tree new (bgp_model.c), in this order:
  * - reserve: before pass R, the RD indexes the final tree's EVPN RDs use
- *   are reserved, so that nothing made in this apply takes one;
+ *   are reserved, so that nothing made in this apply takes one; they stay
+ *   the final tree's until the end of apply, also over a router-id change
+ *   inside it (the router-id the tree ends with is taken then);
  * - release, in pass R before the tenants and the base instance end: the
  *   objects the final tree no longer declares are unpublished and freed,
  *   and EVPN goes off where the domain or the base instance goes;
