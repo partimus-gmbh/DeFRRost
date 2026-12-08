@@ -266,6 +266,7 @@ VRF = (
     " address-family ipv4 unicast\n"
     "  rd vpn export 1:1\n"
     "  rt vpn both 1:1 1:2\n"
+    "  label vpn export 100\n"
     "  export vpn\n"
     "  import vpn\n"
     " exit-address-family\n"
@@ -288,7 +289,7 @@ def test_lists_of_imported_groupings_have_their_keys():
 
 def test_a_no_form_of_a_value_already_set_undoes_the_line():
     change = apply(
-        VRF,
+        VRF.replace("  export vpn\n  import vpn\n", ""),
         "router bgp 1 vrf RED\n address-family ipv4 unicast\n  no rt vpn both 1:1 1:2",
     )
     assert change.edits == [
