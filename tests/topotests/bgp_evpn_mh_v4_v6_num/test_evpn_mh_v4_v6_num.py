@@ -64,6 +64,7 @@ from lib.common_config import (
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import datastore, edit_ok
 
 #####################################################
 ##
@@ -1623,15 +1624,37 @@ def move_hold_ead(router, hold):
     peers = list(summary.get("peers", {}).keys())
     assert asn and peers, "%s: no EVPN peers: %s" % (router.name, summary)
 
-    cmds = ["configure terminal"]
     if hold:
-        cmds += [
-            "route-map %s deny 10" % MOVE_ROUTE_MAP,
-            " match evpn route-type ead",
-            "exit",
-            "route-map %s permit 20" % MOVE_ROUTE_MAP,
-            "exit",
-        ]
+        edit_ok(
+            router,
+            "merge",
+            "/frr-route-map:lib",
+            {
+                "frr-route-map:lib": {
+                    "route-map": [
+                        {
+                            "name": MOVE_ROUTE_MAP,
+                            "entry": [
+                                {
+                                    "sequence": 10,
+                                    "action": "deny",
+                                    "match-condition": [
+                                        {
+                                            "condition": "frr-bgp-route-map:evpn-route-type",
+                                            "rmap-match-condition": {
+                                                "frr-bgp-route-map:evpn-route-type": "ead"
+                                            },
+                                        }
+                                    ],
+                                },
+                                {"sequence": 20, "action": "permit"},
+                            ],
+                        }
+                    ]
+                }
+            },
+        )
+    cmds = ["configure terminal"]
     cmds += ["router bgp %s" % asn, " address-family l2vpn evpn"]
     for peer in peers:
         cmds.append(
@@ -1639,10 +1662,14 @@ def move_hold_ead(router, hold):
             % ("" if hold else "no ", peer, MOVE_ROUTE_MAP)
         )
     cmds += [" exit-address-family", "exit"]
-    if not hold:
-        cmds.append("no route-map %s" % MOVE_ROUTE_MAP)
     cmds.append("end")
     router.vtysh_cmd("\n".join(cmds))
+    if not hold:
+        edit_ok(
+            router,
+            "remove",
+            "/frr-route-map:lib/route-map[name='%s']" % MOVE_ROUTE_MAP,
+        )
     router.vtysh_cmd("clear bgp l2vpn evpn * soft in")
     logger.info("%s: Type-1 routes %s", router.name, "held" if hold else "released")
 
@@ -1830,6 +1857,12 @@ def check_move_residual(tgen, saved):
         return "%s: %s still exists" % (MOVE_LEARN_LEAF, MOVE_ACCESS_PORT)
 
     if MOVE_ROUTE_MAP in obs.vtysh_cmd("show running-config"):
+        return "%s: route-map %s still bound" % (obs.name, MOVE_ROUTE_MAP)
+    maps = datastore(obs, "running", "/frr-route-map:lib")
+    if any(
+        rmap["name"] == MOVE_ROUTE_MAP
+        for rmap in maps.get("frr-route-map:lib", {}).get("route-map", [])
+    ):
         return "%s: route-map %s still configured" % (obs.name, MOVE_ROUTE_MAP)
     for name, before in saved["debugging"].items():
         now = tgen.gears[name].vtysh_cmd("show debugging")
