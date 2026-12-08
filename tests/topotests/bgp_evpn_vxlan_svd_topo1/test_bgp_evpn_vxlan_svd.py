@@ -267,6 +267,7 @@ def test_pe1_converge_evpn():
     test_func = partial(evpn_show_vni_json_elide_ifindex, pe1, 101, expected)
     _, result = topotest.run_and_expect(test_func, None, count=45, wait=1)
     assertmsg = '"{}" JSON output mismatches'.format(pe1.name)
+    assert result is None, assertmsg
 
     # Let's ensure that the hosts have actually tried talking to
     # each other.  Otherwise under certain startup conditions
