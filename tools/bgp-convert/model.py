@@ -153,6 +153,12 @@ def instance_tree(inst):
         afs = nd.setdefault("address-family", {})
         for family in _ordered_families(defaults):
             afs[family] = {"admin-state": defaults[family]}
+    if inst.ranges:
+        dynamic = leaves.setdefault("dynamic-neighbors", {})
+        dynamic["range"] = [
+            {"prefix": str(net), "group": name}
+            for net, (name, _, _) in inst.ranges.items()
+        ]
     tree.update(leaves)
     groups = [_peer_tree(g, "name", per_peer[id(g)]) for g in inst.groups.values()]
     neighbors = [

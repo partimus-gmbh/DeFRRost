@@ -267,6 +267,8 @@ class Instance:
         self.peers = {}
         self.groups = {}
         self.default_af = {"ipv4-unicast"}
+        # listen ranges: network -> (group name, lineno, text)
+        self.ranges = {}
 
     def has_family(self, family):
         return self.kind != "vrf" or family not in BASE_ONLY
@@ -964,10 +966,34 @@ MULTI_DOMAIN_REASON = (
     " l3vpn-multi-domain-switching true"
 )
 
+# Ranges of dynamic neighbors a model bgpd refuses (bgpd/bgp_model_rules.c,
+# the rules of a range).
+RANGE_NO_REMOTE_AS = (
+    "the group of a listen range sets no remote-as: a dynamic neighbor takes"
+    " its remote-as from the group of its range"
+)
+RANGE_BIND_INTERFACE = (
+    "the group of a listen range has a bind-interface: a dynamic neighbor's"
+    " connection comes in on any interface of the instance"
+)
+RANGE_NO_FAMILY = (
+    "the group of a listen range enables no address family: bgpd accepts no"
+    " dynamic neighbor without one"
+)
+RANGE_LINK_LOCAL = "a listen range in fe80::/10: a range takes no link-local addresses"
+RANGE_MAPPED = (
+    "a listen range in ::ffff:0:0/96: IPv4 addresses in IPv6 spelling, which no"
+    " IPv4 connection finds"
+)
+RANGE_OVERLAP = "listen ranges of one instance overlap (classic refuses the line)"
+RANGE_SHARED = (
+    "listen ranges of the base instance and a view overlap: they share the"
+    " listening socket of the default VRF"
+)
+
 # Instance lines refused with a known reason, and whether the line opens a
 # block of its own (whose lines follow the refusal).
 INSTANCE_REFUSED = [
-    (r"bgp listen .*", "dynamic neighbors: not built in the model yet", False),
     (r"segment-routing srv6", SRV6_REASON, True),
     (r"(segment-routing|sid) .*", SRV6_REASON, False),
     (r"bgp bestpath prefer-mpls-over-srv6", SRV6_REASON, False),
@@ -1078,7 +1104,37 @@ class Reader:
                 )
         if committed:
             self._check_leaks()
+            self._check_ranges()
         return self.res
+
+    def _check_ranges(self):
+        """Refuse the listen ranges a model bgpd refuses at the commit: a
+        group that cannot make a dynamic neighbor, and ranges of the base
+        instance and the views that overlap (they share the default VRF's
+        listening socket)."""
+        shared = []
+        for inst in self.res.instances.values():
+            for net, (name, lineno, text) in inst.ranges.items():
+                group = inst.groups.get(name)
+                reasons = []
+                if group is None:
+                    reasons.append("peer-group %s is removed" % name)
+                else:
+                    if "remote-as" not in group.leaves:
+                        reasons.append(RANGE_NO_REMOTE_AS)
+                    if "bind-interface" in group.leaves.get("transport", {}):
+                        reasons.append(RANGE_BIND_INTERFACE)
+                    if not {f for f in group.active if inst.has_family(f)}:
+                        reasons.append(RANGE_NO_FAMILY)
+                for reason in reasons:
+                    self.res.refuse(lineno, text, reason)
+                if inst.kind != "vrf":
+                    for other, owner in shared:
+                        if owner is not inst and other.version == net.version:
+                            if net.overlaps(other):
+                                self.res.refuse(lineno, text, RANGE_SHARED)
+                                break
+                    shared.append((net, inst))
 
     def _check_leaks(self):
         """Refuse the leaking a model bgpd refuses at the commit
@@ -1314,6 +1370,9 @@ class Reader:
         if first == "neighbor":
             self._neighbor(words[1:], neg, lineno, text)
             return
+        if words[:2] == ["bgp", "listen"]:
+            self._listen(words[2:], neg, text)
+            return
         for pattern, reason, block in INSTANCE_REFUSED:
             if re.fullmatch(pattern, text):
                 self.sink = block
@@ -1360,6 +1419,38 @@ class Reader:
                     put(self.inst.leaves, leaf, value)
                 return
         self._instance_af(words, text)
+
+    def _listen(self, words, neg, text):
+        """bgp listen range P peer-group G, bgp listen limit N."""
+        if neg:
+            raise Refused("no form in a start configuration: %s" % text)
+        if len(words) == 2 and words[0] == "limit":
+            put(
+                self.inst.leaves,
+                "dynamic-neighbors/maximum",
+                parse_int(words[1], 1, 65535),
+            )
+            return
+        if len(words) == 4 and words[0] == "range" and words[2] == "peer-group":
+            try:
+                net = ipaddress.ip_network(words[1], strict=False)
+            except ValueError:
+                raise Refused("%s is no prefix" % words[1])
+            group = self._group(words[3])
+            if net.version == 6:
+                if net.subnet_of(ipaddress.ip_network("fe80::/10")):
+                    raise Refused(RANGE_LINK_LOCAL)
+                if net.subnet_of(ipaddress.ip_network("::ffff:0:0/96")):
+                    raise Refused(RANGE_MAPPED)
+            known = self.inst.ranges.get(net)
+            if known is not None and known[0] == group.key:
+                return
+            for other in self.inst.ranges:
+                if other.version == net.version and net.overlaps(other):
+                    raise Refused(RANGE_OVERLAP)
+            self.inst.ranges[net] = (group.key, self.line[0], text)
+            return
+        raise Refused("no rule for this form")
 
     def _at_creation(self, leaf):
         """Classic gives the capability defaults to a peer when it is made
