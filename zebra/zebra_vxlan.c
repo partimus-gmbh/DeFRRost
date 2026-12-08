@@ -7108,8 +7108,9 @@ bool zebra_evpn_l3vni_admitted(vni_t vni)
 /*
  * What the mode's owner wants realized: in model mode the l3vpns' L3VNIs
  * while EVPN is on, the domain's vxlan is enabled and the VRF of the name
- * is active; otherwise the legacy records whose VRF exists (also a VRF
- * without its device, which keeps the L3VNI over a disable).
+ * is active, the default VRF's (l3vpn default) like any other; otherwise
+ * the legacy records whose VRF exists (also a VRF without its device,
+ * which keeps the L3VNI over a disable).
  */
 static struct zsvc_l3vni *zevpn_l3_wanted(void)
 {
@@ -7121,7 +7122,7 @@ static struct zsvc_l3vni *zevpn_l3_wanted(void)
 			return NULL;
 		darr_foreach_p (zevpn_declared_l3vnis, l3) {
 			vrf = vrf_lookup_by_name(l3->vrf);
-			if (vrf && vrf->info && vrf_is_enabled(vrf) && vrf->vrf_id != VRF_DEFAULT)
+			if (vrf && vrf->info && vrf_is_enabled(vrf))
 				*darr_append(wanted) = *l3;
 		}
 		return wanted;
