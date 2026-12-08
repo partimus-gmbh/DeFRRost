@@ -1259,6 +1259,10 @@ static void l3vpn_default_cases(void)
 	not_of_family("default: a flowspec family in a tenant",
 		      TENANT_RUNS(AF("\"ipv6-flowspec\":{\"install-interface\":[\"eth0\"]}")),
 		      TENANT_AF "ipv6-flowspec/install-interface");
+	not_of_family("default: the link-state family in a tenant",
+		      TENANT_RUNS(AF(
+			      "\"link-state\":{\"distribute-fabric-topology\":{\"enabled\":true}}")),
+		      TENANT_AF "link-state/distribute-fabric-topology/enabled");
 	not_of_family("default: the SRv6 SID of the global table in a tenant",
 		      TENANT_RUNS(AF(
 			      "\"ipv4-unicast\":{\"srv6-sid-export\":{\"behavior-dt46\":true}}")),

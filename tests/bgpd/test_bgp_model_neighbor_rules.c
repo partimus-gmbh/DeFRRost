@@ -2068,6 +2068,45 @@ static void labeled_unicast_cases(void)
 #define TENANT_IFACE(name) "{\"interface\":\"" name "\",\"remote-as\":\"external\"}"
 
 /*
+ * The families of l3vpn default only in the neighbor-defaults of a
+ * tenant, each from the family table: the admin-state of each is refused
+ * as not of the family. Labeled unicast has its case in tenant_cases(),
+ * the schema's must refuses IPv4 labeled unicast beside unicast first.
+ */
+static void tenant_defaults_cases(void)
+{
+	const struct bgp_model_fam_row *row;
+	char json[1024], want[1024], errmsg[1024];
+	enum bgp_model_fam fam;
+	unsigned int families = 0;
+	bool ok = true;
+
+	for (fam = 0; fam < BGP_MODEL_FAM_COUNT; fam++) {
+		row = bgp_model_fam(fam);
+		if (!CHECK_FLAG(row->lists, BGP_MODEL_FAM_IN_DEFAULTS) ||
+		    bgp_model_fam_of_kind(fam, BGP_MODEL_AF_IN_TENANT) ||
+		    row->safi == SAFI_LABELED_UNICAST)
+			continue;
+		families++;
+		snprintfrr(json, sizeof(json),
+			   TENANT_TREE("",
+				       TENANT_L3VPN("t1",
+						    "\"neighbor-defaults\":{\"address-family\":{\"%s\":{\"admin-state\":\"enable\"}}}")),
+			   row->name);
+		snprintfrr(want, sizeof(want),
+			   TENANT_PATH "neighbor-defaults/address-family/%s/admin-state: %s",
+			   row->name, BGP_MODEL_NOT_OF_FAMILY);
+		if (rules_on(json, errmsg, sizeof(errmsg)) != NB_ERR_VALIDATION ||
+		    strcmp(errmsg, want)) {
+			printf("%s: got '%s' where '%s' was due\n", row->name, errmsg, want);
+			ok = false;
+		}
+	}
+	check("tenant: every family of l3vpn default only in a tenant's neighbor-defaults is not of the family",
+	      ok && families > 0);
+}
+
+/*
  * The neighbors of the BGP of a tenant: built leaf by leaf and resolved
  * inside the tenant, the rules that ask the session type with the AS the
  * tenant runs with (its own, else l3vpn default's), labeled unicast not of the family, one
@@ -2501,6 +2540,7 @@ int main(int argc, char **argv)
 	family_view_cases();
 	labeled_unicast_cases();
 	tenant_cases();
+	tenant_defaults_cases();
 	domain_cases();
 	family_session_resolver_cases();
 	family_session_value_cases();
