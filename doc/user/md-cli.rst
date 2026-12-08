@@ -298,16 +298,29 @@ configuration.
 ::
 
    ...
-   router bgp 65000
-    bgp router-id 10.10.10.10
-   exit
+   ip prefix-list LO seq 5 permit 10.10.10.10/32
    !
    yang-config json
    {
      "frr-services:services": {
+       "l3vpn": [
+         {
+           "name": "default",
+           "frr-bgp:bgp": {
+             "autonomous-system": 65000,
+             "router-id": "10.10.10.10"
+           }
+         }
+       ],
        ...
      }
    }
+
+The BGP of the default VRF is part of ``frr-services``, as the l3vpn named
+``default`` (:ref:`bgp-model-mode`). A replace of the model-driven
+configuration (``frr-reload.py --reload``, a ``yang-config json replace``
+section, ``load replace``) with one that has no ``l3vpn default``, a file
+without a section included, removes that BGP instance and ends its sessions.
 
 Each loader treats the section as it treats the text:
 
