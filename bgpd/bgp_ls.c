@@ -1949,6 +1949,23 @@ static int bgp_ls_originate_prefix_internal(struct bgp *bgp, afi_t afi, const st
 }
 
 /*
+ * The BGP Route Type of the prefix NLRI of path. The NLRI carries nothing
+ * else of the path: the paths of a prefix with one route type share it.
+ */
+static enum bgp_ls_bgp_route_type bgp_ls_bgp_route_type(const struct bgp_path_info *path)
+{
+	if (path->type == ZEBRA_ROUTE_LOCAL)
+		return BGP_LS_BGP_RT_LOCAL;
+	if (path->type == ZEBRA_ROUTE_CONNECT)
+		return BGP_LS_BGP_RT_ATTACHED;
+	if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_EBGP)
+		return BGP_LS_BGP_RT_EXTERNAL_BGP;
+	if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_IBGP)
+		return BGP_LS_BGP_RT_INTERNAL_BGP;
+	return BGP_LS_BGP_RT_REDISTRIBUTED;
+}
+
+/*
  * Originate BGP Prefix NLRI
  *
  * Reference: draft-ietf-idr-bgp-ls-bgp-only-fabric-04 Section 4.3
@@ -1986,17 +2003,7 @@ int bgp_ls_originate_bgp_prefix(struct bgp *bgp, afi_t afi, safi_t safi, struct 
 		return -1;
 	}
 
-	/* Determine BGP route type */
-	if (path->type == ZEBRA_ROUTE_LOCAL)
-		route_type = BGP_LS_BGP_RT_LOCAL;
-	else if (path->type == ZEBRA_ROUTE_CONNECT)
-		route_type = BGP_LS_BGP_RT_ATTACHED;
-	else if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_EBGP)
-		route_type = BGP_LS_BGP_RT_EXTERNAL_BGP;
-	else if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_IBGP)
-		route_type = BGP_LS_BGP_RT_INTERNAL_BGP;
-	else
-		route_type = BGP_LS_BGP_RT_REDISTRIBUTED;
+	route_type = bgp_ls_bgp_route_type(path);
 
 	if (BGP_DEBUG(linkstate, LINKSTATE))
 		zlog_debug("BGP-LS: Originating BGP Prefix NLRI for %pFX", p);
@@ -2411,6 +2418,7 @@ int bgp_ls_withdraw_bgp_prefix(struct bgp *bgp, afi_t afi, safi_t safi, struct b
 {
 	const struct prefix *p;
 	enum bgp_ls_bgp_route_type route_type;
+	struct bgp_path_info *other;
 	struct bgp_ls_nlri *nlri;
 
 	if (!bgp || !dest || !path) {
@@ -2436,16 +2444,19 @@ int bgp_ls_withdraw_bgp_prefix(struct bgp *bgp, afi_t afi, safi_t safi, struct b
 	if ((afi == AFI_IP && p->family != AF_INET) || (afi == AFI_IP6 && p->family != AF_INET6))
 		return 0;
 
-	if (path->type == ZEBRA_ROUTE_LOCAL)
-		route_type = BGP_LS_BGP_RT_LOCAL;
-	else if (path->type == ZEBRA_ROUTE_CONNECT)
-		route_type = BGP_LS_BGP_RT_ATTACHED;
-	else if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_EBGP)
-		route_type = BGP_LS_BGP_RT_EXTERNAL_BGP;
-	else if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_IBGP)
-		route_type = BGP_LS_BGP_RT_INTERNAL_BGP;
-	else
-		route_type = BGP_LS_BGP_RT_REDISTRIBUTED;
+	route_type = bgp_ls_bgp_route_type(path);
+
+	/*
+	 * path leaves (it is not marked removed yet) or is suppressed: the
+	 * NLRI stays while another path of the prefix with its route type is
+	 * there and not suppressed (two redistributed sources, two eBGP
+	 * neighbors of the prefix)
+	 */
+	for (other = bgp_dest_get_bgp_path_info(dest); other; other = other->next)
+		if (other != path &&
+		    !CHECK_FLAG(other->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY) &&
+		    !bgp_path_suppressed(other) && bgp_ls_bgp_route_type(other) == route_type)
+			return 0;
 
 	nlri = bgp_ls_lookup_bgp_prefix_nlri(bgp, p, route_type);
 	if (!nlri)
