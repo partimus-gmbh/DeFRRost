@@ -3824,11 +3824,6 @@ void route_map_init_new(bool in_backend)
 	UNSET_FLAG(rmap_debug, DEBUG_ROUTEMAP);
 	policy_hold_engine_set(POLICY_ROUTE_MAP, true);
 
-	if (!in_backend) {
-		/* we do not want to handle config commands in the backend */
-		route_map_cli_init();
-	}
-
 	/* Install route map top node. */
 	install_node(&rmap_debug_node);
 
