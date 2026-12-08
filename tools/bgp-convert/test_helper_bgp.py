@@ -1,0 +1,813 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+The model data of create_router_bgp(model=True) (tests/topotests/lib/
+bgp_model_config.py) against the converter: the classic lines the helper
+makes for an input, read by the converter, must give the model state the
+module gives for the same input.
+
+A start (build=True) is compared as documents. A change at run time is
+compared as the state after it: the converter's run-time state after the
+helper's lines, against the module's removals and merge applied to the
+start. Inputs that the module does not build are listed with the reason
+in EXPECTED_UNBUILT, the topologies that it does not build in
+TOPOLOGY_UNBUILT: the module must refuse them, the converter must too.
+
+Every document the module emits, and every state after a change, is
+validated with yanglint against yang/ when yanglint is installed and
+YANG_EXTRA_DIRS names a directory with an ietf-inet-types of 2021 or
+later (yang/ holds an older one).
+"""
+
+import copy
+import glob
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+import classic
+import model
+import snippet
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOPOTESTS = os.path.join(HERE, "..", "..", "tests", "topotests")
+YANG = os.path.join(HERE, "..", "..", "yang")
+sys.path.insert(0, TOPOTESTS)
+
+from lib import bgp, bgp_model_config, topojson  # noqa: E402
+from lib.common_config import FRRCFG_FILE  # noqa: E402
+
+CORPUS_TOPO = os.path.join(
+    TOPOTESTS, "bgp_basic_functionality_topo1", "bgp_basic_functionality.json"
+)
+
+
+# ------------------------------------------------------------ the helper
+
+
+class _Gear:
+    def add_link(self, *args, **kwargs):
+        pass
+
+
+class FakeTgen:
+    """What build_topo_from_json() and create_router_bgp() use of a
+    Topogen object, without a network."""
+
+    def __init__(self, topo, logdir):
+        self.json_topo = topo
+        self.logdir = logdir
+        self.gears = {}
+
+    def add_router(self, name):
+        self.gears[name] = _Gear()
+        os.makedirs(os.path.join(self.logdir, name), exist_ok=True)
+
+    def add_switch(self, name):
+        return _Gear()
+
+
+def link_local(tgen, router, intf):
+    """A stand-in for the address the kernel gives an interface."""
+    return "fe80::%x" % (abs(hash((router, intf))) % 0xFFFF + 1)
+
+
+@pytest.fixture(autouse=True)
+def _no_kernel(monkeypatch):
+    monkeypatch.setattr(bgp, "get_frr_ipv6_linklocal", link_local)
+    monkeypatch.setattr(bgp_model_config, "get_frr_ipv6_linklocal", link_local)
+    monkeypatch.delenv("ADDRESS_TYPES", raising=False)
+
+
+def topology(path):
+    """A JSON topology with its addresses assigned."""
+    with open(path) as f:
+        topo = json.load(f)
+    tgen = FakeTgen(topo, tempfile.mkdtemp())
+    topojson.build_topo_from_json(tgen, topo)
+    return topo
+
+
+def helper_text(topo, input_dict, build):
+    """The classic lines of create_router_bgp() per router."""
+    with tempfile.TemporaryDirectory() as logdir:
+        tgen = FakeTgen(topo, logdir)
+        for name in topo["routers"]:
+            tgen.add_router(name)
+        if input_dict is None:
+            bgp.create_router_bgp(tgen, topo["routers"], build=True)
+        else:
+            bgp.create_router_bgp(
+                tgen, topo, input_dict, build=build, load_config=build
+            )
+        out = {}
+        for name in topo["routers"]:
+            path = os.path.join(logdir, name, FRRCFG_FILE)
+            if os.path.exists(path):
+                with open(path) as f:
+                    out[name] = f.read()
+        return out
+
+
+# ------------------------------------------------------------ the states
+
+
+def _path(removal):
+    return tuple(
+        (name, None if key is None else ((bgp_model_config.LIST_KEYS[name], key),))
+        for name, key in removal
+    )
+
+
+def applied(start, doc, removes):
+    """The flat state of start after the module's edits."""
+    flat = snippet.flatten(start)
+    for removal in removes:
+        path = _path(removal)
+        flat = {p: v for p, v in flat.items() if p[: len(path)] != path}
+    flat.update(snippet.flatten(doc))
+    return flat
+
+
+def tenants_kept(flat):
+    """flat without the l3vpn entries that hold nothing: mgmtd keeps the
+    l3vpn of a removed instance, a document of the converter has none."""
+    held = {p[:2] for p in flat if len(p) > 2}
+    return {
+        p: v
+        for p, v in flat.items()
+        if not (len(p) == 2 and p[1][0] == "l3vpn" and p not in held)
+    }
+
+
+def unflatten(flat):
+    """The document of a flat state, for yanglint."""
+    doc = {}
+    for path, value in sorted(flat.items(), key=lambda kv: len(kv[0])):
+        snippet._insert(doc, path, None if value is snippet.ENTRY else value)
+    return _clean(doc)
+
+
+def _clean(node):
+    if isinstance(node, dict):
+        return {k: _clean(v) for k, v in node.items() if v is not None}
+    if isinstance(node, list):
+        return [_clean(v) for v in node]
+    return node
+
+
+# ------------------------------------------------------------- yanglint
+
+
+def _extra_dirs():
+    dirs = [d for d in os.environ.get("YANG_EXTRA_DIRS", "").split(":") if d]
+    for d in dirs:
+        if glob.glob(os.path.join(d, "ietf-inet-types@202*.yang")):
+            return dirs
+    return None
+
+
+def _route_maps(node, names):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "import-route-map":
+                names.add(value)
+            _route_maps(value, names)
+    elif isinstance(node, list):
+        for value in node:
+            _route_maps(value, names)
+    return names
+
+
+def yang_error(doc):
+    """yanglint's complaint about a document, None when it validates. The
+    route-maps it names are defined empty beside it."""
+    doc = dict(doc)
+    names = sorted(_route_maps(doc, set()))
+    if names:
+        doc["frr-route-map:lib"] = {"route-map": [{"name": n} for n in names]}
+    paths = []
+    for d in [YANG, os.path.join(YANG, "ietf")] + _extra_dirs():
+        paths += ["-p", d]
+    mods = [
+        os.path.join(YANG, m)
+        for m in ("frr-bgp.yang", "frr-services.yang", "frr-route-map.yang")
+    ]
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
+        json.dump(doc, tmp)
+        tmp.flush()
+        proc = subprocess.run(
+            ["yanglint"] + paths + ["-t", "config"] + mods + [tmp.name],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            universal_newlines=True,
+        )
+    return proc.stdout.strip() if proc.returncode else None
+
+
+def validate_all(docs):
+    """Every document validates: docs is a list of (name, doc)."""
+    if not _extra_dirs() or subprocess.run(["which", "yanglint"]).returncode:
+        pytest.skip("yanglint or a newer ietf-inet-types (YANG_EXTRA_DIRS) missing")
+    with ThreadPoolExecutor(8) as pool:
+        errors = list(pool.map(lambda nd: (nd[0], yang_error(nd[1])), docs))
+    bad = [(n, e) for n, e in errors if e]
+    assert not bad, bad[:3]
+
+
+# ------------------------------------------------------- the comparisons
+
+
+def compare_start(topo, input_dict=None):
+    """Per router of a start: ("equal", doc), ("unbuilt", NotBuilt, the
+    converter's refusals) or ("differ", detail)."""
+    texts = helper_text(topo, input_dict, True)
+    routers = input_dict if input_dict is not None else topo["routers"]
+    out = {}
+    for name, router in routers.items():
+        if "bgp" not in router:
+            continue
+        res = classic.read(texts.get(name, ""))
+        try:
+            doc, _ = bgp_model_config.edits(
+                topo["routers"], copy.deepcopy(router), name, build=True
+            )
+        except bgp_model_config.NotBuilt as err:
+            out[name] = ("unbuilt", err, res.refusals)
+            continue
+        if res.refusals:
+            out[name] = ("differ", "the converter refuses %s" % (res.refusals[:2],))
+            continue
+        tool = model.document(res)
+        if snippet.flatten(tool) != snippet.flatten(doc):
+            out[name] = ("differ", (tool, doc))
+            continue
+        out[name] = ("equal", doc)
+    return out
+
+
+def compare_change(topo, router, start, change):
+    """A change at run time of one router: ("equal", state after),
+    ("unbuilt", NotBuilt, the converter's refusal) or ("differ", detail)."""
+    text = helper_text(topo, {router: start}, True)[router]
+    lines = ["configure terminal"]
+    lines += helper_text(topo, {router: change}, False)[router].splitlines()
+    state = snippet.State(text)
+    before, _ = bgp_model_config.edits(
+        topo["routers"], copy.deepcopy(start), router, build=True
+    )
+    try:
+        doc, removes = bgp_model_config.edits(
+            topo["routers"], copy.deepcopy(change), router
+        )
+    except bgp_model_config.NotBuilt as err:
+        try:
+            state.apply(lines)
+        except snippet.Refused as refused:
+            return ("unbuilt", err, refused.reason)
+        return ("unbuilt", err, None)
+    try:
+        state.apply(lines)
+    except snippet.Refused as refused:
+        return ("differ", "the converter refuses %r: %s" % (refused.args, lines))
+    mine = tenants_kept(applied(before, doc, removes))
+    tool = snippet.flatten(state.doc)
+    if mine != tool:
+        only_tool = {p: v for p, v in tool.items() if mine.get(p, "-") != v}
+        only_mine = {p: v for p, v in mine.items() if tool.get(p, "-") != v}
+        return ("differ", (only_tool, only_mine))
+    return ("equal", unflatten(mine))
+
+
+# ---------------------------------------------------------- the corpus
+
+# Router r1 of CORPUS_TOPO (AS 100) with its neighbors r2 (AS 100) and
+# r3 (AS 100) on the links named r1 of theirs.
+
+
+def _nbr(
+    peer=None, peer6=None, r3=None, extra4=None, extra6=None, link="r1", **bgp_keys
+):
+    """An input of r1: neighbor r2 in both families, on r2's link link,
+    with peer the settings of its IPv4 session, peer6 of its IPv6 one,
+    r3 those of a neighbor r3 in both families."""
+    v4 = {"neighbor": {"r2": {"dest_link": {link: dict(peer or {})}}}}
+    v6 = {"neighbor": {"r2": {"dest_link": {link: dict(peer6 or {})}}}}
+    if r3 is not None:
+        v4["neighbor"]["r3"] = {"dest_link": {"r1": dict(r3)}}
+        v6["neighbor"]["r3"] = {"dest_link": {"r1": dict(r3)}}
+    v4.update(extra4 or {})
+    v6.update(extra6 or {})
+    data = {
+        "local_as": "100",
+        "address_family": {"ipv4": {"unicast": v4}, "ipv6": {"unicast": v6}},
+    }
+    data.update(bgp_keys)
+    return {"bgp": data}
+
+
+def _v4(peer=None, extra=None, **bgp_keys):
+    """An input of r1 with IPv4 only."""
+    v4 = {"neighbor": {"r2": {"dest_link": {"r1": dict(peer or {})}}}}
+    v4.update(extra or {})
+    data = {"local_as": "100", "address_family": {"ipv4": {"unicast": v4}}}
+    data.update(bgp_keys)
+    return {"bgp": data}
+
+
+BASE = _nbr()
+
+# name -> input of r1 at the start
+STARTS = {
+    "plain": BASE,
+    "router-id": _nbr(router_id="1.1.1.1"),
+    "compare-med": _nbr(bgp_always_compare_med=True),
+    "compare-med-off": _nbr(bgp_always_compare_med=False),
+    "accept-as-sets": _nbr(bgp_accept_as_sets=True),
+    "reject-as-sets": _nbr(bgp_accept_as_sets=False),
+    "bestpath-ignore": _nbr(bestpath={"aspath": "ignore"}),
+    "bestpath-confed": _nbr(bestpath={"aspath": "confed"}),
+    "bestpath-relax": _nbr(bestpath={"aspath": "multipath-relax"}),
+    "gr": _nbr(
+        **{
+            "graceful-restart": {
+                "graceful-restart": True,
+                "preserve-fw-state": True,
+                "timer": {
+                    "restart-time": 30,
+                    "rib-stale-time": 40,
+                    "select-defer-time": 50,
+                    "stalepath-time": 60,
+                },
+            }
+        }
+    ),
+    "gr-mode": _nbr(
+        **{"graceful-restart": {"graceful-restart": True, "preserve-fw-state": True}}
+    ),
+    "gr-disable": _nbr(**{"graceful-restart": {"graceful-restart-disable": True}}),
+    "gr-eor": _nbr(**{"graceful-restart": {"disable-eor": True}}),
+    "peer-group": _nbr(
+        **{
+            "peer-group": {
+                "G": {
+                    "remote-as": "200",
+                    "update-source": "lo",
+                    "capability": "extended-nexthop",
+                }
+            }
+        }
+    ),
+    "group-member": _v4({"peer-group": "G"}, **{"peer-group": {"G": {"remote-as": 1}}}),
+    "connecttimer": _nbr(connecttimer=10),
+    "timers-default": _nbr({"keepalivetimer": 60, "holddowntimer": 180}),
+    "timers": _nbr(
+        {"keepalivetimer": 1, "holddowntimer": 3, "connecttimer": 120},
+        {"keepalivetimer": 7, "holddowntimer": 21},
+    ),
+    "networks": _nbr(
+        extra4={
+            "advertise_networks": [
+                {"network": "20.0.0.0/32", "no_of_network": 3},
+                {"network": ["30.0.0.0/24", "31.0.0.0/24"]},
+            ]
+        },
+        extra6={"advertise_networks": [{"network": "2001:db8::/64"}]},
+    ),
+    "import-vrf": {
+        "bgp": [
+            BASE["bgp"],
+            {
+                "local_as": "100",
+                "vrf": "RED",
+                "address_family": {
+                    "ipv4": {"unicast": {"import": {"vrf": "default"}}},
+                },
+            },
+        ]
+    },
+    "import-vrf-red": {
+        "bgp": [
+            _nbr(extra4={"import": {"vrf": "RED"}})["bgp"],
+            {"local_as": "100", "vrf": "RED"},
+        ]
+    },
+    "maximum-paths": _nbr(
+        extra4={"maximum_paths": {"ibgp": 8, "ebgp": 4}},
+        extra6={"maximum_paths": {"ebgp": 2}},
+    ),
+    "aggregate": _nbr(
+        extra4={
+            "aggregate_address": [
+                {"network": "40.0.0.0/8", "as_set": True},
+                {"network": "41.0.0.0/8"},
+            ]
+        }
+    ),
+    "aggregate-summary": _nbr(
+        extra4={"aggregate_address": [{"network": "40.0.0.0/8", "summary": True}]}
+    ),
+    "redistribute": _nbr(
+        extra4={
+            "redistribute": [
+                {"redist_type": "static", "attribute": {"metric": 123}},
+                {"redist_type": "connected", "attribute": "metric 7"},
+                {"redist_type": "ospf"},
+            ]
+        },
+        extra6={"redistribute": [{"redist_type": "ospf6"}, {"redist_type": "static"}]},
+    ),
+    "redistribute-map": _nbr(
+        extra4={
+            "redistribute": [{"redist_type": "static", "attribute": {"route-map": "M"}}]
+        }
+    ),
+    "distance": _nbr(extra4={"distance": {"ebgp": 21, "ibgp": 201, "local": 220}}),
+    "default-originate": _nbr(
+        extra4={"default_originate": {"r2": {}}},
+        extra6={"default_originate": {"r2": {"dest-link": "r1"}}},
+    ),
+    "default-originate-lo": _nbr(
+        {"source_link": "lo"},
+        {"source_link": "lo"},
+        link="lo",
+        extra4={"default_originate": {"r2": {"add_type": "lo"}}},
+    ),
+    "default-originate-map": _nbr(
+        extra4={"default_originate": {"r2": {"route_map": "M"}}}
+    ),
+    "local-as": _nbr({"local_asn": {"local_as": 110}}),
+    "local-as-no-prepend": _nbr(
+        {"local_asn": {"local_as": 110, "remote_as": 200, "no_prepend": True}}
+    ),
+    "local-as-replace": _nbr(
+        {
+            "local_asn": {
+                "local_as": 110,
+                "remote_as": 200,
+                "no_prepend": True,
+                "replace_as": True,
+            }
+        }
+    ),
+    "local-as-replace-alone": _nbr(
+        {"local_asn": {"local_as": 110, "replace_as": True}}
+    ),
+    "source-lo": _nbr({"source_link": "lo"}, {"source_link": "lo"}, link="lo"),
+    "source-interface": _nbr({"source_link": "r2"}),
+    "password": _nbr({"password": "secret"}),
+    "multihop": _nbr({"ebgp_multihop": 3}),
+    "capability": _nbr(None, {"capability": "extended-nexthop"}),
+    "peer-gr": _nbr(
+        {"graceful-restart": True},
+        {"graceful-restart-helper": True},
+        r3={"graceful-restart-disable": True},
+    ),
+    "connected-check": _nbr({"disable_connected_check": True}),
+    "activate": _nbr({"activate": "ipv6"}),
+    "deactivate": _nbr({"deactivate": "ipv4"}),
+    "next-hop-self": _nbr({"next_hop_self": True}, {"next_hop_self": True}),
+    "next-hop-self-off": _nbr({"next_hop_self": False}),
+    "send-community": _nbr({"send_community": True}),
+    "no-send-community": _nbr({"no_send_community": "large"}),
+    "allowas_in": _nbr({"allowas_in": 2}),
+    "allowas-in": _nbr(
+        {"allowas-in": {"number_occurences": 4}}, {"allowas-in": {"origin": True}}
+    ),
+    "allowas-in-map": _nbr({"allowas-in": {"route_map": "M"}}),
+    "shutdown": _nbr({"shutdown": True}),
+    "route-map-in": _nbr({"route_maps": [{"name": "M", "direction": "in"}]}),
+    "route-map-out": _nbr({"route_maps": [{"name": "M", "direction": "out"}]}),
+    "prefix-list": _nbr({"prefix_lists": [{"name": "P", "direction": "in"}]}),
+    "evpn": {
+        "bgp": dict(
+            BASE["bgp"],
+            address_family=dict(
+                BASE["bgp"]["address_family"],
+                l2vpn={"evpn": {"advertise-all-vni": True}},
+            ),
+        )
+    },
+    "vrf": {"bgp": dict(BASE["bgp"], vrf="RED")},
+    "default-and-vrf": {"bgp": [BASE["bgp"], dict(BASE["bgp"], vrf="RED")]},
+    "no-local-as": {"bgp": {"router_id": "1.1.1.1"}},
+    "ipv4-only": _v4({"next_hop_self": True}),
+    "two-neighbors": _nbr(r3={}),
+}
+
+# name -> (start of r1, its change at run time)
+CHANGES = {
+    "add-neighbor": (BASE, _nbr(r3={"next_hop_self": True})),
+    "delete-instance": (BASE, {"bgp": {"local_as": "100", "delete": True}}),
+    "delete-vrf": (
+        STARTS["default-and-vrf"],
+        {"bgp": {"local_as": "100", "vrf": "RED", "delete": True}},
+    ),
+    "router-id": (STARTS["router-id"], _nbr(router_id="2.2.2.2")),
+    "del-router-id": (STARTS["router-id"], _nbr(del_router_id=True)),
+    "compare-med-off": (STARTS["compare-med"], _nbr(bgp_always_compare_med=False)),
+    "accept-as-sets": (BASE, _nbr(bgp_accept_as_sets=True)),
+    "bestpath-relax-off": (
+        STARTS["bestpath-relax"],
+        _nbr(bestpath={"aspath": "multipath-relax", "delete": True}),
+    ),
+    "bestpath-ignore-off": (
+        STARTS["bestpath-ignore"],
+        _nbr(bestpath={"aspath": "ignore", "delete": True}),
+    ),
+    "gr-off": (
+        STARTS["gr-mode"],
+        _nbr(
+            **{
+                "graceful-restart": {
+                    "graceful-restart": False,
+                    "preserve-fw-state": False,
+                }
+            }
+        ),
+    ),
+    "gr-timer-off": (
+        STARTS["gr"],
+        _nbr(**{"graceful-restart": {"timer": {"restart-time": 30, "delete": True}}}),
+    ),
+    "gr-disable-off": (
+        STARTS["gr-disable"],
+        _nbr(**{"graceful-restart": {"graceful-restart-disable": False}}),
+    ),
+    "network-off": (
+        STARTS["networks"],
+        _nbr(
+            extra4={
+                "advertise_networks": [
+                    {"network": "20.0.0.0/32", "no_of_network": 2, "delete": True}
+                ]
+            }
+        ),
+    ),
+    "import-off": (
+        STARTS["import-vrf-red"],
+        _nbr(extra4={"import": {"vrf": "RED", "delete": True}}),
+    ),
+    "maximum-paths-off": (
+        STARTS["maximum-paths"],
+        _nbr(extra4={"maximum_paths": {"ibgp": 8, "delete": True}}),
+    ),
+    "aggregate-off": (
+        STARTS["aggregate"],
+        _nbr(extra4={"aggregate_address": [{"network": "41.0.0.0/8", "delete": True}]}),
+    ),
+    "redistribute-off": (
+        STARTS["redistribute"],
+        _nbr(extra4={"redistribute": [{"redist_type": "ospf", "delete": True}]}),
+    ),
+    "distance-off": (
+        STARTS["distance"],
+        _nbr(
+            extra4={"distance": {"ebgp": 21, "ibgp": 201, "local": 220, "delete": True}}
+        ),
+    ),
+    "neighbor-off": (
+        STARTS["two-neighbors"],
+        _v4({"delete": True}),
+    ),
+    "password-off": (STARTS["password"], _nbr({"no_password": "secret"})),
+    "peer-gr-off": (STARTS["peer-gr"], _nbr({"graceful-restart": False})),
+    "next-hop-self-off": (STARTS["next-hop-self"], _nbr({"next_hop_self": False})),
+    "allowas_in-off": (STARTS["allowas_in"], _nbr({"no_allowas_in": 2})),
+    "allowas-in-off": (
+        STARTS["allowas-in"],
+        _nbr({"allowas-in": {"number_occurences": 4, "delete": True}}),
+    ),
+    "shutdown-off": (STARTS["shutdown"], _nbr({"shutdown": False})),
+    "no-send-community": (BASE, _nbr({"no_send_community": "both"})),
+    "route-map-off": (
+        STARTS["route-map-in"],
+        _nbr({"route_maps": [{"name": "M", "direction": "in", "delete": True}]}),
+    ),
+    "default-originate-off": (
+        STARTS["default-originate"],
+        _nbr(extra4={"default_originate": {"r2": {"delete": True}}}),
+    ),
+    "deactivate": (BASE, _nbr({"deactivate": "ipv4"})),
+    "redistribute-map": (BASE, STARTS["redistribute-map"]),
+    "evpn": (BASE, STARTS["evpn"]),
+}
+
+# Inputs the module does not build: the key it names, and why. The
+# converter refuses the helper's lines for each of them too.
+EXPECTED_UNBUILT = {
+    "gr-eor": ("disable-eor", bgp_model_config.EOR_REASON),
+    "group-member": ("peer-group", bgp_model_config.GROUP_MEMBER_REASON),
+    "aggregate-summary": ("summary", bgp_model_config.SUMMARY_REASON),
+    "redistribute-map": ("attribute", bgp_model_config.REDIST_MAP_REASON),
+    "default-originate-map": ("route_map", bgp_model_config.BINDING_REASON),
+    "local-as-replace-alone": ("replace_as", bgp_model_config.REPLACE_AS_REASON),
+    "connected-check": (
+        "disable_connected_check",
+        bgp_model_config.CONNECTED_REASON,
+    ),
+    "allowas-in-map": ("allowas-in", bgp_model_config.BINDING_REASON),
+    "route-map-out": ("route_maps", bgp_model_config.BINDING_REASON),
+    "prefix-list": ("prefix_lists", bgp_model_config.BINDING_REASON),
+    "evpn": ("l2vpn", bgp_model_config.EVPN_REASON),
+}
+
+# JSON topologies with BGP the module does not build, per router.
+TOPOLOGY_UNBUILT = {
+    "evpn_type5_test_topo1/evpn_type5_topo1.json": {
+        "e1": "l2vpn",
+        "d1": "l2vpn",
+        "d2": "l2vpn",
+    },
+    "evpn_type5_test_topo1/evpn_type5_chaos_topo1.json": {
+        "e1": "l2vpn",
+        "d1": "l2vpn",
+        "d2": "l2vpn",
+    },
+}
+
+# JSON files with BGP that are no topology a test builds: no test names
+# the file, and build_topo_from_json() needs its lo_prefix.
+NOT_TOPOLOGIES = {"bgp_prefix_list_topo1/prefix_modify.json"}
+
+
+def bgp_topologies():
+    """The JSON topologies under tests/topotests whose routers have BGP."""
+    out = []
+    pattern = os.path.join(TOPOTESTS, "*", "**", "*.json")
+    for path in sorted(glob.glob(pattern, recursive=True)):
+        rel = os.path.relpath(path, TOPOTESTS)
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        routers = data.get("routers") if isinstance(data, dict) else None
+        if not isinstance(routers, dict) or rel.startswith("lib/"):
+            continue
+        if any(isinstance(r, dict) and "bgp" in r for r in routers.values()):
+            out.append(rel)
+    return out
+
+
+TOPOLOGIES = bgp_topologies()
+
+
+def _check_unbuilt(outcome, key, reason=None):
+    kind = outcome[0]
+    assert kind == "unbuilt", outcome
+    assert outcome[1].key == key, outcome[1]
+    if reason is not None:
+        assert outcome[1].reason == reason
+    assert outcome[2], "the converter takes what the module refuses"
+
+
+@pytest.mark.parametrize("rel", TOPOLOGIES)
+def test_topology(rel):
+    """Every router of every JSON topology with BGP: the module's start
+    equals the converter's reading of the helper's lines, or both refuse
+    and the router is listed."""
+    if rel in NOT_TOPOLOGIES:
+        pytest.skip("no topology of a test")
+    topo = topology(os.path.join(TOPOTESTS, rel))
+    unbuilt = TOPOLOGY_UNBUILT.get(rel, {})
+    docs = []
+    for name, outcome in compare_start(topo).items():
+        if name in unbuilt:
+            _check_unbuilt(outcome, unbuilt[name])
+            continue
+        assert outcome[0] == "equal", (name, outcome)
+        docs.append(("%s %s" % (rel, name), outcome[1]))
+    assert set(unbuilt) <= {n for n, r in topo["routers"].items() if "bgp" in r}
+    validate_all(docs)
+
+
+@pytest.mark.parametrize("name", sorted(STARTS))
+def test_start(name):
+    """A start of the corpus: equal to the converter's reading, or listed
+    as unbuilt."""
+    topo = topology(CORPUS_TOPO)
+    outcome = compare_start(topo, {"r1": copy.deepcopy(STARTS[name])}).get("r1")
+    if name == "no-local-as":
+        assert outcome == ("equal", {}), outcome
+        return
+    if name in EXPECTED_UNBUILT:
+        _check_unbuilt(outcome, *EXPECTED_UNBUILT[name])
+        return
+    assert outcome[0] == "equal", outcome
+    validate_all([(name, outcome[1])])
+
+
+@pytest.mark.parametrize("name", sorted(CHANGES))
+def test_change(name):
+    """A change at run time: the state after it equals the converter's
+    run-time state after the helper's lines, or the change is listed."""
+    topo = topology(CORPUS_TOPO)
+    start, change = CHANGES[name]
+    outcome = compare_change(topo, "r1", copy.deepcopy(start), copy.deepcopy(change))
+    if name in EXPECTED_UNBUILT:
+        key, reason = EXPECTED_UNBUILT[name]
+        assert outcome[0] == "unbuilt" and outcome[1].key == key, outcome
+        return
+    assert outcome[0] == "equal", outcome
+    validate_all([(name, outcome[1])])
+
+
+def test_corpus_covers_the_vocabulary():
+    """The corpus names every key the helper reads below an instance."""
+    keys = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                keys.add(key)
+                walk(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value)
+
+    walk(STARTS)
+    walk(CHANGES)
+    vocabulary = {
+        "local_as",
+        "vrf",
+        "delete",
+        "router_id",
+        "del_router_id",
+        "peer-group",
+        "update-source",
+        "remote-as",
+        "capability",
+        "bestpath",
+        "aspath",
+        "graceful-restart",
+        "graceful-restart-disable",
+        "preserve-fw-state",
+        "disable-eor",
+        "timer",
+        "restart-time",
+        "rib-stale-time",
+        "select-defer-time",
+        "stalepath-time",
+        "bgp_always_compare_med",
+        "bgp_accept_as_sets",
+        "connecttimer",
+        "address_family",
+        "unicast",
+        "advertise_networks",
+        "network",
+        "no_of_network",
+        "import",
+        "maximum_paths",
+        "ibgp",
+        "ebgp",
+        "aggregate_address",
+        "as_set",
+        "summary",
+        "redistribute",
+        "redist_type",
+        "attribute",
+        "distance",
+        "local",
+        "default_originate",
+        "dest-link",
+        "add_type",
+        "route_map",
+        "neighbor",
+        "dest_link",
+        "local_asn",
+        "no_prepend",
+        "replace_as",
+        "source_link",
+        "disable_connected_check",
+        "keepalivetimer",
+        "holddowntimer",
+        "password",
+        "no_password",
+        "ebgp_multihop",
+        "graceful-restart-helper",
+        "activate",
+        "deactivate",
+        "next_hop_self",
+        "send_community",
+        "no_send_community",
+        "prefix_lists",
+        "route_maps",
+        "name",
+        "direction",
+        "allowas_in",
+        "no_allowas_in",
+        "allowas-in",
+        "number_occurences",
+        "origin",
+        "shutdown",
+        "evpn",
+    }
+    assert vocabulary - keys == set()
