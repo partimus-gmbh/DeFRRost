@@ -1188,17 +1188,19 @@ int ospf_redistribute_check(struct ospf *ospf, struct external_info *ei,
 	    && !ospf_distribute_check_connected(ospf, ei))
 		return 0;
 
-	if (!DEFAULT_ROUTE_TYPE(type) && DISTRIBUTE_NAME(ospf, type))
-		/* distirbute-list exists, but access-list may not? */
-		if (DISTRIBUTE_LIST(ospf, type))
-			if (access_list_apply(DISTRIBUTE_LIST(ospf, type), p)
-			    == FILTER_DENY) {
-				if (IS_DEBUG_OSPF(zebra, ZEBRA_REDISTRIBUTE))
-					zlog_debug("Redistribute[%s]: (%s:%u:%u)%pFX filtered by distribute-list.",
-						   ospf_redist_string(type), OSPF_DEBUG_VRF(ospf),
-						   p);
-				return 0;
-			}
+	/*
+	 * A distribute-list whose access-list is absent denies every route,
+	 * as a route-map that is absent does (route_map_apply() of NULL): the
+	 * list may not have arrived yet, and ospf_filter_update() applies it
+	 * when it does.
+	 */
+	if (!DEFAULT_ROUTE_TYPE(type) && DISTRIBUTE_NAME(ospf, type) &&
+	    access_list_apply(DISTRIBUTE_LIST(ospf, type), p) == FILTER_DENY) {
+		if (IS_DEBUG_OSPF(zebra, ZEBRA_REDISTRIBUTE))
+			zlog_debug("Redistribute[%s]: (%s:%u:%u)%pFX filtered by distribute-list.",
+				   ospf_redist_string(type), OSPF_DEBUG_VRF(ospf), p);
+		return 0;
+	}
 
 	save_values = ei->route_map_set;
 	ospf_reset_route_map_set_values(&ei->route_map_set);
@@ -1604,9 +1606,8 @@ int ospf_distribute_list_out_set(struct ospf *ospf, int type, const char *name)
 	/* Set distribute-name. */
 	DISTRIBUTE_NAME(ospf, type) = strdup(name);
 
-	/* If access-list have been set, schedule update timer. */
-	if (DISTRIBUTE_LIST(ospf, type))
-		ospf_distribute_list_update(ospf, type, 0);
+	/* An absent list denies too: the routes of type change either way. */
+	ospf_distribute_list_update(ospf, type, 0);
 
 	return CMD_SUCCESS;
 }
@@ -1615,8 +1616,7 @@ int ospf_distribute_list_out_unset(struct ospf *ospf, int type,
 				   const char *name)
 {
 	/* Schedule update timer. */
-	if (DISTRIBUTE_LIST(ospf, type))
-		ospf_distribute_list_update(ospf, type, 0);
+	ospf_distribute_list_update(ospf, type, 0);
 
 	/* Unset distribute-list. */
 	DISTRIBUTE_LIST(ospf, type) = NULL;
@@ -1913,7 +1913,10 @@ static void ospf_prefix_list_update(struct prefix_list *plist)
 			}
 		}
 
-		/* Update interface neighbor-filter lists. */
+		/*
+		 * Update interface neighbor-filter lists. The list may be gone:
+		 * an absent list admits no neighbor.
+		 */
 		for (ALL_LIST_ELEMENTS_RO(ospf->oiflist, node, oi)) {
 			if (OSPF_IF_PARAM(oi, nbr_filter_name) &&
 			    strcmp(OSPF_IF_PARAM(oi, nbr_filter_name),
@@ -1921,8 +1924,7 @@ static void ospf_prefix_list_update(struct prefix_list *plist)
 				oi->nbr_filter = prefix_list_lookup(
 					AFI_IP,
 					OSPF_IF_PARAM(oi, nbr_filter_name));
-				if (oi->nbr_filter)
-					ospf_intf_neighbor_filter_apply(oi);
+				ospf_intf_neighbor_filter_apply(oi);
 			}
 		}
 

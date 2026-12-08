@@ -3550,9 +3550,10 @@ static enum ospf_read_return_enum ospf_read_helper(struct ospf *ospf)
 
 	/*
 	 * If a neighbor filter prefix-list is configured, apply it to the IP
-	 * source address and ignore the packet if it doesn't match.
+	 * source address and ignore the packet if it doesn't match. A filter
+	 * whose list is absent matches nothing (prefix_list_apply() of NULL).
 	 */
-	if (oi && oi->nbr_filter) {
+	if (oi && OSPF_IF_PARAM(oi, nbr_filter_name)) {
 		struct prefix ip_src_prefix = { AF_INET, IPV4_MAX_BITLEN, { 0 } };
 
 		ip_src_prefix.u.prefix4 = iph->ip_src;
