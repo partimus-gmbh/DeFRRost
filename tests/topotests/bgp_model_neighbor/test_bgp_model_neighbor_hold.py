@@ -15,8 +15,10 @@ at the other end (r2, classic) and in what r1's bgpd shows of the neighbor.
   send-hard-reset-on-administrative-reset does not decide it: it is about
   the Cease "administrative reset" of a clear (bgp_notify_send_hard_reset()).
 - A neighbor disabled before and after a commit that changes its remote-as
-  and passive mode gets no action and keeps what r1 shows as its last
-  reset.
+  and passive mode, then its update source, gets no action, and r1 shows the
+  causes as the setters write them without a hold (peer_set_last_reset()):
+  the last reset stays the shutdown, the cause while down is the last
+  change's.
 - A silent shutdown of the instance and the removal of a neighbor in one
   commit: r2 receives no NOTIFICATION.
 
@@ -60,6 +62,10 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # The NOTIFICATION r2 shows (bgp_notify_code_str() and _subcode_str(), bgp_debug.c)
 ADMIN_SHUTDOWN = "Cease/Administrative Shutdown"
+# The reset causes r1 shows (peer_down_str[], bgp_fsm.c)
+CAUSE_SHUTDOWN = "Admin. shutdown"
+CAUSE_PASSIVE = "Passive config change"
+CAUSE_SOURCE = "Update source change"
 NEIGHBOR = "/neighbor[address='%s']" % R2
 
 
@@ -111,10 +117,34 @@ def cease_seen(r2, count, text, hard):
     return check
 
 
-def diagnostic(r1):
-    "What r1 shows as the last reset of r2, also while down."
-    got = neighbor(r1, R2)
-    return got.get("lastResetDueTo"), got.get("downLastResetDueTo")
+def causes_are(r1, last, down):
+    """A check: r1 shows r2 with the last reset cause last and the cause
+    while down down."""
+
+    def check():
+        got = neighbor(r1, R2)
+        if "lastResetDueTo" not in got:
+            return "r1 shows no last reset of r2: %s" % got
+        seen = (got.get("lastResetDueTo"), got.get("downLastResetDueTo"))
+        if seen != (last, down):
+            return "r1's causes of r2 (last reset, while down): %s" % (seen,)
+        return None
+
+    return check
+
+
+def source_is(r1, name):
+    "A check: r1's bgpd runs r2 with update source name (None: none)."
+
+    def check():
+        got = neighbor(r1, R2)
+        if "bgpState" not in got:
+            return "r1 shows no neighbor r2: %s" % got
+        if got.get("updateSource") == name:
+            return None
+        return "r1 runs r2 with update source %s" % got.get("updateSource")
+
+    return check
 
 
 def remote_as_is(r1, number):
@@ -200,12 +230,14 @@ def test_one_cease_as_hard_reset_with_the_n_bit(tgen):
     )
 
 
-def test_a_neighbor_down_before_and_after_keeps_its_diagnostic(tgen):
-    "r2 is disabled since the last case; its remote AS and passive change."
+def test_a_neighbor_down_before_and_after_keeps_the_setters_causes(tgen):
+    """r2 is disabled since the last case; its remote AS and passive change
+    in one commit (the remote AS is applied first), then its update source.
+    """
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    before = diagnostic(r1)
+    wait_for(not_established(r1, R2), "r1's session to r2 is up")
     count = notifications(r2, R1)
     commit(
         r1,
@@ -220,7 +252,21 @@ def test_a_neighbor_down_before_and_after_keeps_its_diagnostic(tgen):
         },
     )
     wait_for(remote_as_is(r1, 65012), "r1 did not apply the new remote AS")
-    assert diagnostic(r1) == before, neighbor(r1, R2)
+    wait_for(
+        causes_are(r1, CAUSE_SHUTDOWN, CAUSE_PASSIVE),
+        "r1 lost the cause of the passive change",
+    )
+    commit(
+        r1,
+        {"neighbor": [{"address": R2, "transport": {"source-interface": "r1-eth0"}}]},
+    )
+    wait_for(source_is(r1, "r1-eth0"), "r1 did not apply the update source")
+    wait_for(
+        causes_are(r1, CAUSE_SHUTDOWN, CAUSE_SOURCE),
+        "r1 lost the cause of the update source change",
+    )
+    remove(r1, NEIGHBOR + "/transport/source-interface")
+    wait_for(source_is(r1, None), "r1 kept the update source")
     assert notifications(r2, R1) == count, neighbor(r2, R1)
 
 
