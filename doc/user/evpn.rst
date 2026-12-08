@@ -51,6 +51,12 @@ If an L2VNI does not have an SVI or its SVI is not enslaved to a VRF, the L2VNI
 will be associated with the "default" VRF. If an L2VNI has an SVI whose master
 device is a VRF, then that L2VNI will be associated with its master VRF.
 
+In frr-services a bridge domain is declared under an l3vpn, and the default
+VRF is the l3vpn named ``default``. A bridge domain is linked to the L3VNI of
+its own l3vpn only, through an SVI in that l3vpn's VRF. A bridge domain without
+an SVI is reported in the default VRF and is linked to no L3VNI, see
+:ref:`evpn-default-vrf`.
+
 .. _evpn-route-targets:
 
 EVPN Route Targets
@@ -373,6 +379,9 @@ In this example we will set up the following:
 * A MAC-VRF using VLAN 40, associated with L2VNI 440 and IP-VRF default
 * A MAC-VRF using VLAN 50, associated with L2VNI 550 and operating L2-Only
 
+In frr-services the MAC-VRF of VLAN 40 is a bridge domain of the l3vpn named
+``default``, see :ref:`evpn-default-vrf`.
+
 .. _evpn-sample-configuration:
 
 Sample Configuration
@@ -467,6 +476,9 @@ Multihomed deployments.
 In order to enable EVPN for a BGP instance, we must use the command
 ``advertise-all-vni``. In this example we will be using the default VRF to
 carry the l2vpn evpn address-family, so we will enable EVPN for the default VRF.
+In model mode the instance that carries EVPN is the BGP of the l3vpn named
+``default``, and a neighbor names the service domain whose EVPN routes it
+exchanges with its ``domain`` session setting, see :ref:`bgp-model-mode`.
 
 In this example, we plan to exchange EVPN routes with 192.168.122.12, so we
 will activate the l2vpn evpn address-family for this peer in order to allow
@@ -542,13 +554,60 @@ prefixes will then be exported into EVPN as Type-5 routes as a result of the
     exit-address-family
    exit
 
+.. _evpn-default-vrf:
+
+EVPN in the default VRF
+-----------------------
+
+In frr-services the default VRF is the l3vpn named ``default``. It holds
+bridge domains and an IP-VRF like any tenant: a bridge domain under it is
+bound to the SVI of its bridge in the default VRF, and an ``l3vni`` in its
+entry of a domain gives the default VRF an L3VNI, with symmetric IRB for its
+bridge domains and IP prefix routes from the BGP of ``l3vpn default``. That
+instance is the EVPN instance as well. The automatic RD of the default VRF's
+IP-VRF is ``<router-id>:<l3vni>`` (or ``rd auto-index``), taken from the same
+index space as every other automatic RD.
+
+A bridge domain is linked to the L3VNI of its own l3vpn only, and only through
+its SVI. A bridge domain without an SVI is L2 only: zebra reports its VNI in the
+default VRF whichever l3vpn declares it, and it is linked to no L3VNI, also not
+to the default VRF's.
+
+Two things are left to the operator when the default VRF has an IP-VRF. FRR
+has no guard for either, and in model mode neither of the two policy places
+that classic offers for them can be configured yet: an EVPN neighbor has no
+inbound route-map, and a commit with the ``export-route-map`` of a family in
+``ip-prefix-routes`` is refused.
+
+* IP prefix routes imported into the default VRF are installed in the same
+  table that carries the underlay. An imported route that covers the address
+  of a remote VTEP, or a more specific one, can take the traffic to that VTEP
+  into the overlay. Keep the VTEP addresses out of the prefixes the other
+  nodes advertise.
+* Where advertising is enabled for a family, the best path of every prefix in
+  the default instance's table of that family goes out as an IP prefix route,
+  the underlay prefixes the instance holds among them. Not exported are the
+  routes the default VRF imported from EVPN and the routes an aggregate
+  suppresses. What goes out is therefore what the table holds: the routes of
+  the instance's ``network`` statements and of its redistribution, each with
+  its route-map, and the routes its neighbors of that family send. Keep the
+  underlay prefixes out of these, or leave the family's IP prefix routes
+  disabled.
+
+The BGP of ``l3vpn default`` and its IP-VRF end together: one commit that
+removes both is taken, and bgpd withdraws the IP-VRF before the default
+instance ends. A commit that removes only the ``bgp`` while the ``l3vni`` of
+``l3vpn default`` stays is refused: the L3VNI keeps the instance, which then
+has no ``autonomous-system``.
+
 .. _evpn-irb-sets:
 
 IRB addresses and anycast gateways
 ----------------------------------
 
 The IRB of a bridge domain (``/frr-services:services/l3vpn/vpls/irb``)
-routes the bridge domain in the tenant VRF. It carries two kinds of
+routes the bridge domain in the VRF of its l3vpn, the default VRF for the
+l3vpn named ``default``. It carries two kinds of
 address sets:
 
 - ``unique``: this node's own MAC and addresses on the bridge domain. Use
@@ -1530,7 +1589,7 @@ with :file:`/etc/frr/services.json`:
 .. code-block:: json
 
    {"frr-services:services":{
-     "domain":[{"name":"dc","transport":["vxlan"]}],
+     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
      "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
        "domain":[{"name":"dc","evpn":{"vni":100}}],
        "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},

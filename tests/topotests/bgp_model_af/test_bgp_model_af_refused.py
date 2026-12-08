@@ -44,6 +44,7 @@ from af_lib import (
     NOT_BUILT,
     NOT_OF_FAMILY,
     R1,
+    TOP,
     backend,
     classic_peer,
     commit,
@@ -57,7 +58,7 @@ from af_lib import (
     state_text,
     wait_for,
 )
-from lib.mgmt_edit import config_loads_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, edit_refused, edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -100,8 +101,8 @@ ENTRIES = []
 VIEW_ENTRIES = [
     (
         "ipv6-unicast",
-        {"vpn-leaking": {"import-from-instance": [{"instance": "base"}]}},
-        "vpn-leaking/import-from-instance[instance='base']",
+        {"vpn-leaking": {"import-from-instance": [{"instance": "default"}]}},
+        "vpn-leaking/import-from-instance[instance='default']",
     ),
     (
         "ipv4-unicast",
@@ -181,21 +182,28 @@ def refusal(prefix, family, node, text):
     return "%s: %s" % (path, text)
 
 
-BASE = "/frr-bgp:bgp/"
+BASE = BGP + "/"
 IN_VIEW = "view v1: /frr-bgp:bgp/view[name='v1']/"
 
 
 def cases():
-    "The data of a merge below /frr-bgp:bgp, the text it is refused with, an id."
+    """The node of a merge (BGP for the base instance, TOP for a view), its
+    data, the text it is refused with, an id."""
     out = []
     for family, data, node in ENTRIES:
         name = node.split("[")[0].replace("/", "-")
         out.append(
-            (af(family, data), refusal(BASE, family, node, NOT_BUILT), "base-" + name)
+            (
+                BGP,
+                af(family, data),
+                refusal(BASE, family, node, NOT_BUILT),
+                "base-" + name,
+            )
         )
         # a view leaks nothing
         out.append(
             (
+                TOP,
                 view(af(family, data)),
                 refusal(IN_VIEW, family, node, NOT_OF_FAMILY),
                 "view-" + name,
@@ -205,6 +213,7 @@ def cases():
         name = node.split("[")[0].replace("/", "-")
         out.append(
             (
+                TOP,
                 view(af(family, data)),
                 refusal(IN_VIEW, family, node, NOT_OF_FAMILY),
                 "view-" + name,
@@ -213,11 +222,17 @@ def cases():
     for family, data, node in BASE_ENTRIES:
         name = node.split("[")[0].replace("/", "-")
         out.append(
-            (af(family, data), refusal(BASE, family, node, NOT_BUILT), "base-" + name)
+            (
+                BGP,
+                af(family, data),
+                refusal(BASE, family, node, NOT_BUILT),
+                "base-" + name,
+            )
         )
     for family, data, node in SCALARS:
         out.append(
             (
+                BGP,
                 af(family, data),
                 refusal(BASE, family, node, NOT_BUILT),
                 "leaf-%s-%s" % (family, node.strip("[").replace("/", "-")),
@@ -226,6 +241,7 @@ def cases():
     for family, data, node in NOT_OF_FAMILIES:
         out.append(
             (
+                BGP,
                 af(family, data),
                 refusal(BASE, family, node, NOT_OF_FAMILY),
                 "not-of-%s-%s" % (family, node.split("[")[0].replace("/", "-")),
@@ -235,8 +251,8 @@ def cases():
 
 
 CASES = cases()
-IDS = [case[2] for case in CASES]
-REFUSED = [case[:2] for case in CASES]
+IDS = [case[3] for case in CASES]
+REFUSED = [case[:3] for case in CASES]
 
 
 def empty_families(rid):
@@ -275,8 +291,8 @@ def test_the_session_comes_up(tgen):
     BEFORE.update(session(r2, R1))
 
 
-@pytest.mark.parametrize("data,message", REFUSED, ids=IDS)
-def test_refused_with_bgpd(tgen, data, message):
+@pytest.mark.parametrize("path,data,message", REFUSED, ids=IDS)
+def test_refused_with_bgpd(tgen, path, data, message):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -284,10 +300,10 @@ def test_refused_with_bgpd(tgen, data, message):
     edit_refused(
         r1,
         "merge",
-        BGP,
+        path,
         {MODULE: data},
         message,
-        BGP,
+        path,
         unchanged=state_unchanged(r1, state_text(r1)),
     )
 
@@ -324,13 +340,13 @@ def test_bgpd_stops(tgen):
     wait_for(backend(r1, present=False), "bgpd did not stop")
 
 
-@pytest.mark.parametrize("data,message", REFUSED, ids=IDS)
-def test_refused_while_bgpd_is_away(tgen, data, message):
+@pytest.mark.parametrize("path,data,message", REFUSED, ids=IDS)
+def test_refused_while_bgpd_is_away(tgen, path, data, message):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" not in r1.vtysh_cmd("show mgmt backend-adapter all")
-    edit_refused(r1, "merge", BGP, {MODULE: data}, message, BGP)
+    edit_refused(r1, "merge", path, {MODULE: data}, message, path)
 
 
 def test_empty_families_are_taken_while_bgpd_is_away(tgen):
@@ -338,9 +354,14 @@ def test_empty_families_are_taken_while_bgpd_is_away(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    data = empty_families("10.0.0.2")
-    data.update(view({"address-family": {family: {} for family in FAMILIES}}))
-    commit(r1, data)
+    families = {"address-family": {family: {} for family in FAMILIES}}
+    edits_ok(
+        r1,
+        [
+            ("merge", BGP, {MODULE: empty_families("10.0.0.2")}),
+            ("merge", TOP, {MODULE: view(families)}),
+        ],
+    )
 
 
 def test_bgpd_takes_the_configuration_at_its_start(tgen):

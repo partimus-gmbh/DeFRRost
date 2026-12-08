@@ -89,7 +89,7 @@ static void member(char *buf, size_t size, const char *key, const char *value)
 #define X_T1	  X_SVC "/l3vpn[name='t1']"
 #define X_IPVRF	  X_T1 "/domain[name='dc']"
 #define X_BD	  X_T1 "/vpls[name='bd100']/domain[name='dc']"
-#define DOMAIN_DC "\"name\":\"dc\",\"transport\":[\"vxlan\"]"
+#define DOMAIN_DC "\"name\":\"dc\",\"transport\":{\"vxlan\":{}}"
 
 /* A JSON string of value, NULL for NULL. */
 static const char *quoted(char *buf, size_t size, const char *value)

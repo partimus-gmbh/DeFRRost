@@ -67,7 +67,7 @@ ADDPATH = "neighbor %s addpath" % R2
 MED = "bgp deterministic-med"
 UNCONFIG = "received from neighbor %s 6/3" % R1
 REFUSED = (
-    "neighbor 192.0.2.2: address-family/ipv4-unicast/addpath/send "
+    "l3vpn default: neighbor 192.0.2.2: address-family/ipv4-unicast/addpath/send "
     "best-per-neighbor-as needs best-path/med/deterministic written true in the "
     "instance: bgpd sends the best path per AS only with deterministic MED"
 )

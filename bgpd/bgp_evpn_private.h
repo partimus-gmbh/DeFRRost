@@ -670,30 +670,6 @@ static inline void bgpevpn_unlink_from_l3vni(struct bgpevpn *vpn)
 	vpn->bgp_vrf = NULL;
 }
 
-static inline void bgpevpn_link_to_l3vni(struct bgpevpn *vpn)
-{
-	struct bgp *bgp_vrf = NULL;
-
-	/* bail if vpn is already associated to vrf */
-	if (vpn->bgp_vrf)
-		return;
-
-	/* bail if VRF still doesn't exist */
-	bgp_vrf = bgp_lookup_by_vrf_id(vpn->tenant_vrf_id);
-	if (!bgp_vrf)
-		return;
-
-	/* or if there is no l3vni */
-	if (!bgp_vrf->l3vni)
-		return;
-
-	/* associate the vpn to the bgp_vrf instance */
-	vpn->bgp_vrf = bgp_lock(bgp_vrf);
-	listnode_add_sort(bgp_vrf->l2vnis, vpn);
-
-	bgp_evpn_es_evi_vrf_ref(vpn);
-}
-
 static inline int is_vni_configured(struct bgpevpn *vpn)
 {
 	return (CHECK_FLAG(vpn->flags, VNI_FLAG_CFGD));

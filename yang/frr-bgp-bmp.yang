@@ -58,6 +58,12 @@ module frr-bgp-bmp {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-08 {
+    description
+      "BMP is configured in the instance of an l3vpn only, the default
+       VRF's in the l3vpn named 'default', and monitor-instance names the
+       default instance 'default'.";
+  }
   revision 2026-12-04 {
     description
       "Initial revision, reshaped from proteus-bgp-bmp.";
@@ -215,12 +221,6 @@ module frr-bgp-bmp {
         }
         leaf-list monitor-instance {
           type union {
-            type enumeration {
-              enum base {
-                description
-                  "The base instance.";
-              }
-            }
             type leafref {
               path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
             }
@@ -230,8 +230,8 @@ module frr-bgp-bmp {
           }
           description
             "Other instances whose peers and routes the stations also get:
-             the base instance, an l3vpn or a view (a view is named
-             neither 'base' nor as an l3vpn, so no name is ambiguous).
+             an l3vpn ('default' for the default VRF) or a view (a view
+             is not named as an l3vpn, so no name is ambiguous).
              The instance that holds this group cannot be listed.";
         }
         list listener {
@@ -293,15 +293,9 @@ module frr-bgp-bmp {
     }
   }
 
-  augment "/frr-bgp:bgp" {
-    description
-      "BMP of the base instance.";
-    uses bmp;
-  }
-
   augment "/frr-svc:services/frr-svc:l3vpn/frr-bgp:bgp" {
     description
-      "BMP of a tenant instance.";
+      "BMP of the instance of an l3vpn.";
     uses bmp;
   }
 }

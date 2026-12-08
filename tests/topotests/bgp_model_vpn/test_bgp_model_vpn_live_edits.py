@@ -38,7 +38,15 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen
-from tenant_lib import BGP, SERVICES, backend, established, wait_for, write_file
+from tenant_lib import (
+    BGP,
+    SERVICES,
+    backend,
+    established,
+    keeping_default,
+    wait_for,
+    write_file,
+)
 from tenant_neighbor_lib import has_route
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -120,7 +128,7 @@ def commit_leak(r1, **leaks):
     "The vpn-leaking of the tenants named in one commit, the services replaced whole."
     for name, vpn in leaks.items():
         LEAK[name] = dict(vpn)
-    edit_ok(r1, "replace", SERVICES, services())
+    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
 
 
 def base_merge(r1, data):

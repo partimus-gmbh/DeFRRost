@@ -11,6 +11,7 @@ state is read from `show bgp state-text` (one block per instance, from its
 the kernel's from `ip -j link`, zebra's from mgmtd's operational data.
 """
 
+import copy
 import json
 import os
 import sys
@@ -21,10 +22,13 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok
+from lib.mgmt_edit import config_loads_ok, datastore
 
-BGP = "/frr-bgp:bgp"
 SERVICES = "/frr-services:services"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 # the key of the base instance in blocks()
 BASE = ""
 # bgpd's vrfId of an instance that is linked to no VRF
@@ -39,6 +43,19 @@ def l3vpn(name, vrf=None, bgp=None):
     if bgp is not None:
         entry["frr-bgp:bgp"] = bgp
     return {"frr-services:services": {"l3vpn": [entry]}}
+
+
+def keeping_default(router, tree):
+    """tree, the data of a replace of SERVICES, with router's running entry
+    of l3vpn default (its BGP, the instance of the default VRF) put in
+    front: the replace sets the other l3vpns and leaves that one as it is.
+    tree's own entry of l3vpn default, where it has one, is refused."""
+    out = copy.deepcopy(tree)
+    entries = out.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
+    assert all(entry["name"] != "default" for entry in entries), tree
+    running = datastore(router, "running", SERVICES).get("frr-services:services", {})
+    entries[:0] = [e for e in running.get("l3vpn", []) if e["name"] == "default"]
+    return out
 
 
 def tenant_path(name):

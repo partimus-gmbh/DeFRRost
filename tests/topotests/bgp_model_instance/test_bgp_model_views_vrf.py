@@ -27,9 +27,12 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
-VIEW = BGP + "/view[name='%s']"
+VIEW = TOP + "/view[name='%s']"
 ZEBRA_ID = "192.0.2.1"
 
 
@@ -130,7 +133,7 @@ def test_the_view_first(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", BGP, {MODULE: {"autonomous-system": 65001}})
-    edit_ok(r1, "merge", BGP, view_as("blue", 65030))
+    edit_ok(r1, "merge", TOP, view_as("blue", 65030))
     assert wait_view(r1) is None
     assert_view_stays(r1)
 
@@ -166,7 +169,7 @@ def test_the_view_ends_and_is_made_again(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     edit_ok(r1, "delete", VIEW % "blue")
-    edit_ok(r1, "merge", BGP, view_as("blue", 65030))
+    edit_ok(r1, "merge", TOP, view_as("blue", 65030))
     assert wait_view(r1) is None
     assert_view_stays(r1)
     for step in range(1, len(STEPS) + 1):

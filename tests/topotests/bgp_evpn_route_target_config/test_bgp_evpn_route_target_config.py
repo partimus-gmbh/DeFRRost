@@ -30,15 +30,15 @@ Test the EVPN route-target configuration features:
 Two routers (r1, AS 65001 and r2, AS 65002) peer via eBGP over a
 back-to-back link. Both carry L3VNI 101 (vrf-101) and L2VNI 201;
 r1 additionally carries L2VNI 202 with an IRB address (frr-services,
-SVI in vrf-202 without L3VNI) so that it originates a type-2 route with
-the auto route target 65001:202.
+SVI in the default VRF) so that it originates a type-2 route with the
+auto route target 65001:202.
 
 Because the routers are in different ASes, all cross-router imports
 rely on the local-admin-only (wildcard) matching of the auto route
 targets.
 
 r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
-frr.conf, L2VNI 201 is the bridge domain bd201 of the tenant vrf-201. Every
+frr.conf, L2VNI 201 is the bridge domain bd201 of l3vpn default. Every
 route target change of a test is a commit of the route-target container of
 the instance (lib/evpn_route_targets.py), commented with the classic
 commands it stands for, and what bgpd runs with is its state as the text
@@ -97,7 +97,7 @@ def rts(rname, instance):
             RTS[(rname, instance)] = RouteTargets(router, "vrf-101")
         else:
             RTS[(rname, instance)] = RouteTargets(
-                router, "vrf-201", "bd201", {"vni": 201}
+                router, "default", "bd201", {"vni": 201}
             )
     return RTS[(rname, instance)]
 
@@ -136,10 +136,7 @@ def setup_module(mod):
         return pytest.skip("Kernel too old for EVPN test")
 
     # L3VNI 101 (vrf-101 with SVI bridge-101) and L2VNI 201 on both
-    # routers. A model bgpd publishes a bridge domain only while its SVI
-    # is in the tenant's VRF, and a VLAN-unaware bridge that is up is its
-    # own SVI: bridge-201 is in vrf-201, the VRF of the tenant of bd201,
-    # which has no L3VNI.
+    # routers.
     cmds_vxlan = [
         "ip link add vrf-101 type vrf table 101",
         ("up", "vrf-101"),
@@ -150,9 +147,6 @@ def setup_module(mod):
         "ip link set dev vxlan-101 master bridge-101",
         "ip link set vxlan-101 up type bridge_slave learning off flood off mcast_flood off",
         "ip link add name bridge-201 up address 52:54:00:0{0}:00:c9 type bridge stp_state 0",
-        "ip link add vrf-201 type vrf table 201",
-        "ip link set vrf-201 up",
-        "ip link set bridge-201 master vrf-201",
         "ip link add name vxlan-201 type vxlan id 201 dstport 4789 dev r{0}-eth0 local 192.168.0.{0}",
         "ip link set dev vxlan-201 master bridge-201",
         "ip link set vxlan-201 up type bridge_slave learning off flood off mcast_flood off",
@@ -163,12 +157,9 @@ def setup_module(mod):
     # bridge domain bd202 (r1's frr.conf), so that r1 originates an IRB
     # MAC-IP (type-2) route.
     cmds_vxlan_r1 = [
-        "ip link add vrf-202 type vrf table 202",
-        "ip link set vrf-202 up",
         "ip link add name bridge-202 up address {} type bridge stp_state 0".format(
             GW_MAC
         ),
-        "ip link set bridge-202 master vrf-202",
         "ip link add name vxlan-202 type vxlan id 202 dstport 4789 dev r1-eth0 local 192.168.0.1",
         "ip link set dev vxlan-202 master bridge-202",
         "ip link set vxlan-202 up type bridge_slave learning off flood off mcast_flood off",

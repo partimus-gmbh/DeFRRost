@@ -42,11 +42,10 @@ from neighbor_lib import (
     classic,
     commit,
     loads_ok,
-    remove,
     session,
     wait_for,
 )
-from view_lib import BASE_AS, VIEW_AS, talks_to, view, view_path
+from view_lib import BASE_AS, VIEW_AS, talks_to, remove_view, view
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -97,6 +96,6 @@ def test_the_end_of_the_view_gives_the_address_back(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = session(r2, R1_V4)
-    remove(r1, view_path())
+    remove_view(r1)
     wait_for(back_up(r2, R1_V4, before), "r2's session is not back", count=90)
     wait_for(talks_to(r2, R1_V4, BASE_AS), "r2 does not talk to the base again")

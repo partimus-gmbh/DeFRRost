@@ -31,10 +31,10 @@ target 65001:100), 10.2.4.0/24 (65001:200) and 10.2.9.0/24 (65001:999).
 - The rule (labels below 16): export-label 15 and 1 refused, with bgpd
   running and stopped (the text is libyang's, not asserted: the commit is
   refused and the configuration unchanged).
-- A tenant that leaks needs the base instance's AS: both tenants with an
-  AS of their own (so no tenant takes the base's AS), BLUE with its
-  leaking; removing the base's AS is refused, with bgpd running and
-  stopped.
+- A tenant that leaks needs the BGP of l3vpn default with its AS: both
+  tenants with an AS of their own (so no tenant takes the base's AS), BLUE
+  with its leaking; removing the base's BGP is refused, and so is removing
+  its AS alone (l3vpn default needs one), with bgpd running and stopped.
 """
 
 import json
@@ -51,7 +51,7 @@ sys.path.append(CWD)
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
-from tenant_lib import BGP, SERVICES, backend, established, wait_for
+from tenant_lib import BGP, SERVICES, backend, established, keeping_default, wait_for
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -66,10 +66,14 @@ RED_RD = "65001:1"
 BLUE_RD = "65001:2"
 EXPORT_NH = "10.0.12.99"
 
-# the text of bgpd/bgp_model.h
+# the texts of bgpd/bgp_model.h
 NO_BASE = (
-    "VPN leaking goes through the VPN table of the base instance: "
-    "write its autonomous-system"
+    "VPN leaking goes through the VPN table of l3vpn default: "
+    "write its BGP with its autonomous-system"
+)
+NO_BASE_AS = (
+    "l3vpn default: the BGP of l3vpn default needs an AS: "
+    "write autonomous-system in it"
 )
 
 TENANTS = [
@@ -141,7 +145,7 @@ def services(leak=None):
 def commit_leak(r1, **leaks):
     for name, vpn in leaks.items():
         LEAK[name] = dict(vpn)
-    edit_ok(r1, "replace", SERVICES, services())
+    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
 
 
 def base_replace(r1, vpn=None):
@@ -403,25 +407,35 @@ def asserting(check, what):
 
 
 def label_refused(r1, label, unchanged=None):
-    """RED's export with label refused: the text is libyang's range error,
-    not asserted (no text of ours); edit_refused() asserts that the
-    running and candidate configurations stay."""
+    """RED's export with label refused by its type: libyang finds no member
+    of the union (a number of 16 or more, or auto) that takes it.
+    edit_refused() asserts that the running and candidate configurations
+    stay."""
     leak = {name: dict(vpn) for name, vpn in LEAK.items()}
     leak["RED"] = export(label=label)
-    edit_refused(r1, "replace", SERVICES, services(leak), "", SERVICES, unchanged)
+    edit_refused(
+        r1,
+        "replace",
+        SERVICES,
+        keeping_default(r1, services(leak)),
+        'Invalid union value "%d"' % label,
+        SERVICES,
+        unchanged,
+    )
 
 
 def base_as_refused(r1, unchanged=None):
-    "Removing the base's AS while BLUE leaks."
+    "Removing the base's BGP while BLUE leaks, and removing its AS alone."
+    edit_refused(r1, "delete", BGP, None, NO_BASE, BGP, unchanged)
     edit_refused(
-        r1, "delete", BGP + "/autonomous-system", None, NO_BASE, BGP, unchanged
+        r1, "delete", BGP + "/autonomous-system", None, NO_BASE_AS, BGP, unchanged
     )
 
 
 def test_refused_with_bgpd(tgen):
     """The rule: export-label 15 and 1 refused. The tenants with an AS of
-    their own, BLUE leaking: the base's AS cannot go, since a tenant that
-    leaks needs it. RED stays at r2 with its label."""
+    their own, BLUE leaking: the base's BGP cannot go, since a tenant that
+    leaks needs it, nor its AS alone. RED stays at r2 with its label."""
     r1, r2, _, _ = routers(tgen)
     red_stays = asserting(at_r2(r2, RED_RD, NET3, labels=[101]), "RED changed")
     for label in (15, 1):

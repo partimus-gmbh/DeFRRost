@@ -50,7 +50,7 @@ LEARNED = "172.16.2.0/24"
 SHARED = "172.16.1.0/24"
 V6 = "2001:db8:f::/64"
 
-BGP = "/frr-bgp:bgp"
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 
 # What a case changes of r1, the same in both modes: the step functions

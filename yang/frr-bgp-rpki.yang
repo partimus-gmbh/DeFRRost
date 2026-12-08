@@ -55,6 +55,11 @@ module frr-bgp-rpki {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-08 {
+    description
+      "RPKI is configured in the instance of an l3vpn only, the default
+       VRF's in the l3vpn named 'default'.";
+  }
   revision 2026-12-04 {
     description
       "Initial revision, reshaped from proteus-bgp-rpki.";
@@ -176,15 +181,9 @@ module frr-bgp-rpki {
     }
   }
 
-  augment "/frr-bgp:bgp" {
-    description
-      "RPKI of the default VRF.";
-    uses rpki;
-  }
-
   augment "/frr-svc:services/frr-svc:l3vpn/frr-bgp:bgp" {
     description
-      "RPKI of a tenant's VRF.";
+      "RPKI of the VRF of an l3vpn.";
     uses rpki;
   }
 }

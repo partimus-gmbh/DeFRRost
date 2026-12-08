@@ -4,7 +4,7 @@
 #
 """
 What the modules of the neighbor of views tests share, on top of
-neighbor_lib: r1 (bgpd --model) runs the base instance (AS 65001) and the
+neighbor_lib: r1 (bgpd --model) runs l3vpn default's BGP (AS 65001) and the
 view v1 (AS 65010), r2 and r3 (classic) peer with r1 by remote-as
 external. Which of r1's instances talks to r2 or r3 is read at r2 or r3:
 the AS they see (remoteAs). Routes of a view are not installed in zebra:
@@ -14,7 +14,8 @@ they are read in r1's view table and at the other router.
 import json
 import time
 
-from neighbor_lib import INSTANCE, R1, classic, neighbor
+from lib.mgmt_edit import edit_ok
+from neighbor_lib import INSTANCE, R1, TOP, classic, neighbor
 
 VIEW = "v1"
 VIEW_AS = 65010
@@ -47,8 +48,14 @@ def view(name=VIEW, asn=VIEW_AS, **leaves):
 
 
 def view_path(name=VIEW):
-    "The path of the view name below /frr-bgp:bgp."
+    "The path of the view name below TOP (/frr-bgp:bgp)."
     return "/view[name='%s']" % name
+
+
+def remove_view(r1, path="", name=VIEW):
+    """Remove the node at path below the view name of r1 (the view itself
+    for no path, also an absent node) and commit."""
+    edit_ok(r1, "remove", TOP + view_path(name) + path)
 
 
 def classic_external(router, local_as, network, extra=""):
@@ -109,7 +116,7 @@ def talks_to(router, address, asn):
 
 
 def routes(router, name=None):
-    "The IPv4 unicast prefixes of router's table, of the view name or of the base instance."
+    "The IPv4 unicast prefixes of router's table, of the view name or of l3vpn default."
     command = "show bgp ipv4 unicast json"
     if name:
         command = "show bgp view %s ipv4 unicast json" % name
@@ -117,7 +124,7 @@ def routes(router, name=None):
 
 
 def has_route(router, prefix, present=True, name=None):
-    "A check: router's table (of the view name, else the base instance) has prefix or not."
+    "A check: router's table (of the view name, else of l3vpn default) has prefix or not."
 
     def check():
         got = routes(router, name)

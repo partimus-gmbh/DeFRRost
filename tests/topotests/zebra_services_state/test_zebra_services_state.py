@@ -137,7 +137,7 @@ def _start(r1, *l3vpns):
     """Replace the frr-services configuration with the one domain dc and
     l3vpns, so that a case starts from its own configuration and not from
     what the cases before it left."""
-    services = {"domain": [{"name": "dc", "transport": ["vxlan"]}]}
+    services = {"domain": [{"name": "dc", "transport": {"vxlan": {}}}]}
     if l3vpns:
         services["l3vpn"] = list(l3vpns)
     _edit_ok(r1, "replace", ROOT, {MODULE: services})
@@ -217,7 +217,7 @@ def test_second_domain_refused(tgen):
     _refused(
         r1,
         {
-            "domain": [{"name": "dc2", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc2", "transport": {"vxlan": {}}}],
             "l3vpn": [{"name": "t20", "vpls": [_vpls("dup", 100, domain="dc2")]}],
         },
         "Only one domain is supported: domain dc and domain dc2",

@@ -3,7 +3,7 @@
  * A bridge domain of a model bgpd waits for the RD index it claims
  * (bgpd/bgp_model_evpn.c, bgpd/bgp_rd_index.c), driven through the passes
  * of one commit as bgp_model.c runs them, on trees of the real schema, with
- * a base instance 65001 and no zebra:
+ * l3vpn default 65001 and no zebra:
  * - bd200 has the configured RD 10.0.0.2:k while the router-id is
  *   10.0.0.1: it claims nothing, and the commit reserves nothing for it;
  *   an ES fragment holds k;
@@ -27,11 +27,11 @@
  *
  * Inside one commit the reservations stay those of its final tree when the
  * router-id changes in it. Each commit below changes the router-id and an
- * RD of the form router-id:k, k the lowest index an allocation gives; an
- * instance the commit makes after the router-id (the tenants come after
- * the base instance's rows) allocates an index, then the EVPN objects
- * claim. The instance gets another index and the object holds k, as a
- * bgpd started with the final tree would have it:
+ * RD of the form router-id:k, k the lowest index an allocation gives; a
+ * dynamic holder (an ES fragment, a model instance takes none) allocates
+ * an index after the router-id of l3vpn default is set, then the EVPN
+ * objects claim. The holder gets another index and the object holds k, as
+ * a bgpd started with the final tree would have it:
  * - a new bridge domain bd300 with the RD of the new router-id;
  * - bd300's RD edited onto the next router-id, the same number;
  * - a new IP-VRF of RED with the RD of the next router-id;
@@ -44,7 +44,9 @@
  * events are put aside, not run, and the grant is run by itself): between
  * them the IP-VRF holds the index but its instance has not derived the RD
  * yet, and the gate of its IP prefix routes stays shut. After the retry
- * it is open, under 10.0.0.3:40.
+ * it is open, under 10.0.0.3:40. The default instance, for which the tree
+ * declares no IP-VRF, holds no RD and its show says why: no IP-VRF is
+ * declared, not that no RD index is free.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -143,7 +145,7 @@ static void check(const char *name, bool ok)
 
 /*
  * One commit of the tree with bd100 (rd auto-index 10) and bd200 with the
- * configured RD 10.0.0.2:index. The tree writes no router-id: the base
+ * configured RD 10.0.0.2:index. The tree writes no router-id: l3vpn default
  * runs with the one the program sets (as zebra gives one).
  */
 static void commit(unsigned int index)
@@ -152,9 +154,9 @@ static void commit(unsigned int index)
 	struct lyd_node *dnode = NULL;
 
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
-		   "\"l3vpn\":[{\"name\":\"RED\",\"vpls\":["
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
+		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}},"
+		   "{\"name\":\"RED\",\"vpls\":["
 		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
 		   "\"rd\":{\"auto-index\":10}}}]},"
 		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
@@ -288,9 +290,9 @@ static uint16_t lowest_free(void)
 /*
  * One commit of the tree of commit() (bd200 with 10.0.0.2:30) and extra,
  * which writes the router-id router_id (NULL: none), in the order
- * bgp_model.c runs one: the reservations, pass R, the base instance's
- * router-id, an instance made (a test holder in its place, its index in
- * *dynamic), the EVPN objects. Whether index was reserved right after the
+ * bgp_model.c runs one: the reservations, pass R, the router-id of l3vpn
+ * default, a dynamic holder (a test holder, its index in *dynamic), the
+ * EVPN objects. Whether index was reserved right after the
  * reservations of the commit's start.
  */
 static bool commit_router_id(const char *router_id, const char *extra, uint16_t index,
@@ -302,9 +304,9 @@ static bool commit_router_id(const char *router_id, const char *extra, uint16_t 
 	bool reserved;
 
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-bgp:bgp\":{\"autonomous-system\":65001%s%s%s},"
-		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
-		   "\"l3vpn\":[{\"name\":\"RED\",\"vpls\":["
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
+		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s%s%s}},"
+		   "{\"name\":\"RED\",\"vpls\":["
 		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
 		   "\"rd\":{\"auto-index\":10}}}]},"
 		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
@@ -344,11 +346,11 @@ static bool held_by_ipvrf(uint16_t index)
 	return ok;
 }
 
-/* The commit's object holds index and the instance got another one. */
+/* The commit's object holds index and the dynamic holder got another one. */
 static bool instance_beside(uint16_t index, uint16_t dynamic)
 {
 	if (dynamic == index)
-		printf("the instance made in the commit got %u\n", dynamic);
+		printf("the dynamic holder of the commit got %u\n", dynamic);
 	return dynamic != 0 && dynamic != index;
 }
 
@@ -473,9 +475,9 @@ static void run_aside(void)
 static void commit_ipvrf(void)
 {
 	const char *json =
-		"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-		"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
-		"\"l3vpn\":[{\"name\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
+		"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
+		"\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}},"
+		"{\"name\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
 		"\"l3vni\":4000,\"rd\":{\"auto-index\":40}}}]}]}}";
 	struct lyd_node *dnode = NULL;
 
@@ -512,6 +514,19 @@ static bool vrf_gate_is(struct bgp *red, bool open, const char *router_id, uint1
 	return ok;
 }
 
+/* bgp holds no RD of an IP-VRF, and the show gives reason for it. */
+static bool no_rd_reason_is(struct bgp *bgp, const char *reason)
+{
+	char buf[160];
+	const char *got = bgp_evpn_vrf_rd_none(bgp, buf, sizeof(buf));
+	bool ok = !bgp_evpn_vrf_held_rd(bgp) && got && !strcmp(got, reason);
+
+	if (!ok)
+		printf("%s: RD %s, reason '%s'\n", bgp->name_pretty,
+		       bgp_evpn_vrf_held_rd(bgp) ? "held" : "none", got ? got : "");
+	return ok;
+}
+
 static void ipvrf_cases(void)
 {
 	static int blocker;
@@ -542,6 +557,9 @@ static void ipvrf_cases(void)
 	check("after the retry the IP-VRF holds its RD, derived from the index",
 	      vrf_gate_is(red, true, "10.0.0.3", 40));
 
+	check("the default instance without an IP-VRF shows that none is declared",
+	      no_rd_reason_is(base, "no IP-VRF is declared for it"));
+
 	bgp_model_evpn_terminate();
 	bgp_delete(red);
 }
@@ -571,7 +589,7 @@ int main(int argc, char **argv)
 	bgp_pthreads_run();
 
 	if (bgp_get(&base, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0) {
-		printf("no base instance\n");
+		printf("no default instance\n");
 		return 1;
 	}
 	inet_pton(AF_INET, "10.0.0.1", &router_id);

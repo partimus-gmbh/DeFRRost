@@ -28,8 +28,9 @@ module frr-services {
     "FRR Users List: <mailto:frog@lists.frrouting.org>
      FRR Development List: <mailto:dev@lists.frrouting.org>";
   description
-    "Per-node service model: domains and tenants (l3vpn) with their
-     bridge domains (vpls), IRB interfaces and first-hop gateways.
+    "Per-node service model: domains and routing instances (l3vpn: the
+     tenants, and the default VRF as the l3vpn named 'default') with
+     their bridge domains (vpls), IRB interfaces and first-hop gateways.
 
      Implemented: one VXLAN domain, bridge domains in it with their VNI
      and MAC/IP advertisement, the extended community settings, and
@@ -76,6 +77,12 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-08 {
+    description
+      "A domain's transport is one container with exactly one kind, the
+       vxlan presence container, which holds the VXLAN settings. The
+       l3vpn named 'default' is the default VRF and takes no vrf.";
+  }
   revision 2026-12-06 {
     description
       "The address of advertise-primary-ip takes either address family,
@@ -753,13 +760,13 @@ module frr-services {
       frr-cli:compact-form "route-distinguisher";
       description
         "RD of the routes this instance originates. Unset: automatic,
-         '<router ID of the base instance>:<VNI>', the L3VNI for a
+         '<router ID of l3vpn default>:<VNI>', the L3VNI for a
          tenant; a VNI above 65535 does not fit the assigned number of
          a type 1 RD and is refused: set auto-index or an RD. Two
          instances of this node must not use the same RD (RFC 7432
          section 7.9, RFC 4364 section 4.2). An ipv4 RD that is the
-         automatic RD of another instance is refused where the base
-         instance writes its router-id. With the router ID zebra gives,
+         automatic RD of another instance is refused where l3vpn
+         default writes its router-id. With the router ID zebra gives,
          it is taken, and its instance originates nothing while the
          automatic RD has the index (an RD conflict, shown with the RD
          and its holder by show bgp l2vpn evpn vni). The compact form
@@ -774,7 +781,7 @@ module frr-services {
             "An automatic RD with an index chosen here.";
           case auto {
             description
-              "'<router ID of the base instance>:<auto-index>' (type 1,
+              "'<router ID of l3vpn default>:<auto-index>' (type 1,
                RFC 7432 section 7.9).";
             leaf auto-index {
               type uint16 {
@@ -921,29 +928,25 @@ module frr-services {
           "Domain name.";
       }
 
-      leaf-list transport {
-        type enumeration {
-          enum vxlan {
-            description
-              "VXLAN data plane.";
-          }
-        }
-        min-elements 1;
-        max-elements 1;
+      container transport {
         description
-          "Transports of this domain. One for now; lifting max-elements
-           later is a compatible change (RFC 7950 section 11).";
-      }
-
-      container vxlan {
-        when "../transport = 'vxlan'";
-        description
-          "VXLAN transport.";
-        leaf admin-state {
-          type admin-state;
-          default "enable";
+          "The transport of this domain: exactly one, the case of kind
+           that is present.";
+        choice kind {
+          mandatory true;
           description
-            "Operational shutdown of the transport.";
+            "The kind of transport. A new kind is a new case.";
+          container vxlan {
+            presence "The domain's data plane is VXLAN.";
+            description
+              "VXLAN transport.";
+            leaf admin-state {
+              type admin-state;
+              default "enable";
+              description
+                "Operational shutdown of the transport.";
+            }
+          }
         }
       }
 
@@ -1077,7 +1080,8 @@ module frr-services {
     list l3vpn {
       key "name";
       description
-        "A tenant routing instance.";
+        "A routing instance: a tenant in its VRF, or the default VRF as
+         the l3vpn named 'default'.";
 
       must "vrf or string-length(name) <= 15" {
         error-message
@@ -1086,16 +1090,19 @@ module frr-services {
 
       leaf name {
         type name-type;
-        must ". != 'default'" {
-          error-message "'default' is reserved (it names the default VRF).";
-        }
         description
-          "Long, stable service name.";
+          "Long, stable service name. 'default' names the default VRF:
+           that l3vpn takes no vrf.";
       }
       leaf vrf {
         type linux-ifname;
         must ". != 'default'" {
-          error-message "'default' is reserved.";
+          error-message
+            "The default VRF is the l3vpn named 'default'.";
+        }
+        must "../name != 'default'" {
+          error-message
+            "The l3vpn named 'default' is the default VRF and takes no vrf.";
         }
         description
           "FRR/Linux VRF name. Unset: the l3vpn name.";
@@ -1137,7 +1144,7 @@ module frr-services {
             "EVPN of the tenant in this domain.";
           leaf l3vni {
             when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
-               + "/frr-svc:transport = 'vxlan'";
+               + "/frr-svc:transport/frr-svc:vxlan";
             type vni;
             description
               "L3VNI of the tenant (VXLAN domains). Unset: no symmetric
@@ -1179,7 +1186,7 @@ module frr-services {
                 "Own address, of the family of the tenant's VXLAN local
                  endpoint (tunnel source): remote VTEPs encapsulate
                  towards it. Unset: for an IPv4 local endpoint the router
-                 ID of the base instance, for an IPv6 one a global IPv6
+                 ID of l3vpn default, for an IPv6 one a global IPv6
                  address of a loopback device of the default VRF other
                  than the local endpoint. The family of the local endpoint
                  is known once the L3VNI's VXLAN device exists, and it
@@ -1234,7 +1241,7 @@ module frr-services {
               "EVPN parameters in this domain.";
             leaf vni {
               when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
-                 + "/frr-svc:transport = 'vxlan'";
+                 + "/frr-svc:transport/frr-svc:vxlan";
               type vni;
               mandatory true;
               description

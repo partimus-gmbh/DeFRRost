@@ -7,7 +7,7 @@
 The interface neighbors that mgmtd refuses, with bgpd running and
 with bgpd stopped, from the same code (bgpd/bgp_model_rules.c): an
 interface neighbor of a view (out of scope: a view shares the interfaces of
-the default VRF with the base instance), an interface neighbor and a
+the default VRF with l3vpn default), an interface neighbor and a
 peer-group of one name (bgpd looks both up by it), a leaf bgpd does not
 build yet (by its path), and the rules of every neighbor (remote-as, the
 shutdown message in bytes). Each refused commit leaves running and
@@ -27,7 +27,9 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF, and the top that holds the views.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 
 # mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
@@ -37,7 +39,7 @@ INIT_FAILED = "Initial config of 'bgpd' failed"
 NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
 VIEW = (
     "a view has no interface neighbors: it shares the interfaces of the default "
-    "VRF with the base instance, use a neighbor by its address"
+    "VRF with l3vpn default, use a neighbor by its address"
 )
 SAME_NAME = (
     "a peer-group has the same name: bgpd finds a neighbor on an interface and a "
@@ -126,7 +128,8 @@ def interface_neighbor(name="r1-eth0", **leaves):
     return [entry]
 
 
-# The data of a merge below /frr-bgp:bgp and the text it is refused with.
+# The data of a merge below BGP (below TOP for a view, edit_path()) and
+# the text it is refused with.
 REFUSED = [
     (
         {
@@ -208,6 +211,11 @@ def test_the_configuration_loads(tgen):
     config_loads_ok(tgen.gears["r1"])
 
 
+def edit_path(data):
+    "The path below which data is merged: TOP for a view, else BGP."
+    return TOP if "view" in data else BGP
+
+
 def test_the_interface_neighbor_runs(tgen):
     "The instance with G and its member on r1-eth0, which bgpd takes."
     if tgen.routers_have_failure():
@@ -224,13 +232,14 @@ def test_refused_with_bgpd(tgen, data, message):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" in adapters(r1)
+    path = edit_path(data)
     edit_refused(
         r1,
         "merge",
-        BGP,
+        path,
         {MODULE: data},
         message,
-        BGP,
+        path,
         unchanged=state_unchanged(r1, state_text(r1)),
     )
 
@@ -249,7 +258,8 @@ def test_refused_while_bgpd_is_away(tgen, data, message):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" not in adapters(r1)
-    edit_refused(r1, "merge", BGP, {MODULE: data}, message, BGP)
+    path = edit_path(data)
+    edit_refused(r1, "merge", path, {MODULE: data}, message, path)
 
 
 def test_bgpd_takes_the_configuration_at_its_start(tgen):

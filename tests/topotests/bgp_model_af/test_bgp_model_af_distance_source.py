@@ -26,7 +26,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.mgmt_edit import config, edit_ok
-from af_lib import BGP
+from af_lib import TOP, commit_top
 from lists_lib import R2, R2_PREFIX, TOPOLOGY, start, up
 from scalars_lib import (
     commit,
@@ -113,7 +113,7 @@ def test_per_instance(tgen):
     r1 = tgen.gears["r1"]
     commit(r1, family("ipv4-unicast", source(SOURCE, 60)))
     wait_for(distance_is(r1, R2_PREFIX, 60), "the base instance's 60")
-    commit(r1, view(source(SOURCE, 70)))
+    commit_top(r1, view(source(SOURCE, 70)))
     wait_for(
         lines_are(
             r1, V4, ["distance 70 %s" % SOURCE], "distance", "router bgp 65010 view v1"
@@ -123,7 +123,7 @@ def test_per_instance(tgen):
     r2_announces_again(tgen)
     wait_for(distance_is(r1, R2_PREFIX, 60), "the view leaves the base's 60")
 
-    edit_ok(r1, "remove", BGP + "/view[name='v1']")
+    edit_ok(r1, "remove", TOP + "/view[name='v1']")
     wait_for(lines_are(r1, V4, ["distance 60 %s" % SOURCE], "distance"), "base kept")
     r2_announces_again(tgen)
     wait_for(distance_is(r1, R2_PREFIX, 60), "the view removed, the base keeps 60")

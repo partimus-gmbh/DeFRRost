@@ -15,14 +15,18 @@ import json
 import os
 
 import pytest
-from lib.mgmt_edit import datastore, edit_ok, edit_refused, vtysh_lines
+from lib.mgmt_edit import datastore, edit_ok, edit_refused, edits_ok, vtysh_lines
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
+SERVICES = "/frr-services:services"
 MODULE = "frr-bgp:bgp"
 
 
@@ -96,13 +100,14 @@ def test_a_shutdown_message_too_long_in_bytes_when_the_instance_is_made(tgen):
     def no_instance():
         assert local_as(r1) is None
 
+    # l3vpn default is not there yet: the services are compared
     edit_refused(
         r1,
         "merge",
         BGP,
         {MODULE: {"autonomous-system": 65001, "shutdown-message": TOO_LONG}},
         "Shutdown message size exceeded 255",
-        BGP,
+        SERVICES,
         unchanged=no_instance,
     )
 
@@ -112,27 +117,32 @@ def wait_listen_tos(router, want):
     "Every IPv4 socket that listens on port 179 holds the TOS want."
     out = router.cmd("python3 %s 179" % os.path.join(CWD, "listen_tos.py"))
     got = [int(word) for word in out.split()]
-    return None if got and got == [want] * len(got) else "TOS %s where %s was due" % (got, want)
+    return (
+        None
+        if got and got == [want] * len(got)
+        else "TOS %s where %s was due" % (got, want)
+    )
 
 
 def test_the_listener_of_a_new_instance_has_the_dscp_of_its_commit(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        BGP,
-        {MODULE: {"autonomous-system": 65001, "all-instances": {"session-dscp": 40}}},
+        [
+            ("merge", BGP, {MODULE: {"autonomous-system": 65001}}),
+            ("merge", TOP, {MODULE: {"all-instances": {"session-dscp": 40}}}),
+        ],
     )
     assert wait_local_as(r1, 65001) is None
     assert shown(r1, "bgp session-dscp") == ["bgp session-dscp 40"]
     assert wait_listen_tos(r1, 40 << 2) is None
     # a change counts for sockets opened after it: the listener keeps its value
-    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": {"session-dscp": 10}}})
+    edit_ok(r1, "merge", TOP, {MODULE: {"all-instances": {"session-dscp": 10}}})
     assert shown(r1, "bgp session-dscp") == ["bgp session-dscp 10"]
     assert wait_listen_tos(r1, 40 << 2) is None
-    edit_ok(r1, "delete", BGP + "/all-instances/session-dscp")
+    edit_ok(r1, "delete", TOP + "/all-instances/session-dscp")
     assert shown(r1, "bgp session-dscp") == []
 
 
@@ -170,7 +180,12 @@ def test_the_leaves_of_the_update_delay_are_inherited_each_by_itself(tgen):
 
     assert delay() == []
     # the delay for all instances, the wait of the instance
-    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": {"update-delay": {"maximum-delay": 90}}}})
+    edit_ok(
+        r1,
+        "merge",
+        TOP,
+        {MODULE: {"all-instances": {"update-delay": {"maximum-delay": 90}}}},
+    )
     assert delay() == ["update-delay 90"]
     edit_ok(r1, "merge", BGP, {MODULE: {"update-delay": {"establish-wait": 20}}})
     assert delay() == ["update-delay 90 20"]
@@ -178,26 +193,26 @@ def test_the_leaves_of_the_update_delay_are_inherited_each_by_itself(tgen):
     edit_refused(
         r1,
         "merge",
-        BGP,
+        TOP,
         {MODULE: {"all-instances": {"update-delay": {"maximum-delay": 10}}}},
         "update-delay less than the establish-wait",
-        BGP,
+        TOP,
         unchanged=kept,
     )
     edit_ok(r1, "delete", BGP + "/update-delay")
-    edit_ok(r1, "delete", BGP + "/all-instances/update-delay")
+    edit_ok(r1, "delete", TOP + "/all-instances/update-delay")
     assert delay() == []
     # the other way round: the delay of the instance, the wait for all
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        BGP,
-        {
-            MODULE: {
-                "update-delay": {"maximum-delay": 90},
-                "all-instances": {"update-delay": {"establish-wait": 20}},
-            }
-        },
+        [
+            ("merge", BGP, {MODULE: {"update-delay": {"maximum-delay": 90}}}),
+            (
+                "merge",
+                TOP,
+                {MODULE: {"all-instances": {"update-delay": {"establish-wait": 20}}}},
+            ),
+        ],
     )
     assert delay() == ["update-delay 90 20"]
     edit_refused(
@@ -210,7 +225,7 @@ def test_the_leaves_of_the_update_delay_are_inherited_each_by_itself(tgen):
         unchanged=kept,
     )
     edit_ok(r1, "delete", BGP + "/update-delay")
-    edit_ok(r1, "delete", BGP + "/all-instances/update-delay")
+    edit_ok(r1, "delete", TOP + "/all-instances/update-delay")
     assert delay() == []
 
 
@@ -270,27 +285,30 @@ def test_a_new_notation_reaches_the_members_of_the_confederation(tgen):
     assert shown(r1, start) == []
 
 
-# Settings the model has and bgpd does not build yet: the JSON below the
-# instance that writes one. A leaf written with its default value counts.
+# Settings the model has and bgpd does not build yet: the node and the JSON
+# below it that writes one. A leaf written with its default value counts.
 NOT_BUILT = [
-    {"srv6": {"locator": "loc1"}},
-    {"srv6": {"srv6-only": True}},
-    {"srv6": {"encapsulation-behavior": "h-encaps-red"}},
-    {"all-instances": {"snmp": {"agentx": True}}},
-    {"all-instances": {"snmp": {"traps": {"rfc4273": True}}}},
-    {"all-instances": {"mrt-dump": {"routing-table": {"path": "/tmp/r1-table"}}}},
-    {"all-instances": {"mrt-dump": {"updates": {"extended-timestamp": True}}}},
+    (BGP, {"srv6": {"locator": "loc1"}}),
+    (BGP, {"srv6": {"srv6-only": True}}),
+    (BGP, {"srv6": {"encapsulation-behavior": "h-encaps-red"}}),
+    (TOP, {"all-instances": {"snmp": {"agentx": True}}}),
+    (TOP, {"all-instances": {"snmp": {"traps": {"rfc4273": True}}}}),
+    (
+        TOP,
+        {"all-instances": {"mrt-dump": {"routing-table": {"path": "/tmp/r1-table"}}}},
+    ),
+    (TOP, {"all-instances": {"mrt-dump": {"updates": {"extended-timestamp": True}}}}),
     # all-instances/interface is built
     # (bgp_model_vpn/test_bgp_model_interface_flags.py)
 ]
 
 
-@pytest.mark.parametrize("data", NOT_BUILT)
-def test_a_setting_that_is_not_built_is_refused(tgen, data):
+@pytest.mark.parametrize("path,data", NOT_BUILT)
+def test_a_setting_that_is_not_built_is_refused(tgen, path, data):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_refused(r1, "merge", BGP, {MODULE: data}, "is not built yet", BGP)
+    edit_refused(r1, "merge", path, {MODULE: data}, "is not built yet", path)
 
 
 def test_no_kernel_stays_after_commits(tgen):
@@ -306,7 +324,12 @@ def test_no_kernel_stays_after_commits(tgen):
         r2,
         "merge",
         BGP,
-        {MODULE: {"autonomous-system": 65003, "best-path": {"compare-router-id": True}}},
+        {
+            MODULE: {
+                "autonomous-system": 65003,
+                "best-path": {"compare-router-id": True},
+            }
+        },
     )
     assert wait_local_as(r2, 65003) is None
     assert "bgp bestpath compare-routerid" in state_lines(r2)
@@ -317,17 +340,20 @@ def test_no_kernel_stays_after_commits(tgen):
     edit_refused(
         r2,
         "merge",
-        BGP,
+        TOP,
         {MODULE: {"all-instances": {"install-routes-in-rib": True}}},
         "bgpd was started with -n/--no_kernel",
-        BGP,
+        TOP,
         unchanged=no_rib,
     )
     # false agrees with the start option, and removing it does not lift it
-    edit_ok(r2, "merge", BGP, {MODULE: {"all-instances": {"install-routes-in-rib": False}}})
+    edit_ok(
+        r2, "merge", TOP, {MODULE: {"all-instances": {"install-routes-in-rib": False}}}
+    )
     no_rib()
-    edit_ok(r2, "delete", BGP + "/all-instances/install-routes-in-rib")
+    edit_ok(r2, "delete", TOP + "/all-instances/install-routes-in-rib")
     no_rib()
-    edit_ok(r2, "delete", BGP + "/autonomous-system")
+    # the instance goes with its BGP: one that writes a leaf needs its AS
+    edit_ok(r2, "delete", BGP)
     assert wait_local_as(r2, None) is None
     no_rib()

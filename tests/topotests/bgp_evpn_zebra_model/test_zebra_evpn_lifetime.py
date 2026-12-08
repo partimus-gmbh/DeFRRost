@@ -51,13 +51,15 @@ from evpn_mode_lib import (
     log_length,
     services,
     strict_json,
+    services_beside_bgp,
     zebra_allocations,
     zebra_vni,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 L3VPN = ROOT + "/l3vpn[name='RED']"
 BASE = {
     "frr-bgp:bgp": {
@@ -166,15 +168,16 @@ def test_es_base_follows_retirement(tgen):
 
 def test_whole_domain_removal_drops_sg(tgen):
     """VNI 300's device has a multicast group: declared, zebra holds its
-    (S,G) and (*,G). The whole services removed: none left, as when only
-    its bridge domain goes (declared again, then bd300 removed)."""
+    (S,G) and (*,G). The services removed but for the BGP of l3vpn default:
+    none left, as when only its bridge domain goes (declared again, then
+    bd300 removed)."""
     r1 = tgen.gears["r1"]
     assert zebra_allocations(r1, SG) == 0, zebra_allocations(r1, SG)
     edit_ok(r1, "merge", ROOT, services((300,)))
     expect(check_l2_vnis, r1, [300])
     expect(lambda: topotest.json_cmp(zebra_vni(r1, 300), {"mcastGroup": "239.1.1.30"}))
     expect(check_sg_count, r1, lambda n: n > 0)
-    edit_ok(r1, "remove", ROOT)
+    services_beside_bgp(r1, "remove", None, BASE)
     expect(check_evpn_off, r1)
     expect(check_sg_count, r1, lambda n: n == 0)
 
@@ -204,7 +207,7 @@ def test_second_device_takes_the_vni_down(tgen):
     devices and zebra says so. vxlan100b deleted: VNI 100 is up on
     vxlan100 again."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, services((100,)))
+    services_beside_bgp(r1, "replace", services((100,)), BASE)
     expect(check_l2_vnis, r1, [100])
     expect(
         lambda: topotest.json_cmp(zebra_vni(r1, 100), {"vxlanInterface": "vxlan100"})

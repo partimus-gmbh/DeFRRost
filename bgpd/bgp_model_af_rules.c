@@ -32,10 +32,16 @@
 	(BGP_MODEL_FAM_IN_INSTANCE | BGP_MODEL_FAM_IN_NEIGHBOR | BGP_MODEL_FAM_IN_DEFAULTS)
 
 /*
+ * the families that the schema augments into the instance of every l3vpn
+ * and that bgpd takes in l3vpn default only (base_only): no view has them
+ */
+#define IN_L3VPN (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_TENANT)
+
+/*
  * The address families of the model (bgp_model.h): the containers of the
- * schema, the kinds of instance whose schema augments them in (the base
- * instance only for all but the six of af-unicast-common), the lists that
- * have them, and what bgpd does with them.
+ * schema, the kinds of instance whose schema has them (the instance of
+ * every l3vpn only for all but the six of af-unicast-common), the lists
+ * that have them, and what bgpd does with them.
  */
 static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 	[BGP_MODEL_FAM_IPV4_UNICAST] = {
@@ -108,7 +114,8 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.rib_safi = SAFI_MPLS_VPN,
 		.af = BGP_MODEL_AF_IPV4_VPN,
 		.lists = IN_ALL_LISTS,
-		.kinds = BGP_MODEL_AF_IN_BASE,
+		.kinds = IN_L3VPN,
+		.base_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_VPN,
 	},
 	[BGP_MODEL_FAM_IPV6_VPN] = {
@@ -118,7 +125,8 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.rib_safi = SAFI_MPLS_VPN,
 		.af = BGP_MODEL_AF_IPV6_VPN,
 		.lists = IN_ALL_LISTS,
-		.kinds = BGP_MODEL_AF_IN_BASE,
+		.kinds = IN_L3VPN,
+		.base_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_VPN,
 	},
 	[BGP_MODEL_FAM_IPV4_FLOWSPEC] = {
@@ -128,7 +136,8 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.rib_safi = SAFI_FLOWSPEC,
 		.af = BGP_MODEL_AF_IPV4_FLOWSPEC,
 		.lists = IN_ALL_LISTS,
-		.kinds = BGP_MODEL_AF_IN_BASE,
+		.kinds = IN_L3VPN,
+		.base_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_FLOWSPEC,
 	},
 	[BGP_MODEL_FAM_IPV6_FLOWSPEC] = {
@@ -138,7 +147,8 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.rib_safi = SAFI_FLOWSPEC,
 		.af = BGP_MODEL_AF_IPV6_FLOWSPEC,
 		.lists = IN_ALL_LISTS,
-		.kinds = BGP_MODEL_AF_IN_BASE,
+		.kinds = IN_L3VPN,
+		.base_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_FLOWSPEC,
 	},
 	/* of the neighbors and neighbor-defaults only */
@@ -149,7 +159,8 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.rib_safi = SAFI_EVPN,
 		.af = BGP_MODEL_AF_COUNT,
 		.lists = BGP_MODEL_FAM_IN_NEIGHBOR | BGP_MODEL_FAM_IN_DEFAULTS,
-		.kinds = BGP_MODEL_AF_IN_BASE,
+		.kinds = IN_L3VPN,
+		.base_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_EVPN,
 	},
 	/* of the neighbors only */
@@ -160,7 +171,8 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.rib_safi = SAFI_UNREACH,
 		.af = BGP_MODEL_AF_COUNT,
 		.lists = BGP_MODEL_FAM_IN_NEIGHBOR,
-		.kinds = BGP_MODEL_AF_IN_BASE,
+		.kinds = IN_L3VPN,
+		.base_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_UNREACH,
 	},
 	[BGP_MODEL_FAM_IPV6_UNREACHABILITY] = {
@@ -170,7 +182,8 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.rib_safi = SAFI_UNREACH,
 		.af = BGP_MODEL_AF_COUNT,
 		.lists = BGP_MODEL_FAM_IN_NEIGHBOR,
-		.kinds = BGP_MODEL_AF_IN_BASE,
+		.kinds = IN_L3VPN,
+		.base_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_UNREACH,
 	},
 	/* of the instance and the neighbors, not of neighbor-defaults */
@@ -181,7 +194,8 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.rib_safi = SAFI_BGP_LS,
 		.af = BGP_MODEL_AF_LINK_STATE,
 		.lists = BGP_MODEL_FAM_IN_INSTANCE | BGP_MODEL_FAM_IN_NEIGHBOR,
-		.kinds = BGP_MODEL_AF_IN_BASE,
+		.kinds = IN_L3VPN,
+		.base_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_LS,
 	},
 	/* no family: the answer of every lookup that finds none */
@@ -266,14 +280,6 @@ static enum bgp_model_af af_of(const char *name)
 	return bgp_model_fam(bgp_model_fam_by_name(name))->af;
 }
 
-unsigned int bgp_model_af_kind(const struct lyd_node *inst)
-{
-	if (!strcmp(inst->schema->name, "view"))
-		return BGP_MODEL_AF_IN_VIEW;
-	/* the base instance is a top-level node, the BGP of a tenant is below its l3vpn */
-	return lyd_parent(inst) ? BGP_MODEL_AF_IN_TENANT : BGP_MODEL_AF_IN_BASE;
-}
-
 #define FAM(name) (1u << BGP_MODEL_AF_##name)
 #define FAM_V4U	  FAM(IPV4_UNICAST)
 #define FAM_V4M	  FAM(IPV4_MULTICAST)
@@ -296,7 +302,7 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 #define IN_NOT_VIEW (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_TENANT)
 /*
  * the instances whose families bgpd applies: every
- * kind, the BGP of a tenant with the code of the base instance and the
+ * kind, the BGP of a tenant with the code of the default instance and the
  * views, the instance a parameter (bgp_model_af_apply())
  */
 #define IN_RUNS BGP_MODEL_AF_IN_ALL
@@ -333,7 +339,7 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 /* distance-by-source: unicast and multicast */
 #define FAM_DBS (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
 /*
- * redistribution: the base instance and the BGP of a tenant, each
+ * redistribution: the default instance and the BGP of a tenant, each
  * registered with zebra for its own VRF; a view takes no zebra routes
  */
 #define IN_REDIST IN_NOT_VIEW
@@ -367,7 +373,7 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("redistribute-table-direct/metric", FAM_REDIST, IN_REDIST),
 	ROW_IN("distance-by-source", FAM_DBS, IN_RUNS),
 	ROW_IN("distance-by-source/distance", FAM_DBS, IN_RUNS),
-	/* the VPN families are of the base instance alone */
+	/* the VPN families are of the default instance alone */
 	ROW_IN("network/rd-as2", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as2/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-ipv4", FAM_VPN, BGP_MODEL_AF_IN_BASE),
@@ -391,7 +397,7 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("unreachable-prefix-announcement/drop", FAM_UPA, IN_RUNS),
 	ROW_IN("prefer-global-next-hop", FAM_PREFER_GLOBAL, IN_RUNS),
 	/*
-	 * the VPN leaking of the base instance and the BGP of a tenant
+	 * the VPN leaking of the default instance and the BGP of a tenant
 	 * (bgpd/bgp_model_vpn.c), with its rules (vpn_leaking_validate() in
 	 * bgpd/bgp_model_rules.c)
 	 */
@@ -423,12 +429,7 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	 * (vpn_import_validate() in bgpd/bgp_model_rules.c)
 	 */
 	ROW_IN("vpn-leaking/import-from-instance", FAM_VPN_LEAK, IN_NOT_VIEW),
-	/*
-	 * of the VPN families, which the base instance alone has in the
-	 * schema: the row names that kind, as the rows of network/rd-* do
-	 * (the families are not base_only, so a row of every kind would claim
-	 * a leaf that no view and no tenant can write)
-	 */
+	/* of the VPN families, which l3vpn default alone takes (base_only) */
 	ROW_IN("retain-all-vpn-routes", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROWS_END,
 };
@@ -461,7 +462,7 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as2", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/ipv4", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as4", FAM_VPN_LEAK, IN_NOT_VIEW),
-	/* af-srv6-sid-export, of the base instance */
+	/* af-srv6-sid-export, of l3vpn default (bgp_model_af_not_of_family) */
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/route-map", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
@@ -570,6 +571,13 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as4", FAM_VPN_LEAK,
 	       BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("vpn-leaking/import-from-instance", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	/*
+	 * the SRv6 SID of the global table: the schema has it in every l3vpn,
+	 * the global table is the one of l3vpn default
+	 */
+	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_TENANT),
+	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_TENANT),
+	ROW_IN("srv6-sid-export/route-map", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_TENANT),
 	ROWS_END,
 };
 
@@ -577,11 +585,6 @@ bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind)
 {
 	/* base_only of the family's row */
 	return bgp_model_fam_of_kind(bgp_model_fam_of_af(af), kind);
-}
-
-enum bgp_model_af bgp_model_af_by_name(const char *name)
-{
-	return af_of(name);
 }
 
 bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char *path,
@@ -780,7 +783,7 @@ int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errm
 {
 	const struct lyd_node *families = yang_dnode_get(inst, "address-family");
 	const struct lyd_node *family, *node = NULL;
-	unsigned int kind = bgp_model_af_kind(inst);
+	unsigned int kind = bgp_model_instance_kind(inst);
 	char xpath[XPATH_MAXLEN];
 	bool of_family = false;
 	int ret;

@@ -43,13 +43,13 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib.mgmt_edit import config, config_loads_ok, edit_ok
 from lib.topogen import Topogen
-from tenant_lib import BGP, backend, established, wait_for
+from tenant_lib import BGP, TOP, backend, established, wait_for
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 TOPOLOGY = "lblqueue"
 MODULE = "frr-bgp:bgp"
-INTERFACES = BGP + "/all-instances/interface"
+INTERFACES = TOP + "/all-instances/interface"
 R1 = "192.0.2.1"
 R2 = "192.0.2.2"
 R3 = "192.0.3.3"
@@ -115,7 +115,7 @@ def instance(suppress):
 def switching(r1, on):
     "l3vpn-multi-domain-switching of r1-eth1."
     entry = {"name": "r1-eth1", "l3vpn-multi-domain-switching": on}
-    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": {"interface": [entry]}}})
+    edit_ok(r1, "merge", TOP, {MODULE: {"all-instances": {"interface": [entry]}}})
 
 
 def route_paths(router):

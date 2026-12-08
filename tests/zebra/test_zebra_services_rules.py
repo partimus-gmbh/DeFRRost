@@ -25,6 +25,13 @@ CASES = [
     "built: the node's EVPN settings unset, with the default of rt2-irb-model",
     "built: a domain alone",
     "built: a bridge domain with only its VNI",
+    "transport: a domain without a transport",
+    "transport: a transport without a kind",
+    "transport: the transport as a list of names",
+    "transport: the VXLAN settings beside the transport",
+    "transport: an empty vxlan is the transport, its admin-state enable",
+    "transport: the admin-state below the vxlan transport",
+    "transport: a tenant's L3VNI and a bridge domain's VNI in a VXLAN domain",
 ]
 CASES += ["not built: %s" % row for row in NOT_BUILT]
 CASES += [

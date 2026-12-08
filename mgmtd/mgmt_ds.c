@@ -306,6 +306,7 @@ void mgmt_ds_copy_engines(struct mgmt_ds_ctx *dst, const struct nb_config *src,
 			  unsigned int engines)
 {
 	assert(dst->config_ds);
+	/* a copy that fails leaves dst as it is, and is logged */
 	nb_config_copy_engines(dst->root.cfg_root, src, engines);
 }
 

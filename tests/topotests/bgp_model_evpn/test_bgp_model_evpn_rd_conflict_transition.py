@@ -30,6 +30,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -37,12 +38,15 @@ from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 VNI = 100
 BD_RD = "10.0.0.1:100"
@@ -74,7 +78,7 @@ def services(evpn):
     "The domain dc and the tenant RED with bd100, its entry's evpn evpn."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [
                 {
                     "name": "RED",
@@ -309,7 +313,7 @@ def test_bridge_domain_with_segment(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     expect(lambda: check_backend(r1), "bgpd is no backend")
     edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, services({"vni": VNI}))
+    edit_ok(r1, "replace", ROOT, with_base(services({"vni": VNI}), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
     add_silent_host(r2, "dummy1", MAC1)
     expect(rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [BD_RD]), "no RT-3", count=90)
@@ -339,7 +343,12 @@ def test_conflict_withdraws_and_keeps_imports(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     index = int(FRAGMENT["rd"].split(":")[1])
     at = zebra_log_size(r1)
-    edit_ok(r1, "replace", ROOT, services({"vni": VNI, "rd": {"auto-index": index}}))
+    edit_ok(
+        r1,
+        "replace",
+        ROOT,
+        with_base(services({"vni": VNI, "rd": {"auto-index": index}}), BASE),
+    )
     expect(
         rds_are("EAD-EVI of r1", lambda: ead_evi_rds(tgen), []),
         "the EAD per EVI route stays under the RD bd100 lost",
@@ -396,7 +405,7 @@ def test_rd_back_to_the_vni(tgen):
     """bd100's rd removed: it claims 100 again and originates under
     10.0.0.1:100 alone; both MACs stay."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, services({"vni": VNI}))
+    edit_ok(r1, "replace", ROOT, with_base(services({"vni": VNI}), BASE))
     expect(vni_has(r1, inKernel="True", modelReason="none"), "bd100 blocked")
     expect(rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [BD_RD]), "no RT-3 back")
     for mac in (MAC1, MAC2):

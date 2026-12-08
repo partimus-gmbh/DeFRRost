@@ -51,7 +51,7 @@ LINES = [
 ]
 
 EXPECTED = {
-    "domain": [{"name": "dc", "transport": ["vxlan"]}],
+    "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
     "l3vpn": [
         {
             "name": "T10",
@@ -183,14 +183,18 @@ def test_operational_mode(tgen):
 
 
 def test_explicit_workflow(tgen):
-    """edit-config exclusive: one-line paths from anywhere, compare,
-    validate, commit, info in every format, quit-config at the root only."""
+    """edit-config exclusive: one-line paths from anywhere, a path that ends
+    at a container moves there and one that ends at a leaf does not, compare
+    of the whole candidate, validate, commit, info in every format,
+    quit-config at the root only."""
     r1 = tgen.gears["r1"]
     out = md(
         r1,
         ["edit-config exclusive"]
         + LINES
         + [
+            "pwd",
+            "exit all",
             "compare",
             "validate",
             "commit",
@@ -213,6 +217,8 @@ def test_explicit_workflow(tgen):
     assert '+       l3vpn "T10" {' in out, out
     assert "+           vrf t10" in out, out
     lines = [line.strip() for line in out.splitlines()]
+    assert '/configure services domain "dc" transport vxlan' in lines, out
+    assert "+           transport {" in out, out
     assert '/configure services l3vpn "T10"' in lines, out
     assert 'vpls "bd100" irb anycast "gw" ipv4 [10.0.100.1]' in lines, out
     assert (
@@ -311,11 +317,54 @@ def test_leaf_list_delete_discard(tgen):
         line.startswith("-") and "unsolicited-neighbor-learning enable" in line
         for line in out.splitlines()
     ), out
-    assert "Added 0, deleted 0, modified 0" in out, out
+    assert summaries(out) == [
+        "Added 2, deleted 2, modified 0",
+        "Added 0, deleted 0, modified 0",
+    ], out
     assert services(r1) == EXPECTED
 
     out = md(r1, ["edit-config exclusive", "delete " + gw + " ipv4 192.0.2.99"])
     assert "% Nothing to delete: 192.0.2.99 is not set" in out, out
+
+
+def summaries(out):
+    "The lines of compare summary in out, in their order."
+    return [line.strip() for line in out.splitlines() if line.startswith("Added ")]
+
+
+def test_compare_summary_counts_entries_and_presence(tgen):
+    """compare summary counts what compare marks: a list entry, a presence
+    container and each leaf and leaf-list value, each once. A new domain
+    with its VXLAN transport is two additions (the entry and vxlan, the
+    container transport only holds it), a removed anycast entry with its
+    MAC and one address three deletions."""
+    r1 = tgen.gears["r1"]
+    gw = BD + ' irb anycast "gw"'
+    out = md_ok(
+        r1,
+        [
+            "edit-config exclusive",
+            '/configure services domain "dc2" transport vxlan',
+            "exit all",
+            "compare summary",
+            "compare",
+            "discard",
+            "delete " + gw,
+            "compare summary",
+            "discard",
+            "compare summary",
+            "quit-config",
+        ],
+    )
+    assert summaries(out) == [
+        "Added 2, deleted 0, modified 0",
+        "Added 0, deleted 3, modified 0",
+        "Added 0, deleted 0, modified 0",
+    ], out
+    added = [line for line in out.splitlines() if line.startswith("+")]
+    assert any('domain "dc2"' in line for line in added), out
+    assert any("vxlan" in line for line in added), out
+    assert services(r1) == EXPECTED
 
 
 def test_implicit_workflow(tgen):

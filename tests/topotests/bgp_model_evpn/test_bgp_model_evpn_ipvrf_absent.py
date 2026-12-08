@@ -26,6 +26,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -34,12 +35,15 @@ from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 
 BASE = {
@@ -59,7 +63,7 @@ BASE = {
 
 SERVICES = {
     MODULE: {
-        "domain": [{"name": "dc", "transport": ["vxlan"]}],
+        "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
         "l3vpn": [
             {"name": "BLUE", "domain": [{"name": "dc", "evpn": {"l3vni": 4002}}]}
         ],

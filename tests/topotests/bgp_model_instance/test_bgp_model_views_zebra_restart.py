@@ -25,7 +25,7 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 ADDRESS = "192.0.2.1/24"
 ZEBRA_ID = "192.0.2.1"
@@ -101,7 +101,7 @@ def test_a_view_has_zebras_router_id(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", BGP, view_as("v1", 65010))
+    edit_ok(r1, "merge", TOP, view_as("v1", 65010))
     assert wait_router_ids(r1, {"v1": ZEBRA_ID}) is None
 
 
@@ -117,7 +117,7 @@ def test_a_view_made_after_zebra_came_back_without_an_address(tgen):
     finally:
         start_zebra(r1)
     assert wait_bgpd_on_zebra(r1) is None
-    edit_ok(r1, "merge", BGP, view_as("v2", 65020))
+    edit_ok(r1, "merge", TOP, view_as("v2", 65020))
     assert (
         wait_router_ids(r1, {"v1": ZEBRA_ID, "v2": NO_ID}) is None
     ), "the new view has the router ID of the zebra that went away"

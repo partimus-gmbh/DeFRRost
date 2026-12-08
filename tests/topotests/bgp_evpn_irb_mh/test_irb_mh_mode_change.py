@@ -55,7 +55,6 @@ from irb_mh_common import (
     check_sets,
     check_type2,
     edit_refused,
-    edit_ok,
     expect,
     hm_announce,
     irb_entries,
@@ -66,6 +65,7 @@ from irb_mh_common import (
     mode4_unique_kernel,
     mode_services,
     ping,
+    put_services,
     report_dups,
     set_active,
     start,
@@ -97,7 +97,7 @@ def _switch(tgen, mode, kernel):
     """Replace the frr-services tree of both leaves with mode, then run
     kernel(leaf, vni) on every VNI of both leaves."""
     for leaf in LEAVES:
-        edit_ok(tgen.gears[leaf], "replace", ROOT, mode_services(mode, leaf))
+        put_services(tgen.gears[leaf], mode_services(mode, leaf))
     for leaf in LEAVES:
         for vni in VNIS:
             if kernel:

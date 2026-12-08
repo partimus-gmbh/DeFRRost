@@ -4,17 +4,17 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The listening socket of the default VRF, which the base instance and the
-views of a model bgpd share. r1 (bgpd --model), and r2 (classic), which
-peers with r1 only in the last case; r1's listener is read in the kernel
-(ss -ltn, port 179): the IPv4 wildcard socket bound to no device, which
-r1's IPv4 neighbors need. The base instance listens while it is there; a
-view needs the socket while it has a neighbor whose AS is known.
+The listening socket of the default VRF, which the BGP of l3vpn default
+and the views of a model bgpd share. r1 (bgpd --model), and r2 (classic),
+which peers with r1 only in the last case; r1's listener is read in the
+kernel (ss -ltn, port 179): the IPv4 wildcard socket bound to no device,
+which r1's IPv4 neighbors need. The default instance listens while it is
+there; a view needs the socket while it has a neighbor whose AS is known.
 
-- The view v1 alone, without the base instance: no listener.
+- The view v1 alone, without the default instance: no listener.
 - v1's first neighbor: the listener opens.
 - A second view without a neighbor made and ended: the listener stays.
-- The base instance made and ended while v1 has its neighbor: the
+- The default instance made and ended while v1 has its neighbor: the
   listener stays.
 - v1's last neighbor removed: the listener closes, v1 stays.
 - A cold start of bgpd with v1 alone: no listener, as before the restart.
@@ -42,16 +42,15 @@ from neighbor_lib import (
     backend,
     commit,
     loads_ok,
-    remove,
     start,
     wait_for,
 )
-from view_lib import NET2, classic_external, talks_to, view, view_path
+from view_lib import NET2, classic_external, remove_view, talks_to, view
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 R2_NEIGHBOR = {"address": R2, "remote-as": 65002}
-R2_PATH = view_path() + "/neighbor[address='%s']" % R2
+R2_PATH = "/neighbor[address='%s']" % R2
 # what r2 sees as r1's AS in v2
 V2_AS = 65020
 # the IPv4 wildcard listener of the default VRF (ss: no %device)
@@ -91,8 +90,8 @@ def listens(router, want=True):
 
 
 def instances(router):
-    """The names of the instances router's bgpd runs ("default": the base
-    instance), from show bgp view all summary json. Fails on an answer
+    """The names of the instances router's bgpd runs ("default": the BGP of
+    l3vpn default), from show bgp view all summary json. Fails on an answer
     that is no JSON object."""
     out = router.vtysh_cmd("show bgp view all summary json")
     got = json.loads(out)
@@ -178,20 +177,20 @@ def test_a_view_without_neighbor_ending_keeps_the_listener(tgen):
     r1 = tgen.gears["r1"]
     commit(r1, {"view": [view(name="v2", asn=65020)]})
     wait_for(runs(r1, "v2"), "r1 does not run v2")
-    remove(r1, view_path("v2"))
+    remove_view(r1, name="v2")
     wait_for(runs(r1, "v2", False), "r1 still runs v2")
     # the end of the instance closes what it closes before it leaves the show
     assert listens(r1)() is None, listens(r1)()
 
 
-def test_the_base_instance_ending_keeps_the_view_s_listener(tgen):
+def test_the_default_instance_ending_keeps_the_view_s_listener(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     commit(r1, {"autonomous-system": 65001})
-    wait_for(runs(r1, "default"), "r1 does not run the base instance")
+    wait_for(runs(r1, "default"), "r1 does not run the default instance")
     edit_ok(r1, "delete", BGP + "/autonomous-system")
-    wait_for(runs(r1, "default", False), "r1 still runs the base instance")
+    wait_for(runs(r1, "default", False), "r1 still runs the default instance")
     assert listens(r1)() is None, listens(r1)()
 
 
@@ -199,7 +198,7 @@ def test_the_last_neighbor_gone_closes_the_listener(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    remove(r1, R2_PATH)
+    remove_view(r1, R2_PATH)
     wait_for(listens(r1, False), "the listener stays without a neighbor")
     assert runs(r1, "v1")() is None, runs(r1, "v1")()
 
@@ -232,12 +231,12 @@ def test_the_opener_ending_keeps_the_listener_for_another_view(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(listens(r1), "v1's neighbor opened no listener")
-    remove(r1, R2_PATH)
+    remove_view(r1, R2_PATH)
     commit(r1, {"view": [view(neighbor=[{"address": R3, "remote-as": 65003}])]})
     wait_for(listens(r1), "v1's other neighbor keeps no listener")
     passive = {"address": R2, "remote-as": 65002, "transport": {"passive-mode": True}}
     commit(r1, {"view": [view(name="v2", asn=V2_AS, neighbor=[passive])]})
-    remove(r1, view_path())
+    remove_view(r1)
     wait_for(runs(r1, "v1", False, beside="v2"), "r1 still runs v1")
     assert listens(r1)() is None, listens(r1)()
     classic_external(r2, 65002, NET2)

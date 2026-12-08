@@ -78,7 +78,7 @@ def tgen(request):
 
 
 def one_commit(r1, edits):
-    """The edits (operation, path below /frr-bgp:bgp, data or None) of r1
+    """The edits (operation, path below BGP, data or None) of r1
     in one commit of the MD-CLI: it must succeed."""
     lines = ["/!md-cli", "edit-config exclusive"]
     for op, path, data in edits:

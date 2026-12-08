@@ -12,8 +12,8 @@
 test_bgp_evpn_vxlan.py: Test VXLAN EVPN MAC a route signalling over BGP.
 
 PE1 and PE2 run bgpd --model: their configuration is frr.conf, BGP and
-EVPN its YANG section. VNI 101 is the bridge domain bd101 of the tenant
-vrf-101, 999 the L3VNI of the tenant vrf-blue.
+EVPN its YANG section. VNI 101 is the bridge domain bd101 of l3vpn
+default, 999 the L3VNI of the tenant vrf-blue.
 """
 
 import os
@@ -102,15 +102,7 @@ def setup_module(mod):
     p1 = tgen.gears["P1"]
 
     # set up PE bridges with the EVPN member interfaces facing the CE hosts
-    # A model bgpd publishes a bridge domain only while its SVI is in the
-    # tenant's VRF, a VLAN-unaware bridge that is up is its own SVI, and a
-    # tenant is never the default VRF: br101 is in vrf-101, the VRF of the
-    # tenant of bd101. So VNI 101's tenant VRF is vrf-101 (evpn.vni*.json),
-    # not the default one.
     pe1.run("ip link add name br101 type bridge stp_state 0")
-    pe1.run("ip link add vrf-101 type vrf table 101")
-    shutdown_bringup_interface_in_kernel(pe1.tgen, pe1.name, "vrf-101", True)
-    pe1.run("ip link set dev br101 master vrf-101")
     create_address_on_interface(pe1.tgen, pe1.name, "br101", "10.10.1.1/24")
     shutdown_bringup_interface_in_kernel(pe1.tgen, pe1.name, "br101", True)
     pe1.run(
@@ -121,9 +113,6 @@ def setup_module(mod):
     pe1.run("ip link set dev PE1-eth0 master br101")
 
     pe2.run("ip link add name br101 type bridge stp_state 0")
-    pe2.run("ip link add vrf-101 type vrf table 101")
-    shutdown_bringup_interface_in_kernel(pe2.tgen, pe2.name, "vrf-101", True)
-    pe2.run("ip link set dev br101 master vrf-101")
     create_address_on_interface(pe2.tgen, pe2.name, "br101", "10.10.1.3/24")
     shutdown_bringup_interface_in_kernel(pe2.tgen, pe2.name, "br101", True)
     pe2.run(
@@ -960,14 +949,13 @@ def test_evpn_unmapped_vlan_mac_not_in_other_vni():
     mapped_mac = "02:00:00:00:03:e9"
 
     # zebra admits a VNI under a model bgpd only where the tree declares
-    # it: VNI 1001 is the bridge domain bd1001 of vrf-101 (VLAN 1001 has no
-    # SVI, so the tenant's VRF does not matter).
+    # it: VNI 1001 is the bridge domain bd1001 of l3vpn default.
     bd1001 = {"name": "bd1001", "domain": [{"name": "dc", "evpn": {"vni": 1001}}]}
     edit_ok(
         pe1,
         "merge",
         "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "vrf-101", "vpls": [bd1001]}]}},
+        {"frr-services:services": {"l3vpn": [{"name": "default", "vpls": [bd1001]}]}},
     )
 
     pe1.run("ip link add name brmap type bridge stp_state 0 vlan_filtering 1")
@@ -1025,7 +1013,7 @@ def test_evpn_unmapped_vlan_mac_not_in_other_vni():
         edit_ok(
             pe1,
             "remove",
-            "/frr-services:services/l3vpn[name='vrf-101']/vpls[name='bd1001']",
+            "/frr-services:services/l3vpn[name='default']/vpls[name='bd1001']",
         )
 
 

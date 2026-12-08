@@ -19,15 +19,20 @@ import json
 
 from lib import topotest
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config, config_loads_ok, edit_ok
+from lib.mgmt_edit import config, config_loads_ok, edit_ok, edits_ok
 from lib.topogen import Topogen
 
 R1 = "192.0.2.1"
 R2 = "192.0.2.2"
 R3 = "192.0.2.3"
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# The top of frr-bgp: the views and all-instances, no instance.
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
+# The nodes of a tree of commit() that belong to TOP.
+TOP_NODES = ("view", "all-instances")
 
 # r1's instance: eBGP without policy, and an administrative shutdown that
 # stays one at the other end (no Hard Reset, RFC 8538).
@@ -83,13 +88,45 @@ def backend(router, present=True):
     return check
 
 
+def split(data):
+    """data, a tree of r1's BGP, as the edits of its parts: the nodes of
+    TOP_NODES below TOP, the others below BGP (the instance of l3vpn
+    default). A list of (path, data), the part data has nothing of
+    left out."""
+    top = {key: value for key, value in data.items() if key in TOP_NODES}
+    base = {key: value for key, value in data.items() if key not in TOP_NODES}
+    return [(path, {MODULE: part}) for path, part in ((BGP, base), (TOP, top)) if part]
+
+
+def edit_path(data):
+    """The one path (BGP or TOP) below which all of data goes, for an edit
+    of one path (a refusal): data must not span both."""
+    parts = split(data)
+    assert len(parts) == 1, "data spans the instance and the top: %s" % data
+    return parts[0][0]
+
+
 def commit(r1, data):
-    "Merge data below /frr-bgp:bgp of r1 and commit it: it must succeed."
-    edit_ok(r1, "merge", BGP, {MODULE: data})
+    """Merge data (split() into the instance of l3vpn default and the top)
+    of r1 and commit it in one commit: it must succeed."""
+    edits_ok(r1, [("merge", path, part) for path, part in split(data)])
+
+
+def replace(r1, data):
+    """Replace r1's instance of l3vpn default and the top by data
+    (split()) in one commit: a part data has nothing of is removed."""
+    parts = dict(split(data))
+    edits_ok(
+        r1,
+        [
+            ("replace", path, parts[path]) if path in parts else ("remove", path, None)
+            for path in (BGP, TOP)
+        ],
+    )
 
 
 def remove(r1, path):
-    "Remove the node at /frr-bgp:bgp + path of r1 (also an absent one) and commit."
+    "Remove the node at BGP + path of r1 (also an absent one) and commit."
     edit_ok(r1, "remove", BGP + path)
 
 

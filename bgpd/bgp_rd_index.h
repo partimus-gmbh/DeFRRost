@@ -17,9 +17,10 @@
  * derives. One index has one holder; this module is the only writer of
  * who holds what, and of who waits for which.
  *
- * - Dynamic holders (both modes): an instance (vrf_rd_id: the RD of its
- *   IP-VRF and its generated VPN RDs), a VNI of a classic bgpd (rd_id),
- *   an ES fragment (rd_id). bgp_rd_index_alloc() gives the lowest index
+ * - Dynamic holders: an instance of a classic bgpd (vrf_rd_id: the RD of
+ *   its IP-VRF and its generated VPN RDs; a model instance derives
+ *   neither and holds none), a VNI of a classic bgpd (rd_id), an ES
+ *   fragment (rd_id, both modes). bgp_rd_index_alloc() gives the lowest index
  *   that is neither held, reserved nor waited for by a claim; a holder
  *   keeps its index until it releases it (no relocation: a generated VPN
  *   RD and an ES fragment RD never move under a holder).

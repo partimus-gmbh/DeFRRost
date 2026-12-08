@@ -6391,6 +6391,8 @@ void bgp_zebra_evpn_pop_items_from_announce_fifo(struct bgpevpn *vpn)
  * reference of the tunnel source (the martian next-hop database). A VNI
  * that is not configured is freed: the caller does not use vpn after.
  */
+static void bgpevpn_relink_l3vni(struct bgpevpn *vpn);
+
 static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct bgpevpn *vpn)
 {
 	UNSET_FLAG(vpn->flags, VNI_FLAG_ADD);
@@ -6406,6 +6408,8 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct bgpevpn *vpn)
 	if (is_vni_live(vpn))
 		bgp_tip_del(bgp, &vpn->originator_ip);
 	UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
+	/* a configured VNI stays: its link follows what zebra no longer binds */
+	bgpevpn_relink_l3vni(vpn);
 
 	/* Pop items from bgp_zebra_announce FIFO for any VPN routes pending*/
 	bgp_zebra_evpn_pop_items_from_announce_fifo(vpn);
@@ -8614,8 +8618,7 @@ struct prefix_rd *bgp_evpn_vni_held_rd(struct bgpevpn *vpn)
  */
 struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf)
 {
-	if (bgp_model_mode() && bgp_vrf->inst_type == BGP_INSTANCE_TYPE_VRF &&
-	    !bgp_model_evpn_vrf_rd_held(bgp_vrf))
+	if (bgp_model_mode() && !bgp_model_evpn_vrf_rd_held(bgp_vrf))
 		return NULL;
 	if (!is_vrf_rd_configured(bgp_vrf) && !bgp_model_evpn_vrf_rd_index(bgp_vrf))
 		return NULL;
@@ -8741,6 +8744,56 @@ struct bgpevpn *bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
 	tmp.vni = vni;
 	vpn = hash_lookup(bgp->vnihash, &tmp);
 	return vpn;
+}
+
+/*
+ * Whether vpn links to the IP-VRF of bgp_vrf: bgp_vrf is the instance of
+ * the VRF zebra binds vpn into and holds an L3VNI. In model mode only a VNI
+ * zebra binds to an SVI links (a VNI that is not live has none), and the
+ * bridge domain decides as well (bgp_model_evpn_vni_links_to()): zebra
+ * names the default VRF for a VNI without an SVI, whichever l3vpn
+ * declares it, and the default instance may hold an L3VNI.
+ */
+static bool bgpevpn_links_to(const struct bgpevpn *vpn, const struct bgp *bgp_vrf)
+{
+	if (!bgp_vrf || !bgp_vrf->l3vni || bgp_vrf->vrf_id != vpn->tenant_vrf_id)
+		return false;
+	return !bgp_model_mode() ||
+	       (vpn->svi_ifindex && bgp_model_evpn_vni_links_to(vpn->vni, bgp_vrf));
+}
+
+/* vpn linked to the IP-VRF of its tenant VRF where it links to it. */
+static void bgpevpn_link_to_l3vni(struct bgpevpn *vpn)
+{
+	struct bgp *bgp_vrf;
+
+	/* bail if vpn is already associated to vrf */
+	if (vpn->bgp_vrf)
+		return;
+
+	bgp_vrf = bgp_lookup_by_vrf_id(vpn->tenant_vrf_id);
+	if (!bgpevpn_links_to(vpn, bgp_vrf))
+		return;
+
+	/* associate the vpn to the bgp_vrf instance */
+	vpn->bgp_vrf = bgp_lock(bgp_vrf);
+	listnode_add_sort(bgp_vrf->l2vnis, vpn);
+
+	bgp_evpn_es_evi_vrf_ref(vpn);
+}
+
+/*
+ * vpn's link follows what it links to now: a link it no longer has ends,
+ * one it has is made. Called at every event that can change the answer of
+ * bgpevpn_links_to(): zebra's add and delete of the VNI, a change of its
+ * SVI or of its VRF.
+ */
+static void bgpevpn_relink_l3vni(struct bgpevpn *vpn)
+{
+	if (vpn->bgp_vrf && bgpevpn_links_to(vpn, vpn->bgp_vrf))
+		return;
+	bgpevpn_unlink_from_l3vni(vpn);
+	bgpevpn_link_to_l3vni(vpn);
 }
 
 /*
@@ -10142,6 +10195,8 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 			bgp_evpn_unlink_from_vni_svi_hash(bgp, vpn);
 			vpn->svi_ifindex = svi_ifindex;
 			bgp_evpn_link_to_vni_svi_hash(bgp, vpn);
+			/* a model VNI links through its SVI */
+			bgpevpn_relink_l3vni(vpn);
 
 			/*
 			 * Resolve all the gateway IP nexthops for this VNI
@@ -10161,14 +10216,12 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 			 * Unresolve all the gateway IP nexthops for this VNI
 			 * in old tenant vrf
 			 */
-			bgp_evpn_remote_ip_hash_iterate(
-				vpn,
-				(void (*)(struct hash_bucket *, void *))
-					bgp_evpn_remote_ip_hash_unlink_nexthop,
-				vpn);
-			bgpevpn_unlink_from_l3vni(vpn);
+			bgp_evpn_remote_ip_hash_iterate(vpn,
+							(void (*)(struct hash_bucket *, void *))
+								bgp_evpn_remote_ip_hash_unlink_nexthop,
+							vpn);
 			vpn->tenant_vrf_id = tenant_vrf_id;
-			bgpevpn_link_to_l3vni(vpn);
+			bgpevpn_relink_l3vni(vpn);
 
 			/*
 			 * Resolve all the gateway IP nexthops for this VNI
@@ -10438,7 +10491,14 @@ void bgp_evpn_init(struct bgp *bgp)
 		if (!IS_BGP_INSTANCE_HIDDEN(bgp))
 			bgp_zebra_dup_addr_detection(bgp);
 
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF) {
+		/*
+		 * The default of an IP-VRF's primary IP. In model mode the
+		 * default instance can be an IP-VRF as a tenant's instance is,
+		 * and takes the same value with and without one, as its IP-VRF
+		 * leaves it when it ends (an unset advertise-primary-ip).
+		 */
+		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+		    (bgp_model_mode() && bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
 			struct bgp *bgp_default;
 
 			bgp->evpn_info->advertise_pip = DFLT_BGP_EVPN_ADVERTISE_PIP;
@@ -10868,7 +10928,6 @@ static struct bgp_nexthop_cache *bgp_evpn_gateway_ip_bnc_find(struct bgp *bgp_vr
 {
 	afi_t afi;
 	struct prefix p;
-	struct bgp_nexthop_cache *bnc;
 
 	memset(&p, 0, sizeof(p));
 
@@ -10887,11 +10946,7 @@ static struct bgp_nexthop_cache *bgp_evpn_gateway_ip_bnc_find(struct bgp *bgp_vr
 	} else
 		return NULL;
 
-	bnc = bnc_find(&bgp_vrf->nexthop_cache_table[afi], &p, 0, 0);
-	if (!bnc || !bnc->is_evpn_gwip_nexthop)
-		return NULL;
-
-	return bnc;
+	return bnc_find(&bgp_vrf->nexthop_cache_table[afi], &p, 0, 0, true);
 }
 
 /*

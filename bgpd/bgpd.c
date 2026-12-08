@@ -4828,10 +4828,14 @@ peer_init:
 	update_bgp_group_init(bgp);
 
 	if (!hidden) {
-		/* a unique rd id for auto derivation of vrf's RD; none
-		 * left: 0, no auto RD
+		/*
+		 * a unique rd id for auto derivation of vrf's RD; none
+		 * left: 0, no auto RD. A model instance derives nothing from
+		 * one (its IP-VRF claims its own index, its VPN RDs are
+		 * configured) and holds none, so it blocks no RD of the tree.
 		 */
-		bgp_rd_index_alloc(&bgp->vrf_rd_id, BGP_RD_INDEX_INSTANCE, bgp);
+		if (!bgp_model_mode())
+			bgp_rd_index_alloc(&bgp->vrf_rd_id, BGP_RD_INDEX_INSTANCE, bgp);
 
 		bgp_evpn_init(bgp);
 		bgp_evpn_vrf_es_init(bgp);

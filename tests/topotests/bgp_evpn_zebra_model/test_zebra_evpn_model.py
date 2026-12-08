@@ -7,10 +7,10 @@
 """
 With a model bgpd: zebra has EVPN
 on for a declared domain, admits only the VNIs of the bridge domains while
-the domain's vxlan/admin-state is enable, and replays its state per object
+the domain's transport/vxlan/admin-state is enable, and replays its state per object
 on bgpd's request (ZEBRA_EVPN_REPLAY).
 
-r1 runs bgpd --model with only a base instance and a neighbor (r2, the
+r1 runs bgpd --model with only l3vpn default's BGP and a neighbor (r2, the
 l2vpn-evpn family on). A model bgpd has the objects of
 the declared bridge domains. r2, a classic VTEP with advertise-all-vni and
 every VNI, has r1 in 300 alone: 200 is not declared, and bd100's SVI br100 is
@@ -55,6 +55,7 @@ from evpn_mode_lib import (
     log_count,
     log_length,
     services,
+    services_beside_bgp,
     zebra_log,
 )
 
@@ -65,8 +66,9 @@ H1_MAC = "00:00:5e:00:53:11"
 L3VPN = ROOT + "/l3vpn[name='RED']"
 DOMAIN = ROOT + "/domain[name='dc']"
 VRF_RED = "configure terminal\nvrf RED\n"
-BGP = "/frr-bgp:bgp"
-# r1's base instance and its one neighbor, r2 on the link (iBGP)
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# r1's BGP of l3vpn default and its one neighbor, r2 on the link (iBGP)
 BASE = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
@@ -255,7 +257,7 @@ def test_undeclared_device_no_zevpn(tgen):
 
 
 def test_admin_state_disable_retires_enable_admits(tgen):
-    """vxlan/admin-state disable admits no VNI and EVPN stays on; enable
+    """transport/vxlan/admin-state disable admits no VNI and EVPN stays on; enable
     admits the declared ones again."""
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", ROOT, services(DECLARED, admin_state="disable"))
@@ -371,9 +373,9 @@ def test_model_bgpd_restart_one_full_replay(tgen):
 
 
 def test_domain_removed_evpn_off(tgen):
-    "The services removed: EVPN off, no VNI."
+    "The services removed but for the BGP of l3vpn default: EVPN off, no VNI."
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "remove", ROOT)
+    services_beside_bgp(r1, "remove", None, BASE)
     expect(check_evpn_off, r1)
     expect(check_l2_vnis, r1, [])
 

@@ -14,15 +14,16 @@ of a view is accepted and ignored.
   SID and route-maps. It builds the neighbors and the rest of the
   families;
   labeled unicast of a tenant's neighbor or neighbor-defaults is refused
-  as not of the family. An l3vpn named "base" is refused.
-- An l3vpn without BGP is taken: bgpd runs no instance for it.
-- Labeled unicast is a family of the base instance alone: a
+  as not of the family.
+- An l3vpn without BGP is taken: bgpd runs no instance for it. The name
+  base is one like any other.
+- Labeled unicast is a family of l3vpn default alone: a
   network of a view there, a view's neighbor and its neighbor-defaults
   there, and a network of a tenant there are refused as not of the family.
 
 Each refused commit leaves running and candidate as they were, with bgpd
-running also what bgpd holds (show bgp state-text), and r2's session to
-r1's base instance (classic, AS 65002) stays the one from before. mgmtd
+running also what bgpd holds (show bgp state-text), and the session of r2
+(classic, AS 65002) to r1's BGP of l3vpn default stays the one from before. mgmtd
 refuses the same commits with bgpd stopped, from the same code; bgpd
 started again takes mgmtd's running in full.
 """
@@ -44,15 +45,13 @@ from lib.topogen import Topogen
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 R1 = "192.0.2.1"
-BGP = "/frr-bgp:bgp"
 SERVICES = "/frr-services:services"
+# The instance of the default VRF, and the top that holds the views.
+BASE = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+TOP = "/frr-bgp:bgp"
 
 # The texts of bgpd/bgp_model.h, behind the path of the node and ": ".
 NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
-NAMED_BASE = (
-    "the name base stands for the base instance where frr-bgp names an instance, "
-    "no l3vpn can take it"
-)
 NOT_OF_FAMILY = (
     "bgpd has no such setting in this address family of this instance, "
     "remove it from the configuration"
@@ -61,7 +60,7 @@ NOT_OF_FAMILY = (
 # mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
 INIT_FAILED = "Initial config of 'bgpd' failed"
 
-# r1's base instance with r2 as neighbor, tried every second.
+# r1's BGP of l3vpn default with r2 as neighbor, tried every second.
 INSTANCE = {
     "autonomous-system": 65001,
     "ebgp-requires-policy": False,
@@ -147,12 +146,6 @@ CASES = [
     ),
     (
         SERVICES,
-        {"frr-services:services": {"l3vpn": [{"name": "base"}]}},
-        "l3vpn base: " + NAMED_BASE,
-        "l3vpn-named-base",
-    ),
-    (
-        SERVICES,
         tenant(labeled({"network": [{"prefix": PREFIX}]})),
         TENANT
         + "address-family/ipv4-labeled-unicast/network[prefix='%s']: " % PREFIX
@@ -160,7 +153,7 @@ CASES = [
         "tenant-labeled-network",
     ),
     (
-        BGP,
+        TOP,
         view(labeled({"network": [{"prefix": PREFIX}]})),
         IN_VIEW
         + "address-family/ipv4-labeled-unicast/network[prefix='%s']: " % PREFIX
@@ -168,7 +161,7 @@ CASES = [
         "view-labeled-network",
     ),
     (
-        BGP,
+        TOP,
         view(
             {
                 "neighbor": [
@@ -186,7 +179,7 @@ CASES = [
         "view-neighbor-labeled",
     ),
     (
-        BGP,
+        TOP,
         view(
             {
                 "neighbor-defaults": labeled(
@@ -347,7 +340,7 @@ def test_the_session_comes_up(tgen):
         " neighbor %s remote-as 65001\n"
         " neighbor %s timers connect 1\n" % (R1, R1),
     )
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": INSTANCE})
+    edit_ok(r1, "merge", BASE, {"frr-bgp:bgp": INSTANCE})
     wait_for(established(r2, R1), "r2 never reached r1")
     BEFORE.update(session(r2, R1))
 
@@ -361,8 +354,22 @@ def test_an_l3vpn_without_bgp_is_taken(tgen):
     edit_ok(
         r1, "merge", SERVICES, {"frr-services:services": {"l3vpn": [{"name": "red"}]}}
     )
-    assert l3vpn_names(r1) == ["red"], l3vpn_names(r1)
+    assert l3vpn_names(r1) == ["default", "red"], l3vpn_names(r1)
     wait_for(no_tenant_instance(r1), "the l3vpn made a BGP instance")
+
+
+def test_an_l3vpn_named_base_is_taken(tgen):
+    """The name base names no instance: an l3vpn of that name is taken as
+    any other, and goes again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_ok(
+        r1, "merge", SERVICES, {"frr-services:services": {"l3vpn": [{"name": "base"}]}}
+    )
+    assert l3vpn_names(r1) == ["base", "default", "red"], l3vpn_names(r1)
+    edit_ok(r1, "remove", SERVICES + "/l3vpn[name='base']")
+    assert l3vpn_names(r1) == ["default", "red"], l3vpn_names(r1)
 
 
 @pytest.mark.parametrize("root,data,message", REFUSED, ids=IDS)

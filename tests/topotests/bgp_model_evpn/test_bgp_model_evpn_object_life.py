@@ -38,6 +38,7 @@ The tests run in order and each starts from the state the one before left.
 import json
 import os
 import re
+import sys
 
 import pytest
 from lib import topotest
@@ -45,12 +46,15 @@ from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 DOMAIN = ROOT + "/domain[name='dc']"
 L3VPN = ROOT + "/l3vpn[name='RED']"
@@ -83,7 +87,7 @@ def services(vnis):
     "The domain dc and the tenant RED with a bridge domain per VNI."
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [
                 {
                     "name": "RED",
@@ -108,7 +112,7 @@ def bd_data(vni, evpn):
 
 def domain_data(**fields):
     "The tree of the domain dc with fields."
-    domain = {"name": "dc", "transport": ["vxlan"]}
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
     domain.update(fields)
     return {MODULE: {"domain": [domain]}}
 
@@ -572,7 +576,11 @@ def test_vxlan_disabled_and_rd_changed_while_zebra_is_stopped(tgen):
     edits_ok(
         r1,
         [
-            ("merge", ROOT, domain_data(vxlan={"admin-state": "disable"})),
+            (
+                "merge",
+                ROOT,
+                domain_data(transport={"vxlan": {"admin-state": "disable"}}),
+            ),
             (
                 "merge",
                 ROOT,
@@ -596,7 +604,7 @@ def test_vxlan_disabled_and_rd_changed_while_zebra_is_stopped(tgen):
     edits_ok(
         r1,
         [
-            ("remove", DOMAIN + "/vxlan/admin-state", None),
+            ("remove", DOMAIN + "/transport/vxlan/admin-state", None),
             ("remove", bd_entry(100) + "/evpn/rd", None),
         ],
     )

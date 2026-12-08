@@ -27,6 +27,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -34,12 +35,15 @@ from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 BLUE_NET = "10.10.2.0"
 BD_NET = "10.10.100.0"
@@ -132,7 +136,7 @@ def blue(network=False):
 def services(network=False):
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [red(), blue(network)],
         }
     }
@@ -366,7 +370,7 @@ def test_tree_live(tgen):
     r1 = tgen.gears["r1"]
     expect(backends(r1, ["bgpd", "zebra"]), "bgpd or zebra is no backend")
     edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(session(tgen), "no session", count=90)
     expect(rt5_at_r2(tgen, RED_RD, "0.0.0.0", 0), "RED's default route", count=90)
     expect(rt5_at_r2(tgen, RED_RD, BD_NET), "bd100's subnet")
@@ -446,9 +450,9 @@ def test_mgmtd_started(tgen):
 def test_live_edit_after_the_restart(tgen):
     "A network of BLUE added: at r2 under BLUE's auto RD; removed: gone."
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, services(network=True))
+    edit_ok(r1, "replace", ROOT, with_base(services(network=True), BASE))
     expect(rt5_at_r2(tgen, BLUE_AUTO, EXTRA), "the network after the restart")
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(rt5_at_r2(tgen, BLUE_AUTO, EXTRA, present=False), "the network removed")
     expect(view_is(tgen, LIVE["view"]), "r1 after the edit")
 

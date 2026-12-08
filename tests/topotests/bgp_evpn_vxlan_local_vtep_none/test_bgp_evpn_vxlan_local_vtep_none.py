@@ -6,7 +6,8 @@ Verify that an L2VNI with no VXLAN local address reaches bgpd and uses the
 router-id as its originator IP.
 
 r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
-frr.conf. r1 declares VNI 101 as the bridge domain bd101 of the tenant RED.
+frr.conf. r1 declares VNI 101 as the bridge domain bd101 of l3vpn
+default, the default VRF.
 """
 
 import os
@@ -37,13 +38,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     router = tgen.gears["r1"]
-    # A bridge domain belongs to a tenant, and a model bgpd publishes it only
-    # while its SVI is in the tenant's VRF; a VLAN-unaware bridge that is up
-    # is its own SVI. So br{VNI} is in RED, the VRF of the tenant.
-    router.cmd_raises("ip link add RED type vrf table 10")
-    router.cmd_raises("ip link set RED up")
     router.cmd_raises(f"ip link add name br{VNI} type bridge")
-    router.cmd_raises(f"ip link set br{VNI} master RED")
     shutdown_bringup_interface_in_kernel(router.tgen, router.name, "r1-eth0", True)
     router.cmd_raises(
         f"ip link add vxlan{VNI} type vxlan id {VNI} dstport 4789 "

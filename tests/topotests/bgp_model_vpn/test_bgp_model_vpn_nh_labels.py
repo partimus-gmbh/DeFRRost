@@ -9,7 +9,7 @@ forwards: the label r2 holds for a route of RED is the one zebra has an
 installed MPLS entry for, which pops it to the gateway the route resolves
 through now.
 
-Topology: r1 runs bgpd --model, base AS 65001 with r2 (classic PE, AS 65002,
+Topology: r1 runs bgpd --model, l3vpn default AS 65001 with r2 (classic PE, AS 65002,
 eBGP, leak/r2) as its VPN neighbor on r1-eth0. The tenant RED (VRF red,
 r1-eth1) exports with export-label-allocation per-next-hop and export-label
 101 (the label of a route that cannot have one of its own). Its CE r3
@@ -52,7 +52,15 @@ sys.path.append(CWD)
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.mgmt_edit import config
 from lib.topogen import Topogen
-from tenant_lib import BGP, SERVICES, backend, established, tenant_path, wait_for
+from tenant_lib import (
+    BGP,
+    SERVICES,
+    backend,
+    established,
+    keeping_default,
+    tenant_path,
+    wait_for,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -372,7 +380,12 @@ def test_instances_come_up(tgen):
     r1, r2, r3 = routers(tgen)
     assert has_mpls(r1), "r1's kernel has no MPLS: zebra cannot install its entries"
     edit_ok(r1, "merge", BGP, {MODULE: INSTANCE})
-    edit_ok(r1, "replace", SERVICES, {"frr-services:services": {"l3vpn": [RED]}})
+    edit_ok(
+        r1,
+        "replace",
+        SERVICES,
+        keeping_default(r1, {"frr-services:services": {"l3vpn": [RED]}}),
+    )
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
     wait_for(established(r3, "10.0.3.1"), "r3 never reached RED", count=90)
     wait_for(steady(r1, r2), "RED's routes at r2 and in zebra", count=90)
