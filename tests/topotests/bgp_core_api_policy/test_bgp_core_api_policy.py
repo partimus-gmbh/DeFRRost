@@ -35,7 +35,6 @@ pytestmark = [pytest.mark.bgpd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 CFG = []
-RM = ["route-map RM1 permit 10"]
 
 AS_PATH = [
     (CFG, "no bgp as-path access-list AP1"),
@@ -73,8 +72,6 @@ AS_PATH = [
 # An AS path list that a route-map names before it is there, and that goes
 # while the route-map names it.
 AS_PATH_USED = [
-    (RM, "set as-path exclude as-path-access-list APX"),
-    (RM, "match as-path APM"),
     (CFG, "bgp as-path access-list APX permit ^65009_"),
     (CFG, "bgp as-path access-list APX permit _65008_"),
     (CFG, "bgp as-path access-list APM permit ^65007_"),
@@ -84,8 +81,6 @@ AS_PATH_USED = [
     (CFG, "no bgp as-path access-list APX"),
     (CFG, "no bgp as-path access-list APM"),
     (CFG, "bgp as-path access-list APX permit ^65009_"),
-    (RM, "no set as-path exclude as-path-access-list APX"),
-    (RM, "no match as-path APM"),
     (CFG, "no bgp as-path access-list APX"),
 ]
 

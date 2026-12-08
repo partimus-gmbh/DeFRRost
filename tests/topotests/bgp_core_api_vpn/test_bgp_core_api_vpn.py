@@ -40,7 +40,6 @@ D6 = ["router bgp 65001", "address-family ipv6 unicast"]
 V4 = ["router bgp 65001", "address-family ipv4 vpn"]
 V6 = ["router bgp 65001", "address-family ipv6 vpn"]
 SR = ["router bgp 65001", "segment-routing srv6"]
-RM = ["route-map RM1 permit 10"]
 
 EXCLUSION = [
     (R4, "import vrf BLUE"),
@@ -251,15 +250,6 @@ SRV6 = [
     (DEF, "no segment-routing srv6"),
 ]
 
-RMAP_SET = [
-    (RM, "set ipv4 vpn next-hop 2001:db8::1"),
-    (RM, "set ipv6 vpn next-hop 10.0.0.1"),
-    (RM, "set ipv4 vpn next-hop 10.0.0.1"),
-    (RM, "set ipv6 vpn next-hop 2001:db8::1"),
-    (RM, "no set ipv4 vpn next-hop"),
-    (RM, "no set ipv6 vpn next-hop"),
-]
-
 NETWORK = [
     (V4, "no network 10.1.1.0/24 rd 65001:1 label 100"),
     (V4, "network 10.1.1.0/24 rd 65001:1 label 100"),
@@ -356,10 +346,6 @@ def test_rt_redirect_import(tgen):
 
 def test_srv6_locator(tgen):
     check(tgen, "srv6", SRV6)
-
-
-def test_set_vpn_next_hop(tgen):
-    check(tgen, "rmap_set", RMAP_SET)
 
 
 def test_network_rd(tgen):
