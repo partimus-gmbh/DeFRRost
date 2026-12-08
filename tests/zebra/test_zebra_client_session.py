@@ -12,6 +12,8 @@ class TestZebraClientSession(frrtest.TestMultiOut):
 # the cases of test_zebra_client_session.c, in the order it runs them
 CASES = [
     "a lookup of a protocol and instance finds the newest session",
+    "the synchronous session takes no graceful restart state",
+    "the next asynchronous session takes the graceful restart state as its client",
 ]
 
 for case in CASES:
