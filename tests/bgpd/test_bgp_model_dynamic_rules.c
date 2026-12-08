@@ -209,6 +209,225 @@ static void group_as_neighbor_cases(void)
 		"local-as/as-number 65001 is the instance's autonomous-system");
 }
 
+/* The texts of the rules of a range, after its label. */
+#define NO_REMOTE_AS                                                                              \
+	"peer-group G sets no remote-as: a dynamic neighbor takes its remote-as from the "        \
+	"peer-group of its range"
+#define NO_FAMILY                                                                                 \
+	"peer-group G enables no address family: bgpd accepts no dynamic neighbor without one"
+#define BOUND                                                                                     \
+	"peer-group G resolves transport/bind-interface: a dynamic neighbor's connection comes "  \
+	"in on any interface of the instance, so it is bound to none"
+#define LINK_LOCAL                                                                                \
+	"lies in fe80::/10: a range takes no link-local addresses, a session on a link is an "    \
+	"interface-neighbor"
+#define MAPPED                                                                                    \
+	"lies in ::ffff:0:0/96, IPv4 addresses in IPv6 spelling, which no IPv4 connection "       \
+	"finds: write the range as IPv4"
+#define NESTED(outer)                                                                             \
+	"lies in the range " outer ": the ranges of an instance do not overlap, so that an "      \
+	"address has one peer-group"
+#define SHARED                                                                                    \
+	"l3vpn default and the views share the listening socket and the TCP MD5 keys of the "     \
+	"default VRF, so a range of one of them overlaps no range of another"
+
+/* A view v1 with AS 65010 and body. */
+#define VIEW_V1(body) "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010," body "}]"
+
+/* remote-as of the group: a dynamic neighbor has no layer of its own to set it. */
+static void remote_as_cases(void)
+{
+	refused("remote-as: a range of a group without remote-as",
+		BGP("\"peer-group\":[{\"name\":\"G\"}]," RANGE_G), AT_RANGE_G NO_REMOTE_AS);
+	/* the candidate of a commit that removes remote-as from G */
+	refused("remote-as: removing remote-as from a group a range names",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"timers\":{\"keepalive\":10}}],"
+		    "\"neighbor\":[{\"address\":\"198.51.100.1\",\"peer-group\":\"G\","
+		    "\"remote-as\":65002}]," RANGE_G),
+		AT_RANGE_G NO_REMOTE_AS);
+	taken("remote-as: a number", BGP(GROUP("65002", "") "," RANGE_G),
+	      BASE "/dynamic-neighbors/range[");
+	taken("remote-as: internal", BGP(GROUP("\"internal\"", "") "," RANGE_G),
+	      BASE "/dynamic-neighbors/range[");
+	taken("remote-as: external", BGP(GROUP("\"external\"", "") "," RANGE_G),
+	      BASE "/dynamic-neighbors/range[");
+	taken("remote-as: auto", BGP(GROUP("\"auto\"", "") "," RANGE_G),
+	      BASE "/dynamic-neighbors/range[");
+}
+
+/* At least one family resolves enabled for the group. */
+static void family_cases(void)
+{
+	refused("family: the group disables IPv4 unicast, the one family enabled by default",
+		BGP(GROUP("\"external\"", ",\"address-family\":{\"ipv4-unicast\":"
+					  "{\"admin-state\":\"disable\"}}") "," RANGE_G),
+		AT_RANGE_G NO_FAMILY);
+	refused("family: neighbor-defaults disables IPv4 unicast",
+		BGP("\"neighbor-defaults\":{\"address-family\":{\"ipv4-unicast\":"
+		    "{\"admin-state\":\"disable\"}}}," GROUP("\"external\"", "") "," RANGE_G),
+		AT_RANGE_G NO_FAMILY);
+	taken("family: the group enables IPv6 unicast beside IPv4 unicast disabled",
+	      BGP(GROUP("\"external\"", ",\"address-family\":{\"ipv4-unicast\":"
+					"{\"admin-state\":\"disable\"},\"ipv6-unicast\":"
+					"{\"admin-state\":\"enable\"}}") "," RANGE_G),
+	      BASE "/dynamic-neighbors/range[");
+	taken("family: the group enables a family neighbor-defaults disables",
+	      BGP("\"neighbor-defaults\":{\"address-family\":{\"ipv4-unicast\":"
+		  "{\"admin-state\":\"disable\"}}}," GROUP("\"external\"",
+							   ",\"address-family\":{\"l2vpn-evpn\":"
+							   "{\"admin-state\":\"enable\"}}") "," RANGE_G),
+	      BASE "/dynamic-neighbors/range[");
+	refused("family: a view's group without a family",
+		TOP(VIEW_V1(GROUP("\"external\"", ",\"address-family\":{\"ipv4-unicast\":"
+						  "{\"admin-state\":\"disable\"}}") "," RANGE_G)),
+		"view v1: dynamic-neighbors/range[prefix='192.0.2.0/24']: " NO_FAMILY);
+}
+
+/* bind-interface of the group. */
+static void bind_interface_cases(void)
+{
+	refused("bind-interface: of the group a range names",
+		BGP(GROUP("\"external\"",
+			  ",\"transport\":{\"bind-interface\":\"eth0\"}") "," RANGE_G),
+		AT_RANGE_G BOUND);
+	/* a member's own is the member's */
+	taken("bind-interface: of a member of the group",
+	      BGP(GROUP("\"external\"",
+			"") ","
+			    "\"neighbor\":[{\"address\":\"198.51.100.1\",\"peer-group\":\"G\","
+			    "\"transport\":{\"bind-interface\":\"eth0\"}}]," RANGE_G),
+	      BASE "/dynamic-neighbors/range[");
+}
+
+/* The prefix of a range. */
+static void prefix_cases(void)
+{
+	refused("prefix: link-local",
+		BGP(GROUP("\"external\"", "") "," RANGES(RANGE("fe80::/64", "G"))),
+		"l3vpn default: dynamic-neighbors/range[prefix='fe80::/64']: " LINK_LOCAL);
+	refused("prefix: fe80::/10 itself",
+		BGP(GROUP("\"external\"", "") "," RANGES(RANGE("fe80::/10", "G"))),
+		"l3vpn default: dynamic-neighbors/range[prefix='fe80::/10']: " LINK_LOCAL);
+	refused("prefix: IPv4-mapped",
+		BGP(GROUP("\"external\"", "") "," RANGES(RANGE("::ffff:0:0/96", "G"))),
+		"l3vpn default: dynamic-neighbors/range[prefix='::ffff:0.0.0.0/96']: " MAPPED);
+	taken("prefix: a range that contains link-local addresses",
+	      BGP(GROUP("\"external\"", "") "," RANGES(RANGE("fe00::/7", "G"))),
+	      BASE "/dynamic-neighbors/range[");
+	/* the bytes of fe80::/10 in IPv4 */
+	taken("prefix: IPv4 with the first bytes of fe80::/10",
+	      BGP(GROUP("\"external\"", "") "," RANGES(RANGE("254.128.0.0/16", "G"))),
+	      BASE "/dynamic-neighbors/range[");
+	taken("prefix: ::/0", BGP(GROUP("\"external\"", "") "," RANGES(RANGE("::/0", "G"))),
+	      BASE "/dynamic-neighbors/range[");
+	taken("prefix: 0.0.0.0/0 without a password",
+	      BGP(GROUP("\"external\"", "") "," RANGES(RANGE("0.0.0.0/0", "G"))),
+	      BASE "/dynamic-neighbors/range[");
+	/* a configured neighbor wins over the range at the accept */
+	taken("prefix: a range that covers a configured neighbor",
+	      BGP(GROUP("\"external\"",
+			"") ","
+			    "\"neighbor\":[{\"address\":\"192.0.2.1\",\"remote-as\":65002}]," RANGE_G),
+	      BASE "/dynamic-neighbors/range[");
+	taken("prefix: a range of a view that covers a neighbor of l3vpn default",
+	      BASE_TOP("\"neighbor\":[{\"address\":\"192.0.2.1\",\"remote-as\":65002}]",
+		       VIEW_V1(GROUP("\"external\"", "") "," RANGE_G)),
+	      "view v1: " VIEW("v1") "/dynamic-neighbors/range[");
+}
+
+/* Overlap inside an instance. */
+static void overlap_cases(void)
+{
+	refused("overlap: a range in a range of another group",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"},"
+		    "{\"name\":\"H\",\"remote-as\":\"internal\"}]," RANGES(
+			    RANGE("10.0.0.0/8", "G") "," RANGE("10.1.0.0/16", "H"))),
+		"l3vpn default: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED(
+			"10.0.0.0/8"));
+	refused("overlap: a range in a range of the same group, written first",
+		BGP(GROUP("\"external\"",
+			  "") "," RANGES(RANGE("10.1.0.0/16", "G") "," RANGE("10.0.0.0/8", "G"))),
+		"l3vpn default: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED(
+			"10.0.0.0/8"));
+	refused("overlap: of several nested ranges, the first in address order",
+		BGP(GROUP("\"external\"", "") "," RANGES(
+			RANGE("10.0.0.0/16",
+			      "G") "," RANGE("10.2.0.0/16",
+					     "G") "," RANGE("10.0.0.0/8",
+							    "G") "," RANGE("10.2.3.0/24", "G"))),
+		"l3vpn default: dynamic-neighbors/range[prefix='10.0.0.0/16']: " NESTED(
+			"10.0.0.0/8"));
+	refused("overlap: IPv6",
+		BGP(GROUP("\"external\"", "") "," RANGES(
+			RANGE("2001:db8::/32", "G") "," RANGE("2001:db8:1::/48", "G"))),
+		"l3vpn default: dynamic-neighbors/range[prefix='2001:db8:1::/48']: " NESTED(
+			"2001:db8::/32"));
+	refused("overlap: in a tenant",
+		TENANTS("", L3VPN("t1",
+				  GROUP("\"external\"", "") "," RANGES(
+					  RANGE("10.0.0.0/8", "G") "," RANGE("10.1.0.0/16", "G")))),
+		"l3vpn t1: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED("10.0.0.0/8"));
+	taken("overlap: ranges side by side",
+	      BGP(GROUP("\"external\"", "") "," RANGES(
+		      RANGE("10.0.0.0/16", "G") "," RANGE("10.1.0.0/16",
+							  "G") "," RANGE("10.2.0.0/16", "G"))),
+	      BASE "/dynamic-neighbors/range[");
+	taken("overlap: 0.0.0.0/0 beside ::/0",
+	      BGP(GROUP("\"external\"",
+			"") "," RANGES(RANGE("0.0.0.0/0", "G") "," RANGE("::/0", "G"))),
+	      BASE "/dynamic-neighbors/range[");
+}
+
+/* Overlap across l3vpn default and the views, which share the default VRF's listener. */
+static void shared_cases(void)
+{
+	refused("shared: a range of a view in one of l3vpn default",
+		BASE_TOP(GROUP("\"external\"", "") "," RANGES(RANGE("10.0.0.0/8", "G")),
+			 VIEW_V1(GROUP("\"external\"", "") "," RANGES(RANGE("10.1.0.0/16", "G")))),
+		"view v1: dynamic-neighbors/range[prefix='10.1.0.0/16']: lies in the range "
+		"10.0.0.0/8 of l3vpn default: " SHARED);
+	refused("shared: a range of l3vpn default in one of a view",
+		BASE_TOP(GROUP("\"external\"", "") "," RANGES(RANGE("10.1.0.0/16", "G")),
+			 VIEW_V1(GROUP("\"external\"", "") "," RANGES(RANGE("10.0.0.0/8", "G")))),
+		"l3vpn default: dynamic-neighbors/range[prefix='10.1.0.0/16']: lies in the range "
+		"10.0.0.0/8 of view v1: " SHARED);
+	refused("shared: the same range in l3vpn default and a view",
+		BASE_TOP(GROUP("\"external\"", "") "," RANGE_G,
+			 VIEW_V1(GROUP("\"external\"", "") "," RANGE_G)),
+		"view v1: dynamic-neighbors/range[prefix='192.0.2.0/24']: is a range of "
+		"l3vpn default too: " SHARED);
+	refused("shared: two views",
+		TOP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010," GROUP("\"external\"", "") "," RANGES(
+			RANGE("10.0.0.0/8",
+			      "G")) "},"
+				    "{\"name\":\"v2\",\"autonomous-system\":65020," GROUP(
+					    "\"external\"",
+					    "") "," RANGES(RANGE("10.1.0.0/16", "G")) "}]"),
+		"view v2: dynamic-neighbors/range[prefix='10.1.0.0/16']: lies in the range "
+		"10.0.0.0/8 of view v1: " SHARED);
+	taken("shared: l3vpn default and a view side by side",
+	      BASE_TOP(GROUP("\"external\"", "") "," RANGES(RANGE("10.0.0.0/8", "G")),
+		       VIEW_V1(GROUP("\"external\"", "") "," RANGES(RANGE("11.0.0.0/8", "G")))),
+	      "view v1: " VIEW("v1") "/dynamic-neighbors/range[");
+	/* a tenant has its own VRF, its own socket and keys */
+	taken("shared: tenants overlap each other and l3vpn default",
+	      TENANTS("," GROUP("\"external\"", "") "," RANGES(RANGE("10.0.0.0/8", "G")),
+		      L3VPN("t1",
+			    GROUP("\"external\"", "") "," RANGES(
+				    RANGE("10.0.0.0/8",
+					  "G"))) "," L3VPN("t2",
+							   GROUP("\"external\"", "") "," RANGES(
+								   RANGE("10.1.0.0/16", "G")))),
+	      BASE "/dynamic-neighbors/range[");
+	/* the listener and keys come with the VRF */
+	taken("shared: a tenant whose VRF does not exist",
+	      TENANTS("",
+		      "{\"name\":\"t1\",\"vrf\":\"nonexistent\",\"frr-bgp:bgp\":{" GROUP("\"external\"",
+											 "") "," RANGE_G
+											     "}}"),
+	      TENANT("t1") "/dynamic-neighbors/range[");
+}
+
 /* The ranges stay refused as not built, after every rule. */
 static void not_built_cases(void)
 {
@@ -243,6 +462,12 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 
 	group_as_neighbor_cases();
+	remote_as_cases();
+	family_cases();
+	bind_interface_cases();
+	prefix_cases();
+	overlap_cases();
+	shared_cases();
 	not_built_cases();
 
 	printf("end.\n");
