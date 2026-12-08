@@ -11,12 +11,12 @@
  *
  * The domain and the L2VNIs of the bridge domains (the MAC-VRFs) are
  * objects of the tree.
- * - EVPN is on in bgpd while the tree declares a domain and the base
+ * - EVPN is on in bgpd while the tree declares a domain and the default
  *   instance has its AS (bgp->evpn_model_domain).
  * - One object per bridge domain in the domain, by its VNI, with three
  *   identities: declared (the service, the tenant's VRF name, the
  *   VNI, its settings), bound (zebra's last VNI add), published (the VNI
- *   of the base instance is live: VNI_FLAG_LIVE). An object is live only
+ *   of the default instance is live: VNI_FLAG_LIVE). An object is live only
  *   while it is declared, zebra has it and its SVI is in the tenant's VRF
  *   (or it has none); it originates only while it also has its RD. Else
  *   it is kept apart with the reason shown (show bgp l2vpn evpn vni [N]
@@ -36,7 +36,7 @@
  *   it had).
  * - The replay: a full replay is asked at
  *   connect and when EVPN goes on, never while EVPN is off in bgpd (the
- *   request waits for the base instance and the domain); a request zebra
+ *   request waits for the default instance and the domain); a request zebra
  *   answered "not ready" is kept by zebra and not sent again. Each request
  *   has an id and its DONE names it: only the DONE of the last full
  *   request ends the full replay, and an object's replay is pending until
@@ -189,9 +189,9 @@ extern void bgp_model_evpn_zebra_connected(void);
  *   are reserved, so that nothing made in this apply takes one; they stay
  *   the final tree's until the end of apply, also over a router-id change
  *   inside it (the router-id the tree ends with is taken then);
- * - release, in pass R before the tenants and the base instance end: the
+ * - release, in pass R before the tenants and the default instance end: the
  *   objects the final tree no longer declares are unpublished and freed,
- *   and EVPN goes off where the domain or the base instance goes;
+ *   and EVPN goes off where the domain or the default instance goes;
  * - apply, in pass I after the instances and interfaces, before the
  *   neighbors: EVPN on, the domain's settings, the RD index claims (all
  *   releases before any claim), the objects' settings through

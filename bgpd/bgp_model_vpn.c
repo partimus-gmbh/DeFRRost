@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The VPN leaking of an instance of the BGP model: of the base instance and of
+ * The VPN leaking of an instance of the BGP model: of the default instance and of
  * the BGP of a tenant, per unicast family, the leak policy the tree writes
  * below vpn-leaking (export-to-vpn, import-from-vpn, the export RD, the route
  * targets of both directions, the export label and its allocation, the export
- * next hop), and of the base instance retain-all-vpn-routes of its VPN
+ * next hop), and of the default instance retain-all-vpn-routes of its VPN
  * families.
  *
  * The policy goes to bgpd through the transition the classic commands use
@@ -230,7 +230,7 @@ static void vpn_want_of(const struct lyd_node *vpn, struct bgp_vpn_policy_want *
 }
 
 /*
- * retain-all-vpn-routes of a VPN family of the base instance (unset: true,
+ * retain-all-vpn-routes of a VPN family of the default instance (unset: true,
  * what an instance has from its make): through the classic setter, whose
  * inbound soft clear is one replay per peer and family at the release of
  * the sessions the apply holds, and whose switch to false prunes the VPN

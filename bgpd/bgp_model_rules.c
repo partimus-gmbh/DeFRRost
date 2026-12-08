@@ -490,8 +490,6 @@ const struct frr_yang_module_info frr_bgp_policy_cli_info = {
  * The instances (frr-bgp).
  */
 
-#define BGP_BASE "/frr-bgp:bgp"
-
 bool bgp_model_written(const struct lyd_node *inst, const char *path)
 {
 	return inst && yang_dnode_exists(inst, path);
@@ -521,21 +519,21 @@ const struct lyd_node *bgp_model_shared(const struct lyd_node *inst, const struc
 	return bgp_model_written(inst, path) ? inst : all;
 }
 
-/* Whether node is an entry of the views below base (/frr-bgp:bgp). */
-static bool is_view(const struct lyd_node *base, const struct lyd_node *node)
+/* Whether node is an entry of the views below top (/frr-bgp:bgp). */
+static bool is_view(const struct lyd_node *top, const struct lyd_node *node)
 {
-	return node->schema && node->schema->module == base->schema->module &&
+	return node->schema && node->schema->module == top->schema->module &&
 	       !strcmp(node->schema->name, "view");
 }
 
-const struct lyd_node *bgp_model_next_view(const struct lyd_node *base, const struct lyd_node *at)
+const struct lyd_node *bgp_model_next_view(const struct lyd_node *top, const struct lyd_node *at)
 {
 	const struct lyd_node *node;
 
-	if (!base)
+	if (!top)
 		return NULL;
-	for (node = at ? at->next : lyd_child(base); node; node = node->next)
-		if (is_view(base, node))
+	for (node = at ? at->next : lyd_child(top); node; node = node->next)
+		if (is_view(top, node))
 			return node;
 	return NULL;
 }
@@ -572,7 +570,7 @@ bool bgp_update_delay_wait_refused(uint16_t update_delay, uint16_t establish_wai
  * (the classic setter returns at once for a view,
  * bgp_suppress_fib_pending_set()), and how long zebra keeps the routes of
  * the instance after a restart (zebra keeps that per VRF, and the VRF of a
- * view is the one of the base instance). The rules refuse them written in
+ * view is the default VRF, the one of l3vpn default). The rules refuse them written in
  * a view, and a view does not take them from all instances.
  */
 static const char *const not_of_view[] = {
@@ -592,16 +590,16 @@ bool bgp_model_view_has(const char *path)
 }
 
 /*
- * The settings below /frr-bgp:bgp, outside the neighbors, peer-groups and
- * address families, that the model has and bgpd does not build yet. A tree
- * that writes a leaf below one of them itself is refused, so that no
- * commit succeeds that changes nothing in bgpd. A setting bgpd builds has
- * no row. The rows of an instance are the ones of
- * not_built_instance, which a view and the BGP of a tenant have too.
+ * The settings of an instance, outside the neighbors, peer-groups and
+ * address families, and of /frr-bgp:bgp, that the model has and bgpd does
+ * not build yet. A tree that writes a leaf below one of them itself is
+ * refused, so that no commit succeeds that changes nothing in bgpd. A
+ * setting bgpd builds has no row. The rows of an instance (a view, the BGP
+ * of an l3vpn) are the ones of not_built_instance, the rows of
+ * /frr-bgp:bgp the ones of not_built.
  *
- * The neighbors, interface neighbors and peer-groups of the base instance,
- * the neighbors and peer-groups of a view, and the neighbors, interface
- * neighbors and peer-groups of the BGP of a tenant are checked leaf by leaf against the leaf table
+ * The neighbors, interface neighbors and peer-groups of the BGP of an
+ * l3vpn and the neighbors and peer-groups of a view are checked leaf by leaf against the leaf table
  * (bgp_model_neighbor_leaves), the address families of every instance
  * against the tables of bgpd/bgp_model_af_rules.c. A view's interface
  * neighbors are refused before with their own text (view_validate()).
@@ -691,12 +689,12 @@ static const struct lyd_node *first_set_below(const struct lyd_node *node)
  * unicast in a view or tenant, bgp_model_af_of_kind()): the first node that a neighbor,
  * interface neighbor, peer-group or the neighbor-defaults of inst sets in
  * such a family is refused as not of the family. The families of the
- * instance itself are its tables' (bgp_model_af_validate()). The base
+ * instance itself are its tables' (bgp_model_af_validate()). The default
  * instance has every family: nothing to refuse.
  */
 static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
-	unsigned int kind = bgp_model_af_kind(inst);
+	unsigned int kind = bgp_model_instance_kind(inst);
 	const struct lyd_node *entry, *families, *family, *node;
 	char xpath[XPATH_MAXLEN];
 
@@ -728,16 +726,16 @@ static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, 
 
 /*
  * The service domain of a session in an instance that exchanges no EVPN
- * routes of a domain (a view, the BGP of a tenant): the first neighbor,
- * interface neighbor or peer-group of inst that writes it is refused by
- * the path of the leaf. The base instance has EVPN: nothing to refuse.
+ * routes of a domain (a view, the BGP of an l3vpn other than default): the
+ * first neighbor, interface neighbor or peer-group of inst that writes it is
+ * refused by the path of the leaf. l3vpn default has EVPN: nothing to refuse.
  */
 static int neighbor_domain_of_kind(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *entry, *item;
 	char xpath[XPATH_MAXLEN];
 
-	if (bgp_model_af_kind(inst) == BGP_MODEL_AF_IN_BASE)
+	if (bgp_model_instance_kind(inst) == BGP_MODEL_AF_IN_BASE)
 		return NB_OK;
 	LY_LIST_FOR (lyd_child(inst), entry) {
 		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
@@ -754,14 +752,12 @@ static int neighbor_domain_of_kind(const struct lyd_node *inst, char *errmsg, si
 }
 
 /*
- * node: the base (/frr-bgp:bgp), or another instance (a view, the BGP of a
- * tenant), which has the rows of an instance only. Its neighbors and
- * peer-groups are checked leaf by leaf (neighbors_validate(): the base
- * instance, a view, the BGP of a tenant). Then the address families of the instance
+ * node: an instance (a view, the BGP of an l3vpn), which has the rows of an
+ * instance. Its neighbors and peer-groups are checked leaf by leaf
+ * (neighbors_validate()). Then the address families of the instance
  * (bgp_model_af_validate()).
  */
-static int not_built_validate(const struct lyd_node *node, bool base, char *errmsg,
-			      size_t errmsg_len)
+static int not_built_validate(const struct lyd_node *node, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *leaf;
 
@@ -771,15 +767,22 @@ static int not_built_validate(const struct lyd_node *node, bool base, char *errm
 	if (neighbor_domain_of_kind(node, errmsg, errmsg_len) != NB_OK)
 		return NB_ERR_VALIDATION;
 	leaf = not_built_written(node, not_built_instance, array_size(not_built_instance), false);
-	if (!leaf && base)
-		leaf = not_built_written(node, not_built, array_size(not_built), false);
 	if (leaf)
 		return not_built_refused(leaf, errmsg, errmsg_len);
 	return bgp_model_af_validate(node, errmsg, errmsg_len);
 }
 
+/* top: /frr-bgp:bgp, the rows of all-instances. */
+static int top_not_built_validate(const struct lyd_node *top, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *leaf;
+
+	leaf = not_built_written(top, not_built, array_size(not_built), false);
+	return leaf ? not_built_refused(leaf, errmsg, errmsg_len) : NB_OK;
+}
+
 /*
- * The neighbors of the base instance.
+ * The neighbors of an instance.
  */
 
 /* The units: the keys that choose the layer, then the other leaves, each to a NULL. */
@@ -1096,7 +1099,7 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	 * The service domain whose EVPN routes the session carries. One
 	 * domain exists (the services' rules refuse a second) and the
 	 * leafref names it, so the leaf changes nothing bgpd holds. Only the
-	 * base instance has it (neighbor_domain_of_kind()).
+	 * BGP of l3vpn default has it (neighbor_domain_of_kind()).
 	 */
 	LEAF("domain", false, BGP_MODEL_PLAIN),
 	/* the address an interface neighbor derives: IPv6 link-local only, else IPv4 first */
@@ -1749,7 +1752,7 @@ static void relative_path(const struct lyd_node *entry, const struct lyd_node *n
 }
 
 /*
- * The first leaf that entry (a neighbor or peer-group of the base
+ * The first leaf that entry (a neighbor or peer-group of the default
  * instance) writes itself and the leaf table lacks: bgpd would not apply
  * it.
  */
@@ -1821,10 +1824,10 @@ uint32_t bgp_model_instance_as(const struct lyd_node *inst)
 {
 	if (bgp_model_written(inst, "autonomous-system"))
 		return bgp_model_leaf_number(inst, "autonomous-system", 0);
-	if (!inst || bgp_model_af_kind(inst) != BGP_MODEL_AF_IN_TENANT)
+	if (!inst || bgp_model_instance_kind(inst) != BGP_MODEL_AF_IN_TENANT)
 		return 0;
-	/* a tenant without its own AS runs with the base instance's, read in the same tree */
-	return bgp_model_leaf_number(yang_dnode_get(inst, BGP_BASE), "autonomous-system", 0);
+	/* a tenant without its own AS runs with the one of l3vpn default, in the same tree */
+	return bgp_model_leaf_number(bgp_model_base(inst), "autonomous-system", 0);
 }
 
 /* The session type of a neighbor of inst with the resolved remote-as remote and local_as. */
@@ -1893,13 +1896,13 @@ static bool neighbor_identity_refused(const struct lyd_node *neighbor,
 }
 
 /* The local-as options of each neighbor (of either kind) and peer-group entry, layer by layer. */
-static int local_as_layers_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
+static int local_as_layers_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *entry;
 	char text[256], label[128];
 	bool options;
 
-	LY_LIST_FOR (lyd_child(base), entry) {
+	LY_LIST_FOR (lyd_child(inst), entry) {
 		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
@@ -1967,6 +1970,10 @@ bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family
 {
 	const struct lysc_node *families, *node;
 
+	/* a family of l3vpn default only, in the schema of every l3vpn */
+	if (!bgp_model_fam_of_kind(bgp_model_fam_by_name(family),
+				   bgp_model_instance_kind(lyd_parent(entry))))
+		return false;
 	LY_LIST_FOR (lysc_node_child(entry->schema), families)
 		if (!strcmp(families->name, "address-family"))
 			break;
@@ -2310,7 +2317,7 @@ static int prefix_limit_layers_validate(const struct lyd_node *inst, char *errms
 }
 
 /*
- * The shared rules on the resolved values of a neighbor of the base
+ * The shared rules on the resolved values of a neighbor of the default
  * instance, of either kind: the kind is its key.
  */
 static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size_t errmsg_len)
@@ -2364,7 +2371,7 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 	return NB_ERR_VALIDATION;
 }
 
-/* The rules of a peer-group of the base instance on its own entry. */
+/* The rules of a peer-group of an instance on its own entry. */
 static int group_validate(const struct lyd_node *group, char *errmsg, size_t errmsg_len)
 {
 	const char *name = yang_dnode_get_string(group, "name");
@@ -2377,16 +2384,17 @@ static int group_validate(const struct lyd_node *group, char *errmsg, size_t err
 }
 
 /*
- * The neighbors, interface neighbors and peer-groups of the base instance:
+ * The neighbors, interface neighbors and peer-groups of inst (the BGP of
+ * an l3vpn or a view):
  * first a leaf bgpd does not build, in any of them, then the rules of each
  * peer-group, then those of each neighbor of either kind.
  */
-static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
+static int neighbors_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *entry, *leaf;
 	int ret = NB_OK;
 
-	LY_LIST_FOR (lyd_child(base), entry) {
+	LY_LIST_FOR (lyd_child(inst), entry) {
 		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
@@ -2396,14 +2404,14 @@ static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t 
 		if (leaf)
 			return not_built_refused(leaf, errmsg, errmsg_len);
 	}
-	ret = local_as_layers_validate(base, errmsg, errmsg_len);
+	ret = local_as_layers_validate(inst, errmsg, errmsg_len);
 	if (ret == NB_OK)
-		ret = prefix_limit_layers_validate(base, errmsg, errmsg_len);
-	LY_LIST_FOR (lyd_child(base), entry)
+		ret = prefix_limit_layers_validate(inst, errmsg, errmsg_len);
+	LY_LIST_FOR (lyd_child(inst), entry)
 		if (ret == NB_OK && is_named(entry, "peer-group"))
 			ret = group_validate(entry, errmsg, errmsg_len);
 	/* both kinds of neighbor */
-	LY_LIST_FOR (lyd_child(base), entry)
+	LY_LIST_FOR (lyd_child(inst), entry)
 		if (ret == NB_OK &&
 		    (is_named(entry, "neighbor") || bgp_model_is_interface_neighbor(entry)))
 			ret = neighbor_validate(entry, errmsg, errmsg_len);
@@ -2435,8 +2443,8 @@ static bool update_delay_bounded(const struct lyd_node *inst, const struct lyd_n
 }
 
 /*
- * What bgpd refuses of an instance (the base instance or a view) whether
- * it runs, is made by the commit or has no AS yet: the rules of the
+ * What bgpd refuses of an instance (the BGP of an l3vpn or a view) whether
+ * it runs or is made by the commit: the rules of the
  * configuration API that read no instance, and the pairs of leaves that
  * the YANG cannot check because the two may come from the instance and
  * from all instances.
@@ -2468,7 +2476,7 @@ static int instance_validate(const struct lyd_node *inst, const struct lyd_node 
 
 /*
  * What bgpd refuses of a view of the candidate, whether it runs or is made
- * by the commit: a setting a view does not have, and what the base
+ * by the commit: a setting a view does not have, and what the default
  * instance is refused, with the name of the view in front.
  */
 static int view_validate(const struct lyd_node *view, const struct lyd_node *all, char *errmsg,
@@ -2494,9 +2502,9 @@ static int view_validate(const struct lyd_node *view, const struct lyd_node *all
 				   name, not_of_view[i]);
 			return NB_ERR_VALIDATION;
 		}
-	if (not_built_validate(view, false, errmsg, errmsg_len) != NB_OK)
+	if (not_built_validate(view, errmsg, errmsg_len) != NB_OK)
 		return bgp_model_view_refused(name, errmsg, errmsg_len);
-	/* the rules of its neighbors, as for the base instance */
+	/* the rules of its neighbors, as for the BGP of an l3vpn */
 	if (neighbors_validate(view, errmsg, errmsg_len) != NB_OK)
 		return bgp_model_view_refused(name, errmsg, errmsg_len);
 	if (instance_validate(view, all, errmsg, errmsg_len) != NB_OK)
@@ -2507,9 +2515,9 @@ static int view_validate(const struct lyd_node *view, const struct lyd_node *all
 /* An address neighbor of an instance of the default VRF, for the rule across them. */
 struct shared_address {
 	union sockunion su;
-	/* 0 for the base instance, then each view in the order of the tree */
+	/* 0 for l3vpn default, then each view in the order of the tree */
 	size_t order;
-	/* the name of the view, NULL for the base instance */
+	/* the name of the view, NULL for l3vpn default */
 	const char *view;
 	/* the address as the tree spells it */
 	const char *address;
@@ -2526,7 +2534,7 @@ static int shared_address_cmp(const void *a, const void *b)
 }
 
 /*
- * The address neighbors of inst (the base instance or a view) into at from
+ * The address neighbors of inst (l3vpn default or a view) into at from
  * count on; with at NULL only counted. The new count.
  */
 static size_t shared_addresses_of(const struct lyd_node *inst, size_t order, const char *view,
@@ -2552,17 +2560,18 @@ static size_t shared_addresses_of(const struct lyd_node *inst, size_t order, con
 	return count;
 }
 
-/* "the base instance" or "view NAME", for a refusal. */
+/* "l3vpn default" or "view NAME", for a refusal. */
 static void shared_label(const struct shared_address *entry, char *buf, size_t size)
 {
 	if (entry->view)
 		snprintfrr(buf, size, "view %s", entry->view);
 	else
-		strlcpy(buf, "the base instance", size);
+		snprintfrr(buf, size, "l3vpn %s", BGP_MODEL_L3VPN_DEFAULT);
 }
 
 /*
- * The base instance and the views share the
+ * The BGP of l3vpn default (base, NULL where it has none) and the views
+ * (below top, NULL where the tree has none) share the
  * addresses of the default VRF (one listening socket, one TCP MD5 key per
  * address on it, one instance that takes a connection), so an address is
  * a neighbor of one of them. Two that have it are refused, naming both in
@@ -2570,7 +2579,8 @@ static void shared_label(const struct shared_address *entry, char *buf, size_t s
  * of several such addresses, the lowest. Sorted, so that a tree of many
  * neighbors is checked in n log n.
  */
-static int shared_addresses_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
+static int shared_addresses_validate(const struct lyd_node *base, const struct lyd_node *top,
+				     char *errmsg, size_t errmsg_len)
 {
 	struct shared_address *all;
 	const struct lyd_node *view;
@@ -2578,16 +2588,16 @@ static int shared_addresses_validate(const struct lyd_node *base, char *errmsg, 
 	size_t count, order, i;
 	int ret = NB_OK;
 
-	count = shared_addresses_of(base, 0, NULL, NULL, 0);
-	for (view = bgp_model_next_view(base, NULL); view; view = bgp_model_next_view(base, view))
+	count = base ? shared_addresses_of(base, 0, NULL, NULL, 0) : 0;
+	for (view = bgp_model_next_view(top, NULL); view; view = bgp_model_next_view(top, view))
 		count = shared_addresses_of(view, 0, NULL, NULL, count);
 	if (count < 2)
 		return NB_OK;
 
 	all = XCALLOC(MTYPE_TMP, count * sizeof(*all));
-	count = shared_addresses_of(base, 0, NULL, all, 0);
+	count = base ? shared_addresses_of(base, 0, NULL, all, 0) : 0;
 	order = 1;
-	for (view = bgp_model_next_view(base, NULL); view; view = bgp_model_next_view(base, view))
+	for (view = bgp_model_next_view(top, NULL); view; view = bgp_model_next_view(top, view))
 		count = shared_addresses_of(view, order++, yang_dnode_get_string(view, "name"),
 					    all, count);
 	qsort(all, count, sizeof(*all), shared_address_cmp);
@@ -2609,6 +2619,72 @@ static int shared_addresses_validate(const struct lyd_node *base, char *errmsg, 
 const char *bgp_model_tenant_vrf(const struct lyd_node *l3vpn)
 {
 	return yang_dnode_get_string(l3vpn, yang_dnode_exists(l3vpn, "vrf") ? "vrf" : "name");
+}
+
+/* Whether l3vpn is the one of the default VRF. */
+static bool is_l3vpn_default(const struct lyd_node *l3vpn)
+{
+	return !strcmp(yang_dnode_get_string(l3vpn, "name"), BGP_MODEL_L3VPN_DEFAULT);
+}
+
+unsigned int bgp_model_instance_kind(const struct lyd_node *inst)
+{
+	const struct lyd_node *l3vpn;
+
+	if (!strcmp(inst->schema->name, "view"))
+		return BGP_MODEL_AF_IN_VIEW;
+	l3vpn = lyd_parent(inst);
+	assertf(l3vpn && is_named(l3vpn, "l3vpn"), "no instance: %s", inst->schema->name);
+	return is_l3vpn_default(l3vpn) ? BGP_MODEL_AF_IN_BASE : BGP_MODEL_AF_IN_TENANT;
+}
+
+int bgp_model_instance_xpath(unsigned int kind, const char *name, const struct lyd_node *root,
+			     char *xpath, size_t size)
+{
+	const struct lyd_node *l3vpn, *named = NULL;
+	int len;
+
+	switch (kind) {
+	case BGP_MODEL_AF_IN_BASE:
+		len = snprintfrr(xpath, size, "%s", BGP_MODEL_BASE);
+		break;
+	case BGP_MODEL_AF_IN_VIEW:
+		len = snprintfrr(xpath, size, "%s/view[name='%s']", BGP_MODEL_TOP, name);
+		break;
+	case BGP_MODEL_AF_IN_TENANT:
+		/* the first l3vpn of the VRF, with or without BGP */
+		for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
+		     l3vpn = bgp_model_tenant_next(root, l3vpn)) {
+			if (!strcmp(bgp_model_tenant_vrf(l3vpn), name))
+				break;
+			if (!strcmp(yang_dnode_get_string(l3vpn, "name"), name))
+				named = l3vpn;
+		}
+		/* the name of an l3vpn of another VRF is taken */
+		if (!l3vpn && named)
+			return -1;
+		len = snprintfrr(xpath, size, "%s/l3vpn[name='%s']/frr-bgp:bgp", BGP_MODEL_SERVICES,
+				 l3vpn ? yang_dnode_get_string(l3vpn, "name") : name);
+		break;
+	default:
+		return -1;
+	}
+	return len >= 0 && (size_t)len < size ? 0 : -1;
+}
+
+const struct lyd_node *bgp_model_top(const struct lyd_node *root)
+{
+	return root ? yang_dnode_get(root, BGP_MODEL_TOP) : NULL;
+}
+
+const struct lyd_node *bgp_model_base(const struct lyd_node *root)
+{
+	const struct lyd_node *l3vpn;
+
+	l3vpn = root ? yang_dnode_getf(root, BGP_MODEL_SERVICES "/l3vpn[name='%s']",
+				       BGP_MODEL_L3VPN_DEFAULT)
+		     : NULL;
+	return l3vpn ? bgp_model_tenant_bgp(l3vpn) : NULL;
 }
 
 /* Whether a domain entry of l3vpn declares an l3vni (its IP-VRF). */
@@ -2649,13 +2725,26 @@ const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root, const 
 	return NULL;
 }
 
+/* The l3vpn entries with BGP other than default, in the order of the tree, after at. */
+static const struct lyd_node *tenant_next_bgp(const struct lyd_node *root,
+					      const struct lyd_node *at)
+{
+	for (at = bgp_model_tenant_next(root, at); at; at = bgp_model_tenant_next(root, at))
+		if (!is_l3vpn_default(at) && bgp_model_tenant_bgp(at))
+			return at;
+	return NULL;
+}
+
 const struct lyd_node *bgp_model_tenant_next_bgp(const struct lyd_node *root,
 						 const struct lyd_node *at)
 {
-	for (at = bgp_model_tenant_next(root, at); at; at = bgp_model_tenant_next(root, at))
-		if (bgp_model_tenant_bgp(at))
-			return at;
-	return NULL;
+	const struct lyd_node *base;
+
+	if (at)
+		return tenant_next_bgp(root, is_l3vpn_default(at) ? NULL : at);
+	/* l3vpn default first, wherever the tree has it */
+	base = bgp_model_base(root);
+	return base ? lyd_parent(base) : tenant_next_bgp(root, NULL);
 }
 
 const struct lyd_node *bgp_model_tenant_of_vrf(const struct lyd_node *root, const char *vrf)
@@ -2752,47 +2841,41 @@ int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t 
 }
 
 /*
- * The BGP of each tenant,
- * base: /frr-bgp:bgp of the candidate, NULL where it has none. Of every
- * l3vpn entry, in the order of the tree:
- * - The name "base" names the base instance where frr-bgp references an
- *   instance (import-from-instance): no l3vpn takes it, with or without
- *   BGP, so that a reference never means two things.
- * Of an l3vpn with BGP (bgp_model_tenant_bgp()), whose VRF is never the
- * default VRF (the YANG refuses the name "default" for its vrf and name):
+ * The BGP of each l3vpn (the instances of the VRFs), all: all-instances of
+ * the candidate, NULL where it has none. Of every l3vpn with BGP
+ * (bgp_model_tenant_bgp()), in the order of the tree, after "l3vpn NAME: "
+ * where the rule is not one of a path:
  * - What bgpd does not build in it (not_built_validate()): of its families
- *   (bgp_model_af_validate()), srv6 and dynamic-neighbors, and a family of a neighbor that
- *   a tenant has not (labeled unicast). Every other leaf of the instance
- *   is built.
- * - An AS, its own or the base instance's.
- * - Its neighbors, interface neighbors and
- *   peer-groups as those of the base instance (neighbors_validate()), the
- *   rules that ask the session type with the tenant's AS
- *   (bgp_model_instance_as()), after "l3vpn NAME: ".
+ *   (bgp_model_af_validate()), srv6 and dynamic-neighbors, and a family of
+ *   a neighbor that its kind has not (labeled unicast, and in an l3vpn
+ *   other than default the VPN, flowspec, EVPN, unreachability and
+ *   link-state families, which the schema has in every l3vpn). Every other
+ *   leaf of the instance is built.
+ * - An AS: l3vpn default its own, every other l3vpn its own or the one of
+ *   l3vpn default.
+ * - Its neighbors, interface neighbors and peer-groups (neighbors_validate()),
+ *   the rules that ask the session type with the instance's AS
+ *   (bgp_model_instance_as()).
  * - The rules of an instance (instance_validate()) with the values the
- *   tenant takes from all-instances where it writes none.
+ *   instance takes from all-instances where it writes none.
  */
-static int tenants_validate(const struct lyd_node *tree, const struct lyd_node *base, char *errmsg,
-			    size_t errmsg_len)
+static int l3vpns_validate(const struct lyd_node *tree, const struct lyd_node *all, char *errmsg,
+			   size_t errmsg_len)
 {
-	const struct lyd_node *all = base ? yang_dnode_get(base, "all-instances") : NULL;
+	const struct lyd_node *base = bgp_model_base(tree);
 	bool base_as = base && yang_dnode_exists(base, "autonomous-system");
 	const struct lyd_node *l3vpn, *bgp;
 
-	for (l3vpn = bgp_model_tenant_next(tree, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(tree, l3vpn)) {
-		if (!strcmp(yang_dnode_get_string(l3vpn, "name"), "base")) {
-			strlcpy(errmsg, BGP_MODEL_TENANT_NAMED_BASE, errmsg_len);
-			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
-		}
+	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn)) {
 		bgp = bgp_model_tenant_bgp(l3vpn);
-		if (!bgp)
-			continue;
 		/* by the path of the node, without "l3vpn NAME: " in front */
-		if (not_built_validate(bgp, false, errmsg, errmsg_len) != NB_OK)
+		if (not_built_validate(bgp, errmsg, errmsg_len) != NB_OK)
 			return NB_ERR_VALIDATION;
-		if (!base_as && !yang_dnode_exists(bgp, "autonomous-system")) {
-			strlcpy(errmsg, BGP_MODEL_TENANT_NO_AS, errmsg_len);
+		if (!yang_dnode_exists(bgp, "autonomous-system") && (bgp == base || !base_as)) {
+			strlcpy(errmsg,
+				bgp == base ? BGP_MODEL_DEFAULT_NO_AS : BGP_MODEL_TENANT_NO_AS,
+				errmsg_len);
 			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
 		}
 		/* its neighbors, after its AS so that their rules have it */
@@ -2833,13 +2916,10 @@ static int interfaces_validate(const struct lyd_node *all, char *errmsg, size_t 
 	return NB_OK;
 }
 
-/* "the base instance" or "l3vpn NAME" for inst (the base or the BGP of a tenant). */
+/* "l3vpn NAME" for inst (the BGP of an l3vpn). */
 static void interface_owner_label(const struct lyd_node *inst, char *buf, size_t size)
 {
-	if (bgp_model_af_kind(inst) == BGP_MODEL_AF_IN_TENANT)
-		snprintfrr(buf, size, "l3vpn %s", yang_dnode_get_string(lyd_parent(inst), "name"));
-	else
-		strlcpy(buf, "the base instance", size);
+	snprintfrr(buf, size, "l3vpn %s", yang_dnode_get_string(lyd_parent(inst), "name"));
 }
 
 /* Whether inst has an interface neighbor on the interface name. */
@@ -2868,26 +2948,26 @@ static size_t interface_owner_next(const struct lyd_node *const *insts, size_t c
 
 /*
  * An interface is in one VRF at a time, so it is the
- * interface neighbor of one instance at most, the base instance or the BGP
- * of a tenant (a view has none, view_validate()). The rule reads names
+ * interface neighbor of one instance at most, the BGP of one l3vpn (a view
+ * has none, view_validate()). The rule reads names
  * only: in which VRF an interface is, now, is kernel state, which bgpd
  * shows for a neighbor whose interface is not in its instance's VRF
  * (show bgp neighbors) and which no rule on the tree can know. Of two
- * instances with one interface, the first in the order of the tree (the
- * base instance, then the tenants) is named first; of several such
+ * instances with one interface, the first in the order of the walk
+ * (bgp_model_tenant_next_bgp(): l3vpn default, then the others) is named first; of several such
  * interfaces, the first of the first instance.
  */
-static int interface_neighbors_validate(const struct lyd_node *tree, const struct lyd_node *base,
-					char *errmsg, size_t errmsg_len)
+static int interface_neighbors_validate(const struct lyd_node *tree, char *errmsg,
+					size_t errmsg_len)
 {
 	const struct lyd_node *l3vpn, *entry;
 	const struct lyd_node **insts;
 	char first[128], second[128];
-	size_t count = base ? 1 : 0, i, j;
+	size_t count = 0, i, j;
 	const char *name;
 	int ret = NB_OK;
 
-	/* the tenants with BGP */
+	/* the l3vpns with BGP */
 	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
 	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn))
 		count++;
@@ -2896,8 +2976,6 @@ static int interface_neighbors_validate(const struct lyd_node *tree, const struc
 
 	insts = XCALLOC(MTYPE_TMP, count * sizeof(*insts));
 	count = 0;
-	if (base)
-		insts[count++] = base;
 	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
 	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn))
 		insts[count++] = bgp_model_tenant_bgp(l3vpn);
@@ -3030,7 +3108,7 @@ static int vpn_leaking_values_validate(const struct lyd_node *vpn, char *errmsg,
 /* An RD or a manual label one family of an instance exports with, compared across instances. */
 struct vpn_user {
 	const struct lyd_node *inst;
-	/* the place of the instance: 0 for the base instance, then the tenants in the order of the tree */
+	/* the place of the instance in the walk (bgp_model_tenant_next_bgp()) */
 	size_t order;
 	struct bgp_model_rd rd;
 	uint32_t label;
@@ -3099,37 +3177,37 @@ static size_t vpn_shared(struct vpn_user *users, size_t count,
 }
 
 /*
- * The VPN leaking of the base instance (base, NULL where the tree has
- * none) and the BGP of each tenant of tree, in the order of the tree, each
+ * The VPN leaking of the BGP of each l3vpn of tree, in the order of the
+ * walk (bgp_model_tenant_next_bgp(): l3vpn default, then the others), each
  * family in turn:
- * - A tenant writes a node below vpn-leaking only where the base
- *   instance has its AS: every leak goes through the base instance's VPN
- *   table, so the base cannot go while a tenant leaks.
+ * - A tenant writes a node below vpn-leaking only where l3vpn default
+ *   has BGP with its AS: every leak goes through the VPN table of the
+ *   default instance, so that instance cannot go while a tenant leaks.
  * - The values of each container: vpn_leaking_values_validate().
  * Then across them:
  * - An export-route-distinguisher is used by one instance at most (its
  *   two families may share it), compared by its typed parts. Not compared:
- *   the RDs of the base instance's static VPN routes (test routes) and of
+ *   the RDs of the static VPN routes of l3vpn default (test routes) and of
  *   EVPN.
  * - A manual export-label is used by one instance at most (zebra
  *   binds one label to one VRF); its two families may share it.
  * Of several values shared, the lowest is named, with the first two
- * instances in the order of the tree.
+ * instances in the order of the walk.
  */
-static int vpn_leaking_validate(const struct lyd_node *tree, const struct lyd_node *base,
-				char *errmsg, size_t errmsg_len)
+static int vpn_leaking_validate(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
+	const struct lyd_node *base = bgp_model_base(tree);
 	bool base_as = base && yang_dnode_exists(base, "autonomous-system");
 	char xpath[XPATH_MAXLEN], first[128], second[128], value[64];
 	const struct lyd_node *l3vpn, *vpn;
 	struct vpn_user *rds, *labels;
 	const struct lyd_node **insts;
-	size_t count = base ? 1 : 0, nrd = 0, nlabel = 0, i, f;
+	size_t count = 0, nrd = 0, nlabel = 0, i, f;
 	bool label_auto;
 	uint32_t label;
 	int ret = NB_OK;
 
-	/* the tenants with BGP */
+	/* the l3vpns with BGP */
 	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
 	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn))
 		count++;
@@ -3140,8 +3218,6 @@ static int vpn_leaking_validate(const struct lyd_node *tree, const struct lyd_no
 	rds = XCALLOC(MTYPE_TMP, count * array_size(vpn_families) * sizeof(*rds));
 	labels = XCALLOC(MTYPE_TMP, count * array_size(vpn_families) * sizeof(*labels));
 	count = 0;
-	if (base)
-		insts[count++] = base;
 	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
 	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn))
 		insts[count++] = bgp_model_tenant_bgp(l3vpn);
@@ -3198,9 +3274,7 @@ static int vpn_leaking_validate(const struct lyd_node *tree, const struct lyd_no
 
 const char *bgp_model_instance_key(const struct lyd_node *inst)
 {
-	if (bgp_model_af_kind(inst) == BGP_MODEL_AF_IN_TENANT)
-		return yang_dnode_get_string(lyd_parent(inst), "name");
-	return "base";
+	return yang_dnode_get_string(lyd_parent(inst), "name");
 }
 
 /* The l3vpn named key in the tree of node, NULL where none. */
@@ -3220,9 +3294,7 @@ const char *bgp_model_vpn_import_vrf(const struct lyd_node *entry)
 	const char *key = yang_dnode_get_string(entry, "instance");
 	const struct lyd_node *l3vpn;
 
-	/* no l3vpn is named base (tenants_validate()): the value means the base instance */
-	if (!strcmp(key, "base"))
-		return VRF_DEFAULT_NAME;
+	/* l3vpn default names the default VRF (bgp_model_tenant_vrf()) */
 	l3vpn = vpn_l3vpn_named(entry, key);
 	return l3vpn && bgp_model_tenant_bgp(l3vpn) ? bgp_model_tenant_vrf(l3vpn) : NULL;
 }
@@ -3244,12 +3316,9 @@ static bool vpn_names(const struct lyd_node *inst, const char *family, const cha
 
 bool bgp_model_vpn_imported(const struct lyd_node *root, const char *family, const char *key)
 {
-	const struct lyd_node *base = root ? yang_dnode_get(root, BGP_BASE) : NULL;
 	const struct lyd_node *l3vpn, *bgp;
 
 	/* an instance that names itself is refused, it is no importer of itself */
-	if (base && strcmp(key, "base") && vpn_names(base, family, key))
-		return true;
 	for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
 	     l3vpn = bgp_model_tenant_next(root, l3vpn)) {
 		bgp = bgp_model_tenant_bgp(l3vpn);
@@ -3351,26 +3420,23 @@ static int vpn_import_family_validate(const struct lyd_node *tree, const struct 
 }
 
 /*
- * The import rules on the base instance (base, NULL where the tree has
- * none) and the BGP of each tenant of tree, in the order of the tree, each
- * family in turn (vpn_import_family_validate()). A view has no
- * import-from-instance (not of its family). That a tenant's entry needs
- * the base instance's AS is vpn_leaking_validate()'s, and so is the
- * uniqueness of the RDs, those of the sources included.
+ * The import rules on the BGP of each l3vpn of tree, in the order of the
+ * walk (bgp_model_tenant_next_bgp()), each family in turn
+ * (vpn_import_family_validate()). A view has no import-from-instance (not
+ * of its family). That a tenant's entry needs the AS of l3vpn default is
+ * vpn_leaking_validate()'s, and so is the uniqueness of the RDs, those of
+ * the sources included.
  */
-static int vpn_import_validate(const struct lyd_node *tree, const struct lyd_node *base,
-			       char *errmsg, size_t errmsg_len)
+static int vpn_import_validate(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *l3vpn, *bgp;
 	int ret = NB_OK;
 	size_t f;
 
-	for (f = 0; base && ret == NB_OK && f < array_size(vpn_families); f++)
-		ret = vpn_import_family_validate(tree, base, vpn_families[f], errmsg, errmsg_len);
-	for (l3vpn = bgp_model_tenant_next(tree, NULL); ret == NB_OK && l3vpn;
-	     l3vpn = bgp_model_tenant_next(tree, l3vpn)) {
+	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); ret == NB_OK && l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn)) {
 		bgp = bgp_model_tenant_bgp(l3vpn);
-		for (f = 0; bgp && ret == NB_OK && f < array_size(vpn_families); f++)
+		for (f = 0; ret == NB_OK && f < array_size(vpn_families); f++)
 			ret = vpn_import_family_validate(tree, bgp, vpn_families[f], errmsg,
 							 errmsg_len);
 	}
@@ -3486,9 +3552,9 @@ static int evpn_refused_at(const struct lyd_node *node, const char *text, char *
 }
 
 /*
- * A leaf that only bgpd applies, written itself, needs the base instance
- * with its AS (base: /frr-bgp:bgp, NULL where the tree has none): bgpd's
- * EVPN is the base instance's. Not refused: a row zebra owns
+ * A leaf that only bgpd applies, written itself, needs the BGP of l3vpn
+ * default with its AS (base: bgp_model_base(), NULL where the tree has
+ * none): bgpd's EVPN is the one of the default instance. Not refused: a row zebra owns
  * too (a domain, the VNI of a bridge domain, flooding), which zebra
  * applies without bgpd, and a default. Nothing is said about the mode of
  * a bgpd that runs (a classic bgpd ignores the model's EVPN settings and
@@ -3807,7 +3873,7 @@ static bool evpn_rd_taken(const struct vpn_user *rds, const struct vpn_user *ind
  * - two configured RDs equal, compared by their typed parts;
  * - two automatic indexes equal (rd/auto-index or the VNI): with one
  *   router-id they are one RD;
- * - with a router-id the base instance writes itself (base), an automatic
+ * - with a router-id l3vpn default writes itself (base), an automatic
  *   RD equal to a configured ipv4 RD (router-id:index). With the router-id
  *   that zebra gives, the conflict is bgpd's at runtime, no rule: the
  *   configured RD's instance is in RD conflict while the automatic one
@@ -3893,10 +3959,10 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_n
 
 /*
  * The EVPN rules of frr-services on the final tree (tree: the candidate,
- * base: its /frr-bgp:bgp, NULL where it has none): the leaves only bgpd
- * applies, then the IP-VRFs, then the RDs where the base instance has its
- * AS. That a tenant with BGP has an AS is checked with the tenants
- * (tenants_validate()), which count a tenant with an l3vni as one with BGP.
+ * base: the BGP of its l3vpn default, NULL where it has none): the leaves
+ * only bgpd applies, then the IP-VRFs, then the RDs where l3vpn default
+ * has its AS. That an l3vpn with BGP has an AS is checked with the l3vpns
+ * (l3vpns_validate()), which count an l3vpn with an l3vni as one with BGP.
  */
 static int bgp_model_evpn_rules(const struct lyd_node *tree, const struct lyd_node *base,
 				char *errmsg, size_t errmsg_len)
@@ -3910,7 +3976,7 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, const struct lyd_no
 	if (ret == NB_OK)
 		ret = evpn_ipvrfs_validate(services, errmsg, errmsg_len);
 	/*
-	 * The RDs only where bgpd's EVPN exists on the tree (the base instance with
+	 * The RDs only where bgpd's EVPN exists on the tree (l3vpn default with
 	 * its AS): without it bgpd derives no RD, and a bridge domain zebra
 	 * runs for a classic bgpd (VNI 100100, say) is no conflict.
 	 */
@@ -3920,50 +3986,47 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, const struct lyd_no
 }
 
 /*
- * The base instance is checked also without an AS: its leaves are what the
- * instance runs with once a commit gives it one, and that commit is not
- * the place to refuse what an earlier one took. Its neighbors likewise.
- * Then each view, then the BGP of each tenant, then the interface
- * neighbors across the instances, then the VPN leaking of the base
- * instance and the tenants.
+ * /frr-bgp:bgp first: what bgpd does not build of all-instances, its
+ * interfaces, each view. Then the BGP of each l3vpn (l3vpns_validate()),
+ * the addresses that l3vpn default and the views share, the interface
+ * neighbors across the instances, the VPN leaking and the imports between
+ * the instances, the EVPN settings of frr-services.
  */
 int bgp_model_instance_rules(const struct nb_config *candidate,
 			     const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
 {
-	const struct lyd_node *base, *all, *view;
+	const struct lyd_node *tree = candidate->dnode;
+	const struct lyd_node *top = bgp_model_top(tree);
+	const struct lyd_node *base = bgp_model_base(tree);
+	const struct lyd_node *all = top ? yang_dnode_get(top, "all-instances") : NULL;
+	const struct lyd_node *view;
 	int ret = NB_OK;
 
-	base = candidate->dnode ? yang_dnode_get(candidate->dnode, BGP_BASE) : NULL;
-	if (base) {
-		all = yang_dnode_get(base, "all-instances");
-		ret = not_built_validate(base, true, errmsg, errmsg_len);
+	if (top) {
+		ret = top_not_built_validate(top, errmsg, errmsg_len);
 		if (ret == NB_OK)
 			ret = interfaces_validate(all, errmsg, errmsg_len);
-		if (ret == NB_OK)
-			ret = neighbors_validate(base, errmsg, errmsg_len);
-		if (ret == NB_OK)
-			ret = instance_validate(base, all, errmsg, errmsg_len);
-		for (view = bgp_model_next_view(base, NULL); ret == NB_OK && view;
-		     view = bgp_model_next_view(base, view))
+		for (view = bgp_model_next_view(top, NULL); ret == NB_OK && view;
+		     view = bgp_model_next_view(top, view))
 			ret = view_validate(view, all, errmsg, errmsg_len);
-		/* after the rules of each instance */
-		if (ret == NB_OK)
-			ret = shared_addresses_validate(base, errmsg, errmsg_len);
 	}
 	if (ret == NB_OK)
-		ret = tenants_validate(candidate->dnode, base, errmsg, errmsg_len);
+		ret = l3vpns_validate(tree, all, errmsg, errmsg_len);
+	/* after the rules of each instance */
+	if (ret == NB_OK)
+		ret = shared_addresses_validate(base, top, errmsg, errmsg_len);
 	/* an interface neighbor of one instance, after the rules of each instance */
 	if (ret == NB_OK)
-		ret = interface_neighbors_validate(candidate->dnode, base, errmsg, errmsg_len);
+		ret = interface_neighbors_validate(tree, errmsg, errmsg_len);
 	/* the leaking of every instance, after the tables refused what is not built */
 	if (ret == NB_OK)
-		ret = vpn_leaking_validate(candidate->dnode, base, errmsg, errmsg_len);
-	/* the imports between instances, after the base instance's AS and the RDs */
+		ret = vpn_leaking_validate(tree, errmsg, errmsg_len);
+	/* the imports between instances, after the AS of l3vpn default and the RDs */
 	if (ret == NB_OK)
-		ret = vpn_import_validate(candidate->dnode, base, errmsg, errmsg_len);
+		ret = vpn_import_validate(tree, errmsg, errmsg_len);
 	/* the EVPN settings of frr-services, after the instances */
 	if (ret == NB_OK)
-		ret = bgp_model_evpn_rules(candidate->dnode, base, errmsg, errmsg_len);
+		ret = bgp_model_evpn_rules(tree, base, errmsg, errmsg_len);
 	return ret;
 }
 

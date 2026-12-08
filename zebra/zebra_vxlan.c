@@ -117,7 +117,7 @@ static enum zapi_evpn_mode zevpn_mode = ZAPI_EVPN_MODE_UNSET;
 /*
  * What frr-services declares, written only by zebra_evpn_services_declare()
  * in every mode, applied in model mode only: a domain (EVPN on), whether
- * its vxlan/admin-state is enable (the VNIs admitted), and the L2VNIs of
+ * its transport/vxlan/admin-state is enable (the VNIs admitted), and the L2VNIs of
  * the bridge domains (darr, sorted, no duplicates).
  */
 static bool zevpn_declared_domain;

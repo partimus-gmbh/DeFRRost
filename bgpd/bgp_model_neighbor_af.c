@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The settings of a neighbor of the base instance or of a view in its
+ * The settings of a neighbor of the default instance or of a view in its
  * address families, in the model: the policy side, see
  * bgp_model_neighbor.h, and the session side (below). The leaves that
  * name a route-map, list or filter are not built: the shared rules refuse

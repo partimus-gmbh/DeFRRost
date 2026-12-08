@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The neighbors of the base instance, of the views and of the BGP of the
+ * The neighbors of the default instance, of the views and of the BGP of the
  * tenants in the model, see bgp_model_neighbor.h (the instance is a
  * parameter).
  *
@@ -1004,7 +1004,7 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 	bgp_model_soft_version_flags(on, latest, &want->soft_version_old, &want->soft_version_new);
 
 	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
-		/* a family of the base instance only is not one of a view's neighbor */
+		/* a family of the default instance only is not one of a view's neighbor */
 		if (!family_of_entry(entry, i)) {
 			want->families[i] = false;
 			continue;

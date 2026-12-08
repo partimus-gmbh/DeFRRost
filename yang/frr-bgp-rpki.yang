@@ -176,15 +176,9 @@ module frr-bgp-rpki {
     }
   }
 
-  augment "/frr-bgp:bgp" {
-    description
-      "RPKI of the default VRF.";
-    uses rpki;
-  }
-
   augment "/frr-svc:services/frr-svc:l3vpn/frr-bgp:bgp" {
     description
-      "RPKI of a tenant's VRF.";
+      "RPKI of the VRF of an l3vpn.";
     uses rpki;
   }
 }

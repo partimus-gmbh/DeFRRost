@@ -758,13 +758,13 @@ module frr-services {
       frr-cli:compact-form "route-distinguisher";
       description
         "RD of the routes this instance originates. Unset: automatic,
-         '<router ID of the base instance>:<VNI>', the L3VNI for a
+         '<router ID of l3vpn default>:<VNI>', the L3VNI for a
          tenant; a VNI above 65535 does not fit the assigned number of
          a type 1 RD and is refused: set auto-index or an RD. Two
          instances of this node must not use the same RD (RFC 7432
          section 7.9, RFC 4364 section 4.2). An ipv4 RD that is the
-         automatic RD of another instance is refused where the base
-         instance writes its router-id. With the router ID zebra gives,
+         automatic RD of another instance is refused where l3vpn
+         default writes its router-id. With the router ID zebra gives,
          it is taken, and its instance originates nothing while the
          automatic RD has the index (an RD conflict, shown with the RD
          and its holder by show bgp l2vpn evpn vni). The compact form
@@ -779,7 +779,7 @@ module frr-services {
             "An automatic RD with an index chosen here.";
           case auto {
             description
-              "'<router ID of the base instance>:<auto-index>' (type 1,
+              "'<router ID of l3vpn default>:<auto-index>' (type 1,
                RFC 7432 section 7.9).";
             leaf auto-index {
               type uint16 {
@@ -1078,7 +1078,8 @@ module frr-services {
     list l3vpn {
       key "name";
       description
-        "A tenant routing instance.";
+        "A routing instance: a tenant in its VRF, or the default VRF as
+         the l3vpn named 'default'.";
 
       must "vrf or string-length(name) <= 15" {
         error-message
@@ -1087,16 +1088,19 @@ module frr-services {
 
       leaf name {
         type name-type;
-        must ". != 'default'" {
-          error-message "'default' is reserved (it names the default VRF).";
-        }
         description
-          "Long, stable service name.";
+          "Long, stable service name. 'default' names the default VRF:
+           that l3vpn takes no vrf.";
       }
       leaf vrf {
         type linux-ifname;
         must ". != 'default'" {
-          error-message "'default' is reserved.";
+          error-message
+            "The default VRF is the l3vpn named 'default'.";
+        }
+        must "../name != 'default'" {
+          error-message
+            "The l3vpn named 'default' is the default VRF and takes no vrf.";
         }
         description
           "FRR/Linux VRF name. Unset: the l3vpn name.";
@@ -1180,7 +1184,7 @@ module frr-services {
                 "Own address, of the family of the tenant's VXLAN local
                  endpoint (tunnel source): remote VTEPs encapsulate
                  towards it. Unset: for an IPv4 local endpoint the router
-                 ID of the base instance, for an IPv6 one a global IPv6
+                 ID of l3vpn default, for an IPv6 one a global IPv6
                  address of a loopback device of the default VRF other
                  than the local endpoint. The family of the local endpoint
                  is known once the L3VNI's VXLAN device exists, and it
