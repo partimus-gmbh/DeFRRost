@@ -282,7 +282,7 @@ def compare_change(topo, router, start, change):
     )
     try:
         doc, removes = bgp_model_config.edits(
-            topo["routers"], copy.deepcopy(change), router
+            topo["routers"], copy.deepcopy(change), router, state=before
         )
     except bgp_model_config.NotBuilt as err:
         try:
@@ -583,6 +583,10 @@ CHANGES = {
         STARTS["import-vrf-red"],
         _nbr(extra4={"import": {"vrf": "RED", "delete": True}}),
     ),
+    "import-on": (
+        {"bgp": [BASE["bgp"], {"local_as": "100", "vrf": "RED"}]},
+        _nbr(extra4={"import": {"vrf": "RED"}}),
+    ),
     "maximum-paths-off": (
         STARTS["maximum-paths"],
         _nbr(extra4={"maximum_paths": {"ibgp": 8, "delete": True}}),
@@ -835,3 +839,43 @@ def test_corpus_covers_the_vocabulary():
         "evpn",
     }
     assert vocabulary - keys == set()
+
+
+RED_RD = {"as2": {"administrator": 100, "assigned-number": 1}}
+
+
+def _red_rd(doc):
+    for entry in doc.get("frr-services:services", {}).get("l3vpn", []):
+        if entry["name"] == "RED":
+            afs = entry["frr-bgp:bgp"].get("address-family", {})
+            leaking = afs.get("ipv4-unicast", {}).get("vpn-leaking", {})
+            return leaking.get("export-route-distinguisher")
+    return None
+
+
+def test_the_module_writes_the_rd_of_an_import_source():
+    """The source of an import has its RD in the start, in the change that
+    imports it, and keeps it when the import goes."""
+    topo = topology(CORPUS_TOPO)
+    start, _ = bgp_model_config.edits(
+        topo["routers"], copy.deepcopy(STARTS["import-vrf-red"]), "r1", build=True
+    )
+    assert _red_rd(start) == RED_RD
+    before, change = CHANGES["import-on"]
+    before, _ = bgp_model_config.edits(
+        topo["routers"], copy.deepcopy(before), "r1", build=True
+    )
+    assert _red_rd(before) is None
+    doc, _ = bgp_model_config.edits(
+        topo["routers"], copy.deepcopy(change), "r1", state=before
+    )
+    assert _red_rd(doc) == RED_RD
+    _, change = CHANGES["import-off"]
+    doc, removes = bgp_model_config.edits(
+        topo["routers"], copy.deepcopy(change), "r1", state=start
+    )
+    assert _red_rd(applied_doc(start, doc, removes)) == RED_RD
+
+
+def applied_doc(start, doc, removes):
+    return unflatten(applied(start, doc, removes))

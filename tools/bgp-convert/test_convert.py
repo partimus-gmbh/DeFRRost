@@ -696,6 +696,113 @@ def test_an_import_of_the_default_vrf_names_the_l3vpn_default():
     assert leaking["import-from-instance"] == [{"instance": "default"}]
 
 
+def _rd(case, admin, num):
+    return {case: {"administrator": admin, "assigned-number": num}}
+
+
+def _source_rd(doc, name, family="ipv4-unicast"):
+    leaking = l3vpn(doc, name).get("address-family", {}).get(family, {})
+    return leaking.get("vpn-leaking", {}).get("export-route-distinguisher")
+
+
+ROUTER_IDS = (
+    "router bgp 1\n bgp router-id 10.0.0.1\n"
+    "router bgp 1 vrf a\n bgp router-id 10.0.0.9\n"
+    " address-family ipv4 unicast\n  import vrf b\n exit-address-family\n"
+    "router bgp 1 vrf b\n"
+)
+
+
+def test_a_vrf_imported_gets_an_rd_of_the_router_id():
+    # b has no router ID of its own: the one of the default instance
+    doc = doc_of(ROUTER_IDS)
+    assert _source_rd(doc, "b") == _rd("ipv4", "10.0.0.1", 1)
+    assert _source_rd(doc, "a") is None
+
+
+def test_a_vrf_imported_gets_an_rd_of_its_own_router_id():
+    doc = doc_of(ROUTER_IDS + " bgp router-id 10.0.0.2\n")
+    assert _source_rd(doc, "b") == _rd("ipv4", "10.0.0.2", 1)
+
+
+def test_the_default_instance_imported_gets_an_rd_of_the_as():
+    doc = doc_of(
+        "router bgp 65000\n"
+        "router bgp 65000 vrf a\n address-family ipv4 unicast\n  import vrf default\n"
+    )
+    assert _source_rd(doc, "default") == _rd("as2", 65000, 1)
+    doc = doc_of(
+        "router bgp 4200000000\n"
+        "router bgp 4200000000 vrf a\n address-family ipv6 unicast\n"
+        "  import vrf default\n"
+    )
+    assert _source_rd(doc, "default", "ipv6-unicast") == _rd("as4", 4200000000, 1)
+    assert _source_rd(doc, "default") is None
+
+
+def test_the_rd_of_a_source_avoids_every_rd_and_route_target_of_the_text():
+    doc = doc_of(
+        "router bgp 1\n bgp router-id 10.0.0.1\n"
+        " address-family ipv4 vpn\n  network 10.1.0.0/24 rd 10.0.0.1:1 label 100\n"
+        " exit-address-family\n"
+        "router bgp 1 vrf a\n address-family ipv4 unicast\n"
+        "  import vrf b\n  import vrf c\n"
+        " exit-address-family\n"
+        "router bgp 1 vrf d\n address-family ipv4 unicast\n"
+        "  rt vpn import 10.0.0.1:2\n exit-address-family\n"
+        "router bgp 1 vrf c\n"
+        "router bgp 1 vrf b\n"
+    )
+    assert _source_rd(doc, "b") == _rd("ipv4", "10.0.0.1", 3)
+    assert _source_rd(doc, "c") == _rd("ipv4", "10.0.0.1", 4)
+
+
+def test_the_rd_of_a_source_does_not_follow_the_order_of_the_blocks():
+    head = (
+        "router bgp 1\n"
+        "router bgp 1 vrf a\n address-family ipv4 unicast\n"
+        "  import vrf b\n  import vrf c\n"
+    )
+    one = doc_of(head + "router bgp 1 vrf b\nrouter bgp 1 vrf c\n")
+    two = doc_of(
+        head.replace("vrf b\n  import vrf c", "vrf c\n  import vrf b")
+        + "router bgp 1 vrf c\nrouter bgp 1 vrf b\n"
+    )
+    for doc in (one, two):
+        assert _source_rd(doc, "b") == _rd("as2", 1, 1)
+        assert _source_rd(doc, "c") == _rd("as2", 1, 2)
+
+
+def test_both_families_of_a_source_share_its_rd():
+    doc = doc_of(
+        "router bgp 1\n"
+        "router bgp 1 vrf a\n"
+        " address-family ipv4 unicast\n  import vrf b\n exit-address-family\n"
+        " address-family ipv6 unicast\n  import vrf b\n exit-address-family\n"
+        "router bgp 1 vrf b\n"
+    )
+    assert _source_rd(doc, "b") == _rd("as2", 1, 1)
+    assert _source_rd(doc, "b", "ipv6-unicast") == _rd("as2", 1, 1)
+
+
+def test_a_source_with_an_rd_in_the_text_keeps_it():
+    doc = doc_of(
+        "router bgp 1\n"
+        "router bgp 1 vrf a\n address-family ipv4 unicast\n  import vrf b\n"
+        " exit-address-family\n"
+        "router bgp 1 vrf b\n address-family ipv4 unicast\n  rd vpn export 1:1\n"
+    )
+    assert _source_rd(doc, "b") == _rd("as2", 1, 1)
+
+
+def test_the_rd_written_for_a_source_is_a_note():
+    _, fres = conffile.convert_text(ROUTER_IDS)
+    assert fres.notes == [
+        "RD 10.0.0.1:1 written on l3vpn b (ipv4-unicast), which another"
+        " instance imports"
+    ]
+
+
 def test_a_capability_default_after_a_peer_is_refused():
     assert bgp(
         "router bgp 1\n bgp default link-local-capability\n neighbor 10.0.0.2 remote-as 2\n"
