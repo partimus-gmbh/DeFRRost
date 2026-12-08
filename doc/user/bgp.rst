@@ -123,11 +123,15 @@ BGP in model mode
 -----------------
 
 With :option:`--model` bgpd is a backend of mgmtd for the BGP of the base
-instance and its views (``/frr-bgp:bgp``) and for ``frr-bgp-policy``. The
-MD-CLI configures them (:ref:`md-cli`), mgmtd holds and saves their
-configuration. The BGP of a tenant (``/frr-services:services/l3vpn``, which
-the module ``frr-bgp`` augments) is not built in bgpd yet: bgpd does not
-subscribe to it and receives none of it. Other classic commands of bgpd,
+instance and its views (``/frr-bgp:bgp``), for ``frr-bgp-policy`` and for
+the BGP of each tenant (the ``vrf`` leaf and the ``frr-bgp:bgp`` node of an
+entry of ``/frr-services:services/l3vpn``, which the module ``frr-bgp``
+augments). bgpd builds a tenant's instance in its VRF from that node.
+bgpd also receives the EVPN and domain nodes of the services that its
+validation reads, so that it checks the same tree as mgmtd. The MD-CLI
+configures all of them (:ref:`md-cli`), mgmtd holds and saves their
+configuration, and a bgpd that starts again receives all of it from
+mgmtd. Other classic commands of bgpd,
 such as route maps, prefix lists and the logging commands, stay with bgpd:
 vtysh loads them from the text part of the configuration file as for a
 classic bgpd.
