@@ -16,7 +16,8 @@ Dynamic neighbors of the model in l3vpn default, seen at r2 and r3
   group), a narrowed range (Cease "peer de-configured"), the group
   disabled (Cease "administrative shutdown");
 - the limit: lowered below the count keeps the neighbors, refuses the next;
-- a configured neighbor wins at the apply and at the accept;
+- a configured neighbor wins at the apply and at the accept, an interface
+  neighbor at the address it derives as well;
 - MD5 by the group's password;
 - refusals of the rules through mgmtd;
 - a restart of r1's bgpd: the ranges of its running tree come back.
@@ -291,6 +292,52 @@ def test_a_configured_neighbor_wins_at_the_apply_and_at_the_accept(tgen):
     remove(r1, "/neighbor[address='%s']" % R2)
     wait_for(told(r2, R1, before, UNCONFIGURED), "r2 after the neighbor went")
     wait_for(dynamic(r1, R2), "r2 back as a dynamic neighbor")
+
+
+def test_an_interface_neighbor_wins_at_its_derived_address(tgen):
+    "An interface neighbor added while a dynamic neighbor has its address."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    r1.cmd_raises("ip address add 10.0.0.1/30 dev r1-eth0")
+    r2.cmd_raises("ip address add 10.0.0.2/30 dev r2-eth0")
+    replace_ranges(
+        r1,
+        ("192.0.2.2/32", "NUM"),
+        ("192.0.2.3/32", "INT"),
+        ("2001:db8::/64", "V6"),
+        ("10.0.0.0/30", "NUM"),
+    )
+    classic_to(r2, 65002, address="10.0.0.1")
+    wait_for(dynamic(r1, "10.0.0.2"), "r2 as a dynamic neighbor at 10.0.0.2")
+    before = session(r2, "10.0.0.1")
+    commit(
+        r1,
+        {
+            "interface-neighbor": [
+                {
+                    "interface": "r1-eth0",
+                    "remote-as": 65002,
+                    "transport": {"passive-mode": True},
+                }
+            ]
+        },
+    )
+    wait_for(
+        told(r2, "10.0.0.1", before, UNCONFIGURED),
+        "r2 after r1 configured the interface neighbor",
+    )
+    wait_for(dynamic(r1, "r1-eth0", is_dynamic=False), "r2 as r1's interface neighbor")
+    wait_for(no_peer(r1, "10.0.0.2"), "r1 runs no dynamic neighbor at 10.0.0.2")
+
+    remove(r1, "/interface-neighbor[interface='r1-eth0']")
+    classic(r2, "router bgp 65002\n no neighbor 10.0.0.1\n")
+    replace_ranges(
+        r1, ("192.0.2.2/32", "NUM"), ("192.0.2.3/32", "INT"), ("2001:db8::/64", "V6")
+    )
+    r1.cmd_raises("ip address del 10.0.0.1/30 dev r1-eth0")
+    r2.cmd_raises("ip address del 10.0.0.2/30 dev r2-eth0")
+    wait_for(dynamic(r1, R2), "r2 still a dynamic neighbor at its address")
 
 
 def test_md5_by_the_password_of_the_group(tgen):
