@@ -275,10 +275,131 @@ class State:
     # -------------------------------------------------------- no forms
 
     def _no_top(self, words, text, notes):
-        raise snippet.Refused(text, NO_RULE)
+        """no route-map NAME [ACTION SEQ]: the map, or its entry of that
+        sequence whatever its action. The no form of a list: the list, its
+        remark, its entry of a seq, or its entry of the value given."""
+        if words[:1] == ["route-map"]:
+            m = re.fullmatch(r"route-map (\S+)(?: (?:permit|deny) (\d+))?", text[3:])
+            if not m:
+                raise snippet.Refused(text, NO_RULE)
+            obj = self.objects.get(("route-map", m[1]))
+            if obj is not None and m[2] is None:
+                del self.objects[("route-map", m[1])]
+                return
+            old = obj and _by_key(obj.get("entry", []), "sequence", int(m[2]))
+            if old is None:
+                notes.append("%s: nothing to remove" % text)
+                return
+            obj["entry"].remove(old)
+            return
+        ref = _list_ref(words)
+        if ref is None:
+            raise snippet.Refused(text, NO_RULE)
+        kind, key, rest, remark = ref
+        obj = self.objects.get((kind, key))
+        if obj is None:
+            notes.append("%s: nothing to remove" % text)
+            return
+        entries = obj.get("entry", [])
+        if not rest:
+            del self.objects[(kind, key)]
+        elif rest[0] == remark:
+            if obj.pop("remark", None) is None:
+                notes.append("%s: nothing to remove" % text)
+        elif rest[0] == "seq" and len(rest) >= 2 and rest[1].isdigit():
+            old = _by_key(entries, "sequence", int(rest[1]))
+            if old is None:
+                notes.append("%s: nothing to remove" % text)
+            else:
+                entries.remove(old)
+        else:
+            try:
+                _, _, data = _read_one(text[3:], text)
+            except snippet.Refused:
+                raise snippet.Refused(text, NO_RULE)
+            item = (data.get("entry") or [None])[0]
+            if item is None:
+                raise snippet.Refused(text, NO_RULE)
+            old = next((e for e in entries if _same_value(e, item)), None)
+            if old is None:
+                notes.append("%s: nothing to remove" % text)
+            else:
+                entries.remove(old)
 
     def _no_clause(self, entry, data, words, text, notes):
-        raise snippet.Refused(text, NO_RULE)
+        """The no form of a line of an entry: the leaf of description and
+        call, both leaves of on-match, the condition or action of a match
+        or set line with or without its value."""
+        first = words[0]
+        if first in ("description", "call", "on-match"):
+            leaves = ["exit-policy", "goto-value"] if first == "on-match" else [first]
+            removed = [leaf for leaf in leaves if data.pop(leaf, None) is not None]
+            if not removed:
+                notes.append("%s: nothing to undo" % text)
+            return
+        if first not in ("match", "set"):
+            raise snippet.Refused(text, NO_RULE)
+        found = _clause_key(entry, words)
+        if found is None:
+            raise snippet.Refused(text, NO_RULE)
+        name, leaf, value = found
+        old = _by_key(data.get(name, []), leaf, value)
+        if old is None:
+            notes.append("%s: nothing to undo" % text)
+            return
+        data[name].remove(old)
+
+
+# The values tried after a no form of a match or set line without its
+# value, to find the clause it names by the reader's own patterns.
+FILLERS = ["", "1", "X", "1:1", "1:1:1", "1.1.1.1", "type-1", "egp"]
+
+
+def _clause_key(entry, words):
+    """The clause a no form of a match or set line names: (list, key
+    leaf, key value), None when no pattern of the reader takes it or
+    several do. A form that the reader takes as it is and with a value
+    after it ends in a keyword (no match ip address prefix-list): the
+    clause with the value is the one it names."""
+    as_is, filled = None, set()
+    for filler in FILLERS:
+        line = " ".join(words + ([filler] if filler else []))
+        res = policy.read("%s\n %s\n" % (entry, line), "")
+        if res.refusals or len(res.objects) != 1:
+            continue
+        new = next(iter(res.objects.values())).data["entry"][0]
+        for name, leaf in (("match-condition", "condition"), ("set-action", "action")):
+            if new.get(name):
+                key = (name, leaf, new[name][0][leaf])
+                if filler:
+                    filled.add(key)
+                else:
+                    as_is = key
+    if len(filled) == 1:
+        return filled.pop()
+    return as_is if not filled else None
+
+
+def _list_ref(words):
+    """The list a no form names: (kind, key, the words after its name, the
+    word of its remark), None for no list form."""
+    if words[:2] in (["ip", "prefix-list"], ["ipv6", "prefix-list"]):
+        if len(words) >= 3:
+            af = "ipv4" if words[0] == "ip" else "ipv6"
+            return "prefix-list", (af, words[2]), words[3:], "description"
+    elif words[:1] == ["access-list"] and len(words) >= 2:
+        return "access-list", ("ipv4", words[1]), words[2:], "remark"
+    elif words[:2] == ["ipv6", "access-list"] and len(words) >= 3:
+        return "access-list", ("ipv6", words[2]), words[3:], "remark"
+    elif words[:3] == ["bgp", "as-path", "access-list"] and len(words) >= 4:
+        return "as-path-list", words[3], words[4:], None
+    elif words[:2] in (["bgp", "community-list"], ["bgp", "large-community-list"]):
+        rest = words[2:]
+        if rest[:1] in (["standard"], ["expanded"]):
+            rest = rest[1:]
+        if rest:
+            return words[1], rest[0], rest[1:], None
+    return None
 
 
 # ------------------------------------------------------------- the diff
