@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -62,7 +63,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -101,12 +104,24 @@ def test_bgp_addpath_labeled_unicast():
     ), "Failed to receive labeled-unicast with addpath (multipath=2)"
 
     step("Enable BGP session for R5")
-    r3.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 65003
-              no neighbor 192.168.35.5 shutdown
-        """
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.35.5", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_check_received_routes, 3)
@@ -116,12 +131,24 @@ def test_bgp_addpath_labeled_unicast():
     ), "Failed to receive labeled-unicast with addpath (multipath=3)"
 
     step("Disable BGP session for R5")
-    r3.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 65003
-              neighbor 192.168.35.5 shutdown
-        """
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.35.5", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_check_received_routes, 2)

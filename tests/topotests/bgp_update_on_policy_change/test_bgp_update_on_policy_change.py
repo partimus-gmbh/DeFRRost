@@ -50,6 +50,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -202,11 +203,27 @@ def test_bgp_inbound_policy_change_route_refresh():
     dup_before = _bgp_get_duplicate_count(r1, "192.168.12.2")
 
     step("Change inbound prefix-list on r1 to also allow 10.0.0.22/32")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         ip prefix-list plist-in seq 10 permit 10.0.0.22/32
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "plist-in",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "10.0.0.22/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     step("Perform 'clear bgp * soft in' on r1 to trigger ROUTE-REFRESH to r2")
@@ -257,11 +274,27 @@ def test_bgp_outbound_policy_change_no_dup():
     dup_before = _bgp_get_duplicate_count(r2, "192.168.12.1")
 
     step("Change outbound prefix-list on r1 to also allow 10.0.0.11/32")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         ip prefix-list plist-out seq 10 permit 10.0.0.11/32
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "plist-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "10.0.0.11/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify r2 now receives 10.0.0.11/32")
