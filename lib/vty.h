@@ -240,6 +240,12 @@ struct vty {
 	/* the datastore locks the vty holds, per CLI engine (mgmtd) */
 	bool mgmt_locked_candidate_ds[CLI_ENGINE_COUNT];
 	bool mgmt_locked_running_ds[CLI_ENGINE_COUNT];
+	/*
+	 * "configure terminal file-lock" took the legacy CLI's locks: they
+	 * belong to the configuration mode, a commit taken in it keeps them, a
+	 * refused commit and leaving the mode release them (mgmtd).
+	 */
+	bool mgmt_config_locked;
 	/* The YANG section of a configuration file as vtysh sends it (mgmtd). */
 	char *mgmt_yang_section;
 	size_t mgmt_yang_section_len;
