@@ -9013,6 +9013,9 @@ void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 				     pi = pi->next) {
 					if (pi->peer != peer)
 						continue;
+					/* the peer's EVPN route, not its VPN one, holds it */
+					if (vpn_path_is_evpn_projection(pi))
+						continue;
 
 					if ((CHECK_FLAG(
 						    peer->af_sflags[afi][safi],
