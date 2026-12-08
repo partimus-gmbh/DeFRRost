@@ -273,6 +273,37 @@ def put(tree, path, value):
     tree[keys[-1]] = value
 
 
+def drop(tree, path):
+    """Take the leaf at path away, and the containers it leaves empty."""
+    keys = path.split("/")
+    if len(keys) > 1:
+        sub = tree.get(keys[0])
+        if isinstance(sub, dict):
+            drop(sub, "/".join(keys[1:]))
+            if not sub:
+                del tree[keys[0]]
+        return
+    tree.pop(keys[0], None)
+
+
+# Peer flags classic bgpd has on by default and inverts (flags_invert,
+# af_flags_invert): their no form is an override, not a return to the
+# group's value. extended-nexthop only for interface neighbors.
+ON_BY_DEFAULT = {
+    "enforce-first-as",
+    "capability/hostname",
+    "send-community/standard",
+    "send-community/extended",
+    "send-community/large",
+}
+
+
+def _on_by_default(peer, leaf):
+    if leaf == "capability/extended-next-hop":
+        return peer.kind == "interface-neighbor"
+    return leaf in ON_BY_DEFAULT
+
+
 def parse_asn(word):
     """An AS number, in plain or dot notation."""
     m = re.fullmatch(r"(\d+)\.(\d+)", word)
@@ -1623,9 +1654,11 @@ class Reader:
         if setting == "shutdown":
             peer.leaves["admin-state"] = "enable"
             return
-        # A no form of a setting that only turns booleans on turns them off:
-        # explicit false, also on a member of a peer-group, whose own value
-        # then wins over the group's.
+        # A no form of a setting that only turns booleans on, as classic
+        # peer_flag_modify(): a flag that is on by default is turned off,
+        # an explicit false that wins over the group's value. Any other
+        # flag loses the peer's own value: a member follows its group
+        # again, a peer without a group falls back to the default.
         for table, family in ((SESSION, None), (PEER_AF, self._cur_family())):
             for pattern, func in table:
                 m = re.fullmatch(pattern, setting)
@@ -1638,7 +1671,12 @@ class Reader:
                     )
                 tree = peer.leaves if family is None else peer.af.setdefault(family, {})
                 for leaf, value in leaves:
-                    put(tree, leaf, not value)
+                    if _on_by_default(peer, leaf):
+                        put(tree, leaf, not value)
+                    else:
+                        drop(tree, leaf)
+                if family is not None and not tree:
+                    del peer.af[family]
                 return
         raise Refused("no form in a start configuration: neighbor %s" % setting)
 
