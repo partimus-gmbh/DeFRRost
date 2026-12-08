@@ -93,12 +93,18 @@ def services(
     red_rd=None,
     unicast=False,
     red_ipvrf=False,
+    node_evpn=None,
+    domain_evpn=None,
+    default_evpn=None,
+    ipvrf_evpn=None,
 ):
     """The domain dc, l3vpn default with the bridge domains of default_vnis,
     its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis, each
     with the RD red_rd where given, and with the IP-VRF of the L3VNI
     RED_L3VNI where red_ipvrf. With unicast the session to r2 carries IPv4
-    unicast as well."""
+    unicast as well. Where given: node_evpn is the node's evpn container,
+    domain_evpn dc's, default_evpn l3vpn default's, ipvrf_evpn more leaves
+    of the evpn of its IP-VRF."""
     default = {"name": "default"}
     if default_vnis:
         default["vpls"] = [vpls(vni) for vni in default_vnis]
@@ -112,19 +118,29 @@ def services(
                 "address-family": {"ipv4-unicast": {"admin-state": "enable"}},
             }
         ]
+    if default_evpn:
+        default["evpn"] = default_evpn
     if ipvrf:
-        default["domain"] = [DEFAULT_IPVRF]
+        evpn = dict(DEFAULT_IPVRF["evpn"])
+        evpn.update(ipvrf_evpn or {})
+        default["domain"] = [{"name": DEFAULT_IPVRF["name"], "evpn": evpn}]
     red = {"name": "RED"}
     if red_vnis:
         red["vpls"] = [vpls(vni, red_rd) for vni in red_vnis]
     if red_ipvrf:
         red["domain"] = [{"name": "dc", "evpn": {"l3vni": RED_L3VNI}}]
-    return {
+    domain = {"name": "dc", "transport": {"vxlan": {}}}
+    if domain_evpn:
+        domain["evpn"] = domain_evpn
+    tree = {
         MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
+            "domain": [domain],
             "l3vpn": [default, red],
         }
     }
+    if node_evpn:
+        tree[MODULE]["evpn"] = node_evpn
+    return tree
 
 
 def put(r1, tree):
@@ -1033,6 +1049,165 @@ def test_graceful_restart_of_bgpd(tgen):
         selected_at(r1, R2_NET, LO["r2"]), "r2's RT-5 not selected after the restart"
     )
     edit_ok(r1, "remove", GR)
+    default_vrf_whole(tgen)
+
+
+def restart_bgpd(tgen):
+    """r1's bgpd stopped, the session seen down at r2, bgpd started again:
+    it takes the tree from mgmtd and the session is back."""
+    r1 = tgen.gears["r1"]
+    r1.net.killRouterDaemons(["bgpd"])
+    expect(lambda: session_down(tgen), "the session stays with bgpd stopped")
+    error = r1.net.startRouterDaemons(["bgpd"])
+    assert not error, "starting bgpd: %s" % error
+    expect(lambda: check_backend(r1), "bgpd is no backend again", count=90)
+    expect(lambda: check_session(tgen), "no session after the restart", count=90)
+
+
+def l3vni_route_at_r2(tgen, prefix, nexthop, present=True):
+    """A check: r2's default BGP instance has prefix and its zebra the BGP
+    route of it installed in the default VRF via nexthop on br4000, r2's
+    SVI of the L3VNI 4000; or neither has prefix. Each table must
+    answer."""
+    r2 = tgen.gears["r2"]
+
+    def check():
+        bgp = show(r2, "show bgp ipv4 unicast json")
+        rib = show(r2, "show ip route json")
+        if "routes" not in bgp or ANCHOR["r2"] not in rib:
+            return "r2 answers no table: BGP %s, zebra %s" % (bgp, rib)
+        paths = bgp["routes"].get(prefix, [])
+        routes = [
+            r
+            for r in rib.get(prefix, [])
+            if r.get("protocol") == "bgp"
+            and r.get("installed")
+            and any(
+                nh.get("ip") == nexthop and nh.get("interfaceName") == "br4000"
+                for nh in r.get("nexthops", [])
+            )
+        ]
+        if present and paths and routes:
+            return None
+        if not present and not paths and not rib.get(prefix):
+            return None
+        return "r2 %s: BGP %s, zebra %s" % (prefix, paths, rib.get(prefix))
+
+    return check
+
+
+#
+# rt2-irb-model send of l3vpn default
+#
+
+
+def rt2(send):
+    "An evpn container with rt2-irb-model send."
+    return {"rt2-irb-model": {"send": send}}
+
+
+def rt2_tree(level, send, ipvrf_send=None):
+    """services() with rt2-irb-model send at level: node, domain, tenant
+    (l3vpn default's evpn) or ip-vrf (the evpn of its IP-VRF); with
+    ipvrf_send also at the IP-VRF, which is over the others."""
+    kwargs = {}
+    ipvrf = {}
+    if level == "node":
+        kwargs["node_evpn"] = rt2(send)
+    elif level == "domain":
+        kwargs["domain_evpn"] = rt2(send)
+    elif level == "tenant":
+        kwargs["default_evpn"] = rt2(send)
+    else:
+        ipvrf.update(rt2(send))
+    if ipvrf_send:
+        ipvrf.update(rt2(ipvrf_send))
+    if ipvrf:
+        kwargs["ipvrf_evpn"] = ipvrf
+    return services(**kwargs)
+
+
+def vni_filter_is(r1, symmetric):
+    """A check: r1's bgpd shows the default instance holding the L3VNI 4000
+    with the filter none (symmetric) or prefix-routes-only."""
+
+    def check():
+        out = show(r1, "show bgp vrf default vni json")
+        if out.get("type") != "L3" or out.get("vni") != "4000":
+            return "r1's default instance holds no L3VNI 4000: %s" % out
+        want = "none" if symmetric else "prefix-routes-only"
+        got = out.get("vniFilter")
+        return None if got == want else "vniFilter %s, not %s" % (got, want)
+
+    return check
+
+
+def rt2_is(tgen, symmetric, what):
+    """h1's MAC/IP route at r2 symmetric (the L3VNI label, its RT and r1's
+    Router's MAC on the selected path) or without any of the three, r1's
+    default instance with the matching filter, r2's zebra with h1's host
+    route through the L3VNI or none, and r1's RT-5 in r2's default VRF
+    through the L3VNI in both cases."""
+    r1 = tgen.gears["r1"]
+
+    def form():
+        h1_speaks(tgen)
+        return h1_symmetric_at_r2(tgen, symmetric)()
+
+    expect(form, "%s: h1's MAC/IP route at r2" % what)
+    expect(vni_filter_is(r1, symmetric), "%s: the filter at r1" % what)
+    expect(
+        l3vni_route_at_r2(tgen, H1 + "/32", LO["r1"], symmetric),
+        "%s: h1's host route at r2" % what,
+    )
+    expect(l3vni_route_at_r2(tgen, R1_NET, LO["r1"]), "%s: r1's RT-5 at r2" % what)
+
+
+@pytest.mark.parametrize("level", ["node", "domain", "tenant", "ip-vrf"])
+def test_rt2_irb_model_of_default(tgen, level):
+    """rt2-irb-model send for l3vpn default, set at level on the live
+    bridge domain bd100 with h1: unset, symmetric; asymmetric-only, h1's
+    MAC/IP route without the L3 attributes and r2 without its host route,
+    the RT-5 unchanged; prefer-symmetric, symmetric again; asymmetric-only
+    again; below prefer-symmetric at the IP-VRF (not at level ip-vrf),
+    symmetric; asymmetric-only once more, then unset: symmetric."""
+    r1 = tgen.gears["r1"]
+    try:
+        put(r1, services())
+        rt2_is(tgen, True, "unset")
+        put(r1, rt2_tree(level, "asymmetric-only"))
+        rt2_is(tgen, False, "asymmetric-only at the %s" % level)
+        put(r1, rt2_tree(level, "prefer-symmetric"))
+        rt2_is(tgen, True, "prefer-symmetric at the %s" % level)
+        put(r1, rt2_tree(level, "asymmetric-only"))
+        rt2_is(tgen, False, "asymmetric-only at the %s again" % level)
+        if level != "ip-vrf":
+            put(r1, rt2_tree(level, "asymmetric-only", "prefer-symmetric"))
+            rt2_is(tgen, True, "the IP-VRF over the %s" % level)
+            put(r1, rt2_tree(level, "asymmetric-only"))
+            rt2_is(tgen, False, "the IP-VRF's value gone over the %s" % level)
+        put(r1, services())
+        rt2_is(tgen, True, "unset again")
+    finally:
+        put(r1, services())
+    default_vrf_whole(tgen)
+
+
+def test_rt2_asymmetric_only_of_default_at_a_start(tgen):
+    """l3vpn default with rt2-irb-model send asymmetric-only, bgpd
+    restarted: the IP-VRF is published with it, h1's MAC/IP route goes out
+    without the L3 attributes from the start. Unset: symmetric."""
+    r1 = tgen.gears["r1"]
+    try:
+        put(r1, rt2_tree("tenant", "asymmetric-only"))
+        rt2_is(tgen, False, "asymmetric-only")
+        restart_bgpd(tgen)
+        expect(l3vni_at_r1(r1), "the L3VNI of l3vpn default after the restart")
+        rt2_is(tgen, False, "asymmetric-only after the restart")
+        put(r1, services())
+        rt2_is(tgen, True, "unset after the restart")
+    finally:
+        put(r1, services())
     default_vrf_whole(tgen)
 
 
