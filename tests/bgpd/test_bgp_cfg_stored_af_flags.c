@@ -125,7 +125,11 @@ void __wrap_bgp_capability_send(struct peer_connection *connection, afi_t afi, s
 static struct peer flags_peer;
 static struct peer_connection flags_connection;
 
-/* Start a case: the peer with flags in IPv4 unicast, the stand-ins armed. */
+/*
+ * Start a case: the peer with flags in IPv4 unicast, a family its session
+ * negotiated (a paths limit is sent for such a family only), the stand-ins
+ * armed.
+ */
 static struct peer *flags_begin(const char *name, uint64_t flags, uint16_t limit, uint64_t refuse)
 {
 	struct bgp *bgp = stored_begin(name);
@@ -136,6 +140,7 @@ static struct peer *flags_begin(const char *name, uint64_t flags, uint16_t limit
 	flags_peer.connection = &flags_connection;
 	flags_connection.peer = &flags_peer;
 	flags_peer.af_flags[AFI_IP][SAFI_UNICAST] = flags;
+	flags_peer.afc_nego[AFI_IP][SAFI_UNICAST] = 1;
 	flags_peer.addpath_paths_limit[AFI_IP][SAFI_UNICAST].send = limit;
 	memset(&flags_stub, 0, sizeof(flags_stub));
 	flags_stub.refuse = refuse;

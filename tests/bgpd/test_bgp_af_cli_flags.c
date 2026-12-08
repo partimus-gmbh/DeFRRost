@@ -744,7 +744,8 @@ static void flags_paths_limit_cases(void)
 
 /*
  * addpath-rx-paths-limit in the node of the instance (installed there, not
- * hidden): it works on IPv4 unicast. 192.0.2.2 is Idle.
+ * hidden): it works on IPv4 unicast. 192.0.2.2 is Idle: its session has no
+ * family, the limit goes with the OPEN, no capability message.
  */
 static void flags_paths_limit_instance_case(void)
 {
@@ -759,10 +760,7 @@ static void flags_paths_limit_instance_case(void)
 	flags_unwatch();
 	flags_answer_due("");
 	probe_due("after it", "the limit", peer->addpath_paths_limit[AFI_IP][SAFI_UNICAST].send, 6);
-	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
-	flags_capability_due(0, peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_PATHS_LIMIT,
-			     CAPABILITY_ACTION_SET);
-	flags_at_limit_due(0, 6);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 0);
 	flags_kept_to(&kept);
 	probe_end_case("flags", "paths-limit in the node of the instance");
 }

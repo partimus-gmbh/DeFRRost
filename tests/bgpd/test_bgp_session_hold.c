@@ -1266,9 +1266,56 @@ static void af_paths_limit_case(bool removed)
 }
 
 /*
+ * The paths limit of IPv6 unicast set and removed on a session of dynamic
+ * capability that has IPv4 unicast alone, IPv6 active but not negotiated
+ * (active) or not active: no capability message, also where the set and
+ * the removal are each one held commit (held). The limit goes in the OPEN
+ * that brings IPv6, a capability message of it would only make the peer
+ * regroup and announce again.
+ */
+static void af_paths_limit_not_negotiated_case(bool active, bool held)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct kept_session kept;
+	char call[96], name[96];
+
+	if (active)
+		ipv6_on();
+	snprintfrr(call, sizeof(call), "a paths limit of a family not %s%s",
+		   active ? "negotiated" : "active", held ? ", held" : "");
+	case_start(call);
+	kept = session_up(peer_a, PEER_CAP_DYNAMIC_RCV | PEER_CAP_DYNAMIC_ADV);
+	peer_a->afc_nego[AFI_IP6][SAFI_UNICAST] = 0;
+	if (held)
+		bgp_session_hold();
+	bgp_neighbor_af_paths_limit_set(peer_a, AFI_IP6, SAFI_UNICAST, 4, &out);
+	if (held)
+		bgp_session_release();
+	probe_due("after the set", "the number of acts", seen.acts, 0);
+	if (held)
+		bgp_session_hold();
+	bgp_neighbor_af_paths_limit_unset(peer_a, AFI_IP6, SAFI_UNICAST, &out);
+	if (held)
+		bgp_session_release();
+	probe_due("after the removal", "the number of acts", seen.acts, 0);
+	nothing_due("after the removal");
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	bgp_cfg_out_fini(&out);
+	if (active)
+		ipv6_off();
+	kept_to(peer_a, &kept.kept);
+	snprintfrr(name, sizeof(name), "a paths limit of a family not %s%s sends nothing",
+		   active ? "negotiated" : "active", held ? ", held," : "");
+	case_end(name);
+}
+
+/*
  * IPv6 unicast given a paths limit and then activated (settings before the
- * activation) in one commit on a dynamic-capability IPv4 session: the MP
- * SET first, then the paths limit, built while IPv6 is active.
+ * activation) in one commit on a dynamic-capability IPv4 session whose
+ * peer has IPv6 (its OPEN listed it): the MP SET first, then the paths
+ * limit, built while IPv6 is active and negotiated, then the family's
+ * outbound acts.
  */
 static void af_activate_limit_case(void)
 {
@@ -1278,6 +1325,9 @@ static void af_activate_limit_case(void)
 
 	case_start("IPv6 activated with its paths limit, held");
 	kept = session_up(peer_a, PEER_CAP_DYNAMIC_RCV | PEER_CAP_DYNAMIC_ADV);
+	/* the peer's OPEN listed IPv6 without an ADD-PATH tuple: a new OPEN gives nothing more */
+	peer_a->afc_recv[AFI_IP6][SAFI_UNICAST] = 1;
+	SET_FLAG(peer_a->af_cap[AFI_IP6][SAFI_UNICAST], PEER_CAP_AF_OPEN_RCV);
 	bgp_session_hold();
 	bgp_neighbor_af_paths_limit_set(peer_a, AFI_IP6, SAFI_UNICAST, 4, &out);
 	assert(peer_activate(peer_a, AFI_IP6, SAFI_UNICAST) == 0);
@@ -1285,14 +1335,18 @@ static void af_activate_limit_case(void)
 	probe_due("while held", "the number of acts", seen.acts, 0);
 	bgp_session_release();
 	nothing_due("after the release");
-	probe_due("after the release", "the number of acts", seen.acts, 2);
+	probe_due("after the release", "the number of acts", seen.acts, 4);
 	cap_due("after the release", 0, peer_a, AFI_IP6, SAFI_UNICAST, CAPABILITY_CODE_MP,
 		CAPABILITY_ACTION_SET);
 	a = cap_due("after the release", 1, peer_a, AFI_IP6, SAFI_UNICAST,
 		    CAPABILITY_CODE_PATHS_LIMIT, CAPABILITY_ACTION_SET);
 	if (a)
 		probe_due("after the release", "IPv6 active at the limit's message", a->ipv6, true);
+	act_due("after the release", 2, "update_group_adjust_peer", peer_a, AFI_IP6, SAFI_UNICAST);
+	act_due("after the release", 3, "bgp_announce_route", peer_a, AFI_IP6, SAFI_UNICAST);
 	probe_set_running(false);
+	peer_a->afc_recv[AFI_IP6][SAFI_UNICAST] = 0;
+	UNSET_FLAG(peer_a->af_cap[AFI_IP6][SAFI_UNICAST], PEER_CAP_AF_OPEN_RCV);
 	session_down(peer_a, &kept);
 	bgp_neighbor_af_paths_limit_unset(peer_a, AFI_IP6, SAFI_UNICAST, &out);
 	bgp_cfg_out_fini(&out);
@@ -1832,6 +1886,10 @@ int main(void)
 	af_in_labeled_case();
 	af_paths_limit_case(true);
 	af_paths_limit_case(false);
+	af_paths_limit_not_negotiated_case(true, false);
+	af_paths_limit_not_negotiated_case(false, false);
+	af_paths_limit_not_negotiated_case(true, true);
+	af_paths_limit_not_negotiated_case(false, true);
 	af_activate_limit_case();
 	af_pmax_deferred_case();
 	af_pmax_cancel_case(SAFI_UNICAST);
