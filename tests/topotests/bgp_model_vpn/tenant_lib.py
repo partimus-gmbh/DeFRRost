@@ -85,8 +85,12 @@ def blocks(router):
 
 
 def vrfs(router):
-    "bgpd's instances of the base and VRFs (show bgp vrfs json), by VRF name."
-    return json.loads(router.vtysh_cmd("show bgp vrfs json")).get("vrfs", {})
+    """bgpd's instances of the base and VRFs (show bgp vrfs json), by VRF
+    name. None where the show printed no list of instances."""
+    out = router.vtysh_json("show bgp vrfs json")
+    if out is None or "vrfs" not in out:
+        return None
+    return out["vrfs"]
 
 
 def ifindex(router, device):
@@ -121,7 +125,10 @@ def instance_is(router, vrf, want):
     want None: bgpd runs no instance of vrf)."""
 
     def check():
-        got = vrfs(router).get(vrf)
+        instances = vrfs(router)
+        if instances is None:
+            return "%s: no list of bgpd's instances" % router.name
+        got = instances.get(vrf)
         if want is None:
             return (
                 None if got is None else "bgpd runs an instance of %s: %s" % (vrf, got)
@@ -213,15 +220,21 @@ def restart_bgpd(router, *, peers):
 
 
 def neighbor(router, address):
-    "bgpd's answer about one neighbor (show bgp neighbors X json), {} if none."
-    reply = json.loads(router.vtysh_cmd("show bgp neighbors %s json" % address))
-    return reply.get(address, {})
+    """bgpd's answer about one neighbor (show bgp neighbors X json), None
+    where the show failed or did not show that neighbor."""
+    reply = router.vtysh_json("show bgp neighbors %s json" % address)
+    if reply is None:
+        return None
+    return reply.get(address)
 
 
 def session(router, address):
     """What tells one session from the next at router: its NOTIFICATIONs
-    received and its count of established sessions."""
+    received and its count of established sessions. None where bgpd did
+    not show the neighbor."""
     got = neighbor(router, address)
+    if got is None:
+        return None
     return {
         "notes": got.get("messageStats", {}).get("notificationsRecv", 0),
         "connections": got.get("connectionsEstablished", 0),
@@ -232,10 +245,16 @@ def established(router, address, up=True):
     "A check: router's session to address is (up) or is not Established."
 
     def check():
-        got = neighbor(router, address).get("bgpState")
-        if (got == "Established") == up:
+        got = neighbor(router, address)
+        if got is None:
+            return "%s: no answer about the neighbor %s" % (router.name, address)
+        if (got.get("bgpState") == "Established") == up:
             return None
-        return "%s: the session to %s is %s" % (router.name, address, got)
+        return "%s: the session to %s is %s" % (
+            router.name,
+            address,
+            got.get("bgpState"),
+        )
 
     return check
 
@@ -245,7 +264,8 @@ def same_session(router, address, before):
     router, Established, with no NOTIFICATION more."""
 
     def check():
-        if neighbor(router, address).get("bgpState") != "Established":
+        got = neighbor(router, address)
+        if got is None or got.get("bgpState") != "Established":
             return "%s: the session to %s is down" % (router.name, address)
         now = session(router, address)
         if now != before:

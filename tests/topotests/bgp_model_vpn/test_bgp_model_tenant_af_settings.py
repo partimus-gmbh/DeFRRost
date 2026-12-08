@@ -338,13 +338,14 @@ def test_aggregates_in_the_vrf_of_their_instance(tgen):
     )
 
     def base_in_zebra():
-        if zebra_distance(r1, None, BASE_AGGREGATE) is None:
+        if not isinstance(zebra_distance(r1, None, BASE_AGGREGATE), int):
             return "the base instance's aggregate is not in zebra"
         return None
 
     wait_for(base_in_zebra, "the base instance's aggregate")
     # a tenant's own aggregate has the distance the base instance's has
     base = zebra_distance(r1, None, BASE_AGGREGATE)
+    assert isinstance(base, int), base
     wait_for(
         zebra_has(
             r1,
@@ -386,8 +387,9 @@ def test_the_distance_of_a_tenant_in_zebra(tgen):
         prefix: zebra_distance(r1, vrf, prefix)
         for vrf, prefix in ((None, BASE_AGGREGATE), ("blue", BLUE_AGGREGATE))
     }
+    assert all(isinstance(value, int) for value in before.values()), before
     red = zebra_distance(r1, "red", RED_AGGREGATE)
-    assert red is not None and DISTANCE != red, red
+    assert isinstance(red, int) and DISTANCE != red, red
     distance = {"external": DISTANCE, "internal": DISTANCE, "local": DISTANCE}
     commit_tenant(r1, "RED", {"ipv4-unicast": {"distance": distance}})
     wait_for(zebra_has(r1, "red", {RED_AGGREGATE: DISTANCE}), "RED's distance")
@@ -447,11 +449,7 @@ def test_the_same_tree_after_a_cold_start(tgen):
                 for key in (RED, BLUE)
                 for header in (V4, V4M, V6)
             ],
-            "r2": {
-                prefix: meds
-                for prefix, meds in bgp_routes(r2, None).items()
-                if prefix in TENANT_PREFIXES
-            },
+            "r2": bgp_routes(r2, None, among=TENANT_PREFIXES),
         }
 
     got = observe()

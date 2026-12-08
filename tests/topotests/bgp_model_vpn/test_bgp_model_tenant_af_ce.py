@@ -60,7 +60,13 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.mgmt_edit import config, config_loads_ok
-from tenant_af_lib import commit_tenant, remove_tenant, vtysh_json, zebra_has
+from tenant_af_lib import (
+    NO_ANSWER,
+    commit_tenant,
+    remove_tenant,
+    vtysh_json,
+    zebra_has,
+)
 from tenant_lib import (
     backend,
     cold_start,
@@ -158,8 +164,11 @@ def kernel_route(router, prefix, table):
 
 def ce_paths(router, afi, prefixes):
     """Of prefixes, those in router's BGP table of afi unicast, each with
-    its paths (AS path, MED or None, ORIGIN, stale), sorted."""
+    its paths (AS path, MED or None, ORIGIN, stale), sorted. None where
+    the show printed no table."""
     out = vtysh_json(router, "show bgp %s unicast json" % afi)
+    if out is None or "routes" not in out:
+        return None
     return {
         prefix: sorted(
             (
@@ -173,7 +182,7 @@ def ce_paths(router, afi, prefixes):
             ),
             key=repr,
         )
-        for prefix, paths in out.get("routes", {}).items()
+        for prefix, paths in out["routes"].items()
         if prefix in prefixes
     }
 
@@ -184,6 +193,8 @@ def ce_has(router, want, afi="ipv4"):
 
     def check():
         got = ce_paths(router, afi, want)
+        if got is None:
+            return "%s: no %s table" % (router.name, afi)
         differ = {
             prefix: got.get(prefix)
             for prefix, paths in want.items()
@@ -214,13 +225,16 @@ def nothing_at_r2(r2):
 def r3_path_at_r1(r1):
     """The state of r3's path to NET3 in r1's table of red: None (no
     path), "history" (withdrawn, kept by dampening), "damped" (announced
-    and suppressed), "valid" or "invalid". The show of a prefix prints a
+    and suppressed), "valid" or "invalid", NO_ANSWER where the show did
+    not answer. The show of a prefix prints a
     path in detail (route_vty_out_detail()), with the keys of the detail
     form: dampeningHistoryEntry, dampeningSuppressed (shown only where the
     path is no history entry; a withdrawn path over the suppress-threshold
     has both flags), valid (true only for a valid path that is no history
     entry). "history" and "damped" are the keys of the table form."""
     out = vtysh_json(r1, "show bgp vrf red ipv4 unicast %s json" % NET3)
+    if out is None:
+        return NO_ANSWER
     states = (
         ("dampeningHistoryEntry", "history"),
         ("dampeningSuppressed", "damped"),
@@ -268,7 +282,7 @@ def peer_states(tgen):
     "Per classic router, the state of its session to r1 and its count of sessions."
     got = {}
     for name, address in PEERS:
-        peer = neighbor(tgen.gears[name], address)
+        peer = neighbor(tgen.gears[name], address) or {}
         got[name] = (peer.get("bgpState"), peer.get("connectionsEstablished", 0))
     return got
 

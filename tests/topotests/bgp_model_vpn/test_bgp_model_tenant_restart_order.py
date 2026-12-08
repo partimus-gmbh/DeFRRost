@@ -128,8 +128,11 @@ def knows_zebra_vrfs(router):
         got = bgpd_vrfs(router)
         if got != ZEBRA_VRFS:
             return "bgpd holds %s VRFs where %d were due" % (got, ZEBRA_VRFS)
-        if vrfs(router):
-            return "bgpd runs instances before its configuration: %s" % vrfs(router)
+        instances = vrfs(router)
+        if instances is None:
+            return "bgpd printed no list of instances"
+        if instances:
+            return "bgpd runs instances before its configuration: %s" % instances
         return None
 
     return check

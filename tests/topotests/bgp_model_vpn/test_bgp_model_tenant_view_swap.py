@@ -116,11 +116,14 @@ def no_view(router, name):
 
 
 def running(router):
-    "What bgpd runs: its instances of VRFs and its state text by instance."
+    """What bgpd runs: its instances of VRFs (None: no list printed) and its
+    state text by instance."""
+    instances = vrfs(router)
     return {
-        "vrfs": {
+        "vrfs": instances
+        and {
             name: {"as": got.get("as"), "vrfId": got.get("vrfId")}
-            for name, got in vrfs(router).items()
+            for name, got in instances.items()
         },
         "blocks": blocks(router),
     }

@@ -19,7 +19,6 @@ r1's listeners (show bgp listeners) and in what r1 shows of its neighbors
 (show bgp vrf red neighbors json).
 """
 
-import json
 import os
 import sys
 import time
@@ -141,19 +140,29 @@ def delete_red(r1):
 
 
 def vrf_neighbor(router, name, vrf="red"):
-    "bgpd's answer about one neighbor of the VRF vrf, {} if none."
-    out = router.vtysh_cmd("show bgp vrf %s neighbors %s json" % (vrf, name))
-    return json.loads(out or "{}").get(name, {})
+    """bgpd's answer about one neighbor of the VRF vrf, None where the show
+    failed or did not show that neighbor."""
+    out = router.vtysh_json("show bgp vrf %s neighbors %s json" % (vrf, name))
+    if out is None:
+        return None
+    return out.get(name)
 
 
 def vrf_established(router, name, vrf="red", up=True):
     "A check: router's neighbor name of the VRF vrf is (up) or is not Established."
 
     def check():
-        got = vrf_neighbor(router, name, vrf).get("bgpState")
-        if (got == "Established") == up:
+        got = vrf_neighbor(router, name, vrf)
+        if got is None:
+            return "%s: no answer about %s in %s" % (router.name, name, vrf)
+        if (got.get("bgpState") == "Established") == up:
             return None
-        return "%s: the session of %s in %s is %s" % (router.name, name, vrf, got)
+        return "%s: the session of %s in %s is %s" % (
+            router.name,
+            name,
+            vrf,
+            got.get("bgpState"),
+        )
 
     return check
 
@@ -164,6 +173,8 @@ def talks_to(router, address, asn):
 
     def check():
         got = neighbor(router, address)
+        if got is None:
+            return "%s: no answer about the neighbor %s" % (router.name, address)
         if got.get("bgpState") != "Established":
             return "%s: the session to %s is %s" % (
                 router.name,
@@ -186,8 +197,10 @@ def not_established(router, address):
     "A check: router's session to address is down."
 
     def check():
-        got = neighbor(router, address).get("bgpState")
-        if got != "Established":
+        got = neighbor(router, address)
+        if got is None:
+            return "%s: no answer about the neighbor %s" % (router.name, address)
+        if got.get("bgpState") != "Established":
             return None
         return "%s: the session to %s is still Established" % (router.name, address)
 
@@ -217,6 +230,8 @@ def told(router, address, before, reason, more=1):
     def check():
         got = neighbor(router, address)
         now = session(router, address)
+        if got is None or now is None:
+            return "%s: no answer about the neighbor %s" % (router.name, address)
         if now["notes"] != before["notes"] + more:
             return "%s: %s NOTIFICATIONs from %s, %s were due" % (
                 router.name,
@@ -242,6 +257,8 @@ def shut_down_with(router, address, before, text):
 
     def check():
         got = neighbor(router, address)
+        if got is None:
+            return "%s: no answer about the neighbor %s" % (router.name, address)
         if got.get("bgpState") == "Established":
             return "%s: the session to %s is still Established" % (router.name, address)
         result = told_once()
@@ -263,6 +280,8 @@ def back_up(router, address, before):
     def check():
         got = neighbor(router, address)
         now = session(router, address)
+        if got is None or now is None:
+            return "%s: no answer about the neighbor %s" % (router.name, address)
         if got.get("bgpState") != "Established":
             return "%s: the session to %s is %s" % (
                 router.name,
@@ -283,17 +302,23 @@ def back_up(router, address, before):
 def stays_down(router, address, seconds=5):
     """A check: router's session to address has not been Established at any
     call since the first one, and the first call is seconds ago. Each call
-    reads the state once; run it until it answers None."""
+    reads the state once; run it until it answers None. A call that gets
+    no answer about the neighbor fails the check as an Established one
+    does: it did not see the session down."""
     first = []
 
     def check():
         now = time.monotonic()
         if not first:
             first.append(now)
-        if neighbor(router, address).get("bgpState") == "Established":
+        got = neighbor(router, address)
+        if got is None or got.get("bgpState") == "Established":
             first.append(None)
         if None in first:
-            return "%s: the session to %s was Established" % (router.name, address)
+            return "%s: the session to %s was Established or not shown" % (
+                router.name,
+                address,
+            )
         if now - first[0] < seconds:
             return "%s: down for %.1f s of %s" % (router.name, now - first[0], seconds)
         return None
@@ -302,11 +327,15 @@ def stays_down(router, address, seconds=5):
 
 
 def routes(router, vrf=None):
-    "The IPv4 unicast prefixes of router's BGP table, of the VRF vrf or the default one."
+    """The IPv4 unicast prefixes of router's BGP table, of the VRF vrf or
+    the default one. None where the show printed no table."""
     command = "show bgp ipv4 unicast json"
     if vrf:
         command = "show bgp vrf %s ipv4 unicast json" % vrf
-    return set(json.loads(router.vtysh_cmd(command) or "{}").get("routes", {}))
+    out = router.vtysh_json(command)
+    if out is None or "routes" not in out:
+        return None
+    return set(out["routes"])
 
 
 def has_route(router, prefix, present=True, vrf=None):
@@ -314,6 +343,8 @@ def has_route(router, prefix, present=True, vrf=None):
 
     def check():
         got = routes(router, vrf)
+        if got is None:
+            return "%s: no table of %s" % (router.name, vrf or "the default VRF")
         if (prefix in got) == present:
             return None
         return "%s%s: %s %s in %s" % (
@@ -331,9 +362,9 @@ def in_rib(router, prefix, vrf, present=True):
     "A check: router's zebra has a route to prefix in the VRF vrf, or none."
 
     def check():
-        out = json.loads(
-            router.vtysh_cmd("show ip route vrf %s %s json" % (vrf, prefix)) or "{}"
-        )
+        out = router.vtysh_json("show ip route vrf %s %s json" % (vrf, prefix))
+        if out is None:
+            return "%s: zebra did not answer for VRF %s" % (router.name, vrf)
         if (prefix in out) == present:
             return None
         return "%s: zebra's VRF %s %s %s" % (
@@ -347,8 +378,11 @@ def in_rib(router, prefix, vrf, present=True):
 
 
 def paths_of(router, prefix):
-    "The AS paths of router's paths to prefix in its default VRF."
-    out = json.loads(router.vtysh_cmd("show bgp ipv4 unicast %s json" % prefix) or "{}")
+    """The AS paths of router's paths to prefix in its default VRF, None
+    where the show did not answer."""
+    out = router.vtysh_json("show bgp ipv4 unicast %s json" % prefix)
+    if out is None:
+        return None
     return [path.get("aspath", {}).get("string") for path in out.get("paths", [])]
 
 
@@ -394,7 +428,10 @@ def away(router, name, want, vrf="red"):
     where none is missing): want, a dict by role, {} for none."""
 
     def check():
-        got = vrf_neighbor(router, name, vrf).get("interfacesNotInVrf", {})
+        peer = vrf_neighbor(router, name, vrf)
+        if peer is None:
+            return "%s: no answer about %s in %s" % (router.name, name, vrf)
+        got = peer.get("interfacesNotInVrf", {})
         if got == want:
             return None
         return "%s: %s in %s names %s as not in the VRF, not %s" % (
