@@ -24,8 +24,17 @@ l3vpn default.
 - r3 runs bgpd --model without the bmp module: a commit with BMP is
   refused while it runs. Committed while it is stopped, its start takes
   the tree, runs BGP and says in its log that BMP is not applied.
+- gv imports l3vpn default and red: commits that leave it alone send no
+  Peer Up again.
+- Removing source-interface of a connection: its next attempt binds no
+  address of the interface.
+- A listener ends with its station-group, with the BMP of its instance
+  and with its instance: its port refuses connections. A connection
+  removed while its name resolves (r1's name server never answers) ends
+  its lookup. bgpd lives on, without a report of AddressSanitizer.
 """
 
+import glob
 import json
 import os
 import sys
@@ -83,6 +92,12 @@ def tgen(request):
     # the VRF of the tenant red, before bgpd starts with the tree
     r1.cmd_raises("ip link add red type vrf table 10")
     r1.cmd_raises("ip link set red up")
+    # a name server that never answers (no host has its address), read by
+    # bgpd's resolver at its start: a lookup of a name stays out
+    resolv = os.path.join(tgen.logdir, "r1-resolv.conf")
+    with open(resolv, "w") as f:
+        f.write("nameserver 192.0.2.250\noptions timeout:30 attempts:1\n")
+    r1.net.bind_mount(resolv, "/etc/resolv.conf")
     for name in ("bmp1", "bmp2"):
         tgen.gears[name].start(log_file=log_file(tgen, name))
     r1.load_frr_config(extra_daemons=[("bgpd", "--model -M bmp")])
@@ -375,6 +390,189 @@ def test_without_the_module(tgen):
     log = r3.cmd_raises("cat %s/bgpd.log" % r3.gearlogdir)
     assert "the BMP configuration is not applied" in log, log[-2000:]
     assert "bmp targets" not in r3.vtysh_cmd("show bgp state-text")
+
+
+VIEW_BMP = "/frr-bgp:bgp/view[name='v1']/frr-bgp-bmp:bmp"
+
+
+def peer_ups(tgen, name):
+    "The Peer Up records of the collector name."
+    return [m for m in all_records(tgen, name) if m.get("bmp_log_type") == "peer up"]
+
+
+def test_a_view_imports_default_and_a_tenant(tgen):
+    r1 = tgen.gears["r1"]
+    edit_ok(
+        r1,
+        "merge",
+        VIEW_BMP,
+        {
+            "frr-bgp-bmp:bmp": {
+                "station-group": [
+                    {"name": "gv", "monitor-instance": ["default", "red"]}
+                ]
+            }
+        },
+    )
+
+    def imported():
+        for prefix in ("10.0.1.1/32", RED_ROUTE):
+            if not routes(tgen, "bmp2", prefix, "loc-rib"):
+                return "no Loc-RIB update of %s at bmp2" % prefix
+        return None
+
+    wait_for(imported, "the imports of default and red at bmp2")
+    before = peer_ups(tgen, "bmp2")
+    for prefix in ("10.0.1.2/32", "10.0.1.3/32", "10.0.1.4/32"):
+        edit_ok(
+            r1,
+            "merge",
+            BASE,
+            {
+                "frr-bgp:bgp": {
+                    "address-family": {
+                        "ipv4-unicast": {"network": [{"prefix": prefix}]}
+                    }
+                }
+            },
+        )
+
+    def sent():
+        if not routes(tgen, "bmp2", "10.0.1.4/32", "loc-rib"):
+            return "no Loc-RIB update of 10.0.1.4/32 at bmp2"
+        return None
+
+    wait_for(sent, "the last commit at bmp2")
+    after = peer_ups(tgen, "bmp2")
+    assert len(after) == len(before), "Peer Ups again: %s" % after[len(before) :]
+
+
+def bmp_row(r1, remote):
+    "The row of the outbound connection remote (host:port) in show bmp."
+    for line in r1.vtysh_cmd("show bmp").splitlines():
+        if line.strip().startswith(remote + " "):
+            return line
+    return None
+
+
+def test_a_removed_source_interface_binds_no_more(tgen):
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip link add bmpsrc type dummy")
+    r1.cmd_raises("ip address add 10.99.0.1/32 dev bmpsrc")
+    r1.cmd_raises("ip link set bmpsrc up")
+    # bmp1 refuses port 1790: the connection tries again and again
+    connect = {
+        "host": "192.0.2.10",
+        "port": 1790,
+        "min-retry": 100,
+        "max-retry": 1000,
+        "source-interface": "bmpsrc",
+    }
+    edit_ok(r1, "merge", BMP, g1(connect=[connect]))
+
+    def bound(want):
+        def check():
+            row = bmp_row(r1, "192.0.2.10:1790")
+            if row is None:
+                return "no row of 192.0.2.10:1790 in show bmp"
+            if ("10.99.0.1" in row) != want:
+                return "the source of 192.0.2.10:1790: %s" % row
+            return None
+
+        return check
+
+    wait_for(bound(True), "the connection bound to bmpsrc")
+    edit_ok(
+        r1, "remove", G1 + "/connect[host='192.0.2.10'][port='1790']/source-interface"
+    )
+    wait_for(bound(False), "the connection after source-interface went", count=15)
+    edit_ok(r1, "remove", G1 + "/connect[host='192.0.2.10'][port='1790']")
+    r1.cmd_raises("ip link del bmpsrc")
+
+
+def bgpd_sound(r1):
+    "r1's bgpd runs and AddressSanitizer reported nothing of it."
+    assert "bgpd" not in r1.daemons_not_running(), "r1's bgpd died"
+    reports = glob.glob(os.path.join(r1.net.logdir, "r1.asan.bgpd*"))
+    assert not reports, "AddressSanitizer: %s" % reports
+
+
+def listening(r1, port, want):
+    "A check: r1 listens on port (want) or not."
+
+    def check():
+        out = r1.run("ss -Htln '( sport = :%d )'" % port)
+        if bool(out.strip()) == want:
+            return None
+        return "r1 listening on %d: %s" % (port, out)
+
+    return check
+
+
+def refused(tgen, port):
+    "r2's connection to r1's port is refused."
+    out = tgen.gears["r2"].run(
+        "timeout 5 bash -c '</dev/tcp/192.0.2.1/%d' && echo open || echo closed" % port
+    )
+    assert out.strip().endswith("closed"), "r1's port %d: %s" % (port, out)
+
+
+def listener(name, port):
+    "A station-group name with a listener on 192.0.2.1 port."
+    return {
+        "frr-bgp-bmp:bmp": {
+            "station-group": [
+                {"name": name, "listener": [{"address": "192.0.2.1", "port": port}]}
+            ]
+        }
+    }
+
+
+def test_a_listener_ends_with_its_owner(tgen):
+    r1 = tgen.gears["r1"]
+    # with its station-group
+    edit_ok(r1, "merge", BMP, listener("g2", 50002))
+    wait_for(listening(r1, 50002, True), "the listener of g2")
+    edit_ok(r1, "remove", BMP + "/station-group[name='g2']")
+    wait_for(listening(r1, 50002, False), "the listener after g2 went", count=10)
+    refused(tgen, 50002)
+    bgpd_sound(r1)
+
+    # with the BMP of its instance
+    edit_ok(r1, "merge", VIEW_BMP, listener("gl", 50003))
+    wait_for(listening(r1, 50003, True), "the listener of gl")
+    edit_ok(r1, "remove", VIEW_BMP)
+    wait_for(listening(r1, 50003, False), "the listener after v1's BMP went", count=10)
+    refused(tgen, 50003)
+    bgpd_sound(r1)
+
+    # with its instance
+    edit_ok(r1, "merge", VIEW_BMP, listener("gl", 50004))
+    wait_for(listening(r1, 50004, True), "the listener of gl again")
+    edit_ok(r1, "remove", "/frr-bgp:bgp/view[name='v1']")
+    wait_for(listening(r1, 50004, False), "the listener after v1 went", count=10)
+    refused(tgen, 50004)
+    bgpd_sound(r1)
+
+
+def test_a_connection_removed_while_its_name_resolves(tgen):
+    r1 = tgen.gears["r1"]
+    connect = {"host": "collector.example", "port": 1789, "min-retry": 100}
+    edit_ok(r1, "merge", BMP, g1(connect=[connect]))
+
+    def resolving():
+        row = bmp_row(r1, "collector.example:1789")
+        if row is None or "Resolving" not in row:
+            return "collector.example:1789 does not resolve: %s" % row
+        return None
+
+    wait_for(resolving, "the lookup of collector.example")
+    edit_ok(r1, "remove", G1 + "/connect[host='collector.example'][port='1789']")
+    # past the lookup's timeout (30 s): its answer comes and finds no connection
+    for _ in range(40):
+        bgpd_sound(r1)
+        r1.run("sleep 1")
+    assert bmp_row(r1, "collector.example:1789") is None, r1.vtysh_cmd("show bmp")
 
 
 if __name__ == "__main__":
