@@ -20,6 +20,7 @@ frr_northbound*
 /bgpd/test_bgp_rd_table_release
 /bgpd/test_bgp_model_evpn_claims
 /bgpd/test_bgp_model_evpn_rd_wait
+/bgpd/test_bgp_evpn_type5_safi
 /bgpd/test_bgp_vty_return
 /bgpd/test_bgp_cfg_headers
 /bgpd/test_bgp_cfg_stored
