@@ -1325,7 +1325,7 @@ enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, const cha
  * tells both connections (bgp_session_unconfig()), else each is told
  * "peer de-configured" here.
  */
-static int bgp_neighbor_delete_with_doppelganger(struct peer *peer)
+int bgp_neighbor_delete_with_doppelganger(struct peer *peer)
 {
 	struct peer *other = peer->doppelganger;
 	bool told = bgp_session_unconfig(peer);

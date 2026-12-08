@@ -38,6 +38,13 @@
 /* The part that all groups share. */
 
 /*
+ * Delete peer and its doppelganger (the connection that came in beside
+ * it), each told "peer de-configured": the answer of peer_delete() for
+ * peer.
+ */
+extern int bgp_neighbor_delete_with_doppelganger(struct peer *peer);
+
+/*
  * Send a capability of peer by dynamic capability: for a peer-group (the
  * group's conf, PEER_STATUS_GROUP) bgp_capability_send() once per member
  * of the group in the order of its list, else once for the peer itself.
