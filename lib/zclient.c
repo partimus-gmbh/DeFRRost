@@ -2812,6 +2812,36 @@ zebra_redistribute_send(int command, struct zclient *zclient, afi_t afi,
 	return zclient_send_message(zclient);
 }
 
+int zapi_redistribute_snapshot_done_encode(struct stream *s, vrf_id_t vrf_id, afi_t afi, int type,
+					   unsigned short instance)
+{
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE, vrf_id);
+	stream_putc(s, afi);
+	stream_putc(s, type);
+	stream_putw(s, instance);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	return 0;
+}
+
+int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, int *type,
+					   unsigned short *instance)
+{
+	uint8_t afi_byte, type_byte;
+
+	STREAM_GETC(s, afi_byte);
+	STREAM_GETC(s, type_byte);
+	STREAM_GETW(s, *instance);
+	if (afi_byte == AFI_UNSPEC || afi_byte >= AFI_MAX || !zebra_route_type_valid(type_byte))
+		return -1;
+	*afi = afi_byte;
+	*type = type_byte;
+	return 0;
+
+stream_failure:
+	return -1;
+}
+
 enum zclient_send_status
 zebra_redistribute_default_send(int command, struct zclient *zclient, afi_t afi,
 				vrf_id_t vrf_id)

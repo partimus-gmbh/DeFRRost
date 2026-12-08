@@ -256,6 +256,15 @@ typedef enum {
 	 * scope all, which alone replays zebra's state at a connect.
 	 */
 	ZEBRA_EVPN_MODE,
+	/*
+	 * zebra has sent the routes of a registration's snapshot
+	 * (ZEBRA_REDISTRIBUTE_ADD): every route it has for that VRF, family,
+	 * type and instance came before this message. While zebra's startup
+	 * grace runs (zebra -K) it comes at the end of the grace, after the
+	 * routes their owners added back in it. Body as in
+	 * zapi_redistribute_snapshot_done_encode().
+	 */
+	ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE,
 } zebra_message_types_t;
 
 /* ZEBRA_EVPN_MODE: where zebra takes EVPN on and the VNIs from. */
@@ -1124,6 +1133,12 @@ zebra_redistribute_default_send(int command, struct zclient *zclient, afi_t afi,
 /* Send route notify request to zebra */
 extern int zebra_route_notify_send(int command, struct zclient *zclient,
 				   bool set);
+
+/* ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE of the registration of afi, type, instance in vrf_id. */
+extern int zapi_redistribute_snapshot_done_encode(struct stream *s, vrf_id_t vrf_id, afi_t afi,
+						  int type, unsigned short instance);
+extern int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, int *type,
+						  unsigned short *instance);
 
 /* If state has changed, update state and call zebra_redistribute_send. */
 extern void zclient_redistribute(int command, struct zclient *zclient, afi_t afi, int type,
