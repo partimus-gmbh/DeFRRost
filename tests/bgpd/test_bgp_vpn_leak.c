@@ -975,6 +975,56 @@ static void two_transports_case(void)
 }
 
 /*
+ * The VRF of an RD's owner comes after an accept-own route of that RD,
+ * which the default instance imports: the walk that the VRF's coming
+ * starts imports it into the default instance, as into a VRF instance.
+ * RED owns the RD, BLUE exports the route-target (admission).
+ */
+static int def_imports(void)
+{
+	struct bgp_dest *dest = bgp_node_lookup(def->rib[AFI_IP][SAFI_UNICAST], &own_p);
+	struct bgp_path_info *pi;
+	int n = 0;
+
+	if (!dest)
+		return 0;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->sub_type == BGP_ROUTE_IMPORTED && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			n++;
+	bgp_dest_unlock_node(dest);
+	return n;
+}
+
+static void late_owner_vrf_case(void)
+{
+	int count;
+
+	assert(str2prefix_rd("65001:1", &own_rd));
+	assert(str2prefix("10.10.10.0/24", &own_p));
+	configure(INST_RED, AF4, "rd vpn export 65001:1");
+	configure(INST_BLUE, AF4, "rt vpn export 65001:1");
+	configure(INST_DEF, AF4, "rt vpn import 65001:1");
+	configure(INST_DEF, AF4, "import vpn");
+
+	probe_call("an accept-own route of RED's RD, RED's VRF comes afterwards");
+	receive(true);
+	stored(&count);
+	probe_due("before the VRF", "the paths of peer2", count, 1);
+	probe_due("before the VRF", "the imports in the default instance", def_imports(), 0);
+	red->vrf_id = FAKE_VRF_ID;
+	vpn_leak_postchange_all();
+	probe_due("after it", "the imports in the default instance", def_imports(), 1);
+	probe_end_case("the VRF of an RD's owner", "late, the default instance imports");
+
+	withdraw();
+	red->vrf_id = VRF_UNKNOWN;
+	configure(INST_DEF, AF4, "no import vpn");
+	configure(INST_DEF, AF4, "no rt vpn import");
+	configure(INST_BLUE, AF4, "no rt vpn export");
+	configure(INST_RED, AF4, "no rd vpn export");
+}
+
+/*
  * An RD written, changed or removed decides
  * again the imports of the accept-own paths of the VPN table that carry
  * the old or the new RD, and nothing else: the import of an accept-own
@@ -1239,6 +1289,7 @@ int main(void)
 	rt_of_rd_case();
 	rd_index_zero_case();
 	two_transports_case();
+	late_owner_vrf_case();
 	/* last: BLUE ends and is made again */
 	importer_end_case();
 	/* after all that need the default instance's neighbors: it is hidden and made again */
