@@ -250,7 +250,7 @@ static struct {
 	 */
 	bool applying;
 	struct mevpn_tree_rd *tree_rds;
-	/* EVPN on in bgpd: the base instance's evpn_model_domain */
+	/* EVPN on in bgpd: the default instance's evpn_model_domain */
 	bool on;
 	/* the apply of this commit turned it on: the full replay follows */
 	bool went_on;
@@ -276,7 +276,7 @@ static struct {
 #define MEVPN_REPLAY_AGAIN_FIRST_MS 1000
 #define MEVPN_REPLAY_AGAIN_MAX_MS   30000
 
-/* The EVPN instance of a model bgpd is the base instance. */
+/* The EVPN instance of a model bgpd is the default instance. */
 static struct bgp *mevpn_base(void)
 {
 	struct bgp *bgp = bgp_get_evpn();
@@ -293,7 +293,7 @@ static struct mevpn_bd *mevpn_find(vni_t vni)
 	return mevpn_bds_find(&mevpn.bds, &key);
 }
 
-/* The VNI of the base instance that bd's object publishes through, NULL if none. */
+/* The VNI of the default instance that bd's object publishes through, NULL if none. */
 static struct bgpevpn *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
 {
 	struct bgp *bgp = mevpn_base();
@@ -340,7 +340,7 @@ static uint32_t mevpn_next_id(void)
 /*
  * Ask for the full replay, where EVPN is on. It is asked even while an
  * earlier one is outstanding: zebra may have sent that one's adds before
- * the objects that hold them now were made (an earlier life of the base
+ * the objects that hold them now were made (an earlier life of the default
  * instance dropped them), and zebra answers this one with a read that
  * begins after it came. So it covers every object held now: none is asked
  * alone, and what bgpd dropped of them before comes with it.
@@ -1098,7 +1098,7 @@ static const struct lyd_node *mevpn_domain(const struct lyd_node *new)
 
 /*
  * EVPN is on in new: a domain whose VXLAN transport is not shut down
- * (transport/vxlan/admin-state, enable where unset), and the base instance with its
+ * (transport/vxlan/admin-state, enable where unset), and the default instance with its
  * AS. bgpd reads the admin state from the tree itself, as zebra does: with
  * zebra away no delete of zebra withdraws what a disabled domain holds.
  */
@@ -1107,7 +1107,7 @@ static bool mevpn_tree_on(const struct lyd_node *new)
 	const struct lyd_node *domain = mevpn_domain(new);
 
 	return domain && !bgp_model_value_is(domain, "transport/vxlan/admin-state", "disable") &&
-	       yang_dnode_exists(new, "/frr-bgp:bgp/autonomous-system");
+	       bgp_model_written(bgp_model_base(new), "autonomous-system");
 }
 
 /* The bridge domains new declares (darr), in the order of the tree. */
@@ -1611,7 +1611,7 @@ static void mevpn_ead_es_rts_apply(struct bgp *base, const struct lyd_node *doma
 
 /*
  * The settings of domain (NULL: the defaults, the domain gone with the
- * base instance staying) on the base instance and the process: DAD
+ * default instance staying) on the default instance and the process: DAD
  * (zebra applies the tree's; bgpd holds it for its shows), the
  * multihoming knobs, the SoO, the EAD-ES route targets. The flooding of
  * the instance stays head-end replication: a bridge domain's
@@ -1760,13 +1760,13 @@ static void mevpn_tree_rd_add(const struct lyd_node *entry, vni_t vni,
 
 /*
  * The router-id the apply of new ends with: the one the tree writes; else
- * zebra's where the tree drops a written one (the base instance's rows
+ * zebra's where the tree drops a written one (the default instance's rows
  * set it so), the base's own where it keeps none, zebra's for a base the
  * apply makes.
  */
 static struct in_addr mevpn_final_router_id(const struct lyd_node *new, const struct bgp *base)
 {
-	const struct lyd_node *base_node = new ? yang_dnode_get(new, "/frr-bgp:bgp") : NULL;
+	const struct lyd_node *base_node = bgp_model_base(new);
 	struct in_addr router_id = {};
 
 	if (base_node && bgp_model_written_itself(base_node, "router-id"))
@@ -1837,7 +1837,7 @@ void bgp_model_evpn_release(const struct lyd_node *new)
 	/*
 	 * An object the final tree no longer declares, or declares for
 	 * another service or VRF (a new owner: retired and made again),
-	 * ends here, before the tenants and the base instance end.
+	 * ends here, before the tenants and the default instance end.
 	 */
 	frr_each_safe (mevpn_bds, &mevpn.bds, bd) {
 		d = mevpn_decl_find(decls, bd->vni);
@@ -1851,14 +1851,14 @@ void bgp_model_evpn_release(const struct lyd_node *new)
 	mevpn_ipvrfs_release(new, on);
 	if (on)
 		return;
-	/* EVPN off: the domain or the base instance goes */
+	/* EVPN off: the domain or the default instance goes */
 	mevpn.on = false;
 	mevpn.went_on = false;
 	if (!base || !base->evpn_model_domain)
 		return;
 	base->evpn_model_domain = false;
 	/* the base stays: the domain's settings back to their defaults */
-	if (new && yang_dnode_exists(new, "/frr-bgp:bgp/autonomous-system"))
+	if (bgp_model_written(bgp_model_base(new), "autonomous-system"))
 		mevpn_domain_apply(base, NULL);
 }
 

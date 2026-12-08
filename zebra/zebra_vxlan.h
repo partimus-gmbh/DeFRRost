@@ -52,7 +52,7 @@ static inline bool is_evpn_enabled(void)
 /*
  * A VNI is admitted (zebra makes its zevpn and announces it) while EVPN is
  * on: in classic mode every VNI, in model mode the VNI of a bridge domain
- * of frr-services while the domain's vxlan/admin-state is enable.
+ * of frr-services while the domain's transport/vxlan/admin-state is enable.
  * While EVPN is off zebra keeps the local zevpns classic has then (made by
  * an L3VNI to L2VNI transition, kept over a client's disconnect); EVPN
  * going on in model mode retires those not admitted.

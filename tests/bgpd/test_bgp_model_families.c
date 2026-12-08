@@ -5,7 +5,7 @@
  * bgpd's mapping of labeled unicast:
  * - every family container below address-family of an instance, a
  *   neighbor, a peer-group, an interface neighbor and neighbor-defaults,
- *   of the base instance, a view and the BGP of a tenant, has exactly one
+ *   of l3vpn default, a view and the BGP of a tenant, has exactly one
  *   row, and every row says exactly the lists and kinds whose schema has
  *   its container;
  * - the default of neighbor-defaults' admin-state is the row's;
@@ -15,8 +15,9 @@
  *   and SAFI_MAX, every name and every index has a defined answer, the row
  *   of no family where none is;
  * - the receive RIB of each row is bgp_rib_safi(), labeled unicast is the
- *   one family received into another's RIB and the one of the base
- *   instance only.
+ *   one family received into another's RIB, and it and the families no
+ *   view has (the VPN, flowspec, EVPN, unreachability and link-state ones,
+ *   in the schema of every l3vpn) are of l3vpn default only.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -70,7 +71,7 @@ static const struct {
 	const char *path;
 	unsigned int kind;
 } kinds[] = {
-	{ "base", "/frr-bgp:bgp", BGP_MODEL_AF_IN_BASE },
+	{ "default", "/frr-services:services/l3vpn/frr-bgp:bgp", BGP_MODEL_AF_IN_BASE },
 	{ "view", "/frr-bgp:bgp/view", BGP_MODEL_AF_IN_VIEW },
 	{ "tenant", "/frr-services:services/l3vpn/frr-bgp:bgp", BGP_MODEL_AF_IN_TENANT },
 };
@@ -318,7 +319,8 @@ static void rib_cases(void)
 			printf("%s: labeled %d\n", row->name, bgp_model_fam_labeled(fam));
 			labeled_ok = false;
 		}
-		if (row->base_only != (row->safi == SAFI_LABELED_UNICAST) ||
+		if (row->base_only != (row->safi == SAFI_LABELED_UNICAST ||
+				       !CHECK_FLAG(row->kinds, BGP_MODEL_AF_IN_VIEW)) ||
 		    !bgp_model_fam_of_kind(fam, BGP_MODEL_AF_IN_BASE) ||
 		    bgp_model_fam_of_kind(fam, BGP_MODEL_AF_IN_VIEW) == row->base_only ||
 		    bgp_model_fam_of_kind(fam, BGP_MODEL_AF_IN_TENANT) == row->base_only ||
@@ -335,7 +337,8 @@ static void rib_cases(void)
 			      BGP_MODEL_FAM_IPV4_LABELED_UNICAST &&
 		      bgp_model_fam_labeled(BGP_MODEL_FAM_IPV6_UNICAST) ==
 			      BGP_MODEL_FAM_IPV6_LABELED_UNICAST);
-	check("families: labeled unicast alone is of the base instance only", kind_ok);
+	check("families: labeled unicast and the families no view has are of l3vpn default only",
+	      kind_ok);
 }
 
 /*

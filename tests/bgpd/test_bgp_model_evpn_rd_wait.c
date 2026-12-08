@@ -3,7 +3,7 @@
  * A bridge domain of a model bgpd waits for the RD index it claims
  * (bgpd/bgp_model_evpn.c, bgpd/bgp_rd_index.c), driven through the passes
  * of one commit as bgp_model.c runs them, on trees of the real schema, with
- * a base instance 65001 and no zebra:
+ * l3vpn default 65001 and no zebra:
  * - bd200 has the configured RD 10.0.0.2:k while the router-id is
  *   10.0.0.1: it claims nothing, and the commit reserves nothing for it;
  *   an ES fragment holds k;
@@ -143,7 +143,7 @@ static void check(const char *name, bool ok)
 
 /*
  * One commit of the tree with bd100 (rd auto-index 10) and bd200 with the
- * configured RD 10.0.0.2:index. The tree writes no router-id: the base
+ * configured RD 10.0.0.2:index. The tree writes no router-id: l3vpn default
  * runs with the one the program sets (as zebra gives one).
  */
 static void commit(unsigned int index)
@@ -152,9 +152,9 @@ static void commit(unsigned int index)
 	struct lyd_node *dnode = NULL;
 
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
-		   "\"l3vpn\":[{\"name\":\"RED\",\"vpls\":["
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
+		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}},"
+		   "{\"name\":\"RED\",\"vpls\":["
 		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
 		   "\"rd\":{\"auto-index\":10}}}]},"
 		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
@@ -473,9 +473,9 @@ static void run_aside(void)
 static void commit_ipvrf(void)
 {
 	const char *json =
-		"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-		"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
-		"\"l3vpn\":[{\"name\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
+		"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
+		"\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}},"
+		"{\"name\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
 		"\"l3vni\":4000,\"rd\":{\"auto-index\":40}}}]}]}}";
 	struct lyd_node *dnode = NULL;
 
@@ -571,7 +571,7 @@ int main(int argc, char **argv)
 	bgp_pthreads_run();
 
 	if (bgp_get(&base, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0) {
-		printf("no base instance\n");
+		printf("no default instance\n");
 		return 1;
 	}
 	inet_pton(AF_INET, "10.0.0.1", &router_id);
