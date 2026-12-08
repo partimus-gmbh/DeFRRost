@@ -83,6 +83,7 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_neighbor_cfg.h"
+#include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 
 /* The thresholds the shared rules take where the tree writes none are bgpd's. */
@@ -911,6 +912,8 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		soft = CHECK_FLAG(want->flags, PEER_FLAG_SOFT_RECONFIG);
 		if (soft && !held(peer, fam, PEER_FLAG_SOFT_RECONFIG) &&
+		    bgp_adj_in_slot_stores(peer, bgp_model_fam(fam)->afi,
+					   bgp_model_fam(fam)->safi) &&
 		    replay_resets(peer, bgp_model_fam(fam)->safi, fam, true, false))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		in = (has_leaf(fam, IN_TABLES) && weight_replays(peer, fam, want)) ||

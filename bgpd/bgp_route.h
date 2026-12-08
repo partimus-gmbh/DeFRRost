@@ -899,6 +899,13 @@ void bgp_clear_route_batch(struct bgp_clearing_info *cinfo);
 
 extern bool bgp_adj_in_needed(struct peer *peer, afi_t afi, safi_t safi);
 extern bool bgp_adj_in_kept(struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * Whether the storage setting of afi, safi (keep-pre-policy-routes) is the
+ * one of the stored routes of its RIB: safi is the wire family the peer
+ * has there (bgp_peer_rx_safi()). The other one of unicast and labeled
+ * unicast stores nothing and has no input to ask for again.
+ */
+extern bool bgp_adj_in_slot_stores(const struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi);

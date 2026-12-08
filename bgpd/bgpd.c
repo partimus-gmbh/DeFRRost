@@ -7007,6 +7007,9 @@ static enum peer_change_type peer_af_flag_change(const struct peer *peer, afi_t 
 {
 	if (CHECK_FLAG(flag, PEER_AF_FLAGS_WIRE) && !peer->afc_nego[afi][safi])
 		return peer_change_none;
+	/* the routes of the RIB are stored by the wire family's setting */
+	if (flag == PEER_FLAG_SOFT_RECONFIG && !bgp_adj_in_slot_stores(peer, afi, safi))
+		return peer_change_none;
 	return type;
 }
 
