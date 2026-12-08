@@ -21,7 +21,7 @@ import subprocess
 
 import pytest
 from lib import mgmt_apply_order
-from lib.mgmt_edit import edit_ok, vtysh_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vtysh_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -188,6 +188,66 @@ def test_a_bgp_edit_commits_while_zebra_holds_its_applies(tgen):
         if commit is not None and commit.poll() is None:
             commit.kill()
     assert wait_remote_as(r1, 65003) is None
+
+
+# Views whose names XPath quotes in two ways: a name that ends in a
+# backslash, and a name with a quote, which the path quotes with '"'.
+ODD_VIEWS = {"west\\": 65010, "o'neil": 65011}
+
+
+def views_listed(router):
+    """The views bgpd runs, a name to its AS, from `show bgp views`. A show
+    without the base instance's line fails the test."""
+    out = router.vtysh_cmd("show bgp views")
+    lines = [line.strip() for line in out.splitlines() if "(AS" in line]
+    assert any(line.startswith("(null) (AS") for line in lines), (
+        "show bgp views without the base instance:\n%s" % out
+    )
+    views = {}
+    for line in lines:
+        name, _, number = line.rpartition(" (AS")
+        if name != "(null)":
+            views[name] = int(number.rstrip(")"))
+    return views
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_views(router, want):
+    got = views_listed(router)
+    return None if got == want else "views %s where %s was due" % (got, want)
+
+
+def test_views_of_odd_names_reach_bgpd(tgen):
+    """A view whose name ends in a backslash and one with a quote are
+    bgpd's: mgmtd names bgpd the taker of their paths, sends them at the
+    commit, and again when bgpd starts."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    top = "/frr-bgp:bgp"
+    views = [
+        {"name": name, "autonomous-system": number}
+        for name, number in ODD_VIEWS.items()
+    ]
+    assert config_takers(r1, top + "/view[name='west\\']/autonomous-system") == ["bgpd"]
+    assert config_takers(r1, top + '/view[name="o\'neil"]/autonomous-system') == [
+        "bgpd"
+    ]
+    edit_ok(r1, "merge", top, {BGP_MODULE: {"view": views}})
+    assert wait_views(r1, ODD_VIEWS) is None
+    r1.net.killRouterDaemons(["bgpd"])
+    error = r1.net.startRouterDaemons(["bgpd"])
+    assert error == "", "starting bgpd: %s" % error
+    assert wait_backend(r1, "bgpd") is None
+    assert wait_views(r1, ODD_VIEWS) is None
+    edits_ok(
+        r1,
+        [
+            ("remove", top + "/view[name='west\\']", None),
+            ("remove", top + '/view[name="o\'neil"]', None),
+        ],
+    )
+    assert wait_views(r1, {}) is None
 
 
 def test_a_starting_zebra_is_not_sent_the_bgp(tgen):
