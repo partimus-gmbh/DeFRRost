@@ -629,6 +629,13 @@ def reset_config_on_routers(tgen, routerName=None):
             # fail tests.
             # raise InvalidCLIError("frr-reload error for {}: {}".format(rname, output))
 
+    # BGP of a bgpd --model is model data, which the text above does not
+    # hold: back to the start build_config_from_json() kept
+    from lib import bgp_model_config
+
+    for rname in router_list:
+        bgp_model_config.reset(tgen, rname)
+
     #
     # Optionally log all new running config if "show_router_config" is defined in
     # "pytest.ini"
@@ -1003,11 +1010,13 @@ def generate_support_bundle():
     return True
 
 
-def start_topology(tgen):
+def start_topology(tgen, bgp_model=False):
     """
     Starting topology, create tmp files which are loaded to routers
     to start daemons and then start routers
     * `tgen`  : topogen object
+    * `bgp_model` : start bgpd with --model: its configuration is the
+      model data of mgmtd (build_config_from_json() with bgp_model=True)
     """
 
     # Starting topology
@@ -1095,7 +1104,9 @@ def start_topology(tgen):
         # Loading empty bgpd.conf file to router, to start the bgp deamon
         if "bgp" in feature:
             router.load_config(
-                TopoRouter.RD_BGP, "{}/{}/bgpd.conf".format(tgen.logdir, rname)
+                TopoRouter.RD_BGP,
+                "{}/{}/bgpd.conf".format(tgen.logdir, rname),
+                "--model" if bgp_model else None,
             )
 
         # Loading empty pimd.conf file to router, to start the pim deamon
