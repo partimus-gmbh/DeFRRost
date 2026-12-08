@@ -145,8 +145,8 @@ of that l3vpn:
 - The default instance, in the default VRF, is
   ``/frr-services:services/l3vpn[name='default']/frr-bgp:bgp``. The l3vpn
   named ``default`` is the default VRF and takes no ``vrf`` leaf. Only this
-  instance has the VPN, flowspec, EVPN and link-state families and the SRv6
-  headend behavior: they are refused in the other l3vpns. Where its ``bgp``
+  instance has the VPN, flowspec, EVPN and link-state families: they are
+  refused in the other l3vpns. Where its ``bgp``
   writes any leaf, it needs its own ``autonomous-system``: a commit without
   one is refused.
 - The instance of any other l3vpn (a tenant) runs in the l3vpn's VRF
@@ -181,6 +181,14 @@ is described in :ref:`evpn-default-vrf`.
 An instance takes no automatic RD index of its own. The RD of an l3vpn's
 IP-VRF comes from the EVPN settings of the l3vpn, the RDs of the VPN export
 are configured.
+
+A bgpd in model mode takes no SRv6 configuration: every SRv6 node of
+``frr-bgp`` (``srv6``, ``srv6-sid-export``, ``export-srv6-sid``,
+``prefer-mpls-over-srv6`` and the ``encapsulation`` leaves of a neighbor's
+families) is refused at commit. Received SRv6 routes are handled as in a
+classic bgpd: they are parsed, reflected, imported and installed with SRv6
+encapsulation. ``treat-as-withdraw-attributes`` with 40 (the Prefix-SID
+attribute) on a neighbor keeps them out.
 
 The default instance belongs to the services tree. A commit that replaces or
 removes the whole ``/frr-services:services``, or its ``l3vpn`` list, removes
