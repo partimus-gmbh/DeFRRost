@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The policy helpers of the test library with model=True: route-maps,
+The policy helpers of the test library: route-maps,
 prefix-lists and community lists go to mgmtd as model data, and ospfd and
 zebra take them from there.
 
@@ -41,7 +41,7 @@ ONE, TWO = "10.0.20.1/32", "10.0.20.2/32"
 def tgen():
     tgen = create_tgen_from_json(__file__)
     start_topology(tgen)
-    build_config_from_json(tgen, model=True)
+    build_config_from_json(tgen)
     assert not tgen.routers_have_failure()
     yield tgen
     tgen.stop_topology()
@@ -112,7 +112,7 @@ def test_the_helpers_change_the_policy(tgen):
             }
         }
     }
-    assert create_prefix_lists(tgen, plist, model=True) is True
+    assert create_prefix_lists(tgen, plist) is True
     assert sequences(r1, FILTER, "prefix-list", "PL") == [10, 20]
     assert wait_externals(r2, {ONE: "N E2", TWO: "N E2"}) is None
 
@@ -126,7 +126,7 @@ def test_the_helpers_change_the_policy(tgen):
             }
         }
     }
-    assert create_route_maps(tgen, rmap, model=True) is True
+    assert create_route_maps(tgen, rmap) is True
     (entry,) = entries(r1, ROUTE_MAP, "route-map", "RM")
     assert len(entry["match-condition"]) == 1
     assert sorted(identity(c["action"]) for c in entry["set-action"]) == [
@@ -148,7 +148,7 @@ def test_the_helpers_change_the_policy(tgen):
                 ]
             }
         }
-        assert create_bgp_community_lists(tgen, clist, model=True) is True
+        assert create_bgp_community_lists(tgen, clist) is True
     assert sequences(r1, BGP_POLICY, "community-list", "C") == [5, 10]
 
 
@@ -170,7 +170,7 @@ def test_the_helpers_delete_the_policy(tgen):
             }
         }
     }
-    assert create_prefix_lists(tgen, plist, model=True) is True
+    assert create_prefix_lists(tgen, plist) is True
     assert sequences(r1, FILTER, "prefix-list", "PL") == [10]
     assert wait_externals(r2, {ONE: "N E1"}) is None
 
@@ -188,10 +188,10 @@ def test_the_helpers_delete_the_policy(tgen):
                 ]
             }
         }
-        assert create_bgp_community_lists(tgen, clist, model=True) is True
+        assert create_bgp_community_lists(tgen, clist) is True
         assert sequences(r1, BGP_POLICY, "community-list", "C") == left
 
-    assert delete_route_maps(tgen, {"r1": {"route_maps": ["RM"]}}, model=True) is True
+    assert delete_route_maps(tgen, {"r1": {"route_maps": ["RM"]}}) is True
     assert entries(r1, ROUTE_MAP, "route-map", "RM") is None
     assert wait_ospfd_map(r1, "RM", False) is None
     assert wait_externals(r2, {}) is None
@@ -202,7 +202,7 @@ def test_a_refused_input_is_returned(tgen):
     rmap = {
         "r1": {"route_maps": {"BAD": [{"action": "permit", "set": {"origin": "IGP"}}]}}
     }
-    result = create_route_maps(tgen, rmap, model=True)
+    result = create_route_maps(tgen, rmap)
     assert result is not True and "not built" in result, result
     assert entries(r1, ROUTE_MAP, "route-map", "BAD") is None
 
