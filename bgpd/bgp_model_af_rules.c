@@ -587,11 +587,6 @@ bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind)
 	return bgp_model_fam_of_kind(bgp_model_fam_of_af(af), kind);
 }
 
-enum bgp_model_af bgp_model_af_by_name(const char *name)
-{
-	return af_of(name);
-}
-
 bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char *path,
 			  enum bgp_model_af af, unsigned int kind)
 {

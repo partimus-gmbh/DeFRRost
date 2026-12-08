@@ -686,7 +686,8 @@ static const struct lyd_node *first_set_below(const struct lyd_node *node)
 
 /*
  * The families of the neighbors of inst that its kind has not (labeled
- * unicast in a view or tenant, bgp_model_af_of_kind()): the first node that a neighbor,
+ * unicast in a view or tenant, the families of l3vpn default only in a
+ * tenant, bgp_model_fam_of_kind()): the first node that a neighbor,
  * interface neighbor, peer-group or the neighbor-defaults of inst sets in
  * such a family is refused as not of the family. The families of the
  * instance itself are its tables' (bgp_model_af_validate()). The default

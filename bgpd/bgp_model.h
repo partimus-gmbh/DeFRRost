@@ -626,20 +626,18 @@ extern bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char 
  * has it in every instance. Of a family its kind has not, no table has a row
  * (bgp_model_af_row_has() is false there), and every node that the
  * instance, or a neighbor, peer-group or neighbor-defaults of it, writes in
- * that family is refused as not of the family. BGP_MODEL_AF_COUNT (no
- * family of an instance, l2vpn-evpn of a neighbor): true, the YANG decides.
- * bgp_model_fam_of_kind() of its family.
+ * that family is refused as not of the family. bgp_model_fam_of_kind() of
+ * its family. BGP_MODEL_AF_COUNT: true. The families of the neighbors alone
+ * (l2vpn-evpn, the unreachability families) have no af: ask
+ * bgp_model_fam_of_kind() for them.
  */
 extern bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind);
 /*
- * The same for a family of the table (base_only of its row): false only
- * for labeled unicast in a view or a tenant; true for BGP_MODEL_FAM_COUNT,
- * the YANG decides.
+ * The same for a family of the table (base_only of its row): false for
+ * labeled unicast in a view or a tenant and for the families of l3vpn
+ * default only in a tenant; true for BGP_MODEL_FAM_COUNT, the YANG decides.
  */
 extern bool bgp_model_fam_of_kind(enum bgp_model_fam fam, unsigned int kind);
-
-/* The family of the container name below address-family, BGP_MODEL_AF_COUNT for none. */
-extern enum bgp_model_af bgp_model_af_by_name(const char *name);
 
 /*
  * The l3vpns (/frr-services:services/l3vpn[name]): the service key is the
