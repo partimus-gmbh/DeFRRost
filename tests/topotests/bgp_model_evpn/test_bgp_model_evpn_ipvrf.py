@@ -509,6 +509,86 @@ def test_advertise_subnet_of_a_bridge_domain(tgen):
     expect(rt5_rds(tgen, BD_NET, []), "unset")
 
 
+def rt5_rds_strict(router, net):
+    """The RDs under which router's EVPN table has an RT-5 of net that is
+    not r2's own, sorted; None where bgpd gave no JSON answer."""
+    out = router.vtysh_json("show bgp l2vpn evpn route type prefix json")
+    if out is None:
+        return None
+    rds = []
+    for rd, entry in out.items():
+        if not isinstance(entry, dict) or rd.startswith(LO["r2"] + ":"):
+            continue
+        if any(p.startswith("[5]") and "[%s]" % net in p for p in entry):
+            rds.append(rd)
+    return sorted(rds)
+
+
+def rt5_at(router, net, want):
+    "A check: router's EVPN table has r1's RT-5 of net under exactly the RDs want."
+
+    def check():
+        got = rt5_rds_strict(router, net)
+        if got is None:
+            return "%s gave no answer" % router.name
+        if got == sorted(want):
+            return None
+        return "%s: RT-5 of %s under %s" % (router.name, net, got)
+
+    return check
+
+
+def bd100_reason(r1, reason):
+    "A check: bgpd's bridge domain of VNI 100 has the model reason reason."
+
+    def check():
+        out = r1.vtysh_json("show bgp l2vpn evpn vni 100 json")
+        if out is None:
+            return "bgpd gave no answer"
+        got = out.get("modelReason")
+        return None if got == reason else "bd100: %s" % got
+
+    return check
+
+
+def test_bridge_domain_svi_in_another_tenant(tgen):
+    """bd100 of RED advertises its subnet, BLUE is a live IP-VRF that
+    exports nothing of its own. br100, bd100's SVI, moves to BLUE: bgpd
+    holds bd100 as wrong VRF and the subnet is neither at r1 nor at r2,
+    under no RD (BLUE's RD above all). Back in RED: under RED's RD again."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    red_rd = "10.0.0.1:4001"
+    vpls = [
+        {
+            "name": "bd100",
+            "domain": [
+                {
+                    "name": "dc",
+                    "evpn": {"vni": 100, "advertise-subnet-prefix-route": "enable"},
+                }
+            ],
+        }
+    ]
+    put(r1, services(red(bgp=None, vpls=vpls), blue(bgp=None)))
+    expect(vrf_l3vni(r1, "BLUE", 4002), "BLUE's L3VNI")
+    expect(bd100_reason(r1, "none"), "bd100 live")
+    expect(rt5_at(r2, BD_NET, [red_rd]), "the subnet under RED's RD at r2")
+    try:
+        r1.cmd_raises("ip link set br100 master BLUE")
+        r1.cmd_raises("ip addr replace 10.10.100.1/24 dev br100")
+        expect(bd100_reason(r1, "wrong VRF"), "bd100 in the wrong VRF")
+        # zebra sends a subnet ahead of the VNI's tenant: bgpd has it by now
+        assert rt5_at(r1, BD_NET, [])() is None, rt5_at(r1, BD_NET, [])()
+        expect(rt5_at(r2, BD_NET, []), "the subnet gone at r2")
+        assert rt5_at(r1, BD_NET, [])() is None, rt5_at(r1, BD_NET, [])()
+    finally:
+        r1.cmd_raises("ip link set br100 master RED")
+        r1.cmd_raises("ip addr replace 10.10.100.1/24 dev br100")
+    expect(bd100_reason(r1, "none"), "bd100 live again")
+    expect(rt5_at(r2, BD_NET, [red_rd]), "the subnet under RED's RD again")
+
+
 def test_vrf_device_deleted_and_made_again(tgen):
     """RED's VRF device deleted: r2 loses RED's subnet; made again (a new
     VRF id) with its devices: zebra binds the L3VNI again, r2 has it."""
