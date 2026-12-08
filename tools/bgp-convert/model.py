@@ -32,7 +32,10 @@ FAMILY_ORDER = [
     "ipv6-vpn",
     "ipv4-flowspec",
     "ipv6-flowspec",
+    "ipv4-unreachability",
+    "ipv6-unreachability",
     "l2vpn-evpn",
+    "link-state",
 ]
 
 
@@ -66,6 +69,9 @@ def place_all_instances(doc, tree):
 
 
 def _ordered_families(families):
+    unknown = set(families) - set(FAMILY_ORDER)
+    if unknown:
+        raise ValueError("families without a place: %s" % sorted(unknown))
     return [f for f in FAMILY_ORDER if f in families]
 
 
