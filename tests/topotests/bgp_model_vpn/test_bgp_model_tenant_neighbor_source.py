@@ -221,6 +221,27 @@ def test_incoming_after_the_source_interface_moved(tgen):
     wait_for(same_session(r2, R1, BEFORE), "RED's source touched r2's session")
 
 
+# bgp_accept(), bgpd/bgp_network.c: an incoming connection whose socket
+# cannot be bound to the neighbor's bind interface is closed
+NOT_BOUND = "Incoming BGP connection rejected from %s: the socket cannot be bound" % CE
+
+
+def test_incoming_with_the_bind_interface_away(tgen):
+    """red-src moved to blue again, RED's neighbor bound to it
+    (bind-interface) instead of sourced from it: r1 rejects r3's
+    connection to 192.0.2.1, as it opens none of its own (vrf_bind() fails
+    for an interface not in red), and the session does not come up."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    edit_ok(r1, "remove", red_path("/neighbor[address='%s']" % CE))
+    move_source(r1, "blue")
+    at = log_length(r1)
+    red_neighbor(r1, transport={"passive-mode": True, "bind-interface": SOURCE})
+    wait_for(logged(r1, at, NOT_BOUND), "r1 did not reject r3's connection")
+    wait_for(stays_down(r3, R1), "r1 took r3's connection off its bind interface")
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))
