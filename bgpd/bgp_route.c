@@ -50,6 +50,8 @@
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_damp.h"
@@ -768,22 +770,16 @@ int bgp_dest_set_defer_flag(struct bgp_dest *dest, bool delete)
 	if (!set_flag)
 		return -1;
 
-	struct bgp *bgp_evpn = bgp_get_evpn();
-
 	/* Set the flag BGP_NODE_SELECT_DEFER on prefix/dest if route selection
 	 * deferral timer is active. RFC4724 says that restarting BGP node must
 	 * defer bestpath selection for a prefix/dest until EORs are received
 	 * from all the GR helpers.
 	 *
-	 * If the dest is an imported route in destination VRF, check if the
-	 * GR timer for this afi-safi in destaination VRF is running. If the GR
-	 * timer for this afi-safi in destination VRF is not running, then check
-	 * if GR timer for L2VPN EVPN in global table is running. If yes, then
-	 * mark the route as deferred.
+	 * A path imported from EVPN is deferred too while its table waits for
+	 * the EVPN wait: the end of that wait selects it.
 	 */
 	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) ||
-	    (pi_is_imported_from_evpn && bgp_evpn != NULL &&
-	     BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp_evpn, AFI_L2VPN, SAFI_EVPN))) {
+	    (pi_is_imported_from_evpn && bgp_gr_waits_for_evpn(bgp, afi, safi))) {
 		if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER))
 			bgp->gr_info[afi][safi].gr_deferred++;
 		SET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
@@ -4929,6 +4925,111 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	return;
 }
 
+/*
+ * Whether bgp restarts as a graceful restarter: its startup or a graceful
+ * restart of bgpd runs, and graceful restart is configured for the instance
+ * or a neighbor. Its selection deferral is open or still to open.
+ */
+static bool bgp_gr_restarter(struct bgp *bgp)
+{
+	struct listnode *node;
+	struct peer *peer;
+
+	if (!event_is_scheduled(bgp->t_startup) && !bgp_in_graceful_restart())
+		return false;
+
+	if (bgp_global_gr_mode_get(bgp) == GLOBAL_GR)
+		return true;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
+			return true;
+
+	return false;
+}
+
+/*
+ * Whether the EVPN wait of the EVPN instance has ended: the wait of its
+ * L2VPN EVPN table ended (End-of-RIB or timers) and the table is complete,
+ * or there is no wait, open or still to open.
+ */
+bool bgp_gr_evpn_wait_ended(void)
+{
+	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct graceful_restart_info *gr_info;
+
+	if (!bgp_evpn)
+		return true;
+
+	gr_info = &bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN];
+	if (gr_info->af_enabled)
+		return gr_info->route_sync_tier2;
+
+	return !bgp_gr_restarter(bgp_evpn);
+}
+
+/*
+ * Whether a table of bgp holds imports of EVPN routes and waits for the
+ * end of the EVPN wait: a unicast table of an instance with an L3VNI is
+ * complete, and its deferred paths are selected, only after that end.
+ */
+static bool bgp_gr_holds_evpn_imports(const struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	if (safi != SAFI_UNICAST || (afi != AFI_IP && afi != AFI_IP6))
+		return false;
+
+	return bgp->l3vni || (bgp_model_mode() && bgp_model_evpn_ipvrf_declared(bgp->vrf_id));
+}
+
+bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	return bgp_gr_holds_evpn_imports(bgp, afi, safi) && !bgp_gr_evpn_wait_ended();
+}
+
+/*
+ * Whether zebra is told now that the routes of a table are complete: its
+ * wait ended and it waits for no EVPN wait. The L2VPN EVPN table of a
+ * restarter is the EVPN wait itself: it ends only after it opened.
+ */
+static bool bgp_gr_table_completes(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+
+	if (gr_info->route_sync_tier2 || !BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi))
+		return false;
+
+	if (afi == AFI_L2VPN && safi == SAFI_EVPN)
+		return gr_info->af_enabled || !bgp_gr_restarter(bgp);
+
+	return !bgp_gr_waits_for_evpn(bgp, afi, safi);
+}
+
+static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void);
+
+/*
+ * A graceful restarter without a peer to wait for: the wait of every table
+ * opens and ends at once. A table that holds imports of EVPN routes stays
+ * pending until the EVPN wait has ended.
+ */
+void bgp_gr_peerless_start(struct bgp *bgp)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI_GR (afi, safi) {
+		struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+
+		gr_info->af_enabled = true;
+		gr_info->select_defer_over = true;
+		gr_info->route_sync_tier2 = false;
+		bgp->gr_route_sync_pending = true;
+		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+	}
+
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		bgp_process_gr_deferral_complete(bgp, afi, safi);
+}
+
 void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	bool route_sync_pending = false;
@@ -4942,9 +5043,12 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 	bgp_gr_start_tier2_timer_if_required(bgp, afi, safi);
 
 	/* Send route processing complete message to RIB */
-	if (!bgp->gr_info[afi][safi].route_sync_tier2 && BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi)) {
+	if (bgp_gr_table_completes(bgp, afi, safi)) {
 		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		bgp->gr_info[afi][safi].route_sync_tier2 = true;
+		/* the end of the EVPN wait releases the tables that hold imports */
+		if (afi == AFI_L2VPN && safi == SAFI_EVPN && bgp == bgp_get_evpn())
+			bgp_evpn_handle_deferred_bestpath_for_vrfs();
 	}
 
 	bgp->gr_info[afi][safi].route_sync = true;
@@ -5127,84 +5231,55 @@ static inline void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, s
 }
 
 /*
- * Trigger deferred bestpath calculation for IPv4 and IPv6 unicast tables
- * by starting the route-select timer, once the wait of L2VPN EVPN is over.
- * Every instance whose unicast table can hold an EVPN import is walked, the
- * EVPN instance included: it is an IP-VRF of its own when the default VRF
- * has an L3VNI, and an import deferred by the EVPN wait is selected by no
- * other walk once its own family's wait is over.
+ * The EVPN wait ended: the unicast tables that waited for it go on. A table
+ * with deferred paths is selected (by the route-select timer, a table can
+ * hold more than one batch), one whose own wait ended without paths left is
+ * complete. A table that is not in a graceful restart of its own holds
+ * deferred imports only: it opens its wait toward zebra here.
  */
-void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
+static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 {
 	struct listnode *node;
 	struct bgp *bgp_vrf;
-	afi_t tmp_afi = AFI_UNSPEC;
-	safi_t tmp_safi = SAFI_UNICAST;
+	afi_t afi;
+	safi_t safi = SAFI_UNICAST;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
-		for (tmp_afi = AFI_IP; tmp_afi <= AFI_IP6; tmp_afi++) {
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			struct graceful_restart_info *gr_info = &bgp_vrf->gr_info[afi][safi];
+
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 				zlog_debug("%s: Evaluating deferred path selection for %s",
 					   bgp_vrf->name_pretty,
-					   get_afi_safi_str(tmp_afi, tmp_safi, false));
-			/*
-			 * If the route-select timer or
-			 * select-deferral-timers are still running for
-			 * this VRF, or has no deferred routes, then
-			 * nothing to do. If not, start the route-select
-			 * timer for the VRF, AFI, SAFI so that this
-			 * deferred bestapath selection can be done for
-			 * this VRF, AFI, SAFI.
-			 */
-			if (bgp_vrf->gr_info[tmp_afi][tmp_safi].t_route_select ||
-			    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp_vrf, tmp_afi, tmp_safi) ||
-			    !bgp_vrf->gr_info[tmp_afi][tmp_safi].gr_deferred)
+					   get_afi_safi_str(afi, safi, false));
+
+			/* its own wait or a selection runs: their end goes on */
+			if (gr_info->t_route_select ||
+			    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp_vrf, afi, safi))
 				continue;
+
+			if (!gr_info->gr_deferred) {
+				if (bgp_gr_holds_evpn_imports(bgp_vrf, afi, safi) &&
+				    !gr_info->route_sync_tier2 &&
+				    BGP_GR_SELECT_DEFER_DONE(bgp_vrf, afi, safi))
+					bgp_process_gr_deferral_complete(bgp_vrf, afi, safi);
+				continue;
+			}
+
+			if (!gr_info->af_enabled) {
+				bgp_vrf->gr_route_sync_pending = true;
+				gr_info->af_enabled = true;
+				bgp_zebra_update(bgp_vrf, afi, safi,
+						 ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+				gr_info->select_defer_over = true;
+			}
 
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 				zlog_debug("%s: Starting GR route select timer for %s",
 					   bgp_vrf->name_pretty,
-					   get_afi_safi_str(tmp_afi, tmp_safi, false));
+					   get_afi_safi_str(afi, safi, false));
 
-			/*
-			 * Below piece of code is to handle non default EVPN VRF
-			 * instances where the variables are to be set
-			 * appropriately.
-			 *
-			 * NOTE:
-			 * - Prior to this change, peer_unshut_after_cfg() sends
-			 *   UPD_PENDING + UPD_COMPLETE for non default VRFs
-			 *   prematurely.
-			 * - So, when default vrf deferral calculation is
-			 *   complete, it invokes this function to queue the
-			 *   deferral for non default vrfs.
-			 * - However it then ends up sending the UPDATE_COMPLETE
-			 *   and marks GR done for all instances since the below
-			 *   variables (especially gr_route_sync_pending) are
-			 *   not set for non default vrfs.
-			 *
-			 * Sending UPDATE_PENDING here makes sense to tell zebra
-			 * that the non default VRF is a work in progress and is
-			 * yet to go through the deferred path selection. A table
-			 * whose route sync is complete already (its own family's
-			 * wait ended before EVPN's) only has its imports left.
-			 */
-			if (!bgp_vrf->gr_info[tmp_afi][tmp_safi].route_sync_tier2) {
-				bgp_vrf->gr_route_sync_pending = true;
-				bgp_vrf->gr_info[tmp_afi][tmp_safi].af_enabled = true;
-				bgp_zebra_update(bgp_vrf, tmp_afi, tmp_safi,
-						 ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
-				bgp_vrf->gr_info[tmp_afi][tmp_safi].select_defer_over = true;
-			}
-
-			/*
-			 * The reason why we are starting the timer and
-			 * not doing deferred BP calculation in place is
-			 * because, if this route table has more than
-			 * BGP_MAX_BEST_ROUTE_SELECT, then we need to
-			 * delay the deferred BP for a sec
-			 */
-			bgp_gr_start_route_select_timer(bgp_vrf, tmp_afi, tmp_safi);
+			bgp_gr_start_route_select_timer(bgp_vrf, afi, safi);
 		}
 	}
 }
@@ -5220,8 +5295,8 @@ void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
  *  3) Via bgp_gr_start_route_select_timer() in 2 cases
  *      a) When there are still routes to be processed at the end of this
  *         function
- *      b) For non default Vrfs if EVPN is enabled in default vrf via
- *         bgp_evpn_handle_deferred_bestpath_for_vrfs()
+ *      b) For the unicast tables that hold imports of EVPN routes once
+ *         the EVPN wait ended, via bgp_evpn_handle_deferred_bestpath_for_vrfs()
  */
 void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 {
@@ -5274,63 +5349,19 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 		 * the L2VNIs
 		 */
 		bgp_evpn_handle_deferred_bestpath_for_vnis(bgp, cnt);
-
-		/*
-		 * Trigger deferred bestpath calculation for IPv4 and IPv6
-		 * unicast tables of the instances by starting the
-		 * route-select timer.
-		 *
-		 * This handles the case where a non-default VRF
-		 * is not GR enabled. In which case, none of the GR timers will
-		 * be started/running. So for such VRFs, this trigger will do
-		 * the deferred bestpath selection.
-		 *
-		 * This also handles the case where default BGP has EVPN enabled
-		 * and non default VRFs(Tenant VRFs) dont have any peer.
-		 */
-		bgp_evpn_handle_deferred_bestpath_for_vrfs();
 	} else if (safi == SAFI_UNICAST && (afi == AFI_IP || afi == AFI_IP6)) {
-		struct bgp *bgp_evpn = bgp_get_evpn();
-
-		if (bgp->vrf_id == VRF_DEFAULT) {
-			/*
-			 * Process the route list for IPv4/IPv6 unicast table
-			 * in default VRF
-			 */
-			bgp_deferred_path_selection(bgp, afi, safi, bgp->rib[afi][safi], cnt, NULL,
-						    false);
-		} else if (!bgp_evpn || !bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled ||
-			   bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2) {
-			/*
-			 * Process the route list for IPv4/IPv6 unicast table
-			 * in non-default VRF.
-			 *
-			 * For non-default VRF, deferred bestpath selection will
-			 * take place if:
-			 *
-			 * 1. GR is NOT enabled for l2vpn evpn afi safi in EVPN
-			 * default VRF
-			 *
-			 * OR
-			 *
-			 * 2. GR is enabled for l2vpn evpn afi safi in EVPN
-			 * default VRF and GR is complete for default VRF
-			 */
-			bgp_deferred_path_selection(bgp, afi, safi, bgp->rib[afi][safi], cnt, NULL,
-						    false);
-		} else {
-			if (bgp_evpn && BGP_DEBUG(graceful_restart, GRACEFUL_RESTART)) {
-				zlog_debug("%s: Skipped BGP deferred path selection for %s. GR %s started for %s L2VPN EVPN. UPDATE_COMPLETE %s",
-					   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-					   bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled
-						   ? ""
-						   : "NOT",
-					   bgp_evpn->name_pretty,
-					   bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2
-						   ? "done"
-						   : "NOT done");
-			}
+		/*
+		 * A table that holds imports of EVPN routes is selected once
+		 * the EVPN wait has ended: that end walks it again.
+		 */
+		if (bgp_gr_waits_for_evpn(bgp, afi, safi)) {
+			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+				zlog_debug("%s: Skipped BGP deferred path selection for %s until the EVPN wait ends",
+					   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
+			return;
 		}
+
+		bgp_deferred_path_selection(bgp, afi, safi, bgp->rib[afi][safi], cnt, NULL, false);
 	} else if (safi == SAFI_UNREACH && (afi == AFI_IP || afi == AFI_IP6)) {
 		/*
 		 * Process deferred path selection for SAFI_UNREACH routes.
