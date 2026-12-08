@@ -2068,6 +2068,25 @@ static void ospf_ls_req(struct ip *iph, struct ospf_header *ospfh,
 		list_delete(&ls_upd);
 }
 
+/*
+ * Flush lsa, a received instance of an LSA this router originated and no
+ * longer originates (RFC 2328 13.4, 14.1). The flush is this router's own:
+ * it is installed at MaxAge and flooded from here, to the neighbor that
+ * sent the stale instance as well. Flooded as a received LSA it would skip
+ * that neighbor (13.3 (1c)), and the neighbor would keep the stale
+ * instance, acknowledged, until it ages out.
+ */
+static void ospf_ls_upd_flush_own(struct ospf_interface *oi, struct ospf_lsa *lsa)
+{
+	struct ospf_lsa *new;
+
+	LS_AGE_SET(lsa, OSPF_LSA_MAXAGE);
+	(void)ospf_lsa_is_self_originated(oi->ospf, lsa); /* sets the flag */
+	new = ospf_lsa_install(oi->ospf, oi, lsa);
+	if (new)
+		ospf_lsa_flush(oi->ospf, new);
+}
+
 /* Get the list of LSAs from Link State Update packet.
    And process some validation -- RFC2328 Section 13. (1)-(2). */
 static struct list *ospf_ls_upd_list_lsa(struct ospf_neighbor *nbr,
@@ -2485,9 +2504,14 @@ static void ospf_ls_upd(struct ospf *ospf, struct ip *iph,
 		 * https://datatracker.ietf.org/doc/html/rfc2328#page-151
 		 *
 		 * Opaque LSAs are handled above and via ospf_process_self_originated_lsa().
+		 *
+		 * A restarting router neither flushes nor refreshes a received
+		 * self-originated LSA: it accepts it as valid (RFC 3623 section 2,
+		 * item 1) and flushes what is no longer valid when it leaves the
+		 * restart (section 2.3, ospf_gr_restart_exit()).
 		 */
 		if (IPV4_ADDR_SAME(&lsa->data->adv_router, &oi->ospf->router_id) &&
-		    !IS_OPAQUE_LSA(lsa->data->type)) {
+		    !IS_OPAQUE_LSA(lsa->data->type) && !oi->ospf->gr_info.restart_in_progress) {
 			if (current == NULL) {
 				/* RFC 2328 Section 13.4:
 				 * It may be the case the router no longer wishes to originate the
@@ -2510,9 +2534,8 @@ static void ospf_ls_upd(struct ospf *ospf, struct ip *iph,
 					ospf_check_nbr_loading(nbr);
 				}
 
-				/* Set LSA age to MaxAge to flush this stale instance. */
-				LS_AGE_SET(lsa, OSPF_LSA_MAXAGE);
-
+				ospf_ls_upd_flush_own(oi, lsa);
+				continue;
 			} else if (ospf_lsa_more_recent(lsa, current) > 0) {
 				/* RFC 2328 Section 13.4:
 				 * If the received self-originated LSA is newer than the
@@ -2552,7 +2575,7 @@ static void ospf_ls_upd(struct ospf *ospf, struct ip *iph,
 				if (IS_LSA_MAXAGE(current)) {
 					/* Section 14.1: flush by setting the received LSA's LS
 					 * age to MaxAge and reflooding it, leaving its sequence
-					 * number alone.  Step (5) below does the reflooding.
+					 * number alone.
 					 *
 					 * Reflooding our own database copy instead cannot flush
 					 * anything: it carries the same sequence number as the
@@ -2561,7 +2584,8 @@ static void ospf_ls_upd(struct ospf *ospf, struct ip *iph,
 					 * rest of the domain holds more recent, and the two get
 					 * exchanged back and forth forever.
 					 */
-					LS_AGE_SET(lsa, OSPF_LSA_MAXAGE);
+					ospf_ls_upd_flush_own(oi, lsa);
+					continue;
 				} else {
 					/* ospf_lsa_refresh() increments the sequence number as it
 					 * re-originates, which lands it one past the received one.
