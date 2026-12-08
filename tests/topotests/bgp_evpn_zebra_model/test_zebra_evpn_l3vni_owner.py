@@ -17,9 +17,10 @@ Who owns zebra's L3VNIs and EVPN state.
   half, RED's L3VNI of frr-services realized in model mode, needs an
   l3vni row and is covered by the unit program
   test_zebra_services_rules).
-- zebra's EVPN state belongs to bgpd's asynchronous session: closing bgpd's
-  synchronous (label manager) session keeps the flag, the VNIs and r2's
-  VTEP at r1, and r1 stays in r2's flood list.
+- zebra's EVPN state belongs to bgpd's asynchronous session, which shares
+  fate with its synchronous (label manager) session: the end of the
+  latter ends both, and once bgpd is back zebra has the flag, the VNIs
+  and r2's VTEP at r1 again, and r1 is in r2's flood list again.
 - With every daemon but mgmtd stopped, mgmtd refuses a bridge domain's
   VNI that is a legacy l3vni-id, a legacy l3vni-id that is a bridge
   domain's VNI, and an l3vpn's L3VNI in a VRF with a legacy l3vni-id; the
@@ -200,23 +201,27 @@ def test_classic_legacy_l3vni(tgen):
     expect(check_r1_at_r2, tgen, 100, True)
 
 
-def test_sync_session_close_keeps_evpn(tgen):
-    """bgpd's synchronous session closes and connects again, its
-    asynchronous one stays: zebra keeps EVPN on, the VNIs and r2's VTEP;
-    r2 keeps r1 in VNI 100. The close of the synchronous session does not run
-    the cleanup of a GR-less BGP client (the flag would go, EVPN off)."""
+def test_sync_session_end_ends_both(tgen):
+    """bgpd's label manager session ends: zebra ends bgpd's ordinary session
+    with it (the two share fate), whose close runs the cleanup of a GR-less
+    BGP client once, and bgpd connects both again: zebra has EVPN on, the
+    VNIs and r2's VTEP again, and r2 has r1 in VNI 100 again."""
     r1 = tgen.gears["r1"]
     expect(lambda: None if remote_vteps(r1, 100) == ["10.0.0.2"] else "no VTEP")
     assert bgp_clients(r1) == (1, 1), bgp_clients(r1)
     at = log_length(r1)
-    r1.vtysh_cmd("test bgp zebra label-manager reconnect")
-    # closed (zserv's debug line) and connected again: the hook ran
+    r1.vtysh_cmd("test bgp zebra session-end label-manager")
+    # zebra read the end of the label manager session, and closed the other
     expect(check_log, r1, "connection closed socket", 1, at)
+    expect(check_log, r1, "client bgp has GR disabled. Cleaning up", 1, at)
     expect(lambda: None if bgp_clients(r1) == (1, 1) else bgp_clients(r1))
-    assert check_evpn_on(r1, evpnMode="classic", advertiseAllVni=True) is None
-    assert remote_vteps(r1, 100) == ["10.0.0.2"], remote_vteps(r1, 100)
-    assert check_blue_l3(r1) is None, zebra_vni(r1, 4001)
-    assert log_count(r1, "client bgp has GR disabled. Cleaning up", at) == 0
+    expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
+    expect(
+        lambda: None
+        if remote_vteps(r1, 100) == ["10.0.0.2"]
+        else "VTEPs %s" % remote_vteps(r1, 100)
+    )
+    expect(check_blue_l3, r1)
     expect(check_r1_at_r2, tgen, 100, True)
 
 
