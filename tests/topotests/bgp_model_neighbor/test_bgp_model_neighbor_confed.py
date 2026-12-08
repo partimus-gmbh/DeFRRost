@@ -35,6 +35,12 @@ r2's route to r3.
 r3 given as auto is a member as with external. r2, outside, given as
 external or auto is refused at its OPEN (Bad Peer AS): it is sent the
 member AS, and r1's paths to it start with the identifier.
+
+A remote-as edit acts on a live session only where the session would
+not be accepted as it is: r3's from 65003 to `external` keeps the AS r1
+sends and the kind, so its session stays. r2's group from 65002 to
+`external` would make r1 send its member AS instead of the identifier:
+r2's session ends (r2 refuses r1 then), and comes back with 65002.
 """
 
 import os
@@ -64,6 +70,7 @@ from neighbor_lib import (
     restart_bgpd,
     session,
     start,
+    stays_up,
     wait_for,
 )
 
@@ -268,13 +275,42 @@ def test_numbers_under_the_confederation(tgen):
     seen(tgen)
 
 
+def left(router, before):
+    """A check: router's session to r1 of before (session()) ended with a
+    NOTIFICATION from r1."""
+
+    def check():
+        now = session(router, R1)
+        if now["notes"] <= before["notes"]:
+            return "%s: no NOTIFICATION from r1 since %s" % (router.name, before)
+        return None
+
+    return check
+
+
 def test_external_member_after_the_edit(tgen):
+    """The same AS in r1's OPEN and the same kind: no NOTIFICATION, the
+    uptime at r3 goes on."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
     before3 = session(r3, R1)
     commit(r1, {"neighbor": [{"address": R3, "remote-as": "external"}]})
-    wait_for(came_back(r3, before3), "r3 did not take r1's OPEN after the edit")
+    wait_for(stays_up(r3, R1, before3), "the edit touched r3's session")
+    seen(tgen)
+
+
+def test_external_outside_ends_the_session(tgen):
+    """r2's AS fits external, but r1 would open with its member AS."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
+    before2, before3 = session(r2, R1), session(r3, R1)
+    commit(r1, {"peer-group": [{"name": "G", "remote-as": "external"}]})
+    wait_for(left(r2, before2), "the edit did not end r2's session")
+    commit(r1, {"peer-group": [{"name": "G", "remote-as": 65002}]})
+    wait_for(came_back(r2, before2), "r2 did not come back with 65002")
+    wait_for(stays_up(r3, R1, before3), "the edits of G touched r3's session")
     seen(tgen)
 
 
@@ -425,18 +461,24 @@ def test_internal_reflector_client_in_the_confederation(tgen):
 
 
 def test_auto_member(tgen):
-    """r3, a member, given as auto: r1 sends it the member AS, as for
-    external, and the OPEN makes it a member session."""
+    """r3, a member, given as auto: the live session is one auto accepts,
+    so it stays. A new session under auto: r1 sends the member AS, as for
+    external, and the OPEN makes it a member session. Back to external
+    the session stays again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
     before3 = session(r3, R1)
     commit(r1, {"neighbor": [{"address": R3, "remote-as": "auto"}]})
+    wait_for(stays_up(r3, R1, before3), "the change to auto touched r3's session")
+    seen(tgen)
+    before3 = session(r3, R1)
+    r3.vtysh_cmd("clear bgp %s" % R1)
     wait_for(came_back(r3, before3), "r3 did not take r1's OPEN as auto")
     seen(tgen)
     before3 = session(r3, R1)
     commit(r1, {"neighbor": [{"address": R3, "remote-as": "external"}]})
-    wait_for(came_back(r3, before3), "r3 did not take r1's OPEN back to external")
+    wait_for(stays_up(r3, R1, before3), "the change to external touched r3's session")
     seen(tgen)
 
 

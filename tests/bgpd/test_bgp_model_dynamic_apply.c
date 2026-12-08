@@ -16,10 +16,18 @@
  *   removed, narrowed, moved or widened, a setting of the group or of
  *   neighbor-defaults, the group disabled, the limit lowered, a
  *   configured neighbor at their address (also of a view), the group's
- *   remote-as and password.
+ *   remote-as and password;
+ * - a changed remote-as against a live session, of a dynamic neighbor's
+ *   group and of a configured neighbor: the session stays where it would
+ *   still be accepted with the same kind and the same OPEN of ours
+ *   (peer_remote_as_keeps_session()), else it ends; the mode stored equals
+ *   a cold start's.
  *
  * The fixture: no listener (BGP_OPT_NO_LISTEN), no zebra. The default
- * instance is made and ended by the trees.
+ * instance is made and ended by the trees. A session is stood in for by
+ * the state Established and what its OPEN taught (session_up()). The
+ * stand-ins of bgp_notify_send() and bgp_notify_send_with_data(),
+ * bgp_packet.c, count the NOTIFICATIONs per peer and send nothing.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -41,6 +49,7 @@
 #include "yang.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_listen_range.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -57,6 +66,58 @@ static const struct frr_yang_module_info *const modules[] = {
 };
 
 static int failed;
+
+/* The NOTIFICATIONs sent, by the peer of their connection. */
+#define TOLD_MAX 16
+static struct {
+	const struct peer *peer;
+	unsigned int count;
+} told_list[TOLD_MAX];
+
+extern void __wrap_bgp_notify_send(struct peer_connection *connection, uint8_t code,
+				   uint8_t sub_code);
+extern void __wrap_bgp_notify_send_with_data(struct peer_connection *connection, uint8_t code,
+					     uint8_t sub_code, uint8_t *data, size_t datalen);
+
+static void told_note(const struct peer *peer)
+{
+	size_t i;
+
+	for (i = 0; i < TOLD_MAX; i++) {
+		if (told_list[i].peer == peer || !told_list[i].peer) {
+			told_list[i].peer = peer;
+			told_list[i].count++;
+			return;
+		}
+	}
+}
+
+void __wrap_bgp_notify_send(struct peer_connection *connection, uint8_t code, uint8_t sub_code)
+{
+	told_note(connection->peer);
+}
+
+void __wrap_bgp_notify_send_with_data(struct peer_connection *connection, uint8_t code,
+				      uint8_t sub_code, uint8_t *data, size_t datalen)
+{
+	told_note(connection->peer);
+}
+
+/* The NOTIFICATIONs sent to peer since told_clear(). */
+static unsigned int told(const struct peer *peer)
+{
+	size_t i;
+
+	for (i = 0; i < TOLD_MAX && told_list[i].peer; i++)
+		if (told_list[i].peer == peer)
+			return told_list[i].count;
+	return 0;
+}
+
+static void told_clear(void)
+{
+	memset(told_list, 0, sizeof(told_list));
+}
 
 static void check(const char *name, bool ok)
 {
@@ -438,7 +499,8 @@ static void live_cases(void)
 	live(BGP(GROUPS(GROUP("G", "65003", "") "," GROUP_H)
 			 DYNAMIC(RANGES(RANGE("192.0.2.0/24", "G")))),
 	     &bgp, &low, &high, &was);
-	check("live: a changed remote-as of the group removes its neighbors", was && !low && !high);
+	check("live: a changed remote-as of the group removes its neighbors without a session",
+	      was && !low && !high);
 	live_end();
 
 	live(LIVE(",\"tcp-md5-password\":\"pw\"", "", RANGES(RANGE("192.0.2.0/24", "G"))), &bgp,
@@ -447,6 +509,238 @@ static void live_cases(void)
 	      was && low == was && low->password && !strcmp(low->password, "pw") &&
 		      !strcmp(table_of(bgp), "192.0.2.0/24 G pw;"));
 	live_end();
+}
+
+/* The session of peer is up with the neighbor in remote, as its OPEN leaves it. */
+static void session_up(struct peer *peer, as_t remote)
+{
+	bgp_fsm_change_status(peer->connection, Established);
+	peer_remote_as_learn(peer, remote);
+}
+
+static void session_down(struct peer *peer)
+{
+	if (peer)
+		bgp_fsm_change_status(peer->connection, Idle);
+}
+
+/* The configured mode of peer is as, as_type (what an OPEN taught aside). */
+static bool mode_is(const struct peer *peer, as_t as, enum peer_asn_type as_type)
+{
+	if (!peer)
+		return false;
+	if (CHECK_FLAG(as_type, AS_AUTO))
+		return CHECK_FLAG(peer->as_type, AS_AUTO);
+	if (as_type == AS_SPECIFIED)
+		return peer->as_type == AS_SPECIFIED && peer->as == as;
+	return peer->as_type == as_type;
+}
+
+/* The instance with the neighbor 192.0.2.9 of remote-as remote and leaves, and more. */
+static void neighbor_tree(char *buf, size_t size, const char *more, const char *remote,
+			  const char *leaves)
+{
+	snprintfrr(buf, size,
+		   BGP("%s,\"neighbor\":[{\"address\":\"192.0.2.9\",\"remote-as\":%s%s}]"), more,
+		   remote, leaves);
+}
+
+#define CONFED ",\"confederation\":{\"identifier\":64500,\"member-as\":[65003]}"
+
+/*
+ * peer_remote_as_keeps_session() for the neighbor of remote-as remote with
+ * leaves (in an instance with more), its session up with learned (none
+ * where learned is 0), asked about as, as_type.
+ */
+static bool keeps(const char *more, const char *remote, const char *leaves, as_t learned, as_t as,
+		  enum peer_asn_type as_type)
+{
+	char tree[1024];
+	struct peer *peer;
+	bool ret;
+
+	neighbor_tree(tree, sizeof(tree), more, remote, leaves);
+	if (!committed(tree))
+		return false;
+	peer = peer_at(bgp_get_default(), "192.0.2.9");
+	if (!peer) {
+		committed(NULL);
+		return false;
+	}
+	if (learned)
+		session_up(peer, learned);
+	ret = peer_remote_as_keeps_session(peer, as, as_type);
+	if (learned)
+		session_down(peer);
+	committed(NULL);
+	return ret;
+}
+
+static void keeps_cases(void)
+{
+	check("keeps: 65002 to external, the neighbor in 65002",
+	      keeps("", "65002", "", 65002, 0, AS_EXTERNAL));
+	check("keeps: external to 65002, the neighbor in 65002",
+	      keeps("", "\"external\"", "", 65002, 65002, AS_SPECIFIED));
+	check("keeps: not external to 65003, the neighbor in 65002",
+	      !keeps("", "\"external\"", "", 65002, 65003, AS_SPECIFIED));
+	check("keeps: 65002 to auto", keeps("", "65002", "", 65002, 0, AS_AUTO));
+	check("keeps: external to auto", keeps("", "\"external\"", "", 65002, 0, AS_AUTO));
+	check("keeps: auto to 65002, the neighbor in 65002",
+	      keeps("", "\"auto\"", "", 65002, 65002, AS_SPECIFIED));
+	check("keeps: auto to internal, the neighbor in 65001",
+	      keeps("", "\"auto\"", "", 65001, 0, AS_INTERNAL));
+	check("keeps: not external to internal",
+	      !keeps("", "\"external\"", "", 65002, 0, AS_INTERNAL));
+	check("keeps: not internal to external",
+	      !keeps("", "\"internal\"", "", 65001, 0, AS_EXTERNAL));
+	check("keeps: not 65001 to external", !keeps("", "65001", "", 65001, 0, AS_EXTERNAL));
+	check("keeps: not without a session", !keeps("", "65002", "", 0, 0, AS_EXTERNAL));
+	check("keeps: confederation, not 65002 outside it to external (another AS in our OPEN)",
+	      !keeps(CONFED, "65002", "", 65002, 0, AS_EXTERNAL));
+	check("keeps: confederation, the member 65003 to external",
+	      keeps(CONFED, "65003", "", 65003, 0, AS_EXTERNAL));
+	check("keeps: confederation, external to the member 65003",
+	      keeps(CONFED, "\"external\"", "", 65003, 65003, AS_SPECIFIED));
+	check("keeps: not local-as 65005 and 65005 to external (internal becomes external)",
+	      !keeps("", "65005", ",\"local-as\":{\"as-number\":65005}", 65005, 0, AS_EXTERNAL));
+}
+
+/*
+ * One configured case: the neighbor of remote-as before, its session up
+ * with learned, then remote-as after. *kept: the same peer and no
+ * NOTIFICATION; the mode stored is mode and equals a cold start's.
+ */
+static void configured_case(const char *name, const char *before, as_t learned, const char *after,
+			    as_t as, enum peer_asn_type as_type, bool stays)
+{
+	char tree[1024], text[256];
+	struct peer *was, *peer;
+	bool kept, stored;
+
+	neighbor_tree(tree, sizeof(tree), "", before, "");
+	committed(tree);
+	was = peer_at(bgp_get_default(), "192.0.2.9");
+	if (!was) {
+		check(name, false);
+		committed(NULL);
+		return;
+	}
+	session_up(was, learned);
+	told_clear();
+	neighbor_tree(tree, sizeof(tree), "", after, "");
+	committed(tree);
+	peer = peer_at(bgp_get_default(), "192.0.2.9");
+	kept = peer == was && told(peer) == 0 && peer_established(peer->connection) &&
+	       peer->as == learned;
+	stored = mode_is(peer, as, as_type);
+	snprintfrr(text, sizeof(text), "%s: %s", name, stays ? "the session stays" : "it ends");
+	check(text, stays ? kept : (peer == was && told(peer) == 1));
+	session_down(peer);
+	snprintfrr(text, sizeof(text), "%s: the mode is stored", name);
+	check(text, stored);
+	committed(NULL);
+	committed(tree);
+	snprintfrr(text, sizeof(text), "%s: a cold start stores the same", name);
+	check(text, mode_is(peer_at(bgp_get_default(), "192.0.2.9"), as, as_type));
+	committed(NULL);
+}
+
+static void configured_cases(void)
+{
+	configured_case("configured 65002 to external", "65002", 65002, "\"external\"", 0,
+			AS_EXTERNAL, true);
+	configured_case("configured external to 65002", "\"external\"", 65002, "65002", 65002,
+			AS_SPECIFIED, true);
+	configured_case("configured external to 65003", "\"external\"", 65002, "65003", 65003,
+			AS_SPECIFIED, false);
+	configured_case("configured external to auto", "\"external\"", 65002, "\"auto\"", 0,
+			AS_AUTO, true);
+	configured_case("configured auto to 65002", "\"auto\"", 65002, "65002", 65002,
+			AS_SPECIFIED, true);
+	configured_case("configured external to internal", "\"external\"", 65002, "\"internal\"",
+			0, AS_INTERNAL, false);
+}
+
+/* The tree of the dynamic cases: G with remote-as remote and the range 192.0.2.0/24 of G. */
+static void dynamic_tree(char *buf, size_t size, const char *remote)
+{
+	snprintfrr(buf, size,
+		   BGP(",\"peer-group\":[{\"name\":\"G\",\"remote-as\":%s}]" DYNAMIC(
+			   RANGES(RANGE("192.0.2.0/24", "G")))),
+		   remote);
+}
+
+/*
+ * One dynamic case: G of remote-as before, the dynamic neighbors
+ * 192.0.2.5 up with low and 192.0.2.200 up with high (none where 0), then
+ * G of remote-as after. Each stays (the same peer, no NOTIFICATION, the
+ * mode stored) or leaves as due.
+ */
+static void dynamic_case(const char *name, const char *before, as_t low, as_t high,
+			 const char *after, as_t as, enum peer_asn_type as_type, bool low_stays,
+			 bool high_stays)
+{
+	char tree[1024], text[256];
+	struct peer *low_was, *high_was = NULL, *peer;
+	struct bgp *bgp;
+	bool ok;
+
+	dynamic_tree(tree, sizeof(tree), before);
+	committed(tree);
+	bgp = bgp_get_default();
+	low_was = accepted(bgp, "192.0.2.5");
+	if (low_was)
+		session_up(low_was, low);
+	if (high) {
+		high_was = accepted(bgp, "192.0.2.200");
+		if (high_was)
+			session_up(high_was, high);
+	}
+	told_clear();
+	dynamic_tree(tree, sizeof(tree), after);
+	committed(tree);
+	bgp = bgp_get_default();
+
+	peer = peer_at(bgp, "192.0.2.5");
+	if (low_stays)
+		ok = low_was && peer == low_was && told(peer) == 0 && mode_is(peer, as, as_type) &&
+		     peer->as == low;
+	else
+		ok = low_was && !peer && told(low_was) == 1;
+	snprintfrr(text, sizeof(text), "%s: the neighbor in %u %s", name, low,
+		   low_stays ? "stays" : "leaves");
+	check(text, ok);
+	session_down(peer);
+	if (high) {
+		peer = peer_at(bgp, "192.0.2.200");
+		if (high_stays)
+			ok = high_was && peer == high_was && told(peer) == 0 &&
+			     mode_is(peer, as, as_type) && peer->as == high;
+		else
+			ok = high_was && !peer && told(high_was) == 1;
+		snprintfrr(text, sizeof(text), "%s: the neighbor in %u %s", name, high,
+			   high_stays ? "stays" : "leaves");
+		check(text, ok);
+		session_down(peer);
+	}
+	committed(NULL);
+}
+
+static void dynamic_cases(void)
+{
+	dynamic_case("dynamic 65002 to external", "65002", 65002, 0, "\"external\"", 0,
+		     AS_EXTERNAL, true, false);
+	dynamic_case("dynamic external to 65002", "\"external\"", 65002, 0, "65002", 65002,
+		     AS_SPECIFIED, true, false);
+	dynamic_case("dynamic external to 65003", "\"external\"", 65002, 65003, "65003", 65003,
+		     AS_SPECIFIED, false, true);
+	dynamic_case("dynamic external to auto", "\"external\"", 65002, 65003, "\"auto\"", 0,
+		     AS_AUTO, true, true);
+	dynamic_case("dynamic auto to 65002", "\"auto\"", 65002, 0, "65002", 65002, AS_SPECIFIED,
+		     true, false);
+	dynamic_case("dynamic external to internal", "\"external\"", 65002, 0, "\"internal\"", 0,
+		     AS_INTERNAL, false, false);
 }
 
 int main(int argc, char **argv)
@@ -476,6 +770,9 @@ int main(int argc, char **argv)
 	make_cases();
 	view_make_cases();
 	live_cases();
+	keeps_cases();
+	configured_cases();
+	dynamic_cases();
 
 	printf("end.\n");
 	bgp_model_evpn_terminate();

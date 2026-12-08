@@ -181,6 +181,11 @@ endif
 tests_bgpd_test_bgp_model_dynamic_apply_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_model_dynamic_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_model_dynamic_apply_LDADD = $(BGP_TEST_LDADD)
+# the NOTIFICATIONs, counted and not sent
+tests_bgpd_test_bgp_model_dynamic_apply_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_notify_send \
+	-Wl,--wrap=bgp_notify_send_with_data \
+	# end
 tests_bgpd_test_bgp_model_dynamic_apply_SOURCES = tests/bgpd/test_bgp_model_dynamic_apply.c
 # the schema bgpd applies, as it embeds it
 nodist_tests_bgpd_test_bgp_model_dynamic_apply_SOURCES = \
