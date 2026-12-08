@@ -31,6 +31,7 @@ VRF BLUE. r1's frr-services declares the domain dc with bd100 throughout.
 The tests run in order and each starts from the state the one before left.
 """
 
+import json
 import os
 import sys
 
@@ -288,11 +289,30 @@ def test_vni_new_owner_retired_and_admitted(tgen):
             )
         )
         expect(check_l2_vnis, r1, [100])
-        # the delete reaches bgpd, and before the add of the new owner
+        # one delete reaches bgpd, before any add of the new owner
         lines = zebra_log(r1)[at:].splitlines()
         dels = [i for i, line in enumerate(lines) if "Send EVPN_DEL 100 to" in line]
         adds = [i for i, line in enumerate(lines) if "Send EVPN_ADD 100 " in line]
-        assert dels and adds and dels[0] < adds[-1], (dels, adds)
+        assert len(dels) == 1 and adds and dels[0] < adds[0], (dels, adds)
+        expect(check_bgpd_owner, r1, 100, l3vpn)
+
+
+def check_bgpd_owner(router, vni, l3vpn):
+    """bgpd's VNI vni belongs to l3vpn and checks its binding against
+    l3vpn's VRF. The device's bridge, its SVI, is in the default VRF in this
+    fixture, so bgpd holds the object back for wrong VRF and names the new
+    owner's VRF."""
+    try:
+        out = json.loads(router.vtysh_cmd("show bgp l2vpn evpn vni %d json" % vni))
+    except ValueError:
+        return "bgpd gave no JSON answer"
+    want = {
+        "modelL3vpn": l3vpn,
+        "modelReason": "wrong VRF",
+        "modelReasonDetail": "its SVI is in VRF default, the tenant's VRF is %s"
+        % l3vpn,
+    }
+    return topotest.json_cmp(out, want)
 
 
 def test_back_to_classic_legacy_restored(tgen):
