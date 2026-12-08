@@ -28,6 +28,10 @@ table-direct 2000.
   with different metrics: a path per table, each withdrawn on its own.
 - RED redistributes table 20, BLUE's own table: no route of it, neither
   at the registration nor afterwards.
+- A static route of the default VRF in table 20, BLUE's own table: no
+  route of table-direct 20 for RED, neither at the registration nor
+  afterwards, and no static route of the base instance when BLUE
+  registers static (it is in no table of the default VRF).
 - The tree reached by the live commits is the one of a restart of bgpd
   and of a cold start of r1 (same_tree()).
 
@@ -66,6 +70,7 @@ from tenant_af_lib import (
     up,
 )
 from tenant_lib import (
+    BGP,
     SERVICES,
     UNLINKED,
     delete_vrf,
@@ -90,8 +95,20 @@ DIRECT_LATER = "10.254.254.2/32"
 # a route of two tables RED redistributes, each with its own metric
 SHARED = "10.254.254.3/32"
 SHARED_TABLES = (2001, 2002)
+# a static route of the default VRF in BLUE's table, and one of BLUE
+FOREIGN = "10.254.254.4/32"
+BLUE_STATIC = "10.254.254.5/32"
 
-TENANT_PREFIXES = [RED_KERNEL, BLUE_KERNEL, GREEN_KERNEL, DIRECT, DIRECT_LATER, SHARED]
+TENANT_PREFIXES = [
+    RED_KERNEL,
+    BLUE_KERNEL,
+    GREEN_KERNEL,
+    DIRECT,
+    DIRECT_LATER,
+    SHARED,
+    FOREIGN,
+    BLUE_STATIC,
+]
 
 
 @pytest.fixture(scope="module")
@@ -391,6 +408,127 @@ def test_a_vrf_table_is_no_table_direct_source(tgen):
         )
     wait_for(bgp_has(r1, "red", {SHARED: None, DIRECT: [0]}), "a path stays")
     shared_route(r1, later, add=False)
+
+
+def foreign_route(router, add=True):
+    "The static route FOREIGN of the default VRF in table 20, BLUE's, added or removed."
+    config(
+        router,
+        "configure terminal\n%sip route %s blackhole table 20\n"
+        % ("" if add else "no ", FOREIGN),
+    )
+
+
+def blue_static(router, add=True):
+    "The static route BLUE_STATIC of BLUE, added or removed."
+    config(
+        router,
+        "configure terminal\nvrf blue\n%sip route %s blackhole\nexit-vrf\n"
+        % ("" if add else "no ", BLUE_STATIC),
+    )
+
+
+def foreign_in_blue(router, present=True):
+    """A check: zebra's table of BLUE has FOREIGN as its selected static
+    route of the default VRF (present), or no route of it."""
+
+    def check():
+        out = router.vtysh_json("show ip route vrf blue %s json" % FOREIGN)
+        if out is None:
+            return "zebra did not answer"
+        selected = [
+            route
+            for route in out.get(FOREIGN, [])
+            if route.get("protocol") == "static"
+            and route.get("selected")
+            and route.get("vrfName") == "default"
+        ]
+        if present and len(selected) == 1:
+            return None
+        if not present and FOREIGN not in out:
+            return None
+        return "BLUE's table in zebra: %s" % out.get(FOREIGN)
+
+    return check
+
+
+def test_a_default_vrf_route_in_a_vrf_table(tgen):
+    """A static route of the default VRF in table 20, BLUE's own table: it
+    is no route of table-direct 20, at RED's registration and afterwards,
+    and no route of the base instance at BLUE's registration of static."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    later = SHARED_TABLES[0]
+    foreign_route(r1)
+    wait_for(foreign_in_blue(r1), "the default VRF's route in BLUE's table")
+
+    # at the registration, answered before the one that follows
+    commit_tenant(
+        r1, "RED", {"ipv4-unicast": {"redistribute-table-direct": [{"table-id": 20}]}}
+    )
+    shared_route(r1, later)
+    commit_tenant(
+        r1,
+        "RED",
+        {"ipv4-unicast": {"redistribute-table-direct": [{"table-id": later}]}},
+    )
+    wait_for(bgp_has(r1, "red", {SHARED: [0]}), "the registration that follows")
+    differ = bgp_has(r1, "red", {FOREIGN: None})()
+    assert differ is None, "table-direct 20 at the registration: %s" % differ
+
+    # afterwards: the route comes again, before the change that follows
+    foreign_route(r1, add=False)
+    wait_for(foreign_in_blue(r1, present=False), "the route left BLUE's table")
+    foreign_route(r1)
+    shared_route(r1, later, add=False)
+    wait_for(bgp_has(r1, "red", {SHARED: None}), "the change that follows")
+    wait_for(foreign_in_blue(r1), "the route back in BLUE's table")
+    differ = bgp_has(r1, "red", {FOREIGN: None})()
+    assert differ is None, "table-direct 20 afterwards: %s" % differ
+
+    # the base instance redistributes static, then BLUE does: BLUE's
+    # registration finds the route in its table, the base instance gets none
+    edit_ok(
+        r1,
+        "merge",
+        BGP,
+        {
+            "frr-bgp:bgp": {
+                "address-family": {
+                    "ipv4-unicast": {"redistribute": [{"protocol": "static"}]}
+                }
+            }
+        },
+    )
+    blue_static(r1)
+    commit_tenant(
+        r1,
+        "BLUE",
+        {"ipv4-unicast": {"redistribute": [{"protocol": "static"}]}},
+    )
+    wait_for(bgp_has(r1, "blue", {BLUE_STATIC: [0]}), "BLUE's registration of static")
+    differ = bgp_has(r1, None, {FOREIGN: None, BLUE_STATIC: None})()
+    assert differ is None, "the base instance at BLUE's registration: %s" % differ
+    differ = bgp_has(r1, "blue", {FOREIGN: None})()
+    assert differ is None, "BLUE at its registration: %s" % differ
+
+    remove_tenant(r1, "BLUE", "ipv4-unicast/redistribute[protocol='static']")
+    edit_ok(
+        r1,
+        "remove",
+        "%s/address-family/ipv4-unicast/redistribute[protocol='static']" % BGP,
+    )
+    for table in (20, later):
+        remove_tenant(
+            r1, "RED", "ipv4-unicast/redistribute-table-direct[table-id='%d']" % table
+        )
+    wait_for(bgp_has(r1, "blue", {BLUE_STATIC: None}), "BLUE's static removed")
+    wait_for(bgp_has(r1, "red", {DIRECT: [0]}), "a path stays")
+    wait_for(nothing_reaches_r2(r2), "a tenant's route at r2")
+    blue_static(r1, add=False)
+    foreign_route(r1, add=False)
+    wait_for(foreign_in_blue(r1, present=False), "the route left BLUE's table")
 
 
 def test_the_same_tree_after_a_cold_start(tgen):
