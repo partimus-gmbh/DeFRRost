@@ -103,8 +103,6 @@ def config_leaf_dataplane(leaf, name, svi_mac, with_gw_addrs):
     """
     lo_ip = LEAF_LO[name]
 
-    leaf.run("ip link add t10 type vrf table 10")
-    leaf.run("ip link set t10 up")
     leaf.run("ip link add dev bridge type bridge stp_state 0")
     leaf.run("ip link set dev bridge type bridge vlan_filtering 1")
     leaf.run("ip link set dev bridge type bridge mcast_snooping 0")
@@ -135,7 +133,6 @@ def config_leaf_dataplane(leaf, name, svi_mac, with_gw_addrs):
             % (svi, vni)
         )
         leaf.run("ip link set dev %s address %s" % (svi, svi_mac))
-        leaf.run("ip link set dev %s master t10" % svi)
         if with_gw_addrs:
             create_address_on_interface(
                 leaf.tgen, leaf.name, svi, "%s/%d" % (GW_IPS[vni], GW_PLEN)
@@ -183,8 +180,7 @@ def set_irb_address(leaf, enable):
                 "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
                 "l3vpn": [
                     {
-                        "name": "T10",
-                        "vrf": "t10",
+                        "name": "default",
                         "vpls": [
                             {
                                 "name": "bd%d" % vni,
@@ -212,7 +208,7 @@ def set_irb_address(leaf, enable):
             [
                 (
                     "remove",
-                    "/frr-services:services/l3vpn[name='T10']/vpls[name='bd%d']/irb"
+                    "/frr-services:services/l3vpn[name='default']/vpls[name='bd%d']/irb"
                     % vni,
                     None,
                 )
@@ -236,7 +232,7 @@ def check_zebra_gw_addrs(leaf, expect_present):
     processed the netlink address event.
     """
     for vni in VNIS:
-        out = leaf.vtysh_cmd("show interface vrf t10 json", isjson=True)
+        out = leaf.vtysh_cmd("show interface vlan%d json" % vni, isjson=True)
         info = out.get("vlan%d" % vni, {})
         addrs = [c.get("address") for c in info.get("ipAddresses", [])]
         present = "%s/%d" % (GW_IPS[vni], GW_PLEN) in addrs
