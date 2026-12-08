@@ -187,6 +187,11 @@ the L3VNI of an l3vpn and drops its ``bgp`` keeps that l3vpn's instance
 running. For ``l3vpn default`` such a tree is refused, as the instance then
 has no ``autonomous-system``, and the running instance and its sessions stay
 as they are. To end the default instance, remove its L3VNI with its ``bgp``.
+A tenant's instance kept by its L3VNI alone takes the ``autonomous-system`` of
+the default instance. Where the tenant ran with an AS of its own, that is a
+change of the AS of a running instance, which bgpd refuses: the tree is
+refused and the tenant keeps its configuration. Remove the tenant's L3VNI
+with its ``bgp``, or give the tenant the default instance's AS first.
 
 An example with the default instance and one EVPN neighbor, a tenant with one
 neighbor and a view, loaded in the MD-CLI from a JSON file:
