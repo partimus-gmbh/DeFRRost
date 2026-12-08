@@ -81,9 +81,7 @@ def teardown_module(mod):
 
 
 def _bgp_check_neighbor_established(router, neighbor):
-    output = json.loads(
-        router.vtysh_cmd("show bgp neighbor {} json".format(neighbor))
-    )
+    output = json.loads(router.vtysh_cmd("show bgp neighbor {} json".format(neighbor)))
     expected = {
         neighbor: {
             "bgpState": "Established",
@@ -93,9 +91,7 @@ def _bgp_check_neighbor_established(router, neighbor):
 
 
 def _bgp_get_duplicate_count(router, neighbor):
-    output = json.loads(
-        router.vtysh_cmd("show bgp neighbors {} json".format(neighbor))
-    )
+    output = json.loads(router.vtysh_cmd("show bgp neighbors {} json".format(neighbor)))
     return output[neighbor]["addressFamilyInfo"]["ipv4Unicast"]["receivedPrefixDup"]
 
 
@@ -221,7 +217,9 @@ def test_bgp_inbound_policy_change_route_refresh():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "r1 did not receive 10.0.0.22/32 after policy change"
 
-    step("Verify duplicate count increased on r1 (ROUTE-REFRESH caused re-advertisement)")
+    step(
+        "Verify duplicate count increased on r1 (ROUTE-REFRESH caused re-advertisement)"
+    )
 
     def _check_dup_increased():
         dup_after = _bgp_get_duplicate_count(r1, "192.168.12.2")
