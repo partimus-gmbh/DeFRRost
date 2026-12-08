@@ -4819,10 +4819,13 @@ void vpn_leak_postchange_all(void)
 			bgp);
 	}
 
-	/* Now, do any importing to VRFs from the single VPN RIB */
+	/*
+	 * Now, do any importing to VRFs from the single VPN RIB. The default
+	 * instance imports as well: an import waits for the VRF of its source.
+	 */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, next, bgp)) {
-
-		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
+		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF &&
+		    bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT)
 			continue;
 
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
