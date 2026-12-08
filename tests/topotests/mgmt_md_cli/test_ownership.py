@@ -168,7 +168,10 @@ def finished(node, out):
 
 
 def zebra(node, signal):
-    node.cmd_raises("kill -%s $(cat /var/run/frr/zebra.pid)" % signal)
+    "Send signal to node's zebra, held by the lock on its pidfile."
+    assert node.signal_locked_pidfile(
+        "/var/run/frr/zebra.pid", signal
+    ), "zebra does not run"
 
 
 def md_commit_cmd(mode, name):
@@ -390,11 +393,11 @@ def test_global_edit_during_commit(tgen):
             [
                 {"send": "/!md-cli"},
                 {"send": "edit-config global"},
-                {"shell": "kill -STOP $(cat /var/run/frr/zebra.pid); " + start},
+                {"signal": ["zebra", "STOP"], "shell": start},
                 {"shell": WAIT_COMMIT},
                 {"send": l3vpn("T51")},
                 {"send": "quit-config"},
-                {"shell": "kill -CONT $(cat /var/run/frr/zebra.pid)"},
+                {"signal": ["zebra", "CONT"]},
             ],
         )
     finally:
@@ -543,11 +546,11 @@ def file_load_refused_early(node, refused, name, during):
     ]
     steps += [{"send": "ip route %s blackhole" % prefix} for prefix in refused]
     steps += [
-        {"shell": "kill -STOP $(cat /var/run/frr/zebra.pid); " + start},
+        {"signal": ["zebra", "STOP"], "shell": start},
         {"shell": WAIT_COMMIT},
         # mgmtd answers first, zebra once it runs again
         {"send": "XFRR_end_configuration", "until": "locked by another"},
-        {"shell": "kill -CONT $(cat /var/run/frr/zebra.pid)"},
+        {"signal": ["zebra", "CONT"]},
     ]
     try:
         res = terminal(node, steps + during + [{"send": "end"}])
