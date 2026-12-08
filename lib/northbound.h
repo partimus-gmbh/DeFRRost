@@ -880,6 +880,7 @@ struct nb_transaction {
 
 /* Northbound configuration. */
 struct nb_config {
+	/* The first top-level node: libyang walks siblings forward from it. */
 	struct lyd_node *dnode;
 	uint32_t version;
 };

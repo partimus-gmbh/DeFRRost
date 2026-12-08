@@ -411,7 +411,7 @@ struct nb_config *nb_config_dup(const struct nb_config *config)
 	struct nb_config *dup;
 
 	dup = XCALLOC(MTYPE_NB_CONFIG, sizeof(*dup));
-	dup->dnode = yang_dnode_dup(config->dnode);
+	dup->dnode = yang_dnode_dup(lyd_first_sibling(config->dnode));
 	dup->version = config->version;
 
 	return dup;
@@ -443,7 +443,7 @@ void nb_config_replace(struct nb_config *config_dst,
 	if (config_dst->dnode)
 		yang_dnode_free(config_dst->dnode);
 	if (preserve_source) {
-		config_dst->dnode = yang_dnode_dup(config_src->dnode);
+		config_dst->dnode = yang_dnode_dup(lyd_first_sibling(config_src->dnode));
 	} else {
 		config_dst->dnode = config_src->dnode;
 		config_src->dnode = NULL;
@@ -846,8 +846,8 @@ void nb_config_diff(const struct nb_config *config1,
 	}
 #endif
 
-	err = lyd_diff_siblings(config1->dnode, config2->dnode,
-				LYD_DIFF_DEFAULTS, &diff);
+	err = lyd_diff_siblings(lyd_first_sibling(config1->dnode),
+				lyd_first_sibling(config2->dnode), LYD_DIFF_DEFAULTS, &diff);
 	assert(!err);
 
 	if (diff && DEBUG_MODE_CHECK(&nb_dbg_cbs_config, DEBUG_MODE_ALL)) {
