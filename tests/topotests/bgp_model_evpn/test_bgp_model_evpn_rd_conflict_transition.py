@@ -18,8 +18,12 @@ classic VTEP of VNI 100 whose bridge holds static entries of two hosts
 zebra as remote MACs.
 
 bd100's rd auto-index is set to the index of the segment's fragment: bd100
-is in RD conflict. It is removed again: bd100 originates under
-10.0.0.1:100 again.
+is in RD conflict, and r1's zebra keeps r2's MAC through the change: bgpd
+neither withdraws nor installs it again (zebra's log between the commit
+and the import of a new MAC holds no delete of it). The segment is
+removed: its fragment gives the index back, bd100 gets it with no commit
+in between, and r2 has bd100's RT-3 under the RD of that index. bd100's
+rd auto-index is removed: bd100 originates under 10.0.0.1:100 again.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -29,7 +33,7 @@ import os
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -159,8 +163,8 @@ def expect(check, what, count=60, wait=1):
 
 
 def check_session(tgen):
-    out = tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json", isjson=True)
-    state = out.get("192.168.1.1", {}).get("bgpState")
+    out = tgen.gears["r2"].vtysh_json("show bgp neighbors 192.168.1.1 json")
+    state = (out or {}).get("192.168.1.1", {}).get("bgpState")
     return None if state == "Established" else "r2 to r1: %s" % state
 
 
@@ -186,10 +190,12 @@ def nexthops_of(node):
 
 def r1_rds_at_r2(tgen, kind, match):
     """The RDs of r1's routes of type kind at r2 whose prefix match()
-    accepts: r1's by its VTEP address in the prefix or as the next hop."""
-    out = tgen.gears["r2"].vtysh_cmd(
-        "show bgp l2vpn evpn route type %s json" % kind, isjson=True
-    )
+    accepts: r1's by its VTEP address in the prefix or as the next hop.
+    None where r2's bgpd did not answer (its answer counts its prefixes,
+    numPrefix)."""
+    out = tgen.gears["r2"].vtysh_json("show bgp l2vpn evpn route type %s json" % kind)
+    if out is None or "numPrefix" not in out:
+        return None
     rds = set()
     for rd, entry in out.items():
         if not isinstance(entry, dict):
@@ -217,6 +223,8 @@ def rds_are(what, get, want):
 
     def check():
         got = get()
+        if got is None:
+            return "no answer of r2's bgpd"
         return (
             None if got == sorted(want) else "%s under %s, not %s" % (what, got, want)
         )
@@ -228,8 +236,10 @@ def zebra_mac_remote(r1, mac):
     "A check: r1's zebra has mac in VNI 100 as a remote MAC behind r2."
 
     def check():
-        out = r1.vtysh_cmd("show evpn mac vni %d mac %s json" % (VNI, mac), isjson=True)
-        entry = (out or {}).get(mac, {})
+        out = r1.vtysh_json("show evpn mac vni %d mac %s json" % (VNI, mac))
+        if out is None:
+            return "no answer of r1's zebra"
+        entry = out.get(mac, {})
         if entry.get("type") == "remote" and entry.get("remoteVtep") == LO["r2"]:
             return None
         return "MAC %s in VNI %d at r1: %s" % (mac, VNI, entry or "absent")
@@ -241,7 +251,9 @@ def vni_has(r1, **fields):
     "A check: r1's bgpd shows VNI 100 with fields."
 
     def check():
-        out = r1.vtysh_cmd("show bgp l2vpn evpn vni %d json" % VNI, isjson=True)
+        out = r1.vtysh_json("show bgp l2vpn evpn vni %d json" % VNI)
+        if out is None:
+            return "no answer of r1's bgpd"
         return topotest.json_cmp(out, fields)
 
     return check
@@ -263,7 +275,25 @@ def fragment_rds(r1):
                 rds += walk(value)
         return rds
 
-    return walk(json.loads(r1.vtysh_cmd("show bgp l2vpn evpn es detail json") or "{}"))
+    try:
+        return walk(json.loads(r1.vtysh_cmd("show bgp l2vpn evpn es detail json")))
+    except ValueError:
+        return []
+
+
+def zebra_log_size(r1):
+    "The length of r1's zebra log now: where a later read starts."
+    return len(r1.run("cat %s/zebra.log" % r1.gearlogdir))
+
+
+def zebra_log_since(r1, at):
+    "r1's zebra log from the length at on."
+    return r1.run("cat %s/zebra.log" % r1.gearlogdir)[at:]
+
+
+def macip(op, mac):
+    "The start of zebra's debug line of a MAC route op (ADD, DEL) of VNI 100."
+    return "MACIP %s VNI %d MAC %s" % (op, VNI, mac)
 
 
 #
@@ -303,9 +333,12 @@ def test_bridge_domain_with_segment(tgen):
 def test_conflict_withdraws_and_keeps_imports(tgen):
     """bd100's rd auto-index takes the fragment's index: r2 loses the EAD
     per EVI route under 10.0.0.1:100 and the RT-3; bd100 stays live,
-    r1's zebra keeps MAC1 and gets r2's new host MAC2."""
+    r1's zebra keeps MAC1 and gets r2's new host MAC2. Between the commit
+    and MAC2's import zebra got no delete of MAC1: what bd100 imported
+    was neither withdrawn nor installed again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     index = int(FRAGMENT["rd"].split(":")[1])
+    at = zebra_log_size(r1)
     edit_ok(r1, "replace", ROOT, services({"vni": VNI, "rd": {"auto-index": index}}))
     expect(
         rds_are("EAD-EVI of r1", lambda: ead_evi_rds(tgen), []),
@@ -328,18 +361,44 @@ def test_conflict_withdraws_and_keeps_imports(tgen):
     add_silent_host(r2, "dummy2", MAC2)
     expect(zebra_mac_remote(r1, MAC2), "r1 imports nothing while in RD conflict")
 
+    def window_logged():
+        log = zebra_log_since(r1, at)
+        return None if macip("ADD", MAC2) in log else "MAC2's add not logged yet"
 
-def test_conflict_ends(tgen):
+    expect(window_logged, "zebra did not log MAC2's add")
+    log = zebra_log_since(r1, at)
+    assert macip("DEL", MAC1) not in log, "MAC1 withdrawn through the conflict:\n%s" % (
+        "\n".join(line for line in log.splitlines() if MAC1 in line)
+    )
+
+
+def test_blocker_gone_gives_the_index(tgen):
+    """The segment is removed: its fragment gives the index back, bd100
+    gets it with no commit in between, r2 has bd100's RT-3 under the RD
+    of that index and no EAD per EVI route; both MACs stay."""
+    r1 = tgen.gears["r1"]
+    config(r1, "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n")
+    expect(
+        rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [FRAGMENT["rd"]]),
+        "bd100 does not originate under the freed index",
+        count=90,
+    )
+    expect(vni_has(r1, inKernel="True", modelReason="none"), "bd100 still blocked")
+    expect(
+        rds_are("EAD-EVI of r1", lambda: ead_evi_rds(tgen), []),
+        "an EAD per EVI route without the segment",
+    )
+    for mac in (MAC1, MAC2):
+        expect(zebra_mac_remote(r1, mac), "r1 lost r2's %s" % mac)
+
+
+def test_rd_back_to_the_vni(tgen):
     """bd100's rd removed: it claims 100 again and originates under
-    10.0.0.1:100, the EAD per EVI route included; both MACs stay."""
+    10.0.0.1:100 alone; both MACs stay."""
     r1 = tgen.gears["r1"]
     edit_ok(r1, "replace", ROOT, services({"vni": VNI}))
-    expect(vni_has(r1, inKernel="True", modelReason="none"), "bd100 still blocked")
+    expect(vni_has(r1, inKernel="True", modelReason="none"), "bd100 blocked")
     expect(rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [BD_RD]), "no RT-3 back")
-    expect(
-        rds_are("EAD-EVI of r1", lambda: ead_evi_rds(tgen), [BD_RD]),
-        "no EAD per EVI route back",
-    )
     for mac in (MAC1, MAC2):
         expect(zebra_mac_remote(r1, mac), "r1 lost r2's %s" % mac)
 
