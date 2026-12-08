@@ -14,7 +14,7 @@ owns it.
 - show evpn json reports the owner the mode ignores also while EVPN is off.
 - show evpn vni shows an L3VNI while EVPN is off, down for evpn-disabled.
 - A legacy L3VNI removed with classic EVPN on becomes an L2VNI with its
-  device's multicast group and the group's (S,G) entry.
+  device's multicast group and the group's (S,G) and (*,G) entries.
 - no vrf BLUE, while BLUE's kernel device stays, erases BLUE's legacy
   l3vni-id: with a classic bgpd at once, and also when the record was
   suspended by a model bgpd at the time.
@@ -170,9 +170,17 @@ def settled(router):
     """zebra has handled what bgpd sent it so far: a VNI add it would send
     on one of those messages is counted. The retirement's log line orders
     only the add of the retirement's own handler, not one zebra would send
-    on a request of bgpd."""
-    result = evpn_zebra_replay_barrier(router, "RED")
+    on a request of bgpd. The barrier asks for the scope of the add that
+    must not come, the L2VNI 4002."""
+    result = evpn_zebra_replay_barrier(router, vni=4002)
     assert result is None, result
+
+
+def check_l3_up(router, vni):
+    "zebra has vni as an L3VNI that is up."
+    return topotest.json_cmp(
+        zebra_vni(router, vni), {"vni": vni, "type": "L3", "state": "Up"}
+    )
 
 
 def test_domain_removal_retires_l3vni_unannounced(tgen):
@@ -182,12 +190,13 @@ def test_domain_removal_retires_l3vni_unannounced(tgen):
     expect(check_backend, r1)
     edit_ok(r1, "merge", BGP, MODEL_BGP)
     edit_ok(r1, "merge", ROOT, SERVICES)
-    expect(check_vni_type, r1, 4002, "L3")
+    expect(check_l3_up, r1, 4002)
     at = log_length(r1)
     before = vni_adds(r1)
     edit_ok(r1, "remove", ROOT)
     expect(check_evpn_off, r1)
     expect(check_log, r1, RETIRED_4002, 1, at)
+    expect(check_vni_type, r1, 4002, "L2")
     settled(r1)
     assert vni_adds(r1) == before, (vni_adds(r1), before)
 
@@ -213,10 +222,11 @@ def test_classic_takeover_flag_off_retires_unannounced(tgen):
     ignored."""
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", ROOT, SERVICES)
-    expect(check_vni_type, r1, 4002, "L3")
+    expect(check_l3_up, r1, 4002)
     at = log_length(r1)
     restart_bgpd(r1, model=False)
     expect(check_log, r1, RETIRED_4002, 1, at)
+    expect(check_vni_type, r1, 4002, "L2")
     expect(lambda: None if vni_adds(r1) is not None else "no BGP client")
     settled(r1)
     assert vni_adds(r1) == 0, vni_adds(r1)
@@ -243,19 +253,26 @@ def test_l3vni_shown_while_evpn_off(tgen):
 def test_classic_l3_to_l2_takes_the_mcast_group(tgen):
     """Classic EVPN on, GREEN's legacy L3VNI 4003 on a device with the
     group 239.1.1.43, then its l3vni-id removed: 4003 is an L2VNI with the
-    group, and zebra holds its (S,G) entry."""
+    group, and zebra creates the group's entries, (S,G) and (*,G). The
+    suite runs no pimd: zebra's own entries are what is checked."""
     r1 = tgen.gears["r1"]
     config(r1, CLASSIC_BGP)
     expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
     config(r1, "configure terminal\nvrf GREEN\nvni 4003\nexit-vrf\n")
     expect(check_vni_type, r1, 4003, "L3")
+    at = log_length(r1)
+    entries = zebra_allocations(r1, SG)
     config(r1, "configure terminal\nvrf GREEN\nno vni 4003\nexit-vrf\n")
     expect(
         lambda: topotest.json_cmp(
             zebra_vni(r1, 4003), {"type": "L2", "mcastGroup": "239.1.1.43"}
         )
     )
-    assert zebra_allocations(r1, SG) > 0, zebra_allocations(r1, SG)
+    expect(check_log, r1, "vxlan SG (10.0.0.1,239.1.1.43) created", 1, at)
+    assert zebra_allocations(r1, SG) == entries + 2, (
+        zebra_allocations(r1, SG),
+        entries,
+    )
 
 
 def test_no_vrf_erases_the_legacy_record(tgen):
