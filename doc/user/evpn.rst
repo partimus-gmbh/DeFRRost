@@ -601,14 +601,17 @@ Two limits apply to IP prefix routes imported into a unicast table, the
 default VRF's or a tenant's:
 
 * After a graceful restart of bgpd, IP prefix routes imported from EVPN into
-  a unicast table can be missing from forwarding for a moment. bgpd can
-  declare the unicast table complete to zebra before the EVPN family has
-  ended its wait for the End-of-RIB of its neighbors: when a neighbor does
+  a unicast table can be missing from forwarding until the EVPN family has
+  selected them, which can take as long as that family waits for the
+  End-of-RIB of its neighbors. bgpd can declare the unicast table complete
+  to zebra before the EVPN family has ended that wait: when a neighbor does
   not carry the unicast family, when a tenant's session comes up while the
   EVPN family still waits, when a tenant has no neighbors, and when
   ``advertise-after-fib-install`` holds the selection over the tier timers.
-  zebra then removes the routes it kept over the restart, and installs them
-  again once the EVPN family has selected them.
+  zebra can then remove the routes it kept over the restart. With
+  ``advertise-after-fib-install``, an End-of-RIB still outstanding from a
+  multihop neighbor can also start the second tier timer again and take
+  back the completion it had recorded.
 * An IP prefix route with a gateway IP has its own entry in the next hop
   cache, apart from an ordinary next hop of the same address: whether the
   gateway is resolved (it needs a MAC/IP route) does not change the validity
@@ -617,11 +620,17 @@ default VRF's or a tenant's:
   address, so a single-hop eBGP path that needs its next hop connected and a
   gateway of the same address share whether resolution through other routes
   is allowed. An IP prefix route that is changed in place from a gateway IP
-  to forwarding to its VTEP directly stays invalid until it is withdrawn and
-  sent again. An IPv4 gateway IP on a route received over an IPv6 VTEP is
+  to forwarding to its VTEP directly keeps the validity and the next hop
+  entry it had until it is withdrawn and sent again: a path that was not
+  resolved stays invalid, a resolved one stays valid and follows the
+  resolution of its former gateway. An IPv4 gateway IP on a route received over an IPv6 VTEP is
   tracked as the VTEP's address. A gateway entry with a color does not see
   a MAC/IP route that arrives or goes, and can lose its registration with
   zebra when an imported ``network`` of the same address is removed.
+
+The default instance can export the IP prefix routes it imported from EVPN
+to the VPN table, but a tenant that imports their VPN copy by route target
+(``import-from-vpn`` with a matching import route target) is not supported.
 
 The BGP of ``l3vpn default`` and its IP-VRF end together: one commit that
 removes both is taken, and bgpd withdraws the IP-VRF before the default

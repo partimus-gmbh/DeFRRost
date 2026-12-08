@@ -210,8 +210,11 @@ as they are. To end the default instance, remove its L3VNI with its ``bgp``.
 A tenant's instance kept by its L3VNI alone takes the ``autonomous-system`` of
 the default instance. Where the tenant ran with an AS of its own, that is a
 change of the AS of a running instance, which bgpd refuses: the tree is
-refused and the tenant keeps its configuration. Remove the tenant's L3VNI
-with its ``bgp``, or give the tenant the default instance's AS first.
+refused and the tenant keeps its configuration. Giving the tenant the
+default instance's AS first is refused for the same reason: the instance
+still runs. End the instance instead: remove the tenant's ``bgp`` and its
+L3VNI in one commit, then add them back with the AS wanted. A tenant whose
+own AS has the number of the default instance's AS keeps running.
 
 An example with the default instance and one EVPN neighbor, a tenant with one
 neighbor and a view, loaded in the MD-CLI from a JSON file:
