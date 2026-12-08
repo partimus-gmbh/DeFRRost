@@ -15,6 +15,11 @@ CASES = [
     "the synchronous session takes no graceful restart state",
     "the next asynchronous session takes the graceful restart state as its client",
     "the remote EVPN work a session queued goes with its close",
+    "the label manager session's close closes the ordinary session first",
+    "the ordinary session's close closes the label manager session after it",
+    "an old life's close leaves the sessions of the new life",
+    "the new life's sessions share fate with each other",
+    "a VRF label goes with its protocol's session, another protocol's stays",
 ]
 
 for case in CASES:
