@@ -8,6 +8,7 @@ per-daemon files. No FRR, no daemon.
     python3 -m pytest -q tools/bgp-convert/test_suite.py
 """
 
+import ast
 import json
 import os
 import sys
@@ -367,3 +368,50 @@ def test_a_rewritten_file_copied_at_run_time_is_refused(tmp_path):
         '    r1.vtysh_cmd("copy {}/r1/frr.conf running-config".format(CWD))\n',
     )
     assert _load_refusals(sres)
+
+
+def test_bgpd_loaded_per_daemon_starts_in_model_mode():
+    src = (
+        'net["r1"].loadConf("bgpd", "{}/r1/bgpd.conf".format(d))\n'
+        'net["r1"].loadConf("bgpd")\n'
+        'net["r1"].loadConf("zebra", "r1/zebra.conf")\n'
+    )
+    new, problems = suite.model_start(src, True)
+    assert problems == []
+    assert new == (
+        'net["r1"].loadConf("bgpd", "{}/r1/bgpd.conf".format(d), "--model")\n'
+        'net["r1"].loadConf("bgpd", None, "--model")\n'
+        'net["r1"].loadConf("zebra", "r1/zebra.conf")\n'
+    )
+
+
+def test_bgpd_loaded_per_daemon_with_options_is_reported():
+    new, problems = suite.model_start('r.loadConf("bgpd", f, "-M rpki")\n', True)
+    assert problems and "loadConf" in problems[0][1]
+
+
+def test_strings_a_loop_appends_to_a_show_command_are_no_configuration():
+    src = (
+        "def test_x():\n"
+        '    for arguments in ["neighbor 10.0.0.1 terse", "remote-as 100 terse"]:\n'
+        "        out = r.cmd('vtysh -c \"show ip bgp summary ' + arguments + '\"')\n"
+        '        if "terse" in arguments:\n'
+        '            title = "SUMMARY " + arguments.upper()\n'
+    )
+    assert _bgp_strings(src) == []
+
+
+def test_strings_a_loop_sends_as_configuration_are_still_found():
+    src = (
+        "def test_x():\n"
+        '    for line in ["neighbor 10.0.0.1 remote-as 2"]:\n'
+        "        r.cmd('vtysh -c \"show ip bgp summary\"')\n"
+        "        r.vtysh_cmd(line)\n"
+    )
+    assert _bgp_strings(src) == ["neighbor 10.0.0.1 remote-as 2"]
+
+
+def _bgp_strings(src):
+    finder = sites._Finder(src)
+    finder.visit(ast.parse(src))
+    return [node.value for node in finder.bgp_strings]

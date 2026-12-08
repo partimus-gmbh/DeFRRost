@@ -1,0 +1,377 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+"""
+The policy part's tests: the route-maps and lists of a router's daemon
+files as the modules mgmtd holds them in, and the bindings of a model
+bgpd. No FRR, no daemon.
+
+    python3 -m pytest -q tools/bgp-convert/test_policy.py
+"""
+
+import json
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import classic  # noqa: E402
+import conffile  # noqa: E402
+import policy  # noqa: E402
+import suite  # noqa: E402
+
+TOPOTESTS = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "topotests")
+ALL_PROTOCOL = os.path.join(TOPOTESTS, "all_protocol_startup")
+
+LIES = "route-map LIES deny 10\n  match interface notpresent\n!\n"
+PROGRAM = (
+    "def setup_module(mod):\n"
+    '    net["r1"].loadConf("zebra", "r1/zebra.conf")\n'
+    '    net["r1"].loadConf("bgpd", "r1/bgpd.conf")\n'
+)
+BGPD = (
+    "router bgp 100\n"
+    " neighbor 192.168.7.10 remote-as 100\n"
+    " address-family ipv4 unicast\n"
+    "  neighbor 192.168.7.10 route-map bgp-map in\n"
+    " exit-address-family\n"
+    "!\n"
+    "ip prefix-list P seq 5 permit 192.168.0.0/24\n"
+    "!\n"
+    "route-map bgp-map permit 10\n"
+    " match ip address prefix-list P\n"
+    " set local-preference 100\n"
+    "!\n"
+) + LIES
+
+
+def section(text):
+    return json.loads(text.split("\nyang-config json\n")[1])
+
+
+def router(tmp_path, files, program=PROGRAM):
+    root = tmp_path / "s"
+    (root / "r1").mkdir(parents=True)
+    for name, text in files.items():
+        (root / "r1" / name).write_text(text)
+    (root / "test_s.py").write_text(program)
+    return suite.convert_suite(str(root))
+
+
+def all_protocol_copy(tmp_path):
+    """r1 of all_protocol_startup without its filter-lists, which a model
+    bgpd has not built."""
+    root = tmp_path / "aps"
+    shutil.copytree(ALL_PROTOCOL, root)
+    bgpd = root / "r1" / "bgpd.conf"
+    bgpd.write_text(
+        "".join(
+            line
+            for line in bgpd.read_text().splitlines(True)
+            if "filter-list" not in line
+        )
+    )
+    return root
+
+
+# ------------------------------------------------------------- one router
+
+
+def test_all_protocol_startup_is_refused_by_its_filter_lists_only():
+    sres = suite.convert_suite(ALL_PROTOCOL)
+    assert sres.refusals, "the suite was converted"
+    assert {(r[0], r[3]) for r in sres.refusals} == {
+        ("r1/bgpd.conf", classic.POLICY_REASON)
+    }
+    assert sorted(r[2].split()[2] for r in sres.refusals) == [
+        "filter-list",
+        "filter-list",
+        "filter-list",
+        "filter-list",
+    ]
+
+
+def test_the_policy_of_all_daemon_files_is_one_set_of_objects(tmp_path):
+    root = all_protocol_copy(tmp_path)
+    sres = suite.convert_suite(str(root))
+    assert sres.ok, sres.refusals
+    doc = section(sres.outputs["r1/zebra.conf"])
+    maps = doc["frr-route-map:lib"]["route-map"]
+    assert [m["name"] for m in maps] == ["LIES", "bgp-map"]
+    assert maps[0]["entry"] == [
+        {
+            "sequence": 10,
+            "action": "deny",
+            "match-condition": [
+                {
+                    "condition": "frr-route-map:interface",
+                    "rmap-match-condition": {"interface": "notpresent"},
+                }
+            ],
+        }
+    ]
+    assert maps[1]["entry"][0]["set-action"] == [
+        {
+            "action": "frr-bgp-route-map:set-community",
+            "rmap-set-action": {
+                "frr-bgp-route-map:community-string": "100:100 additive"
+            },
+        },
+        {
+            "action": "frr-bgp-route-map:set-local-preference",
+            "rmap-set-action": {"frr-bgp-route-map:local-pref": "100"},
+        },
+    ]
+    assert maps[1]["entry"][1]["set-action"][0] == {
+        "action": "frr-route-map:set-metric",
+        "rmap-set-action": {"value": 10},
+    }
+    assert doc["frr-filter:lib"]["prefix-list"] == [
+        {
+            "type": "ipv4",
+            "name": "bgp-filter-v4",
+            "remark": "dummy-test-prefix-list",
+            "entry": [
+                {"sequence": 5, "action": "permit", "ipv4-prefix": "192.168.0.0/24"}
+            ],
+        },
+        {
+            "type": "ipv6",
+            "name": "bgp-filter-v4",
+            "entry": [{"sequence": 5, "action": "permit", "ipv6-prefix": "fc00::/64"}],
+        },
+        {
+            "type": "ipv6",
+            "name": "bgp-filter-v6",
+            "remark": "dummy-test-prefix-list-v6",
+        },
+    ]
+    bgp = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    maps_in = {
+        n["address"]: {
+            f: v.get("import-route-map") for f, v in n["address-family"].items()
+        }
+        for n in bgp["neighbor"]
+        if "address-family" in n
+    }
+    assert maps_in == {
+        "192.168.7.10": {"ipv4-unicast": "bgp-map"},
+        "192.168.7.20": {"ipv4-unicast": "bgp-map"},
+        "fc00:0:0:8::1000": {"ipv6-unicast": "bgp-map"},
+        "fc00:0:0:8::2000": {"ipv6-unicast": "bgp-map"},
+    }
+
+
+def test_policy_text_leaves_the_files_of_daemons_that_take_it_from_mgmtd(tmp_path):
+    root = all_protocol_copy(tmp_path)
+    sres = suite.convert_suite(str(root))
+    assert sres.ok, sres.refusals
+    for rel in ("r1/bgpd.conf", "r1/ripd.conf", "r1/ripngd.conf"):
+        assert "route-map" not in sres.outputs[rel], rel
+        assert "prefix-list" not in sres.outputs[rel], rel
+    zebra = sres.outputs["r1/zebra.conf"].split("\nyang-config json\n")[0]
+    assert "route-map" not in zebra
+    assert "router rip" in sres.outputs["r1/ripd.conf"]
+    # ospf6d reads its own text: its file stays as it is
+    assert "r1/ospf6d.conf" not in sres.outputs
+
+
+def test_the_same_name_defined_differently_stops_the_conversion(tmp_path):
+    root = all_protocol_copy(tmp_path)
+    ospfd = root / "r1" / "ospfd.conf"
+    ospfd.write_text(ospfd.read_text() + "route-map LIES deny 10\n match interface x\n")
+    sres = suite.convert_suite(str(root))
+    reasons = [r[3] for r in sres.refusals]
+    assert reasons == [
+        policy.DIFFERS % ("route-map", "LIES", "r1/bgpd.conf", "r1/ospfd.conf")
+    ]
+
+
+def test_a_daemon_that_reads_its_own_text_is_compared_too(tmp_path):
+    sres = router(
+        tmp_path,
+        {
+            "zebra.conf": "!\n",
+            "bgpd.conf": BGPD,
+            "ospf6d.conf": "route-map LIES permit 10\n",
+        },
+    )
+    assert [r[3] for r in sres.refusals] == [
+        policy.DIFFERS % ("route-map", "LIES", "r1/bgpd.conf", "r1/ospf6d.conf")
+    ]
+
+
+def test_an_object_only_in_a_daemon_with_its_own_text_stays_there(tmp_path):
+    sres = router(
+        tmp_path,
+        {
+            "zebra.conf": "!\n",
+            "bgpd.conf": BGPD,
+            "isisd.conf": "route-map ISIS permit 10\n",
+        },
+    )
+    assert sres.ok, sres.refusals
+    maps = section(sres.outputs["r1/zebra.conf"])["frr-route-map:lib"]["route-map"]
+    assert [m["name"] for m in maps] == ["LIES", "bgp-map"]
+    assert "r1/isisd.conf" not in sres.outputs
+
+
+def test_a_bound_map_the_router_does_not_define_is_refused(tmp_path):
+    sres = router(
+        tmp_path,
+        {"zebra.conf": "!\n", "bgpd.conf": BGPD.replace("bgp-map in", "nomap in")},
+    )
+    assert sres.refusals == [
+        (
+            "r1/bgpd.conf",
+            4,
+            "neighbor 192.168.7.10 route-map nomap in",
+            policy.UNDEFINED % ("route-map", "nomap"),
+            False,
+        )
+    ]
+
+
+def test_a_list_a_bound_map_names_must_be_defined(tmp_path):
+    sres = router(
+        tmp_path,
+        {"zebra.conf": "!\n", "bgpd.conf": BGPD.replace("prefix-list P seq", "#")},
+    )
+    assert [r[3] for r in sres.refusals] == [
+        policy.UNDEFINED % ("prefix-list", "ipv4 P")
+    ]
+
+
+def test_an_unbound_map_may_name_a_missing_list(tmp_path):
+    text = BGPD + "route-map U permit 10\n match ip address prefix-list NONE\n"
+    sres = router(tmp_path, {"zebra.conf": "!\n", "bgpd.conf": text})
+    assert sres.ok, sres.refusals
+
+
+# ------------------------------------------------------- the bindings
+
+
+def per_daemon_refusals(text):
+    return [r[2] for r in conffile.FileResult("bgpd.conf", text, True).refusals]
+
+
+def test_every_binding_but_an_import_route_map_is_not_built():
+    head = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+    for line in (
+        " neighbor 10.0.0.2 route-map M out\n",
+        " neighbor 10.0.0.2 filter-list F out\n",
+        " neighbor 10.0.0.2 prefix-list P in\n",
+        " neighbor 10.0.0.2 distribute-list A in\n",
+        " neighbor 10.0.0.2 unsuppress-map M\n",
+        " redistribute connected route-map M\n",
+        " table-map M\n",
+    ):
+        assert per_daemon_refusals(head + line) == [classic.POLICY_REASON], line
+    assert per_daemon_refusals(head + " neighbor 10.0.0.2 route-map M in\n") == []
+
+
+def test_an_import_route_map_outside_the_unicast_families_is_not_built():
+    text = (
+        "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+        " address-family ipv4 vpn\n  neighbor 10.0.0.2 route-map M in\n"
+    )
+    assert per_daemon_refusals(text) == [classic.POLICY_REASON]
+
+
+def test_policy_in_an_integrated_file_with_bgp_is_refused():
+    fres = conffile.FileResult("frr.conf", BGPD)
+    assert [r[2] for r in fres.refusals] == [conffile.INTEGRATED_POLICY]
+    fres = conffile.FileResult("frr.conf", "bgp as-path access-list A permit _1_\n")
+    assert fres.refusals == []
+
+
+# ------------------------------------------------------- the objects
+
+
+def objects(text):
+    res = policy.read(text, "f")
+    assert res.refusals == []
+    return policy.modules(res.objects)
+
+
+def test_list_entries_without_a_sequence_count_up_by_five():
+    doc = objects(
+        "ip prefix-list P permit 10.0.0.0/8 le 24\n"
+        "ip prefix-list P deny any\n"
+        "access-list A permit 10.0.0.0/8\n"
+        "access-list A remark r\n"
+        "access-list A seq 20 deny any\n"
+    )
+    assert doc["frr-filter:lib"] == {
+        "access-list": [
+            {
+                "type": "ipv4",
+                "name": "A",
+                "remark": "r",
+                "entry": [
+                    {"sequence": 5, "action": "permit", "ipv4-prefix": "10.0.0.0/8"},
+                    {"sequence": 20, "action": "deny", "any": [None]},
+                ],
+            }
+        ],
+        "prefix-list": [
+            {
+                "type": "ipv4",
+                "name": "P",
+                "entry": [
+                    {
+                        "sequence": 5,
+                        "action": "permit",
+                        "ipv4-prefix": "10.0.0.0/8",
+                        "ipv4-prefix-length-lesser-or-equal": 24,
+                    },
+                    {"sequence": 10, "action": "deny", "any": [None]},
+                ],
+            }
+        ],
+    }
+
+
+def test_the_lists_of_bgp_are_frr_bgp_policy():
+    doc = objects(
+        "bgp as-path access-list AP seq 10 permit _65001_\n"
+        "bgp community-list standard C permit 65002:1 65002:2\n"
+        "bgp large-community-list expanded L deny ^1:\n"
+    )
+    assert doc["frr-bgp-policy:bgp-policy"] == {
+        "as-path-list": [
+            {
+                "name": "AP",
+                "entry": [{"sequence": 10, "action": "permit", "regex": "_65001_"}],
+            }
+        ],
+        "community-list": [
+            {
+                "name": "C",
+                "type": "standard",
+                "entry": [
+                    {
+                        "sequence": 5,
+                        "action": "permit",
+                        "community": [
+                            {"global-admin": 65002, "local-admin": 1},
+                            {"global-admin": 65002, "local-admin": 2},
+                        ],
+                    }
+                ],
+            }
+        ],
+        "large-community-list": [
+            {
+                "name": "L",
+                "type": "expanded",
+                "entry": [{"sequence": 5, "action": "deny", "regex": "^1:"}],
+            }
+        ],
+    }
+
+
+def test_a_clause_the_converter_does_not_map_is_refused():
+    res = policy.read("route-map M permit 10\n set tag 5\n", "f")
+    assert res.refusals == [(2, "set tag 5", policy.UNMAPPED)]

@@ -478,14 +478,16 @@ def test_vpn_leaking_typed_rd_and_rt():
 # ------------------------------------------------------------------ refusals
 
 
-def test_a_policy_reference_refuses_the_file():
+def test_a_policy_reference_in_an_integrated_file_refuses_the_file():
     assert refusals(
         "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n neighbor 10.0.0.2 route-map X in\n"
-    ) == [(3, "neighbor 10.0.0.2 route-map X in", classic.POLICY_REASON)]
+    ) == [(0, "", conffile.INTEGRATED_POLICY)]
 
 
-def test_a_bgp_list_is_refused_not_kept_as_text():
-    assert refusals("bgp as-path access-list A permit _1_\nrouter bgp 1\n")[0][0] == 1
+def test_a_bgp_list_in_an_integrated_file_with_bgp_is_refused():
+    assert refusals("bgp as-path access-list A permit _1_\nrouter bgp 1\n") == [
+        (0, "", conffile.INTEGRATED_POLICY)
+    ]
 
 
 def test_an_unknown_line_in_an_instance_is_refused():
