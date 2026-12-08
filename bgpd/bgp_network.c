@@ -525,6 +525,7 @@ static void bgp_accept(struct event *event)
 	char buf[SU_ADDRSTRLEN];
 	struct bgp *bgp = NULL;
 	enum bgp_peer_active active;
+	int bound;
 
 	sockunion_init(&su);
 
@@ -663,8 +664,19 @@ static void bgp_accept(struct event *event)
 				sockopt_tcp_mss_set(bgp_sock, dynamic_peer->tcp_mss);
 
 			frr_with_privs (&bgpd_privs) {
-				vrf_bind(dynamic_peer->bgp->vrf_id, bgp_sock,
-					 bgp_get_bound_name(incoming));
+				bound = vrf_bind(dynamic_peer->bgp->vrf_id, bgp_sock,
+						 bgp_get_bound_name(incoming));
+			}
+			/* as bgp_connect(): no session off the instance's VRF or the bind interface */
+			if (bound < 0) {
+				zlog_warn("[Event] Incoming BGP connection rejected from %s: the socket cannot be bound to %s",
+					  dynamic_peer->host,
+					  bgp_get_bound_name(incoming)
+						  ?: dynamic_peer->bgp->name_pretty);
+				incoming->fd = -1;
+				close(bgp_sock);
+				peer_delete(dynamic_peer);
+				return;
 			}
 			bgp_peer_connection_reg_with_nht(incoming);
 			bgp_fsm_change_status(incoming, Active);
@@ -782,6 +794,23 @@ static void bgp_accept(struct event *event)
 		zlog_debug("[Event] connection from %s fd %d, active peer status %d fd %d",
 			   inet_sutop(&su, buf), bgp_sock, connection->status, connection->fd);
 
+	/*
+	 * The socket goes into the instance's VRF and onto the neighbor's bind
+	 * interface (bgp_get_bound_name()), as an outgoing one does
+	 * (bgp_connect()). Where that fails, as for a bind interface in
+	 * another VRF, no session comes up, before anything of the connection
+	 * is made.
+	 */
+	frr_with_privs (&bgpd_privs) {
+		bound = vrf_bind(bgp->vrf_id, bgp_sock, bgp_get_bound_name(connection));
+	}
+	if (bound < 0) {
+		zlog_warn("[Event] Incoming BGP connection rejected from %s: the socket cannot be bound to %s",
+			  peer->host, bgp_get_bound_name(connection) ?: bgp->name_pretty);
+		close(bgp_sock);
+		return;
+	}
+
 	if (peer->doppelganger) {
 		/* We have an existing connection. Kill the existing one and run
 		   with this one.
@@ -829,9 +858,6 @@ static void bgp_accept(struct event *event)
 			zlog_debug("[Event] Unable to set min/max TTL on peer %s, Continuing",
 				   doppelganger->host);
 
-	frr_with_privs(&bgpd_privs) {
-		vrf_bind(bgp->vrf_id, bgp_sock, bgp_get_bound_name(incoming));
-	}
 	bgp_peer_connection_reg_with_nht(incoming);
 	bgp_fsm_change_status(incoming, Active);
 	event_cancel(&incoming->t_start); /* no start timer for an incoming connection */
