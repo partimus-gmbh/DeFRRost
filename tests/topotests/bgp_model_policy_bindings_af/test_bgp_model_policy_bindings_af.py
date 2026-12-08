@@ -11,7 +11,9 @@ carries them, without a route-map timer and without a session reset.
 
 r1 runs mgmtd, zebra and bgpd --model, r2 a classic bgpd with IPv4 unicast
 and IPv4 VPN to r1. r1 originates the networks N1 and N2 and the VPN
-network VN of the RD 65000:7; r2 sends r1 A and B. The maps set a MED
+network VN of the RD 65000:7; r2 sends r1 A and B and the VPN network RV
+of the RD 65000:8. The bindings of r1's neighbor r2 in IPv4 VPN act on
+VN (export) and RV (import). The maps set a MED
 (or, where a map decides, match a prefix-list): r2, r1's zebra or r1's
 tenant shows what the map did.
 
@@ -43,6 +45,9 @@ N2 = "10.1.2.0/24"
 AGGREGATE = "10.1.0.0/16"
 VN = "10.1.3.0/24"
 RD = "65000:7"
+# r2's VPN network
+RV = "10.2.3.0/24"
+RD2 = "65000:8"
 # a connected route of r1
 LO = "198.51.100.1/32"
 A = "203.0.113.0/24"
@@ -301,6 +306,7 @@ def test_sessions(tgen):
             med_is(r2, N1, 0),
             med_is(r2, N2, 0),
             vpn_med_is(r2, RD, VN, 0),
+            vpn_med_is(r1, RD2, RV, 0),
             med_is(r1, A, 0),
             med_is(r1, B, 0),
         ]
@@ -373,6 +379,69 @@ def test_vpn_network_route_map(tgen):
             (merge(metric_map("M", 70)), [vpn_med_is(r2, RD, VN, 70)]),
             (remove(binding), [vpn_med_is(r2, RD, VN, 0)]),
             (remove(map_xpath("M")), [vpn_med_is(r2, RD, VN, 0)]),
+        ],
+    )
+
+
+def vpn_neighbor(leaf, name):
+    "r1's neighbor r2 with the binding leaf (naming name) in IPv4 VPN."
+    family = {"ipv4-vpn": {leaf: name}}
+    return bgp({"neighbor": [{"address": R2, "address-family": family}]})
+
+
+def vpn_binding(leaf):
+    return BGP + "/neighbor[address='%s']/address-family/ipv4-vpn/%s" % (R2, leaf)
+
+
+@pytest.mark.parametrize(
+    "leaf,router,rd,prefix",
+    [
+        ("import-route-map", "r1", RD2, RV),
+        ("export-route-map", "r2", RD, VN),
+    ],
+    ids=["import", "export"],
+)
+def test_vpn_neighbor_route_map(tgen, leaf, router, rd, prefix):
+    """The map M of r1's neighbor r2 in IPv4 VPN and M in one commit: the
+    VPN route it applies to (RV at r1 inbound, VN at r2 outbound) has M's
+    MED, IPv4 unicast does not; an edit of M alone changes it, the removal
+    of the binding takes it away."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    at, r2 = tgen.gears[router], tgen.gears["r2"]
+    steps(
+        tgen,
+        [
+            (
+                merge(joined(metric_map("M", 50), vpn_neighbor(leaf, "M"))),
+                [vpn_med_is(at, rd, prefix, 50), med_is(r2, N1, 0)],
+            ),
+            (merge(metric_map("M", 70)), [vpn_med_is(at, rd, prefix, 70)]),
+            (remove(vpn_binding(leaf)), [vpn_med_is(at, rd, prefix, 0)]),
+            (remove(map_xpath("M")), [vpn_med_is(at, rd, prefix, 0)]),
+        ],
+    )
+
+
+def test_vpn_neighbor_prefix_list(tgen):
+    """The import prefix-list P of r1's neighbor r2 in IPv4 VPN, permitting
+    RV, and P in one commit: r1 keeps RV. An edit of P alone that permits
+    another prefix takes RV away, the removal of the binding brings it
+    back."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    leaf = "import-prefix-list"
+    steps(
+        tgen,
+        [
+            (
+                merge(joined(prefix_lists(("P", RV)), vpn_neighbor(leaf, "P"))),
+                [vpn_med_is(r1, RD2, RV, 0)],
+            ),
+            (merge(prefix_lists(("P", A))), [vpn_med_is(r1, RD2, RV, ABSENT)]),
+            (remove(vpn_binding(leaf)), [vpn_med_is(r1, RD2, RV, 0)]),
+            (remove(FILTER + "/prefix-list[type='ipv4'][name='P']"), []),
         ],
     )
 
