@@ -36,9 +36,9 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, edits_ok
 from lib.topogen import Topogen
-from tenant_lib import BGP, backend, established, wait_for
+from tenant_lib import BGP, TOP, backend, established, wait_for
 from tenant_neighbor_lib import has_route, in_rib
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -66,9 +66,9 @@ INSTANCE = {
             },
         }
     ],
-    # the import from the eBGP peer is valid with it (see above)
-    "all-instances": {"interface": [{"name": "r1-eth0", "mpls-forwarding": True}]},
 }
+# the import from the eBGP peer is valid with it (see above)
+ALL_INSTANCES = {"interface": [{"name": "r1-eth0", "mpls-forwarding": True}]}
 
 
 def rts(*numbers):
@@ -76,11 +76,18 @@ def rts(*numbers):
 
 
 def base_replace(r1, vpn=None):
-    "The base instance whole: INSTANCE, with the vpn-leaking vpn of IPv4 unicast."
+    """The base instance whole: INSTANCE, with the vpn-leaking vpn of IPv4
+    unicast, and ALL_INSTANCES in the same commit."""
     data = dict(INSTANCE)
     if vpn:
         data["address-family"] = {"ipv4-unicast": {"vpn-leaking": vpn}}
-    edit_ok(r1, "replace", BGP, {MODULE: data})
+    edits_ok(
+        r1,
+        [
+            ("replace", BGP, {MODULE: data}),
+            ("replace", TOP, {MODULE: {"all-instances": ALL_INSTANCES}}),
+        ],
+    )
 
 
 @pytest.fixture(scope="module")

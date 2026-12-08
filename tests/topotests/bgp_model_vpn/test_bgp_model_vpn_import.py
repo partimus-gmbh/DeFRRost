@@ -57,18 +57,13 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import (
-    config_loads_ok,
-    edit_ok,
-    edit_refused,
-    vtysh_lines,
-    vtysh_ok,
-)
+from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
 from tenant_lib import (
     BASE,
     BGP,
     SERVICES,
+    TOP,
     backend,
     blocks,
     established,
@@ -104,8 +99,7 @@ NOT_OF_FAMILY = (
 )
 IMPORT_SELF = "an instance does not import from itself"
 IMPORT_NO_BGP = (
-    "the l3vpn it names has no BGP: an instance imports from the base instance "
-    "or from an l3vpn with BGP"
+    "the l3vpn it names has no BGP: an instance imports from an l3vpn with BGP"
 )
 IMPORTER_LEAKS = (
     "the family imports from instances (import-from-instance), which excludes "
@@ -172,7 +166,7 @@ def source(number, **more):
 
 
 def importing(*keys, **more):
-    "The vpn-leaking of an importer of the instances keys (base or an l3vpn name)."
+    "The vpn-leaking of an importer of the instances keys (l3vpn names)."
     out = {"import-from-instance": [{"instance": key} for key in keys]}
     out.update(more)
     return out
@@ -206,8 +200,9 @@ def green():
 
 
 def services():
-    "The tenants as LEAK has them, GREEN last."
-    entries = []
+    """l3vpn default with the base instance (base_tree()) first, the tenants
+    as LEAK has them, GREEN last."""
+    entries = [{"name": "default", MODULE: base_tree()[MODULE]}]
     for name, (vrf, rid, ce, asn) in CE_TENANTS.items():
         if name not in LEAK:
             continue
@@ -258,21 +253,14 @@ def commit_base(r1, vpn):
 
 def commit_both(r1, vpn, **leaks):
     """The base instance's vpn-leaking (vpn) and the tenants' (leaks, as
-    commit()) in one commit: two edits of the MD-CLI, one commit (each
-    alone would leave a source without its RD or an importer with one)."""
+    commit()) in one commit (each alone would leave a source without its
+    RD or an importer with one): the services replaced whole, l3vpn
+    default in them."""
     BASE_LEAK.clear()
     BASE_LEAK.update(vpn)
     for name, one in leaks.items():
         LEAK[name] = dict(one)
-    lines = ["/!md-cli", "edit-config exclusive"]
-    for path, data in ((BGP, base_tree()), (SERVICES, services())):
-        lines.append(
-            "edit replace %s %s" % (path, json.dumps(data, separators=(",", ":")))
-        )
-    lines += ["commit", "quit-config"]
-    status, out = vtysh_lines(r1, lines)
-    vtysh_ok(r1, "the commit of the base instance and the tenants", status, out)
-    assert "error" not in out.lower(), out
+    edit_ok(r1, "replace", SERVICES, services())
 
 
 @pytest.fixture(scope="module")
@@ -514,7 +502,9 @@ def test_base_and_red_import_each_other(tgen):
     r3, nothing of it at r2; both removed. Each commit holds both, the
     two roots in one: a source needs its RD, a pure importer writes none."""
     r1, r2, r3, _ = routers(tgen)
-    commit_both(r1, importing("RED", **source(10)), RED=importing("base", **source(1)))
+    commit_both(
+        r1, importing("RED", **source(10)), RED=importing("default", **source(1))
+    )
     wait_for(has_route(r1, NET3), "the base lacks NET3")
     wait_for(in_rib(r1, NET3, "default"), "zebra's default VRF lacks NET3")
     wait_for(has_route(r1, NET_BASE, vrf="red"), "RED lacks the base network")
@@ -615,7 +605,7 @@ def refusal_cases():
                     "name": "v1",
                     "autonomous-system": 65010,
                     "address-family": {
-                        "ipv4-unicast": {"vpn-leaking": importing("base")}
+                        "ipv4-unicast": {"vpn-leaking": importing("default")}
                     },
                 }
             ]
@@ -646,7 +636,7 @@ def refusal_cases():
         (
             view,
             "view v1: /frr-bgp:bgp/view[name='v1']/address-family/ipv4-unicast/"
-            "vpn-leaking/import-from-instance[instance='base']: " + NOT_OF_FAMILY,
+            "vpn-leaking/import-from-instance[instance='default']: " + NOT_OF_FAMILY,
             "r7-view",
         ),
     ]
@@ -658,7 +648,7 @@ CASES = refusal_cases()
 def refused_commit(r1, data, message, unchanged=None):
     "One case of CASES: a tenant change replaces the services whole."
     if MODULE in data:
-        edit_refused(r1, "merge", BGP, data, message, BGP, unchanged)
+        edit_refused(r1, "merge", TOP, data, message, TOP, unchanged)
         return
     saved = {name: vpn for name, vpn in LEAK.items()}
     LEAK.update(data)
