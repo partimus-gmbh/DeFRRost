@@ -61,6 +61,12 @@ def test_route_map_check_unused():
                             "type": "permit",
                             "invoked": 0,
                             "cpuTimeMS": 0,
+                            "inactiveClauses": [
+                                {
+                                    "clause": "frr-bgp-route-map:weight",
+                                    "reason": "not applied by this daemon",
+                                }
+                            ],
                             "matchClauses": [],
                             "setClauses": [],
                             "action": "Exit routemap",
@@ -78,6 +84,12 @@ def test_route_map_check_unused():
                             "type": "permit",
                             "invoked": 0,
                             "cpuTimeMS": 0,
+                            "inactiveClauses": [
+                                {
+                                    "clause": "frr-bgp-route-map:weight",
+                                    "reason": "not applied by this daemon",
+                                }
+                            ],
                             "matchClauses": [],
                             "setClauses": [],
                             "action": "Exit routemap",
@@ -95,6 +107,12 @@ def test_route_map_check_unused():
                             "type": "permit",
                             "invoked": 0,
                             "cpuTimeMS": 0,
+                            "inactiveClauses": [
+                                {
+                                    "clause": "frr-bgp-route-map:weight",
+                                    "reason": "not applied by this daemon",
+                                }
+                            ],
                             "matchClauses": [],
                             "setClauses": [],
                             "action": "Exit routemap",
@@ -112,6 +130,12 @@ def test_route_map_check_unused():
                             "type": "permit",
                             "invoked": 0,
                             "cpuTimeMS": 0,
+                            "inactiveClauses": [
+                                {
+                                    "clause": "frr-bgp-route-map:weight",
+                                    "reason": "not applied by this daemon",
+                                }
+                            ],
                             "matchClauses": [],
                             "setClauses": [],
                             "action": "Exit routemap",
