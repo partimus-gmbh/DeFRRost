@@ -33,6 +33,7 @@ from lib.common_config import (
     check_address_types,
     create_interface_in_kernel,
     create_route_maps,
+    delete_route_maps,
     required_linux_kernel_version,
     reset_config_on_routers,
     shutdown_bringup_interface_in_kernel,
@@ -568,14 +569,7 @@ def test_bgp_vrf_import_no_route_map():
     print(output_before)
     
     step("Step 3: Remove the route-map definition")
-    raw_config_remove_rmap = {
-        "r2": {
-            "raw_config": [
-                "no route-map metric-map permit 10",
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config_remove_rmap)
+    result = delete_route_maps(tgen, {"r2": {"route_maps": ["metric-map"]}})
     assert result is True, "Failed to remove route-map definition"
     
     # Wait for route-map to be removed
@@ -739,12 +733,20 @@ def test_bgp_vrf_import_remove_vrf():
     
     step("Step 1: Ensure import vrf with route-map is configured")
     # Re-add route-map and configure import
+    route_map = {
+        "r2": {
+            "route_maps": {
+                "metric-map": [
+                    {"action": "permit", "seq_id": 10, "set": {"metric": 100}}
+                ]
+            }
+        }
+    }
+    result = create_route_maps(tgen, route_map)
+    assert result is True, "Failed to configure the route-map"
     raw_config = {
         "r2": {
             "raw_config": [
-                "route-map metric-map permit 10",
-                " set metric 100",
-                "exit",
                 "router bgp 65002 vrf vrf4",
                 "address-family ipv4 unicast",
                 "import vrf route-map metric-map",
