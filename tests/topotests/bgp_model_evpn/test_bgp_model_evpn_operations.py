@@ -33,6 +33,7 @@ sits behind r1-eth1 too: a static entry of r1's br100.
 The tests run in order and each starts from the state the one before left.
 """
 
+import json
 import os
 import sys
 
@@ -193,15 +194,33 @@ def expect(check, what, count=60, wait=1):
 #
 
 
+def show_json(router, command):
+    """The JSON object of a show: a show that fails or answers no JSON
+    object fails the test, it is never read as an empty answer."""
+    out = router.vtysh_cmd(command)
+    try:
+        data = json.loads(out)
+    except ValueError as error:
+        raise AssertionError(
+            "%s: %s: no JSON (%s):\n%s" % (router.name, command, error, out)
+        )
+    assert isinstance(data, dict), "%s: %s: no JSON object: %s" % (
+        router.name,
+        command,
+        out,
+    )
+    return data
+
+
 def r1_routes_at_r2(tgen, kind):
     """r1's routes of type kind (multicast, macip, ead) in r2's EVPN
     table: {rd: [(prefix, extended communities)]}, the paths with r1's
     VTEP address as next hop, the communities of those paths only. Not by
     the prefix: an EAD route's prefix carries no VTEP address (r2 shows
     0.0.0.0 there)."""
-    out = tgen.gears["r2"].vtysh_cmd(
-        "show bgp l2vpn evpn route type %s json" % kind, isjson=True
-    )
+    command = "show bgp l2vpn evpn route type %s json" % kind
+    out = show_json(tgen.gears["r2"], command)
+    assert "numPrefix" in out, "r2: %s: no route count: %s" % (command, out)
     found = {}
     for rd, entry in out.items():
         if not isinstance(entry, dict):
@@ -284,8 +303,9 @@ def r1_vtep_at_r2(tgen, vni, present):
 
 
 def bgp_vni(router, vni):
-    "router's bgpd on the VNI (show bgp l2vpn evpn vni N json), {} if it has none."
-    return router.vtysh_cmd("show bgp l2vpn evpn vni %d json" % vni, isjson=True)
+    """router's bgpd on the VNI (show bgp l2vpn evpn vni N json), {} if it
+    has none. A failed show fails the test."""
+    return show_json(router, "show bgp l2vpn evpn vni %d json" % vni)
 
 
 def vni_has(r1, vni, **fields):
