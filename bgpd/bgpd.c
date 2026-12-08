@@ -163,12 +163,14 @@ static bool bgp_others_need_main_socket(const struct bgp *bgp)
 
 /*
  * Whether bgpd applies its first configuration: in model mode until mgmtd's
- * first configuration is applied, in the classic one while bgpd reads its
- * configuration.
+ * first configuration is applied (the file timer of a later load is no
+ * start), in the classic one while bgpd reads its configuration.
  */
 static bool bgp_starting(void)
 {
-	return mgmt_be_client_config_awaited(NULL) || bgp_config_inprocess();
+	if (bgp_model_mode())
+		return mgmt_be_client_config_awaited(NULL);
+	return bgp_config_inprocess();
 }
 
 /*
