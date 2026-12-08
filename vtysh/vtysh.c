@@ -3551,6 +3551,63 @@ DEFUN (vtysh_show_history,
 	return CMD_SUCCESS;
 }
 
+/*
+ * The process name of a client in a show that collates daemons: its
+ * socket's name without ".vty" for an instance (ospfd-1), else the daemon's.
+ */
+static void vtysh_client_procname(const struct vtysh_client *client, char *buf, size_t len)
+{
+	const char *base = strrchr(client->path, '/');
+	char *ext;
+
+	if (!client->path[0]) {
+		strlcpy(buf, client->name, len);
+		return;
+	}
+	strlcpy(buf, base ? base + 1 : client->path, len);
+	ext = strstr(buf, ".vty");
+	if (ext)
+		*ext = '\0';
+}
+
+/*
+ * Send command_line to every connected process of the daemons that have a
+ * flag of flags (all when 0) or are named daemon, each instance of a daemon
+ * one process. With json, collate their answers into one object keyed by
+ * process name.
+ */
+static void show_collate_send(int flags, const char *daemon, const char *command_line, bool json)
+{
+	struct vtysh_client *client;
+	char procname[MAXPATHLEN];
+	bool first = true;
+	unsigned int i;
+
+	if (json)
+		vty_out(gvty, "{");
+
+	for (i = 0; i < array_size(vtysh_client); i++) {
+		if (flags && !CHECK_FLAG(vtysh_client[i].flag, flags))
+			continue;
+		if (daemon && !strmatch(daemon, vtysh_client[i].name))
+			continue;
+
+		for (client = &vtysh_client[i]; client; client = client->next) {
+			if (client->fd < 0)
+				continue;
+			if (json) {
+				vtysh_client_procname(client, procname, sizeof(procname));
+				vty_out(gvty, "%s\"%s\":", first ? "" : ",", procname);
+			}
+			first = false;
+			vtysh_client_run(client, command_line, NULL, NULL, NULL);
+		}
+	}
+
+	if (json)
+		vty_out(gvty, "}\n");
+}
+
 /* A helper function that is needed because we need to send
  * the "show memory json" command to multiple daemons and
  * collate the results, especially in JSON format.
@@ -3559,36 +3616,7 @@ DEFUN (vtysh_show_history,
  */
 static void show_collate_json_send(const char *daemon, const char *command_line)
 {
-	unsigned int i;
-	bool first = true;
-
-	vty_out(gvty, "{");
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		const struct vtysh_client *client = &vtysh_client[i];
-		bool is_connected = true;
-
-		if (daemon && !strmatch(daemon, vtysh_client[i].name))
-			continue;
-
-		for (; client; client = client->next)
-			if (client->fd < 0)
-				is_connected = false;
-
-		if (!is_connected)
-			continue;
-
-		if (!first)
-			vty_out(gvty, ",");
-		else
-			first = false;
-
-		vty_out(gvty, "\"%s\":", vtysh_client[i].name);
-
-		vtysh_client_execute_name(vtysh_client[i].name, command_line);
-	}
-
-	vty_out(gvty, "}\n");
+	show_collate_send(0, daemon, command_line, true);
 }
 
 /* Memory */
@@ -3862,8 +3890,6 @@ DEFUN (vtysh_show_running_config,
 
 static void show_route_map_send(const char *route_map, bool unused, bool json)
 {
-	unsigned int i;
-	bool first = true;
 	char command_line[128];
 
 	if (unused)
@@ -3876,36 +3902,7 @@ static void show_route_map_send(const char *route_map, bool unused, bool json)
 	if (json)
 		strlcat(command_line, " json", sizeof(command_line));
 
-	if (json)
-		vty_out(gvty, "{");
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		const struct vtysh_client *client = &vtysh_client[i];
-		bool is_connected = true;
-
-		if (!CHECK_FLAG(client->flag, VTYSH_RMAP_SHOW))
-			continue;
-
-		for (; client; client = client->next)
-			if (client->fd < 0)
-				is_connected = false;
-
-		if (!is_connected)
-			continue;
-
-		if (json && !first)
-			vty_out(gvty, ",");
-		else
-			first = false;
-
-		if (json)
-			vty_out(gvty, "\"%s\":", vtysh_client[i].name);
-
-		vtysh_client_execute_name(vtysh_client[i].name, command_line);
-	}
-
-	if (json)
-		vty_out(gvty, "}\n");
+	show_collate_send(VTYSH_RMAP_SHOW, NULL, command_line, json);
 }
 
 DEFPY (show_route_map,
@@ -3937,8 +3934,6 @@ static void show_prefix_list_send(afi_t afi, const char *prefix_list,
 				  const char *seq, enum display_type dtype,
 				  bool json)
 {
-	unsigned int i;
-	bool first = true;
 	char command_line[128];
 
 	if (afi == AFI_IP)
@@ -3960,36 +3955,7 @@ static void show_prefix_list_send(afi_t afi, const char *prefix_list,
 	if (json)
 		strlcat(command_line, " json", sizeof(command_line));
 
-	if (json)
-		vty_out(gvty, "{");
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		const struct vtysh_client *client = &vtysh_client[i];
-		bool is_connected = true;
-
-		if (!CHECK_FLAG(client->flag, VTYSH_PREFIX_LIST_SHOW))
-			continue;
-
-		for (; client; client = client->next)
-			if (client->fd < 0)
-				is_connected = false;
-
-		if (!is_connected)
-			continue;
-
-		if (json && !first)
-			vty_out(gvty, ",");
-		else
-			first = false;
-
-		if (json)
-			vty_out(gvty, "\"%s\":", vtysh_client[i].name);
-
-		vtysh_client_execute_name(vtysh_client[i].name, command_line);
-	}
-
-	if (json)
-		vty_out(gvty, "}\n");
+	show_collate_send(VTYSH_PREFIX_LIST_SHOW, NULL, command_line, json);
 }
 
 DEFPY (show_ip_prefix_list,
@@ -4090,8 +4056,6 @@ DEFPY (show_ipv6_prefix_list_detail,
 
 static void show_access_list_send(afi_t afi, const char *access_list, bool json)
 {
-	unsigned int i;
-	bool first = true;
 	char command_line[128];
 
 	if (afi == AFI_IP)
@@ -4102,38 +4066,10 @@ static void show_access_list_send(afi_t afi, const char *access_list, bool json)
 			 "do show ipv6 access-list ");
 	if (access_list)
 		strlcat(command_line, access_list, sizeof(command_line));
-	if (json) {
-		strlcat(command_line, " json", sizeof(command_line));
-		vty_out(gvty, "{");
-	}
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		const struct vtysh_client *client = &vtysh_client[i];
-		bool is_connected = true;
-
-		if (!CHECK_FLAG(client->flag, VTYSH_ACCESS_LIST_SHOW))
-			continue;
-
-		for (; client; client = client->next)
-			if (client->fd < 0)
-				is_connected = false;
-
-		if (!is_connected)
-			continue;
-
-		if (json && !first)
-			vty_out(gvty, ",");
-		else
-			first = false;
-
-		if (json)
-			vty_out(gvty, "\"%s\":", vtysh_client[i].name);
-
-		vtysh_client_execute_name(vtysh_client[i].name, command_line);
-	}
-
 	if (json)
-		vty_out(gvty, "}\n");
+		strlcat(command_line, " json", sizeof(command_line));
+
+	show_collate_send(VTYSH_ACCESS_LIST_SHOW, NULL, command_line, json);
 }
 
 DEFPY (show_ip_access_list,
