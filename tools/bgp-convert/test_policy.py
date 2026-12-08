@@ -547,8 +547,8 @@ def test_the_lists_of_bgp_are_frr_bgp_policy():
 
 
 def test_a_clause_the_converter_does_not_map_is_refused():
-    res = policy.read("route-map M permit 10\n set tag 5\n", "f")
-    assert res.refusals == [(2, "set tag 5", policy.UNMAPPED)]
+    res = policy.read("route-map M permit 10\n set frobnicate 5\n", "f")
+    assert res.refusals == [(2, "set frobnicate 5", policy.UNMAPPED)]
 
 
 def entry_of(text):
@@ -649,6 +649,189 @@ def test_the_other_forms_of_set_clauses():
         setting(BGP + "large-comm-list-delete", {BGP + "comm-list-name": "LC"}),
         setting(BGP + "ipv6-nexthop-global", {BGP + "ipv6-address": "2001:db8::1"}),
         setting("frr-route-map:ipv6-next-hop", {"ipv6-address": "fe80::1"}),
+    ]
+
+
+def sets_of(lines):
+    entry = entry_of("route-map M permit 10\n" + lines)
+    return entry.get("set-action", []) + entry.get("match-condition", [])
+
+
+def test_the_forms_the_schema_holds_are_mapped():
+    RM = "frr-route-map:"
+    for line, node in (
+        (
+            "set extcommunity bandwidth 100",
+            setting(
+                BGP + "set-extcommunity-lb",
+                {
+                    BGP
+                    + "extcommunity-lb": {
+                        "lb-type": "explicit-bandwidth",
+                        "bandwidth": 100,
+                    }
+                },
+            ),
+        ),
+        (
+            "set extcommunity bandwidth 20 non-transitive",
+            setting(
+                BGP + "set-extcommunity-lb",
+                {
+                    BGP
+                    + "extcommunity-lb": {
+                        "lb-type": "explicit-bandwidth",
+                        "bandwidth": 20,
+                        "two-octet-as-specific": True,
+                    }
+                },
+            ),
+        ),
+        (
+            "set extcommunity bandwidth cumulative",
+            setting(
+                BGP + "set-extcommunity-lb",
+                {BGP + "extcommunity-lb": {"lb-type": "cumulative-bandwidth"}},
+            ),
+        ),
+        (
+            "set extcommunity bandwidth num-multipaths",
+            setting(
+                BGP + "set-extcommunity-lb",
+                {BGP + "extcommunity-lb": {"lb-type": "computed-bandwidth"}},
+            ),
+        ),
+        (
+            "set extcommunity none",
+            setting(BGP + "set-extcommunity-none", {BGP + "extcommunity-none": True}),
+        ),
+        (
+            "set ip next-hop 10.0.0.2",
+            setting(RM + "ipv4-next-hop", {"ipv4-address": "10.0.0.2"}),
+        ),
+        (
+            "set ip next-hop peer-address",
+            setting(BGP + "set-ipv4-nexthop", {BGP + "ipv4-nexthop": "peer-address"}),
+        ),
+        (
+            "set ip next-hop unchanged",
+            setting(BGP + "set-ipv4-nexthop", {BGP + "ipv4-nexthop": "unchanged"}),
+        ),
+        (
+            "set comm-list C delete",
+            setting(BGP + "comm-list-delete", {BGP + "comm-list-name-delete": "C"}),
+        ),
+        (
+            "set comm-list C add",
+            setting(BGP + "comm-list-add", {BGP + "comm-list-name-add": "C"}),
+        ),
+        (
+            "set extended-comm-list E delete",
+            setting(BGP + "extended-comm-list-delete", {BGP + "comm-list-name": "E"}),
+        ),
+        (
+            "set community 65001:1 no-export additive",
+            setting(
+                BGP + "set-community",
+                {BGP + "community-string": "65001:1 no-export additive"},
+            ),
+        ),
+        ("set tag 10", setting(RM + "set-tag", {"tag": 10})),
+        ("set metric +5", setting(RM + "set-metric", {"add-metric": 5})),
+        ("set metric -5", setting(RM + "set-metric", {"subtract-metric": 5})),
+        ("set metric igp", setting(RM + "set-metric", {"use-igp": True})),
+        ("set metric aigp", setting(RM + "set-metric", {"use-aigp": True})),
+        (
+            "set local-preference +10",
+            setting(BGP + "set-local-preference", {BGP + "local-pref": "+10"}),
+        ),
+        (
+            "set aigp-metric igp-metric",
+            setting(BGP + "aigp-metric", {BGP + "aigp-metric": "igp-metric"}),
+        ),
+        (
+            "set as-path replace any",
+            setting(BGP + "as-path-replace", {BGP + "replace-as-path": "any"}),
+        ),
+        (
+            "set extcommunity color 01:100",
+            setting(
+                BGP + "set-extcommunity-color", {BGP + "extcommunity-color": "01:100"}
+            ),
+        ),
+        ("set sr-te color 1", setting(RM + "set-sr-te-color", {"policy": 1})),
+        (
+            "set src 10.9.1.1",
+            setting(
+                "frr-zebra-route-map:src-address",
+                {"frr-zebra-route-map:ipv4-src-address": "10.9.1.1"},
+            ),
+        ),
+        (
+            "match evpn vni 101",
+            match(BGP + "evpn-vni", {BGP + "evpn-vni": 101}),
+        ),
+        (
+            "match as-path AP",
+            match(BGP + "as-path-list", {BGP + "list-name": "AP"}),
+        ),
+        (
+            "match ip multicast-group prefix-list G",
+            match(
+                "frr-pim-route-map:ipv4-multicast-group-prefix-list",
+                {"frr-pim-route-map:list-name": "G"},
+            ),
+        ),
+    ):
+        assert sets_of(" %s\n" % line) == [node], line
+
+
+def test_cisco_forms_of_access_lists():
+    doc = objects(
+        "access-list A permit 10.0.14.0 0.0.0.255\n"
+        "access-list A permit host 10.0.0.1\n"
+        "access-list A seq 20 deny ip host 10.0.20.2 232.1.1.0 0.0.0.255\n"
+        "access-list A seq 30 permit ip any any\n"
+    )
+    (acl,) = doc["frr-filter:lib"]["access-list"]
+    assert acl["entry"] == [
+        {
+            "sequence": 5,
+            "action": "permit",
+            "network": {"address": "10.0.14.0", "mask": "0.0.0.255"},
+        },
+        {"sequence": 10, "action": "permit", "host": "10.0.0.1"},
+        {
+            "sequence": 20,
+            "action": "deny",
+            "host": "10.0.20.2",
+            "destination-network": {"address": "232.1.1.0", "mask": "0.0.0.255"},
+        },
+        {
+            "sequence": 30,
+            "action": "permit",
+            "source-any": [None],
+            "destination-any": [None],
+        },
+    ]
+
+
+def test_sets_whose_result_depends_on_their_order_are_refused():
+    res = policy.read(
+        "route-map M permit 10\n"
+        " set community 1:1 additive\n"
+        " set comm-list C delete\n"
+        "route-map N permit 10\n"
+        " set comm-list C delete\n"
+        " set community 1:1 additive\n",
+        "r1/frr.conf",
+    )
+    assert res.refusals == [
+        (
+            3,
+            "set comm-list C delete",
+            policy.ORDER % ("r1/frr.conf", "M", 10, "set community 1:1 additive"),
+        )
     ]
 
 
