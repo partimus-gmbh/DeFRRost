@@ -743,6 +743,122 @@ route-map CE_OUT permit 1
     assert success, "{}, vpnv4 update {} still present".format(router.name, prefix)
 
 
+def test_import_route_map_match_community_from_vpn():
+    """
+    Check that a VPN prefix from r2 with a community matched by the import
+    route-map of r1's vrf1 is imported
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r2 = tgen.gears["r2"]
+    logger.info("r2, export 198.51.100.2/32 with community 65501:200")
+    r2.vtysh_cmd(
+        """
+configure terminal
+bgp route-map delay-timer 1
+route-map SET_IMP_COMM permit 1
+ set community 65501:200
+!
+router bgp 65501 vrf vrf1
+ no bgp network import-check
+ address-family ipv4 unicast
+  network 198.51.100.2/32 route-map SET_IMP_COMM
+"""
+    )
+
+    router = tgen.gears["r1"]
+    logger.info("r1, import 198.51.100.2/32 only if it has community 65501:200")
+    router.vtysh_cmd(
+        """
+configure terminal
+bgp community-list standard IMP_COMM permit 65501:200
+ip prefix-list IMP_PREFIX permit 198.51.100.2/32
+!
+route-map RMAP_IMP permit 10
+ match ip address prefix-list IMP_PREFIX
+ match community IMP_COMM
+route-map RMAP_IMP deny 20
+ match ip address prefix-list IMP_PREFIX
+route-map RMAP_IMP permit 30
+!
+router bgp 65500 vrf vrf1
+ address-family ipv4 unicast
+  route-map vpn import RMAP_IMP
+"""
+    )
+
+    prefix = "198.51.100.2/32"
+    logger.info("r1, check that {} is imported into vrf1".format(prefix))
+    expected = {"paths": [{"community": {"string": "65501:200"}}]}
+    test_func = partial(
+        topotest.router_json_cmp,
+        router,
+        "show bgp vrf vrf1 ipv4 unicast {} json".format(prefix),
+        expected,
+    )
+    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+    assert result is None, "{}, {} not imported into vrf1".format(router.name, prefix)
+
+
+def _vrf1_lacks(router, prefix):
+    output = json.loads(router.vtysh_cmd("show bgp vrf vrf1 ipv4 unicast json"))
+    if output.get("vrfName") != "vrf1" or "routes" not in output:
+        return "no table of vrf1: {}".format(output)
+    if prefix in output["routes"]:
+        return "{} in vrf1: {}".format(prefix, output["routes"][prefix])
+    return None
+
+
+def test_import_route_map_community_removed_from_vpn():
+    """
+    Check that when r2 stops setting the community on an unchanged route
+    target, the import route-map denies the updated VPN prefix and the
+    previously imported prefix is removed from vrf1
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r2 = tgen.gears["r2"]
+    logger.info("r2, stop setting community 65501:200")
+    r2.vtysh_cmd(
+        """
+configure terminal
+route-map SET_IMP_COMM permit 1
+ no set community
+"""
+    )
+
+    router = tgen.gears["r1"]
+    prefix = "198.51.100.2/32"
+    logger.info("r1, check that VPN {} is received without community".format(prefix))
+    expected = {
+        "444:2": {
+            "prefix": prefix,
+            "paths": [
+                {"community": None, "extendedCommunity": {"string": "RT:52:100"}}
+            ],
+        }
+    }
+    test_func = partial(
+        topotest.router_json_cmp,
+        router,
+        "show bgp ipv4 vpn {} json".format(prefix),
+        expected,
+    )
+    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+    assert result is None, "{}, VPN {} still has a community".format(
+        router.name, prefix
+    )
+
+    logger.info("r1, check that imported prefix {} is removed".format(prefix))
+    test_func = partial(_vrf1_lacks, router, prefix)
+    _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
+    assert result is None, "{}, {}".format(router.name, result)
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()
