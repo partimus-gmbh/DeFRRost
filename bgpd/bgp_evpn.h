@@ -8,6 +8,8 @@
 
 #include "vxlan.h"
 #include "bgpd.h"
+#include "bgp_attr.h"
+#include "bgp_attr_evpn.h"
 
 #define EVPN_ROUTE_STRLEN 200 /* Must be >> MAC + IPv6 strings. */
 #define EVPN_AUTORT_VXLAN 0x10000000
@@ -136,6 +138,18 @@ static inline int is_route_parent_evpn(struct bgp_path_info *ri)
 	    table->safi == SAFI_EVPN)
 		return 1;
 	return 0;
+}
+
+/*
+ * Whether the next hop of the path is the gateway IP of an EVPN type-5
+ * route (its overlay index), which a MAC/IP route must resolve. An imported
+ * type-5 route without one has the VTEP as an ordinary next hop.
+ */
+static inline bool is_route_nexthop_evpn_gateway_ip(struct bgp_path_info *pi)
+{
+	const struct bgp_route_evpn *bre = bgp_attr_get_evpn_overlay(pi->attr);
+
+	return bre && bre->type == OVERLAY_INDEX_GATEWAY_IP && is_route_parent_evpn(pi);
 }
 
 #define IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)                                                      \
