@@ -224,6 +224,12 @@ PARSER_REJECTION = re.compile(
     r"|^% There is no matched command"
 )
 
+# vtysh's own lines when it reaches no mgmtd (vtysh/vtysh_mdcli.c,
+# vtysh/vtysh.c): mgmtd refused nothing
+VTYSH_DIAGNOSTIC = re.compile(
+    r"^% The MD-CLI is not available: mgmtd does not answer" r"|^% mgmtd is not running"
+)
+
 
 def refused(node, what, status, out, message):
     """The vtysh run of an edit session that was to be refused was: vtysh
@@ -232,7 +238,8 @@ def refused(node, what, status, out, message):
     when the candidate took it or the commit refused, with message, which
     must not be empty, in its text (up to the next rejected line). A
     session that got no lock, or any other rejection first, is no refusal
-    of the change, and neither is a line a parser rejected (PARSER_REJECTION):
+    of the change, and neither is a line a parser rejected (PARSER_REJECTION)
+    or one of vtysh's own when it reaches no mgmtd (VTYSH_DIAGNOSTIC):
     mgmtd never saw it."""
     assert message, "%s: the text of the refusal is needed" % what
     bad = rejections(out)
@@ -250,6 +257,9 @@ def refused(node, what, status, out, message):
         bad[0],
         out,
     )
+    assert not any(
+        VTYSH_DIAGNOSTIC.match(line.lstrip()) for line in bad
+    ), "%s: %s: vtysh reached no mgmtd: %s\n%s" % (node.name, what, bad, out)
     start = out.index(bad[0])
     end = out.find(bad[1], start + len(bad[0])) if len(bad) > 1 else -1
     text = out[start:end] if end >= 0 else out[start:]

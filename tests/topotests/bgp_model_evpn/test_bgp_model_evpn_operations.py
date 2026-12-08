@@ -294,6 +294,10 @@ def r1_vtep_at_r2(tgen, vni, present):
 
     def check():
         out = show_json(tgen.gears["r2"], "show evpn vni %d json" % vni)
+        # zebra writes the count for every VNI it has, the list only when
+        # it is not empty: an answer without the count shows no absence
+        if out.get("vni") != vni or not isinstance(out.get("numRemoteVteps"), int):
+            return "r2 does not show VNI %d: %s" % (vni, out)
         vteps = [v.get("ip") for v in out.get("remoteVteps", [])]
         if (LO["r1"] in vteps) == present:
             return None

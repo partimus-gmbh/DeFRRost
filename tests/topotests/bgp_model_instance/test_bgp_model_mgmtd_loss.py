@@ -144,11 +144,13 @@ def wait_local_as(router, want):
 
 def state_lines(router):
     """The lines of bgpd's state text. A failed show fails the test: vtysh
-    exits 0 for a warning, its '% ...' line is no state."""
+    exits 0 for a warning, its '% ...' line is no state. bgpd writes '!'
+    also for an empty state, so a blank answer is no state either."""
     command = "show bgp state-text"
     lines = [line.strip() for line in daemon_show(router, "bgpd", command).splitlines()]
     bad = [line for line in lines if line.startswith("%")]
     assert not bad, "%s: %s: %s" % (router.name, command, bad)
+    assert "!" in lines, "%s: %s: no state text: %s" % (router.name, command, lines)
     return lines
 
 
@@ -172,11 +174,13 @@ def wait_listen_tos(router, want):
 
 @retry(retry_timeout=30)
 def wait_static(router, prefix, present):
-    "zebra's RIB has a static route to prefix, or has none."
+    """zebra's RIB has a static route to prefix, or has none. A failed show
+    is not yet, it shows no absence."""
+    command = "show ip route %s json" % prefix
     try:
-        routes = json.loads(router.vtysh_cmd("show ip route %s json" % prefix))
-    except ValueError:
-        routes = {}
+        routes = json_object(router, command, daemon_show(router, "zebra", command))
+    except AssertionError as error:
+        return "no answer: %s" % error
     found = any(route.get("protocol") == "static" for route in routes.get(prefix, []))
     if found == present:
         return None
@@ -226,7 +230,11 @@ def bgpd_trees(router):
     (lib/northbound_cli.c, show configuration running). An empty
     configuration prints an empty object: blank output fails."""
     command = "show configuration running json bgpd"
-    return bgp_trees(json_object(router, command, daemon_show(router, "bgpd", command)))
+    data = json_object(router, command, daemon_show(router, "bgpd", command))
+    # every top node of a configuration is named by its module
+    odd = [key for key in data if ":" not in key]
+    assert not odd, "%s: %s: no configuration: %s" % (router.name, command, data)
+    return bgp_trees(data)
 
 
 def mgmtd_trees(router):
