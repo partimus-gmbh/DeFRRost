@@ -36,6 +36,8 @@ struct plan_cap {
 	bool unset;
 	/* MP: the family was advertised before the first record */
 	bool adv_before;
+	/* Paths-Limit: the families whose limit changed */
+	bool changed[AFI_MAX][SAFI_MAX];
 };
 
 /*
@@ -298,7 +300,25 @@ bool bgp_session_record_capability(struct peer *peer, afi_t afi, safi_t safi, in
 	cap->action = action;
 	if (action == CAPABILITY_ACTION_UNSET)
 		cap->unset = true;
+	cap->changed[afi][safi] = true;
 	return true;
+}
+
+/*
+ * Paths-Limit: the message holds the limits of all families, the receiver
+ * takes them for the families it negotiated. It goes where a family whose
+ * limit changed is negotiated with the families the release ends with,
+ * also one the commit activated after its limit.
+ */
+static bool cap_paths_limit_wanted(const struct peer *peer, const struct plan_cap *cap)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		if (cap->changed[afi][safi] && peer->afc_nego[afi][safi])
+			return true;
+	return false;
 }
 
 /* The Cease "administrative shutdown" with text, cut as bgp_shutdown_enable() cuts it. */
@@ -429,6 +449,8 @@ static void cap_send(struct peer *peer, const struct plan_cap *cap)
 					    adv ? CAPABILITY_ACTION_SET : CAPABILITY_ACTION_UNSET);
 		return;
 	}
+	if (cap->code == CAPABILITY_CODE_PATHS_LIMIT && !cap_paths_limit_wanted(peer, cap))
+		return;
 	if (cap->unset && cap->action == CAPABILITY_ACTION_SET)
 		bgp_capability_send(peer->connection, cap->afi, cap->safi, cap->code,
 				    CAPABILITY_ACTION_UNSET);
