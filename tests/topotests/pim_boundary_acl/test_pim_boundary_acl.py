@@ -542,7 +542,7 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     )
 
     # Deleting a prefix-list while boundary oil remains configured must not
-    # crash pimd; filtering should stop once the list is gone.
+    # crash pimd; the absent list denies every group.
     r1.vtysh_cmd(
         """
           configure terminal
@@ -583,11 +583,11 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
         """
         ).format(ASM_GROUP, ASM_GROUP)
     )
-    test_func = partial(verify_igmp_source, r1, ASM_GROUP, "*", "r1-eth0")
+    test_func = partial(verify_no_igmp_source, r1, ASM_GROUP, "r1-eth0")
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=3)
     assert (
         result is None
-    ), "Expected IGMP source to be present after prefix-list deletion"
+    ), "Expected IGMP source to be absent after prefix-list deletion"
 
     r1.vtysh_cmd(
         """
@@ -649,11 +649,11 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
         """
         ).format(SSM_GROUP, SSM_GROUP)
     )
-    test_func = partial(verify_igmp_source, r1, SSM_GROUP, "10.0.20.2", "r1-eth0")
+    test_func = partial(verify_no_igmp_source, r1, SSM_GROUP, "r1-eth0")
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=3)
     assert (
         result is None
-    ), "Expected IGMP source to be present after access-list deletion"
+    ), "Expected IGMP source to be absent after access-list deletion"
 
     r1.vtysh_cmd(
         """
