@@ -355,7 +355,8 @@ def test_disagreement_warnings_keep_their_hold():
     with; a change's time is the wall clock just before it was made, which
     is no later than zebra saw it. Each warning must come at least 60 s
     after its own change (the lower bounds hold however the runner
-    stalls). bd100's warning is due 30 s after the second change, 60 s
+    stalls), and bd200's less than 90 s after its change by its timestamp,
+    not by when the test read it. bd100's warning is due 30 s after the second change, 60 s
     after it when postponed, the bound of 45 s tells the two apart. A
     runner that stalls between the two changes leaves less of bd100's hold
     after the second one: past 20 s too little to tell, and only that
@@ -450,6 +451,14 @@ def test_disagreement_warnings_keep_their_hold():
         assert (
             bd200 - second >= 59
         ), "bd200 logged %.1f s after its change, its hold is 60 s%s" % (
+            bd200 - second,
+            stalls(),
+        )
+        # the upper bound from the warning's own timestamp: a poll that
+        # resumed late would have read a late warning as one in time
+        assert (
+            bd200 - second < 90
+        ), "bd200 logged %.1f s after its change, due 60 s after it%s" % (
             bd200 - second,
             stalls(),
         )
