@@ -124,10 +124,18 @@ void zebra_evpn_print_hash_detail(struct hash_bucket *bucket, void *data);
  */
 bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi);
 /*
+ * Whether zevpn is a member of the L3VNI of the VRF it is bound into: while
+ * it is bound to an SVI there, and in model mode only where that VRF is
+ * its l3vpn's (zebra_evpn_in_owner_vrf()), as bgpd links it.
+ */
+bool zebra_evpn_l3vni_member(const struct zebra_evpn *zevpn);
+/* zevpn in the L3VNI of its VRF, or out of it, as zebra_evpn_l3vni_member() says. */
+void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn);
+/*
  * Bring the subnets BGP has of the VNI in line with advertise-subnet and
  * the addresses of its SVI: send the new ones, withdraw those that went,
  * all of them from the VRF they were sent in once the VNI's VRF changed.
- * None is sent for a VRF zebra_evpn_subnets_vrf_ok() refuses.
+ * None is sent for a VRF zebra_evpn_in_owner_vrf() refuses.
  */
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn);
 /* Send BGP every subnet prefix it has of the VNI again (a replay). */

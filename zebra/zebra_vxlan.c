@@ -2889,8 +2889,8 @@ static void zevpn_add_to_l3vni_list(struct hash_bucket *bucket, void *ctxt)
 	struct zebra_evpn *zevpn = (struct zebra_evpn *)bucket->data;
 	struct zebra_l3vni *zl3vni = (struct zebra_l3vni *)ctxt;
 
-	/* a member while bound to an SVI of the VRF, see zebra_evpn_svi_bind() */
-	if (zevpn->svi_if && zevpn->vrf_id == zl3vni_vrf_id(zl3vni))
+	/* a member as zebra_evpn_l3vni_member() says */
+	if (zevpn->vrf_id == zl3vni_vrf_id(zl3vni) && zebra_evpn_l3vni_member(zevpn))
 		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
 }
 
@@ -6842,6 +6842,8 @@ static void zevpn_model_settings_one(struct hash_bucket *bucket, void *arg)
 	bool global_changed = *(bool *)((void **)arg)[2];
 
 	zebra_evpn_model_vni_settings(zevpn);
+	/* the l3vpn's VRF may have changed: the membership follows */
+	zebra_evpn_l3vni_membership_sync(zevpn);
 	/* the setting or the l3vpn's VRF may have changed, a sync sends only changes */
 	zebra_evpn_subnets_sync(zevpn);
 	if (global_changed || head_end != zebra_evpn_flooding_head_end(zevpn))
@@ -6860,7 +6862,7 @@ void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
 	zevpn->advertise_subnet = bd && bd->subnet;
 }
 
-bool zebra_evpn_subnets_vrf_ok(const struct zebra_evpn *zevpn)
+bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
 {
 	const struct zebra_evpn_bd_decl *bd;
 	struct vrf *vrf;
