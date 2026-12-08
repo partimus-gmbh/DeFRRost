@@ -174,31 +174,48 @@ def _extra_dirs():
     return None
 
 
-def _route_maps(node, names):
+def _policy_refs(node, refs, af="ipv4"):
+    """The route-maps and prefix-lists a document binds: {(kind, af or
+    None, name)}."""
     if isinstance(node, dict):
         for key, value in node.items():
-            if key == "import-route-map":
-                names.add(value)
-            _route_maps(value, names)
+            if key.startswith("ipv6-"):
+                af = "ipv6"
+            elif key.startswith("ipv4-"):
+                af = "ipv4"
+            if isinstance(value, str) and key.endswith("route-map"):
+                refs.add(("route-map", None, value))
+            elif isinstance(value, str) and key.endswith("prefix-list"):
+                refs.add(("prefix-list", af, value))
+            _policy_refs(value, refs, af)
     elif isinstance(node, list):
         for value in node:
-            _route_maps(value, names)
-    return names
+            _policy_refs(value, refs, af)
+    return refs
 
 
 def yang_error(doc):
     """yanglint's complaint about a document, None when it validates. The
-    route-maps it names are defined empty beside it."""
+    route-maps and prefix-lists it binds are defined empty beside it."""
     doc = dict(doc)
-    names = sorted(_route_maps(doc, set()))
-    if names:
-        doc["frr-route-map:lib"] = {"route-map": [{"name": n} for n in names]}
+    refs = sorted(_policy_refs(doc, set()))
+    maps = [{"name": n} for k, _, n in refs if k == "route-map"]
+    plists = [{"type": af, "name": n} for k, af, n in refs if k == "prefix-list"]
+    if maps:
+        doc["frr-route-map:lib"] = {"route-map": maps}
+    if plists:
+        doc["frr-filter:lib"] = {"prefix-list": plists}
     paths = []
     for d in [YANG, os.path.join(YANG, "ietf")] + _extra_dirs():
         paths += ["-p", d]
     mods = [
         os.path.join(YANG, m)
-        for m in ("frr-bgp.yang", "frr-services.yang", "frr-route-map.yang")
+        for m in (
+            "frr-bgp.yang",
+            "frr-services.yang",
+            "frr-route-map.yang",
+            "frr-filter.yang",
+        )
     ]
     with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
         json.dump(doc, tmp)
@@ -617,16 +634,12 @@ EXPECTED_UNBUILT = {
     "gr-eor": ("disable-eor", bgp_model_config.EOR_REASON),
     "group-member": ("peer-group", bgp_model_config.GROUP_MEMBER_REASON),
     "aggregate-summary": ("summary", bgp_model_config.SUMMARY_REASON),
-    "redistribute-map": ("attribute", bgp_model_config.REDIST_MAP_REASON),
-    "default-originate-map": ("route_map", bgp_model_config.BINDING_REASON),
     "local-as-replace-alone": ("replace_as", bgp_model_config.REPLACE_AS_REASON),
     "connected-check": (
         "disable_connected_check",
         bgp_model_config.CONNECTED_REASON,
     ),
-    "allowas-in-map": ("allowas-in", bgp_model_config.BINDING_REASON),
-    "route-map-out": ("route_maps", bgp_model_config.BINDING_REASON),
-    "prefix-list": ("prefix_lists", bgp_model_config.BINDING_REASON),
+    "allowas-in-map": ("allowas-in", bgp_model_config.ALLOWAS_MAP_REASON),
     "evpn": ("l2vpn", bgp_model_config.EVPN_REASON),
 }
 
