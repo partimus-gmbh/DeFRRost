@@ -4129,6 +4129,11 @@ static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
 		frrtrace(6, frr_bgp, evpn_local_macip_add_zrecv, vni, &mac, &ip,
 			 flags, seqnum, &esi);
 
+		/* bgpd's override of the MAC's sequence number outlives zebra's adds */
+		if (IS_IPADDR_NONE(&ip) && bgp_local_mac_override_seq(vni, &mac, &seqnum) &&
+		    BGP_DEBUG(zebra, ZEBRA))
+			zlog_debug("VNI %u MAC %pEA keeps its override, seq %u", vni, &mac, seqnum);
+
 		return bgp_evpn_local_macip_add(bgp, vni, &mac, &ip, flags, arp_nd, seqnum, &esi);
 	}
 

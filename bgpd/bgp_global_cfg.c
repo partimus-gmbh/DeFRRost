@@ -48,6 +48,55 @@
 
 /* The local MAC of a VNI of the default instance. */
 
+DEFINE_MTYPE_STATIC(BGPD, BGP_LOCAL_MAC, "BGP sequence number override of a local MAC");
+
+PREDECL_RBTREE_UNIQ(bgp_local_macs);
+
+/* The sequence number `bgp local-mac` gave a MAC of a VNI. */
+struct bgp_local_mac {
+	struct bgp_local_macs_item item;
+	vni_t vni;
+	struct ethaddr mac;
+	uint32_t seq;
+};
+
+static int bgp_local_mac_cmp(const struct bgp_local_mac *one, const struct bgp_local_mac *other)
+{
+	if (one->vni != other->vni)
+		return one->vni < other->vni ? -1 : 1;
+	return memcmp(&one->mac, &other->mac, sizeof(one->mac));
+}
+
+DECLARE_RBTREE_UNIQ(bgp_local_macs, struct bgp_local_mac, item, bgp_local_mac_cmp);
+
+static struct bgp_local_macs_head local_macs = INIT_RBTREE_UNIQ(local_macs);
+
+static struct bgp_local_mac *local_mac_find(vni_t vni, const struct ethaddr *mac)
+{
+	struct bgp_local_mac key = { .vni = vni, .mac = *mac };
+
+	return bgp_local_macs_find(&local_macs, &key);
+}
+
+bool bgp_local_mac_override_seq(vni_t vni, const struct ethaddr *mac, uint32_t *seq)
+{
+	struct bgp_local_mac *override = local_mac_find(vni, mac);
+
+	if (!override)
+		return false;
+	*seq = override->seq;
+	return true;
+}
+
+void bgp_local_mac_overrides_fini(void)
+{
+	struct bgp_local_mac *override;
+
+	while ((override = bgp_local_macs_pop(&local_macs)))
+		XFREE(MTYPE_BGP_LOCAL_MAC, override);
+	bgp_local_macs_fini(&local_macs);
+}
+
 enum bgp_cfg_result bgp_default_instance_rule(bool usable, struct bgp_cfg_out *out)
 {
 	if (!usable) {
@@ -66,6 +115,7 @@ enum bgp_cfg_result bgp_global_local_mac_check(const struct bgp *bgp, struct bgp
 enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
 					     uint32_t seq, struct bgp_cfg_out *out)
 {
+	struct bgp_local_mac *override;
 	struct ipaddr ip;
 	int rv;
 
@@ -78,14 +128,29 @@ enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, struct 
 		return BGP_CFG_WARNED;
 	}
 
+	/* kept for every later add of the MAC from zebra, see bgp_local_mac_override_seq() */
+	override = local_mac_find(vni, &mac);
+	if (!override) {
+		override = XCALLOC(MTYPE_BGP_LOCAL_MAC, sizeof(*override));
+		override->vni = vni;
+		override->mac = mac;
+		bgp_local_macs_add(&local_macs, override);
+	}
+	override->seq = seq;
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struct ethaddr mac,
 					       struct bgp_cfg_out *out)
 {
+	struct bgp_local_mac *override = local_mac_find(vni, &mac);
 	struct ipaddr ip;
 	int rv;
+
+	if (override) {
+		bgp_local_macs_del(&local_macs, override);
+		XFREE(MTYPE_BGP_LOCAL_MAC, override);
+	}
 
 	memset(&ip, 0, sizeof(ip));
 
@@ -98,8 +163,10 @@ enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struc
 	/*
 	 * The route is gone also where zebra holds the MAC as local (learnt
 	 * in the bridge): zebra sends the VNI's local MACs again and the MAC
-	 * it holds comes back with zebra's sequence number. No request id:
-	 * the answer ends the wait of no object.
+	 * it holds comes back with zebra's sequence number. The other MACs
+	 * of the VNI come again too and keep their overrides
+	 * (bgp_local_mac_override_seq()). No request id: the answer ends
+	 * the wait of no object.
 	 */
 	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_L2VNI, vni, NULL, 0);
 	return BGP_CFG_OK;

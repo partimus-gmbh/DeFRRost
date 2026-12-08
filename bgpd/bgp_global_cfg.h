@@ -48,19 +48,31 @@ extern enum bgp_cfg_result bgp_global_local_mac_check(const struct bgp *bgp,
  * The setter calls bgp_evpn_local_macip_add() for the instance with the
  * VNI, the MAC address, no IP address, no flags, the sequence number and
  * the ESI of all zero. A negative answer of that call adds a text and is
- * BGP_CFG_WARNED. The setter stores nothing of its own, on no path.
+ * BGP_CFG_WARNED and stores nothing. After a call that answered, the
+ * sequence number is the MAC's override: bgpd's own state, which every
+ * later add of the MAC from zebra keeps (bgp_local_mac_override_seq()),
+ * until the unset.
  */
 extern enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
 						    uint32_t seq, struct bgp_cfg_out *out);
 /*
- * The same with bgp_evpn_local_macip_del(), for the VNI, the MAC address,
- * no IP address and the state ZEBRA_NEIGH_ACTIVE. After a call that
- * answered, zebra is asked for a replay of the VNI
- * (bgp_zebra_evpn_replay_request(), scope L2VNI, id 0): a MAC zebra holds
- * as local is announced again by zebra, not left withdrawn.
+ * The unset drops the MAC's override, then does the same with
+ * bgp_evpn_local_macip_del(), for the VNI, the MAC address, no IP address
+ * and the state ZEBRA_NEIGH_ACTIVE. After a call that answered, zebra is
+ * asked for a replay of the VNI (bgp_zebra_evpn_replay_request(), scope
+ * L2VNI, id 0): a MAC zebra holds as local is announced again by zebra,
+ * not left withdrawn, and the other MACs of the VNI keep their overrides.
  */
 extern enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni,
 						      struct ethaddr mac, struct bgp_cfg_out *out);
+/*
+ * The override of the MAC-only route of mac in vni: true and *seq set if
+ * `bgp local-mac` gave it one. A MAC add from zebra (its first, a replay,
+ * the device coming back) announces the MAC with that sequence number.
+ */
+extern bool bgp_local_mac_override_seq(vni_t vni, const struct ethaddr *mac, uint32_t *seq);
+/* At the end of the process: the overrides are freed. */
+extern void bgp_local_mac_overrides_fini(void);
 
 /* CLI: [no$no] bgp community alias WORD$community ALIAS_NAME$alias_name */
 /*
