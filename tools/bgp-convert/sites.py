@@ -25,6 +25,10 @@ A site is static when its text is a constant and it runs once at a place
 the source fixes: in a test function or setup_module, not in a loop, a
 condition, a nested function or a helper. pytest runs the test functions
 of a module in the order of the source.
+
+A vtysh call that reads a file (`vtysh -f FILE`, `vtysh -b`) is no site:
+config_loads() names the files its statement shows, for the suite to
+check against the files it rewrites.
 """
 
 import ast
@@ -42,6 +46,13 @@ BGP_TEXT = re.compile(
     r"redistribute \S|network \S|timers bgp |dump bgp|aggregate-address )",
     re.M,
 )
+
+# A vtysh call that reads its input from a file.
+VTYSH_LOAD = re.compile(r"\bvtysh\b[^\n]*?\s(-[a-z]*[bf]\b|--inputfile\b|--boot\b)")
+
+# A config file name in the source of a statement: frr.conf, r1/bgpd.conf,
+# ospfd.conf.after.
+CONF_NAME = re.compile(r"[\w-]+\.conf(?:\.[\w-]+)*\b")
 
 # Calls whose string arguments are messages, not configuration.
 MESSAGE_CALLS = {
@@ -147,6 +158,7 @@ class _Finder(ast.NodeVisitor):
         self.message_ranges = []
         self.functions = {}
         self.exec_spans = []
+        self.loads = []  # (lineno, file names its statement shows)
 
     # ------------------------------------------------------------ helpers
 
@@ -255,6 +267,25 @@ class _Finder(ast.NodeVisitor):
             )
             if BGP_TEXT.search(text) and not self._in_message():
                 self.bgp_strings.append(node)
+            if VTYSH_LOAD.search(node.value) and not self._in_log():
+                self._load(node)
+
+    def _in_log(self):
+        """A string a message call or an assertion shows: formatting is
+        no message here, a file name is formatted into a vtysh call."""
+        for node in reversed(self.stack):
+            if isinstance(node, ast.Call) and _call_name(node) in MESSAGE_CALLS - {
+                "format"
+            }:
+                return True
+            if isinstance(node, ast.Assert):
+                return True
+        return False
+
+    def _load(self, node):
+        stmt = next((n for n in reversed(self.stack) if isinstance(n, ast.stmt)), node)
+        seg = ast.get_source_segment(self.src, stmt) or ""
+        self.loads.append((node.lineno, CONF_NAME.findall(seg)))
 
     def _docstring(self, node):
         """A string that is a statement of its own does nothing."""
@@ -443,6 +474,14 @@ def find(src):
         reason, detail = _loose_reason(finder, tree, node)
         loose.append((node.lineno, detail, reason))
     return finder.sites, loose
+
+
+def config_loads(src):
+    """The vtysh calls of a test program that read a file: [(lineno, the
+    file names their statement shows)]."""
+    finder = _Finder(src)
+    finder.visit(ast.parse(src))
+    return finder.loads
 
 
 def _loose_reason(finder, tree, target):
