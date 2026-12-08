@@ -727,6 +727,33 @@ static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, 
 }
 
 /*
+ * The service domain of a session in an instance that exchanges no EVPN
+ * routes of a domain (a view, the BGP of a tenant): the first neighbor,
+ * interface neighbor or peer-group of inst that writes it is refused by
+ * the path of the leaf. The base instance has EVPN: nothing to refuse.
+ */
+static int neighbor_domain_of_kind(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *entry, *item;
+	char xpath[XPATH_MAXLEN];
+
+	if (bgp_model_af_kind(inst) == BGP_MODEL_AF_IN_BASE)
+		return NB_OK;
+	LY_LIST_FOR (lyd_child(inst), entry) {
+		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		    !bgp_model_is_interface_neighbor(entry))
+			continue;
+		item = bgp_model_item_next(entry, "domain", NULL);
+		if (!item)
+			continue;
+		yang_dnode_get_path(item, xpath, sizeof(xpath));
+		snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, BGP_MODEL_DOMAIN_BASE_ONLY);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
+/*
  * node: the base (/frr-bgp:bgp), or another instance (a view, the BGP of a
  * tenant), which has the rows of an instance only. Its neighbors and
  * peer-groups are checked leaf by leaf (neighbors_validate(): the base
@@ -740,6 +767,8 @@ static int not_built_validate(const struct lyd_node *node, bool base, char *errm
 
 	/* a neighbor's family the instance has not, before every not built */
 	if (neighbor_families_of_kind(node, errmsg, errmsg_len) != NB_OK)
+		return NB_ERR_VALIDATION;
+	if (neighbor_domain_of_kind(node, errmsg, errmsg_len) != NB_OK)
 		return NB_ERR_VALIDATION;
 	leaf = not_built_written(node, not_built_instance, array_size(not_built_instance), false);
 	if (!leaf && base)
@@ -1063,6 +1092,13 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	LEAF("local-role-strict-mode", false, BGP_MODEL_ROLE),
 	LEAF("one-administrative-domain", false, BGP_MODEL_PLAIN),
 	LEAF("aigp", false, BGP_MODEL_PLAIN),
+	/*
+	 * The service domain whose EVPN routes the session carries. One
+	 * domain exists (the services' rules refuse a second) and the
+	 * leafref names it, so the leaf changes nothing bgpd holds. Only the
+	 * base instance has it (neighbor_domain_of_kind()).
+	 */
+	LEAF("domain", false, BGP_MODEL_PLAIN),
 	/* the address an interface neighbor derives: IPv6 link-local only, else IPv4 first */
 	{ .path = "ipv6-only",
 	  .member_only = true,
@@ -1083,12 +1119,6 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	AF_EVERY("ipv6-flowspec"),
 	AF_EVERY("l2vpn-evpn"),
 	AF_ROUTES("l2vpn-evpn"),
-	/*
-	 * The service domain whose EVPN routes the session carries. One
-	 * domain exists (the services' rules refuse a second) and the
-	 * leafref names it, so the leaf changes nothing bgpd holds.
-	 */
-	AF_LEAF("l2vpn-evpn", "domain", BGP_MODEL_PLAIN),
 	AF_SESSION("ipv4-unicast"),
 	AF_SESSION("ipv4-multicast"),
 	AF_SESSION("ipv4-labeled-unicast"),

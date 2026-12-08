@@ -202,11 +202,6 @@ static const struct af_leaf {
 	{ AP_COUNT, IN_ROUTES, BGP_MODEL_ADDPATH },
 	{ AP_RX, IN_ROUTES, BGP_MODEL_PLAIN },
 	{ AP_LIMIT, IN_ROUTES, BGP_MODEL_PLAIN },
-	/*
-	 * The service domain of the EVPN family: the only domain there is
-	 * (one per node, the leafref names it), so nothing to apply.
-	 */
-	{ "domain", FAM_EVPN, BGP_MODEL_PLAIN },
 };
 
 /* The values of remove-private-as and the flag each is (one flag each, bgp_vty.c). */
