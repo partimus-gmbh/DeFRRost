@@ -940,9 +940,8 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
  * The leaves of a neighbor in its family f (none has a neighbor-defaults
  * leaf), one list per set of families: each leaf is in the families whose
  * node of the classic CLI installs its command (bgp_vty_init()), the
- * route-maps, lists and filters aside (not built, but the bindings of
- * unicast, multicast and labeled unicast in AF_UNICAST); the session
- * side below.
+ * maps of conditional advertisement aside (not built); the session side
+ * below.
  */
 #define AF_LEAF(f, p, o)    { .path = AF_PREFIX f "/" p, .owner = (o) }
 #define AF_UNIT(f, p, u, o) { .path = AF_PREFIX f "/" p, .unit = (u), .owner = (o) }
@@ -954,7 +953,15 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "keep-pre-policy-routes", BGP_MODEL_PLAIN),                            \
 		AF_LEAF(f, "send-unchanged/as-path", BGP_MODEL_PLAIN),                            \
 		AF_LEAF(f, "send-unchanged/next-hop", BGP_MODEL_NEXT_HOP),                        \
-		AF_LEAF(f, "send-unchanged/med", BGP_MODEL_PLAIN)
+		AF_LEAF(f, "send-unchanged/med", BGP_MODEL_PLAIN),                                \
+		AF_LEAF(f, "import-route-map", BGP_MODEL_PLAIN),                                  \
+		AF_LEAF(f, "export-route-map", BGP_MODEL_PLAIN)
+/* unicast, multicast, labeled unicast, VPN and flowspec */
+#define AF_FILTERS(f)                                                                             \
+	AF_LEAF(f, "import-prefix-list", BGP_MODEL_PLAIN),                                        \
+		AF_LEAF(f, "export-prefix-list", BGP_MODEL_PLAIN),                                \
+		AF_LEAF(f, "import-as-path-list", BGP_MODEL_PLAIN),                               \
+		AF_LEAF(f, "export-as-path-list", BGP_MODEL_PLAIN)
 /* every one but flowspec */
 #define AF_ROUTES(f)                                                                              \
 	AF_LEAF(f, "next-hop-self/enabled", BGP_MODEL_NEXT_HOP),                                  \
@@ -973,21 +980,15 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "send-community/large", BGP_MODEL_PLAIN),                              \
 		AF_LEAF(f, "send-community/extended-rpki", BGP_MODEL_PLAIN),                      \
 		AF_LEAF(f, "weight", BGP_MODEL_PLAIN),                                            \
-		AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN)
+		AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN),                           \
+		AF_LEAF(f, "import-access-list", BGP_MODEL_PLAIN),                                \
+		AF_LEAF(f, "export-access-list", BGP_MODEL_PLAIN),                                \
+		AF_LEAF(f, "unsuppress-route-map", BGP_MODEL_PLAIN)
 /* unicast, multicast and labeled unicast */
 #define AF_UNICAST(f)                                                                             \
 	AF_LEAF(f, "default-originate/enabled", BGP_MODEL_PLAIN),                                 \
 		AF_LEAF(f, "default-originate/route-map", BGP_MODEL_PLAIN),                       \
 		AF_LEAF(f, "upa", BGP_MODEL_PLAIN),                                               \
-		AF_LEAF(f, "import-route-map", BGP_MODEL_PLAIN),                                  \
-		AF_LEAF(f, "export-route-map", BGP_MODEL_PLAIN),                                  \
-		AF_LEAF(f, "import-prefix-list", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "export-prefix-list", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "import-access-list", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "export-access-list", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "import-as-path-list", BGP_MODEL_PLAIN),                               \
-		AF_LEAF(f, "export-as-path-list", BGP_MODEL_PLAIN),                               \
-		AF_LEAF(f, "unsuppress-route-map", BGP_MODEL_PLAIN),                              \
 		AF_LEAF(f, "dampening/enabled", BGP_MODEL_DAMPENING),                             \
 		AF_UNIT(f, "dampening/half-life", BGP_MODEL_UNIT_DAMPENING, BGP_MODEL_DAMPENING), \
 		AF_UNIT(f, "dampening/reuse-threshold", BGP_MODEL_UNIT_DAMPENING,                 \
@@ -998,8 +999,8 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 			BGP_MODEL_DAMPENING)
 /* VPN */
 #define AF_VPN(f)	     AF_LEAF(f, "accept-own", BGP_MODEL_PLAIN)
-#define AF_UNICAST_FAMILY(f) AF_EVERY(f), AF_ROUTES(f), AF_TABLES(f), AF_UNICAST(f)
-#define AF_VPN_FAMILY(f)     AF_EVERY(f), AF_ROUTES(f), AF_TABLES(f), AF_VPN(f)
+#define AF_UNICAST_FAMILY(f) AF_EVERY(f), AF_FILTERS(f), AF_ROUTES(f), AF_TABLES(f), AF_UNICAST(f)
+#define AF_VPN_FAMILY(f)     AF_EVERY(f), AF_FILTERS(f), AF_ROUTES(f), AF_TABLES(f), AF_VPN(f)
 /*
  * The session side: the families whose node of the classic CLI
  * installs the command. The admin-state of a family neighbor-defaults lacks.
@@ -1131,7 +1132,9 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	AF_VPN_FAMILY("ipv4-vpn"),
 	AF_VPN_FAMILY("ipv6-vpn"),
 	AF_EVERY("ipv4-flowspec"),
+	AF_FILTERS("ipv4-flowspec"),
 	AF_EVERY("ipv6-flowspec"),
+	AF_FILTERS("ipv6-flowspec"),
 	AF_EVERY("l2vpn-evpn"),
 	AF_ROUTES("l2vpn-evpn"),
 	AF_SESSION("ipv4-unicast"),
