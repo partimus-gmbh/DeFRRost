@@ -70,13 +70,19 @@ int ospf_interface_neighbor_count(struct ospf_interface *oi)
 }
 
 
+/*
+ * Kill the neighbors the configured neighbor filter does not permit. A
+ * filter whose prefix-list is absent (oi->nbr_filter NULL) permits none,
+ * as ospf_read() drops their packets: the list may not have arrived yet,
+ * and ospf_prefix_list_update() applies it when it does.
+ */
 void ospf_intf_neighbor_filter_apply(struct ospf_interface *oi)
 {
 	struct route_node *rn;
 	struct ospf_neighbor *nbr = NULL;
 	struct prefix nbr_src_prefix = { AF_INET, IPV4_MAX_BITLEN, { 0 } };
 
-	if (!oi->nbr_filter)
+	if (!OSPF_IF_PARAM(oi, nbr_filter_name))
 		return;
 
 	/*

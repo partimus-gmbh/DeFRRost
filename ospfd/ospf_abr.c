@@ -790,6 +790,12 @@ static int ospf_abr_nexthops_belong_to_area(struct ospf_route * or,
 	return 0;
 }
 
+/*
+ * An area filter whose list is absent denies every prefix
+ * (access_list_apply() and prefix_list_apply() of NULL): the list may not
+ * have arrived yet, and once it does its hook makes the ABR run again
+ * (ospf_filter_update(), ospf_prefix_list_update()).
+ */
 static int ospf_abr_should_accept(struct prefix_ipv4 *p, struct ospf_area *area)
 {
 	if (IMPORT_NAME(area)) {
@@ -797,10 +803,8 @@ static int ospf_abr_should_accept(struct prefix_ipv4 *p, struct ospf_area *area)
 			IMPORT_LIST(area) =
 				access_list_lookup(AFI_IP, IMPORT_NAME(area));
 
-		if (IMPORT_LIST(area))
-			if (access_list_apply(IMPORT_LIST(area), p)
-			    == FILTER_DENY)
-				return 0;
+		if (access_list_apply(IMPORT_LIST(area), p) == FILTER_DENY)
+			return 0;
 	}
 
 	return 1;
@@ -814,10 +818,8 @@ static int ospf_abr_plist_in_check(struct ospf_area *area,
 		if (PREFIX_LIST_IN(area) == NULL)
 			PREFIX_LIST_IN(area) = prefix_list_lookup(
 				AFI_IP, PREFIX_NAME_IN(area));
-		if (PREFIX_LIST_IN(area))
-			if (prefix_list_apply(PREFIX_LIST_IN(area), p)
-			    != PREFIX_PERMIT)
-				return 0;
+		if (prefix_list_apply(PREFIX_LIST_IN(area), p) != PREFIX_PERMIT)
+			return 0;
 	}
 	return 1;
 }
@@ -830,10 +832,8 @@ static int ospf_abr_plist_out_check(struct ospf_area *area,
 		if (PREFIX_LIST_OUT(area) == NULL)
 			PREFIX_LIST_OUT(area) = prefix_list_lookup(
 				AFI_IP, PREFIX_NAME_OUT(area));
-		if (PREFIX_LIST_OUT(area))
-			if (prefix_list_apply(PREFIX_LIST_OUT(area), p)
-			    != PREFIX_PERMIT)
-				return 0;
+		if (prefix_list_apply(PREFIX_LIST_OUT(area), p) != PREFIX_PERMIT)
+			return 0;
 	}
 	return 1;
 }
@@ -925,10 +925,8 @@ static int ospf_abr_should_announce(struct ospf *ospf, struct prefix_ipv4 *p,
 			EXPORT_LIST(area) =
 				access_list_lookup(AFI_IP, EXPORT_NAME(area));
 
-		if (EXPORT_LIST(area))
-			if (access_list_apply(EXPORT_LIST(area), p)
-			    == FILTER_DENY)
-				return 0;
+		if (access_list_apply(EXPORT_LIST(area), p) == FILTER_DENY)
+			return 0;
 	}
 
 	return 1;
