@@ -125,6 +125,16 @@ void __wrap_bgp_evpn_install_uninstall_default_route(struct bgp *bgp_vrf, afi_t 
 			     (uintptr_t)originator, add, 0);
 }
 
+void __wrap_bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p)
+{
+	if (!probe_running()) {
+		__real_bgp_evpn_type5_unsourced_withdraw(bgp_vrf, p);
+		return;
+	}
+	probe_note_call_args("bgp_evpn_type5_unsourced_withdraw", bgp_vrf, family2afi(p->family),
+			     p->prefixlen, 0, 0, 0);
+}
+
 int __wrap_bgp_zebra_dup_addr_detection(struct bgp *bgp)
 {
 	if (!probe_running())
@@ -708,8 +718,9 @@ static void default_originate_case(void)
 	const struct due due_add[] = {
 		{ "bgp_evpn_install_uninstall_default_route", red, AFI_IP, SAFI_UNICAST, 0, true },
 	};
+	/* the default route goes only where zebra does not publish it too */
 	const struct due due_del[] = {
-		{ "bgp_evpn_install_uninstall_default_route", red, AFI_IP, SAFI_UNICAST, 0, false },
+		{ "bgp_evpn_type5_unsourced_withdraw", red, AFI_IP, 0 },
 	};
 	const uint64_t on[] = { 1 };
 	const uint64_t off[] = { 0 };

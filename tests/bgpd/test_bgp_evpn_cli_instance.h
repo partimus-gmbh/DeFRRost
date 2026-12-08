@@ -20,6 +20,9 @@
  *   bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, safi, originator, add)
  *                                               bgp_vrf, a0 afi, a1 safi,
  *                                               a2 originator, a3 add
+ *   bgp_evpn_type5_unsourced_withdraw(bgp_vrf, p)
+ *                                               bgp_vrf, a0 the afi of p's
+ *                                               family, a1 p's length
  *   bgp_zebra_dup_addr_detection(bgp)           bgp, answers 0
  *   bgp_evpn_handle_global_macvrf_soo_change(bgp, soo)
  *                                               bgp, a0 whether soo is not
@@ -58,6 +61,7 @@ struct bgp_path_info;
 struct ecommunity;
 struct hash_bucket;
 struct bgpevpn;
+struct prefix;
 
 extern void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __real_bgp_evpn_flood_control_change(struct bgp *bgp);
@@ -71,6 +75,8 @@ extern void __real_bgp_evpn_install_uninstall_default_route(struct bgp *bgp_vrf,
 							    safi_t safi,
 							    struct bgp_path_info *originator,
 							    bool add);
+extern void __wrap_bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p);
+extern void __real_bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p);
 extern int __wrap_bgp_zebra_dup_addr_detection(struct bgp *bgp);
 extern int __real_bgp_zebra_dup_addr_detection(struct bgp *bgp);
 extern void __wrap_bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
