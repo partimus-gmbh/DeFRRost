@@ -722,6 +722,8 @@ static void zserv_client_free(struct zserv *client)
 		stream_fifo_free(client->ibuf_fifo);
 	if (client->obuf_fifo)
 		stream_fifo_free(client->obuf_fifo);
+	if (client->redist_snapshot_ends)
+		stream_fifo_free(client->redist_snapshot_ends);
 	if (client->wb)
 		buffer_free(client->wb);
 

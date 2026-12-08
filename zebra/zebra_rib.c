@@ -5112,6 +5112,9 @@ void rib_sweep_route(struct event *t)
 	zebra_router_sweep_route();
 	zebra_router_sweep_nhgs();
 	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+
+	/* the owners had their grace to add their routes back */
+	zsend_redistribute_snapshot_ends_release();
 }
 
 /* Remove specific by protocol routes from 'table'. */

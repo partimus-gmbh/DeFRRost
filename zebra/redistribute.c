@@ -456,6 +456,13 @@ void zebra_redistribute_add(ZAPI_HANDLER_ARGS)
 		}
 	}
 
+	/*
+	 * every route of the registration went out above, or with the
+	 * registration this one repeats: the client takes back what it held
+	 * of it and did not get again, once zebra's startup grace is over
+	 */
+	zsend_redistribute_snapshot_done(client, zvrf_id(zvrf), afi, type, instance);
+
 stream_failure:
 	return;
 }

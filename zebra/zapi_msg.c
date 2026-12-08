@@ -505,6 +505,45 @@ int zsend_interface_update(int cmd, struct zserv *client, struct interface *ifp)
 	return zserv_send_message(client, s);
 }
 
+/*
+ * The end of the snapshot of a registration of the client. While zebra's
+ * startup grace runs (zebra -K), the owners of routes it did not keep may
+ * still be adding them back, and each one they add reaches the client as
+ * an update: the end waits with the client until the grace is over
+ * (zsend_redistribute_snapshot_ends_release()), so that the client does
+ * not take back a route that comes back within the grace.
+ */
+int zsend_redistribute_snapshot_done(struct zserv *client, vrf_id_t vrf_id, afi_t afi, int type,
+				     unsigned short instance)
+{
+	/* the header, then afi, type and instance */
+	struct stream *s = stream_new(ZEBRA_HEADER_SIZE + 4);
+
+	zapi_redistribute_snapshot_done_encode(s, vrf_id, afi, type, instance);
+	if (!event_is_scheduled(zrouter.t_rib_sweep))
+		return zserv_send_message(client, s);
+	if (!client->redist_snapshot_ends)
+		client->redist_snapshot_ends = stream_fifo_new();
+	stream_fifo_push(client->redist_snapshot_ends, s);
+	return 0;
+}
+
+/* zebra's startup grace is over: the ends that waited for it go out. */
+void zsend_redistribute_snapshot_ends_release(void)
+{
+	struct zserv *client;
+	struct stream *s;
+
+	frr_each (zserv_client_list, &zrouter.client_list, client) {
+		if (!client->redist_snapshot_ends)
+			continue;
+		while ((s = stream_fifo_pop(client->redist_snapshot_ends)))
+			zserv_send_message(client, s);
+		stream_fifo_free(client->redist_snapshot_ends);
+		client->redist_snapshot_ends = NULL;
+	}
+}
+
 int zsend_redistribute_route(int cmd, struct zserv *client, const struct route_node *rn,
 			     const struct route_entry *re, vrf_id_t *to_vrf)
 {
