@@ -26,7 +26,6 @@ and 10.2.4.0/24 (65001:200).
   live edits left it, the base without r2's route.
 """
 
-import json
 import os
 import sys
 
@@ -163,15 +162,11 @@ def routers(tgen):
     return tuple(tgen.gears[name] for name in ("r1", "r2", "r3", "r4"))
 
 
-def vtysh_json(router, cmd):
-    try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
-    except ValueError:
-        return {}
-
-
 def vpn_paths(router, rd_text, prefix):
-    out = vtysh_json(router, "show bgp ipv4 vpn rd %s %s json" % (rd_text, prefix))
+    "The paths of prefix under rd_text in router's VPN table, None: no answer."
+    out = router.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (rd_text, prefix))
+    if out is None:
+        return None
     return out.get(rd_text, {}).get("paths", [])
 
 
@@ -181,8 +176,8 @@ def red_next_hop(r1, next_hop):
 
     def check():
         paths = vpn_paths(r1, RED_RD, NET3)
-        if len(paths) != 1:
-            return "r1 has %d paths of RED's route" % len(paths)
+        if paths is None or len(paths) != 1:
+            return "r1 has %s paths of RED's route" % (paths and len(paths))
         mark = paths[0].get("announceNexthopSelf", False)
         if mark != (next_hop is None):
             return "r1: RED's route announces next hop self: %s" % mark
@@ -198,8 +193,10 @@ def base_has(r1, present):
     "A check: r2's route 10.2.2.0/24 in the base's IPv4 unicast table, or not."
 
     def check():
-        routes = vtysh_json(r1, "show bgp ipv4 unicast json").get("routes", {})
-        if (R2_RED[1] in routes) == present:
+        out = r1.vtysh_json("show bgp ipv4 unicast json")
+        if out is None or "routes" not in out:
+            return "r1 printed no table of the base"
+        if (R2_RED[1] in out["routes"]) == present:
             return None
         return "the base %s %s" % ("lacks" if present else "has", R2_RED[1])
 
@@ -207,8 +204,23 @@ def base_has(r1, present):
 
 
 def refreshes_to_r2(r1):
-    out = vtysh_json(r1, "show bgp neighbors %s json" % R2)
-    return out.get(R2, {}).get("messageStats", {}).get("routeRefreshSent", 0)
+    """The ROUTE-REFRESH messages r1 sent r2, once r1's output queue toward
+    r2 is empty: bgpd counts a message when it writes it, and a message
+    it queued must be counted before the count says what it asked. None
+    where bgpd did not show r2."""
+
+    def drained():
+        out = r1.vtysh_json("show bgp neighbors %s json" % R2)
+        if out is None or R2 not in out:
+            return "r1 did not show its neighbor r2"
+        depth = out[R2].get("messageStats", {}).get("depthOutq")
+        return None if depth == 0 else "r1's queue toward r2 holds %s" % depth
+
+    wait_for(drained, "r1's output toward r2")
+    out = r1.vtysh_json("show bgp neighbors %s json" % R2)
+    if out is None or R2 not in out:
+        return None
+    return out[R2].get("messageStats", {}).get("routeRefreshSent")
 
 
 def test_the_configuration_loads(tgen):
@@ -250,32 +262,39 @@ def test_export_next_hop_live(tgen):
 
 def test_replay_by_interest(tgen):
     """Without retain-all: a staged import route target in BLUE changes no
-    interest, BLUE's import of 65001:200 does: one ROUTE-REFRESH to r2 over
-    both commits. The count after the import is the barrier."""
+    interest, BLUE's import of 65001:200 does: no ROUTE-REFRESH to r2 when
+    the staged commit is in, exactly one when BLUE has r2's route. bgpd
+    asks the peers at the end of the commit's apply, before mgmtd answers
+    the commit, so the count read after a commit (refreshes_to_r2()) holds
+    what it asked."""
     r1, _, _, _ = routers(tgen)
     # retain-all off asks r2 for nothing, the prune is local
     base_merge(r1, {"address-family": {"ipv4-vpn": {"retain-all-vpn-routes": False}}})
     wait_for(
-        lambda: None if not vpn_paths(r1, "65002:9", "10.2.9.0/24") else "not pruned",
+        lambda: (
+            None if vpn_paths(r1, "65002:9", "10.2.9.0/24") == [] else "not pruned"
+        ),
         "the prune of retain-all off",
     )
     before = refreshes_to_r2(r1)
+    assert before is not None, "r1 did not show its neighbor r2"
     commit_leak(r1, BLUE={"import-route-target": rts(777)})
+    got = refreshes_to_r2(r1)
+    assert got == before, "the staged target: %s refreshes to r2, not %d" % (
+        got,
+        before,
+    )
     commit_leak(r1, BLUE={"import-from-vpn": True, "import-route-target": rts(200)})
 
-    def one_more():
-        got = refreshes_to_r2(r1)
-        return None if got > before else "r1 sent r2 %d refreshes" % got
-
-    wait_for(one_more, "no ROUTE-REFRESH for BLUE's import")
-    got = refreshes_to_r2(r1)
-    assert got == before + 1, "r1 sent r2 %d refreshes, not %d" % (got, before + 1)
-
     def blue_has():
-        routes = vtysh_json(r1, "show bgp vrf blue ipv4 unicast json").get("routes", {})
-        return None if R2_BLUE[1] in routes else "BLUE lacks %s" % R2_BLUE[1]
+        out = r1.vtysh_json("show bgp vrf blue ipv4 unicast json")
+        if out is None or "routes" not in out:
+            return "r1 printed no table of BLUE"
+        return None if R2_BLUE[1] in out["routes"] else "BLUE lacks %s" % R2_BLUE[1]
 
     wait_for(blue_has, "r2's route in BLUE")
+    got = refreshes_to_r2(r1)
+    assert got == before + 1, "r1 sent r2 %s refreshes, not %d" % (got, before + 1)
     commit_leak(r1, BLUE={})
     edit_ok(r1, "delete", BGP + "/address-family/ipv4-vpn/retain-all-vpn-routes")
 

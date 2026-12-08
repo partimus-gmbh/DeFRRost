@@ -31,7 +31,6 @@ Each state of suppress-duplicate-updates: true (the defect needs it),
 false, and not written (the profile's default, true for traditional).
 """
 
-import json
 import os
 import sys
 
@@ -119,23 +118,20 @@ def switching(r1, on):
     edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": {"interface": [entry]}}})
 
 
-def vtysh_json(router, cmd):
-    "The JSON answer of router to cmd, {} where it answers none."
-    try:
-        return json.loads(router.vtysh_cmd(cmd))
-    except ValueError:
-        return {}
-
-
 def route_paths(router):
-    "The paths of r3's route at router."
-    route = vtysh_json(router, "show bgp ipv4 vpn rd %s %s json" % (RD, PREFIX))
+    "The paths of r3's route at router, None where bgpd did not answer."
+    route = router.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (RD, PREFIX))
+    if route is None:
+        return None
     return route.get(RD, {}).get("paths", [])
 
 
 def r2_label(r2):
     "The one label r2 has r3's route with, None where it has not one path with one."
-    got = [path.get("remoteLabels") for path in route_paths(r2)]
+    paths = route_paths(r2)
+    if paths is None:
+        return None
+    got = [path.get("remoteLabels") for path in paths]
     if len(got) != 1 or not got[0] or len(got[0]) != 1:
         return None
     return got[0][0]
@@ -157,7 +153,10 @@ def r1_has_path(r1, aspath):
     "A check: r1 has r3's route with the AS_PATH aspath."
 
     def check():
-        got = [path.get("aspath", {}).get("string") for path in route_paths(r1)]
+        paths = route_paths(r1)
+        if paths is None:
+            return "r1 did not answer for %s %s" % (RD, PREFIX)
+        got = [path.get("aspath", {}).get("string") for path in paths]
         if got == [aspath]:
             return None
         return "r1 has %s %s with the AS_PATHs %s, not %s" % (RD, PREFIX, got, aspath)
@@ -166,34 +165,55 @@ def r1_has_path(r1, aspath):
 
 
 def swaps(r1):
-    "The labels r1's zebra swaps to r3's label for BGP."
-    table = vtysh_json(r1, "show mpls table json")
-    return sorted(
-        int(label)
-        for label, entry in table.items()
-        if any(
-            hop.get("type") == "BGP" and hop.get("outLabel") == R3_LABEL
-            for hop in entry.get("nexthops", [])
-        )
-    )
+    """The label swaps of BGP in r1's zebra: per in-label, its out-labels
+    (sorted) and whether zebra has the entry and each of its next hops
+    installed. r1 holds no other BGP route than r3's: every BGP swap is
+    one of r3's route. None where zebra did not answer."""
+    table = r1.vtysh_json("show mpls table json")
+    if table is None:
+        return None
+    found = {}
+    for label, entry in table.items():
+        hops = [hop for hop in entry.get("nexthops", []) if hop.get("type") == "BGP"]
+        if hops:
+            found[int(label)] = (
+                sorted(hop.get("outLabel") for hop in hops),
+                bool(entry.get("installed"))
+                and all(hop.get("installed") for hop in hops),
+            )
+    return found
 
 
 def swaps_are(r1, want):
-    "A check: r1's zebra swaps the labels want to r3's label, no other."
+    """A check: r1's zebra swaps the labels want to r3's label, installed,
+    and has no other swap of BGP."""
 
     def check():
         got = swaps(r1)
-        if got == want:
+        if got is None:
+            return "r1's zebra did not answer"
+        if got == {label: ([R3_LABEL], True) for label in want}:
             return None
-        return "r1's zebra swaps %s to %d, not %s" % (got, R3_LABEL, want)
+        return "r1's zebra swaps %s (out-labels, installed), not %s to %d" % (
+            got,
+            want,
+            R3_LABEL,
+        )
 
     return check
 
 
 def one_swap(r1):
-    "The one label r1's zebra swaps to r3's, after waiting for it."
-    wait_for(lambda: None if len(swaps(r1)) == 1 else swaps(r1), "one swap at r1")
-    return swaps(r1)[0]
+    "The one label r1's zebra swaps to r3's, installed, after waiting for it."
+
+    def check():
+        got = swaps(r1)
+        if got and len(got) == 1 and list(got.values()) == [([R3_LABEL], True)]:
+            return None
+        return "r1's zebra swaps %s" % got
+
+    wait_for(check, "one swap at r1")
+    return list(swaps(r1))[0]
 
 
 def prepend(r3, on):

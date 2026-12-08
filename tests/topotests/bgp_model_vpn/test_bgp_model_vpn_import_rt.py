@@ -30,7 +30,6 @@ leaves r1), bgpd's state text (`import vrf blue`).
 - bgpd started again and a cold start: as the live edits left it.
 """
 
-import json
 import os
 import sys
 
@@ -213,21 +212,13 @@ def routers(tgen):
     return tuple(tgen.gears[name] for name in ("r1", "r2", "r3", "r4"))
 
 
-def vtysh_json(router, cmd):
-    "router's JSON answer to cmd, None where the answer is none (a daemon's error)."
-    try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
-    except ValueError:
-        return None
-
-
 def vpn_route(router, rd_text, prefix, rt=None, present=True):
     """A check: router's IPv4 VPN table has prefix under rd_text, each path
     with the route target text rt where given; or has none. An answer that
     is no JSON fails both."""
 
     def check():
-        out = vtysh_json(router, "show bgp ipv4 vpn rd %s %s json" % (rd_text, prefix))
+        out = router.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (rd_text, prefix))
         if out is None:
             return "%s: no JSON answer about %s %s" % (router.name, rd_text, prefix)
         paths = out.get(rd_text, {}).get("paths", [])
@@ -259,10 +250,10 @@ def has_route6(router, prefix, present=True, vrf=None):
         command = "show bgp ipv6 unicast json"
         if vrf:
             command = "show bgp vrf %s ipv6 unicast json" % vrf
-        out = vtysh_json(router, command)
-        if out is None:
-            return "%s: no JSON answer of bgpd" % router.name
-        if (prefix in out.get("routes", {})) == present:
+        out = router.vtysh_json(command)
+        if out is None or "routes" not in out:
+            return "%s: no table in bgpd's answer" % router.name
+        if (prefix in out["routes"]) == present:
             return None
         return "%s%s: %s %s" % (
             router.name,
@@ -278,7 +269,7 @@ def in_rib6(router, prefix, vrf):
     "A check: router's zebra has an installed IPv6 route to prefix in the VRF vrf."
 
     def check():
-        out = vtysh_json(router, "show ipv6 route vrf %s %s json" % (vrf, prefix))
+        out = router.vtysh_json("show ipv6 route vrf %s %s json" % (vrf, prefix))
         if out is None:
             return "%s: no JSON answer of zebra" % router.name
         if any(route.get("installed") for route in out.get(prefix, [])):

@@ -254,19 +254,10 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def vtysh_json(router, cmd):
-    """The JSON of cmd at router; None where the reply is none
-    ("% bgpd unavailable" is no empty table, a check that reads None fails)."""
-    try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
-    except ValueError:
-        return None
-
-
 def vpn_paths(router, rd_text, prefix, afi="ipv4"):
     """The paths of prefix under the RD rd_text in router's VPN table ([] for
     none, None where the daemon did not answer)."""
-    out = vtysh_json(router, "show bgp %s vpn rd %s %s json" % (afi, rd_text, prefix))
+    out = router.vtysh_json("show bgp %s vpn rd %s %s json" % (afi, rd_text, prefix))
     if out is None:
         return None
     return out.get(rd_text, {}).get("paths", [])
@@ -274,7 +265,10 @@ def vpn_paths(router, rd_text, prefix, afi="ipv4"):
 
 def pool_chunks(r1):
     "The label chunks of r1's label pool, (first, last) each ([] where bgpd did not answer)."
-    out = vtysh_json(r1, "show bgp labelpool chunks json")
+    try:
+        out = json.loads(r1.vtysh_cmd("show bgp labelpool chunks json"))
+    except ValueError:
+        return []
     if not isinstance(out, list):
         return []
     return [(chunk["first"], chunk["last"]) for chunk in out]
@@ -581,7 +575,7 @@ def zebra_labels(r1, vrf=None, gateway=None):
     """The in-labels of zebra's BGP forwarding entries at r1 whose next hop
     is the VRF device vrf (a per-VRF label), or the gateway (a per-next-hop
     label); None where zebra did not answer."""
-    out = vtysh_json(r1, "show mpls table json")
+    out = r1.vtysh_json("show mpls table json")
     if out is None:
         return None
     found = []
@@ -673,9 +667,11 @@ def r1_holds(r1, route, present=True):
 
 
 def refreshes_to_r2(r1):
-    "The ROUTE-REFRESH messages r1 sent r2."
-    out = vtysh_json(r1, "show bgp neighbors %s json" % R2) or {}
-    return out.get(R2, {}).get("messageStats", {}).get("routeRefreshSent", 0)
+    "The ROUTE-REFRESH messages r1 sent r2, None where bgpd did not show r2."
+    out = r1.vtysh_json("show bgp neighbors %s json" % R2)
+    if out is None or R2 not in out:
+        return None
+    return out[R2].get("messageStats", {}).get("routeRefreshSent", 0)
 
 
 def test_retain_unset_false_true(tgen):
@@ -691,6 +687,7 @@ def test_retain_unset_false_true(tgen):
     wait_for(r1_holds(r1, R2_NONE), "retain unset")
     # no peer is asked, the prune alone removes the route
     refreshes = refreshes_to_r2(r1)
+    assert refreshes is not None, "r1 did not show its neighbor r2"
     retain(r1, False)
     wait_for(r1_holds(r1, R2_NONE, False), "retain false pruned nothing")
     barrier(r1, r2)
@@ -724,7 +721,7 @@ def test_imports_in_one_commit_without_retain(tgen):
 
 
 def label_wait(r1):
-    out = vtysh_json(r1, "show bgp vrf red ipv4 unicast route-leak json")
+    out = r1.vtysh_json("show bgp vrf red ipv4 unicast route-leak json")
     return (out or {}).get("labelExport", {}).get("exportWaitingFor")
 
 

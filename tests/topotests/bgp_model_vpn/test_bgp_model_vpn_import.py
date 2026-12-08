@@ -321,18 +321,10 @@ def routers(tgen):
     return tuple(tgen.gears[name] for name in ("r1", "r2", "r3", "r4"))
 
 
-def vtysh_json(router, cmd):
-    "router's JSON answer to cmd, None where the answer is none (a daemon's error)."
-    try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
-    except ValueError:
-        return None
-
-
 def vpn_paths(router, rd_text, prefix):
     """The paths of prefix under the RD rd_text in router's IPv4 VPN table
     ([] for none), None where bgpd gave no JSON answer (it is not running)."""
-    out = vtysh_json(router, "show bgp ipv4 vpn rd %s %s json" % (rd_text, prefix))
+    out = router.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (rd_text, prefix))
     if out is None:
         return None
     return out.get(rd_text, {}).get("paths", [])
