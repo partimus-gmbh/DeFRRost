@@ -3677,7 +3677,8 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	/* zebra forgets the route notifications of this connection */
 	bm->route_notify_requested = false;
 
-	/* and the MPLS entries of the next-hop labels and swaps */
+	/* and the MPLS entries it holds: VRF labels, next-hop labels, swaps */
+	bgp_vpn_label_zebra_installed_lost();
 	bgp_mplsvpn_nh_labels_zebra_lost();
 
 	/*
@@ -5030,7 +5031,7 @@ static void bgp_start_label_manager(struct event *start)
  */
 static void bgp_zebra_label_manager_lost(void)
 {
-	/* reservations and installed VRF labels, one owner */
+	/* the reservations; what zebra installed stays with the other session */
 	bgp_vpn_label_zebra_lost();
 
 	if (!bgp_zclient_sync || !bgp_zebra_label_manager_ready())

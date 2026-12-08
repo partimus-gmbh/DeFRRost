@@ -279,13 +279,22 @@ void bgp_vpn_label_zebra_lost(void)
 	afi_t afi;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
-		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		for (afi = AFI_IP; afi < AFI_MAX; afi++)
 			UNSET_FLAG(bgp->vpn_policy[afi].flags,
 				   BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
-			/* zebra drops the VRF labels of a client that goes */
-			bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent = MPLS_LABEL_NONE;
-		}
 	bgp_vpn_label_retry_stop();
+}
+
+void bgp_vpn_label_zebra_installed_lost(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+
+	/* zebra drops the VRF labels of a client that goes */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		for (afi = AFI_IP; afi < AFI_MAX; afi++)
+			bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent = MPLS_LABEL_NONE;
 }
 
 mpls_label_t bgp_vpn_label_zebra_wanted(struct bgp *bgp, afi_t afi)

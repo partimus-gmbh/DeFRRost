@@ -2499,11 +2499,19 @@ struct lsp_uninstall_args {
 
 /*
  * Cleanup MPLS labels registered by this client.
+ *
+ * The entries are kept by protocol, and a protocol installs them through
+ * its asynchronous session. Its synchronous session (the label manager)
+ * installs none: when it alone goes, the entries stay with the session
+ * that owns them, as the routes and the VRF labels do (zserv_client_free()).
  */
 static int zebra_mpls_cleanup_zclient_labels(struct zserv *client)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
+
+	if (client->synchronous)
+		return 0;
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		struct lsp_uninstall_args args;
