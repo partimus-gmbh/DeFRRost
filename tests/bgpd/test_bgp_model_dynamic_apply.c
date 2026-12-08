@@ -42,6 +42,7 @@
 #include "lib_vty.h"
 #include "linklist.h"
 #include "northbound.h"
+#include "policy_hold.h"
 #include "printfrr.h"
 #include "privs.h"
 #include "sockunion.h"
@@ -156,14 +157,16 @@ static struct lyd_node *parsed(const char *json)
 
 /*
  * Commit json (NULL: the empty tree) as the backend does: bgpd's rules on
- * the candidate, then the finish with the running tree as the old one,
- * then the committed tree replaces the running one. false where the rules
+ * the candidate, then inside the policy hold the finish with the running
+ * tree as the old one and the applied step that ends bgpd's commit, then
+ * the committed tree replaces the running one. false where the rules
  * refuse it (nothing applied) or it does not parse.
  */
 static bool committed(const char *json)
 {
 	struct lyd_node *new = json ? parsed(json) : NULL;
 	struct nb_cb_apply_finish_args args = {};
+	struct nb_transaction_applied_args applied = {};
 	struct nb_config *candidate;
 	char errmsg[1024] = "";
 
@@ -180,8 +183,13 @@ static bool committed(const char *json)
 	args.deleted = !candidate->dnode;
 	args.errmsg = errmsg;
 	args.errmsg_len = sizeof(errmsg);
+	applied.old_tree = running_config->dnode;
+	applied.new_tree = candidate->dnode;
+	policy_hold_begin();
 	if (args.dnode)
 		frr_bgp_info.nodes[0].cbs.apply_finish(&args);
+	bgp_model_transaction_applied(&applied);
+	policy_hold_end(NULL, running_config->dnode);
 	nb_config_replace(running_config, candidate, false);
 	return true;
 }
