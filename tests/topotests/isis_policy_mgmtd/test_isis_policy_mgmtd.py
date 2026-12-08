@@ -16,7 +16,7 @@ IS-IS configuration in isisd.conf and observes.
 import os
 
 import pytest
-from lib.mgmt_edit import config, config_loads_ok
+from lib.mgmt_edit import config_loads_ok, native_edit_ok
 from lib.topogen import Topogen, TopoRouter
 from munet.testing.util import retry
 
@@ -25,10 +25,53 @@ pytestmark = [pytest.mark.isisd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 A, B, C = "10.1.1.0/24", "10.1.2.0/24", "10.1.3.0/24"
-RS_TEXT = """route-map RS permit 10
- match ip address prefix-list PL
- set metric 77
-"""
+PL_XPATH = "/frr-filter:lib/prefix-list[type='ipv4'][name='PL']"
+RS_XPATH = "/frr-route-map:lib/route-map[name='RS']"
+RS = {
+    "frr-route-map:lib": {
+        "route-map": [
+            {
+                "name": "RS",
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "permit",
+                        "match-condition": [
+                            {
+                                "condition": "frr-route-map:ipv4-prefix-list",
+                                "rmap-match-condition": {"list-name": "PL"},
+                            }
+                        ],
+                        "set-action": [
+                            {
+                                "action": "frr-route-map:set-metric",
+                                "rmap-set-action": {"value": 77},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+}
+
+
+def pl(*entries):
+    "The prefix-list PL with entries, (sequence, prefix) each, as model data."
+    return {
+        "frr-filter:lib": {
+            "prefix-list": [
+                {
+                    "type": "ipv4",
+                    "name": "PL",
+                    "entry": [
+                        {"sequence": seq, "action": "permit", "ipv4-prefix": prefix}
+                        for seq, prefix in entries
+                    ],
+                }
+            ]
+        }
+    }
 
 
 @pytest.fixture(scope="module")
@@ -87,9 +130,9 @@ def test_converged(tgen):
 def test_list_edit_changes_routes(tgen):
     "An entry added to PL through mgmtd and removed again: r2 follows."
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(r1, "configure terminal\nip prefix-list PL seq 15 permit 10.1.2.0/24\n")
+    native_edit_ok(r1, "merge", "/", pl((15, B)))
     assert wait_routes(r2, [A, B, C], []) is None
-    config(r1, "configure terminal\nno ip prefix-list PL seq 15 permit 10.1.2.0/24\n")
+    native_edit_ok(r1, "remove", PL_XPATH + "/entry[sequence='15']")
     assert wait_routes(r2, [A, C], [B]) is None
 
 
@@ -97,10 +140,10 @@ def test_bound_map_removed_denies(tgen):
     """RS removed while bound: r2 gets none of the static routes. Back:
     r2 gets the same routes again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(r1, "configure terminal\nno route-map RS\n")
+    native_edit_ok(r1, "remove", RS_XPATH)
     assert wait_isisd_map(r1, "RS", False) is None
     assert wait_routes(r2, [], [A, B, C]) is None
-    config(r1, "configure terminal\n" + RS_TEXT)
+    native_edit_ok(r1, "merge", "/", RS)
     assert wait_routes(r2, [A, C], [B]) is None
 
 
