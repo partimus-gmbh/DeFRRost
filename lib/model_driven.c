@@ -10,6 +10,7 @@
 #include <libyang/libyang.h>
 #include <libyang/plugins_exts.h>
 
+#include "lib_errors.h"
 #include "model_driven.h"
 #include "northbound.h"
 #include "yang.h"
@@ -97,10 +98,11 @@ unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct ly
 	enum cli_engine engine;
 	unsigned int engines = 0;
 
+	/* trees that cannot be copied cannot be compared: they count as differing */
 	FOREACH_CLI_ENGINE (engine) {
-		pa = yang_dnode_dup_engine(a, engine);
-		pb = yang_dnode_dup_engine(b, engine);
-		if ((!pa) != (!pb) ||
+		pa = pb = NULL;
+		if (yang_dnode_dup_engine(a, engine, &pa) ||
+		    yang_dnode_dup_engine(b, engine, &pb) || (!pa) != (!pb) ||
 		    (pa && lyd_compare_siblings(pa, pb,
 						LYD_COMPARE_FULL_RECURSION | LYD_COMPARE_DEFAULTS)))
 			engines |= CLI_ENGINE_BIT(engine);
@@ -110,21 +112,48 @@ unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct ly
 	return engines;
 }
 
-struct lyd_node *yang_dnode_dup_engine(const struct lyd_node *tree, enum cli_engine engine)
+LY_ERR yang_dnode_dup_engine(const struct lyd_node *tree, enum cli_engine engine,
+			     struct lyd_node **dup)
 {
-	struct lyd_node *root = NULL, *dup;
+	struct lyd_node *root = NULL, *copy;
 	const struct lyd_node *node;
+	LY_ERR err;
 
+	*dup = NULL;
 	if (!tree)
-		return NULL;
+		return LY_SUCCESS;
 	LY_LIST_FOR (lyd_first_sibling(tree), node) {
 		if (yang_dnode_engine(node) != engine)
 			continue;
-		if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &dup))
-			continue;
-		lyd_insert_sibling(root, dup, &root);
+		err = lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &copy);
+		if (!err) {
+			err = lyd_insert_sibling(root, copy, &root);
+			if (err)
+				lyd_free_tree(copy);
+		}
+		if (err) {
+			lyd_free_all(root);
+			return err;
+		}
 	}
-	return root;
+	*dup = root;
+	return LY_SUCCESS;
+}
+
+LY_ERR yang_dnode_copy_engine(struct lyd_node **dst, const struct lyd_node *src,
+			      enum cli_engine engine)
+{
+	struct lyd_node *dup;
+	LY_ERR err;
+
+	err = yang_dnode_dup_engine(src, engine, &dup);
+	if (err) {
+		flog_err(EC_LIB_LIBYANG, "%s: the trees of a CLI engine cannot be copied: %s",
+			 __func__, ly_errmsg(ly_native_ctx));
+		return err;
+	}
+	yang_dnode_replace_engine(dst, dup, engine);
+	return LY_SUCCESS;
 }
 
 void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src, enum cli_engine engine)
@@ -164,21 +193,28 @@ struct nb_config *nb_config_dup_engines(const struct nb_config *base, const stru
 	if (engines == CLI_ENGINE_ALL)
 		return nb_config_dup(src);
 	dup = nb_config_dup(base);
-	nb_config_copy_engines(dup, src, engines);
+	if (nb_config_copy_engines(dup, src, engines)) {
+		nb_config_free(dup);
+		return NULL;
+	}
 	dup->version = src->version;
 	return dup;
 }
 
-void nb_config_copy_engines(struct nb_config *dst, const struct nb_config *src,
-			    unsigned int engines)
+LY_ERR nb_config_copy_engines(struct nb_config *dst, const struct nb_config *src,
+			      unsigned int engines)
 {
 	enum cli_engine engine;
+	LY_ERR err, ret = LY_SUCCESS;
 
-	FOREACH_CLI_ENGINE (engine)
-		if (engines & CLI_ENGINE_BIT(engine))
-			yang_dnode_replace_engine(&dst->dnode,
-						  yang_dnode_dup_engine(src->dnode, engine),
-						  engine);
+	FOREACH_CLI_ENGINE (engine) {
+		if (!(engines & CLI_ENGINE_BIT(engine)))
+			continue;
+		err = yang_dnode_copy_engine(&dst->dnode, src->dnode, engine);
+		if (err)
+			ret = err;
+	}
+	return ret;
 }
 
 static const char *skip_space(const char *s)
