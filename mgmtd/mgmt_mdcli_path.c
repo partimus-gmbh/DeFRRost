@@ -208,18 +208,22 @@ void mdcli_add_predicate(char *xpath, size_t size, const char *key, const char *
 	strlcat(xpath, buf, size);
 }
 
-struct lyd_node *mdcli_find(const struct lyd_node *tree, const char *xpath)
+LY_ERR mdcli_find(const struct lyd_node *tree, const char *xpath, struct lyd_node **node)
 {
-	struct lyd_node *node = NULL;
 	struct ly_set *set = NULL;
+	LY_ERR err;
 
+	*node = NULL;
+	if (!tree)
+		return LY_SUCCESS;
 	/* not lyd_find_path(): it returns the parent of a node that is not
 	 * there, and logs an error for a leaf-list without a value
 	 */
-	if (tree && !lyd_find_xpath(tree, xpath, &set) && set->count)
-		node = set->dnodes[0];
+	err = lyd_find_xpath(tree, xpath, &set);
+	if (!err && set->count)
+		*node = set->dnodes[0];
 	ly_set_free(set, NULL);
-	return node;
+	return err;
 }
 
 /*
