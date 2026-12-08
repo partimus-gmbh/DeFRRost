@@ -87,6 +87,7 @@ NET4 = "203.0.113.4/32"
 NET7 = "10.10.7.0/24"
 # the base instance's own network (r1-eth0's connected prefix)
 NET_BASE = "10.0.12.0/24"
+NET_BASE_HALF = "10.0.12.0/25"
 # r2's network in IPv4 unicast, and its VPN route with BLUE's route target
 NET_R2 = "10.2.50.0/24"
 R2_BLUE = "10.2.4.0/24"
@@ -132,6 +133,9 @@ CE_TENANTS = {
 # of the base instance
 LEAK = {"RED": {}, "BLUE": {}}
 BASE_LEAK = {}
+# the networks of the base instance, and more of its leaves
+BASE_NETWORKS = [NET_BASE]
+BASE_MORE = {}
 # the route target of GREEN's export, one more at each barrier
 BARRIER = [300]
 
@@ -231,7 +235,8 @@ def services():
 def base_tree():
     "The base instance with its network and BASE_LEAK."
     tree = dict(INSTANCE)
-    unicast = {"network": [{"prefix": NET_BASE}]}
+    tree.update(BASE_MORE)
+    unicast = {"network": [{"prefix": prefix} for prefix in BASE_NETWORKS]}
     if BASE_LEAK:
         unicast["vpn-leaking"] = dict(BASE_LEAK)
     tree["address-family"] = {"ipv4-unicast": unicast}
@@ -627,6 +632,49 @@ def test_vpn_import_through_a_next_hop_an_instance_import_shares(tgen):
         commit_both(r1, {}, RED={})
         r2_unicast(r2, False)
     wait_for(has_route(r1, NET_R2, False), "the base keeps r2's unicast route")
+
+
+def unique_object(pairs):
+    "A JSON object of pairs, refused where a key comes twice."
+    keys = [key for key, _ in pairs]
+    dups = sorted({key for key in keys if keys.count(key) > 1})
+    assert not dups, "keys more than once: %s" % dups
+    return dict(pairs)
+
+
+def import_check_keys(router):
+    """A check: the keys of the IPv4 entries of router's import check table,
+    each key once. None where the show gave no JSON."""
+    out = router.vtysh_cmd("show bgp import-check-table json")
+    try:
+        data = json.loads(out, object_pairs_hook=unique_object)
+    except ValueError:
+        return None
+    return sorted(data.get("ipv4", {}))
+
+
+def test_import_check_prefixes_of_one_address_have_keys_of_their_own(tgen):
+    """The base instance checks its networks NET_BASE and a half of it
+    against the RIB: the JSON of the import check table has an entry for
+    each, under a key of its own (the prefix with its length)."""
+    r1 = routers(tgen)[0]
+    BASE_NETWORKS.append(NET_BASE_HALF)
+    BASE_MORE["network-requires-rib-route"] = True
+    try:
+        commit_base(r1, dict(BASE_LEAK))
+        want = sorted([NET_BASE, NET_BASE_HALF])
+        wait_for(
+            lambda: (
+                None
+                if import_check_keys(r1) == want
+                else "keys %s" % import_check_keys(r1)
+            ),
+            "the import check table",
+        )
+    finally:
+        BASE_NETWORKS.remove(NET_BASE_HALF)
+        BASE_MORE.clear()
+        commit_base(r1, dict(BASE_LEAK))
 
 
 def test_export_to_source_in_one_commit(tgen):
