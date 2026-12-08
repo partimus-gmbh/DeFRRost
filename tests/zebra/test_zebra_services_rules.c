@@ -446,6 +446,58 @@ static void not_built_rows(void)
 }
 
 /*
+ * The transport of a domain: one container with exactly one kind.
+ */
+
+/* The tree of json does not parse: libyang refuses it before any rule. */
+static void unparsed(const char *name, const char *json)
+{
+	struct lyd_node *tree = parsed(json);
+
+	check(name, tree == NULL);
+	lyd_free_all(tree);
+}
+
+static void transport_cases(void)
+{
+	struct lyd_node *tree;
+	const char *state;
+
+	unparsed("transport: a domain without a transport", SVC("\"domain\":[{\"name\":\"dc\"}]"));
+	unparsed("transport: a transport without a kind",
+		 SVC("\"domain\":[{\"name\":\"dc\",\"transport\":{}}]"));
+	unparsed("transport: the transport as a list of names",
+		 SVC("\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}]"));
+	unparsed("transport: the VXLAN settings beside the transport",
+		 SVC("\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}},"
+		     "\"vxlan\":{\"admin-state\":\"disable\"}}]"));
+
+	tree = parsed(SVC(DOM_ONLY));
+	state = tree && yang_dnode_exists(tree, X_DOM "/transport/vxlan/admin-state")
+			? yang_dnode_get_string(tree, X_DOM "/transport/vxlan/admin-state")
+			: NULL;
+	check("transport: an empty vxlan is the transport, its admin-state enable",
+	      state && strmatch(state, "enable"));
+	lyd_free_all(tree);
+
+	tree = parsed(SVC("\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{"
+			  "\"admin-state\":\"disable\"}}}]"));
+	state = tree && yang_dnode_exists(tree, X_DOM "/transport/vxlan/admin-state")
+			? yang_dnode_get_string(tree, X_DOM "/transport/vxlan/admin-state")
+			: NULL;
+	check("transport: the admin-state below the vxlan transport",
+	      state && strmatch(state, "disable"));
+	lyd_free_all(tree);
+
+	/* the VNIs exist where the domain's transport is VXLAN */
+	accepted("transport: a tenant's L3VNI and a bridge domain's VNI in a VXLAN domain",
+		 SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}],"
+			      "\"vpls\":[{\"name\":\"bd100\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"));
+}
+
+/*
  * One domain; a VNI once per domain.
  */
 
@@ -800,6 +852,7 @@ int main(int argc, char **argv)
 
 	table_cases();
 	built_cases();
+	transport_cases();
 	not_built_rows();
 	rule_cases();
 	row_and_order_cases();
