@@ -20,7 +20,7 @@ that a change denies is checked through a restart of r2's eigrpd.
 import os
 
 import pytest
-from lib.mgmt_edit import config, config_loads_ok
+from lib.mgmt_edit import config_loads_ok, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -29,9 +29,25 @@ pytestmark = [pytest.mark.eigrpd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 A, B, C = "10.1.1.0/24", "10.1.2.0/24", "10.1.3.0/24"
-PL_TEXT = """ip prefix-list PL seq 5 permit 10.1.1.0/24
-ip prefix-list PL seq 10 permit 10.1.3.0/24
-"""
+PL_XPATH = "/frr-filter:lib/prefix-list[type='ipv4'][name='PL']"
+
+
+def pl(*entries):
+    "The prefix-list PL with entries, (sequence, prefix) each, as model data."
+    return {
+        "frr-filter:lib": {
+            "prefix-list": [
+                {
+                    "type": "ipv4",
+                    "name": "PL",
+                    "entry": [
+                        {"sequence": seq, "action": "permit", "ipv4-prefix": prefix}
+                        for seq, prefix in entries
+                    ],
+                }
+            ]
+        }
+    }
 
 
 @pytest.fixture(scope="module")
@@ -122,9 +138,9 @@ def test_list_edit_changes_routes(tgen):
     """An entry added to PL through mgmtd: r2 gets its route. Removed
     again: r1 sends it no longer."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(r1, "configure terminal\nip prefix-list PL seq 15 permit 10.1.2.0/24\n")
+    native_edit_ok(r1, "merge", "/", pl((15, B)))
     assert wait_routes(r2, [A, B, C], []) is None
-    config(r1, "configure terminal\nno ip prefix-list PL seq 15 permit 10.1.2.0/24\n")
+    native_edit_ok(r1, "remove", PL_XPATH + "/entry[sequence='15']")
     assert wait_eigrpd_list(r1, "PL", [5, 10]) is None
     restart_eigrpd(r2)
     assert wait_routes(r2, [A, C], [B]) is None
@@ -134,10 +150,10 @@ def test_bound_list_removed_denies(tgen):
     """PL removed while bound: r1 sends none of the stub networks. Back:
     r2 gets the same routes again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(r1, "configure terminal\nno ip prefix-list PL\n")
+    native_edit_ok(r1, "remove", PL_XPATH)
     assert wait_eigrpd_list(r1, "PL", None) is None
     assert wait_r1_withholds(r1, [A, C]) is None
-    config(r1, "configure terminal\n" + PL_TEXT)
+    native_edit_ok(r1, "merge", "/", pl((5, A), (10, C)))
     assert wait_eigrpd_list(r1, "PL", [5, 10]) is None
     restart_eigrpd(r2)
     assert wait_routes(r2, [A, C], [B]) is None
