@@ -1155,8 +1155,9 @@ static struct lyd_node *tree_with(const char *entry, const struct lysc_node *lea
 
 /*
  * Whether path, below entry (of l3vpn default, of a view or of the BGP of
- * a tenant), is outside the families or in one the instance has
- * (bgp_model_af_of_kind()).
+ * a tenant), is outside the families or in one the instance has: the
+ * family table's answer (bgp_model_fam_of_kind()), which knows the
+ * families of the neighbors alone as well.
  */
 static bool family_of_kind(const char *path, const char *entry)
 {
@@ -1176,14 +1177,15 @@ static bool family_of_kind(const char *path, const char *entry)
 	if (!slash)
 		return true;
 	snprintfrr(family, sizeof(family), "%.*s", (int)(slash - name), name);
-	return bgp_model_af_of_kind(bgp_model_af_by_name(family), kind);
+	return bgp_model_fam_of_kind(bgp_model_fam_by_name(family), kind);
 }
 
 /*
  * Every leaf below list (neighbor or peer-group of l3vpn default): a
  * tree that writes it alone is refused as not built where the table lacks
  * it, by its path, and is not where the table has it. A
- * leaf in a family a view has not is refused as not of the family.
+ * leaf in a family the instance has not (a view's, a tenant's) is refused
+ * as not of the family.
  */
 static void schema_cases(const char *name, const char *list_path, const char *entry)
 {
