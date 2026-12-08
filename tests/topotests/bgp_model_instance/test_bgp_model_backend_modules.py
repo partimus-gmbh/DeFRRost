@@ -280,6 +280,55 @@ def test_a_starting_zebra_is_not_sent_the_bgp(tgen):
         r1.vtysh_cmd("no debug mgmt backend", daemon="mgmtd")
 
 
+# A backend that subscribes to /frr-bgp:bgp and names no YANG module, as a
+# client older than the module list does (lib/mgmt_msg_native.h, struct
+# mgmt_msg_subscribe). It prints "closed" when mgmtd ends the connection
+# within 30 s, else "open".
+NO_MODULES = r"""
+import socket, struct, sys, time
+
+marker = b"\001###"
+strings = b"nomodules\0/frr-bgp:bgp\0"
+# header: code 12 (SUBSCRIBE), vsplit, refer-id, req-id; then nconfig,
+# noper, nnotify, nrpc, fresh, resv1, nmodules, resv2
+body = struct.pack("=H2xIQQ", 12, 0, 0, 0)
+body += struct.pack("=HHHHBBH4x", 1, 0, 0, 0, 0, 0, 0) + strings
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect("/var/run/frr/mgmtd_be.sock")
+sock.sendall(marker + struct.pack("=I", len(body) + 8) + body)
+end = time.monotonic() + 30
+sock.settimeout(1)
+while time.monotonic() < end:
+    try:
+        if not sock.recv(4096):
+            print("closed")
+            sys.exit(0)
+    except socket.timeout:
+        pass
+print("open")
+"""
+
+
+def test_a_backend_without_modules_is_refused(tgen):
+    """A backend that names no YANG module when it subscribes would take no
+    configuration path: mgmtd logs why, ends the connection and does not
+    keep it as a backend."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    script = os.path.join(r1.gearlogdir, "no_modules.py")
+    with open(script, "w") as f:
+        f.write(NO_MODULES)
+    offset = log_offset(r1, "mgmtd")
+    out = r1.cmd_raises("python3 %s" % script).strip()
+    assert out == "closed", "mgmtd kept the backend without modules: %s" % out
+    assert (
+        wait_record(r1, "mgmtd", offset, ["'nomodules' names no YANG modules"]) is None
+    )
+    assert "nomodules" not in backends(r1)
+    assert "bgpd" in backends(r1)
+
+
 def test_memory_leak(tgen):
     "Run the memory leak test and report results."
     if not tgen.is_memleak_enabled():
