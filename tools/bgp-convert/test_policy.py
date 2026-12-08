@@ -1399,3 +1399,56 @@ def test_the_bindings_of_model_data_are_those_of_its_text():
     assert len(refs) >= 12
     doc = model.document(res)
     assert sorted({r[2:] for r in model.bindings(doc)}, key=str) == refs
+
+
+ZEBRA = "frr-zebra-route-map:"
+SOURCE = "route-map M permit 10\n match source-protocol static\n"
+
+
+def test_source_protocol_is_the_clause_of_the_daemon_of_its_file():
+    def conditions(path, text=SOURCE):
+        res = policy.read(text, path)
+        assert res.refusals == [], res.refusals
+        (obj,) = res.objects.values()
+        return obj.data["entry"][0]["match-condition"]
+
+    zebra = match(ZEBRA + "source-protocol", {ZEBRA + "source-protocol": "static"})
+    bgp = match(BGP + "source-protocol", {BGP + "source-protocol": "static"})
+    assert conditions("r1/zebra.conf") == [zebra]
+    assert conditions("r1/bgpd.conf") == [bgp]
+    # vtysh gives the line to bgpd and zebra: the map zebra binds decides
+    assert conditions("r1/frr.conf") == [bgp]
+    assert conditions("") == [bgp]
+    assert conditions("r1/frr.conf", SOURCE + "ip protocol ospf route-map M\n") == [
+        zebra
+    ]
+    res = policy.read(SOURCE, "r1/ospfd.conf")
+    assert res.refusals == [(2, "match source-protocol static", policy.NO_CLAUSE)]
+
+
+def test_source_protocol_of_a_map_bgp_and_zebra_bind_is_refused():
+    text = (
+        SOURCE
+        + "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+        + " address-family ipv4 unicast\n  neighbor 10.0.0.2 route-map M in\n"
+        + "exit\n"
+        + "vrf V\n ip protocol bgp route-map M\nexit-vrf\n"
+    )
+    new, fres = conffile.convert_text(text, "r1/frr.conf")
+    assert new is None
+    assert [r[2] for r in fres.refusals] == [policy.SHARED_SOURCE % ("M", 10)]
+
+
+def test_a_run_time_source_protocol_on_a_map_zebra_binds_is_zebras():
+    import policyedit
+
+    state = policyedit.State(
+        policy.modules(policy.read("route-map M permit 10\n", "").objects),
+        zebra_maps={"M"},
+    )
+    ops, _ = policyedit.split(
+        ["configure terminal", "route-map M permit 10", " match source-protocol bgp"],
+        True,
+    )
+    edits, _ = state.apply(ops)
+    assert "frr-zebra-route-map:source-protocol" in str(edits)
