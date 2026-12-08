@@ -174,6 +174,8 @@ def summary(sres):
         "notes": sres.notes,
         "refusals": [list(r) for r in sres.refusals],
         "policy_refusals": [list(r) for r in pres.refusals] if pres else [],
+        "policy_sites": [list(x) for x in pres.sites] if pres else [],
+        "policy_notes": pres.notes if pres else [],
     }
 
 
