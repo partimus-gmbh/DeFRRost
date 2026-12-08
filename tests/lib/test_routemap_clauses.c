@@ -30,6 +30,7 @@
 
 #include "command.h"
 #include "debug.h"
+#include "filter.h"
 #include "frrevent.h"
 #include "lib_vty.h"
 #include "northbound.h"
@@ -41,7 +42,9 @@
 
 static struct event_loop *master;
 
+/* the policy modules as mgmtd loads them, without callbacks */
 static const struct frr_yang_module_info *const modules[] = {
+	&frr_filter_cli_info,
 	&frr_route_map_cli_info,
 };
 
@@ -282,6 +285,110 @@ static void augment_cases(void)
 			all = false;
 		}
 	check("augments: a process that loads frr-route-map has every module of its clauses", all);
+}
+
+/*
+ * What a commit of mgmtd says of edits on top of base (NULL: running), as
+ * (operation, xpath, value) triples ending in a NULL xpath: NB_OK or the
+ * error, with its text in errmsg.
+ */
+struct tree_edit {
+	enum nb_operation op;
+	const char *xpath;
+	const char *value;
+};
+
+static int validate_edits(const struct nb_config *base, const struct tree_edit *edits,
+			  char *errmsg, size_t errmsg_len)
+{
+	struct nb_config *candidate = nb_config_dup(base ? base : running_config);
+	struct nb_context context = { .client = NB_CLIENT_NONE };
+	int ret = NB_OK;
+
+	errmsg[0] = '\0';
+	for (; edits->xpath; edits++)
+		if (nb_candidate_edit_config_change(candidate, edits->op, edits->xpath,
+						    edits->value, false) != NB_CHANGE_OK) {
+			snprintfrr(errmsg, errmsg_len, "the edit of %s failed", edits->xpath);
+			ret = NB_ERR;
+			break;
+		}
+	if (ret == NB_OK)
+		ret = nb_candidate_validate(&context, candidate, errmsg, errmsg_len);
+	printf("   %s\n", ret == NB_OK ? "taken" : errmsg);
+	nb_config_free(candidate);
+	return ret;
+}
+
+#define RM_ENTRY "/frr-route-map:lib/route-map[name='O']/entry[sequence='10']"
+#define RM_TAG	 RM_ENTRY "/match-condition[condition='frr-route-map:match-tag']"
+#define RM_LPREF RM_ENTRY "/set-action[action='frr-bgp-route-map:set-local-preference']"
+#define PL_ENTRY "/frr-filter:lib/prefix-list[type='ipv4'][name='P']/entry[sequence='5']"
+
+/* mgmtd refuses what every process that applies the policy refuses */
+static void mgmtd_rule_cases(void)
+{
+	const struct tree_edit tag_bare[] = {
+		{ NB_OP_MODIFY, RM_ENTRY "/action", "permit" },
+		{ NB_OP_CREATE, RM_TAG, NULL },
+		{},
+	};
+	const struct tree_edit tag_set[] = {
+		{ NB_OP_MODIFY, RM_ENTRY "/action", "permit" },
+		{ NB_OP_CREATE, RM_TAG, NULL },
+		{ NB_OP_MODIFY, RM_TAG "/rmap-match-condition/tag", "5" },
+		{},
+	};
+	const struct tree_edit lpref_set[] = {
+		{ NB_OP_MODIFY, RM_ENTRY "/action", "permit" },
+		{ NB_OP_CREATE, RM_LPREF, NULL },
+		{ NB_OP_MODIFY, RM_LPREF "/rmap-set-action/frr-bgp-route-map:local-pref", "200" },
+		{},
+	};
+	const struct tree_edit lpref_removed[] = {
+		{ NB_OP_DESTROY, RM_LPREF "/rmap-set-action/frr-bgp-route-map:local-pref", NULL },
+		{},
+	};
+	const struct tree_edit plist_bad[] = {
+		{ NB_OP_MODIFY, PL_ENTRY "/action", "permit" },
+		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix", "10.0.0.0/24" },
+		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix-length-greater-or-equal", "16" },
+		{},
+	};
+	const struct tree_edit plist_good[] = {
+		{ NB_OP_MODIFY, PL_ENTRY "/action", "permit" },
+		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix", "10.0.0.0/24" },
+		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix-length-greater-or-equal", "28" },
+		{},
+	};
+	struct nb_config *base;
+	char errmsg[BUFSIZ];
+	bool bare, set, removed;
+
+	bare = validate_edits(NULL, tag_bare, errmsg, sizeof(errmsg)) != NB_OK &&
+	       strstr(errmsg, "frr-route-map:match-tag") && strstr(errmsg, "tag");
+	set = validate_edits(NULL, tag_set, errmsg, sizeof(errmsg)) == NB_OK &&
+	      validate_edits(NULL, lpref_set, errmsg, sizeof(errmsg)) == NB_OK;
+
+	/* a clause in the tree whose operand, a node of an augment, goes */
+	base = nb_config_dup(running_config);
+	for (const struct tree_edit *e = lpref_set; e->xpath; e++)
+		nb_candidate_edit_config_change(base, e->op, e->xpath, e->value, false);
+	nb_config_replace(running_config, base, true);
+	removed = validate_edits(NULL, lpref_removed, errmsg, sizeof(errmsg)) != NB_OK &&
+		  strstr(errmsg, "frr-bgp-route-map:set-local-preference");
+	nb_config_free(base);
+	base = nb_config_new(NULL);
+	nb_config_replace(running_config, base, false);
+
+	check("mgmtd: a route-map clause without its operand is refused, with it taken",
+	      bare && set);
+	check("mgmtd: taking away the operand of a clause, a node of an augment, is refused",
+	      removed);
+	check("mgmtd: a prefix-list entry whose ge is below its prefix length is refused, a good one taken",
+	      validate_edits(NULL, plist_bad, errmsg, sizeof(errmsg)) != NB_OK &&
+		      strstr(errmsg, "Invalid prefix range") &&
+		      validate_edits(NULL, plist_good, errmsg, sizeof(errmsg)) == NB_OK);
 }
 
 static void identity_key_cases(void)
@@ -1081,6 +1188,7 @@ int main(int argc, char **argv)
 		print_rows();
 	} else {
 		augment_cases();
+		mgmtd_rule_cases();
 		identity_key_cases();
 		ctx = schema_context();
 		schema_cases(ctx);
