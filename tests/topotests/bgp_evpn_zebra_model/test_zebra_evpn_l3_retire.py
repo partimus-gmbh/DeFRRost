@@ -52,13 +52,15 @@ from evpn_mode_lib import (
     expect,
     log_count,
     log_length,
+    services_beside_bgp,
     zebra_allocations,
     zebra_vni,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 SG = "zebra VxLAN multicast group"
 RETIRED_4002 = "Adding L2-VNI 4002 - transition from L3-VNI"
 LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001\nexit-vrf\n"
@@ -184,8 +186,9 @@ def check_l3_up(router, vni):
 
 
 def test_domain_removal_retires_l3vni_unannounced(tgen):
-    """RED's L3VNI 4002 is realized. The whole services removed: EVPN is
-    off, 4002 goes to a local L2VNI and no VNI add reaches bgpd."""
+    """RED's L3VNI 4002 is realized. The services removed but for the BGP
+    of l3vpn default: EVPN is off, 4002 goes to a local L2VNI and no VNI
+    add reaches bgpd."""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
     edit_ok(r1, "merge", BGP, MODEL_BGP)
@@ -194,7 +197,7 @@ def test_domain_removal_retires_l3vni_unannounced(tgen):
     at = log_length(r1)
     before = vni_adds(r1)
     assert before is not None, "show zebra client json has no BGP client"
-    edit_ok(r1, "remove", ROOT)
+    services_beside_bgp(r1, "remove", None, MODEL_BGP)
     expect(check_evpn_off, r1)
     expect(check_log, r1, RETIRED_4002, 1, at)
     expect(check_vni_type, r1, 4002, "L2")

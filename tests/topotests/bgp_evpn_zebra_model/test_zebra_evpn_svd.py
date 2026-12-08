@@ -50,7 +50,8 @@ from evpn_mode_lib import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 VNIS = {100: 10, 300: 30}
 CLASSIC_BGP = (
     "configure terminal\n"
