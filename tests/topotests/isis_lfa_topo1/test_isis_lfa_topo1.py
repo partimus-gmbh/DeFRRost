@@ -453,7 +453,7 @@ def test_rib_ipv6_step8():
     edit_ok(
         tgen.gears["rt1"],
         "delete",
-        "/frr-filter:lib/access-list[type='ipv6'][name='CRITICAL_DESTINATIONS']/entry[sequence='5']",
+        "/frr-filter:lib/access-list[type='ipv6'][name='CRITICAL_DESTINATIONS']",
     )
     tgen.net["rt1"].cmd(
         'vtysh -c "conf t" -c "router isis 1" -c "no fast-reroute priority-limit critical"'
