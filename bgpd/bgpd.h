@@ -3118,6 +3118,24 @@ extern bool bgp_advertisement_delay_configured(struct bgp *bgp);
 extern bool bgp_afi_safi_peer_exists(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void peer_as_change(struct peer *peer, as_t as,
 			   enum peer_asn_type as_type, const char *as_str);
+/*
+ * Whether remote-as as, as_type accepts the neighbor's AS remote, as the
+ * check of its OPEN asks (bgp_open_receive()). external and auto do not
+ * accept an AS outside the confederation (peer_remote_as_outside()).
+ */
+extern bool peer_remote_as_accepts(const struct peer *peer, as_t as, enum peer_asn_type as_type,
+				   as_t remote);
+/*
+ * Whether the live session of peer is still accepted under the remote-as
+ * as, as_type: it is Established, the new remote-as accepts the AS of its
+ * OPEN, and the AS we sent in our OPEN and the kind of the session
+ * (peer_sort()) stay. Where it is, peer_as_keep() stores the new mode
+ * without a session action, else the session ends.
+ */
+extern bool peer_remote_as_keeps_session(struct peer *peer, as_t as, enum peer_asn_type as_type);
+/* peer_as_change() for a session peer_remote_as_keeps_session() keeps: no session action. */
+extern void peer_as_keep(struct peer *peer, as_t as, enum peer_asn_type as_type,
+			 const char *as_str);
 extern int peer_remote_as(struct bgp *bgp, union sockunion *su,
 			  const char *conf_if, as_t *as,
 			  enum peer_asn_type as_type, const char *as_str);

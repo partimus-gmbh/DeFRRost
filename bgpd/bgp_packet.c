@@ -2150,68 +2150,20 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 		return BGP_Stop;
 	}
 
-	/* Check neighbor as number. */
-	if (peer->as_type == AS_UNSPECIFIED) {
-		if (bgp_debug_neighbor_events(peer))
-			zlog_debug(
-				"%s bad OPEN, remote AS is unspecified currently",
-				peer->host);
-		bgp_notify_send_with_data(connection, BGP_NOTIFY_OPEN_ERR,
-					  BGP_NOTIFY_OPEN_BAD_PEER_AS,
-					  notify_data_remote_as, 2);
-		return BGP_Stop;
-	} else if (peer->as_type != AS_INTERNAL && peer_remote_as_outside(peer, remote_as)) {
-		/*
-		 * external or auto in a confederation: sent the member AS, a
-		 * neighbor outside it would get our updates behind the
-		 * identifier and discard them by their first AS
-		 */
-		zlog_warn("%pBP: OPEN refused, AS %u is outside the confederation %u: give the neighbor by its AS number",
-			  peer, remote_as, peer->bgp->confed_id);
+	/* Check neighbor as number (also what a remote-as change keeps, peer_remote_as_keeps_session()). */
+	if (!peer_remote_as_accepts(peer, peer->as, peer->as_type, remote_as)) {
+		if (peer->as_type != AS_INTERNAL && peer_remote_as_outside(peer, remote_as))
+			zlog_warn("%pBP: OPEN refused, AS %u is outside the confederation %u: give the neighbor by its AS number",
+				  peer, remote_as, peer->bgp->confed_id);
+		else if (bgp_debug_neighbor_events(peer))
+			zlog_debug("%s bad OPEN, remote AS is %u, not accepted by its remote-as",
+				   peer->host, remote_as);
 		bgp_notify_send_with_data(connection, BGP_NOTIFY_OPEN_ERR,
 					  BGP_NOTIFY_OPEN_BAD_PEER_AS, notify_data_remote_as, 2);
 		return BGP_Stop;
-	} else if (CHECK_FLAG(peer->as_type, AS_AUTO)) {
-		/* its AS and whether it is internal, together */
-		peer_remote_as_learn(peer, remote_as);
-	} else if (peer->as_type == AS_INTERNAL) {
-		as_t local_as = peer->change_local_as ? peer->change_local_as : peer->bgp->as;
-
-		if (remote_as != local_as) {
-			if (bgp_debug_neighbor_events(peer))
-				zlog_debug(
-					"%s bad OPEN, remote AS is %u, internal specified",
-					peer->host, remote_as);
-			bgp_notify_send_with_data(connection,
-						  BGP_NOTIFY_OPEN_ERR,
-						  BGP_NOTIFY_OPEN_BAD_PEER_AS,
-						  notify_data_remote_as, 2);
-			return BGP_Stop;
-		}
-		/* remote_as is the local-as, or the instance's AS (peer_local_as_derive()) */
-		peer_remote_as_learn(peer, remote_as);
-	} else if (peer->as_type == AS_EXTERNAL) {
-		if (remote_as == peer->bgp->as) {
-			if (bgp_debug_neighbor_events(peer))
-				zlog_debug(
-					"%s bad OPEN, remote AS is %u, external specified",
-					peer->host, remote_as);
-			bgp_notify_send_with_data(connection,
-						  BGP_NOTIFY_OPEN_ERR,
-						  BGP_NOTIFY_OPEN_BAD_PEER_AS,
-						  notify_data_remote_as, 2);
-			return BGP_Stop;
-		}
-		peer_remote_as_learn(peer, remote_as);
-	} else if ((peer->as_type == AS_SPECIFIED) && (remote_as != peer->as)) {
-		if (bgp_debug_neighbor_events(peer))
-			zlog_debug("%s bad OPEN, remote AS is %u, expected %u",
-				   peer->host, remote_as, peer->as);
-		bgp_notify_send_with_data(connection, BGP_NOTIFY_OPEN_ERR,
-					  BGP_NOTIFY_OPEN_BAD_PEER_AS,
-					  notify_data_remote_as, 2);
-		return BGP_Stop;
 	}
+	/* its AS and, for auto, whether it is internal, together (a number teaches nothing) */
+	peer_remote_as_learn(peer, remote_as);
 
 	/*
 	 * When collision is detected and this peer is closed.

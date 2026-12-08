@@ -29,8 +29,9 @@
  * (bgp_model_dynamic_neighbor_make()), its values resolved as a member of
  * its range's group that sets nothing itself, and each apply treats it as
  * a neighbor of the tree, by the same owners and plans, while a range of
- * that group covers its address. Else, or where a configured neighbor
- * takes its address, the removal pass removes it.
+ * that group covers its address. Else, where a configured neighbor takes
+ * its address, or where a changed remote-as would not accept its session
+ * as it is, the removal pass removes it.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -529,6 +530,18 @@ static bool identity_differs(const struct peer *peer, const struct neighbor_want
 		break;
 	}
 	return true;
+}
+
+/*
+ * remote-as acts on the session: it differs, and the live session would not
+ * be accepted as it is under it (peer_remote_as_keeps_session()). The one
+ * answer for a configured neighbor's plan and for whether a dynamic
+ * neighbor stays.
+ */
+static bool identity_resets(struct peer *peer, const struct neighbor_want *want)
+{
+	return identity_differs(peer, want) &&
+	       !peer_remote_as_keeps_session(peer, want->as, want->as_type);
 }
 
 /* The resolved remote-as text into want: false for a text that is no remote-as. */
@@ -1644,8 +1657,8 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 		return;
 	}
 
-	/* remote-as: peer_as_change() tells the session or resets it */
-	if (identity_differs(peer, want))
+	/* remote-as: a session it would not accept as it is is reset (peer_as_change()) */
+	if (identity_resets(peer, want))
 		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_REMOTE_AS_CHANGE, NULL);
 	local_as_plan(peer, want, &plan);
 	/* peer-group, timers and software-version: no session action */
@@ -1695,13 +1708,22 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 	bgp_session_plan(peer, plan.action, plan.reason, plan.text);
 }
 
-/* remote-as for a peer that is there: one call, which is peer_as_change(). */
+/*
+ * remote-as for a peer that is there: stored on a session it keeps
+ * (peer_as_keep(), also of a dynamic neighbor), else one call, which is
+ * peer_as_change().
+ */
 static void identity_apply(struct bgp *bgp, const struct neighbor_want *want)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 	if (!identity_differs(want->peer, want))
 		return;
+	if (!identity_resets(want->peer, want)) {
+		peer_as_keep(want->peer, want->as, want->as_type,
+			     want->as_str[0] ? want->as_str : NULL);
+		return;
+	}
 	/* the same peer_remote_as(), by the key of the kind */
 	if (want->conf_if) {
 		applied(want->address, "remote-as",
@@ -2491,7 +2513,8 @@ static const struct lyd_node *range_covering(const struct lyd_node *inst, const 
  * where it stays one, else why the tree no longer has it: no range covers
  * its address, the covering range names another peer-group than its
  * membership, its group does not resolve, or its remote-as resolves to
- * another (its next connection is made with the new one).
+ * one its session would not be accepted under as it is (its next
+ * connection is made with the new one).
  */
 static const char *dynamic_want_of(const struct lyd_node *inst, struct peer *peer,
 				   struct neighbor_want *want)
@@ -2510,8 +2533,8 @@ static const char *dynamic_want_of(const struct lyd_node *inst, struct peer *pee
 		return "its range names another peer-group";
 	if (!dynamic_resolve(inst, group, &peer->connection->su, peer->host, want))
 		return "its peer-group does not resolve";
-	if (identity_differs(peer, want))
-		return "the remote-as of its peer-group changed";
+	if (identity_resets(peer, want))
+		return "the remote-as of its peer-group no longer accepts its session";
 	want->peer = peer;
 	return NULL;
 }

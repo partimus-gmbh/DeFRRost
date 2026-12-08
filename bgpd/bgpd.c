@@ -1460,8 +1460,8 @@ void peer_af_flag_inherit(struct peer *peer, afi_t afi, safi_t safi,
 		COND_FLAG(peer->af_flags[afi][safi], flag, group_val);
 }
 
-/* Check peer's AS number and determines if this peer is IBGP or EBGP */
-static inline enum bgp_peer_sort peer_calc_sort(struct peer *peer)
+/* peer_calc_sort() with the remote AS as and the remote-as mode as_type in place of peer's. */
+static enum bgp_peer_sort peer_calc_sort_as(struct peer *peer, as_t as, enum peer_asn_type as_type)
 {
 	struct bgp *bgp;
 	as_t local_as;
@@ -1475,16 +1475,15 @@ static inline enum bgp_peer_sort peer_calc_sort(struct peer *peer)
 
 	/* Peer-group */
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		if (CHECK_FLAG(peer->as_type, AS_INTERNAL))
+		if (CHECK_FLAG(as_type, AS_INTERNAL))
 			return BGP_PEER_IBGP;
 
-		if (CHECK_FLAG(peer->as_type, AS_EXTERNAL))
+		if (CHECK_FLAG(as_type, AS_EXTERNAL))
 			return BGP_PEER_EBGP;
 
-		else if (peer->as_type == AS_SPECIFIED && peer->as) {
+		else if (as_type == AS_SPECIFIED && as) {
 			assert(bgp);
-			return (local_as == peer->as ? BGP_PEER_IBGP
-						     : BGP_PEER_EBGP);
+			return (local_as == as ? BGP_PEER_IBGP : BGP_PEER_EBGP);
 		}
 
 		else {
@@ -1519,10 +1518,10 @@ static inline enum bgp_peer_sort peer_calc_sort(struct peer *peer)
 		 * opens it, auto until its OPEN: their sort is the one of the
 		 * AS they opened with.
 		 */
-		if (CHECK_FLAG(peer->as_type, AS_INTERNAL))
+		if (CHECK_FLAG(as_type, AS_INTERNAL))
 			return BGP_PEER_IBGP;
 
-		if (local_as == peer->as) {
+		if (local_as == as) {
 			if (bgp->as == bgp->confed_id) {
 				if (local_as == bgp->as)
 					return BGP_PEER_IBGP;
@@ -1532,7 +1531,7 @@ static inline enum bgp_peer_sort peer_calc_sort(struct peer *peer)
 				/* If the peer's AS is the same as the confederation ID,
 				 * then treat if as an iBGP peer.
 				 */
-				if (peer->as == bgp->confed_id)
+				if (as == bgp->confed_id)
 					return BGP_PEER_IBGP;
 				if (local_as == bgp->confed_id)
 					return BGP_PEER_EBGP;
@@ -1541,12 +1540,12 @@ static inline enum bgp_peer_sort peer_calc_sort(struct peer *peer)
 			}
 		}
 
-		if (bgp_confederation_peers_check(bgp, peer->as))
+		if (bgp_confederation_peers_check(bgp, as))
 			return BGP_PEER_CONFED;
 
 		return BGP_PEER_EBGP;
 	} else {
-		if (peer->as_type == AS_UNSPECIFIED) {
+		if (as_type == AS_UNSPECIFIED) {
 			/* check if in peer-group with AS information */
 			if (peer->group
 			    && (peer->group->conf->as_type != AS_UNSPECIFIED)) {
@@ -1564,17 +1563,23 @@ static inline enum bgp_peer_sort peer_calc_sort(struct peer *peer)
 			}
 			/* no AS information anywhere, let caller know */
 			return BGP_PEER_UNSPECIFIED;
-		} else if (peer->as_type != AS_SPECIFIED) {
-			if (CHECK_FLAG(peer->as_type, AS_INTERNAL))
+		} else if (as_type != AS_SPECIFIED) {
+			if (CHECK_FLAG(as_type, AS_INTERNAL))
 				return BGP_PEER_IBGP;
-			else if (CHECK_FLAG(peer->as_type, AS_EXTERNAL))
+			else if (CHECK_FLAG(as_type, AS_EXTERNAL))
 				return BGP_PEER_EBGP;
 		}
 
-		return (local_as == 0 ? BGP_PEER_INTERNAL
-				      : local_as == peer->as ? BGP_PEER_IBGP
-							     : BGP_PEER_EBGP);
+		return (local_as == 0	 ? BGP_PEER_INTERNAL
+			: local_as == as ? BGP_PEER_IBGP
+					 : BGP_PEER_EBGP);
 	}
+}
+
+/* Check peer's AS number and determines if this peer is IBGP or EBGP */
+static inline enum bgp_peer_sort peer_calc_sort(struct peer *peer)
+{
+	return peer_calc_sort_as(peer, peer->as, peer->as_type);
 }
 
 /* Calculate and cache the peer "sort" */
@@ -2915,13 +2920,58 @@ bool bgp_afi_safi_peer_exists(struct bgp *bgp, afi_t afi, safi_t safi)
 	return false;
 }
 
-/* Change peer's AS number.  */
-void peer_as_change(struct peer *peer, as_t as, enum peer_asn_type as_type,
-		    const char *as_str)
+bool peer_remote_as_accepts(const struct peer *peer, as_t as, enum peer_asn_type as_type,
+			    as_t remote)
+{
+	if (as_type == AS_SPECIFIED)
+		return remote == as;
+	if (as_type == AS_INTERNAL)
+		return remote == (peer->change_local_as ? peer->change_local_as : peer->bgp->as);
+	if (as_type == AS_UNSPECIFIED)
+		return false;
+	/*
+	 * external or auto in a confederation: sent the member AS, a
+	 * neighbor outside it would get our updates behind the identifier
+	 * and discard them by their first AS (peer_remote_as_outside())
+	 */
+	if (peer_local_as_derive(peer->bgp, remote, AS_SPECIFIED) !=
+	    peer_local_as_derive(peer->bgp, as, as_type))
+		return false;
+	if (CHECK_FLAG(as_type, AS_AUTO))
+		return true;
+	return remote != peer->bgp->as;
+}
+
+bool peer_remote_as_keeps_session(struct peer *peer, as_t as, enum peer_asn_type as_type)
+{
+	/* the neighbor's AS, from its OPEN (peer_remote_as_learn()) or the number it was checked against */
+	as_t remote = peer->as;
+	enum peer_asn_type learned = as_type;
+
+	if (!peer_established(peer->connection) ||
+	    !peer_remote_as_accepts(peer, as, as_type, remote))
+		return false;
+	/* the AS of our OPEN */
+	if (peer_local_as_derive(peer->bgp, as, as_type) != peer->local_as)
+		return false;
+	/* the kind, with what the OPEN would teach an auto peer */
+	if (CHECK_FLAG(learned, AS_AUTO))
+		SET_FLAG(learned, remote == peer->bgp->as ? AS_INTERNAL : AS_EXTERNAL);
+	return peer_calc_sort_as(peer, remote, learned) == peer_calc_sort(peer);
+}
+
+/*
+ * Change peer's AS number. keep_session: the live session stays, as
+ * peer_remote_as_keeps_session() allows; what its OPEN taught is kept and
+ * no session action is taken.
+ */
+static void peer_as_set(struct peer *peer, as_t as, enum peer_asn_type as_type, const char *as_str,
+			bool keep_session)
 {
 	enum bgp_peer_sort newtype;
 	bool old_multihop = PEER_IS_MULTIHOP(peer);
 	int old_ttl = peer->ttl;
+	as_t remote = peer->as;
 
 	peer->as = as;
 	if (as_type == AS_SPECIFIED && as_str) {
@@ -2932,6 +2982,8 @@ void peer_as_change(struct peer *peer, as_t as, enum peer_asn_type as_type,
 		XFREE(MTYPE_BGP_NAME, peer->as_pretty);
 	peer->as_type = as_type;
 	peer_local_as_update(peer);
+	if (keep_session)
+		peer_remote_as_learn(peer, remote);
 
 	newtype = peer_sort(peer);
 	/* Advertisement-interval reset */
@@ -2948,7 +3000,7 @@ void peer_as_change(struct peer *peer, as_t as, enum peer_asn_type as_type,
 	 */
 	peer_ttl_update(peer);
 
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && !keep_session) {
 		peer_set_last_reset(peer, PEER_DOWN_REMOTE_AS_CHANGE);
 		if (!peer_notify_config_change(peer->connection))
 			bgp_session_reset(peer);
@@ -2991,6 +3043,16 @@ void peer_as_change(struct peer *peer, as_t as, enum peer_asn_type as_type,
 	/* local-role reset, BGP Roles are for eBGP sessions only */
 	if (newtype != BGP_PEER_EBGP)
 		peer_role_unset(peer);
+}
+
+void peer_as_change(struct peer *peer, as_t as, enum peer_asn_type as_type, const char *as_str)
+{
+	peer_as_set(peer, as, as_type, as_str, false);
+}
+
+void peer_as_keep(struct peer *peer, as_t as, enum peer_asn_type as_type, const char *as_str)
+{
+	peer_as_set(peer, as, as_type, as_str, true);
 }
 
 /* If peer does not exist, create new one.  If peer already exists,

@@ -288,6 +288,13 @@ configured members. The classic counterpart is ``bgp listen range``.
   of its dynamic neighbors (the remote connects again into the new group).
   A session that ends by a reset of the group's settings comes back when
   the remote connects again.
+- A changed ``remote-as`` of the group, as of a configured neighbor, ends
+  only the sessions it would not accept as they are: a session stays where
+  the new value accepts the AS of the neighbor's OPEN (the same number,
+  ``external`` for another AS, ``internal`` for ours, ``auto``) and neither
+  the kind of the session (internal, external, confederation) nor the AS
+  of our OPEN changes. ``65002`` to ``external`` keeps a session with AS
+  65002, ``external`` to ``65003`` ends it and keeps one with AS 65003.
 - The group's ``tcp-md5-password`` is the TCP MD5 key of the whole range.
 
 A commit is refused, with the path of the range in front of the reason,
