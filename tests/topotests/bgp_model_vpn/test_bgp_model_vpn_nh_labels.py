@@ -871,6 +871,58 @@ def ll_route(r1, nexthop, dev):
     )
 
 
+def zebra_kernel_hops(r1, prefix):
+    """zebra's next hops of its kernel route of prefix in red, each
+    (gateway, its family, interface), a directly connected one with no
+    gateway and no family. None where zebra has no kernel route of prefix."""
+    out = vtysh_json(r1, "show ip route vrf red %s json" % prefix)
+    routes = out.get(prefix) if isinstance(out, dict) else None
+    if not isinstance(routes, list):
+        return None
+    for route in routes:
+        if route.get("protocol") == "kernel":
+            return [
+                (hop.get("ip"), hop.get("afi"), hop.get("interfaceName"))
+                for hop in route.get("nexthops", [])
+            ]
+    return None
+
+
+def test_ipv4_next_hop_through_an_ipv6_gateway(tgen):
+    """NETR's next hop 192.0.2.50 through fe80::1 on r1-eth1 alone, a kernel
+    route as RFC 8950 has them: zebra reads the IPv6 gateway, bgpd resolves
+    the next hop through it, and zebra forwards NETR's label to fe80::1 on
+    r1-eth1, with no entry to 192.0.2.50 on the link."""
+    r1, r2, _ = routers(tgen)
+    assert kernel_has_mpls(r1), "r1's kernel has no MPLS: zebra installs nothing"
+    try:
+        ll_route(r1, NETR_NH, "r1-eth1")
+
+        def through_ll():
+            hops = zebra_kernel_hops(r1, NETR_NH)
+            want = [(LL_GW, "ipv6", "r1-eth1")]
+            if hops != want:
+                return "zebra reads %s through %s, not %s" % (NETR_NH, hops, want)
+            got = bgpd_resolution(r1, "red", NETR_NH_ADDR)
+            if got != [(LL_GW, "r1-eth1")]:
+                return "bgpd resolves %s through %s" % (NETR_NH_ADDR, got)
+            wrong = forwarded_installed(r1, r2, NETR, LL_GW)()
+            if wrong:
+                return wrong
+            lsps = installed_lsps(r1)
+            if lsps is None:
+                return "zebra did not answer"
+            on_link = lsps_to(lsps, NETR_NH_ADDR)
+            if on_link:
+                return "zebra forwards %s to %s" % (on_link, NETR_NH_ADDR)
+            return None
+
+        wait_for(through_ll, "NETR's label to %s on r1-eth1" % LL_GW)
+    finally:
+        kernel_route(r1, G1)
+    wait_for(steady(r1, r2), "RED's routes through %s again" % G1)
+
+
 def label_nexthop_keys(r1, family):
     """The entries of bgpd's per-next-hop label cache of RED for the next
     hops of family ("IPv4", "IPv6"): (gateway, interface of the key or
