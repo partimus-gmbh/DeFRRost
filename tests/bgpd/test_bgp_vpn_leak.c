@@ -1175,6 +1175,128 @@ static void aggregate_contributor_case(void)
 }
 
 /*
+ * A path that dampening keeps as history after its withdrawal is no source
+ * of a leak: the walk of a family at an edit of the export (or the import)
+ * route-targets visits it and makes no VPN path (no import) of it. RED
+ * exports 65001:9 under 65001:7 and imports 65001:1.
+ */
+
+/* The live VPN path in the default instance that pi of RED leaked, NULL if none. */
+static struct bgp_path_info *vpn_child_of(const struct bgp_path_info *pi)
+{
+	const struct prefix *p = bgp_dest_get_prefix(pi->net);
+	struct bgp_path_info *child, *found = NULL;
+	struct prefix_rd rd;
+	struct bgp_dest *dest;
+
+	assert(str2prefix_rd("65001:7", &rd));
+	dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN], SAFI_MPLS_VPN, p, &rd);
+	if (!dest)
+		return NULL;
+	for (child = bgp_dest_get_bgp_path_info(dest); child; child = child->next)
+		if (child->sub_type == BGP_ROUTE_IMPORTED &&
+		    !CHECK_FLAG(child->flags, BGP_PATH_REMOVED) && child->extra &&
+		    child->extra->vrfleak && child->extra->vrfleak->parent == pi)
+			found = child;
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+/* Reaps the paths of dest that are marked removed, as the processing of dest would. */
+static void reap_removed(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi, *next;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = next) {
+		next = pi->next;
+		if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			bgp_path_info_reap(dest, pi);
+	}
+}
+
+static void history_path_case(void)
+{
+	struct prefix_rd rd;
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi, *parent;
+
+	configure(INST_RED, AF4, "rd vpn export 65001:7");
+	configure(INST_RED, AF4, "rt vpn export 65001:9");
+	configure(INST_RED, AF4, "export vpn");
+	configure(INST_RED, AF4, "rt vpn import 65001:1");
+	configure(INST_RED, AF4, "import vpn");
+	red->vrf_id = FAKE_VRF_ID;
+
+	configure(INST_RED, AF4, "network 10.12.1.0/24");
+	pi = red_path("10.12.1.0/24", BGP_ROUTE_STATIC);
+	probe_call("the export walk over RED's network kept as history");
+	probe_due("before it", "the network's VPN path", pi && vpn_child_of(pi), true);
+	if (pi) {
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_HISTORY);
+		vpn_leak_from_vrf_withdraw(def, red, pi);
+	}
+	probe_due("before it", "the VPN path after the withdrawal", pi && vpn_child_of(pi), false);
+	if (pi)
+		vpn_leak_from_vrf_update(def, red, pi);
+	probe_due("after it", "the VPN path, the removed one still stored", pi && vpn_child_of(pi),
+		  false);
+	if (pi) {
+		assert(str2prefix_rd("65001:7", &rd));
+		dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN], SAFI_MPLS_VPN,
+					    bgp_dest_get_prefix(pi->net), &rd);
+		if (dest) {
+			reap_removed(dest);
+			bgp_dest_unlock_node(dest);
+		}
+		vpn_leak_from_vrf_update(def, red, pi);
+	}
+	probe_due("after it", "the VPN path, the removed one reaped", pi && vpn_child_of(pi),
+		  false);
+	probe_end_case("a path kept as history", "exported by the walk");
+	if (pi)
+		bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_HISTORY);
+	configure(INST_RED, AF4, "no network 10.12.1.0/24");
+
+	assert(str2prefix_rd("65001:1", &own_rd));
+	assert(str2prefix("10.12.2.0/24", &own_p));
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	parent = vpn_path(peer2, 0);
+	probe_call("the import walk over a VPN path kept as history");
+	probe_due("before it", "the import in RED", parent && import_of(red, parent), true);
+	if (parent) {
+		bgp_path_info_set_flag(parent->net, parent, BGP_PATH_HISTORY);
+		vpn_leak_to_vrf_withdraw(parent);
+	}
+	probe_due("before it", "the import after the withdrawal", parent && import_of(red, parent),
+		  false);
+	if (parent)
+		vpn_leak_to_vrf_update(def, parent, &own_rd, peer2);
+	probe_due("after it", "the import, the removed one still stored",
+		  parent && import_of(red, parent), false);
+	if (parent) {
+		dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &own_p);
+		if (dest) {
+			reap_removed(dest);
+			bgp_dest_unlock_node(dest);
+		}
+		vpn_leak_to_vrf_update(def, parent, &own_rd, peer2);
+	}
+	probe_due("after it", "the import, the removed one reaped",
+		  parent && import_of(red, parent), false);
+	probe_end_case("a path kept as history", "imported by the walk");
+	if (parent)
+		bgp_path_info_unset_flag(parent->net, parent, BGP_PATH_HISTORY);
+
+	withdraw_vpn(peer2, 0);
+	red->vrf_id = VRF_UNKNOWN;
+	configure(INST_RED, AF4, "no import vpn");
+	configure(INST_RED, AF4, "no rt vpn import");
+	configure(INST_RED, AF4, "no export vpn");
+	configure(INST_RED, AF4, "no rt vpn export");
+	configure(INST_RED, AF4, "no rd vpn export");
+}
+
+/*
  * The import of a VPN path into a VRF that refuses the path takes back
  * every import an earlier version of it made there, of every transport.
  * PURPLE (AS 65002) imports 65001:1. A path comes with an MPLS label,
@@ -1639,6 +1761,7 @@ int main(void)
 	rd_index_zero_case();
 	two_transports_case();
 	aggregate_contributor_case();
+	history_path_case();
 	refused_import_case();
 	projection_case();
 	late_owner_vrf_case();
