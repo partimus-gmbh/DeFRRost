@@ -14,6 +14,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import sites  # noqa: E402
 import suite  # noqa: E402
 
 
@@ -65,3 +66,101 @@ def test_a_per_daemon_suite_moves_bgp_into_zebra_conf(tmp_path):
     assert (
         sres.outputs["test_s.py"] == 'r.load_config(TopoRouter.RD_BGP, f, "--model")\n'
     )
+
+
+INTEGRATED = (
+    "interface r1-eth0\n ip address 10.0.0.1/24\n!\n"
+    "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+)
+START_PROGRAM = (
+    "def setup_module(mod):\n"
+    '    r.load_frr_config(os.path.join(CWD, "r1/frr.conf"))\n'
+    "\n\n"
+    "def test_load():\n"
+)
+
+
+def _suite(tmp_path, files, body):
+    root = tmp_path / "s"
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    (root / "test_s.py").write_text(START_PROGRAM + body)
+    return suite.convert_suite(str(root))
+
+
+def _load_refusals(sres):
+    return [r for r in sres.refusals if "loaded by vtysh" in r[3]]
+
+
+def test_a_rewritten_per_daemon_file_loaded_by_vtysh_is_refused(tmp_path):
+    sres = _suite(
+        tmp_path,
+        {
+            "r1/zebra.conf": "interface r1-eth0\n ip address 10.0.0.1/24\n",
+            "r1/bgpd.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
+        },
+        '    tgen.net["r1"].cmd("vtysh -f {}".format('
+        'os.path.join(CWD, "r1/bgpd.conf")))\n',
+    )
+    assert not sres.ok
+    assert [(r[0], r[1]) for r in _load_refusals(sres)] == [("test_s.py", 6)]
+
+
+def test_the_installed_integrated_file_loaded_by_vtysh_is_refused(tmp_path):
+    sres = _suite(
+        tmp_path,
+        {"r1/frr.conf": INTEGRATED},
+        '    r1.run("vtysh -b -f /etc/frr/frr.conf >/dev/null 2>&1 || true")\n',
+    )
+    assert _load_refusals(sres)
+
+
+def test_a_file_loaded_by_vtysh_not_known_from_the_source_is_refused(tmp_path):
+    sres = _suite(
+        tmp_path,
+        {"r1/frr.conf": INTEGRATED},
+        '    cmd = f"vtysh -f {source_config}"\n    r1.cmd(cmd)\n',
+    )
+    assert _load_refusals(sres)
+
+
+def test_a_file_with_bgp_loaded_by_vtysh_is_refused_unconverted(tmp_path):
+    sres = _suite(
+        tmp_path,
+        {
+            "r1/frr.conf": INTEGRATED,
+            "r1/frr.conf.after": "router bgp 1\n neighbor 10.0.0.3 remote-as 3\n",
+        },
+        '    r1.cmd("vtysh -f {}/r1/frr.conf.after".format(CWD))\n',
+    )
+    assert _load_refusals(sres)
+
+
+def test_a_file_without_bgp_loaded_by_vtysh_is_kept(tmp_path):
+    sres = _suite(
+        tmp_path,
+        {
+            "r1/frr.conf": INTEGRATED,
+            "r1/ospfd.conf.after": "router ospf\n network 10.0.0.0/24 area 0\n",
+        },
+        '    tgen.net["r1"].cmd("vtysh -f {}/r1/ospfd.conf.after".format(CWD))\n',
+    )
+    assert sres.ok, sres.refusals
+
+
+def test_vtysh_file_loads_in_every_string_form_are_found():
+    src = (
+        "def test_x():\n"
+        '    step("vtysh -f replays the file")\n'
+        '    r1.cmd("vtysh -f %s" % os.path.join(CWD, "r1/frr.conf"))\n'
+        '    r1.run("vtysh -b")\n'
+        '    r1.cmd("vtysh --inputfile {}/r2/bgpd.conf".format(CWD))\n'
+        "    r1.cmd(\"vtysh -c 'show bgp summary'\")\n"
+    )
+    assert sites.config_loads(src) == [
+        (3, ["frr.conf"]),
+        (4, []),
+        (5, ["bgpd.conf"]),
+    ]
