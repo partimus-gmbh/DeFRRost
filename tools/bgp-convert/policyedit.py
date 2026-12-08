@@ -328,11 +328,12 @@ class State:
 
     def _no_clause(self, entry, data, words, text, notes):
         """The no form of a line of an entry: the leaf of description and
-        call, both leaves of on-match, the condition or action of a match
-        or set line with or without its value."""
+        call, both leaves of on-match and of continue, the condition or
+        action of a match or set line with or without its value."""
         first = words[0]
-        if first in ("description", "call", "on-match"):
-            leaves = ["exit-policy", "goto-value"] if first == "on-match" else [first]
+        if first in ("description", "call", "on-match", "continue"):
+            exits = ("on-match", "continue")
+            leaves = ["exit-policy", "goto-value"] if first in exits else [first]
             removed = [leaf for leaf in leaves if data.pop(leaf, None) is not None]
             if not removed:
                 notes.append("%s: nothing to undo" % text)
