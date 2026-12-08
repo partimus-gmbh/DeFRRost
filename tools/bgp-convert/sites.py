@@ -39,6 +39,13 @@ import ast
 import re
 import shlex
 
+try:
+    from re import _constants as sre_constants
+    from re import _parser as sre_parse
+except ImportError:  # Python before 3.11
+    import sre_constants
+    import sre_parse
+
 import flow
 
 VTYSH_METHODS = {"vtysh_cmd", "vtysh_multicmd"}
@@ -649,14 +656,81 @@ CONFIG_BGP = re.compile(
     re.M,
 )
 
-RE_CALLS = {"search", "match", "fullmatch", "findall", "finditer"}
+RE_CALLS = {"search", "match", "fullmatch", "findall", "finditer", "compile"}
+
+# The most strings regex_examples() gives for one pattern.
+EXAMPLES_MAX = 16
+
+
+def regex_examples(pattern):
+    """Strings a regular expression matches, one per choice among its
+    alternatives (at most EXAMPLES_MAX): a class gives a space where it
+    takes one, a repeat its least count but at least one. [] for a
+    pattern that does not compile."""
+    try:
+        parsed = sre_parse.parse(pattern)
+    except (re.error, OverflowError, RecursionError):
+        return []
+    return _examples(parsed)
+
+
+def _examples(items):
+    out = [""]
+    for op, av in items:
+        alts = _item_examples(op, av)
+        out = [head + tail for head in out for tail in alts][:EXAMPLES_MAX]
+    return out
+
+
+def _item_examples(op, av):
+    c = sre_constants
+    if op is c.LITERAL:
+        return [chr(av)]
+    if op is c.NOT_LITERAL:
+        return ["x" if av == ord(" ") else " "]
+    if op is c.ANY:
+        return ["x"]
+    if op is c.IN:
+        return [_class_example(av)]
+    if op in (c.MAX_REPEAT, c.MIN_REPEAT, getattr(c, "POSSESSIVE_REPEAT", None)):
+        least, most, sub = av
+        count = min(max(least, 1), most)
+        return [text * count for text in _examples(sub)]
+    if op is c.SUBPATTERN:
+        return _examples(av[-1])
+    if op is getattr(c, "ATOMIC_GROUP", None):
+        return _examples(av)
+    if op is c.BRANCH:
+        return [text for alt in av[1] for text in _examples(alt)][:EXAMPLES_MAX]
+    # anchors, lookarounds, back references: no text of their own
+    return [""]
+
+
+def _class_example(items):
+    c = sre_constants
+    if any(op is c.NEGATE for op, _ in items):
+        return "x"
+    for op, av in items:
+        if (op is c.LITERAL and av == ord(" ")) or (
+            op is c.CATEGORY and av is c.CATEGORY_SPACE
+        ):
+            return " "
+    op, av = items[0]
+    if op is c.LITERAL:
+        return chr(av)
+    if op is c.RANGE:
+        return chr(av[0])
+    if op is c.CATEGORY and av is c.CATEGORY_DIGIT:
+        return "0"
+    return "x"
 
 
 def running_config_checks(src):
     """Where a test program that reads the running configuration looks
     for BGP configuration text: [(lineno, text)] of the comparisons (in,
     not in, ==, !=) and regular expressions whose text, a constant or a
-    name bound to one, shows a BGP line. A model bgpd writes none."""
+    name bound to one, shows a BGP line. A regular expression shows one
+    when a string it matches does. A model bgpd writes none."""
     tree = ast.parse(src)
     finder = _Finder(src)
     finder.visit(tree)
@@ -683,6 +757,7 @@ def running_config_checks(src):
     checks = []
     for node in ast.walk(tree):
         operands = []
+        examples = None
         if isinstance(node, ast.Compare) and all(
             isinstance(op, (ast.In, ast.NotIn, ast.Eq, ast.NotEq)) for op in node.ops
         ):
@@ -696,9 +771,13 @@ def running_config_checks(src):
             and node.args
         ):
             operands = node.args[:1]
+            examples = regex_examples
         for operand in operands:
             text = text_of(operand)
-            if text is not None and CONFIG_BGP.search(text):
+            if text is None:
+                continue
+            texts = [text] + (examples(text) if examples else [])
+            if any(CONFIG_BGP.search(t) for t in texts):
                 checks.append((node.lineno, text))
                 break
     return checks
