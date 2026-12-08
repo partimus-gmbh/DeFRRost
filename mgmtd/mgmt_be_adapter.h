@@ -46,6 +46,8 @@ struct mgmt_be_client_adapter {
 	mgmt_be_client_id_t id;
 	char *name;
 	char **notify_xpaths;
+	/* The YANG modules the client has implemented, from its subscribe */
+	char **modules;
 
 	struct mgmt_commit_stats cfg_stats;
 
