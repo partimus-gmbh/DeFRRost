@@ -5,12 +5,20 @@
 import frrtest
 
 
+def dev_build():
+    """Whether this is a development build: the hidden `test es` commands
+    exist there only (DEV_BUILD, which the program reads, and the
+    conditional of the same choice)."""
+    with open("../config.status") as status:
+        return 'S["DEV_BUILD_TRUE"]=""\n' in status.readlines()
+
+
 class TestBgpEvpnCliIpvrf(frrtest.TestMultiOut):
     program = "./test_bgp_evpn_cli_ipvrf"
 
 
 # The cases, in the order the program prints them.
-for case in [
+CASES = [
     "advertise-all-vni, in the default instance",
     "advertise-all-vni, given again",
     "no advertise-all-vni, in the default instance",
@@ -44,6 +52,9 @@ for case in [
     "route-target auto, both",
     "no route-target auto, import",
     "no route-target auto, import, not configured",
+]
+
+TEST_ES_CASES = [
     "test es, up",
     "test es, without a state",
     "test es, down, in RED's node",
@@ -57,5 +68,7 @@ for case in [
     "test es, a malformed ESI",
     "test es vni, no EVPN instance",
     "no test es, no EVPN instance",
-]:
+]
+
+for case in CASES + (TEST_ES_CASES if dev_build() else []):
     TestBgpEvpnCliIpvrf.okfail(case)

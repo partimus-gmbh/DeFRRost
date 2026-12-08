@@ -73,8 +73,10 @@ static struct {
 	struct event *t_grant;
 } rdx;
 
+#ifdef DEV_BUILD
 /* the holder of `test bgp rd-index hold-free` */
 static int rd_index_test_holder;
+#endif
 
 static bool bit_test(const uint64_t *map, uint16_t index)
 {
@@ -375,9 +377,11 @@ void bgp_rd_index_grant(void)
 	}
 }
 
+#ifdef DEV_BUILD
 /*
- * Test hooks: the index space filled by a test holder, and given back
- * index by index, so that a test reaches exhaustion without 65,535
+ * Test hooks, in a development build only (they take indexes from every
+ * holder to come): the index space filled by a test holder, and given
+ * back index by index, so that a test reaches exhaustion without 65,535
  * objects.
  */
 DEFUN_HIDDEN (test_bgp_rd_index_hold_free,
@@ -430,9 +434,12 @@ DEFUN_HIDDEN (test_bgp_rd_index_release,
 	bgp_rd_index_release(index, &rd_index_test_holder);
 	return CMD_SUCCESS;
 }
+#endif /* DEV_BUILD */
 
 void bgp_rd_index_vty_init(void)
 {
+#ifdef DEV_BUILD
 	install_element(ENABLE_NODE, &test_bgp_rd_index_hold_free_cmd);
 	install_element(ENABLE_NODE, &test_bgp_rd_index_release_cmd);
+#endif
 }

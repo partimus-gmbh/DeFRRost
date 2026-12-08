@@ -91,10 +91,12 @@ static int es_answer;
 static esi_t es_esi;
 static struct ipaddr es_ip;
 
+#ifdef DEV_BUILD
 static void ipvrf_es_answers(int answer)
 {
 	es_answer = answer;
 }
+#endif
 
 void __wrap_bgp_set_evpn(struct bgp *bgp)
 {
@@ -920,7 +922,8 @@ static void auto_route_target_case(void)
 	between("route-target auto");
 }
 
-/* test es */
+/* test es, a command of a development build */
+#ifdef DEV_BUILD
 
 static void es_call_due(const char *what, const esi_t *esi)
 {
@@ -1042,6 +1045,7 @@ static void test_es_case(void)
 	probe_end_case("no test es", "no EVPN instance");
 	between("test es");
 }
+#endif /* DEV_BUILD */
 
 int main(void)
 {
@@ -1071,7 +1075,9 @@ int main(void)
 	rd_case();
 	route_target_case();
 	auto_route_target_case();
+#ifdef DEV_BUILD
 	test_es_case();
+#endif
 
 	probe_at_call = NULL;
 	cli_process_shutdown();

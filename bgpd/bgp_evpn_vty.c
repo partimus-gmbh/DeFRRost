@@ -5238,6 +5238,8 @@ DEFUN(show_bgp_l2vpn_evpn_import_rt,
 	return CMD_SUCCESS;
 }
 
+#ifdef DEV_BUILD
+/* test hooks, in a development build: an ES and its VNIs without zebra */
 DEFPY_HIDDEN(test_es_add,
       test_es_add_cmd,
       "[no$no] test es NAME$esi_str [state NAME$state_str]",
@@ -5312,6 +5314,7 @@ DEFPY_HIDDEN(test_es_vni_add,
 		ret = bgp_evpn_es_vni_test_set(bgp, esi, vni, &out);
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
+#endif /* DEV_BUILD */
 
 ALIAS_HIDDEN(show_bgp_l2vpn_evpn_vni, show_bgp_evpn_vni_cmd,
 	     "show bgp evpn vni [" CMD_VNI_RANGE "]", SHOW_STR BGP_STR EVPN_HELP_STR
@@ -6721,10 +6724,11 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 		vty_out(vty, "  auto-route-target export rfc8365-compatible\n");
 }
 
+#ifdef DEV_BUILD
 /*
- * A test hook: a delete of an L3VNI from zebra that comes late, as
- * zebra's message would (bgp_evpn_local_l3vni_del()). It acts only when
- * the VRF's instance is bound to that L3VNI.
+ * A test hook, in a development build: a delete of an L3VNI from zebra
+ * that comes late, as zebra's message would (bgp_evpn_local_l3vni_del()).
+ * It acts only when the VRF's instance is bound to that L3VNI.
  */
 DEFPY_HIDDEN (test_bgp_evpn_l3vni_delete,
 	      test_bgp_evpn_l3vni_delete_cmd,
@@ -6746,10 +6750,13 @@ DEFPY_HIDDEN (test_bgp_evpn_l3vni_delete,
 	bgp_evpn_local_l3vni_del(l3vni, vrf->vrf_id);
 	return CMD_SUCCESS;
 }
+#endif /* DEV_BUILD */
 
 void bgp_ethernetvpn_init(void)
 {
+#ifdef DEV_BUILD
 	install_element(ENABLE_NODE, &test_bgp_evpn_l3vni_delete_cmd);
+#endif
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_rd_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_all_tags_cmd);
@@ -6800,8 +6807,10 @@ void bgp_ethernetvpn_init(void)
 			&bgp_evpn_enable_resolve_overlay_index_cmd);
 
 	/* test commands */
+#ifdef DEV_BUILD
 	install_element(BGP_EVPN_NODE, &test_es_add_cmd);
 	install_element(BGP_EVPN_NODE, &test_es_vni_add_cmd);
+#endif
 
 	/* "show bgp l2vpn evpn" commands. */
 	install_element(VIEW_NODE, &show_bgp_l2vpn_evpn_es_cmd);

@@ -5024,10 +5024,11 @@ static void bgp_zebra_label_manager_lost(void)
 			&bm->t_bgp_start_label_manager);
 }
 
+#ifdef DEV_BUILD
 /*
- * A test hook: close bgpd's synchronous (label manager) session to zebra
- * as its loss does; it connects again a second later. zebra's EVPN state,
- * which the asynchronous session owns, stays.
+ * A test hook, in a development build: close bgpd's synchronous (label
+ * manager) session to zebra as its loss does; it connects again a second
+ * later. zebra's EVPN state, which the asynchronous session owns, stays.
  */
 DEFUN_HIDDEN (test_bgp_zebra_label_manager_reconnect,
 	      test_bgp_zebra_label_manager_reconnect_cmd,
@@ -5041,6 +5042,7 @@ DEFUN_HIDDEN (test_bgp_zebra_label_manager_reconnect,
 	bgp_zebra_label_manager_lost();
 	return CMD_SUCCESS;
 }
+#endif /* DEV_BUILD */
 
 static bool bgp_zebra_label_manager_connect(void)
 {
@@ -5114,8 +5116,10 @@ void bgp_zebra_init(struct event_loop *master, unsigned short instance)
 
 	/* the replay request as a test hook */
 	bgp_model_evpn_vty_init();
+#ifdef DEV_BUILD
 	/* the close of the synchronous session as a test hook */
 	install_element(ENABLE_NODE, &test_bgp_zebra_label_manager_reconnect_cmd);
+#endif
 
 	hook_register_prio(if_real, 0, bgp_ifp_create);
 	hook_register_prio(if_up, 0, bgp_ifp_up);
