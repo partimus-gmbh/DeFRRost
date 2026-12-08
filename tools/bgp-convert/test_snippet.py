@@ -16,7 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import snippet  # noqa: E402
 
-BGP = "/frr-bgp:bgp"
+TOP = "/frr-bgp:bgp"
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 START = (
     "router bgp 65001\n"
     " no bgp ebgp-requires-policy\n"
@@ -42,7 +43,16 @@ def apply(start, *snippets):
 
 
 def merge(tree):
-    return ("merge", BGP, {"frr-bgp:bgp": tree})
+    """The merge of tree into the base instance, the bgp of l3vpn default."""
+    return (
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [{"name": "default", "frr-bgp:bgp": tree}]
+            }
+        },
+    )
 
 
 def test_a_new_setting_is_a_merge_of_it_alone():
@@ -146,7 +156,7 @@ def test_a_member_moved_to_another_group():
         " neighbor 10.0.0.3 peer-group PG2",
     )
     assert change.edits == [
-        merge({"neighbor": [{"address": "10.0.0.3", "peer-group": "PG2"}]})
+        merge({"neighbor": [{"address": "10.0.0.3", "group": "PG2"}]})
     ]
 
 
@@ -166,7 +176,7 @@ def test_turning_off_a_default_family_writes_the_peers_it_leaves():
                 "neighbor-defaults": {
                     "address-family": {"ipv4-unicast": {"admin-state": "disable"}}
                 },
-                "peer-group": [dict({"name": "PG"}, **on)],
+                "group": [dict({"name": "PG"}, **on)],
                 "neighbor": [dict({"address": "10.0.0.2"}, **on)],
             }
         )
@@ -202,6 +212,28 @@ def test_an_instance_removed_is_one_delete_and_the_l3vpn_stays():
     assert change.edits == [
         ("delete", "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp", None)
     ]
+
+
+def test_the_base_instance_removed_is_the_bgp_of_l3vpn_default():
+    change = apply(START, "no router bgp 65001")
+    assert change.edits == [("delete", BGP, None)]
+
+
+def test_a_change_of_the_base_and_of_all_instances_is_one_merge_each():
+    change = apply(
+        "router bgp 65001\n neighbor 10.0.0.2 remote-as 65002\n",
+        "bgp advertisement-delay 30\nrouter bgp 65001\n bgp router-id 1.1.1.1",
+    )
+    assert sorted(change.edits) == sorted(
+        [
+            (
+                "merge",
+                TOP,
+                {"frr-bgp:bgp": {"all-instances": {"advertisement-delay": 30}}},
+            ),
+            merge({"router-id": "1.1.1.1"}),
+        ]
+    )
 
 
 def test_the_base_instance_is_not_removed_before_the_others():
@@ -322,4 +354,4 @@ def test_a_no_form_of_a_top_level_line_undoes_it():
     change = apply(
         "bgp advertisement-delay 30\nrouter bgp 1\n", "no bgp advertisement-delay"
     )
-    assert change.edits == [("delete", BGP + "/all-instances", None)]
+    assert change.edits == [("delete", TOP + "/all-instances", None)]

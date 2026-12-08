@@ -36,7 +36,20 @@ def refusals(text):
     ]
 
 
+def l3vpn(doc, name):
+    """The bgp of the l3vpn name in a document."""
+    entries = [e for e in doc["frr-services:services"]["l3vpn"] if e["name"] == name]
+    assert len(entries) == 1, doc
+    return entries[0]["frr-bgp:bgp"]
+
+
 def bgp(text):
+    """The base instance: the bgp of l3vpn default."""
+    return l3vpn(doc_of(text), "default")
+
+
+def top(text):
+    """The top container: views and all-instances."""
     return doc_of(text)["frr-bgp:bgp"]
 
 
@@ -60,11 +73,18 @@ def test_file_keeps_other_daemons_text_and_appends_the_section():
     new, fres = conffile.convert_text(text)
     assert fres.refusals == []
     expected_doc = {
-        "frr-bgp:bgp": {
-            "autonomous-system": 65001,
-            "router-id": "10.0.0.1",
-            "ebgp-requires-policy": False,
-            "neighbor": [{"address": "10.0.0.2", "remote-as": "external"}],
+        "frr-services:services": {
+            "l3vpn": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "autonomous-system": 65001,
+                        "router-id": "10.0.0.1",
+                        "ebgp-requires-policy": False,
+                        "neighbor": [{"address": "10.0.0.2", "remote-as": "external"}],
+                    },
+                }
+            ]
         }
     }
     assert new == (
@@ -104,16 +124,18 @@ def test_a_file_with_a_section_is_refused():
 
 def test_one_function_places_each_kind_of_instance():
     doc = {}
-    model.place_instance(doc, "base", None, {"autonomous-system": 1})
-    model.place_instance(doc, "view", "v", {"autonomous-system": 2})
     model.place_instance(doc, "vrf", "blue", {"autonomous-system": 3})
+    model.place_instance(doc, "view", "v", {"autonomous-system": 2})
+    model.place_instance(doc, "base", None, {"autonomous-system": 1})
     assert doc == {
         "frr-bgp:bgp": {
-            "autonomous-system": 1,
             "view": [{"name": "v", "autonomous-system": 2}],
         },
         "frr-services:services": {
-            "l3vpn": [{"name": "blue", "frr-bgp:bgp": {"autonomous-system": 3}}]
+            "l3vpn": [
+                {"name": "default", "frr-bgp:bgp": {"autonomous-system": 1}},
+                {"name": "blue", "frr-bgp:bgp": {"autonomous-system": 3}},
+            ]
         },
     }
 
@@ -124,7 +146,7 @@ def test_vrf_and_view_instances():
         "router bgp 65002 view v1\n neighbor 10.2.0.2 remote-as 1\nexit\n"
         "router bgp 65003 vrf default\n bgp router-id 1.1.1.1\n"
     )
-    assert doc["frr-services:services"]["l3vpn"] == [
+    assert doc["frr-services:services"]["l3vpn"][1:] == [
         {
             "name": "blue",
             "frr-bgp:bgp": {
@@ -133,7 +155,8 @@ def test_vrf_and_view_instances():
             },
         }
     ]
-    assert doc["frr-bgp:bgp"]["autonomous-system"] == 65003
+    assert l3vpn(doc, "default")["autonomous-system"] == 65003
+    assert "autonomous-system" not in doc["frr-bgp:bgp"]
     assert doc["frr-bgp:bgp"]["view"][0]["name"] == "v1"
 
 
@@ -175,7 +198,7 @@ def test_instance_settings():
 
 
 def test_top_level_bgpd_lines_are_all_instances():
-    b = bgp(
+    b = top(
         "bgp send-extra-data zebra\n"
         "bgp input-queue-limit 100\n"
         "interface eth0\n"
@@ -246,14 +269,14 @@ def test_a_member_takes_its_groups_families_at_the_bind():
         " address-family ipv6 unicast\n"
         "  neighbor PG activate\n"
     )
-    assert b["peer-group"] == [
+    assert b["group"] == [
         {
             "name": "PG",
             "remote-as": "external",
             "address-family": {"ipv6-unicast": {"admin-state": "enable"}},
         }
     ]
-    assert b["neighbor"] == [{"address": "10.0.0.2", "peer-group": "PG"}]
+    assert b["neighbor"] == [{"address": "10.0.0.2", "group": "PG"}]
 
 
 def test_a_bind_leaves_the_families_the_group_is_not_in():
@@ -266,9 +289,7 @@ def test_a_bind_leaves_the_families_the_group_is_not_in():
         " neighbor PG peer-group\n"
         " neighbor 10.0.0.2 peer-group PG\n"
     )
-    assert b["neighbor"] == [
-        {"address": "10.0.0.2", "peer-group": "PG", "remote-as": 2}
-    ]
+    assert b["neighbor"] == [{"address": "10.0.0.2", "group": "PG", "remote-as": 2}]
 
 
 def test_a_member_in_a_family_its_group_is_not_in():
@@ -297,7 +318,7 @@ def test_interface_neighbor():
         " neighbor eth1 interface remote-as internal\n"
     )
     assert b["interface-neighbor"] == [
-        {"interface": "eth0", "peer-group": "PG", "ipv6-only": True},
+        {"interface": "eth0", "group": "PG", "ipv6-only": True},
         {"interface": "eth1", "remote-as": "internal"},
     ]
 
@@ -363,7 +384,7 @@ def test_no_form_of_a_flag_on_a_member_inherits_the_group():
         " no neighbor 10.0.0.2 graceful-shutdown\n"
         " no neighbor 10.0.0.2 passive\n"
     )
-    assert b["neighbor"] == [{"address": "10.0.0.2", "peer-group": "PG"}]
+    assert b["neighbor"] == [{"address": "10.0.0.2", "group": "PG"}]
 
 
 def test_no_form_of_a_flag_on_by_default_is_an_explicit_false():
@@ -440,9 +461,7 @@ def test_vpn_leaking_typed_rd_and_rt():
         "  label vpn export auto\n"
         "  import vpn\n"
     )
-    leak = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["address-family"][
-        "ipv4-unicast"
-    ]["vpn-leaking"]
+    leak = l3vpn(doc, "blue")["address-family"]["ipv4-unicast"]["vpn-leaking"]
     assert leak == {
         "export-route-distinguisher": {
             "ipv4": {"administrator": "192.0.2.1", "assigned-number": 7}
@@ -592,7 +611,7 @@ def test_the_base_instance_takes_redistribute_and_networks():
     )
     af = b["address-family"]["ipv4-unicast"]
     assert af["redistribute"] == [{"protocol": "connected"}]
-    v = bgp(
+    v = top(
         "router bgp 65000 view RS\n address-family ipv4 unicast\n"
         "  network 10.0.0.0/24\n"
     )["view"][0]
@@ -620,9 +639,7 @@ def _leak(lines, base=LEAK_BASE, name="red"):
 
 def test_vpn_leaking_with_everything_it_needs_converts():
     doc = doc_of(_leak(LEAK_FULL))
-    leak = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["address-family"][
-        "ipv4-unicast"
-    ]["vpn-leaking"]
+    leak = l3vpn(doc, "red")["address-family"]["ipv4-unicast"]["vpn-leaking"]
     assert leak["export-to-vpn"] and leak["import-from-vpn"]
 
 

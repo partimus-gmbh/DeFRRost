@@ -57,12 +57,17 @@ def test_a_per_daemon_suite_moves_bgp_into_zebra_conf(tmp_path):
     assert sres.outputs["r1/bgpd.conf"] == "debug bgp updates\n"
     zebra = sres.outputs["r1/zebra.conf"]
     assert zebra.startswith("interface r1-eth0\n ip address 10.0.0.1/24\n!\n")
-    assert (
-        json.loads(zebra.split("\nyang-config json\n")[1])["frr-bgp:bgp"][
-            "autonomous-system"
-        ]
-        == 1
-    )
+    assert json.loads(zebra.split("\nyang-config json\n")[1])["frr-services:services"][
+        "l3vpn"
+    ] == [
+        {
+            "name": "default",
+            "frr-bgp:bgp": {
+                "autonomous-system": 1,
+                "neighbor": [{"address": "10.0.0.2", "remote-as": 2}],
+            },
+        }
+    ]
     assert (
         sres.outputs["test_s.py"] == 'r.load_config(TopoRouter.RD_BGP, f, "--model")\n'
     )
@@ -311,10 +316,12 @@ def test_a_load_of_an_emptied_file_after_its_instance_goes_is_an_edit(tmp_path):
     program = sres.outputs["test_s.py"]
     assert "vtysh -f" not in program
     assert program.endswith(
-        '    edit_ok(tgen.gears["r1"], "delete", "/frr-bgp:bgp")\n'
-        '    edit_ok(tgen.gears["r1"], "merge", "/frr-bgp:bgp", {"frr-bgp:bgp": '
+        '    edit_ok(tgen.gears["r1"], "delete", '
+        "\"/frr-services:services/l3vpn[name='default']/frr-bgp:bgp\")\n"
+        '    edit_ok(tgen.gears["r1"], "merge", "/frr-services:services", '
+        '{"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": '
         '{"autonomous-system": 1, "neighbor": [{"address": "10.0.0.2", '
-        '"remote-as": 2}]}})\n'
+        '"remote-as": 2}]}}]}})\n'
     )
 
 

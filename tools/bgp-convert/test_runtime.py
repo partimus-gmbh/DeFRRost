@@ -67,8 +67,9 @@ def test_vtysh_cmd_with_one_bgp_line_becomes_edit_ok():
         "def test_shut():\n"
         "    tgen = get_topogen()\n"
         '    r1 = tgen.gears["r1"]\n'
-        '    edit_ok(r1, "merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"neighbor": '
-        '[{"address": "10.0.0.2", "admin-state": "disable"}]}})\n'
+        '    edit_ok(r1, "merge", "/frr-services:services", {"frr-services:services": '
+        '{"l3vpn": [{"name": "default", "frr-bgp:bgp": {"neighbor": '
+        '[{"address": "10.0.0.2", "admin-state": "disable"}]}}]}})\n'
         "    assert True\n"
     )
 
@@ -87,7 +88,8 @@ def test_snippets_of_a_module_run_in_order_of_the_source():
     assert not pres.refusals
     assert (
         'edit_ok(get_topogen().gears["r1"], "delete", '
-        "\"/frr-bgp:bgp/neighbor[address='10.0.0.3']\")" in pres.src
+        "\"/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/neighbor[address='10.0.0.3']\")" in pres.src
     )
     assert [s[2] for s in pres.sites] == ["converted", "converted"]
 
@@ -155,11 +157,14 @@ def test_a_no_form_that_undoes_nothing_goes_with_its_line():
 
 
 SHUT = '"configure terminal\\nrouter bgp 65001\\nneighbor 10.0.0.2 shutdown"'
-SHUT_EDIT = (
-    '"merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"neighbor": '
-    '[{"address": "10.0.0.2", "admin-state": "disable"}]}}'
+BASE_MERGE = (
+    '"merge", "/frr-services:services", {"frr-services:services": '
+    '{"l3vpn": [{"name": "default", "frr-bgp:bgp": %s}]}}'
 )
-RID_EDIT = '"merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"router-id": "1.1.1.1"}}'
+SHUT_EDIT = BASE_MERGE % (
+    '{"neighbor": [{"address": "10.0.0.2", "admin-state": "disable"}]}'
+)
+RID_EDIT = BASE_MERGE % '{"router-id": "1.1.1.1"}'
 
 
 def test_a_snippet_in_a_loop_over_a_constant_list_converts_in_place():
