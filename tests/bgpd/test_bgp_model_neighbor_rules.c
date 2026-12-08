@@ -1217,6 +1217,10 @@ static void schema_cases(const char *name, const char *list_path, const char *en
 	"capability/ignore-received-capabilities and capability/strict-match are both true: they " \
 	"exclude each other"
 #define STRICT_ALONE  "local-role-strict-mode is true without a local-role"
+#define LOCAL_AS_CONFED                                                                           \
+	"local-as/as-number in an instance with confederation/identifier 100: the OPEN would "    \
+	"carry the local-as and the AS path start with the identifier, so the neighbor would "    \
+	"discard the updates by their first AS"
 #define EXTERNAL_ONLY "%s needs an external session, %s"
 
 /* The session type of a number remote-as with the instance's AS 65001 and in. */
@@ -1427,6 +1431,22 @@ static void capability_walk_cases(void)
 	accepted("capability walk: a role outside the confederation",
 		 BGP(CONFED "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
 			    "\"local-role\":\"peer\"}]"));
+	refused("capability walk: local-as of a neighbor in a confederation",
+		BGP(CONFED "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+			   "\"local-as\":{\"as-number\":65100}}]"),
+		"neighbor 192.0.2.2: " LOCAL_AS_CONFED);
+	refused("capability walk: local-as of a peer-group without members in a confederation",
+		BGP(CONFED "\"peer-group\":[{\"name\":\"G\",\"local-as\":{\"as-number\":65100}}]"),
+		"peer-group G: " LOCAL_AS_CONFED);
+	refused("capability walk: local-as of an interface neighbor in a confederation",
+		BGP(CONFED
+		    "\"interface-neighbor\":[{\"interface\":\"eth1\",\"remote-as\":\"external\","
+		    "\"local-as\":{\"as-number\":65100}}]"),
+		"interface-neighbor eth1: " LOCAL_AS_CONFED);
+	accepted("capability walk: local-as without a confederation, members alone are none",
+		 BGP("\"confederation\":{\"member-as\":[65010]},"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+		     "\"local-as\":{\"as-number\":65100}}]"));
 	accepted("capability walk: a role on internal in an instance without AS (no neighbor of it runs)",
 		 "{\"frr-bgp:bgp\":{\"neighbor\":[{\"address\":\"192.0.2.2\","
 		 "\"remote-as\":\"internal\",\"local-role\":\"peer\"}]}}");
