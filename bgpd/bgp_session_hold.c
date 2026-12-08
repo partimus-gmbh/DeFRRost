@@ -388,14 +388,17 @@ static uint8_t plan_reason(const struct peer *peer, const struct bgp_session_pla
  * senders of the action wrote gives way to what the neighbor showed when
  * the hold took it, then the reason is written as peer_set_last_reset()
  * writes a first cause, also for a peer that never was established.
+ * down_kept: the cause while down stays as the setters wrote it.
  */
 static void plan_diagnostic_write(struct peer *peer, const struct bgp_session_plan *plan,
-				  uint8_t reason)
+				  uint8_t reason, bool down_kept)
 {
 	peer->last_reset = plan->last_reset;
-	peer->down_last_reset = plan->down_last_reset;
 	peer->reset_established = plan->reset_established;
-	peer->down_resettime = plan->down_resettime;
+	if (!down_kept) {
+		peer->down_last_reset = plan->down_last_reset;
+		peer->down_resettime = plan->down_resettime;
+	}
 	if (reason == PEER_DOWN_NONE)
 		return;
 
@@ -565,10 +568,18 @@ static enum bgp_session_action plan_act(struct peer *peer, const struct bgp_sess
 	enum bgp_session_action action = plan->action;
 	struct peer *other;
 	uint8_t reason;
+	bool down_kept = false;
 
-	/* down before and after: no session to act on, the diagnostic stays */
-	if (plan->was_down && admin_down(peer))
+	/*
+	 * Down before and after: no session to act on. Its last reset stays
+	 * what it showed when the hold took it. The cause while down is the
+	 * one its setters recorded, as without a hold (peer_set_last_reset()
+	 * writes it for a neighbor that was established once).
+	 */
+	if (plan->was_down && admin_down(peer)) {
 		action = BGP_SESSION_NONE;
+		down_kept = true;
+	}
 	reason = action == BGP_SESSION_NONE ? PEER_DOWN_NONE : plan_reason(peer, plan);
 
 	switch (action) {
@@ -591,7 +602,7 @@ static enum bgp_session_action plan_act(struct peer *peer, const struct bgp_sess
 		break;
 	}
 
-	plan_diagnostic_write(peer, plan, reason);
+	plan_diagnostic_write(peer, plan, reason, down_kept);
 	return action;
 }
 

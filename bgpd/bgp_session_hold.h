@@ -41,12 +41,15 @@
  * when the hold took it and still at the release gets no action, whatever
  * the setters recorded: it has no session.
  *
- * The diagnostic (last_reset, down_last_reset) is the release's: what the
- * setters wrote while held and what the senders of the action write give
- * way to what the neighbor showed when the hold took it, then the reason
- * of the action is written last (the plan's, else the cause a setter
- * wrote, a shutdown without either: user shutdown). A neighbor without an
- * action keeps its diagnostic.
+ * The diagnostic (last_reset, down_last_reset) of a neighbor with an action
+ * is the release's: what the setters wrote while held and what the senders
+ * of the action write give way to what the neighbor showed when the hold
+ * took it, then the reason of the action is written last (the plan's, else
+ * the cause a setter wrote, a shutdown without either: user shutdown). A
+ * neighbor without an action keeps its diagnostic. One that is down before
+ * and after keeps its last reset too, and its cause while down is what the
+ * setters wrote, as without a hold (peer_set_last_reset() records it for a
+ * neighbor that was established once).
  *
  * A neighbor removed while held (bgp_session_unconfig()) is told at once,
  * by the same decision, since its deletion follows: a later release does
