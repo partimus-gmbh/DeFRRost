@@ -32,6 +32,12 @@ table-direct 2000.
   route of table-direct 20 for RED, neither at the registration nor
   afterwards, and no static route of the base instance when BLUE
   registers static (it is in no table of the default VRF).
+- RED redistributes static (metric 3), connected (metric 4) and
+  table-direct 2004 (metric 5), and 10.9.9.0/24 is in table 2004 and a
+  static route of RED. An address of the prefix on red-if makes zebra
+  select the connected route in RED's table, its removal the static one
+  again: RED has the path of the selected route of its table and the one
+  of table 2004 throughout, never the path of the route zebra replaced.
 - The tree reached by the live commits is the one of a restart of bgpd
   and of a cold start of r1 (same_tree()).
 
@@ -98,6 +104,10 @@ SHARED_TABLES = (2001, 2002)
 # a static route of the default VRF in BLUE's table, and one of BLUE
 FOREIGN = "10.254.254.4/32"
 BLUE_STATIC = "10.254.254.5/32"
+# a prefix of a static and a connected route of RED and of table 2004
+REPLACED = "10.9.9.0/24"
+REPLACED_ADDRESS = "10.9.9.1/24"
+REPLACED_TABLE = 2004
 
 TENANT_PREFIXES = [
     RED_KERNEL,
@@ -108,6 +118,7 @@ TENANT_PREFIXES = [
     SHARED,
     FOREIGN,
     BLUE_STATIC,
+    REPLACED,
 ]
 
 
@@ -529,6 +540,70 @@ def test_a_default_vrf_route_in_a_vrf_table(tgen):
     blue_static(r1, add=False)
     foreign_route(r1, add=False)
     wait_for(foreign_in_blue(r1, present=False), "the route left BLUE's table")
+
+
+def red_static(router, prefix, add=True):
+    "The static route prefix of RED, added or removed."
+    config(
+        router,
+        "configure terminal\nvrf red\n%sip route %s blackhole\nexit-vrf\n"
+        % ("" if add else "no ", prefix),
+    )
+
+
+def test_the_selected_route_of_a_vrf_table_replaces_its_path(tgen):
+    """RED redistributes static, connected and table-direct 2004, all with
+    REPLACED. zebra sends the route it selects in RED's table and no
+    withdrawal of the one it selected before: RED's path of the table
+    follows the selected route, the path of table 2004 stays."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    kernel_route(r1, REPLACED, REPLACED_TABLE)
+    red_static(r1, REPLACED)
+    # the cleanup removes the static route only where the test did not
+    static_left = True
+    try:
+        commit_tenant(
+            r1,
+            "RED",
+            {
+                "ipv4-unicast": {
+                    "redistribute": [
+                        {"protocol": "static", "metric": 3},
+                        {"protocol": "connected", "metric": 4},
+                    ],
+                    "redistribute-table-direct": [
+                        {"table-id": REPLACED_TABLE, "metric": 5}
+                    ],
+                }
+            },
+        )
+        wait_for(bgp_has(r1, "red", {REPLACED: [3, 5]}), "the static route selected")
+
+        r1.cmd_raises("ip addr add %s dev red-if" % REPLACED_ADDRESS)
+        wait_for(bgp_has(r1, "red", {REPLACED: [4, 5]}), "the connected route selected")
+        r1.cmd_raises("ip addr del %s dev red-if" % REPLACED_ADDRESS)
+        wait_for(
+            bgp_has(r1, "red", {REPLACED: [3, 5]}), "the static route selected again"
+        )
+
+        red_static(r1, REPLACED, add=False)
+        static_left = False
+        wait_for(bgp_has(r1, "red", {REPLACED: [5]}), "the static route removed")
+    finally:
+        for entry in ("static", "connected"):
+            remove_tenant(r1, "RED", "ipv4-unicast/redistribute[protocol='%s']" % entry)
+        remove_tenant(
+            r1,
+            "RED",
+            "ipv4-unicast/redistribute-table-direct[table-id='%d']" % REPLACED_TABLE,
+        )
+        r1.cmd("ip addr del %s dev red-if" % REPLACED_ADDRESS)
+        if static_left:
+            red_static(r1, REPLACED, add=False)
+        r1.cmd("ip route del blackhole %s table %d" % (REPLACED, REPLACED_TABLE))
+    wait_for(bgp_has(r1, "red", {REPLACED: None, DIRECT: [0]}), "RED after the test")
 
 
 def test_the_same_tree_after_a_cold_start(tgen):
