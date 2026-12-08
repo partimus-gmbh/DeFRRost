@@ -2107,9 +2107,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    A VNI that two or more VXLAN devices carry (Linux allows this on
    different UDP ports) is bound to none of them: zebra takes it down as if
    its device were gone, logs a warning and shows it with the reason
-   ``ambiguous`` and the devices in ``ambiguousVxlanIntfs`` (``show evpn
-   vni`` shows an L2VNI so too). When one device is left, the VNI comes up
-   on it as on a new device. No device is preferred.
+   ``ambiguous`` and all the devices in ``ambiguousVxlanIntfs`` (``show
+   evpn vni`` shows an L2VNI so too, alone and in the list of all VNIs,
+   where it is configured). When one device is left, the VNI comes up on it
+   as on a new device. No device is preferred.
    User can get that information as JSON format when ``json`` keyword
    at the end of cli is presented.
 

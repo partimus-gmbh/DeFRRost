@@ -139,13 +139,13 @@ int zebra_vxlan_if_vni_deref(struct zebra_if *zif, vni_t vni)
 struct vni_carriers_find {
 	vni_t vni;
 	const struct interface *except;
-	struct zebra_vni_carriers *c;
+	void (*func)(struct interface *ifp, struct zebra_vxlan_vni *vnip, void *arg);
+	void *arg;
 };
 
 static int vni_carriers_ns(struct interface *ifp, void *arg)
 {
 	struct vni_carriers_find *find = arg;
-	struct zebra_vni_carriers *c = find->c;
 	struct zebra_if *zif = ifp->info;
 	struct zebra_vxlan_vni *vnip;
 
@@ -154,26 +154,45 @@ static int vni_carriers_ns(struct interface *ifp, void *arg)
 	if (IS_ZEBRA_VXLAN_IF_SVD(zif) && !VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table)
 		return ZNS_WALK_CONTINUE;
 	vnip = zebra_vxlan_if_vni_find(zif, find->vni);
-	if (!vnip)
-		return ZNS_WALK_CONTINUE;
+	if (vnip)
+		find->func(ifp, vnip, find->arg);
+	return ZNS_WALK_CONTINUE;
+}
+
+void zebra_vxlan_vni_carriers_walk(vni_t vni, const struct interface *except,
+				   void (*func)(struct interface *ifp,
+						struct zebra_vxlan_vni *vnip, void *arg),
+				   void *arg)
+{
+	struct vni_carriers_find find = {
+		.vni = vni,
+		.except = except,
+		.func = func,
+		.arg = arg,
+	};
+
+	/* zero is no VNI: the ID of a traditional device made without one */
+	if (!vni)
+		return;
+	zebra_ns_ifp_walk_all(vni_carriers_ns, &find);
+}
+
+static void vni_carrier_count(struct interface *ifp, struct zebra_vxlan_vni *vnip, void *arg)
+{
+	struct zebra_vni_carriers *c = arg;
+
 	if (c->count < array_size(c->ifp)) {
 		c->ifp[c->count] = ifp;
 		c->vnip[c->count] = vnip;
 	}
 	c->count++;
-	return ZNS_WALK_CONTINUE;
 }
 
 void zebra_vxlan_vni_carriers(vni_t vni, const struct interface *except,
 			      struct zebra_vni_carriers *c)
 {
-	struct vni_carriers_find find = { .vni = vni, .except = except, .c = c };
-
 	memset(c, 0, sizeof(*c));
-	/* zero is no VNI: the ID of a traditional device made without one */
-	if (!vni)
-		return;
-	zebra_ns_ifp_walk_all(vni_carriers_ns, &find);
+	zebra_vxlan_vni_carriers_walk(vni, except, vni_carrier_count, c);
 }
 
 /*
