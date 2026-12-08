@@ -607,7 +607,6 @@ bool bgp_model_view_has(const char *path)
 static const char *const not_built_instance[] = {
 	"srv6",
 	"best-path/prefer-mpls-over-srv6",
-	"dynamic-neighbors",
 };
 
 /* all-instances/interface is built but its label swap (interfaces_validate()) */
@@ -1292,8 +1291,9 @@ const struct lyd_node *bgp_model_inherited(const struct bgp_model_layers *layers
 	const struct bgp_model_neighbor_leaf *row = bgp_model_neighbor_leaf(path);
 
 	assertf(row, "bgpd builds no neighbor leaf %s", path);
-	/* a list resolves only the leaves it has */
-	assertf(!row->interface_only || bgp_model_is_interface_neighbor(layers->own),
+	/* a list resolves only the leaves it has, the layers of a range have no own entry */
+	assertf(!row->interface_only ||
+			(layers->own && bgp_model_is_interface_neighbor(layers->own)),
 		"%s is a leaf of an interface neighbor only", path);
 	if (row->member_only)
 		return bgp_model_written(layers->own, path) ? layers->own : NULL;
@@ -1334,7 +1334,8 @@ bool bgp_model_inherited_is(const struct bgp_model_layers *layers, const char *p
 
 	if (bgp_model_written(from, path))
 		return bgp_model_value_is(from, path, name);
-	schema = lys_find_path(NULL, layers->own->schema, path, 0);
+	/* the layers of a range have the group's entry only */
+	schema = lys_find_path(NULL, (layers->own ? layers->own : layers->group)->schema, path, 0);
 	assertf(schema && schema_has_value(schema, name) && schema_has_value(schema, dflt),
 		"the model has no value %s or %s of %s", name, dflt, path);
 	return !strcmp(dflt, name);
@@ -2334,50 +2335,67 @@ static int prefix_limit_layers_validate(const struct lyd_node *inst, char *errms
 }
 
 /*
- * The shared rules on the resolved values of a neighbor of the default
- * instance, of either kind: the kind is its key.
+ * The shared rules on the resolved values of a neighbor over layers: entry
+ * is the neighbor's own entry, or for the dynamic neighbors of a range the
+ * peer-group they resolve from (layers without an own entry). Its parent
+ * is the instance, its schema has the families. The text of a refusal in
+ * text, without the label of the neighbor.
  */
-static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size_t errmsg_len)
+static bool resolved_refused(const struct lyd_node *entry, const struct bgp_model_layers *layers,
+			     char *text, size_t size)
 {
-	char text[512], path[64], label[128];
-	struct bgp_model_layers layers;
+	char path[64];
 	const char *remote_as, *group, *message;
 	bool refused, unicast, labeled;
 	size_t i;
+
+	remote_as = bgp_model_inherited_string(layers, "remote-as", NULL);
+	group = bgp_model_inherited_string(layers, "peer-group", NULL);
+	refused = bgp_model_remote_as_refused(remote_as, group, text, size);
+	/* the YANG counts characters, the message goes out in at most so many bytes */
+	message = bgp_model_inherited_string(layers, "shutdown-message", "");
+	if (!refused)
+		refused = bgp_shutdown_message_refused(strlen(message), text, size);
+	for (i = 0; !refused && i < array_size(one_of); i++) {
+		snprintfrr(path, sizeof(path), "address-family/%s-unicast/admin-state",
+			   one_of[i].afi);
+		unicast = bgp_model_inherited_is(layers, path, "enable", one_of[i].unicast_dflt);
+		snprintfrr(path, sizeof(path), "address-family/%s-labeled-unicast/admin-state",
+			   one_of[i].afi);
+		labeled = bgp_model_inherited_is(layers, path, "enable", "disable");
+		refused = bgp_model_unicast_labeled_refused(one_of[i].afi, unicast, labeled, text,
+							    size);
+	}
+	if (!refused)
+		refused = transport_refused(layers, text, size);
+	/* before the attributes: their sort reads local-as, which must not be the instance's AS */
+	if (!refused)
+		refused = neighbor_identity_refused(entry, layers, text, size);
+	if (!refused)
+		refused = attributes_refused(entry, layers, remote_as, text, size);
+	if (!refused)
+		refused = family_rules_refused(entry, layers, remote_as, text, size);
+	if (!refused)
+		refused = family_session_rules_refused(entry, layers, text, size);
+	return refused;
+}
+
+/*
+ * The rules of a neighbor of an instance, of either kind (the kind is its
+ * key): its key, the rules on its resolved values, an interface's own.
+ */
+static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size_t errmsg_len)
+{
+	char text[512], label[128];
+	struct bgp_model_layers layers;
+	bool refused;
 	bool interface = bgp_model_is_interface_neighbor(neighbor);
 	const char *key = yang_dnode_get_string(neighbor, interface ? "interface" : "address");
 
 	bgp_model_layers_of(neighbor, &layers);
-	remote_as = bgp_model_inherited_string(&layers, "remote-as", NULL);
-	group = bgp_model_inherited_string(&layers, "peer-group", NULL);
 	refused = !interface && bgp_model_neighbor_address_refused(key, text, sizeof(text));
 	if (!refused)
-		refused = bgp_model_remote_as_refused(remote_as, group, text, sizeof(text));
-	/* the YANG counts characters, the message goes out in at most so many bytes */
-	message = bgp_model_inherited_string(&layers, "shutdown-message", "");
-	if (!refused)
-		refused = bgp_shutdown_message_refused(strlen(message), text, sizeof(text));
-	for (i = 0; !refused && i < array_size(one_of); i++) {
-		snprintfrr(path, sizeof(path), "address-family/%s-unicast/admin-state",
-			   one_of[i].afi);
-		unicast = bgp_model_inherited_is(&layers, path, "enable", one_of[i].unicast_dflt);
-		snprintfrr(path, sizeof(path), "address-family/%s-labeled-unicast/admin-state",
-			   one_of[i].afi);
-		labeled = bgp_model_inherited_is(&layers, path, "enable", "disable");
-		refused = bgp_model_unicast_labeled_refused(one_of[i].afi, unicast, labeled, text,
-							    sizeof(text));
-	}
-	if (!refused)
-		refused = transport_refused(&layers, text, sizeof(text));
-	/* before the attributes: their sort reads local-as, which must not be the instance's AS */
-	if (!refused)
-		refused = neighbor_identity_refused(neighbor, &layers, text, sizeof(text));
-	if (!refused)
-		refused = attributes_refused(neighbor, &layers, remote_as, text, sizeof(text));
-	if (!refused)
-		refused = family_rules_refused(neighbor, &layers, remote_as, text, sizeof(text));
-	if (!refused)
-		refused = family_session_rules_refused(neighbor, &layers, text, sizeof(text));
+		refused = resolved_refused(neighbor, &layers, text, sizeof(text));
 	if (!refused && interface)
 		refused = bgp_model_interface_neighbor_refused(lyd_parent(neighbor), key, &layers,
 							       text, sizeof(text));
@@ -2433,6 +2451,57 @@ static int neighbors_validate(const struct lyd_node *inst, char *errmsg, size_t 
 		    (is_named(entry, "neighbor") || bgp_model_is_interface_neighbor(entry)))
 			ret = neighbor_validate(entry, errmsg, errmsg_len);
 	return ret;
+}
+
+/*
+ * The ranges of dynamic neighbors of an instance.
+ */
+
+/* "dynamic-neighbors/range[prefix='P']", in front of a refusal of range. */
+static void range_label(const struct lyd_node *range, char *buf, size_t size)
+{
+	snprintfrr(buf, size, "dynamic-neighbors/range[prefix='%s']",
+		   yang_dnode_get_string(range, "prefix"));
+}
+
+/*
+ * The rules of one range of inst: its dynamic neighbors resolve as a
+ * member of its peer-group that sets nothing itself (layers without an own
+ * entry), and are refused for what such a member would be.
+ */
+static int range_validate(const struct lyd_node *inst, const struct lyd_node *range, char *errmsg,
+			  size_t errmsg_len)
+{
+	const char *name = yang_dnode_get_string(range, "peer-group");
+	struct bgp_model_layers layers = {
+		.group = bgp_model_peer_group(inst, name),
+		.defaults = yang_dnode_get(inst, "neighbor-defaults"),
+	};
+	char text[512], label[XPATH_MAXLEN];
+
+	/* the leafref refuses a range of a peer-group the instance has not */
+	if (!layers.group)
+		return NB_OK;
+	if (!resolved_refused(layers.group, &layers, text, sizeof(text)))
+		return NB_OK;
+	range_label(range, label, sizeof(label));
+	snprintfrr(errmsg, errmsg_len, "%s: peer-group %s: %s", label, name, text);
+	return NB_ERR_VALIDATION;
+}
+
+/* The ranges of inst (the BGP of an l3vpn or a view), after its neighbors. */
+static int ranges_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *dynamic = yang_dnode_get(inst, "dynamic-neighbors");
+	const struct lyd_node *range;
+
+	if (!dynamic)
+		return NB_OK;
+	LY_LIST_FOR (lyd_child(dynamic), range)
+		if (is_named(range, "range") &&
+		    range_validate(inst, range, errmsg, errmsg_len) != NB_OK)
+			return NB_ERR_VALIDATION;
+	return NB_OK;
 }
 
 /*
@@ -2523,6 +2592,8 @@ static int view_validate(const struct lyd_node *view, const struct lyd_node *all
 		return bgp_model_view_refused(name, errmsg, errmsg_len);
 	/* the rules of its neighbors, as for the BGP of an l3vpn */
 	if (neighbors_validate(view, errmsg, errmsg_len) != NB_OK)
+		return bgp_model_view_refused(name, errmsg, errmsg_len);
+	if (ranges_validate(view, errmsg, errmsg_len) != NB_OK)
 		return bgp_model_view_refused(name, errmsg, errmsg_len);
 	if (instance_validate(view, all, errmsg, errmsg_len) != NB_OK)
 		return bgp_model_view_refused(name, errmsg, errmsg_len);
@@ -2907,7 +2978,7 @@ int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t 
  * (bgp_model_tenant_bgp()), in the order of the tree, after "l3vpn NAME: "
  * where the rule is not one of a path:
  * - What bgpd does not build in it (not_built_validate()): of its families
- *   (bgp_model_af_validate()), srv6 and dynamic-neighbors, and a family of
+ *   (bgp_model_af_validate()), srv6, and a family of
  *   a neighbor that its kind has not (labeled unicast, and in an l3vpn
  *   other than default the VPN, flowspec, EVPN, unreachability and
  *   link-state families, which the schema has in every l3vpn). Every other
@@ -2916,7 +2987,8 @@ int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t 
  *   l3vpn default.
  * - Its neighbors, interface neighbors and peer-groups (neighbors_validate()),
  *   the rules that ask the session type with the instance's AS
- *   (bgp_model_instance_as()).
+ *   (bgp_model_instance_as()), then its ranges of dynamic neighbors
+ *   (ranges_validate()).
  * - The rules of an instance (instance_validate()) with the values the
  *   instance takes from all-instances where it writes none.
  */
@@ -2941,6 +3013,8 @@ static int l3vpns_validate(const struct lyd_node *tree, const struct lyd_node *a
 		}
 		/* its neighbors, after its AS so that their rules have it */
 		if (neighbors_validate(bgp, errmsg, errmsg_len) != NB_OK)
+			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
+		if (ranges_validate(bgp, errmsg, errmsg_len) != NB_OK)
 			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
 		if (instance_validate(bgp, all, errmsg, errmsg_len) != NB_OK)
 			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
@@ -4066,6 +4140,36 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, const struct lyd_no
 }
 
 /*
+ * bgpd does not apply the ranges of dynamic neighbors and their maximum
+ * yet: the first leaf a tree writes below dynamic-neighbors of a view or
+ * the BGP of an l3vpn is refused by its path, after every other rule, so
+ * that the rules of the ranges run on every tree.
+ */
+static int dynamic_neighbors_not_built(const struct lyd_node *tree, const struct lyd_node *top,
+				       char *errmsg, size_t errmsg_len)
+{
+	static const char *const rows[] = { "dynamic-neighbors" };
+	const struct lyd_node *view, *l3vpn, *leaf;
+
+	for (view = bgp_model_next_view(top, NULL); view; view = bgp_model_next_view(top, view)) {
+		leaf = not_built_written(view, rows, array_size(rows), false);
+		if (leaf) {
+			not_built_refused(leaf, errmsg, errmsg_len);
+			return bgp_model_view_refused(yang_dnode_get_string(view, "name"), errmsg,
+						      errmsg_len);
+		}
+	}
+	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn)) {
+		leaf = not_built_written(bgp_model_tenant_bgp(l3vpn), rows, array_size(rows),
+					 false);
+		if (leaf)
+			return not_built_refused(leaf, errmsg, errmsg_len);
+	}
+	return NB_OK;
+}
+
+/*
  * /frr-bgp:bgp first: what bgpd does not build of all-instances, its
  * interfaces, each view. Then the BGP of each l3vpn (l3vpns_validate()),
  * the addresses that l3vpn default and the views share, the interface
@@ -4107,6 +4211,9 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	/* the EVPN settings of frr-services, after the instances */
 	if (ret == NB_OK)
 		ret = bgp_model_evpn_rules(tree, base, errmsg, errmsg_len);
+	/* last */
+	if (ret == NB_OK)
+		ret = dynamic_neighbors_not_built(tree, top, errmsg, errmsg_len);
 	return ret;
 }
 
