@@ -170,6 +170,9 @@ void zebra_vxlan_vni_carriers(vni_t vni, const struct interface *except,
 	struct vni_carriers_find find = { .vni = vni, .except = except, .c = c };
 
 	memset(c, 0, sizeof(*c));
+	/* zero is no VNI: the ID of a traditional device made without one */
+	if (!vni)
+		return;
 	zebra_ns_ifp_walk_all(vni_carriers_ns, &find);
 }
 
@@ -623,6 +626,10 @@ static int zebra_vxlan_if_add_vni(struct interface *ifp, struct zebra_vxlan_vni 
 	assert(zif);
 	vxl = &zif->l2info.vxl;
 	vni = vnip->vni;
+
+	/* a device with the ID zero carries no VNI */
+	if (!vni)
+		return 0;
 
 	/*
 	 * A device that is not alone with the VNI binds nothing and takes

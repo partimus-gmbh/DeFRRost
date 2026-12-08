@@ -86,7 +86,8 @@ extern int zebra_vxlan_if_add(struct interface *ifp);
  *
  * zebra_vxlan_vni_carriers(): the VXLAN devices that carry vni, but
  * except (a device that is going, or NULL): how many, and the first two
- * with their VNI entries.
+ * with their VNI entries. No device carries the VNI zero, the kernel's ID
+ * of a traditional device made without a VNI.
  *
  * zebra_vxlan_vni_device(): the one device that carries vni (but except),
  * NULL if none or several do.
