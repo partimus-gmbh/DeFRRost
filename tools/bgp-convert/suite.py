@@ -191,13 +191,8 @@ def _router_policy(sres, rel, fres, classic_texts):
     objects, differ = policy.collect(reads)
     for refusal in differ:
         sres.refuse(*refusal)
-    lines = {}
-    for lineno, text, name in fres.result.map_refs:
-        lines.setdefault(name, (lineno, text))
-    for kind, key in policy.unresolved(objects, list(lines)):
-        name = key if isinstance(key, str) else " ".join(key)
-        lineno, text = lines.get(key, (0, "")) if kind == "route-map" else (0, "")
-        sres.refuse(rel, lineno, text, policy.UNDEFINED % (kind, name))
+    for lineno, text, reason in policy.undefined(objects, fres.result.map_refs):
+        sres.refuse(rel, lineno, text, reason)
     doc = dict(fres.doc)
     doc.update(policy.modules(objects))
     return doc, texts

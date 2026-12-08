@@ -515,6 +515,22 @@ def unresolved(objects, maps):
     return missing
 
 
+def undefined(objects, map_refs):
+    """The refusals (lineno, text, reason) of the bound names of map_refs,
+    (lineno, text, map name) of the lines that bind them, that objects
+    lack: a missing map at its first binding line, a list that a bound map
+    names without a line."""
+    lines = {}
+    for lineno, text, name in map_refs:
+        lines.setdefault(name, (lineno, text))
+    out = []
+    for kind, key in unresolved(objects, list(lines)):
+        name = key if isinstance(key, str) else " ".join(key)
+        lineno, text = lines.get(key, (0, "")) if kind == "route-map" else (0, "")
+        out.append((lineno, text, UNDEFINED % (kind, name)))
+    return out
+
+
 def modules(objects):
     """The objects as the data of their modules."""
     doc = {}
