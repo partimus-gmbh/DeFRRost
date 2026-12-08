@@ -217,18 +217,16 @@ FRR_DAEMON_INFO(ldpd, LDP,
 );
 /* clang-format on */
 
-static void ldp_config_fork_apply(struct event *t)
+static int ldp_config_fork_apply(struct event_loop *loop)
 {
 	/*
-	 * So the frr_config_fork() function schedules
-	 * the read of the vty config( if there is a
-	 * non-integrated config ) to be after the
-	 * end of startup and we are starting the
-	 * main process loop.  We need to schedule
-	 * the application of this if necessary
-	 * after the read in of the config.
+	 * frr_config_fork() schedules the read of the configuration file
+	 * after the start of the main loop, as a policy backend once mgmtd's
+	 * lists arrived. The commands of the file are not applied one by one
+	 * (ldp_config_apply()): apply them here, once the file is read.
 	 */
 	ldp_config_apply(NULL, vty_conf);
+	return 0;
 }
 
 int
@@ -314,6 +312,13 @@ main(int argc, char *argv[])
 	else if (eflag)
 		ldpe();
 
+	/*
+	 * The route-maps and the access- and prefix-lists come from mgmtd, to
+	 * the parent alone: lde and ldpe, which run frr_init() as well, ask
+	 * the parent to apply a list (ldp_acl_request()).
+	 */
+	ldpd_di.flags |= FRR_POLICY_BACKEND;
+
 	if (socketpair(AF_UNIX, SOCK_STREAM, PF_UNSPEC, pipe_parent2ldpe) == -1)
 		fatal("socketpair");
 
@@ -374,7 +379,8 @@ main(int argc, char *argv[])
 
 	libagentx_init();
 	vrf_init(NULL, NULL, NULL, NULL);
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 	prefix_list_init();
 	ldp_vty_init();
 	ldp_zebra_init(master);
@@ -389,11 +395,11 @@ main(int argc, char *argv[])
 	vty_conf = config_new_empty();
 	QOBJ_REG(vty_conf, ldpd_conf);
 
+	/* apply the configuration once the file is read */
+	hook_register(frr_config_post, ldp_config_fork_apply);
+
 	/* read configuration file and daemonize  */
 	frr_config_fork();
-
-	/* apply configuration */
-	event_add_event(master, ldp_config_fork_apply, NULL, 0, NULL);
 
 	/* setup pipes to children */
 	if ((iev_ldpe = calloc(1, sizeof(struct imsgev))) == NULL ||
@@ -510,6 +516,9 @@ static FRR_NORETURN void ldpd_shutdown(void)
 	log_info("terminating");
 
 	vrf_terminate();
+	/* the engines are gone: no list change to tell them */
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
 	access_list_reset();
 	prefix_list_reset();
 	ldp_zebra_destroy();

@@ -5,7 +5,8 @@
  * A daemon that sets FRR_POLICY_BACKEND (lib/libfrr.h) and has no client
  * of mgmtd of its own gets one from frr_init() that subscribes to the
  * route-maps and the access- and prefix-lists (/frr-route-map:lib,
- * /frr-filter:lib) and nothing else: mgmtd owns these subtrees, the
+ * /frr-filter:lib, each where the process loaded its module) and nothing
+ * else: mgmtd owns these subtrees, the
  * daemon installs no commands for them (route_map_init_new() and
  * access_list_init_new() in a backend) and keeps its own text
  * configuration in its vty.
