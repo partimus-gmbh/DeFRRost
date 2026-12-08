@@ -32,7 +32,6 @@ instance of that RD the source is the base instance.
 - A cold start with RED at 65001:9 exporting the prefix: RED as the source.
 """
 
-import json
 import os
 import sys
 
@@ -175,27 +174,20 @@ def routers(tgen):
     return tgen.gears["r1"], tgen.gears["r2"]
 
 
-def vtysh_json(router, cmd):
-    "router's JSON answer to cmd, None where the answer is none (a daemon's error)."
-    try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
-    except ValueError:
-        return None
-
-
 def source_is(r1, vrf):
     """A check: BLUE has 10.99.0.0/24 with the source vrf (the name of an
     instance's VRF, "default" for the base instance): every path of bgpd
     has it as its next hop VRF (route_vty_out(): "nhVrfName") and one is
-    valid; zebra's route is installed and its active next hops are in vrf
-    (lib/nexthop.c: "vrf", "active"). An invalid path or a route zebra did
-    not install with the right VRF names does not pass."""
+    valid; zebra's route is installed, is BGP's and its active next hops
+    are in vrf (lib/nexthop.c: "vrf", "active"). An invalid path or a
+    route zebra did not install from BGP with the right VRF names does not
+    pass."""
 
     def check():
-        out = vtysh_json(r1, "show bgp vrf blue ipv4 unicast json")
-        if out is None:
-            return "no JSON answer of bgpd about BLUE"
-        paths = out.get("routes", {}).get(STATIC_NET, [])
+        out = r1.vtysh_json("show bgp vrf blue ipv4 unicast json")
+        if out is None or "routes" not in out:
+            return "no table in bgpd's answer about BLUE"
+        paths = out["routes"].get(STATIC_NET, [])
         if not paths:
             return "BLUE lacks %s" % STATIC_NET
         got = sorted(set(path.get("nhVrfName") for path in paths))
@@ -207,7 +199,7 @@ def source_is(r1, vrf):
             )
         if not any(path.get("valid") for path in paths):
             return "BLUE has no valid path of %s" % STATIC_NET
-        out = vtysh_json(r1, "show ip route vrf blue %s json" % STATIC_NET)
+        out = r1.vtysh_json("show ip route vrf blue %s json" % STATIC_NET)
         if out is None:
             return "no JSON answer of zebra about blue"
         installed = [
@@ -215,6 +207,12 @@ def source_is(r1, vrf):
         ]
         if not installed:
             return "zebra has not installed %s in blue" % STATIC_NET
+        protocols = sorted(route.get("protocol") for route in installed)
+        if protocols != ["bgp"]:
+            return "zebra's blue has %s installed from %s, not bgp" % (
+                STATIC_NET,
+                protocols,
+            )
         nexthops = [
             nexthop.get("vrf")
             for route in installed
@@ -257,26 +255,36 @@ def red_has_the_prefix(r1, present):
     r1.cmd_raises("ip address %s %s dev red0" % (verb, RED_IN_STATIC))
 
 
+def path_kind(path):
+    """Which of the colliding paths path of r1's VPN table is: "r2" (sent
+    back by r2), "red" (r1's own with RED's export route target) or
+    "static" (r1's own without it)."""
+    if path.get("peer", {}).get("peerId") == R2:
+        return "r2"
+    communities = path.get("extendedCommunity", {}).get("string", "").split()
+    return "red" if "RT:65001:101" in communities else "static"
+
+
 def collides(r1):
     """A check: RED has the static route's prefix in its table, and r1's
-    VPN table holds three paths of it under the static RD: the static route,
-    RED's export and the route r2 sent back."""
+    VPN table holds three paths of it under the static RD, each once: the
+    static route (r1's own, without RED's route target), RED's export
+    (r1's own, with RT:65001:101) and the path r2 sent back."""
 
     def check():
-        out = vtysh_json(r1, "show bgp vrf red ipv4 unicast json")
-        if out is None:
-            return "no JSON answer of bgpd about RED"
-        if STATIC_NET not in out.get("routes", {}):
+        out = r1.vtysh_json("show bgp vrf red ipv4 unicast json")
+        if out is None or "routes" not in out:
+            return "no table in bgpd's answer about RED"
+        if STATIC_NET not in out["routes"]:
             return "RED lacks %s" % STATIC_NET
-        out = vtysh_json(
-            r1, "show bgp ipv4 vpn rd %s %s json" % (STATIC_RD, STATIC_NET)
-        )
+        out = r1.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (STATIC_RD, STATIC_NET))
         if out is None:
             return "no JSON answer of bgpd about its VPN table"
         paths = out.get(STATIC_RD, {}).get("paths", [])
-        if len(paths) < 3:
-            return "r1's VPN table has %d paths of %s under %s, not 3" % (
-                len(paths),
+        got = sorted(path_kind(path) for path in paths)
+        if got != ["r2", "red", "static"]:
+            return "r1's VPN table has the paths %s of %s under %s" % (
+                got,
                 STATIC_NET,
                 STATIC_RD,
             )

@@ -32,7 +32,6 @@ zebra's blue. A fresh session to r2 is the cold start of the same tree.
 - A cold start of r1 (write memory, restart): admitted again.
 """
 
-import json
 import os
 import sys
 
@@ -163,13 +162,6 @@ def routers(tgen):
     return tgen.gears["r1"], tgen.gears["r2"]
 
 
-def vtysh_json(router, cmd):
-    try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
-    except ValueError:
-        return {}
-
-
 def asserting(check, what):
     """check (None when it holds) as a callback of edit_refused(), which
     asserts by itself."""
@@ -182,8 +174,11 @@ def asserting(check, what):
 
 
 def reflected_paths(r1):
-    "The paths of RED's route under RED's RD in r1's VPN table that r2 sent."
-    out = vtysh_json(r1, "show bgp ipv4 vpn rd %s %s json" % (RED_RD, RED_NET))
+    """The paths of RED's route under RED's RD in r1's VPN table that r2
+    sent, None where bgpd did not answer."""
+    out = r1.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (RED_RD, RED_NET))
+    if out is None:
+        return None
     return [
         path
         for path in out.get(RED_RD, {}).get("paths", [])
@@ -192,20 +187,28 @@ def reflected_paths(r1):
 
 
 def blue_has_bgp(r1):
-    out = vtysh_json(r1, "show bgp vrf blue ipv4 unicast json")
-    return RED_NET in out.get("routes", {})
+    "Whether BLUE's table has RED_NET, None where bgpd printed no table of BLUE."
+    out = r1.vtysh_json("show bgp vrf blue ipv4 unicast json")
+    if out is None or "routes" not in out:
+        return None
+    return RED_NET in out["routes"]
 
 
 def blue_has_zebra(r1):
-    return RED_NET in vtysh_json(r1, "show ip route vrf blue %s json" % RED_NET)
+    "Whether zebra's blue has RED_NET, None where zebra did not answer."
+    out = r1.vtysh_json("show ip route vrf blue %s json" % RED_NET)
+    if out is None:
+        return None
+    return RED_NET in out
 
 
 def admitted(r1):
     "A check: r2's path in r1's VPN table, its import in BLUE and zebra's blue."
 
     def check():
-        if len(reflected_paths(r1)) != 1:
-            return "r1 holds %d paths of r2" % len(reflected_paths(r1))
+        paths = reflected_paths(r1)
+        if paths is None or len(paths) != 1:
+            return "r1 holds %s paths of r2" % (len(paths) if paths else paths)
         if not blue_has_bgp(r1):
             return "BLUE lacks %s" % RED_NET
         if not blue_has_zebra(r1):
@@ -219,11 +222,14 @@ def rejected(r1):
     "A check: no path of r2 in r1's VPN table, nothing of it in BLUE or zebra."
 
     def check():
-        if reflected_paths(r1):
+        paths, bgp, zebra = reflected_paths(r1), blue_has_bgp(r1), blue_has_zebra(r1)
+        if None in (paths, bgp, zebra):
+            return "no answer: r1's paths %s, BLUE %s, zebra %s" % (paths, bgp, zebra)
+        if paths:
             return "r1 still holds r2's path"
-        if blue_has_bgp(r1):
+        if bgp:
             return "BLUE still has %s" % RED_NET
-        if blue_has_zebra(r1):
+        if zebra:
             return "zebra's blue still has %s" % RED_NET
         return None
 

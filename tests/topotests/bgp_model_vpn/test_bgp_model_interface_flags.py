@@ -35,7 +35,6 @@ What shows where:
   pinned here as the reason the store by name is the model's only.
 """
 
-import json
 import os
 import sys
 
@@ -144,14 +143,6 @@ def remove(r1, name, leaf=None):
     edit_ok(r1, "delete", entry_path(name, leaf))
 
 
-def vtysh_json(router, cmd):
-    "The JSON answer of router to cmd, {} where it answers none."
-    try:
-        return json.loads(router.vtysh_cmd(cmd))
-    except ValueError:
-        return {}
-
-
 def interface_flags(text):
     """The BGP flags of the interfaces in text (the lines of the classic
     commands, in bgpd's state text or a classic running configuration):
@@ -189,8 +180,10 @@ def flags_are(router, name, want):
 
 
 def r2_labels(r2):
-    "The labels of each path of r3's route at r2."
-    route = vtysh_json(r2, "show bgp ipv4 vpn rd %s %s json" % (RD, PREFIX))
+    "The labels of each path of r3's route at r2, None where bgpd did not answer."
+    route = r2.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (RD, PREFIX))
+    if route is None:
+        return None
     return [path.get("remoteLabels") for path in route.get(RD, {}).get("paths", [])]
 
 
@@ -200,7 +193,7 @@ def r2_label_is_r1s(r2, own):
 
     def check():
         got = r2_labels(r2)
-        if len(got) != 1 or not got[0] or len(got[0]) != 1:
+        if not got or len(got) != 1 or not got[0] or len(got[0]) != 1:
             return "r2 has %s %s with the labels %s" % (RD, PREFIX, got)
         if (got[0][0] != R3_LABEL) == own:
             return None
@@ -223,16 +216,23 @@ def has_mpls(router):
 
 
 def swap_in_zebra(r1, label, present=True):
-    "A check: r1's zebra swaps label to r3's (present) or has no BGP swap of it."
+    """A check: r1's zebra swaps label to r3's, installed (present), or has
+    no BGP swap of it."""
 
     def check():
-        out = vtysh_json(r1, "show mpls table %d json" % label)
-        swaps = [
-            hop
-            for hop in out.get("nexthops", [])
-            if hop.get("type") == "BGP" and hop.get("outLabel") == R3_LABEL
-        ]
-        if bool(swaps) == present:
+        out = r1.vtysh_json("show mpls table %d json" % label)
+        if out is None:
+            return "r1's zebra did not answer about %d" % label
+        bgp = [hop for hop in out.get("nexthops", []) if hop.get("type") == "BGP"]
+        if present:
+            swaps = [
+                hop
+                for hop in bgp
+                if hop.get("outLabel") == R3_LABEL and hop.get("installed")
+            ]
+            if swaps and out.get("installed"):
+                return None
+        elif not bgp:
             return None
         return "r1's zebra %s the swap of %d to %d: %s" % (
             "lacks" if present else "still has",
@@ -248,7 +248,7 @@ def zebra_vrf_of(r1, name, vrf):
     "A check: r1's zebra has the interface name in the VRF vrf."
 
     def check():
-        got = vtysh_json(r1, "show interface %s json" % name).get(name, {})
+        got = (r1.vtysh_json("show interface %s json" % name) or {}).get(name, {})
         if got.get("vrfName") == vrf:
             return None
         return "r1's zebra has %s in %s, not %s" % (name, got.get("vrfName"), vrf)

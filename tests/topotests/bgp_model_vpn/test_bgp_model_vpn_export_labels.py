@@ -187,17 +187,9 @@ def routers(tgen):
     return tuple(tgen.gears[name] for name in ("r1", "r2", "r3", "r4"))
 
 
-def vtysh_json(router, cmd):
-    "The JSON of cmd at router; None where the reply is none (a daemon away)."
-    try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
-    except ValueError:
-        return None
-
-
 def vpn_paths(router, rd_text, prefix):
     "The paths of prefix under rd_text in router's VPN table ([] none, None no answer)."
-    out = vtysh_json(router, "show bgp ipv4 vpn rd %s %s json" % (rd_text, prefix))
+    out = router.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (rd_text, prefix))
     if out is None:
         return None
     return out.get(rd_text, {}).get("paths", [])
@@ -205,7 +197,10 @@ def vpn_paths(router, rd_text, prefix):
 
 def pool_chunks(r1):
     "The chunks of r1's label pool, (first, last) each."
-    out = vtysh_json(r1, "show bgp labelpool chunks json")
+    try:
+        out = json.loads(r1.vtysh_cmd("show bgp labelpool chunks json"))
+    except ValueError:
+        return []
     if not isinstance(out, list):
         return []
     return [(chunk["first"], chunk["last"]) for chunk in out]
@@ -268,7 +263,7 @@ def at_r2(r2, rd_text, prefix, present=True, labels=None, pool_of=None, next_hop
 
 def zebra_vrf_labels(r1, vrf):
     "The in-labels of zebra's BGP forwarding entries into the VRF device vrf."
-    out = vtysh_json(r1, "show mpls table json")
+    out = r1.vtysh_json("show mpls table json")
     if out is None:
         return None
     found = []
@@ -284,7 +279,7 @@ def zebra_vrf_labels(r1, vrf):
 
 
 def label_wait(r1):
-    out = vtysh_json(r1, "show bgp vrf red ipv4 unicast route-leak json") or {}
+    out = r1.vtysh_json("show bgp vrf red ipv4 unicast route-leak json") or {}
     return out.get("labelExport", {}).get("exportWaitingFor")
 
 
