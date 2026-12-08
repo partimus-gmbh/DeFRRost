@@ -50,19 +50,13 @@ ip link set dev r1-eth0 master br10
     shutdown_bringup_interface_in_kernel(tgen, "r1", "br10", True)
     shutdown_bringup_interface_in_kernel(tgen, "r1", "vxlan10", True)
 
-    # A bridge domain belongs to a tenant, and a model bgpd publishes it only
-    # while its SVI is in the tenant's VRF; a VLAN-unaware bridge that is up
-    # is its own SVI. So r2's br10 is in RED, the VRF of the tenant.
     tgen.net["r2"].cmd(
         """
 
-ip link add RED type vrf table 10
-ip link set RED up
 ip link add vxlan10 type vxlan id 10 dstport 4789 local 10.10.10.2 nolearning
 ip link add name br10 type bridge
 ip link set dev vxlan10 master br10
 ip link set dev r2-eth1 master br10
-ip link set dev br10 master RED
     """
     )
     shutdown_bringup_interface_in_kernel(tgen, "r2", "br10", True)
