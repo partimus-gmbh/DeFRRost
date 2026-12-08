@@ -1677,6 +1677,9 @@ static bool bgp_mplsvpn_nh_label_exported(struct bgp_label_per_nexthop_cache *bl
 	return false;
 }
 
+static void vpn_leak_from_vrf_withdraw_vpn_path(struct bgp *to_bgp, struct bgp *from_bgp,
+						struct bgp_path_info *path_vrf);
+
 /* Called upon reception of a ZAPI Message from zebra, about
  * a new available label.
  */
@@ -1747,7 +1750,7 @@ static int bgp_mplsvpn_get_label_per_nexthop_cb(mpls_label_t label,
 	else
 		LIST_FOREACH (pi, &blnc->paths, mplsvpn.blnc.label_nh_thread) {
 			table = bgp_dest_table(pi->net);
-			vpn_leak_from_vrf_withdraw(to_bgp, table->bgp, pi);
+			vpn_leak_from_vrf_withdraw_vpn_path(to_bgp, table->bgp, pi);
 		}
 
 	/* update paths: one may move to another entry, the next is read first */
@@ -2408,7 +2411,7 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 		 * through another gateway now, whose label is still asked for)
 		 * does not keep the label of the entry it left
 		 */
-		vpn_leak_from_vrf_withdraw(to_bgp, from_bgp, path_vrf);
+		vpn_leak_from_vrf_withdraw_vpn_path(to_bgp, from_bgp, path_vrf);
 		/* the route's own wait, for the route-leak show */
 		bgp_vpn_label_wait_set(from_bgp, afi, p, label_wait);
 		bgp_attr_flush(&static_attr);
@@ -2451,9 +2454,12 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 	bgp_attr_flush(&static_attr); /* free locally-allocated parts */
 }
 
-void vpn_leak_from_vrf_withdraw(struct bgp *to_bgp,		/* to */
-				struct bgp *from_bgp,		/* from */
-				struct bgp_path_info *path_vrf) /* route */
+/*
+ * The VPN path of path_vrf goes. path_vrf stays a source of its per-next-hop
+ * label: it waits for the label, whose grant exports it again.
+ */
+static void vpn_leak_from_vrf_withdraw_vpn_path(struct bgp *to_bgp, struct bgp *from_bgp,
+						struct bgp_path_info *path_vrf)
 {
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF);
 	const struct prefix *p = bgp_dest_get_prefix(path_vrf->net);
@@ -2536,6 +2542,18 @@ void vpn_leak_from_vrf_withdraw(struct bgp *to_bgp,		/* to */
 		bgp_process(to_bgp, bn, bpi, afi, safi);
 	}
 	bgp_dest_unlock_node(bn);
+}
+
+/*
+ * path_vrf is exported no more (it goes, it is not valid, the export policy
+ * denies it): its VPN path goes, and its per-next-hop label with it, the
+ * cache entry and zebra's entry of the label with the entry's last source.
+ */
+void vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
+				struct bgp_path_info *path_vrf)
+{
+	vpn_leak_from_vrf_withdraw_vpn_path(to_bgp, from_bgp, path_vrf);
+	bgp_mplsvpn_path_nh_label_unlink(path_vrf);
 }
 
 /*
