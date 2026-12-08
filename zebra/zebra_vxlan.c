@@ -8172,9 +8172,19 @@ bool zebra_vxlan_stale_row_ambiguous(const struct interface *ifp, vni_t vni,
 		return true;
 	}
 	br_zif = br_ifp->info;
-	vnip = zebra_vxlan_if_vni_find(zif, vni);
-	if (vnip && br_zif && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
-		vid = vnip->access_vlan;
+	if (br_zif && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif)) {
+		vnip = zebra_vxlan_if_vni_find(zif, vni);
+		vid = vnip ? vnip->access_vlan : 0;
+		/*
+		 * vni has no VLAN on ifp: a bridge delete without one takes
+		 * mac off every VLAN of the port, those of other VNIs too.
+		 * The device's own entry only.
+		 */
+		if (!vid) {
+			dplane_rem_mac_net_del(ifp, br_ifp, mac, vni, vtep_ip);
+			return true;
+		}
+	}
 	dplane_rem_mac_del(ifp, br_ifp, vid, mac, vni, (struct ipaddr *)vtep_ip);
 	return true;
 }
