@@ -16,7 +16,10 @@ of an earlier split. And the EAD per EVI route of a bridge domain
 follows its VNI being live: the SVI of bd100 moved to the VRF BLUE (the
 bridge domain is not live, wrong VRF) takes the route away from r2, a
 switch of ead-evi-send off and on meanwhile does not bring it, and the
-SVI back in RED brings it again.
+SVI back in RED brings it again. An EAD per EVI path that bgpd keeps
+in a VNI's table after the segment's originator moved and the VNI left
+the segment is withdrawn under the old RD at an RD change of its bridge
+domain.
 
 r1 has the VLAN-aware bridge br0 with the VLANs 100, 200 and 300, mapped
 to the VNIs 100, 200 and 300 by the VXLAN devices vx100, vx200 and vx300,
@@ -27,6 +30,7 @@ r2 has no VNI, it only receives.
 The tests run in order and each starts from the state the one before left.
 """
 
+import json
 import os
 import sys
 
@@ -427,6 +431,120 @@ def test_ead_evi_follows_live_vni(tgen):
         r1.cmd("ip link del BLUE")
     expect(bd100_is(r1, "none", True), "bd100 live without its SVI")
     expect(ead_evi_rds_are(tgen, rds.values()), "EAD-EVI without the SVI")
+
+
+def ead_evi_rds_any_nexthop(tgen, name="r2"):
+    """The RDs of the segment's EAD per EVI routes in name's EVPN table, by
+    any next hop (r2 has r1 as its only peer, r1 has its own routes and
+    none of r2), sorted, None where name gave no answer."""
+    out = tgen.gears[name].vtysh_json("show bgp l2vpn evpn route type ead json")
+    if out is None:
+        return None
+    found = []
+    for rd, entry in out.items():
+        if not isinstance(entry, dict):
+            continue
+        for prefix in entry:
+            if prefix.startswith(EAD_EVI_TAG) and ESI in prefix:
+                found.append(rd)
+    return sorted(found)
+
+
+def es_originator_is(r1, address):
+    "A check: bgpd's local segment has the originator address."
+
+    def check():
+        out = r1.vtysh_json("show bgp l2vpn evpn es %s json" % ESI)
+        if not isinstance(out, dict):
+            return "bgpd gave no answer for the segment: %r" % out
+        got = out.get("originator_ip")
+        return None if got == address else "originator %s, wanted %s" % (got, address)
+
+    return check
+
+
+def es_evi_local_gone(r1, vni):
+    "A check: bgpd's VNI vni has no local ES-EVI of the segment."
+
+    def check():
+        text = r1.vtysh_cmd("show bgp l2vpn evpn es-evi vni %d json" % vni)
+        try:
+            out = json.loads(text)
+        except ValueError:
+            out = None
+        if not isinstance(out, list):
+            return "bgpd gave no answer for the ES-EVIs of %d: %r" % (vni, out)
+        for entry in out:
+            if entry.get("esi") == ESI and "local" in entry.get("type", []):
+                return "VNI %d has a local ES-EVI: %s" % (vni, entry)
+        return None
+
+    return check
+
+
+def es_base_vni(r1):
+    "The VNI zebra takes the segments' originator from (show evpn), None."
+    out = r1.vtysh_json("show evpn json")
+    return out.get("esBaseVni") if isinstance(out, dict) else None
+
+
+def test_rd_change_withdraws_a_kept_ead_evi(tgen):
+    """The local address of the VXLAN device of zebra's base VNI moved from
+    10.0.0.1 to 10.0.0.3: the segment's originator moves with it, while
+    another VNI V keeps its EAD per EVI path under the old originator. V's
+    VLAN taken off hostbond1 then: bgpd looks the path up under the new
+    originator and keeps it in V's table. V's RD changed then: neither
+    r1's global table nor r2 holds an EAD per EVI route of the segment
+    under V's old RD (one r1 kept would go out again at r2's next
+    refresh)."""
+    r1 = tgen.gears["r1"]
+    base = es_base_vni(r1)
+    assert base in VNIS, "zebra's base VNI of the segments: %s" % base
+    vni = [v for v in VNIS if v != base][0]
+    old = bridge_domain(r1, vni)
+    assert old and old.get("rd"), "VNI %d at r1: %s" % (vni, old)
+    old_rd = old["rd"]
+    new_rd = "65000:41"
+    rd_path = (
+        ROOT + "/l3vpn[name='RED']/vpls[name='bd%d']/domain[name='dc']/evpn/rd" % vni
+    )
+
+    def old_rd_gone():
+        for name in ("r1", "r2"):
+            found = ead_evi_rds_any_nexthop(tgen, name)
+            if found is None:
+                return "%s gave no answer" % name
+            if old_rd in found:
+                return "EAD-EVI at %s under %s: %s" % (name, old_rd, found)
+        return None
+
+    def rd_is(want):
+        def check():
+            got = (bridge_domain(r1, vni) or {}).get("rd")
+            return None if got == want else "bd%d's RD is %s, not %s" % (vni, got, want)
+
+        return check
+
+    try:
+        r1.cmd_raises("ip addr add 10.0.0.3/32 dev lo")
+        r1.cmd_raises("ip link set vx%d type vxlan local 10.0.0.3" % base)
+        expect(es_originator_is(r1, "10.0.0.3"), "the segment's new originator")
+        r1.cmd_raises("bridge vlan del vid %d dev hostbond1" % vni)
+        expect(es_evi_local_gone(r1, vni), "VNI %d left the segment" % vni)
+        rd = {"as2": {"administrator": 65000, "assigned-number": 41}}
+        bd = {
+            "name": "bd%d" % vni,
+            "domain": [{"name": "dc", "evpn": {"vni": vni, "rd": rd}}],
+        }
+        edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [{"name": "RED", "vpls": [bd]}]}})
+        expect(rd_is(new_rd), "bd%d's new RD" % vni)
+        expect(old_rd_gone, "the old RD's EAD per EVI route withdrawn")
+    finally:
+        edit_ok(r1, "remove", rd_path)
+        r1.cmd("bridge vlan add vid %d dev hostbond1" % vni)
+        r1.cmd("ip link set vx%d type vxlan local %s" % (base, LO["r1"]))
+        r1.cmd("ip addr del 10.0.0.3/32 dev lo")
+    expect(es_originator_is(r1, LO["r1"]), "the segment's originator back")
 
 
 def test_memory_leaks(tgen):
