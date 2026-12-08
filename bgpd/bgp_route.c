@@ -6328,7 +6328,12 @@ static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi, struct att
  * route is looked up under both subtypes the admission can give it: what
  * was stored decides what a cleanup removes, never the decision of now.
  */
-/* The path stored under exactly this subtype, removed or not. */
+/*
+ * The path stored under exactly this subtype, removed or not. A projection
+ * of an EVPN route (vpn_path_is_evpn_projection()) has the peer, type and
+ * subtype of an accept-own route, and is none: no receipt or withdrawal of
+ * the peer in this family acts on it.
+ */
 static struct bgp_path_info *bgp_received_path_get(struct bgp_dest *dest, struct peer *peer,
 						   int type, int sub_type, uint32_t addpath_id)
 {
@@ -6338,8 +6343,11 @@ static struct bgp_path_info *bgp_received_path_get(struct bgp_dest *dest, struct
 					.type = type,
 					.sub_type = sub_type,
 					.addpath_rx_id = addpath_id };
+	struct bgp_path_info *pi = bgp_pi_hash_find(&table->pi_hash, &lookup);
 
-	return bgp_pi_hash_find(&table->pi_hash, &lookup);
+	if (pi && vpn_path_is_evpn_projection(pi))
+		return NULL;
+	return pi;
 }
 
 /*
