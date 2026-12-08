@@ -8140,7 +8140,9 @@ void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx)
  * no object takes the entry, and the stale sweep, which walks the
  * objects, would never see it. It leaves the kernel now, through ifp's
  * bridge, as zebra would have removed it when the VNI became ambiguous.
- * False: vni is not ambiguous, the entry is not touched.
+ * Only for a VNI the model admits: zebra writes no entry of any other,
+ * such an entry is configured outside EVPN.
+ * False: vni is not ambiguous or not admitted, the entry is not touched.
  */
 bool zebra_vxlan_stale_row_ambiguous(const struct interface *ifp, vni_t vni,
 				     const struct ethaddr *mac, const struct ipaddr *vtep_ip)
@@ -8152,6 +8154,8 @@ bool zebra_vxlan_stale_row_ambiguous(const struct interface *ifp, vni_t vni,
 	struct interface *br_ifp;
 	vlanid_t vid = 0;
 
+	if (!zebra_evpn_vni_admitted(vni) && !zebra_evpn_l3vni_admitted(vni))
+		return false;
 	zebra_vxlan_vni_carriers(vni, NULL, &c);
 	if (c.count < 2 || !zif)
 		return false;
