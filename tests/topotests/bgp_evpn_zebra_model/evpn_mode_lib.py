@@ -60,6 +60,15 @@ def expect(fn, *args, count=60, wait=1, **kwargs):
 #
 
 
+def strict_json(router, cmd):
+    """The JSON answer of cmd, None where it gives none (a failed show):
+    vtysh_cmd(isjson=True) would answer {} then, which reads as empty."""
+    try:
+        return json.loads(router.vtysh_cmd(cmd))
+    except ValueError:
+        return None
+
+
 def zebra_vni(router, vni):
     "zebra's EVPN entry of vni, {} if it has none."
     return router.vtysh_cmd("show evpn vni %d json" % vni, isjson=True)
@@ -79,10 +88,10 @@ def remote_vteps(router, vni):
 
 def check_vni_type(router, vni, kind):
     "zebra has vni as kind (L2, L3), or not at all with kind None."
-    out = zebra_vni(router, vni)
     if kind is None:
+        out = strict_json(router, "show evpn vni %d json" % vni)
         return None if out == {} else "VNI %d: %s" % (vni, out)
-    return topotest.json_cmp(out, {"vni": vni, "type": kind})
+    return topotest.json_cmp(zebra_vni(router, vni), {"vni": vni, "type": kind})
 
 
 def check_no_l2(router, vni):
@@ -117,7 +126,9 @@ IGNORED_REPORTS = ("legacyL3vniIgnored", "servicesEvpnIgnored")
 def check_evpn_off(router):
     """zebra has EVPN off: show evpn json has nothing but the ignored-owner
     reports (IGNORED_REPORTS)."""
-    out = router.vtysh_cmd("show evpn json", isjson=True)
+    out = strict_json(router, "show evpn json")
+    if out is None:
+        return "show evpn json gave no JSON answer"
     rest = {key: value for key, value in out.items() if key not in IGNORED_REPORTS}
     return None if rest == {} else "EVPN on: %s" % out
 

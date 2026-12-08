@@ -218,9 +218,15 @@ def kernel_marker(router, name):
 
 
 def device_gone(router, name):
+    """zebra has no interface name: show interface answers {} for one it
+    does not have. A failed show is no answer."""
+
     def check():
-        out = router.vtysh_cmd("show interface %s json" % name, isjson=True)
-        return None if name not in out else "zebra still has %s" % name
+        try:
+            out = json.loads(router.vtysh_cmd("show interface %s json" % name))
+        except ValueError:
+            return "show interface %s json gave no JSON answer" % name
+        return None if out == {} else "zebra still has %s" % name
 
     return check
 
