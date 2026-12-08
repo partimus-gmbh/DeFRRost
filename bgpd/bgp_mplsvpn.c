@@ -3174,7 +3174,6 @@ void vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 	struct bgp *bgp;
 	struct listnode *mnode, *mnnode;
 	struct bgp_dest *bn;
-	struct bgp_path_info *bpi;
 	const char *debugmsg;
 
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_TO_VRF);
@@ -3225,24 +3224,7 @@ void vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 				   bgp->name_pretty);
 
 		bn = bgp_afi_node_get(bgp->rib[afi][safi], afi, safi, p, NULL);
-
-		for (bpi = bgp_dest_get_bgp_path_info(bn); bpi;
-		     bpi = bpi->next) {
-			if (bpi->extra && bpi->extra->vrfleak &&
-			    (struct bgp_path_info *)bpi->extra->vrfleak->parent ==
-				    path_vpn) {
-				break;
-			}
-		}
-
-		if (bpi) {
-			if (debug)
-				zlog_debug("%s: deleting bpi %p", __func__,
-					   bpi);
-			bgp_aggregate_decrement(bgp, p, bpi, afi, safi);
-			bgp_path_info_mark_for_delete(bn, bpi);
-			bgp_process(bgp, bn, bpi, afi, safi);
-		}
+		vpn_leak_to_vrf_withdraw_imports(bgp, bn, path_vpn, afi, safi, debug);
 		bgp_dest_unlock_node(bn);
 	}
 }
