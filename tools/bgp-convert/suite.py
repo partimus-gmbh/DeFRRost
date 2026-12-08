@@ -24,6 +24,8 @@ import policy
 import runtime
 import sites
 
+_place = runtime.place
+
 START_REASON = "the start of bgpd in the test program is not recognized"
 NO_ZEBRA_CONF = "a per-daemon router with policy and no zebra.conf for the section"
 UNPAIRED_POLICY = (
@@ -231,16 +233,6 @@ def zebra_maps(texts):
     return out
 
 
-def _place(rel):
-    """(router, folder) of a file of a suite: the router is the directory
-    the file is in, the folder the path above it. None for a file at the
-    top of the suite."""
-    parts = rel.split("/")
-    if len(parts) < 2:
-        return None
-    return parts[-2], "/".join(parts[:-2])
-
-
 def program_starts(starts, src):
     """The start of each router for one test program, of starts (router ->
     {folder: start}): the start all its folders agree on, else that of the
@@ -257,7 +249,7 @@ def program_starts(starts, src):
         folder
         for docs in starts.values()
         for folder in docs
-        if folder and any(("/%s/" % folder) in "/%s/" % s.strip("/") for s in strings)
+        if runtime.folder_named(folder, strings)
     }
     out = {}
     for router, docs in starts.items():
@@ -542,21 +534,33 @@ def _program_starts(src, starts, start_problems, classic_texts):
         call = src[m.end() - 1 : _call_end(src, m.end() - 1)]
         for lit in re.findall(r"[\"']([^\"'\n]*)[\"']", call):
             names.add(os.path.basename(lit))
+    try:
+        strings = [
+            node.value
+            for node in ast.walk(ast.parse(src))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+    except SyntaxError:
+        strings = []
+
+    def router_of(path):
+        return (_place(path) or (None,))[0]
+
     starts = dict(starts)
-    left = []
-    for router in sorted({path.split("/")[0] for path, _ in start_problems}):
+    left = [p for p in start_problems if router_of(p[0]) is None]
+    for router in sorted({router_of(p[0]) for p in start_problems} - {None}):
         files = [
             path
             for path, text in classic_texts.items()
-            if path.split("/")[0] == router
-            and len(path.split("/")) == 2
-            and classic.read(text).bgp_lines
+            if router_of(path) == router and classic.read(text).bgp_lines
         ]
         named = [path for path in files if os.path.basename(path) in names]
+        if len(named) > 1:
+            named = [p for p in named if runtime.folder_named(_place(p)[1], strings)]
         if len(named) == 1:
             starts[router] = classic_texts[named[0]]
         else:
-            left += [p for p in start_problems if p[0].split("/")[0] == router]
+            left += [p for p in start_problems if router_of(p[0]) == router]
     return starts, left
 
 
@@ -569,7 +573,8 @@ def _runtime(sres, rel, src, starts, start_problems):
             sres.loadable,
             policy_starts=program_starts(sres.policy_starts, src),
             zebra_maps=sres.zebra_maps,
-            starts_closed=not sres.unplaced,
+            starts_closed=not sres.unplaced
+            and all(_place(path) for path, _ in start_problems),
         )
     except SyntaxError as err:
         sres.refuse(rel, err.lineno or 0, "", PROGRAM_PARSE)
