@@ -533,3 +533,168 @@ def _bgp_strings(src):
     finder = sites._Finder(src)
     finder.visit(ast.parse(src))
     return [node.value for node in finder.bgp_strings]
+
+
+# --------------------------------------------------------- policy only
+
+PER_DAEMON_PROGRAM = (
+    "def setup_module(mod):\n"
+    "    r.load_config(TopoRouter.RD_ZEBRA, z)\n"
+    "    r.load_config(TopoRouter.RD_BGP, b)\n"
+)
+POLICY_BGPD = (
+    "bgp community-list standard C permit 1:1\n"
+    "router bgp 1\n"
+    " neighbor 10.0.0.2 remote-as 2\n"
+    " neighbor 10.0.0.2 advertise-map A exist-map E\n"
+    " neighbor 10.0.0.2 route-map M in\n"
+    "!\n"
+    "ip prefix-list P seq 5 permit 10.0.0.0/8\n"
+    "route-map M permit 10\n"
+    " match ip address prefix-list P\n"
+    " match community C\n"
+    "!\n"
+)
+
+
+def _tree(tmp_path, files, program=PER_DAEMON_PROGRAM):
+    root = tmp_path / "s"
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    (root / "test_s.py").write_text(program)
+    return suite.convert_suite(str(root))
+
+
+def _doc(text):
+    return json.loads(text.split("\nyang-config json\n")[1])
+
+
+def test_a_suite_whose_bgp_is_refused_gets_its_policy_converted(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/zebra.conf": "interface r1-eth0\n",
+            "r1/bgpd.conf": POLICY_BGPD,
+            "r1/ospfd.conf": "router ospf\n redistribute bgp route-map M\n!\n"
+            "route-map M permit 10\n match ip address prefix-list P\n match community C\n",
+        },
+    )
+    assert not sres.ok and sres.refusals
+    assert sres.state == "policy only"
+    pres = sres.policy_only
+    assert pres.refusals == []
+    assert sres.written == pres.outputs
+    # BGP, its lists and every binding stay: bgpd stays classic
+    assert pres.outputs["r1/bgpd.conf"] == (
+        "bgp community-list standard C permit 1:1\n"
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " neighbor 10.0.0.2 advertise-map A exist-map E\n"
+        " neighbor 10.0.0.2 route-map M in\n"
+        "!\n"
+        "!\n"
+    )
+    assert pres.outputs["r1/ospfd.conf"] == (
+        "router ospf\n redistribute bgp route-map M\n!\n"
+    )
+    zebra = pres.outputs["r1/zebra.conf"]
+    assert zebra.startswith("interface r1-eth0\n")
+    doc = _doc(zebra)
+    assert sorted(doc) == ["frr-filter:lib", "frr-route-map:lib"]
+    assert [m["name"] for m in doc["frr-route-map:lib"]["route-map"]] == ["M"]
+    # the program is not touched
+    assert "test_s.py" not in pres.outputs
+
+
+def test_a_suite_without_bgp_gets_its_policy_converted(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/frr.conf": "hostname r1\nip prefix-list P seq 5 permit 10.0.0.0/8\n"
+            "router ospf\n",
+        },
+    )
+    assert not sres.has_bgp
+    assert sres.state == "policy only"
+    text = sres.written["r1/frr.conf"]
+    assert text.split("\nyang-config json\n")[0].startswith(
+        "hostname r1\nrouter ospf\n!\n"
+    )
+    assert _doc(text)["frr-filter:lib"]["prefix-list"][0]["name"] == "P"
+
+
+def test_a_per_daemon_router_with_policy_and_no_zebra_conf_is_refused(tmp_path):
+    sres = _tree(tmp_path, {"r1/ospfd.conf": "access-list A seq 5 permit any\n"})
+    assert sres.state == "refused"
+    assert sres.policy_only.refusals == [
+        ("r1/ospfd.conf", 0, "", suite.NO_ZEBRA_CONF, False)
+    ]
+    assert sres.written == {}
+
+
+def test_policy_in_a_file_whose_pairing_is_not_known_is_refused(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/zebra.conf": "!\n",
+            "r1/ospfd_v2.conf": "access-list A seq 5 permit any\n",
+        },
+    )
+    assert sres.state == "refused"
+    assert [r[:2] + r[3:4] for r in sres.policy_only.refusals] == [
+        ("r1/ospfd_v2.conf", 0, suite.UNPAIRED_POLICY)
+    ]
+
+
+def test_a_suite_with_neither_bgp_nor_policy_is_unchanged(tmp_path):
+    sres = _tree(tmp_path, {"r1/frr.conf": "hostname r1\n"})
+    assert sres.state == "unchanged"
+    assert sres.written == {}
+
+
+def test_a_router_without_bgp_in_a_converted_suite_loses_its_policy(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/zebra.conf": "!\n",
+            "r1/bgpd.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
+            "r2/zebra.conf": "!\n",
+            "r2/ospfd.conf": "router ospf\n!\nroute-map R permit 10\n",
+        },
+    )
+    assert sres.ok, sres.refusals
+    assert sres.state == "converted"
+    assert sres.outputs["r2/ospfd.conf"] == "router ospf\n!\n"
+    assert [
+        m["name"]
+        for m in _doc(sres.outputs["r2/zebra.conf"])["frr-route-map:lib"]["route-map"]
+    ] == ["R"]
+
+
+def test_policy_joins_a_section_the_file_has_already(tmp_path):
+    services = {"frr-services:services": {"l3vpn": [{"name": "default"}]}}
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/frr.conf": "access-list A seq 5 permit any\n!\nyang-config json\n"
+            + json.dumps(services)
+            + "\n",
+        },
+    )
+    assert sres.state == "policy only", sres.policy_only.refusals
+    text = sres.written["r1/frr.conf"]
+    assert text.split("\nyang-config json\n")[0] == "!"
+    doc = _doc(text)
+    assert doc["frr-services:services"] == services["frr-services:services"]
+    assert doc["frr-filter:lib"]["access-list"][0]["name"] == "A"
+
+
+def test_the_summary_names_the_state(tmp_path):
+    import convert
+
+    sres = _tree(tmp_path, {"r1/frr.conf": "ip prefix-list P seq 5 permit any\n"})
+    summary = convert.summary(sres)
+    assert summary["state"] == "policy only"
+    assert summary["policy_refusals"] == []
