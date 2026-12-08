@@ -75,6 +75,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -233,7 +234,7 @@ def setup_module(mod):
                 (TopoRouter.RD_MGMTD, None),
                 (TopoRouter.RD_STATIC, None),
                 (TopoRouter.RD_BFD, None),
-                (TopoRouter.RD_BGP, None),
+                (TopoRouter.RD_BGP, "--model"),
             ],
         )
 
@@ -276,17 +277,6 @@ def bgp_neighbors(router):
     for vrf in output.values():
         neighbors.update({n: v for n, v in vrf.items() if isinstance(v, dict)})
     return neighbors
-
-
-def r1_neighbors_cmd(fmt, neighbors):
-    r1 = get_topogen().gears["r1"]
-    cmds = ["configure terminal"]
-    for n in neighbors:
-        vrf = VRF_NEIGHBORS.get(n)
-        cmds.append("router bgp 65001" + (" vrf {}".format(vrf) if vrf else ""))
-        cmds.append(fmt.format(n))
-        cmds.append("exit")
-    r1.vtysh_multicmd("\n".join(cmds), pretty_output=False)
 
 
 def record_baseline():
@@ -359,7 +349,51 @@ def test_bgp_up_does_not_recreate_bfd_session():
         record_baseline()
 
     step("Bring all r1 neighbors up")
-    r1_neighbors_cmd("no neighbor {} shutdown", ALL_NEIGHBORS)
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.0.2.2", "admin-state": "enable"},
+                                {"address": "2001:db8:2::2", "admin-state": "enable"},
+                                {"address": "192.0.2.6", "admin-state": "enable"},
+                                {"address": "2001:db8:4::2", "admin-state": "enable"},
+                                {"address": "198.51.100.2", "admin-state": "enable"},
+                                {"address": "198.51.100.3", "admin-state": "enable"},
+                                {"address": "198.51.100.4", "admin-state": "enable"},
+                                {"address": "2001:db8:6::2", "admin-state": "enable"},
+                                {"address": "fe80::9:2", "admin-state": "enable"},
+                                {"address": "fe80::a:2", "admin-state": "enable"},
+                                {"address": "192.0.2.22", "admin-state": "enable"},
+                                {"address": "2001:db8:ff::3", "admin-state": "enable"},
+                                {"address": "192.0.2.26", "admin-state": "enable"},
+                            ],
+                            "interface-neighbor": [
+                                {"interface": "r1-eth7", "admin-state": "enable"},
+                                {"interface": "r1-eth8", "admin-state": "enable"},
+                                {"interface": "r1-eth11.100", "admin-state": "enable"},
+                                {"interface": "r1-eth11.101", "admin-state": "enable"},
+                            ],
+                        },
+                    },
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.0.2.18", "admin-state": "enable"}
+                            ]
+                        },
+                    },
+                ]
+            }
+        },
+    )
 
     def _bgp_up():
         expected = {
@@ -490,20 +524,40 @@ def test_bfd_config_change_while_pending():
     r1 = tgen.gears["r1"]
 
     step("Add a held-down peer whose egress interface is unknown, with BFD")
-    r1_neighbors_cmd(
-        "{}",
-        [
-            "neighbor {} remote-as external".format(PENDING_REMOVE),
-            "neighbor {} shutdown".format(PENDING_REMOVE),
-            "neighbor {} disable-connected-check".format(PENDING_REMOVE),
-            "neighbor {} bfd".format(PENDING_REMOVE),
-        ],
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "198.51.100.5",
+                                    "remote-as": "external",
+                                    "admin-state": "disable",
+                                    "connected-check": False,
+                                    "bfd": {"enabled": True},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     time.sleep(2)
     assert PENDING_REMOVE not in bfd_peers(r1), "pending session was installed"
 
     step("Remove BFD while the install is pending")
-    r1_neighbors_cmd("no neighbor {} bfd", [PENDING_REMOVE])
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='198.51.100.5']/bfd",
+    )
     time.sleep(2)
     assert PENDING_REMOVE not in bfd_peers(r1)
     neighbor = json.loads(
@@ -512,10 +566,49 @@ def test_bfd_config_change_while_pending():
     assert PENDING_REMOVE in neighbor, neighbor
 
     step("Re-enable BFD (pending again), then strict: must install now")
-    r1_neighbors_cmd("neighbor {} bfd", [PENDING_REMOVE])
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "198.51.100.5", "bfd": {"enabled": True}}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
     time.sleep(2)
     assert PENDING_REMOVE not in bfd_peers(r1)
-    r1_neighbors_cmd("neighbor {} bfd strict", [PENDING_REMOVE])
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "198.51.100.5",
+                                    "bfd": {"wait-for-bfd-up": True},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     def _installed():
         return PENDING_REMOVE in bfd_peers(r1)
@@ -525,20 +618,56 @@ def test_bfd_config_change_while_pending():
 
     step("Pending peer-group member: enabling strict on the group installs it")
     group, member = PENDING_GROUP
-    r1_neighbors_cmd(
-        "{}",
-        [
-            "neighbor {} peer-group".format(group),
-            "neighbor {} remote-as external".format(group),
-            "neighbor {} disable-connected-check".format(group),
-            "neighbor {} bfd".format(group),
-            "neighbor {} peer-group {}".format(member, group),
-            "neighbor {} shutdown".format(member),
-        ],
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {
+                                    "name": "PGP",
+                                    "remote-as": "external",
+                                    "connected-check": False,
+                                    "bfd": {"enabled": True},
+                                }
+                            ],
+                            "neighbor": [
+                                {
+                                    "address": "198.51.100.6",
+                                    "group": "PGP",
+                                    "admin-state": "disable",
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        },
     )
     time.sleep(2)
     assert member not in bfd_peers(r1), "pending member session was installed"
-    r1_neighbors_cmd("neighbor {} bfd strict", [group])
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [{"name": "PGP", "bfd": {"wait-for-bfd-up": True}}]
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     def _member_installed():
         return member in bfd_peers(r1)
@@ -547,7 +676,26 @@ def test_bfd_config_change_while_pending():
     assert result, "strict inherited from the peer-group left the member uninstalled"
 
     step("Delete the neighbors, sessions go away")
-    r1_neighbors_cmd("no neighbor {}", [PENDING_REMOVE, member, group])
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='198.51.100.6']",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='198.51.100.5']",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PGP']",
+                None,
+            ),
+        ],
+    )
 
     def _gone():
         peers = bfd_peers(r1)

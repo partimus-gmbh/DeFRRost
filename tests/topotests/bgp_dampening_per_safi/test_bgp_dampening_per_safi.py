@@ -20,6 +20,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -30,7 +31,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -92,13 +93,10 @@ def test_bgp_dampening_per_peer():
     ####
     # Withdraw 10.10.10.10/32, and check if it's flagged as history.
     ####
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp
-      address-family ipv4 unicast
-       no redistribute connected
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
     )
 
     def _check_bgp_dampening_history():
@@ -127,13 +125,26 @@ def test_bgp_dampening_per_peer():
     ####
     # Reannounce 10.10.10.10/32, and check if it's flagged as dampened.
     ####
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp
-      address-family ipv4 unicast
-       redistribute connected
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "redistribute": [{"protocol": "connected"}]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _check_bgp_dampening_dampened():

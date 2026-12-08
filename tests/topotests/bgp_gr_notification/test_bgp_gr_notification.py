@@ -52,6 +52,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -76,7 +77,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -214,19 +217,49 @@ def test_bgp_administrative_reset_gr():
     assert result is None, "Failed to see BGP convergence on R2"
 
     step("Reset and delay the session establishement for R1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         neighbor 192.168.255.2 timers delayopen 60
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.2",
+                                    "timers": {"delay-open": 60},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         neighbor 192.168.255.1 timers delayopen 60
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.1",
+                                    "timers": {"delay-open": 60},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     r2.vtysh_cmd("clear ip bgp 192.168.255.1")
 
@@ -273,20 +306,36 @@ def test_bgp_hard_reset_gr():
     r2 = tgen.gears["r2"]
 
     # Remove delayopen timers set in TC2 and re-enable hard-administrative-reset on R2.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         no neighbor 192.168.255.2 timers delayopen
-        """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/timers/delay-open",
     )
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         no neighbor 192.168.255.1 timers delayopen
-         bgp hard-administrative-reset
-        """
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.1']/timers/delay-open",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "send-hard-reset-on-administrative-reset": True
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     def _bgp_converge():
@@ -305,19 +354,49 @@ def test_bgp_hard_reset_gr():
     assert result is None, "Failed to see BGP convergence on R1"
 
     # Use delayopen to slow reconnection so the route-absent window is observable.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         neighbor 192.168.255.2 timers delayopen 60
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.2",
+                                    "timers": {"delay-open": 60},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         neighbor 192.168.255.1 timers delayopen 60
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.1",
+                                    "timers": {"delay-open": 60},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Trigger Hard Reset from R2 (clear ip bgp with hard-administrative-reset ON)")
@@ -386,19 +465,15 @@ def test_bgp_hard_reset_gr_doppelganger():
 
     # TC3 left both sides with delayopen=60. Remove it so the session can
     # re-establish before we run TC4.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         no neighbor 192.168.255.2 timers delayopen
-        """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/timers/delay-open",
     )
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         no neighbor 192.168.255.1 timers delayopen
-        """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.1']/timers/delay-open",
     )
 
     def _bgp_converge():
@@ -420,12 +495,27 @@ def test_bgp_hard_reset_gr_doppelganger():
     # sends OPEN immediately after Hard Reset, creating the collision window.
     # R1 delays its OPEN by 5 s, holding the new session in OpenWait and
     # giving us a clean window to check route state.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         neighbor 192.168.255.2 timers delayopen 5
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.2",
+                                    "timers": {"delay-open": 5},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Trigger Hard Reset from R2 with immediate reconnect (no delayopen on R2)")
@@ -456,12 +546,10 @@ def test_bgp_hard_reset_gr_doppelganger():
     assert result is None, "Session did not re-establish after Hard Reset"
 
     # Clean up delayopen so topology is restored to a known state.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         no neighbor 192.168.255.2 timers delayopen
-        """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/timers/delay-open",
     )
 
 

@@ -21,6 +21,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -44,7 +45,7 @@ def setup_module(mod):
             [
                 (TopoRouter.RD_ZEBRA, None),
                 (TopoRouter.RD_BFD, None),
-                (TopoRouter.RD_BGP, None),
+                (TopoRouter.RD_BGP, "--model"),
             ],
         )
 
@@ -72,19 +73,6 @@ def wait_for_bfd_up(router, peer):
     assert result is None, f"BFD session with {peer} did not reach Up"
 
 
-def set_neighbor_shutdown(router, peer, shutdown):
-    command = f"neighbor {peer} shutdown"
-    if not shutdown:
-        command = f"no {command}"
-    router.vtysh_cmd(
-        f"""
-        configure terminal
-         router bgp
-          {command}
-        """
-    )
-
-
 def test_bfd_down_does_not_reset_open_sent():
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -108,8 +96,44 @@ def test_bfd_down_does_not_reset_open_sent():
         )
         bgp_payload_blocked = True
 
-        set_neighbor_shutdown(r2, "192.0.2.1", False)
-        set_neighbor_shutdown(r1, peer, False)
+        edit_ok(
+            r2,
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {"address": "192.0.2.1", "admin-state": "enable"}
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
+        )
+        edit_ok(
+            r1,
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {"address": "192.0.2.2", "admin-state": "enable"}
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
+        )
 
         def _open_sent():
             return neighbor_json(r1, peer).get("bgpState")

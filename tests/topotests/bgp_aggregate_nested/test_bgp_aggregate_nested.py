@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -58,7 +59,7 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -133,12 +134,25 @@ def test_bgp_aggregate_nested():
 
     # Step 4: add a second more-specific 10.1.2.0/24 from r2.
     logger.info("Add second more-specific 10.1.2.0/24 from r2")
-    tgen.gears["r2"].vtysh_cmd(
-        "configure terminal\n"
-        "ip route 10.1.2.0/24 blackhole\n"
-        "router bgp 65002\n"
-        "address-family ipv4 unicast\n"
-        "network 10.1.2.0/24\n"
+    tgen.gears["r2"].vtysh_cmd("configure terminal\nip route 10.1.2.0/24 blackhole")
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {"network": [{"prefix": "10.1.2.0/24"}]}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Step 5: verify aggregateCount=2 for both aggregates.
@@ -186,12 +200,25 @@ def test_bgp_aggregate_nested():
     # aggregate but not under the /16 aggregate, so it increments count_8
     # directly without affecting count_16.
     logger.info("Add 10.2.0.0/16 from r2 (contributes to /8 only)")
-    tgen.gears["r2"].vtysh_cmd(
-        "configure terminal\n"
-        "ip route 10.2.0.0/16 blackhole\n"
-        "router bgp 65002\n"
-        "address-family ipv4 unicast\n"
-        "network 10.2.0.0/16\n"
+    tgen.gears["r2"].vtysh_cmd("configure terminal\nip route 10.2.0.0/16 blackhole")
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {"network": [{"prefix": "10.2.0.0/16"}]}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Step 7: verify count_16=2, count_8=3.
@@ -235,12 +262,20 @@ def test_bgp_aggregate_nested():
     # aggregate removed); count_8 drops to 1 (outer /8 stays, still
     # contributed to by 10.2.0.0/16).
     logger.info("Withdraw both /24s from r2")
-    tgen.gears["r2"].vtysh_cmd(
-        "configure terminal\n"
-        "router bgp 65002\n"
-        "address-family ipv4 unicast\n"
-        "no network 10.1.1.0/24\n"
-        "no network 10.1.2.0/24\n"
+    edits_ok(
+        tgen.gears["r2"],
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.1.2.0/24']",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.1.1.0/24']",
+                None,
+            ),
+        ],
     )
 
     # Step 9: verify the inner /16 aggregate is removed and the outer /8
@@ -276,11 +311,10 @@ def test_bgp_aggregate_nested():
 
     # Step 10: withdraw 10.2.0.0/16 from r2.  count_8 drops to 0.
     logger.info("Withdraw 10.2.0.0/16 from r2")
-    tgen.gears["r2"].vtysh_cmd(
-        "configure terminal\n"
-        "router bgp 65002\n"
-        "address-family ipv4 unicast\n"
-        "no network 10.2.0.0/16\n"
+    edit_ok(
+        tgen.gears["r2"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
     )
 
     # Step 11: verify the outer /8 aggregate is also removed.

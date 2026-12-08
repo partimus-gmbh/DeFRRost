@@ -46,6 +46,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -82,7 +83,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -147,18 +151,6 @@ def _zebra_log_count(tgen, needle):
         return sum(1 for line in logf if needle in line)
 
 
-def _set_shutdown(router, asn, shut):
-    router.vtysh_cmd(
-        """
-        configure terminal
-        router bgp {}
-         {}bgp shutdown
-        """.format(
-            asn, "" if shut else "no "
-        )
-    )
-
-
 def test_second_deferral_selects_bestpath_on_eor():
     """End-of-RIB must end a deferral timer started after the first cycle."""
     tgen = get_topogen()
@@ -171,8 +163,23 @@ def test_second_deferral_selects_bestpath_on_eor():
 
     step("Re-arm helper startup timers for their configured 1s restart-time")
     for name, _peer, asn in HELPERS:
-        _set_shutdown(tgen.gears[name], asn, True)
-        _set_shutdown(tgen.gears[name], asn, False)
+        edit_ok(
+            tgen.gears[name],
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
+                    ]
+                }
+            },
+        )
+        edit_ok(
+            tgen.gears[name],
+            "delete",
+            "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/admin-state",
+        )
 
     def _first_deferral_done():
         if not _eor_received(r1, R3_NEIGHBOR):
@@ -190,8 +197,23 @@ def test_second_deferral_selects_bestpath_on_eor():
     assert result is None, "First GR deferral did not finish: {}".format(result)
 
     step("Re-arm r1's startup timer and let r3 finish the first cycle")
-    _set_shutdown(r1, 65001, True)
-    _set_shutdown(r1, 65001, False)
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/admin-state",
+    )
 
     def _first_cycle_after_rearm():
         entry = _neighbor(r1, R3_NEIGHBOR)
@@ -274,12 +296,24 @@ def test_second_deferral_selects_bestpath_on_eor():
     )
 
     step("Unshut r2 so its prefix arrives during the second deferral")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-         no neighbor 192.168.12.2 shutdown
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.12.2", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _eor_from_r2():
