@@ -17,7 +17,8 @@ outbound policy, so they belong to one update group. r3 starts shut down.
 - The RD 65000:1 loses its last network and goes from r1's VPN table, the
   VPN RIB is empty. r3, brought up then, walks the empty RIB into a
   subgroup of its own. That subgroup and r2's have handled the same
-  changes and hold no route: they merge into one.
+  changes and hold no route: they merge into one. r1's advertised routes
+  to r3 are an empty set of RDs.
 - r3 down again, with maximum-prefix-out 1 in IPv4 VPN; r1 originates one
   network under each of the RDs 65000:1 and 65000:2. r3, brought up then,
   is sent one prefix of the two.
@@ -169,7 +170,7 @@ def check_one_subgroup(r1):
 
 def advertised(r1, peer):
     """The (RD, prefix) pairs r1 holds as sent to peer in IPv4 VPN, sorted;
-    None where bgpd did not answer or has sent nothing yet."""
+    None where bgpd did not answer with them, [] where it sent none."""
     out = show_json(
         r1, "show bgp ipv4 vpn neighbors {} advertised-routes json".format(peer)
     )
@@ -186,6 +187,12 @@ def advertised(r1, peer):
     if out.get("totalPrefixCounter") != len(pairs):
         return None
     return pairs
+
+
+def check_advertised(r1, peer, want):
+    "A check: r1 answers that it sent peer exactly the (RD, prefix) pairs of want."
+    got = advertised(r1, peer)
+    return None if got == sorted(want) else "r1 sent {} {}".format(peer, got)
 
 
 def test_converge():
@@ -216,6 +223,7 @@ def test_fresh_subgroup_without_rd():
     expect(functools.partial(check_state, r3, R1, True), "no session r3")
     expect(functools.partial(check_routes, r3, []), "r3 holds a route")
     expect(functools.partial(check_one_subgroup, r1), "r2 and r3 apart")
+    expect(functools.partial(check_advertised, r1, R3, []), "r1's routes to r3")
 
 
 def test_max_prefix_out_across_rds():
