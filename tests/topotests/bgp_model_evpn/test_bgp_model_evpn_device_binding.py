@@ -82,7 +82,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_barrier
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import config, edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -1439,6 +1439,88 @@ def test_vlan_child_of_an_unaware_bridge_is_no_svi(tgen):
         del_link(r1, "br120")
         edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/vpls[name='bd120']")
     expect(device_gone(r1, "vxlan120"), "vxlan120 deleted")
+
+
+def vni4003(router):
+    "zebra's VNI 4003 (show evpn vni 4003 json): a failed show fails."
+    return json.loads(router.vtysh_cmd("show evpn vni 4003 json"))
+
+
+def test_l3vni_to_l2vni_binds_no_device_linked_elsewhere(tgen):
+    """vxfor3, a device of 4003 made in r2's namespace and moved to r1 (its
+    link stays in r2's), in br4003 of BLUE, which the port d4003 keeps up.
+    BLUE declares the L3VNI 4003: no device binds it. One commit removes
+    it and declares 4003 on bd4003 of BLUE: zebra has no L2VNI 4003, as
+    when bd4003 is declared alone, and bgpd is sent none."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    l3 = {
+        MODULE: {
+            "l3vpn": [
+                {"name": "BLUE", "domain": [{"name": "dc", "evpn": {"l3vni": 4003}}]}
+            ]
+        }
+    }
+    bd = {
+        MODULE: {
+            "l3vpn": [
+                {
+                    "name": "BLUE",
+                    "vpls": [
+                        {
+                            "name": "bd4003",
+                            "domain": [{"name": "dc", "evpn": {"vni": 4003}}],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    declared = False
+    try:
+        add_bridge(r1, "br4003", "BLUE")
+        r1.cmd_raises("ip link add d4003 type dummy")
+        r1.cmd_raises("ip link set d4003 master br4003")
+        r1.cmd_raises("ip link set d4003 up")
+        r2.cmd_raises(
+            "ip link add vxfor3 type vxlan id 4003 dstport 4791 local %s nolearning"
+            % LO["r1"]
+        )
+        r2.cmd_raises("ip link set vxfor3 netns %d" % r1.net.pid)
+        r1.cmd_raises("ip link set vxfor3 master br4003 addrgenmode none")
+        r1.cmd_raises("ip link set vxfor3 up")
+        kernel_marker(r1, "markfor3")
+        edit_ok(r1, "merge", ROOT, l3)
+        declared = True
+        expect(
+            lambda: topotest.json_cmp(
+                vni4003(r1), {"vni": 4003, "type": "L3", "vxlanIntf": "None"}
+            ),
+            "L3VNI 4003 without device",
+        )
+        edits_ok(
+            r1,
+            [
+                ("remove", ROOT + "/l3vpn[name='BLUE']/domain[name='dc']", None),
+                ("merge", ROOT, bd),
+            ],
+        )
+
+        def l3_gone():
+            out = vni4003(r1)
+            return (
+                "zebra keeps L3VNI 4003: %s" % out if out.get("type") == "L3" else None
+            )
+
+        expect(l3_gone, "L3VNI 4003 removed")
+        out = vni4003(r1)
+        assert out == {}, "zebra has VNI 4003: %s" % out
+    finally:
+        for dev in ("vxfor3", "d4003", "br4003"):
+            del_link(r1, dev)
+        if declared:
+            edit_ok(r1, "remove", ROOT + "/l3vpn[name='BLUE']")
+    expect(device_gone(r1, "vxfor3"), "vxfor3 deleted")
 
 
 def test_svi_back_in_its_vrf_takes_the_macvlan(tgen):
