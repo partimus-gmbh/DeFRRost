@@ -67,7 +67,7 @@ def setup_module(mod):
     router.run("sysctl -w net.ipv4.tcp_wmem='4096 4096 4096'")
     router.load_frr_config(
         os.path.join(CWD, "r1/frr.conf"),
-        daemons=["zebra", ("bgpd", "-s 4096"), "sharpd"],
+        daemons=["zebra", ("bgpd", "-s 4096 --model"), "sharpd"],
     )
     router.start()
 

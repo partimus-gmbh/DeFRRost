@@ -87,7 +87,7 @@ def setup_module(mod):
                 (TopoRouter.RD_ZEBRA, None),
                 (TopoRouter.RD_MGMTD, None),
                 (TopoRouter.RD_STATIC, None),
-                (TopoRouter.RD_BGP, None),
+                (TopoRouter.RD_BGP, "--model"),
             ],
         )
 
@@ -110,9 +110,7 @@ def _nexthop_valid(router):
 
 def _prefix_in_rib(router):
     """Prefix learned over that nexthop is in the router's RIB."""
-    output = json.loads(
-        router.vtysh_cmd("show ipv6 route {} json".format(PEER_PREFIX))
-    )
+    output = json.loads(router.vtysh_cmd("show ipv6 route {} json".format(PEER_PREFIX)))
     expected = {PEER_PREFIX: [{"protocol": "bgp", "selected": True}]}
     return topotest.json_cmp(output, expected)
 
@@ -183,18 +181,16 @@ def test_bgp_nexthop_recovers_after_short_flap():
         # zebra to coalesce the connected route's delete and re-add. Splitting
         # them, or waiting for the down state to become visible first, widens
         # that gap and the bug stops reproducing.
-        r1.cmd_raises(
-            "ip link set {0} down && ip link set {0} up".format(FLAP_IFACE)
-        )
+        r1.cmd_raises("ip link set {0} down && ip link set {0} up".format(FLAP_IFACE))
 
         # The kernel counts every carrier transition, so this says the link
         # really did go down and come back. A poll for the down state could
         # miss it; a counter cannot.
         after = _carrier_changes(r1)
-        assert after >= before + 2, (
-            "bounce {}/{}: carrier_changes went {} -> {}, {} did not flap".format(
-                attempt, FLAP_COUNT, before, after, FLAP_IFACE
-            )
+        assert (
+            after >= before + 2
+        ), "bounce {}/{}: carrier_changes went {} -> {}, {} did not flap".format(
+            attempt, FLAP_COUNT, before, after, FLAP_IFACE
         )
 
         # The command returns once the link is back, not once zebra and bgpd
@@ -205,10 +201,10 @@ def test_bgp_nexthop_recovers_after_short_flap():
 
         test_func = functools.partial(_recovered, tgen)
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-        assert result is None, (
-            "bounce {}/{}: nexthop {} did not recover within 30s\n{}\n{}".format(
-                attempt, FLAP_COUNT, PEER_NEXTHOP, result, _diagnostics(tgen)
-            )
+        assert (
+            result is None
+        ), "bounce {}/{}: nexthop {} did not recover within 30s\n{}\n{}".format(
+            attempt, FLAP_COUNT, PEER_NEXTHOP, result, _diagnostics(tgen)
         )
 
 

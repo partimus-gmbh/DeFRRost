@@ -52,7 +52,10 @@ def setup_module(mod):
     r1.run("ip link set r1-eth0 master vrf_red")
 
     for router in tgen.routers().values():
-        router.load_frr_config(os.path.join(CWD, f"{router.name}/frr.conf"))
+        router.load_frr_config(
+            os.path.join(CWD, f"{router.name}/frr.conf"),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 

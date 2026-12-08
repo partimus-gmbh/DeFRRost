@@ -65,7 +65,9 @@ def setup_module(mod):
     r1.run("ip link set vrfa-dummy up")
 
     r1.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    r1.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"), "-M snmp")
+    r1.load_config(
+        TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"), "-M snmp --model"
+    )
     r1.load_config(
         TopoRouter.RD_SNMP,
         os.path.join(CWD, "r1/snmpd.conf"),
