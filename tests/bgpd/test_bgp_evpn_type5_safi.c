@@ -18,6 +18,7 @@
 #include "printfrr.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_route.h"
 #include "bgpd/bgp_evpn.h"
 
 static int failed;
