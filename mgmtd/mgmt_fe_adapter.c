@@ -968,6 +968,7 @@ static void fe_session_handle_lock(struct mgmt_fe_session_ctx *session, void *_m
 	uint64_t lock_session;
 	uint64_t txn_id;
 	bool lock = msg->lock;
+	bool held;
 	int ret;
 
 	_dbg("Got %sLOCK for DS:%s for session-id %" PRIu64 " from '%s'", msg->lock ? "" : "UN",
@@ -988,8 +989,14 @@ static void fe_session_handle_lock(struct mgmt_fe_session_ctx *session, void *_m
 	assert(ds_ctx);
 
 	lock_session = txn_id = 0;
-	if (lock && mgmt_ds_is_locked(ds_ctx, engine, &lock_session, &txn_id) &&
-	    lock_session != session->session_id) {
+	held = lock && mgmt_ds_is_locked(ds_ctx, engine, &lock_session, &txn_id);
+	if (held && lock_session == MGMTD_SESSION_ID_NONE && !txn_id) {
+		/* only txn_cfg_be_client_connect() locks without a session */
+		fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
+				      "Lock of the %s on datastore %s held by mgmtd for the initial configuration of a backend",
+				      cli_engine_name(engine), mgmt_ds_id2name(datastore));
+		return;
+	} else if (held && lock_session != session->session_id) {
 		fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
 				      "Lock of the %s already taken on datastore %s by session: %" PRIu64
 				      " txn-id: %" PRIu64,
