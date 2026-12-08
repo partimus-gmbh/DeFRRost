@@ -163,7 +163,7 @@ def test_the_policy_of_all_daemon_files_is_one_set_of_objects(tmp_path):
     }
 
 
-def test_policy_text_leaves_the_files_of_daemons_that_take_it_from_mgmtd(tmp_path):
+def test_policy_text_leaves_every_daemon_file(tmp_path):
     root = all_protocol_copy(tmp_path)
     sres = suite.convert_suite(str(root))
     assert sres.ok, sres.refusals
@@ -173,8 +173,6 @@ def test_policy_text_leaves_the_files_of_daemons_that_take_it_from_mgmtd(tmp_pat
     zebra = sres.outputs["r1/zebra.conf"].split("\nyang-config json\n")[0]
     assert "route-map" not in zebra
     assert "router rip" in sres.outputs["r1/ripd.conf"]
-    # ospf6d reads its own text: its file stays as it is
-    assert "r1/ospf6d.conf" not in sres.outputs
 
 
 def test_the_same_name_defined_differently_stops_the_conversion(tmp_path):
@@ -202,19 +200,39 @@ def test_a_daemon_that_reads_its_own_text_is_compared_too(tmp_path):
     ]
 
 
-def test_an_object_only_in_a_daemon_with_its_own_text_stays_there(tmp_path):
+def test_every_daemon_file_loses_its_policy_to_the_section(tmp_path):
     sres = router(
         tmp_path,
         {
             "zebra.conf": "!\n",
             "bgpd.conf": BGPD,
-            "isisd.conf": "route-map ISIS permit 10\n",
+            "isisd.conf": "router isis 1\n!\nroute-map ISIS permit 10\n match tag 5\n",
+            "pimd.conf": "ip prefix-list P seq 5 permit 192.168.0.0/24\n"
+            "access-list A seq 5 permit 10.0.0.0/8\n"
+            "mac access-list M seq 5 permit 00:00:5e:00:53:01\n"
+            "mac access-list M seq 10 deny any\n"
+            "ipv6 access-list A6 seq 5 deny any\n",
+            "ospf6d.conf": LIES + "router ospf6\n",
         },
     )
     assert sres.ok, sres.refusals
-    maps = section(sres.outputs["r1/zebra.conf"])["frr-route-map:lib"]["route-map"]
-    assert [m["name"] for m in maps] == ["LIES", "bgp-map"]
-    assert "r1/isisd.conf" not in sres.outputs
+    doc = section(sres.outputs["r1/zebra.conf"])
+    maps = doc["frr-route-map:lib"]["route-map"]
+    assert [m["name"] for m in maps] == ["ISIS", "LIES", "bgp-map"]
+    assert [(a["type"], a["name"]) for a in doc["frr-filter:lib"]["access-list"]] == [
+        ("ipv4", "A"),
+        ("ipv6", "A6"),
+        ("mac", "M"),
+    ]
+    assert doc["frr-filter:lib"]["access-list"][2]["entry"] == [
+        {"sequence": 5, "action": "permit", "mac": "00:00:5e:00:53:01"},
+        {"sequence": 10, "action": "deny", "any": [None]},
+    ]
+    # P of pimd.conf and of bgpd.conf is one object
+    assert [p["name"] for p in doc["frr-filter:lib"]["prefix-list"]] == ["P"]
+    assert sres.outputs["r1/isisd.conf"] == "router isis 1\n!\n"
+    assert sres.outputs["r1/pimd.conf"] == ""
+    assert sres.outputs["r1/ospf6d.conf"] == "!\nrouter ospf6\n"
 
 
 def test_a_bound_map_the_router_does_not_define_is_refused(tmp_path):
