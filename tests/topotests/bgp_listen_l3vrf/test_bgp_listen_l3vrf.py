@@ -474,6 +474,10 @@ def test_add_vrf():
 
     step("add second bgp view")
 
+    # Differs from upstream: 192.0.2.4, not 192.0.2.3. This fork allows an
+    # address of the default VRF as a neighbor of one instance only (the base
+    # instance and the views share one listening socket), so V_TWO takes its
+    # own neighbor address.
     r1.vtysh_cmd(
         """
         configure terminal
@@ -484,7 +488,7 @@ def test_add_vrf():
          neighbor rrserver remote-as 64500
          neighbor rrserver update-source lo
          neighbor rrserver timers connect 2
-         neighbor 192.0.2.3 peer-group rrserver
+         neighbor 192.0.2.4 peer-group rrserver
         """
     )
 
@@ -509,11 +513,12 @@ def test_add_vrf():
 
     step("remove second  bgp view")
 
+    # Differs from upstream: V_TWO's neighbor address, see "add second bgp view".
     r1.vtysh_cmd(
         """
         configure terminal
           router bgp 64800 view V_TWO
-          no neighbor 192.0.2.3 peer-group rrserver
+          no neighbor 192.0.2.4 peer-group rrserver
         """
     )
 
