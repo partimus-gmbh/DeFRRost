@@ -756,8 +756,7 @@ static int cmd_info(struct mdcli_session *s, struct mdcli_word *w, int n)
 	if (source == INFO_DEFAULT)
 		source = s->mode == MDCLI_MODE_NONE ? INFO_RUNNING : INFO_CANDIDATE;
 	tree = source == INFO_RUNNING ? running_config->dnode : mdcli_candidate()->dnode;
-	mdcli_render_info(s->vty, tree, &pos, fmt, detail);
-	return CMD_SUCCESS;
+	return mdcli_render_info(s->vty, tree, &pos, fmt, detail) ? CMD_SUCCESS : CMD_WARNING;
 }
 
 bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result, size_t len)
@@ -779,8 +778,9 @@ bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result
 			       options, 0, &tree)) {
 		vty_out(vty, "%% The operational data does not parse\n");
 		ret = CMD_WARNING;
-	} else if (tree) {
-		mdcli_render_info(vty, tree, &s->state_pos, s->state_fmt, s->state_detail);
+	} else if (tree &&
+		   !mdcli_render_info(vty, tree, &s->state_pos, s->state_fmt, s->state_detail)) {
+		ret = CMD_WARNING;
 	}
 	lyd_free_all(tree);
 	vty_mgmt_resume_response(vty, ret);

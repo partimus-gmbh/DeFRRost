@@ -118,10 +118,10 @@ extern const struct lysc_node *mdcli_pos_snode(const struct mdcli_pos *pos);
 extern bool mdcli_is_numeric(const struct lysc_node *snode);
 extern bool mdcli_leaf_is_empty(const struct lysc_node *snode);
 extern void mdcli_add_value(char *out, size_t size, const char *value, bool always_quote);
-/* The data node at xpath in tree, the first one for a leaf-list without a
- * value, NULL when there is none.
+/* The data node at xpath in tree into *node, the first one for a leaf-list
+ * without a value, NULL when there is none. An error when the lookup failed.
  */
-extern struct lyd_node *mdcli_find(const struct lyd_node *tree, const char *xpath);
+extern LY_ERR mdcli_find(const struct lyd_node *tree, const char *xpath, struct lyd_node **node);
 extern void mdcli_add_predicate(char *xpath, size_t size, const char *key, const char *value);
 
 typedef void (*mdcli_child_fn)(const struct lysc_node *c, void *arg);
@@ -138,7 +138,8 @@ extern enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos
 extern void mdcli_complete(struct mdcli_session *s, char *line);
 
 /* mgmt_mdcli_show.c */
-extern void mdcli_render_info(struct vty *vty, const struct lyd_node *tree,
+/* False, with a message, when the data could not be rendered whole. */
+extern bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree,
 			      const struct mdcli_pos *pos, enum mdcli_format fmt, bool detail);
 extern int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n);
 extern LY_ERR mdcli_candidate_diff(struct lyd_node **diff);

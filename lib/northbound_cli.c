@@ -549,11 +549,11 @@ static int nb_cli_show_config_libyang(struct vty *vty, LYD_FORMAT format,
 	char *strp;
 	int options = 0;
 
-	dnode = yang_dnode_dup(config->dnode);
-	if (translator
-	    && yang_translate_dnode(translator, YANG_TRANSLATE_FROM_NATIVE,
-				    &dnode)
-		       != YANG_TRANSLATE_SUCCESS) {
+	/* no configuration at all is no tree, yang_dnode_dup() takes none */
+	dnode = config->dnode ? yang_dnode_dup(config->dnode) : NULL;
+	if (translator && dnode &&
+	    yang_translate_dnode(translator, YANG_TRANSLATE_FROM_NATIVE, &dnode) !=
+		    YANG_TRANSLATE_SUCCESS) {
 		vty_out(vty, "%% Failed to translate configuration\n");
 		yang_dnode_free(dnode);
 		return CMD_WARNING;
@@ -647,10 +647,7 @@ DEFPY (show_config_running,
 		}
 	}
 
-	nb_cli_show_config(vty, running_config, format, translator,
-			   !!with_defaults);
-
-	return CMD_SUCCESS;
+	return nb_cli_show_config(vty, running_config, format, translator, !!with_defaults);
 }
 
 DEFPY (show_config_candidate_section,

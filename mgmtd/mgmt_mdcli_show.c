@@ -169,79 +169,92 @@ static void render_children(struct vty *vty, const struct lyd_node *first, enum 
 /* The tree as JSON or XML: the node at xpath with its parents, or all top
  * nodes the region shows.
  */
-static void render_data(struct vty *vty, const struct lyd_node *tree, const struct mdcli_pos *pos,
+static bool render_data(struct vty *vty, const struct lyd_node *tree, const struct mdcli_pos *pos,
 			enum mdcli_format fmt, bool detail)
 {
 	LYD_FORMAT format = fmt == MDCLI_FMT_XML ? LYD_XML : LYD_JSON;
 	uint32_t options = detail ? LYD_PRINT_WD_ALL : LYD_PRINT_WD_EXPLICIT;
 	struct lyd_node *dup = NULL, *top = NULL, *node = NULL;
 	struct ly_set *set = NULL;
+	char errmsg[BUFSIZ];
 	char *out = NULL;
-	LY_ERR err;
+	LY_ERR err = LY_SUCCESS;
 
 	if (pos->xpath[0]) {
 		/* every instance the place selects, a leaf-list's all of them */
-		if (tree && !lyd_find_xpath(tree, pos->xpath, &set)) {
-			for (uint32_t k = 0; k < set->count; k++) {
-				node = set->dnodes[k];
-				/* as yang_dnode_dup(): a copy fails only when memory does */
-				err = lyd_dup_single(node, NULL,
-						     LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS,
-						     &dup);
-				assert(!err);
-				while (lyd_parent(dup))
-					dup = lyd_parent(dup);
-				yang_config_merge(&top, dup, LYD_MERGE_DESTRUCT);
-			}
-			ly_set_free(set, NULL);
+		if (tree)
+			err = lyd_find_xpath(tree, pos->xpath, &set);
+		for (uint32_t k = 0; !err && set && k < set->count; k++) {
+			node = set->dnodes[k];
+			/* as yang_dnode_dup(): a copy fails only when memory does */
+			err = lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS,
+					     &dup);
+			assert(!err);
+			while (lyd_parent(dup))
+				dup = lyd_parent(dup);
+			err = yang_config_merge(&top, dup, LYD_MERGE_DESTRUCT);
 		}
-		if (top)
-			lyd_print_mem(&out, top, format, options);
+		ly_set_free(set, NULL);
+		if (!err && top)
+			err = lyd_print_mem(&out, top, format, options);
 	} else if (pos->region == MDCLI_CONFIGURE) {
 		top = yang_dnode_dup_engine(tree, CLI_ENGINE_MD);
 		if (top)
-			lyd_print_mem(&out, top, format, options | LYD_PRINT_SIBLINGS);
+			err = lyd_print_mem(&out, top, format, options | LYD_PRINT_SIBLINGS);
 	} else if (tree) {
-		lyd_print_mem(&out, lyd_first_sibling(tree), format, options | LYD_PRINT_SIBLINGS);
+		err = lyd_print_mem(&out, lyd_first_sibling(tree), format,
+				    options | LYD_PRINT_SIBLINGS);
 	}
 	lyd_free_all(top);
 
+	if (err) {
+		vty_out(vty, "%% The data cannot be shown: %s\n%s", ly_strerrcode(err),
+			yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+		free(out);
+		return false;
+	}
 	if (out && *out)
 		vty_out(vty, "%s", out);
 	else if (format == LYD_JSON)
 		vty_out(vty, "{\n}\n");
 	free(out);
+	return true;
 }
 
-void mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struct mdcli_pos *pos,
+bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struct mdcli_pos *pos,
 		       enum mdcli_format fmt, bool detail)
 {
 	const char *prefix = fmt == MDCLI_FMT_FULL ? pos->disp : "";
 	struct lyd_node *node = NULL, *top;
+	char errmsg[BUFSIZ];
+	LY_ERR err;
 
-	if (fmt == MDCLI_FMT_JSON || fmt == MDCLI_FMT_XML) {
-		render_data(vty, tree, pos, fmt, detail);
-		return;
-	}
+	if (fmt == MDCLI_FMT_JSON || fmt == MDCLI_FMT_XML)
+		return render_data(vty, tree, pos, fmt, detail);
 
 	if (pos->xpath[0]) {
-		node = mdcli_find(tree, pos->xpath);
+		err = mdcli_find(tree, pos->xpath, &node);
+		if (err) {
+			vty_out(vty, "%% The data cannot be shown: %s\n%s", ly_strerrcode(err),
+				yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+			return false;
+		}
 		if (!node)
-			return;
+			return true;
 		if (node->schema->nodetype == LYS_LEAF) {
 			/* info of one leaf: its line */
 			out_leaf_line(vty, node, MDCLI_FMT_FLAT, 0, node->schema->name);
-			return;
+			return true;
 		}
 		if (node->schema->nodetype == LYS_LEAFLIST) {
 			while (node->prev != node && node->prev->next &&
 			       node->prev->schema == node->schema)
 				node = node->prev;
 			out_leaflist_line(vty, node, MDCLI_FMT_FLAT, 0, node->schema->name, detail);
-			return;
+			return true;
 		}
 		render_children(vty, lyd_child(node), fmt, 0, prefix, detail);
-		return;
+		return true;
 	}
 
 	if (pos->region == MDCLI_CONFIGURE) {
@@ -251,6 +264,7 @@ void mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 	} else if (tree) {
 		render_children(vty, lyd_first_sibling(tree), fmt, 0, prefix, detail);
 	}
+	return true;
 }
 
 /*
@@ -480,7 +494,14 @@ int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return CMD_WARNING;
 	}
 	if (diff && pos->xpath[0]) {
-		start = mdcli_find(diff, pos->xpath);
+		err = mdcli_find(diff, pos->xpath, &start);
+		if (err) {
+			vty_out(s->vty, "%% The changes below this place cannot be found: %s\n%s",
+				ly_strerrcode(err),
+				yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+			lyd_free_all(diff);
+			return CMD_WARNING;
+		}
 		start = start ? lyd_child(start) : NULL;
 	} else {
 		start = diff;
