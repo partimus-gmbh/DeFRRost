@@ -28,8 +28,9 @@ module frr-services {
     "FRR Users List: <mailto:frog@lists.frrouting.org>
      FRR Development List: <mailto:dev@lists.frrouting.org>";
   description
-    "Per-node service model: domains and tenants (l3vpn) with their
-     bridge domains (vpls), IRB interfaces and first-hop gateways.
+    "Per-node service model: domains and routing instances (l3vpn: the
+     tenants, and the default VRF as the l3vpn named 'default') with
+     their bridge domains (vpls), IRB interfaces and first-hop gateways.
 
      Implemented: one VXLAN domain, bridge domains in it with their VNI
      and MAC/IP advertisement, the extended community settings, and
@@ -79,7 +80,8 @@ module frr-services {
   revision 2026-12-08 {
     description
       "A domain's transport is one container with exactly one kind, the
-       vxlan presence container, which holds the VXLAN settings.";
+       vxlan presence container, which holds the VXLAN settings. The
+       l3vpn named 'default' is the default VRF and takes no vrf.";
   }
   revision 2026-12-06 {
     description
