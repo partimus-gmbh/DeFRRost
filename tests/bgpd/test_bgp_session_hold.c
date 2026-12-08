@@ -891,22 +891,28 @@ static void removal_case(bool silent)
 }
 
 /*
- * A neighbor disabled before and after, once established: a new remote AS
- * and passive record a reset on it, the release gives it no action and it
- * keeps its diagnostic.
+ * A neighbor disabled before and after: a new remote AS and passive record
+ * a reset on it, the release gives it no action and its last reset stays
+ * the shutdown. One that was established once has the setters' last cause
+ * as its cause while down, as without a hold (peer_set_last_reset()). One
+ * never established has none: there the setters write the last reset,
+ * which the release puts back.
  */
-static void down_before_and_after_case(void)
+static void down_before_and_after_case(bool was_established)
 {
 	struct kept_peer kept = kept_of(peer_b);
 	as_t as = 65013;
 
 	SET_FLAG(peer_b->flags, PEER_FLAG_SHUTDOWN);
-	peer_b->established = 1;
+	peer_b->established = was_established ? 1 : 0;
 	peer_b->last_reset = PEER_DOWN_USER_SHUTDOWN;
-	peer_b->reset_established = 1;
+	peer_b->reset_established = peer_b->established;
 	peer_b->down_last_reset = PEER_DOWN_NONE;
 
-	case_start("a neighbor disabled before and after, its AS and passive changed");
+	case_start(
+		was_established
+			? "a neighbor disabled before and after, its AS and passive changed"
+			: "a neighbor never up, disabled before and after, AS and passive changed");
 	bgp_session_hold();
 	assert(peer_remote_as(bgp, &peer_b->connection->su, NULL, &as, AS_SPECIFIED, NULL) == 0);
 	peer_flag_set(peer_b, PEER_FLAG_PASSIVE);
@@ -915,12 +921,14 @@ static void down_before_and_after_case(void)
 	probe_due("after the release", "the reset cause", peer_b->last_reset,
 		  PEER_DOWN_USER_SHUTDOWN);
 	probe_due("after the release", "the reset cause while down", peer_b->down_last_reset,
-		  PEER_DOWN_NONE);
+		  was_established ? PEER_DOWN_PASSIVE_CHANGE : PEER_DOWN_NONE);
 	probe_set_running(false);
 	/* the AS back as peer_as_change() wrote it: same sort, no text */
 	peer_b->as = 65003;
 	kept_to(peer_b, &kept);
-	case_end("a neighbor down before and after gets nothing and keeps its diagnostic");
+	case_end(was_established
+			 ? "a neighbor down before and after gets nothing and keeps the setters' cause while down"
+			 : "a neighbor never up, down before and after, keeps its last reset");
 }
 
 /*
@@ -1933,7 +1941,8 @@ int main(void)
 	both_connections_case();
 	removal_case(false);
 	removal_case(true);
-	down_before_and_after_case();
+	down_before_and_after_case(true);
+	down_before_and_after_case(false);
 	reason_case(false);
 	reason_case(true);
 	family_opened_case();
