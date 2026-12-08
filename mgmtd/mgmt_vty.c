@@ -13,6 +13,7 @@
 #include "filter.h"
 #include "json.h"
 #include "keychain.h"
+#include "model_driven.h"
 #include "network.h"
 #include "northbound_cli.h"
 #include "routemap.h"
@@ -372,7 +373,10 @@ static int mgmtd_config_write(struct vty *vty)
 {
 	struct lyd_node *root;
 
+	/* a model-driven root is printed by the YANG section, never as text */
 	LY_LIST_FOR (running_config->dnode, root) {
+		if (yang_dnode_engine(root) == CLI_ENGINE_MD)
+			continue;
 		nb_cli_show_dnode_cmds(vty, root, false);
 	}
 
