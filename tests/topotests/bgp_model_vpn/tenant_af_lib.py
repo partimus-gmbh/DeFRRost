@@ -90,13 +90,14 @@ def tenant_bgp(name):
     }
 
 
-def start(request):
-    """r1 with mgmtd, staticd and bgpd --model, the VRFs red and blue made
-    before its daemons start; r2 with a classic bgpd."""
+def start(request, more_vrfs=None):
+    """r1 with mgmtd, staticd and bgpd --model, the VRFs red and blue and
+    those of more_vrfs (as VRFS) made before its daemons start; r2 with a
+    classic bgpd."""
     tgen = Topogen({"s1": NAMES}, request.module.__name__)
     tgen.start_topology()
     r1 = tgen.gears["r1"]
-    for vrf, (table, address) in VRFS.items():
+    for vrf, (table, address) in dict(VRFS, **(more_vrfs or {})).items():
         make_vrf(r1, vrf, table, address)
     r1.load_frr_config(
         os.path.join(TOPOLOGY, "r1", "frr.conf"),
