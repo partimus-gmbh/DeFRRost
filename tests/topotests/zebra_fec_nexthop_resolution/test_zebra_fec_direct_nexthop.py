@@ -19,6 +19,8 @@ FEC 10.0.1.1/32 has a label forwarding entry that needs no resolution.
   false; its removal (the destroy) is checked with no vrf in
   bgp_evpn_zebra_model/test_zebra_no_vrf_settings.py. Both reevaluate the
   FECs in one function.
+- a second prefix of r1 reevaluated with resolution on and off, then
+  withdrawn: r3's zebra holds no route node more than before it came.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -72,9 +74,9 @@ def expect(check, what, count=60, wait=1):
     assert result is None, "%s: %s" % (what, result)
 
 
-def fec_label(router):
-    "The local label of r3's FEC 10.0.1.1/32 (show mpls fec), None without one."
-    for line in router.vtysh_cmd("show mpls fec %s" % PREFIX).splitlines():
+def fec_label(router, prefix=PREFIX):
+    "The local label of r3's FEC prefix (show mpls fec), None without one."
+    for line in router.vtysh_cmd("show mpls fec %s" % prefix).splitlines():
         if "Label:" in line:
             value = line.split(":", 1)[1].strip()
             return int(value) if value.isdigit() else None
@@ -203,6 +205,74 @@ def test_resolution_off_keeps_the_entry(tgen):
     at = log_length(r3)
     config(r3, "configure terminal\nno mpls fec nexthop-resolution\n")
     expect(lambda: processed(r3, label, at), "entry processed")
+    assert check_entry(r3) is None, check_entry(r3)
+
+
+def route_nodes(router):
+    """The route nodes zebra has allocated (show memory zebra json, the
+    type "Route node"), None where zebra gave no answer or no such type."""
+    out = router.vtysh_json("show memory zebra json")
+    if out is None:
+        return None
+    for groups in out.values():
+        if not isinstance(groups, dict):
+            continue
+        for entries in groups.values():
+            items = entries.values() if isinstance(entries, dict) else entries
+            for m in items:
+                if isinstance(m, dict) and m.get("name") == "Route node":
+                    return m.get("currentAllocations", 0)
+    return None
+
+
+def no_route(router, prefix):
+    "A check: router has no route to prefix and no FEC of it."
+    out = router.vtysh_json("show ip route %s json" % prefix)
+    if out is None:
+        return "zebra gave no answer"
+    if out != {}:
+        return "a route to %s: %s" % (prefix, out)
+    if fec_label(router, prefix) is not None:
+        return "a FEC label of %s" % prefix
+    return None
+
+
+def test_reevaluation_frees_the_route_node(tgen):
+    """r1 originates 10.0.1.11/32 too, r3 reevaluates its FECs with
+    resolution on and off, then r1 withdraws 10.0.1.11/32: r3's zebra holds
+    as many route nodes as before the prefix came. A reevaluation that keeps
+    a reference to the route's node leaves it behind."""
+    r1 = tgen.gears["r1"]
+    r3 = tgen.gears["r3"]
+    extra = "10.0.1.11/32"
+    before = route_nodes(r3)
+    assert before is not None, "no route node count of zebra"
+    network = (
+        "configure terminal\nrouter bgp 65001\naddress-family ipv4 unicast\n"
+        "%snetwork %s\n"
+    )
+    try:
+        r1.cmd_raises("ip addr add %s dev lo" % extra)
+        config(r1, network % ("", extra))
+        expect(
+            lambda: None if fec_label(r3, extra) else "no FEC label of %s" % extra,
+            "FEC of %s" % extra,
+        )
+        for setting in ("", "no "):
+            label = fec_label(r3, extra)
+            at = log_length(r3)
+            config(r3, "configure terminal\n%smpls fec nexthop-resolution\n" % setting)
+            expect(lambda: processed(r3, label, at), "entry processed")
+    finally:
+        config(r1, network % ("no ", extra))
+        r1.run("ip addr del %s dev lo" % extra)
+    expect(lambda: no_route(r3, extra), "%s gone at r3" % extra)
+
+    def nodes_back():
+        now = route_nodes(r3)
+        return None if now == before else "route nodes %s, before %s" % (now, before)
+
+    expect(nodes_back, "route nodes as before")
     assert check_entry(r3) is None, check_entry(r3)
 
 
