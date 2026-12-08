@@ -1470,7 +1470,8 @@ module frr-bgp {
         }
       }
       description
-        "SRv6 encapsulation of routes sent to the peer. Unset: none.";
+        "SRv6 encapsulation of routes sent to the peer. Unset: none.
+         bgpd refuses it, SRv6 is not built yet.";
     }
   }
 
@@ -1487,12 +1488,13 @@ module frr-bgp {
       type boolean;
       description
         "VPN routes sent to the peer may carry SRv6 encapsulation.
-         Unset: false.";
+         Unset: false. bgpd refuses it, SRv6 is not built yet.";
     }
     leaf encapsulation-mpls {
       type boolean;
       description
-        "VPN routes sent to the peer may carry MPLS labels. Unset: false.";
+        "VPN routes sent to the peer may carry MPLS labels. Unset: false.
+         bgpd refuses it, SRv6 is not built yet.";
     }
   }
 
@@ -2203,7 +2205,7 @@ module frr-bgp {
         description
           "SRv6 SID of exported routes of this family. Unset: none, or
            the instance's srv6/vpn-sid. Excludes the instance's
-           srv6/vpn-sid.";
+           srv6/vpn-sid. bgpd refuses it, SRv6 is not built yet.";
       }
       container flowspec-redirect-import-route-target {
         frr-cli:compact-form "route-target";
@@ -2259,7 +2261,8 @@ module frr-bgp {
     container srv6-sid-export {
       description
         "Unicast routes of l3vpn default are advertised with an SRv6
-         SID (RFC 9252 section 5, global table).";
+         SID (RFC 9252 section 5, global table). bgpd refuses it, SRv6
+         is not built yet.";
       leaf sid {
         type srv6-sid-allocation;
         description
@@ -3140,7 +3143,7 @@ module frr-bgp {
         default "false";
         description
           "Between otherwise equal VPN paths the MPLS path wins over the
-           SRv6 path.";
+           SRv6 path. bgpd refuses it, SRv6 is not built yet.";
       }
       leaf compare-aigp {
         type boolean;
@@ -3466,7 +3469,8 @@ module frr-bgp {
 
     container srv6 {
       description
-        "SRv6 (RFC 9252) of the instance.";
+        "SRv6 (RFC 9252) of the instance. bgpd refuses every leaf of
+         it, SRv6 is not built yet.";
       leaf locator {
         type string {
           length "1..64";
@@ -3979,7 +3983,8 @@ module frr-bgp {
             }
             default "h-encaps";
             description
-              "Headend behavior for SRv6 routes, for all instances.";
+              "Headend behavior for SRv6 routes, for all instances. bgpd
+               refuses it, SRv6 is not built yet.";
           }
         }
         augment "neighbor-defaults/address-family" {

@@ -136,8 +136,6 @@ static const struct af_flag_row {
 	{ "send-community/extended-rpki", IN_TABLES, PEER_FLAG_SEND_EXT_COMMUNITY_RPKI },
 	{ "upa", FAM_UNICAST, PEER_FLAG_UPA },
 	{ "accept-own", FAM_VPN, PEER_FLAG_ACCEPT_OWN },
-	{ "encapsulation-srv6", FAM_VPN, PEER_FLAG_CONFIG_ENCAPSULATION_SRV6 },
-	{ "encapsulation-mpls", FAM_VPN, PEER_FLAG_CONFIG_ENCAPSULATION_MPLS },
 	{ "link-local-next-hop-unchanged", FAM_V6U, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED },
 };
 

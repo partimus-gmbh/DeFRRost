@@ -606,6 +606,7 @@ bool bgp_model_view_has(const char *path)
  */
 static const char *const not_built_instance[] = {
 	"srv6",
+	"best-path/prefer-mpls-over-srv6",
 	"dynamic-neighbors",
 };
 
@@ -984,10 +985,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_UNIT(f, "dampening/max-suppress-time", BGP_MODEL_UNIT_DAMPENING,               \
 			BGP_MODEL_DAMPENING)
 /* VPN */
-#define AF_VPN(f)                                                                                 \
-	AF_LEAF(f, "accept-own", BGP_MODEL_PLAIN),                                                \
-		AF_LEAF(f, "encapsulation-srv6", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "encapsulation-mpls", BGP_MODEL_PLAIN)
+#define AF_VPN(f)	     AF_LEAF(f, "accept-own", BGP_MODEL_PLAIN)
 #define AF_UNICAST_FAMILY(f) AF_EVERY(f), AF_ROUTES(f), AF_TABLES(f), AF_UNICAST(f)
 #define AF_VPN_FAMILY(f)     AF_EVERY(f), AF_ROUTES(f), AF_TABLES(f), AF_VPN(f)
 /*
