@@ -2653,7 +2653,7 @@ static struct bgp *bgp_lookup_by_rd(struct bgp_path_info *bpi,
 		return NULL;
 
 	/* If ACCEPT_OWN is not enabled for this path - return. */
-	if (!CHECK_FLAG(bpi->flags, BGP_PATH_ACCEPT_OWN))
+	if (!vpn_path_is_accept_own_admission(bpi))
 		return NULL;
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
@@ -2840,7 +2840,7 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	 * it carries one or more RTs that match that VRF.
 	 */
 	/* the RD of to_bgp only where it has one */
-	if (CHECK_FLAG(path_vpn->flags, BGP_PATH_ACCEPT_OWN) && prd &&
+	if (vpn_path_is_accept_own_admission(path_vpn) && prd &&
 	    vpn_policy_rd_is(to_bgp, afi, prd)) {
 		if (debug)
 			zlog_debug(
@@ -3326,9 +3326,33 @@ bool vpn_leak_retain_unwanted(struct bgp *bgp, struct attr *attr, afi_t afi, saf
 }
 
 /*
+ * The projection of a labeled EVPN IP prefix route into the VPN table
+ * (bgp_evpn.c): its EVPN route is its originator, its peer the EVPN peer.
+ */
+bool vpn_path_is_evpn_projection(const struct bgp_path_info *pi)
+{
+	return pi->extra && pi->extra->evpn && pi->extra->evpn->type5_originator;
+}
+
+/*
+ * A route a peer sent that the accept-own admission took (bgp_accept_own()):
+ * stored as imported, with the ACCEPT_OWN community, and the receipt
+ * recorded the admission (BGP_PATH_ACCEPT_OWN).
+ */
+bool vpn_path_is_accept_own_admission(const struct bgp_path_info *pi)
+{
+	return pi->sub_type == BGP_ROUTE_IMPORTED && CHECK_FLAG(pi->flags, BGP_PATH_ACCEPT_OWN) &&
+	       !vpn_path_is_evpn_projection(pi) &&
+	       bgp_attr_exists(pi->attr, BGP_ATTR_COMMUNITIES) &&
+	       community_include(bgp_attr_get_community(pi->attr), COMMUNITY_ACCEPT_OWN);
+}
+
+/*
  * A path of the VPN table of bgp_vpn that a peer sent, whatever subtype
- * its admission gave it (an accept-own route is stored as imported): not
- * one of this router (a static, an aggregate, a leak of a local instance).
+ * its admission gave it (an accept-own route is stored as imported), or the
+ * projection of an EVPN route a peer sent, which the retain rule keeps as
+ * it admits it: not one of this router (a static, an aggregate, a leak of
+ * a local instance).
  */
 static bool vpn_leak_path_received(struct bgp *bgp_vpn, const struct bgp_path_info *bpi)
 {
@@ -3343,7 +3367,7 @@ static bool vpn_leak_path_received(struct bgp *bgp_vpn, const struct bgp_path_in
 /* A received path admitted by accept-own whose condition no longer holds. */
 static bool vpn_leak_accept_own_lost(struct bgp_path_info *bpi, afi_t afi)
 {
-	return bpi->sub_type == BGP_ROUTE_IMPORTED &&
+	return vpn_path_is_accept_own_admission(bpi) &&
 	       !bgp_accept_own_eligible(bpi->peer, afi, SAFI_MPLS_VPN, bpi->attr);
 }
 
@@ -3871,7 +3895,7 @@ static void vpn_leak_rd_paths_redecide(struct bgp *bgp_vpn, afi_t afi, const str
 		noted = false;
 		for (bpi = bgp_dest_get_bgp_path_info(bn); bpi; bpi = bpi->next) {
 			/* a removed path's imports went with its removal */
-			if (!CHECK_FLAG(bpi->flags, BGP_PATH_ACCEPT_OWN) ||
+			if (!vpn_path_is_accept_own_admission(bpi) ||
 			    CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
 				continue;
 			vpn_leak_to_vrf_withdraw(bpi);
