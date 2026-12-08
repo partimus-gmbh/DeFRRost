@@ -794,6 +794,59 @@ def test_local_mac_override_of_another_mac_stays(tgen):
     r1.cmd_raises("ip link del dummy100")
 
 
+def test_local_mac_override_removed_while_not_live(tgen):
+    """`bgp local-mac` with sequence 5 for a MAC r1 learnt in br200, then
+    br200 leaves VRF RED (bd200 not live, wrong VRF): the removal of the
+    override succeeds. Back in RED, r2's RT-2 of the MAC carries zebra's
+    sequence, none."""
+    r1 = tgen.gears["r1"]
+    mac = "00:00:5e:00:53:23"
+
+    def at_r2(seq):
+        "A check: r2's MAC-only RT-2 of mac from r1 has MM:<seq>, or no MM."
+
+        def check():
+            routes = r1_routes_at_r2(tgen, "macip", mac)
+            mac_only = [
+                path
+                for paths in routes.values()
+                for path in paths
+                if path[0].endswith("[%s]" % mac)
+            ]
+            if not mac_only:
+                return "no MAC-only RT-2 of %s at r2: %s" % (mac, routes)
+            ecoms = [e for path in mac_only for e in path[1]]
+            mms = [t for e in ecoms for t in e.split() if t.startswith("MM:")]
+            want = [] if seq is None else ["MM:%d" % seq]
+            return None if mms == want else "RT-2 of %s at r2: %s" % (mac, routes)
+
+        return check
+
+    r1.cmd_raises("ip link add dummy200 type dummy")
+    try:
+        r1.cmd_raises("ip link set dummy200 master br200")
+        r1.cmd_raises("ip link set dummy200 up")
+        r1.cmd_raises("bridge fdb add %s dev dummy200 master static" % mac)
+        expect(at_r2(None), "the learnt MAC is not at r2")
+        out = r1.vtysh_cmd("bgp local-mac vni 200 mac %s seq 5" % mac)
+        assert "%" not in out and "error" not in out, out
+        expect(at_r2(5), "no sequence 5 at r2")
+
+        r1.cmd_raises("ip link set br200 nomaster")
+        expect(
+            vni_has(r1, 200, inKernel="False", modelReason="wrong VRF"), "bd200 live"
+        )
+        out = r1.vtysh_cmd("no bgp local-mac vni 200 mac %s" % mac)
+        assert "%" not in out and "error" not in out, out
+
+        r1.cmd_raises("ip link set br200 master RED")
+        expect(vni_has(r1, 200, inKernel="True", modelReason="none"), "bd200 back")
+        expect(at_r2(None), "the MAC is not back at r2 with zebra's sequence")
+    finally:
+        r1.cmd("ip link set br200 master RED")
+        r1.cmd("ip link del dummy200")
+
+
 def test_classic_bgpd_ignores_a_declared_rd(tgen):
     """r2 runs a classic bgpd: a bridge domain's rd in its tree is taken by
     mgmtd and not applied by mode; r2's zebra says so: the log line
