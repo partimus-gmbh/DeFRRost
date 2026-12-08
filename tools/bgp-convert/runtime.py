@@ -19,11 +19,18 @@ execution of that call sends the same; a function nothing calls any more
 goes. Otherwise the send itself is replaced, when every run of it sends
 the same. The rest of the program is left as it is.
 
-What refuses a program: a site with BGP lines whose text or order the
-source does not fix, runs of one send that differ where no call above it
-can take them, a BGP-looking string at no site, a line the reader cannot
-apply, and a daemon restart after a run-time change (classic bgpd reads
-its file again, mgmtd keeps the change).
+Policy lines (route-maps, prefix-lists, access-lists) become edits too
+(policyedit.py): no daemon takes their text. With a model bgpd the lists
+of BGP are policy, and the BGP and policy edits of a site are one commit,
+so that a binding and its map arrive together. A classic bgpd keeps its
+BGP text, the lists of BGP included: a site's policy edits come first,
+its other lines stay as they were.
+
+What refuses a program: a site with lines to convert whose text or order
+the source does not fix, runs of one send that differ where no call above
+it can take them, a string of what is converted at no site, a line the
+readers cannot apply, and a daemon restart after a run-time change (the
+daemon reads its file again, mgmtd keeps the change).
 """
 
 import ast
@@ -32,6 +39,8 @@ import re
 
 import classic
 import flow
+import policy
+import policyedit
 import sites
 import snippet
 
@@ -49,10 +58,18 @@ RESTARTS = {
 }
 
 REASON_ORDER = "run-time BGP configuration whose order the source does not fix"
+REASON_POLICY_ORDER = (
+    "run-time policy configuration whose order the source does not fix"
+)
 REASON_TEXT = "run-time BGP configuration"
+REASON_POLICY_TEXT = "run-time policy configuration"
 REASON_RESTART = (
     "a daemon restart after a run-time change (classic bgpd reads its file "
     "again, mgmtd keeps the change)"
+)
+REASON_RESTART_POLICY = (
+    "a daemon restart after a run-time policy change (the daemon reads its "
+    "file again, mgmtd keeps the change)"
 )
 
 
@@ -66,6 +83,7 @@ class ProgramResult:
         self.notes = []
         self.uses = set()
         self.loaded = set()  # lines of vtysh loads turned into edits
+        self.policy = set()  # the lines of the sites with policy lines
 
 
 def has_bgp(lines):
@@ -78,23 +96,33 @@ def has_bgp(lines):
     return classic.read(text).bgp_lines > 0
 
 
-def convert_program(src, start_texts, files=None):
+def convert_program(
+    src, start_texts, files=None, classic_bgp=False, policy_starts=None
+):
     """Convert the run-time sites of a test program. start_texts: router
     name -> classic start text of that router's BGP. files: the files of
     the suite the conversion empties (path -> classic text), which a vtysh
-    load at run time turns into edits. A ProgramResult whose
-    src is the new program (unchanged when there is nothing to do), or
-    with refusals."""
+    load at run time turns into edits. classic_bgp: the routers keep a
+    classic bgpd, only their policy lines become edits. policy_starts:
+    router name -> the policy modules' data of its start
+    (policy.modules()), read from start_texts when not given. A
+    ProgramResult whose src is the new program (unchanged when there is
+    nothing to do), or with refusals."""
     pres = ProgramResult()
     pres.src = src
-    found, loose, prog = sites.analyse(src, files)
+    conv = _Routers(start_texts, classic_bgp, policy_starts)
+    found, loose, prog = sites.analyse(src, files, conv.kinds)
     for lineno, detail, reason in loose:
-        pres.refusals.append((lineno, detail, "%s: %s" % (REASON_TEXT, reason)))
+        what = REASON_POLICY_TEXT if reason.startswith("policy") else REASON_TEXT
+        pres.refusals.append((lineno, detail, "%s: %s" % (what, reason)))
     bgp_sites, usable = [], []
     for site in found:
-        with_bgp = any(has_bgp(x) for x in site.routers.values()) or any(
-            has_bgp(lines) for _, routers in site.runs for lines in routers.values()
-        )
+        texts = list(site.routers.values()) + [
+            lines for _, routers in site.runs for lines in routers.values()
+        ]
+        if any(conv.has_policy(x) for x in texts):
+            pres.policy.add(site.lineno)
+        with_bgp = any(conv.converts(x) for x in texts)
         if not with_bgp and (site.routers or site.runs):
             pres.sites.append((site.form, site.lineno, "no-bgp"))
             if not site.reason:
@@ -103,7 +131,7 @@ def convert_program(src, start_texts, files=None):
         if site.reason:
             pres.sites.append((site.form, site.lineno, "refused"))
             pres.refusals.append(
-                (site.lineno, site.detail, "%s: %s" % (REASON_ORDER, site.reason))
+                (site.lineno, site.detail, "%s: %s" % (conv.order, site.reason))
             )
             continue
         bgp_sites.append(site)
@@ -112,7 +140,8 @@ def convert_program(src, start_texts, files=None):
     if bgp_sites and not pres.refusals:
         restart = _restart_after(tree, _first_key(tree, bgp_sites))
         if restart:
-            pres.refusals.append((restart, "", REASON_RESTART))
+            reason = REASON_RESTART_POLICY if classic_bgp else REASON_RESTART
+            pres.refusals.append((restart, "", reason))
     if not bgp_sites or pres.refusals:
         # held: sites of a program refused for another reason
         for site in bgp_sites:
@@ -120,14 +149,14 @@ def convert_program(src, start_texts, files=None):
         return pres
 
     plan = _Plan(src, tree, prog, usable, pres)
+    plan.order = conv.order
     runs = sorted(
         ((run, site, routers) for site in usable for run, routers in site.runs),
         key=lambda x: x[0].seq,
     )
-    states = {}
     for at, (run, site, routers) in enumerate(runs):
         try:
-            plan.pieces[run] = _run_changes(site, routers, states, start_texts, pres)
+            plan.pieces[run] = conv.run_changes(site, routers, pres)
         except (snippet.Refused, ValueError) as err:
             if isinstance(err, snippet.Refused):
                 pres.refusals.append((site.lineno, err.line, err.reason))
@@ -158,25 +187,85 @@ def convert_program(src, start_texts, files=None):
 REASON_DIFFERS = "the runs of the call give different edits"
 
 
-def _run_changes(site, routers, states, start_texts, pres):
-    """[(router, change or None, lines)] of a run, the states moved on. A
-    router without BGP in its lines keeps its classic lines."""
-    out = []
-    for router, lines in routers.items():
-        if not has_bgp(lines):
-            out.append((router, None, lines))
-            continue
-        if router not in states:
+class _Routers:
+    """The states of the routers of a program, BGP and policy, moved on
+    by the runs of its sites."""
+
+    def __init__(self, start_texts, classic_bgp, policy_starts):
+        self.start_texts = start_texts
+        self.classic = classic_bgp
+        self.policy_starts = policy_starts
+        self.kinds = ("policy",) if classic_bgp else sites.KINDS
+        self.order = REASON_POLICY_ORDER if classic_bgp else REASON_ORDER
+        self.states = {}
+        self.policies = {}
+
+    def has_policy(self, lines):
+        return policyedit.has_policy(lines, not self.classic)
+
+    def converts(self, lines):
+        """Whether vtysh lines hold something this stage converts."""
+        return self.has_policy(lines) or (not self.classic and has_bgp(lines))
+
+    def run_changes(self, site, routers, pres):
+        """[(router, change or None, lines)] of a run, the states moved
+        on. A router without lines to convert keeps its classic lines."""
+        out = []
+        for router, lines in routers.items():
+            change = self._change(router, lines)
+            if change is not None:
+                pres.notes += ["%d: %s" % (site.lineno, n) for n in change.notes]
+            out.append((router, change, lines))
+        return out
+
+    def _change(self, router, lines):
+        ops, rest = policyedit.split(lines, not self.classic)
+        bgp = not self.classic and has_bgp(rest)
+        if not ops and not bgp:
+            return None
+        if bgp:
+            change = self._bgp(router).apply(rest)
+        else:
+            # the policy first, the other lines as they were after it
+            change = snippet.Change()
+            change.after = [
+                line.strip()
+                for line in rest
+                if line.strip() and line.strip()[0] not in "!#"
+            ]
+        if ops:
+            pedits, notes = self._policy(router).apply(ops)
+            change.notes += notes
+            change.edits = _one_commit(change.edits, pedits)
+        return change
+
+    def _bgp(self, router):
+        if router not in self.states:
             try:
-                states[router] = snippet.State(start_texts.get(router, ""))
+                self.states[router] = snippet.State(self.start_texts.get(router, ""))
             except snippet.Refused as err:
                 raise snippet.Refused(
                     err.line, "start of %s: %s" % (router, err.reason)
                 )
-        change = states[router].apply(lines)
-        pres.notes += ["%d: %s" % (site.lineno, n) for n in change.notes]
-        out.append((router, change, lines))
-    return out
+        return self.states[router]
+
+    def _policy(self, router):
+        if router not in self.policies:
+            if self.policy_starts is not None:
+                doc = self.policy_starts.get(router, {})
+            else:
+                text = self.start_texts.get(router, "")
+                doc = policy.modules(policy.read(text, router).objects)
+            self.policies[router] = policyedit.State(doc, not self.classic)
+        return self.policies[router]
+
+
+def _one_commit(bgp, pol):
+    """The BGP and policy edits of a run in the order of one commit: the
+    deletes, then the merges, the policy's merges before BGP's."""
+    deletes = [e for e in bgp + pol if e[0] == "delete"]
+    merges = [e for e in pol + bgp if e[0] != "delete"]
+    return deletes + merges
 
 
 def _first_key(tree, bgp_sites):
@@ -236,6 +325,7 @@ class _Plan:
         self.parents = prog.parents
         self.callees = set()
         self._send_only = {}
+        self.order = REASON_ORDER
 
     def _bgp(self, run):
         return any(change is not None for _, change, _ in self.pieces.get(run, []))
@@ -264,14 +354,14 @@ class _Plan:
                         (
                             site.lineno,
                             "",
-                            "%s: the result of the call is used" % REASON_ORDER,
+                            "%s: the result of the call is used" % self.order,
                         )
                     )
                     continue
                 codes = {tuple(self._at_send(site, r)) for r in rest}
                 if len(codes) != 1:
                     self.pres.refusals.append(
-                        (site.lineno, "", "%s: %s" % (REASON_ORDER, REASON_DIFFERS))
+                        (site.lineno, "", "%s: %s" % (self.order, REASON_DIFFERS))
                     )
                     continue
                 replacements.append((site.stmt, site.alone, list(next(iter(codes)))))

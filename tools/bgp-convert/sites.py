@@ -60,6 +60,18 @@ BGP_TEXT = re.compile(
     re.M,
 )
 
+# A string that looks like policy configuration: route-maps, prefix-lists,
+# access-lists (the lists of BGP look like BGP).
+POLICY_TEXT = re.compile(
+    r"^\s*(no\s+)?(route-map \S+ (permit|deny) \d|route-map \S+\s*$|"
+    r"(ip|ipv6) prefix-list \S+ \S|(ipv6 )?access-list \S+ \S)",
+    re.M,
+)
+
+# What a run-time stage converts: BGP and policy (a model bgpd), or policy
+# alone (a classic bgpd keeps its BGP text).
+KINDS = ("bgp", "policy")
+
 # A vtysh call that reads its input from a file.
 VTYSH_LOAD = re.compile(r"\bvtysh\b[^\n]*?\s(-[a-z]*[bf]\b|--inputfile\b|--boot\b)")
 
@@ -184,7 +196,9 @@ class _Finder(ast.NodeVisitor):
         self.sites = []
         self.stack = []  # enclosing nodes
         self.bindings = {}  # function node (or None) -> name -> router or False
-        self.bgp_strings = []  # (lineno, col, end_lineno, end_col, text)
+        self.bgp_strings = []  # string nodes that look like BGP
+        self.policy_strings = []  # string nodes that look like policy
+        self.kinds = KINDS
         self.message_ranges = []
         self.functions = {}
         self.exec_spans = []
@@ -195,6 +209,15 @@ class _Finder(ast.NodeVisitor):
         self.covered_nodes = set()
 
     # ------------------------------------------------------------ helpers
+
+    def watched(self):
+        """The strings of the kinds converted, in the order of the source."""
+        out = []
+        if "bgp" in self.kinds:
+            out += self.bgp_strings
+        if "policy" in self.kinds:
+            out += [n for n in self.policy_strings if n not in out]
+        return sorted(out, key=lambda n: (n.lineno, n.col_offset))
 
     def _function(self):
         for node in reversed(self.stack):
@@ -266,12 +289,12 @@ class _Finder(ast.NodeVisitor):
             text = "\n".join(
                 line for line in node.value.splitlines() if "show " not in line
             )
-            if (
-                BGP_TEXT.search(text)
-                and not self._in_message()
-                and not self._show_argument()
-            ):
-                self.bgp_strings.append(node)
+            bgp, pol = BGP_TEXT.search(text), POLICY_TEXT.search(text)
+            if (bgp or pol) and not self._in_message() and not self._show_argument():
+                if bgp:
+                    self.bgp_strings.append(node)
+                if pol:
+                    self.policy_strings.append(node)
             in_log = self._in_log()
             self.strings.append((node, in_log))
             if (VTYSH_LOAD.search(node.value) or COPY_LOAD.search(node.value)) and (
@@ -415,7 +438,7 @@ class _Finder(ast.NodeVisitor):
             if flow._known(run.text) and not self._hidden(run.node, prog, unseen):
                 covered |= run.nodes
         self.covered_nodes = covered
-        bgp = set(self.bgp_strings)
+        bgp = set(self.watched())
         for node, form in self.candidates.items():
             stmt, alone, router, reason, func = self.where[node]
             site = Site(node, form, stmt)
@@ -493,7 +516,7 @@ class _Finder(ast.NodeVisitor):
             seg = ast.get_source_segment(self.src, arg) or ""
             if "vtysh" not in seg:
                 return False
-        return _mentions_config(self.src, arg)
+        return _mentions_config(self.src, arg, self.kinds)
 
     def _parse_run(self, site, run, static_router):
         """A run's routers and lines: {"config", "routers", "problem"}, None
@@ -626,15 +649,21 @@ SOURCE_BGP = re.compile(
 )
 
 
-def _mentions_config(src, node):
-    """Whether an expression built at run time shows BGP configuration. One
-    that does not and is built from BGP strings leaves those strings at no
-    site, which find() reports."""
+SOURCE_POLICY = re.compile(r"\b(route-map|prefix-list|access-list)\b")
+
+
+def _mentions_config(src, node, kinds=KINDS):
+    """Whether an expression built at run time shows configuration of the
+    kinds converted. One that does not and is built from such strings
+    leaves those strings at no site, which find() reports."""
     seg = (ast.get_source_segment(src, node) or "").replace("\\n", "\n")
+    shown = ("bgp" in kinds and SOURCE_BGP.search(seg)) or (
+        "policy" in kinds and SOURCE_POLICY.search(seg)
+    )
     return (
         "show " not in seg
         and bool(re.search(r"\bconf(igure)?\b|router bgp", seg))
-        and bool(SOURCE_BGP.search(seg))
+        and bool(shown)
     )
 
 
@@ -653,25 +682,29 @@ def find(src):
     return found, loose
 
 
-def analyse(src, files=None):
+def analyse(src, files=None, kinds=KINDS):
     """find(), and the execution of the program (flow.Program). files:
     the files of the suite (path in the suite -> classic text) that a
-    `vtysh -f` call may load as a site."""
+    `vtysh -f` call may load as a site. kinds: the configuration whose
+    strings must be at a site, "bgp" and "policy"."""
     tree = ast.parse(src)
     finder = _Finder(src, files)
+    finder.kinds = kinds
     finder.visit(tree)
     prog = flow.run(src, tree, finder.candidates)
     finder.make_sites(prog)
     finder.sites.sort(key=lambda s: (s.node.lineno, s.node.col_offset))
     covered = [site.span for site in finder.sites] + finder.exec_spans
     loose = []
-    for node in finder.bgp_strings:
+    for node in finder.watched():
         start = (node.lineno, node.col_offset)
         if any(a <= start < b for a, b in covered):
             continue
         if node in finder.covered_nodes:
             continue
         reason, detail = _loose_reason(finder, tree, node)
+        if "bgp" not in kinds or node not in finder.bgp_strings:
+            reason = reason.replace("BGP configuration", "policy configuration")
         loose.append((node.lineno, detail, reason))
     return finder.sites, loose, prog
 
