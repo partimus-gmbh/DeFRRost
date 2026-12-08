@@ -88,17 +88,19 @@ int bgp_listen_range_add(struct bgp *bgp, const struct prefix *prefix, const cha
 	listnode_add_sort(bgp->listen_ranges, range);
 
 	if (range->password)
-		bgp_md5_set_prefix(bgp, &range->prefix, range->password);
+		(void)bgp_md5_sync(bgp);
 	return 0;
 }
 
 /* Take range out of the table, its key off the listeners, and free it. */
 static void bgp_listen_range_remove(struct bgp *bgp, struct bgp_listen_range *range)
 {
+	bool password = range->password != NULL;
+
 	listnode_delete(bgp->listen_ranges, range);
-	if (range->password)
-		bgp_md5_unset_prefix(bgp, &range->prefix);
 	bgp_listen_range_free(range);
+	if (password)
+		(void)bgp_md5_sync(bgp);
 }
 
 int bgp_listen_range_del(struct bgp *bgp, const struct prefix *prefix, const char *group)
@@ -137,8 +139,8 @@ void bgp_listen_range_password_set(struct bgp *bgp, const char *group, const cha
 		XFREE(MTYPE_BGP_LISTEN_RANGE, range->password);
 		if (password)
 			range->password = XSTRDUP(MTYPE_BGP_LISTEN_RANGE, password);
-		bgp_md5_set_prefix(bgp, &range->prefix, range->password);
 	}
+	(void)bgp_md5_sync(bgp);
 }
 
 const struct bgp_listen_range *

@@ -20,10 +20,10 @@
  * a group the IPv4 ranges before the IPv6 ones, each in the order they
  * were added. Every walk and every lookup goes in this order.
  *
- * Keys: while an entry has a password, its prefix has that key on every
- * listener that serves the instance (bgp_md5_set_prefix()). The table sets
- * the key when an entry is added or its password changes, and removes it
- * when the entry goes. A listener made later takes the keys from the table.
+ * Keys: an entry with a password is an owner of the key of its prefix on
+ * every listener that serves the instance. The table has the keys of
+ * those listeners computed again from all their owners (bgp_md5_sync())
+ * when an entry with a password comes or goes or its password changes.
  *
  * Overlap: the table refuses the same prefix twice. It does not refuse a
  * range that contains another or lies in another: that is a rule of the

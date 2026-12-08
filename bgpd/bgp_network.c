@@ -36,6 +36,8 @@
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_vty.h"
 
+DEFINE_MTYPE_STATIC(BGPD, BGP_MD5_KEY, "BGP listener TCP MD5 keys");
+
 extern struct zebra_privs_t bgpd_privs;
 
 static char *bgp_get_bound_name(struct peer_connection *connection);
@@ -133,88 +135,6 @@ static bool bgp_listener_serves(const struct bgp_listener *listener, const struc
 	return listener->bgp == bgp;
 }
 
-/* taken (may be NULL): whether a listen socket was there for the key */
-static int bgp_md5_set_password(struct peer_connection *connection, const char *password,
-				bool *taken)
-{
-	struct listnode *node;
-	int ret = 0;
-	struct bgp_listener *listener;
-	struct peer *peer = connection->peer;
-
-	if (taken)
-		*taken = false;
-
-	/*
-	 * Set or unset the password on the listen socket(s). Outbound
-	 * connections are taken care of in bgp_connect() below.
-	 * on every listen socket of the family that serves
-	 * the instance (one per listen address), not on the first alone: the
-	 * result is the last failure, else the last success.
-	 */
-	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
-		uint16_t prefixlen = connection->su.sa.sa_family == AF_INET ? IPV4_MAX_BITLEN
-									    : IPV6_MAX_BITLEN;
-		int one = 0;
-
-		if (listener->su.sa.sa_family != connection->su.sa.sa_family ||
-		    !bgp_listener_serves(listener, peer->bgp))
-			continue;
-
-		frr_with_privs (&bgpd_privs) {
-			one = bgp_md5_set_socket(listener->fd, &connection->su, prefixlen,
-						 password);
-		}
-		if (one < 0 || ret >= 0)
-			ret = one;
-		if (taken)
-			*taken = true;
-	}
-	return ret;
-}
-
-int bgp_md5_set_prefix(struct bgp *bgp, struct prefix *p, const char *password)
-{
-	int ret = 0;
-	union sockunion su;
-	struct listnode *node;
-	struct bgp_listener *listener;
-
-	/* Set or unset the password on the listen socket(s). */
-	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
-		int one = 0;
-
-		/* Match listener socket for the incoming BGP instance if:
-		 * 1. Address family matches (IPv4/IPv6)
-		 * 2. AND either:
-		 *    - incoming BGP instance is in default VRF
-		 *      and listener has no BGP instance(default vrf)
-		 *    - OR listener's BGP instance matches the
-		 *      incoming BGP instance(non-default vrf)
-		 * [Note: listener->bgp is always NULL for default VRF.
-		 *        listener socket could be shared among multiple
-		 *        BGP instances within the same VRF.]
-		 * every such listener (one per listen
-		 * address), not the first alone
-		 */
-		if (listener->su.sa.sa_family != p->family || !bgp_listener_serves(listener, bgp))
-			continue;
-		prefix2sockunion(p, &su);
-		frr_with_privs (&bgpd_privs) {
-			one = bgp_md5_set_socket(listener->fd, &su, p->prefixlen, password);
-		}
-		if (one < 0 || ret >= 0)
-			ret = one;
-	}
-
-	return ret;
-}
-
-int bgp_md5_unset_prefix(struct bgp *bgp, struct prefix *p)
-{
-	return bgp_md5_set_prefix(bgp, p, NULL);
-}
-
 /*
  * The key at the address of connection is another peer's: a neighbor on an
  * interface whose derived address a configured peer holds, from the claim
@@ -230,34 +150,237 @@ static bool bgp_md5_key_held(struct peer_connection *connection)
 	       !BGP_CONNECTION_SU_UNSPEC(connection) && peer_address_held(connection);
 }
 
-int bgp_md5_set(struct peer_connection *connection)
+/* A TCP MD5 key of a listener, wanted or set (bgp_listener::md5_keys). */
+struct bgp_md5_key {
+	struct prefix prefix;
+	/* the owner's while wanted, a copy of its own once set */
+	char *password;
+	/* the rank of the owner among those that want prefix: the first wins */
+	unsigned int rank;
+};
+
+static int bgp_md5_key_cmp(const void *a, const void *b)
 {
-	struct peer *peer = connection->peer;
-	bool taken;
+	const struct bgp_md5_key *ka = a, *kb = b;
+	int ret = prefix_cmp(&ka->prefix, &kb->prefix);
+
+	if (ret)
+		return ret;
+	return numcmp(ka->rank, kb->rank);
+}
+
+static void bgp_md5_key_want(struct bgp_md5_key **keys, size_t *count, size_t *size,
+			     const struct prefix *prefix, char *password)
+{
+	if (*count == *size) {
+		*size = *size ? *size * 2 : 16;
+		*keys = XREALLOC(MTYPE_BGP_MD5_KEY, *keys, *size * sizeof(**keys));
+	}
+	prefix_copy(&(*keys)[*count].prefix, prefix);
+	(*keys)[*count].password = password;
+	(*keys)[*count].rank = *count;
+	(*count)++;
+}
+
+/*
+ * The keys the owners want on listener, sorted, one per prefix: the
+ * configured neighbors with a password at their address (not one whose
+ * key another peer holds), then the listen ranges with a password, of
+ * every instance listener serves. Where two owners want one prefix the
+ * first wins: a configured neighbor before a range.
+ */
+static struct bgp_md5_key *bgp_listener_md5_wanted(const struct bgp_listener *listener,
+						   size_t *count)
+{
+	struct bgp_md5_key *keys = NULL;
+	struct listnode *bnode, *node;
+	struct bgp_listen_range *range;
+	struct prefix prefix;
+	size_t size = 0, i, n;
+	struct peer *peer;
+	struct bgp *bgp;
+
+	*count = 0;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp)) {
+		if (!bgp_listener_serves(listener, bgp))
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+			if (!peer->password || !peer_is_config_node(peer) ||
+			    peer_dynamic_neighbor(peer) || peer->connection->status == Deleted ||
+			    BGP_CONNECTION_SU_UNSPEC(peer->connection) ||
+			    peer->connection->su.sa.sa_family != listener->su.sa.sa_family ||
+			    bgp_md5_key_held(peer->connection))
+				continue;
+			sockunion2hostprefix(&peer->connection->su, &prefix);
+			bgp_md5_key_want(&keys, count, &size, &prefix, peer->password);
+		}
+	}
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp)) {
+		if (!bgp_listener_serves(listener, bgp))
+			continue;
+		for (BGP_LISTEN_RANGES(bgp, node, range))
+			if (range->password && range->prefix.family == listener->su.sa.sa_family)
+				bgp_md5_key_want(&keys, count, &size, &range->prefix,
+						 range->password);
+	}
+	if (!*count)
+		return keys;
+	qsort(keys, *count, sizeof(*keys), bgp_md5_key_cmp);
+	for (i = 1, n = 1; i < *count; i++)
+		if (prefix_cmp(&keys[i].prefix, &keys[n - 1].prefix))
+			keys[n++] = keys[i];
+	*count = n;
+	return keys;
+}
+
+/* Set (password NULL: remove) the key of prefix on listener. */
+static int bgp_listener_md5_write(const struct bgp_listener *listener, const struct prefix *prefix,
+				  const char *password)
+{
+	union sockunion su;
 	int ret;
 
-	/* not at a held address, md5_installed stays false */
-	if (bgp_md5_key_held(connection))
-		return 0;
-	/*
-	 * A dynamic neighbor's key on the listeners is the prefix key of its
-	 * range (bgp_listen_range.h). A key of its own at its address would
-	 * be the range's key itself where the range is that one host, and
-	 * its unset at the deletion would take the range's key away.
-	 */
-	if (peer_dynamic_neighbor(peer)) {
-		peer->md5_installed = peer->password != NULL;
-		return 0;
+	prefix2sockunion(prefix, &su);
+	frr_with_privs (&bgpd_privs) {
+		ret = bgp_md5_set_socket(listener->fd, &su, prefix->prefixlen, password);
 	}
-	/* Set the password from listen socket. */
-	ret = bgp_md5_set_password(connection, peer->password, &taken);
-	/*
-	 * installed where a listen socket took the
-	 * key: without one (the VRF is not there yet) the listener that is
-	 * made later installs it (bgp_listener_peer_keys())
-	 */
-	peer->md5_installed = taken && ret >= 0 && peer->password;
 	return ret;
+}
+
+/*
+ * The keys of listener become the ones its owners want: a key no owner
+ * wants goes, a wanted one that is missing or has another password is set.
+ * A key the socket refuses is not recorded (a refused removal stays), so
+ * the next call tries again. -1 where the socket refused one.
+ */
+static int bgp_listener_md5_sync(struct bgp_listener *listener)
+{
+	struct bgp_md5_key *set = listener->md5_keys, *want, *now;
+	size_t set_count = listener->md5_key_count, want_count, count = 0;
+	size_t i = 0, j = 0;
+	int cmp, ret = 0;
+
+	want = bgp_listener_md5_wanted(listener, &want_count);
+	now = XCALLOC(MTYPE_BGP_MD5_KEY, (set_count + want_count + 1) * sizeof(*now));
+	while (i < set_count || j < want_count) {
+		if (i == set_count)
+			cmp = 1;
+		else if (j == want_count)
+			cmp = -1;
+		else
+			cmp = prefix_cmp(&set[i].prefix, &want[j].prefix);
+
+		if (cmp < 0) {
+			if (bgp_listener_md5_write(listener, &set[i].prefix, NULL) < 0) {
+				now[count++] = set[i];
+				ret = -1;
+			} else
+				XFREE(MTYPE_BGP_MD5_KEY, set[i].password);
+			i++;
+			continue;
+		}
+		if (cmp == 0 && strcmp(set[i].password, want[j].password) == 0) {
+			now[count++] = set[i];
+		} else if (bgp_listener_md5_write(listener, &want[j].prefix, want[j].password) < 0) {
+			if (cmp == 0)
+				now[count++] = set[i];
+			ret = -1;
+		} else {
+			if (cmp == 0)
+				XFREE(MTYPE_BGP_MD5_KEY, set[i].password);
+			now[count] = want[j];
+			now[count++].password = XSTRDUP(MTYPE_BGP_MD5_KEY, want[j].password);
+		}
+		if (cmp == 0)
+			i++;
+		j++;
+	}
+	XFREE(MTYPE_BGP_MD5_KEY, want);
+	XFREE(MTYPE_BGP_MD5_KEY, set);
+	listener->md5_keys = now;
+	listener->md5_key_count = count;
+	return ret;
+}
+
+static void bgp_listener_free(struct bgp_listener *listener)
+{
+	size_t i;
+
+	for (i = 0; i < listener->md5_key_count; i++)
+		XFREE(MTYPE_BGP_MD5_KEY, listener->md5_keys[i].password);
+	XFREE(MTYPE_BGP_MD5_KEY, listener->md5_keys);
+	XFREE(MTYPE_BGP_LISTENER, listener->name);
+	XFREE(MTYPE_BGP_LISTENER, listener);
+}
+
+/*
+ * Whether the key the kernel takes for su on listener (the longest prefix
+ * that holds it) has password.
+ */
+static bool bgp_listener_md5_covers(const struct bgp_listener *listener, const union sockunion *su,
+				    const char *password)
+{
+	const struct bgp_md5_key *best = NULL;
+	struct prefix host;
+	size_t i;
+
+	sockunion2hostprefix(su, &host);
+	for (i = 0; i < listener->md5_key_count; i++) {
+		const struct bgp_md5_key *key = &listener->md5_keys[i];
+
+		if (key->prefix.family == host.family && prefix_match(&key->prefix, &host) &&
+		    (!best || key->prefix.prefixlen > best->prefix.prefixlen))
+			best = key;
+	}
+	return best && password && strcmp(best->password, password) == 0;
+}
+
+int bgp_md5_sync(struct bgp *bgp)
+{
+	struct bgp_listener *listener;
+	struct listnode *node;
+	int ret = 0;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener))
+		if (bgp_listener_serves(listener, bgp) && bgp_listener_md5_sync(listener) < 0)
+			ret = -1;
+	return ret;
+}
+
+/*
+ * The keys of the listeners of the instance of connection's peer from all
+ * their owners, and whether the peer's own key is in place: md5_installed
+ * where a listener of its family serves it and on each such listener the
+ * key the kernel takes for its address is its password (its own, or for a
+ * dynamic neighbor its range's). -1 where a listener does not have it.
+ */
+static int bgp_md5_peer_sync(struct peer_connection *connection)
+{
+	struct peer *peer = connection->peer;
+	struct bgp_listener *listener;
+	struct listnode *node;
+	bool taken = false, covered = true;
+
+	(void)bgp_md5_sync(peer->bgp);
+	peer->md5_installed = false;
+	if (!peer->password || BGP_CONNECTION_SU_UNSPEC(connection) || bgp_md5_key_held(connection))
+		return 0;
+	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
+		if (listener->su.sa.sa_family != connection->su.sa.sa_family ||
+		    !bgp_listener_serves(listener, peer->bgp))
+			continue;
+		taken = true;
+		if (!bgp_listener_md5_covers(listener, &connection->su, peer->password))
+			covered = false;
+	}
+	/* without a listener (its VRF is not there yet) the one made later sets it */
+	peer->md5_installed = taken && covered;
+	return taken && !covered ? -1 : 0;
+}
+
+int bgp_md5_set(struct peer_connection *connection)
+{
+	return bgp_md5_peer_sync(connection);
 }
 
 static void bgp_update_setsockopt_tcp_keepalive(struct bgp *bgp, int fd)
@@ -278,14 +401,15 @@ static void bgp_update_setsockopt_tcp_keepalive(struct bgp *bgp, int fd)
 	}
 }
 
+/*
+ * The caller took the peer's key away (its password, its address, its
+ * claim): the listeners keep what the other owners want.
+ */
 int bgp_md5_unset(struct peer_connection *connection)
 {
+	(void)bgp_md5_peer_sync(connection);
 	connection->peer->md5_installed = false;
-	/* never the holder's key, never a range's (bgp_md5_set()) */
-	if (bgp_md5_key_held(connection) || peer_dynamic_neighbor(connection->peer))
-		return 0;
-	/* Unset the password from listen socket. */
-	return bgp_md5_set_password(connection, NULL, NULL);
+	return 0;
 }
 
 int bgp_set_socket_ttl(struct peer_connection *connection)
@@ -1176,108 +1300,6 @@ int bgp_getsockname(struct peer_connection *connection)
 }
 
 /*
- * Apply the TCP MD5 key of one listen range (bgp_listen_range.h) on a new
- * listen socket (see bgp_listener).
- *
- * Returns 0 on success or when the range has no password; on failure
- * returns bgp_md5_set_socket()'s value (negative, not always -1).
- */
-static int bgp_listener_md5_listen_range(struct bgp_listener *listener,
-					 const struct bgp_listen_range *range)
-{
-	union sockunion su;
-	int md5_ret;
-
-	if (!range->password)
-		return 0;
-
-	/* bgp_listener() is per-socket (AF_INET vs AF_INET6); skip wrong family */
-	if (listener->su.sa.sa_family != range->prefix.family)
-		return 0;
-
-	prefix2sockunion(&range->prefix, &su);
-	md5_ret = bgp_md5_set_socket(listener->fd, &su, range->prefix.prefixlen, range->password);
-	if (md5_ret < 0) {
-		int md5_errno = errno;
-
-		flog_err(EC_BGP_NO_TCP_MD5,
-			 "%s: TCP MD5 not applied on listen socket (fd %d) for peer-group %s listen range %pFX: %s",
-			 listener->name ? listener->name : VRF_DEFAULT_NAME, listener->fd,
-			 range->group, &range->prefix, safe_strerror(md5_errno));
-		return md5_ret;
-	}
-	return 0;
-}
-
-/*
- * A new listen socket takes the keys of the configured peers it serves
- * whose address is known: a key set while no listener of its instance
- * was there (the VRF was not there yet, or its device went and came back)
- * reached no socket, and a passive peer with a password accepted nothing.
- * The peers that the key held for another peer skips (bgp_md5_key_held())
- * are skipped here as well. A key that the socket does not take is
- * logged, its peer stays without md5_installed and the listener is made
- * all the same (a later bgp_md5_set() tries again). Called with the
- * privileges raised.
- */
-static void bgp_listener_peer_keys(struct bgp_listener *listener)
-{
-	struct listnode *bnode, *node;
-	struct peer_connection *connection;
-	struct peer *peer;
-	struct bgp *bgp;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp)) {
-		if (!bgp_listener_serves(listener, bgp))
-			continue;
-		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-			connection = peer->connection;
-			if (!peer->password || peer_dynamic_neighbor(peer) ||
-			    BGP_CONNECTION_SU_UNSPEC(connection) ||
-			    connection->su.sa.sa_family != listener->su.sa.sa_family ||
-			    bgp_md5_key_held(connection))
-				continue;
-			if (bgp_md5_set_socket(listener->fd, &connection->su,
-					       connection->su.sa.sa_family == AF_INET
-						       ? IPV4_MAX_BITLEN
-						       : IPV6_MAX_BITLEN,
-					       peer->password) < 0) {
-				flog_err(EC_BGP_NO_TCP_MD5,
-					 "%s: TCP MD5 not applied on the new listen socket (fd %d) for peer %s",
-					 listener->name ? listener->name : VRF_DEFAULT_NAME,
-					 listener->fd, peer->host);
-				continue;
-			}
-			peer->md5_installed = true;
-		}
-	}
-}
-
-/*
- * A new listen socket of the default VRF takes the keys of the listen
- * ranges of the instances it serves (the default instance and the views):
- * a range whose password was set while no listener of the default VRF was
- * there (bgp_md5_set_prefix() found none) reached no socket. A key the
- * socket does not take is logged and the listener is made all the same,
- * as for the keys of the peers. The listener of a VRF instance takes them
- * in bgp_listener() before it is made (kept: a failure refuses it).
- * Called with the privileges raised.
- */
-static void bgp_listener_range_keys(struct bgp_listener *listener)
-{
-	struct listnode *bnode, *node;
-	struct bgp_listen_range *range;
-	struct bgp *bgp;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp)) {
-		if (!bgp_listener_serves(listener, bgp))
-			continue;
-		for (BGP_LISTEN_RANGES(bgp, node, range))
-			bgp_listener_md5_listen_range(listener, range);
-	}
-}
-
-/*
  * A listen socket that closes takes its keys with it: the peers it served
  * have none installed until a listener takes them again.
  */
@@ -1301,9 +1323,6 @@ static int bgp_listener(int sock, struct sockaddr *sa, socklen_t salen,
 {
 	struct bgp_listener *listener;
 	int ret, en;
-	bool md5_ok = true;
-	struct listnode *node;
-	struct bgp_listen_range *range;
 
 	sockopt_reuseaddr(sock);
 	sockopt_reuseport(sock);
@@ -1345,40 +1364,18 @@ static int bgp_listener(int sock, struct sockaddr *sa, socklen_t salen,
 	memcpy(&listener->su, sa, salen);
 
 	/*
-	 * Default VRF: listen-range MD5 is applied from bgp_md5_set_prefix()
-	 * when the password / range is configured. Non-default VRF listeners
-	 * have listener->bgp set and are skipped by that path, so apply MD5
-	 * here when the socket is created, before registering the listener so
-	 * a failure does not require cancelling the read event or removing the
-	 * socket from the global list.
+	 * The keys of the owners it serves, set while no listener of theirs was
+	 * there (the VRF was not there yet, or its device went and came back).
+	 * A key the socket refuses is logged and tried again at the next sync.
+	 * The listener of a VRF instance is refused then, before it is
+	 * registered: its owners are its instance's alone.
 	 */
-	if (bgp->vrf_id == VRF_DEFAULT) {
-		frr_with_privs (&bgpd_privs) {
-			bgp_listener_peer_keys(listener);
-			bgp_listener_range_keys(listener);
-		}
-		bgp_listener_tcp_mss_apply(listener);
-		event_add_read(bm->master, bgp_accept, listener, sock, &listener->event);
-		listnode_add(bm->listen_sockets, listener);
-		return 0;
-	}
-
-	frr_with_privs (&bgpd_privs) {
-		for (BGP_LISTEN_RANGES(bgp, node, range)) {
-			if (bgp_listener_md5_listen_range(listener, range) < 0) {
-				md5_ok = false;
-				break;
-			}
-		}
-	}
-	if (!md5_ok) {
-		XFREE(MTYPE_BGP_LISTENER, listener->name);
-		XFREE(MTYPE_BGP_LISTENER, listener);
+	if (bgp_listener_md5_sync(listener) < 0 && bgp->vrf_id != VRF_DEFAULT) {
+		flog_err(EC_BGP_NO_TCP_MD5,
+			 "%s: TCP MD5 keys not applied on the listen socket (fd %d), not listening",
+			 listener->name ? listener->name : VRF_DEFAULT_NAME, listener->fd);
+		bgp_listener_free(listener);
 		return -1;
-	}
-
-	frr_with_privs (&bgpd_privs) {
-		bgp_listener_peer_keys(listener);
 	}
 	bgp_listener_tcp_mss_apply(listener);
 
@@ -1569,8 +1566,7 @@ void bgp_close_vrf_socket(struct bgp *bgp)
 			event_cancel(&listener->event);
 			close(listener->fd);
 			listnode_delete(bm->listen_sockets, listener);
-			XFREE(MTYPE_BGP_LISTENER, listener->name);
-			XFREE(MTYPE_BGP_LISTENER, listener);
+			bgp_listener_free(listener);
 		}
 	}
 }
@@ -1592,7 +1588,6 @@ void bgp_close(void)
 		event_cancel(&listener->event);
 		close(listener->fd);
 		listnode_delete(bm->listen_sockets, listener);
-		XFREE(MTYPE_BGP_LISTENER, listener->name);
-		XFREE(MTYPE_BGP_LISTENER, listener);
+		bgp_listener_free(listener);
 	}
 }

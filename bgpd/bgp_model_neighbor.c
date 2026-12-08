@@ -58,6 +58,7 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_neighbor_cfg.h"
+#include "bgpd/bgp_network.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vty.h"
 
@@ -2455,6 +2456,8 @@ static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
 		if (!text_equal(entry->password, password))
 			bgp_listen_range_password_set(bgp, group, password);
 	}
+	/* a key a listen socket refused at an earlier commit is tried again */
+	(void)bgp_md5_sync(bgp);
 
 	node = yang_dnode_get(inst, "dynamic-neighbors/maximum");
 	bgp->dynamic_neighbors_limit = node ? yang_dnode_get_uint16(node, NULL)

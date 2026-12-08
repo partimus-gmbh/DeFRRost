@@ -2492,21 +2492,15 @@ static bool bgp_peer_conf_if_to_su_update_v6(struct peer_connection *connection,
 
 /*
  * The key of the neighbor on an interface of connection goes from the
- * address old to the address connection derived now; either may be none.
- * bgp_md5_unset() and bgp_md5_set() work at connection->su, leave a key
- * that another neighbor holds alone and say in md5_installed whether a
- * listen socket took the key at the new address.
+ * address it had to the address connection derived now (either may be
+ * none): the keys of the listeners follow connection->su, and
+ * md5_installed says whether a listen socket took the key there.
  */
-static void peer_md5_move(struct peer_connection *connection, const union sockunion *old)
+static void peer_md5_move(struct peer_connection *connection)
 {
-	union sockunion now = connection->su;
-
-	if (old->sa.sa_family != AF_UNSPEC) {
-		connection->su = *old;
+	if (BGP_CONNECTION_SU_UNSPEC(connection))
 		bgp_md5_unset(connection);
-		connection->su = now;
-	}
-	if (now.sa.sa_family != AF_UNSPEC)
+	else
 		bgp_md5_set(connection);
 }
 
@@ -2582,7 +2576,7 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 	 */
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSWORD) && peer_is_config_node(peer) &&
 	    !sockunion_same(&old_su, &connection->su))
-		peer_md5_move(connection, &old_su);
+		peer_md5_move(connection);
 	/* the listeners count the MSS in the peer's family */
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_TCP_MSS) && peer_is_config_node(peer) &&
 	    old_su.sa.sa_family != connection->su.sa.sa_family)
@@ -5751,6 +5745,8 @@ int bgp_delete(struct bgp *bgp)
 		 * still referencing the struct bgp.
 		 */
 		listnode_delete(bm->bgp, bgp);
+		/* the keys its ranges and neighbors owned on a shared listener */
+		(void)bgp_md5_sync(bgp);
 		/* Free interfaces in this instance. */
 		bgp_if_finish(bgp);
 	}

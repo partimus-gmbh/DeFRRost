@@ -16,6 +16,12 @@ struct bgp_listener {
 	char *name;
 	/* the TCP MSS set on fd, 0 while it has the kernel's own */
 	uint32_t tcp_mss;
+	/*
+	 * The TCP MD5 keys set on fd, by prefix (prefix_cmp()): written by
+	 * bgp_listener_md5_sync() alone.
+	 */
+	struct bgp_md5_key *md5_keys;
+	size_t md5_key_count;
 };
 
 extern void bgp_dump_listener_info(struct vty *vty);
@@ -26,9 +32,12 @@ extern void bgp_close(void);
 extern enum connect_result bgp_connect(struct peer_connection *connection);
 extern int bgp_getsockname(struct peer_connection *connection);
 
-extern int bgp_md5_set_prefix(struct bgp *bgp, struct prefix *p,
-			      const char *password);
-extern int bgp_md5_unset_prefix(struct bgp *bgp, struct prefix *p);
+/*
+ * The TCP MD5 keys of every listener that serves bgp become what their
+ * owners want (the listen ranges, the configured neighbors): -1 where a
+ * socket refused one, which the next call tries again.
+ */
+extern int bgp_md5_sync(struct bgp *bgp);
 extern int bgp_md5_set(struct peer_connection *connection);
 extern int bgp_md5_unset(struct peer_connection *connection);
 extern int bgp_set_socket_ttl(struct peer_connection *connection);
