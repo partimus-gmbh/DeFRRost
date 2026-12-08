@@ -978,11 +978,11 @@ static void bgp_nht_ifp_initial(struct event *event)
 		return;
 
 	if (BGP_DEBUG(nht, NHT))
-		zlog_debug(
-			"Handle NHT initial update for Intf %s(%d) status %s",
-			ifp->name, ifp->ifindex, if_is_up(ifp) ? "up" : "down");
+		zlog_debug("Handle NHT initial update for Intf %s(%d) status %s", ifp->name,
+			   ifp->ifindex, if_is_operative(ifp) ? "up" : "down");
 
-	if (if_is_up(ifp))
+	/* up as the interface events have it: operative, not IFF_UP alone */
+	if (if_is_operative(ifp))
 		bgp_nht_ifp_up(ifp);
 	else
 		bgp_nht_ifp_down(ifp);
