@@ -55,8 +55,6 @@ struct babel_interface {
 	unsigned int max_rtt_penalty;
 
 	/* For filter type slot. */
-	struct access_list *list[DISTRIBUTE_MAX];   /* Access-list. */
-	struct prefix_list *prefix[DISTRIBUTE_MAX]; /* Prefix-list. */
 };
 
 typedef struct babel_interface babel_interface_nfo;
