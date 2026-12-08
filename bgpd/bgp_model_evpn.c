@@ -301,9 +301,12 @@ static void mevpn_unpublish(struct mevpn_bd *bd)
 		bgp_evpn_local_vni_del(bgp, bd->vni);
 }
 
+/* the replay ids from here up are the test hook's, bgpd's own stay below */
+#define MEVPN_REPLAY_ID_TEST 0xf0000000U
+
 static uint32_t mevpn_next_id(void)
 {
-	if (++mevpn.replay_id == 0)
+	if (++mevpn.replay_id >= MEVPN_REPLAY_ID_TEST)
 		mevpn.replay_id = 1;
 	return mevpn.replay_id;
 }
@@ -2372,12 +2375,13 @@ void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_
  * A test hook, in a development build: ask zebra for a replay, as bgpd
  * does for an object a commit declares. Its answer shows in zebra's client
  * counters (show zebra client json) and in zebra's debug log, its DONE with
- * the id given (0 without one): a test picks an id no request of bgpd's own
- * carries (they count up from 1), and finds the DONE of its request.
+ * the id given (0 without one): a test's ids are MEVPN_REPLAY_ID_TEST and
+ * up, which no request of bgpd's own carries, and it finds the DONE of its
+ * request.
  */
 DEFUN_HIDDEN (test_bgp_evpn_zebra_replay,
 	      test_bgp_evpn_zebra_replay_cmd,
-	      "test bgp evpn zebra-replay <all|vni (1-16777215)|vrf NAME> [id (1-4294967295)]",
+	      "test bgp evpn zebra-replay <all|vni (1-16777215)|vrf NAME> [id (4026531840-4294967295)]",
 	      "Test\n"
 	      BGP_STR
 	      "EVPN\n"
