@@ -42,6 +42,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_model.h"
 
 extern struct zebra_privs_t bgpd_privs;
 
@@ -3449,8 +3450,8 @@ static void bmp_active_setup(struct bmp_active *ba)
 
 /*
  * The configuration of BMP: one setter per setting, called by the classic
- * commands below. A sweep ends every object of its kind that keep does
- * not keep.
+ * commands below and by the model (bgpd/bgp_bmp_model.c). A sweep ends
+ * every object of its kind that keep does not keep.
  */
 
 void bmp_mirror_limit_set(struct bgp *bgp, size_t limit)
@@ -4278,6 +4279,13 @@ static int bgp_bmp_init(struct event_loop *tm)
 
 	cmd_variable_handler_register(bmp_targets_var_handlers);
 
+	install_element(VIEW_NODE, &show_bmp_cmd);
+	resolver_init(tm);
+
+	/* the model holds the BMP configuration in model mode (bgpd/bgp_bmp_model.c) */
+	if (bgp_model_mode())
+		return 0;
+
 	install_element(BGP_NODE, &bmp_targets_cmd);
 	install_element(BGP_NODE, &no_bmp_targets_cmd);
 
@@ -4296,10 +4304,6 @@ static int bgp_bmp_init(struct event_loop *tm)
 
 	install_element(BGP_NODE, &bmp_mirror_limit_cmd);
 	install_element(BGP_NODE, &no_bmp_mirror_limit_cmd);
-
-	install_element(VIEW_NODE, &show_bmp_cmd);
-
-	resolver_init(tm);
 	return 0;
 }
 
@@ -4588,6 +4592,7 @@ static int bgp_bmp_module_init(void)
 	hook_register(bgp_vrf_status_changed, bmp_vrf_itf_state_changed);
 	hook_register(bgp_routerid_update, bmp_routerid_update);
 	hook_register(bgp_route_distinguisher_update, bmp_route_distinguisher_update);
+	bmp_model_init();
 	return 0;
 }
 

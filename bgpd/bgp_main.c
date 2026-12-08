@@ -50,6 +50,7 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_bmp.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_routemap_nb.h"
 #include "bgpd/bgp_community_alias.h"
@@ -461,7 +462,7 @@ static const struct frr_yang_module_info *const bgpd_yang_modules[] = {
 static const struct frr_yang_module_info *const bgpd_model_yang_modules[] = {
 	&frr_filter_info, &frr_interface_info,	   &frr_route_map_info,
 	&frr_vrf_info,	  &frr_bgp_route_map_info, &frr_services_bgpd_info,
-	&frr_bgp_info,	  &frr_bgp_policy_info,
+	&frr_bgp_info,	  &frr_bgp_policy_info,	   &frr_bgp_bmp_info,
 };
 
 /* clang-format off */

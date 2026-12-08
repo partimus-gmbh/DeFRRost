@@ -42,6 +42,7 @@
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_bmp.h"
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_session_hold.h"
@@ -2102,6 +2103,34 @@ static void bgp_model_interfaces_apply(const struct lyd_node *all)
 }
 
 /*
+ * The BMP of every instance that runs, by the bmp module (bgp_model_bmp.h):
+ * after every instance of the tree new is made and has its neighbors, so an
+ * instance a station-group monitors runs when the group names it.
+ */
+DEFINE_HOOK(bgp_model_bmp_apply,
+	    (struct bgp *bgp, const struct lyd_node *inst, const struct lyd_node *tree),
+	    (bgp, inst, tree));
+
+static void bgp_model_bmp_instances_apply(const struct lyd_node *new)
+{
+	const struct lyd_node *top = bgp_model_top(new);
+	const struct lyd_node *l3vpn, *view;
+	struct bgp *bgp;
+
+	for (l3vpn = bgp_model_tenant_next_bgp(new, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(new, l3vpn)) {
+		bgp = running_l3vpn(l3vpn);
+		if (bgp)
+			hook_call(bgp_model_bmp_apply, bgp, bgp_model_tenant_bgp(l3vpn), new);
+	}
+	for (view = next_view(top, NULL); view; view = next_view(top, view)) {
+		bgp = running_view(yang_dnode_get_string(view, "name"));
+		if (bgp)
+			hook_call(bgp_model_bmp_apply, bgp, view, new);
+	}
+}
+
+/*
  * The tree, old (the running one, NULL: empty) against new (the one
  * committed, NULL: empty), for every instance in one pass:
  * - pass R: the leak policy of every instance (the tree's where it stays,
@@ -2153,6 +2182,8 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	bgp_model_evpn_apply(new);
 	/* the neighbors of every instance after all rows */
 	bgp_model_instances_neighbors_apply(top, new);
+	/* BMP last: an instance it monitors runs, with its neighbors */
+	bgp_model_bmp_instances_apply(new);
 }
 
 /*
@@ -2221,6 +2252,48 @@ const struct frr_yang_module_info frr_bgp_info = {
 			.xpath = NULL,
 		},
 	},
+};
+
+/*
+ * The BMP of the instances: bgpd takes it with its bmp module, which
+ * registers bgp_model_bmp_apply. While bgpd runs without the module a
+ * commit that writes BMP is refused. The configuration a bgpd without the
+ * module gets at its start is taken, so the rest of BGP runs: its BMP is
+ * not applied, and the log says so. The rules of mgmtd run first.
+ */
+static int bgp_model_bmp_validate(const struct nb_config *candidate,
+				  const struct nb_config_cbs *changes, char *errmsg,
+				  size_t errmsg_len)
+{
+	const struct lyd_node *node;
+	char xpath[XPATH_MAXLEN];
+	int ret;
+
+	ret = bgp_model_bmp_rules(candidate, changes, errmsg, errmsg_len);
+	if (ret != NB_OK || hook_have_hooks(bgp_model_bmp_apply))
+		return ret;
+	node = bgp_model_bmp_first(candidate->dnode);
+	if (!node)
+		return NB_OK;
+	yang_dnode_get_path(node, xpath, sizeof(xpath));
+	if (mgmt_be_client_config_awaited(NULL)) {
+		zlog_err("BGP model: %s: %s: the BMP configuration is not applied", xpath,
+			 BGP_MODEL_BMP_NO_MODULE);
+		return NB_OK;
+	}
+	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, BGP_MODEL_BMP_NO_MODULE);
+	return NB_ERR_VALIDATION;
+}
+
+/*
+ * frr-bgp-bmp: its nodes are below the objects of the BGP of an l3vpn and
+ * of /frr-bgp:bgp (a view), whose finish applies them.
+ */
+const struct frr_yang_module_info frr_bgp_bmp_info = {
+	.name = "frr-bgp-bmp",
+	.ignore_cfg_cbs = true,
+	.validate_candidate = bgp_model_bmp_validate,
+	.nodes = { { .xpath = NULL } },
 };
 
 /*
