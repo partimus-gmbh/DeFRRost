@@ -44,6 +44,13 @@ table-direct 2000.
   route is purple's own, RED, the base instance and r2 lose it, PURPLE
   gets it. The VRF goes and the route stays in the table: RED, the base
   instance and r2 have it again, PURPLE no more.
+  The IPv6 source-specific kernel route 2001:db8:96::/64 from
+  2001:db8:97::/64 in table 2003 follows the table's owner as the plain
+  route does: zebra has it as purple's while purple owns the table, as
+  the default VRF's again afterwards.
+- The base instance redistributes static: it has the static routes
+  10.9.12.0/24 and 10.9.14.0/24 and not 10.9.13.0/24, a static route of
+  the multicast RIB only (ip mroute) written after the registration.
 - The tree reached by the live commits is the one of a restart of bgpd
   and of a cold start of r1 (same_tree()).
 
@@ -81,6 +88,7 @@ from tenant_af_lib import (
     start,
     tenant_bgp,
     up,
+    vtysh_json,
 )
 from tenant_lib import (
     BGP,
@@ -116,6 +124,13 @@ BLUE_STATIC = "10.254.254.5/32"
 ADOPTED = "10.254.254.6/32"
 ADOPTED_TABLE = 2003
 PURPLE_ADDRESS = "10.0.4.1"
+# a source-specific IPv6 kernel route of the table that gets an owner
+ADOPTED6 = "2001:db8:96::/64"
+ADOPTED6_SOURCE = "2001:db8:97::/64"
+# a static route of the default VRF, and one of its multicast RIB only
+UNICAST_STATIC = "10.9.12.0/24"
+MULTICAST_STATIC = "10.9.13.0/24"
+UNICAST_LATER = "10.9.14.0/24"
 # a prefix of a static and a connected route of RED and of table 2004
 REPLACED = "10.9.9.0/24"
 REPLACED_ADDRESS = "10.9.9.1/24"
@@ -132,6 +147,9 @@ TENANT_PREFIXES = [
     BLUE_STATIC,
     ADOPTED,
     REPLACED,
+    UNICAST_STATIC,
+    MULTICAST_STATIC,
+    UNICAST_LATER,
 ]
 
 
@@ -661,6 +679,33 @@ def base_table_direct(router, table, add=True):
         )
 
 
+def source_specific_of(router, cmd, vrf):
+    """A check: zebra's answer to cmd has the route ADOPTED6 from
+    ADOPTED6_SOURCE, every entry of it a route of the VRF vrf. zebra keys
+    a source-specific route by its source, each entry names it whole."""
+
+    def check():
+        out = vtysh_json(router, cmd)
+        if out is None:
+            return "no answer of zebra to %s" % cmd
+        name = "%s from %s" % (ADOPTED6, ADOPTED6_SOURCE)
+        entries = [
+            entry
+            for routes in out.values()
+            if isinstance(routes, list)
+            for entry in routes
+            if isinstance(entry, dict) and entry.get("prefix") == name
+        ]
+        if not entries:
+            return "%s: no %s among %s" % (cmd, name, out)
+        vrfs = [entry.get("vrfName") for entry in entries]
+        if any(found != vrf for found in vrfs):
+            return "%s: %s is a route of %s where %s was due" % (cmd, name, vrfs, vrf)
+        return None
+
+    return check
+
+
 def adopted_at(r1, r2, meds, what):
     "RED, the base instance and r2 have ADOPTED with meds (None: not at all)."
     wait_for(bgp_has(r1, "red", {ADOPTED: meds, DIRECT: [0]}), "RED: %s" % what)
@@ -683,7 +728,16 @@ def test_a_table_gets_an_owner_and_loses_it(tgen):
         "address-family": {"ipv4-unicast": {"redistribute": [kernel()]}},
     }
     kernel_route(r1, ADOPTED, ADOPTED_TABLE)
+    r1.cmd_raises(
+        "ip -6 route replace blackhole %s from %s table %d"
+        % (ADOPTED6, ADOPTED6_SOURCE, ADOPTED_TABLE)
+    )
+    in_table = "show ipv6 route table %d json" % ADOPTED_TABLE
     try:
+        wait_for(
+            source_specific_of(r1, in_table, "default"),
+            "the source-specific route of a table of none",
+        )
         commit_tenant(r1, "RED", {"ipv4-unicast": direct})
         base_table_direct(r1, ADOPTED_TABLE)
         edit_ok(r1, "merge", SERVICES, l3vpn("PURPLE", "purple", purple))
@@ -696,6 +750,10 @@ def test_a_table_gets_an_owner_and_loses_it(tgen):
         wait_for(instance_is(r1, "purple", linked(r1, "purple")), "PURPLE did not link")
         wait_for(bgp_has(r1, "purple", {ADOPTED: [0]}), "PURPLE's kernel route")
         adopted_at(r1, r2, None, "the route of purple's own table")
+        wait_for(
+            source_specific_of(r1, "show ipv6 route vrf purple json", "purple"),
+            "the source-specific route of purple's own table",
+        )
 
         # the table loses its owner, the route stays in it
         delete_vrf(r1, "purple")
@@ -705,6 +763,10 @@ def test_a_table_gets_an_owner_and_loses_it(tgen):
         wait_for(kernel_has(r1, ADOPTED, ADOPTED_TABLE), "the route left with the VRF")
         wait_for(bgp_has(r1, "purple", {ADOPTED: None}), "PURPLE kept the route")
         adopted_at(r1, r2, [0], "the route of a table of none again")
+        wait_for(
+            source_specific_of(r1, in_table, "default"),
+            "the source-specific route of a table of none again",
+        )
 
         # and goes from the table
         kernel_route(r1, ADOPTED, ADOPTED_TABLE, add=False)
@@ -719,8 +781,90 @@ def test_a_table_gets_an_owner_and_loses_it(tgen):
         )
         r1.cmd("ip link del purple-if; ip link del purple")
         r1.cmd("ip route del blackhole %s table %d" % (ADOPTED, ADOPTED_TABLE))
+        r1.cmd(
+            "ip -6 route del blackhole %s from %s table %d"
+            % (ADOPTED6, ADOPTED6_SOURCE, ADOPTED_TABLE)
+        )
     wait_for(instance_is(r1, "purple", None), "PURPLE's instance did not end")
     adopted_at(r1, r2, None, "the route after the test")
+
+
+def base_statics(router, lines, add=True):
+    "The static routes of the default VRF of lines, added or removed."
+    config(
+        router,
+        "configure terminal\n"
+        + "".join("%s%s\n" % ("" if add else "no ", line) for line in lines),
+    )
+
+
+def mrib_has(router, prefix):
+    """A check: zebra's multicast RIB of the default VRF has prefix as a
+    selected and installed static route."""
+
+    def check():
+        out = vtysh_json(router, "show ip route mrib json")
+        if out is None:
+            return "no answer of zebra"
+        if not any(
+            entry.get("protocol") == "static"
+            and entry.get("selected")
+            and entry.get("installed")
+            for entry in out.get(prefix, [])
+        ):
+            return "the multicast RIB: %s" % out
+        return None
+
+    return check
+
+
+def test_a_multicast_static_is_no_unicast_route(tgen):
+    """The base instance redistributes static: it has the static routes
+    of the unicast RIB, not the one of the multicast RIB zebra installed
+    between them."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    redistribute = "%s/address-family/ipv4-unicast/redistribute" % BGP
+    first = ["ip route %s blackhole" % UNICAST_STATIC]
+    multicast = ["ip mroute %s lo" % MULTICAST_STATIC]
+    later = ["ip route %s blackhole" % UNICAST_LATER]
+    try:
+        base_statics(r1, first)
+        edit_ok(
+            r1,
+            "merge",
+            BGP,
+            {
+                "frr-bgp:bgp": {
+                    "address-family": {
+                        "ipv4-unicast": {
+                            "redistribute": [{"protocol": "static", "metric": 6}]
+                        }
+                    }
+                }
+            },
+        )
+        wait_for(bgp_has(r1, None, {UNICAST_STATIC: [6]}), "the base instance's static")
+        base_statics(r1, multicast)
+        wait_for(mrib_has(r1, MULTICAST_STATIC), "the static of the multicast RIB")
+        # zebra sends UNICAST_LATER after anything it sent of the one before
+        base_statics(r1, later)
+        wait_for(
+            bgp_has(r1, None, {UNICAST_LATER: [6], MULTICAST_STATIC: None}),
+            "the base instance's static routes written later",
+        )
+    finally:
+        edit_ok(r1, "remove", "%s[protocol='static']" % redistribute)
+        base_statics(r1, first + multicast + later, add=False)
+    wait_for(
+        bgp_has(
+            r1,
+            None,
+            {UNICAST_STATIC: None, UNICAST_LATER: None, MULTICAST_STATIC: None},
+        ),
+        "the static routes after the test",
+    )
 
 
 def test_the_same_tree_after_a_cold_start(tgen):
