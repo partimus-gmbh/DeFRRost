@@ -461,19 +461,26 @@ static void evpn_update(struct zserv *client, uint32_t cap)
  * bgpd with graceful restart restarted: its old session closed at 5, the
  * new one takes the restart over and completes its EVPN refresh. Another
  * client's update pending earlier in zebra's life does not move the
- * cutoff: a remote MAC the old life installed and the new one did not
- * send again goes, one the new life refreshed after the close stays.
+ * cutoff: a remote MAC or VTEP the old life installed and the new one did
+ * not send again goes, one the new life refreshed after the close, or in
+ * its second (refresh times count seconds), stays.
  */
 static void handed_over_restart_sweeps_evpn_state(void)
 {
 	struct ethaddr stale = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x03 } };
 	struct ethaddr fresh = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x04 } };
+	struct ipaddr gone = { .ipa_type = IPADDR_V4 }, kept = { .ipa_type = IPADDR_V4 };
 	struct zserv *old, *new;
 	struct zebra_evpn *zevpn;
 	struct zebra_mac *mac;
 
 	default_vrf();
 	zevpn = zebra_evpn_add(4343);
+	gone.ipaddr_v4.s_addr = htonl(0xc0000203);
+	kept.ipaddr_v4.s_addr = htonl(0xc0000205);
+	/* one VTEP the old life sent, one the new life sent in the second of the close */
+	zebra_evpn_vtep_add(zevpn, &gone, 0)->gr_refresh_time = 3;
+	zebra_evpn_vtep_add(zevpn, &kept, 0)->gr_refresh_time = 5;
 	mac = zebra_evpn_mac_add(zevpn, &stale);
 	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
 	mac->gr_refresh_time = 3;
@@ -497,6 +504,10 @@ static void handed_over_restart_sweeps_evpn_state(void)
 	      !zebra_evpn_mac_lookup(zevpn, &stale));
 	check("a restart handed over keeps the remote MACs the new life sent",
 	      zebra_evpn_mac_lookup(zevpn, &fresh) == mac);
+	check("a restart handed over sweeps the remote VTEPs the old life left",
+	      !zebra_evpn_vtep_find(zevpn, &gone));
+	check("a restart handed over keeps a VTEP sent in the second of the close",
+	      zebra_evpn_vtep_find(zevpn, &kept) != NULL);
 	unlist(new);
 }
 
