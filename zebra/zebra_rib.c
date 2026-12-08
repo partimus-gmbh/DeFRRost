@@ -206,6 +206,8 @@ struct wq_evpn_wrapper {
 	struct prefix prefix;
 	struct ipaddr vtep_ip;
 	struct ipaddr peer_vtep; /* of a remote MAC/IP route, for reports */
+	/* the session that sent remote state (REM_*), NULL for the others */
+	const struct zserv *client;
 };
 
 #define WQ_EVPN_WRAPPER_TYPE_VRFROUTE     0x01
@@ -3692,7 +3694,7 @@ int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
 
 /* Enqueue EVPN remote ES for processing */
 int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_ip, bool esr_rxed,
-				    uint8_t df_alg, uint16_t df_pref)
+				    uint8_t df_alg, uint16_t df_pref, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 	char buf[ESI_STR_LEN];
@@ -3706,6 +3708,7 @@ int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_
 	w->esr_rxed = esr_rxed;
 	w->df_alg = df_alg;
 	w->df_pref = df_pref;
+	w->client = client;
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 		zlog_debug("%s: vtep %pIA, esi %s df_alg %u df_pref %u enqueued", __func__, vtep_ip,
@@ -3714,7 +3717,8 @@ int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
-int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_ip)
+int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_ip,
+				    const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 	char buf[ESI_STR_LEN];
@@ -3725,6 +3729,7 @@ int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_
 	w->add_p = false;
 	w->esi = *esi;
 	w->ip = *vtep_ip;
+	w->client = client;
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
 		if (memcmp(esi, zero_esi, sizeof(esi_t)) != 0)
@@ -3744,7 +3749,7 @@ int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_
 int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
 				       const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
 				       uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,
-				       const struct ipaddr *peer_vtep)
+				       const struct ipaddr *peer_vtep, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 	char buf[ESI_STR_LEN];
@@ -3762,6 +3767,7 @@ int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
 	w->vtep_ip = *vtep_ip;
 	w->esi = *esi;
 	w->peer_vtep = *peer_vtep;
+	w->client = client;
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
 		if (memcmp(esi, zero_esi, sizeof(esi_t)) != 0)
@@ -3777,7 +3783,8 @@ int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
 }
 
 int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
-				       const struct ipaddr *ip, struct ipaddr *vtep_ip)
+				       const struct ipaddr *ip, struct ipaddr *vtep_ip,
+				       const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 
@@ -3789,6 +3796,7 @@ int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
 	w->macaddr = *macaddr;
 	w->ip = *ip;
 	w->vtep_ip = *vtep_ip;
+	w->client = client;
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 		zlog_debug("%s: mac %pEA, vtep %pIA enqueued", __func__, macaddr, vtep_ip);
@@ -3800,7 +3808,7 @@ int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
  * Enqueue remote VTEP address for processing
  */
 int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
-				      int flood_control)
+				      int flood_control, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 
@@ -3812,6 +3820,7 @@ int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 	w->vni = vni;
 	w->vtep_ip = *vtep_ip;
 	w->flags = flood_control;
+	w->client = client;
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 		zlog_debug("%s: vrf %u, vtep %pIA enqueued", __func__, vrf_id, vtep_ip);
@@ -3819,7 +3828,8 @@ int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
-int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip)
+int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
+				      const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 
@@ -3830,11 +3840,34 @@ int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 	w->vrf_id = vrf_id;
 	w->vni = vni;
 	w->vtep_ip = *vtep_ip;
+	w->client = client;
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 		zlog_debug("%s: vrf %u, vtep %pIA enqueued", __func__, vrf_id, vtep_ip);
 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
+}
+
+void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
+{
+	struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EVPN] : NULL;
+	struct listnode *node, *nnode;
+	struct wq_evpn_wrapper *w;
+	unsigned int n = 0;
+
+	if (!l || !client)
+		return;
+	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
+		if (w->client != client)
+			continue;
+		XFREE(MTYPE_WQ_WRAPPER, w);
+		list_delete_node(l, node);
+		zrouter.mq->size--;
+		n++;
+	}
+	if (n && IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%s: %u remote EVPN updates of %s dropped, its session ended", __func__,
+			   n, zebra_route_string(client->proto));
 }
 
 /* Create new meta queue.

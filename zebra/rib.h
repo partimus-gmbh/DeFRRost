@@ -456,21 +456,31 @@ int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
 				   const struct ipaddr *vtep_ip,
 				   const struct prefix *host_prefix);
+/*
+ * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs),
+ * queued for processing. It belongs to that session: its close drops what
+ * is still queued (zebra_rib_queue_evpn_client_gone()).
+ */
 /* Enqueue EVPN remote ES for processing */
 int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_ip, bool esr_rxed,
-				    uint8_t df_alg, uint16_t df_pref);
-int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_ip);
+				    uint8_t df_alg, uint16_t df_pref, const struct zserv *client);
+int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_ip,
+				    const struct zserv *client);
 /* Enqueue EVPN remote macip update for processing */
 int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
-				       const struct ipaddr *ip, struct ipaddr *vtep_ip);
+				       const struct ipaddr *ip, struct ipaddr *vtep_ip,
+				       const struct zserv *client);
 int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
 				       const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
 				       uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,
-				       const struct ipaddr *peer_vtep);
+				       const struct ipaddr *peer_vtep, const struct zserv *client);
 /* Enqueue VXLAN remote vtep update for processing */
 int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
-				      int flood_control);
-int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip);
+				      int flood_control, const struct zserv *client);
+int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
+				      const struct zserv *client);
+/* The session client ended: the remote EVPN state it queued is not applied. */
+extern void zebra_rib_queue_evpn_client_gone(const struct zserv *client);
 
 extern void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf);
 extern int zebra_rib_labeled_unicast(struct route_entry *re);
