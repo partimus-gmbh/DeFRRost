@@ -25,7 +25,7 @@
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_SESSION_PLAN, "BGP session plan");
 
-/* One capability message recorded while held, keyed by its code (and family for MP, ORF). */
+/* One capability message recorded while held, keyed by its code (and family for ORF). */
 struct plan_cap {
 	int code;
 	afi_t afi;
@@ -34,10 +34,6 @@ struct plan_cap {
 	int action;
 	/* an UNSET was recorded */
 	bool unset;
-	/* MP: the family was advertised before the first record */
-	bool adv_before;
-	/* Paths-Limit: the families whose limit changed */
-	bool changed[AFI_MAX][SAFI_MAX];
 };
 
 /*
@@ -269,7 +265,7 @@ bool bgp_session_record_af(struct peer *peer, afi_t afi, safi_t safi, unsigned i
 /* A capability whose message names one family; the others are the peer's. */
 static bool cap_of_family(int code)
 {
-	return code == CAPABILITY_CODE_MP || code == CAPABILITY_CODE_ORF;
+	return code == CAPABILITY_CODE_ORF;
 }
 
 bool bgp_session_record_capability(struct peer *peer, afi_t afi, safi_t safi, int code, int action)
@@ -293,32 +289,12 @@ bool bgp_session_record_capability(struct peer *peer, afi_t afi, safi_t safi, in
 		cap->code = code;
 		cap->afi = afi;
 		cap->safi = safi;
-		/* MP is sent at a change of the advertisement only: before, it was the other */
-		cap->adv_before = action == CAPABILITY_ACTION_UNSET;
 		listnode_add(plan->caps, cap);
 	}
 	cap->action = action;
 	if (action == CAPABILITY_ACTION_UNSET)
 		cap->unset = true;
-	cap->changed[afi][safi] = true;
 	return true;
-}
-
-/*
- * Paths-Limit: the message holds the limits of all families, the receiver
- * takes them for the families it negotiated. It goes where a family whose
- * limit changed is negotiated with the families the release ends with,
- * also one the commit activated after its limit.
- */
-static bool cap_paths_limit_wanted(const struct peer *peer, const struct plan_cap *cap)
-{
-	afi_t afi;
-	safi_t safi;
-
-	FOREACH_AFI_SAFI (afi, safi)
-		if (cap->changed[afi][safi] && peer->afc_nego[afi][safi])
-			return true;
-	return false;
 }
 
 /* The Cease "administrative shutdown" with text, cut as bgp_shutdown_enable() cuts it. */
@@ -439,21 +415,6 @@ static void plan_in_raise(struct peer *peer, struct bgp_session_plan *plan)
 /* One capability message from the values the configuration ends with. */
 static void cap_send(struct peer *peer, const struct plan_cap *cap)
 {
-	bool adv;
-
-	if (cap->code == CAPABILITY_CODE_MP) {
-		adv = peer->afc_adv[cap->afi][cap->safi];
-		if (adv && cap->adv_before && cap->unset)
-			bgp_capability_send(peer->connection, cap->afi, cap->safi, cap->code,
-					    CAPABILITY_ACTION_UNSET);
-		/* added and removed again: the receiver never had it */
-		if (adv != cap->adv_before || (adv && cap->unset))
-			bgp_capability_send(peer->connection, cap->afi, cap->safi, cap->code,
-					    adv ? CAPABILITY_ACTION_SET : CAPABILITY_ACTION_UNSET);
-		return;
-	}
-	if (cap->code == CAPABILITY_CODE_PATHS_LIMIT && !cap_paths_limit_wanted(peer, cap))
-		return;
 	if (cap->unset && cap->action == CAPABILITY_ACTION_SET)
 		bgp_capability_send(peer->connection, cap->afi, cap->safi, cap->code,
 				    CAPABILITY_ACTION_UNSET);
@@ -475,20 +436,15 @@ static void plan_carry(struct peer *peer, struct bgp_session_plan *plan)
 	uint8_t acts;
 
 	/*
-	 * The families first: a tuple of another capability needs its family
-	 * at the receiver. A message whose sending asks for a family act (the
-	 * extended next hop: OUT in every family) adds it to the plan's, so
-	 * that each family still gets its act once, below.
+	 * A message whose sending asks for a family act (the extended next
+	 * hop: OUT in every family) adds it to the plan's, so that each family
+	 * still gets its act once, below.
 	 */
 	if (plan->caps && peer_established(peer->connection)) {
 		carrying = peer;
 		carrying_plan = plan;
 		for (ALL_LIST_ELEMENTS_RO(plan->caps, node, cap))
-			if (cap->code == CAPABILITY_CODE_MP)
-				cap_send(peer, cap);
-		for (ALL_LIST_ELEMENTS_RO(plan->caps, node, cap))
-			if (cap->code != CAPABILITY_CODE_MP)
-				cap_send(peer, cap);
+			cap_send(peer, cap);
 		carrying = NULL;
 		carrying_plan = NULL;
 	}

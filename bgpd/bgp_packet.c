@@ -1372,7 +1372,11 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 	/* Make BGP update packet. */
 	bgp_packet_set_marker(s, BGP_MSG_CAPABILITY);
 
-	/* Encode MP_EXT capability. */
+	/*
+	 * No MP: the families of a session are its OPEN's
+	 * (peer_af_change_resets()). A tuple of a family goes only for one the
+	 * session negotiated.
+	 */
 	switch (capability_code) {
 	case CAPABILITY_CODE_LINK_LOCAL:
 		stream_putc(s, action);
@@ -1422,23 +1426,6 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 
 		COND_FLAG(peer->cap, PEER_CAP_SOFT_VERSION_ADV,
 			  action == CAPABILITY_ACTION_SET);
-		break;
-	case CAPABILITY_CODE_MP:
-		stream_putc(s, action);
-		stream_putc(s, CAPABILITY_CODE_MP);
-		stream_putc(s, CAPABILITY_CODE_MP_LEN);
-		stream_putw(s, pkt_afi);
-		stream_putc(s, 0);
-		stream_putc(s, pkt_safi);
-
-		if (bgp_debug_neighbor_events(peer))
-			zlog_debug("%pBP sending CAPABILITY has %s %s for afi/safi: %s/%s",
-				   peer,
-				   action == CAPABILITY_ACTION_SET
-					   ? "Advertising"
-					   : "Removing",
-				   capability, iana_afi2str(pkt_afi),
-				   iana_safi2str(pkt_safi));
 		break;
 	case CAPABILITY_CODE_RESTART:
 		stream_putc(s, action);
