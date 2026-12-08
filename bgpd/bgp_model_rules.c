@@ -979,6 +979,12 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "upa", BGP_MODEL_PLAIN),                                               \
 		AF_LEAF(f, "import-route-map", BGP_MODEL_PLAIN),                                  \
 		AF_LEAF(f, "export-route-map", BGP_MODEL_PLAIN),                                  \
+		AF_LEAF(f, "import-prefix-list", BGP_MODEL_PLAIN),                                \
+		AF_LEAF(f, "export-prefix-list", BGP_MODEL_PLAIN),                                \
+		AF_LEAF(f, "import-access-list", BGP_MODEL_PLAIN),                                \
+		AF_LEAF(f, "export-access-list", BGP_MODEL_PLAIN),                                \
+		AF_LEAF(f, "import-as-path-list", BGP_MODEL_PLAIN),                               \
+		AF_LEAF(f, "export-as-path-list", BGP_MODEL_PLAIN),                               \
 		AF_LEAF(f, "dampening/enabled", BGP_MODEL_DAMPENING),                             \
 		AF_UNIT(f, "dampening/half-life", BGP_MODEL_UNIT_DAMPENING, BGP_MODEL_DAMPENING), \
 		AF_UNIT(f, "dampening/reuse-threshold", BGP_MODEL_UNIT_DAMPENING,                 \
@@ -2129,12 +2135,33 @@ static uint32_t family_leaf_number(const struct bgp_model_layers *layers, const 
 }
 
 /*
+ * A prefix-list and an access-list of one direction (import or export)
+ * resolve both, from the neighbor or its group: bgpd refuses the second
+ * (peer_prefix_list_set(), peer_distribute_set()).
+ */
+static bool filter_conflict_refused(const struct bgp_model_layers *layers, const char *family,
+				    const char *direction, char *text, size_t size)
+{
+	char plist[32], alist[32];
+
+	snprintfrr(plist, sizeof(plist), "%s-prefix-list", direction);
+	snprintfrr(alist, sizeof(alist), "%s-access-list", direction);
+	if (!family_leaf_written(layers, family, plist) ||
+	    !family_leaf_written(layers, family, alist))
+		return false;
+	snprintfrr(text, size, AF_PREFIX "%s/%s: %s and %s exclude each other", family, plist,
+		   plist, alist);
+	return true;
+}
+
+/*
  * The rules on the resolved values of a neighbor, family by family, on
  * the final tree, with the session type of the neighbor: the
  * flags bgpd refuses by the sort, set and removal alike
  * (route-reflector-client internal only; as-override and
  * remove-private-as, which bgpd applies toward an external session only,
- * external only), next-hop-unchanged against next-hop-self, and
+ * external only), next-hop-unchanged against next-hop-self, a
+ * prefix-list against an access-list of the same direction, and
  * dampening's suppress-threshold not below its reuse-threshold. A family
  * that is disabled counts: bgpd holds its settings all the same.
  */
@@ -2183,6 +2210,9 @@ static bool family_rules_refused(const struct lyd_node *neighbor,
 					       family_leaf_true(layers, family,
 								"next-hop-self/force"),
 					       text, size))
+			return true;
+		if (filter_conflict_refused(layers, family, "import", text, size) ||
+		    filter_conflict_refused(layers, family, "export", text, size))
 			return true;
 		/* the parameters count whether dampening is enabled or not: bgpd's rule */
 		reuse = family_leaf_number(layers, family, "dampening/reuse-threshold",

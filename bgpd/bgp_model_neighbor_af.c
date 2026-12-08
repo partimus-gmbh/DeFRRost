@@ -193,6 +193,12 @@ static const struct af_leaf {
 	{ ORIGINATE, FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ "import-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ "export-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ "import-prefix-list", FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ "export-prefix-list", FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ "import-access-list", FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ "export-access-list", FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ "import-as-path-list", FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ "export-as-path-list", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ DAMP_ON, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_HALF, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_REUSE, FAM_UNICAST, BGP_MODEL_DAMPENING },
@@ -212,6 +218,11 @@ static const struct af_leaf {
 /* What bgpd stores the name of a row of name_rows[] in. */
 enum name_kind {
 	NAME_ROUTE_MAP,
+	NAME_PREFIX_LIST,
+	/* the distribute-list of the classic CLI */
+	NAME_ACCESS_LIST,
+	/* the filter-list of the classic CLI */
+	NAME_AS_PATH_LIST,
 };
 
 /*
@@ -231,6 +242,12 @@ static const struct name_row {
 } name_rows[] = {
 	{ "import-route-map", NAME_ROUTE_MAP, FILTER_IN },
 	{ "export-route-map", NAME_ROUTE_MAP, FILTER_OUT },
+	{ "import-prefix-list", NAME_PREFIX_LIST, FILTER_IN },
+	{ "export-prefix-list", NAME_PREFIX_LIST, FILTER_OUT },
+	{ "import-access-list", NAME_ACCESS_LIST, FILTER_IN },
+	{ "export-access-list", NAME_ACCESS_LIST, FILTER_OUT },
+	{ "import-as-path-list", NAME_AS_PATH_LIST, FILTER_IN },
+	{ "export-as-path-list", NAME_AS_PATH_LIST, FILTER_OUT },
 };
 
 #define NAME_COUNT array_size(name_rows)
@@ -695,6 +712,12 @@ static const char *name_held(const struct peer *peer, size_t fam, size_t i)
 	switch (name_rows[i].kind) {
 	case NAME_ROUTE_MAP:
 		return filter->map[name_rows[i].direct].name;
+	case NAME_PREFIX_LIST:
+		return filter->plist[name_rows[i].direct].name;
+	case NAME_ACCESS_LIST:
+		return filter->dlist[name_rows[i].direct].name;
+	case NAME_AS_PATH_LIST:
+		return filter->aslist[name_rows[i].direct].name;
 	}
 	return NULL;
 }
@@ -733,6 +756,15 @@ static enum bgp_cfg_result name_set(struct peer *peer, size_t fam, const struct 
 		/* the library holds the map */
 		return bgp_neighbor_af_route_map_set(peer, afi, safi, name_rows[i].direct, name,
 						     route_map_lookup_by_name(name), out);
+	case NAME_PREFIX_LIST:
+		return bgp_neighbor_af_prefix_list_set(peer, afi, safi, name_rows[i].direct, name,
+						       out);
+	case NAME_ACCESS_LIST:
+		return bgp_neighbor_af_distribute_list_set(peer, afi, safi, name_rows[i].direct,
+							   name, out);
+	case NAME_AS_PATH_LIST:
+		return bgp_neighbor_af_filter_list_set(peer, afi, safi, name_rows[i].direct, name,
+						       out);
 	}
 	return BGP_CFG_OK;
 }
@@ -747,6 +779,13 @@ static enum bgp_cfg_result name_unset(struct peer *peer, size_t fam, size_t i,
 	switch (name_rows[i].kind) {
 	case NAME_ROUTE_MAP:
 		return bgp_neighbor_af_route_map_unset(peer, afi, safi, name_rows[i].direct, out);
+	case NAME_PREFIX_LIST:
+		return bgp_neighbor_af_prefix_list_unset(peer, afi, safi, name_rows[i].direct, out);
+	case NAME_ACCESS_LIST:
+		return bgp_neighbor_af_distribute_list_unset(peer, afi, safi, name_rows[i].direct,
+							     out);
+	case NAME_AS_PATH_LIST:
+		return bgp_neighbor_af_filter_list_unset(peer, afi, safi, name_rows[i].direct, out);
 	}
 	return BGP_CFG_OK;
 }
@@ -1183,6 +1222,7 @@ static void family_release(struct peer *peer, const char *address, size_t fam,
 		if (!want->damp && peer->damp[afi][safi])
 			value_call(address, fam, DAMP_ON,
 				   bgp_neighbor_af_damp_unset(peer, afi, safi));
+		/* in pass R: bgpd refuses a prefix-list beside an access-list */
 		for (i = 0; i < NAME_COUNT; i++)
 			if (!want->names[i] && name_differs(peer, fam, want, i))
 				applied(address, fam, name_rows[i].path,
