@@ -77,12 +77,8 @@ def test_bgp_attr_flag_validation():
 
     # Wait for BGP session to establish
     def _bgp_converge():
-        output = json.loads(
-            r1.vtysh_cmd("show bgp neighbors 10.0.0.2 json")
-        )
-        expected = {
-            "10.0.0.2": {"bgpState": "Established"}
-        }
+        output = json.loads(r1.vtysh_cmd("show bgp neighbors 10.0.0.2 json"))
+        expected = {"10.0.0.2": {"bgpState": "Established"}}
         return topotest.json_cmp(output, expected)
 
     test_func = functools.partial(_bgp_converge)
@@ -103,8 +99,8 @@ def test_bgp_attr_flag_validation():
 
     test_func = functools.partial(_bgp_routes_accepted)
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=0.5)
-    assert result is None, (
-        "Routes with correct flags not accepted. Detail: {}".format(result)
+    assert result is None, "Routes with correct flags not accepted. Detail: {}".format(
+        result
     )
 
     # Phase 2: After exa-send.py withdraws correct routes and announces wrong flags,
@@ -127,9 +123,9 @@ def test_bgp_attr_flag_validation():
     # Final check: BGP session still up
     output = json.loads(r1.vtysh_cmd("show bgp neighbors 10.0.0.2 json"))
     state = output.get("10.0.0.2", {}).get("bgpState")
-    assert state == "Established", (
-        "BGP session torn down (state={}), expected treat-as-withdraw".format(state)
-    )
+    assert (
+        state == "Established"
+    ), "BGP session torn down (state={}), expected treat-as-withdraw".format(state)
 
 
 if __name__ == "__main__":

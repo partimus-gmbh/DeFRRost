@@ -74,15 +74,11 @@ def test_bgp_confed2():
 
         return topotest.json_cmp(output, expected)
 
-    test_func = functools.partial(
-        _bgp_path_check_confederation, r1
-    )
+    test_func = functools.partial(_bgp_path_check_confederation, r1)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "10.0.8.0/24 MUST have as-set and as-confed-set on r1"
 
-    test_func = functools.partial(
-        _bgp_path_check_confederation, r3
-    )
+    test_func = functools.partial(_bgp_path_check_confederation, r3)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "10.0.8.0/24 MUST have as-set and as-confed-set on r3"
 

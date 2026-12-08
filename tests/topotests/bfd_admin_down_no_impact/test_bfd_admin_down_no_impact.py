@@ -103,15 +103,7 @@ def test_wait_protocols_convergence():
     # Wait for BGP to converge
     def _bgp_converge():
         output = r1.vtysh_cmd("show ip bgp summary json", isjson=True)
-        expected = {
-            "ipv4Unicast": {
-                "peers": {
-                    "10.0.1.2": {
-                        "state": "Established"
-                    }
-                }
-            }
-        }
+        expected = {"ipv4Unicast": {"peers": {"10.0.1.2": {"state": "Established"}}}}
         return topotest.json_cmp(output, expected)
 
     test_func = partial(_bgp_converge)
@@ -125,7 +117,10 @@ def test_wait_protocols_convergence():
             return "OSPF neighbor not found"
 
         for neighbor_id, neighbor_list in output["neighbors"].items():
-            if neighbor_list and neighbor_list[0].get("nbrState", "").split("/")[0] == "Full":
+            if (
+                neighbor_list
+                and neighbor_list[0].get("nbrState", "").split("/")[0] == "Full"
+            ):
                 return None
         return "OSPF neighbor not Full"
 
@@ -200,14 +195,16 @@ def test_bfd_admin_down_no_protocol_impact():
     r2 = tgen.gears["r2"]
 
     # Shutdown BFD peer on r1
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
 configure terminal
 bfd
  peer 10.0.1.2 interface r1-eth0
   shutdown
  exit
 exit
-""")
+"""
+    )
 
     step("Verify r1 BFD session is in admin down state")
 
@@ -240,22 +237,16 @@ exit
 
     test_func = partial(_check_bfd_down_r2)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "BFD did not go down on r2 after receiving admin down from r1"
+    assert (
+        result is None
+    ), "BFD did not go down on r2 after receiving admin down from r1"
 
     step("Verify BGP session remains UP on r2")
 
     # Verify BGP is still established
     def _check_bgp_up_r2():
         output = r2.vtysh_cmd("show ip bgp summary json", isjson=True)
-        expected = {
-            "ipv4Unicast": {
-                "peers": {
-                    "10.0.1.1": {
-                        "state": "Established"
-                    }
-                }
-            }
-        }
+        expected = {"ipv4Unicast": {"peers": {"10.0.1.1": {"state": "Established"}}}}
         return topotest.json_cmp(output, expected)
 
     test_func = partial(_check_bgp_up_r2)
@@ -271,13 +262,18 @@ exit
             return "OSPF neighbor disappeared"
 
         for neighbor_id, neighbor_list in output["neighbors"].items():
-            if neighbor_list and neighbor_list[0].get("nbrState", "").split("/")[0] == "Full":
+            if (
+                neighbor_list
+                and neighbor_list[0].get("nbrState", "").split("/")[0] == "Full"
+            ):
                 return None
         return "OSPF neighbor not Full"
 
     test_func = partial(_check_ospf_up_r2)
     _, result = topotest.run_and_expect(test_func, None, count=10, wait=1)
-    assert result is None, "OSPF went down on r2 after BFD admin down (should remain UP)"
+    assert (
+        result is None
+    ), "OSPF went down on r2 after BFD admin down (should remain UP)"
 
     step("Verify PIM neighbor remains UP on r2")
 
@@ -309,14 +305,16 @@ def test_bfd_reenable():
     r2 = tgen.gears["r2"]
 
     # Re-enable BFD peer on r1
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
 configure terminal
 bfd
  peer 10.0.1.2 interface r1-eth0
   no shutdown
  exit
 exit
-""")
+"""
+    )
 
     step("Verify BFD comes back up")
 
@@ -356,7 +354,8 @@ def test_bfd_profile_shutdown_no_protocol_impact():
     r2 = tgen.gears["r2"]
 
     # Configure BFD profile on r1
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
 configure terminal
 bfd
  profile test-profile
@@ -368,10 +367,12 @@ bfd
   profile test-profile
  exit
 exit
-""")
+"""
+    )
 
     # Configure BFD profile on r2
-    r2.vtysh_cmd("""
+    r2.vtysh_cmd(
+        """
 configure terminal
 bfd
  profile test-profile
@@ -383,7 +384,8 @@ bfd
   profile test-profile
  exit
 exit
-""")
+"""
+    )
 
     step("Wait for BFD sessions to stabilize with profiles")
 
@@ -402,14 +404,16 @@ exit
     step("Shutdown BFD profile on r1 to trigger Admin Down")
 
     # Shutdown the profile
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
 configure terminal
 bfd
  profile test-profile
   shutdown
  exit
 exit
-""")
+"""
+    )
 
     step("Verify r1 BFD session shows admin down state (profile shutdown)")
 
@@ -425,7 +429,9 @@ exit
 
     test_func = partial(_check_bfd_profile_admin_down_r1)
     _, result = topotest.run_and_expect(test_func, None, count=10, wait=1)
-    assert result is None, "BFD did not enter admin down state on r1 after profile shutdown"
+    assert (
+        result is None
+    ), "BFD did not enter admin down state on r1 after profile shutdown"
 
     step("Verify r2 receives BFD admin down (from profile shutdown)")
 
@@ -447,20 +453,14 @@ exit
     # Verify BGP is still established
     def _check_bgp_profile_up_r2():
         output = r2.vtysh_cmd("show ip bgp summary json", isjson=True)
-        expected = {
-            "ipv4Unicast": {
-                "peers": {
-                    "10.0.1.1": {
-                        "state": "Established"
-                    }
-                }
-            }
-        }
+        expected = {"ipv4Unicast": {"peers": {"10.0.1.1": {"state": "Established"}}}}
         return topotest.json_cmp(output, expected)
 
     test_func = partial(_check_bgp_profile_up_r2)
     _, result = topotest.run_and_expect(test_func, None, count=10, wait=1)
-    assert result is None, "BGP went down on r2 after BFD profile shutdown (should remain UP)"
+    assert (
+        result is None
+    ), "BGP went down on r2 after BFD profile shutdown (should remain UP)"
 
     step("Verify OSPF neighbor remains Full on r2 (profile shutdown)")
 
@@ -471,13 +471,18 @@ exit
             return "OSPF neighbor disappeared"
 
         for neighbor_id, neighbor_list in output["neighbors"].items():
-            if neighbor_list and neighbor_list[0].get("nbrState", "").split("/")[0] == "Full":
+            if (
+                neighbor_list
+                and neighbor_list[0].get("nbrState", "").split("/")[0] == "Full"
+            ):
                 return None
         return "OSPF neighbor not Full"
 
     test_func = partial(_check_ospf_profile_up_r2)
     _, result = topotest.run_and_expect(test_func, None, count=10, wait=1)
-    assert result is None, "OSPF went down on r2 after BFD profile shutdown (should remain UP)"
+    assert (
+        result is None
+    ), "OSPF went down on r2 after BFD profile shutdown (should remain UP)"
 
     step("Verify PIM neighbor remains UP on r2 (profile shutdown)")
 
@@ -490,21 +495,25 @@ exit
 
     test_func = partial(_check_pim_profile_up_r2)
     _, result = topotest.run_and_expect(test_func, None, count=10, wait=1)
-    assert result is None, "PIM went down on r2 after BFD profile shutdown (should remain UP)"
+    assert (
+        result is None
+    ), "PIM went down on r2 after BFD profile shutdown (should remain UP)"
 
     logger.info("SUCCESS: All protocol sessions remained UP after BFD profile shutdown")
 
     step("Re-enable BFD profile on r1")
 
     # Re-enable the profile
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
 configure terminal
 bfd
  profile test-profile
   no shutdown
  exit
 exit
-""")
+"""
+    )
 
     step("Verify BFD comes back up after profile re-enable")
 
