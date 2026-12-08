@@ -109,16 +109,6 @@ bool mgmt_be_client_config_awaited(bool *connected)
 	return __be_client && __be_client->cbs.config_first && !__be_client->config_arrived;
 }
 
-bool mgmt_be_client_subtree_awaited(const char *xpath)
-{
-	if (!mgmt_be_client_config_awaited(NULL))
-		return false;
-	for (uint i = 0; i < __be_client->cbs.nconfig_xpaths; i++)
-		if (!strcmp(__be_client->cbs.config_xpaths[i], xpath))
-			return true;
-	return false;
-}
-
 static int be_client_send_native_msg(struct mgmt_be_client *client_ctx,
 				     void *msg, size_t len,
 				     bool short_circuit_ok)
