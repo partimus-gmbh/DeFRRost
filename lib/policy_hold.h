@@ -10,7 +10,8 @@
  * library records instead what changed, by object kind, type and name,
  * from the hooks it holds back and from the transaction's changes (an edit
  * of a goto value calls no hook). When the transaction is applied, after
- * the hook nb_transaction_applied, every hook runs once per changed name,
+ * the hook nb_transaction_applied (or inside it: policy_hold_dispatch()),
+ * every hook runs once per changed name,
  * lists before maps: a map is changed when a list it names changed, or a
  * map it calls.
  *
@@ -55,6 +56,16 @@ extern void policy_hold_begin(void);
  * one that is in neither tree the event hook.
  */
 extern void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node *old_tree);
+
+/*
+ * Release the hold inside the transaction, from the daemon's own point
+ * where the transaction is applied (the hook nb_transaction_applied): the
+ * hooks run there, as the last end would run them, so that what they do
+ * is part of the daemon's own commit. The last end then calls only what
+ * was recorded after the dispatch. Once per transaction, under the hold.
+ */
+extern void policy_hold_dispatch(const struct nb_config_cbs *changes,
+				 const struct lyd_node *old_tree);
 
 /* The hooks of policy objects are held back now. */
 extern bool policy_hold_active(void);
