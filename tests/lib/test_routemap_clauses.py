@@ -29,6 +29,10 @@ class TestRoutemapClauses(frrtest.TestMultiOut):
 
 CASES = [
     "augments: a process that loads frr-route-map has every module of its clauses",
+    "mgmtd: a route-map clause without its operand is refused, with it taken",
+    "mgmtd: taking away the operand of a clause, a node of an augment, is refused",
+    "mgmtd: a prefix-list entry whose ge is below its prefix length is refused, "
+    "a good one taken",
     "identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by "
     "its identity",
     "identity keys: the same backend takes an entry keyed by an identity of frr-route-map",
