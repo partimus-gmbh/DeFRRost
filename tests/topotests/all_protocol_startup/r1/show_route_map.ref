@@ -70,3 +70,12 @@ route-map: bgp-map Invoked: 0 (X milliseconds total) Optimization: enabled Proce
   Action:
     Exit routemap
 ISIS:
+route-map: LIES Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
+ deny, sequence 10 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-route-map:interface: not applied by this daemon
+  Match clauses:
+  Set clauses:
+  Call clause:
+  Action:
+    Exit routemap

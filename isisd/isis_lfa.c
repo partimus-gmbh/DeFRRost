@@ -1222,8 +1222,13 @@ static const struct in_addr *rlfa_find_pq_node(struct isis_spftree *spftree_pc,
 			goto parents;
 		}
 
+		/*
+		 * A prefix-list named that is absent denies every PQ node
+		 * (prefix_list_apply() of NULL): isis_prefix_list_update()
+		 * applies it when it arrives.
+		 */
 		plist = area->rlfa_plist[level - 1];
-		if (plist) {
+		if (area->rlfa_plist_name[level - 1]) {
 			struct prefix p;
 
 			p.family = AF_INET;
