@@ -34,9 +34,11 @@ from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
 SERVICES = "/frr-services:services"
 L3VPN = SERVICES + "/l3vpn[name='%s']"
+# the object of the base instance: the l3vpn default, its BGP below it
+DEFAULT = L3VPN % "default"
+BGP = DEFAULT + "/frr-bgp:bgp"
 
 ONCE = re.compile(
     r"BGP model: transaction (\d+) is applied once, by the finish of (\S+)"
@@ -207,7 +209,7 @@ def test_one_apply_for_the_base_and_a_tenant(tgen):
             ("merge", SERVICES, l3vpn("BLUE", "blue")),
         ],
     )
-    one_apply(got, [BGP, L3VPN % "BLUE"])
+    one_apply(got, [DEFAULT, L3VPN % "BLUE"])
     assert "router bgp 65001" in state(r1)
 
 
@@ -242,7 +244,10 @@ def test_bgpd_takes_the_l3vpn_entries_at_its_start(tgen):
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd did not come back")
     # RED has no vrf leaf any more: the entry alone is sent, and is an object
-    one_apply(until_sync(r1, at), [BGP, L3VPN % "GREEN", L3VPN % "RED", L3VPN % "SYNC"])
+    one_apply(
+        until_sync(r1, at),
+        [DEFAULT, L3VPN % "GREEN", L3VPN % "RED", L3VPN % "SYNC"],
+    )
     assert state(r1) == before
 
 
@@ -252,7 +257,7 @@ def test_the_base_and_a_tenant_removed_in_one_commit(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     got = applied(r1, [("remove", BGP, None), ("remove", L3VPN % "GREEN", None)])
-    one_apply(got, [BGP, L3VPN % "GREEN"])
+    one_apply(got, [DEFAULT, L3VPN % "GREEN"])
     assert "router bgp" not in state(r1)
 
 

@@ -26,9 +26,12 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
-VIEW = BGP + "/view[name='%s']"
+VIEW = TOP + "/view[name='%s']"
 # the key of the base instance
 BASE = ""
 ZEBRA_ID = "192.0.2.1"
@@ -123,7 +126,7 @@ def test_a_view_without_the_base_instance_has_zebras_router_id(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", BGP, view_as("v1", 65010))
+    edit_ok(r1, "merge", TOP, view_as("v1", 65010))
     assert wait_router_ids(r1, ["v1"], ZEBRA_ID) is None
 
 
@@ -133,10 +136,10 @@ def test_a_recreated_view_has_zebras_router_id(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", BGP, {MODULE: {"autonomous-system": 65001}})
-    edit_ok(r1, "merge", BGP, view_as("v2", 65020))
+    edit_ok(r1, "merge", TOP, view_as("v2", 65020))
     assert wait_router_ids(r1, [BASE, "v1", "v2"], ZEBRA_ID) is None
     edit_ok(r1, "delete", VIEW % "v1")
-    edit_ok(r1, "merge", BGP, view_as("v1", 65010))
+    edit_ok(r1, "merge", TOP, view_as("v1", 65010))
     assert wait_router_ids(r1, [BASE, "v1", "v2"], ZEBRA_ID) is None
 
 
@@ -158,7 +161,7 @@ def test_a_change_reaches_the_views_after_the_base_instance_ended(tgen):
     edit_ok(r1, "delete", BGP + "/autonomous-system")
     r1.cmd_raises("ip address add %s/32 dev lo" % LOOPBACK_ID)
     assert wait_router_ids(r1, ["v1", "v2"], LOOPBACK_ID) is None
-    edit_ok(r1, "merge", BGP, view_as("v3", 65030))
+    edit_ok(r1, "merge", TOP, view_as("v3", 65030))
     assert wait_router_ids(r1, ["v1", "v2", "v3"], LOOPBACK_ID) is None
     r1.cmd_raises("ip address del %s/32 dev lo" % LOOPBACK_ID)
     assert wait_router_ids(r1, ["v1", "v2", "v3"], ZEBRA_ID) is None
@@ -186,13 +189,13 @@ def test_the_rib_stale_time_of_all_instances_does_not_reach_a_view(tgen):
     edit_ok(
         r1,
         "merge",
-        BGP,
+        TOP,
         {MODULE: {"all-instances": {"graceful-restart": {"rib-stale-time": 17}}}},
     )
     assert rib_stale_lines(r1, BASE) == [RIB_STALE + " 17"], block(r1, BASE)
     for name in ("v1", "v2"):
         assert rib_stale_lines(r1, name) == [], block(r1, name)
-    edit_ok(r1, "delete", BGP + "/all-instances/graceful-restart/rib-stale-time")
+    edit_ok(r1, "delete", TOP + "/all-instances/graceful-restart/rib-stale-time")
     for name in (BASE, "v1", "v2"):
         assert rib_stale_lines(r1, name) == [], block(r1, name)
 
@@ -215,14 +218,14 @@ def test_the_rib_stale_time_of_a_running_view_is_refused(tgen):
     edit_refused(
         r1,
         "merge",
-        BGP,
+        TOP,
         {
             MODULE: {
                 "view": [{"name": "v1", "graceful-restart": {"rib-stale-time": 17}}]
             }
         },
         NO_RIB_STALE,
-        BGP,
+        TOP,
         unchanged=no_rib_stale_time(r1),
     )
 
@@ -234,9 +237,9 @@ def test_the_rib_stale_time_of_a_view_is_refused_in_the_commit_that_makes_it(tge
     edit_refused(
         r1,
         "merge",
-        BGP,
+        TOP,
         view_as("v3", 65030, **{"graceful-restart": {"rib-stale-time": 17}}),
         NO_RIB_STALE,
-        BGP,
+        TOP,
         unchanged=no_rib_stale_time(r1),
     )

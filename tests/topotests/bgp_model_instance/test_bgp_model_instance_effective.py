@@ -10,8 +10,8 @@ The validation of bgpd --model reads what a commit makes effective.
   all instances, 0 included, bounds the establish-wait, wherever each is
   written. A wait is refused, not dropped, when a change for all
   instances makes the maximum 0.
-- The settings of the base instance are checked also while it has no AS:
-  the commit that gives it one is not the place to refuse them.
+- The base instance (the BGP of l3vpn default) that writes a setting
+  without an AS is refused for the AS, whatever the setting.
 
 r1 runs bgpd --model. bgpd's state is read from `show bgp state-text`.
 """
@@ -19,18 +19,27 @@ r1 runs bgpd --model. bgpd's state is read from `show bgp state-text`.
 import json
 
 import pytest
-from lib.mgmt_edit import edit_ok, edit_refused
+from lib.mgmt_edit import edit_ok, edit_refused, edits_ok, edits_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
+SERVICES = "/frr-services:services"
 MODULE = "frr-bgp:bgp"
-VIEW = BGP + "/view[name='%s']"
+VIEW = TOP + "/view[name='%s']"
 # the key of the base instance
 BASE = ""
 WAIT_REFUSED = "update-delay less than the establish-wait"
+# the text of bgpd/bgp_model.h, behind the l3vpn
+NO_AS = (
+    "l3vpn default: the BGP of l3vpn default needs an AS: "
+    "write autonomous-system in it"
+)
 
 
 @pytest.fixture(scope="module")
@@ -104,24 +113,36 @@ def test_a_maximum_of_0_for_all_instances_refuses_a_written_wait(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        BGP,
-        {
-            MODULE: {
-                "autonomous-system": 65001,
-                "update-delay": {"establish-wait": 20},
-                "view": [
-                    {
-                        "name": "v1",
-                        "autonomous-system": 65010,
+        [
+            (
+                "merge",
+                BGP,
+                {
+                    MODULE: {
+                        "autonomous-system": 65001,
                         "update-delay": {"establish-wait": 20},
                     }
-                ],
-                "all-instances": {"update-delay": {"maximum-delay": 90}},
-            }
-        },
+                },
+            ),
+            (
+                "merge",
+                TOP,
+                {
+                    MODULE: {
+                        "view": [
+                            {
+                                "name": "v1",
+                                "autonomous-system": 65010,
+                                "update-delay": {"establish-wait": 20},
+                            }
+                        ],
+                        "all-instances": {"update-delay": {"maximum-delay": 90}},
+                    }
+                },
+            ),
+        ],
     )
     for name in (BASE, "v1"):
         assert delay_lines(r1, name) == ["update-delay 90 20"], blocks(r1)
@@ -130,7 +151,7 @@ def test_a_maximum_of_0_for_all_instances_refuses_a_written_wait(tgen):
         for name in (BASE, "v1"):
             assert delay_lines(r1, name) == ["update-delay 90 20"], blocks(r1)
 
-    edit_refused(r1, "merge", BGP, all_maximum(0), WAIT_REFUSED, BGP, unchanged=kept)
+    edit_refused(r1, "merge", TOP, all_maximum(0), WAIT_REFUSED, TOP, unchanged=kept)
     # without the wait of the base instance, the one of the view is refused
     edit_ok(r1, "delete", BGP + "/update-delay")
     assert delay_lines(r1, BASE) == ["update-delay 90"], blocks(r1)
@@ -140,14 +161,14 @@ def test_a_maximum_of_0_for_all_instances_refuses_a_written_wait(tgen):
         assert delay_lines(r1, "v1") == ["update-delay 90 20"], blocks(r1)
 
     edit_refused(
-        r1, "merge", BGP, all_maximum(0), WAIT_REFUSED, BGP, unchanged=view_kept
+        r1, "merge", TOP, all_maximum(0), WAIT_REFUSED, TOP, unchanged=view_kept
     )
     # without a written wait a maximum of 0 is no delay
     edit_ok(r1, "delete", VIEW % "v1" + "/update-delay")
-    edit_ok(r1, "merge", BGP, all_maximum(0))
+    edit_ok(r1, "merge", TOP, all_maximum(0))
     for name in (BASE, "v1"):
         assert delay_lines(r1, name) == [], blocks(r1)
-    edit_ok(r1, "delete", BGP + "/all-instances/update-delay")
+    edit_ok(r1, "delete", TOP + "/all-instances/update-delay")
     edit_ok(r1, "delete", VIEW % "v1")
 
 
@@ -158,10 +179,10 @@ def test_a_wait_without_a_maximum_anywhere_is_no_delay(tgen):
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", BGP, {MODULE: {"update-delay": {"establish-wait": 20}}})
     assert delay_lines(r1, BASE) == [], blocks(r1)
-    edit_ok(r1, "merge", BGP, all_maximum(90))
+    edit_ok(r1, "merge", TOP, all_maximum(90))
     assert delay_lines(r1, BASE) == ["update-delay 90 20"], blocks(r1)
     edit_ok(r1, "delete", BGP + "/update-delay")
-    edit_ok(r1, "delete", BGP + "/all-instances/update-delay")
+    edit_ok(r1, "delete", TOP + "/all-instances/update-delay")
     assert delay_lines(r1, BASE) == [], blocks(r1)
     edit_ok(r1, "delete", BGP + "/autonomous-system")
 
@@ -175,35 +196,32 @@ def no_base_instance(router):
     return check
 
 
-# What the base instance is refused while it has no AS: the leaves of the
-# merge and the text of the refusal.
+# What the base instance writes while it has no AS, the merges of one
+# commit each: a setting that is valid, one that its own rule refuses, and
+# one that the delay of all instances refuses. The AS is refused first.
 TOO_LONG = "é" * 128
 WITHOUT_AS = [
-    ({"router-id": "0.0.0.0"}, "remove router-id to let zebra choose one"),
-    ({"shutdown-message": TOO_LONG}, "Shutdown message size exceeded 255"),
-    (
-        {
-            "update-delay": {"establish-wait": 20},
-            "all-instances": {"update-delay": {"maximum-delay": 10}},
-        },
-        WAIT_REFUSED,
-    ),
+    [("merge", BGP, {MODULE: {"router-id": "10.9.9.9"}})],
+    [("merge", BGP, {MODULE: {"router-id": "0.0.0.0"}})],
+    [("merge", BGP, {MODULE: {"shutdown-message": TOO_LONG}})],
+    [
+        ("merge", BGP, {MODULE: {"update-delay": {"establish-wait": 20}}}),
+        ("merge", TOP, all_maximum(10)),
+    ],
 ]
 
 
 @pytest.mark.parametrize(
-    "leaves,message",
+    "edits",
     WITHOUT_AS,
-    ids=["router-id", "shutdown-message", "update-delay"],
+    ids=["router-id", "router-id-zero", "shutdown-message", "update-delay"],
 )
-def test_the_base_instance_without_an_as_is_refused(tgen, leaves, message):
+def test_the_base_instance_without_an_as_is_refused(tgen, edits):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert local_as(r1) is None
-    edit_refused(
-        r1, "merge", BGP, {MODULE: leaves}, message, BGP, unchanged=no_base_instance(r1)
-    )
+    edits_refused(r1, edits, NO_AS, [SERVICES, TOP], unchanged=no_base_instance(r1))
 
 
 def test_the_as_is_given_after_the_refusals(tgen):
