@@ -129,9 +129,6 @@ struct zebra_vrf {
 	 */
 	int advertise_all_vni;
 
-	/* whether BGP waits for the echo of its replay (EVPN_REPLAY_SYNC) */
-	bool evpn_replay_sync;
-
 	/* l3-vni info */
 	vni_t l3vni;
 

@@ -158,8 +158,11 @@ extern int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable);
 extern int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 			    enum zserv_client_capabilities type);
 extern int bgp_zebra_stale_timer_update(struct bgp *bgp);
-/* Ask zebra to echo everything sent so far, see bgp_evpn_zebra_replay_done() */
-extern void bgp_zebra_evpn_replay_sync(struct bgp *bgp);
+/*
+ * Ask zebra to echo everything sent so far, see bgp_evpn_zebra_replay_done():
+ * the echo carries id.
+ */
+extern void bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id);
 /*
  * Ask zebra to replay its EVPN state of scope (enum zapi_evpn_replay_scope):
  * all, the L2VNI vni, or the IP-VRF of the VRF vrf_name (vni 0: its L3VNI,

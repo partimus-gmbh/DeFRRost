@@ -3801,29 +3801,36 @@ static int bgp_zebra_process_evpn_irb_hold(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
-/* zebra's echo of bgpd's EVPN_REPLAY_SYNC, see bgp_evpn_zebra_replay_synced() */
+/*
+ * zebra's echo of bgpd's EVPN_REPLAY_SYNC, body uint32 its id, see
+ * bgp_evpn_zebra_replay_synced()
+ */
 static int bgp_zebra_process_evpn_replay_sync(ZAPI_CALLBACK_ARGS)
 {
 	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
+	uint32_t id = 0;
 
+	if (STREAM_READABLE(zclient->ibuf) >= sizeof(uint32_t) && !stream_getl2(zclient->ibuf, &id))
+		return -1;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx EVPN_REPLAY_SYNC vrf %u", vrf_id);
+		zlog_debug("Rx EVPN_REPLAY_SYNC vrf %u id %u", vrf_id, id);
 	if (bgp && bgp == bgp_get_evpn())
-		bgp_evpn_zebra_replay_synced(bgp);
+		bgp_evpn_zebra_replay_synced(bgp, id);
 	return 0;
 }
 
-void bgp_zebra_evpn_replay_sync(struct bgp *bgp)
+void bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id)
 {
 	struct stream *s;
 
 	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Tx EVPN_REPLAY_SYNC vrf %u", bgp->vrf_id);
+		zlog_debug("Tx EVPN_REPLAY_SYNC vrf %u id %u", bgp->vrf_id, id);
 	s = bgp_zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_EVPN_REPLAY_SYNC, bgp->vrf_id);
+	stream_putl(s, id);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zclient_send_message(bgp_zclient);
 }

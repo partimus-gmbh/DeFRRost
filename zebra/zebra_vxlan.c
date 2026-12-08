@@ -6384,42 +6384,55 @@ void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
  * answers its messages in order, so the echo follows the replies to the
  * policies BGP sent before it (advertise-subnet), and the IRB routes go
  * out from the advertisement pass, which must have run on the initial
- * configuration from mgmtd (an empty pass before it proves nothing).
+ * configuration from mgmtd (an empty pass before it proves nothing). The
+ * echo, body uint32 the SYNC's id, goes only to the session that asked
+ * (zevpn_book_take_sync()): it lets that session sweep.
  */
 void zebra_vxlan_evpn_replay_sync_flush(void)
 {
 	struct zebra_vrf *zvrf;
 	struct zserv *client;
 	struct stream *s;
+	uint32_t id;
 
 	/* the replays asked before the configuration was read */
 	zevpn_replays_flush();
 	/* the DONEs that waited for the IRB work */
 	zevpn_dones_flush();
 	zvrf = zebra_vrf_get_evpn();
-	if (!zvrf || !zvrf->evpn_replay_sync || !zrouter.mgmt_config_ready ||
+	if (!zvrf || !darr_len(zevpn_full.syncs) || !zrouter.mgmt_config_ready ||
 	    !zebra_evpn_adv_idle())
 		return;
-	zvrf->evpn_replay_sync = false;
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	if (!client)
+	if (!zevpn_book_take_sync(&zevpn_full, client, &id))
 		return;
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Send EVPN_REPLAY_SYNC to %s", zebra_route_string(client->proto));
+		zlog_debug("Send EVPN_REPLAY_SYNC id %u to %s", id,
+			   zebra_route_string(client->proto));
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 	zclient_create_header(s, ZEBRA_EVPN_REPLAY_SYNC, zvrf_id(zvrf));
+	stream_putl(s, id);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zserv_send_message(client, s);
 }
 
+/* EVPN_REPLAY_SYNC, body: uint32 its id (0 from a bgpd that sends none) */
 void zebra_vxlan_evpn_replay_sync(ZAPI_HANDLER_ARGS)
 {
+	uint32_t id = 0;
+
 	if (!zebra_evpn_on_vrf(zvrf))
 		return;
+	if (STREAM_READABLE(msg) >= sizeof(uint32_t))
+		STREAM_GETL(msg, id);
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Recv EVPN_REPLAY_SYNC from %s", zebra_route_string(client->proto));
-	zvrf->evpn_replay_sync = true;
+		zlog_debug("Recv EVPN_REPLAY_SYNC id %u from %s", id,
+			   zebra_route_string(client->proto));
+	zevpn_book_sync(&zevpn_full, client, id);
 	zebra_vxlan_evpn_replay_sync_flush();
+
+stream_failure:
+	return;
 }
 
 /* The classic flag: advertise-all-vni of the EVPN VRF, read unless in model mode. */
@@ -6729,8 +6742,8 @@ static void zevpn_replays_flush(void)
 
 /*
  * The full read stops, EVPN went off: its waiting requests are answered
- * "not ready" and kept. Its kernel reads still in flight end unseen: they
- * carry its number.
+ * "not ready" and kept, no SYNC is echoed. Its kernel reads still in
+ * flight end unseen: they carry its number.
  */
 static void zevpn_full_abort(void)
 {
@@ -6747,7 +6760,6 @@ static void zevpn_full_abort(void)
 static void zevpn_went_off(struct zebra_vrf *zvrf)
 {
 	zevpn_full_abort();
-	zvrf->evpn_replay_sync = false;
 
 	hash_iterate(zvrf->evpn_table, zevpn_send_del_all, NULL);
 
@@ -7328,7 +7340,6 @@ void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 	} else {
 		zevpn_flag_client = NULL;
 		zevpn_full_abort();
-		zvrf->evpn_replay_sync = false;
 
 		/* Cleanup VTEPs for all EVPNs - uninstall from
 		 * kernel and free entries.
