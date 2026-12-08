@@ -854,16 +854,29 @@ def test_a_model_suite_refuses_a_site_that_removes_a_map_its_start_binds(tmp_pat
     assert "route-map M" in sres.policy_only.refusals[0][3]
 
 
-def test_a_model_suite_refuses_bgp_text_at_run_time(tmp_path):
+def test_a_model_suite_refuses_bgp_text_beside_policy_at_run_time(tmp_path):
     import runtime
 
     sres = _tree(
         tmp_path,
         {"r1/frr.conf": _model_frr_conf()},
-        MODEL_PROGRAM % "router bgp 1\n neighbor 10.0.0.3 remote-as 3",
+        MODEL_PROGRAM
+        % "route-map M deny 20\nrouter bgp 1\n neighbor 10.0.0.3 remote-as 3",
     )
     assert sres.state == "refused"
     assert [r[3] for r in sres.policy_only.refusals] == [runtime.REASON_MODEL_START]
+
+
+def test_a_model_suite_leaves_its_own_bgp_text_at_run_time(tmp_path):
+    """The suite's BGP was converted before: BGP text left in it is what
+    its programs mean to send a model bgpd (refused lines, for one)."""
+    sres = _tree(
+        tmp_path,
+        {"r1/frr.conf": _model_frr_conf()},
+        MODEL_PROGRAM % "router bgp 1\n neighbor 10.0.0.3 remote-as 3",
+    )
+    assert sres.policy_only.refusals == []
+    assert "test_s.py" not in sres.policy_only.outputs
 
 
 def test_a_suite_starting_bgpd_in_both_modes_refuses_the_lists_of_bgp(tmp_path):
