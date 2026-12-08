@@ -1,0 +1,551 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+EVPN in the default VRF with a model bgpd (r1: zebra, mgmtd, bgpd
+--model): l3vpn default holds bridge domains and an IP-VRF of its own like
+any tenant.
+
+r1's l3vpn default has the IP-VRF in dc with the L3VNI 4000 (vxlan4000 in
+the bridge br4000, the default VRF's L3 SVI) and IPv4 prefix routes, its
+BGP originates 10.10.9.0/24 (network, a dummy device holds the subnet).
+Its bridge domains are bd100 (br100 with 10.10.100.1/24, an SVI with
+addresses in the default VRF, h1 behind it) and bd200 (br200 without an
+address: pure L2). The tenant RED (VRF RED) has bd300 on a VLAN-aware
+bridge without a VLAN device: a bridge domain without an SVI.
+
+r2 is a classic VTEP, the observer: the default VRF with `vni 4000`,
+advertise-all-vni, VNI 200, and the RT-5 10.20.9.0/24 from its default
+instance. r1's routes are read in r2's EVPN table and its default tables
+(BGP and zebra), r1's imports in r1's.
+
+The tests run in order and each starts from the state the one before left.
+"""
+
+import os
+import sys
+
+import pytest
+from lib import topotest
+from lib.mgmt_edit import edit_ok
+from lib.topogen import Topogen
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+ROOT = "/frr-services:services"
+MODULE = "frr-services:services"
+LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
+H1 = "10.10.100.11"
+R1_NET = "10.10.9.0/24"
+R2_NET = "10.20.9.0/24"
+# r1's IP-VRF of the default VRF: auto RD router-id:L3VNI, auto RT AS:L3VNI
+DEFAULT_RD = "10.0.0.1:4000"
+L3_RT = "RT:65000:4000"
+
+BASE_BGP = {
+    "autonomous-system": 65000,
+    "router-id": "10.0.0.1",
+    "neighbor-defaults": {
+        "timers": {"connect-retry": 1},
+        "address-family": {
+            "ipv4-unicast": {"admin-state": "disable"},
+            "l2vpn-evpn": {"admin-state": "enable"},
+        },
+    },
+    "neighbor": [{"address": "192.168.1.2", "remote-as": 65000}],
+    "address-family": {"ipv4-unicast": {"network": [{"prefix": R1_NET}]}},
+}
+
+# the IP-VRF of l3vpn default in dc
+DEFAULT_IPVRF = {
+    "name": "dc",
+    "evpn": {"l3vni": 4000, "ip-prefix-routes": {"ipv4": {"advertise": "enable"}}},
+}
+
+
+def vpls(vni):
+    "The bridge domain bd<vni> in dc."
+    return {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+
+
+def services(default_vnis=(100, 200), red_vnis=(300,), bgp=True, ipvrf=True):
+    """The domain dc, l3vpn default with the bridge domains of default_vnis,
+    its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis."""
+    default = {"name": "default"}
+    if default_vnis:
+        default["vpls"] = [vpls(vni) for vni in default_vnis]
+    if bgp:
+        default["frr-bgp:bgp"] = BASE_BGP
+    if ipvrf:
+        default["domain"] = [DEFAULT_IPVRF]
+    red = {"name": "RED"}
+    if red_vnis:
+        red["vpls"] = [vpls(vni) for vni in red_vnis]
+    return {
+        MODULE: {
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
+            "l3vpn": [default, red],
+        }
+    }
+
+
+def put(r1, tree):
+    "The services tree becomes tree."
+    edit_ok(r1, "replace", ROOT, tree)
+
+
+def add_bridge_vni(router, vni, vrf=None, address=None):
+    "A traditional VXLAN device for vni in a bridge br<vni> of its own."
+    router.cmd_raises("ip link add br%d type bridge" % vni)
+    if vrf:
+        router.cmd_raises("ip link set br%d master %s" % (vni, vrf))
+    router.cmd_raises(
+        "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
+        % (vni, vni, LO[router.name])
+    )
+    router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
+    if address:
+        router.cmd_raises("ip addr add %s dev br%d" % (address, vni))
+    router.cmd_raises("ip link set br%d up" % vni)
+    router.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+def add_svi_less_vni(router, vni):
+    """vni in the VLAN-aware bridge br<vni> on VLAN vni, which has no VLAN
+    device: zebra binds the VNI to no SVI."""
+    router.cmd_raises("ip link add br%d type bridge vlan_filtering 1" % vni)
+    router.cmd_raises(
+        "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
+        % (vni, vni, LO[router.name])
+    )
+    router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
+    router.cmd_raises("bridge vlan del vid 1 dev vxlan%d" % vni)
+    router.cmd_raises("bridge vlan add vid %d dev vxlan%d pvid untagged" % (vni, vni))
+    router.cmd_raises("ip link set br%d up" % vni)
+    router.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+def build_topo(tgen):
+    "r1 and r2 on s1, h1 behind r1's br100."
+    switch = tgen.add_switch("s1")
+    for name in ("r1", "r2"):
+        tgen.add_router(name)
+        switch.add_link(tgen.gears[name])
+    tgen.add_host("h1", "%s/24" % H1, "via 10.10.100.1")
+    switch = tgen.add_switch("s-h1")
+    switch.add_link(tgen.gears["r1"])
+    switch.add_link(tgen.gears["h1"])
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    tgen = Topogen(build_topo, request.module.__name__)
+    tgen.start_topology()
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    r1.cmd_raises("ip link add RED type vrf table 10")
+    r1.cmd_raises("ip link set RED up")
+    for router in (r1, r2):
+        # the L3VNI of the default VRF: its bridge is the L3 SVI
+        add_bridge_vni(router, 4000)
+        add_bridge_vni(router, 200)
+    add_bridge_vni(r1, 100, address="10.10.100.1/24")
+    r1.cmd_raises("ip link set r1-eth1 master br100")
+    r1.cmd_raises("ip link set r1-eth1 up")
+    add_svi_less_vni(r1, 300)
+    r1.cmd_raises("ip link add def9 type dummy")
+    r1.cmd_raises("ip addr add 10.10.9.1/24 dev def9")
+    r1.cmd_raises("ip link set def9 up")
+    r1.load_frr_config(
+        os.path.join(CWD, "default_vrf/r1/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
+    r2.load_frr_config(os.path.join(CWD, "default_vrf/r2/frr.conf"))
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def expect(check, what, count=60, wait=1):
+    "Run check until it answers None (topotest.run_and_expect()), else fail."
+    _, result = topotest.run_and_expect(check, None, count=count, wait=wait)
+    assert result is None, "%s: %s" % (what, result)
+
+
+#
+# what the routers show
+#
+
+
+def show(router, cmd):
+    "router's JSON answer to cmd, a dict."
+    out = router.vtysh_cmd(cmd, isjson=True)
+    assert isinstance(out, dict), "%s: %s answers %r" % (router.name, cmd, out)
+    return out
+
+
+def check_session(tgen):
+    out = show(tgen.gears["r2"], "show bgp neighbors 192.168.1.1 json")
+    state = out.get("192.168.1.1", {}).get("bgpState")
+    return None if state == "Established" else "r2 to r1: %s" % state
+
+
+def check_backend(r1):
+    out = r1.vtysh_cmd("show mgmt backend-adapter all")
+    return None if "bgpd" in out and "zebra" in out else "backends: %s" % out
+
+
+def rt5_rds_at_r2(tgen, net):
+    """The RDs under which r2's EVPN table has an RT-5 of net (a.b.c.d/len)
+    that is not r2's own, sorted; None where r2 shows no EVPN table."""
+    out = show(tgen.gears["r2"], "show bgp l2vpn evpn route type prefix json")
+    if "numPrefix" not in out:
+        return None
+    address, length = net.split("/")
+    rds = []
+    for rd, entry in out.items():
+        if not isinstance(entry, dict) or rd.startswith(LO["r2"] + ":"):
+            continue
+        if any(
+            p.startswith("[5]") and "[%s]:[%s]" % (length, address) in p for p in entry
+        ):
+            rds.append(rd)
+    return sorted(rds)
+
+
+def rt5_at_r2(tgen, net, want):
+    "A check: r1's RT-5 of net is at r2 under exactly the RDs want."
+
+    def check():
+        got = rt5_rds_at_r2(tgen, net)
+        if got is None:
+            return "r2 shows no EVPN table"
+        return None if got == sorted(want) else "RT-5 of %s under %s" % (net, got)
+
+    return check
+
+
+def ecoms_of(node):
+    "The extended community strings anywhere in node."
+    got = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "extendedCommunity" and isinstance(value, dict):
+                got.append(value.get("string", ""))
+            else:
+                got += ecoms_of(value)
+    elif isinstance(node, list):
+        for value in node:
+            got += ecoms_of(value)
+    return got
+
+
+def h1_route_at_r2(tgen):
+    """The extended communities of r1's MAC/IP route of h1's address in
+    r2's EVPN table, under r1's RD of VNI 100; None where r2 has none."""
+    out = show(tgen.gears["r2"], "show bgp l2vpn evpn route type macip json")
+    entry = out.get("10.0.0.1:100")
+    if not isinstance(entry, dict):
+        return None
+    for prefix, routes in entry.items():
+        if prefix.startswith("[2]") and "[32]:[%s]" % H1 in prefix:
+            return ecoms_of(routes)
+    return None
+
+
+def h1_symmetric_at_r2(tgen, symmetric):
+    """A check: r2 has r1's MAC/IP route of h1, with the RT of the L3VNI
+    and a Router's MAC where symmetric, without both where not."""
+
+    def check():
+        ecoms = h1_route_at_r2(tgen)
+        if ecoms is None:
+            return "r2 has no MAC/IP route of %s from r1" % H1
+        text = " ".join(ecoms)
+        has = L3_RT in text and "Rmac:" in text
+        none = L3_RT not in text and "Rmac:" not in text
+        return None if (has if symmetric else none) else "h1 at r2: %s" % text
+
+    return check
+
+
+# the static route each router has to the other's loopback: zebra's table
+# answered where it shows it
+ANCHOR = {"r1": "10.0.0.2/32", "r2": "10.0.0.1/32"}
+
+
+def bgp_installed(router, prefix, nexthop, present=True):
+    """A check: router's default BGP instance has prefix and its zebra the
+    BGP route of it installed in the default VRF via nexthop, or neither
+    of both. Each table must answer."""
+
+    def check():
+        bgp = show(router, "show bgp ipv4 unicast json")
+        rib = show(router, "show ip route json")
+        if "routes" not in bgp or ANCHOR[router.name] not in rib:
+            return "%s answers no table: BGP %s, zebra %s" % (router.name, bgp, rib)
+        paths = bgp["routes"].get(prefix, [])
+        routes = [
+            r
+            for r in rib.get(prefix, [])
+            if r.get("protocol") == "bgp"
+            and r.get("installed")
+            and any(nh.get("ip") == nexthop for nh in r.get("nexthops", []))
+        ]
+        if present and paths and routes:
+            return None
+        if not present and not paths and not rib.get(prefix):
+            return None
+        return "%s %s: BGP %s, zebra %s" % (router.name, prefix, paths, rib.get(prefix))
+
+    return check
+
+
+def h1_speaks(tgen):
+    "h1 talks to r1's SVI, r1's kernel and zebra learn its neighbor entry."
+    tgen.gears["h1"].run("ping -c 1 -W 1 10.10.100.1")
+
+
+def l3vni_at_r1(r1, present=True):
+    """A check: r1's zebra runs the L3VNI 4000 of the default VRF, up, and
+    r1's bgpd holds it in the default instance as the IP-VRF of l3vpn
+    default with its auto RD; or zebra runs no L3VNI and no instance of
+    bgpd holds one."""
+
+    def check():
+        if not present:
+            zebra = show(r1, "show evpn json")
+            bgp = show(r1, "show bgp vrfs json")
+            if "numL3Vnis" not in zebra or "vrfs" not in bgp:
+                return "r1 answers no table: zebra %s, bgpd %s" % (zebra, bgp)
+            held = {n: v.get("l3vni") for n, v in bgp["vrfs"].items() if v.get("l3vni")}
+            if zebra["numL3Vnis"] or held:
+                return "r1: zebra %s L3VNIs, bgpd %s" % (zebra["numL3Vnis"], held)
+            return None
+        zebra = show(r1, "show evpn vni 4000 json")
+        bgp = show(r1, "show bgp l2vpn evpn vni 4000 json")
+        want_zebra = {"vni": 4000, "type": "L3", "tenantVrf": "default", "state": "Up"}
+        want_bgp = {
+            "vni": "4000",
+            "type": "L3",
+            "inKernel": "True",
+            "rd": DEFAULT_RD,
+            "modelL3vpn": "default",
+            "modelReason": "none",
+        }
+        return topotest.json_cmp(zebra, want_zebra) or topotest.json_cmp(bgp, want_bgp)
+
+    return check
+
+
+def default_instance_at_r1(r1, present):
+    "A check: bgpd runs the default instance, or not."
+
+    def check():
+        bgp = show(r1, "show bgp vrfs json")
+        if "vrfs" not in bgp:
+            return "bgpd answers no instance list: %s" % bgp
+        has = "default" in bgp["vrfs"]
+        return None if has == present else "the default instance: %s" % has
+
+    return check
+
+
+def session_down(tgen):
+    "A check: r2's session to r1 is not established."
+    out = show(tgen.gears["r2"], "show bgp neighbors 192.168.1.1 json")
+    state = out.get("192.168.1.1", {}).get("bgpState")
+    if state is None:
+        return "r2 shows no neighbor 192.168.1.1: %s" % out
+    return None if state != "Established" else "r2 to r1 established"
+
+
+def l2vnis_of_l3vni(r1, want):
+    """A check: the L2VNIs r1's zebra and r1's bgpd link to the L3VNI 4000
+    are exactly want."""
+
+    def check():
+        zebra = sorted(show(r1, "show evpn vni 4000 json").get("l2Vnis", []))
+        bgp = sorted(show(r1, "show bgp l2vpn evpn vni 4000 json").get("l2Vnis", []))
+        if zebra == sorted(want) and bgp == sorted(want):
+            return None
+        return "L2VNIs of 4000: zebra %s, bgpd %s, not %s" % (zebra, bgp, want)
+
+    return check
+
+
+def vni_at_r1(r1, vni, vrf, svi=None):
+    """A check: r1's zebra binds vni into vrf (with svi where given) and
+    r1's bgpd publishes it (live, no reason)."""
+
+    def check():
+        want = {"vni": vni, "type": "L2", "tenantVrf": vrf}
+        if svi:
+            want["sviInterface"] = svi
+        diff = topotest.json_cmp(show(r1, "show evpn vni %d json" % vni), want)
+        if diff:
+            return diff
+        return topotest.json_cmp(
+            show(r1, "show bgp l2vpn evpn vni %d json" % vni),
+            {"inKernel": "True", "modelReason": "none"},
+        )
+
+    return check
+
+
+def r1_vtep_at_r2(tgen, vni, present=True):
+    "A check: r2's zebra has r1 as a remote VTEP of vni (r1's RT-3), or not."
+
+    def check():
+        out = show(tgen.gears["r2"], "show evpn vni %d json" % vni)
+        assert out.get("vni") == vni, "r2 has no VNI %d: %s" % (vni, out)
+        vteps = [v.get("ip") for v in out.get("remoteVteps", [])]
+        if (LO["r1"] in vteps) == present:
+            return None
+        return "VNI %d at r2: remote VTEPs %s" % (vni, vteps)
+
+    return check
+
+
+def default_vrf_whole(tgen):
+    """Everything l3vpn default holds, at r1 and at r2: the L3VNI, the RT-5
+    in both directions, h1 symmetric, both bridge domains."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: check_session(tgen), "no session")
+    expect(l3vni_at_r1(r1), "the L3VNI of l3vpn default at r1")
+    expect(rt5_at_r2(tgen, R1_NET, [DEFAULT_RD]), "r1's RT-5 at r2")
+    expect(bgp_installed(tgen.gears["r2"], R1_NET, LO["r1"]), "r1's RT-5 in r2's RIB")
+    expect(bgp_installed(r1, R2_NET, LO["r2"]), "r2's RT-5 in r1's RIB")
+
+    def h1_symmetric():
+        h1_speaks(tgen)
+        return h1_symmetric_at_r2(tgen, True)()
+
+    expect(h1_symmetric, "h1 symmetric at r2")
+    expect(bgp_installed(tgen.gears["r2"], H1 + "/32", LO["r1"]), "h1 in r2's RIB")
+    expect(vni_at_r1(r1, 100, "default", "br100"), "bd100 at r1")
+    expect(vni_at_r1(r1, 200, "default", "br200"), "bd200 at r1")
+    expect(r1_vtep_at_r2(tgen, 200), "r1 as a VTEP of VNI 200 at r2")
+    expect(l2vnis_of_l3vni(r1, [100, 200]), "the L2VNIs of the default L3VNI")
+
+
+#
+# the tests
+#
+
+
+def test_l3vpn_default_with_evpn(tgen):
+    """The whole tree: the IP-VRF of l3vpn default is published in the
+    default instance under its auto RD, its RT-5 reaches r2's default VRF
+    and r2's reaches r1's, h1 goes out symmetric (the L3VNI's RT and
+    Router's MAC) and r2 installs its host route, the pure L2 bd200 is at
+    r2, and both bridge domains link to the default L3VNI in zebra and
+    bgpd."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: check_backend(r1), "bgpd or zebra is no backend")
+    put(r1, services())
+    default_vrf_whole(tgen)
+
+
+def test_bridge_domain_without_svi_links_to_no_ip_vrf(tgen):
+    """RED's bd300 has no SVI: zebra reports it in the default VRF, it is
+    published, and neither zebra nor bgpd links it to the L3VNI of the
+    default VRF, which is not its l3vpn's."""
+    r1 = tgen.gears["r1"]
+    expect(
+        lambda: topotest.json_cmp(
+            show(r1, "show bgp l2vpn evpn vni 300 json"),
+            {"inKernel": "True", "modelReason": "none"},
+        ),
+        "bd300 not published",
+    )
+    expect(l2vnis_of_l3vni(r1, [100, 200]), "bd300 linked to the default L3VNI")
+
+
+def test_bridge_domain_moves_between_default_and_a_tenant(tgen):
+    """bd200 moves to RED in one commit, after its bridge moved into VRF
+    RED: zebra binds it into RED, bgpd publishes it there, it leaves the
+    default L3VNI and r2 keeps r1 as its VTEP. Back to default the same
+    way, the commit first: it is back in the default L3VNI."""
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip link set br200 master RED")
+    put(r1, services(default_vnis=(100,), red_vnis=(200, 300)))
+    expect(vni_at_r1(r1, 200, "RED", "br200"), "bd200 in RED")
+    expect(l2vnis_of_l3vni(r1, [100]), "bd200 still in the default L3VNI")
+    expect(r1_vtep_at_r2(tgen, 200), "r1 as a VTEP of VNI 200 at r2 in RED")
+    put(r1, services())
+    r1.cmd_raises("ip link set br200 nomaster")
+    r1.cmd_raises("ip link set br200 up")
+    expect(vni_at_r1(r1, 200, "default", "br200"), "bd200 back in default")
+    expect(l2vnis_of_l3vni(r1, [100, 200]), "bd200 not back in the default L3VNI")
+    expect(r1_vtep_at_r2(tgen, 200), "r1 as a VTEP of VNI 200 at r2 in default")
+
+
+def test_l3vni_of_default_removed_and_added(tgen):
+    """The IP-VRF of l3vpn default removed: zebra and bgpd drop the L3VNI,
+    r2 loses r1's RT-5 and h1's host route, h1 goes out without the L3
+    attributes, r1 loses r2's RT-5. Added again: all of it is back."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    put(r1, services(ipvrf=False))
+    expect(l3vni_at_r1(r1, present=False), "the L3VNI stays at r1")
+    expect(rt5_at_r2(tgen, R1_NET, []), "r1's RT-5 stays at r2")
+    expect(bgp_installed(r2, R1_NET, LO["r1"], False), "r1's RT-5 in r2's RIB")
+    expect(bgp_installed(r1, R2_NET, LO["r2"], False), "r2's RT-5 in r1's RIB")
+
+    def h1_asymmetric():
+        h1_speaks(tgen)
+        return h1_symmetric_at_r2(tgen, False)()
+
+    expect(h1_asymmetric, "h1 symmetric at r2 without the L3VNI")
+    expect(bgp_installed(r2, H1 + "/32", LO["r1"], False), "h1 in r2's RIB")
+    put(r1, services())
+    default_vrf_whole(tgen)
+
+
+def test_default_bgp_ended_while_its_ip_vrf_is_published(tgen):
+    """One commit removes the BGP and the IP-VRF of l3vpn default while
+    the IP-VRF is published: bgpd unpublishes it before the default
+    instance ends, zebra drops the L3VNI, r2 has nothing of r1. The tree
+    put back: all of it is back."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    put(r1, services(bgp=False, ipvrf=False))
+    expect(default_instance_at_r1(r1, False), "the default instance stays")
+    expect(lambda: session_down(tgen), "the session stays")
+    expect(l3vni_at_r1(r1, present=False), "the L3VNI stays at r1")
+    expect(rt5_at_r2(tgen, R1_NET, []), "r1's RT-5 stays at r2")
+    expect(bgp_installed(r2, R1_NET, LO["r1"], False), "r1's RT-5 in r2's RIB")
+    expect(bgp_installed(r2, H1 + "/32", LO["r1"], False), "h1 in r2's RIB")
+    put(r1, services())
+    expect(default_instance_at_r1(r1, True), "no default instance again")
+    default_vrf_whole(tgen)
+
+
+def test_zebra_restarted(tgen):
+    """zebra restarted alone: it takes the tree from mgmtd again, the
+    L3VNI of the default VRF comes back, bgpd publishes it again and r2
+    holds what it held."""
+    r1 = tgen.gears["r1"]
+    r1.net.killRouterDaemons(["zebra"])
+    error = r1.net.startRouterDaemons(["zebra"])
+    assert not error, "starting zebra: %s" % error
+    expect(lambda: check_backend(r1), "zebra is no backend again", count=120)
+    default_vrf_whole(tgen)
+
+
+def test_memory_leaks(tgen):
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
