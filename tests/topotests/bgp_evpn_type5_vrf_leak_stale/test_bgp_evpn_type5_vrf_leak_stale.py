@@ -173,9 +173,7 @@ def _add_vrf_vni(router, rname, vrf, table, vni, local_vtep):
             ).format(vni),
         ],
     )
-    create_interface_in_kernel(
-        router.tgen, router.name, "loop{}".format(vni), vrf=vrf
-    )
+    create_interface_in_kernel(router.tgen, router.name, "loop{}".format(vni), vrf=vrf)
 
 
 def setup_module(mod):
@@ -435,8 +433,7 @@ def _evpn_route_refresh_sent(router, peers):
     counts = {}
     for peer in peers:
         output = json.loads(
-            router.vtysh_cmd("show bgp neighbors {0} json".format(peer))
-            or "{}"
+            router.vtysh_cmd("show bgp neighbors {0} json".format(peer)) or "{}"
         )
         stats = output.get(peer, {}).get("messageStats", {})
         counts[peer] = stats.get("routeRefreshSent", 0)
