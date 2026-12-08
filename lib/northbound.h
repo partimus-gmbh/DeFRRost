@@ -851,6 +851,16 @@ struct nb_context {
 
 	/* Northbound user (can be NULL). */
 	const void *user;
+
+	/*
+	 * The transaction is mgmtd's snapshot of the subtrees a backend
+	 * subscribed to, on a new connection (lib/mgmt_be_client.c). A check
+	 * that needs the process's runtime does not refuse it: mgmtd took
+	 * the configuration while the process was away, what the process
+	 * cannot apply is left inactive, and a later commit that changes it
+	 * is refused as usual.
+	 */
+	bool snapshot;
 };
 
 /* Northbound configuration callback. */
