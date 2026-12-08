@@ -200,8 +200,6 @@ static void pim6_terminate(void)
 	pim_vrf_terminate();
 	pim_router_terminate();
 
-	prefix_list_reset();
-	access_list_reset();
 	pim_route_map_terminate();
 
 	zclient = pim_zebra_zclient_get();

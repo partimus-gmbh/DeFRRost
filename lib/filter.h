@@ -149,6 +149,11 @@ extern void access_list_init(void);
 extern void access_list_init_new(bool in_backend);
 
 extern void access_list_reset(void);
+/*
+ * Free every access-list at the exit of the process (frr_fini()), without
+ * calling the daemon's hooks: what they would update may be gone.
+ */
+extern void access_list_terminate(void);
 extern void access_list_add_hook(void (*func)(struct access_list *));
 extern void access_list_delete_hook(void (*func)(struct access_list *));
 extern struct access_list *access_list_lookup(afi_t afi, const char *name);

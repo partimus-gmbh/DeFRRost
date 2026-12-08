@@ -37,6 +37,9 @@
 #include "json.h"
 #include "mgmt_be_client.h"
 #include "mgmt_be_policy.h"
+#include "filter.h"
+#include "plist.h"
+#include "routemap.h"
 
 #include "lib/config_paths.h"
 
@@ -1220,6 +1223,15 @@ void frr_fini(void)
 	hook_call(frr_fini);
 
 	mgmt_be_policy_client_destroy();
+
+	/*
+	 * The library owns the route-maps and lists a process holds, whoever
+	 * configured them (mgmtd sends them to every backend): it frees them
+	 * here, the maps first, so a list freed after them tells no map.
+	 */
+	route_map_finish();
+	access_list_terminate();
+	prefix_list_terminate();
 
 	frr_memory_fini();
 

@@ -112,13 +112,11 @@ static FRR_NORETURN void terminate(int i)
 	isis_zebra_stop();
 
 	/*
-	 * Must call vrf_terminate and prefix_list_reset before
-	 * isis_master_terminate, because their callbacks (isis_vrf_disable,
-	 * isis_prefix_list_update) iterate over im->isis which is finalized
+	 * Must call vrf_terminate before isis_master_terminate, because its
+	 * callback isis_vrf_disable iterates over im->isis which is finalized
 	 * by isis_master_terminate.
 	 */
 	route_map_finish();
-	prefix_list_reset();
 	vrf_terminate();
 
 #ifndef FABRICD

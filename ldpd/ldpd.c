@@ -516,11 +516,6 @@ static FRR_NORETURN void ldpd_shutdown(void)
 	log_info("terminating");
 
 	vrf_terminate();
-	/* the engines are gone: no list change to tell them */
-	access_list_add_hook(NULL);
-	access_list_delete_hook(NULL);
-	access_list_reset();
-	prefix_list_reset();
 	ldp_zebra_destroy();
 
 	frr_fini();

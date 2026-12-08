@@ -1787,3 +1787,10 @@ void prefix_list_reset(void)
 	prefix_list_reset_afi(AFI_IP, 1);
 	prefix_list_reset_afi(AFI_IP6, 1);
 }
+
+void prefix_list_terminate(void)
+{
+	prefix_list_add_hook(NULL);
+	prefix_list_delete_hook(NULL);
+	prefix_list_reset();
+}
