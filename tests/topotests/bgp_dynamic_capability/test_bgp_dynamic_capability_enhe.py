@@ -6,7 +6,9 @@
 #
 
 """
-Test if extended nexthop capability is exchanged dynamically.
+Test that the extended nexthop capability enabled on a session with the
+dynamic capability resets it once with the Cease "configuration change":
+the next hops of every family change with it, which only an OPEN gives.
 """
 
 import os
@@ -112,8 +114,7 @@ def test_bgp_dynamic_capability_enhe():
 
     step("Enable ENHE capability")
 
-    # Clear message stats to check if we receive a notification or not after we
-    # change the role.
+    # Clear message stats to count the notification the change sends.
     r2.vtysh_cmd("clear bgp 2001:db8::1 message-stats")
     r1.vtysh_cmd(
         """
@@ -123,11 +124,12 @@ def test_bgp_dynamic_capability_enhe():
     """
     )
 
-    def _bgp_check_if_session_not_reset():
+    def _bgp_check_if_session_reset_once():
         output = json.loads(r2.vtysh_cmd("show bgp neighbor 2001:db8::1 json"))
         expected = {
             "2001:db8::1": {
                 "bgpState": "Established",
+                "lastNotificationReason": "Cease/Other Configuration Change",
                 "neighborCapabilities": {
                     "dynamic": "advertisedAndReceived",
                     "extendedNexthop": "advertisedAndReceived",
@@ -136,18 +138,18 @@ def test_bgp_dynamic_capability_enhe():
                     },
                 },
                 "messageStats": {
-                    "notificationsRecv": 0,
-                    "capabilityRecv": 1,
+                    "notificationsRecv": 1,
+                    "capabilityRecv": 0,
                 },
             }
         }
         return topotest.json_cmp(output, expected)
 
     test_func = functools.partial(
-        _bgp_check_if_session_not_reset,
+        _bgp_check_if_session_reset_once,
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "Session was reset after setting ENHE capability"
+    assert result is None, "Session was not reset once after setting ENHE capability"
 
     def _bgp_check_nexthop_enhe():
         output = json.loads(r1.vtysh_cmd("show ip route 10.10.10.10/32 json"))
