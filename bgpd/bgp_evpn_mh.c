@@ -502,20 +502,6 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
 		SET_FLAG(tmp_pi->flags, BGP_PATH_VALID);
 		bgp_evpn_path_publisher_set(tmp_pi, publisher);
 
-		if (evp->prefix.route_type == BGP_EVPN_AD_ROUTE) {
-			bgp_path_info_extra_get(tmp_pi);
-			bgp_labels.num_labels = 1;
-			if (vpn)
-				vni2label(vpn->vni, &bgp_labels.label[0]);
-			if (!bgp_path_info_labels_same(tmp_pi,
-						       &bgp_labels.label[0],
-						       bgp_labels.num_labels)) {
-				bgp_labels_unintern(&tmp_pi->extra->labels);
-				tmp_pi->extra->labels =
-					bgp_labels_intern(&bgp_labels);
-			}
-		}
-
 		/* add the newly created path to the route-node */
 		bgp_path_info_add(dest, tmp_pi);
 	} else {
@@ -538,6 +524,27 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
 			bgp_attr_unintern(&tmp_pi->attr);
 			tmp_pi->attr = attr_new;
 			tmp_pi->uptime = monotime(NULL);
+		}
+	}
+
+	/*
+	 * An EAD route carries the label of its VNI (none for an EAD per ES
+	 * route), written on every path this returns: a new one, and one that
+	 * is updated or restored from a withdrawal not yet processed.
+	 */
+	if (evp->prefix.route_type == BGP_EVPN_AD_ROUTE) {
+		bgp_labels.num_labels = 1;
+		if (vpn)
+			vni2label(vpn->vni, &bgp_labels.label[0]);
+		if (!bgp_path_info_labels_same(tmp_pi, &bgp_labels.label[0],
+					       bgp_labels.num_labels)) {
+			bgp_path_info_extra_get(tmp_pi);
+			bgp_labels_unintern(&tmp_pi->extra->labels);
+			tmp_pi->extra->labels = bgp_labels_intern(&bgp_labels);
+			if (!*route_changed) {
+				bgp_path_info_set_flag(dest, tmp_pi, BGP_PATH_ATTR_CHANGED);
+				*route_changed = 1;
+			}
 		}
 	}
 
