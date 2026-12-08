@@ -57,6 +57,29 @@ install -m 644 /tmp/frr-mibs/iana/IANA-IPPM-METRICS-REGISTRY-MIB /usr/share/snmp
 install -m 644 /tmp/frr-mibs/ietf/SNMPv2-PDU /tmp/frr-mibs/ietf/IPATM-IPMC-MIB \
 	/usr/share/snmp/mibs/ietf/
 rm -rf /tmp/frr-mibs
+# MIBs of the downloader's set that import modules the set lacks (IANA
+# and IEEE ones). The topotests load every MIB (mibs +ALL) and parse the
+# tools' output with stderr, where the parser reports each of these.
+# VM-MIB (RFC 7666), ENERGY-OBJECT-MIB (7460), ENERGY-OBJECT-CONTEXT-MIB
+# (7461), OLSRv2-MIB (7184), SMF-MIB (7367), BFD-STD-MIB (7331),
+# TRILL-OAM-MIB (7784), and POWER-ATTRIBUTES-MIB (7460), which imports
+# ENERGY-OBJECT-MIB.
+for m in VM-MIB ENERGY-OBJECT-MIB ENERGY-OBJECT-CONTEXT-MIB OLSRv2-MIB \
+	SMF-MIB BFD-STD-MIB TRILL-OAM-MIB POWER-ATTRIBUTES-MIB; do
+	rm /var/lib/mibs/ietf/$m
+done
+# Every MIB must load without a message, or the SNMP suites read the
+# parser's messages as values. The check keeps its state out of the
+# image, its cert_indexes exists so that only the parser speaks.
+mkdir -p /tmp/mibcheck/cert_indexes
+mibcheck=$(SNMP_PERSISTENT_DIR=/tmp/mibcheck \
+	snmptranslate -m ALL -On SNMPv2-MIB::sysDescr.0 2>&1 >/dev/null)
+rm -rf /tmp/mibcheck
+if [ -n "$mibcheck" ]; then
+	echo "F: the MIBs do not load cleanly:" >&2
+	echo "$mibcheck" >&2
+	exit 1
+fi
 
 # Users and core dump limits as in the Dockerfile
 groupadd -r -g 92 frr
