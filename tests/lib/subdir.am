@@ -426,6 +426,32 @@ tests_lib_test_routemap_runtime_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_routemap_runtime_SOURCES = tests/lib/test_routemap_runtime.c
 EXTRA_DIST += tests/lib/test_routemap_runtime.py
 
+check_PROGRAMS += tests/lib/test_policy_hold
+tests_lib_test_policy_hold_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_hold_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_hold_SOURCES = tests/lib/test_policy_hold.c
+nodist_tests_lib_test_policy_hold_SOURCES = \
+	yang/frr-ospf-route-map.yang.c \
+	yang/frr-ospf6-route-map.yang.c \
+	yang/frr-zebra-route-map.yang.c \
+	# end
+EXTRA_DIST += tests/lib/test_policy_hold.py
+
+check_PROGRAMS += tests/lib/test_policy_hold_no_engine
+tests_lib_test_policy_hold_no_engine_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_hold_no_engine_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_hold_no_engine_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_hold_no_engine_SOURCES = tests/lib/test_policy_hold_no_engine.c
+EXTRA_DIST += tests/lib/test_policy_hold_no_engine.py
+
+check_PROGRAMS += tests/lib/test_policy_hold_lists_only
+tests_lib_test_policy_hold_lists_only_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_hold_lists_only_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_hold_lists_only_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_hold_lists_only_SOURCES = tests/lib/test_policy_hold_lists_only.c
+EXTRA_DIST += tests/lib/test_policy_hold_lists_only.py
+
 check_PROGRAMS += tests/lib/test_filter_rules
 tests_lib_test_filter_rules_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_filter_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
