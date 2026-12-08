@@ -80,6 +80,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edits_ok
 from lib.common_config import (
     create_address_on_interface,
     required_iproute2_version,
@@ -932,6 +933,90 @@ def _check_evpn_rd_prefix_route_lookup(router, prefix, missing_prefix):
     return None
 
 
+def _plist(afi, name, prefix):
+    "Prefix-list name of afi with one entry: seq 10 permits prefix."
+    return {
+        "type": afi,
+        "name": name,
+        "entry": [{"sequence": 10, "action": "permit", afi + "-prefix": prefix}],
+    }
+
+
+def _entry(seq, action, plist=None, afi="ipv4", prepend=None, exclude=None):
+    """A route-map entry: match the prefix-list plist of afi, set as-path
+    prepend or exclude."""
+    entry = {"sequence": seq, "action": action}
+    if plist:
+        entry["match-condition"] = [
+            {
+                "condition": "frr-route-map:%s-prefix-list" % afi,
+                "rmap-match-condition": {"list-name": plist},
+            }
+        ]
+    if prepend:
+        entry["set-action"] = [
+            {
+                "action": "frr-bgp-route-map:as-path-prepend",
+                "rmap-set-action": {"frr-bgp-route-map:prepend-as-path": prepend},
+            }
+        ]
+    if exclude:
+        entry["set-action"] = [
+            {
+                "action": "frr-bgp-route-map:as-path-exclude",
+                "rmap-set-action": {"frr-bgp-route-map:exclude-as-path": exclude},
+            }
+        ]
+    return entry
+
+
+def _policy_add(router, prefix_lists, route_maps):
+    """Make prefix_lists (_plist()) and route_maps, name -> entries
+    (_entry()), in one commit."""
+    edits_ok(
+        router,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {"frr-filter:lib": {"prefix-list": list(prefix_lists)}},
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {"name": name, "entry": entries}
+                            for name, entries in route_maps.items()
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
+
+
+def _policy_remove(router, route_maps, prefix_lists):
+    """Take route_maps (names) and prefix_lists ((afi, name)) away, in one
+    commit."""
+    edits_ok(
+        router,
+        [
+            ("remove", "/frr-route-map:lib/route-map[name='%s']" % name, None)
+            for name in route_maps
+        ]
+        + [
+            (
+                "remove",
+                "/frr-filter:lib/prefix-list[type='%s'][name='%s']" % (afi, name),
+                None,
+            )
+            for afi, name in prefix_lists
+        ],
+    )
+
+
 def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_config):
     """Configure common setup: static routes, AS path prepending, filters.
     This is shared by both import and export tests."""
@@ -964,27 +1049,44 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
     tor21.vtysh_multicmd(cmd_string)
 
     # Configure AS path prepending
+    afi, suffix, prefix = (
+        ("ipv4", "", "203.0.118.0/24")
+        if ip_version == "ipv4"
+        else ("ipv6", "-v6", "2001:db8:99:250::/64")
+    )
+    _policy_add(
+        tor21,
+        [
+            _plist(afi, "TEST-ROUTE-VRF1" + suffix, prefix),
+            _plist(afi, "TEST-ROUTE-VRF2" + suffix, prefix),
+        ],
+        {
+            "PREPEND-VRF1": [
+                _entry(
+                    10,
+                    "permit",
+                    "TEST-ROUTE-VRF1" + suffix,
+                    afi,
+                    prepend="4200000001 4200000188 4200000002 4200000002 4200000002",
+                ),
+                _entry(20, "permit"),
+            ],
+            "PREPEND-VRF2": [
+                _entry(
+                    10,
+                    "permit",
+                    "TEST-ROUTE-VRF2" + suffix,
+                    afi,
+                    prepend="4200000000 4200000034 4200000188",
+                ),
+                _entry(20, "permit"),
+            ],
+        },
+    )
     if ip_version == "ipv4":
         tor21.vtysh_multicmd(
             """
             configure terminal
-            ip prefix-list TEST-ROUTE-VRF1 seq 10 permit 203.0.118.0/24
-            ip prefix-list TEST-ROUTE-VRF2 seq 10 permit 203.0.118.0/24
-            !
-            route-map PREPEND-VRF1 permit 10
-             match ip address prefix-list TEST-ROUTE-VRF1
-             set as-path prepend 4200000001 4200000188 4200000002 4200000002 4200000002
-            exit
-            route-map PREPEND-VRF1 permit 20
-            exit
-            !
-            route-map PREPEND-VRF2 permit 10
-             match ip address prefix-list TEST-ROUTE-VRF2
-             set as-path prepend 4200000000 4200000034 4200000188
-            exit
-            route-map PREPEND-VRF2 permit 20
-            exit
-            !
             router bgp 650030 vrf vrf1
              address-family ipv4 unicast
               redistribute static route-map PREPEND-VRF1
@@ -1002,23 +1104,6 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
         tor21.vtysh_multicmd(
             """
             configure terminal
-            ipv6 prefix-list TEST-ROUTE-VRF1-v6 seq 10 permit 2001:db8:99:250::/64
-            ipv6 prefix-list TEST-ROUTE-VRF2-v6 seq 10 permit 2001:db8:99:250::/64
-            !
-            route-map PREPEND-VRF1 permit 10
-             match ipv6 address prefix-list TEST-ROUTE-VRF1-v6
-             set as-path prepend 4200000001 4200000188 4200000002 4200000002 4200000002
-            exit
-            route-map PREPEND-VRF1 permit 20
-            exit
-            !
-            route-map PREPEND-VRF2 permit 10
-             match ipv6 address prefix-list TEST-ROUTE-VRF2-v6
-             set as-path prepend 4200000000 4200000034 4200000188
-            exit
-            route-map PREPEND-VRF2 permit 20
-            exit
-            !
             router bgp 650030 vrf vrf1
              address-family ipv6 unicast
               redistribute static route-map PREPEND-VRF1
@@ -1043,18 +1128,19 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
         logger.warning(f"Route not yet in vrf1: {result}")
 
     # Filter tor-22 from advertising the route
+    _policy_add(
+        tor22,
+        [_plist("ipv4", "BLOCK-TEST-ROUTE", "203.0.118.0/24")],
+        {
+            "FILTER-OUT": [
+                _entry(10, "deny", "BLOCK-TEST-ROUTE"),
+                _entry(99, "permit"),
+            ]
+        },
+    )
     tor22.vtysh_multicmd(
         """
         configure terminal
-        ip prefix-list BLOCK-TEST-ROUTE seq 10 permit 203.0.118.0/24
-        !
-        route-map FILTER-OUT deny 10
-         match ip address prefix-list BLOCK-TEST-ROUTE
-        exit
-        !
-        route-map FILTER-OUT permit 99
-        exit
-        !
         router bgp 650031
          address-family l2vpn evpn
           neighbor 10.254.0.125 route-map FILTER-OUT out
@@ -1065,18 +1151,19 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
     )
 
     # Filter leaf-12 on bordertor-11
+    _policy_add(
+        bordertor11,
+        [_plist("ipv4", "BLOCK-TEST-ROUTE", "203.0.118.0/24")],
+        {
+            "FILTER-LEAF12": [
+                _entry(10, "deny", "BLOCK-TEST-ROUTE"),
+                _entry(99, "permit"),
+            ]
+        },
+    )
     bordertor11.vtysh_multicmd(
         """
         configure terminal
-        ip prefix-list BLOCK-TEST-ROUTE seq 10 permit 203.0.118.0/24
-        !
-        route-map FILTER-LEAF12 deny 10
-         match ip address prefix-list BLOCK-TEST-ROUTE
-        exit
-        !
-        route-map FILTER-LEAF12 permit 99
-        exit
-        !
         router bgp 660000 vrf vrf1
          address-family l2vpn evpn
           route-target import 650030:104001
@@ -1092,6 +1179,10 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
     )
 
 
+# The ASNs the leak route-maps strip from the AS path.
+AS_EXCLUDE = "4200000001 4200000002 651001 652000 651004 650030 650031"
+
+
 def configure_import_vrf_test(bordertor11, ip_version):
     """Configure 'import vrf route-map' on VRF2 (destination), importing from VRF1 (source)"""
     logger.info("Configuring 'import vrf route-map' on VRF2")
@@ -1099,34 +1190,21 @@ def configure_import_vrf_test(bordertor11, ip_version):
     test_route = "203.0.118.0/24" if ip_version == "ipv4" else "2001:db8:99:250::/64"
 
     # Configure route-map for import
-    if ip_version == "ipv4":
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            ip prefix-list LEAKED-ROUTES seq 10 permit 203.0.118.0/24
-            !
-            route-map LEAK-VRF1-TO-VRF2 permit 10
-             match ip address prefix-list LEAKED-ROUTES
-             set as-path exclude 4200000001 4200000002 651001 652000 651004 650030 650031
-            exit
-            route-map LEAK-VRF1-TO-VRF2 permit 20
-            exit
-            """
-        )
-    else:
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            ipv6 prefix-list LEAKED-ROUTES-v6 seq 10 permit 2001:db8:99:250::/64
-            !
-            route-map LEAK-VRF1-TO-VRF2 permit 10
-             match ipv6 address prefix-list LEAKED-ROUTES-v6
-             set as-path exclude 4200000001 4200000002 651001 652000 651004 650030 650031
-            exit
-            route-map LEAK-VRF1-TO-VRF2 permit 20
-            exit
-            """
-        )
+    afi, plist = (
+        ("ipv4", "LEAKED-ROUTES")
+        if ip_version == "ipv4"
+        else ("ipv6", "LEAKED-ROUTES-v6")
+    )
+    _policy_add(
+        bordertor11,
+        [_plist(afi, plist, test_route)],
+        {
+            "LEAK-VRF1-TO-VRF2": [
+                _entry(10, "permit", plist, afi, exclude=AS_EXCLUDE),
+                _entry(20, "permit"),
+            ]
+        },
+    )
 
     # Configure vrf2 route leaking with import vrf route-map
     if ip_version == "ipv4":
@@ -1185,11 +1263,9 @@ def cleanup_import_vrf_test(bordertor11, ip_version):
               no route-target import 650030:104002
              exit-address-family
             exit
-            !
-            no route-map LEAK-VRF1-TO-VRF2
-            no ip prefix-list LEAKED-ROUTES
             """
         )
+        _policy_remove(bordertor11, ["LEAK-VRF1-TO-VRF2"], [("ipv4", "LEAKED-ROUTES")])
     else:
         bordertor11.vtysh_multicmd(
             """
@@ -1203,10 +1279,10 @@ def cleanup_import_vrf_test(bordertor11, ip_version):
               no route-target import 650030:104002
              exit-address-family
             exit
-            !
-            no route-map LEAK-VRF1-TO-VRF2
-            no ipv6 prefix-list LEAKED-ROUTES-v6
             """
+        )
+        _policy_remove(
+            bordertor11, ["LEAK-VRF1-TO-VRF2"], [("ipv6", "LEAKED-ROUTES-v6")]
         )
 
 
@@ -1217,18 +1293,25 @@ def configure_export_vrf_test(bordertor11, ip_version):
     test_route = "203.0.118.0/24" if ip_version == "ipv4" else "2001:db8:99:250::/64"
 
     # Configure route-map for export on VRF1
+    afi, plist = (
+        ("ipv4", "EXPORT-ROUTES")
+        if ip_version == "ipv4"
+        else ("ipv6", "EXPORT-ROUTES-v6")
+    )
+    _policy_add(
+        bordertor11,
+        [_plist(afi, plist, test_route)],
+        {
+            "VPN-EXPORT-EXCLUDE": [
+                _entry(10, "permit", plist, afi, exclude=AS_EXCLUDE),
+                _entry(20, "permit"),
+            ]
+        },
+    )
     if ip_version == "ipv4":
         bordertor11.vtysh_multicmd(
             """
             configure terminal
-            ip prefix-list EXPORT-ROUTES seq 10 permit 203.0.118.0/24
-            !
-            route-map VPN-EXPORT-EXCLUDE permit 10
-             match ip address prefix-list EXPORT-ROUTES
-             set as-path exclude 4200000001 4200000002 651001 652000 651004 650030 650031
-            exit
-            route-map VPN-EXPORT-EXCLUDE permit 20
-            exit
             router bgp 660000 vrf vrf1
              address-family ipv4 unicast
               route-map vpn export VPN-EXPORT-EXCLUDE
@@ -1240,14 +1323,6 @@ def configure_export_vrf_test(bordertor11, ip_version):
         bordertor11.vtysh_multicmd(
             """
             configure terminal
-            ipv6 prefix-list EXPORT-ROUTES-v6 seq 10 permit 2001:db8:99:250::/64
-            !
-            route-map VPN-EXPORT-EXCLUDE permit 10
-             match ipv6 address prefix-list EXPORT-ROUTES-v6
-             set as-path exclude 4200000001 4200000002 651001 652000 651004 650030 650031
-            exit
-            route-map VPN-EXPORT-EXCLUDE permit 20
-            exit
             router bgp 660000 vrf vrf1
              address-family ipv6 unicast
               route-map vpn export VPN-EXPORT-EXCLUDE
@@ -1306,10 +1381,9 @@ def cleanup_export_vrf_test(bordertor11, ip_version):
               no route-map vpn export VPN-EXPORT-EXCLUDE
              exit-address-family
             exit
-            no route-map VPN-EXPORT-EXCLUDE
-            no ip prefix-list EXPORT-ROUTES
             """
         )
+        _policy_remove(bordertor11, ["VPN-EXPORT-EXCLUDE"], [("ipv4", "EXPORT-ROUTES")])
     else:
         bordertor11.vtysh_multicmd(
             """
@@ -1324,9 +1398,10 @@ def cleanup_export_vrf_test(bordertor11, ip_version):
               no route-map vpn export VPN-EXPORT-EXCLUDE
              exit-address-family
             exit
-            no route-map VPN-EXPORT-EXCLUDE
-            no ipv6 prefix-list EXPORT-ROUTES-v6
             """
+        )
+        _policy_remove(
+            bordertor11, ["VPN-EXPORT-EXCLUDE"], [("ipv6", "EXPORT-ROUTES-v6")]
         )
 
 
@@ -1635,11 +1710,9 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
           no neighbor 10.254.0.6 route-map FILTER-LEAF12 in
          exit-address-family
         exit
-        !
-        no route-map FILTER-LEAF12
-        no ip prefix-list BLOCK-TEST-ROUTE
         """
     )
+    _policy_remove(bordertor11, ["FILTER-LEAF12"], [("ipv4", "BLOCK-TEST-ROUTE")])
 
     # Remove tor-22 filter
     tor22.vtysh_multicmd(
@@ -1651,34 +1724,18 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
           no neighbor 10.254.0.141 route-map FILTER-OUT out
          exit-address-family
         exit
-        !
-        no route-map FILTER-OUT
-        no ip prefix-list BLOCK-TEST-ROUTE
         """
     )
+    _policy_remove(tor22, ["FILTER-OUT"], [("ipv4", "BLOCK-TEST-ROUTE")])
 
     # Step 4: Remove AS path prepending route-maps and prefix-lists from tor-21
     logger.info("Removing route-maps and prefix-lists from tor-21")
-    if ip_version == "ipv4":
-        tor21.vtysh_multicmd(
-            """
-            configure terminal
-            no route-map PREPEND-VRF1
-            no route-map PREPEND-VRF2
-            no ip prefix-list TEST-ROUTE-VRF1
-            no ip prefix-list TEST-ROUTE-VRF2
-            """
-        )
-    else:
-        tor21.vtysh_multicmd(
-            """
-            configure terminal
-            no route-map PREPEND-VRF1
-            no route-map PREPEND-VRF2
-            no ipv6 prefix-list TEST-ROUTE-VRF1-v6
-            no ipv6 prefix-list TEST-ROUTE-VRF2-v6
-            """
-        )
+    afi, suffix = ("ipv4", "") if ip_version == "ipv4" else ("ipv6", "-v6")
+    _policy_remove(
+        tor21,
+        ["PREPEND-VRF1", "PREPEND-VRF2"],
+        [(afi, "TEST-ROUTE-VRF1" + suffix), (afi, "TEST-ROUTE-VRF2" + suffix)],
+    )
 
     # Step 5: Wait for BGP to withdraw routes from bordertor-11 vrf1
     logger.info("Waiting for route withdrawal from vrf1")
@@ -3143,25 +3200,28 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
         logger.info(f"        Prepending AS: {as_prepend}")
         logger.info(f"        Will strip: {as_to_strip} (middle AS)")
         ext1.vtysh_multicmd(
-            f"""
+            """
             configure terminal
             ip route 203.0.119.0/24 Null0
-            !
-            ip prefix-list TEST-PREPEND seq 10 permit 203.0.119.0/24
-            !
-            route-map PREPEND-TO-BORDERTOR permit 10
-             match ip address prefix-list TEST-PREPEND
-             set as-path prepend {as_prepend}
-            exit
-            route-map PREPEND-TO-BORDERTOR permit 20
-            exit
-            !
-            route-map BLOCK-TEST-ROUTE deny 10
-             match ip address prefix-list TEST-PREPEND
-            exit
-            route-map BLOCK-TEST-ROUTE permit 20
-            exit
-            !
+            """
+        )
+        _policy_add(
+            ext1,
+            [_plist("ipv4", "TEST-PREPEND", "203.0.119.0/24")],
+            {
+                "PREPEND-TO-BORDERTOR": [
+                    _entry(10, "permit", "TEST-PREPEND", prepend=as_prepend),
+                    _entry(20, "permit"),
+                ],
+                "BLOCK-TEST-ROUTE": [
+                    _entry(10, "deny", "TEST-PREPEND"),
+                    _entry(20, "permit"),
+                ],
+            },
+        )
+        ext1.vtysh_multicmd(
+            """
+            configure terminal
             router bgp 655000
              address-family ipv4 unicast
               redistribute static route-map PREPEND-TO-BORDERTOR
@@ -3179,18 +3239,19 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
         logger.info(
             f"Step 2: Configure route leak vrf1->vrf2 with 'set as-path exclude {as_to_strip}'"
         )
+        _policy_add(
+            bordertor11,
+            [_plist("ipv4", "EXT1-ROUTES", "203.0.119.0/24")],
+            {
+                "LEAK-STRIP-AS": [
+                    _entry(10, "permit", "EXT1-ROUTES", exclude=str(as_to_strip)),
+                    _entry(20, "permit"),
+                ]
+            },
+        )
         bordertor11.vtysh_multicmd(
-            f"""
+            """
             configure terminal
-            ip prefix-list EXT1-ROUTES seq 10 permit 203.0.119.0/24
-            !
-            route-map LEAK-STRIP-AS permit 10
-             match ip address prefix-list EXT1-ROUTES
-             set as-path exclude {as_to_strip}
-            exit
-            route-map LEAK-STRIP-AS permit 20
-            exit
-            !f
             router bgp 660000 vrf vrf2
              address-family ipv4 unicast
               import vrf route-map LEAK-STRIP-AS
@@ -3396,10 +3457,9 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
                   no import vrf route-map LEAK-STRIP-AS
                  exit-address-family
                 exit
-                no route-map LEAK-STRIP-AS
-                no ip prefix-list EXT1-ROUTES
                 """
             )
+            _policy_remove(bordertor11, ["LEAK-STRIP-AS"], [("ipv4", "EXT1-ROUTES")])
         except Exception as e:
             logger.warning(f"bordertor-11 cleanup error: {e}")
 
@@ -3416,11 +3476,13 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
                   no neighbor 192.0.2.14 route-map BLOCK-TEST-ROUTE out
                  exit-address-family
                 exit
-                no route-map PREPEND-TO-BORDERTOR
-                no route-map BLOCK-TEST-ROUTE
-                no ip prefix-list TEST-PREPEND
                 no ip route 203.0.119.0/24 Null0
                 """
+            )
+            _policy_remove(
+                ext1,
+                ["PREPEND-TO-BORDERTOR", "BLOCK-TEST-ROUTE"],
+                [("ipv4", "TEST-PREPEND")],
             )
         except Exception as e:
             logger.warning(f"ext-1 cleanup error: {e}")
