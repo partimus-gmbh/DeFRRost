@@ -12284,11 +12284,11 @@ void bgp_redistribute_withdraw(struct bgp *bgp, afi_t afi, int type,
 	table = bgp->rib[afi][SAFI_UNICAST];
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		if (dest->srv6_unicast)
-			bgp_srv6_unicast_unregister_route(dest);
-
 		pi = bgp_find_redistributed_route(bgp, dest, type, instance);
 		if (pi) {
+			/* the selection after the withdrawal registers it again */
+			if (dest->srv6_unicast)
+				bgp_srv6_unicast_unregister_route(dest);
 			if ((bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 			    || (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
 
