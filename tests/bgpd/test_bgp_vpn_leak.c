@@ -1211,6 +1211,116 @@ static void refused_import_case(void)
 }
 
 /*
+ * A labeled EVPN IP prefix route that bgpd projects into the VPN table is
+ * stored as imported, under the EVPN peer, with the EVPN route as its
+ * originator (bgp_evpn.c). It is no accept-own admission: an edit of an
+ * export route-target elsewhere keeps it and its import, and a VPN route
+ * of the same peer, RD and prefix is a path of its own, whose receipt and
+ * withdrawal keep the projection. RED imports 65001:1, 192.0.2.3 is the
+ * EVPN peer.
+ */
+
+/* The EVPN route a projection stands for: only compared, never read. */
+static struct bgp_path_info type5_route;
+
+static struct bgp_path_info *project(void)
+{
+	struct bgp_dest *dest = bgp_afi_node_get(def->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP,
+						 SAFI_MPLS_VPN, &own_p, &own_rd);
+	struct bgp_path_info *pi;
+	struct attr attr;
+
+	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
+	attr.mp_nexthop_global_in.s_addr = htonl(0xc000020b);
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	bgp_attr_set_ecommunity(&attr,
+				ecommunity_intern(ecommunity_str2com("65001:1",
+								     ECOMMUNITY_ROUTE_TARGET, 0)));
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, peer3, bgp_attr_intern(&attr), dest);
+	SET_FLAG(pi->flags, BGP_PATH_VALID);
+	bgp_evpn_path_info_extra_get(pi);
+	pi->extra->evpn->type5_originator = &type5_route;
+	bgp_path_info_add(dest, pi);
+	bgp_dest_unlock_node(dest);
+	bgp_attr_unintern_sub(&attr);
+	return pi;
+}
+
+/* The live path from sent of the subtype sub_type of own_p under own_rd, NULL if none. */
+static struct bgp_path_info *vpn_path_of(struct peer *from, int sub_type)
+{
+	struct bgp_dest *dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN],
+						     SAFI_MPLS_VPN, &own_p, &own_rd);
+	struct bgp_path_info *pi, *found = NULL;
+
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == from && pi->sub_type == sub_type &&
+		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			found = pi;
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+/* pi is live and still the projection of type5_route with its next hop. */
+static bool projection_intact(struct bgp_path_info *pi)
+{
+	return !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->sub_type == BGP_ROUTE_IMPORTED &&
+	       pi->extra && pi->extra->evpn && pi->extra->evpn->type5_originator == &type5_route &&
+	       pi->attr->mp_nexthop_global_in.s_addr == htonl(0xc000020b);
+}
+
+static void projection_case(void)
+{
+	struct bgp_path_info *pi, *received;
+	struct bgp_dest *dest;
+
+	assert(str2prefix_rd("65001:1", &own_rd));
+	assert(str2prefix("10.10.15.0/24", &own_p));
+	configure(INST_RED, AF4, "rt vpn import 65001:1");
+	configure(INST_RED, AF4, "import vpn");
+	red->vrf_id = FAKE_VRF_ID;
+	pi = project();
+	vpn_leak_to_vrf_update(def, pi, &own_rd, peer3);
+
+	probe_call("rt vpn export 65001:6 in BLUE, a projection of an EVPN route imported in RED");
+	probe_due("before it", "RED's valid import of the projection",
+		  imports_of(red, pi, true, ANY_TRANSPORT), 1);
+	configure(INST_BLUE, AF4, "rt vpn export 65001:6");
+	probe_due("after it", "the projection intact", projection_intact(pi), true);
+	probe_due("after it", "RED's valid import of the projection",
+		  imports_of(red, pi, true, ANY_TRANSPORT), 1);
+	probe_end_case("a projection of an EVPN route", "kept at an export route-target edit");
+
+	probe_call(
+		"192.0.2.3 sends a VPN route of the projection's RD and prefix, then withdraws it");
+	receive_vpn(peer3, 0, false, 100, 0, NULL);
+	received = vpn_path_of(peer3, BGP_ROUTE_NORMAL);
+	probe_due("after the receipt", "the received path of its own", received && received != pi,
+		  true);
+	probe_due("after the receipt", "the projection intact", projection_intact(pi), true);
+	withdraw_vpn(peer3, 0);
+	probe_due("after the withdrawal", "the received path live",
+		  !!vpn_path_of(peer3, BGP_ROUTE_NORMAL), false);
+	probe_due("after the withdrawal", "the projection intact", projection_intact(pi), true);
+	probe_due("after the withdrawal", "RED's valid import of the projection",
+		  imports_of(red, pi, true, ANY_TRANSPORT), 1);
+	probe_end_case("a projection of an EVPN route",
+		       "a VPN route of the same peer, RD and prefix");
+
+	if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
+		vpn_leak_to_vrf_withdraw(pi);
+		dest = pi->net;
+		bgp_rib_remove(dest, pi, peer3, AFI_IP, SAFI_MPLS_VPN);
+	}
+	red->vrf_id = VRF_UNKNOWN;
+	configure(INST_BLUE, AF4, "no rt vpn export");
+	configure(INST_RED, AF4, "no import vpn");
+	configure(INST_RED, AF4, "no rt vpn import");
+}
+
+/*
  * The VRF of an RD's owner comes after an accept-own route of that RD,
  * which the default instance imports: the walk that the VRF's coming
  * starts imports it into the default instance, as into a VRF instance,
@@ -1530,6 +1640,7 @@ int main(void)
 	two_transports_case();
 	aggregate_contributor_case();
 	refused_import_case();
+	projection_case();
 	late_owner_vrf_case();
 	/* last: BLUE ends and is made again */
 	importer_end_case();
