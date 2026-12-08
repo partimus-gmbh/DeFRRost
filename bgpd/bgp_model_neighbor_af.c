@@ -203,6 +203,7 @@ static const struct af_leaf {
 	{ "export-access-list", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ "import-as-path-list", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ "export-as-path-list", FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ "unsuppress-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ DAMP_ON, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_HALF, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_REUSE, FAM_UNICAST, BGP_MODEL_DAMPENING },
@@ -227,6 +228,8 @@ enum name_kind {
 	NAME_ACCESS_LIST,
 	/* the filter-list of the classic CLI */
 	NAME_AS_PATH_LIST,
+	/* the routes an aggregate's summary-only suppresses that still go out */
+	NAME_UNSUPPRESS_MAP,
 };
 
 /*
@@ -252,6 +255,7 @@ static const struct name_row {
 	{ "export-access-list", NAME_ACCESS_LIST, FILTER_OUT },
 	{ "import-as-path-list", NAME_AS_PATH_LIST, FILTER_IN },
 	{ "export-as-path-list", NAME_AS_PATH_LIST, FILTER_OUT },
+	{ "unsuppress-route-map", NAME_UNSUPPRESS_MAP, FILTER_OUT },
 };
 
 #define NAME_COUNT array_size(name_rows)
@@ -729,6 +733,8 @@ static const char *name_held(const struct peer *peer, size_t fam, size_t i)
 		return filter->dlist[name_rows[i].direct].name;
 	case NAME_AS_PATH_LIST:
 		return filter->aslist[name_rows[i].direct].name;
+	case NAME_UNSUPPRESS_MAP:
+		return filter->usmap.name;
 	}
 	return NULL;
 }
@@ -776,6 +782,9 @@ static enum bgp_cfg_result name_set(struct peer *peer, size_t fam, const struct 
 	case NAME_AS_PATH_LIST:
 		return bgp_neighbor_af_filter_list_set(peer, afi, safi, name_rows[i].direct, name,
 						       out);
+	case NAME_UNSUPPRESS_MAP:
+		return bgp_neighbor_af_unsuppress_map_set(peer, afi, safi, name,
+							  route_map_lookup_by_name(name), out);
 	}
 	return BGP_CFG_OK;
 }
@@ -797,6 +806,8 @@ static enum bgp_cfg_result name_unset(struct peer *peer, size_t fam, size_t i,
 							     out);
 	case NAME_AS_PATH_LIST:
 		return bgp_neighbor_af_filter_list_unset(peer, afi, safi, name_rows[i].direct, out);
+	case NAME_UNSUPPRESS_MAP:
+		return bgp_neighbor_af_unsuppress_map_unset(peer, afi, safi, out);
 	}
 	return BGP_CFG_OK;
 }
