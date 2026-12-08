@@ -2583,6 +2583,26 @@ DEFUN (no_ipv6_ospf6_mtu_ignore,
 	return CMD_SUCCESS;
 }
 
+/*
+ * Apply the advertise prefix-list of oi again: on a change of its name, and
+ * when the list it names changes, arrives or goes (ospf6_plist_update()).
+ * A list named that is absent advertises no prefix (prefix_list_apply() of
+ * NULL denies).
+ */
+void ospf6_interface_advertise_update(struct ospf6_interface *oi)
+{
+	ospf6_interface_connected_route_update(oi->interface);
+
+	if (oi->area) {
+		OSPF6_LINK_LSA_SCHEDULE(oi);
+		if (oi->state == OSPF6_INTERFACE_DR) {
+			OSPF6_NETWORK_LSA_SCHEDULE(oi);
+			OSPF6_INTRA_PREFIX_LSA_SCHEDULE_TRANSIT(oi);
+		}
+		OSPF6_INTRA_PREFIX_LSA_SCHEDULE_STUB(oi->area);
+	}
+}
+
 DEFUN(ipv6_ospf6_advertise_prefix_list,
       ipv6_ospf6_advertise_prefix_list_cmd,
       "ipv6 ospf6 advertise prefix-list PREFIXLIST6_NAME",
@@ -2606,16 +2626,7 @@ DEFUN(ipv6_ospf6_advertise_prefix_list,
 		XFREE(MTYPE_CFG_PLIST_NAME, oi->plist_name);
 	oi->plist_name = XSTRDUP(MTYPE_CFG_PLIST_NAME, argv[idx_word]->arg);
 
-	ospf6_interface_connected_route_update(oi->interface);
-
-	if (oi->area) {
-		OSPF6_LINK_LSA_SCHEDULE(oi);
-		if (oi->state == OSPF6_INTERFACE_DR) {
-			OSPF6_NETWORK_LSA_SCHEDULE(oi);
-			OSPF6_INTRA_PREFIX_LSA_SCHEDULE_TRANSIT(oi);
-		}
-		OSPF6_INTRA_PREFIX_LSA_SCHEDULE_STUB(oi->area);
-	}
+	ospf6_interface_advertise_update(oi);
 
 	return CMD_SUCCESS;
 }
@@ -2642,16 +2653,7 @@ DEFUN(no_ipv6_ospf6_advertise_prefix_list,
 	if (oi->plist_name)
 		XFREE(MTYPE_CFG_PLIST_NAME, oi->plist_name);
 
-	ospf6_interface_connected_route_update(oi->interface);
-
-	if (oi->area) {
-		OSPF6_LINK_LSA_SCHEDULE(oi);
-		if (oi->state == OSPF6_INTERFACE_DR) {
-			OSPF6_NETWORK_LSA_SCHEDULE(oi);
-			OSPF6_INTRA_PREFIX_LSA_SCHEDULE_TRANSIT(oi);
-		}
-		OSPF6_INTRA_PREFIX_LSA_SCHEDULE_STUB(oi->area);
-	}
+	ospf6_interface_advertise_update(oi);
 
 	return CMD_SUCCESS;
 }

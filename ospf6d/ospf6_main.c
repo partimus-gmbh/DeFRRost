@@ -188,6 +188,9 @@ FRR_DAEMON_INFO(ospf6d, OSPF6,
 		.vty_port = OSPF6_VTY_PORT,
 		.proghelp = "Implementation of the OSPFv3 routing protocol.",
 
+		/* the route-maps and the access- and prefix-lists come from mgmtd */
+		.flags = FRR_POLICY_BACKEND,
+
 		.signals = ospf6_signals,
 		.n_signals = array_size(ospf6_signals),
 
@@ -267,7 +270,8 @@ int main(int argc, char *argv[], char *envp[])
 	libagentx_init();
 	keychain_init();
 	ospf6_vrf_init();
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 	prefix_list_init();
 
 	/* initialize ospf6 */
