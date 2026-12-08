@@ -6,8 +6,10 @@
 """
 BMP main module:
     - dissect monitoring messages in the way to get updated/withdrawed prefixes
-    - XXX: missing RFCs references
-    - XXX: more bmp messages types to dissect
+    - log every message: Route Monitoring, Statistics Report, Peer Down,
+      Peer Up, Initiation, Termination and Route Mirroring (RFC 7854 4,
+      RFC 9069 5); unknown or unreadable messages are logged with their
+      type and length
     - XXX: complete bgp message dissection
 """
 import ipaddress
@@ -209,22 +211,98 @@ class BMPMsg:
             timestamp_print(
                 f"Expected BMP version {BMPCodes.VERSION} but got version {version}."
             )
-            return data
+            logs = {
+                "bmp_log_type": "malformed",
+                "version": version,
+                "msg_type": msgtype,
+                "length": msglen,
+                "error": "unknown BMP version",
+            }
+        else:
+            logs = cls.dissect_body(msgtype, msglen, msg_data)
 
-        msg_cls = cls.lookup_msg_type(msgtype)
-        if msg_cls == cls.UNKNOWN_TYPE:
-            timestamp_print(f"Got unknown message type ")
-            return data
-
-        timestamp_print(f"Got message type: {msg_cls}")
-
-        msg_cls.MSG_LEN = msglen - cls.MIN_LEN
-        logs = msg_cls.dissect(msg_data)
         logs["seq"] = SEQ
         log2file(logs, log_file if log_file else LOG_FILE)
         SEQ += 1
 
         return data
+
+    @classmethod
+    def dissect_body(cls, msgtype, msglen, msg_data):
+        """The record of one message. A message the collector cannot read is
+        logged with its type and length, it never ends the session."""
+        msg_cls = cls.lookup_msg_type(msgtype)
+        if msg_cls == cls.UNKNOWN_TYPE:
+            timestamp_print(f"Got unknown message type {msgtype}")
+            return {
+                "bmp_log_type": "unknown",
+                "msg_type": msgtype,
+                "length": msglen,
+            }
+
+        timestamp_print(f"Got message type: {msg_cls}")
+
+        msg_cls.MSG_LEN = msglen - cls.MIN_LEN
+        try:
+            return msg_cls.dissect(msg_data)
+        except Exception as e:  # pylint: disable=broad-except
+            timestamp_print(f"Malformed message type {msgtype}: {e!r}")
+            return {
+                "bmp_log_type": "malformed",
+                "msg_type": msgtype,
+                "length": msglen,
+                "error": repr(e),
+            }
+
+
+# ------------------------------------------------------------------------------
+def dissect_tlvs(data, decoders):
+    """
+    Split data into TLVs of a 2-byte type and a 2-byte length (RFC 7854 4.4,
+    4.5, 4.7, 4.8). Each entry has the type and the length. decoders maps a
+    type to a function of the value that returns the entry's other keys, or
+    None if the value does not fit the type. A type without a decoder is
+    marked unknown. Returns the entries and whether the data ends inside a
+    TLV.
+    """
+    entries = []
+    while data:
+        if len(data) < 4:
+            return entries, True
+        tlv_type, tlv_len = struct.unpack_from("!HH", data)
+        value = data[4 : 4 + tlv_len]
+        if len(value) < tlv_len:
+            return entries, True
+        data = data[4 + tlv_len :]
+
+        entry = {"type": tlv_type, "length": tlv_len}
+        decoder = decoders.get(tlv_type)
+        if decoder is None:
+            entry["unknown"] = True
+        else:
+            fields = decoder(value)
+            if fields is None:
+                entry["malformed"] = True
+            else:
+                entry.update(fields)
+        entries.append(entry)
+    return entries, False
+
+
+def decode_string(key):
+    def _decode(value):
+        return {key: value.decode("utf-8", "replace")}
+
+    return _decode
+
+
+def decode_bgp_pdu(value):
+    """Type and length of a BGP PDU (RFC 4271 4.1), None if it is shorter
+    than its header."""
+    if len(value) < 19:
+        return None
+    bgp_length, bgp_type = struct.unpack_from("!HB", value, 16)
+    return {"bgp_type": bgp_type, "bgp_length": bgp_length}
 
 
 # ------------------------------------------------------------------------------
@@ -258,7 +336,9 @@ class BMPPerPeerMessage:
     }
 
     @classmethod
-    def dissect(cls, data):
+    def dissect(cls, data, full=False):
+        """The per-peer header's record. full adds the raw flags, and the
+        address also for a Loc-RIB instance (RFC 9069 5.1: zero-filled)."""
         (
             peer_type,
             peer_flags,
@@ -285,6 +365,11 @@ class BMPPerPeerMessage:
             msg["policy"] = "post-policy" if is_post_policy else "pre-policy"
             msg["ipv6"] = is_ipv6
             msg["peer_ip"] = bin2str_ipaddress(peer_address, is_ipv6)
+
+        if full:
+            msg["peer_flags"] = peer_flags
+            if "peer_ip" not in msg:
+                msg["peer_ip"] = bin2str_ipaddress(peer_address, any(peer_address[:12]))
 
         peer_bgp_id = bin2str_ipaddress(peer_bgp_id)
         timestamp = float(timestamp_secs) + timestamp_microsecs * (10**-6)
@@ -313,8 +398,31 @@ class BMPRouteMonitoring(BMPPerPeerMessage):
 
 
 # ------------------------------------------------------------------------------
-class BMPStatisticsReport:
+def decode_counter(value):
+    if len(value) != 4:
+        return None
+    return {"value": struct.unpack("!I", value)[0]}
+
+
+def decode_gauge(value):
+    if len(value) != 8:
+        return None
+    return {"value": struct.unpack("!Q", value)[0]}
+
+
+def decode_afi_safi_gauge(value):
+    if len(value) != 11:
+        return None
+    afi, safi, gauge = struct.unpack("!HBQ", value)
+    return {"afi": afi, "safi": safi, "value": gauge}
+
+
+# ------------------------------------------------------------------------------
+@BMPMsg.register_msg_type(BMPCodes.BMP_MSG_TYPE_STATISTICS_REPORT)
+class BMPStatisticsReport(BMPPerPeerMessage):
     """
+    RFC 7854 4.8, RFC 8671 6.2, RFC 9069 5.6. Following the per-peer header:
+
     0 1 2 3 4 5 6 7 8 1 2 3 4 5 6 7 8 1 2 3 4 5 6 7 8 1 2 3 4 5 6 7 8
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     |                        Stats Count                            |
@@ -324,9 +432,33 @@ class BMPStatisticsReport:
     |                        Stat Data                              |
     ~                                                               ~
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+    Types 0 to 6 and 11 to 13 are 32-bit counters, 7, 8, 14 and 15 64-bit
+    gauges, 9, 10, 16 and 17 an AFI (2 bytes), a SAFI (1 byte) and a 64-bit
+    gauge.
     """
 
-    pass
+    DECODERS = {
+        **{t: decode_counter for t in (0, 1, 2, 3, 4, 5, 6, 11, 12, 13)},
+        **{t: decode_gauge for t in (7, 8, 14, 15)},
+        **{t: decode_afi_safi_gauge for t in (9, 10, 16, 17)},
+    }
+
+    @classmethod
+    def dissect(cls, data):
+        data, peer_msg = super().dissect(data, full=True)
+        (count,) = struct.unpack_from("!I", data)
+        stats, truncated = dissect_tlvs(data[4:], cls.DECODERS)
+
+        msg = {
+            **peer_msg,
+            "bmp_log_type": "statistics",
+            "stats_count": count,
+            "stats": stats,
+        }
+        if truncated:
+            msg["truncated"] = True
+        return msg
 
 
 # ------------------------------------------------------------------------------
@@ -341,6 +473,11 @@ class BMPPeerDownNotification(BMPPerPeerMessage):
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     """
 
+    INFO_DECODERS = {
+        BMPCodes.BMP_INIT_INFO_STRING: decode_string("string"),
+        BMPCodes.BMP_INIT_VRF_TABLE_NAME: decode_string("vrf_table_name"),
+    }
+
     @classmethod
     def dissect(cls, data):
         data, peer_msg = super().dissect(data)
@@ -349,12 +486,55 @@ class BMPPeerDownNotification(BMPPerPeerMessage):
             **peer_msg,
             **{
                 "bmp_log_type": "peer down",
+                "information": [],
             },
         }
-        if data:
-            msg["reason"] = data[0]
+        if not data:
+            msg["truncated"] = True
+            return msg
 
-        # XXX: dissect the bgp open message
+        reason = data[0]
+        msg["reason"] = reason
+        data = data[1:]
+
+        if reason in (
+            BMPCodes.BMP_PEER_DOWN_LOCAL_NOTIFY,
+            BMPCodes.BMP_PEER_DOWN_REMOTE_NOTIFY,
+        ):
+            # a BGP NOTIFICATION (RFC 4271 4.5)
+            if len(data) < 21:
+                msg["truncated"] = True
+                return msg
+            (bgp_length, bgp_type, code, subcode) = struct.unpack_from(
+                "!HBBB", data, 16
+            )
+            if bgp_length < 21 or len(data) < bgp_length:
+                msg["truncated"] = True
+                return msg
+            msg["notification"] = {
+                "bgp_type": bgp_type,
+                "bgp_length": bgp_length,
+                "code": code,
+                "subcode": subcode,
+                "data_length": bgp_length - 21,
+            }
+            data = data[bgp_length:]
+        elif reason == BMPCodes.BMP_PEER_DOWN_LOCAL_NO_NOTIFY:
+            # the FSM event code (RFC 4271 8.1), 0 if none applies
+            if len(data) < 2:
+                msg["truncated"] = True
+                return msg
+            (msg["fsm_event"],) = struct.unpack_from("!H", data)
+            data = data[2:]
+        elif reason == BMPCodes.BMP_PEER_DOWN_SYSTEM_CLOSED:
+            # RFC 9069 5.3: Information TLVs
+            msg["information"], truncated = dissect_tlvs(data, cls.INFO_DECODERS)
+            if truncated:
+                msg["truncated"] = True
+            data = b""
+
+        if data:
+            msg["trailing_length"] = len(data)
 
         return msg
 
@@ -397,10 +577,23 @@ class BMPPeerUpNotification(BMPPerPeerMessage):
                 "remote_port": int(remote_port),
             },
         }
-        data, msg_open = BGPOpen.dissect(data)
-        msg["open_tx"] = msg_open
-        data, msg_open = BGPOpen.dissect(data)
-        msg["open_rx"] = msg_open
+        for key in ("open_tx", "open_rx"):
+            if len(data) < 19:
+                msg["truncated"] = True
+                return msg
+            (bgp_length,) = struct.unpack_from("!H", data, 16)
+            if bgp_length < 19 or len(data) < bgp_length:
+                msg["truncated"] = True
+                return msg
+            _, msg[key] = BGPOpen.dissect(data[:bgp_length])
+            data = data[bgp_length:]
+
+        # RFC 7854 4.10, RFC 9069 5.2.1: Information TLVs
+        msg["information"], truncated = dissect_tlvs(
+            data, BMPPeerDownNotification.INFO_DECODERS
+        )
+        if truncated:
+            msg["truncated"] = True
 
         return msg
 
@@ -430,20 +623,28 @@ class BMPInitiation:
 
     @classmethod
     def dissect(cls, data):
-        msg = {}
-        while len(data) > cls.MIN_LEN:
-            _type, _len = struct.unpack_from(cls.TLV_STR, data[0 : cls.MIN_LEN])
-            _value = data[cls.MIN_LEN : cls.MIN_LEN + _len].decode()
+        decoders = {t: decode_string(k) for t, k in cls.FIELD_TO_STR.items()}
+        tlvs, truncated = dissect_tlvs(data, decoders)
 
-            msg[cls.FIELD_TO_STR[_type]] = _value
-            data = data[cls.MIN_LEN + _len :]
+        msg = {}
+        for entry in tlvs:
+            key = cls.FIELD_TO_STR.get(entry["type"])
+            if key is None:
+                msg.setdefault("unknown_tlvs", []).append(entry)
+            else:
+                msg[key] = entry[key]
+        if truncated:
+            msg["truncated"] = True
 
         return msg
 
 
 # ------------------------------------------------------------------------------
+@BMPMsg.register_msg_type(BMPCodes.BMP_MSG_TYPE_TERMINATION)
 class BMPTermination:
     """
+    RFC 7854 4.5. Following the common header, one or more of:
+
     0 1 2 3 4 5 6 7 8 1 2 3 4 5 6 7 8 1 2 3 4 5 6 7 8 1 2 3 4 5 6 7 8
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     |          Information Type     |       Information Length      |
@@ -453,12 +654,75 @@ class BMPTermination:
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     """
 
-    pass
+    REASON_STR = {
+        BMPCodes.BMP_TERM_REASON_ADMIN_CLOSE: "session administratively closed",
+        BMPCodes.BMP_TERM_REASON_UNSPECIFIED: "unspecified reason",
+        BMPCodes.BMP_TERM_REASON_RESOURCES: "out of resources",
+        BMPCodes.BMP_TERM_REASON_REDUNDANT: "redundant connection",
+        BMPCodes.BMP_TERM_REASON_PERM_CLOSE: "session permanently administratively closed",
+    }
+
+    @classmethod
+    def decode_reason(cls, value):
+        if len(value) != 2:
+            return None
+        (reason,) = struct.unpack("!H", value)
+        entry = {"reason": reason}
+        if reason in cls.REASON_STR:
+            entry["reason_name"] = cls.REASON_STR[reason]
+        return entry
+
+    @classmethod
+    def dissect(cls, data):
+        decoders = {
+            BMPCodes.BMP_TERM_TYPE_STRING: decode_string("string"),
+            BMPCodes.BMP_TERM_TYPE_REASON: cls.decode_reason,
+        }
+        msg = {"bmp_log_type": "termination"}
+        msg["information"], truncated = dissect_tlvs(data, decoders)
+        if truncated:
+            msg["truncated"] = True
+        return msg
 
 
 # ------------------------------------------------------------------------------
-class BMPRouteMirroring:
-    pass
+@BMPMsg.register_msg_type(BMPCodes.BMP_MSG_TYPE_ROUTE_MIRRORING)
+class BMPRouteMirroring(BMPPerPeerMessage):
+    """
+    RFC 7854 4.7. Following the per-peer header, TLVs: type 0 a BGP PDU,
+    type 1 a 2-byte Information code.
+    """
+
+    TLV_BGP_MESSAGE = 0
+    TLV_INFORMATION = 1
+
+    CODE_STR = {
+        0: "errored pdu",
+        1: "messages lost",
+    }
+
+    @classmethod
+    def decode_information(cls, value):
+        if len(value) != 2:
+            return None
+        (code,) = struct.unpack("!H", value)
+        entry = {"code": code}
+        if code in cls.CODE_STR:
+            entry["code_name"] = cls.CODE_STR[code]
+        return entry
+
+    @classmethod
+    def dissect(cls, data):
+        data, peer_msg = super().dissect(data, full=True)
+        decoders = {
+            cls.TLV_BGP_MESSAGE: decode_bgp_pdu,
+            cls.TLV_INFORMATION: cls.decode_information,
+        }
+        msg = {**peer_msg, "bmp_log_type": "mirror"}
+        msg["tlvs"], truncated = dissect_tlvs(data, decoders)
+        if truncated:
+            msg["truncated"] = True
+        return msg
 
 
 # ------------------------------------------------------------------------------

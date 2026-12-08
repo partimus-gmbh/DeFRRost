@@ -88,6 +88,37 @@ def get_bmp_messages(bmp_collector, bmp_log_file):
     return messages
 
 
+def bmp_peer_records(bmp_collector, bmp_log_file, bmp_log_type, distinguisher, address):
+    """
+    The records of one message type for one peer, oldest first. The peer is
+    its distinguisher and its address as the collector logs them ("0:0",
+    "192.0.2.1"); the address of a Loc-RIB instance is "0.0.0.0".
+
+    Strict: a missing log raises CalledProcessError, a line that is not
+    JSON raises ValueError. Only a last line without its newline, still
+    being written, is left out.
+    """
+    text = bmp_collector.cmd_raises(f"cat {bmp_log_file}")
+    lines = text.split("\n")
+    records = [json.loads(line) for line in lines[:-1] if line]
+
+    def peer_address(m):
+        if "peer_ip" in m:
+            return m["peer_ip"]
+        return "0.0.0.0" if m.get("policy") == "loc-rib" else None
+
+    return sorted(
+        (
+            m
+            for m in records
+            if m.get("bmp_log_type") == bmp_log_type
+            and m.get("peer_distinguisher") == distinguisher
+            and peer_address(m) == address
+        ),
+        key=lambda m: m["seq"],
+    )
+
+
 def bmp_update_seq(bmp_collector, bmp_log_file, seq_context):
     """
     Update the sequence number based on the BMP log file.
@@ -277,6 +308,9 @@ def bmp_check_for_peer_message(
     for m in messages:
         logger.info("LOOKING AT MESSAGE:")
         logger.info("m: {}".format(m))
+        if "peer_distinguisher" not in m:
+            # Initiation, Termination, unknown and unreadable messages
+            continue
         if is_rd_instance and m["peer_distinguisher"] == "0:0":
             continue
         if peer_distinguisher and m["peer_distinguisher"] != peer_distinguisher:
