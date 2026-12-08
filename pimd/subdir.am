@@ -165,7 +165,6 @@ noinst_HEADERS += \
 
 clippy_scan += \
 	pimd/pim_cmd.c \
-	pimd/pim_routemap.c \
 	pimd/pim6_cmd.c \
 	pimd/pim6_mld.c \
 	# end

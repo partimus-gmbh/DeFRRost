@@ -84,6 +84,9 @@ FRR_DAEMON_INFO(pimd, PIM,
 
 	.yang_modules = pimd_yang_modules,
 	.n_yang_modules = array_size(pimd_yang_modules),
+
+	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
 );
 /* clang-format on */
 
@@ -116,7 +119,8 @@ int main(int argc, char **argv, char **envp)
 	 */
 	pim_error_init();
 	pim_vrf_init();
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 	access_list_add_hook(pim_access_list_update);
 	access_list_delete_hook(pim_access_list_update);
 	prefix_list_init();
