@@ -2451,10 +2451,7 @@ bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf)
 {
 	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 
-	/* an instance without an IP-VRF: a tenant's holds none, the others their own */
-	if (!ip)
-		return bgp_vrf->inst_type != BGP_INSTANCE_TYPE_VRF;
-	return mevpn_ipvrf_rd_derived(ip);
+	return ip && mevpn_ipvrf_rd_derived(ip);
 }
 
 uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)
@@ -2465,9 +2462,7 @@ uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)
 		return bgp_vrf->vrf_rd_id;
 	/* the default instance's IP-VRF too: its claim, from the tree's index space */
 	ip = mevpn_ipvrf_of(bgp_vrf);
-	if (ip)
-		return ip->rd_index;
-	return bgp_vrf->inst_type == BGP_INSTANCE_TYPE_VRF ? 0 : bgp_vrf->vrf_rd_id;
+	return ip ? ip->rd_index : 0;
 }
 
 bool bgp_model_evpn_vni_links_to(vni_t vni, const struct bgp *bgp_vrf)

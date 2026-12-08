@@ -121,9 +121,9 @@ extern void bgp_model_evpn_vrf_known(const struct vrf *vrf);
  * The index of the auto RD of the IP-VRF of bgp_vrf, both modes: classic,
  * the instance's dynamic index (vrf_rd_id); model, the index the IP-VRF
  * object claims (rd auto-index, else the L3VNI) once the instance follows
- * the claim, 0 while another holder has it or before the instance follows
- * a grant; with no IP-VRF declared 0 for a tenant (no RD, nothing
- * published), the instance's own index for the default instance.
+ * the claim, 0 while another holder has it, before the instance follows a
+ * grant, or with no IP-VRF declared (no RD, nothing published). A model
+ * instance holds no index of its own (bgp_create()).
  */
 extern uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf);
 
@@ -138,9 +138,8 @@ extern bool bgp_model_evpn_vni_rd_held(vni_t vni);
 
 /*
  * Whether the IP-VRF object of bgp_vrf holds the index its RD uses (model
- * mode), its auto RD derived from that index as for a VNI; without an
- * IP-VRF false for a tenant's instance, true for the others (their own
- * fields decide). bgp_evpn_vrf_held_rd() asks it.
+ * mode), its auto RD derived from that index as for a VNI; false without
+ * an IP-VRF. bgp_evpn_vrf_held_rd() asks it.
  */
 extern bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf);
 
