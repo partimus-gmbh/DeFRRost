@@ -12,9 +12,9 @@ Topology and configuration as test_bgp_evpn_mh_teardown.py: tor1 and tor2
 with two segments each, VNI 1000, tor1 with the default instance as the
 EVPN instance and an instance of the VRF RED.
 
-- tor1's default instance turns advertise-all-vni off, RED turns it on
-  (RED is the EVPN instance) and sets disable-ead-evi-tx and
-  ead-es-route-target export 65000:77.
+- tor1's default instance turns advertise-all-vni off: tor2 holds no EAD
+  route of tor1 any more. RED turns it on (RED is the EVPN instance) and
+  sets disable-ead-evi-tx and ead-es-route-target export 65000:77.
 - RED turns advertise-all-vni off (the role falls back to the default
   instance) and ends, then the default instance turns advertise-all-vni on.
 - tor2 receives tor1's EAD-per-EVI routes of both segments again, and
@@ -194,9 +194,12 @@ def route_targets_of(node):
 
 def tor1_ead_at_tor2(tag):
     """tor1's EAD routes with the key head tag in tor2's EVPN table: {esi:
-    [the route targets of each]}. By tor1's VTEP address as next hop."""
+    [the route targets of each]}. By tor1's VTEP address as next hop. None
+    where the show gave no table."""
     tor2 = get_topogen().gears["tor2"]
     out = tor2.vtysh_cmd("show bgp l2vpn evpn route type ead json", isjson=True)
+    if not isinstance(out, dict) or "numPrefix" not in out:
+        return None
     found = {}
     for entry in out.values():
         if not isinstance(entry, dict):
@@ -215,7 +218,7 @@ def tor1_ead_at_tor2(tag):
 def ead_es_of_both_segments():
     "A check: tor2 holds an EAD per ES route of tor1 for each segment."
     found = tor1_ead_at_tor2(EAD_ES_TAG)
-    if sorted(found) != sorted(ESIS):
+    if found is None or sorted(found) != sorted(ESIS):
         return "tor1's EAD-ES routes at tor2: %s" % found
     return None
 
@@ -224,12 +227,26 @@ def defaults_in_use():
     """A check: tor2 holds tor1's EAD per EVI routes of both segments, and
     no EAD per ES route of tor1 carries RED_RT."""
     evi = tor1_ead_at_tor2(EAD_EVI_TAG)
-    if sorted(evi) != sorted(ESIS):
+    if evi is None or sorted(evi) != sorted(ESIS):
         return "tor1's EAD-EVI routes at tor2: %s" % evi
     es = tor1_ead_at_tor2(EAD_ES_TAG)
+    if es is None:
+        return "no EVPN table at tor2"
     if any(RED_RT in rts for routes in es.values() for rts in routes):
         return "tor1's EAD-ES routes at tor2 carry %s: %s" % (RED_RT, es)
     return None
+
+
+def no_ead_of_tor1():
+    "A check: tor2 holds no EAD route of tor1, per ES or per EVI."
+    held = {}
+    for tag in (EAD_ES_TAG, EAD_EVI_TAG):
+        found = tor1_ead_at_tor2(tag)
+        if found is None:
+            return "no EVPN table at tor2"
+        if found:
+            held[tag] = found
+    return "tor1's EAD routes at tor2: %s" % held if held else None
 
 
 def test_tor1_sends_its_ead_routes():
@@ -242,12 +259,15 @@ def test_tor1_sends_its_ead_routes():
 
 
 def test_red_has_the_role_and_its_settings():
-    "RED is the EVPN instance and sets the two settings."
+    """The default instance turns EVPN off: tor2 holds no EAD route of tor1.
+    RED is the EVPN instance and sets the two settings."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     tor1 = tgen.gears["tor1"]
     config(tor1, "router bgp 65000\naddress-family l2vpn evpn\nno advertise-all-vni")
+    # the VNI's EAD-EVI routes go with it, ahead of zebra's ES-EVI deletes
+    wait_for(no_ead_of_tor1, "tor1's EAD routes at tor2 after EVPN went off")
     config(
         tor1,
         "router bgp 65000 vrf RED\naddress-family l2vpn evpn\nadvertise-all-vni\n"
