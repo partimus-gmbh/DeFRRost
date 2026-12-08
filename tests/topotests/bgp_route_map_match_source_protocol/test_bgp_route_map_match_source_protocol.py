@@ -23,6 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.sharpd]
 
@@ -109,34 +110,59 @@ def test_bgp_route_map_match_source_protocol():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Failed to filter routes by source-protocol for r3"
 
-    def _bgp_check_advertised_routes_r4():
-        # Remove match source-protocol towards Nbr out policy for Nbr 192.168.1.2 so it receives all routes
-        tgen.gears["r1"].vtysh_cmd(
-            """
-              configure terminal
-                route-map r2 permit 10
-                  no match source-protocol
-            """
-        )
+    # Remove match source-protocol towards Nbr out policy for Nbr 192.168.1.2 so it receives all routes
+    edit_ok(
+        tgen.gears["r1"],
+        "delete",
+        "/frr-route-map:lib/route-map[name='r2']/entry[sequence='10']"
+        "/match-condition[condition='frr-bgp-route-map:source-protocol']",
+    )
 
-        tgen.gears["r1"].vtysh_cmd(
-            "sharp install route 192.168.11.0 nexthop 172.16.255.1 5"
-        )
+    tgen.gears["r1"].vtysh_cmd(
+        "sharp install route 192.168.11.0 nexthop 172.16.255.1 5"
+    )
 
-        # Configure a r4 with source protocol sharp and apply it to all redistribute cmds
-        tgen.gears["r1"].vtysh_cmd(
-            """
+    # Configure a r4 with source protocol sharp and apply it to all redistribute cmds
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r4",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:source-protocol",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:source-protocol": "sharp"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+    tgen.gears["r1"].vtysh_cmd(
+        """
               configure terminal
-                route-map r4 permit 10
-                  match source-protocol sharp
                 router bgp 65001
                   address-family ipv4 unicast
                     redistribute connected route-map r4
                     redistribute static route-map r4
                     redistribute sharp route-map r4
             """
-        )
+    )
 
+    def _bgp_check_advertised_routes_r4():
         # Since match protocol is sharp, only sharp protocol routes are to be advertised
         output = json.loads(
             tgen.gears["r1"].vtysh_cmd(
