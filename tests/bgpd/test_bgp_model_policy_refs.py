@@ -46,7 +46,12 @@ CASES = [
     "built: the import map of a member over its group's",
     "built: the import map of a neighbor of a view",
     "built: the import map of a neighbor of a tenant",
-    "built: the export map of a neighbor is not",
+    "built: the export map of a neighbor in each family of unicast, multicast and labeled unicast",
+    "built: the export map of a group, inherited by its member",
+    "built: the export map of a member over its group's",
+    "built: the export map of a neighbor of a view",
+    "built: the export map of a neighbor of a tenant",
+    "built: the conditional advertisement of a neighbor is not",
     "schema: all-instances has no route-map-change-delay",
 ]
 

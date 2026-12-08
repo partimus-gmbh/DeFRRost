@@ -1,0 +1,333 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+The policy bindings of a neighbor's address family in bgpd --model: each
+binding with its route-map or list in one commit, an edit of the map or
+list alone, and the binding's removal, all applied inside the commit
+that carries them, without a session reset.
+
+r1 runs mgmtd, zebra and bgpd --model. r2, r3 and r4 run a classic bgpd.
+r2 sends r1 203.0.113.0/24 and 203.0.114.0/24 with the AS path 65002,
+203.0.115.0/24 with 65002 65002 65002, and 203.0.116.0/24 and
+203.0.117.0/24 with 65002 65001, which r1 drops as a loop unless
+allow-own-as takes them. r1 sends what it has to r3 and r4, which share
+an update group: an outbound binding is r3's, r4 shows that the others
+of the group keep what they had.
+
+The route-maps and lists are not owned by the MD-CLI: the edits that put
+a binding and its map or list into one commit go through mgmtd's native
+frontend (lib.mgmt_edit.native_edit_ok), as an edit of the root.
+"""
+
+import json
+
+import pytest
+from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok, native_edit_refused
+from lib.topogen import Topogen
+from munet.testing.util import retry
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+R2 = "192.0.2.2"
+R3 = "192.0.2.3"
+R4 = "192.0.2.4"
+A = "203.0.113.0/24"
+B = "203.0.114.0/24"
+D = "203.0.115.0/24"
+E = "203.0.116.0/24"
+F = "203.0.117.0/24"
+ABSENT = "198.51.100.0/24"
+DEFAULT = "0.0.0.0/0"
+AGGREGATE = "203.0.112.0/22"
+ALL = {A, B, D}
+
+RMAP = "/frr-route-map:lib"
+FILTER = "/frr-filter:lib"
+POLICY = "/frr-bgp-policy:bgp-policy"
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+ROOTS = [RMAP, FILTER, POLICY, BGP]
+
+INSTANCE = {
+    "autonomous-system": 65001,
+    "ebgp-requires-policy": False,
+    "neighbor-defaults": {"timers": {"connect-retry": 1}},
+    "neighbor": [
+        {
+            "address": address,
+            "remote-as": remote,
+            "address-family": {"ipv4-unicast": {"admin-state": "enable"}},
+        }
+        for address, remote in ((R2, 65002), (R3, 65003), (R4, 65004))
+    ],
+}
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "r1 with bgpd --model, r2 to r4 classic, on s1."
+    tgen = Topogen({"s1": ("r1", "r2", "r3", "r4")}, request.module.__name__)
+    tgen.start_topology()
+    tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
+    for name in ("r2", "r3", "r4"):
+        tgen.gears[name].load_frr_config()
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+# The policy objects, as JSON of their modules.
+
+
+def route_map(name, plist_name):
+    "Route-map name: entry 10 permits what the IPv4 prefix-list plist_name matches."
+    condition = {
+        "condition": "frr-route-map:ipv4-prefix-list",
+        "rmap-match-condition": {"list-name": plist_name},
+    }
+    entry = {"sequence": 10, "action": "permit", "match-condition": [condition]}
+    return {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}}
+
+
+def prefix_list(name, prefix):
+    "The IPv4 prefix-list name, permitting prefix."
+    entry = {"sequence": 5, "action": "permit", "ipv4-prefix": prefix}
+    return {
+        "frr-filter:lib": {
+            "prefix-list": [{"type": "ipv4", "name": name, "entry": [entry]}]
+        }
+    }
+
+
+def access_list(name, prefix):
+    "The IPv4 access-list name, permitting prefix exactly."
+    entry = {
+        "sequence": 5,
+        "action": "permit",
+        "ipv4-prefix": prefix,
+        "ipv4-exact-match": True,
+    }
+    return {
+        "frr-filter:lib": {
+            "access-list": [{"type": "ipv4", "name": name, "entry": [entry]}]
+        }
+    }
+
+
+def as_path_list(name, regex):
+    "The AS path list name, permitting regex."
+    entry = {"sequence": 5, "action": "permit", "regex": regex}
+    return {
+        "frr-bgp-policy:bgp-policy": {
+            "as-path-list": [{"name": name, "entry": [entry]}]
+        }
+    }
+
+
+def bgp(data):
+    "data as the BGP of r1's default l3vpn."
+    return {
+        "frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": data}]}
+    }
+
+
+def family(address, data):
+    "data as the IPv4 unicast settings of neighbor address."
+    return bgp(
+        {"neighbor": [{"address": address, "address-family": {"ipv4-unicast": data}}]}
+    )
+
+
+def joined(*parts):
+    "One tree of the JSON parts, merged module by module."
+    tree = {}
+    for part in parts:
+        for module, data in part.items():
+            if module == "frr-services:services":
+                l3vpn = tree.setdefault(module, {"l3vpn": [{"name": "default"}]})[
+                    "l3vpn"
+                ][0]
+                bgp_tree = l3vpn.setdefault("frr-bgp:bgp", {})
+                for key, value in data["l3vpn"][0]["frr-bgp:bgp"].items():
+                    if key == "neighbor":
+                        bgp_tree.setdefault(key, []).extend(value)
+                    else:
+                        bgp_tree[key] = value
+            else:
+                for key, value in data.items():
+                    tree.setdefault(module, {}).setdefault(key, []).extend(value)
+    return tree
+
+
+def leaf_xpath(address, leaf):
+    "The xpath of leaf in the IPv4 unicast settings of neighbor address."
+    return BGP + "/neighbor[address='%s']/address-family/ipv4-unicast/%s" % (
+        address,
+        leaf,
+    )
+
+
+def map_xpath(name):
+    return RMAP + "/route-map[name='%s']" % name
+
+
+def plist_xpath(name):
+    return FILTER + "/prefix-list[type='ipv4'][name='%s']" % name
+
+
+def alist_xpath(name):
+    return FILTER + "/access-list[type='ipv4'][name='%s']" % name
+
+
+def aslist_xpath(name):
+    return POLICY + "/as-path-list[name='%s']" % name
+
+
+# What the routers hold.
+
+
+def prefixes(router):
+    "The prefixes of router's IPv4 unicast table that have a best path."
+    out = json.loads(router.vtysh_cmd("show bgp ipv4 unicast json"))
+    assert "routes" in out, "no IPv4 unicast table in %s's bgpd: %s" % (
+        router.name,
+        out,
+    )
+    return {
+        prefix
+        for prefix, paths in out["routes"].items()
+        if any(path.get("bestpath") is True for path in paths)
+    }
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_prefixes(router, want):
+    got = prefixes(router)
+    return None if got == want else "%s holds %s, not %s" % (router.name, got, want)
+
+
+def wait_prefixes(router, want):
+    "router holds the prefixes want, within the wait of a commit."
+    result = _wait_prefixes(router, want)
+    assert result is None, result
+
+
+def established(r1):
+    "The established transitions of each of r1's neighbors."
+    out = json.loads(r1.vtysh_cmd("show bgp neighbors json"))
+    counts = {}
+    for address in (R2, R3, R4):
+        assert address in out, "r1 has no neighbor %s: %s" % (address, out)
+        counts[address] = out[address]["connectionsEstablished"]
+    return counts
+
+
+def no_update_timer(r1):
+    """A check right after a commit: r1's bgpd has no route-map update
+    timer running, the commit applied the policy change itself."""
+    out = json.loads(r1.vtysh_cmd("show bgp router json"))
+    assert "bgpRmapDelayTimerRemaining" in out, "no timer in %s" % out
+    assert out["bgpRmapDelayTimerRemaining"] == 0, "a route-map update waits: %s" % out
+
+
+def shared_update_group(r1):
+    "r3 and r4 are peers of one update group of r1's IPv4 unicast."
+    out = r1.vtysh_cmd("show bgp ipv4 unicast update-groups")
+    groups = out.split("Update-group ")[1:]
+    assert groups, "r1 has no update group: %s" % out
+    assert any(R3 in group and R4 in group for group in groups), (
+        "r3 and r4 are in no update group together: %s" % out
+    )
+
+
+def steps(tgen, commits):
+    """The steps of a case: each commit (a callable that edits r1) with
+    what routers hold after it, a dict router name to prefixes. No
+    neighbor of r1 is reset in any step."""
+    r1 = tgen.gears["r1"]
+    before = established(r1)
+    for commit, want in commits:
+        commit(r1)
+        no_update_timer(r1)
+        for name, prefixes_wanted in want.items():
+            wait_prefixes(tgen.gears[name], prefixes_wanted)
+    assert established(r1) == before, "a session was reset: %s, then %s" % (
+        before,
+        established(r1),
+    )
+
+
+def merge(data):
+    return lambda r1: native_edit_ok(r1, "merge", "/", data)
+
+
+def remove(*xpaths):
+    def commit(r1):
+        for xpath in xpaths:
+            native_edit_ok(r1, "remove", xpath)
+
+    return commit
+
+
+def test_sessions(tgen):
+    "r1's neighbors come up: r1 has r2's routes but the loops, r3 and r4 get them."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    for name in ("r1", "r2", "r3", "r4"):
+        config_loads_ok(tgen.gears[name])
+    edits_ok(r1, [("replace", BGP, {"frr-bgp:bgp": INSTANCE})])
+    for name in ("r1", "r3", "r4"):
+        wait_prefixes(tgen.gears[name], ALL)
+    shared_update_group(r1)
+
+
+def test_export_route_map(tgen):
+    """r3's export route-map X and its prefix-list in one commit: r3 gets
+    what X permits, r4 all. An edit of the list moves r3 alone, the
+    removal gives r3 all again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    steps(
+        tgen,
+        [
+            (
+                merge(
+                    joined(
+                        route_map("X", "PX"),
+                        prefix_list("PX", A),
+                        family(R3, {"export-route-map": "X"}),
+                    )
+                ),
+                {"r3": {A}, "r4": ALL},
+            ),
+            (merge(prefix_list("PX", B)), {"r3": {B}, "r4": ALL}),
+            (remove(leaf_xpath(R3, "export-route-map")), {"r3": ALL, "r4": ALL}),
+            (remove(map_xpath("X"), plist_xpath("PX")), {"r3": ALL, "r4": ALL}),
+        ],
+    )
+
+
+def test_missing_route_map_refused(tgen):
+    "An export route-map that is not in the tree is refused by mgmtd."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    native_edit_refused(
+        r1,
+        "merge",
+        "/",
+        family(R3, {"export-route-map": "NONE"}),
+        "NONE",
+        ROOTS,
+        lambda: _wait_prefixes(r3, ALL),
+    )
+
+
+if __name__ == "__main__":
+    import sys
+
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))

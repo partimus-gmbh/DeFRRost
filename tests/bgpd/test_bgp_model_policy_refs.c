@@ -631,63 +631,130 @@ static void not_built(const char *name, const struct parts *parts, const char *l
 	check(name, ok);
 }
 
-/* r2 in family with the import map M */
-#define IMPORT_M_IN(family)                                                                       \
-	",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"                          \
-	"\"address-family\":{\"" family "\":{\"import-route-map\":\"M\"}}}]"
-
-/* group G with the import map M, and r2 its member with more leaves */
-#define GROUP_G_M                                                                                 \
-	",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"M\"}}}]"
-#define MEMBER(more)                                                                              \
-	",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\"" more "}]"
+/*
+ * The policy objects the built bindings name: the maps M and N, the IPv4
+ * prefix-lists P and Q, the IPv4 access-lists P and Q, the AS path lists
+ * P and Q.
+ */
+#define BOUND_FILTER                                                                               \
+	"\"prefix-list\":[{\"type\":\"ipv4\",\"name\":\"P\"},{\"type\":\"ipv4\",\"name\":\"Q\"}]," \
+	"\"access-list\":[{\"type\":\"ipv4\",\"name\":\"P\"},{\"type\":\"ipv4\",\"name\":\"Q\"}]"
+#define BOUND_POLICY                                                                              \
+	"\"as-path-list\":[{\"name\":\"P\"," REGEX_ENTRY "},{\"name\":\"Q\"," REGEX_ENTRY "}]"
 
 /*
- * The import map of a neighbor's family of unicast, multicast and labeled
- * unicast is built, at the neighbor and at its group, in every
- * instance; the other bindings are not.
+ * A built binding: its name in the texts of the cases, and its JSON in a
+ * family with %s for the name of its map or list (first M or P, then N
+ * or Q).
  */
-static void built_cases(void)
+static const struct {
+	const char *name;
+	const char *json;
+	const char *first;
+	const char *second;
+} built_bindings[] = {
+	{ "the import map", "\"import-route-map\":\"%s\"", "M", "N" },
+	{ "the export map", "\"export-route-map\":\"%s\"", "M", "N" },
+};
+
+/*
+ * Binding i of built_bindings[] is taken at a neighbor in each family of
+ * unicast, multicast and labeled unicast, at a group and inherited by its
+ * member, at a member over its group's, at a neighbor of a view and of a
+ * tenant.
+ */
+static void built_binding_cases(size_t i)
 {
 	static const char *const families[] = {
-		IMPORT_M_IN("ipv4-unicast"),	     IMPORT_M_IN("ipv4-multicast"),
-		IMPORT_M_IN("ipv4-labeled-unicast"), IMPORT_M_IN("ipv6-unicast"),
-		IMPORT_M_IN("ipv6-multicast"),	     IMPORT_M_IN("ipv6-labeled-unicast"),
+		"ipv4-unicast", "ipv4-multicast", "ipv4-labeled-unicast",
+		"ipv6-unicast", "ipv6-multicast", "ipv6-labeled-unicast",
 	};
 	struct parts parts = {
 		.maps = M_PREFIX_P AND N_PREFIX_P,
-		.filter = PLIST("ipv4", "P"),
+		.filter = BOUND_FILTER,
+		.policy = BOUND_POLICY,
 	};
+	char first[256], second[256], neighbor[1024], group[1024], name[256], errmsg[1024];
 	bool ok = true;
-	char errmsg[1024];
-	size_t i;
+	size_t fam;
 
-	for (i = 0; i < array_size(families); i++) {
-		parts.bgp = families[i];
+	snprintfrr(first, sizeof(first), built_bindings[i].json, built_bindings[i].first);
+	snprintfrr(second, sizeof(second), built_bindings[i].json, built_bindings[i].second);
+	for (fam = 0; fam < array_size(families); fam++) {
+		snprintfrr(neighbor, sizeof(neighbor),
+			   ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+			   "\"address-family\":{\"%s\":{%s}}}]",
+			   families[fam], first);
+		parts.bgp = neighbor;
 		if (rules_on(&parts, errmsg, sizeof(errmsg)) != NB_OK) {
 			printf("refused: %s\n", errmsg);
 			ok = false;
 		}
 	}
-	check("built: the import map of a neighbor in each family of unicast, multicast and labeled unicast",
-	      ok);
-	parts.bgp = GROUP_G_M MEMBER("");
-	taken("built: the import map of a group, inherited by its member", &parts);
-	parts.bgp = GROUP_G_M MEMBER(
-		",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"N\"}}");
-	taken("built: the import map of a member over its group's", &parts);
-	parts.bgp = NULL;
-	parts.top = "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010" IMPORT_M "}]";
-	taken("built: the import map of a neighbor of a view", &parts);
-	parts.top = NULL;
-	parts.l3vpns = ",{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65003" IMPORT_M
-		       "}}";
-	taken("built: the import map of a neighbor of a tenant", &parts);
-	parts.l3vpns = NULL;
+	snprintfrr(name, sizeof(name),
+		   "built: %s of a neighbor in each family of unicast, multicast and labeled unicast",
+		   built_bindings[i].name);
+	check(name, ok);
 
-	parts.bgp = NEIGHBOR_AF("\"export-route-map\":\"M\"");
-	not_built("built: the export map of a neighbor is not", &parts,
-		  "/address-family/ipv4-unicast/export-route-map");
+	snprintfrr(group, sizeof(group),
+		   ",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{%s}}}]"
+		   ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\"}]",
+		   first);
+	parts.bgp = group;
+	snprintfrr(name, sizeof(name), "built: %s of a group, inherited by its member",
+		   built_bindings[i].name);
+	taken(name, &parts);
+
+	snprintfrr(group, sizeof(group),
+		   ",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{%s}}}]"
+		   ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\","
+		   "\"address-family\":{\"ipv4-unicast\":{%s}}}]",
+		   first, second);
+	snprintfrr(name, sizeof(name), "built: %s of a member over its group's",
+		   built_bindings[i].name);
+	taken(name, &parts);
+	parts.bgp = NULL;
+
+	snprintfrr(neighbor, sizeof(neighbor),
+		   "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010"
+		   ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+		   "\"address-family\":{\"ipv4-unicast\":{%s}}}]}]",
+		   first);
+	parts.top = neighbor;
+	snprintfrr(name, sizeof(name), "built: %s of a neighbor of a view", built_bindings[i].name);
+	taken(name, &parts);
+	parts.top = NULL;
+
+	snprintfrr(neighbor, sizeof(neighbor),
+		   ",{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65003"
+		   ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+		   "\"address-family\":{\"ipv4-unicast\":{%s}}}]}}",
+		   first);
+	parts.l3vpns = neighbor;
+	snprintfrr(name, sizeof(name), "built: %s of a neighbor of a tenant",
+		   built_bindings[i].name);
+	taken(name, &parts);
+}
+
+/*
+ * The bindings of built_bindings[] are built, at the neighbor and at its
+ * group, in every instance; conditional advertisement is not.
+ */
+static void built_cases(void)
+{
+	struct parts parts = {
+		.maps = M_PREFIX_P AND N_PREFIX_P,
+		.filter = PLIST("ipv4", "P"),
+	};
+	size_t i;
+
+	for (i = 0; i < array_size(built_bindings); i++)
+		built_binding_cases(i);
+
+	parts.bgp = NEIGHBOR_AF("\"conditional-advertisement\":{\"advertise-route-map\":\"M\","
+				"\"condition\":\"exist\",\"condition-route-map\":\"N\"}");
+	not_built("built: the conditional advertisement of a neighbor is not", &parts,
+		  "/address-family/ipv4-unicast/conditional-advertisement/advertise-route-map");
 }
 
 /* bgpd applies a change of a map without a delay the model sets. */
