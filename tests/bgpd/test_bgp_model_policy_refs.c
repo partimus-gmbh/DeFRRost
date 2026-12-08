@@ -259,9 +259,9 @@ static void reference_cases(void)
 
 	parts = (struct parts){
 		.maps = M_COMM_C,
-		.bgp = ",\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"M\"}}}]",
+		.bgp = ",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"M\"}}}]",
 	};
-	refused("refs: the import map of a peer-group", &parts,
+	refused("refs: the import map of a group", &parts,
 		"route-map M entry 10 names community-list C, which does not exist");
 	parts.bgp = NULL;
 	parts.top = "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010" IMPORT_M "}]";
@@ -636,16 +636,15 @@ static void not_built(const char *name, const struct parts *parts, const char *l
 	",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"                          \
 	"\"address-family\":{\"" family "\":{\"import-route-map\":\"M\"}}}]"
 
-/* peer-group G with the import map M, and r2 its member with more leaves */
+/* group G with the import map M, and r2 its member with more leaves */
 #define GROUP_G_M                                                                                 \
-	",\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"M\"}}}]"
+	",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"M\"}}}]"
 #define MEMBER(more)                                                                              \
-	",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"peer-group\":\"G\"" more \
-	"}]"
+	",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\"" more "}]"
 
 /*
  * The import map of a neighbor's family of unicast, multicast and labeled
- * unicast is built, at the neighbor and at its peer-group, in every
+ * unicast is built, at the neighbor and at its group, in every
  * instance; the other bindings are not.
  */
 static void built_cases(void)
@@ -673,10 +672,10 @@ static void built_cases(void)
 	check("built: the import map of a neighbor in each family of unicast, multicast and labeled unicast",
 	      ok);
 	parts.bgp = GROUP_G_M MEMBER("");
-	taken("built: the import map of a peer-group, inherited by its member", &parts);
+	taken("built: the import map of a group, inherited by its member", &parts);
 	parts.bgp = GROUP_G_M MEMBER(
 		",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"N\"}}");
-	taken("built: the import map of a member over its peer-group's", &parts);
+	taken("built: the import map of a member over its group's", &parts);
 	parts.bgp = NULL;
 	parts.top = "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010" IMPORT_M "}]";
 	taken("built: the import map of a neighbor of a view", &parts);

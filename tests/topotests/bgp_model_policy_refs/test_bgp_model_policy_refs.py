@@ -565,7 +565,7 @@ def test_one_commit_with_the_daemons_stopped(tgen):
 
 
 def group_binding(name):
-    "Peer-group G with the import route-map name (None: none), r2 its member."
+    "Group G with the import route-map name (None: none), r2 its member."
     family = {"import-route-map": name} if name else {}
     return {
         "frr-services:services": {
@@ -573,10 +573,10 @@ def group_binding(name):
                 {
                     "name": "default",
                     "frr-bgp:bgp": {
-                        "peer-group": [
+                        "group": [
                             {"name": "G", "address-family": {"ipv4-unicast": family}}
                         ],
-                        "neighbor": [{"address": R2, "peer-group": "G"}],
+                        "neighbor": [{"address": R2, "group": "G"}],
                     },
                 }
             ]
@@ -591,11 +591,11 @@ def map_n():
     )
 
 
-GROUP = BGP + "/peer-group[name='G']/address-family/ipv4-unicast"
+GROUP = BGP + "/group[name='G']/address-family/ipv4-unicast"
 
 
 def test_import_map_inherited_and_overridden(tgen):
-    """r2 joins peer-group G, whose import route-map N its own M
+    """r2 joins group G, whose import route-map N its own M
     overrides. Without its own map r2 takes G's, which then changes to M,
     is overridden by r2's N again, and goes. Each step is one commit,
     applied at once."""
