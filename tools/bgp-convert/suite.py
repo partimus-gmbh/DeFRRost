@@ -358,14 +358,28 @@ def model_start(src, per_daemon):
         args = split_args(inner)
         new_inner = None
         if m.group(1) == "load_frr_config":
-            if any(a.startswith("extra_daemons") for a in args):
-                problems.append((lineno, START_REASON + ": extra_daemons given"))
-                continue
             # the daemons to start: the keyword or the second positional argument
             positional = [a for a in args if not re.match(r"\w+\s*=", a)]
             daemons = [a for a in args if re.match(r"daemons\s*=", a)]
             daemons = daemons or positional[1:2]
-            if daemons:
+            # daemons started beside those the file names, when none are given
+            extra = [a for a in args if re.match(r"extra_daemons\s*=", a)]
+            if not daemons and extra:
+                listed, problem = _daemons_with_model(extra[0])
+                if problem:
+                    problem = problem.replace("daemons not", "extra_daemons not")
+                    problems.append((lineno, START_REASON + ": " + problem))
+                    continue
+                if listed is None:
+                    value = re.sub(r"^extra_daemons\s*=", "", extra[0]).strip()
+                    entries = value[1:-1].strip().rstrip(",").strip()
+                    listed = "extra_daemons=[%s%s]" % (
+                        entries + ", " if entries else "",
+                        MODEL_ARG,
+                    )
+                at = inner.index(extra[0])
+                new_inner = inner[:at] + listed + inner[at + len(extra[0]) :]
+            elif daemons:
                 listed, problem = _daemons_with_model(daemons[0])
                 if problem:
                     problems.append((lineno, START_REASON + ": " + problem))
@@ -438,7 +452,7 @@ def _daemons_with_model(arg):
     --model: (new text, None), (None, None) when bgpd is not in it, or
     (None, problem). An entry is a name or a (name, options) tuple, the name
     "bgpd" or TopoRouter.RD_BGP (lib/topogen.py, load_frr_config())."""
-    value = re.sub(r"^daemons\s*=", "", arg).strip()
+    value = re.sub(r"^(extra_)?daemons\s*=", "", arg).strip()
     if not (value.startswith("[") and value.endswith("]")):
         return None, "daemons not a list"
     entries = split_args(value[1:-1])
