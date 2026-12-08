@@ -300,8 +300,7 @@ class _Routers:
             raise snippet.Refused("router %s" % router, REASON_START_UNKNOWN)
 
     def _bgp(self, router):
-        if self.model_starts:
-            self._unknown(router, self.model_starts)
+        self._unknown(router, self.model_starts or self.start_texts)
         if router in self.model_starts:
             raise snippet.Refused("router %s" % router, REASON_MODEL_START)
         if router not in self.states:
@@ -924,17 +923,38 @@ def _with_import(src, uses):
     return "".join(lines[:at] + [line] + lines[at:])
 
 
+def place(rel):
+    """(router, folder) of a file of a suite: the router is the directory
+    the file is in, the folder the path above it. None for a file at the
+    top of the suite."""
+    parts = rel.split("/")
+    if len(parts) < 2:
+        return None
+    return parts[-2], "/".join(parts[:-2])
+
+
+def folder_named(folder, strings):
+    """Whether one of strings names folder as a part of a path."""
+    return bool(folder) and any(
+        "/%s/" % folder in "/%s/" % s.strip("/") for s in strings
+    )
+
+
 def start_texts(suite_dir, conf_texts):
     """The classic start text of each router's BGP: conf_texts maps a
     file's path in the suite to its classic text. A router is a directory
-    of the suite. (texts, problems): a router with BGP in two files is a
-    problem, the start configuration is not known."""
+    of the suite, in any folder. (texts, problems): a router with BGP in
+    two files, or BGP in a file that names no router, is a problem, the
+    start configuration is not known."""
     texts, problems = {}, []
     for rel, text in sorted(conf_texts.items()):
-        parts = rel.split("/")
-        if len(parts) != 2 or not classic.read(text).bgp_lines:
+        where = place(rel)
+        if not classic.read(text).bgp_lines:
             continue
-        router = parts[0]
+        if where is None:
+            problems.append((rel, REASON_START_UNKNOWN))
+            continue
+        router = where[0]
         if router in texts:
             problems.append(
                 (rel, "router %s has BGP in two files: its start is not known" % router)
