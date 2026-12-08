@@ -27,6 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 # Required to instantiate the topology builder class.
 
@@ -508,7 +509,37 @@ def test_area_filters():
     area 1 import-list ACL_IMPORT
     area 1 export-list ACL_EXPORT
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv6",
+                        "name": "ACL_EXPORT",
+                        "entry": [{"sequence": 10, "action": "deny", "any": [None]}],
+                    },
+                    {
+                        "type": "ipv6",
+                        "name": "ACL_IMPORT",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv6-prefix": "2001:db8:2::/64",
+                            },
+                            {"sequence": 10, "action": "deny", "any": [None]},
+                        ],
+                    },
+                ]
+            }
+        },
+    )
+    tgen.gears["r2"].vtysh_cmd(
+        "configure terminal\nrouter ospf6\narea 1 import-list ACL_IMPORT\narea 1 export-list ACL_EXPORT"
+    )
 
     logger.info("Expecting inter-area routes to be removed on r1")
     for route in ["::/0", "2001:db8:3::/64"]:
@@ -532,7 +563,39 @@ def test_area_filters():
     ipv6 access-list ACL_IMPORT seq 6 permit 2001:db8:3::/64
     ipv6 access-list ACL_EXPORT seq 5 permit 2001:db8:1::/64
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv6",
+                        "name": "ACL_EXPORT",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv6-prefix": "2001:db8:1::/64",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "ipv6",
+                        "name": "ACL_IMPORT",
+                        "entry": [
+                            {
+                                "sequence": 6,
+                                "action": "permit",
+                                "ipv6-prefix": "2001:db8:3::/64",
+                            }
+                        ],
+                    },
+                ]
+            }
+        },
+    )
 
     logger.info("Expecting 2001:db8:3::/64 to be re-added on r1")
     routes = {"2001:db8:3::/64": {}}
