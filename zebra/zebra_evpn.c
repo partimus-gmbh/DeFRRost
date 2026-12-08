@@ -623,6 +623,10 @@ struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,
 		return zevpn;
 	}
 
+	/* a bridge that is not VLAN-aware is its own SVI (zvni_map_to_svi()) */
+	if (ifp != br_if)
+		return NULL;
+
 	/* See if this interface (or interface plus VLAN Id) maps to a VxLAN:
 	 * search all NSes
 	 */
