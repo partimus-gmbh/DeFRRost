@@ -61,6 +61,14 @@ extern "C" {
  * it.
  */
 #define FRR_MGMTD_BACKEND (1 << 9)
+/* Set FRR_POLICY_BACKEND when the daemon gets its route-maps and access-
+ * and prefix-lists from mgmtd and has no client of mgmtd of its own:
+ * frr_init() creates one for them (lib/mgmt_be_policy.h). The daemon
+ * initialises the route-map and list engines for a backend, without their
+ * commands, and vtysh sends those commands to mgmtd instead of the daemon
+ * (vtysh/vtysh.h, VTYSH_RMAP_CONFIG and VTYSH_ACL_CONFIG).
+ */
+#define FRR_POLICY_BACKEND (1 << 10)
 
 PREDECL_DLIST(log_args);
 struct log_arg {

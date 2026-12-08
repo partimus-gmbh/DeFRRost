@@ -1922,6 +1922,21 @@ static void vty_accept(struct event *event)
 		return;
 	}
 
+	/*
+	 * Until the first configuration from mgmtd is applied, a list a
+	 * process gets from mgmtd is unknown, not absent: a configured
+	 * access-class refuses every connection then, where a missing list
+	 * would admit it.
+	 */
+	if (((p.family == AF_INET && vty_accesslist_name) ||
+	     (p.family == AF_INET6 && vty_ipv6_accesslist_name)) &&
+	    mgmt_be_client_subtree_awaited("/frr-filter:lib")) {
+		zlog_info("Vty connection refused from %pSU: the access-class list from mgmtd has not arrived yet",
+			  &su);
+		close(vty_sock);
+		return;
+	}
+
 	/* VTY's accesslist apply. */
 	if (p.family == AF_INET && vty_accesslist_name) {
 		if ((acl = access_list_lookup(AFI_IP, vty_accesslist_name))
@@ -2295,7 +2310,6 @@ void vty_pass_fd(struct vty *vty, int fd)
  * answer (see vtysh_read()). mgmtd itself commits through its datastores,
  * it does not wait.
  */
-#define VTY_NB_WAIT_SEC 60
 
 enum vtysh_line {
 	VTYSH_LINE_NEXT, /* answered: go on with the input */

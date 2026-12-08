@@ -73,6 +73,7 @@ lib_libfrr_la_SOURCES = \
 	lib/md5.c \
 	lib/memory.c \
 	lib/mgmt_be_client.c \
+	lib/mgmt_be_policy.c \
 	lib/mgmt_fe_client.c \
 	lib/mgmt_msg.c \
 	lib/mgmt_msg_native.c \
@@ -262,6 +263,7 @@ nobase_pkginclude_HEADERS += \
 	lib/md5.h \
 	lib/memory.h \
 	lib/mgmt_be_client.h \
+	lib/mgmt_be_policy.h \
 	lib/mgmt_defines.h \
 	lib/mgmt_fe_client.h \
 	lib/mgmt_msg.h \

@@ -35,6 +35,8 @@
 #include "frrscript.h"
 #include "systemd.h"
 #include "json.h"
+#include "mgmt_be_client.h"
+#include "mgmt_be_policy.h"
 
 #include "lib/config_paths.h"
 
@@ -790,6 +792,9 @@ struct event_loop *frr_init(void)
 	nb_init(master, di->yang_modules, di->n_yang_modules,
 		(di->flags & FRR_LOAD_YANG_LIBRARY) != 0);
 
+	if (di->flags & FRR_POLICY_BACKEND)
+		mgmt_be_policy_client_create(master, di->name, di->instance);
+
 	frr_memory_init(master);
 
 	return master;
@@ -966,6 +971,33 @@ static void frr_config_read_in(struct event *t)
 	hook_call(frr_config_post, master);
 }
 
+/*
+ * A daemon that gets its policy objects from mgmtd (FRR_POLICY_BACKEND)
+ * reads its own file once mgmtd's first configuration of them is
+ * applied, so that a name the file binds (a route-map of
+ * a redistribution, an access-class) names an object that is there. At
+ * most VTY_NB_WAIT_SEC: without mgmtd the file is read after it, logged.
+ */
+static bool config_read_scheduled;
+
+static int frr_config_read_on_arrival(void)
+{
+	if (config_read_scheduled)
+		return 0;
+	config_read_scheduled = true;
+	event_cancel(&di->read_in);
+	event_add_event(master, frr_config_read_in, NULL, 0, &di->read_in);
+	return 0;
+}
+
+static void frr_config_read_late(struct event *t)
+{
+	config_read_scheduled = true;
+	zlog_warn("the configuration from mgmtd was not applied within %u seconds, the configuration file is read without it",
+		  VTY_NB_WAIT_SEC);
+	frr_config_read_in(t);
+}
+
 void frr_config_fork(void)
 {
 	hook_call(frr_late_init, master);
@@ -977,8 +1009,12 @@ void frr_config_fork(void)
 			exit(0);
 		}
 
-		event_add_event(master, frr_config_read_in, NULL, 0,
-				&di->read_in);
+		if ((di->flags & FRR_POLICY_BACKEND) && mgmt_be_client_config_awaited(NULL)) {
+			hook_register(mgmt_be_client_config_arrived, frr_config_read_on_arrival);
+			event_add_timer(master, frr_config_read_late, NULL, VTY_NB_WAIT_SEC,
+					&di->read_in);
+		} else
+			event_add_event(master, frr_config_read_in, NULL, 0, &di->read_in);
 	}
 
 	if (di->daemon_mode || di->terminal)
@@ -1182,6 +1218,8 @@ void frr_early_fini(void)
 void frr_fini(void)
 {
 	hook_call(frr_fini);
+
+	mgmt_be_policy_client_destroy();
 
 	frr_memory_fini();
 

@@ -485,6 +485,14 @@ extern int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_ba
 extern int (*nb_cli_rpc_mgmt_cb)(struct vty *vty, const char *xpath, const struct lyd_node *input);
 
 
+/*
+ * The longest a configuration of the vty waits for the first configuration
+ * a process gets from mgmtd, or for a transaction of mgmtd in flight
+ * (lib/vty.c, lib/libfrr.c). When it runs out the configuration goes on
+ * without it, logged.
+ */
+#define VTY_NB_WAIT_SEC 60
+
 #ifdef __cplusplus
 }
 #endif
