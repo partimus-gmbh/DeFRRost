@@ -3322,16 +3322,27 @@ const char *bgp_model_instance_key(const struct lyd_node *inst)
 	return yang_dnode_get_string(lyd_parent(inst), "name");
 }
 
-/* The l3vpn named key in the tree of node, NULL where none. */
+/*
+ * The l3vpn named key in the tree of node, NULL where none. By the hash of
+ * the list: every import of every instance resolves its source here.
+ */
 static const struct lyd_node *vpn_l3vpn_named(const struct lyd_node *node, const char *key)
 {
-	const struct lyd_node *l3vpn;
+	const struct lyd_node *services = yang_dnode_get(node, BGP_MODEL_SERVICES);
+	const struct lysc_node *schema;
+	struct lyd_node *match = NULL;
+	char keys[XPATH_MAXLEN];
+	char quote = key_quote(key);
 
-	for (l3vpn = bgp_model_tenant_next(node, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(node, l3vpn))
-		if (!strcmp(yang_dnode_get_string(l3vpn, "name"), key))
-			return l3vpn;
-	return NULL;
+	if (!services || !quote)
+		return NULL;
+	schema = lys_find_path(NULL, services->schema, "l3vpn", 0);
+	if (!schema)
+		return NULL;
+	snprintfrr(keys, sizeof(keys), "[name=%c%s%c]", quote, key, quote);
+	if (lyd_find_sibling_val(lyd_child(services), schema, keys, 0, &match) != LY_SUCCESS)
+		return NULL;
+	return match;
 }
 
 const char *bgp_model_vpn_import_vrf(const struct lyd_node *entry)
