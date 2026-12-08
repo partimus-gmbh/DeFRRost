@@ -772,8 +772,17 @@ void mgmt_be_adapter_show_xpath_registries(struct vty *vty, const char *xpath)
 	mgmt_be_client_id_t id;
 	struct mgmt_be_client_adapter *adapter;
 	uint64_t cclients, nclients, oclients, rclients, combined;
+	const struct lysc_node *snode = yang_find_snode(ly_native_ctx, xpath, 0);
 
-	cclients = mgmt_be_cfg_clients(xpath, yang_find_snode(ly_native_ctx, xpath, 0), "SHOW");
+	/*
+	 * The modules are checked for one schema node. A query of none (the
+	 * root, "/*") selects every subscription, as mgmt_be_interested_clients()
+	 * does for it.
+	 */
+	if (snode)
+		cclients = mgmt_be_cfg_clients(xpath, snode, "SHOW");
+	else
+		cclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG, "SHOW");
 	oclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_OPER, "SHOW");
 	nclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_NOTIF, "SHOW");
 	rclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_RPC, "SHOW");
