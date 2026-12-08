@@ -837,12 +837,14 @@ def established_count(tgen):
 
 
 def test_neighbor_evpn_domain(tgen):
-    """The domain of the neighbor's EVPN family named (the only domain) and
-    unset: r2's session is not reset and r2 sees r1's routes as before
-    (bgpd's state text has no line for the leaf, nothing else to see). A
-    domain that does not exist is refused by its leafref, nothing changes."""
+    """The neighbor's service domain named (the only domain), in a
+    peer-group without members, and unset: r2's session is not reset and
+    r2 sees r1's routes as before (bgpd's state text has no line for the
+    leaf, nothing else to see). A domain that does not exist is refused by
+    its leafref, and a neighbor of a view that names one by bgpd's rule:
+    nothing changes."""
     r1 = tgen.gears["r1"]
-    leaf = NEIGHBOR + "/address-family/l2vpn-evpn/domain"
+    leaf = NEIGHBOR + "/domain[.='dc']"
     expect(lambda: check_session(tgen), "no session")
     expect(view_is(tgen, LIVE["view"]), "r1 before the domain leaf")
     count = established_count(tgen)
@@ -853,21 +855,35 @@ def test_neighbor_evpn_domain(tgen):
         assert check_session(tgen) is None, check_session(tgen)
         assert r1_view(tgen) == LIVE["view"], "r1's routes at r2 changed"
 
-    family = {"address": "192.168.1.2", "address-family": {"l2vpn-evpn": {}}}
-    family["address-family"]["l2vpn-evpn"]["domain"] = "dc"
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [family]}})
+    def neighbor(*domains):
+        entry = {"address": "192.168.1.2", "domain": list(domains)}
+        return {"frr-bgp:bgp": {"neighbor": [entry]}}
+
+    # refused while the neighbor names none: the list takes one entry
+    edit_refused(
+        r1, "merge", BGP, neighbor("no-such-domain"), "no-such-domain", BGP, unchanged
+    )
+    edit_ok(r1, "merge", BGP, neighbor("dc"))
     expect(view_is(tgen, LIVE["view"]), "r1 with the domain named")
     unchanged()
-    family["address-family"]["l2vpn-evpn"]["domain"] = "no-such-domain"
+    group = {"name": "EVPN", "remote-as": "internal", "domain": ["dc"]}
+    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"peer-group": [group]}})
+    unchanged()
+    view = {
+        "name": "v1",
+        "autonomous-system": 65010,
+        "neighbor": [{"address": "192.168.9.2", "remote-as": 65011, "domain": ["dc"]}],
+    }
     edit_refused(
         r1,
         "merge",
         BGP,
-        {"frr-bgp:bgp": {"neighbor": [family]}},
-        "no-such-domain",
+        {"frr-bgp:bgp": {"view": [view]}},
+        "only the base instance exchanges the EVPN routes of a service domain",
         BGP,
         unchanged,
     )
+    edit_ok(r1, "remove", BGP + "/peer-group[name='EVPN']")
     edit_ok(r1, "remove", leaf)
     expect(view_is(tgen, LIVE["view"]), "r1 with the domain unset")
     unchanged()
