@@ -4361,6 +4361,9 @@ static int bgp_capability_msg_parse(struct peer_connection *connection, uint8_t 
 				if (!was_nego)
 					break;
 
+				/* no EoRR or stored replay ends what ran of it */
+				peer_af_in_replays_end(peer, afi, safi);
+
 				if (peer_active_nego(peer)) {
 					struct peer_af *paf = peer_af_find(peer, afi, safi);
 
