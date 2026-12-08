@@ -49,6 +49,7 @@ from neighbor_af_lib import (
     loads_ok,
     log_length,
     log_since,
+    no_reset_beyond_the_plan,
     put,
     same_tree,
     session,
@@ -254,7 +255,4 @@ def test_no_reset_beyond_the_plan(tgen):
     "Every reset a setter of the commits recorded was planned (bgp_session_hold.c)."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    beyond = [
-        line for line in log_since(tgen.gears["r1"], 0) if "beyond the plan's" in line
-    ]
-    assert beyond == [], beyond
+    no_reset_beyond_the_plan(tgen.gears["r1"])

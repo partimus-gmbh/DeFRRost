@@ -24,6 +24,7 @@ policy and accepts its own AS once (allow-own-as 1): 100 routes.
 
 import os
 import sys
+import time
 
 import pytest
 
@@ -44,6 +45,7 @@ from neighbor_af_lib import (
     log_length,
     log_since,
     neighbor,
+    no_reset_beyond_the_plan,
     put,
     same_tree,
     session,
@@ -247,6 +249,7 @@ def test_the_limit_trips_and_restarts(tgen):
     wait_for(established(r2, R1), "r2 not up before the trip")
     at = log_length(r2)
     connections = session(r2, R1)["connections"]
+    put_at = time.monotonic()
     put(r1, tree({"prefix-limit": {"maximum": 3, "restart-interval": 1}}))
 
     def one_max_prefix_cease():
@@ -257,19 +260,36 @@ def test_the_limit_trips_and_restarts(tgen):
 
     wait_for(one_max_prefix_cease, "no Max-Prefix Cease first")
 
+    # r1 holds the session down on its restart timer of one minute, started
+    # at the trip, which came after put_at. The read took place between
+    # read_at and read_done: the bounds hold however late a read or a poll
+    # is (a second each for the timer's rounding to seconds).
+    read_at = time.monotonic()
+    peer = (r1.vtysh_json("show bgp neighbors %s json" % R2) or {}).get(R2, {})
+    read_done = time.monotonic()
+    remaining = peer.get("restartInTimerMsec")
+    assert peer.get("prefixesConfigExceedMax") and remaining is not None, peer
+    since_put = (read_done - put_at) * 1000
+    assert (
+        60000 - since_put - 1000 <= remaining <= 60000
+    ), "r1 restarts in %s ms, %d ms after the commit" % (remaining, since_put)
+    seen = []
+
     def again():
         got = session(r2, R1)["connections"]
-        return None if got > connections else "r2 had %s sessions with r1" % got
+        if got == connections + 1:
+            seen.append(time.monotonic())
+            return None
+        return "r2 had %s sessions with r1, not %d" % (got, connections + 1)
 
-    # the restart interval is one minute
+    # one restart: the next trip holds the session down a minute more
     wait_for(again, "r1 did not connect again after the restart interval", count=150)
+    early = read_at + remaining / 1000.0 - 1 - seen[0]
+    assert early <= 0, "r1 connected again %.1f s before its restart timer" % early
 
 
 def test_no_reset_beyond_the_plan(tgen):
     "Every reset a setter of the commits recorded was planned (bgp_session_hold.c)."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    beyond = [
-        line for line in log_since(tgen.gears["r1"], 0) if "beyond the plan's" in line
-    ]
-    assert beyond == [], beyond
+    no_reset_beyond_the_plan(tgen.gears["r1"])
