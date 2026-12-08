@@ -1572,8 +1572,8 @@ static const struct lyd_node *all_instances(const struct lyd_node *root)
  * - An instance of a VRF that ends (its service goes, moves, or another
  *   service comes to its VRF) is never refused: its IP-VRF, the one thing
  *   the classic command refuses for, is unpublished by the apply before
- *   the instance ends (bgp_model_evpn_release()), and so are the IP-VRFs
- *   of every tenant where the default instance ends.
+ *   the instance ends (bgp_model_evpn_release()), and so are all IP-VRFs,
+ *   the default VRF's among them, where the default instance ends.
  * - The AS of an instance that stays does not change while it runs, as
  *   for the default instance and the views: the end of the instance with
  *   all it holds is asked for by removing its BGP.

@@ -143,7 +143,11 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_MODEL_EVPN_IPVRF, "BGP model EVPN IP-VRF");
 PREDECL_HASH(mevpn_ipvrfs);
 PREDECL_SKIPLIST_UNIQ(mevpn_ipvrfs_l3vni);
 
-/* The object of the IP-VRF of one tenant in the domain (RFC 9135), by its VRF name. */
+/*
+ * The object of the IP-VRF of one l3vpn in the domain (RFC 9135), by its VRF
+ * name; its instance (mevpn_ipvrf_instance()) is the default one for l3vpn
+ * default, the one of its VRF for a tenant.
+ */
 struct mevpn_ipvrf {
 	struct mevpn_ipvrfs_item item;
 	/* by L3VNI and VRF name: the L3VNI is fixed for the object's life */
@@ -799,12 +803,36 @@ static struct mevpn_ipvrf *mevpn_ipvrf_of_request(vni_t l3vni, uint32_t id)
 	return NULL;
 }
 
-/* The tenant instance of ip's VRF, which the model makes; NULL while none runs. */
+/*
+ * The instance of ip's VRF, which the model makes: the default instance
+ * for the default VRF (l3vpn default), else the tenant's; NULL while none
+ * runs. The inverse of mevpn_ipvrf_of().
+ */
 static struct bgp *mevpn_ipvrf_instance(const struct mevpn_ipvrf *ip)
 {
-	struct bgp *bgp = bgp_lookup_vrf_instance(ip->vrf, true);
+	struct bgp *bgp;
 
+	if (!strcmp(ip->vrf, VRF_DEFAULT_NAME)) {
+		bgp = bgp_get_default();
+		return bgp && !IS_BGP_INSTANCE_HIDDEN(bgp) ? bgp : NULL;
+	}
+	bgp = bgp_lookup_vrf_instance(ip->vrf, true);
 	return bgp && !CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) ? bgp : NULL;
+}
+
+/*
+ * The IP-VRF of the instance bgp: the one of the default VRF's name for
+ * the default instance, the one of its VRF's name for a tenant's, none
+ * for a view; NULL where the tree declares none. Every lookup of an
+ * instance's IP-VRF goes through here: the default instance has no name.
+ */
+static struct mevpn_ipvrf *mevpn_ipvrf_of(const struct bgp *bgp)
+{
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		return mevpn_ipvrf_find(VRF_DEFAULT_NAME);
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
+		return mevpn_ipvrf_find(bgp->name);
+	return NULL;
 }
 
 /* ip is published: its tenant instance holds the declared L3VNI. */
@@ -2233,12 +2261,9 @@ void bgp_model_evpn_zebra_connected(void)
 
 void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json)
 {
-	const struct mevpn_ipvrf *ip;
+	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 	json_object *conflict;
 
-	if (bgp_vrf->inst_type != BGP_INSTANCE_TYPE_VRF)
-		return;
-	ip = mevpn_ipvrf_find(bgp_vrf->name);
 	if (!ip)
 		return;
 	json_object_string_add(json, "modelL3vpn", ip->l3vpn);
@@ -2323,9 +2348,12 @@ int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 {
 	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
 	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
-	const char *name = bgp && bgp->name ? bgp->name : vrf ? vrf->name : NULL;
-	struct mevpn_ipvrf *ip = mevpn_ipvrf_find(name);
+	struct mevpn_ipvrf *ip = NULL;
 
+	if (bgp)
+		ip = mevpn_ipvrf_of(bgp);
+	else if (vrf)
+		ip = mevpn_ipvrf_find(vrf->name);
 	if (!ip) {
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("Rx L3VNI DEL VRF %s VNI %u dropped, no IP-VRF is declared",
@@ -2342,7 +2370,7 @@ int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 
 void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
 {
-	struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);
+	struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 
 	/* zebra's binding names the VRF's id: it goes with it */
 	if (ip)
@@ -2353,7 +2381,7 @@ void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
 
 void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
 {
-	struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);
+	struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 
 	if (ip)
 		mevpn_ipvrf_request(ip);
@@ -2407,7 +2435,7 @@ bool bgp_model_evpn_vni_rd_none(vni_t vni, char *buf, size_t size)
 
 bool bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t size)
 {
-	const struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);
+	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 
 	if (!ip)
 		return false;
@@ -2421,19 +2449,34 @@ bool bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t siz
 
 bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf)
 {
-	const struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);
+	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 
-	return ip && mevpn_ipvrf_rd_derived(ip);
+	/* an instance without an IP-VRF: a tenant's holds none, the others their own */
+	if (!ip)
+		return bgp_vrf->inst_type != BGP_INSTANCE_TYPE_VRF;
+	return mevpn_ipvrf_rd_derived(ip);
 }
 
 uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)
 {
 	const struct mevpn_ipvrf *ip;
 
-	if (!bgp_model_mode() || bgp_vrf->inst_type != BGP_INSTANCE_TYPE_VRF)
+	if (!bgp_model_mode())
 		return bgp_vrf->vrf_rd_id;
-	ip = mevpn_ipvrf_find(bgp_vrf->name);
-	return ip ? ip->rd_index : 0;
+	/* the default instance's IP-VRF too: its claim, from the tree's index space */
+	ip = mevpn_ipvrf_of(bgp_vrf);
+	if (ip)
+		return ip->rd_index;
+	return bgp_vrf->inst_type == BGP_INSTANCE_TYPE_VRF ? 0 : bgp_vrf->vrf_rd_id;
+}
+
+bool bgp_model_evpn_vni_links_to(vni_t vni, const struct bgp *bgp_vrf)
+{
+	const struct mevpn_bd *bd = mevpn_find(vni);
+	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
+
+	/* zebra links an L2VNI to an L3VNI only through its SVI (zebra_evpn_svi_bind()) */
+	return bd && bd->bound && bd->svi_ifindex && ip && !strcmp(bd->l3vpn, ip->l3vpn);
 }
 
 void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_t id)

@@ -71,13 +71,15 @@ extern bool bgp_model_evpn_vni_live(vni_t vni);
 extern bool bgp_model_evpn_ipvrf_declared(vrf_id_t vrf_id);
 
 /*
- * The IP-VRF of a tenant (l3vpn/domain/evpn with an l3vni) is an object of
+ * The IP-VRF of an l3vpn (l3vpn/domain/evpn with an l3vni) is an object of
  * the tree, as a bridge domain is: declared (the service, its VRF
  * name, its L3VNI, its settings), bound (zebra's last L3VNI add of that
- * VRF), published (the tenant instance holds the L3VNI: bgp->l3vni). The
- * model makes and ends the tenant instance, never zebra. An IP-VRF
+ * VRF), published (the l3vpn's instance holds the L3VNI: bgp->l3vni). The
+ * instance of l3vpn default is the default instance, which is the EVPN
+ * instance as well; a tenant's is the instance of its VRF. The model makes
+ * and ends the instances, never zebra. An IP-VRF
  * is published only while it is declared, zebra has its L3VNI in the
- * tenant's VRF and the tenant instance runs; it originates IP prefix
+ * l3vpn's VRF and the l3vpn's instance runs; it originates IP prefix
  * routes only while its RD also has its index (else it imports only).
  *
  * zebra's L3VNI add and delete (model mode): the object of the VRF takes
@@ -119,8 +121,9 @@ extern void bgp_model_evpn_vrf_known(const struct vrf *vrf);
  * The index of the auto RD of the IP-VRF of bgp_vrf, both modes: classic,
  * the instance's dynamic index (vrf_rd_id); model, the index the IP-VRF
  * object claims (rd auto-index, else the L3VNI) once the instance follows
- * the claim, 0 while another holder has it, before the instance follows a
- * grant, or with no IP-VRF declared (no RD, nothing published).
+ * the claim, 0 while another holder has it or before the instance follows
+ * a grant; with no IP-VRF declared 0 for a tenant (no RD, nothing
+ * published), the instance's own index for the default instance.
  */
 extern uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf);
 
@@ -135,8 +138,9 @@ extern bool bgp_model_evpn_vni_rd_held(vni_t vni);
 
 /*
  * Whether the IP-VRF object of bgp_vrf holds the index its RD uses (model
- * mode), its auto RD derived from that index as for a VNI; false without
- * an IP-VRF. bgp_evpn_vrf_held_rd() asks it.
+ * mode), its auto RD derived from that index as for a VNI; without an
+ * IP-VRF false for a tenant's instance, true for the others (their own
+ * fields decide). bgp_evpn_vrf_held_rd() asks it.
  */
 extern bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf);
 
@@ -157,6 +161,15 @@ extern int bgp_model_evpn_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *vte
 				  vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
 				  ifindex_t svi_ifindex);
 extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
+
+/*
+ * Whether the L2VNI vni links to the IP-VRF of the instance bgp_vrf
+ * (model mode): its bridge domain is bound to an SVI and its l3vpn is the
+ * one of that IP-VRF. zebra names the default VRF for a VNI without an
+ * SVI whichever l3vpn declares it; such a VNI links to no IP-VRF, as in
+ * zebra (L2 only).
+ */
+extern bool bgp_model_evpn_vni_links_to(vni_t vni, const struct bgp *bgp_vrf);
 
 /*
  * zebra ended the replay of one object (ZEBRA_EVPN_REPLAY_DONE of scope
