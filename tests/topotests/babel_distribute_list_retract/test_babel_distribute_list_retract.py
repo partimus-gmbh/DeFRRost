@@ -163,7 +163,9 @@ def test_outbound_filter_retracts_route():
     )
     assert result is None, "r2 never had a reachable {} to retract".format(PREFIX)
 
-    logger.info("Applying outbound distribute-list denying {} on r1-eth0".format(PREFIX))
+    logger.info(
+        "Applying outbound distribute-list denying {} on r1-eth0".format(PREFIX)
+    )
     r1.vtysh_cmd(
         "configure terminal\n"
         "ip prefix-list DENY10 seq 5 deny {}\n".format(PREFIX)
@@ -200,9 +202,9 @@ def test_route_readvertised_when_filter_removed():
     _, result = topotest.run_and_expect(
         partial(_prefix_reachable, r2), None, count=60, wait=1
     )
-    assert result is None, "r2 did not relearn a reachable {} after filter removal".format(
-        PREFIX
-    )
+    assert (
+        result is None
+    ), "r2 did not relearn a reachable {} after filter removal".format(PREFIX)
 
 
 def test_shutdown_check_stderr():
