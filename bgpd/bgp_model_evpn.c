@@ -264,7 +264,17 @@ static struct {
 	uint32_t replay_all;
 	/* the retry of blocked objects after one got the index it waited for */
 	struct event *t_retry;
+	/*
+	 * The full replay asked again after one whose kernel reads failed,
+	 * and the interval before it (0: the last full replay was complete).
+	 */
+	struct event *t_replay_again;
+	uint32_t replay_again_ms;
 } mevpn;
+
+/* The interval before a full replay follows an incomplete one: doubled up to the last. */
+#define MEVPN_REPLAY_AGAIN_FIRST_MS 1000
+#define MEVPN_REPLAY_AGAIN_MAX_MS   30000
 
 /* The EVPN instance of a model bgpd is the base instance. */
 static struct bgp *mevpn_base(void)
@@ -340,6 +350,8 @@ static void mevpn_request_all(void)
 	struct mevpn_ipvrf *ip;
 	struct mevpn_bd *bd;
 
+	/* this one replaces a full replay asked again after an incomplete one */
+	event_cancel(&mevpn.t_replay_again);
 	if (!mevpn.on || !bgp_zebra_evpn_connected())
 		return;
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
@@ -2037,6 +2049,7 @@ void bgp_model_evpn_terminate(void)
 	if (!mevpn.inited)
 		return;
 	event_cancel(&mevpn.t_retry);
+	event_cancel(&mevpn.t_replay_again);
 	mevpn_apply_end();
 	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE, NULL);
 	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE_IPVRF, NULL);
@@ -2135,7 +2148,12 @@ int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni)
 	return bgp_evpn_local_vni_del(bgp, vni);
 }
 
-bool bgp_model_evpn_replay_all_done(uint8_t ready, uint32_t id)
+static void mevpn_replay_again(struct event *event)
+{
+	mevpn_request_all();
+}
+
+bool bgp_model_evpn_replay_all_done(uint8_t ready, bool complete, uint32_t id)
 {
 	if (!ready) {
 		if (BGP_DEBUG(zebra, ZEBRA))
@@ -2158,6 +2176,23 @@ bool bgp_model_evpn_replay_all_done(uint8_t ready, uint32_t id)
 	}
 	mevpn.replay_all = 0;
 	mevpn_ipvrfs_absent_mark(id);
+	/*
+	 * Its kernel reads failed: the local MACs and neighbors it did not
+	 * bring stay until a complete one leaves them out. Nothing else may
+	 * ask for one, so ask again, later each time.
+	 */
+	if (complete) {
+		mevpn.replay_again_ms = 0;
+		return true;
+	}
+	mevpn.replay_again_ms = mevpn.replay_again_ms
+					? MIN(mevpn.replay_again_ms * 2, MEVPN_REPLAY_AGAIN_MAX_MS)
+					: MEVPN_REPLAY_AGAIN_FIRST_MS;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("EVPN full replay %u incomplete, asked again in %u ms", id,
+			   mevpn.replay_again_ms);
+	event_add_timer_msec(bm->master, mevpn_replay_again, NULL, mevpn.replay_again_ms,
+			     &mevpn.t_replay_again);
 	return true;
 }
 
@@ -2169,6 +2204,7 @@ void bgp_model_evpn_zebra_connected(void)
 	mevpn_init();
 	/* the requests of a zebra that went away went with it */
 	mevpn.replay_all = 0;
+	mevpn.replay_again_ms = 0;
 	/*
 	 * A binding is the word of the zebra that gave it: what the new zebra
 	 * holds comes with the full replay and binds again. Kept, a binding
