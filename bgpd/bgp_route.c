@@ -15225,7 +15225,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 			vty_out(vty, " \"routes\": { ");
 		} else {
 			vty_out(vty,
-				" \"vrfId\": %d,\n \"vrfName\": %pSJ,\n \"tableVersion\": %" PRId64
+				" \"vrfId\": %d,\n \"vrfName\": %pSJ,\n \"tableVersion\": %" PRIu64
 				",\n \"routerId\": \"%pI4\",\n \"defaultLocPrf\": %u,\n"
 				" \"localAS\": ",
 				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id,
