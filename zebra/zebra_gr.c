@@ -173,14 +173,19 @@ int32_t zebra_gr_client_disconnect(struct zserv *client)
 
 	client->restart_time = monotime(&tv);
 
-	/* For all the GR instance start the stale removal timer. */
+	/*
+	 * For all the GR instances the state is stale from now on. Start the
+	 * stale removal timer, unless one inherited from an earlier session
+	 * of this restart runs: it ends the restart.
+	 */
 	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
-		if (ZEBRA_CLIENT_GR_ENABLED(info->capabilities)
-		    && (info->t_stale_removal == NULL)) {
+		if (!ZEBRA_CLIENT_GR_ENABLED(info->capabilities))
+			continue;
+		info->stale_client_ptr = client;
+		info->stale_client = true;
+		if (info->t_stale_removal == NULL) {
 			struct vrf *vrf = vrf_lookup_by_id(info->vrf_id);
 
-			info->stale_client_ptr = client;
-			info->stale_client = true;
 			event_add_timer(zrouter.master, zebra_gr_route_stale_delete_timer_expiry,
 					info, info->stale_removal_time, &info->t_stale_removal);
 			LOG_GR("%s: Client %s vrf %s(%u) Stale timer update to %d",
@@ -274,6 +279,8 @@ void zebra_gr_client_reconnect(struct zserv *client)
 
 	client->gr_instance_count = old_client->gr_instance_count;
 	client->restart_time = old_client->restart_time;
+	/* the EVPN sweep keeps what was refreshed since the old session closed */
+	client->update_pending_time = old_client->restart_time;
 
 	LOG_GR("%s : old client %s, gr_instance_count %d", __func__,
 	       zebra_route_string(old_client->proto),
@@ -463,7 +470,8 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 				 api.safi);
 
 			info->af_enabled[api.afi] = true;
-			if (!zrouter.gr_update_pending_time_recorded) {
+			if (!client->update_pending_time &&
+			    !zrouter.gr_update_pending_time_recorded) {
 				client->update_pending_time = monotime(NULL);
 				zrouter.gr_update_pending_time_recorded = true;
 			}
