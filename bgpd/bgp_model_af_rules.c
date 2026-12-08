@@ -653,20 +653,40 @@ static const struct lyd_node *af_not_taken(const struct lyd_node *family, enum b
 	return NULL;
 }
 
+/* The refusal of entry with text, after the path of the entry. */
+static int entry_refused(const struct lyd_node *entry, const char *text, char *errmsg,
+			 size_t errmsg_len)
+{
+	char xpath[XPATH_MAXLEN];
+
+	yang_dnode_get_path(entry, xpath, sizeof(xpath));
+	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, text);
+	return NB_ERR_VALIDATION;
+}
+
 /*
  * The rules on the values of a family whose nodes bgpd takes, on the final
- * tree alone: dampening with a
- * suppress-threshold below its reuse-threshold, each resolved (unset: 2000
- * and 750), whether enabled is true or not: bgpd would refuse the pair
- * (bgp_af_dampening_set_rule()) when the family is dampened.
+ * tree alone:
+ * - export-label-allocation per-next-hop is not built (per-vrf, written or
+ *   not, is);
+ * - dampening with a suppress-threshold below its reuse-threshold, each
+ *   resolved (unset: 2000 and 750), whether enabled is true or not: bgpd
+ *   would refuse the pair (bgp_af_dampening_set_rule()) when the family is
+ *   dampened.
  */
 static int af_values_validate(const struct lyd_node *family, enum bgp_model_af af,
 			      unsigned int kind, char *errmsg, size_t errmsg_len)
 {
-	const struct lyd_node *damp;
+	const struct lyd_node *damp, *vpn;
 	char xpath[XPATH_MAXLEN];
 	uint32_t reuse, suppress;
 
+	if (af_row(bgp_model_af_built, "vpn-leaking/export-label-allocation", af, kind)) {
+		vpn = yang_dnode_get(family, "vpn-leaking");
+		if (vpn && bgp_model_value_is(vpn, "export-label-allocation", "per-next-hop"))
+			return entry_refused(yang_dnode_get(vpn, "export-label-allocation"),
+					     BGP_MODEL_NOT_BUILT, errmsg, errmsg_len);
+	}
 	if (!af_row(bgp_model_af_built, "dampening/enabled", af, kind))
 		return NB_OK;
 	damp = yang_dnode_get(family, "dampening");
@@ -687,16 +707,6 @@ static bool af_is_ipv6(enum bgp_model_af af)
 	return bgp_model_fam(bgp_model_fam_of_af(af))->afi == AFI_IP6;
 }
 
-/* The refusal of entry with text, after the path of the entry. */
-static int entry_refused(const struct lyd_node *entry, const char *text, char *errmsg,
-			 size_t errmsg_len)
-{
-	char xpath[XPATH_MAXLEN];
-
-	yang_dnode_get_path(entry, xpath, sizeof(xpath));
-	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, text);
-	return NB_ERR_VALIDATION;
-}
 
 /*
  * The prefix of an entry of network, aggregate, distance-by-source or an
