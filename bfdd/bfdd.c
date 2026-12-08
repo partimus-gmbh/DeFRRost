@@ -318,8 +318,6 @@ int main(int argc, char *argv[])
 
 	bfd_vrf_init(perm_vrfs);
 
-	/* No access_list_init / prefix_list_init (bfdd is not in VTYSH_ACL_CONFIG). */
-
 	/* Initialize zebra connection. */
 	bfdd_zclient_init(&bglobal.bfdd_privs);
 
