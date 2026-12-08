@@ -5032,7 +5032,7 @@ void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS)
 			 ipa_len);
 
 		/* Enqueue to workqueue for processing */
-		zebra_rib_queue_evpn_rem_macip_del(vni, &macaddr, &ip, &vtep_ip);
+		zebra_rib_queue_evpn_rem_macip_del(vni, &macaddr, &ip, &vtep_ip, client);
 	}
 }
 
@@ -5090,7 +5090,7 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 
 		/* Enqueue to workqueue for processing */
 		zebra_rib_queue_evpn_rem_macip_add(vni, &macaddr, &ip, flags, arp_nd, seq,
-						   &vtep_ip, &esi, &peer_vtep);
+						   &vtep_ip, &esi, &peer_vtep, client);
 	}
 }
 
@@ -5440,7 +5440,7 @@ void zebra_vxlan_remote_vtep_del_zapi(ZAPI_HANDLER_ARGS)
 
 		frrtrace(3, frr_zebra, zebra_vxlan_remote_vtep_del, &vtep_ip, vni, client->proto);
 		/* Enqueue for processing */
-		zebra_rib_queue_evpn_rem_vtep_del(zvrf_id(zvrf), vni, &vtep_ip);
+		zebra_rib_queue_evpn_rem_vtep_del(zvrf_id(zvrf), vni, &vtep_ip, client);
 	}
 
 stream_failure:
@@ -5646,7 +5646,8 @@ void zebra_vxlan_remote_vtep_add_zapi(ZAPI_HANDLER_ARGS)
 
 		frrtrace(3, frr_zebra, zebra_vxlan_remote_vtep_add, &vtep_ip, vni, flood_control);
 		/* Enqueue for processing */
-		zebra_rib_queue_evpn_rem_vtep_add(zvrf_id(zvrf), vni, &vtep_ip, flood_control);
+		zebra_rib_queue_evpn_rem_vtep_add(zvrf_id(zvrf), vni, &vtep_ip, flood_control,
+						  client);
 	}
 
 stream_failure:
@@ -7899,6 +7900,14 @@ static int zebra_evpn_pim_cfg_clean_up(struct zserv *client)
 static int zebra_evpn_cfg_clean_up(struct zserv *client)
 {
 	if (client->proto == ZEBRA_ROUTE_BGP) {
+		/*
+		 * The remote state the session sent that zebra did not apply
+		 * yet goes with it: the state it installed is cleaned up
+		 * below, or kept for graceful restart, where the next
+		 * session's refresh sweeps what it does not send again.
+		 * Applied after this, it would outlive both.
+		 */
+		zebra_rib_queue_evpn_client_gone(client);
 		/*
 		 * The EVPN state belongs to bgpd's asynchronous session: it
 		 * sends the mode, the flag, the policies and the remote MACs
