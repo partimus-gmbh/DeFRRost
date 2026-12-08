@@ -20,6 +20,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 import re
 
 import pytest
@@ -30,12 +31,15 @@ from lib.mgmt_edit import config, edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 H1 = "10.10.100.11"
 # a host that never sends: a static entry in r1's bridge
@@ -304,7 +308,7 @@ def merge_domain_evpn(r1, evpn):
 
 
 def test_base_instance_and_session(tgen):
-    "The base instance and its neighbor r2: no EVPN without a domain."
+    "The BGP of l3vpn default and its neighbor r2: no EVPN without a domain."
     r1 = tgen.gears["r1"]
     expect(lambda: check_backend(r1), "bgpd is no backend")
     edit_ok(r1, "merge", BGP, BASE)
@@ -317,8 +321,8 @@ def test_domain_and_bridge_domains_in_one_commit(tgen, order):
     """The domain and three bridge domains in one commit, bgpd or zebra
     applying first: EVPN goes on in both, the full replay brings the VNIs,
     r2 has r1's RT-3 of 100 and 200 under their auto RDs (router-id:VNI);
-    300 floods by its multicast group, no RT-3. The services removed: r2
-    loses them."""
+    300 floods by its multicast group, no RT-3. The services removed (the
+    BGP of l3vpn default stays): r2 loses them."""
     r1 = tgen.gears["r1"]
     with deliver(r1, list(order), [("merge", ROOT, services((100, 200, 300)))]):
         pass
@@ -326,7 +330,7 @@ def test_domain_and_bridge_domains_in_one_commit(tgen, order):
     expect(r1_vtep_at_r2(tgen, 100, True), "r1 is no VTEP of 100 at r2")
     expect(r1_vtep_at_r2(tgen, 300, False), "r1 floods 300 by RT-3")
     expect(vni_has(r1, 100, inKernel="True", modelReason="none"), "100 not live")
-    edit_ok(r1, "remove", ROOT)
+    edit_ok(r1, "replace", ROOT, with_base(None, BASE))
     expect(rt3_rds(tgen, []), "RT-3 of r1 stays after the services went")
     expect(
         lambda: None if "vni" not in bgp_vni(r1, 100) else bgp_vni(r1, 100),
@@ -344,7 +348,7 @@ def test_silent_host_of_a_bridge_domain_declared_later(tgen, order):
     the final RD. bd100 removed: the RT-2 goes."""
     r1 = tgen.gears["r1"]
     # replace, not merge: the case before leaves bd100 declared
-    edit_ok(r1, "replace", ROOT, services((200,)))
+    edit_ok(r1, "replace", ROOT, with_base(services((200,)), BASE))
     expect(rt3_rds(tgen, ["10.0.0.1:200"]), "EVPN not on with bd200")
     r1.cmd("bridge fdb del %s dev hostbond1 master static" % SILENT_MAC)
     r1.cmd_raises("bridge fdb add %s dev hostbond1 master static" % SILENT_MAC)
@@ -862,8 +866,8 @@ def test_classic_bgpd_ignores_a_declared_rd(tgen):
     tree[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["rd"] = {
         "as2": {"administrator": 65000, "assigned-number": 77}
     }
-    # a domain setting only bgpd applies needs the base instance's AS: the
-    # base instance with its AS in mgmtd's tree, which a classic bgpd ignores
+    # a domain setting only bgpd applies needs the AS of l3vpn default: its
+    # BGP with its AS in mgmtd's tree, which a classic bgpd ignores
     edits_ok(
         r2,
         [
@@ -883,7 +887,7 @@ def test_classic_bgpd_ignores_a_declared_rd(tgen):
         return None
 
     expect(ignored, "the classic zebra does not say the RD is ignored")
-    edits_ok(r2, [("remove", ROOT, None), ("remove", BGP, None)])
+    edit_ok(r2, "remove", ROOT)
 
 
 def test_memory_leaks(tgen):

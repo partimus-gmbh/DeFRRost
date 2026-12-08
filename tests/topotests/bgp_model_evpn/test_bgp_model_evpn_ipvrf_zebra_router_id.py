@@ -30,6 +30,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -37,19 +38,22 @@ from lib.mgmt_edit import backend_init_held, config, edit_ok, edit_refused
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 RED_NET = "10.10.1.0"
 BLUE_NET = "10.10.2.0"
 # what the commit rules answer to an RD of BLUE that is RED's automatic RD
 TAKEN = (
     "rd ipv4 %s of the IP-VRF of l3vpn BLUE is the automatic RD of the"
-    " IP-VRF of l3vpn RED: the base instance's router-id and the index make"
+    " IP-VRF of l3vpn RED: the router-id of l3vpn default and the index make"
     " this RD: write another RD or index"
 )
 # the VRFs zebra announces: the default VRF, RED and BLUE
@@ -358,7 +362,7 @@ def test_automatic_rds_of_zebras_router_id(tgen):
     r1 = tgen.gears["r1"]
     expect(backend(r1), "bgpd is no backend")
     edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(
         routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.1:4002"]), "the subnets", count=90
@@ -373,7 +377,7 @@ def test_rd_of_an_automatic_rd_in_conflict(tgen):
     before. Another RD of zebra's router ID is no automatic RD: BLUE
     publishes under it."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, services(ipv4_rd("10.0.0.1", 4001)))
+    edit_ok(r1, "replace", ROOT, with_base(services(ipv4_rd("10.0.0.1", 4001)), BASE))
     expect(
         in_conflict(r1, 4002, "BLUE", "10.0.0.1:4001", "RED"),
         "BLUE's L3VNI does not show its conflict",
@@ -383,7 +387,7 @@ def test_rd_of_an_automatic_rd_in_conflict(tgen):
         routes_are(tgen, ["10.0.0.1:4001"], []),
         "BLUE's subnet stays at r2 without its RD",
     )
-    edit_ok(r1, "replace", ROOT, services(ipv4_rd("10.0.0.1", 4042)))
+    edit_ok(r1, "replace", ROOT, with_base(services(ipv4_rd("10.0.0.1", 4042)), BASE))
     expect(published(r1, 4002, "BLUE"), "BLUE still in conflict")
     expect(routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.1:4042"]), "BLUE's own RD")
 
@@ -397,7 +401,7 @@ def test_an_automatic_rd_takes_its_index_from_a_configured_rd(tgen):
         r1,
         "replace",
         ROOT,
-        services(ipv4_rd("10.0.0.1", 4042), {"auto-index": 4042}),
+        with_base(services(ipv4_rd("10.0.0.1", 4042), {"auto-index": 4042}), BASE),
     )
     expect(
         in_conflict(r1, 4002, "BLUE", "10.0.0.1:4042", "RED"),
@@ -405,7 +409,7 @@ def test_an_automatic_rd_takes_its_index_from_a_configured_rd(tgen):
     )
     expect(published(r1, 4001, "RED"), "RED does not hold its automatic RD")
     expect(routes_are(tgen, ["10.0.0.1:4042"], []), "RED under its automatic RD")
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(published(r1, 4002, "BLUE"), "BLUE still in conflict")
     expect(
         routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.1:4002"]),
@@ -420,6 +424,8 @@ def test_router_id_of_the_tree_rules(tgen):
     in one commit."""
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"router-id": "10.0.0.5"}})
+    # the BGP of l3vpn default as it is now, for the trees of the services
+    base = {"frr-bgp:bgp": dict(BASE["frr-bgp:bgp"], **{"router-id": "10.0.0.5"})}
     expect(
         routes_are(tgen, ["10.0.0.5:4001"], ["10.0.0.5:4002"]),
         "the automatic RDs of the tree's router ID",
@@ -435,17 +441,17 @@ def test_router_id_of_the_tree_rules(tgen):
         r1,
         "replace",
         ROOT,
-        services(ipv4_rd("10.0.0.5", 4001)),
+        with_base(services(ipv4_rd("10.0.0.5", 4001)), base),
         TAKEN % "10.0.0.5:4001",
         ROOT,
         unchanged,
     )
-    edit_ok(r1, "replace", ROOT, services(ipv4_rd("10.0.0.1", 4001)))
+    edit_ok(r1, "replace", ROOT, with_base(services(ipv4_rd("10.0.0.1", 4001)), base))
     expect(
         routes_are(tgen, ["10.0.0.5:4001"], ["10.0.0.1:4001"]),
         "RED under the tree's router ID, BLUE under its RD",
     )
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), base))
     edit_ok(r1, "remove", BGP + "/router-id")
     expect(
         routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.1:4002"]),
@@ -459,7 +465,7 @@ def test_router_id_of_zebra_moves_onto_a_configured_rd(tgen):
     router ID moves to it (taken while r1 has no established peer): RED's
     automatic RD is 10.0.0.5:4001, RED keeps it and BLUE is in conflict."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    edit_ok(r1, "replace", ROOT, services(ipv4_rd("10.0.0.5", 4001)))
+    edit_ok(r1, "replace", ROOT, with_base(services(ipv4_rd("10.0.0.5", 4001)), BASE))
     expect(
         routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.5:4001"]),
         "BLUE under its RD, RED under zebra's router ID",

@@ -38,11 +38,15 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -52,8 +56,9 @@ MATCH_MAC = "00:00:5e:00:53:98"
 KEEP_MAC = "00:00:5e:00:53:97"
 INJ_IP = "10.0.0.2"
 AS = 65000
-BGP = "/frr-bgp:bgp"
-LEAF = BGP + "/all-instances/evpn-malformed-route-handling"
+# the top of frr-bgp: the views and all-instances
+TOP = "/frr-bgp:bgp"
+LEAF = TOP + "/all-instances/evpn-malformed-route-handling"
 BASE = {
     "frr-bgp:bgp": {
         "autonomous-system": AS,
@@ -388,7 +393,7 @@ def test_malformed_route_handling(tgen, written, held):
     r1 = tgen.gears["r1"]
     first = written is None and not INJECTED.get("written")
     if first:
-        # the base instance with the neighbor, the value never written
+        # the BGP of l3vpn default with the neighbor, the value never written
         edit_ok(r1, "merge", BGP, BASE)
     # a session where the family was disabled or that was reset is replaced
     if INJECTED["fresh"] or not injector_runs():
@@ -404,7 +409,7 @@ def test_malformed_route_handling(tgen, written, held):
             edit_ok(
                 r1,
                 "merge",
-                BGP,
+                TOP,
                 {
                     "frr-bgp:bgp": {
                         "all-instances": {"evpn-malformed-route-handling": written}
@@ -434,7 +439,7 @@ def test_local_mac_without_the_base(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "remove", BGP)
+    edits_ok(r1, [("remove", BGP, None), ("remove", TOP, None)])
     expect(base_instance(r1, False), "the base instance did not end")
     for line in (LOCAL_MAC, NO_LOCAL_MAC):
         out = r1.vtysh_cmd(line)

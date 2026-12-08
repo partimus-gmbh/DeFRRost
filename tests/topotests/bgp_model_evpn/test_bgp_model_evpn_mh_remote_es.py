@@ -46,6 +46,7 @@ one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -61,12 +62,15 @@ from lib.topogen import Topogen
 from lib.topolog import logger
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 DOMAIN = ROOT + "/domain[name='dc']"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 # the segment of r2's hostbond1: type 3, es-sys-mac and es-id of r2's frr.conf
@@ -559,7 +563,7 @@ def test_base_tenant_and_host(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     expect(backend(r1), "bgpd is no backend")
     edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
 
     mac = h2_mac(tgen)

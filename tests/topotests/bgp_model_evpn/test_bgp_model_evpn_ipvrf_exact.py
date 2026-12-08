@@ -27,6 +27,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -34,12 +35,15 @@ from lib.mgmt_edit import config, edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 H1 = "10.10.100.10"
 RED_NET = "10.10.1.0"
@@ -405,8 +409,8 @@ def backend(r1, present=True):
 
 
 def put(r1, tree):
-    "The services tree becomes tree."
-    edit_ok(r1, "replace", ROOT, tree)
+    "The services tree becomes tree, beside the BGP of l3vpn default."
+    edit_ok(r1, "replace", ROOT, with_base(tree, BASE))
 
 
 #
@@ -567,8 +571,12 @@ def test_router_id_and_rd_of_a_bridge_domain_in_one_commit(tgen):
     edits_ok(
         r1,
         [
+            (
+                "replace",
+                ROOT,
+                with_base(services(red(vpls=bd100({"rd": {"auto-index": 150}}))), BASE),
+            ),
             ("merge", BGP, {"frr-bgp:bgp": {"router-id": "10.0.0.11"}}),
-            ("replace", ROOT, services(red(vpls=bd100({"rd": {"auto-index": 150}})))),
         ],
     )
     expect(
@@ -585,8 +593,8 @@ def test_router_id_and_rd_of_a_bridge_domain_in_one_commit(tgen):
     edits_ok(
         r1,
         [
+            ("replace", ROOT, with_base(services(red(vpls=bd100())), BASE)),
             ("merge", BGP, {"frr-bgp:bgp": {"router-id": "10.0.0.1"}}),
-            ("replace", ROOT, services(red(vpls=bd100()))),
         ],
     )
     expect(rt3_rds(tgen, ["10.0.0.1:100"]), "bd100's RT-3 back", count=90)

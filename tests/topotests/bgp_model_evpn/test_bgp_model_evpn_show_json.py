@@ -30,6 +30,7 @@ The table SHOWS is the list of the commands; the tests run in order.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -37,11 +38,14 @@ from lib.mgmt_edit import edit_ok, vtysh_lines
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 AS = 65000
-BGP = "/frr-bgp:bgp"
 BASE = {"frr-bgp:bgp": {"autonomous-system": AS, "router-id": "10.0.0.1"}}
 
 # unknown objects, and a word no parser accepts

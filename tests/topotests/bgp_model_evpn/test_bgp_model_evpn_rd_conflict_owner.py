@@ -36,6 +36,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -43,12 +44,15 @@ from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 HOLDER_RD = "10.0.0.1:100"
 # the segment of r1's hostbond1: type 3, es-sys-mac and es-id of r1's frr.conf
@@ -367,7 +371,7 @@ def test_holder_and_blocked(tgen):
     r1 = tgen.gears["r1"]
     expect(lambda: check_backend(r1), "bgpd is no backend")
     edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, services(bd100(), bd200()))
+    edit_ok(r1, "replace", ROOT, with_base(services(bd100(), bd200()), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
     add_silent_host(r1, 0)
     MACS.append(HOST_MACS[0])
@@ -407,7 +411,7 @@ def test_rd_edit_of_the_blocked_bridge_domain(tgen):
     10.0.0.1:100. Edited back: bd200 is in RD conflict again, its RT-3
     under 10.0.0.1:300 is withdrawn (the marker), bd100's stay."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, services(bd100(), bd200(300)))
+    edit_ok(r1, "replace", ROOT, with_base(services(bd100(), bd200(300)), BASE))
     expect(
         rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [HOLDER_RD, "10.0.0.1:300"]),
         "bd200's RT-3 under its own RD",
@@ -415,7 +419,7 @@ def test_rd_edit_of_the_blocked_bridge_domain(tgen):
     )
     holds(holder_routes(tgen, MACS), "the RD edit took bd100's routes")
 
-    edit_ok(r1, "replace", ROOT, services(bd100(), bd200()))
+    edit_ok(r1, "replace", ROOT, with_base(services(bd100(), bd200()), BASE))
     expect(
         rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [HOLDER_RD]),
         "bd200's RT-3 stays under the RD it left",
@@ -442,7 +446,7 @@ def test_blocked_bridge_domain_removed_from_the_tree(tgen):
     """bd200 removed from the tree: r2 keeps bd100's routes (after a
     marker host of bd100)."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, services(bd100()))
+    edit_ok(r1, "replace", ROOT, with_base(services(bd100()), BASE))
     expect(
         lambda: None
         if r1.vtysh_json("show bgp l2vpn evpn vni 200 json") == {}
@@ -461,7 +465,7 @@ def test_rd_edit_of_a_bridge_domain_blocked_by_a_fragment(tgen):
     r1 = tgen.gears["r1"]
     assert "rd" in FRAGMENT, "the first test found no fragment of the segment"
     number = int(FRAGMENT["rd"].split(":")[1])
-    edit_ok(r1, "replace", ROOT, services(bd100(), bd300(number)))
+    edit_ok(r1, "replace", ROOT, with_base(services(bd100(), bd300(number)), BASE))
     expect(
         vni_has(
             r1,
@@ -477,7 +481,7 @@ def test_rd_edit_of_a_bridge_domain_blocked_by_a_fragment(tgen):
         rds_are("EAD per ES", lambda: ead_es_rds(tgen), [FRAGMENT["rd"]]),
         "bd300's conflict took the fragment's EAD per ES route",
     )
-    edit_ok(r1, "replace", ROOT, services(bd100(), bd300(301)))
+    edit_ok(r1, "replace", ROOT, with_base(services(bd100(), bd300(301)), BASE))
     expect(
         rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [HOLDER_RD, "10.0.0.1:301"]),
         "bd300's RT-3 under its own RD",
