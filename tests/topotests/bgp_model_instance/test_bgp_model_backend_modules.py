@@ -250,9 +250,39 @@ def test_views_of_odd_names_reach_bgpd(tgen):
     assert wait_views(r1, {}) is None
 
 
+def zebra_l3vpn_default(router):
+    """The entry of l3vpn default in zebra's own running configuration,
+    None where zebra holds none. A failed or malformed show fails the test:
+    vtysh exits 0 for a warning."""
+    command = "show configuration running json zebra"
+    status, out, err = router.net.cmd_status(
+        "vtysh -d zebra -c '%s'" % command, warn=False
+    )
+    assert status == 0, "%s in zebra failed (%d): %s%s" % (command, status, out, err)
+    try:
+        data = json.loads(out)
+    except ValueError as error:
+        raise AssertionError("%s: no JSON (%s):\n%s" % (command, error, out))
+    assert isinstance(data, dict), "%s: no JSON object: %s" % (command, out)
+    l3vpns = data.get("frr-services:services", {}).get("l3vpn", [])
+    entries = [entry for entry in l3vpns if entry.get("name") == "default"]
+    return entries[0] if entries else None
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_zebra_l3vpn(router):
+    "zebra holds the entry of l3vpn default and nothing of the BGP below it."
+    entry = zebra_l3vpn_default(router)
+    if entry is None:
+        return "zebra holds no l3vpn default"
+    if any(key.startswith("frr-bgp:") for key in entry):
+        return "zebra holds the BGP of l3vpn default: %s" % entry
+    return None
+
+
 def test_a_starting_zebra_is_not_sent_the_bgp(tgen):
     """zebra starts again: mgmtd sends it the l3vpn entry and not the BGP
-    below it."""
+    below it, as zebra's own running configuration shows."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -267,15 +297,7 @@ def test_a_starting_zebra_is_not_sent_the_bgp(tgen):
             wait_record(r1, "mgmtd", offset, ["init-config: zebra: unwanted: " + BGP])
             is None
         )
-        # a later commit: the records of the start are all written by now
-        edit_ok(r1, "merge", BGP, base(65004))
-        assert wait_remote_as(r1, 65004) is None
-        wanted = records(r1, "mgmtd", offset, ["init-config: zebra: WANTS: "])
-        assert [line for line in wanted if line.endswith(L3VPN)], (
-            "zebra was not sent the l3vpn entry: %s" % wanted
-        )
-        sent_bgp = [line for line in wanted if "frr-bgp:" in line]
-        assert not sent_bgp, "zebra was sent the BGP: %s" % sent_bgp
+        assert wait_zebra_l3vpn(r1) is None
     finally:
         r1.vtysh_cmd("no debug mgmt backend", daemon="mgmtd")
 
