@@ -56,9 +56,11 @@ extern enum bgp_cfg_result bgp_global_local_mac_check(const struct bgp *bgp,
 extern enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
 						    uint32_t seq, struct bgp_cfg_out *out);
 /*
- * The unset drops the MAC's override, then does the same with
- * bgp_evpn_local_macip_del(), for the VNI, the MAC address, no IP address
- * and the state ZEBRA_NEIGH_ACTIVE. After a call that answered, zebra is
+ * The unset drops the MAC's override, then calls
+ * bgp_evpn_local_macip_del() for the instance with the VNI, the MAC
+ * address, no IP address and the state ZEBRA_NEIGH_ACTIVE. A negative
+ * answer means the VNI is not there or not live, which holds no route to
+ * withdraw: BGP_CFG_OK without a text. After a call that answered, zebra is
  * asked for a replay of the VNI (bgp_zebra_evpn_replay_request(), scope
  * L2VNI, id 0): a MAC zebra holds as local is announced again by zebra,
  * not left withdrawn, and the other MACs of the VNI keep their overrides.
