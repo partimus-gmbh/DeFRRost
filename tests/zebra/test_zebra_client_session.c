@@ -17,6 +17,7 @@
 
 #include "lib/frrevent.h"
 #include "lib/privs.h"
+#include "lib/stream.h"
 
 #include "zebra/zebra_router.h"
 #include "zebra/zserv.h"
@@ -98,6 +99,52 @@ static void lookup_finds_the_newest(void)
 	unlist(new);
 }
 
+/* client says it has graceful restart in the default VRF, as bgpd does */
+static void gr_capable(struct zserv *client)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_GR_CAPABILITIES);
+	stream_putl(s, 120); /* the stale removal time */
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+}
+
+/*
+ * bgpd with graceful restart restarted: its main session closed and left
+ * its graceful restart state for its successor. The synchronous session
+ * of the label manager (same protocol and instance, another session id)
+ * says HELLO first: it takes none of it. The next asynchronous session
+ * takes all of it, and the state names it as its client from then on.
+ */
+static void gr_to_the_next_asynchronous_session(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	struct zserv *lm, *new;
+	struct client_gr_info *info;
+	bool ok;
+
+	gr_capable(old);
+	ok = old->gr_instance_count == 1 && !TAILQ_EMPTY(&old->gr_info_queue);
+	unlist(old);
+	ok = ok && zebra_gr_client_disconnect(old) == 0;
+
+	lm = session(ZEBRA_ROUTE_BGP, 0, 1, true);
+	zebra_gr_client_reconnect(lm);
+	ok = ok && TAILQ_EMPTY(&lm->gr_info_queue) && lm->gr_instance_count == 0;
+	check("the synchronous session takes no graceful restart state", ok);
+
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	zebra_gr_client_reconnect(new);
+	info = TAILQ_FIRST(&new->gr_info_queue);
+	ok = info && new->gr_instance_count == 1 && info->stale_client_ptr == new &&
+	     info->client_ptr == new && !info->stale_client;
+	check("the next asynchronous session takes the graceful restart state as its client", ok);
+	unlist(lm);
+	unlist(new);
+}
+
 int main(int argc, char **argv)
 {
 	zrouter.master = event_master_create("test");
@@ -105,6 +152,7 @@ int main(int argc, char **argv)
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
 
 	lookup_finds_the_newest();
+	gr_to_the_next_asynchronous_session();
 
 	printf("end.\n");
 	return failed;
