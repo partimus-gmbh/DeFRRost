@@ -57,39 +57,53 @@ int is_zebra_import_table_enabled(afi_t afi, safi_t safi, vrf_id_t vrf_id, uint3
 }
 
 /*
- * Checks if the route entry can be used as table-direct or not, by its
- * table alone: a table that is no VRF's own table (the default VRF's
- * included) is a `table-direct` source, whichever VRF put the route there.
- * A VRF's own table is none, also for a route another VRF put there
- * (`ip route ... table N` of the default VRF, N the table of a VRF). The
- * routes a registration finds and the ones that change later take this
- * one rule.
+ * Whether rn is in the own table of zvrf: the table the VRF took over when
+ * it came (zebra_vrf.c), the default VRF's main table included. Where a
+ * table gets or loses an owner, zebra_redistribute_table_withdraw() and
+ * zebra_redistribute_table_announce() bracket the change, so that every
+ * registration follows its routes.
  */
-static bool zebra_redistribute_is_table_direct(const struct route_entry *re)
+static bool zebra_redistribute_table_is_own(const struct route_node *rn,
+					    const struct zebra_vrf *zvrf)
 {
-	struct zebra_vrf *zvrf;
+	struct route_table *table = srcdest_rnode_table(rn);
+	struct rib_table_info *info = route_table_get_info(table);
 
-	zvrf = zebra_vrf_lookup_by_id(re->vrf_id);
-	if (zvrf && zvrf->table_id == re->table)
-		return false;
-	zvrf = zebra_vrf_lookup_by_id(zebra_vrf_lookup_by_table(re->table));
-	return !zvrf || zvrf->table_id != re->table;
+	return zvrf && zvrf->table[info->afi][info->safi] == table;
+}
+
+/*
+ * A route of a table that is no VRF's own is a `table-direct` source,
+ * whichever VRF put it there. A VRF's own table is none, also for a route
+ * another VRF put there (`ip route ... table N` of the default VRF, N the
+ * table of a VRF). The main table can be the own table of two VRFs, the
+ * default VRF's and that of a VRF device on table 254 (zebra refuses any
+ * other overlap of tables): the table's info names the one that came last.
+ */
+static bool zebra_redistribute_is_table_direct(const struct route_node *rn)
+{
+	struct rib_table_info *info = srcdest_rnode_table_info(rn);
+
+	return !zebra_redistribute_table_is_own(rn, info->zvrf) &&
+	       !zebra_redistribute_table_is_own(rn, zebra_vrf_lookup_by_id(VRF_DEFAULT));
 }
 
 /*
  * A route of the VRF vrf_id in that VRF's own table: one that the VRF's
- * registrations of a route type take. A route another VRF put into the
- * table is redistributed by none.
+ * registrations of a route type take, also where the table is the own
+ * table of another VRF too. A route another VRF put into the table is
+ * redistributed by none.
  */
-static bool zebra_redistribute_in_own_table(const struct route_entry *re, vrf_id_t vrf_id)
+static bool zebra_redistribute_in_own_table(const struct route_node *rn,
+					    const struct route_entry *re, vrf_id_t vrf_id)
 {
-	struct zebra_vrf *zvrf;
-
 	if (re->vrf_id != vrf_id)
 		return false;
-	zvrf = zebra_vrf_lookup_by_id(vrf_id);
-	return zvrf && zvrf->table_id == re->table;
+	return zebra_redistribute_table_is_own(rn, zebra_vrf_lookup_by_id(vrf_id));
 }
+
+static bool zebra_redistribute_check(const struct route_node *rn, const struct route_entry *re,
+				     struct zserv *client);
 
 static void zebra_redistribute_default(struct zserv *client, vrf_id_t vrf_id)
 {
@@ -118,7 +132,7 @@ static void zebra_redistribute_default(struct zserv *client, vrf_id_t vrf_id)
 
 		RNODE_FOREACH_RE (rn, newre) {
 			if (CHECK_FLAG(newre->flags, ZEBRA_FLAG_SELECTED) &&
-			    zebra_redistribute_in_own_table(newre, vrf_id))
+			    zebra_redistribute_check(rn, newre, client))
 				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn,
 							 newre, NULL);
 		}
@@ -144,6 +158,20 @@ static void redistribute_table_direct(struct zserv *client, int type, const stru
 
 		zsend_redistribute_route(type, client, rn, re, &table->vrf_id);
 	}
+}
+
+/*
+ * cmd for re of rn to every registration of client that takes it
+ * (zebra_redistribute_check() answered yes): each table-direct
+ * registration of the route's table, or the one of its VRF.
+ */
+static void zebra_redistribute_route_send(int cmd, struct zserv *client,
+					  const struct route_node *rn, const struct route_entry *re)
+{
+	if (zebra_redistribute_is_table_direct(rn))
+		redistribute_table_direct(client, cmd, rn, re);
+	else
+		zsend_redistribute_route(cmd, client, rn, re, NULL);
 }
 
 static void zebra_redistribute(struct zserv *client, int type,
@@ -189,8 +217,12 @@ static void zebra_redistribute(struct zserv *client, int type,
 				continue;
 			if (!zebra_check_addr(&rn->p))
 				continue;
-			if (is_table_direct ? !zebra_redistribute_is_table_direct(newre)
-					    : !zebra_redistribute_in_own_table(newre, vrf_id))
+			/*
+			 * a route of the kind of the registration, which the
+			 * registration made just now takes
+			 */
+			if (is_table_direct != zebra_redistribute_is_table_direct(rn) ||
+			    !zebra_redistribute_check(rn, newre, client))
 				continue;
 
 			/*
@@ -222,11 +254,11 @@ static bool zebra_redistribute_check(const struct route_node *rn,
 		return false;
 
 	afi = family2afi(rn->p.family);
-	if (zebra_redistribute_is_table_direct(re))
+	if (zebra_redistribute_is_table_direct(rn))
 		return re->table &&
 		       redist_table_direct_has_id(&client->mi_redist[afi][ZEBRA_ROUTE_TABLE_DIRECT],
 						  re->table);
-	if (!zebra_redistribute_in_own_table(re, re->vrf_id))
+	if (!zebra_redistribute_in_own_table(rn, re, re->vrf_id))
 		return false;
 
 	/* If default route and redistributed */
@@ -292,19 +324,10 @@ void redistribute_update(const struct route_node *rn,
 					rn, re->type,
 					re->distance, re->metric);
 			}
-			if (zebra_redistribute_is_table_direct(re))
-				redistribute_table_direct(client, ZEBRA_REDISTRIBUTE_ROUTE_ADD, rn,
-							  re);
-			else
-				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn,
-							 re, NULL);
+			zebra_redistribute_route_send(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn, re);
 		} else if (zebra_redistribute_check(rn, prev_re, client)) {
-			if (zebra_redistribute_is_table_direct(prev_re))
-				redistribute_table_direct(client, ZEBRA_REDISTRIBUTE_ROUTE_DEL, rn,
-							  prev_re);
-			else
-				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_DEL, client, rn,
-							 prev_re, NULL);
+			zebra_redistribute_route_send(ZEBRA_REDISTRIBUTE_ROUTE_DEL, client, rn,
+						      prev_re);
 		}
 	}
 }
@@ -386,14 +409,52 @@ void redistribute_delete(const struct route_node *rn,
 			 * happy.
 			 */
 			assert(old_re);
-			if (zebra_redistribute_is_table_direct(old_re))
-				redistribute_table_direct(client, ZEBRA_REDISTRIBUTE_ROUTE_DEL, rn,
-							  old_re);
-			else
-				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_DEL, client, rn,
-							 old_re, NULL);
+			zebra_redistribute_route_send(ZEBRA_REDISTRIBUTE_ROUTE_DEL, client, rn,
+						      old_re);
 		}
 	}
+}
+
+/* cmd for each selected route of table to every registration that takes it. */
+static void zebra_redistribute_table_send(int cmd, struct route_table *table)
+{
+	struct route_entry *re;
+	struct route_node *rn;
+	struct zserv *client;
+
+	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
+		if (!zebra_check_addr(&rn->p))
+			continue;
+		RNODE_FOREACH_RE (rn, re) {
+			if (!CHECK_FLAG(re->flags, ZEBRA_FLAG_SELECTED))
+				continue;
+			frr_each (zserv_client_list, &zrouter.client_list, client) {
+				if (client->synchronous)
+					continue;
+				if (zebra_redistribute_check(rn, re, client))
+					zebra_redistribute_route_send(cmd, client, rn, re);
+			}
+		}
+	}
+}
+
+/*
+ * The table's owner changes next (a VRF takes it over or lets it go): every
+ * registration that has its routes now gives them back. Afterwards
+ * zebra_redistribute_table_announce() gives them to those that take them
+ * then. The registrations of the two sides never meet: a table's routes go
+ * to its table-direct registrations while it is no VRF's own, to its
+ * owner's registrations of their types while it is.
+ */
+void zebra_redistribute_table_withdraw(struct route_table *table)
+{
+	zebra_redistribute_table_send(ZEBRA_REDISTRIBUTE_ROUTE_DEL, table);
+}
+
+/* The table's owner changed: every registration that takes its routes gets them. */
+void zebra_redistribute_table_announce(struct route_table *table)
+{
+	zebra_redistribute_table_send(ZEBRA_REDISTRIBUTE_ROUTE_ADD, table);
 }
 
 

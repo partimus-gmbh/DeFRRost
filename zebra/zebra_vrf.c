@@ -150,21 +150,25 @@ static int zebra_vrf_enable(struct vrf *vrf)
 /* update the VRF ID of a routing table and their routing entries */
 static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, safi_t safi)
 {
+	struct route_table *table = zvrf->table[afi][safi];
 	struct rib_table_info *info;
 	struct route_entry *re, *nre;
 	struct route_node *rn, *nrn;
 	bool empty_table = true;
 	bool rn_delete;
 
+	/* the table stops being the VRF's own below */
+	zebra_redistribute_table_withdraw(table);
+
 	/* Assign the table to the default VRF.
 	 * Although the table is not technically owned by the default VRF,
 	 * the code assumes that unassigned routing tables are
 	 * associated with the default VRF.
 	 */
-	info = route_table_get_info(zvrf->table[afi][safi]);
+	info = route_table_get_info(table);
 	info->zvrf = vrf_info_lookup(VRF_DEFAULT);
 
-	rn = route_top(zvrf->table[afi][safi]);
+	rn = route_top(table);
 	if (rn)
 		empty_table = false;
 	while (rn) {
@@ -206,9 +210,12 @@ static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, sa
 		}
 	}
 
+	zvrf->table[afi][safi] = NULL;
 	if (empty_table)
 		zebra_router_release_table(zvrf, zvrf->table_id, afi, safi);
-	zvrf->table[afi][safi] = NULL;
+	else
+		/* the routes it keeps are those of a table of none now */
+		zebra_redistribute_table_announce(table);
 }
 
 /* Callback upon disabling a VRF. */
@@ -413,6 +420,7 @@ static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 				   safi_t safi)
 {
 	vrf_id_t vrf_id = zvrf->vrf->vrf_id;
+	struct route_table *table;
 	struct rib_table_info *info;
 	struct route_entry *re;
 	struct route_node *rn;
@@ -424,8 +432,11 @@ static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 	 * If the table was created before the VRF, it will already exist.
 	 * Otherwise, create a new table.
 	 */
-	zvrf->table[afi][safi] =
-		zebra_router_get_table(zvrf, zvrf->table_id, afi, safi);
+	table = zebra_router_get_table(zvrf, zvrf->table_id, afi, safi);
+
+	/* the routes of a table of none, if it had any, become the VRF's */
+	zebra_redistribute_table_withdraw(table);
+	zvrf->table[afi][safi] = table;
 
 	/* If the table existed before the VRF was created, info->zvrf was
 	 * referring to the default VRF.
@@ -433,7 +444,7 @@ static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 	 * Note: FRR does not allow multiple VRF interfaces to be created with the
 	 * same table ID.
 	 */
-	info = route_table_get_info(zvrf->table[afi][safi]);
+	info = route_table_get_info(table);
 	info->zvrf = zvrf;
 
 	/* If the table existed before the VRF was created, their routing entries
@@ -456,6 +467,8 @@ static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 	if (!rn->info)
 		/* do not override the existing default route */
 		zebra_rib_create_dest(rn);
+
+	zebra_redistribute_table_announce(table);
 }
 
 /* Allocate new zebra VRF. */
