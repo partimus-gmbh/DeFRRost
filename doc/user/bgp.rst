@@ -2605,11 +2605,26 @@ Configuring Peers
 
    Allow BGP to negotiate the Dynamic Capability with its peers.
 
-   Dynamic Capability defines a new BGP message (CAPABILITY) that can be used
-   to set/unset BGP capabilities without bringing down a BGP session.
+   Dynamic Capability (draft-ietf-idr-dynamic-cap) defines a new BGP message
+   (CAPABILITY) that can be used to set/unset BGP capabilities without
+   bringing down a BGP session.
 
-   This includes changing graceful-restart (LLGR also) timers,
-   enabling/disabling add-path, and other supported capabilities.
+   bgpd uses it for the host name and domain name (FQDN), the software
+   version, the role, the graceful-restart and long-lived graceful-restart
+   parameters, prefix ORF, the ADD-PATH paths limit, the extended next hop and
+   the link-local next hop. A capability whose content is per address family
+   is sent and taken only for the families the session negotiated in its
+   OPEN, by the same checks the OPEN gets.
+
+   Address families are negotiated by the OPEN alone (RFC 4760, RFC 5492).
+   Activating or deactivating an address family on an established session
+   resets it with a Cease NOTIFICATION (Other Configuration Change), with or
+   without the Dynamic Capability, and a CAPABILITY message from the peer
+   that adds or removes an address family (Multiprotocol Extensions) resets
+   the session the same way. A change of ADD-PATH send or receive in a
+   negotiated family also resets the session: it changes the format of the
+   UPDATE messages, which the Dynamic Capability cannot revise. This holds
+   for both configuration modes.
 
 .. clicmd:: neighbor PEER capability fqdn
 
