@@ -976,6 +976,7 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 /* unicast, multicast and labeled unicast */
 #define AF_UNICAST(f)                                                                             \
 	AF_LEAF(f, "default-originate/enabled", BGP_MODEL_PLAIN),                                 \
+		AF_LEAF(f, "default-originate/route-map", BGP_MODEL_PLAIN),                       \
 		AF_LEAF(f, "upa", BGP_MODEL_PLAIN),                                               \
 		AF_LEAF(f, "import-route-map", BGP_MODEL_PLAIN),                                  \
 		AF_LEAF(f, "export-route-map", BGP_MODEL_PLAIN),                                  \
@@ -2161,7 +2162,8 @@ static bool filter_conflict_refused(const struct bgp_model_layers *layers, const
  * (route-reflector-client internal only; as-override and
  * remove-private-as, which bgpd applies toward an external session only,
  * external only), next-hop-unchanged against next-hop-self, a
- * prefix-list against an access-list of the same direction, and
+ * prefix-list against an access-list of the same direction, the
+ * route-map of default-originate only with default-originate, and
  * dampening's suppress-threshold not below its reuse-threshold. A family
  * that is disabled counts: bgpd holds its settings all the same.
  */
@@ -2211,6 +2213,14 @@ static bool family_rules_refused(const struct lyd_node *neighbor,
 								"next-hop-self/force"),
 					       text, size))
 			return true;
+		if (family_leaf_written(layers, family, "default-originate/route-map") &&
+		    !family_leaf_true(layers, family, "default-originate/enabled")) {
+			snprintfrr(text, size,
+				   AF_PREFIX "%s/default-originate/route-map: "
+					     "needs default-originate/enabled true",
+				   family);
+			return true;
+		}
 		if (filter_conflict_refused(layers, family, "import", text, size) ||
 		    filter_conflict_refused(layers, family, "export", text, size))
 			return true;
