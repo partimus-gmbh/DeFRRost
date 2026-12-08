@@ -833,11 +833,18 @@ LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const cha
 {
 	char target[XPATH_MAXLEN];
 	const char *drop = xpath;
+	struct lyd_node *top = NULL;
+	LY_ERR err;
 
 	if (yang_config_target(xpath, value, target, sizeof(target)))
 		drop = target;
 	yang_dnode_drop_dflt_instance(root, drop);
-	return yang_new_path2(*root, ly_native_ctx, xpath, value, 0, options, NULL, new_node);
+	err = yang_new_path2(*root, ly_native_ctx, xpath, value, 0, options, &top, new_node);
+	if (err)
+		return err;
+	/* a node of a module that sorts first goes before *root */
+	*root = lyd_first_sibling(*root ?: top);
+	return LY_SUCCESS;
 }
 
 LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t options)

@@ -641,7 +641,10 @@ extern void yang_dnode_rpc_output_add(struct lyd_node *output,
  * that leaf-list (RFC 7950 7.7.2).
  *
  * yang_config_new_path() is lyd_new_path2() on the tree at *root after
- * yang_dnode_drop_dflt_instance(). yang_config_merge() is
+ * yang_dnode_drop_dflt_instance(). It leaves *root at the first top-level
+ * node: libyang orders top-level nodes by module name, a new one can go
+ * before *root, and a copy or a diff of the tree starts at *root and goes
+ * forward. yang_config_merge() is
  * lyd_merge_siblings() with the same treatment for every explicit
  * leaf-list instance of src.
  */
