@@ -40,6 +40,7 @@ for case in [
     "the RD index, none left, a VRF-to-VRF export",
     "the RD index, none left, a router-id change",
     "a VPN route of two transports, withdrawn, every import taken back",
+    "the VRF of an RD's owner, late, the default instance imports",
     "the end of an importer, BLUE, the only importer of GREEN, ends",
     "the end of an importer, GREEN may export to the VPN afterwards",
     "the hidden default instance, its unimport at the end of the process",
