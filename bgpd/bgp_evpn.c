@@ -3547,6 +3547,14 @@ static int delete_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
 	 */
 	delete_all_type2_routes(bgp, vpn);
 
+	/*
+	 * The EAD-EVI routes of the VNI's ES-EVIs, from the global table: the
+	 * per-VNI table drops its copies below, and an ES-EVI that goes after
+	 * the VNI (zebra deletes them after EVPN went off) finds no route left
+	 * to withdraw.
+	 */
+	delete_global_ead_evi_routes(bgp, vpn);
+
 	build_evpn_type3_prefix(&p, &vpn->originator_ip);
 
 	/*
