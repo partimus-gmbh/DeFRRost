@@ -201,6 +201,16 @@ struct route_map_index {
 	/* If we're using "CALL", to which route-map do ew go? */
 	char *nextrm;
 
+	/*
+	 * The clauses of the entry this process does not apply (another
+	 * daemon's) or cannot (its own, whose rule is not available in this
+	 * run). An entry with one never matches here, its sets never run, and
+	 * the evaluation goes on with the next entry, whether it is reached in
+	 * order, by the prefix index, by on-match goto or by call
+	 * (lib/routemap_northbound.c keeps the count).
+	 */
+	unsigned int inactive_clauses;
+
 	/* Matching rule list. */
 	struct route_map_rule_list match_list;
 	struct route_map_rule_list set_list;
@@ -1103,6 +1113,14 @@ typedef int (*routemap_set_hook_fun)(struct route_map_index *rmi,
 				     char *errmsg, size_t errmsg_len);
 struct routemap_hook_context {
 	struct route_map_index *rhc_rmi;
+	/*
+	 * The clause ("module:identity") when it makes the entry inactive
+	 * here (route_map_index.inactive_clauses): the process does not apply
+	 * it, or, with rhc_unavailable, applies it but lacks its rule in this
+	 * run.
+	 */
+	char *rhc_inactive;
+	bool rhc_unavailable;
 	const char *rhc_rule;
 	route_map_event_t rhc_event;
 	routemap_set_hook_fun rhc_shook;

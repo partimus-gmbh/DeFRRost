@@ -988,17 +988,48 @@ unsigned int routemap_clauses_check_dependencies(unsigned int daemon,
 	return findings;
 }
 
+/*
+ * Whether the operand at path (an alternative of row's operands) has a
+ * configuration callback in this process: its schema node is loaded,
+ * its module is not loaded without callbacks, and it has its own modify or
+ * create callback.
+ */
+static bool clause_operand_has_cb(const struct routemap_clause *row, const char *path)
+{
+	char xpath[XPATH_MAXLEN];
+	struct nb_node *nb_node;
+
+	snprintfrr(xpath, sizeof(xpath), "/frr-route-map:lib/route-map/entry/%s/%s:%s",
+		   row->kind == ROUTEMAP_CLAUSE_SET ? "set-action/rmap-set-action"
+						    : "match-condition/rmap-match-condition",
+		   row->module, path);
+	nb_node = nb_node_find(xpath);
+	return nb_node && !CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS) &&
+	       (nb_node->cbs.modify || nb_node->cbs.create);
+}
+
 bool routemap_clause_applied_here(const struct routemap_clause *row)
 {
-	const struct yang_module *module;
+	const char *groups, *alts;
+	char group[256], alt[128];
+	bool optional;
 
 	if (!row)
 		return false;
-	if (row->hook != ROUTEMAP_HOOK_NONE)
-		return clause_hook_registered(row->hook);
-	/* an augment: its callbacks are the daemon's, loaded with its module */
-	module = yang_module_find(row->module);
-	return module && module->frr_info && !module->frr_info->ignore_cfg_cbs;
+	/* the library's callback of a clause of frr-route-map hands it on by the hook */
+	if (row->hook != ROUTEMAP_HOOK_NONE && !clause_hook_registered(row->hook))
+		return false;
+	/* the identity itself: one of its operands has a callback here */
+	groups = row->operands ? row->operands : "";
+	while (operand_group_next(&groups, group, sizeof(group), &optional)) {
+		if (optional)
+			continue;
+		alts = group;
+		while (operand_alt_next(&alts, alt, sizeof(alt)))
+			if (clause_operand_has_cb(row, alt))
+				return true;
+	}
+	return false;
 }
 
 bool routemap_clause_runtime_ok(const struct routemap_clause *row, char *errmsg, size_t errmsg_len)
