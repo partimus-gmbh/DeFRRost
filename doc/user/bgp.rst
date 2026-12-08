@@ -259,6 +259,85 @@ what bgpd runs with: its BGP settings, AS path and community lists and
 community aliases, as the text of the classic commands. It is no
 configuration, nothing reads it back.
 
+.. _bgp-model-dynamic-neighbors:
+
+Dynamic neighbors in model mode
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A range of ``dynamic-neighbors`` of an instance (``l3vpn default``, a tenant
+or a view) accepts BGP sessions from every address of its ``prefix`` that is
+no configured neighbor. Each such session is a dynamic neighbor: a member of
+the range's ``peer-group`` that sets nothing itself, so that it takes every
+setting of the group and, where the group sets none, of
+``neighbor-defaults``, as a configured member would. A change of the group
+or of ``neighbor-defaults`` reaches the dynamic neighbors as it reaches the
+configured members. The classic counterpart is ``bgp listen range``.
+
+- A configured neighbor wins over a range that covers its address: the
+  connection from that address is the configured neighbor's. A neighbor
+  added at the address of a dynamic neighbor ends that session, and the
+  configured neighbor takes the address.
+- bgpd never connects to a dynamic neighbor, it only accepts its
+  connection. ``transport/passive-mode`` of the group changes nothing for
+  them.
+- ``maximum`` (default 100) is the most dynamic neighbors of the instance
+  at once. A connection beyond it is refused. Lowering it ends no session:
+  new connections are refused until the number is below the new value.
+- A dynamic neighbor ends with its session, and with the range that covers
+  it: a range removed, or one that names another group, ends the sessions
+  of its dynamic neighbors (the remote connects again into the new group).
+  A session that ends by a reset of the group's settings comes back when
+  the remote connects again.
+- The group's ``tcp-md5-password`` is the TCP MD5 key of the whole range.
+
+A commit is refused, with the path of the range in front of the reason,
+for a range:
+
+- whose group has no ``remote-as``. Every kind is taken: a number,
+  ``internal``, ``external`` and ``auto``.
+- whose group, over ``neighbor-defaults``, enables no address family.
+- whose group sets ``transport/bind-interface``:
+  the connection comes in on any interface of the instance.
+- whose group a neighbor with only ``peer-group`` set to it would be refused
+  for (``local-as`` the instance's AS, a role on an internal session, and
+  every other rule of a neighbor). The text names the group after the range.
+- inside ``fe80::/10`` (link-local, a session on a link is an
+  ``interface-neighbor``) or inside ``::ffff:0:0/96`` (write the IPv4
+  prefix). A range that only contains such addresses, as ``::/0``, is taken.
+- that contains or lies in another range of the same instance: an address
+  finds one range and with it one group. To nest ranges, give the inner
+  addresses their own neighbors.
+- that contains or lies in a range of ``l3vpn default`` or of another view,
+  for a range of either of them: they share the listening socket of the
+  default VRF and its TCP MD5 key per prefix. The text names both
+  instances. Tenants run in their own VRF: their ranges may overlap each
+  other's and those of ``l3vpn default``.
+
+A range may cover configured neighbors, and a tenant keeps its ranges while
+its VRF does not exist: the listener and the keys come with the VRF.
+
+.. warning::
+
+   A range of ``0.0.0.0/0`` or ``::/0`` whose group has no
+   ``tcp-md5-password`` accepts a session from any host that reaches the
+   instance. The commit takes it without a warning: give such a group a
+   password, or narrow the range.
+
+For example, the dynamic neighbors of ``192.0.2.0/24`` in group ``LEAVES``
+of the default instance, at most 50 at once:
+
+.. code-block:: json
+
+   {"frr-services:services":{"l3vpn":[{"name":"default",
+     "frr-bgp:bgp":{"autonomous-system":65000,
+       "peer-group":[{"name":"LEAVES","remote-as":"external",
+                      "tcp-md5-password":"secret"}],
+       "dynamic-neighbors":{"maximum":50,
+         "range":[{"prefix":"192.0.2.0/24","peer-group":"LEAVES"}]}}}]}}
+
+``show bgp summary`` marks a dynamic neighbor with ``*`` and counts them
+against the maximum.
+
 One bgpd for one connection to mgmtd
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
