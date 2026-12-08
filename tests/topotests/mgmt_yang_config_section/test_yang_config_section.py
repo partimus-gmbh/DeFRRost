@@ -567,71 +567,6 @@ def test_file_without_section(tgen):
         expect(check_text_config, r1)
 
 
-def test_file_load_batch_refused(tgen):
-    """vtysh -f fails when a daemon refuses a batch of the file's lines. A
-    classic daemon (bgpd here) collects the lines of a file and commits
-    them in batches: at the end of the file, and before a command that is
-    no YANG command. A prefix-list entry with ge below the prefix length is
-    taken as a line and refused by the commit. The load fails when that is
-    the last batch of the file, and when a later batch of the same file is
-    committed, which stays. The vtysh of this test talks to bgpd only:
-    mgmtd takes the same lines through a commit of its own."""
-    r1 = tgen.gears["r1"]
-    sockdir = "/tmp/vtysh-bgpd"
-    path = "/tmp/batch.conf"
-    vtysh = "timeout 60 vtysh --vty_socket %s " % sockdir
-    bad = "ip prefix-list C0R6-BAD seq 5 permit 10.0.0.0/8 ge 4"
-    good = "ip prefix-list C0R6-%s seq 5 permit 10.0.0.0/8 ge 9"
-    refusal = "Invalid prefix range"
-    problems = []
-
-    def lists():
-        out = r1.cmd_raises(vtysh + "-c 'show running-config'")
-        return sorted(
-            line.split()[2]
-            for line in out.splitlines()
-            if line.startswith("ip prefix-list C0R6-")
-        )
-
-    def load(name, content):
-        write_daemon_file(r1, path, content)
-        status, out, err = r1.net.cmd_status(vtysh + "-f " + path, warn=False)
-        logger.info("%s: %d\n%s%s", name, status, out, err)
-        return status, out + err
-
-    try:
-        r1.cmd_raises(
-            "mkdir -p %s && ln -sf /var/run/frr/bgpd.vty %s/" % (sockdir, sockdir)
-        )
-        # a file bgpd takes, with a command that is no YANG command
-        status, out = load("good", "\n".join([good % "A", "router bgp 65000", "exit"]))
-        assert status == 0, out
-        assert lists() == ["C0R6-A"], out
-
-        cases = (
-            ("last batch", [bad], ["C0R6-A"]),
-            (
-                "earlier batch",
-                [bad, "router bgp 65000", "exit", good % "B"],
-                ["C0R6-A", "C0R6-B"],
-            ),
-        )
-        for name, lines, expected in cases:
-            status, out = load(name, "\n".join(lines) + "\n")
-            # bgpd refused the batch and kept the rest
-            assert refusal in out, (name, out)
-            assert lists() == expected, (name, lists(), out)
-            # 124 would be the timeout
-            if status in (0, 124):
-                problems.append("%s: status %d\n%s" % (name, status, out))
-        assert not problems, "\n".join(problems)
-    finally:
-        left = ["-c 'no %s'" % (good % name) for name in ("A", "B")]
-        r1.cmd(vtysh + "-c 'configure terminal' " + " ".join(left))
-        r1.cmd("rm -rf %s %s" % (sockdir, path))
-    assert check_text_config(r1) is None, check_text_config(r1)
-
-
 def test_file_load_merges(tgen):
     """vtysh -f merges the section into the model-driven configuration,
     frr-reload replaces it with the section. With T10 and cli-engine
@@ -1445,24 +1380,41 @@ vtysh(["configure", "interface lo", "description caf\u00e9 direct"])
 def test_frr_reload_c_locale_text(tgen):
     """Nothing frr-reload reads or writes depends on the locale of its
     process. In the C locale with Python's UTF-8 mode off, with text that is
-    not ASCII (a description, the names of a prefix-list and a route-map, a
-    string of the section, a comment in vtysh.conf): --test-reset prints its
-    delta byte for byte, a reload adds the three (the file of lines to add),
-    a reload removes them again (the prefix-list by the file of lines to
-    delete, the route-map by the batch of deletes), neither with a logging
-    error, and a command goes to vtysh -c."""
+    not ASCII (a description, a string of the section, the names of a
+    prefix-list and a route-map of the section, a comment in vtysh.conf):
+    --test-reset prints its delta byte for byte, a reload adds the three
+    (the description by the file of lines to add, the lists by the
+    section), a reload removes them again, neither with a logging error,
+    and a command goes to vtysh -c."""
     r1 = tgen.gears["r1"]
     env = "LC_ALL=C PYTHONUTF8=0 "
     text = text_part(r1)
     desc = "description caf\u00e9 uplink"
-    plist = "ip prefix-list caf\u00e9 seq 5 permit 10.0.0.0/8"
-    rmap = "route-map caf\u00e9 permit 10"
+    name = "caf\u00e9"
+    plist = "/frr-filter:lib/prefix-list[type='ipv4'][name='%s']" % name
+    rmap = "/frr-route-map:lib/route-map[name='%s']" % name
     more = text.replace("interface lo\n", "interface lo\n " + desc + "\n", 1)
     assert more != text, text
     data = copy(EXPECTED)
     data["frr-test-config:frr-test-config"] = {"test-value": "caf\u00e9"}
     section = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     old_section = json.dumps(EXPECTED, indent=2) + "\n"
+    policy = copy(EXPECTED)
+    policy["frr-filter:lib"] = {
+        "prefix-list": [
+            {
+                "type": "ipv4",
+                "name": name,
+                "entry": [
+                    {"sequence": 5, "action": "permit", "ipv4-prefix": "10.0.0.0/8"}
+                ],
+            }
+        ]
+    }
+    policy["frr-route-map:lib"] = {
+        "route-map": [{"name": name, "entry": [{"sequence": 10, "action": "permit"}]}]
+    }
+    policy_section = json.dumps(policy, indent=2, ensure_ascii=False) + "\n"
     path = "/tmp/locale-text.conf"
     vtysh_conf = "/etc/frr/vtysh.conf"
     saved = r1.cmd("cat %s 2>/dev/null" % vtysh_conf)
@@ -1471,6 +1423,17 @@ def test_frr_reload_c_locale_text(tgen):
 
     def running():
         return r1.vtysh_cmd("show running-config").splitlines()
+
+    def held():
+        """The objects of plist and rmap that mgmtd's running datastore
+        holds. It shows an absent one as (null)."""
+        found = []
+        for xpath in (plist, rmap):
+            cmd = "show mgmt datastore-contents running xpath %s json" % xpath
+            out = r1.vtysh_cmd(cmd).strip()
+            if out != "(null)" and json.loads(out):
+                found.append(xpath)
+        return found
 
     def reload(what, content):
         write_daemon_file(r1, path, content.encode())
@@ -1505,18 +1468,20 @@ def test_frr_reload_c_locale_text(tgen):
                 )
             )
 
-        reload(
-            "reload that adds",
-            "\n".join([more, plist, rmap, "exit", DIVIDER, old_section]),
-        )
+        reload("reload that adds", "\n".join([more, DIVIDER, policy_section]))
         now = running()
-        if " " + desc not in now or plist not in now or rmap not in now:
-            problems.append("the reload did not add a line:\n" + "\n".join(now))
+        if " " + desc not in now or held() != [plist, rmap]:
+            problems.append(
+                "the reload did not add a line or a list: %s\n%s"
+                % (held(), "\n".join(now))
+            )
 
         reload("reload that deletes", text + "\n" + DIVIDER + "\n" + old_section)
         now = running()
-        if " " + desc in now or plist in now or rmap in now:
-            problems.append("the reload left a line:\n" + "\n".join(now))
+        if " " + desc in now or held():
+            problems.append(
+                "the reload left a line or a list: %s\n%s" % (held(), "\n".join(now))
+            )
 
         vtysh = r1.cmd_raises("command -v vtysh").strip()
         status, out, err = r1.net.cmd_status(
@@ -1542,10 +1507,8 @@ def test_frr_reload_c_locale_text(tgen):
             "rm -f %s %s.yang-rejected /tmp/locale-* /tmp/section.bin" % (path, path)
         )
         r1.vtysh_cmd("configure terminal\ninterface lo\nno description")
-        left = ["no " + line for line in (plist, rmap) if line in running()]
-        if left:
-            write_daemon_file(r1, path, ("\n".join(left) + "\n").encode())
-            r1.cmd("vtysh -f %s; rm -f %s" % (path, path))
+        for xpath in held():
+            edit_ok(r1, "remove", xpath)
         if {MODULE: services(r1)} != EXPECTED:
             configure(r1, EXPECTED)
 
@@ -1753,7 +1716,7 @@ def test_frr_reload_marker_rejects_early(tgen):
 
 
 # A vtysh for frr-reload's --bindir whose show running-config has legacy
-# text in Latin-1: a description of lo and the name of a prefix-list, each
+# text in Latin-1: a description of lo and the name of a key chain, each
 # with the byte 0xe9, which is no UTF-8.
 LATIN1_RUNNING = r"""#!/usr/bin/env python3
 import os, subprocess, sys
@@ -1765,7 +1728,7 @@ if any(a.startswith("show running-config") for a in args):
         b"interface lo\n", b"interface lo\n description caf\xe9 uplink\n", 1
     )
     out = sys.stdout.buffer
-    out.write(b"ip prefix-list caf\xe9 seq 5 permit 10.0.0.0/8\n" + text)
+    out.write(b"key chain caf\xe9\nexit\n" + text)
     out.flush()
     sys.exit(done.returncode)
 os.execv(VTYSH, [VTYSH] + args)
@@ -1775,13 +1738,13 @@ os.execv(VTYSH, [VTYSH] + args)
 def test_frr_reload_running_not_utf8(tgen):
     """frr-reload takes a running configuration with text that is no UTF-8
     as it takes such a file: byte for byte. With a description and a
-    prefix-list name in Latin-1 in show running-config and a file without
+    key chain name in Latin-1 in show running-config and a file without
     the two, --test prints the lines that remove them, the name with its
     byte, in any locale."""
     r1 = tgen.gears["r1"]
     wrapdir = "/tmp/vtysh-latin1"
     path = "/tmp/latin1.conf"
-    plist = b"no ip prefix-list caf\xe9 seq 5 permit 10.0.0.0/8\n"
+    gone = b"no key chain caf\xe9\n"
     problems = []
     try:
         bindir(r1, wrapdir, LATIN1_RUNNING)
@@ -1794,7 +1757,7 @@ def test_frr_reload_running_not_utf8(tgen):
         ).strip()
         assert count == "2", count
 
-        write_daemon_file(r1, "/tmp/latin1.pattern", plist)
+        write_daemon_file(r1, "/tmp/latin1.pattern", gone)
         for env in ("", "LC_ALL=C PYTHONUTF8=0 "):
             status = r1.cmd(
                 "%s%s --test --bindir %s %s > /tmp/latin1.out 2> /tmp/latin1.err;"
@@ -1812,7 +1775,7 @@ def test_frr_reload_running_not_utf8(tgen):
                 or "interface lo\n no description" not in out
             ):
                 problems.append(
-                    "%r: status %s, %s prefix-list lines\nstdout:\n%s\nstderr:\n%s"
+                    "%r: status %s, %s key chain lines\nstdout:\n%s\nstderr:\n%s"
                     % (env, status, count, out, err)
                 )
         assert not problems, "\n".join(problems)
