@@ -231,7 +231,7 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_prefix_lists(tgen, pfx_list, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify that prefix-list is created in R0.")
@@ -255,7 +255,7 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -311,7 +311,7 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_prefix_lists(tgen, pfx_list, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that route 10.0.20.2 is allowed and 10.0.20.1 is denied.")
@@ -376,7 +376,7 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_prefix_lists(tgen, pfx_list, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     result = verify_prefix_lists(tgen, pfx_list)
@@ -421,7 +421,7 @@ def test_ospfv3_routemaps_functionality_tc19_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_prefix_lists(tgen, pfx_list, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that route 10.0.20.2 is allowed and 10.0.20.1 is denied.")
@@ -522,7 +522,9 @@ def test_ospfv3_routemaps_functionality_tc20_p0(request):
         tc_name, result
     )
 
-    result = verify_rib(tgen, "ipv6", dut, input_dict, protocol=protocol, expected=False)
+    result = verify_rib(
+        tgen, "ipv6", dut, input_dict, protocol=protocol, expected=False
+    )
     assert (
         result is not True
     ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(
@@ -536,7 +538,7 @@ def test_ospfv3_routemaps_functionality_tc20_p0(request):
 
     # Create route map
     routemaps = {"r0": {"route_maps": {"rmap_ipv6": [{"action": "deny"}]}}}
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify that now route map is activated & routes are denied in OSPF.")
@@ -560,7 +562,7 @@ def test_ospfv3_routemaps_functionality_tc20_p0(request):
 
     # Create route map
     routemaps = {"r0": {"route_maps": {"rmap_ipv6": [{"action": "deny"}]}}}
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify that now route map is activated & routes are denied in OSPF.")
@@ -587,7 +589,7 @@ def test_ospfv3_routemaps_functionality_tc20_p0(request):
     routemaps = {
         "r0": {"route_maps": {"rmap_ipv6": [{"action": "deny", "delete": True}]}}
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -663,7 +665,7 @@ def test_ospfv3_routemaps_functionality_tc25_p0(request):
     step("Configure route map with permit rule")
     # Create route map
     routemaps = {"r0": {"route_maps": {"rmap_ipv6": [{"action": "permit"}]}}}
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that route is advertised to R1.")
@@ -679,7 +681,7 @@ def test_ospfv3_routemaps_functionality_tc25_p0(request):
     routemaps = {
         "r0": {"route_maps": {"rmap_ipv6": [{"seq_id": 10, "action": "deny"}]}}
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Api call verify whether OSPF is converged
@@ -754,7 +756,7 @@ def test_ospfv3_routemaps_functionality_tc22_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_route_maps(tgen, input_dict_3, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Create ip prefix list
@@ -769,7 +771,7 @@ def test_ospfv3_routemaps_functionality_tc22_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_prefix_lists(tgen, input_dict_2, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     # Create ip prefix list
@@ -784,7 +786,7 @@ def test_ospfv3_routemaps_functionality_tc22_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, input_dict_2)
+    result = create_prefix_lists(tgen, input_dict_2, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Configure static routes 10.0.20.1/32 and 10.0.20.2 in R1")
@@ -860,7 +862,7 @@ def test_ospfv3_routemaps_functionality_tc22_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, input_dict_3)
+    result = create_route_maps(tgen, input_dict_3, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -967,7 +969,7 @@ def test_ospfv3_routemaps_functionality_tc23_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that configured metric is applied to ospf routes.")
@@ -995,7 +997,7 @@ def test_ospfv3_routemaps_functionality_tc23_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that metric falls back to original metric for ospf routes.")
@@ -1069,7 +1071,7 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_prefix_lists(tgen, pfx_list, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify that prefix-list is created in R0.")
@@ -1093,7 +1095,7 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that metric falls back to original metric for ospf routes.")
@@ -1138,7 +1140,7 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_prefix_lists(tgen, pfx_list, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("verify that prefix-list is created in R0.")
@@ -1157,7 +1159,7 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that metric falls back to original metric for ospf routes.")
@@ -1184,7 +1186,7 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that metric falls back to original metric for ospf routes.")
@@ -1212,7 +1214,7 @@ def test_ospfv3_routemaps_functionality_tc24_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     result = verify_ospf6_rib(tgen, dut, input_dict)
