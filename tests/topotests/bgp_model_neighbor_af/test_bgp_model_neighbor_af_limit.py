@@ -36,7 +36,7 @@ from neighbor_af_lib import (
     R1,
     R2,
     backend,
-    classic,
+    bgp_set,
     classic_peer,
     established,
     family_lines,
@@ -46,6 +46,7 @@ from neighbor_af_lib import (
     log_since,
     neighbor,
     no_reset_beyond_the_plan,
+    policy,
     put,
     same_tree,
     session,
@@ -125,15 +126,27 @@ def test_the_routes_come(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic(
+    own = {
+        "sequence": 5,
+        "action": "permit",
+        "ipv4-prefix": "10.1.0.0/16",
+        "ipv4-prefix-length-lesser-or-equal": 24,
+    }
+    prepend = {
+        "sequence": 10,
+        "action": "permit",
+        "match-condition": [
+            {
+                "condition": "frr-route-map:ipv4-prefix-list",
+                "rmap-match-condition": {"list-name": "OWN"},
+            }
+        ],
+        "set-action": [bgp_set("as-path-prepend", "prepend-as-path", "65001")],
+    }
+    policy(
         r2,
-        "ip prefix-list OWN seq 5 permit 10.1.0.0/16 le 24\n"
-        "route-map TO-R1 permit 10\n"
-        " match ip address prefix-list OWN\n"
-        " set as-path prepend 65001\n"
-        "exit\n"
-        "route-map TO-R1 permit 20\n"
-        "exit\n",
+        [{"name": "TO-R1", "entry": [prepend, {"sequence": 20, "action": "permit"}]}],
+        [{"type": "ipv4", "name": "OWN", "entry": [own]}],
     )
     networks = "".join("  network 10.1.%d.0/24\n" % n for n in range(95))
     networks += "".join("  network 10.2.%d.0/24\n" % n for n in range(5))

@@ -35,11 +35,13 @@ from neighbor_af_lib import (
     R2,
     after_change,
     backend,
+    bgp_set,
     classic,
     established,
     loads_ok,
     neighbor,
     path_from,
+    policy,
     put,
     same_tree,
     session,
@@ -103,11 +105,18 @@ def test_the_route_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
+    prepend = [bgp_set("as-path-prepend", "prepend-as-path", "65001")]
+    policy(
+        r2,
+        [
+            {
+                "name": "OWN",
+                "entry": [{"sequence": 10, "action": "permit", "set-action": prepend}],
+            }
+        ],
+    )
     classic(
         r2,
-        "route-map OWN permit 10\n"
-        " set as-path prepend 65001\n"
-        "exit\n"
         "router bgp 65002\n"
         " no bgp ebgp-requires-policy\n"
         " no bgp network import-check\n"
