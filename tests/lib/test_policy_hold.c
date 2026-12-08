@@ -37,6 +37,7 @@
 #include "lib_vty.h"
 #include "northbound.h"
 #include "plist.h"
+#include "policy_hold.h"
 #include "prefix.h"
 #include "printfrr.h"
 #include "routemap.h"
@@ -165,6 +166,13 @@ static bool rmap_deleted_found;
 static bool rmap_delete_marks;
 /* P permits 10.0.2.0/24 when the applied hook runs */
 static bool final_list_at_applied;
+/* the applied hook dispatches the hold, as a daemon that applies policy in its own commit */
+static bool dispatch_at_applied;
+/* the hook calls counted after the dispatch of the applied hook */
+static unsigned int calls_after_dispatch;
+/* the add hooks of Y and whether R was final in each */
+static unsigned int y_add_calls;
+static bool r_final_at_y;
 
 static unsigned int hook_calls(void)
 {
@@ -200,11 +208,27 @@ static void plist_delete(struct prefix_list *plist)
 	plist_deleted_found = prefix_list_lookup(AFI_IP, prefix_list_name(plist)) != NULL;
 }
 
+static bool r_permits(const char *pfx)
+{
+	struct prefix_list *plist = prefix_list_lookup(AFI_IP, "R");
+	struct prefix p;
+
+	if (!plist)
+		return false;
+	str2prefix(pfx, &p);
+	return prefix_list_apply(plist, &p) == PREFIX_PERMIT;
+}
+
 static void rmap_add(const char *name)
 {
 	rmap_add_calls++;
 	if (!strcmp(name, "X"))
 		bound_x = route_map_lookup_by_name(name);
+	if (!strcmp(name, "Y")) {
+		y_add_calls++;
+		r_final_at_y = route_map_lookup_by_name(name) && r_permits("10.0.5.0/24") &&
+			       r_permits("10.0.6.0/24");
+	}
 }
 
 static void rmap_delete(const char *name)
@@ -245,6 +269,10 @@ static int applied(const struct nb_transaction_applied_args *args)
 	applied_calls++;
 	calls_at_applied = hook_calls();
 	final_list_at_applied = p_permits("10.0.2.0/24") && !p_permits("10.0.1.0/24");
+	if (dispatch_at_applied) {
+		policy_hold_dispatch(args->changes, args->old_tree);
+		calls_after_dispatch = hook_calls();
+	}
 	return 0;
 }
 
@@ -633,6 +661,57 @@ static void absent_binding_cases(void)
 	check("hold: an edit of the bound map reaches the binding", ok && bound_x_events == 1);
 }
 
+/*
+ * A new list R and its first map Y in one transaction, the hold dispatched
+ * from the applied hook: the hooks run there, once per name, Y's add hook
+ * sees R with both entries, and the end of the hold calls none again.
+ */
+static void dispatch_cases(void)
+{
+	struct nb_config *candidate = nb_config_dup(running_config);
+	bool ok;
+
+	edit(candidate, NB_OP_MODIFY,
+	     "/frr-filter:lib/prefix-list[type='ipv4'][name='R']/entry[sequence='5']/ipv4-prefix",
+	     "10.0.5.0/24");
+	edit(candidate, NB_OP_MODIFY,
+	     "/frr-filter:lib/prefix-list[type='ipv4'][name='R']/entry[sequence='5']/action",
+	     "permit");
+	edit(candidate, NB_OP_MODIFY,
+	     "/frr-filter:lib/prefix-list[type='ipv4'][name='R']/entry[sequence='10']/ipv4-prefix",
+	     "10.0.6.0/24");
+	edit(candidate, NB_OP_MODIFY,
+	     "/frr-filter:lib/prefix-list[type='ipv4'][name='R']/entry[sequence='10']/action",
+	     "permit");
+	edit(candidate, NB_OP_MODIFY, ENTRY("Y", "10") "/action", "permit");
+	edit(candidate, NB_OP_MODIFY,
+	     ENTRY("Y", "10") MATCH("frr-route-map:ipv4-prefix-list") "/list-name", "R");
+	reset_counts();
+	y_add_calls = 0;
+	r_final_at_y = false;
+	calls_after_dispatch = 0;
+	dispatch_at_applied = true;
+	ok = commit(candidate) == NB_OK;
+	dispatch_at_applied = false;
+	printf("   plist add %u, rmap add %u event %u, %u calls after the dispatch, %u in all\n",
+	       plist_add_calls, rmap_add_calls, rmap_event_calls, calls_after_dispatch,
+	       hook_calls());
+	check("dispatch: the hooks run inside the applied hook, the list's and the map's once",
+	      ok && plist_add_calls == 1 && y_add_calls == 1 && rmap_event_calls == 0 &&
+		      calls_after_dispatch == 2);
+	check("dispatch: the add hook of the new map sees the new list final", ok && r_final_at_y);
+	check("dispatch: the end of the hold calls no hook again",
+	      ok && hook_calls() == calls_after_dispatch);
+
+	/* a transaction without dispatch still calls its hooks at the end of the hold */
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, ENTRY("Y", "20") "/action", "deny");
+	reset_counts();
+	ok = commit(candidate) == NB_OK;
+	check("dispatch: the next transaction without a dispatch calls its hook at the end",
+	      ok && rmap_event_calls == 1 && calls_at_applied == 0 && hook_calls() == 1);
+}
+
 /* The result of map for 10.0.9.0/24: the entry that decided, the metric-type set. */
 static route_map_result_t apply_9(const char *name, int *pref)
 {
@@ -883,6 +962,7 @@ int main(int argc, char **argv)
 	foreign_clause_cases();
 	affected_set_cases();
 	absent_binding_cases();
+	dispatch_cases();
 	clause_identity_cases();
 	augment_cases();
 	printf("end.\n");

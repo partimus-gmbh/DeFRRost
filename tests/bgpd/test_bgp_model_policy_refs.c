@@ -606,6 +606,91 @@ static void binding_table_cases(void)
 	      count.bindings && !count.without_row);
 }
 
+/* The rules take the tree of parts as it is. */
+static void taken(const char *name, const struct parts *parts)
+{
+	char errmsg[1024];
+	bool ok = rules_on(parts, errmsg, sizeof(errmsg)) == NB_OK;
+
+	if (!ok)
+		printf("refused: %s\n", errmsg);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of parts as not built, by a path that ends in leaf. */
+static void not_built(const char *name, const struct parts *parts, const char *leaf)
+{
+	char errmsg[1024];
+	char want[256];
+	bool ok;
+
+	snprintfrr(want, sizeof(want), "%s: %s", leaf, NOT_BUILT);
+	ok = rules_on(parts, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION && strstr(errmsg, want);
+	if (!ok)
+		printf("got '%s' where '...%s' was due\n", errmsg, want);
+	check(name, ok);
+}
+
+/* r2 in family with the import map M */
+#define IMPORT_M_IN(family)                                                                       \
+	",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"                          \
+	"\"address-family\":{\"" family "\":{\"import-route-map\":\"M\"}}}]"
+
+/* peer-group G with the import map M, and r2 its member with more leaves */
+#define GROUP_G_M                                                                                 \
+	",\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"M\"}}}]"
+#define MEMBER(more)                                                                              \
+	",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"peer-group\":\"G\"" more \
+	"}]"
+
+/*
+ * The import map of a neighbor's family of unicast, multicast and labeled
+ * unicast is built, at the neighbor and at its peer-group, in every
+ * instance; the other bindings are not.
+ */
+static void built_cases(void)
+{
+	static const char *const families[] = {
+		IMPORT_M_IN("ipv4-unicast"),	     IMPORT_M_IN("ipv4-multicast"),
+		IMPORT_M_IN("ipv4-labeled-unicast"), IMPORT_M_IN("ipv6-unicast"),
+		IMPORT_M_IN("ipv6-multicast"),	     IMPORT_M_IN("ipv6-labeled-unicast"),
+	};
+	struct parts parts = {
+		.maps = M_PREFIX_P AND N_PREFIX_P,
+		.filter = PLIST("ipv4", "P"),
+	};
+	bool ok = true;
+	char errmsg[1024];
+	size_t i;
+
+	for (i = 0; i < array_size(families); i++) {
+		parts.bgp = families[i];
+		if (rules_on(&parts, errmsg, sizeof(errmsg)) != NB_OK) {
+			printf("refused: %s\n", errmsg);
+			ok = false;
+		}
+	}
+	check("built: the import map of a neighbor in each family of unicast, multicast and labeled unicast",
+	      ok);
+	parts.bgp = GROUP_G_M MEMBER("");
+	taken("built: the import map of a peer-group, inherited by its member", &parts);
+	parts.bgp = GROUP_G_M MEMBER(
+		",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"N\"}}");
+	taken("built: the import map of a member over its peer-group's", &parts);
+	parts.bgp = NULL;
+	parts.top = "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010" IMPORT_M "}]";
+	taken("built: the import map of a neighbor of a view", &parts);
+	parts.top = NULL;
+	parts.l3vpns = ",{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65003" IMPORT_M
+		       "}}";
+	taken("built: the import map of a neighbor of a tenant", &parts);
+	parts.l3vpns = NULL;
+
+	parts.bgp = NEIGHBOR_AF("\"export-route-map\":\"M\"");
+	not_built("built: the export map of a neighbor is not", &parts,
+		  "/address-family/ipv4-unicast/export-route-map");
+}
+
 /* bgpd applies a change of a map without a delay the model sets. */
 static void delay_cases(void)
 {
@@ -633,6 +718,7 @@ int main(int argc, char **argv)
 	set_cases();
 	row_cases();
 	delete_cases();
+	built_cases();
 	delay_cases();
 
 	printf("end.\n");

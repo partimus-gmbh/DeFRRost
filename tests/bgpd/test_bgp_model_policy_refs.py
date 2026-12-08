@@ -41,6 +41,12 @@ CASES = [
     "delete: a commit of policy objects alone runs the references alone",
     "delete: the prefix-list a bound map names",
     "edit: an entry of a bound map that calls the map",
+    "built: the import map of a neighbor in each family of unicast, multicast and labeled unicast",
+    "built: the import map of a peer-group, inherited by its member",
+    "built: the import map of a member over its peer-group's",
+    "built: the import map of a neighbor of a view",
+    "built: the import map of a neighbor of a tenant",
+    "built: the export map of a neighbor is not",
     "schema: all-instances has no route-map-change-delay",
 ]
 

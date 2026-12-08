@@ -20,6 +20,10 @@ passes. In ospfd entry 10 has BGP clauses it does not apply and never
 matches: 10.99.1.0/24, which P names, is not redistributed, 10.99.2.0/24
 is.
 
+bgpd --model applies a change of a map or of a list a map names inside
+the commit that carries it, with the other changes of the commit: one
+inbound replay per peer, and no route-map update timer.
+
 The route-maps and lists are not owned by the MD-CLI: the edits that put a
 map and its binding into one commit go through mgmtd's native frontend
 (lib.mgmt_edit.native_edit_ok), as an edit of the root.
@@ -296,6 +300,21 @@ def start(r1, daemons):
     wait_backends(r1, daemons)
 
 
+def refreshes_sent(r1):
+    "The ROUTE-REFRESH messages r1 sent to r2."
+    out = json.loads(r1.vtysh_cmd("show bgp neighbor %s json" % R2))
+    assert R2 in out and "messageStats" in out[R2], "no neighbor %s: %s" % (R2, out)
+    return out[R2]["messageStats"]["routeRefreshSent"]
+
+
+def no_update_timer(r1):
+    """A check right after a commit: r1's bgpd has no route-map update
+    timer running, the commit applied the policy change itself."""
+    out = json.loads(r1.vtysh_cmd("show bgp router json"))
+    assert "bgpRmapDelayTimerRemaining" in out, "no timer in %s" % out
+    assert out["bgpRmapDelayTimerRemaining"] == 0, "a route-map update waits: %s" % out
+
+
 def steady(r1, routes):
     "A check for a refusal: r1's routes are still routes."
 
@@ -373,12 +392,18 @@ def test_map_lists_and_binding_in_one_commit(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    sent = refreshes_sent(r1)
     native_edit_ok(r1, "merge", "/", whole_policy())
+    no_update_timer(r1)
     wait_externals(r2, ["10.99.2.0"], ["10.99.1.0"])
     assert inactive(r1, "ospfd", "M", 10), "ospfd applies M's entry 10"
     assert inactive(r1, "bgpd", "M", 10) == [], "bgpd does not apply M's entry 10"
     assert inactive(r1, "bgpd", "M", 20) == [], "bgpd does not apply M's entry 20"
     wait_routes(r1, {A: 200})
+    # the binding and the new map both ask r2 again: one request
+    assert refreshes_sent(r1) == sent + 1, "r1 sent %d ROUTE-REFRESH, not 1" % (
+        refreshes_sent(r1) - sent
+    )
 
 
 def test_list_edit_moves_bgp_only(tgen):
@@ -394,6 +419,7 @@ def test_list_edit_moves_bgp_only(tgen):
         POLICY + "/community-list[name='C']",
         {"frr-bgp-policy:community-list": [clist(1, 2)]},
     )
+    no_update_timer(r1)
     wait_routes(r1, {A: 200, B: 200})
     assert externals(r2, ROUTER_IDS["r1"]) == before
 
@@ -406,6 +432,7 @@ def test_called_map_edit(tgen):
     native_edit_ok(
         r1, "merge", "/", {"frr-route-map:lib": {"route-map": [map_m2(300)]}}
     )
+    no_update_timer(r1)
     wait_routes(r1, {A: 300, B: 300})
 
 
@@ -535,6 +562,61 @@ def test_one_commit_with_the_daemons_stopped(tgen):
     wait_routes(r1, {A: 200})
     wait_externals(r2, ["10.99.2.0"], ["10.99.1.0"])
     assert inactive(r1, "ospfd", "M", 10), "ospfd applies M's entry 10"
+
+
+def group_binding(name):
+    "Peer-group G with the import route-map name (None: none), r2 its member."
+    family = {"import-route-map": name} if name else {}
+    return {
+        "frr-services:services": {
+            "l3vpn": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "peer-group": [
+                            {"name": "G", "address-family": {"ipv4-unicast": family}}
+                        ],
+                        "neighbor": [{"address": R2, "peer-group": "G"}],
+                    },
+                }
+            ]
+        }
+    }
+
+
+def map_n():
+    "N permits every route with the local preference 150."
+    return route_map(
+        "N", [{"sequence": 10, "action": "permit", "set-action": [local_pref(150)]}]
+    )
+
+
+GROUP = BGP + "/peer-group[name='G']/address-family/ipv4-unicast"
+
+
+def test_import_map_inherited_and_overridden(tgen):
+    """r2 joins peer-group G, whose import route-map N its own M
+    overrides. Without its own map r2 takes G's, which then changes to M,
+    is overridden by r2's N again, and goes. Each step is one commit,
+    applied at once."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    native_edit_ok(r1, "merge", "/", {"frr-route-map:lib": {"route-map": [map_n()]}})
+    native_edit_ok(r1, "merge", "/", group_binding("N"))
+    no_update_timer(r1)
+    wait_routes(r1, {A: 200})
+    steps = (
+        ("remove", FAMILY + "/import-route-map", None, {A: 150, B: 150, D: 150}),
+        ("merge", "/", group_binding("M"), {A: 200}),
+        ("merge", "/", binding({"import-route-map": "N"}), {A: 150, B: 150, D: 150}),
+        ("remove", FAMILY + "/import-route-map", None, {A: 200}),
+        ("remove", GROUP + "/import-route-map", None, ALL),
+    )
+    for op, xpath, data, routes in steps:
+        native_edit_ok(r1, op, xpath, data)
+        no_update_timer(r1)
+        wait_routes(r1, routes)
 
 
 if __name__ == "__main__":
