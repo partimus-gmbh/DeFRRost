@@ -34,6 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import config, rejections
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -65,13 +66,6 @@ def teardown_module(mod):
 def expect(check, what, count=60):
     _, result = topotest.run_and_expect(check, None, count=count, wait=1)
     assert result is None, "{}: {}".format(what, result)
-
-
-def configure(router, text):
-    "Configure text at router; fail where vtysh refuses a line of it."
-    out = router.vtysh_cmd("configure terminal\n" + text)
-    refused = [line for line in out.splitlines() if "%" in line]
-    assert not refused, "{} refused {!r}: {}".format(router.name, text, refused)
 
 
 def show_json(router, cmd):
@@ -191,22 +185,25 @@ def test_soft_reconfig_keeps_no_destination():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     show = "show bgp ipv4 unicast json"
-    network = "router bgp 65002\naddress-family ipv4 unicast\n{}network " + R2_PREFIX
+    network = (
+        "configure terminal\nrouter bgp 65002\naddress-family ipv4 unicast\n"
+        "{}network " + R2_PREFIX + "\n"
+    )
 
     expect(functools.partial(check_route, r1, show, R2_PREFIX, False), "r2's route")
     before = settled_counts(r1)
 
-    configure(r2, network.format(""))
+    config(r2, network.format(""))
     expect(functools.partial(check_route, r1, show, R2_PREFIX, True), "no route")
     expect(functools.partial(check_local_pref, r1, R2_PREFIX, 111), "LP not applied")
 
     # the changed route-map takes effect only when the route is replayed
-    configure(r1, "route-map LP permit 10\nset local-preference 222\n")
+    config(r1, "configure terminal\nroute-map LP permit 10\nset local-preference 222\n")
     got = local_pref(r1, R2_PREFIX)
     assert got == 111, "r1 applied the changed LP without a replay: {}".format(got)
 
     out = r1.vtysh_cmd("clear bgp ipv4 unicast {} soft in".format(R2))
-    assert "%" not in out, "r1 refused the soft reconfiguration: {}".format(out)
+    assert not rejections(out), "r1 refused the soft reconfiguration: {}".format(out)
     expect(
         functools.partial(check_local_pref, r1, R2_PREFIX, 222),
         "the soft reconfiguration did not replay the route",
@@ -214,7 +211,7 @@ def test_soft_reconfig_keeps_no_destination():
     expect(functools.partial(check_established, r1, R2), "the session went")
     expect(functools.partial(check_route, r1, show, R2_PREFIX, True), "route went")
 
-    configure(r2, network.format("no "))
+    config(r2, network.format("no "))
     expect(functools.partial(check_route, r1, show, R2_PREFIX, False), "route stays")
     expect(counts_are(r1, before), "the tables and nodes after the route went")
 

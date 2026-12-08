@@ -23,10 +23,12 @@ r2 activated in L2VPN EVPN, EVPN IP prefix routes (RT-5) of its own.
   both.
 - `show bgp all cidr-only json`, a filter the EVPN table has no form of,
   shows the EVPN part as a warning, not as a set of routes.
-- `show bgp all neighbors R2 advertised-routes|received-routes json
-  [brief]` print one valid JSON document, an object per family, and the
-  brief form finds r1's VPN route under its RD, in every family and in
-  the VPN family alone.
+- Activating r2 in L2VPN EVPN resets r1's session to r2. Once r1 has
+  advertised its VPN route to r2 again, `show bgp all neighbors R2
+  advertised-routes|received-routes json [brief]` print one valid JSON
+  document whose keys are exactly r2's families at r1, each holding what
+  the show of that family alone prints. Both forms find r1's VPN route
+  under its RD, in every family and in the VPN family alone.
 - r1 withdraws its VPN network, the last route of its only RD: `show bgp
   all version 1 json` still prints one valid JSON document, with an
   object for the VPN family.
@@ -46,6 +48,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import config
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -84,13 +87,6 @@ def teardown_module(mod):
 def expect(check, what, count=60):
     _, result = topotest.run_and_expect(check, None, count=count, wait=1)
     assert result is None, "{}: {}".format(what, result)
-
-
-def configure(router, text):
-    "Configure text at router; fail where vtysh refuses a line of it."
-    out = router.vtysh_cmd("configure terminal\n" + text)
-    refused = [line for line in out.splitlines() if "%" in line]
-    assert not refused, "{} refused {!r}: {}".format(router.name, text, refused)
 
 
 def show_json(router, cmd):
@@ -225,6 +221,18 @@ def check_evpn(router, want):
     return "{} lacks {}".format(router.name, missing) if missing else None
 
 
+def check_advertised(router, peer):
+    """A check: router has advertised its VPN route to peer, read from the
+    show of the VPN family alone."""
+    cmd = "show bgp ipv4 vpn neighbors {} advertised-routes json".format(peer)
+    out = show_json(router, cmd)
+    routes = out.get("advertisedRoutes") if out is not None else None
+    rd = routes.get(RD) if isinstance(routes, dict) else None
+    if isinstance(rd, dict) and BACK in rd:
+        return None
+    return "`{}` at {}: {}".format(cmd, router.name, out)
+
+
 def test_converge():
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -260,15 +268,15 @@ def test_evpn_version_filter():
     r1 = tgen.gears["r1"]
     pair_a, pair_b = (EVPN_A[0], EVPN_A[2]), (EVPN_B[0], EVPN_B[2])
 
-    configure(
+    config(
         r1,
-        "router bgp 65000\naddress-family l2vpn evpn\n"
+        "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
         "neighbor {} activate\n".format(R2) + RT5.format(EVPN_A[1], EVPN_A[0]),
     )
     expect(functools.partial(check_evpn, r1, [pair_a]), "no RT-5 A")
-    configure(
+    config(
         r1,
-        "router bgp 65000\naddress-family l2vpn evpn\n"
+        "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
         + RT5.format(EVPN_B[1], EVPN_B[0]),
     )
     expect(functools.partial(check_evpn, r1, [pair_b]), "no RT-5 B")
@@ -312,6 +320,8 @@ def test_all_neighbor_adjacencies_json():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
+    # the session the EVPN activation reset is back and has the VPN route
+    expect(functools.partial(check_advertised, r1, R2), "r1 does not advertise")
 
     for kind, key in (
         ("advertised-routes", "advertisedRoutes"),
@@ -320,12 +330,21 @@ def test_all_neighbor_adjacencies_json():
         for form in ("json", "json brief"):
             cmd = "show bgp all neighbors {} {} {}".format(R2, kind, form)
             out = strict_show(r1, cmd)
-            assert "ipv4Vpn" in out, "`{}` has no VPN family: {}".format(cmd, out)
+            assert sorted(out) == [
+                "ipv4Vpn",
+                "l2VpnEvpn",
+            ], "`{}` does not show exactly r2's families: {}".format(cmd, out)
             for family, value in out.items():
                 assert isinstance(
                     value, dict
                 ), "`{}` shows the family {} as {!r}".format(cmd, family, value)
             vpn = out["ipv4Vpn"]
+            alone = "show bgp ipv4 vpn neighbors {} {} {}".format(R2, kind, form)
+            assert vpn == strict_show(
+                r1, alone
+            ), "`{}` shows the VPN family as {}, `{}` as {}".format(
+                cmd, vpn, alone, strict_show(r1, alone)
+            )
             if kind == "received-routes":
                 # r2 has no soft reconfiguration at r1
                 assert "warning" in vpn, "`{}` shows the VPN family {}".format(cmd, vpn)
@@ -357,9 +376,9 @@ def test_all_version_json_without_rd():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
 
-    configure(
+    config(
         r1,
-        "router bgp 65000\naddress-family ipv4 vpn\n"
+        "configure terminal\nrouter bgp 65000\naddress-family ipv4 vpn\n"
         "no network {} rd {} label 100\n".format(BACK, RD),
     )
 
