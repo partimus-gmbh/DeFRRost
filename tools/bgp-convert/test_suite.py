@@ -879,3 +879,63 @@ def test_a_suite_starting_bgpd_in_both_modes_refuses_the_lists_of_bgp(tmp_path):
     (root / "r1" / "frr.conf").write_text(_model_frr_conf("route-map M permit 10\n!\n"))
     sres = suite.convert_suite(str(root))
     assert sres.state == "policy only", sres.policy_only.refusals
+
+
+# ------------------------------- routers whose files are in other folders
+
+GROUP_PROGRAM = (
+    "import os\n"
+    "from lib.topogen import get_topogen\n"
+    "\n"
+    "\n"
+    "def setup_module(mod):\n"
+    "    r.load_frr_config(os.path.join(CWD, %s, rname, 'frr.conf'))\n"
+    "\n"
+    "\n"
+    "def test_a():\n"
+    '    r1 = get_topogen().gears["r1"]\n'
+    "    r1.vtysh_cmd(\n"
+    '        """\n'
+    "        configure terminal\n"
+    "        no route-map R permit 10\n"
+    '        """\n'
+    "    )\n"
+)
+
+
+def _groups(tmp_path, files, group):
+    return _tree(tmp_path, files, GROUP_PROGRAM % group)
+
+
+def test_a_router_in_a_folder_of_its_program_starts_from_its_files(tmp_path):
+    files = {
+        "a/r1/frr.conf": OSPF_POLICY,
+        "b/r1/frr.conf": "router ospf\n!\nroute-map R permit 20\n set tag 2\n",
+    }
+    sres = _groups(tmp_path, files, '"a"')
+    assert sres.state == "policy only", sres.policy_only.refusals
+    new = sres.policy_only.outputs["test_s.py"]
+    assert "route-map[name='R']/entry[sequence='10']" in new
+
+
+def test_a_router_whose_folders_agree_needs_no_folder_named(tmp_path):
+    files = {"a/r1/frr.conf": OSPF_POLICY, "b/r1/frr.conf": OSPF_POLICY}
+    sres = _groups(tmp_path, files, "group")
+    assert sres.state == "policy only", sres.policy_only.refusals
+    new = sres.policy_only.outputs["test_s.py"]
+    assert "route-map[name='R']/entry[sequence='10']" in new
+
+
+def test_a_router_whose_start_cannot_be_told_refuses_its_sites(tmp_path):
+    import runtime
+
+    files = {
+        "a/r1/frr.conf": OSPF_POLICY,
+        "b/r1/frr.conf": "router ospf\n!\nroute-map R permit 20\n set tag 2\n",
+    }
+    sres = _groups(tmp_path, files, "group")
+    assert sres.state == "refused"
+    assert [r[3] for r in sres.policy_only.refusals] == [runtime.REASON_START_UNKNOWN]
+    sres = _tree(tmp_path, {"r1_frr.conf": OSPF_POLICY}, GROUP_PROGRAM % '"x"')
+    assert sres.state == "refused"
+    assert [r[3] for r in sres.policy_only.refusals] == [runtime.REASON_START_UNKNOWN]
