@@ -26,6 +26,8 @@ table-direct 2000.
   another ID: GREEN registers again. BLUE keeps its routes throughout.
 - RED redistributes tables 2001 and 2002, which both have 10.254.254.3/32,
   with different metrics: a path per table, each withdrawn on its own.
+- RED redistributes table 20, BLUE's own table: no route of it, neither
+  at the registration nor afterwards.
 - The tree reached by the live commits is the one of a restart of bgpd
   and of a cold start of r1 (same_tree()).
 
@@ -348,6 +350,46 @@ def test_two_tables_with_one_prefix(tgen):
     wait_for(bgp_has(r1, "red", {SHARED: None, DIRECT: [0]}), "a path stays")
     shared_route(r1, first, add=False)
     shared_route(r1, second, add=False)
+
+
+def test_a_vrf_table_is_no_table_direct_source(tgen):
+    """RED redistributes table 20, BLUE's own table: a VRF's table is not
+    a table-direct source, neither at the registration nor afterwards. A
+    registration that follows is answered after it."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    blue_table = 20
+    later = SHARED_TABLES[0]
+    wait_for(bgp_has(r1, "blue", {BLUE_KERNEL: [0]}), "BLUE's kernel route")
+    commit_tenant(
+        r1,
+        "RED",
+        {"ipv4-unicast": {"redistribute-table-direct": [{"table-id": blue_table}]}},
+    )
+    shared_route(r1, later)
+    commit_tenant(
+        r1,
+        "RED",
+        {"ipv4-unicast": {"redistribute-table-direct": [{"table-id": later}]}},
+    )
+    wait_for(bgp_has(r1, "red", {SHARED: [0]}), "the registration that follows")
+    differ = bgp_has(r1, "red", {BLUE_KERNEL: None, SHARED: [0]})()
+    assert differ is None, "BLUE's table at the registration: %s" % differ
+
+    kernel_route(r1, BLUE_KERNEL, blue_table, add=False)
+    wait_for(bgp_has(r1, "blue", {BLUE_KERNEL: None, DIRECT: [0]}), "BLUE kept it")
+    kernel_route(r1, BLUE_KERNEL, blue_table)
+    wait_for(bgp_has(r1, "blue", {BLUE_KERNEL: [0]}), "BLUE's kernel route back")
+    differ = bgp_has(r1, "red", {BLUE_KERNEL: None, SHARED: [0]})()
+    assert differ is None, "BLUE's table afterwards: %s" % differ
+
+    for table in (blue_table, later):
+        remove_tenant(
+            r1, "RED", "ipv4-unicast/redistribute-table-direct[table-id='%d']" % table
+        )
+    wait_for(bgp_has(r1, "red", {SHARED: None, DIRECT: [0]}), "a path stays")
+    shared_route(r1, later, add=False)
 
 
 def test_the_same_tree_after_a_cold_start(tgen):
