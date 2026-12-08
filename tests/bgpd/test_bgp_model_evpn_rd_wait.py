@@ -22,6 +22,10 @@ CASES = [
     "a configured RD that is router-id:index reserves and claims it",
     "with every other index held, a holder waits for any index",
     "the router-id moves the RD off its index: it is reserved no longer, the waiter gets it",
+    "a test holder holds index 40",
+    "the IP-VRF whose index another holder has holds no RD",
+    "granted, before the retry: the IP-VRF holds the index, not yet an RD",
+    "after the retry the IP-VRF holds its RD, derived from the index",
 ]
 
 for case in CASES:

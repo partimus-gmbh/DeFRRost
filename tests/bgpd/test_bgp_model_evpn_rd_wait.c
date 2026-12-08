@@ -25,6 +25,14 @@
  *   back and k3 is reserved no longer, so the waiter gets k3 with no
  *   commit in between.
  *
+ * An IP-VRF holds its RD only once it is derived: the IP-VRF of the tenant
+ * RED (rd auto-index 40) is blocked by a test holder on 40, which gives
+ * it back. The grant and the retry that follows are kept apart (the
+ * events are put aside, not run, and the grant is run by itself): between
+ * them the IP-VRF holds the index but its instance has not derived the RD
+ * yet, and the gate of its IP prefix routes stays shut. After the retry
+ * it is open, under 10.0.0.3:40.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -72,17 +80,32 @@ static int failed;
 
 /*
  * Stand-in for _event_add_event (--wrap): while run_now is set the event
- * runs at once, else it is scheduled as usual.
+ * runs at once, while put_aside is set it is kept in aside[] for the
+ * program to run (run_aside()), else it is scheduled as usual.
  */
 static bool run_now;
 /* the events that ran at once */
 static unsigned int events_run;
+
+static bool put_aside;
+static struct event aside[8];
+static unsigned int aside_count;
 
 void __wrap__event_add_event(const struct xref_eventsched *xref, struct event_loop *m,
 			     void (*fn)(struct event *), void *arg, int val, struct event **tref)
 {
 	struct event ev = {};
 
+	if (put_aside) {
+		if (aside_count < array_size(aside)) {
+			aside[aside_count].master = m;
+			aside[aside_count].func = fn;
+			aside[aside_count].arg = arg;
+			aside[aside_count].u.val = val;
+			aside_count++;
+		}
+		return;
+	}
 	if (!run_now) {
 		__real__event_add_event(xref, m, fn, arg, val, tref);
 		return;
@@ -278,6 +301,93 @@ static void reservation_cases(void)
 		bgp_rd_index_release(i, &filler);
 }
 
+/* The events put aside, in the order they came, each run once. */
+static void run_aside(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < aside_count; i++)
+		aside[i].func(&aside[i]);
+	aside_count = 0;
+}
+
+/* A commit of a tree with the IP-VRF of RED alone, rd auto-index 40. */
+static void commit_ipvrf(void)
+{
+	const char *json =
+		"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
+		"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
+		"\"l3vpn\":[{\"name\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
+		"\"l3vni\":4000,\"rd\":{\"auto-index\":40}}}]}]}}";
+	struct lyd_node *dnode = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
+		failed = 1;
+		lyd_free_all(dnode);
+		return;
+	}
+	bgp_model_evpn_reserve(dnode);
+	bgp_model_evpn_release(dnode);
+	bgp_model_evpn_apply(dnode);
+	bgp_model_evpn_requests();
+	lyd_free_all(dnode);
+}
+
+/* The gate of red's IP prefix routes is shut, or open under router-id:index. */
+static bool vrf_gate_is(struct bgp *red, bool open, const char *router_id, uint16_t index)
+{
+	struct prefix_rd want = {};
+	struct prefix_rd *held = bgp_evpn_vrf_held_rd(red);
+	char rd[RD_ADDRSTRLEN];
+	struct in_addr rid;
+	bool ok;
+
+	inet_pton(AF_INET, router_id, &rid);
+	form_auto_rd(rid, index, &want);
+	ok = open ? held && !memcmp(held->val, want.val, sizeof(want.val)) : !held;
+	if (!ok) {
+		snprintfrr(rd, sizeof(rd), "%pRDP", &red->vrf_prd);
+		printf("RED's gate %s, its RD %s\n", held ? "open" : "shut", rd);
+	}
+	return ok;
+}
+
+static void ipvrf_cases(void)
+{
+	static int blocker;
+	const struct bgp_rd_index_holder *holder;
+	struct bgp *red = NULL;
+	as_t asn = 65001;
+
+	if (bgp_get(&red, &asn, "RED", BGP_INSTANCE_TYPE_VRF, NULL, ASNOTATION_PLAIN) < 0 || !red) {
+		printf("no instance RED\n");
+		failed = 1;
+		return;
+	}
+	check("a test holder holds index 40", !bgp_rd_index_claim(40, BGP_RD_INDEX_TEST, &blocker));
+	commit_ipvrf();
+	check("the IP-VRF whose index another holder has holds no RD",
+	      vrf_gate_is(red, false, "10.0.0.3", 40));
+
+	put_aside = true;
+	bgp_rd_index_release(40, &blocker);
+	bgp_rd_index_grant();
+	put_aside = false;
+	holder = bgp_rd_index_holder(40);
+	check("granted, before the retry: the IP-VRF holds the index, not yet an RD",
+	      holder && holder->kind == BGP_RD_INDEX_TREE_IPVRF &&
+		      vrf_gate_is(red, false, "10.0.0.3", 40));
+
+	run_aside();
+	check("after the retry the IP-VRF holds its RD, derived from the index",
+	      vrf_gate_is(red, true, "10.0.0.3", 40));
+
+	bgp_model_evpn_terminate();
+	bgp_delete(red);
+}
+
 int main(int argc, char **argv)
 {
 	as_t asn = 65001;
@@ -311,6 +421,7 @@ int main(int argc, char **argv)
 
 	wait_cases();
 	reservation_cases();
+	ipvrf_cases();
 
 	printf("end.\n");
 	bgp_model_evpn_terminate();
