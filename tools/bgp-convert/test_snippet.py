@@ -355,3 +355,12 @@ def test_a_no_form_of_a_top_level_line_undoes_it():
         "bgp advertisement-delay 30\nrouter bgp 1\n", "no bgp advertisement-delay"
     )
     assert change.edits == [("delete", TOP + "/all-instances", None)]
+
+
+def test_a_top_level_line_after_a_family_of_the_instance():
+    # START ends inside the ipv4 unicast family of the base instance
+    change = apply(START, "bgp advertisement-delay 30")
+    assert change.edits == [
+        ("merge", TOP, {"frr-bgp:bgp": {"all-instances": {"advertisement-delay": 30}}})
+    ]
+
