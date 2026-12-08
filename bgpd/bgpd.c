@@ -884,13 +884,59 @@ void peer_remote_as_learn(struct peer *peer, as_t as)
 	(void)peer_sort(peer);
 }
 
+bool peer_remote_as_outside(struct peer *peer, as_t as)
+{
+	if (peer->as_type == AS_SPECIFIED || peer->as_type == AS_UNSPECIFIED || !as)
+		return false;
+	return peer_local_as_derive(peer->bgp, as, AS_SPECIFIED) != peer->local_as;
+}
+
+/*
+ * Before a change of the confederation of bgp: the sort each peer has with
+ * the confederation as it is, cached for bgp_confederation_follow().
+ */
+static void bgp_confederation_sorts_take(struct bgp *bgp)
+{
+	struct listnode *node;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		(void)peer_sort(peer);
+}
+
+/*
+ * After a change of the confederation of bgp (its identifier set, changed
+ * or removed, a member added or removed): each peer whose OPEN would differ
+ * now is reset with cause. It differs where the AS it is sent
+ * (peer_local_as_derive()) or its sort is another than before the change
+ * (bgp_confederation_sorts_take()), or where it opened with an AS outside
+ * the confederation while it is sent the member AS (peer_remote_as_outside(),
+ * the check of its next OPEN). The others keep their session.
+ */
+static void bgp_confederation_follow(struct bgp *bgp, uint8_t cause)
+{
+	struct listnode *node, *nnode;
+	enum bgp_peer_sort was_sort;
+	struct peer *peer;
+	as_t was_as;
+
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+		was_as = peer->local_as;
+		was_sort = peer->sort;
+		peer_local_as_update(peer);
+		if (peer->local_as == was_as && peer_sort(peer) == was_sort &&
+		    !peer_remote_as_outside(peer, peer->as))
+			continue;
+		if (peer_notify_config_change(peer->connection))
+			peer_set_last_reset(peer, cause);
+		else
+			bgp_session_reset_safe(peer, &nnode);
+	}
+}
+
 /* BGP confederation configuration.  */
 void bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
 {
-	struct peer *peer;
-	struct listnode *node, *nnode;
-	int already_confed;
-
 	if (as == 0)
 		return;
 
@@ -910,66 +956,27 @@ void bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
 		return;
 	}
 
-	/* Remember - were we doing confederation before? */
-	already_confed = bgp_config_check(bgp, BGP_CONFIG_CONFEDERATION);
+	bgp_confederation_sorts_take(bgp);
 	bgp->confed_id = as;
 	if (bgp->confed_id_pretty)
 		XFREE(MTYPE_BGP_NAME, bgp->confed_id_pretty);
 	bgp->confed_id_pretty = XSTRDUP(MTYPE_BGP_NAME, as_str);
 	bgp_config_set(bgp, BGP_CONFIG_CONFEDERATION);
 
-	/* If we were doing confederation already, this is just an external
-	   AS change.  Just Reset EBGP sessions, not CONFED sessions.  If we
-	   were not doing confederation before, reset all EBGP sessions.  */
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		enum bgp_peer_sort ptype = peer_sort(peer);
-
-		peer_local_as_update(peer);
-		/* We're looking for peers who's AS is not local or part of our
-		   confederation.  */
-		if (already_confed) {
-			if (ptype == BGP_PEER_EBGP) {
-				if (peer_notify_config_change(peer->connection))
-					peer_set_last_reset(peer, PEER_DOWN_CONFED_ID_CHANGE);
-				else
-					bgp_session_reset_safe(peer, &nnode);
-			}
-		} else {
-			/* Not doing confederation before, so reset every
-			   non-local
-			   session */
-			if (ptype != BGP_PEER_IBGP) {
-				if (peer_notify_config_change(peer->connection))
-					peer_set_last_reset(peer, PEER_DOWN_CONFED_ID_CHANGE);
-				else
-					bgp_session_reset_safe(peer, &nnode);
-			}
-		}
-	}
-	return;
+	bgp_confederation_follow(bgp, PEER_DOWN_CONFED_ID_CHANGE);
 }
 
 void bgp_confederation_id_unset(struct bgp *bgp)
 {
-	struct peer *peer;
-	struct listnode *node, *nnode;
-
 	if (!bgp_config_check(bgp, BGP_CONFIG_CONFEDERATION))
 		return;
 
+	bgp_confederation_sorts_take(bgp);
 	bgp->confed_id = 0;
 	XFREE(MTYPE_BGP_NAME, bgp->confed_id_pretty);
 	bgp_config_unset(bgp, BGP_CONFIG_CONFEDERATION);
 
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		peer_local_as_update(peer);
-		/* We're looking for peers who's AS is not local */
-		if (peer_sort(peer) != BGP_PEER_IBGP) {
-			peer_set_last_reset(peer, PEER_DOWN_CONFED_ID_CHANGE);
-			if (!peer_notify_config_change(peer->connection))
-				bgp_session_reset_safe(peer, &nnode);
-		}
-	}
+	bgp_confederation_follow(bgp, PEER_DOWN_CONFED_ID_CHANGE);
 }
 
 /* Is an AS part of the confed or not? */
@@ -1006,15 +1013,13 @@ as_t bgp_local_as_for_peer(struct peer *peer)
 /* Add an AS to the confederation set.  */
 void bgp_confederation_peers_add(struct bgp *bgp, as_t as, const char *as_str)
 {
-	struct peer *peer;
-	struct listnode *node, *nnode;
-
 	if (!bgp)
 		return;
 
 	if (bgp_confederation_peers_check(bgp, as))
 		return;
 
+	bgp_confederation_sorts_take(bgp);
 	bgp->confed_peers = XREALLOC(MTYPE_BGP_CONFED_LIST, bgp->confed_peers,
 				     (bgp->confed_peers_cnt + 1) *
 					     sizeof(struct as_confed));
@@ -1024,18 +1029,7 @@ void bgp_confederation_peers_add(struct bgp *bgp, as_t as, const char *as_str)
 		XSTRDUP(MTYPE_BGP_NAME, as_str);
 	bgp->confed_peers_cnt++;
 
-	if (bgp_config_check(bgp, BGP_CONFIG_CONFEDERATION)) {
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			if (peer->as == as) {
-				peer_local_as_update(peer);
-				(void)peer_sort(peer);
-				if (peer_notify_config_change(peer->connection))
-					peer_set_last_reset(peer, PEER_DOWN_CONFED_PEER_CHANGE);
-				else
-					bgp_session_reset_safe(peer, &nnode);
-			}
-		}
-	}
+	bgp_confederation_follow(bgp, PEER_DOWN_CONFED_PEER_CHANGE);
 }
 
 /*
@@ -1062,14 +1056,14 @@ void bgp_confederation_peers_remove(struct bgp *bgp, as_t as)
 {
 	int i;
 	int j;
-	struct peer *peer;
-	struct listnode *node, *nnode;
 
 	if (!bgp)
 		return;
 
 	if (!bgp_confederation_peers_check(bgp, as))
 		return;
+
+	bgp_confederation_sorts_take(bgp);
 
 	for (i = 0; i < bgp->confed_peers_cnt; i++)
 		if (bgp->confed_peers[i].as == as) {
@@ -1093,20 +1087,7 @@ void bgp_confederation_peers_remove(struct bgp *bgp, as_t as)
 			MTYPE_BGP_CONFED_LIST, bgp->confed_peers,
 			bgp->confed_peers_cnt * sizeof(struct as_confed));
 
-	/* Now reset any peer who's remote AS has just been removed from the
-	   CONFED */
-	if (bgp_config_check(bgp, BGP_CONFIG_CONFEDERATION)) {
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			if (peer->as == as) {
-				peer_local_as_update(peer);
-				(void)peer_sort(peer);
-				if (peer_notify_config_change(peer->connection))
-					peer_set_last_reset(peer, PEER_DOWN_CONFED_PEER_CHANGE);
-				else
-					bgp_session_reset_safe(peer, &nnode);
-			}
-		}
-	}
+	bgp_confederation_follow(bgp, PEER_DOWN_CONFED_PEER_CHANGE);
 }
 
 /* Local preference configuration.  */
