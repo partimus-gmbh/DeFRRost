@@ -42,7 +42,8 @@
  *   the order they came in; no fairness is promised beyond it.
  * - Reservations (model): the indexes the tree's RDs use, set whole at
  *   the start of an apply from the final tree and again wherever the
- *   model recalculates its claims (bgp_rd_index_reserve_begin(),
+ *   model recalculates its claims, from the final tree as well while an
+ *   apply runs (bgp_rd_index_reserve_begin(),
  *   bgp_rd_index_reserve() per index, bgp_rd_index_reserve_end()). The
  *   dynamic allocation skips them. bgp_rd_index_reserve() names the holder
  *   already on the index, if any. Who is told of a release does not
