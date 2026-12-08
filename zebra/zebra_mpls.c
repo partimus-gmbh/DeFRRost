@@ -149,7 +149,9 @@ static void clear_nhlfe_installed(struct zebra_lsp *lsp)
 }
 
 /*
- * Install label forwarding entry based on labeled-route entry.
+ * Install label forwarding entry based on labeled-route entry. Returns 0
+ * when the entry has the route's qualifying nexthops, whether they were
+ * added, changed or there already; -1 when none qualifies or on failure.
  */
 static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 		       struct route_node *rn, struct route_entry *re)
@@ -161,7 +163,7 @@ static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 	struct nexthop *nexthop;
 	enum lsp_types_t lsp_type;
 	char buf[BUFSIZ];
-	int added, changed;
+	int added, changed, kept;
 	bool zvrf_nexthop_resolution;
 
 	/* Lookup table. */
@@ -171,7 +173,7 @@ static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 
 	zvrf_nexthop_resolution = zvrf->zebra_mpls_fec_nexthop_resolution;
 	lsp_type = lsp_type_from_re_type(re->type);
-	added = changed = 0;
+	added = changed = kept = 0;
 
 	/* Locate or allocate LSP entry. */
 	tmp_ile.in_label = label;
@@ -206,6 +208,7 @@ static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 			UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
 			if (nexthop_labels_match(nhlfe->nexthop, nexthop)) {
 				/* No change */
+				kept++;
 				nexthop =
 					nexthop_next_resolution(nexthop,
 								zvrf_nexthop_resolution);
@@ -259,14 +262,15 @@ static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 						  zvrf_nexthop_resolution);
 	}
 
-	/* Queue LSP for processing if necessary. If no NHLFE got added (special
-	 * case), delete the LSP entry; this case results in somewhat ugly
-	 * logging.
+	/* Queue LSP for processing if necessary. An entry that has the
+	 * route's nexthops already is installed, unchanged. If no nexthop
+	 * qualifies (special case), delete the LSP entry; this case results
+	 * in somewhat ugly logging.
 	 */
 	if (added || changed) {
 		if (lsp_processq_add(lsp))
 			return -1;
-	} else {
+	} else if (!kept) {
 		lsp_check_free(lsp_table, &lsp);
 		/* failed to install a new LSP */
 		return -1;
@@ -448,11 +452,16 @@ static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
 		return 0;
 	}
 
-	if (lsp_install(zvrf, fec->label, rn, re)) {
-		if (uninstall)
-			lsp_uninstall(zvrf, fec->label);
+	/*
+	 * A reevaluation (uninstall) makes the entry what qualifies now: the
+	 * nexthops that no longer qualify go, those that do are installed
+	 * again unchanged (lsp_install() clears their delete mark), as a
+	 * route update does (rib_process_update_fib()).
+	 */
+	if (uninstall)
+		lsp_uninstall(zvrf, fec->label);
+	if (lsp_install(zvrf, fec->label, rn, re))
 		return -1;
-	}
 
 	return 0;
 }
