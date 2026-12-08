@@ -14,7 +14,10 @@
  *
  * Owners:
  * - model mode: bgp_model_commit_apply() takes it before the first act of
- *   the transaction and releases it as the last act of that apply;
+ *   the transaction, and bgp_model_transaction_applied() releases it as
+ *   the last act of the transaction, after the hooks of the route-maps
+ *   and lists it changed ran inside it (a transaction of policy alone
+ *   takes it there);
  * - classic: each setter of bgp_evpn_cfg.c runs inside
  *   bgp_commit_hold_scope(), so one command is one transaction. A file of
  *   classic commands is as many transactions as it has commands.
@@ -30,7 +33,8 @@
  * - P1 release old: done already, at once, by each writer (withdrawals
  *   under the published RD and route targets, imports uninstalled under
  *   the old import route targets);
- * - P2 policy: the policy objects; empty, the hold records none;
+ * - P2 policy: the policy objects; empty, the hold records none (in a
+ *   model mode their hooks ran before the release, inside the hold);
  * - P3 bind final: done by the writers (the primitives of bgp_evpn_cfg.h
  *   write the final RD, route targets and settings before they return);
  *   the derivations a router-id change needs run first in P4;
