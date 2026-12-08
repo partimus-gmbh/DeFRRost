@@ -712,10 +712,11 @@ extern enum bgp_cfg_result bgp_neighbor_remote_as_set_check(const struct bgp *bg
  * neighbor is made, the AS of one that is there changed. peer_remote_as()
  * refuses a dynamic neighbor before its own first write. Kept: that
  * refusal comes behind bgp_need_listening(), so it gives
- * BGP_CFG_STORED_REFUSED with the text of the classic CLI: in place is
- * what bgp_need_listening() leaves (a listener of bgp, or
- * BGP_FLAG_VRF_MAY_LISTEN set and the socket tried), the neighbor is as
- * it was.
+ * BGP_CFG_STORED_REFUSED with the text of the classic CLI. Behind the
+ * refusal the listener of an instance other than the base instance
+ * follows its neighbors (bgp_listen_follow()): it stays where they want
+ * it, else it is closed and BGP_FLAG_VRF_MAY_LISTEN cleared. The neighbor
+ * is as it was.
  */
 extern enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union sockunion su, as_t as,
 						      enum peer_asn_type as_type,
@@ -1001,10 +1002,11 @@ extern enum bgp_cfg_result bgp_listen_range_set_check(struct bgp *bgp, struct pr
  * OK. Else bgp_need_listening(), then peer_group_listen_range_add(). It
  * refuses a group without an AS before its own first write. Kept: that
  * refusal comes behind bgp_need_listening(), so it gives
- * BGP_CFG_STORED_REFUSED with the text of the classic CLI: in place is
- * what bgp_need_listening() leaves (a listener of bgp, or
- * BGP_FLAG_VRF_MAY_LISTEN set and the socket tried), the ranges are as
- * they were.
+ * BGP_CFG_STORED_REFUSED with the text of the classic CLI. Behind the
+ * refusal the listener of an instance other than the base instance
+ * follows its neighbors and ranges (bgp_listen_follow()): it stays where
+ * they want it, else it is closed and BGP_FLAG_VRF_MAY_LISTEN cleared.
+ * The ranges are as they were.
  * Added, and while bgp_config_inprocess() is false, a range of length 0
  * of a group without a password gives a warning, with BGP_CFG_OK. A group
  * that is not there gives the text of the group found rule, which the

@@ -617,12 +617,14 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  *    written nothing of BGP's configuration (what the lookup writes
  *    through its output arguments, as said above per answer, goes to
  *    variables of the setter).
- * 3. Where the default kind was asked for: bgp_need_listening().
- * 4. Where the kind of a VRF was asked for, or the instance is hidden:
+ * 3. Where the kind of a VRF was asked for, or the instance is hidden:
  *    its flags of a hidden instance and of a deletion in progress are
  *    cleared. No leak runs here: the caller runs the leaks
  *    that wait for the instance (bgp_global_instance_leak() for the
  *    classic command).
+ * 4. Where the default kind was asked for: bgp_need_listening(), behind
+ *    step 3, so that a base instance that was hidden asks for the
+ *    listener as one that is not (bgp_needs_main_socket()).
  * 5. Where the instance carries the mark of one that EVPN made: the number
  *    as it was given replaces the one it had, and the notation is taken
  *    when one is asked for and none is configured.
