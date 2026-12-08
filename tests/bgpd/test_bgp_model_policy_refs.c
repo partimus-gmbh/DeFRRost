@@ -877,6 +877,17 @@ static const struct {
 	  "\"network\":{\"rd-as4\":[{\"administrator\":65000,\"assigned-number\":7,"
 	  "\"prefix\":\"192.0.2.0/24\",\"label\":100,\"route-map\":\"%s\"}]}",
 	  IN_BASE },
+	{ "the map of a redistribution", "ipv6-unicast",
+	  "\"redistribute\":[{\"protocol\":\"connected\",\"route-map\":\"%s\"}]",
+	  IN_BASE | IN_TENANT },
+	{ "the map of a redistribution of an OSPF instance", "ipv4-unicast",
+	  "\"redistribute-ospf-instance\":[{\"instance\":2,\"route-map\":\"%s\"}]",
+	  IN_BASE | IN_TENANT },
+	{ "the map of a redistribution of a table", "ipv4-unicast",
+	  "\"redistribute-table\":[{\"table-id\":10,\"route-map\":\"%s\"}]", IN_BASE | IN_TENANT },
+	{ "the map of a redistribution of a table directly", "ipv4-unicast",
+	  "\"redistribute-table-direct\":[{\"table-id\":10,\"route-map\":\"%s\"}]",
+	  IN_BASE | IN_TENANT },
 };
 
 /* The family of an instance of kind with body, as parts. */
