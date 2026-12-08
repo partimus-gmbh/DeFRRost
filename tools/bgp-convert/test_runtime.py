@@ -261,3 +261,13 @@ def test_messages_and_exec_commands_are_not_configuration():
         '    assert ok, "router bgp did not converge"\n'
     )
     assert found == [] and loose == []
+
+
+def test_a_show_command_built_at_run_time_is_no_site():
+    found, loose = sites.find(
+        "def test_a():\n"
+        '    r1 = get_topogen().gears["r1"]\n'
+        '    r1.vtysh_cmd("show bgp neighbor {} json".format(PEER))\n'
+        '    r1.vtysh_cmd("configure terminal\\nip route {} Null0".format(P))\n'
+    )
+    assert found == [] and loose == []
