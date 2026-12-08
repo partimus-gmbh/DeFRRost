@@ -53,6 +53,13 @@ SAFI_WORDS = [
     "evpn",
 ]
 
+# The lines of a family a view does not take: classic stores redistribute
+# in a view without telling zebra (a view takes no zebra routes), and a
+# model bgpd refuses these leaves in a view (bgpd/bgp_model_af_rules.c):
+# redistribute, vpn-leaking, the networks of a VPN family.
+VIEW_REFUSED = {"redistribute", "import", "export", "rd", "rt", "label", "nexthop"}
+VIEW_REASON = "a view takes no redistribution and no VPN leaking or VPN networks"
+
 # Families that only the base instance (and a view) has in the model.
 BASE_ONLY = {
     "ipv4-vpn",
@@ -1332,6 +1339,11 @@ class Reader:
             first == "distance" and len(words) == 4 and words[1] != "bgp"
         ):
             raise Refused(POLICY_REASON)
+        if self.inst.kind == "view" and (
+            first in VIEW_REFUSED
+            or (first == "network" and family in ("ipv4-vpn", "ipv6-vpn"))
+        ):
+            raise Refused(VIEW_REASON)
         if first == "network":
             self._network(words[1:], family)
             return
