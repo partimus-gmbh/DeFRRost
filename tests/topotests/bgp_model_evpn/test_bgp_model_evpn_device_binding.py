@@ -36,6 +36,10 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
   and up again once the second devices are deleted.
 - A second device of 4001 made while zebra is away and zebra started
   gracefully: r2's router MAC that the kernel kept leaves vxlan4001.
+- zebra started gracefully with the declared VNI 110 ambiguous removes
+  the entries of 110 the kernel kept, but not the bridge's entry of another
+  VNI on a single VXLAN device that does not carry 110, nor a flood entry
+  of a VNI the model does not declare.
 - A MAC-VLAN of the L3VNI's SVI in another VRF gives no router MAC, neither
   when it comes up nor when the one in use goes down.
 - The SVI of bd110 moves to BLUE and back with no other event: zebra's
@@ -78,7 +82,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_barrier
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -865,6 +869,143 @@ def test_second_device_while_zebra_is_away(tgen):
         r2_l3vni_gone(r2)
         restart_zebra(r1, options)
     expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up after zebra")
+
+
+# a MAC of the single VXLAN device's VNI 200 on VLAN 20, and a VTEP no one has
+MAC_SVD = "00:00:5e:00:02:01"
+VTEP_ROW = "10.0.0.9"
+STATIC_MARK = "10.99.99.0/24"
+
+
+def fdb_rows(router, dev, mac):
+    "The kernel's entries of mac on dev."
+    return [
+        row
+        for row in kernel_rows(router, "bridge -j fdb show dev %s" % dev)
+        if row.get("mac") == mac
+    ]
+
+
+def flood_row(router, dev):
+    "The kernel's flood entries of dev to VTEP_ROW."
+    return [
+        row
+        for row in fdb_rows(router, dev, "00:00:00:00:00:00")
+        if row.get("dst") == VTEP_ROW
+    ]
+
+
+def svd_rows(router):
+    "The bridge's entry of MAC_SVD on VLAN 20 of vxsvd, and vxsvd's own one."
+    rows = fdb_rows(router, "vxsvd", MAC_SVD)
+    bridge = [row for row in rows if row.get("vlan") == 20 and not row.get("dst")]
+    own = [row for row in rows if row.get("dst") == VTEP_ROW]
+    return bridge, own
+
+
+def gr_cleanup_done(router):
+    """The graceful start's cleanup of the declared, ambiguous VNI 110 is
+    done: vxlan110's flood entry and vxsvd's own entry of 110 are gone."""
+    if flood_row(router, "vxlan110"):
+        return "vxlan110 keeps its flood entry to %s" % VTEP_ROW
+    if svd_rows(router)[1]:
+        return "vxsvd keeps its entry of %s for VNI 110" % MAC_SVD
+    return None
+
+
+def test_graceful_start_cleans_only_its_own_rows(tgen):
+    """A single VXLAN device vxsvd on the VLAN-aware bridge brs carries VNI
+    200 on VLAN 20, the bridge has MAC_SVD on VLAN 20 of vxsvd. VNI 130,
+    which the model does not declare, is carried by vxlan130 (in brs) and
+    vxlan130b. vxlan110b makes the declared VNI 110 ambiguous. While zebra
+    is away the kernel gets a flood entry of 110 on vxlan110, one of 130 on
+    vxlan130, and vxsvd's own entry of MAC_SVD for VNI 110, which vxsvd
+    does not carry. zebra started gracefully removes the entries of 110:
+    the flood entry and vxsvd's own one. The bridge's entry of VNI 200 on
+    VLAN 20 stays, and so does the flood entry of 130."""
+    r1 = tgen.gears["r1"]
+    options = r1.net.daemons_options.get("zebra", "")
+    expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110")
+    devices = ("vxlan110b", "vxlan130b", "vxlan130", "vxsvd", "brs")
+    marked = False
+    try:
+        r1.cmd_raises("ip link add brs type bridge vlan_filtering 1")
+        r1.cmd_raises("ip link set brs up")
+        r1.cmd_raises(
+            "ip link add vxsvd type vxlan dstport 4791 local %s nolearning external"
+            % LO["r1"]
+        )
+        r1.cmd_raises("ip link set vxsvd master brs addrgenmode none")
+        r1.cmd_raises("bridge link set dev vxsvd vlan_tunnel on")
+        r1.cmd_raises("bridge vlan add dev vxsvd vid 20")
+        r1.cmd_raises("bridge vlan add dev vxsvd vid 20 tunnel_info id 200")
+        r1.cmd_raises("ip link set vxsvd up")
+        add_vxlan(r1, "vxlan130", 130, 4792, "brs")
+        r1.cmd_raises(
+            "ip link add vxlan130b type vxlan id 130 dstport 4793 local %s nolearning"
+            % LO["r1"]
+        )
+        r1.cmd_raises("ip link set vxlan130b addrgenmode none")
+        r1.cmd_raises("ip link set vxlan130b up")
+        add_vxlan110b(r1)
+        expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous")
+        r1.net.killRouterDaemons(["zebra"])
+        at = log_length(r1)
+        r1.cmd_raises("bridge fdb add %s dev vxsvd vlan 20 master static" % MAC_SVD)
+        r1.cmd_raises(
+            "bridge fdb add %s dev vxsvd dst %s src_vni 110 self dynamic extern_learn"
+            % (MAC_SVD, VTEP_ROW)
+        )
+        for dev in ("vxlan110", "vxlan130"):
+            r1.cmd_raises(
+                "bridge fdb append 00:00:00:00:00:00 dev %s dst %s self permanent"
+                % (dev, VTEP_ROW)
+            )
+        bridge, own = svd_rows(r1)
+        assert bridge and own, "vxsvd's entries not made: %s %s" % (bridge, own)
+        r1.net.daemons_options["zebra"] = (options + " -K 60").strip()
+        error = r1.net.startRouterDaemons(["zebra"])
+        assert error == "", "starting zebra: %s" % error
+        expect(
+            lambda: (
+                None
+                if log_count(r1, "Add HREP %s, VNI 130," % VTEP_ROW, at)
+                else "zebra did not read the flood entry of 130"
+            ),
+            "zebra read the flood entry of 130",
+        )
+        expect(lambda: gr_cleanup_done(r1), "the entries of 110 removed")
+        # a route zebra installs after the cleanup: the kernel has had
+        # every request zebra made before it
+        config(r1, "configure terminal\nip route %s blackhole\n" % STATIC_MARK)
+        marked = True
+        expect(
+            lambda: (
+                None
+                if kernel_rows(r1, "ip -j route show %s" % STATIC_MARK)
+                else "no route to %s" % STATIC_MARK
+            ),
+            "zebra installed the route to %s" % STATIC_MARK,
+        )
+        lost = []
+        if not svd_rows(r1)[0]:
+            lost.append("the bridge's entry of VNI 200 on VLAN 20 of vxsvd")
+        if not flood_row(r1, "vxlan130"):
+            lost.append("the flood entry of the undeclared VNI 130")
+        assert not lost, "the graceful start removed %s" % " and ".join(lost)
+    finally:
+        if marked:
+            config(r1, "configure terminal\nno ip route %s blackhole\n" % STATIC_MARK)
+        for dev in devices:
+            del_link(r1, dev)
+        if flood_row(r1, "vxlan110"):
+            r1.cmd_raises(
+                "bridge fdb del 00:00:00:00:00:00 dev vxlan110 dst %s self" % VTEP_ROW
+            )
+        restart_zebra(r1, options)
+    for dev in devices:
+        expect(device_gone(r1, dev), "%s deleted" % dev)
+    expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110 again")
 
 
 def test_detached_device_takes_the_l3vni_down(tgen):
