@@ -226,7 +226,7 @@ def initial_configuration(tgen, tc_name):
             },
             "r3": {
                 "prefix_lists": {
-                    "ipv4": {
+                    addr_type: {
                         "pf_ls_r3_{}".format(addr_type): [
                             {"network": NETWORK1_1[addr_type], "action": "permit"}
                         ]
