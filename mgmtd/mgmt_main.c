@@ -23,6 +23,7 @@
 #include "routing_nb.h"
 #include "srv6.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_bmp.h"
 #include "zebra/zebra_cli.h"
 #include "zebra/zebra_services.h"
 
@@ -226,6 +227,8 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_services_cli_info,
 	&frr_bgp_cli_info,
 	&frr_bgp_policy_cli_info,
+	/* the BMP of the instances, which bgpd takes with its bmp module */
+	&frr_bgp_bmp_cli_info,
 	&zebra_route_map_info,
 	&ietf_key_chain_cli_info,
 	&ietf_key_chain_deviation_info,
