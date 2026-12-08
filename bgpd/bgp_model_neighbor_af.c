@@ -3,9 +3,9 @@
  * The settings of a neighbor of the default instance or of a view in its
  * address families, in the model: the policy side, see
  * bgp_model_neighbor.h, and the session side (below). Of the leaves that
- * name a route-map, list or filter those of name_rows[] are built, in
- * unicast, multicast and labeled unicast: the shared rules refuse the
- * others.
+ * name a route-map, list or filter those of name_rows[] are built, each
+ * in the families whose node of the classic CLI has its command: the
+ * shared rules refuse the others.
  *
  * Each leaf resolves over the layers of its neighbor (bgp_model_inherited():
  * own, group; neighbor-defaults has no such leaf) and is compared with
@@ -195,15 +195,6 @@ static const struct af_leaf {
 	{ PMAX_OUT, IN_OUT_MAX, BGP_MODEL_PLAIN },
 	{ ORIGINATE, FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ ORIGINATE_MAP, FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ "import-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ "export-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ "import-prefix-list", FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ "export-prefix-list", FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ "import-access-list", FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ "export-access-list", FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ "import-as-path-list", FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ "export-as-path-list", FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ "unsuppress-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ DAMP_ON, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_HALF, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_REUSE, FAM_UNICAST, BGP_MODEL_DAMPENING },
@@ -232,30 +223,34 @@ enum name_kind {
 	NAME_UNSUPPRESS_MAP,
 };
 
+/* the families with a prefix-list and an AS path list of a neighbor */
+#define IN_FILTERS (IN_TABLES | FAM_FLOWSPEC)
+
 /*
- * The leaves of unicast, multicast and labeled unicast that name a
- * route-map or a list (the rows of af_leaves[] give their owner), each
- * with what bgpd stores the name in and the direction of the routes it
- * applies to: the setter and its removal redo the routes of that
- * direction where the name changes, inbound by a replay (planned by
- * af_plan()), outbound by the update group's advertisement (no session
- * action). The rules make sure that the route-map or list is in the tree.
+ * The leaves of a family that name a route-map or a list (owner
+ * BGP_MODEL_PLAIN), each with the families that have it, what bgpd
+ * stores the name in and the direction of the routes it applies to: the
+ * setter and its removal redo the routes of that direction where the
+ * name changes, inbound by a replay (planned by af_plan()), outbound by
+ * the update group's advertisement (no session action). The rules make
+ * sure that the route-map or list is in the tree.
  */
 static const struct name_row {
 	const char *path;
+	unsigned int in;
 	enum name_kind kind;
 	/* FILTER_IN or FILTER_OUT (RMAP_IN, RMAP_OUT) */
 	int direct;
 } name_rows[] = {
-	{ "import-route-map", NAME_ROUTE_MAP, FILTER_IN },
-	{ "export-route-map", NAME_ROUTE_MAP, FILTER_OUT },
-	{ "import-prefix-list", NAME_PREFIX_LIST, FILTER_IN },
-	{ "export-prefix-list", NAME_PREFIX_LIST, FILTER_OUT },
-	{ "import-access-list", NAME_ACCESS_LIST, FILTER_IN },
-	{ "export-access-list", NAME_ACCESS_LIST, FILTER_OUT },
-	{ "import-as-path-list", NAME_AS_PATH_LIST, FILTER_IN },
-	{ "export-as-path-list", NAME_AS_PATH_LIST, FILTER_OUT },
-	{ "unsuppress-route-map", NAME_UNSUPPRESS_MAP, FILTER_OUT },
+	{ "import-route-map", IN_EVERY, NAME_ROUTE_MAP, FILTER_IN },
+	{ "export-route-map", IN_EVERY, NAME_ROUTE_MAP, FILTER_OUT },
+	{ "import-prefix-list", IN_FILTERS, NAME_PREFIX_LIST, FILTER_IN },
+	{ "export-prefix-list", IN_FILTERS, NAME_PREFIX_LIST, FILTER_OUT },
+	{ "import-access-list", IN_TABLES, NAME_ACCESS_LIST, FILTER_IN },
+	{ "export-access-list", IN_TABLES, NAME_ACCESS_LIST, FILTER_OUT },
+	{ "import-as-path-list", IN_FILTERS, NAME_AS_PATH_LIST, FILTER_IN },
+	{ "export-as-path-list", IN_FILTERS, NAME_AS_PATH_LIST, FILTER_OUT },
+	{ "unsuppress-route-map", IN_TABLES, NAME_UNSUPPRESS_MAP, FILTER_OUT },
 };
 
 #define NAME_COUNT array_size(name_rows)
@@ -362,6 +357,11 @@ bool bgp_model_neighbor_af_owner(const char *path, enum bgp_model_owner *owner)
 				*owner = af_leaves[i].owner;
 				return true;
 			}
+		for (i = 0; i < NAME_COUNT; i++)
+			if (has_leaf(fam, name_rows[i].in) && !strcmp(name_rows[i].path, path)) {
+				*owner = BGP_MODEL_PLAIN;
+				return true;
+			}
 		return false;
 	}
 	return false;
@@ -376,6 +376,8 @@ size_t bgp_model_neighbor_af_count(void)
 			count += has_leaf(fam, af_flag_rows[i].in);
 		for (i = 0; i < array_size(af_leaves); i++)
 			count += has_leaf(fam, af_leaves[i].in);
+		for (i = 0; i < NAME_COUNT; i++)
+			count += has_leaf(fam, name_rows[i].in);
 	}
 	return count;
 }
@@ -574,8 +576,6 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 	if (has_leaf(fam, FAM_UNICAST)) {
 		want->originate = af_bool(layers, fam, ORIGINATE, false);
 		want->originate_map = af_string(layers, fam, ORIGINATE_MAP);
-		for (i = 0; i < NAME_COUNT; i++)
-			want->names[i] = af_string(layers, fam, name_rows[i].path);
 		want->damp = af_bool(layers, fam, DAMP_ON, false);
 		/* the unit: the layer that writes half-life gives all four (bgp_vty.c's defaults) */
 		want->half = af_number(layers, fam, DAMP_HALF, DEFAULT_HALF_LIFE);
@@ -583,6 +583,9 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		want->suppress = af_number(layers, fam, DAMP_SUPPRESS, DEFAULT_SUPPRESS);
 		want->max = af_number(layers, fam, DAMP_MAX, want->half * 4);
 	}
+	for (i = 0; i < NAME_COUNT; i++)
+		if (has_leaf(fam, name_rows[i].in))
+			want->names[i] = af_string(layers, fam, name_rows[i].path);
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS)) {
 		/* a number or origin (the union of the YANG) */
@@ -755,7 +758,8 @@ static bool names_replay(const struct peer *peer, size_t fam, const struct af_wa
 	size_t i;
 
 	for (i = 0; i < NAME_COUNT; i++)
-		if (name_rows[i].direct == FILTER_IN && name_differs(peer, fam, want, i))
+		if (has_leaf(fam, name_rows[i].in) && name_rows[i].direct == FILTER_IN &&
+		    name_differs(peer, fam, want, i))
 			return true;
 	return false;
 }
@@ -1088,7 +1092,7 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 		    replay_resets(peer, bgp_model_fam(fam)->safi, fam, true, false))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		in = (has_leaf(fam, IN_TABLES) && weight_replays(peer, fam, want)) ||
-		     (has_leaf(fam, FAM_UNICAST) && names_replay(peer, fam, want)) ||
+		     names_replay(peer, fam, want) ||
 		     (has_leaf(fam, IN_LIMITS) && allowas_differs(peer, fam, want));
 		if (in && replay_resets(peer, bgp_model_fam(fam)->safi, fam, false, soft))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
@@ -1258,12 +1262,13 @@ static void family_release(struct peer *peer, const char *address, size_t fam,
 		if (!want->damp && peer->damp[afi][safi])
 			value_call(address, fam, DAMP_ON,
 				   bgp_neighbor_af_damp_unset(peer, afi, safi));
-		/* in pass R: bgpd refuses a prefix-list beside an access-list */
-		for (i = 0; i < NAME_COUNT; i++)
-			if (!want->names[i] && name_differs(peer, fam, want, i))
-				applied(address, fam, name_rows[i].path,
-					name_unset(peer, fam, i, &out), &out);
 	}
+	/* in pass R: bgpd refuses a prefix-list beside an access-list */
+	for (i = 0; i < NAME_COUNT; i++)
+		if (has_leaf(fam, name_rows[i].in) && !want->names[i] &&
+		    name_differs(peer, fam, want, i))
+			applied(address, fam, name_rows[i].path, name_unset(peer, fam, i, &out),
+				&out);
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS) && !want->allowas && held(peer, fam, PEER_FLAG_ALLOWAS_IN)) {
 		value_call(address, fam, ALLOW_OWN,
@@ -1335,11 +1340,12 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 				   bgp_neighbor_af_damp_set(peer, afi, safi, want->half,
 							    want->reuse, want->suppress,
 							    want->max));
-		for (i = 0; i < NAME_COUNT; i++)
-			if (want->names[i] && name_differs(peer, fam, want, i))
-				applied(address, fam, name_rows[i].path,
-					name_set(peer, fam, want, i, &out), &out);
 	}
+	for (i = 0; i < NAME_COUNT; i++)
+		if (has_leaf(fam, name_rows[i].in) && want->names[i] &&
+		    name_differs(peer, fam, want, i))
+			applied(address, fam, name_rows[i].path,
+				name_set(peer, fam, want, i, &out), &out);
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS) && want->allowas && allowas_differs(peer, fam, want)) {
 		applied(address, fam, ALLOW_OWN,
