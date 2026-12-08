@@ -911,7 +911,10 @@ static void bgp_confederation_sorts_take(struct bgp *bgp)
  * (peer_local_as_derive()) or its sort is another than before the change
  * (bgp_confederation_sorts_take()), or where it opened with an AS outside
  * the confederation while it is sent the member AS (peer_remote_as_outside(),
- * the check of its next OPEN). The others keep their session.
+ * the check of its next OPEN). The others keep their session. Each peer
+ * keeps its new sort and gets the TTL of it (peer_ttl_update()), as at a
+ * change of its remote AS (peer_as_change()), so that the next connection
+ * of one that became internal or external is opened with its TTL.
  */
 static void bgp_confederation_follow(struct bgp *bgp, uint8_t cause)
 {
@@ -924,13 +927,17 @@ static void bgp_confederation_follow(struct bgp *bgp, uint8_t cause)
 		was_as = peer->local_as;
 		was_sort = peer->sort;
 		peer_local_as_update(peer);
-		if (peer->local_as == was_as && peer_sort(peer) == was_sort &&
+		peer_ttl_update(peer);
+		if (peer->local_as == was_as && peer->sort == was_sort &&
 		    !peer_remote_as_outside(peer, peer->as))
 			continue;
 		if (peer_notify_config_change(peer->connection))
 			peer_set_last_reset(peer, cause);
 		else
 			bgp_session_reset_safe(peer, &nnode);
+		/* the hop count and the multihop state follow the sort */
+		if (peer->bfd_config && peer->sort != was_sort)
+			bgp_peer_bfd_update_source(peer);
 	}
 }
 
