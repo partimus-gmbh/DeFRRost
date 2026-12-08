@@ -118,6 +118,15 @@ static void refused(const char *name, const char *json, const char *want)
 	check(name, ok);
 }
 
+/* The rules refuse the tree of json, which holds l3vpn default's BGP, with want after l3vpn default's name. */
+static void refused_default(const char *name, const char *json, const char *want)
+{
+	char text[1024];
+
+	snprintfrr(text, sizeof(text), "l3vpn default: %s", want);
+	refused(name, json, text);
+}
+
 /* The rules refuse the tree of json as not built, by a path that holds leaf. */
 static void not_built(const char *name, const char *json, const char *leaf)
 {
@@ -470,39 +479,40 @@ static void walk_cases(void)
 		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
 		 "\"autonomous-system\":65010,\"neighbor\":[" NEIGHBOR_REMOTE "}]}}]}}");
 
-	refused("walk: remote-as from neither the neighbor nor its peer-group",
-		BGP("\"peer-group\":[{\"name\":\"G\"}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
-		"neighbor 192.0.2.2: " REMOTE_AS_G);
+	refused_default("walk: remote-as from neither the neighbor nor its peer-group",
+			BGP("\"peer-group\":[{\"name\":\"G\"}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			"neighbor 192.0.2.2: " REMOTE_AS_G);
 	accepted("walk: remote-as from the peer-group",
 		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\"}],"
 		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"));
-	refused("walk: a shutdown message of 256 bytes from the peer-group",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
-		    "\"shutdown-message\":\"" TOO_LONG "\"}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
-		"neighbor 192.0.2.2: % Shutdown message size exceeded 255");
-	refused("walk: a shutdown message of 256 bytes of the neighbor",
-		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"shutdown-message\":\"" TOO_LONG "\"}]"),
-		"neighbor 192.0.2.2: % Shutdown message size exceeded 255");
+	refused_default("walk: a shutdown message of 256 bytes from the peer-group",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+			    "\"shutdown-message\":\"" TOO_LONG "\"}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			"neighbor 192.0.2.2: % Shutdown message size exceeded 255");
+	refused_default("walk: a shutdown message of 256 bytes of the neighbor",
+			BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"shutdown-message\":\"" TOO_LONG
+			    "\"}]"),
+			"neighbor 192.0.2.2: % Shutdown message size exceeded 255");
 	accepted("walk: the same message at a peer-group without members",
 		 BGP("\"peer-group\":[{\"name\":\"G\",\"shutdown-message\":\"" TOO_LONG "\"}]"));
-	refused("walk: labeled unicast of the group beside unicast of neighbor-defaults",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
-		    "\"address-family\":{\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
-		"neighbor 192.0.2.2: " BOTH("ipv4", "IPv4"));
+	refused_default("walk: labeled unicast of the group beside unicast of neighbor-defaults",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+			    "\"address-family\":{\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			"neighbor 192.0.2.2: " BOTH("ipv4", "IPv4"));
 	accepted("walk: labeled unicast where neighbor-defaults disables unicast",
 		 BGP("\"neighbor-defaults\":{\"address-family\":{\"ipv4-unicast\":"
 		     "{\"admin-state\":\"disable\"}}},"
 		     "\"neighbor\":[" NEIGHBOR_REMOTE
 		     ",\"address-family\":{\"ipv4-labeled-unicast\":"
 		     "{\"admin-state\":\"enable\"}}}]"));
-	refused("walk: both of IPv6 at the neighbor",
-		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
-		    "\"ipv6-unicast\":{\"admin-state\":\"enable\"},"
-		    "\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"),
-		"neighbor 192.0.2.2: " BOTH("ipv6", "IPv6"));
+	refused_default("walk: both of IPv6 at the neighbor",
+			BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+			    "\"ipv6-unicast\":{\"admin-state\":\"enable\"},"
+			    "\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"),
+			"neighbor 192.0.2.2: " BOTH("ipv6", "IPv6"));
 
 	accepted("walk: every transport leaf at a group and a member",
 		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"," TRANSPORT_LEAVES
@@ -511,35 +521,36 @@ static void walk_cases(void)
 		     ",\"ttl-security-hops\":2}]"));
 	accepted("walk: a password of 80 bytes",
 		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"tcp-md5-password\":\"" E40 "\"}]"));
-	refused("walk: a password of 82 bytes from the peer-group",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
-		    "\"tcp-md5-password\":\"" E41 "\"}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
-		"neighbor 192.0.2.2: " PASSWORD_82);
-	refused("walk: a password of 82 bytes of the neighbor",
-		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"tcp-md5-password\":\"" E41 "\"}]"),
-		"neighbor 192.0.2.2: " PASSWORD_82);
+	refused_default("walk: a password of 82 bytes from the peer-group",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+			    "\"tcp-md5-password\":\"" E41 "\"}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			"neighbor 192.0.2.2: " PASSWORD_82);
+	refused_default("walk: a password of 82 bytes of the neighbor",
+			BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"tcp-md5-password\":\"" E41 "\"}]"),
+			"neighbor 192.0.2.2: " PASSWORD_82);
 	accepted("walk: a BFD profile of 63 bytes",
 		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"bfd\":{\"enabled\":true,"
 		     "\"profile\":\"" E31 "x\"}}]"));
-	refused("walk: a BFD profile of 64 bytes from the peer-group, BFD off",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
-		    "\"bfd\":{\"profile\":\"" E32 "\"}}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
-		"neighbor 192.0.2.2: " PROFILE_64);
-	refused("walk: ip-transparent without a source",
-		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"transport\":{\"ip-transparent\":true}}]"),
-		"neighbor 192.0.2.2: " TRANSPARENT);
+	refused_default("walk: a BFD profile of 64 bytes from the peer-group, BFD off",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+			    "\"bfd\":{\"profile\":\"" E32 "\"}}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			"neighbor 192.0.2.2: " PROFILE_64);
+	refused_default("walk: ip-transparent without a source",
+			BGP("\"neighbor\":[" NEIGHBOR_REMOTE
+			    ",\"transport\":{\"ip-transparent\":true}}]"),
+			"neighbor 192.0.2.2: " TRANSPARENT);
 	accepted("walk: ip-transparent of the group, the source of the member",
 		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
 		     "\"transport\":{\"ip-transparent\":true}}],"
 		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
 		     "\"transport\":{\"source-interface\":\"eth0\"}}]"));
-	refused("walk: ip-transparent of the member, no source at any layer",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\"}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
-		    "\"transport\":{\"ip-transparent\":true}}]"),
-		"neighbor 192.0.2.2: " TRANSPARENT);
+	refused_default("walk: ip-transparent of the member, no source at any layer",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\"}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+			    "\"transport\":{\"ip-transparent\":true}}]"),
+			"neighbor 192.0.2.2: " TRANSPARENT);
 }
 
 /*
@@ -694,39 +705,39 @@ static void session_walk_cases(void)
 	accepted("session walk: the member's list replaces the group's, a code of the group moves",
 		 SESSION_MEMBER(",\"discard-attributes\":[8]",
 				",\"discard-attributes\":[32],\"treat-as-withdraw-attributes\":[8]"));
-	refused("session walk: a code of the group's list in the member's other list",
-		SESSION_MEMBER(",\"discard-attributes\":[8]",
-			       ",\"treat-as-withdraw-attributes\":[8]"),
-		"neighbor 192.0.2.2: " SESSION_BOTH("8"));
-	refused("session walk: a fixed code of the group",
-		SESSION_MEMBER(",\"treat-as-withdraw-attributes\":[35]", ""),
-		"neighbor 192.0.2.2: treat-as-withdraw-attributes: 35 (OTC) cannot be listed: BGP "
-		"needs the attribute");
-	refused("session walk: an external-only code of an internal neighbor",
-		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001,"
-		    "\"discard-attributes\":[9]}]"),
-		"neighbor 192.0.2.2: discard-attributes: 9 (ORIGINATOR_ID) is for an external "
-		"neighbor only: this one is internal");
-	refused("session walk: an external-only code of remote-as auto",
-		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"auto\","
-		    "\"discard-attributes\":[10]}]"),
-		"neighbor 192.0.2.2: discard-attributes: 10 (CLUSTER_LIST) is for an external "
-		"neighbor only: remote-as auto leaves the type to the peer's OPEN");
-	refused("session walk: an external-only code toward a member of the confederation",
-		BGP("\"confederation\":{\"identifier\":100,\"member-as\":[65002]},"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
-		    "\"discard-attributes\":[5]}]"),
-		"neighbor 192.0.2.2: discard-attributes: 5 (LOCAL_PREF) is for an external "
-		"neighbor only: this one is to a member AS of the confederation");
+	refused_default("session walk: a code of the group's list in the member's other list",
+			SESSION_MEMBER(",\"discard-attributes\":[8]",
+				       ",\"treat-as-withdraw-attributes\":[8]"),
+			"neighbor 192.0.2.2: " SESSION_BOTH("8"));
+	refused_default("session walk: a fixed code of the group",
+			SESSION_MEMBER(",\"treat-as-withdraw-attributes\":[35]", ""),
+			"neighbor 192.0.2.2: treat-as-withdraw-attributes: 35 (OTC) cannot be listed: BGP "
+			"needs the attribute");
+	refused_default("session walk: an external-only code of an internal neighbor",
+			BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001,"
+			    "\"discard-attributes\":[9]}]"),
+			"neighbor 192.0.2.2: discard-attributes: 9 (ORIGINATOR_ID) is for an external "
+			"neighbor only: this one is internal");
+	refused_default("session walk: an external-only code of remote-as auto",
+			BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"auto\","
+			    "\"discard-attributes\":[10]}]"),
+			"neighbor 192.0.2.2: discard-attributes: 10 (CLUSTER_LIST) is for an external "
+			"neighbor only: remote-as auto leaves the type to the peer's OPEN");
+	refused_default("session walk: an external-only code toward a member of the confederation",
+			BGP("\"confederation\":{\"identifier\":100,\"member-as\":[65002]},"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+			    "\"discard-attributes\":[5]}]"),
+			"neighbor 192.0.2.2: discard-attributes: 5 (LOCAL_PREF) is for an external "
+			"neighbor only: this one is to a member AS of the confederation");
 	accepted("session walk: an external-only code of remote-as external",
 		 BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"external\","
 		     "\"treat-as-withdraw-attributes\":[5,9,10]}]"));
-	refused("session walk: an external-only code of remote-as external in a confederation with members",
-		BGP("\"confederation\":{\"identifier\":100,\"member-as\":[65002]},"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"external\","
-		    "\"discard-attributes\":[5]}]"),
-		"neighbor 192.0.2.2: discard-attributes: 5 (LOCAL_PREF) is for an external "
-		"neighbor only: remote-as external can be a member AS of the confederation");
+	refused_default("session walk: an external-only code of remote-as external in a confederation with members",
+			BGP("\"confederation\":{\"identifier\":100,\"member-as\":[65002]},"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"external\","
+			    "\"discard-attributes\":[5]}]"),
+			"neighbor 192.0.2.2: discard-attributes: 5 (LOCAL_PREF) is for an external "
+			"neighbor only: remote-as external can be a member AS of the confederation");
 	accepted("session walk: an overlap at a peer-group without members",
 		 BGP("\"peer-group\":[{\"name\":\"G\",\"discard-attributes\":[8],"
 		     "\"treat-as-withdraw-attributes\":[8]}]"));
@@ -856,20 +867,20 @@ static void interface_walk_cases(void)
 		     "}]"));
 	accepted("interface walk: an interface neighbor beside an address neighbor of a group",
 		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}],\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"}]"));
-	refused("interface walk: remote-as from neither the interface neighbor nor its group",
-		BGP("\"peer-group\":[{\"name\":\"G\"}],\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"}]"),
-		INTERFACE_PREFIX REMOTE_AS_G);
-	refused("interface walk: a shutdown message of 256 bytes of an interface neighbor",
-		BGP("\"interface-neighbor\":[{\"interface\":\"eth0\",\"remote-as\":\"external\",\"shutdown-message\":\"" TOO_LONG
-		    "\"}]"),
-		INTERFACE_PREFIX "% Shutdown message size exceeded 255");
-	refused("interface walk: both of IPv6 at an interface neighbor",
-		BGP("\"interface-neighbor\":[{\"interface\":\"eth0\",\"remote-as\":\"external\",\"address-family\":{\"ipv6-unicast\":{\"admin-state\":\"enable\"},\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"),
-		INTERFACE_PREFIX BOTH("ipv6", "IPv6"));
-	refused("interface walk: an interface neighbor named as a peer-group",
-		BGP("\"peer-group\":[{\"name\":\"eth0\",\"remote-as\":\"external\"}],\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
-			",\"remote-as\":\"external\"") "]"),
-		INTERFACE_PREFIX INTERFACE_SAME_NAME);
+	refused_default("interface walk: remote-as from neither the interface neighbor nor its group",
+			BGP("\"peer-group\":[{\"name\":\"G\"}],\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"}]"),
+			INTERFACE_PREFIX REMOTE_AS_G);
+	refused_default("interface walk: a shutdown message of 256 bytes of an interface neighbor",
+			BGP("\"interface-neighbor\":[{\"interface\":\"eth0\",\"remote-as\":\"external\",\"shutdown-message\":\"" TOO_LONG
+			    "\"}]"),
+			INTERFACE_PREFIX "% Shutdown message size exceeded 255");
+	refused_default("interface walk: both of IPv6 at an interface neighbor",
+			BGP("\"interface-neighbor\":[{\"interface\":\"eth0\",\"remote-as\":\"external\",\"address-family\":{\"ipv6-unicast\":{\"admin-state\":\"enable\"},\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"),
+			INTERFACE_PREFIX BOTH("ipv6", "IPv6"));
+	refused_default("interface walk: an interface neighbor named as a peer-group",
+			BGP("\"peer-group\":[{\"name\":\"eth0\",\"remote-as\":\"external\"}],\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
+				",\"remote-as\":\"external\"") "]"),
+			INTERFACE_PREFIX INTERFACE_SAME_NAME);
 	refused("interface walk: an interface neighbor of a view",
 		TOP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
 			",\"remote-as\":\"external\"") "]}]"),
@@ -881,7 +892,8 @@ static void interface_walk_cases(void)
 		 "\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
 			 ",\"remote-as\":\"external\"") "]}}]}}");
 	/* a capability leaf */
-	refused("interface walk: extended-next-hop false of an interface neighbor",
+	refused_default(
+		"interface walk: extended-next-hop false of an interface neighbor",
 		BGP("\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
 			",\"remote-as\":\"external\",\"capability\":{\"extended-next-hop\":false}") "]"),
 		INTERFACE_PREFIX INTERFACE_ENHE);
@@ -933,14 +945,15 @@ static void address_name_cases(void)
 	name_case("local2", NULL);
 	name_case("192.0.2.0/24", NULL);
 
-	refused("walk: a neighbor at an IPv4 address in IPv6 spelling",
-		BGP("\"neighbor\":[{\"address\":\"::ffff:192.0.2.2\",\"remote-as\":65002}]"),
-		"neighbor ::ffff:192.0.2.2: " MAPPED);
-	refused("walk: a peer-group named as an address",
-		BGP("\"peer-group\":[{\"name\":\"192.0.2.99\",\"remote-as\":\"external\"}]"),
-		"peer-group 192.0.2.99: " AS_ADDRESS);
-	refused("walk: a peer-group named local", BGP("\"peer-group\":[{\"name\":\"local\"}]"),
-		"peer-group local: " AS_LOCAL);
+	refused_default("walk: a neighbor at an IPv4 address in IPv6 spelling",
+			BGP("\"neighbor\":[{\"address\":\"::ffff:192.0.2.2\",\"remote-as\":65002}]"),
+			"neighbor ::ffff:192.0.2.2: " MAPPED);
+	refused_default("walk: a peer-group named as an address",
+			BGP("\"peer-group\":[{\"name\":\"192.0.2.99\",\"remote-as\":\"external\"}]"),
+			"peer-group 192.0.2.99: " AS_ADDRESS);
+	refused_default("walk: a peer-group named local",
+			BGP("\"peer-group\":[{\"name\":\"local\"}]"),
+			"peer-group local: " AS_LOCAL);
 	/* remote-as only from the group: a group not found is refused for it */
 	accepted("walk: a member of a group whose name holds a single quote",
 		 BGP("\"peer-group\":[{\"name\":\"G\"},{\"name\":\"it's\",\"remote-as\":\"external\"}],"
@@ -948,10 +961,10 @@ static void address_name_cases(void)
 	accepted("walk: a member of a group whose name holds both quotes",
 		 BGP("\"peer-group\":[{\"name\":\"a'b\\\"c\",\"remote-as\":\"external\"}],"
 		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"a'b\\\"c\"}]"));
-	refused("walk: a member of a group without remote-as among groups with it",
-		BGP("\"peer-group\":[{\"name\":\"G\"},{\"name\":\"H\",\"remote-as\":\"external\"}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
-		"neighbor 192.0.2.2: " REMOTE_AS_G);
+	refused_default("walk: a member of a group without remote-as among groups with it",
+			BGP("\"peer-group\":[{\"name\":\"G\"},{\"name\":\"H\",\"remote-as\":\"external\"}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			"neighbor 192.0.2.2: " REMOTE_AS_G);
 }
 
 /*
@@ -1386,58 +1399,58 @@ static void capability_walk_cases(void)
 		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002," CAPABILITY_LEAVES "}],"
 		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"," CAPABILITY_LEAVES
 		     "}]"));
-	refused("capability walk: a local-as option of the neighbor under the group's as-number",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
-		    "\"local-as\":{\"as-number\":65100}}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
-		    "\"local-as\":{\"dual-as\":true}}]"),
-		"neighbor 192.0.2.2: " OPTIONS_ONLY);
-	refused("capability walk: a local-as option at a peer-group without members",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"local-as\":{\"prepend-on-receive\":false}}]"),
-		"peer-group G: " OPTIONS_ONLY);
-	refused("capability walk: local-as of the group is the instance's AS",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
-		    "\"local-as\":{\"as-number\":65001}}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
-		"neighbor 192.0.2.2: local-as/as-number 65001 is the instance's autonomous-system");
-	refused("capability walk: ignore-received-capabilities of the group, strict-match of the member",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
-		    "\"capability\":{\"ignore-received-capabilities\":true}}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
-		    "\"capability\":{\"strict-match\":true}}]"),
-		"neighbor 192.0.2.2: " MATCH_BOTH);
+	refused_default("capability walk: a local-as option of the neighbor under the group's as-number",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+			    "\"local-as\":{\"as-number\":65100}}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+			    "\"local-as\":{\"dual-as\":true}}]"),
+			"neighbor 192.0.2.2: " OPTIONS_ONLY);
+	refused_default("capability walk: a local-as option at a peer-group without members",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"local-as\":{\"prepend-on-receive\":false}}]"),
+			"peer-group G: " OPTIONS_ONLY);
+	refused_default("capability walk: local-as of the group is the instance's AS",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+			    "\"local-as\":{\"as-number\":65001}}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+			"neighbor 192.0.2.2: local-as/as-number 65001 is the instance's autonomous-system");
+	refused_default("capability walk: ignore-received-capabilities of the group, strict-match of the member",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+			    "\"capability\":{\"ignore-received-capabilities\":true}}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+			    "\"capability\":{\"strict-match\":true}}]"),
+			"neighbor 192.0.2.2: " MATCH_BOTH);
 	accepted("capability walk: the member turns the group's ignore-received-capabilities off",
 		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
 		     "\"capability\":{\"ignore-received-capabilities\":true}}],"
 		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
 		     "\"capability\":{\"ignore-received-capabilities\":false,"
 		     "\"strict-match\":true}}]"));
-	refused("capability walk: strict mode without a role",
-		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"local-role-strict-mode\":true}]"),
-		"neighbor 192.0.2.2: " STRICT_ALONE);
-	refused("capability walk: a role where local-as makes the session internal",
-		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65100,"
-		    "\"local-as\":{\"as-number\":65100},\"local-role\":\"peer\"}]"),
-		"neighbor 192.0.2.2: local-role needs an external session, this one is internal");
-	refused("capability walk: a role of the group on remote-as auto",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"local-role\":\"provider\"}],"
-		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"auto\","
-		    "\"peer-group\":\"G\"}]"),
-		"neighbor 192.0.2.2: local-role needs an external session, remote-as auto leaves "
-		"the type to the peer's OPEN");
-	refused("capability walk: one-administrative-domain on an internal session",
-		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"internal\","
-		    "\"one-administrative-domain\":true}]"),
-		"neighbor 192.0.2.2: one-administrative-domain needs an external session, this one "
-		"is internal");
+	refused_default("capability walk: strict mode without a role",
+			BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"local-role-strict-mode\":true}]"),
+			"neighbor 192.0.2.2: " STRICT_ALONE);
+	refused_default("capability walk: a role where local-as makes the session internal",
+			BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65100,"
+			    "\"local-as\":{\"as-number\":65100},\"local-role\":\"peer\"}]"),
+			"neighbor 192.0.2.2: local-role needs an external session, this one is internal");
+	refused_default("capability walk: a role of the group on remote-as auto",
+			BGP("\"peer-group\":[{\"name\":\"G\",\"local-role\":\"provider\"}],"
+			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"auto\","
+			    "\"peer-group\":\"G\"}]"),
+			"neighbor 192.0.2.2: local-role needs an external session, remote-as auto leaves "
+			"the type to the peer's OPEN");
+	refused_default("capability walk: one-administrative-domain on an internal session",
+			BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"internal\","
+			    "\"one-administrative-domain\":true}]"),
+			"neighbor 192.0.2.2: one-administrative-domain needs an external session, this one "
+			"is internal");
 	accepted("capability walk: one-administrative-domain false on an internal session",
 		 BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"internal\","
 		     "\"one-administrative-domain\":false}]"));
-	refused("capability walk: a role toward a member AS of the confederation",
-		BGP(CONFED "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65010,"
-			   "\"local-role\":\"peer\"}]"),
-		"neighbor 192.0.2.2: local-role needs an external session, this one is to a member "
-		"AS of the confederation");
+	refused_default("capability walk: a role toward a member AS of the confederation",
+			BGP(CONFED "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65010,"
+				   "\"local-role\":\"peer\"}]"),
+			"neighbor 192.0.2.2: local-role needs an external session, this one is to a member "
+			"AS of the confederation");
 	accepted("capability walk: a role outside the confederation",
 		 BGP(CONFED "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
 			    "\"local-role\":\"peer\"}]"));
@@ -1477,53 +1490,56 @@ static void interface_merged_walk_cases(void)
 	accepted("interface walk: the transport leaves an interface neighbor takes, at a group and a member",
 		 INTERFACE_MEMBER("\"external\"", "," INTERFACE_TRANSPORT_LEAVES,
 				  "," INTERFACE_TRANSPORT_LEAVES));
-	refused("interface walk: connected-check false of the group of an interface neighbor",
-		INTERFACE_MEMBER("\"external\"", ",\"connected-check\":false", ""),
-		INTERFACE_PREFIX INTERFACE_CONNECTED);
-	refused("interface walk: ebgp-multihop of the group of an interface neighbor",
-		INTERFACE_MEMBER("\"external\"", ",\"ebgp-multihop\":2", ""),
-		INTERFACE_PREFIX INTERFACE_MULTIHOP);
+	refused_default("interface walk: connected-check false of the group of an interface neighbor",
+			INTERFACE_MEMBER("\"external\"", ",\"connected-check\":false", ""),
+			INTERFACE_PREFIX INTERFACE_CONNECTED);
+	refused_default("interface walk: ebgp-multihop of the group of an interface neighbor",
+			INTERFACE_MEMBER("\"external\"", ",\"ebgp-multihop\":2", ""),
+			INTERFACE_PREFIX INTERFACE_MULTIHOP);
 	accepted("interface walk: ttl-security-hops 1 of an interface neighbor over the group's multihop",
 		 INTERFACE_MEMBER("\"external\"", ",\"ebgp-multihop\":2",
 				  ",\"ttl-security-hops\":1"));
-	refused("interface walk: ttl-security-hops 2 of an interface neighbor",
-		INTERFACE_MEMBER("\"external\"", "", ",\"ttl-security-hops\":2"),
-		INTERFACE_PREFIX INTERFACE_GTSM_2);
-	refused("interface walk: source-address of an interface neighbor",
-		INTERFACE_MEMBER("\"external\"", "",
-				 ",\"transport\":{\"source-address\":\"192.0.2.9\"}"),
-		INTERFACE_PREFIX INTERFACE_SOURCE("transport/source-address"));
-	refused("interface walk: source-interface of the group of an interface neighbor",
-		INTERFACE_MEMBER("\"external\"", ",\"transport\":{\"source-interface\":\"lo\"}",
-				 ""),
-		INTERFACE_PREFIX INTERFACE_SOURCE("transport/source-interface"));
-	refused("interface walk: extended-next-hop false of the group of an interface neighbor",
-		INTERFACE_MEMBER("\"external\"", ",\"capability\":{\"extended-next-hop\":false}",
-				 ""),
-		INTERFACE_PREFIX INTERFACE_ENHE);
+	refused_default("interface walk: ttl-security-hops 2 of an interface neighbor",
+			INTERFACE_MEMBER("\"external\"", "", ",\"ttl-security-hops\":2"),
+			INTERFACE_PREFIX INTERFACE_GTSM_2);
+	refused_default("interface walk: source-address of an interface neighbor",
+			INTERFACE_MEMBER("\"external\"", "",
+					 ",\"transport\":{\"source-address\":\"192.0.2.9\"}"),
+			INTERFACE_PREFIX INTERFACE_SOURCE("transport/source-address"));
+	refused_default("interface walk: source-interface of the group of an interface neighbor",
+			INTERFACE_MEMBER("\"external\"",
+					 ",\"transport\":{\"source-interface\":\"lo\"}", ""),
+			INTERFACE_PREFIX INTERFACE_SOURCE("transport/source-interface"));
+	refused_default("interface walk: extended-next-hop false of the group of an interface neighbor",
+			INTERFACE_MEMBER("\"external\"",
+					 ",\"capability\":{\"extended-next-hop\":false}", ""),
+			INTERFACE_PREFIX INTERFACE_ENHE);
 	accepted("interface walk: extended-next-hop true of the group of an interface neighbor",
 		 INTERFACE_MEMBER("\"external\"", ",\"capability\":{\"extended-next-hop\":true}",
 				  ""));
-	refused("interface walk: bind-interface of an interface neighbor",
-		INTERFACE_MEMBER("\"external\"", "",
-				 ",\"transport\":{\"bind-interface\":\"eth0\"}"),
-		INTERFACE_PREFIX INTERFACE_BIND);
-	refused("interface walk: ip-transparent of an interface neighbor",
-		INTERFACE_MEMBER("\"external\"", "", ",\"transport\":{\"ip-transparent\":true}"),
-		INTERFACE_PREFIX TRANSPARENT);
-	refused("interface walk: a password of 82 bytes of the group of an interface neighbor",
-		INTERFACE_MEMBER("\"external\"", ",\"tcp-md5-password\":\"" E41 "\"", ""),
-		INTERFACE_PREFIX PASSWORD_82);
-	refused("interface walk: a local-as option of an interface neighbor under the group's as-number",
-		INTERFACE_MEMBER("65002", ",\"local-as\":{\"as-number\":65100}",
-				 ",\"local-as\":{\"dual-as\":true}"),
-		INTERFACE_PREFIX OPTIONS_ONLY);
-	refused("interface walk: local-as of the group of an interface neighbor is the instance's AS",
-		INTERFACE_MEMBER("65002", ",\"local-as\":{\"as-number\":65001}", ""),
-		INTERFACE_PREFIX "local-as/as-number 65001 is the instance's autonomous-system");
-	refused("interface walk: a role on an internal interface neighbor",
-		INTERFACE_MEMBER("\"internal\"", "", ",\"local-role\":\"peer\""),
-		INTERFACE_PREFIX "local-role needs an external session, this one is internal");
+	refused_default("interface walk: bind-interface of an interface neighbor",
+			INTERFACE_MEMBER("\"external\"", "",
+					 ",\"transport\":{\"bind-interface\":\"eth0\"}"),
+			INTERFACE_PREFIX INTERFACE_BIND);
+	refused_default("interface walk: ip-transparent of an interface neighbor",
+			INTERFACE_MEMBER("\"external\"", "",
+					 ",\"transport\":{\"ip-transparent\":true}"),
+			INTERFACE_PREFIX TRANSPARENT);
+	refused_default("interface walk: a password of 82 bytes of the group of an interface neighbor",
+			INTERFACE_MEMBER("\"external\"", ",\"tcp-md5-password\":\"" E41 "\"", ""),
+			INTERFACE_PREFIX PASSWORD_82);
+	refused_default("interface walk: a local-as option of an interface neighbor under the group's as-number",
+			INTERFACE_MEMBER("65002", ",\"local-as\":{\"as-number\":65100}",
+					 ",\"local-as\":{\"dual-as\":true}"),
+			INTERFACE_PREFIX OPTIONS_ONLY);
+	refused_default("interface walk: local-as of the group of an interface neighbor is the instance's AS",
+			INTERFACE_MEMBER("65002", ",\"local-as\":{\"as-number\":65001}", ""),
+			INTERFACE_PREFIX
+			"local-as/as-number 65001 is the instance's autonomous-system");
+	refused_default("interface walk: a role on an internal interface neighbor",
+			INTERFACE_MEMBER("\"internal\"", "", ",\"local-role\":\"peer\""),
+			INTERFACE_PREFIX
+			"local-role needs an external session, this one is internal");
 }
 
 /* The view v1 (AS 65010) with body, as an element of TOP(). */
@@ -1798,14 +1814,17 @@ static void family_walk_cases(void)
 		 FAMILY_EVERYWHERE("\"internal\"", "true", ""));
 	accepted("family walk: every family leaf in every family at a group and an external member",
 		 FAMILY_EVERYWHERE("65002", "false", FAMILY_EXTERNAL));
-	refused("family walk: route-reflector-client of an external neighbor",
-		FAMILY_MEMBER("65002", "", "\"ipv4-unicast\":{\"route-reflector-client\":true}"),
-		FAMILY_NOT_INTERNAL("ipv4-unicast", "this one is external"));
-	refused("family walk: route-reflector-client of the group on remote-as auto",
-		FAMILY_MEMBER("\"auto\"", "\"ipv6-vpn\":{\"route-reflector-client\":true}", ""),
-		FAMILY_NOT_INTERNAL("ipv6-vpn",
-				    "remote-as auto leaves the type to the peer's OPEN"));
-	refused("family walk: route-reflector-client in flowspec toward a member of the confederation",
+	refused_default("family walk: route-reflector-client of an external neighbor",
+			FAMILY_MEMBER("65002", "",
+				      "\"ipv4-unicast\":{\"route-reflector-client\":true}"),
+			FAMILY_NOT_INTERNAL("ipv4-unicast", "this one is external"));
+	refused_default("family walk: route-reflector-client of the group on remote-as auto",
+			FAMILY_MEMBER("\"auto\"", "\"ipv6-vpn\":{\"route-reflector-client\":true}",
+				      ""),
+			FAMILY_NOT_INTERNAL("ipv6-vpn",
+					    "remote-as auto leaves the type to the peer's OPEN"));
+	refused_default(
+		"family walk: route-reflector-client in flowspec toward a member of the confederation",
 		BGP(CONFED
 		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65010,\"address-family\":{\"ipv4-flowspec\":{\"route-reflector-client\":true}}}]"),
 		FAMILY_NOT_INTERNAL("ipv4-flowspec",
@@ -1813,35 +1832,40 @@ static void family_walk_cases(void)
 	accepted("family walk: the member's route-reflector-client false under the group's true",
 		 FAMILY_MEMBER("65002", "\"ipv4-unicast\":{\"route-reflector-client\":true}",
 			       "\"ipv4-unicast\":{\"route-reflector-client\":false}"));
-	refused("family walk: as-override of an internal neighbor",
-		FAMILY_MEMBER("\"internal\"", "", "\"ipv4-unicast\":{\"as-override\":true}"),
-		FAMILY_NOT_EXTERNAL("ipv4-unicast", "as-override", "this one is internal"));
-	refused("family walk: remove-private-as of the group toward a member of the confederation",
+	refused_default("family walk: as-override of an internal neighbor",
+			FAMILY_MEMBER("\"internal\"", "",
+				      "\"ipv4-unicast\":{\"as-override\":true}"),
+			FAMILY_NOT_EXTERNAL("ipv4-unicast", "as-override", "this one is internal"));
+	refused_default(
+		"family walk: remove-private-as of the group toward a member of the confederation",
 		BGP(CONFED
 		    "\"peer-group\":[{\"name\":\"G\",\"remote-as\":65010,\"address-family\":{\"ipv4-vpn\":{\"remove-private-as\":\"replace-all\"}}}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
 		FAMILY_NOT_EXTERNAL("ipv4-vpn", "remove-private-as",
 				    "this one is to a member AS of the confederation"));
-	refused("family walk: remove-private-as where local-as makes the session internal",
-		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65100,\"local-as\":{\"as-number\":65100},\"address-family\":{\"ipv6-multicast\":{\"remove-private-as\":\"if-only-private\"}}}]"),
-		FAMILY_NOT_EXTERNAL("ipv6-multicast", "remove-private-as", "this one is internal"));
+	refused_default("family walk: remove-private-as where local-as makes the session internal",
+			BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65100,\"local-as\":{\"as-number\":65100},\"address-family\":{\"ipv6-multicast\":{\"remove-private-as\":\"if-only-private\"}}}]"),
+			FAMILY_NOT_EXTERNAL("ipv6-multicast", "remove-private-as",
+					    "this one is internal"));
 	accepted("family walk: as-override false of an internal neighbor",
 		 FAMILY_MEMBER("\"internal\"", "", "\"ipv4-unicast\":{\"as-override\":false}"));
 	refused("family walk: route-reflector-client of an external neighbor in l3vpn default without AS, refused for the AS",
 		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"
 		"\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}}]}}]}}",
 		"l3vpn default: " BGP_MODEL_DEFAULT_NO_AS);
-	refused("family walk: next-hop unchanged of the member beside the group's force",
-		FAMILY_MEMBER("65002", "\"l2vpn-evpn\":{\"next-hop-self\":{\"force\":true}}",
-			      "\"l2vpn-evpn\":{\"send-unchanged\":{\"next-hop\":true}}"),
-		FAMILY_BOTH_NEXT_HOP("l2vpn-evpn", "force"));
+	refused_default("family walk: next-hop unchanged of the member beside the group's force",
+			FAMILY_MEMBER("65002",
+				      "\"l2vpn-evpn\":{\"next-hop-self\":{\"force\":true}}",
+				      "\"l2vpn-evpn\":{\"send-unchanged\":{\"next-hop\":true}}"),
+			FAMILY_BOTH_NEXT_HOP("l2vpn-evpn", "force"));
 	accepted("family walk: next-hop unchanged false beside next-hop-self",
 		 FAMILY_MEMBER("65002", "\"ipv4-unicast\":{\"next-hop-self\":{\"enabled\":true}}",
 			       "\"ipv4-unicast\":{\"send-unchanged\":{\"next-hop\":false}}"));
-	refused("family walk: dampening suppress below reuse of the member",
-		FAMILY_MEMBER("65002", "",
-			      "\"ipv4-multicast\":{" FAMILY_DAMP("5", "800", "700") "}"),
-		"neighbor 192.0.2.2: address-family/ipv4-multicast/dampening: suppress-threshold 700 is below reuse-threshold 800");
-	refused("family walk: dampening suppress below reuse of the group, not enabled",
+	refused_default("family walk: dampening suppress below reuse of the member",
+			FAMILY_MEMBER("65002", "",
+				      "\"ipv4-multicast\":{" FAMILY_DAMP("5", "800", "700") "}"),
+			"neighbor 192.0.2.2: address-family/ipv4-multicast/dampening: suppress-threshold 700 is below reuse-threshold 800");
+	refused_default(
+		"family walk: dampening suppress below reuse of the group, not enabled",
 		FAMILY_MEMBER("65002",
 			      "\"ipv6-unicast\":{\"dampening\":{\"half-life\":5,\"reuse-threshold\":800,\"suppress-threshold\":700,\"max-suppress-time\":20}}",
 			      ""),
@@ -2393,20 +2417,21 @@ static void family_session_walk_cases(void)
 		 FAMILY_SESSION_EVERYWHERE(DMED_TRUE, FAMILY_SESSION_SELECTED));
 	accepted("family session walk: best-per-neighbor-as everywhere with deterministic MED written true",
 		 FAMILY_SESSION_EVERYWHERE(DMED_TRUE, "\"send\":\"best-per-neighbor-as\""));
-	refused("family session walk: best-per-neighbor-as without deterministic MED written",
-		FAMILY_SESSION_MEMBER("", "",
-				      "\"ipv4-unicast\":{\"addpath\":{\"send\":\"best-per-neighbor-as\"}}"),
-		"neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("ipv4-unicast"));
-	refused("family session walk: best-per-neighbor-as of the group with deterministic MED written false",
-		FAMILY_SESSION_MEMBER(DMED_FALSE,
-				      "\"l2vpn-evpn\":{\"addpath\":{\"send\":\"best-per-neighbor-as\"}}",
-				      ""),
-		"neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("l2vpn-evpn"));
-	refused("family session walk: best-per-neighbor-as in a family that is disabled",
-		FAMILY_SESSION_MEMBER("",
-				      "\"ipv6-multicast\":{\"admin-state\":\"disable\",\"addpath\":{\"send\":\"best-per-neighbor-as\"}}",
-				      ""),
-		"neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("ipv6-multicast"));
+	refused_default("family session walk: best-per-neighbor-as without deterministic MED written",
+			FAMILY_SESSION_MEMBER(
+				"", "",
+				"\"ipv4-unicast\":{\"addpath\":{\"send\":\"best-per-neighbor-as\"}}"),
+			"neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("ipv4-unicast"));
+	refused_default("family session walk: best-per-neighbor-as of the group with deterministic MED written false",
+			FAMILY_SESSION_MEMBER(DMED_FALSE,
+					      "\"l2vpn-evpn\":{\"addpath\":{\"send\":\"best-per-neighbor-as\"}}",
+					      ""),
+			"neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("l2vpn-evpn"));
+	refused_default("family session walk: best-per-neighbor-as in a family that is disabled",
+			FAMILY_SESSION_MEMBER("",
+					      "\"ipv6-multicast\":{\"admin-state\":\"disable\",\"addpath\":{\"send\":\"best-per-neighbor-as\"}}",
+					      ""),
+			"neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("ipv6-multicast"));
 	accepted("family session walk: the member's send all under the group's best-per-neighbor-as",
 		 FAMILY_SESSION_MEMBER("",
 				       "\"ipv4-unicast\":{\"addpath\":{\"send\":\"best-per-neighbor-as\"}}",
@@ -2415,29 +2440,30 @@ static void family_session_walk_cases(void)
 		BASE_TOP("\"best-path\":{\"med\":{\"deterministic\":true}}",
 			 VIEW1("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"address-family\":{\"ipv4-unicast\":{\"addpath\":{\"send\":\"best-per-neighbor-as\"}}}}]")),
 		"view v1: neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("ipv4-unicast"));
-	refused("family session walk: count-rejected-routes without keep-pre-policy-routes",
-		FAMILY_SESSION_MEMBER(
-			"", "\"ipv4-vpn\":{\"prefix-limit\":{\"maximum\":10}}",
-			"\"ipv4-vpn\":{\"prefix-limit\":{\"maximum\":20,\"count-rejected-routes\":true}}"),
-		"neighbor 192.0.2.2: " FAMILY_SESSION_COUNT_KEEP("ipv4-vpn"));
+	refused_default("family session walk: count-rejected-routes without keep-pre-policy-routes",
+			FAMILY_SESSION_MEMBER(
+				"", "\"ipv4-vpn\":{\"prefix-limit\":{\"maximum\":10}}",
+				"\"ipv4-vpn\":{\"prefix-limit\":{\"maximum\":20,\"count-rejected-routes\":true}}"),
+			"neighbor 192.0.2.2: " FAMILY_SESSION_COUNT_KEEP("ipv4-vpn"));
 	accepted("family session walk: count-rejected-routes with the group's keep-pre-policy-routes",
 		 FAMILY_SESSION_MEMBER(
 			 "", "\"ipv4-unicast\":{\"keep-pre-policy-routes\":true}",
 			 "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":20,\"count-rejected-routes\":true}}"));
-	refused("family session walk: count-rejected-routes in unreachability",
-		FAMILY_SESSION_MEMBER(
-			"", "",
-			"\"ipv6-unreachability\":{\"prefix-limit\":{\"maximum\":20,\"count-rejected-routes\":true}}"),
-		"neighbor 192.0.2.2: " FAMILY_SESSION_COUNT_NONE("ipv6-unreachability"));
-	refused("family session walk: a prefix-limit option of the member without its maximum",
+	refused_default("family session walk: count-rejected-routes in unreachability",
+			FAMILY_SESSION_MEMBER(
+				"", "",
+				"\"ipv6-unreachability\":{\"prefix-limit\":{\"maximum\":20,\"count-rejected-routes\":true}}"),
+			"neighbor 192.0.2.2: " FAMILY_SESSION_COUNT_NONE("ipv6-unreachability"));
+	refused_default(
+		"family session walk: a prefix-limit option of the member without its maximum",
 		FAMILY_SESSION_MEMBER("", "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":10}}",
 				      "\"ipv4-unicast\":{\"prefix-limit\":{\"restart-interval\":5}}"),
 		"neighbor 192.0.2.2: " FAMILY_SESSION_OPTIONS("ipv4-unicast"));
-	refused("family session walk: a prefix-limit option of the group without its maximum",
-		FAMILY_SESSION_MEMBER("",
-				      "\"ipv4-unreachability\":{\"prefix-limit\":{\"warning-only\":true}}",
-				      ""),
-		"peer-group G: " FAMILY_SESSION_OPTIONS("ipv4-unreachability"));
+	refused_default("family session walk: a prefix-limit option of the group without its maximum",
+			FAMILY_SESSION_MEMBER("",
+					      "\"ipv4-unreachability\":{\"prefix-limit\":{\"warning-only\":true}}",
+					      ""),
+			"peer-group G: " FAMILY_SESSION_OPTIONS("ipv4-unreachability"));
 	accepted("family session walk: the member's maximum alone under the group's limit with options",
 		 FAMILY_SESSION_MEMBER("",
 				       "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":10,\"restart-interval\":5,\"warning-threshold\":50}}",
