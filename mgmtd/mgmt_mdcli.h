@@ -141,7 +141,7 @@ extern void mdcli_complete(struct mdcli_session *s, char *line);
 extern void mdcli_render_info(struct vty *vty, const struct lyd_node *tree,
 			      const struct mdcli_pos *pos, enum mdcli_format fmt, bool detail);
 extern int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n);
-extern struct lyd_node *mdcli_candidate_diff(void);
+extern LY_ERR mdcli_candidate_diff(struct lyd_node **diff);
 extern bool mdcli_candidate_dirty(void);
 
 /* mgmt_mdcli_load.c */
