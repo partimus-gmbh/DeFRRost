@@ -133,17 +133,6 @@ struct frr_signal_t ospf_signals[] = {
 	},
 };
 
-/*
- * The clauses of zebra's route-map augment, without callbacks: mgmtd sends
- * every entry of a map, and an entry with a clause of zebra is inactive
- * here (lib/routemap_northbound.c).
- */
-static const struct frr_yang_module_info ospfd_zebra_route_map_info = {
-	.name = "frr-zebra-route-map",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
 static const struct frr_yang_module_info *const ospfd_yang_modules[] = {
 	&frr_filter_info,
 	&frr_interface_info,
@@ -152,7 +141,6 @@ static const struct frr_yang_module_info *const ospfd_yang_modules[] = {
 	&frr_ospf_route_map_info,
 	&ietf_key_chain_info,
 	&ietf_key_chain_deviation_info,
-	&ospfd_zebra_route_map_info,
 };
 
 /* actual paths filled in main() */

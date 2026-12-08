@@ -140,17 +140,6 @@ const struct frr_yang_module_info ietf_netconf_with_defaults_info = {
 	.nodes = { { .xpath = NULL } },
 };
 
-/*
- * These are stub info structs that are used to load the modules used by backend
- * clients into mgmtd. The modules are used by libyang in order to support
- * parsing binary data returns from the backend.
- */
-const struct frr_yang_module_info zebra_route_map_info = {
-	.name = "frr-zebra-route-map",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
 #ifdef HAVE_MGMTD_TESTC
 /*
  * Test check for the candidate validation hook: test-object values must
@@ -230,7 +219,11 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_bgp_policy_cli_info,
 	/* the BMP of the instances, which bgpd takes with its bmp module */
 	&frr_bgp_bmp_cli_info,
-	&zebra_route_map_info,
+	/*
+	 * The other augments of the route-maps and the lists, BGP's clauses
+	 * and community-lists among them, are loaded without callbacks by
+	 * nb_init().
+	 */
 	&frr_ospf_route_map_cli_info,
 	&ietf_key_chain_cli_info,
 	&ietf_key_chain_deviation_info,

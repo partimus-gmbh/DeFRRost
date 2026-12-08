@@ -82,8 +82,6 @@ mgmtd_mgmtd_SOURCES = \
 	# end
 nodist_mgmtd_mgmtd_SOURCES = \
 	yang/frr-zebra.yang.c \
-	yang/frr-zebra-route-map.yang.c \
-	yang/frr-ospf-route-map.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-policy.yang.c \
