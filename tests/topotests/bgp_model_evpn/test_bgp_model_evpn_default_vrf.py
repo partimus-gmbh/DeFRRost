@@ -27,6 +27,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -335,19 +336,23 @@ def ecoms_of(node):
     return got
 
 
-def selected_path_at_r2(tgen, kind, rd, match):
-    """The one path r2 selects of the route under rd in its EVPN table of
-    the route type kind (macip, prefix) whose key starts with the type
-    and contains match; None where it selects none. The detailed show:
-    only it gives a path's labels and its selection as an object."""
+def nlri_fields(prefix):
+    "The bracketed fields of an EVPN route key: [2]:[0]:[48]:[mac]... a list."
+    return re.findall(r"\[([^\]]*)\]", prefix)
+
+
+def selected_path_at_r2(tgen, kind, rd, fields):
+    """The one path r2 selects, in its EVPN table under the RD rd, of the
+    route of type kind (macip, prefix) whose key has exactly the bracketed
+    fields fields; None where it selects none. The detailed show: only it
+    gives a path's labels and its selection as an object."""
     out = show(tgen.gears["r2"], "show bgp l2vpn evpn route detail type %s json" % kind)
     assert "numPrefix" in out, "r2 shows no EVPN table: %s" % out
     entry = out.get(rd)
     if not isinstance(entry, dict):
         return None
-    rtype = "[2]" if kind == "macip" else "[5]"
     for prefix, route in entry.items():
-        if prefix.startswith(rtype) and match in prefix:
+        if nlri_fields(prefix) == fields:
             best = [
                 path
                 for paths in route.get("paths", [])
@@ -359,10 +364,22 @@ def selected_path_at_r2(tgen, kind, rd, match):
     return None
 
 
+def h1_mac(tgen):
+    "The MAC of h1's interface with the address H1."
+    h1 = tgen.gears["h1"]
+    words = h1.cmd_raises("ip -o -4 addr show to %s" % H1).split()
+    assert len(words) > 1, "h1 has no interface with %s" % H1
+    ifname = words[1]
+    mac = h1.cmd_raises("cat /sys/class/net/%s/address" % ifname).strip().lower()
+    assert re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac), "h1's MAC: %r" % mac
+    return mac
+
+
 def h1_path_at_r2(tgen):
-    """The one path r2 selects of r1's MAC/IP route of h1's address in its
-    EVPN table, under r1's RD of VNI 100; None where it selects none."""
-    return selected_path_at_r2(tgen, "macip", "10.0.0.1:100", "[32]:[%s]" % H1)
+    """The one path r2 selects of r1's MAC/IP route of h1's MAC and address
+    in its EVPN table, under r1's RD of VNI 100; None where it selects none."""
+    fields = ["2", "0", "48", h1_mac(tgen), "32", H1]
+    return selected_path_at_r2(tgen, "macip", "10.0.0.1:100", fields)
 
 
 def h1_symmetric_at_r2(tgen, symmetric):
@@ -807,9 +824,10 @@ def rt3_rds_of_vni_at_r2(tgen, vni):
         if not isinstance(entry, dict):
             continue
         for prefix, route in entry.items():
+            fields = nlri_fields(prefix)
             if (
-                prefix.startswith("[3]")
-                and LO["r1"] in prefix
+                fields[:1] == ["3"]
+                and fields[-1:] == [LO["r1"]]
                 and any(rt in ecom.split() for ecom in ecoms_of(route))
             ):
                 rds.add(rd)
@@ -1361,7 +1379,7 @@ def rt5_form_at_r2(tgen, nexthop, rmac):
 
     def check():
         path = selected_path_at_r2(
-            tgen, "prefix", DEFAULT_RD, "[%s]:[%s]" % (length, address)
+            tgen, "prefix", DEFAULT_RD, ["5", "0", length, address]
         )
         if path is None:
             return "r2 selects no RT-5 of %s from r1" % R1_NET
