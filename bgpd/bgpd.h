@@ -2916,6 +2916,12 @@ extern struct peer *peer_lookup_address(struct bgp *bgp, union sockunion *su);
  */
 extern bool peer_address_held(struct peer_connection *connection);
 /*
+ * The address a neighbor on ifp derives into su: the other end of an IPv4
+ * /30 or /31 (not where v6only), else the IPv6 link-local address its
+ * router advertisement gave. false where it derives none, su untouched.
+ */
+extern bool bgp_interface_neighbor_address(struct interface *ifp, bool v6only, union sockunion *su);
+/*
  * The connection hash of an instance (bgp->connectionhash) finds a peer by
  * the address it holds: an address neighbor by its own, a neighbor on an
  * interface by the address it derived, the peer of an incoming connection
