@@ -664,6 +664,9 @@ struct aggregate_want {
 	uint8_t as_set;
 	uint8_t origin;
 	bool match_med;
+	/* the route-map and the suppress map (NULL: none) */
+	const char *rmap;
+	const char *suppress_map;
 	bool upa;
 	bool upa_drop;
 	uint32_t upa_max;
@@ -679,6 +682,10 @@ static void aggregate_want(const struct lyd_node *entry, struct aggregate_want *
 	want->summary_only = entry_onoff(entry, "summary-only");
 	want->as_set = entry_onoff(entry, "as-set") ? AGGREGATE_AS_SET : AGGREGATE_AS_UNSET;
 	want->match_med = entry_onoff(entry, "matching-med-only");
+	want->rmap = route_map_want(entry);
+	want->suppress_map = bgp_model_written(entry, "suppress-route-map")
+				     ? yang_dnode_get_string(entry, "suppress-route-map")
+				     : NULL;
 	if (bgp_model_value_is(entry, "origin", "igp"))
 		want->origin = BGP_ORIGIN_IGP;
 	else if (bgp_model_value_is(entry, "origin", "egp"))
@@ -698,9 +705,9 @@ static void aggregate_want(const struct lyd_node *entry, struct aggregate_want *
 
 static bool aggregate_same(struct bgp_aggregate *has, const struct aggregate_want *want)
 {
-	return bgp_aggregate_cmp_params(has, NULL, want->summary_only, want->as_set, want->origin,
-					want->match_med, NULL, want->upa, want->upa_drop,
-					want->upa_max);
+	return bgp_aggregate_cmp_params(has, want->rmap, want->summary_only, want->as_set,
+					want->origin, want->match_med, want->suppress_map,
+					want->upa, want->upa_drop, want->upa_max);
 }
 
 /*
@@ -772,10 +779,10 @@ static void aggregates_install(struct af_at *at)
 		snprintfrr(what, sizeof(what), "aggregate %pFX", &p);
 		/* the shared rules refused a host route (bgp_af_aggregate_prefix_rule()) */
 		applied(at, what,
-			bgp_af_aggregate_set(at->bgp, at->afi, at->safi, &p, NULL,
+			bgp_af_aggregate_set(at->bgp, at->afi, at->safi, &p, want.rmap,
 					     want.summary_only, want.as_set, want.origin,
-					     want.match_med, NULL, want.upa, want.upa_drop,
-					     want.upa_max, &out),
+					     want.match_med, want.suppress_map, want.upa,
+					     want.upa_drop, want.upa_max, &out),
 			&out);
 	}
 }

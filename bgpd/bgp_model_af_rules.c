@@ -361,6 +361,8 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("aggregate/summary-only", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/origin", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/matching-med-only", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/route-map", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/suppress-route-map", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/unreachable-prefix-announcement/enabled", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/unreachable-prefix-announcement/drop", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/unreachable-prefix-announcement/maximum-routes", FAM_AGGR, IN_RUNS),
@@ -447,9 +449,6 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 /* What bgpd does not build yet. */
 const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	/* not built in any kind of instance */
-	/* af-aggregates; the two route-maps name policy objects, not built */
-	ROW("aggregate/suppress-route-map", FAM_AGGR),
-	ROW("aggregate/route-map", FAM_AGGR),
 	/* af-best-path */
 	ROW("rib-route-map", FAM_UNI | FAM_VPN),
 	/* af-distance-by-source; the access-list names a policy object, not built */
