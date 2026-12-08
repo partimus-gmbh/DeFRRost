@@ -421,11 +421,11 @@ def test_a_list_line_the_reader_does_not_map_refuses():
     assert policy.UNMAPPED in err.reason
 
 
-def test_continue_in_an_entry_refuses():
-    # a route-map command the reader does not map, unindented
-    err = refusal("route-map RM permit 10\ncontinue 20\n")
-    assert err.line == "continue 20"
-    assert err.reason == policy.UNMAPPED
+def test_continue_in_an_entry_is_on_match_goto():
+    # a route-map command written unindented
+    ((op, path, value),) = apply("route-map RM permit 10\ncontinue 20\n")
+    (entry,) = value[policy.RMAP]["route-map"][0]["entry"]
+    assert (entry["exit-policy"], entry["goto-value"]) == ("goto", 20)
 
 
 def test_a_community_list_of_the_other_type_refuses():
@@ -523,8 +523,13 @@ def test_a_no_clause_without_a_rule_refuses():
     err = refusal("route-map RM permit 10\n no set ipv6 next-hop\n", MAP_START)
     assert err.line == "no set ipv6 next-hop"
     assert err.reason == policyedit.NO_RULE
-    err = refusal("route-map RM permit 10\n no continue\n", MAP_START)
-    assert err.reason == policyedit.NO_RULE
+
+
+def test_no_continue_deletes_the_leaves_of_on_match():
+    assert sorted(deletes("route-map RM permit 10\n no continue\n", MAP_START)) == [
+        ENTRY + "/exit-policy",
+        ENTRY + "/goto-value",
+    ]
 
 
 LISTS_START = (

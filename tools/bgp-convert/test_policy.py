@@ -894,3 +894,88 @@ def test_well_known_communities_in_a_standard_list():
             "community": [{"global-admin": 0, "local-admin": 0}],
         },
     ]
+
+
+def test_an_entry_entered_twice_is_one_entry_with_the_later_action():
+    entry = entry_of(
+        "route-map M permit 10\n"
+        " set metric 5\n"
+        "!\n"
+        "route-map M deny 10\n"
+        " set tag 1\n"
+    )
+    assert entry["action"] == "deny"
+    assert entry["set-action"] == [
+        setting("frr-route-map:set-metric", {"value": 5}),
+        setting("frr-route-map:set-tag", {"tag": 1}),
+    ]
+
+
+def test_a_second_line_of_one_kind_replaces_the_first():
+    entry = entry_of(
+        "route-map M permit 10\n"
+        " match ip address prefix-list P\n"
+        " set extcommunity color 1\n"
+        " set metric 5\n"
+        " set extcommunity color 2\n"
+        " match ip address prefix-list Q\n"
+        "ip prefix-list P seq 5 permit any\n"
+        "ip prefix-list Q seq 5 permit any\n"
+    )
+    assert entry["set-action"] == [
+        setting("frr-route-map:set-metric", {"value": 5}),
+        setting(BGP + "set-extcommunity-color", {BGP + "extcommunity-color": "2"}),
+    ]
+    assert entry["match-condition"] == [
+        match("frr-route-map:ipv4-prefix-list", {"list-name": "Q"}),
+    ]
+
+
+def test_a_replaced_clause_names_no_list_and_has_no_order():
+    res = policy.read(
+        "route-map M permit 10\n"
+        " match ip address prefix-list GONE\n"
+        " set community 1:1 additive\n"
+        " set comm-list C delete\n"
+        " set community 2:2 additive\n"
+        " match ip address prefix-list P\n"
+        " call A\n"
+        " call B\n",
+        "f",
+    )
+    # the replaced community set no longer runs before the delete
+    assert res.refusals == []
+    (obj,) = res.objects.values()
+    assert sorted(obj.refs, key=str) == [
+        ("community-list", "C"),
+        ("prefix-list", ("ipv4", "P")),
+        ("route-map", "B"),
+    ]
+
+
+def test_continue_is_on_match_goto():
+    entry = entry_of("route-map M permit 10\ncontinue 20\n")
+    assert entry["exit-policy"] == "goto" and entry["goto-value"] == 20
+
+
+def test_an_unindented_entry_line_the_converter_does_not_map_is_refused():
+    res = policy.read("route-map M permit 10\nset frobnicate 5\nno set metric\n", "f")
+    assert res.refusals == [
+        (2, "set frobnicate 5", policy.UNMAPPED),
+        (3, "no set metric", policy.UNMAPPED),
+    ]
+    assert res.lines == {1, 2, 3}
+
+
+def test_prefix_and_access_list_lines_it_cannot_read_are_refused():
+    for line in (
+        "ip prefix-list sequence-number",
+        "ip prefix-list P",
+        "ipv6 prefix-list P",
+        "access-list A",
+        "mac access-list A",
+    ):
+        res = policy.read(line + "\n", "f")
+        assert [r[:2] for r in res.refusals] == [(1, line)], line
+        assert res.refusals[0][2].startswith(policy.UNMAPPED)
+        assert res.lines == {1}
