@@ -372,8 +372,10 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     )
     assert neighbor_filter_cfg == " ip ospf neighbor-filter nbr-filter", assertmsg
 
-    step("Verify non-existent neighbor-filter is not applied to r1 interfaces")
-    verify_p2mp_interface(tgen, "r1", 3, 3, delay_reflood, "N/A")
+    step("Verify a neighbor-filter naming an absent prefix-list admits no neighbor")
+    verify_p2mp_neighbor_missing(tgen, "r1", "2.2.2.2")
+    verify_p2mp_neighbor_missing(tgen, "r1", "3.3.3.3")
+    verify_p2mp_neighbor_missing(tgen, "r1", "4.4.4.4")
 
     step("Add nbr-filter prefix-list configuration to r1")
     r1.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 200 permit any")
@@ -437,8 +439,14 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
         tgen, "r1", "2.2.2.2", "Full/DROther", "10.1.0.2", "r1-eth0:10.1.0.1"
     )
 
-    step("Delete nbr-filter prefix-list and verify neighbors are present")
+    step("Delete nbr-filter prefix-list and verify no neighbor is admitted")
     r1.vtysh_cmd("conf t\nno ip prefix-list nbr-filter")
+    verify_p2mp_neighbor_missing(tgen, "r1", "2.2.2.2")
+    verify_p2mp_neighbor_missing(tgen, "r1", "3.3.3.3")
+    verify_p2mp_neighbor_missing(tgen, "r1", "4.4.4.4")
+
+    step("Remove the neighbor filter and verify neighbors are present")
+    r1.vtysh_cmd("conf t\ninterface r1-eth0\nno ip ospf neighbor-filter")
     verify_p2mp_interface(tgen, "r1", 3, 3, delay_reflood, "N/A")
 
 
