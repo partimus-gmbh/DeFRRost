@@ -134,9 +134,7 @@ def _established(r1, sort):
     output = json.loads(
         r1.vtysh_cmd("show bgp neighbors {} json".format(PEER_ADDR[sort]))
     )
-    return topotest.json_cmp(
-        output, {PEER_ADDR[sort]: {"bgpState": "Established"}}
-    )
+    return topotest.json_cmp(output, {PEER_ADDR[sort]: {"bgpState": "Established"}})
 
 
 @pytest.fixture(scope="module")

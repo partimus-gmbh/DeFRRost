@@ -170,7 +170,8 @@ def test_bgp_peer_shut():
         epeers[key].stop()
 
     # for debugging
-    #tgen.cli()
+    # tgen.cli()
+
 
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
