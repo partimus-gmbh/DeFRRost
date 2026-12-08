@@ -18,17 +18,22 @@ While the space is full r1 gets:
 - the Ethernet segment es-id 1 on hostbond1 (in VLAN 100 of br0): its
   fragment has no index;
 - VNI 100 (vx100, VLAN 100 of br0): a classic L2VNI without an index;
-- VNI 200 (vx200, VLAN 200 of br0) with the configured RD 10.0.0.1:200,
-  later removed: it has no index either;
+- VNI 200 (vx200, VLAN 200 of br0) with the configured RD 65000:200,
+  which uses no index, later removed: it has no index either;
 - the tenant RED (VRF RED, L3VNI 4000 on br4000) with a connected prefix
   in RED advertised as an IP prefix route: the tenant instance has no
   index.
 
-r2 is a classic VTEP without VNIs: it only receives.
+r2 is a classic VTEP without VNIs: it only receives. Its routes are told
+apart by type and route target: the RT-3 of a VNI carries the auto route
+target 65000:VNI.
+
+r1 shows each object without an RD as such, with the reason.
 
 The tests run in order and each starts from the state the one before left.
 """
 
+import json
 import os
 
 import pytest
@@ -41,7 +46,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
-EXPLICIT_RD = "10.0.0.1:200"
+EXPLICIT_RD = "65000:200"
+NO_INDEX = "no free RD index"
 RMAC = "52:54:00:00:01:a0"
 
 
@@ -83,31 +89,79 @@ def expect(check, what, count=60, wait=1):
 
 
 def check_session(tgen):
-    out = tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json", isjson=True)
-    state = out.get("192.168.1.1", {}).get("bgpState")
+    out = tgen.gears["r2"].vtysh_json("show bgp neighbors 192.168.1.1 json")
+    state = (out or {}).get("192.168.1.1", {}).get("bgpState")
     return None if state == "Established" else "r2 to r1: %s" % state
 
 
-def routes_at(router):
-    """router's EVPN table: {rd: [prefix]}. r2 originates nothing, so
-    every route at r2 is r1's."""
-    out = router.vtysh_cmd("show bgp l2vpn evpn route json", isjson=True)
-    found = {}
+def ecoms_of(node):
+    "The extended community strings anywhere in node."
+    got = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "extendedCommunity" and isinstance(value, dict):
+                got += value.get("string", "").split()
+            else:
+                got += ecoms_of(value)
+    elif isinstance(node, list):
+        for value in node:
+            got += ecoms_of(value)
+    return got
+
+
+def kind_of(prefix, ecoms):
+    """What r1 sends a route for: rt3-VNI, rt2-VNI and ead-evi-VNI (the
+    RT-3, a MAC route and the EAD per EVI route of a VNI, by its route
+    target), es (type 4 of the segment), ead-es (type 1 of the segment, tag
+    4294967295), rt5 (the prefix of RED), else other."""
+    vnis = ",".join(sorted(c.split(":")[2] for c in ecoms if c.startswith("RT:65000:")))
+    if prefix.startswith("[3]:"):
+        return "rt3-%s" % vnis
+    if prefix.startswith("[2]:"):
+        return "rt2-%s" % vnis
+    if prefix.startswith("[1]:[0]:") and ESI in prefix:
+        return "ead-evi-%s" % vnis
+    if prefix.startswith("[4]:") and ESI in prefix:
+        return "es"
+    if prefix.startswith("[1]:[4294967295]:") and ESI in prefix:
+        return "ead-es"
+    if prefix.startswith("[5]:") and "10.99.0.0" in prefix:
+        return "rt5"
+    return "other %s" % prefix
+
+
+def kinds_at(router):
+    """router's EVPN table by kind: {kind: set of RDs}. r2 originates
+    nothing, so every route at r2 is r1's. None where bgpd did not answer
+    (its answer counts its prefixes, numPrefix)."""
+    out = router.vtysh_json("show bgp l2vpn evpn route json")
+    if out is None or "numPrefix" not in out:
+        return None
+    kinds = {}
     for rd, entry in out.items():
         if not isinstance(entry, dict):
             continue
-        prefixes = [p for p in entry if p.startswith("[")]
-        if prefixes:
-            found[rd] = sorted(prefixes)
-    return found
+        for prefix, paths in entry.items():
+            if prefix.startswith("["):
+                kinds.setdefault(kind_of(prefix, ecoms_of(paths)), set()).add(rd)
+    return kinds
 
 
-def rds_at_r2_are(tgen, want):
-    "A check: r2 holds routes of r1 under exactly the RDs want."
+def kinds_agree(tgen, want=None):
+    """A check: r1 originates the kinds want ({kind: set of RDs}; any, when
+    None) and r2 holds exactly what r1 originates. r1's own table shows at
+    once what it originates, r2's what reached it."""
 
     def check():
-        got = routes_at(tgen.gears["r2"])
-        return None if sorted(got) == sorted(want) else "r2 holds %s" % got
+        at_r1 = kinds_at(tgen.gears["r1"])
+        at_r2 = kinds_at(tgen.gears["r2"])
+        if at_r1 is None or at_r2 is None:
+            return "no answer: r1 %s, r2 %s" % (at_r1, at_r2)
+        if want is not None and at_r1 != want:
+            return "r1 originates %s, not %s" % (at_r1, want)
+        if at_r2 != at_r1:
+            return "r2 holds %s, r1 originates %s" % (at_r2, at_r1)
+        return None
 
     return check
 
@@ -118,23 +172,13 @@ def r1_rd(rd):
     return admin == LO["r1"] and index.isdigit() and int(index) != 0
 
 
-def kinds_at_r2(tgen):
-    """What r1 sends of the segment and of RED that r2 holds: {kind: set
-    of RDs}, the kinds es (type 4), ead-es (type 1 of the segment, tag
-    4294967295) and rt5 (the prefix of RED)."""
-    kinds = {}
-    for rd, prefixes in routes_at(tgen.gears["r2"]).items():
-        for p in prefixes:
-            if p.startswith("[4]:") and ESI in p:
-                kind = "es"
-            elif p.startswith("[1]:[4294967295]:") and ESI in p:
-                kind = "ead-es"
-            elif p.startswith("[5]:") and "10.99.0.0" in p:
-                kind = "rt5"
-            else:
-                continue
-            kinds.setdefault(kind, set()).add(rd)
-    return kinds
+def show_list(router, command):
+    "The JSON list a show prints, None where it printed none."
+    try:
+        out = json.loads(router.vtysh_cmd(command))
+    except ValueError:
+        return None
+    return out if isinstance(out, list) else None
 
 
 def r1_shows(r1):
@@ -142,34 +186,52 @@ def r1_shows(r1):
     live, the segment, the L3VNI of RED. None if so, else what is missing."""
     missing = []
     for vni in (100, 200):
-        out = r1.vtysh_cmd("show bgp l2vpn evpn vni %d json" % vni, isjson=True)
-        if out.get("inKernel") != "True":
+        out = r1.vtysh_json("show bgp l2vpn evpn vni %d json" % vni)
+        if out is None or out.get("inKernel") != "True":
             missing.append("VNI %d live: %s" % (vni, out))
-    segments = r1.vtysh_cmd("show bgp l2vpn evpn es json", isjson=True) or []
-    if not any(es.get("esi") == ESI for es in segments):
+    segments = show_list(r1, "show bgp l2vpn evpn es json")
+    if not any(es.get("esi") == ESI for es in segments or []):
         missing.append("the segment: %s" % segments)
-    out = r1.vtysh_cmd("show bgp vrf RED json", isjson=True)
-    if out.get("vrfName") != "RED":
+    out = r1.vtysh_json("show bgp vrf RED json")
+    if out is None or out.get("vrfName") != "RED":
         missing.append("the tenant instance: %s" % out)
-    out = r1.vtysh_cmd("show evpn vni 4000 json", isjson=True)
-    if out.get("vni") != 4000 or out.get("state") != "Up":
+    out = r1.vtysh_json("show evpn vni 4000 json")
+    if out is None or out.get("vni") != 4000 or out.get("state") != "Up":
         missing.append("the L3VNI 4000 in zebra: %s" % out)
     return "; ".join(missing) or None
 
 
-def rds_agree(tgen, want=None):
-    """A check: r1 originates under the RDs want (any, when None) and r2
-    holds r1's routes under exactly those RDs. r1's own table shows at
-    once what it originates, r2's what reached it."""
+def rds_shown(r1):
+    """What r1 shows as the RD of each object: {object: RD, or ("none",
+    reason)}, the objects vni100, vni200, red (the L3VNI 4000) and es.
+    None where a show did not answer."""
+    shown = {}
+    for name, command in (
+        ("vni100", "show bgp l2vpn evpn vni 100 json"),
+        ("vni200", "show bgp l2vpn evpn vni 200 json"),
+        ("red", "show bgp l2vpn evpn vni 4000 json"),
+    ):
+        out = r1.vtysh_json(command)
+        if out is None or "vni" not in out:
+            return None
+        shown[name] = out["rd"] if "rd" in out else ("none", out.get("rdNone"))
+    segments = show_list(r1, "show bgp l2vpn evpn es json")
+    for es in segments or []:
+        if es.get("esi") == ESI:
+            shown["es"] = es["rd"] if "rd" in es else ("none", es.get("rdNone"))
+    if "es" not in shown:
+        return None
+    return shown
+
+
+def rds_shown_are(r1, want):
+    "A check: r1 shows the RDs want (rds_shown())."
 
     def check():
-        at_r1 = sorted(routes_at(tgen.gears["r1"]))
-        at_r2 = sorted(routes_at(tgen.gears["r2"]))
-        if want is not None and at_r1 != sorted(want):
-            return "r1 originates under %s, not %s" % (at_r1, sorted(want))
-        if at_r2 != at_r1:
-            return "r2 holds %s, r1 originates under %s" % (at_r2, at_r1)
-        return None
+        got = rds_shown(r1)
+        if got is None:
+            return "no answer of r1's shows"
+        return None if got == want else "r1 shows %s, not %s" % (got, want)
 
     return check
 
@@ -257,7 +319,7 @@ exit
 def test_session(tgen):
     "r1 and r2 peer, r1 sends nothing yet."
     expect(lambda: check_session(tgen), "no session", count=90)
-    assert routes_at(tgen.gears["r2"]) == {}, routes_at(tgen.gears["r2"])
+    expect(kinds_agree(tgen, {}), "r1 sends routes")
 
 
 def test_fill(tgen):
@@ -270,70 +332,107 @@ def test_fill(tgen):
 
 def test_objects_without_index_send_nothing(tgen):
     """The segment, VNIs 100 and 200 and the tenant RED are made: r1 knows
-    them all, r2 holds VNI 200's RT-3 under its configured RD and nothing
-    else, and r1 originates under no other RD (none under the zero RD)."""
+    them all, r1 originates VNI 200's RT-3 under its configured RD and
+    nothing else (none under the zero RD), r2 holds just that, and r1
+    shows no RD for VNI 100, RED and the segment, because no index is
+    free."""
     r1 = tgen.gears["r1"]
     make_devices(r1)
     r1.vtysh_cmd(OBJECTS_CONFIG)
     expect(lambda: r1_shows(r1), "r1 does not have the objects", count=90)
     expect(
-        rds_at_r2_are(tgen, [EXPLICIT_RD]),
-        "VNI 200 not under its configured RD alone",
+        kinds_agree(tgen, {"rt3-200": {EXPLICIT_RD}}),
+        "not VNI 200's RT-3 alone, under its configured RD",
         count=90,
     )
-    expect(rds_agree(tgen, [EXPLICIT_RD]), "r1 originates under another RD")
+    none = ("none", NO_INDEX)
+    expect(
+        rds_shown_are(
+            r1, {"vni100": none, "vni200": EXPLICIT_RD, "red": none, "es": none}
+        ),
+        "r1 shows an RD of an object without one",
+    )
 
 
 def test_explicit_rd_removed_sends_nothing(tgen):
     """VNI 200's configured RD is removed while it has no index: r2 loses
-    its RT-3 and gets nothing under the zero RD in its place."""
+    its RT-3 and gets nothing under the zero RD in its place, r1 shows no
+    RD for VNI 200."""
     r1 = tgen.gears["r1"]
     r1.vtysh_cmd(
         "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
         "vni 200\nno rd %s\n" % EXPLICIT_RD
     )
-    expect(rds_at_r2_are(tgen, []), "r2 keeps routes of r1")
-    out = r1.vtysh_cmd("show bgp l2vpn evpn vni 200 json", isjson=True)
-    assert out.get("inKernel") == "True", "VNI 200 went down: %s" % out
-    expect(rds_agree(tgen, []), "r1 originates under another RD")
+    expect(kinds_agree(tgen, {}), "r1 originates routes")
+    out = r1.vtysh_json("show bgp l2vpn evpn vni 200 json")
+    assert out is not None and out.get("inKernel") == "True", (
+        "VNI 200 went down: %s" % out
+    )
+    none = ("none", NO_INDEX)
+    expect(
+        rds_shown_are(r1, {"vni100": none, "vni200": none, "red": none, "es": none}),
+        "r1 shows an RD of an object without one",
+    )
 
 
 def test_release_brings_each_object_up(tgen):
     """The test holder gives its indexes back: with no commit in between,
     r2 gets the RT-3 of VNIs 100 and 200, the ES route and the EAD per ES
-    route of the segment and the IP prefix route of RED, each under one of
-    r1's RDs with an index, VNIs 100 and 200 and RED each under its own;
-    nothing under the zero RD."""
+    route of the segment and the IP prefix route of RED, each kind under
+    one RD of r1 with an index: the segment's two routes under one RD, and
+    VNI 100, VNI 200, RED and the segment each under its own. VNI 100's
+    EAD per EVI route and a MAC route of h1 go under VNI 100's RD where
+    they are there. r1 shows each object with the RD its routes go under."""
     r1 = tgen.gears["r1"]
     r1.vtysh_cmd("test bgp rd-index release all")
+    kinds = ("rt3-100", "rt3-200", "es", "ead-es", "rt5")
 
     def all_up():
-        kinds = kinds_at_r2(tgen)
-        rds = routes_at(tgen.gears["r2"])
-        bad = [rd for rd in rds if not r1_rd(rd)]
+        got = kinds_at(tgen.gears["r2"])
+        if got is None:
+            return "no answer of r2's bgpd"
+        missing = [k for k in kinds if k not in got]
+        extra = [k for k in got if k not in kinds + ("ead-evi-100", "rt2-100")]
+        if missing or extra:
+            return "r2 lacks %s, holds %s too: %s" % (missing, extra, got)
+        if any(len(rds) != 1 for rds in got.values()):
+            return "a kind under more than one RD: %s" % got
+        rd = {k: next(iter(rds)) for k, rds in got.items()}
+        for k in ("ead-evi-100", "rt2-100"):
+            if k in rd and rd[k] != rd["rt3-100"]:
+                return "%s under %s, VNI 100's RT-3 under %s" % (
+                    k,
+                    rd[k],
+                    rd["rt3-100"],
+                )
+        bad = [r for r in rd.values() if not r1_rd(r)]
         if bad:
-            return "r2 holds routes under %s: %s" % (bad, rds)
-        missing = [k for k in ("es", "ead-es", "rt5") if len(kinds.get(k, ())) != 1]
-        rt3 = [
-            rd
-            for rd, prefixes in rds.items()
-            if any(p.startswith("[3]:") for p in prefixes)
-        ]
-        if len(rt3) != 2:
-            missing.append("RT-3 of VNIs 100 and 200 under two RDs: %s" % rt3)
-        if missing:
-            return "missing at r2: %s (%s)" % (missing, kinds)
-        if kinds["rt5"] & set(rt3):
-            return "RED's RD %s is a VNI's: %s" % (kinds["rt5"], rt3)
-        if kinds["es"] != kinds["ead-es"]:
+            return "r2 holds routes under %s: %s" % (bad, got)
+        if rd["es"] != rd["ead-es"]:
             return "the ES route and the EAD per ES route under %s and %s" % (
-                kinds["es"],
-                kinds["ead-es"],
+                rd["es"],
+                rd["ead-es"],
             )
+        objects = [rd["rt3-100"], rd["rt3-200"], rd["rt5"], rd["es"]]
+        if len(set(objects)) != len(objects):
+            return "two objects under one RD: %s" % rd
         return None
 
     expect(all_up, "not every object up after the release", count=90)
-    expect(rds_agree(tgen), "r2 does not hold what r1 originates")
+    expect(kinds_agree(tgen), "r2 does not hold what r1 originates")
+    got = kinds_at(tgen.gears["r2"])
+    expect(
+        rds_shown_are(
+            r1,
+            {
+                "vni100": next(iter(got["rt3-100"])),
+                "vni200": next(iter(got["rt3-200"])),
+                "red": next(iter(got["rt5"])),
+                "es": next(iter(got["es"])),
+            },
+        ),
+        "r1 shows another RD than its routes go under",
+    )
 
 
 def test_memory_leaks(tgen):
