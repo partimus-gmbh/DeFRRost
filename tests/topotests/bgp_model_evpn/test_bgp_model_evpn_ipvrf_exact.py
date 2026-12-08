@@ -25,6 +25,7 @@ hostbond1), BLUE (vxlan4002, br4002, 10.10.2.0/24 on blue1) and MARK.
 The tests run in order and each starts from the state the one before left.
 """
 
+import json
 import os
 
 import pytest
@@ -461,24 +462,57 @@ def sessions_up(tgen):
 
 
 def stream_start(tgen):
-    "A marker, then where r2's log and its session to r1 stand."
+    """A marker, then where r2's log and its session to r1 stand: the
+    session's counts of establishments and drops (show bgp neighbors)."""
     marker(tgen)
-    return log_length(tgen.gears["r2"]), sessions_up(tgen)
+    out = json.loads(tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json"))[
+        "192.168.1.1"
+    ]
+    assert out["bgpState"] == "Established", out["bgpState"]
+    return (
+        log_length(tgen.gears["r2"]),
+        out["connectionsEstablished"],
+        out["connectionsDropped"],
+    )
 
 
 def stream_end(tgen, at, resets=0):
     """A marker, then the lines r2 logged since at (stream_start()). The
-    session to r1 must have come up again exactly resets times in between:
-    a new session carries r1's whole table again, and a count of what r2
-    received would hold every route once more."""
+    session to r1 must be established and have dropped and come up again
+    exactly resets times in between: a new session carries r1's whole table
+    again, and a count of what r2 received would hold every route once more;
+    a session that dropped and stayed down would let the marker vanish
+    without r1 having sent anything. The marker's withdrawal is read again
+    from an answer of r2 that parses: a failed show is no empty table."""
     marker(tgen)
-    length, ups = at
-    now = sessions_up(tgen)
-    assert now == ups + resets, (
-        "the session to r1 was reset inside the measured window: it came up "
-        "%s times, expected %d, the counts would include its table sent again"
-        % ("?" if now is None or ups is None else now - ups, resets)
+    length, ups, drops = at
+    out = json.loads(tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json"))[
+        "192.168.1.1"
+    ]
+    assert out["bgpState"] == "Established", (
+        "the session to r1 is %s after the marker" % out["bgpState"]
     )
+    got = (
+        out["connectionsEstablished"] - ups,
+        out["connectionsDropped"] - drops,
+    )
+    assert got == (resets, resets), (
+        "the session to r1 came up %d and dropped %d times inside the measured "
+        "window, expected %d: the counts would include its table sent again"
+        % (got[0], got[1], resets)
+    )
+    rib = json.loads(
+        tgen.gears["r2"].vtysh_cmd("show bgp l2vpn evpn route type prefix json")
+    )
+    suffix = ":%d" % MARK_L3VNI
+    held = [
+        rd
+        for rd, entry in rib.items()
+        if rd.endswith(suffix)
+        and isinstance(entry, dict)
+        and any(p.startswith("[") and rt5("0.0.0.0", 0) in p for p in entry)
+    ]
+    assert held == [], "the marker is still at r2 under %s" % held
     return log_since(tgen.gears["r2"], length)
 
 
