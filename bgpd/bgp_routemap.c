@@ -4934,7 +4934,7 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	 */
 	if (filter->map[RMAP_IN].name
 	    && (strcmp(rmap_name, filter->map[RMAP_IN].name) == 0)) {
-		filter->map[RMAP_IN].map = map;
+		route_map_binding_resolve(&filter->map[RMAP_IN].map, map);
 
 		/*
 		 * a model mode: the inbound replay of the peer, inside the hold
@@ -4971,10 +4971,10 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	 */
 	if (filter->map[RMAP_OUT].name
 	    && (strcmp(rmap_name, filter->map[RMAP_OUT].name) == 0))
-		filter->map[RMAP_OUT].map = map;
+		route_map_binding_resolve(&filter->map[RMAP_OUT].map, map);
 
 	if (filter->usmap.name && (strcmp(rmap_name, filter->usmap.name) == 0))
-		filter->usmap.map = map;
+		route_map_binding_resolve(&filter->usmap.map, map);
 
 	/*
 	 * A model mode sends the conditional advertisement again at a change
@@ -4983,7 +4983,7 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	if ((filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0) ||
 	    (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)) {
 		if (filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0)
-			filter->advmap.amap = map;
+			route_map_binding_resolve(&filter->advmap.amap, map);
 		if (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)
 			filter->advmap.cmap = map;
 		if (route_update && bgp_model_mode()) {
@@ -4994,7 +4994,7 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 
 	if (peer->default_rmap[afi][safi].name
 	    && (strcmp(rmap_name, peer->default_rmap[afi][safi].name) == 0))
-		peer->default_rmap[afi][safi].map = map;
+		route_map_binding_resolve(&peer->default_rmap[afi][safi].map, map);
 
 	/*
 	 * Update allowas-in route-map cache; a model mode replays inbound, as
@@ -5036,23 +5036,21 @@ static void bgp_route_map_update_peer_group(const char *rmap_name,
 				    && (strcmp(rmap_name,
 					       filter->map[direct].name)
 					== 0))
-					filter->map[direct].map = map;
-
-				if (group->conf->default_rmap[afi][safi].name &&
-				    strmatch(group->conf->default_rmap[afi][safi]
-						     .name,
-					     rmap_name))
-					group->conf->default_rmap[afi][safi].map =
-						map;
+					route_map_binding_resolve(&filter->map[direct].map, map);
 			}
+
+			if (group->conf->default_rmap[afi][safi].name &&
+			    strmatch(group->conf->default_rmap[afi][safi].name, rmap_name))
+				route_map_binding_resolve(&group->conf->default_rmap[afi][safi].map,
+							  map);
 
 			if (filter->usmap.name
 			    && (strcmp(rmap_name, filter->usmap.name) == 0))
-				filter->usmap.map = map;
+				route_map_binding_resolve(&filter->usmap.map, map);
 
 			if (filter->advmap.aname &&
 			    (strcmp(rmap_name, filter->advmap.aname) == 0))
-				filter->advmap.amap = map;
+				route_map_binding_resolve(&filter->advmap.amap, map);
 
 			if (filter->advmap.cname &&
 			    (strcmp(rmap_name, filter->advmap.cname) == 0))
@@ -5100,10 +5098,7 @@ static void bgp_route_map_process_static(struct bgp *bgp, const char *rmap_name,
 	if (!bgp_static || !bgp_static->rmap.name || strcmp(rmap_name, bgp_static->rmap.name) != 0)
 		return;
 
-	if (!bgp_static->rmap.map)
-		route_map_counter_increment(map);
-
-	bgp_static->rmap.map = map;
+	route_map_binding_resolve(&bgp_static->rmap.map, map);
 
 	if (!route_update || bgp_static->backdoor)
 		return;
@@ -5205,16 +5200,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 		if (bgp->table_map[afi][safi].name
 		    && (strcmp(rmap_name, bgp->table_map[afi][safi].name)
 			== 0)) {
-
-			/* bgp->table_map[afi][safi].map  is NULL.
-			 * i.e Route map creation event.
-			 * So update applied_counter.
-			 * If it is not NULL, i.e It may be routemap updation or
-			 * deletion. so no need to update the counter.
-			 */
-			if (!bgp->table_map[afi][safi].map)
-				route_map_counter_increment(map);
-			bgp->table_map[afi][safi].map = map;
+			route_map_binding_resolve(&bgp->table_map[afi][safi].map, map);
 
 			if (BGP_DEBUG(zebra, ZEBRA))
 				zlog_debug(
@@ -5238,10 +5224,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 			if (aggregate->suppress_map_name
 			    && strmatch(aggregate->suppress_map_name,
 					rmap_name)) {
-				if (aggregate->rmap.map == NULL)
-					route_map_counter_increment(map);
-
-				aggregate->suppress_map = map;
+				route_map_binding_resolve(&aggregate->suppress_map, map);
 
 				bgp_aggregate_toggle_suppressed(
 					aggregate, bgp, bgp_dest_get_prefix(bn),
@@ -5252,10 +5235,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 
 			if (aggregate->rmap.name
 			    && strmatch(rmap_name, aggregate->rmap.name)) {
-				if (aggregate->rmap.map == NULL)
-					route_map_counter_increment(map);
-
-				aggregate->rmap.map = map;
+				route_map_binding_resolve(&aggregate->rmap.map, map);
 
 				matched = true;
 			}
@@ -5293,10 +5273,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 				    || (strcmp(rmap_name, red->rmap.name) != 0))
 					continue;
 
-				if (!red->rmap.map)
-					route_map_counter_increment(map);
-
-				red->rmap.map = map;
+				route_map_binding_resolve(&red->rmap.map, map);
 
 				if (!route_update)
 					continue;
@@ -5312,6 +5289,12 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 			}
 		}
 
+	/* the route-map of the SID export of a family */
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		if (bgp->srv6_unicast[afi].rmap_name &&
+		    strmatch(rmap_name, bgp->srv6_unicast[afi].rmap_name))
+			route_map_binding_resolve(&bgp->srv6_unicast[afi].rmap, map);
+
 	/* for type5 command route-maps */
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!bgp->adv_cmd_rmap[afi][safi].name
@@ -5319,8 +5302,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 			       != 0)
 			continue;
 
-		/* Make sure the route-map is populated here if not already done */
-		bgp->adv_cmd_rmap[afi][safi].map = map;
+		route_map_binding_resolve(&bgp->adv_cmd_rmap[afi][safi].map, map);
 
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug(

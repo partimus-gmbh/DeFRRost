@@ -1065,14 +1065,14 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_set(struct bgp *bgp, afi_t afi,
 			return BGP_CFG_OK;
 
 		if (bgp->srv6_unicast[afi].rmap_name) {
-			route_map_counter_decrement(
-				route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
+			route_map_counter_decrement(bgp->srv6_unicast[afi].rmap);
+			bgp->srv6_unicast[afi].rmap = NULL;
 			XFREE(MTYPE_ROUTE_MAP_NAME, bgp->srv6_unicast[afi].rmap_name);
 		}
 
 		bgp->srv6_unicast[afi].rmap_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-		route_map_counter_increment(
-			route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
+		route_map_binding_resolve(&bgp->srv6_unicast[afi].rmap,
+					  route_map_lookup_by_name(rmap));
 
 		/* apply route-map change */
 		bgp_srv6_unicast_announce(bgp, afi);
@@ -1082,8 +1082,8 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_set(struct bgp *bgp, afi_t afi,
 
 	if (rmap) {
 		bgp->srv6_unicast[afi].rmap_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-		route_map_counter_increment(
-			route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
+		route_map_binding_resolve(&bgp->srv6_unicast[afi].rmap,
+					  route_map_lookup_by_name(rmap));
 	}
 
 	switch (sid->mode) {
@@ -1125,8 +1125,8 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_unset(struct bgp *bgp, afi_t afi
 		return BGP_CFG_OK;
 
 	if (bgp->srv6_unicast[afi].rmap_name) {
-		route_map_counter_decrement(
-			route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
+		route_map_counter_decrement(bgp->srv6_unicast[afi].rmap);
+		bgp->srv6_unicast[afi].rmap = NULL;
 		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->srv6_unicast[afi].rmap_name);
 		bgp->srv6_unicast[afi].rmap_name = NULL;
 	}

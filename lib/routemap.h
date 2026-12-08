@@ -841,6 +841,16 @@ extern void route_map_counter_increment(struct route_map *map);
 /* Decrement the route-map used counter */
 extern void route_map_counter_decrement(struct route_map *map);
 
+/*
+ * A binding that names a route-map and counts the map it holds (the
+ * counter above) takes map, the map of that name now (NULL: there is
+ * none): a map it did not hold is counted. A binding resolves its name
+ * here whenever the maps change, so a map that comes after the binding is
+ * counted like one that was there before it. The map held before is this
+ * one or one that is being deleted, whose count no longer matters.
+ */
+extern void route_map_binding_resolve(struct route_map **binding, struct route_map *map);
+
 /* Route map hooks data structure. */
 struct route_map_match_set_hooks {
 	/* match interface */
