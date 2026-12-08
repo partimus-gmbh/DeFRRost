@@ -4018,6 +4018,24 @@ def evpn_kernel_nexthop_group(dut, nhid):
     }
 
 
+def evpn_kernel_nexthop_ids(dut):
+    """
+    The ids of the kernel's nexthop objects (`ip -j nexthop show`), as
+    strings, or None where the command printed no JSON list: a failed read
+    is no absence, where evpn_kernel_nexthop_group() answers None for both.
+    """
+    out = str(dut.run("ip -j nexthop show"))
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    return {
+        str(entry["id"]) for entry in data if isinstance(entry, dict) and "id" in entry
+    }
+
+
 def evpn_mac_snapshot(dut, mac, vni, esi=None, vxlan="vxlan48"):
     """
     One MAC through BGP, zebra and the kernel on `dut` (for logging and for

@@ -49,6 +49,7 @@ from lib import topotest
 from lib.evpn import (
     evpn_bgp_macip_esis,
     evpn_kernel_nexthop_group,
+    evpn_kernel_nexthop_ids,
     evpn_verify_mh_mac,
     evpn_vxlan_dynamic_nh_fdb_reject,
 )
@@ -310,18 +311,30 @@ def group_before_edit(r1):
     return read["nhg"]
 
 
+# What a reader below returns where its show or command gave nothing to read:
+# a failed read is no absence.
+NO_ANSWER = object()
+
+
 def zebra_host_route(r1):
-    "zebra's selected route of h2 in VRF RED, None if none."
-    out = r1.vtysh_cmd("show ip route vrf RED %s/32 json" % H2, isjson=True)
-    for entry in out.get("%s/32" % H2, []):
+    """zebra's selected route of h2 in VRF RED, None if none, NO_ANSWER
+    where zebra did not answer with JSON."""
+    out = r1.vtysh_json("show ip route vrf RED %s/32 json" % H2)
+    entries = out.get("%s/32" % H2, []) if out is not None else None
+    if not isinstance(entries, list):
+        return NO_ANSWER
+    for entry in entries:
         if entry.get("selected"):
             return entry
     return None
 
 
 def zebra_nhg(r1, nhg):
-    "zebra's next hop group nhg (show nexthop-group rib), None if none."
-    out = r1.vtysh_cmd("show nexthop-group rib %d json" % nhg, isjson=True)
+    """zebra's next hop group nhg (show nexthop-group rib), None if none,
+    NO_ANSWER where zebra did not answer with JSON."""
+    out = r1.vtysh_json("show nexthop-group rib %d json" % nhg)
+    if out is None:
+        return NO_ANSWER
     entry = out.get(str(nhg))
     if entry is None and len(out) == 1:
         entry = next(iter(out.values()))
@@ -329,16 +342,26 @@ def zebra_nhg(r1, nhg):
 
 
 def kernel_host_route(r1):
-    "The kernel's route of h2 in VRF RED (ip -j route show vrf), None if none."
+    """The kernel's route of h2 in VRF RED (ip -j route show vrf), None if
+    none, NO_ANSWER where the command printed no JSON list."""
     out = r1.run("ip -j route show vrf RED")
     try:
-        routes = json.loads(out or "[]")
+        routes = json.loads(out)
     except ValueError:
-        return None
+        return NO_ANSWER
+    if not isinstance(routes, list):
+        return NO_ANSWER
     for route in routes:
         if route.get("dst") in (H2, H2 + "/32"):
             return route
     return None
+
+
+def kernel_has_nhg(r1, nhid):
+    """Whether the kernel has the nexthop object nhid, NO_ANSWER where it
+    did not list its nexthop objects."""
+    ids = evpn_kernel_nexthop_ids(r1)
+    return NO_ANSWER if ids is None else str(nhid) in ids
 
 
 def kernel_gateways(r1, route):
@@ -362,13 +385,17 @@ def former_group_gone(r1, before, now):
     if before == now:
         return None
     group = zebra_nhg(r1, before)
+    if group is NO_ANSWER:
+        return "zebra did not answer for the group %s" % before
     if group is not None:
         return "bgpd's group %s from before the edit in zebra: %s" % (before, group)
-    group = evpn_kernel_nexthop_group(r1, before)
-    if group is not None:
+    present = kernel_has_nhg(r1, before)
+    if present is NO_ANSWER:
+        return "the kernel did not list its nexthop objects"
+    if present:
         return "bgpd's group %s from before the edit in the kernel: %s" % (
             before,
-            group,
+            evpn_kernel_nexthop_group(r1, before),
         )
     return None
 
@@ -405,6 +432,8 @@ def host_route_through_group(tgen, use, es_active=True, before=None):
             return "bgpd's path of h2: l3nhg, l3nhgActive %s" % (flags,)
 
         route = zebra_host_route(r1)
+        if route is NO_ANSWER:
+            return "zebra did not answer for h2's route"
         if not route or not route.get("installed"):
             return "zebra's route of h2: %s" % route
         hops = [n.get("ip") for n in route.get("nexthops", [])]
@@ -416,6 +445,8 @@ def host_route_through_group(tgen, use, es_active=True, before=None):
                 nhg,
             )
         group = zebra_nhg(r1, nhg)
+        if group is NO_ANSWER:
+            return "zebra did not answer for the group %s" % nhg
         if (group is not None) != use:
             return "bgpd's group %s in zebra: %s" % (nhg, group)
         if use:
@@ -424,6 +455,8 @@ def host_route_through_group(tgen, use, es_active=True, before=None):
                 return "bgpd's group %s in zebra: %s" % (nhg, group)
 
         kernel = kernel_host_route(r1)
+        if kernel is NO_ANSWER:
+            return "the kernel did not list the routes of RED"
         if not kernel:
             return "the kernel has no route of h2 in RED"
         if (kernel.get("nhid") == nhg) != use:
@@ -431,7 +464,10 @@ def host_route_through_group(tgen, use, es_active=True, before=None):
         gateways = kernel_gateways(r1, kernel)
         if LO["r2"] not in gateways:
             return "the kernel reaches h2 via %s: %s" % (gateways, kernel)
-        if (evpn_kernel_nexthop_group(r1, nhg) is not None) != use:
+        present = kernel_has_nhg(r1, nhg)
+        if present is NO_ANSWER:
+            return "the kernel did not list its nexthop objects"
+        if present != use:
             return "bgpd's group %s in the kernel, in use %s" % (nhg, use)
         if before is None:
             return None
@@ -452,9 +488,15 @@ def no_host_route(tgen, before=None):
             return "bgpd did not answer with its segments"
         _, nhg = es
         for group in {nhg, before} - {None}:
-            if zebra_nhg(r1, group) is not None:
-                return "bgpd's group %s in zebra: %s" % (group, zebra_nhg(r1, group))
-            if evpn_kernel_nexthop_group(r1, group) is not None:
+            entry = zebra_nhg(r1, group)
+            if entry is NO_ANSWER:
+                return "zebra did not answer for the group %s" % group
+            if entry is not None:
+                return "bgpd's group %s in zebra: %s" % (group, entry)
+            present = kernel_has_nhg(r1, group)
+            if present is NO_ANSWER:
+                return "the kernel did not list its nexthop objects"
+            if present:
                 return "bgpd's group %s in the kernel" % group
         path = bgp_host_path(r1)
         if not path:
@@ -462,10 +504,16 @@ def no_host_route(tgen, before=None):
         flags = (path.get("l3nhg"), path.get("l3nhgActive"))
         if flags != (True, False):
             return "bgpd's path of h2: l3nhg, l3nhgActive %s" % (flags,)
-        if zebra_host_route(r1):
-            return "zebra has a route of h2: %s" % zebra_host_route(r1)
-        if kernel_host_route(r1):
-            return "the kernel has a route of h2: %s" % kernel_host_route(r1)
+        route = zebra_host_route(r1)
+        if route is NO_ANSWER:
+            return "zebra did not answer for h2's route"
+        if route:
+            return "zebra has a route of h2: %s" % route
+        kernel = kernel_host_route(r1)
+        if kernel is NO_ANSWER:
+            return "the kernel did not list the routes of RED"
+        if kernel:
+            return "the kernel has a route of h2: %s" % kernel
         return None
 
     return check
