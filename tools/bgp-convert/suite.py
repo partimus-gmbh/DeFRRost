@@ -65,6 +65,7 @@ class SuiteResult:
         # whose start policy is not known as (path, reason)
         self.policy_starts = {}
         self.policy_start_problems = []
+        self.zebra_maps = {}
 
     @property
     def has_bgp(self):
@@ -112,6 +113,7 @@ class PolicyResult:
         self.policy_start_problems = []
         # router -> the model data of the BGP a model bgpd starts from
         self.model_starts = {}
+        self.zebra_maps = {}
 
     @property
     def ok(self):
@@ -192,6 +194,7 @@ def convert_policy(texts, model_bgp=False):
     as text. A suite whose bgpd runs in model mode already has its BGP in
     the sections: the lists of BGP move there too."""
     pres = PolicyResult()
+    pres.zebra_maps = zebra_maps(texts)
     found, unpaired = routers(texts)
     for section, files in found:
         _policy_router(pres, section, files, texts, bgp_lists=model_bgp)
@@ -207,6 +210,16 @@ def convert_policy(texts, model_bgp=False):
                 pres.policy_start_problems.append((rel, MODEL_START % parts[0]))
             pres.model_starts[parts[0]] = bgp
     return pres
+
+
+def zebra_maps(texts):
+    """Router -> the route-maps its files bind in zebra."""
+    out = {}
+    for rel, text in texts.items():
+        parts = rel.split("/")
+        if len(parts) == 2:
+            out.setdefault(parts[0], set()).update(policy.read(text, rel).zebra_maps)
+    return out
 
 
 def starts_model(src):
@@ -241,6 +254,7 @@ def _policy_programs(suite_dir, pres, modes, model_suite):
                 classic_bgp=classic_bgp,
                 policy_starts=pres.policy_starts,
                 model_starts=None if classic_bgp else pres.model_starts,
+                zebra_maps=pres.zebra_maps,
             )
         except SyntaxError as err:
             if sites.POLICY_TEXT.search(src):
@@ -330,6 +344,7 @@ def _convert_model(suite_dir, classic_texts):
     """The suite with a model bgpd: its BGP and its policy into the
     sections, its programs starting bgpd --model."""
     sres = SuiteResult(os.path.basename(os.path.normpath(suite_dir)))
+    sres.zebra_maps = zebra_maps(classic_texts)
     per_daemon = []
     for rel, text in classic_texts.items():
         fres = conffile.FileResult(
@@ -495,7 +510,11 @@ def _runtime(sres, rel, src, starts, start_problems):
     """The program with its run-time BGP configuration as model edits."""
     try:
         pres = runtime.convert_program(
-            src, starts, sres.loadable, policy_starts=sres.policy_starts
+            src,
+            starts,
+            sres.loadable,
+            policy_starts=sres.policy_starts,
+            zebra_maps=sres.zebra_maps,
         )
     except SyntaxError as err:
         sres.refuse(rel, err.lineno or 0, "", PROGRAM_PARSE)

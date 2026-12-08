@@ -27,6 +27,11 @@ BGP_RMAP = "frr-bgp-route-map:"
 MODULES = {RMAP, FILTER, BGP_POLICY}
 
 UNMAPPED = "a policy line the converter does not map yet"
+NO_CLAUSE = "a clause the daemon of the file does not have (classic refuses the line)"
+SHARED_SOURCE = (
+    "route-map %s entry %d: match source-protocol from vtysh is the clause of "
+    "bgpd and of zebra, and both bind the map: the model holds one daemon's clause"
+)
 SCHEMA_RANGE = "a value the schema does not hold: it takes %s"
 DIFFERS = "%s %s is defined differently in %s and %s"
 UNDEFINED = (
@@ -61,6 +66,9 @@ class Obj:
         self.clauses = []
         # (entry sequence, identity or "call") -> the (kind, key) it names
         self.clause_refs = {}
+        # the entries whose match source-protocol came from vtysh, which
+        # gives it to bgpd and to zebra
+        self.shared = set()
 
     def name(self, seq, identity, ref):
         """A clause of entry seq names ref, in place of what the clause of
@@ -77,9 +85,11 @@ class Read:
     """The policy of one file: objects by (kind, key), the line numbers they
     took, and the refused lines."""
 
-    def __init__(self, path, bgp_lists=True):
+    def __init__(self, path, bgp_lists=True, zebra_maps=()):
         self.path = path
         self.bgp_lists = bgp_lists
+        # the route-maps zebra binds: given, and those of the file's lines
+        self.zebra_maps = set(zebra_maps)
         self.objects = {}
         self.lines = set()
         self.refusals = []  # (lineno, text, reason)
@@ -746,10 +756,39 @@ def _af(word):
 ENTRY_LINE = re.compile(r"(no )?(match|set|call|on-match|continue|description)( |$)")
 
 
-def read(text, path, bgp_lists=True):
+# The lines of zebra that bind a route-map.
+ZEBRA_BINDING = re.compile(
+    r"(?:ip|ipv6) (?:protocol|nht) \S+ route-map (\S+)"
+    r"|(?:ip|ipv6) import-table .* route-map (\S+)"
+)
+# The source-protocol clauses of the daemons that have one.
+SOURCE_PROTOCOL = {
+    "bgp": BGP_RMAP + "source-protocol",
+    "zebra": "frr-zebra-route-map:source-protocol",
+}
+
+
+def _daemon(path):
+    """The daemon whose own file path is: bgp, zebra, another daemon's
+    name, or None for a file vtysh reads (integrated, or run-time text)."""
+    name = os.path.basename(path)
+    if name == "bgpd.conf":
+        return "bgp"
+    if name == "zebra.conf":
+        return "zebra"
+    m = re.fullmatch(r"([a-z0-9]+d)\.conf", name)
+    return m[1] if m else None
+
+
+def read(text, path, bgp_lists=True, zebra_maps=()):
     """The policy objects of one file's text. Without bgp_lists the lists
-    of BGP are not read: their lines stay for a classic bgpd."""
-    res = Read(path, bgp_lists)
+    of BGP are not read: their lines stay for a classic bgpd. zebra_maps:
+    the route-maps zebra binds beside those the text binds."""
+    res = Read(path, bgp_lists, zebra_maps)
+    for raw in text.splitlines():
+        m = ZEBRA_BINDING.fullmatch(" ".join(raw.split()))
+        if m:
+            res.zebra_maps.add(m[1] or m[2])
     entry = None  # the route-map entry whose lines follow
     for lineno, raw in enumerate(text.splitlines(), 1):
         # vtysh reads the words, whatever the space between them
@@ -914,6 +953,11 @@ def _clause(res, entry, lineno, line):
                 if "condition" in node
                 else ("set-action", "action")
             )
+            if node.get("condition") == SOURCE_PROTOCOL["bgp"]:
+                node = _source_protocol(res, obj, seq, m[1])
+                if node is None:
+                    res.refusals.append((lineno, line, NO_CLAUSE))
+                    return
             identity = node[leaf]
             nodes = data.setdefault(key, [])
             nodes[:] = [n for n in nodes if n[leaf] != identity]
@@ -923,6 +967,20 @@ def _clause(res, entry, lineno, line):
             obj.name(seq, identity, ref)
             return
     res.refusals.append((lineno, line, UNMAPPED))
+
+
+def _source_protocol(res, obj, seq, value):
+    """match source-protocol: the clause of the daemon of the file, None
+    for a daemon without one. vtysh gives the line to bgpd and to zebra:
+    the clause of zebra where zebra binds the map, else of bgpd."""
+    daemon = _daemon(res.path)
+    if daemon is None:
+        obj.shared.add(seq)
+        daemon = "zebra" if obj.key in res.zebra_maps else "bgp"
+    if daemon not in SOURCE_PROTOCOL:
+        return None
+    identity = SOURCE_PROTOCOL[daemon]
+    return _cond(identity, {identity: value})
 
 
 def _prefix_list(res, lineno, af, name, rest):
@@ -1222,12 +1280,10 @@ def undefined(objects, refs):
             todo.extend(obj.refs)
             for seq, identity, line, _ in obj.clauses if context else ():
                 if _not_applied(rows[identity], context):
-                    refuse(
-                        (ref, seq, line, context),
-                        lineno,
-                        text,
-                        NOT_APPLIED % (ref[1], seq, line, context),
-                    )
+                    reason = NOT_APPLIED % (ref[1], seq, line, context)
+                    if identity == SOURCE_PROTOCOL["zebra"] and seq in obj.shared:
+                        reason = SHARED_SOURCE % (ref[1], seq)
+                    refuse((ref, seq, line, context), lineno, text, reason)
     return out
 
 
