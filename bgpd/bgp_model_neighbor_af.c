@@ -16,7 +16,9 @@
  * not own its slots. Owners, by what bgpd stores:
  * - plain rows: one leaf, one flag (af_flag_rows[]), or one leaf, one value
  *   with its setter pair (weight, advertised-prefix-limit,
- *   default-originate/enabled, import-route-map);
+ *   default-originate/enabled);
+ * - the names: one leaf that names a route-map or a list, one name bgpd
+ *   stores with its setter pair (name_rows[]);
  * - the next hop, one owner per family: route-server-client,
  *   next-hop-self/enabled and force, and next-hop-unchanged, which is
  *   send-unchanged/next-hop where a layer writes it, else derived
@@ -146,8 +148,7 @@ static const struct af_flag_row {
 #define NH_FORCE      "next-hop-self/force"
 #define UNCHANGED     "send-unchanged/next-hop"
 #define PRIVATE_AS    "remove-private-as"
-#define WEIGHT	      "weight"
-#define IMPORT_MAP     "import-route-map"
+#define WEIGHT	       "weight"
 #define PMAX_OUT      "advertised-prefix-limit"
 #define ORIGINATE     "default-originate/enabled"
 #define ALLOW_OWN     "allow-own-as"
@@ -190,7 +191,7 @@ static const struct af_leaf {
 	/* unreachability has it too */
 	{ PMAX_OUT, IN_OUT_MAX, BGP_MODEL_PLAIN },
 	{ ORIGINATE, FAM_UNICAST, BGP_MODEL_PLAIN },
-	{ IMPORT_MAP, FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ "import-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ DAMP_ON, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_HALF, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_REUSE, FAM_UNICAST, BGP_MODEL_DAMPENING },
@@ -206,6 +207,31 @@ static const struct af_leaf {
 	{ AP_RX, IN_ROUTES, BGP_MODEL_PLAIN },
 	{ AP_LIMIT, IN_ROUTES, BGP_MODEL_PLAIN },
 };
+
+/* What bgpd stores the name of a row of name_rows[] in. */
+enum name_kind {
+	NAME_ROUTE_MAP,
+};
+
+/*
+ * The leaves of unicast, multicast and labeled unicast that name a
+ * route-map or a list (the rows of af_leaves[] give their owner), each
+ * with what bgpd stores the name in and the direction of the routes it
+ * applies to: the setter and its removal redo the routes of that
+ * direction where the name changes, inbound by a replay (planned by
+ * af_plan()), outbound by the update group's advertisement (no session
+ * action). The rules make sure that the route-map or list is in the tree.
+ */
+static const struct name_row {
+	const char *path;
+	enum name_kind kind;
+	/* FILTER_IN or FILTER_OUT (RMAP_IN, RMAP_OUT) */
+	int direct;
+} name_rows[] = {
+	{ "import-route-map", NAME_ROUTE_MAP, FILTER_IN },
+};
+
+#define NAME_COUNT array_size(name_rows)
 
 /* The values of remove-private-as and the flag each is (one flag each, bgp_vty.c). */
 static const struct {
@@ -243,8 +269,8 @@ struct af_want {
 	/* 0: none */
 	uint32_t pmax_out;
 	bool originate;
-	/* the name of the import route-map, a value of the tree; NULL: none */
-	const char *import_map;
+	/* the names of name_rows[], values of the tree; NULL: none */
+	const char *names[NAME_COUNT];
 	/* the slot of the family (see above): allow-own-as none, a number or origin */
 	bool allowas;
 	bool allowas_origin;
@@ -516,7 +542,8 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		want->pmax_out = af_number(layers, fam, PMAX_OUT, 0);
 	if (has_leaf(fam, FAM_UNICAST)) {
 		want->originate = af_bool(layers, fam, ORIGINATE, false);
-		want->import_map = af_string(layers, fam, IMPORT_MAP);
+		for (i = 0; i < NAME_COUNT; i++)
+			want->names[i] = af_string(layers, fam, name_rows[i].path);
 		want->damp = af_bool(layers, fam, DAMP_ON, false);
 		/* the unit: the layer that writes half-life gives all four (bgp_vty.c's defaults) */
 		want->half = af_number(layers, fam, DAMP_HALF, DEFAULT_HALF_LIFE);
@@ -657,15 +684,69 @@ static bool weight_replays(const struct peer *peer, size_t fam, const struct af_
 	return peer->weight[afi][safi] != want->weight_value;
 }
 
-/* The setters replay inbound where the name they hold changes (peer_route_map_set(), _unset()). */
-static bool import_map_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+/* The name bgpd holds for row i of name_rows[]. */
+static const char *name_held(const struct peer *peer, size_t fam, size_t i)
 {
-	const char *name =
-		peer->filter[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi].map[RMAP_IN].name;
+	const struct bgp_filter *filter =
+		&peer->filter[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi];
 
-	if (!want->import_map || !name)
-		return want->import_map != name;
-	return strcmp(want->import_map, name) != 0;
+	switch (name_rows[i].kind) {
+	case NAME_ROUTE_MAP:
+		return filter->map[name_rows[i].direct].name;
+	}
+	return NULL;
+}
+
+/* The setters redo the routes where the name they hold changes (peer_route_map_set(), _unset()). */
+static bool name_differs(const struct peer *peer, size_t fam, const struct af_want *want, size_t i)
+{
+	const char *name = name_held(peer, fam, i);
+
+	if (!want->names[i] || !name)
+		return want->names[i] != name;
+	return strcmp(want->names[i], name) != 0;
+}
+
+/* An inbound name of fam changes: the setters replay the routes received. */
+static bool names_replay(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	size_t i;
+
+	for (i = 0; i < NAME_COUNT; i++)
+		if (name_rows[i].direct == FILTER_IN && name_differs(peer, fam, want, i))
+			return true;
+	return false;
+}
+
+/* The setter of row i of name_rows[], with the name the family wants. */
+static enum bgp_cfg_result name_set(struct peer *peer, size_t fam, const struct af_want *want,
+				    size_t i, struct bgp_cfg_out *out)
+{
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
+	const char *name = want->names[i];
+
+	switch (name_rows[i].kind) {
+	case NAME_ROUTE_MAP:
+		/* the library holds the map */
+		return bgp_neighbor_af_route_map_set(peer, afi, safi, name_rows[i].direct, name,
+						     route_map_lookup_by_name(name), out);
+	}
+	return BGP_CFG_OK;
+}
+
+/* The removal of row i of name_rows[]. */
+static enum bgp_cfg_result name_unset(struct peer *peer, size_t fam, size_t i,
+				      struct bgp_cfg_out *out)
+{
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
+
+	switch (name_rows[i].kind) {
+	case NAME_ROUTE_MAP:
+		return bgp_neighbor_af_route_map_unset(peer, afi, safi, name_rows[i].direct, out);
+	}
+	return BGP_CFG_OK;
 }
 
 static bool pmax_out_differs(const struct peer *peer, size_t fam, const struct af_want *want)
@@ -879,7 +960,7 @@ static enum bgp_cfg_result addpath_call(struct peer *peer, size_t fam, const str
  * - keep-pre-policy-routes turned on asks the peer for its routes (a
  *   REFILL), which a peer without route refresh cannot give: the release
  *   resets it (bgp_session_hold.c, plan_in_raise());
- * - an inbound replay (weight, allow-own-as, import-route-map) that
+ * - an inbound replay (weight, allow-own-as, an inbound name) that
  *   neither storage (the final keep-pre-policy-routes) nor a
  *   ROUTE-REFRESH can give: likewise;
  * - the others go out again or act on nothing: no action.
@@ -930,7 +1011,7 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 		    replay_resets(peer, bgp_model_fam(fam)->safi, fam, true, false))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		in = (has_leaf(fam, IN_TABLES) && weight_replays(peer, fam, want)) ||
-		     (has_leaf(fam, FAM_UNICAST) && import_map_differs(peer, fam, want)) ||
+		     (has_leaf(fam, FAM_UNICAST) && names_replay(peer, fam, want)) ||
 		     (has_leaf(fam, IN_LIMITS) && allowas_differs(peer, fam, want));
 		if (in && replay_resets(peer, bgp_model_fam(fam)->safi, fam, false, soft))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
@@ -1100,10 +1181,10 @@ static void family_release(struct peer *peer, const char *address, size_t fam,
 		if (!want->damp && peer->damp[afi][safi])
 			value_call(address, fam, DAMP_ON,
 				   bgp_neighbor_af_damp_unset(peer, afi, safi));
-		if (!want->import_map && import_map_differs(peer, fam, want))
-			applied(address, fam, IMPORT_MAP,
-				bgp_neighbor_af_route_map_unset(peer, afi, safi, RMAP_IN, &out),
-				&out);
+		for (i = 0; i < NAME_COUNT; i++)
+			if (!want->names[i] && name_differs(peer, fam, want, i))
+				applied(address, fam, name_rows[i].path,
+					name_unset(peer, fam, i, &out), &out);
 	}
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS) && !want->allowas && held(peer, fam, PEER_FLAG_ALLOWAS_IN)) {
@@ -1170,15 +1251,10 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 				   bgp_neighbor_af_damp_set(peer, afi, safi, want->half,
 							    want->reuse, want->suppress,
 							    want->max));
-		/* the map is in the tree (the shared rules), the library holds it */
-		if (want->import_map && import_map_differs(peer, fam, want))
-			applied(address, fam, IMPORT_MAP,
-				bgp_neighbor_af_route_map_set(peer, afi, safi, RMAP_IN,
-							      want->import_map,
-							      route_map_lookup_by_name(
-								      want->import_map),
-							      &out),
-				&out);
+		for (i = 0; i < NAME_COUNT; i++)
+			if (want->names[i] && name_differs(peer, fam, want, i))
+				applied(address, fam, name_rows[i].path,
+					name_set(peer, fam, want, i, &out), &out);
 	}
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS) && want->allowas && allowas_differs(peer, fam, want)) {
