@@ -1190,6 +1190,24 @@ extern void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp);
  */
 extern struct prefix_rd *bgp_evpn_vni_held_rd(struct bgpevpn *vpn);
 extern struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf);
+/*
+ * Why an object has no RD, as the shows say it (NULL: it has one, the
+ * gate above gives it): an L2VNI, an IP-VRF. buf holds the text.
+ */
+extern const char *bgp_evpn_vni_rd_none(struct bgpevpn *vpn, char *buf, size_t size);
+extern const char *bgp_evpn_vrf_rd_none(struct bgp *bgp_vrf, char *buf, size_t size);
+
+/*
+ * The RD of an EVPN object in the shows, one form for every object: rd
+ * where it has one, else none and why. The JSON has key with the RD, or
+ * key_none with the reason; the text is the RD, or "none, " and the
+ * reason.
+ */
+extern void bgp_evpn_rd_json(json_object *json, const char *key, const char *key_none,
+			     const struct prefix_rd *rd, enum asnotation_mode asnotation,
+			     const char *none);
+extern const char *bgp_evpn_rd_text(char *buf, size_t size, const struct prefix_rd *rd,
+				    enum asnotation_mode asnotation, const char *none);
 /* the grant functions of the RD indexes of the VNIs and the instances */
 extern void bgp_evpn_rd_index_init(void);
 extern struct bgpevpn *bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);

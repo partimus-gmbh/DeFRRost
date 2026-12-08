@@ -2299,6 +2299,34 @@ bool bgp_model_evpn_vni_rd_held(vni_t vni)
 	return !vpn || vpn->rd_id == bd->claim;
 }
 
+bool bgp_model_evpn_vni_rd_none(vni_t vni, char *buf, size_t size)
+{
+	struct mevpn_bd *bd = mevpn_find(vni);
+
+	if (!bd)
+		return false;
+	if (!mevpn_rd_holds(bd))
+		snprintfrr(buf, size, "its RD %s is held by %s", bd->conflict_rd,
+			   bd->conflict_holder);
+	else
+		strlcpy(buf, "its RD index is granted, the RD is not derived yet", size);
+	return true;
+}
+
+bool bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t size)
+{
+	const struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);
+
+	if (!ip)
+		return false;
+	if (!mevpn_ipvrf_rd_holds(ip))
+		snprintfrr(buf, size, "its RD %s is held by %s", ip->conflict_rd,
+			   ip->conflict_holder);
+	else
+		strlcpy(buf, "its RD index is granted, the RD is not derived yet", size);
+	return true;
+}
+
 bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf)
 {
 	const struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);

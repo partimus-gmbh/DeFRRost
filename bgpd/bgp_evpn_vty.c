@@ -375,6 +375,7 @@ static void display_rt_list(struct vty *vty, json_object *json, const char *json
 static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 {
 	char buf[BGP_EVPN_PIP_REASON_LEN];
+	char none[160];
 	const char *reason;
 
 	if (bgp_vrf->l3vni)
@@ -383,8 +384,8 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 		json_object_string_add(json_vni, "vni", "N/A");
 	json_object_string_add(json_vni, "type", "L3");
 	json_object_string_add(json_vni, "inKernel", is_l3vni_live(bgp_vrf) ? "True" : "False");
-	json_object_string_addf(json_vni, "rd", BGP_RD_AS_FORMAT(bgp_vrf->asnotation),
-				&bgp_vrf->vrf_prd);
+	bgp_evpn_rd_json(json_vni, "rd", "rdNone", bgp_evpn_vrf_held_rd(bgp_vrf),
+			 bgp_vrf->asnotation, bgp_evpn_vrf_rd_none(bgp_vrf, none, sizeof(none)));
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &bgp_vrf->originator_ip);
 	if (bgp_vrf->evpn_info) {
 		json_object_string_add(json_vni, "advertisePip",
@@ -412,10 +413,13 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 static void evpn_l2vni_fill_json(json_object *json_vni, struct bgpevpn *vpn,
 				 enum asnotation_mode asnotation)
 {
+	char none[160];
+
 	json_object_string_addf(json_vni, "vni", "%u", vpn->vni);
 	json_object_string_add(json_vni, "type", "L2");
 	json_object_string_add(json_vni, "inKernel", is_vni_live(vpn) ? "True" : "False");
-	json_object_string_addf(json_vni, "rd", BGP_RD_AS_FORMAT(asnotation), &vpn->prd);
+	bgp_evpn_rd_json(json_vni, "rd", "rdNone", bgp_evpn_vni_held_rd(vpn), asnotation,
+			 bgp_evpn_vni_rd_none(vpn, none, sizeof(none)));
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &vpn->originator_ip);
 	json_object_string_addf(json_vni, "mcastGroup", "%pI4", &vpn->mcast_grp);
 	/* why a model's VNI is not live, its RD conflict */
@@ -426,6 +430,7 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct bgpevpn *vpn,
 /* Display information about an L3VNI (VRF) */
 static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *json)
 {
+	char rd[RD_ADDRSTRLEN + 160], none[160];
 	char *soo_str = NULL;
 	struct bgp *bgp_evpn = NULL;
 	struct listnode *node = NULL;
@@ -453,9 +458,10 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 
 		vty_out(vty, "  Type: %s\n", "L3");
 		vty_out(vty, "  Tenant VRF: %s\n", vrf_id_to_name(bgp_vrf->vrf_id));
-		vty_out(vty, "  RD: ");
-		vty_out(vty, BGP_RD_AS_FORMAT(bgp_vrf->asnotation), &bgp_vrf->vrf_prd);
-		vty_out(vty, "\n");
+		vty_out(vty, "  RD: %s\n",
+			bgp_evpn_rd_text(rd, sizeof(rd), bgp_evpn_vrf_held_rd(bgp_vrf),
+					 bgp_vrf->asnotation,
+					 bgp_evpn_vrf_rd_none(bgp_vrf, none, sizeof(none))));
 		vty_out(vty, "  Originator IP: %pIA\n", &bgp_vrf->originator_ip);
 		if (soo_str)
 			vty_out(vty, "  MAC-VRF Site-of-Origin: %s\n", soo_str);
@@ -494,6 +500,7 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 /* Display information about an L2VNI (EVI) */
 static void display_l2vni(struct vty *vty, struct bgpevpn *vpn, json_object *json)
 {
+	char rd[RD_ADDRSTRLEN + 160], none[160];
 	char *soo_str = NULL;
 	struct bgp *bgp_evpn;
 	enum asnotation_mode asnotation;
@@ -519,9 +526,9 @@ static void display_l2vni(struct vty *vty, struct bgpevpn *vpn, json_object *jso
 
 		vty_out(vty, "  Type: %s\n", "L2");
 		vty_out(vty, "  Tenant-Vrf: %s\n", vrf_id_to_name(vpn->tenant_vrf_id));
-		vty_out(vty, "  RD: ");
-		vty_out(vty, BGP_RD_AS_FORMAT(asnotation), &vpn->prd);
-		vty_out(vty, "\n");
+		vty_out(vty, "  RD: %s\n",
+			bgp_evpn_rd_text(rd, sizeof(rd), bgp_evpn_vni_held_rd(vpn), asnotation,
+					 bgp_evpn_vni_rd_none(vpn, none, sizeof(none))));
 		vty_out(vty, "  Originator IP: %pIA\n", &vpn->originator_ip);
 		vty_out(vty, "  Mcast group: %pI4\n", &vpn->mcast_grp);
 		if (soo_str)
@@ -1056,8 +1063,12 @@ static void show_l3vni_entry(struct vty *vty, struct bgp *bgp, json_object *json
 	if (json) {
 		evpn_l3vni_fill_json(json_vni, bgp);
 	} else {
+		char rd[RD_ADDRSTRLEN + 160], none[160];
+
 		vty_out(vty, "%-1s %-10u %-4s ", buf1, bgp->l3vni, "L3");
-		vty_out(vty, BGP_RD_AS_FORMAT_SPACE(bgp->asnotation), &bgp->vrf_prd);
+		vty_out(vty, "%-21s",
+			bgp_evpn_rd_text(rd, sizeof(rd), bgp_evpn_vrf_held_rd(bgp), bgp->asnotation,
+					 bgp_evpn_vrf_rd_none(bgp, none, sizeof(none))));
 	}
 
 	show_vni_entry_rt_cols(vty, json, json_vni, bgp->l3vni,
@@ -1091,8 +1102,12 @@ static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
 	if (json) {
 		evpn_l2vni_fill_json(json_vni, vpn, asnotation);
 	} else {
+		char rd[RD_ADDRSTRLEN + 160], none[160];
+
 		vty_out(vty, "%-1s %-10u %-4s ", buf1, vpn->vni, "L2");
-		vty_out(vty, BGP_RD_AS_FORMAT_SPACE(asnotation), &vpn->prd);
+		vty_out(vty, "%-21s",
+			bgp_evpn_rd_text(rd, sizeof(rd), bgp_evpn_vni_held_rd(vpn), asnotation,
+					 bgp_evpn_vni_rd_none(vpn, none, sizeof(none))));
 	}
 
 	show_vni_entry_rt_cols(vty, json, json_vni, vpn->vni, &vpn->effective_wildcard_import_rts,

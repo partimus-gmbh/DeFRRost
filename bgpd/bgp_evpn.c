@@ -8571,6 +8571,48 @@ struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf)
 	return &bgp_vrf->vrf_prd;
 }
 
+/* why a classic object has no RD: no index was free */
+#define EVPN_RD_NONE_NO_INDEX "no free RD index"
+
+const char *bgp_evpn_vni_rd_none(struct bgpevpn *vpn, char *buf, size_t size)
+{
+	if (bgp_evpn_vni_held_rd(vpn))
+		return NULL;
+	if (bgp_model_mode() && bgp_model_evpn_vni_rd_none(vpn->vni, buf, size))
+		return buf;
+	strlcpy(buf, EVPN_RD_NONE_NO_INDEX, size);
+	return buf;
+}
+
+const char *bgp_evpn_vrf_rd_none(struct bgp *bgp_vrf, char *buf, size_t size)
+{
+	if (bgp_evpn_vrf_held_rd(bgp_vrf))
+		return NULL;
+	if (bgp_model_mode() && bgp_model_evpn_vrf_rd_none(bgp_vrf, buf, size))
+		return buf;
+	strlcpy(buf, EVPN_RD_NONE_NO_INDEX, size);
+	return buf;
+}
+
+void bgp_evpn_rd_json(json_object *json, const char *key, const char *key_none,
+		      const struct prefix_rd *rd, enum asnotation_mode asnotation, const char *none)
+{
+	if (rd)
+		json_object_string_addf(json, key, BGP_RD_AS_FORMAT(asnotation), rd);
+	else
+		json_object_string_add(json, key_none, none);
+}
+
+const char *bgp_evpn_rd_text(char *buf, size_t size, const struct prefix_rd *rd,
+			     enum asnotation_mode asnotation, const char *none)
+{
+	if (rd)
+		snprintfrr(buf, size, BGP_RD_AS_FORMAT(asnotation), rd);
+	else
+		snprintfrr(buf, size, "none, %s", none);
+	return buf;
+}
+
 /*
  * A classic VNI that waited got its RD index (bgp_rd_index.h): its auto RD
  * is derived, and a live VNI advertises its local routes under it, those
