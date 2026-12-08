@@ -37,7 +37,16 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+from lib.mgmt_edit import config_loads_ok
+from .slowmodel import (
+    BGPD_MODEL,
+    connect,
+    station_group_merge,
+    station_group_remove,
+    vpn_networks,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 BMP_IP = "192.0.2.10"
 BMP_PORT = 1789
@@ -68,12 +77,13 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    for name, args in (("r1", "-M bmp"), ("r2", None)):
+    for name, args in (("r1", BGPD_MODEL), ("r2", None)):
         tgen.gears[name].load_frr_config(
             os.path.join(CWD, "sync_prepolicy/{}/frr.conf".format(name)),
             [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, args)],
         )
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1"])
 
     tgen.gears["bmp1"].start(log_file=_log_file(tgen))
 
@@ -211,7 +221,7 @@ def _set_routes(tgen, present):
     """Adds or removes r1's networks and the route r2 sends, and waits until
     r1's VPN table has them all or has no RD left."""
     r1 = tgen.gears["r1"]
-    _configure(r1, _vpn_networks(65001, _local_networks(), present))
+    vpn_networks(r1, _local_networks(), present)
     _configure(tgen.gears["r2"], _vpn_networks(65002, [(R2_RD, R2_PREFIX)], present))
 
     want = {}
@@ -265,18 +275,13 @@ def test_prepolicy_walk_crosses_rds():
     r1 = tgen.gears["r1"]
 
     _set_routes(tgen, True)
-    _configure(
+    station_group_merge(
         r1,
-        [
-            "router bgp 65001",
-            " bmp targets t",
-            "  bmp monitor ipv4 vpn pre-policy",
-            "  bmp connect {} port {} min-retry 1000 max-retry 10000".format(
-                BMP_IP, BMP_PORT
-            ),
-            " exit",
-            "exit",
-        ],
+        "t",
+        {
+            "monitor": [{"address-family": "ipv4-vpn", "adj-rib-in-pre-policy": True}],
+            "connect": [connect(BMP_IP, BMP_PORT, 1000, 10000)],
+        },
     )
 
     def received():
@@ -318,7 +323,7 @@ def test_prepolicy_walk_crosses_rds():
     _set_routes(tgen, False)
     _expect_counts(r1, REFERENCE, "after a pre-policy sync over RDs")
 
-    _configure(r1, ["router bgp 65001", " no bmp targets t", "exit"])
+    station_group_remove(r1, "t")
 
 
 if __name__ == "__main__":

@@ -8,14 +8,14 @@
 # collector while a family waits for that later sync.
 #
 #   +------+         +------+
-#   | bmp1 | --s1--- |  R1  |  (-M bmp; default instance, views viewa, viewb)
+#   | bmp1 | --s1--- |  R1  |  (-M bmp; default instance, VRFs vrfa, vrfb)
 #   +------+         +------+
 #
 # One session to bmp1, Loc-RIB of IPv4 and IPv6 unicast. The target imports
-# viewa from the start: the first sync of each family walks the default
-# instance, then viewa. Then the import of viewb is added while bmp1 is held
+# vrfa from the start: the first sync of each family walks the default
+# instance, then vrfa. Then the import of vrfb is added while bmp1 is held
 # (a small receive buffer, its process stopped), so that the IPv4 sync stops
-# in viewb's table and IPv6 waits for its own sync of viewb. A route of the
+# in vrfb's table and IPv6 waits for its own sync of vrfb. A route of the
 # default instance withdrawn meanwhile reaches the collector: no walk of the
 # default instance is coming, and a walk would only send the routes left.
 
@@ -35,17 +35,27 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+from lib.mgmt_edit import config_loads_ok
+from .slowmodel import (
+    BGPD_MODEL,
+    change_networks,
+    connect,
+    monitor_instance,
+    networks,
+    station_group_merge,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 BMP_IP = "192.0.2.10"
 BMP_PORT = 1789
 RCVBUF = 4096
-NVIEWB = 4000
+NVRFB = 4000
 IANA_AFI_IPV6 = 2
 IANA_SAFI_UNICAST = 1
 
 
-def _viewb_prefix(i):
+def _vrfb_prefix(i):
     return "172.22.{}.{}/32".format(i // 256, i % 256)
 
 
@@ -62,11 +72,15 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
+    tgen.net["r1"].cmd("ip link add vrfa type vrf table 10 && ip link set vrfa up")
+    tgen.net["r1"].cmd("ip link add vrfb type vrf table 11 && ip link set vrfb up")
+
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "sync_request_ends/r1/frr.conf"),
-        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "-M bmp")],
+        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, BGPD_MODEL)],
     )
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1"])
 
     tgen.gears["bmp1"].start(log_file=_log_file(tgen), rcvbuf=RCVBUF)
 
@@ -118,15 +132,6 @@ def _ipv6_eors(tgen):
     )
 
 
-def _configure(router, lines):
-    out = router.vtysh_cmd("\n".join(["configure terminal"] + lines + ["end"]) + "\n")
-    assert "%" not in out, "r1 refused the configuration: %s" % out
-
-
-def _target(lines):
-    return ["router bgp 65001", " bmp targets t"] + ["  " + line for line in lines]
-
-
 def _session(router):
     """The `show bmp` line of the session to bmp1: {monsent, byteq,
     byteqkernel}, None while there is none."""
@@ -150,16 +155,7 @@ def _session(router):
 def _mark(tgen, router, prefix):
     """Adds an IPv4 route of the default instance and returns its seq at
     bmp1. What the session sent before the route was added has a lower seq."""
-    _configure(
-        router,
-        [
-            "router bgp 65001",
-            " address-family ipv4 unicast",
-            "  network " + prefix,
-            " exit-address-family",
-            "exit",
-        ],
-    )
+    networks(router, [prefix])
     found = []
 
     def logged():
@@ -188,17 +184,7 @@ def _ipv6_prefixes(router):
 def _change_ipv6(router, add, withdraw):
     """Adds the IPv6 network add and removes withdraw in the default instance,
     and waits until r1's table has made both changes."""
-    _configure(
-        router,
-        [
-            "router bgp 65001",
-            " address-family ipv6 unicast",
-            "  network " + add,
-            "  no network " + withdraw,
-            " exit-address-family",
-            "exit",
-        ],
-    )
+    change_networks(router, [add], [withdraw])
 
     def changed():
         prefixes = _ipv6_prefixes(router)
@@ -208,19 +194,19 @@ def _change_ipv6(router, add, withdraw):
     assert ok, "r1's IPv6 table is %s" % _ipv6_prefixes(router)
 
 
-def _expect_view_routes(router, view, count):
+def _expect_vrf_routes(router, vrf, count):
     def check():
-        out = router.vtysh_json("show bgp view {} ipv4 unicast json".format(view))
+        out = router.vtysh_json("show bgp vrf {} ipv4 unicast json".format(vrf))
         routes = out.get("routes") if out is not None else None
         return len(routes) if isinstance(routes, dict) else None
 
     _, got = topotest.run_and_expect(check, count, count=120, wait=1)
-    assert got == count, "%s has %s IPv4 routes, not %d" % (view, got, count)
+    assert got == count, "%s has %s IPv4 routes, not %d" % (vrf, got, count)
 
 
-def _hold_in_viewb(router, base):
+def _hold_in_vrfb(router, base):
     """Waits until the session stands still with data queued. It stands in
-    viewb's IPv4 table when at least two and fewer than viewb's routes went
+    vrfb's IPv4 table when at least two and fewer than vrfb's routes went
     out since base."""
     seen = []
 
@@ -236,43 +222,34 @@ def _hold_in_viewb(router, base):
     _, ok = topotest.run_and_expect(check, True, count=60, wait=1)
     assert ok, "the session to bmp1 does not stand still: %s" % _session(router)
     sent = seen[-1] - base
-    logger.info("held after %d messages of viewb's %d routes" % (sent, NVIEWB))
-    assert 2 <= sent < NVIEWB - 1, (
-        "the sync is not held in viewb's table: %d messages after the import" % sent
+    logger.info("held after %d messages of vrfb's %d routes" % (sent, NVRFB))
+    assert 2 <= sent < NVRFB - 1, (
+        "the sync is not held in vrfb's table: %d messages after the import" % sent
     )
 
 
 def test_session_up():
-    """The session's first sync walks the default instance and viewa in each
+    """The session's first sync walks the default instance and vrfa in each
     family, and ends: both IPv6 End-of-RIB markers reach bmp1."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
 
-    _configure(
-        r1,
-        [
-            "router bgp 65020 view viewb",
-            " address-family ipv4 unicast",
-        ]
-        + ["  network {}".format(_viewb_prefix(i)) for i in range(NVIEWB)]
-        + [" exit-address-family", "exit"],
-    )
-    _expect_view_routes(r1, "viewb", NVIEWB)
+    networks(r1, [_vrfb_prefix(i) for i in range(NVRFB)], l3vpn="vrfb")
+    _expect_vrf_routes(r1, "vrfb", NVRFB)
 
-    _configure(
+    station_group_merge(
         r1,
-        _target(
-            [
-                "bmp monitor ipv4 unicast loc-rib",
-                "bmp monitor ipv6 unicast loc-rib",
-                "bmp import-vrf-view viewa",
-                "bmp connect {} port {} min-retry 1000 max-retry 10000".format(
-                    BMP_IP, BMP_PORT
-                ),
-            ]
-        ),
+        "t",
+        {
+            "monitor": [
+                {"address-family": "ipv4-unicast", "loc-rib": True},
+                {"address-family": "ipv6-unicast", "loc-rib": True},
+            ],
+            "monitor-instance": ["vrfa"],
+            "connect": [connect(BMP_IP, BMP_PORT, 1000, 10000)],
+        },
     )
 
     want = {
@@ -295,7 +272,7 @@ def test_session_up():
 
 
 def test_withdrawal_while_family_waits_for_new_import():
-    """The import of viewb is added and the IPv4 sync stands in its table.
+    """The import of vrfb is added and the IPv4 sync stands in its table.
     While the collector is held, an IPv6 route of the default instance is
     withdrawn and one added: both reach the collector."""
     tgen = get_topogen()
@@ -310,8 +287,8 @@ def test_withdrawal_while_family_waits_for_new_import():
     base = session["monsent"]
     assert bmp1.hold(), "bmp1 could not be held"
     try:
-        _configure(r1, _target(["bmp import-vrf-view viewb"]))
-        _hold_in_viewb(r1, base)
+        monitor_instance(r1, "t", "vrfb", True)
+        _hold_in_vrfb(r1, base)
         _change_ipv6(r1, "2001:db8:41::/64", "2001:db8:30::/64")
     finally:
         bmp1.release()

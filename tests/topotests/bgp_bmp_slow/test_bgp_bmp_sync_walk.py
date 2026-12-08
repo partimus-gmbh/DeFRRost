@@ -7,7 +7,7 @@
 # changes under it.
 #
 #   +------+         +------+
-#   | bmp1 | --s1--- |  R1  |  (-M bmp; default instance, views viewa, viewb, viewc)
+#   | bmp1 | --s1--- |  R1  |  (-M bmp; default instance, VRFs vrfa, vrfb, vrfc)
 #   +------+         +------+
 #
 # One session to bmp1 for the whole module, Loc-RIB of IPv4 and IPv6 unicast
@@ -17,19 +17,19 @@
 #
 # - The default instance has a VPN default route of its own under two RDs.
 #   The sync sends both: the walk starts the second RD with no peer behind it.
-# - A view has no VRF that could be down. The import of viewc sends its Peer
+# - vrfc's VRF is up. The import of vrfc sends its Peer
 #   Up before its routes, and its Peer Down comes with the removal of the
 #   import and not before.
-# - The target imports viewa and viewb. While the sync stands in viewa, the
-#   import of viewa is removed. After viewa's Peer Down nothing of viewa
-#   follows, and viewb is synced. A withdrawal of viewa queued before is
-#   not sent: it is the default route, which the walk of viewb has passed
+# - The target imports vrfa and vrfb. While the sync stands in vrfa, the
+#   import of vrfa is removed. After vrfa's Peer Down nothing of vrfa
+#   follows, and vrfb is synced. A withdrawal of vrfa queued before is
+#   not sent: it is the default route, which the walk of vrfb has passed
 #   when the queue is written, so only the import's removal keeps it back.
-# - viewa is imported again and deleted while the sync stands in it. The
-#   families that waited for viewa go live: a new IPv6 route of the default
-#   instance reaches the collector. The deletion sends viewa's Peer Down once
-#   and nothing of viewa follows it.
-# - The import of the deleted viewa can be removed, and leaves the running
+# - vrfa is imported again and its BGP deleted while the sync stands in it. The
+#   families that waited for vrfa go live: a new IPv6 route of the default
+#   instance reaches the collector. The deletion sends vrfa's Peer Down once
+#   and nothing of vrfa follows it.
+# - The import of the deleted vrfa can be removed, and leaves the running
 #   configuration.
 
 import json
@@ -48,25 +48,35 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
+from .slowmodel import (
+    BGPD_MODEL,
+    bgp_xpath,
+    connect,
+    monitor_instance,
+    networks,
+    station_group_merge,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 BMP_IP = "192.0.2.10"
 BMP_PORT = 1789
 RCVBUF = 4096
-VIEWC_ID = "10.0.0.3"
-VIEWA_DEFAULT = "0.0.0.0/0"
-# the BGP IDs of the instances that stay: the default instance, viewb, viewc
-STAYING_IDS = ("192.0.2.1", "10.0.0.2", VIEWC_ID)
-VIEWC_PREFIX = "172.22.0.1/32"
-NVIEWA = 4000
-NVIEWB = 50
+VRFC_ID = "10.0.0.3"
+VRFA_DEFAULT = "0.0.0.0/0"
+# the BGP IDs of the instances that stay: the default instance, vrfb, vrfc
+STAYING_IDS = ("192.0.2.1", "10.0.0.2", VRFC_ID)
+VRFC_PREFIX = "172.22.0.1/32"
+NVRFA = 4000
+NVRFB = 50
 
 
-def _viewa_prefix(i):
+def _vrfa_prefix(i):
     return "172.20.{}.{}/32".format(i // 256, i % 256)
 
 
-def _viewb_prefix(i):
+def _vrfb_prefix(i):
     return "172.21.0.{}/32".format(i)
 
 
@@ -83,11 +93,16 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
+    tgen.net["r1"].cmd("ip link add vrfa type vrf table 10 && ip link set vrfa up")
+    tgen.net["r1"].cmd("ip link add vrfb type vrf table 11 && ip link set vrfb up")
+    tgen.net["r1"].cmd("ip link add vrfc type vrf table 12 && ip link set vrfc up")
+
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "sync_walk/r1/frr.conf"),
-        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "-M bmp")],
+        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, BGPD_MODEL)],
     )
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1"])
 
     tgen.gears["bmp1"].start(log_file=_log_file(tgen), rcvbuf=RCVBUF)
 
@@ -118,16 +133,7 @@ def _mark(tgen, router, prefix):
     """Adds a route of the default instance and returns its seq at bmp1.
     What the session sent before the route was added has a lower seq,
     whatever the tests before have left behind."""
-    _configure(
-        router,
-        [
-            "router bgp 65001",
-            " address-family ipv4 unicast",
-            "  network " + prefix,
-            " exit-address-family",
-            "exit",
-        ],
-    )
+    networks(router, [prefix])
     found = []
 
     def logged():
@@ -179,11 +185,30 @@ def _not_staying(tgen, after):
     ]
 
 
-def _running_config(router):
-    """bgpd's running configuration, None unless bgpd answered with one that
-    has the target: a failed or empty show proves nothing."""
-    out = router.vtysh_cmd("show running-config bgpd")
-    return out if "router bgp 65001" in out and " bmp targets t" in out else None
+def _services(router):
+    """The l3vpns of the running configuration by name, None unless it has
+    the station-group t: a failed or empty show proves nothing."""
+    tree = datastore(router, "running", "/frr-services:services")
+    l3vpns = {
+        l3vpn["name"]: l3vpn
+        for l3vpn in tree.get("frr-services:services", {}).get("l3vpn", [])
+    }
+    groups = (
+        l3vpns.get("default", {})
+        .get("frr-bgp:bgp", {})
+        .get("frr-bgp-bmp:bmp", {})
+        .get("station-group", [])
+    )
+    return l3vpns if any(g.get("name") == "t" for g in groups) else None
+
+
+def _monitored(router):
+    "monitor-instance of the station-group t, None as for _services()."
+    l3vpns = _services(router)
+    if l3vpns is None:
+        return None
+    groups = l3vpns["default"]["frr-bgp:bgp"]["frr-bgp-bmp:bmp"]["station-group"]
+    return [g for g in groups if g["name"] == "t"][0].get("monitor-instance", [])
 
 
 def _peer_down_after_routes(msgs):
@@ -227,38 +252,21 @@ def _session(router):
     return None
 
 
-def _configure(router, lines):
-    router.vtysh_cmd("\n".join(["configure terminal"] + lines + ["end"]) + "\n")
-
-
-def _target(lines):
-    return ["router bgp 65001", " bmp targets t"] + ["  " + line for line in lines]
-
-
-def _view_networks(asn, view, prefixes, remove=False):
-    no = "no " if remove else ""
-    return (
-        ["router bgp {} view {}".format(asn, view), " address-family ipv4 unicast"]
-        + ["  {}network {}".format(no, p) for p in prefixes]
-        + [" exit-address-family", "exit"]
-    )
-
-
-def _expect_view_routes(router, view, count):
+def _expect_vrf_routes(router, vrf, count):
     def check():
         routes = _vtysh_json(
-            router, "show bgp view {} ipv4 unicast json".format(view)
+            router, "show bgp vrf {} ipv4 unicast json".format(vrf)
         ).get("routes", {})
         return len(routes)
 
     _, got = topotest.run_and_expect(check, count, count=120, wait=1)
-    assert got == count, "{} has {} IPv4 routes, not {}".format(view, got, count)
+    assert got == count, "{} has {} IPv4 routes, not {}".format(vrf, got, count)
 
 
-def _hold_in_viewa(router, base):
+def _hold_in_vrfa(router, base):
     """Waits until the session stands still with data queued, and returns
-    the messages sent since base. It stands in viewa's IPv4 table when at
-    least two and fewer than viewa's routes went out."""
+    the messages sent since base. It stands in vrfa's IPv4 table when at
+    least two and fewer than vrfa's routes went out."""
     seen = []
 
     def check():
@@ -273,9 +281,9 @@ def _hold_in_viewa(router, base):
     _, ok = topotest.run_and_expect(check, True, count=60, wait=1)
     assert ok, "the session to bmp1 does not stand still: %s" % _session(router)
     sent = seen[-1] - base
-    logger.info("held after %d messages of viewa's %d routes" % (sent, NVIEWA))
-    assert 2 <= sent < NVIEWA - 1, (
-        "the sync is not held in viewa's table: %d messages after the import" % sent
+    logger.info("held after %d messages of vrfa's %d routes" % (sent, NVRFA))
+    assert 2 <= sent < NVRFA - 1, (
+        "the sync is not held in vrfa's table: %d messages after the import" % sent
     )
 
 
@@ -297,18 +305,16 @@ def test_session_up():
     _, got = topotest.run_and_expect(vpn_defaults, ["7:7", "7:8"], count=60, wait=1)
     assert got == ["7:7", "7:8"], "r1's VPN default routes are under %s" % got
 
-    _configure(
+    station_group_merge(
         r1,
-        _target(
-            [
-                "bmp monitor ipv4 unicast loc-rib",
-                "bmp monitor ipv6 unicast loc-rib",
-                "bmp monitor ipv4 vpn loc-rib",
-                "bmp connect {} port {} min-retry 1000 max-retry 10000".format(
-                    BMP_IP, BMP_PORT
-                ),
-            ]
-        ),
+        "t",
+        {
+            "monitor": [
+                {"address-family": family, "loc-rib": True}
+                for family in ("ipv4-unicast", "ipv6-unicast", "ipv4-vpn")
+            ],
+            "connect": [connect(BMP_IP, BMP_PORT, 1000, 10000)],
+        },
     )
 
     def up():
@@ -340,113 +346,106 @@ def test_vpn_default_route_under_each_rd():
     assert missing == [], "bmp1 did not get the Loc-RIB routes %s" % missing
 
 
-def test_view_import_sends_peer_up():
-    """A view has no VRF that could be down: its Loc-RIB is up while the view
-    exists. The import of viewc sends viewc's Peer Up before its routes, and
-    viewc's Peer Down comes with the removal of the import, not before."""
+def test_vrf_import_sends_peer_up():
+    """vrfc's VRF is up: its Loc-RIB is up while the instance exists. The
+    import of vrfc sends vrfc's Peer Up before its routes, and vrfc's Peer
+    Down comes with the removal of the import, not before."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
 
-    _expect_view_routes(r1, "viewc", 1)
-    _configure(r1, _target(["bmp import-vrf-view viewc"]))
+    _expect_vrf_routes(r1, "vrfc", 1)
+    monitor_instance(r1, "t", "vrfc", True)
 
     def route_missing():
-        return (None, VIEWC_PREFIX) not in _locrib_updates(_messages(tgen), -1)
+        return (None, VRFC_PREFIX) not in _locrib_updates(_messages(tgen), -1)
 
     _, missing = topotest.run_and_expect(route_missing, False, count=60, wait=1)
-    assert not missing, "the route of viewc did not reach bmp1"
+    assert not missing, "the route of vrfc did not reach bmp1"
 
-    kinds = [m.get("bmp_log_type") for m in _instance_messages(tgen, VIEWC_ID)]
-    assert kinds[0] == "peer up", "bmp1 got viewc's %s first, not its Peer Up: %s" % (
+    kinds = [m.get("bmp_log_type") for m in _instance_messages(tgen, VRFC_ID)]
+    assert kinds[0] == "peer up", "bmp1 got vrfc's %s first, not its Peer Up: %s" % (
         kinds[0],
         kinds,
     )
-    assert "peer down" not in kinds, "Peer Down of the imported viewc: %s" % kinds
+    assert "peer down" not in kinds, "Peer Down of the imported vrfc: %s" % kinds
 
-    _configure(r1, _target(["no bmp import-vrf-view viewc"]))
+    monitor_instance(r1, "t", "vrfc", False)
 
     def last_kind():
-        msgs = _instance_messages(tgen, VIEWC_ID)
+        msgs = _instance_messages(tgen, VRFC_ID)
         return msgs[-1].get("bmp_log_type") if msgs else None
 
     _, last = topotest.run_and_expect(last_kind, "peer down", count=30, wait=1)
-    assert last == "peer down", "bmp1 got no Peer Down of viewc after the removal"
-    kinds = [m.get("bmp_log_type") for m in _instance_messages(tgen, VIEWC_ID)]
-    assert kinds.count("peer down") == 1, "bmp1 got viewc's %s" % kinds
+    assert last == "peer down", "bmp1 got no Peer Down of vrfc after the removal"
+    kinds = [m.get("bmp_log_type") for m in _instance_messages(tgen, VRFC_ID)]
+    assert kinds.count("peer down") == 1, "bmp1 got vrfc's %s" % kinds
 
 
 def test_import_removed_while_walked():
-    """The import of viewa is removed while the sync stands in viewa's table.
-    After viewa's Peer Down nothing of viewa reaches the collector, neither
+    """The import of vrfa is removed while the sync stands in vrfa's table.
+    After vrfa's Peer Down nothing of vrfa reaches the collector, neither
     the rest of its table nor the withdrawal of its default route queued
-    before, and viewb, imported after it, is synced."""
+    before, and vrfb, imported after it, is synced."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     bmp1 = tgen.gears["bmp1"]
 
-    _configure(
-        r1,
-        _view_networks(
-            65010, "viewa", [VIEWA_DEFAULT] + [_viewa_prefix(i) for i in range(NVIEWA)]
-        )
-        + _view_networks(65020, "viewb", [_viewb_prefix(i) for i in range(NVIEWB)]),
-    )
-    _expect_view_routes(r1, "viewa", NVIEWA + 1)
-    _expect_view_routes(r1, "viewb", NVIEWB)
+    networks(r1, [VRFA_DEFAULT] + [_vrfa_prefix(i) for i in range(NVRFA)], l3vpn="vrfa")
+    networks(r1, [_vrfb_prefix(i) for i in range(NVRFB)], l3vpn="vrfb")
+    _expect_vrf_routes(r1, "vrfa", NVRFA + 1)
+    _expect_vrf_routes(r1, "vrfb", NVRFB)
 
     base_seq = _mark(tgen, r1, "172.31.0.1/32")
     base = _session(r1)["monsent"]
     assert bmp1.hold(), "bmp1 could not be held"
     try:
-        _configure(
-            r1, _target(["bmp import-vrf-view viewa", "bmp import-vrf-view viewb"])
-        )
-        _hold_in_viewa(r1, base)
+        station_group_merge(r1, "t", {"monitor-instance": ["vrfa", "vrfb"]})
+        _hold_in_vrfa(r1, base)
 
-        # viewa's default route went out first: its withdrawal is queued.
-        # When the queue is written, the walk stands at the top of viewb's
+        # vrfa's default route went out first: its withdrawal is queued.
+        # When the queue is written, the walk stands at the top of vrfb's
         # table and counts the default route as passed.
-        _configure(r1, _view_networks(65010, "viewa", [VIEWA_DEFAULT], True))
-        _expect_view_routes(r1, "viewa", NVIEWA)
-        _configure(r1, _target(["no bmp import-vrf-view viewa"]))
+        networks(r1, [VRFA_DEFAULT], present=False, l3vpn="vrfa")
+        _expect_vrf_routes(r1, "vrfa", NVRFA)
+        monitor_instance(r1, "t", "vrfa", False)
     finally:
         bmp1.release()
 
-    want = {(None, _viewb_prefix(i)) for i in range(NVIEWB)}
+    want = {(None, _vrfb_prefix(i)) for i in range(NVRFB)}
 
-    def viewb_missing():
+    def vrfb_missing():
         return len(want - _locrib_updates(_messages(tgen), base_seq))
 
-    _, missing = topotest.run_and_expect(viewb_missing, 0, count=120, wait=1)
-    assert missing == 0, "%d routes of viewb did not reach bmp1" % missing
+    _, missing = topotest.run_and_expect(vrfb_missing, 0, count=120, wait=1)
+    assert missing == 0, "%d routes of vrfb did not reach bmp1" % missing
 
-    # the sync was held after routes of viewa went out: the Peer Down of the
+    # the sync was held after routes of vrfa went out: the Peer Down of the
     # removal follows them
-    viewa = _not_staying(tgen, base_seq)
-    down = _peer_down_after_routes(viewa)
-    assert down is not None, "bmp1 got no Peer Down of viewa after its routes"
+    vrfa = _not_staying(tgen, base_seq)
+    down = _peer_down_after_routes(vrfa)
+    assert down is not None, "bmp1 got no Peer Down of vrfa after its routes"
     owed = [
         m
-        for m in viewa[:down]
-        if m.get("bmp_log_type") == "update" and m.get("ip_prefix") == VIEWA_DEFAULT
+        for m in vrfa[:down]
+        if m.get("bmp_log_type") == "update" and m.get("ip_prefix") == VRFA_DEFAULT
     ]
-    assert owed, "bmp1 did not get viewa's default route before its Peer Down"
-    after = viewa[down + 1 :]
-    assert after == [], "%d messages of viewa follow its Peer Down, first: %s" % (
+    assert owed, "bmp1 did not get vrfa's default route before its Peer Down"
+    after = vrfa[down + 1 :]
+    assert after == [], "%d messages of vrfa follow its Peer Down, first: %s" % (
         len(after),
         after[:1],
     )
 
 
 def test_imported_instance_deleted_while_walked():
-    """viewa is imported again and deleted while the sync stands in its IPv4
-    table. IPv4 VPN and IPv6 waited for viewa alone: they go live, and a new
+    """vrfa is imported again and deleted while the sync stands in its IPv4
+    table. IPv4 VPN and IPv6 waited for vrfa alone: they go live, and a new
     IPv6 route of the default instance reaches the collector. The deletion
-    sends viewa's Peer Down once, and nothing of viewa follows it."""
+    sends vrfa's Peer Down once, and nothing of vrfa follows it."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -457,31 +456,20 @@ def test_imported_instance_deleted_while_walked():
     base = _session(r1)["monsent"]
     assert bmp1.hold(), "bmp1 could not be held"
     try:
-        _configure(r1, _target(["bmp import-vrf-view viewa"]))
-        _hold_in_viewa(r1, base)
-        _configure(r1, ["no router bgp 65010 view viewa"])
+        monitor_instance(r1, "t", "vrfa", True)
+        _hold_in_vrfa(r1, base)
+        edit_ok(r1, "remove", bgp_xpath("vrfa"))
 
-        def viewa_configured():
-            config = _running_config(r1)
-            return None if config is None else "router bgp 65010 view viewa" in config
+        def vrfa_configured():
+            l3vpns = _services(r1)
+            return None if l3vpns is None else "frr-bgp:bgp" in l3vpns.get("vrfa", {})
 
-        _, still = topotest.run_and_expect(viewa_configured, False, count=30, wait=1)
-        assert still is False, (
-            "viewa is not deleted (running configuration: %s)" % still
-        )
+        _, still = topotest.run_and_expect(vrfa_configured, False, count=30, wait=1)
+        assert still is False, "vrfa is not deleted (running configuration: %s)" % still
     finally:
         bmp1.release()
 
-    _configure(
-        r1,
-        [
-            "router bgp 65001",
-            " address-family ipv6 unicast",
-            "  network 2001:db8:31::/64",
-            " exit-address-family",
-            "exit",
-        ],
-    )
+    networks(r1, ["2001:db8:31::/64"])
 
     def new_route_missing():
         return (None, "2001:db8:31::/64") not in _locrib_updates(
@@ -491,40 +479,39 @@ def test_imported_instance_deleted_while_walked():
     _, missing = topotest.run_and_expect(new_route_missing, False, count=60, wait=1)
     assert not missing, "the new IPv6 route of the default instance is not sent"
 
-    # the sync was held after routes of viewa went out: the Peer Down of the
+    # the sync was held after routes of vrfa went out: the Peer Down of the
     # deletion follows them
     def deletion_down():
         return _peer_down_after_routes(_not_staying(tgen, base_seq))
 
     _, down = topotest.run_and_expect_type(deletion_down, int, count=30, wait=1)
-    assert down is not None, "bmp1 got no Peer Down of the deleted viewa"
-    viewa = _not_staying(tgen, base_seq)
-    after = viewa[down + 1 :]
-    assert after == [], "%d messages of viewa follow its Peer Down, first: %s" % (
+    assert down is not None, "bmp1 got no Peer Down of the deleted vrfa"
+    vrfa = _not_staying(tgen, base_seq)
+    after = vrfa[down + 1 :]
+    assert after == [], "%d messages of vrfa follow its Peer Down, first: %s" % (
         len(after),
         after[:1],
     )
-    downs = [m for m in viewa if m.get("bmp_log_type") == "peer down"]
-    assert len(downs) == 1, "bmp1 got %d Peer Downs of viewa" % len(downs)
+    downs = [m for m in vrfa if m.get("bmp_log_type") == "peer down"]
+    assert len(downs) == 1, "bmp1 got %d Peer Downs of vrfa" % len(downs)
 
 
 def test_import_of_deleted_instance_removed():
-    "The import of viewa, deleted before, is removed and leaves the configuration."
+    "The import of vrfa, deleted before, is removed and leaves the configuration."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
 
-    line = "bmp import-vrf-view viewa"
-    config = _running_config(r1)
-    assert config is not None, "bgpd shows no running configuration with the target"
-    assert line in config, "the import of viewa is not configured"
-    _configure(r1, _target(["no " + line]))
-    config = _running_config(r1)
-    assert config is not None, "bgpd shows no running configuration with the target"
+    monitored = _monitored(r1)
+    assert monitored is not None, "the running configuration has no station-group t"
+    assert "vrfa" in monitored, "the import of vrfa is not configured"
+    monitor_instance(r1, "t", "vrfa", False)
+    monitored = _monitored(r1)
+    assert monitored is not None, "the running configuration has no station-group t"
     assert (
-        line not in config
-    ), "the import of the deleted viewa stays in the running configuration"
+        "vrfa" not in monitored
+    ), "the import of the deleted vrfa stays in the running configuration"
 
 
 if __name__ == "__main__":

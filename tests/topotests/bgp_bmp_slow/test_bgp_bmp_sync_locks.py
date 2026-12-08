@@ -61,7 +61,19 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+from lib.mgmt_edit import config_loads_ok
+from lib.mgmt_edit import edit_ok
+from .slowmodel import (
+    BGPD_MODEL,
+    connect,
+    networks,
+    station_group_merge,
+    station_group_remove,
+    station_group_xpath,
+    vpn_networks,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 FAST_IP = "192.0.2.10"
 SLOW_IP = "192.0.2.11"
@@ -128,9 +140,10 @@ def setup_module(mod):
 
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "sync_locks/r1/frr.conf"),
-        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "-M bmp")],
+        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, BGPD_MODEL)],
     )
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1"])
 
     tgen.gears["bmp_fast"].start(log_file=_fast_log(tgen))
     tgen.gears["bmp_held"].start(log_file=_held_log(tgen), rcvbuf=RCVBUF)
@@ -236,14 +249,7 @@ def _vpn_prefix(rd, i):
 
 def _set_vpn_routes(router, rd, count, present):
     """Adds or removes the count VPN networks under rd, and nothing else."""
-    no = "" if present else "no "
-    lines = ["configure terminal", "router bgp 65001", " address-family ipv4 vpn"]
-    for i in range(count):
-        lines.append(
-            "  {}network {} rd {} label 100".format(no, _vpn_prefix(rd, i), rd)
-        )
-    lines += [" exit-address-family", "exit", "end"]
-    router.vtysh_cmd("\n".join(lines) + "\n")
+    vpn_networks(router, [(rd, _vpn_prefix(rd, i)) for i in range(count)], present)
 
 
 def _vpn_rd_counts(router):
@@ -308,24 +314,13 @@ def _route_counts(router):
     return {"unicast": len(routes), "vpn": len(prefixes)}
 
 
-def _networks(remove):
-    no = "no " if remove else ""
-    lines = ["configure terminal", "router bgp 65001", " address-family ipv4 unicast"]
-    for i in range(NUNI):
-        lines.append("  {}network {}".format(no, _uni_prefix(i)))
-    lines += [" exit-address-family", " address-family ipv4 vpn"]
-    for i in range(NVPN):
-        lines.append(
-            "  {}network 10.{}.{}.0/24 rd {} label 100".format(
-                no, i // 256, i % 256, RD
-            )
-        )
-    lines += [" exit-address-family", "exit", "end"]
-    return "\n".join(lines) + "\n"
-
-
 def _set_routes(router, present):
-    router.vtysh_cmd(_networks(not present))
+    networks(router, [_uni_prefix(i) for i in range(NUNI)], present)
+    vpn_networks(
+        router,
+        [(RD, "10.{}.{}.0/24".format(i // 256, i % 256)) for i in range(NVPN)],
+        present,
+    )
     want = {"unicast": NUNI, "vpn": NVPN} if present else {"unicast": 0, "vpn": 0}
 
     def check():
@@ -407,11 +402,11 @@ def _sync_starts(router, ip):
     return sum(1 for line in text.splitlines() if pattern.search(line))
 
 
-def _configure(router, text):
-    "Configures text at router; fails where vtysh refuses a line of it."
-    out = router.vtysh_cmd("configure terminal\n" + text + "end\n")
-    refused = [line for line in out.splitlines() if "%" in line]
-    assert not refused, "r1 refused {!r}: {}".format(text, refused)
+def _monitor(router, group, family, policy):
+    "Monitors policy (loc-rib, ...) of family in the station-group group too."
+    station_group_merge(
+        router, group, {"monitor": [{"address-family": family, policy: True}]}
+    )
 
 
 def _monsent(router, ip):
@@ -482,20 +477,16 @@ def test_full_sync_keeps_nothing():
     r1 = tgen.gears["r1"]
 
     _set_routes(r1, True)
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
- bmp targets fast
-  bmp monitor ipv4 unicast loc-rib
-  bmp monitor ipv4 vpn loc-rib
-  bmp connect {} port {} min-retry 1000 max-retry 10000
- exit
-exit
-end
-""".format(
-            FAST_IP, BMP_PORT
-        )
+    station_group_merge(
+        r1,
+        "fast",
+        {
+            "monitor": [
+                {"address-family": "ipv4-unicast", "loc-rib": True},
+                {"address-family": "ipv4-vpn", "loc-rib": True},
+            ],
+            "connect": [connect(FAST_IP, BMP_PORT, 1000, 10000)],
+        },
     )
     want = {(None, _uni_prefix(i)) for i in range(NUNI)} | {
         (RD, _vpn_prefix(RD, i)) for i in range(NVPN)
@@ -532,9 +523,7 @@ end
     _set_routes(r1, False)
     _expect_counts(r1, REFERENCE, "after a full sync")
 
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\nno bmp targets fast\nexit\nend\n"
-    )
+    station_group_remove(r1, "fast")
 
 
 def test_cut_sync_keeps_nothing():
@@ -550,19 +539,13 @@ def test_cut_sync_keeps_nothing():
     r1 = tgen.gears["r1"]
 
     _set_routes(r1, True)
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
- bmp targets slow
-  bmp monitor ipv4 vpn loc-rib
-  bmp connect {} port {} min-retry 1000 max-retry 10000
- exit
-exit
-end
-""".format(
-            SLOW_IP, BMP_PORT
-        )
+    station_group_merge(
+        r1,
+        "slow",
+        {
+            "monitor": [{"address-family": "ipv4-vpn", "loc-rib": True}],
+            "connect": [connect(SLOW_IP, BMP_PORT, 1000, 10000)],
+        },
     )
     # only IPv4 VPN is monitored: past its first message and short of its
     # NVPN routes and End-of-RIB, the walk stands in the RD's table
@@ -580,11 +563,7 @@ end
         # restart the sync of IPv4 VPN while it stands in the RD's table
         starts = _sync_starts(r1, SLOW_IP)
         assert starts >= 1, "bgpd logged no start of the sync to %s" % SLOW_IP
-        _configure(
-            r1,
-            "router bgp 65001\nbmp targets slow\n"
-            "bmp monitor ipv4 vpn post-policy\nexit\nexit\n",
-        )
+        _monitor(r1, "slow", "ipv4-vpn", "adj-rib-in-post-policy")
     finally:
         _signal_collector(tgen, "bmp_slow", signal.SIGCONT)
 
@@ -614,11 +593,11 @@ end
         ), "the restarted walk does not stand in the RD's table: %d messages" % (
             cut - restart
         )
-        _configure(
+        edit_ok(
             r1,
-            "router bgp 65001\nbmp targets slow\n"
-            "no bmp connect {} port {} min-retry 1000 max-retry 10000\n"
-            "exit\nexit\n".format(SLOW_IP, BMP_PORT),
+            "remove",
+            station_group_xpath("slow")
+            + "/connect[host='{}'][port='{}']".format(SLOW_IP, BMP_PORT),
         )
 
         _, still_open = topotest.run_and_expect(
@@ -634,9 +613,7 @@ end
     _set_routes(r1, False)
     _expect_counts(r1, REFERENCE, "after a sync cut in the VPN table")
 
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\nno bmp targets slow\nexit\nend\n"
-    )
+    station_group_remove(r1, "slow")
 
 
 def test_walk_leaves_emptied_rd():
@@ -657,19 +634,13 @@ def test_walk_leaves_emptied_rd():
     _set_vpn_routes(r1, RD_NEXT, NNEXT, True)
     _expect_vpn_rd_counts(r1, {RD: NVPN, RD_NEXT: NNEXT}, "routes added")
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
- bmp targets held
-  bmp monitor ipv4 vpn loc-rib
-  bmp connect {} port {} min-retry 1000 max-retry 10000
- exit
-exit
-end
-""".format(
-            HELD_IP, BMP_PORT
-        )
+    station_group_merge(
+        r1,
+        "held",
+        {
+            "monitor": [{"address-family": "ipv4-vpn", "loc-rib": True}],
+            "connect": [connect(HELD_IP, BMP_PORT, 1000, 10000)],
+        },
     )
     every = {(RD, _vpn_prefix(RD, i)) for i in range(NVPN)} | {
         (RD_NEXT, _vpn_prefix(RD_NEXT, i)) for i in range(NNEXT)
@@ -690,10 +661,7 @@ end
     try:
         # restart the sync of IPv4 VPN: the walk starts in RD 7:7, the first
         # RD, and stops there when the socket buffers are full
-        r1.vtysh_cmd(
-            "configure terminal\nrouter bgp 65001\nbmp targets held\n"
-            "bmp monitor ipv4 vpn post-policy\nexit\nexit\nend\n"
-        )
+        _monitor(r1, "held", "ipv4-vpn", "adj-rib-in-post-policy")
         seen = []
 
         def standing():
@@ -750,9 +718,7 @@ end
     _expect_counts(r1, REFERENCE, "after a walk left an emptied RD")
     _expect_vpn_rd_counts(r1, {}, "all routes removed")
 
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\nno bmp targets held\nexit\nend\n"
-    )
+    station_group_remove(r1, "held")
 
 
 if __name__ == "__main__":
