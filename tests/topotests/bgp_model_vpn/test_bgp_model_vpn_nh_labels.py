@@ -55,6 +55,7 @@ from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
     SERVICES,
+    TOP,
     backend,
     established,
     keeping_default,
@@ -673,7 +674,7 @@ def test_zebra_away_long(tgen):
 
 # NETR's next hop without its /32
 NETR_NH_ADDR = "192.0.2.50"
-ETH1_FLAGS = "%s/all-instances/interface[name='r1-eth1']" % BGP
+ETH1_FLAGS = "%s/all-instances/interface[name='r1-eth1']" % TOP
 
 
 def kernel_has_mpls(router):
@@ -815,7 +816,7 @@ def mpls_forwarding_on_eth1(r1, value):
     edit_ok(
         r1,
         "merge",
-        BGP,
+        TOP,
         {
             MODULE: {
                 "all-instances": {
