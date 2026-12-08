@@ -34,10 +34,12 @@ sys.path.append(os.path.join(CWD, "../lib/"))
 from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from .bgpbmp import BGPD_MODEL, bgp_xpath, station_group_merge, station_group_xpath
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 BMPM1_IP = "192.0.2.10"
 BMPM1_PORT = 1789
@@ -88,9 +90,10 @@ def setup_module(mod):
     shutdown_bringup_interface_in_kernel(tgen, "r1mimp", "vrf1", True)
     tgen.net["r1mimp"].cmd("ip link set r1mimp-eth1 master vrf1")
 
-    for router in tgen.routers().values():
-        router.load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
+    tgen.gears["r1mimp"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2mimp"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1mimp"])
 
     # bmpm1 has a small receive buffer: hold() stops r1mimp's session to it
     # after a few KB
@@ -108,50 +111,42 @@ def teardown_module(_mod):
 # The BMP configuration of the test, the only place that knows its syntax.
 
 
-def _bmp_configure(router, target, lines):
-    "Applies lines to the BMP target of r1mimp's default instance."
-    cmds = ["configure terminal", "router bgp 65501", " bmp targets " + target]
-    cmds += ["  " + line for line in lines]
-    cmds += ["end"]
-    router.vtysh_cmd("\n".join(cmds) + "\n")
+def _connect(ip, port):
+    return [{"host": ip, "port": port, "min-retry": 100, "max-retry": 10000}]
 
 
 def _bmp_setup(router):
-    _bmp_configure(
+    station_group_merge(
         router,
         "t1",
-        [
-            "bmp mirror",
-            "bmp monitor ipv4 unicast loc-rib",
-            "bmp import-vrf-view vrf1",
-            "bmp connect {} port {} min-retry 100 max-retry 10000".format(
-                BMPM1_IP, BMPM1_PORT
-            ),
-        ],
+        {
+            "route-mirroring": True,
+            "monitor": [{"address-family": "ipv4-unicast", "loc-rib": True}],
+            "monitor-instance": ["vrf1"],
+            "connect": _connect(BMPM1_IP, BMPM1_PORT),
+        },
     )
-    _bmp_configure(
+    station_group_merge(
         router,
         "t2",
-        [
-            "bmp mirror",
-            "bmp connect {} port {} min-retry 100 max-retry 10000".format(
-                BMPM2_IP, BMPM2_PORT
-            ),
-        ],
+        {"route-mirroring": True, "connect": _connect(BMPM2_IP, BMPM2_PORT)},
     )
 
 
 def _bmp_unimport(router):
-    _bmp_configure(router, "t1", ["no bmp import-vrf-view vrf1"])
+    edit_ok(router, "remove", station_group_xpath("t1") + "/monitor-instance[.='vrf1']")
 
 
 def _network_burst(router):
-    lines = ["configure terminal", "router bgp 65501", " address-family ipv4 unicast"]
-    lines += [
-        "  network 172.20.{}.{}/32".format(i // 256, i % 256) for i in range(NBURST)
-    ]
-    lines += ["end"]
-    router.vtysh_cmd("\n".join(lines) + "\n")
+    """NBURST networks in one commit, in edits of 100 networks each: an edit
+    is one line of at most 8 KB to mgmtd."""
+    prefixes = ["172.20.{}.{}/32".format(i // 256, i % 256) for i in range(NBURST)]
+    edits = []
+    for start in range(0, NBURST, 100):
+        networks = [{"prefix": p} for p in prefixes[start : start + 100]]
+        tree = {"address-family": {"ipv4-unicast": {"network": networks}}}
+        edits.append(("merge", bgp_xpath(), {"frr-bgp:bgp": tree}))
+    edits_ok(router, edits)
 
 
 # What the collectors and r1mimp show.
