@@ -26,6 +26,7 @@ import os
 import pytest
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -202,7 +203,18 @@ def test_route_map_missing_then_defined():
         functools.partial(vpn_lacks, r2, RD, RED_NET),
         "RED's route withdrawn while G1LATE is missing",
     )
-    r1.vtysh_cmd("configure terminal\nroute-map G1LATE permit 10")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {"name": "G1LATE", "entry": [{"sequence": 10, "action": "permit"}]}
+                ]
+            }
+        },
+    )
     expect(
         functools.partial(vpn_has, r2, RD, RED_NET),
         "RED's route back once G1LATE exists",
