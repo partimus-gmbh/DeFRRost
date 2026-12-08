@@ -18,6 +18,7 @@ import re
 
 import conffile
 import runtime
+import sites
 
 START_REASON = "the start of bgpd in the test program is not recognized"
 
@@ -129,6 +130,7 @@ def convert_suite(suite_dir):
         for lineno, reason in problems:
             sres.refuse(rel, lineno, "", reason)
         new = _runtime(sres, rel, new, starts, start_problems)
+        _config_loads(sres, suite_dir, rel, src)
         if new != src:
             sres.outputs[rel] = new
     if not any(p.endswith(".py") for p in sres.outputs) and not any(
@@ -159,6 +161,41 @@ def _runtime(sres, rel, src, starts, start_problems):
     for lineno, text, reason in pres.refusals:
         sres.refuse(rel, lineno, text, reason)
     return pres.src
+
+
+LOAD_UNKNOWN = (
+    "a config file loaded by vtysh at run time, the file not known from the source"
+)
+LOAD_BGP = "a config file with BGP loaded by vtysh at run time"
+
+
+def _config_loads(sres, suite_dir, rel, src):
+    """Refuse a program whose vtysh reads a file with BGP at run time: the
+    file the tool rewrote holds no BGP lines any more (its section is for
+    mgmtd at the start), one it did not rewrite sends classic BGP to a model
+    bgpd. A file the source does not name could be either."""
+    try:
+        loads = sites.config_loads(src)
+    except SyntaxError:
+        return
+    found = {}
+    for root, dirs, files in os.walk(suite_dir):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for name in files:
+            found.setdefault(name, []).append(
+                os.path.relpath(os.path.join(root, name), suite_dir)
+            )
+    for lineno, names in loads:
+        files = [f for name in names for f in found.get(name, [])]
+        if not files:
+            sres.refuse(rel, lineno, "", LOAD_UNKNOWN)
+            continue
+        for frel in files:
+            with open(os.path.join(suite_dir, frel), errors="replace") as f:
+                text = f.read()
+            if frel in sres.outputs or re.search(r"^\s*router bgp\b", text, re.M):
+                sres.refuse(rel, lineno, frel, LOAD_BGP)
+                break
 
 
 def _call_end(src, start):
