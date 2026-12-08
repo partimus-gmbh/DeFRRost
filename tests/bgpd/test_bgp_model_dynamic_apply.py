@@ -25,6 +25,23 @@ CASES = [
     "cold start: the instance ends with the tree",
     "cold start: the table equals the live change's",
     "cold start: the limit equals the live change's",
+    "make: a tree with a range is taken",
+    "make: a connection from the range makes a peer",
+    "make: the peer is a dynamic neighbor",
+    "make: the peer is a member of the range's group",
+    "make: the peer has the group's remote-as",
+    "make: the peer has the group's description",
+    "make: the peer has the timers of neighbor-defaults",
+    "make: the peer has the family the group resolves",
+    "make: the peer has no session action pending",
+    "make: the peer is counted",
+    "make: an IPv6 connection from the range makes a peer",
+    "make: no peer from outside the ranges",
+    "make: the deleted peers give their places back",
+    "make: at the limit no peer is made",
+    "make: a disabled group makes no peer",
+    "make: a view with a range is taken",
+    "make: the view makes the peer of its range",
 ]
 
 for case in CASES:
