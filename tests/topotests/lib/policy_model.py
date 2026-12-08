@@ -70,10 +70,12 @@ def _unbuilt(what):
 
 
 def _uint(value, what):
-    "value as an unsigned number: an int or its digits."
-    if isinstance(value, bool) or not str(value).isdigit():
+    """value as an unsigned number: an int or its digits. Blanks around the
+    digits are dropped, as the command line dropped them."""
+    digits = str(value).strip()
+    if isinstance(value, bool) or not digits.isdigit():
         raise Refused("%s: %r is not a number" % (what, value))
-    return int(value)
+    return int(digits)
 
 
 # ------------------------------------------------------------------ input
