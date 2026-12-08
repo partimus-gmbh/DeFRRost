@@ -434,7 +434,7 @@ def test_every_refused_line_is_reported():
         " bgp listen range 10.0.0.0/8 peer-group X\n"
         "dump bgp all /tmp/x\n"
     )
-    assert [n for n, _, _ in lines] == [2, 3, 5, 6]
+    assert [n for n, _, _ in lines] == [2, 5, 6]
 
 
 def test_not_built_settings_are_refused():
@@ -467,3 +467,32 @@ def test_one_neighbor_however_its_address_is_spelled():
             "address-family": {"ipv6-unicast": {"admin-state": "enable"}},
         }
     ]
+
+
+def test_the_lines_of_a_refused_block_follow_its_refusal():
+    new, fres = conffile.convert_text(
+        "router bgp 1\n"
+        " address-family l2vpn evpn\n"
+        "  advertise-all-vni\n"
+        "  vni 10\n"
+        "   rd 1:1\n"
+        "  exit-vni\n"
+        " exit-address-family\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+    )
+    assert new is None
+    assert [(n, f) for n, _, _, f in fres.refusals] == [
+        (2, False),
+        (3, True),
+        (4, True),
+        (5, True),
+        (6, True),
+    ]
+    assert fres.result.instances[("base", None)].peers
+
+
+def test_import_of_a_vrf_without_an_instance_is_refused():
+    lines = refusals(
+        "router bgp 1 vrf a\n address-family ipv4 unicast\n  import vrf b\n"
+    )
+    assert lines[0][0] == 3 and "without a BGP instance" in lines[0][2]

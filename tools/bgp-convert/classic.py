@@ -898,14 +898,15 @@ INSTANCE = [
 ]
 
 # Instance lines refused with a known reason.
+# Instance lines refused with a known reason, and whether the line opens a
+# block of its own (whose lines follow the refusal).
 INSTANCE_REFUSED = [
-    (r"bgp listen .*", "dynamic neighbors: not built in the model yet"),
-    (
-        r"(segment-routing|sid) .*|segment-routing srv6",
-        "SRv6: not built in the model yet",
-    ),
-    (r"bmp .*", "BMP: not in the model yet"),
-    (r"(vnc|vrf-policy) .*", "VNC: no model"),
+    (r"bgp listen .*", "dynamic neighbors: not built in the model yet", False),
+    (r"segment-routing srv6", "SRv6: not built in the model yet", True),
+    (r"(segment-routing|sid) .*", "SRv6: not built in the model yet", False),
+    (r"bmp targets .*", "BMP: not in the model yet", True),
+    (r"bmp .*", "BMP: not in the model yet", False),
+    (r"(vnc|vrf-policy) .*", "VNC: no model", True),
 ]
 
 # Top-level lines of bgpd: settings for all instances.
@@ -990,17 +991,28 @@ class Reader:
         self.inst = None
         self.family = None
         self.broken = False
+        self.sink = False
         self.interface = None
+        self.imports = []
 
     # ------------------------------------------------------------- driving
 
     def read(self, text):
         for lineno, raw in enumerate(text.splitlines(), 1):
             self.feed(lineno, raw)
+        for lineno, text, name in self.imports:
+            if ("vrf", name) not in self.res.instances:
+                self.res.refuse(
+                    lineno,
+                    text,
+                    "import vrf of a VRF without a BGP instance in the file "
+                    "(classic makes one, the model needs it written)",
+                )
         return self.res
 
     def feed(self, lineno, raw):
         text = raw.strip()
+        self.line = (lineno, text)
         if self.inst is None and not self.broken:
             self._top(lineno, raw, text)
             return
@@ -1010,6 +1022,20 @@ class Reader:
             return
         words = text.split()
         first = words[1] if words[0] == "no" and len(words) > 1 else words[0]
+        if self.sink:
+            # the lines of a block whose opening line was refused
+            if first == "exit":
+                self.res.bgp_lines += 1
+                self.sink = False
+                return
+            if first in ("exit-address-family", "address-family") or (
+                first in TOP_WORDS and first not in BGP_WORDS
+            ):
+                self.sink = False
+            else:
+                self.res.bgp_lines += 1
+                self.res.refuse(lineno, text, "inside a refused block", True)
+                return
         if first in ("exit", "quit"):
             self.res.bgp_lines += 1
             if self.family:
@@ -1046,6 +1072,7 @@ class Reader:
         self.inst = None
         self.family = None
         self.broken = False
+        self.sink = False
 
     # ----------------------------------------------------------- top level
 
@@ -1171,7 +1198,10 @@ class Reader:
         if first == "address-family":
             if neg:
                 raise Refused("a family removed in a start configuration")
+            self.family = None
+            self.sink = True
             self.family = self._family(words[1:])
+            self.sink = False
             return
         if first == "exit-address-family":
             self.family = None
@@ -1179,8 +1209,9 @@ class Reader:
         if first == "neighbor":
             self._neighbor(words[1:], neg, lineno, text)
             return
-        for pattern, reason in INSTANCE_REFUSED:
+        for pattern, reason, block in INSTANCE_REFUSED:
             if re.fullmatch(pattern, text):
+                self.sink = block
                 raise Refused(reason)
         if text in INSTANCE_BOOL:
             leaf, yes, no = INSTANCE_BOOL[text]
@@ -1398,6 +1429,8 @@ class Reader:
         m = re.fullmatch(r"import vrf (\S+)", text)
         if m:
             name = "base" if m.group(1) == "default" else m.group(1)
+            if name != "base":
+                self.imports.append(self.line + (name,))
             lst = tree.setdefault("import-from-instance", [])
             if {"instance": name} not in lst:
                 lst.append({"instance": name})
