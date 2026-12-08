@@ -11,15 +11,17 @@ With a model bgpd (r1, bgpd --model):
   (back to withdraw-single-nlri), as bgpd holds it (show bgp router json,
   show bgp state-text) and as it acts on the next round of a peer
   (lib/bgp_evpn_inject.py, run on the host inj as r1's iBGP neighbor
-  10.0.0.2, which r1 waits for): the route PRIOR accepted, then PRIOR, NEW
-  and a malformed RT-2 in one UPDATE, then SENTINEL. Each value is written
-  while the session is established and acts on that session: PRIOR, NEW
-  and SENTINEL held (withdraw-single-nlri), SENTINEL alone (withdraw-update,
-  PRIOR withdrawn: not ignored), no EVPN route of the peer and its family
-  disabled (disable-safi), the session reset with a NOTIFICATION UPDATE
-  Message Error, Optional Attribute Error (reset-session: r1's last code
-  and subcode, and the injector received it). A session the family was
-  disabled in, or that was reset, is replaced before the next value.
+  10.0.0.2, which r1 waits for): the RT-3 PRIOR and the RT-2 MATCH held
+  at r1, then PRIOR, NEW, MATCH's key in a malformed RT-2 and an RT-2
+  malformed before its key ends in one UPDATE, then SENTINEL. Each value
+  is written while the session is established and acts on that session:
+  PRIOR, NEW and SENTINEL held and MATCH withdrawn (withdraw-single-nlri),
+  SENTINEL alone (withdraw-update, PRIOR withdrawn: not ignored), no EVPN
+  route of the peer and its family disabled (disable-safi), the session
+  reset with a NOTIFICATION UPDATE Message Error, Optional Attribute Error
+  (reset-session: r1's last code and subcode, and the injector received
+  it). A session the family was disabled in, or that was reset, is
+  replaced before the next value.
 - `bgp local-mac`: the hidden action exists in the enable node of a
   model bgpd and refuses as the classic command does: without the base
   instance, and for a VNI that is not live. Its positive case at a peer
@@ -43,6 +45,8 @@ sys.path.append(os.path.join(CWD, "../"))
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 INJECTOR = os.path.join(CWD, "../lib/bgp_evpn_inject.py")
+# MATCH's MAC, as lib/bgp_evpn_inject.py has it
+MATCH_MAC = "00:00:5e:00:53:98"
 INJ_IP = "10.0.0.2"
 AS = 65000
 BGP = "/frr-bgp:bgp"
@@ -184,13 +188,11 @@ def injector_runs():
     return process is not None and process.poll() is None
 
 
-def send_round():
-    "The next round of the injector: its number."
-    INJECTED["round"] += 1
+def send_step(step, number):
+    "The step (install, round) of the injector's round number."
     process = INJECTED["process"]
-    process.stdin.write("%d\n" % INJECTED["round"])
+    process.stdin.write("%s %d\n" % (step, number))
     process.stdin.flush()
-    return INJECTED["round"]
 
 
 def session_down(r1):
@@ -213,18 +215,39 @@ def session_up(r1):
     return check
 
 
-def round_rds(r1, number):
+def round_rds(r1, number, kind="multicast"):
     """The RD numbers of the round number (10 * number to 10 * number + 9)
-    of r1's RT-3 routes of the injector, sorted."""
-    out = r1.vtysh_cmd("show bgp l2vpn evpn route type multicast json", isjson=True)
+    of r1's routes of type kind of the injector, sorted. macip: the routes
+    of MATCH_MAC only. None where the show gave no table. The show lists
+    every RD of the table, also one without a route of type kind."""
+    out = r1.vtysh_cmd("show bgp l2vpn evpn route type %s json" % kind, isjson=True)
+    if not isinstance(out, dict) or "numPrefix" not in out:
+        return None
     found = []
     for rd, entry in out.items():
         if not isinstance(entry, dict) or not rd.startswith(INJ_IP + ":"):
+            continue
+        prefixes = [p for p in entry if p.startswith("[")]
+        if kind == "macip":
+            prefixes = [p for p in prefixes if MATCH_MAC in p]
+        if not prefixes:
             continue
         value = int(rd.split(":")[1])
         if 10 * number <= value <= 10 * number + 9:
             found.append(value)
     return sorted(found)
+
+
+def installed(r1, number):
+    "A check: r1 holds PRIOR and MATCH of the round number."
+
+    def check():
+        base = 10 * number
+        got = (round_rds(r1, number), round_rds(r1, number, "macip"))
+        want = ([base + 1], [base + 2])
+        return None if got == want else "round %d: RDs %s, due %s" % (number, got, want)
+
+    return check
 
 
 def handled(r1, value, number, before):
@@ -249,16 +272,23 @@ def handled(r1, value, number, before):
         if af.get("malformedRoutesReceived", 0) <= before["malformed"]:
             return "no malformed route counted: %s" % af
         rds = round_rds(r1, number)
+        macs = round_rds(r1, number, "macip")
+        if rds is None or macs is None:
+            return "round %d: no EVPN table at r1" % number
         if value == "disable-safi":
             if "receiveDisabled" not in af:
                 return "the family is not disabled: %s" % af
             held = af.get("acceptedPrefixCounter")
-            return None if held == 0 and not rds else "%s routes held" % held
+            gone = held == 0 and not rds and not macs
+            return None if gone else "%s routes held" % held
         want = {
             "withdraw-single-nlri": [base + 1, base + 3, base + 9],
             "withdraw-update": [base + 9],
         }[value]
-        return None if rds == want else "round %d: RDs %s, due %s" % (number, rds, want)
+        if rds != want:
+            return "round %d: RDs %s, due %s" % (number, rds, want)
+        # MATCH's key came malformed: withdrawn in both handlings
+        return None if not macs else "round %d: MATCH held under %s" % (number, macs)
 
     return check
 
@@ -358,7 +388,11 @@ def test_malformed_route_handling(tgen, written, held):
     assert neighbor(r1).get("bgpState") == "Established", "the edit ended the session"
 
     offset = log_offset(tgen)
-    number = send_round()
+    INJECTED["round"] += 1
+    number = INJECTED["round"]
+    send_step("install", number)
+    expect(installed(r1, number), "PRIOR and MATCH are not held", count=120)
+    send_step("round", number)
     expect(handled(r1, held, number, before), "%s did not act" % held, count=120)
     if held == "reset-session":
         expect(notification_logged(tgen, offset), "no NOTIFICATION at the injector")
