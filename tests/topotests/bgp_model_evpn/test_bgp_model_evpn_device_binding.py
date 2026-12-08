@@ -61,6 +61,14 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
   vxlan4001, and left alone binds nothing: 4001 has no device.
 - A traditional device made with VNI zero next to a single VXLAN device
   carries no VNI: zebra stays up and counts it nowhere.
+- The L3VNI of BLUE over a device linked in another namespace turned
+  into an L2VNI in one commit: no device binds it.
+- The tenant of bd120 follows its VLAN-unaware bridge into BLUE while its
+  VXLAN port is down.
+- With 4001 on a single VXLAN device, an ambiguous L3VNI of BLUE on a
+  traditional device drops none of RED's references to r2's next hop on
+  the single devices, and 4001 ambiguous drops all of its own (one per
+  route), with the kernel's neighbor.
 
 r1 has the VRFs RED and BLUE, vxlan4001 in br4001 (also with the port d4001
 that keeps the bridge up) and the VLAN-aware bridge brv in RED with vxlan110
@@ -1595,6 +1603,174 @@ def test_svi_back_in_its_vrf_takes_the_macvlan(tgen):
     # zebra chooses the router MAC where it brings the L3VNI up
     result = check_l3vni(r1, state="Up", routerMac=MAC_V0)
     assert result is None, result
+
+
+R2_BLUE = """configure terminal
+router bgp 65000 vrf BLUE
+ address-family ipv4 unicast
+  %sredistribute connected
+ exit-address-family
+end
+"""
+
+BLUE_L3VNI = {
+    MODULE: {
+        "l3vpn": [{"name": "BLUE", "domain": [{"name": "dc", "evpn": {"l3vni": 4002}}]}]
+    }
+}
+
+
+def svd_l3vni(router):
+    """vxsvd, a single VXLAN device on the VLAN-aware bridge brl3, carries
+    4001 on VLAN 40, whose SVI brl3.40 is in RED."""
+    router.cmd_raises("ip link add brl3 type bridge vlan_filtering 1")
+    router.cmd_raises("bridge vlan add dev brl3 vid 40 self")
+    router.cmd_raises("ip link set brl3 up")
+    router.cmd_raises("ip link add link brl3 name brl3.40 type vlan id 40")
+    router.cmd_raises("ip link set brl3.40 master RED")
+    router.cmd_raises("ip link set brl3.40 up")
+    router.cmd_raises(
+        "ip link add vxsvd type vxlan dstport 4791 local %s nolearning external"
+        % LO[router.name]
+    )
+    router.cmd_raises("ip link set vxsvd master brl3 addrgenmode none")
+    router.cmd_raises("bridge link set dev vxsvd vlan_tunnel on")
+    router.cmd_raises("bridge vlan add dev vxsvd vid 40")
+    router.cmd_raises("bridge vlan add dev vxsvd vid 40 tunnel_info id 4001")
+    router.cmd_raises("ip link set vxsvd up")
+
+
+def svd_refs(router):
+    """The references of zebra's next hop of r2 on the single VXLAN
+    devices (show evpn next-hops svd ip ... json), 0 where it has none. A failed
+    show is no answer."""
+    out = json.loads(router.vtysh_cmd("show evpn next-hops svd ip %s json" % LO["r2"]))
+    return out.get("refCount", 0)
+
+
+def svd_neigh(router):
+    "The kernel's neighbor 10.0.0.2 on vxsvd."
+    return [
+        row
+        for row in kernel_rows(router, "ip -j neigh show dev vxsvd")
+        if row.get("dst") == LO["r2"]
+    ]
+
+
+def check_svd(router, refs, neigh):
+    "zebra's next hop of r2 has refs references, the kernel's neighbor is there or not."
+    got = svd_refs(router)
+    if got != refs:
+        return "r2's next hop has %d references, not %d" % (got, refs)
+    if bool(svd_neigh(router)) != neigh:
+        return "vxsvd %s the neighbor %s" % (
+            "lacks" if neigh else "keeps",
+            LO["r2"],
+        )
+    return None
+
+
+def svd_cleanup(r1):
+    "r1 back to vxlan4001 alone in br4001 for 4001."
+    for dev in ("vxsvd", "brl3.40", "brl3"):
+        del_link(r1, dev)
+    if not present(r1, "vxlan4001"):
+        add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
+    expect(device_gone(r1, "vxsvd"), "vxsvd deleted")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+
+
+def check_vni4002(router, **fields):
+    want = {"vni": 4002, "type": "L3"}
+    want.update(fields)
+    return topotest.json_cmp(
+        router.vtysh_cmd("show evpn vni 4002 json", isjson=True), want
+    )
+
+
+def test_ambiguous_l3vni_keeps_the_svd_next_hop_of_another(tgen):
+    """4001 moves to the single VXLAN device vxsvd, BLUE's L3VNI 4002 is on
+    the traditional device vxlan4002. r2 announces one subnet in RED and
+    one in BLUE: zebra's next hop of r2 on the single devices has one
+    reference, RED's. vxlan4002b makes 4002 ambiguous: BLUE took no
+    reference and drops none, the next hop keeps RED's."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    blue = False
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    try:
+        r1.cmd_raises("ip link del vxlan4001")
+        svd_l3vni(r1)
+        expect(lambda: l3vni_up_on(r1, "vxsvd", "brl3.40"), "L3VNI up on vxsvd")
+        edit_ok(r1, "merge", ROOT, BLUE_L3VNI)
+        blue = True
+        add_bridge(r1, "br4002", "BLUE")
+        add_vxlan(r1, "vxlan4002", 4002, 4789, "br4002")
+        expect(
+            lambda: check_vni4002(r1, state="Up", vxlanIntf="vxlan4002"),
+            "L3VNI 4002 up on vxlan4002",
+        )
+        r2_l3vni_up(r2)
+        add_bridge(r2, "br4002", "BLUE")
+        add_vxlan(r2, "vxlan4002", 4002, 4789, "br4002")
+        r2.cmd_raises("ip link add blue2 type dummy")
+        r2.cmd_raises("ip link set blue2 master BLUE")
+        r2.cmd_raises("ip addr add 10.20.3.2/24 dev blue2")
+        r2.cmd_raises("ip link set blue2 up")
+        r2.vtysh_cmd(R2_BLUE % "", raises=True)
+
+        def blue_nh():
+            out = json.loads(r1.vtysh_cmd("show evpn next-hops vni 4002 json"))
+            return None if LO["r2"] in out else "BLUE has no next hop of r2: %s" % out
+
+        expect(blue_nh, "BLUE's next hop of r2")
+        expect(lambda: check_svd(r1, 1, True), "r2's next hop with RED's reference")
+        add_bridge(r1, "br4002b", "BLUE")
+        add_vxlan(r1, "vxlan4002b", 4002, 4790, "br4002b")
+        expect(
+            lambda: check_vni4002(r1, state="Down", downReason="ambiguous"),
+            "L3VNI 4002 ambiguous",
+        )
+        result = check_svd(r1, 1, True)
+        assert result is None, result
+    finally:
+        r2.vtysh_cmd(R2_BLUE % "no ")
+        for dev in ("blue2", "vxlan4002", "br4002"):
+            del_link(r2, dev)
+        r2_l3vni_gone(r2)
+        for dev in ("vxlan4002b", "br4002b", "vxlan4002", "br4002"):
+            del_link(r1, dev)
+        if blue:
+            edit_ok(r1, "remove", ROOT + "/l3vpn[name='BLUE']")
+        svd_cleanup(r1)
+
+
+def test_ambiguous_l3vni_drops_all_its_svd_references(tgen):
+    """4001 moves to the single VXLAN device vxsvd. r2 announces two
+    subnets in RED: zebra's next hop of r2 on the single devices has two
+    references and is in the kernel on vxsvd. vxlan4001 made again makes
+    4001 ambiguous: both references go, and the neighbor with them."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    try:
+        r1.cmd_raises("ip link del vxlan4001")
+        svd_l3vni(r1)
+        expect(lambda: l3vni_up_on(r1, "vxsvd", "brl3.40"), "L3VNI up on vxsvd")
+        r2_l3vni_up(r2)
+        r2.cmd_raises("ip addr add 10.20.2.2/24 dev red2")
+        expect(lambda: check_svd(r1, 2, True), "r2's next hop with two references")
+        add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
+        expect(
+            lambda: check_ambiguous(
+                l3vni(r1), 4001, "L3", ["vxlan4001", "vxsvd"], state="Down"
+            ),
+            "L3VNI ambiguous",
+        )
+        expect(lambda: check_svd(r1, 0, False), "r2's next hop gone")
+    finally:
+        r2_l3vni_gone(r2)
+        svd_cleanup(r1)
 
 
 def test_memory_leaks(tgen):
