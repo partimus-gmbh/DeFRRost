@@ -150,7 +150,11 @@ of that l3vpn:
   AS. It is not named ``default`` or ``all``, nor as an l3vpn or the VRF of
   one.
 
-An instance runs while its ``bgp`` writes a leaf or has a list entry. Where a
+An instance runs while its ``bgp`` writes a leaf or has a list entry, and
+also while its l3vpn declares an L3VNI (``l3vni`` in the EVPN settings of a
+domain of the l3vpn), with nothing written in ``bgp``: such a tenant runs BGP
+with the AS of ``l3vpn default``, and ``l3vpn default`` with an L3VNI runs BGP
+and needs its own ``autonomous-system``. Where a
 setting names an instance, such as ``import-from-instance`` of a family's
 ``vpn-leaking``, it names the l3vpn: the default instance is ``default``.
 
@@ -171,7 +175,11 @@ the default instance with it and ends its sessions, unless the new tree holds
 ``l3vpn default`` with its ``bgp``. This holds for every way to replace the
 tree: ``load replace`` and ``edit replace`` of the MD-CLI, ``frr-reload.py
 --reload`` and a ``yang-config json replace`` section
-(:ref:`md-cli-persistence`).
+(:ref:`md-cli-persistence`). The L3VNI counts as well: a new tree that keeps
+the L3VNI of an l3vpn and drops its ``bgp`` keeps that l3vpn's instance
+running. For ``l3vpn default`` such a tree is refused, as the instance then
+has no ``autonomous-system``, and the running instance and its sessions stay
+as they are. To end the default instance, remove its L3VNI with its ``bgp``.
 
 An example with the default instance and one EVPN neighbor, a tenant with one
 neighbor and a view, loaded in the MD-CLI from a JSON file:
