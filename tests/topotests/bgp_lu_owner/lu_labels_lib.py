@@ -9,11 +9,14 @@ test_bgp_lu_labels_model.py import these cases; the topology and r1's
 configuration are lu_owner_lib's).
 
 - zebra restarted: the label pool forgets every label it gave (zebra's
-  label manager is new) and gives each requester a label again. Each
+  label manager is new) and gives each requester a label again. While
+  zebra is away r3 receives none of the labels r1 gave: neither a pool's
+  nor the one zebra derived from INDEXED's Prefix-SID label index. Each
   prefix r1 sends to r3 has a label of the pool's records afterwards, the
-  one r3 receives, and no two prefixes share one; the same after a later
-  change (r2's labeled unicast off and on: its prefixes take labels
-  again).
+  one r3 receives, and no two prefixes share one; INDEXED is registered
+  with the new zebra again and r3 receives its derived label; the same
+  after a later change (r2's labeled unicast off and on: its prefixes
+  take labels again).
 - explicit-null toggled with a local labeled-unicast route: r3 receives
   the null label of the setting at once (0 for IPv4 explicit null, 3 for
   implicit null), as a start with the setting gives it.
@@ -38,6 +41,11 @@ from lu_owner_lib import (
 
 # what r1 sends to r3 with a label of the pool: both learned prefixes
 POOLED = (LEARNED, SHARED)
+
+# r2's prefix with Prefix-SID label index 5: r1's zebra derives its label
+# from the default global block (8000)
+INDEXED = "172.16.3.0/24"
+INDEXED_LABEL = 8005
 
 IMPLICIT_NULL = 3
 IPV4_EXPLICIT_NULL = 0
@@ -117,14 +125,50 @@ def bgpd_on_zebra(r1):
     return check
 
 
+def indexed_fec_registered(r1):
+    "A check: r1's zebra holds INDEXED's FEC with its label index, bgpd its client."
+
+    def check():
+        out = r1.vtysh_cmd("show mpls fec %s" % INDEXED)
+        if not out.startswith(INDEXED + "\n"):
+            return "r1's zebra has no FEC of %s: %s" % (INDEXED, out)
+        if "Label: %d, Label Index: 5" % INDEXED_LABEL not in out:
+            return "r1's zebra has another label for %s: %s" % (INDEXED, out)
+        if "Client list: bgp(" not in out:
+            return "bgpd is no client of the FEC of %s: %s" % (INDEXED, out)
+        return None
+
+    return check
+
+
+def r3_has_no_label_from_r1(r3, prefixes):
+    """A check: r3 has no path of any of prefixes (r1 sends a labeled
+    unicast prefix only with a label)."""
+
+    def check():
+        for prefix in prefixes:
+            got = r3_labels(r3, prefix)
+            if got != []:
+                return "r3 has %s for %s" % (got, prefix)
+        return None
+
+    return check
+
+
 def labels_after_zebra_restart(tgen, model):
     """r1's zebra stops and starts again (it takes its configuration from
     mgmtd); then r2's labeled unicast is disabled and enabled."""
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
     wait_for(labels_of_the_pool(r1, r3), "the labels before the restart", count=90)
+    wait_for(indexed_fec_registered(r1), "INDEXED's FEC before the restart")
+    wait_for(r3_label_is(r3, INDEXED, INDEXED_LABEL), "INDEXED at r3 before")
     before = reconnects(r1)
     assert before is not None, "r1 printed no label pool summary"
     r1.net.killRouterDaemons(["zebra"])
+    wait_for(
+        r3_has_no_label_from_r1(r3, POOLED + (INDEXED,)),
+        "r3 kept a label r1 gave before zebra went",
+    )
     error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
     assert error == "", "starting zebra: %s" % error
     wait_for(bgpd_on_zebra(r1), "bgpd did not come back to zebra")
@@ -133,6 +177,8 @@ def labels_after_zebra_restart(tgen, model):
         "the label pool did not see zebra again",
     )
     wait_for(labels_of_the_pool(r1, r3), "the labels after the restart", count=90)
+    wait_for(indexed_fec_registered(r1), "INDEXED's FEC after the restart")
+    wait_for(r3_label_is(r3, INDEXED, INDEXED_LABEL), "INDEXED at r3 after")
 
     # a later change: r2's prefixes take labels of the pool again
     step(tgen, model, lu=False)
