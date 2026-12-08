@@ -8,12 +8,15 @@ stay as they are, the BGP lines leave the text and come back as the YANG
 section at the end of the file (lib/model_driven.h, "yang-config json").
 """
 
+import json
+
 import classic
 import model
 import policy
 
 DIVIDER = "yang-config json"
 SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
+POLICY_NOTE = "!\n! Route-maps and lists are the tree below.\n!\n"
 
 
 class FileResult:
@@ -83,10 +86,20 @@ def with_section(text, doc):
     body = text
     if body and not body.endswith("\n"):
         body += "\n"
-    note = SECTION_NOTE
+    note = POLICY_NOTE if set(doc) <= policy.MODULES else SECTION_NOTE
     if body.endswith("!\n"):
         note = note[2:]
     return body + note + DIVIDER + "\n" + model.dumps(doc) + "\n"
+
+
+def split_section(text):
+    """(the text before the divider, the section's document), or (text,
+    None) for a file without a section."""
+    lines = text.splitlines(True)
+    for i, line in enumerate(lines):
+        if classic_divider(line):
+            return "".join(lines[:i]), json.loads("".join(lines[i + 1 :]))
+    return text, None
 
 
 def convert_text(text, path="<text>"):

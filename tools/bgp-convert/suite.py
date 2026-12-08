@@ -19,11 +19,26 @@ import re
 
 import conffile
 import classic
+import model
 import policy
 import runtime
 import sites
 
 START_REASON = "the start of bgpd in the test program is not recognized"
+NO_ZEBRA_CONF = "a per-daemon router with policy and no zebra.conf for the section"
+UNPAIRED_POLICY = (
+    "policy in a per-daemon file whose pairing with mgmtd's file is not known"
+)
+SECTION_POLICY = "the section of the file holds route-maps or lists already"
+
+# A daemon's own file, and the daemons whose name in a file name makes it
+# a per-daemon file of another name.
+DAEMON_FILE = re.compile(r"([a-z0-9]+d|zebra)\.conf")
+DAEMON_WORD = re.compile(
+    r"(?:^|[^a-z0-9])(zebra|mgmtd|bgpd|ospfd|ospf6d|ripd|ripngd|isisd|fabricd|"
+    r"pimd|pim6d|ldpd|staticd|bfdd|sharpd|pbrd|vrrpd|pathd|babeld|eigrpd|nhrpd)"
+    r"(?:[^a-z0-9]|$)"
+)
 
 
 class SuiteResult:
@@ -37,6 +52,8 @@ class SuiteResult:
         self.sites = []  # (program, form, lineno, state)
         self.loadable = {}  # files emptied by the conversion -> classic text
         self.loaded = {}  # program -> lines of loads converted to edits
+        # the conversion of the policy alone, when the BGP is not converted
+        self.policy_only = None
 
     @property
     def has_bgp(self):
@@ -45,6 +62,43 @@ class SuiteResult:
     @property
     def ok(self):
         return self.has_bgp and not self.refusals
+
+    @property
+    def state(self):
+        """converted, policy only, refused or unchanged."""
+        if self.ok:
+            return "converted"
+        pres = self.policy_only
+        if pres is not None and pres.refusals:
+            return "refused"
+        if pres is not None and pres.outputs:
+            return "policy only"
+        return "refused" if self.has_bgp else "unchanged"
+
+    @property
+    def written(self):
+        """The new text of each file the state changes."""
+        if self.ok:
+            return self.outputs
+        if self.state == "policy only":
+            return self.policy_only.outputs
+        return {}
+
+    def refuse(self, path, lineno, text, reason, follows=False):
+        self.refusals.append((path, lineno, text, reason, follows))
+
+
+class PolicyResult:
+    """The policy of every router of a suite converted, its BGP and its
+    test programs left as they are: the new text of each changed file."""
+
+    def __init__(self):
+        self.outputs = {}
+        self.refusals = []
+
+    @property
+    def ok(self):
+        return not self.refusals
 
     def refuse(self, path, lineno, text, reason, follows=False):
         self.refusals.append((path, lineno, text, reason, follows))
@@ -66,17 +120,110 @@ def test_programs(suite_dir):
     )
 
 
+def read_texts(suite_dir):
+    """The text of each configuration file of a suite, by relative path."""
+    texts = {}
+    for path in conf_files(suite_dir):
+        with open(path, errors="replace") as f:
+            texts[os.path.relpath(path, suite_dir)] = f.read()
+    return texts
+
+
+def routers(texts):
+    """The routers of a suite's files: ([(the file of its section, its
+    files)], the per-daemon files of other names). An integrated file is a
+    router, the daemon files of one folder are one, with the section in
+    its zebra.conf, which the test library hands to mgmtd as its own."""
+    out, folders, unpaired = [], {}, []
+    for rel in sorted(texts):
+        name = os.path.basename(rel)
+        if DAEMON_FILE.fullmatch(name):
+            folders.setdefault(os.path.dirname(rel), []).append(rel)
+        elif DAEMON_WORD.search(name[: -len(".conf")]):
+            unpaired.append(rel)
+        else:
+            out.append((rel, [rel]))
+    for folder, files in sorted(folders.items()):
+        out.append((os.path.join(folder, "zebra.conf"), files))
+    return out, unpaired
+
+
 def convert_suite(suite_dir):
     """Convert one suite: a SuiteResult with the new text of each changed
-    file (paths relative to suite_dir)."""
+    file (paths relative to suite_dir). A suite whose BGP is not converted
+    gets the conversion of its policy alone (policy_only)."""
+    texts = read_texts(suite_dir)
+    sres = _convert_model(suite_dir, texts)
+    if not sres.ok:
+        sres.policy_only = convert_policy(texts)
+    return sres
+
+
+def convert_policy(texts):
+    """The policy of every router moved into its section, every other line
+    left: BGP, the lists of BGP and every binding stay for a classic bgpd."""
+    pres = PolicyResult()
+    found, unpaired = routers(texts)
+    for section, files in found:
+        _policy_router(pres, section, files, texts, bgp_lists=False)
+    _unpaired_policy(pres, unpaired, texts, bgp_lists=False)
+    return pres
+
+
+def _unpaired_policy(res, unpaired, texts, bgp_lists):
+    for rel in unpaired:
+        if policy.read(texts[rel], rel, bgp_lists).lines:
+            res.refuse(rel, 0, "", UNPAIRED_POLICY)
+
+
+def _read_router(res, files, texts, bgp_lists, reads=()):
+    """The policy of a router's files: (objects, new text of the files
+    that held policy), the refusals to res. reads holds files read
+    already."""
+    known = {r.path: r for r in reads}
+    reads = [known.get(rel) or policy.read(texts[rel], rel, bgp_lists) for rel in files]
+    for read in reads:
+        for lineno, text, reason in read.refusals:
+            if read.path not in known:
+                res.refuse(read.path, lineno, text, reason)
+    objects, differ = policy.collect(reads)
+    for refusal in differ:
+        res.refuse(*refusal)
+    new = {
+        r.path: policy.without_lines(texts[r.path], r.lines) for r in reads if r.lines
+    }
+    return objects, new
+
+
+def _policy_router(res, section, files, texts, bgp_lists):
+    """A router without BGP to convert: its policy into its section."""
+    objects, new = _read_router(res, files, texts, bgp_lists)
+    if not new:
+        return
+    if section not in texts:
+        res.refuse(sorted(new)[0], 0, "", NO_ZEBRA_CONF)
+        return
+    head, doc = conffile.split_section(new.get(section, texts[section]))
+    if doc is None:
+        text = conffile.with_section(head, policy.modules(objects))
+    elif set(doc) & policy.MODULES:
+        res.refuse(section, 0, "", SECTION_POLICY)
+        return
+    else:
+        doc.update(policy.modules(objects))
+        if head and not head.endswith("\n"):
+            head += "\n"
+        text = head + conffile.DIVIDER + "\n" + model.dumps(doc) + "\n"
+    res.outputs.update(new)
+    res.outputs[section] = text
+
+
+def _convert_model(suite_dir, classic_texts):
+    """The suite with a model bgpd: its BGP and its policy into the
+    sections, its programs starting bgpd --model."""
     sres = SuiteResult(os.path.basename(os.path.normpath(suite_dir)))
     per_daemon = []
-    classic_texts = {}
-    for path in conf_files(suite_dir):
-        rel = os.path.relpath(path, suite_dir)
-        with open(path, errors="replace") as f:
-            text = f.read()
-        classic_texts[rel] = text
+    for rel, text in classic_texts.items():
         fres = conffile.FileResult(
             rel, text, per_daemon=os.path.basename(rel) == "bgpd.conf"
         )
@@ -129,6 +276,17 @@ def convert_suite(suite_dir):
         sres.outputs[zrel] = conffile.with_section(texts.get(zrel, ztext), doc)
     if not sres.has_bgp:
         return sres
+    # the routers without BGP: their policy alone
+    folders = {os.path.dirname(rel) for rel, _ in per_daemon}
+    found, unpaired = routers(classic_texts)
+    for section, files in found:
+        if section in sres.files or (
+            DAEMON_FILE.fullmatch(os.path.basename(section))
+            and os.path.dirname(section) in folders
+        ):
+            continue
+        _policy_router(sres, section, files, classic_texts, bgp_lists=True)
+    _unpaired_policy(sres, unpaired, classic_texts, bgp_lists=True)
     starts, start_problems = runtime.start_texts(suite_dir, classic_texts)
     # files the conversion empties of everything but comments: loading one
     # at run time is its BGP lines as edits
@@ -174,23 +332,15 @@ def _router_policy(sres, rel, fres, classic_texts):
     all its daemon files: (the document of its section, the new text of
     the daemon files that held policy text)."""
     folder = os.path.dirname(rel)
-    reads, texts = [], {}
-    for other in sorted(classic_texts):
-        name = os.path.basename(other)
-        if os.path.dirname(other) != folder or not re.fullmatch(
-            r"([a-z0-9]+d|zebra)\.conf", name
-        ):
-            continue
-        read = fres.policy if other == rel else policy.read(classic_texts[other], other)
-        reads.append(read)
-        if other != rel:
-            for lineno, text, reason in read.refusals:
-                sres.refuse(other, lineno, text, reason)
-            if read.lines:
-                texts[other] = policy.without_lines(classic_texts[other], read.lines)
-    objects, differ = policy.collect(reads)
-    for refusal in differ:
-        sres.refuse(*refusal)
+    files = [
+        other
+        for other in sorted(classic_texts)
+        if os.path.dirname(other) == folder
+        and DAEMON_FILE.fullmatch(os.path.basename(other))
+    ]
+    objects, texts = _read_router(sres, files, classic_texts, True, [fres.policy])
+    # bgpd.conf's kept text is its FileResult's
+    texts.pop(rel, None)
     for lineno, text, reason in policy.undefined(objects, fres.result.map_refs):
         sres.refuse(rel, lineno, text, reason)
     doc = dict(fres.doc)
