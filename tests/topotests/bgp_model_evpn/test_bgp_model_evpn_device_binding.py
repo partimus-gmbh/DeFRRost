@@ -29,6 +29,9 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
 - On a VLAN-aware bridge, a second device on the VLAN of L2VNI 110 takes it
   down as ambiguous, also when the first goes down and up meanwhile. Either
   device deleted: 110 is up on the other one with the VLAN, bd110 is live.
+- Three devices of 4001 are all named (show evpn vni, show vrf vni), an
+  ambiguous declared L2VNI is in the list of all VNIs, a VNI that is not
+  declared shows nowhere.
 - zebra restarted with two devices of 4001 and of 110: both are ambiguous,
   and up again once the second devices are deleted.
 - A second device of 4001 made while zebra is away and zebra started
@@ -365,9 +368,11 @@ def ambiguity_said(router, vni, names, at):
 
 
 def check_ambiguous(out, vni, kind, names, **fields):
-    """A show evpn vni N json answer: vni of type kind is down as ambiguous,
-    carried by exactly the devices names, with fields."""
+    """A show evpn vni N json answer: vni of type kind (None: no type) is
+    down as ambiguous, carried by exactly the devices names, with fields."""
     want = {"vni": vni, "type": kind, "downReason": "ambiguous"}
+    if kind is None:
+        del want["type"]
     want.update(fields)
     result = topotest.json_cmp(out, want)
     if result is not None:
@@ -679,6 +684,73 @@ def test_first_l2_device_deleted_second_takes(tgen):
             vlan_port(r1, "vxlan110", 10)
     expect(device_gone(r1, "vxlan110b"), "vxlan110b deleted")
     expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110 again")
+
+
+def all_vnis(router):
+    "zebra's VNIs by number (show evpn vni json), None without an answer."
+    return router.vtysh_json("show evpn vni json")
+
+
+def test_views_of_ambiguous_vnis(tgen):
+    """Three devices of 4001 and two of 110 (declared) and of 130 (not
+    declared): show evpn vni 4001 and show vrf RED vni name all three
+    devices of 4001. 110 is down as ambiguous in show evpn vni 110 and in
+    the list of all VNIs. 130 is in neither: no VNI is declared for it."""
+    r1 = tgen.gears["r1"]
+    three = ["vxlan4001", "vxlan4001b", "vxlan4001c"]
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110")
+    try:
+        add_bridge(r1, "br4001b", "RED")
+        add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
+        add_vxlan(r1, "vxlan4001c", 4001, 4791, "br4001b")
+        add_vxlan110b(r1)
+        for name, port in (("vxlan130", 4789), ("vxlan130b", 4790)):
+            r1.cmd_raises(
+                "ip link add %s type vxlan id 130 dstport %d local %s nolearning"
+                % (name, port, LO["r1"])
+            )
+        kernel_marker(r1, "markviews")
+
+        expect(
+            lambda: check_ambiguous(
+                l3vni(r1), 4001, "L3", three, state="Down", vxlanIntf="None"
+            ),
+            "L3VNI ambiguous with three devices",
+        )
+
+        def vrf_view():
+            out = r1.vtysh_json("show vrf RED vni json")
+            if out is None:
+                return "show vrf RED vni json gave no answer"
+            rows = [row for row in out.get("vrfs", []) if row.get("vni") == 4001]
+            if len(rows) != 1:
+                return "no single row of 4001: %s" % out
+            return check_ambiguous(rows[0], 4001, None, three, state="Down")
+
+        expect(vrf_view, "show vrf RED vni names the three devices")
+        expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous")
+
+        def inventory():
+            out = all_vnis(r1)
+            if out is None:
+                return "show evpn vni json gave no answer"
+            if "130" in out:
+                return "130 is listed: %s" % out["130"]
+            return check_ambiguous(out.get("110", {}), 110, "L2", BOTH_110)
+
+        expect(inventory, "the list of all VNIs")
+        out = r1.vtysh_json("show evpn vni 130 json")
+        assert out == {}, "show evpn vni 130 json: %s" % out
+    finally:
+        for name in ("vxlan4001b", "vxlan4001c", "br4001b", "vxlan110b"):
+            r1.run("ip link del %s" % name)
+        r1.run("ip link del vxlan130")
+        r1.run("ip link del vxlan130b")
+    expect(device_gone(r1, "vxlan4001c"), "vxlan4001c deleted")
+    expect(device_gone(r1, "vxlan110b"), "vxlan110b deleted")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110")
 
 
 def test_zebra_restart_with_two_devices(tgen):
