@@ -672,43 +672,44 @@ static struct test_segment misc_segments[] =
 
 /* DYNAMIC message */
 struct test_segment dynamic_cap_msgs[] = {
+	/* an MP action resets the session: the families are the OPEN's */
 	{
 		"DynCap",
 		"Dynamic Capability Message, IP/Multicast",
-		{0x0, 0x1, 0x4, 0x0, 0x1, 0x0, 0x2},
+		{ 0x0, 0x1, 0x4, 0x0, 0x1, 0x0, 0x2 },
 		7,
-		SHOULD_PARSE, /* horrible alignment, just as with ORF */
+		SHOULD_ERR,
 	},
 	{
 		"DynCapLong",
 		"Dynamic Capability Message, IP/Multicast, truncated",
-		{0x0, 0x1, 0x4, 0x0, 0x1, 0x0, 0x2},
+		{ 0x0, 0x1, 0x4, 0x0, 0x1, 0x0, 0x2 },
 		5,
 		SHOULD_ERR,
 	},
 	{
 		"DynCapPadded",
 		"Dynamic Capability Message, IP/Multicast, padded",
-		{0x0, 0x1, 0x4, 0x0, 0x1, 0x0, 0x2, 0x0},
+		{ 0x0, 0x1, 0x4, 0x0, 0x1, 0x0, 0x2, 0x0 },
 		8,
 		SHOULD_ERR, /* No way to tell padding from data.. */
 	},
 	{
 		"DynCapMPCpadded",
 		"Dynamic Capability Message, IP/Multicast, cap data padded",
-		{0x0, 0x1, 0x5, 0x0, 0x1, 0x0, 0x2, 0x0},
+		{ 0x0, 0x1, 0x5, 0x0, 0x1, 0x0, 0x2, 0x0 },
 		8,
-		SHOULD_PARSE, /* You can though add padding to the capability
-				 data */
+		SHOULD_PARSE, /* the length check ignores it before the MP action */
 	},
 	{
 		"DynCapMPCoverflow",
 		"Dynamic Capability Message, IP/Multicast, cap data != length",
-		{0x0, 0x1, 0x3, 0x0, 0x1, 0x0, 0x2, 0x0},
+		{ 0x0, 0x1, 0x3, 0x0, 0x1, 0x0, 0x2, 0x0 },
 		8,
 		SHOULD_ERR,
 	},
-	{NULL, NULL, {0}, 0, 0}};
+	{ NULL, NULL, { 0 }, 0, 0 }
+};
 
 /* Paths-Limit capability with more than one tuple for the same AFI/SAFI */
 static struct test_segment paths_limit_dup_msgs[] = {
@@ -1321,41 +1322,67 @@ static void result_print(int oldfailed)
 }
 
 /*
- * A Dynamic Capability Message that removes a family of IPv4 (MP UNSET)
- * from a neighbor that negotiated the other one of IPv4 unicast and
- * labeled unicast. Both select their received routes in the unicast RIB
- * (bgp_rib_safi()), and a neighbor has one of them: the stored input of
- * the negotiated family stays, and so does the family.
+ * A peer for the cases of one Dynamic Capability Message: Established
+ * with the dynamic capability, IPv4 and IPv6 unicast negotiated, IPv4
+ * multicast and IPv4 labeled unicast configured but not negotiated (the
+ * peer's OPEN did not list them).
  */
-static void mp_unset_test(const char *name, const char *desc, safi_t nego_safi,
-			  uint8_t unset_iana_safi)
+static struct peer *dyncap_peer(const char *host)
 {
 	struct peer *p = peer_create_accept(bgp, NULL);
-	uint8_t msg[] = {
-		CAPABILITY_ACTION_UNSET, CAPABILITY_CODE_MP, 0x04, 0x00, 0x01, 0x00,
-		unset_iana_safi,
-	};
-	struct prefix pfx;
-	struct bgp_dest *dest;
-	struct attr attr;
-	int oldfailed = failed;
-	int ret;
 
-	p->host = (char *)"mp-unset";
+	p->host = (char *)host;
 	SET_FLAG(p->cap, PEER_CAP_DYNAMIC_ADV | PEER_CAP_DYNAMIC_RCV);
 	p->connection->status = Established;
 	p->connection->curr = stream_new(BGP_MAX_PACKET_SIZE);
-	/* IPv4 of the one family, and IPv6 unicast besides */
-	p->afc[AFI_IP][nego_safi] = 1;
-	p->afc_recv[AFI_IP][nego_safi] = 1;
-	p->afc_nego[AFI_IP][nego_safi] = 1;
+	p->afc[AFI_IP][SAFI_UNICAST] = 1;
+	p->afc_recv[AFI_IP][SAFI_UNICAST] = 1;
+	p->afc_nego[AFI_IP][SAFI_UNICAST] = 1;
 	p->afc[AFI_IP6][SAFI_UNICAST] = 1;
 	p->afc_recv[AFI_IP6][SAFI_UNICAST] = 1;
 	p->afc_nego[AFI_IP6][SAFI_UNICAST] = 1;
+	p->afc[AFI_IP][SAFI_MULTICAST] = 1;
+	p->afc[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+	return p;
+}
 
-	/* one route stored as received in the unicast RIB */
-	str2prefix("198.51.100.0/24", &pfx);
-	dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &pfx);
+/*
+ * A Dynamic Capability Message that adds (MP SET) or removes (MP UNSET) a
+ * family: the families of a session are negotiated by its OPEN alone, so
+ * the receiver resets the session with the Cease "configuration change"
+ * and changes nothing of the family before. The cases: a SET of a family
+ * configured but not negotiated, a SET of one negotiated, an UNSET of one
+ * negotiated (its stored route stays for the reset to clear), an UNSET
+ * of one never negotiated.
+ */
+static void mp_action_test(const char *name, const char *desc, uint8_t action, afi_t afi,
+			   safi_t safi)
+{
+	struct peer *p = dyncap_peer("mp-action");
+	iana_afi_t pkt_afi;
+	iana_safi_t pkt_safi;
+	uint8_t msg[7];
+	struct prefix pfx;
+	struct bgp_dest *dest;
+	struct attr attr;
+	uint8_t recv, nego;
+	int oldfailed = failed;
+	int ret;
+
+	bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi, &pkt_safi);
+	msg[0] = action;
+	msg[1] = CAPABILITY_CODE_MP;
+	msg[2] = CAPABILITY_CODE_MP_LEN;
+	msg[3] = pkt_afi >> 8;
+	msg[4] = pkt_afi & 0xff;
+	msg[5] = 0;
+	msg[6] = pkt_safi;
+	recv = p->afc_recv[afi][safi];
+	nego = p->afc_nego[afi][safi];
+
+	/* one route stored as received in IPv6 unicast */
+	str2prefix("2001:db8::/32", &pfx);
+	dest = bgp_node_get(bgp->rib[AFI_IP6][SAFI_UNICAST], &pfx);
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
 	bgp_adj_in_set(dest, p, &attr, 0, NULL);
 	bgp_dest_unlock_node(dest);
@@ -1366,89 +1393,17 @@ static void mp_unset_test(const char *name, const char *desc, safi_t nego_safi,
 
 	ret = bgp_capability_receive(p->connection, sizeof(msg));
 	printf("parsed?: %s\n", ret == BGP_Stop ? "no" : "yes");
-	printf("stored routes %u (expected 1), %s negotiated %u (expected 1)\n",
-	       p->stat_pfx_adj_rib_in, safi2str(nego_safi), p->afc_nego[AFI_IP][nego_safi]);
-	if (ret == BGP_Stop || p->stat_pfx_adj_rib_in != 1 || !p->afc_nego[AFI_IP][nego_safi])
+	printf("NOTIFICATION %u/%u (expected %u/%u)\n", p->notify.code, p->notify.subcode,
+	       BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+	printf("%s/%s recv %u nego %u (expected %u %u), stored routes %u (expected 1)\n",
+	       afi2str(afi), safi2str(safi), p->afc_recv[afi][safi], p->afc_nego[afi][safi], recv,
+	       nego, p->stat_pfx_adj_rib_in);
+	if (ret != BGP_Stop || p->notify.code != BGP_NOTIFY_CEASE ||
+	    p->notify.subcode != BGP_NOTIFY_CEASE_CONFIG_CHANGE)
 		failed++;
-
-	result_print(oldfailed);
-}
-
-static void stalepath_never(struct event *event)
-{
-}
-
-/*
- * A Dynamic Capability Message that removes IPv6 unicast (MP UNSET), which
- * the session negotiated, while an inbound replay of it runs: the peer has
- * begun an enhanced refresh (BoRR, the stale timer armed) and the prefix
- * limit check waits for its end. The peer sends no EoRR for a family it
- * removed: the refresh and the wait end with the family, so that its
- * routes go and a later activation checks the limit at every UPDATE.
- */
-static void mp_unset_replay_test(void)
-{
-	struct peer *p = peer_create_accept(bgp, NULL);
-	uint8_t msg[] = {
-		CAPABILITY_ACTION_UNSET, CAPABILITY_CODE_MP, 0x04, 0x00, 0x02, 0x00,
-		IANA_SAFI_UNICAST,
-	};
-	struct peer_af *paf;
-	int oldfailed = failed;
-	uint32_t left;
-	bool timer, limit;
-	int ret;
-
-	p->host = (char *)"mp-unset-replay";
-	SET_FLAG(p->cap, PEER_CAP_DYNAMIC_ADV | PEER_CAP_DYNAMIC_RCV);
-	p->connection->status = Established;
-	p->connection->curr = stream_new(BGP_MAX_PACKET_SIZE);
-	/* IPv6 unicast, and IPv4 unicast besides */
-	p->afc[AFI_IP][SAFI_UNICAST] = 1;
-	p->afc_recv[AFI_IP][SAFI_UNICAST] = 1;
-	p->afc_nego[AFI_IP][SAFI_UNICAST] = 1;
-	p->afc[AFI_IP6][SAFI_UNICAST] = 1;
-	p->afc_recv[AFI_IP6][SAFI_UNICAST] = 1;
-	p->afc_nego[AFI_IP6][SAFI_UNICAST] = 1;
-	paf = peer_af_create(p, AFI_IP6, SAFI_UNICAST);
-	assert(paf);
-	SET_FLAG(p->af_sflags[AFI_IP6][SAFI_UNICAST],
-		 PEER_STATUS_ENHANCED_REFRESH | PEER_STATUS_PREFIX_DEFERRED);
-	event_add_timer(bm->master, stalepath_never, paf, 360, &paf->t_refresh_stalepath);
-
-	stream_write(p->connection->curr, msg, sizeof(msg));
-
-	printf("DynCapMP-unset-replay: Dynamic Capability Message, MP UNSET of IPv6 unicast during its enhanced refresh\n");
-
-	ret = bgp_capability_receive(p->connection, sizeof(msg));
-	left = p->af_sflags[AFI_IP6][SAFI_UNICAST] &
-	       (PEER_STATUS_ENHANCED_REFRESH | PEER_STATUS_PREFIX_DEFERRED);
-	timer = event_is_scheduled(paf->t_refresh_stalepath);
-	printf("parsed?: %s\n", ret == BGP_Stop ? "no" : "yes");
-	printf("refresh and wait flags left 0x%x (expected 0), stale timer %s (expected off)\n",
-	       left, timer ? "on" : "off");
-	if (ret == BGP_Stop || left || timer)
+	if (p->afc_recv[afi][safi] != recv || p->afc_nego[afi][safi] != nego ||
+	    p->stat_pfx_adj_rib_in != 1)
 		failed++;
-	event_cancel(&paf->t_refresh_stalepath);
-
-	/*
-	 * The peer takes IPv6 again (the state its MP SET gives): an UPDATE
-	 * over a warning-only limit of 1 is checked at once, no replay ends
-	 * a wait first.
-	 */
-	p->afc_recv[AFI_IP6][SAFI_UNICAST] = 1;
-	p->afc_nego[AFI_IP6][SAFI_UNICAST] = 1;
-	SET_FLAG(p->af_flags[AFI_IP6][SAFI_UNICAST],
-		 PEER_FLAG_MAX_PREFIX | PEER_FLAG_MAX_PREFIX_WARNING);
-	p->pmax[AFI_IP6][SAFI_UNICAST] = 1;
-	p->pcount[AFI_IP6][SAFI_UNICAST] = 2;
-	bgp_maximum_prefix_overflow(p, AFI_IP6, SAFI_UNICAST, 0);
-	limit = CHECK_FLAG(p->af_sflags[AFI_IP6][SAFI_UNICAST], PEER_STATUS_PREFIX_LIMIT);
-	printf("after the reactivation, 2 routes over a limit of 1: %s (expected reached)\n",
-	       limit ? "reached" : "not checked");
-	if (!limit)
-		failed++;
-	p->pcount[AFI_IP6][SAFI_UNICAST] = 0;
 
 	result_print(oldfailed);
 }
@@ -1678,13 +1633,18 @@ int main(void)
 
 	dyncap_safi_test(peer, &dyncap_safi_msg);
 
-	mp_unset_test("DynCapMP-unset-lu",
-		      "Dynamic Capability Message, MP UNSET of IPv4 labeled unicast, never negotiated",
-		      SAFI_UNICAST, IANA_SAFI_LABELED_UNICAST);
-	mp_unset_test("DynCapMP-unset-unicast",
-		      "Dynamic Capability Message, MP UNSET of IPv4 unicast, never negotiated",
-		      SAFI_LABELED_UNICAST, IANA_SAFI_UNICAST);
-	mp_unset_replay_test();
+	mp_action_test("DynCapMP-set",
+		       "Dynamic Capability Message, MP SET of IPv4 multicast, configured, not negotiated",
+		       CAPABILITY_ACTION_SET, AFI_IP, SAFI_MULTICAST);
+	mp_action_test("DynCapMP-set-nego",
+		       "Dynamic Capability Message, MP SET of IPv6 unicast, negotiated",
+		       CAPABILITY_ACTION_SET, AFI_IP6, SAFI_UNICAST);
+	mp_action_test("DynCapMP-unset",
+		       "Dynamic Capability Message, MP UNSET of IPv6 unicast, negotiated",
+		       CAPABILITY_ACTION_UNSET, AFI_IP6, SAFI_UNICAST);
+	mp_action_test("DynCapMP-unset-lu",
+		       "Dynamic Capability Message, MP UNSET of IPv4 labeled unicast, never negotiated",
+		       CAPABILITY_ACTION_UNSET, AFI_IP, SAFI_LABELED_UNICAST);
 
 	open_send_test("OPEN-nofamily", "OPEN of a neighbor with no family", AFI_UNSPEC,
 		       SAFI_UNSPEC, false, 0);
