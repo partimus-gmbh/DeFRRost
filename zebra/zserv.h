@@ -148,6 +148,12 @@ struct zserv {
 	/* Redistribute default route flag. */
 	vrf_bitmap_t redist_default[AFI_MAX];
 
+	/*
+	 * The ends of snapshots of registrations that wait for the end of
+	 * zebra's startup grace (zsend_redistribute_snapshot_done()).
+	 */
+	struct stream_fifo *redist_snapshot_ends;
+
 	/* Router-id information. */
 	vrf_bitmap_t ridinfo[AFI_MAX];
 
