@@ -4916,14 +4916,12 @@ struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id)
 }
 
 /*
- * Sets the BGP instance where EVPN is enabled. The role falls back where
- * it goes to the default instance or to none: from an instance of a VRF
- * that turns EVPN off or ends, from the default instance that ends. The
- * multihoming settings of the process (bgp_evpn_mh_config_reset()) were
- * configured in the instance that had the role, and they end with its
- * role: the next instance with the role starts from their defaults. An
- * instance of a VRF that takes the role from the default instance takes
- * them as they are.
+ * Sets the BGP instance where EVPN is enabled. The multihoming settings of
+ * the process (bgp_evpn_mh_config_reset()) are the EVPN instance's: only
+ * it sets them (bgp_evpn_mh_settings_check()). They end with its role, at
+ * every change of the role (to another instance, back to the default
+ * instance, to none): the next instance with the role starts from their
+ * defaults.
  */
 void bgp_set_evpn(struct bgp *bgp)
 {
@@ -4942,7 +4940,7 @@ void bgp_set_evpn(struct bgp *bgp)
 	if (bm->bgp_evpn)
 		bgp_lock(bm->bgp_evpn);
 
-	if (was && (!bgp || bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+	if (was)
 		bgp_evpn_mh_config_reset();
 }
 

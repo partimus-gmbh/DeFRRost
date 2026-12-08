@@ -1141,6 +1141,16 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 
 /* use-es-l3nhg, disable-ead-evi-rx, disable-ead-evi-tx, ead-es-frag evi-limit */
 
+/*
+ * The process's settings belong to the EVPN instance: another instance's
+ * command would change the routes of the instance that has the role, and
+ * the settings end at each change of the role (bgp_set_evpn()).
+ */
+enum bgp_cfg_result bgp_evpn_mh_settings_check(const struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	return bgp_evpn_instance_rule(bgp && bgp == bgp_get_evpn(), out);
+}
+
 /* Each through the domain primitive: the process settings only. */
 
 enum bgp_cfg_result bgp_evpn_use_es_l3nhg_set(void)
@@ -1398,7 +1408,9 @@ static bool bgp_evpn_rt_matches_existing(struct list *rtl, struct ecommunity *ec
 
 enum bgp_cfg_result bgp_evpn_ead_es_rt_set_check(const struct bgp *bgp, struct bgp_cfg_out *out)
 {
-	return bgp_evpn_instance_rule(EVPN_ENABLED(bgp), out);
+	if (!EVPN_ENABLED(bgp))
+		return bgp_evpn_instance_rule(false, out);
+	return bgp_evpn_mh_settings_check(bgp, out);
 }
 
 enum bgp_cfg_result bgp_evpn_ead_es_rt_set(struct bgp *bgp, struct ecommunity *rt)
@@ -1415,7 +1427,7 @@ enum bgp_cfg_result bgp_evpn_ead_es_rt_set(struct bgp *bgp, struct ecommunity *r
 
 enum bgp_cfg_result bgp_evpn_ead_es_rt_unset_check(const struct bgp *bgp, struct bgp_cfg_out *out)
 {
-	return bgp_evpn_instance_rule(EVPN_ENABLED(bgp), out);
+	return bgp_evpn_ead_es_rt_set_check(bgp, out);
 }
 
 enum bgp_cfg_result bgp_evpn_ead_es_rt_unset(struct bgp *bgp, struct ecommunity *rt,
