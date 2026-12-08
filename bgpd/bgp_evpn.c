@@ -6391,6 +6391,8 @@ void bgp_zebra_evpn_pop_items_from_announce_fifo(struct bgpevpn *vpn)
  * reference of the tunnel source (the martian next-hop database). A VNI
  * that is not configured is freed: the caller does not use vpn after.
  */
+static void bgpevpn_relink_l3vni(struct bgpevpn *vpn);
+
 static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct bgpevpn *vpn)
 {
 	UNSET_FLAG(vpn->flags, VNI_FLAG_ADD);
@@ -6406,6 +6408,8 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct bgpevpn *vpn)
 	if (is_vni_live(vpn))
 		bgp_tip_del(bgp, &vpn->originator_ip);
 	UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
+	/* a configured VNI stays: its link follows what zebra no longer binds */
+	bgpevpn_relink_l3vni(vpn);
 
 	/* Pop items from bgp_zebra_announce FIFO for any VPN routes pending*/
 	bgp_zebra_evpn_pop_items_from_announce_fifo(vpn);
@@ -8744,7 +8748,8 @@ struct bgpevpn *bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
 
 /*
  * Whether vpn links to the IP-VRF of bgp_vrf: bgp_vrf is the instance of
- * the VRF zebra binds vpn into and holds an L3VNI. In model mode the
+ * the VRF zebra binds vpn into and holds an L3VNI. In model mode only a VNI
+ * zebra binds to an SVI links (a VNI that is not live has none), and the
  * bridge domain decides as well (bgp_model_evpn_vni_links_to()): zebra
  * names the default VRF for a VNI without an SVI, whichever l3vpn
  * declares it, and the default instance may hold an L3VNI.
@@ -8753,7 +8758,8 @@ static bool bgpevpn_links_to(const struct bgpevpn *vpn, const struct bgp *bgp_vr
 {
 	if (!bgp_vrf || !bgp_vrf->l3vni || bgp_vrf->vrf_id != vpn->tenant_vrf_id)
 		return false;
-	return !bgp_model_mode() || bgp_model_evpn_vni_links_to(vpn->vni, bgp_vrf);
+	return !bgp_model_mode() ||
+	       (vpn->svi_ifindex && bgp_model_evpn_vni_links_to(vpn->vni, bgp_vrf));
 }
 
 /* vpn linked to the IP-VRF of its tenant VRF where it links to it. */
@@ -8776,7 +8782,12 @@ static void bgpevpn_link_to_l3vni(struct bgpevpn *vpn)
 	bgp_evpn_es_evi_vrf_ref(vpn);
 }
 
-/* vpn's link follows what it links to now: a link it no longer has ends, one it has is made. */
+/*
+ * vpn's link follows what it links to now: a link it no longer has ends,
+ * one it has is made. Called at every event that can change the answer of
+ * bgpevpn_links_to(): zebra's add and delete of the VNI, a change of its
+ * SVI or of its VRF.
+ */
 static void bgpevpn_relink_l3vni(struct bgpevpn *vpn)
 {
 	if (vpn->bgp_vrf && bgpevpn_links_to(vpn, vpn->bgp_vrf))
@@ -10205,14 +10216,12 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 			 * Unresolve all the gateway IP nexthops for this VNI
 			 * in old tenant vrf
 			 */
-			bgp_evpn_remote_ip_hash_iterate(
-				vpn,
-				(void (*)(struct hash_bucket *, void *))
-					bgp_evpn_remote_ip_hash_unlink_nexthop,
-				vpn);
-			bgpevpn_unlink_from_l3vni(vpn);
+			bgp_evpn_remote_ip_hash_iterate(vpn,
+							(void (*)(struct hash_bucket *, void *))
+								bgp_evpn_remote_ip_hash_unlink_nexthop,
+							vpn);
 			vpn->tenant_vrf_id = tenant_vrf_id;
-			bgpevpn_link_to_l3vni(vpn);
+			bgpevpn_relink_l3vni(vpn);
 
 			/*
 			 * Resolve all the gateway IP nexthops for this VNI
