@@ -193,7 +193,7 @@ def test_the_same_tree_after_a_cold_start(tgen):
     edit_ok(r1, "merge", BGP, {MODULE: {"best-path": {"compare-router-id": True}}})
     commit(r1, paths({"ebgp": 1}))
     wait_for(hops_are(r1, EBGP, [R2]), "ebgp 1: r2's path, the lower router ID")
-    same_tree(tgen, lambda: observe_paths(tgen), "maximum-paths")
+    same_tree(tgen, lambda: observe_paths(tgen), "maximum-paths", NAMES)
     remove(r1, "ipv4-unicast/maximum-paths")
     edit_ok(r1, "remove", BGP + "/best-path/compare-router-id")
     wait_for(hops_are(r1, EBGP, [R2, R3]), "maximum-paths removed")

@@ -8,8 +8,9 @@ The check behind same_tree() (scalars_lib.py) certifies only the sessions
 the topology gives. No router runs here: stand-ins answer the neighbor
 reply each case gives, and settled() is read more often than SETTLE.
 
-- The topology's sessions: from the frr.conf of each classic router of the
-  topology; a router without one fails.
+- The topology's sessions: from the frr.conf of each classic router the
+  module starts (its names, never the routers that run); a router without
+  one fails.
 - An unreadable reply of a router never settles, nor does a router that is
   missing from what is read, nor an empty set of expected sessions (an
   unreadable reply and an otherwise stable observation must not pass
@@ -70,14 +71,7 @@ def reads(check):
 
 
 def test_the_topology_gives_the_sessions():
-    tgen = StandInTopogen(
-        {
-            "r1": StandInRouter(""),
-            "r2": StandInRouter(""),
-            "r3": StandInRouter(""),
-        }
-    )
-    assert expected_sessions(tgen, "scalars") == {
+    assert expected_sessions(("r1", "r2", "r3"), "scalars") == {
         "r2 192.0.2.1",
         "r2 2001:db8:1::1",
         "r3 192.0.2.1",
@@ -85,9 +79,23 @@ def test_the_topology_gives_the_sessions():
 
 
 def test_a_router_without_configuration_fails():
-    tgen = StandInTopogen({"r1": StandInRouter(""), "r9": StandInRouter("")})
     with pytest.raises(AssertionError):
-        expected_sessions(tgen, "scalars")
+        expected_sessions(("r1", "r9"), "scalars")
+
+
+def test_a_router_that_does_not_run_is_expected():
+    """r2 is one of the module's routers but not among those that run: the
+    sessions expected still hold r2's, and the one of r3 alone, Established
+    and stable, never settles."""
+    expected = expected_sessions(("r1", "r2", "r3"), "scalars")
+    assert "r2 192.0.2.1" in expected, expected
+    tgen = StandInTopogen(
+        {"r1": StandInRouter(""), "r3": StandInRouter(established("192.0.2.1"))}
+    )
+    check, run = settled(tgen, lambda: {"stable": True}, expected)
+    answers = reads(check)
+    assert None not in answers, answers
+    assert run["sessions"] is None, run
 
 
 def test_an_unreadable_router_never_settles():

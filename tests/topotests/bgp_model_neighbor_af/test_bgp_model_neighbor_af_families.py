@@ -280,7 +280,7 @@ def test_cold_start(tgen):
     def observe():
         return {"families": r2_families(r2), "limit": limit_held(r2, 7)()}
 
-    same_tree(tgen, observe, "the families at r2")
+    same_tree(tgen, observe, "the families at r2", (("r2", R1),))
 
 
 def test_no_reset_beyond_the_plan(tgen):

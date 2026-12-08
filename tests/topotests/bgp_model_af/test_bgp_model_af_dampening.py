@@ -228,7 +228,7 @@ def test_the_same_tree_after_a_cold_start(tgen):
     def observe():
         return [l for l in family_lines(r1, V4) if l.startswith("bgp dampening")]
 
-    same_tree(tgen, observe, "dampening")
+    same_tree(tgen, observe, "dampening", NAMES)
     # a new bgpd dampens with the tree's parameters
     wait_for(r1_is(tgen, ("valid",)), "r3's route at r1 after the restarts")
     flap(tgen)

@@ -48,6 +48,7 @@ sys.path.append(CWD)
 from lib.mgmt_edit import edit_ok
 from scalars_lib import same_tree
 from tenant_af_lib import (
+    NAMES,
     BLUE,
     RED,
     TOPOLOGY,
@@ -455,7 +456,7 @@ def test_the_same_tree_after_a_cold_start(tgen):
     got = observe()
     assert got["r2"] == {}, got
     assert got["zebra"]["red"][RED_AGGREGATE] == DISTANCE, got
-    same_tree(tgen, observe, "the families of the tenants", topology=TOPOLOGY)
+    same_tree(tgen, observe, "the families of the tenants", NAMES, topology=TOPOLOGY)
 
 
 if __name__ == "__main__":

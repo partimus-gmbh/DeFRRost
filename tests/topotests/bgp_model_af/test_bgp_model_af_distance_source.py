@@ -143,4 +143,4 @@ def test_the_same_tree_after_a_cold_start(tgen):
             "zebra": zebra_route(r1, R2_PREFIX).get("distance"),
         }
 
-    same_tree(tgen, observe, "distance-by-source", topology=TOPOLOGY)
+    same_tree(tgen, observe, "distance-by-source", NAMES, topology=TOPOLOGY)

@@ -380,7 +380,12 @@ def test_unicast_to_labeled_unicast(tgen):
         return "r2 holds of r1's OPEN: %s" % caps
 
     wait_for(labeled_in_open, "labeled unicast with addpath send in r1's OPEN")
-    same_tree(tgen, lambda: r2_capabilities(r2), "r1's OPEN at r2")
+    same_tree(
+        tgen,
+        lambda: r2_capabilities(r2),
+        "r1's OPEN at r2",
+        (("r2", R1), ("r3", R1_S2), ("r4", R1_S2)),
+    )
 
 
 def test_no_reset_beyond_the_plan(tgen):

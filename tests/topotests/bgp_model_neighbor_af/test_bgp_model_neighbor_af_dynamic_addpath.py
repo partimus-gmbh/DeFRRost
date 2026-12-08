@@ -195,7 +195,7 @@ def test_cold_start(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r2 = tgen.gears["r2"]
-    same_tree(tgen, lambda: r2_state(r2), "ADD-PATH of IPv6 at r2")
+    same_tree(tgen, lambda: r2_state(r2), "ADD-PATH of IPv6 at r2", (("r2", R1),))
 
 
 def test_no_reset_beyond_the_plan(tgen):

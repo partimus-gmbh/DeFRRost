@@ -237,7 +237,7 @@ def test_cold_start(tgen):
             "lines": [line for line in family_lines(r1, V4) if line.startswith(LIMIT)],
         }
 
-    same_tree(tgen, observe, "the prefix limit")
+    same_tree(tgen, observe, "the prefix limit", (("r2", R1),))
 
 
 def test_the_limit_trips_and_restarts(tgen):
