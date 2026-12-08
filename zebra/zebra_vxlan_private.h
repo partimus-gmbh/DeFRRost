@@ -61,11 +61,12 @@ struct zebra_l3vni {
 	struct zebra_neigh_db_head nh_table[1];
 
 	/*
-	 * The SVI last seen in another VRF than vrf_id, and that VRF, see
+	 * The SVI last seen in another VRF than vrf_id, and the VRFs it was
+	 * warned for since it was last seen in vrf_id (darr), see
 	 * zl3vni_svi_vrf_check(). IFINDEX_INTERNAL: none.
 	 */
 	ifindex_t misplaced_svi;
-	vrf_id_t misplaced_svi_vrf;
+	vrf_id_t *misplaced_warned;
 };
 
 /*

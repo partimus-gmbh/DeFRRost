@@ -2343,7 +2343,6 @@ static struct zebra_l3vni *zl3vni_add(vni_t vni, vrf_id_t vrf_id)
 	zl3vni->svi_if = NULL;
 	zl3vni->vxlan_if = NULL;
 	zl3vni->misplaced_svi = IFINDEX_INTERNAL;
-	zl3vni->misplaced_svi_vrf = VRF_UNKNOWN;
 	zl3vni->l2vnis = list_new();
 	zl3vni->l2vnis->cmp = zebra_evpn_list_cmp;
 
@@ -2372,6 +2371,8 @@ static int zl3vni_del(struct zebra_l3vni *zl3vni)
 
 	/* Free the nh table */
 	zebra_neigh_db_fini(zl3vni->nh_table);
+
+	darr_free(zl3vni->misplaced_warned);
 
 	/* Free the VNI hash entry and allocated memory. */
 	tmp_zl3vni = hash_release(zrouter.l3vni_table, zl3vni);
@@ -2556,19 +2557,24 @@ const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason)
 void zl3vni_svi_vrf_check(struct zebra_l3vni *zl3vni)
 {
 	struct interface *svi = zl3vni->svi_if;
+	const vrf_id_t *warned;
 
 	/* an SVI that goes down and up again keeps its placement */
 	if (!svi || zl3vni->vrf_id == VRF_UNKNOWN)
 		return;
 	if (svi->vrf->vrf_id == zl3vni->vrf_id) {
 		zl3vni->misplaced_svi = IFINDEX_INTERNAL;
-		zl3vni->misplaced_svi_vrf = VRF_UNKNOWN;
+		darr_reset(zl3vni->misplaced_warned);
 		return;
 	}
-	if (zl3vni->misplaced_svi == svi->ifindex && zl3vni->misplaced_svi_vrf == svi->vrf->vrf_id)
-		return;
-	zl3vni->misplaced_svi = svi->ifindex;
-	zl3vni->misplaced_svi_vrf = svi->vrf->vrf_id;
+	if (zl3vni->misplaced_svi != svi->ifindex) {
+		zl3vni->misplaced_svi = svi->ifindex;
+		darr_reset(zl3vni->misplaced_warned);
+	}
+	darr_foreach_p (zl3vni->misplaced_warned, warned)
+		if (*warned == svi->vrf->vrf_id)
+			return;
+	*darr_append(zl3vni->misplaced_warned) = svi->vrf->vrf_id;
 	zlog_warn("L3VNI %u of VRF %s is down: its SVI %s is in VRF %s (vrf-mismatch)",
 		  zl3vni->vni, zl3vni_vrf_name(zl3vni), svi->name, svi->vrf->name);
 }
