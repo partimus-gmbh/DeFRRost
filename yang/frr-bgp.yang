@@ -3765,17 +3765,6 @@ module frr-bgp {
           "Messages queued to one peer before UPDATE generation pauses.";
       }
 
-      leaf route-map-change-delay {
-        type uint16 {
-          range "0..600";
-        }
-        units "seconds";
-        default "5";
-        description
-          "A route-map change is applied to the routes this long after it.
-           0: route-map changes are not applied to existing routes.";
-      }
-
       leaf evpn-malformed-route-handling {
         type enumeration {
           enum withdraw-single-nlri {

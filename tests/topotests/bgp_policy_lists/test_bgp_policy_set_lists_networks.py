@@ -29,11 +29,11 @@ observed:
 The tests run in this order:
 
 - the start state;
-- with route-map-change-delay unset (5 s), each of the six lists edited:
+- with bgp route-map delay-timer unset (5 s), each of the six lists edited:
   the routes at r2 change, the export map and the VPN export map alike;
 - VNET made after the networks: both RDs reach r2 with its community;
   VNET edited: both change; VNET deleted: both leave r2;
-- route-map-change-delay 0: an edit of CLV reaches the VPN export at r2
+- bgp route-map delay-timer 0: an edit of CLV reaches the VPN export at r2
   (delay 0 runs the VPN export maps at once). With delay 0 classic does
   not evaluate neighbor maps again on a change (intended),
   so the export map OUT is not observed there.
@@ -193,7 +193,7 @@ def test_start():
 
 def test_set_list_edits_reach_the_peer():
     """
-    route-map-change-delay unset (5 s). One entry added to each of the six
+    bgp route-map delay-timer unset (5 s). One entry added to each of the six
     lists: every route at r2 follows its list, through the export map and
     through the VPN export map.
     """
@@ -241,7 +241,7 @@ def test_vpn_networks_follow_their_map():
 
 def test_set_list_edit_with_delay_zero():
     """
-    route-map-change-delay 0: an entry of CLV removed reaches RED's VPN
+    bgp route-map delay-timer 0: an entry of CLV removed reaches RED's VPN
     export at r2 without the timer. The delay is unset again after.
     """
     tgen = get_topogen()

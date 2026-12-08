@@ -608,7 +608,6 @@ PROCESS = [
     ("session-dscp", 40, "bgp session-dscp 40"),
     ("input-queue-limit", 5000, "bgp input-queue-limit 5000"),
     ("output-queue-limit", 6000, "bgp output-queue-limit 6000"),
-    ("route-map-change-delay", 9, "bgp route-map delay-timer 9"),
 ]
 
 
