@@ -61,6 +61,7 @@
 
 static struct bgp *def, *red, *blue, *green;
 static struct peer *peer2;
+static struct peer *peer3;
 static int label_requests;
 
 /* The stand-ins. */
@@ -625,6 +626,9 @@ static void prune_case(void)
 	const struct due due[] = {
 		{ "vpn_leak_to_vrf_withdraw_all", red, AFI_IP, 0, 0 },
 		{ "vpn_leak_to_vrf_update_all", red, (uintptr_t)def, AFI_IP, 0 },
+		/* one replay of each peer of the VPN family, in the peer list's order */
+		{ "bgp_peer_in_replay", def, (uintptr_t)peer2, AFI_IP, SAFI_MPLS_VPN },
+		{ "bgp_peer_in_replay", def, (uintptr_t)peer3, AFI_IP, SAFI_MPLS_VPN },
 		/* the prune is the VPN table's, with every instance's interest */
 		{ "vpn_leak_no_retain", def, (uintptr_t)def, AFI_IP, 0 },
 	};
@@ -637,8 +641,9 @@ static void prune_case(void)
 	ret = command(INST_RED, red, "rt vpn import 65001:8");
 	answer_due(ret, CMD_SUCCESS, "");
 	/*
-	 * The interest grew (a route-target nobody imported): the peers of the
-	 * VPN family are asked again once, between the install and the prune.
+	 * The interest grew (a route-target nobody imported): each peer of the
+	 * VPN family is asked again once, between the install and the prune,
+	 * and nothing else is called there.
 	 */
 	probe_due("after it", "the withdrawal first",
 		  probe_logged(0) && strcmp(probe_logged(0)->callee, due[0].callee) == 0, true);
@@ -646,12 +651,7 @@ static void prune_case(void)
 		if (probe_logged(i) && strcmp(probe_logged(i)->callee, due[1].callee) == 0)
 			first = i;
 	probe_due("after it", "the install missing", first > 0, true);
-	for (i = first + 1; i < probe_calls_total() - 1; i++)
-		probe_due("between the install and the prune", "another function than the replay",
-			  probe_logged(i) && strcmp(probe_logged(i)->callee, "bgp_peer_in_replay") == 0,
-			  true);
-	probe_due("after it", "the replay missing", probe_calls_total() - 1 > first + 1, true);
-	calls_due_from("the prune last", probe_calls_total() - 1, &due[2], 1);
+	calls_due_from("after the install", first + 1, &due[2], 3);
 	probe_end_case("the prune", "import route-targets changed, the VPN table not retaining");
 
 	SET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
@@ -725,6 +725,8 @@ int main(void)
 	assert(def && red && blue && green);
 	peer2 = lookup(def, "192.0.2.2");
 	assert(peer2 && CHECK_FLAG(peer2->af_flags[AFI_IP][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN));
+	peer3 = lookup(def, "192.0.2.3");
+	assert(peer3 && peer3->afc[AFI_IP][SAFI_MPLS_VPN]);
 	assert(CHECK_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL));
 
 	same_again_case();
