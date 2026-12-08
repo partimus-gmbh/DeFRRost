@@ -1333,7 +1333,6 @@ static void bgp_model_process_apply(const struct lyd_node *all)
 	bool rib = !no_fib_start && onoff(all, "install-routes-in-rib", true);
 	bool extra = onoff(all, "send-extra-data-to-zebra", false);
 	uint32_t tos = number(all, "session-dscp", IPTOS_PREC_INTERNETCONTROL >> 2) << 2;
-	uint32_t delay = number(all, "route-map-change-delay", RMAP_DEFAULT_UPDATE_TIMER);
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 	if (rib == !!bgp_option_check(BGP_OPT_NO_FIB))
@@ -1348,14 +1347,6 @@ static void bgp_model_process_apply(const struct lyd_node *all)
 	bm->outq_limit = number(all, "output-queue-limit", BM_DEFAULT_Q_LIMIT);
 	/* what a malformed EVPN route does */
 	bgp_model_malformed_handling_apply(all);
-	if (delay != bm->rmap_update_timer) {
-		bm->rmap_update_timer = delay;
-		/* no delay any more: a waiting timer counts as over, as in the classic command */
-		if (!delay && event_is_scheduled(bm->t_rmap_update)) {
-			event_cancel(&bm->t_rmap_update);
-			event_execute(bm->master, bgp_route_map_update_timer, NULL, 0, NULL);
-		}
-	}
 }
 
 /* bgp_model_next_view(), in bgpd/bgp_model_rules.c. */
