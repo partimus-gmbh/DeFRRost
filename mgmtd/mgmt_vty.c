@@ -30,6 +30,7 @@
 #include "zebra/zebra_cli.h"
 #include "ospfd/ospf_routemap_cli.h"
 #include "ospf6d/ospf6_routemap_cli.h"
+#include "pimd/pim_routemap_cli.h"
 
 DEFPY(show_mgmt_be_adapter,
       show_mgmt_be_adapter_cmd,
@@ -428,6 +429,7 @@ void mgmt_vty_init(void)
 	zebra_cli_init();
 	ospf_route_map_cli_init();
 	ospf6_route_map_cli_init();
+	pim_route_map_cli_init();
 #ifdef HAVE_RIPD
 	rip_cli_init();
 #endif

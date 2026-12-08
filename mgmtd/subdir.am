@@ -12,6 +12,7 @@ vtysh_daemons += mgmtd
 
 clippy_scan += \
 	mgmtd/mgmt_vty.c \
+	pimd/pim_routemap_cli.c \
 	# end
 
 lib_LTLIBRARIES += mgmtd/libmgmt_be_nb.la
@@ -21,6 +22,7 @@ mgmtd_libmgmt_be_nb_la_SOURCES = \
 	zebra/zebra_services_model.c \
 	ospfd/ospf_routemap_cli.c \
 	ospf6d/ospf6_routemap_cli.c \
+	pimd/pim_routemap_cli.c \
 	zebra/zebra_services_resolve.c \
 	bgpd/bgp_model_rules.c \
 	bgpd/bgp_model_af_rules.c \
@@ -66,6 +68,7 @@ noinst_HEADERS += \
 	zebra/zebra_cli.h \
 	ospfd/ospf_routemap_cli.h \
 	ospf6d/ospf6_routemap_cli.h \
+	pimd/pim_routemap_cli.h \
 	# end
 
 sbin_PROGRAMS += mgmtd/mgmtd
