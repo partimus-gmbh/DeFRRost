@@ -1778,8 +1778,6 @@ void prefix_list_init(void)
 	prefix_list_init_ipv4();
 	prefix_list_init_ipv6();
 	policy_hold_engine_set(POLICY_PREFIX_LIST, true);
-
-	filter_cli_mark_lib_initialized();
 }
 
 void prefix_list_reset(void)
