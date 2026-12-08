@@ -88,6 +88,7 @@ CONFIGURE_ARGS=(
 	--enable-multipath=256
 	--enable-fpm
 	--enable-rpki
+	--enable-snmp
 	--enable-grpc
 	--enable-scripting
 	--enable-sharpd
