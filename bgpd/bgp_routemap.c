@@ -54,59 +54,6 @@
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_model.h"
 
-/* Memo of route-map commands.
-
-o Cisco route-map
-
- match as-path          :  Done
-       community        :  Done
-       interface        :  Done
-       ip address       :  Done
-       ip next-hop      :  Done
-       ip route-source  :  Done
-       ip prefix-list   :  Done
-       ipv6 address     :  Done
-       ipv6 next-hop    :  Done
-       ipv6 route-source:  (This will not be implemented by bgpd)
-       ipv6 prefix-list :  Done
-       length           :  (This will not be implemented by bgpd)
-       metric           :  Done
-       route-type       :  (This will not be implemented by bgpd)
-       tag              :  Done
-       local-preference :  Done
-
- set  as-path prepend   :  Done
-      as-path tag       :  Not yet
-      automatic-tag     :  (This will not be implemented by bgpd)
-      community         :  Done
-      large-community   :  Done
-      large-comm-list   :  Done
-      comm-list         :  Not yet
-      dampning          :  Not yet
-      default           :  (This will not be implemented by bgpd)
-      interface         :  (This will not be implemented by bgpd)
-      ip default        :  (This will not be implemented by bgpd)
-      ip next-hop       :  Done
-      ip precedence     :  (This will not be implemented by bgpd)
-      ip tos            :  (This will not be implemented by bgpd)
-      level             :  (This will not be implemented by bgpd)
-      local-preference  :  Done
-      metric            :  Done
-      metric-type       :  Not yet
-      origin            :  Done
-      tag               :  Done
-      weight            :  Done
-      table             :  Done
-
-o Local extensions
-
-  set ipv6 next-hop global: Done
-  set ipv6 next-hop prefer-global: Done
-  set ipv6 next-hop local : Done
-  set as-path exclude     : Done
-
-*/
-
 /* generic value manipulation to be shared in multiple rules */
 
 #define RMAP_VALUE_SET 0
