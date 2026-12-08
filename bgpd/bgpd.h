@@ -3098,6 +3098,14 @@ extern as_t bgp_local_as_for_peer(struct peer *peer);
 extern as_t peer_local_as_derive(struct bgp *bgp, as_t as, enum peer_asn_type as_type);
 extern void peer_local_as_update(struct peer *peer);
 extern void peer_remote_as_learn(struct peer *peer, as_t as);
+/*
+ * Whether as, the AS a neighbor opened with, is outside what peer sends it:
+ * peer, given without a number (internal, external, auto), is sent the AS
+ * peer_local_as_derive() gives such a peer, and a neighbor of as given by
+ * its number would be sent another (the confederation identifier: as is
+ * outside the confederation). Never for a peer given by its number.
+ */
+extern bool peer_remote_as_outside(struct peer *peer, as_t as);
 
 extern void bgp_confederation_peers_add(struct bgp *bgp, as_t as,
 					const char *as_str);
