@@ -2225,7 +2225,7 @@ def test_ospfv3_type5_summary_tc48_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_prefix_lists(tgen, pfx_list, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     routemaps = {
@@ -2241,7 +2241,7 @@ def test_ospfv3_type5_summary_tc48_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     ospf_red_r1 = {
@@ -2301,7 +2301,7 @@ def test_ospfv3_type5_summary_tc48_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -2338,7 +2338,7 @@ def test_ospfv3_type5_summary_tc48_p0(request):
             }
         }
     }
-    result = create_route_maps(tgen, routemaps)
+    result = create_route_maps(tgen, routemaps, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -2372,7 +2372,7 @@ def test_ospfv3_type5_summary_tc48_p0(request):
             }
         }
     }
-    result = create_prefix_lists(tgen, pfx_list)
+    result = create_prefix_lists(tgen, pfx_list, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
