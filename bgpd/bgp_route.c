@@ -2356,13 +2356,25 @@ static int bgp_input_modifier(struct peer *peer, const struct prefix *p, struct 
 }
 
 /*
- * Whether the inbound policy of peer in afi and safi (the wire family)
- * rejects a route stored as it came (ain at dest): the input filter and
- * the route-map rmap_name (NULL: the inbound one), given what bgp_update()
- * gives them, the destination (in the table of its RD for the families of
- * RDs, which match rd reads) and the labels (match vni). Both run, so that
- * attr holds what the route-map made of it. The count of rejected routes
- * and the show of them ask this, so that they reject what arrival does.
+ * Whether the instance requires an inbound policy of peer in afi and safi
+ * (ebgp-requires-policy, RFC 8212) and the peer has none: every route of
+ * the family is refused by the import side.
+ */
+static bool bgp_input_policy_missing(struct peer *peer, afi_t afi, safi_t safi)
+{
+	return CHECK_FLAG(peer->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY) &&
+	       !bgp_inbound_policy_exists(peer, &peer->filter[afi][safi]);
+}
+
+/*
+ * Whether the inbound side of peer in afi and safi (the wire family)
+ * rejects a route stored as it came (ain at dest): a required policy that
+ * is missing, the input filter and the route-map rmap_name (NULL: the
+ * inbound one), given what bgp_update() gives them, the destination (in
+ * the table of its RD for the families of RDs, which match rd reads) and
+ * the labels (match vni). Filter and route-map both run, so that attr
+ * holds what the route-map made of it. The count of rejected routes and
+ * the show of them ask this, so that they reject what arrival does.
  */
 static bool bgp_input_policy_denies(struct peer *peer, struct bgp_dest *dest,
 				    struct bgp_adj_in *ain, struct attr *attr, afi_t afi,
@@ -2372,6 +2384,8 @@ static bool bgp_input_policy_denies(struct peer *peer, struct bgp_dest *dest,
 	struct bgp_labels *labels = ain->labels;
 	bool filtered, denied;
 
+	if (bgp_input_policy_missing(peer, afi, safi))
+		return true;
 	filtered = bgp_input_filter(peer, p, attr, afi, safi) == FILTER_DENY;
 	denied = bgp_input_modifier(peer, p, attr, afi, safi, rmap_name,
 				    labels ? labels->label : NULL, labels ? labels->num_labels : 0,
@@ -6753,18 +6767,17 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	 * benefit from consistent behavior across different BGP
 	 * implementations.
 	 */
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY))
-		if (!bgp_inbound_policy_exists(peer, &peer->filter[afi][orig_safi])) {
-			reason = "inbound policy missing";
-			if (monotime_since(&bgp->ebgprequirespolicywarning, NULL) >
-				    FIFTEENMINUTE2USEC ||
-			    bgp->ebgprequirespolicywarning.tv_sec == 0) {
-				zlog_warn("%pBP rcvd UPDATE EBGP inbound policy not properly setup, please configure in order for your peering to work correctly",
-					  peer);
-				monotime(&bgp->ebgprequirespolicywarning);
-			}
-			goto filtered;
+	if (bgp_input_policy_missing(peer, afi, orig_safi)) {
+		reason = "inbound policy missing";
+		if (monotime_since(&bgp->ebgprequirespolicywarning, NULL) > FIFTEENMINUTE2USEC ||
+		    bgp->ebgprequirespolicywarning.tv_sec == 0) {
+			zlog_warn("%pBP rcvd UPDATE EBGP inbound policy not properly setup, please configure in order for your peering to work correctly",
+				  peer);
+			monotime(&bgp->ebgprequirespolicywarning);
 		}
+		bgp_maximum_prefix_rejected_check(peer, afi, orig_safi);
+		goto filtered;
+	}
 
 	/* Do not accept a host route that matches a local address. */
 	if (((safi == SAFI_UNICAST) || (safi == SAFI_LABELED_UNICAST)) && is_host_route(p)) {
