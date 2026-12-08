@@ -24,11 +24,16 @@ check for that). NET3 and NETR share the entry of the gateway 10.0.3.3.
 - The next hop resolves through both gateways (ECMP) and stays valid: NETR
   has the label 101, as a first export gives it; single again: NETR's label
   per next hop.
+- zebra is away for longer than bgpd's fast reconnection to its ordinary
+  session (30 tries a second apart, then every 5 s, lib/zclient.c), so the
+  label manager session is back first: once both are back, zebra forwards
+  every label r2 holds.
 """
 
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -54,6 +59,8 @@ NETR = "198.51.100.0/24"
 NETR_NH = "192.0.2.50/32"
 RED_RD = "65001:1"
 FALLBACK = 101
+# longer than the fast reconnection of the ordinary session (30 s)
+ZEBRA_AWAY_S = 45
 
 INSTANCE = {
     "autonomous-system": 65001,
@@ -369,6 +376,20 @@ def test_ecmp_change_falls_back(tgen):
     )
     kernel_route(r1, G1)
     wait_for(steady(r1, r2), "NETR's label through one gateway again")
+
+
+def test_zebra_away_long(tgen):
+    """zebra stopped for longer than the fast reconnection of the ordinary
+    session, then started: zebra forwards every label r2 holds."""
+    r1, r2, _ = routers(tgen)
+    r1.net.killRouterDaemons(["zebra"])
+    # the length of the outage is the case: the ordinary session falls back
+    # to its slow reconnection, the label manager's stays at a second
+    time.sleep(ZEBRA_AWAY_S)
+    error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
+    assert error == "", "r1: starting zebra: %s" % error
+    kernel_route(r1, G1)
+    wait_for(steady(r1, r2), "RED's labels after zebra came back", count=120)
 
 
 if __name__ == "__main__":
