@@ -3438,24 +3438,33 @@ module frr-bgp {
     container dynamic-neighbors {
       description
         "Sessions accepted from addresses that are not configured
-         neighbors.";
+         neighbors. A configured neighbor wins over a range that covers
+         its address. bgpd never connects to a dynamic neighbor, it only
+         accepts its connection.";
       leaf maximum {
         type uint16 {
           range "1..65535";
         }
         default "100";
         description
-          "Most dynamic neighbors at once.";
+          "Most dynamic neighbors of the instance at once. A connection
+           beyond it is refused. Lowering it ends no session.";
       }
       list range {
         key "prefix";
         description
           "A session from an address in this prefix is accepted as a
-           member of the peer-group.";
+           member of the peer-group that sets nothing itself. A range
+           overlaps no other range of the instance, and a range of
+           l3vpn default or a view none of another of them (they share
+           the listener of the default VRF). A range inside fe80::/10
+           or ::ffff:0:0/96 is refused.";
         leaf prefix {
           type inet:ip-prefix;
           description
-            "Accepted peer addresses.";
+            "Accepted peer addresses. 0.0.0.0/0 or ::/0 with a peer-group without
+             tcp-md5-password accepts any host that reaches the
+             instance: the commit takes it without a warning.";
         }
         leaf peer-group {
           type leafref {
@@ -3463,7 +3472,11 @@ module frr-bgp {
           }
           mandatory true;
           description
-            "Peer-group of the dynamic neighbors. It needs remote-as.";
+            "Settings of the dynamic neighbors, over neighbor-defaults.
+             The group needs remote-as and an enabled address family,
+             sets no transport/bind-interface, and passes every rule of
+             a neighbor that is its member. It cannot be deleted while a
+             range names it.";
         }
       }
     }
