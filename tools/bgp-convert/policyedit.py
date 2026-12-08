@@ -37,7 +37,14 @@ BGP_LIST = re.compile(
     r"extcommunity-list|community alias|large-community alias)\b"
 )
 
-BGP_KINDS = ("as-path-list", "community-list", "large-community-list")
+BGP_KINDS = (
+    "as-path-list",
+    "community-list",
+    "large-community-list",
+    "extended-community-list",
+    "community-alias",
+    "large-community-alias",
+)
 
 NO_RULE = "a policy no form the converter does not map"
 
@@ -52,8 +59,15 @@ KEYS = {
     "as-path-list": ("name",),
     "community-list": ("name",),
     "large-community-list": ("name",),
+    "extended-community-list": ("name",),
+    "community-alias": ("global-admin", "local-admin"),
+    "large-community-alias": ("global-admin", "local-data-1", "local-data-2"),
     "community": ("global-admin", "local-admin"),
     "large-community": ("global-admin", "local-data-1", "local-data-2"),
+    # the values of route-target and route-origin
+    "as2": ("global-admin", "local-admin"),
+    "as4": ("global-admin", "local-admin"),
+    "ipv4": ("global-admin", "local-admin"),
 }
 
 
@@ -135,7 +149,8 @@ def objects_of(doc):
             out[(kind, (item["type"], item["name"]))] = copy.deepcopy(item)
     for kind in BGP_KINDS:
         for item in doc.get(policy.BGP_POLICY, {}).get(kind, []):
-            out[(kind, item["name"])] = copy.deepcopy(item)
+            key = tuple(item[k] for k in KEYS[kind])
+            out[(kind, key[0] if len(key) == 1 else key)] = copy.deepcopy(item)
     return out
 
 
@@ -220,6 +235,10 @@ class State:
                 obj["entry"].append(new)
             else:
                 old["action"] = new["action"]
+            return
+        if kind.endswith("-alias"):
+            # a later alias of the community replaces the earlier one
+            self.objects[(kind, key)] = data
             return
         obj = self.objects.get((kind, key))
         if obj is None:
@@ -394,12 +413,17 @@ def _list_ref(words):
         return "access-list", ("ipv6", words[2]), words[3:], "remark"
     elif words[:3] == ["bgp", "as-path", "access-list"] and len(words) >= 4:
         return "as-path-list", words[3], words[4:], None
-    elif words[:2] in (["bgp", "community-list"], ["bgp", "large-community-list"]):
+    elif words[:2] in (
+        ["bgp", "community-list"],
+        ["bgp", "large-community-list"],
+        ["bgp", "extcommunity-list"],
+    ):
         rest = words[2:]
         if rest[:1] in (["standard"], ["expanded"]):
             rest = rest[1:]
         if rest:
-            return words[1], rest[0], rest[1:], None
+            kind = policy.COMM_KINDS[words[1][: -len("-list")]]
+            return kind, rest[0], rest[1:], None
     return None
 
 
