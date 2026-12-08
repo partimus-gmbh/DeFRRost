@@ -181,7 +181,7 @@ CASES += [
     "tenant instance: a tenant without an AS beside l3vpn default without one",
     "tenant instance: a tenant without an AS beside l3vpn default without BGP",
     "tenant neighbor: a neighbor of a tenant is built",
-    "tenant neighbor: a peer-group of a tenant is built",
+    "tenant neighbor: a group of a tenant is built",
     "tenant instance: router-id 0.0.0.0 of a tenant",
     "tenant instance: a wait of a tenant above the delay it takes from all instances",
     "tenant instance: a wait of a tenant below the delay it takes from all instances",

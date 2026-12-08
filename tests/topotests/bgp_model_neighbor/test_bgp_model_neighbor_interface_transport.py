@@ -7,7 +7,7 @@
 The transport leaves that an interface neighbor of the model
  takes: remote-port, tcp-mss, shutdown-on-high-rtt and
 ttl-security-hops 1, seen at r2 (classic). r1 (bgpd --model) has the
-interface neighbor r1-eth0 in peer-group G; r2 has the interface neighbor
+interface neighbor r1-eth0 in group G; r2 has the interface neighbor
 r2-eth0, listens on port 1179 only (bgpd -p 1179) and is passive, so
 every session is one r1 opens over the IPv6 link-local addresses, to the
 port it resolves. A passive r2 holds no half-open connection of its own
@@ -75,7 +75,7 @@ PORT = 1179
 R1_IF = "r1-eth0"
 R2_IF = "r2-eth0"
 IFACE = "/interface-neighbor[interface='%s']" % R1_IF
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 # PEER_DOWN_RTT_SHUTDOWN, bgpd/bgpd.h
 RTT_SHUTDOWN = 35
 # the text of the trip, bgp_keepalive_receive() in bgpd/bgp_packet.c
@@ -101,7 +101,7 @@ def group(**leaves):
     "The data of G with leaves."
     entry = {"name": "G"}
     entry.update(leaves)
-    return {"peer-group": [entry]}
+    return {"group": [entry]}
 
 
 def settled(r1, r2, by_ms=2000):
@@ -154,7 +154,7 @@ def test_the_group_port_reaches_r2(tgen):
         " neighbor %s passive\n" % (R2_IF, R2_IF),
     )
     tree = dict(INSTANCE)
-    tree["peer-group"] = [
+    tree["group"] = [
         {
             "name": "G",
             "remote-as": "external",
@@ -162,7 +162,7 @@ def test_the_group_port_reaches_r2(tgen):
             "transport": {"remote-port": PORT},
         }
     ]
-    tree["interface-neighbor"] = [{"interface": R1_IF, "peer-group": "G"}]
+    tree["interface-neighbor"] = [{"interface": R1_IF, "group": "G"}]
     commit(r1, tree)
     wait_for(talks(r2, R2_IF, True), "r2 was never reached on its port", count=90)
     assert neighbor(r2, R2_IF).get("portLocal") == PORT, neighbor(r2, R2_IF)

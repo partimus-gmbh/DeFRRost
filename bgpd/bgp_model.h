@@ -131,8 +131,8 @@ extern bool bgp_update_delay_wait_refused(uint16_t update_delay, uint16_t establ
 /*
  * The neighbors of the default instance.
  *
- * A neighbor takes a setting it does not write from the peer-group its
- * peer-group leaf names, then from the instance's neighbor-defaults where
+ * A neighbor takes a setting it does not write from the group its
+ * group leaf names, then from the instance's neighbor-defaults where
  * that has the setting at the same relative path, then from the default of
  * the setting (the layers, nearest first). A leaf resolves alone: from the
  * nearest layer that writes it. The leaves of a unit resolve together:
@@ -141,7 +141,7 @@ extern bool bgp_update_delay_wait_refused(uint16_t update_delay, uint16_t establ
  * whole: from the nearest layer with an item.
  */
 
-/* A neighbor (or interface neighbor) entry, its peer-group entry and the
+/* A neighbor (or interface neighbor) entry, its group entry and the
  * neighbor-defaults of its instance; NULL for a layer the tree has not. */
 struct bgp_model_layers {
 	const struct lyd_node *own;
@@ -149,13 +149,13 @@ struct bgp_model_layers {
 	const struct lyd_node *defaults;
 };
 
-/* The layers of entry, a neighbor, interface neighbor or peer-group entry
- * (a peer-group has no group layer). */
+/* The layers of entry, a neighbor, interface neighbor or group entry
+ * (a group has no group layer). */
 extern void bgp_model_layers_of(const struct lyd_node *entry, struct bgp_model_layers *layers);
 
 /*
  * The entry whose schema the layers resolve on: the own entry, for the
- * layers of a dynamic neighbor (no own entry) the peer-group of its range.
+ * layers of a dynamic neighbor (no own entry) the group of its range.
  */
 static inline const struct lyd_node *bgp_model_layers_entry(const struct bgp_model_layers *layers)
 {
@@ -170,7 +170,7 @@ extern const struct lyd_node *bgp_model_instance_node(const struct lyd_node *roo
 						      const struct bgp *bgp);
 
 /*
- * The peer-group entry name of the instance inst, NULL where it has none.
+ * The group entry name of the instance inst, NULL where it has none.
  * Found by its key, so that a walk over the neighbors does not walk the
  * instance once per neighbor.
  */
@@ -213,7 +213,7 @@ enum bgp_model_owner {
 	BGP_MODEL_PLAIN = 0,
 	/* remote-as */
 	BGP_MODEL_IDENTITY,
-	/* peer-group */
+	/* group */
 	BGP_MODEL_MEMBERSHIP,
 	/* admin-state, shutdown-message */
 	BGP_MODEL_ADMIN,
@@ -269,7 +269,7 @@ enum bgp_model_owner {
 extern const char *bgp_model_owner_name(enum bgp_model_owner owner);
 
 /*
- * A leaf below neighbor and peer-group that bgpd builds. A leaf the table
+ * A leaf below neighbor and group that bgpd builds. A leaf the table
  * lacks is refused where a tree writes it (bgp_model_instance_rules()).
  */
 struct bgp_model_neighbor_leaf {
@@ -278,7 +278,7 @@ struct bgp_model_neighbor_leaf {
 	enum bgp_model_unit unit;
 	/* neighbor-defaults has a leaf at the same relative path */
 	bool defaults;
-	/* only a neighbor has it, a peer-group not */
+	/* only a neighbor has it, a group not */
 	bool member_only;
 	enum bgp_model_owner owner;
 	/* only an interface neighbor has it (member_only too), a neighbor by its address not */
@@ -339,7 +339,7 @@ extern const struct lyd_node *bgp_model_item_next(const struct lyd_node *layer, 
  * puts "neighbor ADDRESS: " in front, for an interface neighbor
  * "interface-neighbor INTERFACE: ".
  */
-/* remote_as: the resolved remote-as, NULL for none; group: its peer-group, NULL for none. */
+/* remote_as: the resolved remote-as, NULL for none; group: its group, NULL for none. */
 extern bool bgp_model_remote_as_refused(const char *remote_as, const char *group, char *text,
 					size_t size);
 /* afi: "ipv4" or "ipv6"; whether unicast and labeled unicast resolve to enable. */
@@ -353,11 +353,11 @@ extern bool bgp_model_unicast_labeled_refused(const char *afi, bool unicast, boo
  */
 extern bool bgp_model_neighbor_address_refused(const char *address, char *text, size_t size);
 /*
- * The name of a peer-group: refused where a route-map's `match peer` or
+ * The name of a group: refused where a route-map's `match peer` or
  * `match src-peer` reads it as something else than a group name, an IPv4
  * or IPv6 address or the word local (route_match_peer_compile(),
  * bgpd/bgp_routemap.c). The walk of bgp_model_instance_rules() puts
- * "peer-group NAME: " in front.
+ * "group NAME: " in front.
  */
 extern bool bgp_model_group_name_refused(const char *name, char *text, size_t size);
 
@@ -383,7 +383,7 @@ extern bool bgp_model_attribute_both_refused(uint8_t code, bool discard, bool wi
  * from router advertisements). The kind of a neighbor is part of its key:
  * the entry's list says it, and so does a peer (peer->conf_if).
  */
-/* Whether entry (a neighbor, interface neighbor or peer-group entry) is an interface neighbor. */
+/* Whether entry (a neighbor, interface neighbor or group entry) is an interface neighbor. */
 extern bool bgp_model_is_interface_neighbor(const struct lyd_node *entry);
 /*
  * capability/extended-next-hop where no layer writes it: true for an
@@ -393,7 +393,7 @@ extern bool bgp_model_is_interface_neighbor(const struct lyd_node *entry);
 extern bool bgp_model_extended_next_hop_unset(bool interface);
 /*
  * The rules of an interface neighbor, after those of every neighbor. layers:
- * its layers; inst: its instance; name: its interface. Refused: a peer-group
+ * its layers; inst: its instance; name: its interface. Refused: a group
  * of the instance with that name (bgpd looks both up by the one name,
  * bgp_neighbor_interface_name_rule()), and, resolved over the layers, what
  * the setters refuse or ignore on a neighbor on an interface
@@ -547,7 +547,7 @@ enum bgp_model_fam {
 
 /* The lists whose address-family has the container of a family, as bits. */
 #define BGP_MODEL_FAM_IN_INSTANCE 0x01 /* the instance itself */
-#define BGP_MODEL_FAM_IN_NEIGHBOR 0x02 /* neighbor, interface-neighbor and peer-group */
+#define BGP_MODEL_FAM_IN_NEIGHBOR 0x02 /* neighbor, interface-neighbor and group */
 #define BGP_MODEL_FAM_IN_DEFAULTS 0x04 /* neighbor-defaults */
 
 /* The sets of leaves of a family of a neighbor (the nodes of the classic CLI), as bits. */
@@ -643,7 +643,7 @@ extern bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char 
  * instance only (address_family_ipv4_safi() in bgpd/bgp_vty.c), the YANG
  * has it in every instance. Of a family its kind has not, no table has a row
  * (bgp_model_af_row_has() is false there), and every node that the
- * instance, or a neighbor, peer-group or neighbor-defaults of it, writes in
+ * instance, or a neighbor, group or neighbor-defaults of it, writes in
  * that family is refused as not of the family. bgp_model_fam_of_kind() of
  * its family. BGP_MODEL_AF_COUNT: true. The families of the neighbors alone
  * (l2vpn-evpn, the unreachability families) have no af: ask
@@ -972,7 +972,7 @@ extern void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst);
 /*
  * The shared rules of the capability and identity leaves.
  *
- * local-as at one layer (a neighbor or a peer-group entry): an option
+ * local-as at one layer (a neighbor or a group entry): an option
  * (prepend-on-receive, prepend-instance-as-on-send, dual-as) only beside
  * as-number, so that an option never qualifies an AS of another layer.
  * as_number, options: what the layer writes itself.
@@ -1109,13 +1109,13 @@ extern bool bgp_model_next_hop_unchanged(bool written, bool value, bool rs_clien
 extern bool bgp_model_neighbor_damp_refused(const char *family, unsigned int reuse,
 					    unsigned int suppress, char *text, size_t size);
 /*
- * Where the tree writes path below a neighbor or peer-group (relative,
+ * Where the tree writes path below a neighbor or group (relative,
  * "address-family/ipv4-vpn/weight") and bgpd has no such setting in that
  * family but in another of these families: true.
  */
 extern bool bgp_model_neighbor_not_of_family(const char *path);
 /*
- * Whether entry (a neighbor, interface neighbor or peer-group entry of any
+ * Whether entry (a neighbor, interface neighbor or group entry of any
  * instance) has the family container family ("ipv4-vpn"): a neighbor of a
  * view has the families of every instance, the VPN, flowspec, EVPN,
  * unreachability and link-state ones are of l3vpn default only (the YANG

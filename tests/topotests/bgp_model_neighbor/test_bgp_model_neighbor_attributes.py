@@ -8,7 +8,7 @@ discard-attributes and treat-as-withdraw-attributes of a model neighbor, seen
 in the route r1 takes from r2: r2 (classic) sends 198.51.100.0/24 with a
 COMMUNITIES attribute (8) and a LARGE_COMMUNITIES attribute (32).
 
-- A list of the peer-group G applies to its member r2; r2's own list
+- A list of the group G applies to its member r2; r2's own list
   replaces G's whole; when r2's last item goes, G's list is back.
 - treat-as-withdraw takes the route away, its removal brings it back.
 - A code moves from one list to the other in one commit, both ways.
@@ -68,7 +68,7 @@ FIXED = (
 
 # Each refused merge below BGP (the BGP of l3vpn default) with its text.
 REFUSED = [
-    ({"peer-group": [{"name": "G", WITHDRAW: [8]}]}, BOTH),
+    ({"group": [{"name": "G", WITHDRAW: [8]}]}, BOTH),
     ({"neighbor": [{"address": R2, WITHDRAW: [8]}]}, BOTH),
     ({"neighbor": [{"address": R2, DISCARD: [2]}]}, FIXED),
 ]
@@ -88,8 +88,8 @@ def tree(group=None, member=None):
     of member (dicts of list name to codes)."""
     data = dict(INSTANCE)
     data["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    data["peer-group"] = [dict({"name": "G", "remote-as": 65002}, **(group or {}))]
-    data["neighbor"] = [dict({"address": R2, "peer-group": "G"}, **(member or {}))]
+    data["group"] = [dict({"name": "G", "remote-as": 65002}, **(group or {}))]
+    data["neighbor"] = [dict({"address": R2, "group": "G"}, **(member or {}))]
     return data
 
 
@@ -264,7 +264,7 @@ def test_refused_while_bgpd_is_away(tgen):
     r1 = tgen.gears["r1"]
     r1.net.killRouterDaemons(["bgpd"])
     wait_for(backend(r1, present=False), "bgpd did not stop")
-    data = {"peer-group": [{"name": "G", WITHDRAW: [8]}]}
+    data = {"group": [{"name": "G", WITHDRAW: [8]}]}
     edit_refused(r1, "merge", BGP, {MODULE: data}, BOTH, BGP)
     edit_refused(r1, "merge", BGP, {MODULE: REFUSED[2][0]}, FIXED, BGP)
 

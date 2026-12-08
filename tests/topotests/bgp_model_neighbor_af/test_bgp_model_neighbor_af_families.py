@@ -14,7 +14,7 @@ disables a family resets the session once (Cease, configuration change),
 also where it changes two families, and the new session has what a fresh
 OPEN gives.
 
-- admin-state of ipv4-unreachability through its states at the peer-group
+- admin-state of ipv4-unreachability through its states at the group
   G and its member r2: r2 sees r1 in the family or not; bgpd runs with the
   activation; a step that changes the activation resets once, one that
   keeps it resets nothing.
@@ -89,7 +89,7 @@ def tree(families=None, group=None):
     if group is None:
         entry["remote-as"] = 65002
     else:
-        entry["peer-group"] = "G"
+        entry["group"] = "G"
         groups = [{"name": "G", "remote-as": 65002, "address-family": group}]
     return tree_of([entry], groups)
 

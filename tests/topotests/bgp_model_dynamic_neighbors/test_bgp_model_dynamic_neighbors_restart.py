@@ -110,7 +110,7 @@ def test_a_restarting_dynamic_neighbor_comes_back_into_its_wait(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     data = dict(INSTANCE)
-    data["peer-group"] = [group("G", 65002)]
+    data["group"] = [group("G", 65002)]
     data.update(ranges(("192.0.2.2/32", "G")))
     commit(r1, data)
     wait_for(dynamic_peer(r1, "Established", 1), "r2 as a dynamic neighbor")

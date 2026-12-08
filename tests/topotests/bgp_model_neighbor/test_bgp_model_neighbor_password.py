@@ -135,7 +135,7 @@ def test_the_group_password_reaches_r2(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     classic_peer(r2, 65002, " neighbor %s password secret1\n" % R1)
     tree = dict(INSTANCE)
-    tree["peer-group"] = [
+    tree["group"] = [
         {
             "name": "G",
             "remote-as": "external",
@@ -143,7 +143,7 @@ def test_the_group_password_reaches_r2(tgen):
             "tcp-md5-password": "secret1",
         }
     ]
-    tree["neighbor"] = [{"address": R2, "peer-group": "G"}]
+    tree["neighbor"] = [{"address": R2, "group": "G"}]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 never reached r1 with the group's password")
 
@@ -223,7 +223,7 @@ def test_a_key_that_cannot_be_installed_is_installed_later(tgen):
     wait_for(established(r2, R1), "r2 did not reach the passive r1")
     # no key at all: the kernel replaces a key in place without the limit
     notes = notifications(r2, R1)
-    remove(r1, "/peer-group[name='G']/tcp-md5-password")
+    remove(r1, "/group[name='G']/tcp-md5-password")
     wait_for(told_once(r2, notes), "r2 was not told once")
     classic(r2, "router bgp 65002\n no neighbor %s password\n" % R1)
     wait_for(established(r2, R1), "r2 did not reach the passive r1 without a key")

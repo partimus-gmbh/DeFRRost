@@ -16,7 +16,7 @@ policy and accepts its own AS once (allow-own-as 1): 100 routes.
   administrative shutdown only (6/2), no Max-Prefix Cease (6/1).
 - A limit of 3 with restart-interval 1: one Max-Prefix Cease at r2, and r1
   connects again after the interval.
-- The leaves of prefix-limit through their states at the peer-group G and
+- The leaves of prefix-limit through their states at the group G and
   its member r2 (the unit: the layer that writes maximum gives the
   options): what bgpd runs with.
 - The tree from a cold start (same_tree()).
@@ -86,7 +86,7 @@ def tree(family, disabled=False, group=None):
     if group is None:
         entry["remote-as"] = 65002
     else:
-        entry["peer-group"] = "G"
+        entry["group"] = "G"
         groups = [
             {
                 "name": "G",

@@ -52,9 +52,9 @@ module frr-bgp {
      not inherit from each other, except where a setting under
      all-instances says so.
 
-     Inheritance of neighbor settings: a neighbor and a peer-group carry
+     Inheritance of neighbor settings: a neighbor and a group carry
      the same settings at the same relative paths. The layers of a
-     neighbor are, nearest first: the neighbor, its peer-group, and the
+     neighbor are, nearest first: the neighbor, its group, and the
      instance's neighbor-defaults where that has the leaf at the same
      relative path. A leaf inherits by itself: it takes the value of
      the nearest layer that sets it, else the default of that leaf,
@@ -68,12 +68,12 @@ module frr-bgp {
      of the two). A leaf-list inherits as a whole: its items come from
      the nearest layer that has at least one, the lists of the layers
      are not merged. Leaves under neighbor, interface-neighbor and
-     peer-group never have a YANG default: unset and set to the
+     group never have a YANG default: unset and set to the
      inherited value are different, and deleting a leaf returns it to
      the inherited value. Where no neighbor-defaults leaf exists, the
      description states the value of an unset leaf.
 
-     References: a neighbor's peer-group and every policy reference
+     References: a neighbor's group and every policy reference
      (route-map, prefix-list, access-list, AS path list) must name an
      existing object, so an object in use cannot be deleted.
 
@@ -105,6 +105,11 @@ module frr-bgp {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-09 {
+    description
+      "The list that the classic CLI calls peer-group, and the leaves that
+       refer to it, are named group.";
+  }
   revision 2026-12-08 {
     description
       "The instance of the default VRF is the bgp of the l3vpn named
@@ -233,7 +238,7 @@ module frr-bgp {
   }
 
   /* ------------------------------------------------------------------ */
-  /* Neighbor and peer-group: session settings                           */
+  /* Neighbor and group: session settings                                */
   /* ------------------------------------------------------------------ */
 
   grouping peer-timers {
@@ -312,7 +317,7 @@ module frr-bgp {
   grouping peer-session {
     description
       "Session settings of a neighbor, an interface neighbor and a
-       peer-group.";
+       group.";
 
     leaf description {
       type string {
@@ -326,7 +331,7 @@ module frr-bgp {
       type remote-as;
       description
         "AS the peer must be in. A neighbor has it from itself or from
-         its peer-group.";
+         its group.";
     }
 
     container local-as {
@@ -807,7 +812,7 @@ module frr-bgp {
          treat-as-withdraw-attributes. The list of the nearest layer
          with an item replaces the farther ones whole; an empty list
          cannot be written, so a neighbor without items takes its
-         peer-group's. A change asks the peer for its routes again.";
+         group's. A change asks the peer for its routes again.";
     }
 
     leaf-list treat-as-withdraw-attributes {
@@ -876,7 +881,7 @@ module frr-bgp {
       max-elements 1;
       description
         "Service domain whose EVPN routes are exchanged with the peer. A
-         neighbor that writes none has its peer-group's. At most one, as
+         neighbor that writes none has its group's. At most one, as
          one domain is supported. Only the BGP of l3vpn default exchanges
          the EVPN routes of a domain: refused in a view and in any other
          l3vpn.
@@ -885,7 +890,7 @@ module frr-bgp {
   }
 
   /* ------------------------------------------------------------------ */
-  /* Neighbor and peer-group: address family settings                    */
+  /* Neighbor and group: address family settings                         */
   /* ------------------------------------------------------------------ */
 
   grouping peer-af-admin {
@@ -1511,7 +1516,7 @@ module frr-bgp {
 
   grouping peer-address-families {
     description
-      "Per family settings of a neighbor or peer-group in any instance.";
+      "Per family settings of a neighbor or group in any instance.";
     container address-family {
       description
         "Settings per address family.";
@@ -2513,7 +2518,7 @@ module frr-bgp {
       type frr-svc:admin-state;
       default "disable";
       description
-        "Whether neighbors exchange the family unless their peer-group
+        "Whether neighbors exchange the family unless their group
          or they set it.";
     }
   }
@@ -2521,7 +2526,7 @@ module frr-bgp {
   grouping neighbor-defaults {
     description
       "Instance values of the neighbor settings at the same relative
-       paths, used where neither a neighbor nor its peer-group sets
+       paths, used where neither a neighbor nor its group sets
        them.";
     container neighbor-defaults {
       description
@@ -2531,7 +2536,7 @@ module frr-bgp {
         default "enable";
         description
           "disable: every neighbor that does not enable itself or by its
-           peer-group stays shut down, for a router that must not peer
+           group stays shut down, for a router that must not peer
            before it is checked.";
       }
       leaf enforce-first-as {
@@ -3454,7 +3459,7 @@ module frr-bgp {
         key "prefix";
         description
           "A session from an address in this prefix is accepted as a
-           member of the peer-group that sets nothing itself. A range
+           member of the group that sets nothing itself. A range
            overlaps no other range of the instance, and a range of
            l3vpn default or a view none of another of them (they share
            the listener of the default VRF). A range inside fe80::/10
@@ -3462,13 +3467,13 @@ module frr-bgp {
         leaf prefix {
           type inet:ip-prefix;
           description
-            "Accepted peer addresses. 0.0.0.0/0 or ::/0 with a peer-group without
+            "Accepted peer addresses. 0.0.0.0/0 or ::/0 with a group without
              tcp-md5-password accepts any host that reaches the
              instance: the commit takes it without a warning.";
         }
-        leaf peer-group {
+        leaf group {
           type leafref {
-            path "../../../peer-group/name";
+            path "../../../group/name";
           }
           mandatory true;
           description
@@ -3510,7 +3515,7 @@ module frr-bgp {
       }
     }
 
-    list peer-group {
+    list group {
       key "name";
       description
         "Settings shared by its member neighbors.";
@@ -3527,8 +3532,8 @@ module frr-bgp {
 
     list neighbor {
       key "address";
-      must "remote-as or peer-group" {
-        error-message "A neighbor needs remote-as or a peer-group.";
+      must "remote-as or group" {
+        error-message "A neighbor needs remote-as or a group.";
       }
       description
         "A peer by its address.";
@@ -3537,12 +3542,12 @@ module frr-bgp {
         description
           "Peer address.";
       }
-      leaf peer-group {
+      leaf group {
         type leafref {
-          path "../../peer-group/name";
+          path "../../group/name";
         }
         description
-          "Peer-group whose settings the neighbor inherits. The group
+          "Group whose settings the neighbor inherits. The group
            cannot be deleted while it has members.";
       }
       uses peer-session;
@@ -3551,8 +3556,8 @@ module frr-bgp {
 
     list interface-neighbor {
       key "interface";
-      must "remote-as or peer-group" {
-        error-message "An interface neighbor needs remote-as or a peer-group.";
+      must "remote-as or group" {
+        error-message "An interface neighbor needs remote-as or a group.";
       }
       description
         "The peer at the other end of an interface, reached over the
@@ -3573,12 +3578,12 @@ module frr-bgp {
            interface's own is a /30 or /31, else over the IPv6 link-local
            address. A change restarts the session. Unset: false.";
       }
-      leaf peer-group {
+      leaf group {
         type leafref {
-          path "../../peer-group/name";
+          path "../../group/name";
         }
         description
-          "Peer-group whose settings the neighbor inherits. The group
+          "Group whose settings the neighbor inherits. The group
            cannot be deleted while it has members.";
       }
       uses peer-session;
@@ -3616,7 +3621,7 @@ module frr-bgp {
          it, leaves it in the default VRF. The views and l3vpn default
          share the addresses of the default VRF: an address is a neighbor of one
          of them (refused in a second one), and a view has no interface
-         neighbors (refused). Peer-groups and neighbor-defaults of a view
+         neighbors (refused). Groups and neighbor-defaults of a view
          are the view's own.";
       leaf name {
         type string {
@@ -3963,7 +3968,7 @@ module frr-bgp {
              other l3vpns.";
           uses peer-base-address-families;
         }
-        augment "peer-group/address-family" {
+        augment "group/address-family" {
           description
             "Families of neighbors of l3vpn default only, refused in
              other l3vpns.";

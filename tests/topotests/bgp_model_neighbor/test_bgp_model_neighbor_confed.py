@@ -11,7 +11,7 @@ r1 (model, AS 65001) is a member of the confederation 64500 with the
 other member 65003.
 
 - r2 (classic, AS 65002, outside the confederation) expects r1 as 64500.
-  r1 gives r2 by its number, through the peer-group G. r2 refuses an OPEN
+  r1 gives r2 by its number, through the group G. r2 refuses an OPEN
   with another AS, so an Established session at r2 shows that r1 sent
   64500. r2 receives r3's route with 64500 in front, no confederation
   segment.
@@ -175,7 +175,7 @@ def r2_restored(tgen, r2_as):
     by the identifier), r1's group G back to 65002, and every session and
     path as the first test left them."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(r1, {"peer-group": [{"name": "G", "remote-as": 65002}]})
+    commit(r1, {"group": [{"name": "G", "remote-as": 65002}]})
     classic(r2, "no router bgp %s\n" % r2_as)
     classic_router(r2, 65002, CONFEDERATION, R2_ROUTE)
     seen(tgen)
@@ -264,9 +264,9 @@ def test_numbers_under_the_confederation(tgen):
     tree = dict(INSTANCE)
     tree["confederation"] = {"identifier": CONFEDERATION, "member-as": [65003]}
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": 65002}]
+    tree["group"] = [{"name": "G", "remote-as": 65002}]
     tree["neighbor"] = [
-        {"address": R2, "peer-group": "G"},
+        {"address": R2, "group": "G"},
         {"address": R3, "remote-as": 65003},
     ]
     commit(r1, tree)
@@ -306,9 +306,9 @@ def test_external_outside_ends_the_session(tgen):
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     before2, before3 = session(r2, R1), session(r3, R1)
-    commit(r1, {"peer-group": [{"name": "G", "remote-as": "external"}]})
+    commit(r1, {"group": [{"name": "G", "remote-as": "external"}]})
     wait_for(left(r2, before2), "the edit did not end r2's session")
-    commit(r1, {"peer-group": [{"name": "G", "remote-as": 65002}]})
+    commit(r1, {"group": [{"name": "G", "remote-as": 65002}]})
     wait_for(came_back(r2, before2), "r2 did not come back with 65002")
     wait_for(stays_up(r3, R1, before3), "the edits of G touched r3's session")
     seen(tgen)
@@ -334,7 +334,7 @@ def test_identifier_edit_resets_a_neighbor_at_the_identifier(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     classic(r2, "no router bgp 65002\n")
     classic_router(r2, CONFEDERATION, "auto", R2_ROUTE)
-    commit(r1, {"peer-group": [{"name": "G", "remote-as": CONFEDERATION}]})
+    commit(r1, {"group": [{"name": "G", "remote-as": CONFEDERATION}]})
     wait_for(
         opened_as(r2, R1, CONFEDERATION, "nbrInternalLink"),
         "r2 did not see r1 in the AS of the identifier",
@@ -424,7 +424,7 @@ def test_internal_reflector_client_in_the_confederation(tgen):
     commit(
         r1,
         {
-            "peer-group": [{"name": "G", "remote-as": "internal"}],
+            "group": [{"name": "G", "remote-as": "internal"}],
             "neighbor": [
                 {
                     "address": R3,
@@ -521,7 +521,7 @@ def test_an_outside_neighbor_without_a_number_is_refused(tgen):
     for form in ("external", "auto"):
         before = session(r2, R1)
         at = log_length(r1)
-        commit(r1, {"peer-group": [{"name": "G", "remote-as": form}]})
+        commit(r1, {"group": [{"name": "G", "remote-as": form}]})
         wait_for(refused_outside(r2, before), "r1 took r2 given as %s" % form)
 
         def logged():
@@ -534,7 +534,7 @@ def test_an_outside_neighbor_without_a_number_is_refused(tgen):
         got = neighbor(r1, R2)
         assert got, "r1 has no neighbor %s" % R2
         assert got.get("bgpState") != "Established", got.get("bgpState")
-        commit(r1, {"peer-group": [{"name": "G", "remote-as": 65002}]})
+        commit(r1, {"group": [{"name": "G", "remote-as": 65002}]})
         wait_for(
             opened_with(r2, R1, CONFEDERATION),
             "r2 did not come back by its number after %s" % form,

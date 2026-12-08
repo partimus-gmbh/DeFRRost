@@ -2,7 +2,7 @@
 /*
  * The ranges of dynamic neighbors of the BGP model as mgmtd and bgpd check
  * them (bgpd/bgp_model_rules.c), on trees of the real schema (frr-bgp):
- * the peer-group a range names is checked as the neighbor its dynamic
+ * the group a range names is checked as the neighbor its dynamic
  * neighbors are, a member that sets nothing itself.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -113,9 +113,9 @@ static void taken(const char *name, const char *json)
 
 /* The list of ranges, each entry "PREFIX","GROUP" in JSON. */
 #define RANGES(entries)	     "\"dynamic-neighbors\":{\"range\":[" entries "]}"
-#define RANGE(prefix, group) "{\"prefix\":\"" prefix "\",\"peer-group\":\"" group "\"}"
-/* The peer-group G with remote-as and leaves (each leaf after a comma). */
-#define GROUP(remote, leaves) "\"peer-group\":[{\"name\":\"G\",\"remote-as\":" remote leaves "}]"
+#define RANGE(prefix, group) "{\"prefix\":\"" prefix "\",\"group\":\"" group "\"}"
+/* The group G with remote-as and leaves (each leaf after a comma). */
+#define GROUP(remote, leaves) "\"group\":[{\"name\":\"G\",\"remote-as\":" remote leaves "}]"
 /* A range of G of 192.0.2.0/24. */
 #define RANGE_G RANGES(RANGE("192.0.2.0/24", "G"))
 
@@ -133,7 +133,7 @@ static void taken(const char *name, const char *json)
 	"a neighbor is in unicast or in labeled unicast of IPv6, not in both"
 
 /*
- * The peer-group of a range, checked as a neighbor that is its member and
+ * The group of a range, checked as a neighbor that is its member and
  * sets nothing itself: its own leaves over neighbor-defaults, the rules of
  * a neighbor on them.
  */
@@ -143,27 +143,25 @@ static void group_as_neighbor_cases(void)
 	      BGP(GROUP("\"external\"", "") "," RANGE_G));
 	refused("group: a password of 82 bytes at the group",
 		BGP(GROUP("\"external\"", ",\"tcp-md5-password\":\"" E41 "\"") "," RANGE_G),
-		AT_RANGE_G "peer-group G: " PASSWORD_82);
+		AT_RANGE_G "group G: " PASSWORD_82);
 	/* a member's own password is the member's, the dynamic neighbors have the group's */
 	refused("group: a member's own password does not count for the range",
 		BGP(GROUP("\"external\"",
 			  ",\"tcp-md5-password\":\"" E41
 			  "\"") ","
-				"\"neighbor\":[{\"address\":\"198.51.100.1\",\"peer-group\":\"G\","
+				"\"neighbor\":[{\"address\":\"198.51.100.1\",\"group\":\"G\","
 				"\"tcp-md5-password\":\"short\"}]," RANGE_G),
-		AT_RANGE_G "peer-group G: " PASSWORD_82);
+		AT_RANGE_G "group G: " PASSWORD_82);
 	refused("group: local-as of the group is the instance's AS",
 		BGP(GROUP("\"external\"", ",\"local-as\":{\"as-number\":65001}") "," RANGE_G),
-		AT_RANGE_G
-		"peer-group G: local-as/as-number 65001 is the instance's autonomous-system");
+		AT_RANGE_G "group G: local-as/as-number 65001 is the instance's autonomous-system");
 	refused("group: a role of the group on an internal session",
 		BGP(GROUP("\"internal\"", ",\"local-role\":\"provider\"") "," RANGE_G),
-		AT_RANGE_G
-		"peer-group G: local-role needs an external session, this one is internal");
+		AT_RANGE_G "group G: local-role needs an external session, this one is internal");
 	refused("group: route-reflector-client of the group on an external session",
 		BGP(GROUP("65002",
 			  ",\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}") "," RANGE_G),
-		AT_RANGE_G "peer-group G: address-family/ipv4-unicast/route-reflector-client needs "
+		AT_RANGE_G "group G: address-family/ipv4-unicast/route-reflector-client needs "
 			   "an internal session, this one is external");
 	/* neighbor-defaults is a layer of the dynamic neighbors */
 	refused("group: labeled unicast of the group beside unicast of neighbor-defaults",
@@ -171,37 +169,36 @@ static void group_as_neighbor_cases(void)
 		    "{\"admin-state\":\"enable\"}}}," GROUP("\"external\"",
 							    ",\"address-family\":{\"ipv6-labeled-unicast\":"
 							    "{\"admin-state\":\"enable\"}}") "," RANGE_G),
-		AT_RANGE_G "peer-group G: " BOTH_IPV6);
+		AT_RANGE_G "group G: " BOTH_IPV6);
 	refused("group: ip-transparent of the group without a source",
 		BGP(GROUP("\"external\"", ",\"transport\":{\"ip-transparent\":true}") "," RANGE_G),
-		AT_RANGE_G "peer-group G: transport/ip-transparent needs transport/source-address "
+		AT_RANGE_G "group G: transport/ip-transparent needs transport/source-address "
 			   "or transport/source-interface");
 	/* a group alone is checked for its name only */
 	taken("group: a group no range names is not checked as a neighbor",
-	      BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\","
+	      BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\","
 		  "\"tcp-md5-password\":\"" E41
 		  "\"},{\"name\":\"H\",\"remote-as\":\"external\"}]," RANGES(
 			  RANGE("192.0.2.0/24", "H"))));
 	refused("group: the group of a view's range on the view's AS",
 		TOP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010," GROUP(
 			"\"external\"", ",\"local-as\":{\"as-number\":65010}") "," RANGE_G "}]"),
-		"view v1: dynamic-neighbors/range[prefix='192.0.2.0/24']: peer-group G: "
+		"view v1: dynamic-neighbors/range[prefix='192.0.2.0/24']: group G: "
 		"local-as/as-number 65010 is the instance's autonomous-system");
 	refused("group: the group of a tenant's range on the AS of l3vpn default",
 		TENANTS("", L3VPN("t1", GROUP("\"external\"",
 					      ",\"local-as\":{\"as-number\":65001}") "," RANGE_G)),
-		"l3vpn t1: dynamic-neighbors/range[prefix='192.0.2.0/24']: peer-group G: "
+		"l3vpn t1: dynamic-neighbors/range[prefix='192.0.2.0/24']: group G: "
 		"local-as/as-number 65001 is the instance's autonomous-system");
 }
 
 /* The texts of the rules of a range, after its label. */
 #define NO_REMOTE_AS                                                                              \
-	"peer-group G sets no remote-as: a dynamic neighbor takes its remote-as from the "        \
-	"peer-group of its range"
-#define NO_FAMILY                                                                                 \
-	"peer-group G enables no address family: bgpd accepts no dynamic neighbor without one"
+	"group G sets no remote-as: a dynamic neighbor takes its remote-as from the "             \
+	"group of its range"
+#define NO_FAMILY "group G enables no address family: bgpd accepts no dynamic neighbor without one"
 #define BOUND                                                                                     \
-	"peer-group G resolves transport/bind-interface: a dynamic neighbor's connection comes "  \
+	"group G resolves transport/bind-interface: a dynamic neighbor's connection comes "       \
 	"in on any interface of the instance, so it is bound to none"
 #define LINK_LOCAL                                                                                \
 	"lies in fe80::/10: a range takes no link-local addresses, a session on a link is an "    \
@@ -211,7 +208,7 @@ static void group_as_neighbor_cases(void)
 	"finds: write the range as IPv4"
 #define NESTED(outer)                                                                             \
 	"lies in the range " outer ": the ranges of an instance do not overlap, so that an "      \
-	"address has one peer-group"
+	"address has one group"
 #define SHARED                                                                                    \
 	"l3vpn default and the views share the listening socket and the TCP MD5 keys of the "     \
 	"default VRF, so a range of one of them overlaps no range of another"
@@ -223,11 +220,11 @@ static void group_as_neighbor_cases(void)
 static void remote_as_cases(void)
 {
 	refused("remote-as: a range of a group without remote-as",
-		BGP("\"peer-group\":[{\"name\":\"G\"}]," RANGE_G), AT_RANGE_G NO_REMOTE_AS);
+		BGP("\"group\":[{\"name\":\"G\"}]," RANGE_G), AT_RANGE_G NO_REMOTE_AS);
 	/* the candidate of a commit that removes remote-as from G */
 	refused("remote-as: removing remote-as from a group a range names",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"timers\":{\"keepalive\":10}}],"
-		    "\"neighbor\":[{\"address\":\"198.51.100.1\",\"peer-group\":\"G\","
+		BGP("\"group\":[{\"name\":\"G\",\"timers\":{\"keepalive\":10}}],"
+		    "\"neighbor\":[{\"address\":\"198.51.100.1\",\"group\":\"G\","
 		    "\"remote-as\":65002}]," RANGE_G),
 		AT_RANGE_G NO_REMOTE_AS);
 	taken("remote-as: a number", BGP(GROUP("65002", "") "," RANGE_G));
@@ -273,7 +270,7 @@ static void bind_interface_cases(void)
 	taken("bind-interface: of a member of the group",
 	      BGP(GROUP("\"external\"",
 			"") ","
-			    "\"neighbor\":[{\"address\":\"198.51.100.1\",\"peer-group\":\"G\","
+			    "\"neighbor\":[{\"address\":\"198.51.100.1\",\"group\":\"G\","
 			    "\"transport\":{\"bind-interface\":\"eth0\"}}]," RANGE_G));
 }
 
@@ -311,7 +308,7 @@ static void prefix_cases(void)
 static void overlap_cases(void)
 {
 	refused("overlap: a range in a range of another group",
-		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"},"
+		BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"},"
 		    "{\"name\":\"H\",\"remote-as\":\"internal\"}]," RANGES(
 			    RANGE("10.0.0.0/8", "G") "," RANGE("10.1.0.0/16", "H"))),
 		"l3vpn default: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED(

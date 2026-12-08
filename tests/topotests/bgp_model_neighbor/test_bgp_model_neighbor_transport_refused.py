@@ -10,7 +10,7 @@ and with bgpd stopped, on resolved values:
 
 - tcp-md5-password of at most 80 bytes: 41 two-byte characters (82
   bytes, which the YANG takes as 41 characters), from the neighbor and
-  from its peer-group;
+  from its group;
 - bfd/profile of at most 63 bytes: 32 two-byte characters, also while
   BFD is not enabled;
 - transport/ip-transparent only with a source, from any layer.
@@ -46,8 +46,8 @@ TRANSPARENT = (
 # What the refusals build on: G with remote-as and its member 192.0.2.2.
 BASE = {
     "autonomous-system": 65001,
-    "peer-group": [{"name": "G", "remote-as": "external"}],
-    "neighbor": [{"address": "192.0.2.2", "peer-group": "G"}],
+    "group": [{"name": "G", "remote-as": "external"}],
+    "neighbor": [{"address": "192.0.2.2", "group": "G"}],
 }
 
 
@@ -109,7 +109,7 @@ def neighbor(**leaves):
 
 
 def group(**leaves):
-    "The peer-group G with leaves, as a list of the instance."
+    "The group G with leaves, as a list of the instance."
     entry = {"name": "G"}
     entry.update(leaves)
     return [entry]
@@ -121,7 +121,7 @@ REFUSED = [
         "neighbor 192.0.2.3: " + PASSWORD,
     ),
     (
-        {"peer-group": group(**{"tcp-md5-password": "é" * 41})},
+        {"group": group(**{"tcp-md5-password": "é" * 41})},
         "neighbor 192.0.2.2: " + PASSWORD,
     ),
     (
@@ -129,7 +129,7 @@ REFUSED = [
         "neighbor 192.0.2.3: " + PROFILE,
     ),
     (
-        {"peer-group": group(bfd={"profile": "é" * 32})},
+        {"group": group(bfd={"profile": "é" * 32})},
         "neighbor 192.0.2.2: " + PROFILE,
     ),
     (
@@ -137,7 +137,7 @@ REFUSED = [
         "neighbor 192.0.2.3: " + TRANSPARENT,
     ),
     (
-        {"peer-group": group(transport={"ip-transparent": True})},
+        {"group": group(transport={"ip-transparent": True})},
         "neighbor 192.0.2.2: " + TRANSPARENT,
     ),
 ]

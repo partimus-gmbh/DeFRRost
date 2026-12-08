@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-A changed remote-as of a dynamic neighbor's peer-group acts only on the
+A changed remote-as of a dynamic neighbor's group acts only on the
 sessions it must. r1 (model) has the range 192.0.2.0/24 of G, r2 (classic,
 AS 65002) and r3 (classic, AS 65003) connect to it every second.
 
@@ -66,7 +66,7 @@ def tgen(request):
 
 def remote_as(r1, value):
     "Commit the remote-as value of G."
-    commit(r1, {"peer-group": [group("G", value)]})
+    commit(r1, {"group": [group("G", value)]})
 
 
 def left(router, before):
@@ -101,7 +101,7 @@ def test_both_come_up_with_external(tgen):
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     data = dict(INSTANCE)
-    data["peer-group"] = [group("G", "external")]
+    data["group"] = [group("G", "external")]
     data.update(ranges(RANGE))
     commit(r1, data)
     classic_to(r2, 65002)
@@ -161,7 +161,7 @@ def test_a_range_moved_to_a_group_that_accepts_keeps_the_sessions(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    commit(r1, {"peer-group": [group("K", "external", description="moved")]})
+    commit(r1, {"group": [group("K", "external", description="moved")]})
     wait_for(dynamic(r1, R2), "r2 is not up before the move")
     wait_for(dynamic(r1, R3), "r3 is not up before the move")
     before2, before3 = session(r2, R1), session(r3, R1)

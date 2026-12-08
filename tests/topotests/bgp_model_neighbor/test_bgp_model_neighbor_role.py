@@ -7,7 +7,7 @@
 local-role and one-administrative-domain of the model's
 neighbors, and its refusals, with bgpd running and stopped.
 
-r1 (AS 65001, model) has r2 (AS 65002, external) in peer-group G and r3
+r1 (AS 65001, model) has r2 (AS 65002, external) in group G and r3
 (AS 65001, internal). r3 sends 10.3.0.0/24 with local preference 200.
 
 - local-role on the external session: no session action, r2 then sees
@@ -60,7 +60,7 @@ from neighbor_lib import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 R2_PATH = "/neighbor[address='%s']" % R2
-G_PATH = "/peer-group[name='G']"
+G_PATH = "/group[name='G']"
 ROLE_MISMATCH = "OPEN Message Error/Role Mismatch"
 
 # The texts of bgpd/bgp_model_rules.c.
@@ -119,9 +119,9 @@ def test_sessions_come_up(tgen):
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": 65002}]
+    tree["group"] = [{"name": "G", "remote-as": 65002}]
     tree["neighbor"] = [
-        {"address": R2, "peer-group": "G"},
+        {"address": R2, "group": "G"},
         {"address": R3, "remote-as": "internal"},
     ]
     commit(r1, tree)
@@ -174,7 +174,7 @@ def test_local_role(tgen, where, value, role):
     if where == "neighbor":
         commit(r1, {"neighbor": [{"address": R2, "local-role": value}]})
     elif where == "group":
-        commit(r1, {"peer-group": [{"name": "G", "local-role": value}]})
+        commit(r1, {"group": [{"name": "G", "local-role": value}]})
     elif where == "neighbor-unset":
         remove(r1, R2_PATH + "/local-role")
     else:
@@ -244,7 +244,7 @@ def test_one_administrative_domain(tgen, where, value, preference):
     if where == "neighbor":
         commit(r1, {"neighbor": [{"address": R2, leaf: value}]})
     elif where == "group":
-        commit(r1, {"peer-group": [{"name": "G", leaf: value}]})
+        commit(r1, {"group": [{"name": "G", leaf: value}]})
     elif where == "neighbor-unset":
         remove(r1, R2_PATH + "/" + leaf)
     else:
@@ -306,7 +306,7 @@ REFUSED = [
     ),
     (
         {
-            "peer-group": [
+            "group": [
                 {"name": "G", "capability": {"ignore-received-capabilities": True}}
             ],
             "neighbor": [{"address": R2, "capability": {"strict-match": True}}],

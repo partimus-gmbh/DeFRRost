@@ -5,7 +5,7 @@
 #
 """
 The timers and capabilities of a model neighbor at its three layers
-(neighbor-defaults, its peer-group G, itself), seen at r2 (classic) after
+(neighbor-defaults, its group G, itself), seen at r2 (classic) after
 a new session: what r1 proposed and announced in its OPEN.
 
 - holdtime from the profile, neighbor-defaults, the group and the
@@ -56,7 +56,7 @@ from neighbor_lib import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 NEIGHBOR = "/neighbor[address='%s']" % R2
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 DEFAULTS = "/neighbor-defaults"
 # BGP_MAX_SOFT_VERSION, bgpd/bgpd.h
 SOFT_VERSION_MAX = 64
@@ -79,7 +79,7 @@ def layer_data(layer, leaves):
     if layer == "defaults":
         return {"neighbor-defaults": leaves}
     if layer == "group":
-        return {"peer-group": [dict(leaves, name="G")]}
+        return {"group": [dict(leaves, name="G")]}
     return {"neighbor": [dict(leaves, address=R2)]}
 
 
@@ -137,8 +137,8 @@ def test_the_session_comes_up(tgen):
     classic_peer(r2, 65002)
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": 65002}]
-    tree["neighbor"] = [{"address": R2, "peer-group": "G"}]
+    tree["group"] = [{"name": "G", "remote-as": 65002}]
+    tree["neighbor"] = [{"address": R2, "group": "G"}]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 never reached r1")
 

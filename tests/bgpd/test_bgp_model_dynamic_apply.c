@@ -6,7 +6,7 @@
  * the committed one after it):
  * - the ranges and the limit of the tree in the instance's table
  *   (bgpd/bgp_listen_range.h): a range added, removed, moved to another
- *   peer-group, the password of its group, the container removed, the
+ *   group, the password of its group, the container removed, the
  *   instance ended; a cold start ends equal to a live change;
  * - the dynamic neighbor a connection from a range makes
  *   (peer_lookup_dynamic_neighbor(), as bgp_accept() asks): its settings
@@ -131,14 +131,14 @@ static void check(const char *name, bool ok)
 #define BGP(body)                                                                                 \
 	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
 	"\"autonomous-system\":65001" body "}}]}}"
-/* The peer-groups, each entry after a comma. */
-#define GROUPS(entries) ",\"peer-group\":[" entries "]"
-/* A peer-group name with remote-as and leaves (each after a comma). */
+/* The groups, each entry after a comma. */
+#define GROUPS(entries) ",\"group\":[" entries "]"
+/* A group name with remote-as and leaves (each after a comma). */
 #define GROUP(name, remote, leaves) "{\"name\":\"" name "\",\"remote-as\":" remote leaves "}"
 /* dynamic-neighbors with body. */
 #define DYNAMIC(body)	     ",\"dynamic-neighbors\":{" body "}"
 #define RANGES(entries)	     "\"range\":[" entries "]"
-#define RANGE(prefix, group) "{\"prefix\":\"" prefix "\",\"peer-group\":\"" group "\"}"
+#define RANGE(prefix, group) "{\"prefix\":\"" prefix "\",\"group\":\"" group "\"}"
 
 /* The tree of json with implicit defaults, NULL where libyang refuses it. */
 static struct lyd_node *parsed(const char *json)
@@ -669,7 +669,7 @@ static void configured_cases(void)
 static void dynamic_tree(char *buf, size_t size, const char *remote)
 {
 	snprintfrr(buf, size,
-		   BGP(",\"peer-group\":[{\"name\":\"G\",\"remote-as\":%s}]" DYNAMIC(
+		   BGP(",\"group\":[{\"name\":\"G\",\"remote-as\":%s}]" DYNAMIC(
 			   RANGES(RANGE("192.0.2.0/24", "G")))),
 		   remote);
 }
@@ -753,9 +753,9 @@ static void dynamic_cases(void)
 static void move_tree(char *buf, size_t size, const char *k, const char *leaves, const char *group)
 {
 	snprintfrr(buf, size,
-		   BGP(",\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002},"
+		   BGP(",\"group\":[{\"name\":\"G\",\"remote-as\":65002},"
 		       "{\"name\":\"K\",\"remote-as\":%s%s}]" DYNAMIC(
-			       "\"range\":[{\"prefix\":\"192.0.2.0/24\",\"peer-group\":\"%s\"}]")),
+			       "\"range\":[{\"prefix\":\"192.0.2.0/24\",\"group\":\"%s\"}]")),
 		   k, leaves, group);
 }
 

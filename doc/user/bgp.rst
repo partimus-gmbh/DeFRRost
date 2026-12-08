@@ -340,10 +340,10 @@ of the default instance, at most 50 at once:
 
    {"frr-services:services":{"l3vpn":[{"name":"default",
      "frr-bgp:bgp":{"autonomous-system":65000,
-       "peer-group":[{"name":"LEAVES","remote-as":"external",
+       "group":[{"name":"LEAVES","remote-as":"external",
                       "tcp-md5-password":"secret"}],
        "dynamic-neighbors":{"maximum":50,
-         "range":[{"prefix":"192.0.2.0/24","peer-group":"LEAVES"}]}}}]}}
+         "range":[{"prefix":"192.0.2.0/24","group":"LEAVES"}]}}}]}}
 
 ``show bgp summary`` marks a dynamic neighbor with ``*`` and counts them
 against the maximum.

@@ -17,7 +17,7 @@ one, so no collision Cease adds to what r2 counts.
   r2 is still AS 65002); r1 runs without as-override. Before pass R the
   removal came after the new sort: bgpd refused it and kept the flag.
 - as-override and remove-private-as through every state at the
-  peer-group G and its member r2: what bgpd runs with; no change touches
+  group G and its member r2: what bgpd runs with; no change touches
   the session (they act on what r1 sends).
 - route-reflector-client toward the external r2 is refused by mgmtd, with
   bgpd running and with bgpd stopped, and changes nothing.
@@ -128,9 +128,7 @@ def test_as_override_steps(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    tree = tree_of(
-        [{"address": R2, "peer-group": "G"}], [{"name": "G", "remote-as": 65002}]
-    )
+    tree = tree_of([{"address": R2, "group": "G"}], [{"name": "G", "remote-as": 65002}])
     put(r1, tree)
     wait_for(established(r2, R1), "r2 never reached r1 as a member of G")
     for layer, value, resolved in steps(True, False):
@@ -157,9 +155,7 @@ def test_remove_private_as_steps(tgen):
         "replace-if-only-private": [PRIVATE + " replace-AS"],
         "replace-all": [PRIVATE + " all replace-AS"],
     }
-    tree = tree_of(
-        [{"address": R2, "peer-group": "G"}], [{"name": "G", "remote-as": 65002}]
-    )
+    tree = tree_of([{"address": R2, "group": "G"}], [{"name": "G", "remote-as": 65002}])
     path = "address-family/ipv4-unicast/remove-private-as"
     walk = steps("all", "if-only-private") + [
         ("neighbor", "replace-if-only-private", "replace-if-only-private"),

@@ -63,7 +63,7 @@ from neighbor_lib import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.bfdd]
 
 NEIGHBOR = "/neighbor[address='%s']" % R2
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 # r1's bfdd profile "slow" and r2's "calm". A loaded runner must not take
 # a BFD session down by its detect time (RFC 5880 6.8.4): the local
 # required receive interval or the remote's transmit interval, the larger,
@@ -188,7 +188,7 @@ def test_enabled_false_under_the_group_profile(tgen):
         r2, 65002, " neighbor %s bfd\n neighbor %s bfd profile calm\n" % (R1, R1)
     )
     tree = dict(INSTANCE)
-    tree["peer-group"] = [
+    tree["group"] = [
         {
             "name": "G",
             "remote-as": "external",
@@ -196,7 +196,7 @@ def test_enabled_false_under_the_group_profile(tgen):
             "bfd": {"enabled": True, "profile": "slow"},
         }
     ]
-    tree["neighbor"] = [{"address": R2, "peer-group": "G", "bfd": {"enabled": False}}]
+    tree["neighbor"] = [{"address": R2, "group": "G", "bfd": {"enabled": False}}]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 never reached r1")
     wait_for(absent(r1, r2), "r1 runs BFD for a neighbor with enabled false")
@@ -236,7 +236,7 @@ def test_each_option_alone(tgen):
         present(r1, r2, remote_detect_multiplier=MULTIPLIER),
         "the multiplier did not reach r2",
     )
-    commit(r1, {"peer-group": [{"name": "G", "bfd": {"receive-interval": RX}}]})
+    commit(r1, {"group": [{"name": "G", "bfd": {"receive-interval": RX}}]})
     wait_for(
         handed(r1, detectMultiplier=MULTIPLIER, rxMinInterval=RX),
         "G's interval did not reach r1's BFD session",
@@ -271,7 +271,7 @@ def test_the_group_disables_it(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(r1, {"peer-group": [{"name": "G", "bfd": {"enabled": False}}]})
+    commit(r1, {"group": [{"name": "G", "bfd": {"enabled": False}}]})
     wait_for(absent(r1, r2), "BFD stayed under G's enabled false")
 
 

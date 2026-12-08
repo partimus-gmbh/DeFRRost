@@ -6,7 +6,7 @@
 """
 BFD of an interface neighbor of the model, seen at
 r2's bfdd. r1 (bgpd --model) has the interface neighbor r1-eth0 in
-peer-group G, r2 (classic) the interface neighbor r2-eth0 with `neighbor
+group G, r2 (classic) the interface neighbor r2-eth0 with `neighbor
 r2-eth0 bfd`; both run bfdd. The session runs over the IPv6 link-local
 addresses, so the BFD session does as well: r2's BFD peer is r1's
 link-local address on r1-eth0.
@@ -63,7 +63,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.bfdd]
 R1_IF = "r1-eth0"
 R2_IF = "r2-eth0"
 IFACE = "/interface-neighbor[interface='%s']" % R1_IF
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 SLOW = 7
 SLOW_PROFILE = (
     "bfd\n profile slow\n  detect-multiplier %d\n"
@@ -194,7 +194,7 @@ def test_enabled_false_under_the_group_profile(tgen):
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [
+    tree["group"] = [
         {
             "name": "G",
             "remote-as": "external",
@@ -202,7 +202,7 @@ def test_enabled_false_under_the_group_profile(tgen):
         }
     ]
     tree["interface-neighbor"] = [
-        {"interface": R1_IF, "peer-group": "G", "bfd": {"enabled": False}}
+        {"interface": R1_IF, "group": "G", "bfd": {"enabled": False}}
     ]
     commit(r1, tree)
     wait_for(talks(r2, R2_IF, True), "r2 never reached r1", count=90)
@@ -243,7 +243,7 @@ def test_each_option_alone(tgen):
         present(r1, r2, remote_detect_multiplier=MULTIPLIER),
         "the multiplier did not reach r2",
     )
-    commit(r1, {"peer-group": [{"name": "G", "bfd": {"receive-interval": RX}}]})
+    commit(r1, {"group": [{"name": "G", "bfd": {"receive-interval": RX}}]})
     wait_for(
         handed(r1, detectMultiplier=MULTIPLIER, rxMinInterval=RX),
         "G's interval did not reach r1's BFD session",
@@ -285,7 +285,7 @@ def test_the_group_disables_it(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(r1, {"peer-group": [{"name": "G", "bfd": {"enabled": False}}]})
+    commit(r1, {"group": [{"name": "G", "bfd": {"enabled": False}}]})
     wait_for(absent(r1, r2), "BFD stayed under G's enabled false")
 
 

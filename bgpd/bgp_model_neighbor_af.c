@@ -7,7 +7,7 @@
  * them.
  *
  * Each leaf resolves over the layers of its neighbor (bgp_model_inherited():
- * own, peer-group; neighbor-defaults has no such leaf) and is compared with
+ * own, group; neighbor-defaults has no such leaf) and is compared with
  * what the peer holds as configuration. bgpd stores the settings of a
  * family that is not active as well, so every family of the tree is
  * applied, active or not. A family the neighbor's entry does not have (a
@@ -357,7 +357,7 @@ static bool af_written(const struct bgp_model_layers *layers, size_t fam, const 
 	return bgp_model_inherited(layers, af_path(full, sizeof(full), fam, path)) != NULL;
 }
 
-/* Whether a layer that can write a leaf of the family (own, peer-group) has its container. */
+/* Whether a layer that can write a leaf of the family (own, group) has its container. */
 static bool af_any(const struct bgp_model_layers *layers, size_t fam)
 {
 	char container[XPATH_MAXLEN];

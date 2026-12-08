@@ -7,7 +7,7 @@
 The values of the leaves that mgmtd refuses for an
 interface neighbor of the model
 (bgp_model_interface_neighbor_refused() and local_as_layers_validate(),
-bgpd/bgp_model_rules.c), at the neighbor and through its peer-group G,
+bgpd/bgp_model_rules.c), at the neighbor and through its group G,
 with bgpd running and with bgpd stopped, while r1's interface neighbor
 r1-eth0 has a running session with r2 (classic):
 
@@ -97,7 +97,7 @@ def group(**leaves):
     "G with leaves, as a list of the instance."
     entry = {"name": "G"}
     entry.update(leaves)
-    return {"peer-group": [entry]}
+    return {"group": [entry]}
 
 
 def unchanged(r1, r2):
@@ -183,8 +183,8 @@ def test_the_session_comes_up(tgen):
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [{"name": "G", "remote-as": "external"}]
-    tree["interface-neighbor"] = [{"interface": R1_IF, "peer-group": "G"}]
+    tree["group"] = [{"name": "G", "remote-as": "external"}]
+    tree["interface-neighbor"] = [{"interface": R1_IF, "group": "G"}]
     commit(r1, tree)
     wait_for(talks(r2, R2_IF, True), "r2 never reached r1", count=90)
 

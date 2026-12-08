@@ -87,7 +87,7 @@ def test_the_session_comes_up(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     classic_peer(r2, 65002, " neighbor %s timers 1 3\n" % R1)
     tree = dict(INSTANCE)
-    tree["peer-group"] = [
+    tree["group"] = [
         {
             "name": "G",
             "remote-as": "external",
@@ -96,7 +96,7 @@ def test_the_session_comes_up(tgen):
         }
     ]
     tree["neighbor"] = [
-        {"address": R2, "peer-group": "G", "shutdown-on-high-rtt": {"count": 1}}
+        {"address": R2, "group": "G", "shutdown-on-high-rtt": {"count": 1}}
     ]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 never reached r1")

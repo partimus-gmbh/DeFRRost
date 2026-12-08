@@ -4,11 +4,11 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-A move between two peer-groups of equal values where the neighbor takes
+A move between two groups of equal values where the neighbor takes
 its AS from the group.
 
 r2 (AS 65002) and r3 (AS 65003) are neighbors of r1 that write no
-remote-as of their own: each takes `external` from its peer-group. G and
+remote-as of their own: each takes `external` from its group. G and
 H set the same values. While both are in G they share an update group of
 r1. Moving r2 to H resolves remote-as from H now, to the same mode: r1
 calls nothing for its identity and the session stays (r2's uptime grows,
@@ -82,7 +82,7 @@ def grouped(r1, together):
 
 
 def in_group(r1, name):
-    "A check: r1 shows r2 in the peer-group name."
+    "A check: r1 shows r2 in the group name."
 
     def check():
         got = neighbor(r1, R2).get("peerGroup")
@@ -106,10 +106,10 @@ def test_both_take_their_as_from_g(tgen):
     classic_peer(r3, 65003)
     equal = {"remote-as": "external", "timers": {"connect-retry": 1}}
     tree = dict(INSTANCE)
-    tree["peer-group"] = [dict(equal, name="G"), dict(equal, name="H")]
+    tree["group"] = [dict(equal, name="G"), dict(equal, name="H")]
     tree["neighbor"] = [
-        {"address": R2, "peer-group": "G"},
-        {"address": R3, "peer-group": "G"},
+        {"address": R2, "group": "G"},
+        {"address": R3, "group": "G"},
     ]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 never reached r1")
@@ -122,7 +122,7 @@ def test_the_move_to_h_keeps_the_session(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = session(r2, R1)
-    commit(r1, {"neighbor": [{"address": R2, "peer-group": "H"}]})
+    commit(r1, {"neighbor": [{"address": R2, "group": "H"}]})
     wait_for(stays_up(r2, R1, before), "the move touched r2's session")
     wait_for(grouped(r1, False), "the update groups did not see the move")
     wait_for(in_group(r1, "H"), "r1 does not show the move")
@@ -133,7 +133,7 @@ def test_the_move_back_keeps_the_session(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = session(r2, R1)
-    commit(r1, {"neighbor": [{"address": R2, "peer-group": "G"}]})
+    commit(r1, {"neighbor": [{"address": R2, "group": "G"}]})
     wait_for(stays_up(r2, R1, before), "the move back touched r2's session")
     wait_for(grouped(r1, True), "the update groups did not see the move back")
     wait_for(in_group(r1, "G"), "r1 does not show the move back")

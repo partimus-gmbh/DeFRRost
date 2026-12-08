@@ -10,7 +10,7 @@ beats the value derived from route-server-client.
 
 r3 (AS 65003, on s2) sends r1 203.0.113.0/24 with its next hop
 198.51.100.3; r1 sends it on to r2 (AS 65002, on s1), a member of the
-peer-group G. r2 gets r3's next hop while r1 keeps it, else r1's own
+group G. r2 gets r3's next hop while r1 keeps it, else r1's own
 192.0.2.1 (r3's next hop is not on r2's subnet). r2 takes the path
 without r1's AS that a route server sends (no enforce-first-as toward r1).
 
@@ -91,7 +91,7 @@ def tgen(request):
 
 def tree():
     return tree_of(
-        [{"address": R2, "peer-group": "G"}, {"address": R3, "remote-as": 65003}],
+        [{"address": R2, "group": "G"}, {"address": R3, "remote-as": 65003}],
         [{"name": "G", "remote-as": 65002}],
     )
 

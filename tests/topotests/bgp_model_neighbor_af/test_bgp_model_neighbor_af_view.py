@@ -9,7 +9,7 @@ for the base instance, inside the view. r1 (bgpd --model) runs the base
 instance (AS 65001, no neighbor) and the view v1 (AS 65010) with r2 (classic,
 AS 65002, passive toward r1).
 
-- weight through every state at the view's peer-group G and its member r2:
+- weight through every state at the view's group G and its member r2:
   what bgpd runs with in the view's block, r2's session untouched (the
   replay asks r2 by a ROUTE-REFRESH).
 - One commit makes r2 internal to the view (remote-as 65010) and removes
@@ -74,7 +74,7 @@ def tgen(request):
 
 
 def view_tree(neighbors, groups=None):
-    "r1's instance with the view v1 holding the neighbor and peer-group entries given."
+    "r1's instance with the view v1 holding the neighbor and group entries given."
     view = {
         "name": VIEW,
         "autonomous-system": VIEW_AS,
@@ -83,7 +83,7 @@ def view_tree(neighbors, groups=None):
         "neighbor": copy.deepcopy(neighbors),
     }
     if groups:
-        view["peer-group"] = copy.deepcopy(groups)
+        view["group"] = copy.deepcopy(groups)
     tree = copy.deepcopy(INSTANCE)
     tree["view"] = [view]
     return tree
@@ -135,14 +135,14 @@ def test_weight_steps_in_the_view(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     tree = view_tree(
-        [{"address": R2, "peer-group": "G"}], [{"name": "G", "remote-as": 65002}]
+        [{"address": R2, "group": "G"}], [{"name": "G", "remote-as": 65002}]
     )
     view = tree["view"][0]
     put(r1, tree)
     wait_for(established(r2, R1), "r2 never reached the view", count=90)
     for layer, value, resolved in steps(100, 200):
         before = session(r2, R1)
-        entry = view["peer-group"][0] if layer == "group" else view["neighbor"][0]
+        entry = view["group"][0] if layer == "group" else view["neighbor"][0]
         set_leaf(entry, "address-family/ipv4-unicast/weight", value)
         put(r1, tree)
         want = [] if resolved is None else ["%s %s" % (WEIGHT, resolved)]

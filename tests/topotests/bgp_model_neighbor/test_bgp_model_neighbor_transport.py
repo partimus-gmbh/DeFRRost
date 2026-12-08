@@ -59,7 +59,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PORT = 1179
 NEIGHBOR = "/neighbor[address='%s']" % R2
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 CONFIG_CHANGE = "Cease/Other Configuration Change"
 
 
@@ -123,7 +123,7 @@ def group(**leaves):
     "The data of G with leaves."
     entry = {"name": "G"}
     entry.update(leaves)
-    return {"peer-group": [entry]}
+    return {"group": [entry]}
 
 
 def test_the_configuration_loads(tgen):
@@ -145,7 +145,7 @@ def test_the_group_port_reaches_r2(tgen):
         " neighbor %s passive\n" % (R1, R1),
     )
     tree = dict(INSTANCE)
-    tree["peer-group"] = [
+    tree["group"] = [
         {
             "name": "G",
             "remote-as": "external",
@@ -153,7 +153,7 @@ def test_the_group_port_reaches_r2(tgen):
             "transport": {"remote-port": PORT},
         }
     ]
-    tree["neighbor"] = [{"address": R2, "peer-group": "G"}]
+    tree["neighbor"] = [{"address": R2, "group": "G"}]
     commit(r1, tree)
     wait_for(established(r2, R1), "r2 was never reached on its port")
     assert neighbor(r2, R1).get("portLocal") == PORT, neighbor(r2, R1)

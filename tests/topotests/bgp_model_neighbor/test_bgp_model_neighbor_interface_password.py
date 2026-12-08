@@ -5,7 +5,7 @@
 #
 """
 The TCP MD5 password of an interface neighbor of the model, seen at r2
-(classic). r1 (bgpd --model) has the interface neighbor r1-eth0 in peer-group
+(classic). r1 (bgpd --model) has the interface neighbor r1-eth0 in group
 G, r2 the interface neighbor r2-eth0; the session runs over the IPv6 link-local
 addresses, so the key is one of r1's link-local address of r2.
 
@@ -68,7 +68,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 R1_IF = "r1-eth0"
 R2_IF = "r2-eth0"
 IFACE = "/interface-neighbor[interface='%s']" % R1_IF
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 R1_LATE = "r1-late"
 R2_LATE = "r2-late"
 
@@ -119,10 +119,10 @@ def test_the_group_password_with_r2_s_same_key(tgen):
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
-    tree["peer-group"] = [
+    tree["group"] = [
         {"name": "G", "remote-as": "external", "tcp-md5-password": "secret1"}
     ]
-    tree["interface-neighbor"] = [{"interface": R1_IF, "peer-group": "G"}]
+    tree["interface-neighbor"] = [{"interface": R1_IF, "group": "G"}]
     commit(r1, tree)
     wait_for(talks(r2, R2_IF, True), "r2 never reached r1 with G's key", count=90)
 
@@ -186,7 +186,7 @@ def test_an_unrelated_commit_leaves_the_session(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(r1, {"peer-group": [{"name": "G", "tcp-md5-password": "secret3"}]})
+    commit(r1, {"group": [{"name": "G", "tcp-md5-password": "secret3"}]})
     r2_password(r2, "secret3")
     wait_for(established(r2, R2_IF), "r2 did not come up with G's new key", count=90)
     before = session(r2, R2_IF)

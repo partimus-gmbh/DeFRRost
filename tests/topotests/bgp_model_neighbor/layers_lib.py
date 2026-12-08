@@ -4,14 +4,14 @@
 #
 """
 What the modules of the layer tests share: r2 (192.0.2.2) is a member of the
-peer-group G of r1, and a leaf of r2 is written at G, at r2 itself or at
+group G of r1, and a leaf of r2 is written at G, at r2 itself or at
 neither. steps() walks one leaf through every state at both layers, r2's
 value under G's other one included.
 """
 
 from neighbor_lib import R2, commit, neighbor, remove, session, stays_up, wait_for
 
-GROUP = "/peer-group[name='G']"
+GROUP = "/group[name='G']"
 MEMBER = "/neighbor[address='%s']" % R2
 
 
@@ -19,7 +19,7 @@ def write(r1, layer, path, value):
     """Commit value at the leaf path below layer ("group": G, "neighbor":
     r2), or remove the leaf where value is None."""
     if layer == "group":
-        entry, kind, xpath = {"name": "G"}, "peer-group", GROUP
+        entry, kind, xpath = {"name": "G"}, "group", GROUP
     else:
         entry, kind, xpath = {"address": R2}, "neighbor", MEMBER
     if value is None:

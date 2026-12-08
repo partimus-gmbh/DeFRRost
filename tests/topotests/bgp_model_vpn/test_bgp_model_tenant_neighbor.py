@@ -6,7 +6,7 @@
 """
 A bgpd --model
 makes, changes and removes the neighbors, interface neighbors and
-peer-groups of a tenant through the code of the base instance's and the
+groups of a tenant through the code of the base instance's and the
 views' neighbors, the instance as a parameter.
 
 r1 runs bgpd --model with the base instance (AS 65001) and r2 (classic,
@@ -25,7 +25,7 @@ red; r4 (classic, AS 65004) is RED's interface neighbor on r1-eth2
   through AS 65001. The same interface as an interface neighbor of the
   base instance is refused.
 - RED's neighbor-defaults admin-state disable, enable, unset; RED's
-  peer-group G disables with a text, r3 joins it, r3's override enables,
+  group G disables with a text, r3 joins it, r3's override enables,
   the override goes, G enables, G's admin-state goes: each CE is told
   once where its session goes, the other CE and r2 are not touched.
 - The VRF goes: the sessions go (at r1 at once; r3 and r4 by their hold
@@ -246,7 +246,7 @@ def test_a_group_of_the_tenant_and_an_override(tgen):
     commit_red(
         r1,
         **{
-            "peer-group": [
+            "group": [
                 {
                     "name": "G",
                     "remote-as": "external",
@@ -254,7 +254,7 @@ def test_a_group_of_the_tenant_and_an_override(tgen):
                     "shutdown-message": "red group",
                 }
             ],
-            "neighbor": [{"address": CE, "peer-group": "G"}],
+            "neighbor": [{"address": CE, "group": "G"}],
         }
     )
     wait_for(shut_down_with(r3, R1, before3, "red group"), "r3 was not told G's")
@@ -265,10 +265,10 @@ def test_a_group_of_the_tenant_and_an_override(tgen):
     edit_ok(r1, "remove", member + "/admin-state")
     wait_for(shut_down_with(r3, R1, before3, "red group"), "G's did not come back")
     before3 = session(r3, R1)
-    commit_red(r1, **{"peer-group": [{"name": "G", "admin-state": "enable"}]})
+    commit_red(r1, **{"group": [{"name": "G", "admin-state": "enable"}]})
     wait_for(back_up(r3, R1, before3), "G enabled did not bring r3 up", count=90)
     before3 = session(r3, R1)
-    edit_ok(r1, "remove", red_path("/peer-group[name='G']/admin-state"))
+    edit_ok(r1, "remove", red_path("/group[name='G']/admin-state"))
     wait_for(same_session(r3, R1, before3), "G's admin-state unset touched r3")
     wait_for(same_session(r4, R4_IF, before4), "RED's group touched r4's session")
 

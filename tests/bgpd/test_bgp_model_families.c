@@ -4,7 +4,7 @@
  * bgpd/bgp_model_af_rules.c) on the real schema (frr-bgp) and against
  * bgpd's mapping of labeled unicast:
  * - every family container below address-family of an instance, a
- *   neighbor, a peer-group, an interface neighbor and neighbor-defaults,
+ *   neighbor, a group, an interface neighbor and neighbor-defaults,
  *   of l3vpn default, a view and the BGP of a tenant, has exactly one
  *   row, and every row says exactly the lists and kinds whose schema has
  *   its container;
@@ -84,7 +84,7 @@ static const struct {
 } lists[] = {
 	{ "instance", "", BGP_MODEL_FAM_IN_INSTANCE },
 	{ "neighbor", "/neighbor", BGP_MODEL_FAM_IN_NEIGHBOR },
-	{ "peer-group", "/peer-group", BGP_MODEL_FAM_IN_NEIGHBOR },
+	{ "group", "/group", BGP_MODEL_FAM_IN_NEIGHBOR },
 	{ "interface-neighbor", "/interface-neighbor", BGP_MODEL_FAM_IN_NEIGHBOR },
 	{ "neighbor-defaults", "/neighbor-defaults", BGP_MODEL_FAM_IN_DEFAULTS },
 };

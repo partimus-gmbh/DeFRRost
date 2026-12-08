@@ -8,11 +8,11 @@ The neighbor shapes of the model that mgmtd refuses, with bgpd running and
 with bgpd stopped, from the same code (bgpd/bgp_model_rules.c).
 
 r1 runs mgmtd and bgpd in model mode (bgpd --model). Refused are a leaf
-below a neighbor, interface neighbor or peer-group that bgpd does not
-build yet, each by the path of the leaf (the neighbors and peer-groups of a view are built,
+below a neighbor, interface neighbor or group that bgpd does not
+build yet, each by the path of the leaf (the neighbors and groups of a view are built,
 test_bgp_model_neighbor_view_refused.py has their refusals); and the rules on the
 resolved values of a neighbor: remote-as from the neighbor or its
-peer-group, a shutdown message of at most 255 bytes, unicast and labeled
+group, a shutdown message of at most 255 bytes, unicast and labeled
 unicast of one AFI not both. Before this, mgmtd took all of these and bgpd
 ignored them. Each refused commit leaves running and candidate as they
 were, and with bgpd running, what bgpd holds ("show bgp state-text").
@@ -39,7 +39,7 @@ INIT_FAILED = "Initial config of 'bgpd' failed"
 # The texts of bgpd/bgp_model_rules.c.
 NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
 MESSAGE = "% Shutdown message size exceeded 255"
-REMOTE_AS = "remote-as: neither the neighbor nor its peer-group %s sets it"
+REMOTE_AS = "remote-as: neither the neighbor nor its group %s sets it"
 BOTH = (
     "address-family/%s-unicast and address-family/%s-labeled-unicast are both "
     "enabled: a neighbor is in unicast or in labeled unicast of %s, not in both"
@@ -107,8 +107,8 @@ def mgmtd_log(router):
 # What the refusals build on: G with remote-as and its member 192.0.2.2.
 BASE = {
     "autonomous-system": 65001,
-    "peer-group": [{"name": "G", "remote-as": "external"}],
-    "neighbor": [{"address": "192.0.2.2", "peer-group": "G"}],
+    "group": [{"name": "G", "remote-as": "external"}],
+    "neighbor": [{"address": "192.0.2.2", "group": "G"}],
 }
 
 
@@ -120,7 +120,7 @@ def neighbor(**leaves):
 
 
 def group(**leaves):
-    "The peer-group G with leaves, as a list of the instance."
+    "The group G with leaves, as a list of the instance."
     entry = {"name": "G"}
     entry.update(leaves)
     return [entry]
@@ -153,7 +153,7 @@ REFUSED = [
     ),
     # a family leaf of G
     (
-        {"peer-group": group(**{"address-family": {"ipv4-unicast": ORF}})},
+        {"group": group(**{"address-family": {"ipv4-unicast": ORF}})},
         "/outbound-route-filter: " + NOT_BUILT,
     ),
     (
@@ -173,7 +173,7 @@ REFUSED = [
         "/outbound-route-filter: " + NOT_BUILT,
     ),
     # a leaf of a view's neighbor that bgpd does not build (the neighbors
-    # and peer-groups of a view are built)
+    # and groups of a view are built)
     # weight is built, outbound-route-filter instead
     (
         {
@@ -191,13 +191,13 @@ REFUSED = [
     ),
     (
         {
-            "peer-group": [{"name": "H"}],
-            "neighbor": [{"address": "192.0.2.3", "peer-group": "H"}],
+            "group": [{"name": "H"}],
+            "neighbor": [{"address": "192.0.2.3", "group": "H"}],
         },
         "neighbor 192.0.2.3: " + REMOTE_AS % "H",
     ),
     (
-        {"peer-group": group(**{"shutdown-message": TOO_LONG})},
+        {"group": group(**{"shutdown-message": TOO_LONG})},
         "neighbor 192.0.2.2: " + MESSAGE,
     ),
     (
@@ -205,7 +205,7 @@ REFUSED = [
         "neighbor 192.0.2.3: " + MESSAGE,
     ),
     (
-        {"peer-group": group(**{"address-family": LABELED_V4})},
+        {"group": group(**{"address-family": LABELED_V4})},
         "neighbor 192.0.2.2: " + BOTH % ("ipv4", "ipv4", "IPv4"),
     ),
     (
@@ -216,7 +216,7 @@ REFUSED = [
 
 IDS = [
     "neighbor-leaf-not-built",
-    "peer-group-leaf-not-built",
+    "group-leaf-not-built",
     "family-leaf-not-built",
     "interface-neighbor-leaf-not-built",
     "view-neighbor-leaf-not-built",
