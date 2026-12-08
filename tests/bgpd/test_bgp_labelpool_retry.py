@@ -11,12 +11,13 @@ class TestBgpLabelpoolRetry(frrtest.TestMultiOut):
 
 
 CASES = [
+    "the first connection leaves no used slot without a holder",
     "an empty pool with a request waiting asks for the next chunk",
-    "a reconnection invalidates the old labels, then the smallest chunk fits",
+    "the loss invalidates the old labels at once, then the smallest chunk fits",
     "the chunk of the connection serves the requests made while away",
     "a chunk asked for a request cancelled before it was served goes back",
-    "a grant queued before zebra went is not delivered while it is away",
-    "a chunk given before the pool hears of the connection is kept",
+    "a grant queued before the loss never arrives after the reconnection",
+    "requests before the pool hears of the connection share one chunk",
 ]
 
 for case in CASES:
