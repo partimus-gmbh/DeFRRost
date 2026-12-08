@@ -374,13 +374,13 @@ def test_index_edit_without_l3vni(tgen):
     try:
         expect(l3vni_gone(r1), "RED keeps its L3VNI")
         expect(vrf_rd_is(r1, RED_RD), "RED's RD without its L3VNI")
-        edit_ok(r1, "replace", ROOT, services({"auto-index": index}))
+        edit_ok(r1, "replace", ROOT, with_base(services({"auto-index": index}), BASE))
         expect(
             vrf_rd_is(r1, "%s:%d" % (LO["r1"], index)),
             "RED shows the RD of the index before",
         )
     finally:
-        edit_ok(r1, "replace", ROOT, services())
+        edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
         if "yes" not in r1.cmd("ip link show vxlan4001 >/dev/null 2>&1 && echo yes"):
             add_vxlan4001(r1)
     expect(rt5_rds(tgen, [RED_RD]), "RED's subnet back")
