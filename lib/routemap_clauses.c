@@ -498,14 +498,14 @@ static const struct lyd_node *clause_child(const struct lyd_node *parent, const 
 	return NULL;
 }
 
-bool routemap_clause_dnode_has(const char *path, void *node)
+const struct lyd_node *routemap_clause_dnode_find(const struct lyd_node *node, const char *path)
 {
 	const struct lyd_node *at = node, *box;
 	const char *seg = path, *slash;
 	size_t len;
 
 	if (!at || !path || !*path)
-		return false;
+		return NULL;
 	box = clause_child(at, "rmap-match-condition", strlen("rmap-match-condition"));
 	if (!box)
 		box = clause_child(at, "rmap-set-action", strlen("rmap-set-action"));
@@ -519,7 +519,12 @@ bool routemap_clause_dnode_has(const char *path, void *node)
 		if (*seg == '/')
 			seg++;
 	}
-	return at != NULL;
+	return at;
+}
+
+bool routemap_clause_dnode_has(const char *path, void *node)
+{
+	return routemap_clause_dnode_find(node, path) != NULL;
 }
 
 int routemap_clause_set_cmp(const struct routemap_clause *a, const struct routemap_clause *b)

@@ -10,6 +10,7 @@ class TestBgpModelPolicyRefs(frrtest.TestMultiOut):
 
 
 CASES = [
+    "bindings: every leaf of frr-bgp that names a route-map has a row of the table",
     "refs: the community-list an import map names does not exist",
     "refs: the community-list an import map names exists",
     "refs: another community-list than the one named exists",
@@ -37,6 +38,7 @@ CASES = [
     "rows: every clause of the two modules that names a list is refused without it",
     "delete: the community-list a bound map names",
     "delete: the prefix-list only a map no binding names names",
+    "delete: a commit of policy objects alone runs the references alone",
     "delete: the prefix-list a bound map names",
     "edit: an entry of a bound map that calls the map",
 ]

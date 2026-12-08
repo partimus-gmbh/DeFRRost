@@ -216,6 +216,9 @@ extern bool routemap_clause_operand_known(const struct routemap_clause *row, con
  * entry or its container. For routemap_clause_operands_present().
  */
 extern bool routemap_clause_dnode_has(const char *path, void *node);
+/* The node of path below node, as routemap_clause_dnode_has() finds it, NULL for none. */
+extern const struct lyd_node *routemap_clause_dnode_find(const struct lyd_node *node,
+							 const char *path);
 
 /*
  * The order of two set clauses of one entry (the columns rank and

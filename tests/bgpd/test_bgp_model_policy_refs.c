@@ -30,6 +30,7 @@
 #include "yang.h"
 
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_policy_refs.h"
 
 static struct event_loop *master;
 
@@ -535,6 +536,8 @@ static void delete_cases(void)
 		printf("got %d '%s'\n", ret, errmsg);
 	check("delete: the prefix-list only a map no binding names names",
 	      references_passed(ret, errmsg, "import-route-map"));
+	/* the binding is not built: the rules of the instances would refuse it */
+	check("delete: a commit of policy objects alone runs the references alone", ret == NB_OK);
 
 	before.bgp = NEIGHBOR_AF("\"import-route-map\":\"N\"");
 	after = before;
@@ -554,6 +557,55 @@ static void delete_cases(void)
 		      !strcmp(errmsg, "route-map N entry 20 calls route-map N, a call cycle"));
 }
 
+struct binding_count {
+	unsigned int bindings;
+	unsigned int without_row;
+};
+
+/* One node of the schema: a binding has a row of the table. */
+static LY_ERR binding_node(struct lysc_node *snode, void *arg, ly_bool *dfs_continue)
+{
+	struct binding_count *count = arg;
+	enum routemap_context context;
+	char path[XPATH_MAXLEN];
+
+	if (!bgp_model_policy_binding_is(snode))
+		return LY_SUCCESS;
+	count->bindings++;
+	lysc_path(snode, LYSC_PATH_DATA, path, sizeof(path));
+	if (!bgp_model_policy_binding_context(snode, &context)) {
+		count->without_row++;
+		printf("   no row: %s\n", path);
+	} else if (context != ROUTEMAP_CTX_END) {
+		printf("   %s: %s\n", path, routemap_contexts[context].name);
+	} else {
+		printf("   %s: no context\n", path);
+	}
+	return LY_SUCCESS;
+}
+
+/*
+ * Every leaf of frr-bgp that names a route-map, in /frr-bgp:bgp and
+ * below the l3vpn entries of frr-services, has its row: a binding the
+ * schema gains is a case here before it is taken.
+ */
+static void binding_table_cases(void)
+{
+	struct binding_count count = {};
+	const char *const names[] = { "frr-bgp", "frr-services" };
+	const struct lys_module *module;
+	size_t at;
+
+	for (at = 0; at < array_size(names); at++) {
+		module = ly_ctx_get_module_implemented(ly_native_ctx, names[at]);
+		if (module)
+			lysc_module_dfs_full(module, binding_node, &count);
+	}
+	printf("   %u bindings, %u without a row\n", count.bindings, count.without_row);
+	check("bindings: every leaf of frr-bgp that names a route-map has a row of the table",
+	      count.bindings && !count.without_row);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -564,6 +616,7 @@ int main(int argc, char **argv)
 	debug_init();
 	nb_init(master, modules, array_size(modules), false);
 
+	binding_table_cases();
 	reference_cases();
 	call_cases();
 	set_cases();
