@@ -173,12 +173,13 @@ static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, sa
 	info = route_table_get_info(table);
 	info->zvrf = vrf_info_lookup(VRF_DEFAULT);
 
+	/* every route, the source-specific ones under their destination too */
 	rn = route_top(table);
 	if (rn)
 		empty_table = false;
 	while (rn) {
 		if (!rn->info) {
-			rn = route_next(rn);
+			rn = srcdest_route_next(rn);
 			continue;
 		}
 
@@ -204,14 +205,14 @@ static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, sa
 				rib_unlink(rn, re);
 		}
 		if (rn_delete) {
-			nrn = route_next(rn);
+			nrn = srcdest_route_next(rn);
 			zebra_node_info_cleanup(rn);
 			rn->info = NULL;
 			route_unlock_node(rn);
 			rn = nrn;
 		} else {
 			empty_table = false;
-			rn = route_next(rn);
+			rn = srcdest_route_next(rn);
 		}
 	}
 
@@ -463,7 +464,7 @@ static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 	 * was owned by the default VRF.
 	 * Re-assign all the routing entries to the new VRF.
 	 */
-	for (rn = route_top(zvrf->table[afi][safi]); rn; rn = route_next(rn)) {
+	for (rn = route_top(zvrf->table[afi][safi]); rn; rn = srcdest_route_next(rn)) {
 		if (!rn->info)
 			continue;
 
