@@ -14,6 +14,7 @@ from re import search as re_search
 
 import pytest
 
+from lib import bgp_model_config
 from lib.bgp import create_router_bgp
 from lib.common_config import (
     create_bgp_community_lists,
@@ -306,7 +307,9 @@ def linux_intf_config_from_json(tgen, topo=None):
                 )
 
 
-def build_config_from_json(tgen, topo=None, save_bkup=True, model=False):
+def build_config_from_json(
+    tgen, topo=None, save_bkup=True, model=False, bgp_model=False
+):
     """
     Reads initial configuraiton from JSON for each router, builds
     configuration and loads its to router.
@@ -315,6 +318,9 @@ def build_config_from_json(tgen, topo=None, save_bkup=True, model=False):
     * `topo`: json file data, or use tgen.json_topo if None
     * `model`: route-maps, prefix-lists and community lists as model data,
       see create_route_maps()
+    * `bgp_model`: the routers run bgpd --model (start_topology() with
+      bgp_model=True): BGP is model data, committed after the rest of
+      the start configuration
     """
 
     func_dict = OrderedDict(
@@ -342,6 +348,8 @@ def build_config_from_json(tgen, topo=None, save_bkup=True, model=False):
 
         if func_type in ("prefix_lists", "bgp_community_list", "route_maps"):
             func_dict.get(func_type)(tgen, data, build=True, model=model)
+        elif func_type == "bgp":
+            create_router_bgp(tgen, data, build=True, model=bgp_model)
         else:
             func_dict.get(func_type)(tgen, data, build=True)
 
@@ -350,6 +358,8 @@ def build_config_from_json(tgen, topo=None, save_bkup=True, model=False):
     if not result:
         logger.info("build_config_from_json: failed to configure topology")
         assert False
+    if bgp_model:
+        bgp_model_config.load_start(tgen, routers)
 
     logger.info(
         "Built config now clearing ospf neighbors as that router-id might not be what is used"

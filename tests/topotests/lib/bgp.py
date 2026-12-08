@@ -30,10 +30,12 @@ from lib.topogen import get_topogen
 from lib.topolog import logger
 from lib.topotest import frr_unicode
 
-from lib import topotest
+from lib import bgp_model_config, topotest
 
 
-def create_router_bgp(tgen, topo=None, input_dict=None, build=False, load_config=True):
+def create_router_bgp(
+    tgen, topo=None, input_dict=None, build=False, load_config=True, model=False
+):
     """
     API to configure bgp on router
 
@@ -43,6 +45,11 @@ def create_router_bgp(tgen, topo=None, input_dict=None, build=False, load_config
     * `topo` : json file data
     * `input_dict` : Input dict data, required when configuring from testcase
     * `build` : Only for initial setup phase this is set as True.
+    * `model` : the routers run bgpd --model: the input becomes model data
+                (lib/bgp_model_config.py), committed through mgmtd in one
+                commit per router, or with build kept for
+                build_config_from_json() to commit. mgmtd keeps the data
+                for a bgpd that is down, so load_config=False commits too.
 
     Usage
     -----
@@ -141,6 +148,9 @@ def create_router_bgp(tgen, topo=None, input_dict=None, build=False, load_config
         topo = topo["routers"]
         input_dict = deepcopy(input_dict)
 
+    if model:
+        return __create_bgp_model(tgen, topo, input_dict, build)
+
     config_data_dict = {}
 
     for router in input_dict.keys():
@@ -210,6 +220,28 @@ def create_router_bgp(tgen, topo=None, input_dict=None, build=False, load_config
 
     logger.debug("Exiting lib API: create_router_bgp()")
     return result
+
+
+def __create_bgp_model(tgen, topo, input_dict, build):
+    """create_router_bgp() for routers that run bgpd --model."""
+    for router, router_input in input_dict.items():
+        if "bgp" not in router_input:
+            continue
+        try:
+            doc, removes = bgp_model_config.edits(
+                topo, router_input, router, tgen, build
+            )
+        except bgp_model_config.NotBuilt:
+            # build_config_from_json() does not look at the result
+            if build:
+                raise
+            logger.error("create_router_bgp", exc_info=True)
+            return False
+        if build:
+            bgp_model_config.keep_start(tgen, router, doc)
+        else:
+            bgp_model_config.load(tgen, router, doc, removes)
+    return True
 
 
 def __create_bgp_global(tgen, input_dict, router, build=False):
@@ -1664,7 +1696,7 @@ def verify_bgp_community(
     return True
 
 
-def modify_as_number(tgen, topo, input_dict):
+def modify_as_number(tgen, topo, input_dict, model=False):
     """
     API reads local_as and remote_as from user defined input_dict and
     modify router"s ASNs accordingly. Router"s config is modified and
@@ -1675,6 +1707,7 @@ def modify_as_number(tgen, topo, input_dict):
     * `tgen`  : Topogen object
     * `topo`  : json file data
     * `input_dict` :  defines for which router ASNs needs to be modified
+    * `model` : the routers run bgpd --model (create_router_bgp())
 
     Usage
     -----
@@ -1709,10 +1742,10 @@ def modify_as_number(tgen, topo, input_dict):
                     "local_as"
                 ]
         logger.info("Removing bgp configuration")
-        create_router_bgp(tgen, topo, router_dict)
+        create_router_bgp(tgen, topo, router_dict, model=model)
 
         logger.info("Applying modified bgp configuration")
-        result = create_router_bgp(tgen, new_topo)
+        result = create_router_bgp(tgen, new_topo, model=model)
         if result is not True:
             result = "Error applying new AS number config"
     except Exception as e:
