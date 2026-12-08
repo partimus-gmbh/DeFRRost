@@ -42,6 +42,7 @@
 #include "northbound.h"
 #include "prefix.h"
 #include "printfrr.h"
+#include "routemap.h"
 #include "yang.h"
 #include "yang_wrappers.h"
 
@@ -847,10 +848,10 @@ static const struct lyd_node *redistribute_entry(const struct af_at *at, int typ
 	return NULL;
 }
 
-/* Whether red holds the metric of entry (unset: none) and no route-map. */
+/* Whether red holds the metric and the route-map of entry (unset: none). */
 static bool redistribute_same(const struct bgp_redist *red, const struct lyd_node *entry)
 {
-	if (red->rmap.name)
+	if (!route_map_same(red->rmap.name, route_map_want(entry)))
 		return false;
 	if (!bgp_model_written(entry, "metric"))
 		return !red->redist_metric_flag;
@@ -895,22 +896,27 @@ static void redistribute_remove(struct af_at *at)
 	XFREE(MTYPE_TMP, gones.at);
 }
 
-/* One entry of the tree redistributed with its metric, where bgpd holds it otherwise. */
+/*
+ * One entry of the tree redistributed with its metric and route-map, where
+ * bgpd holds it otherwise.
+ */
 static void redistribute_one(struct af_at *at, const struct lyd_node *entry, int type,
 			     unsigned short instance)
 {
 	struct bgp_redist *red = bgp_redist_lookup(at->bgp, at->afi, type, instance);
 	bool metric = bgp_model_written(entry, "metric");
+	const char *rmap = route_map_want(entry);
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	char what[64];
 
 	if (red && redistribute_same(red, entry))
 		return;
 	snprintfrr(what, sizeof(what), "redistribute %s %u", zebra_route_string(type), instance);
-	/* the route-map is not built: none, the one in place removed */
 	applied(at, what,
 		bgp_af_redistribute_set(at->bgp, at->afi, type, instance,
-					BGP_AF_REDISTRIBUTE_REMOVE, NULL, NULL,
+					rmap ? BGP_AF_REDISTRIBUTE_GIVE
+					     : BGP_AF_REDISTRIBUTE_REMOVE,
+					rmap, rmap ? route_map_lookup_by_name(rmap) : NULL,
 					metric ? BGP_AF_REDISTRIBUTE_GIVE
 					       : BGP_AF_REDISTRIBUTE_REMOVE,
 					bgp_model_leaf_number(entry, "metric", 0), true),
