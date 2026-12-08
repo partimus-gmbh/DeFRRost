@@ -8964,6 +8964,16 @@ static void peer_distribute_update(struct access_list *access)
 						filter->dlist[direct].alist =
 							NULL;
 				}
+
+				/*
+				 * The routes received go through the edited
+				 * list again, as for a prefix-list and an AS
+				 * path list.
+				 */
+				if (access->name && filter->dlist[FILTER_IN].name &&
+				    strmatch(filter->dlist[FILTER_IN].name, access->name) &&
+				    filter->dlist[FILTER_IN].alist == access)
+					peer_on_policy_change(peer, afi, safi, 0);
 			}
 		}
 		for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
