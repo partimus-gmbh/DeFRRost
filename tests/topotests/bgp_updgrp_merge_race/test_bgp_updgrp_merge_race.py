@@ -100,6 +100,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -358,15 +359,43 @@ def _a2_q(tgen, enable):
 
 
 def _community(tgen, router, rmap, community):
-    tgen.gears[router].vtysh_cmd(
-        """
-        configure terminal
-         route-map {} permit 10
-          {}
-        """.format(
-            rmap,
-            "set community {}".format(community) if community else "no set community",
+    """Set community on entry 10 of rmap, or take its set community away
+    when community is None."""
+    if not community:
+        edit_ok(
+            tgen.gears[router],
+            "remove",
+            "/frr-route-map:lib/route-map[name='{}']/entry[sequence='10']"
+            "/set-action[action='frr-bgp-route-map:set-community']".format(rmap),
         )
+        return
+    edit_ok(
+        tgen.gears[router],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": rmap,
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-community",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:community-string": community
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
 
