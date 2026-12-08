@@ -159,12 +159,11 @@ static int bmp_targets_cmp(const struct bmp_targets *a,
 
 DECLARE_SORTLIST_UNIQ(bmp_targets, struct bmp_targets, bti, bmp_targets_cmp);
 
+/* An order: the default instance (no name) first, then the names. */
 static int bmp_imported_bgps_cmp(const struct bmp_imported_bgp *a, const struct bmp_imported_bgp *b)
 {
-	if (a->name == NULL && b->name == NULL)
-		return 0;
 	if (a->name == NULL || b->name == NULL)
-		return 1;
+		return (a->name != NULL) - (b->name != NULL);
 	return strcmp(a->name, b->name);
 }
 
