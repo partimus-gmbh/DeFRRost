@@ -46,6 +46,8 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
 - A device that leaves its bridge, which stays up with another port, takes
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
+- A port of br4001 whose VNI has no object, visited before vxlan4001,
+  does not hide the L3VNI from br4001's VRF move.
 - A device of 4001 whose link is in another namespace counts against
   vxlan4001, and left alone binds nothing: 4001 has no device.
 - A traditional device made with VNI zero next to a single VXLAN device
@@ -933,6 +935,55 @@ def test_vrf_mismatch_warned_once_per_vrf(tgen):
     )
     r1.cmd_raises("ip link set br4001 master RED")
     expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+
+
+def test_svi_found_past_a_port_without_vni(tgen):
+    """vxamb, a port of br4001 before vxlan4001 (made again after it),
+    carries VNI 120, which vxamb2 carries too: 120 has no object. br4001
+    moves to BLUE: zebra finds 4001 through vxlan4001 all the same, the
+    L3VNI is down for vrf-mismatch and bgpd gets an L3VNI delete. Back in
+    RED: up, and bgpd gets an add."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    try:
+        add_vxlan(r1, "vxamb", 120, 4791, "br4001")
+        r1.cmd_raises(
+            "ip link add vxamb2 type vxlan id 120 dstport 4792 local %s nolearning"
+            % LO["r1"]
+        )
+        r1.cmd_raises("ip link del vxlan4001")
+        expect(device_gone(r1, "vxlan4001"), "vxlan4001 deleted")
+        add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
+        expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up again")
+        kernel_marker(r1, "markamb")
+        adds, deletes = l3vni_counts(r1)
+
+        r1.cmd_raises("ip link set br4001 master BLUE")
+        expect(
+            lambda: check_l3vni(r1, state="Down", downReason="vrf-mismatch"),
+            "L3VNI down for vrf-mismatch",
+        )
+        expect(
+            lambda: None if l3vni_counts(r1)[1] > deletes else "no L3VNI delete",
+            "L3VNI delete sent",
+        )
+        r1.cmd_raises("ip link set br4001 master RED")
+        expect(
+            lambda: check_l3vni(r1, state="Up", sviIntf="br4001", downReason=None),
+            "L3VNI up in RED",
+        )
+        expect(
+            lambda: None if l3vni_counts(r1)[0] > adds else "no L3VNI add",
+            "L3VNI add sent",
+        )
+    finally:
+        r1.run("ip link del vxamb")
+        r1.run("ip link del vxamb2")
+        r1.run("ip link set br4001 master RED")
+        if not present(r1, "vxlan4001"):
+            add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
+    expect(device_gone(r1, "vxamb"), "vxamb deleted")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
 
 
 def test_survivor_with_its_link_in_another_namespace(tgen):
