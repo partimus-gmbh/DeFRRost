@@ -213,6 +213,26 @@ EXTRA_DIST += tests/bgpd/test_bgp_model_af_rules.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_policy_refs
+endif
+tests_bgpd_test_bgp_model_policy_refs_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_policy_refs_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_policy_refs_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_policy_refs_SOURCES = tests/bgpd/test_bgp_model_policy_refs.c
+# the schema the rules read, with the clause modules mgmtd loads
+nodist_tests_bgpd_test_bgp_model_policy_refs_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-bgp-types.yang.c \
+	yang/frr-bgp-filter.yang.c \
+	yang/frr-bgp-route-map.yang.c \
+	yang/frr-ospf-route-map.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_policy_refs.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_model_vpn_rules
 endif
 tests_bgpd_test_bgp_model_vpn_rules_CFLAGS = $(TESTS_CFLAGS)

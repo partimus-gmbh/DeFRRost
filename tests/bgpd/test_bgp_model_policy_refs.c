@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The references of the route-maps a binding of the BGP model names, as
+ * mgmtd and bgpd check them (bgp_model_instance_rules()), on trees of the
+ * real schema (frr-route-map, frr-filter, frr-bgp-policy, frr-bgp and the
+ * clauses of frr-bgp-route-map and frr-ospf-route-map):
+ * - a list a clause names exists, of the kind and the family of the clause;
+ * - a called map exists, and the calls form no cycle and stay within the
+ *   depth the library applies;
+ * - a set clause the binding never applies is refused;
+ * - a map no binding of the model names is not checked;
+ * - a change of a list alone runs the check (the delete of a list a bound
+ *   map names is refused).
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "debug.h"
+#include "filter.h"
+#include "frrevent.h"
+#include "lib_vty.h"
+#include "northbound.h"
+#include "printfrr.h"
+#include "routemap.h"
+#include "routemap_clauses.h"
+#include "vty.h"
+#include "yang.h"
+
+#include "bgpd/bgp_model.h"
+
+static struct event_loop *master;
+
+/* The clause modules as mgmtd loads them: the schema, no callbacks. */
+static const struct frr_yang_module_info bgp_route_map_schema = {
+	.name = "frr-bgp-route-map",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
+
+static const struct frr_yang_module_info ospf_route_map_schema = {
+	.name = "frr-ospf-route-map",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
+
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_filter_cli_info,	&frr_route_map_cli_info, &bgp_route_map_schema,
+	&ospf_route_map_schema, &frr_bgp_cli_info,	 &frr_bgp_policy_cli_info,
+};
+
+static int failed;
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/*
+ * The parts of a tree: the route-maps (the items of the list), the
+ * content of frr-filter:lib and of frr-bgp-policy:bgp-policy, and the
+ * BGP of l3vpn default after its AS.
+ */
+struct parts {
+	const char *maps;
+	const char *filter;
+	const char *policy;
+	const char *bgp;
+	/* the content of /frr-bgp:bgp, NULL for none */
+	const char *top;
+	/* l3vpn entries after l3vpn default, each with a comma in front */
+	const char *l3vpns;
+};
+
+/* r2's IPv4 unicast settings family in l3vpn default */
+#define NEIGHBOR_AF(family)                                                                       \
+	",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"                          \
+	"\"address-family\":{\"ipv4-unicast\":{" family "}}}]"
+#define IMPORT_M NEIGHBOR_AF("\"import-route-map\":\"M\"")
+
+#define MATCH(condition, value)                                                                   \
+	"{\"condition\":\"" condition "\",\"rmap-match-condition\":{" value "}}"
+#define SET(action, value)    "{\"action\":\"" action "\",\"rmap-set-action\":{" value "}}"
+#define ENTRY(sequence, body) "{\"sequence\":" #sequence ",\"action\":\"permit\"" body "}"
+#define MATCHES(items)	      ",\"match-condition\":[" items "]"
+#define SETS(items)	      ",\"set-action\":[" items "]"
+#define CALL(name)	      ",\"call\":\"" name "\""
+#define MAP(name, entries)    "{\"name\":\"" name "\",\"entry\":[" entries "]}"
+
+#define COMM_LIST(name)                                                                           \
+	MATCH("frr-bgp-route-map:match-community",                                                \
+	      "\"frr-bgp-route-map:comm-list\":{\"comm-list-name\":\"" name "\"}")
+#define PREFIX_LIST(name) MATCH("frr-route-map:ipv4-prefix-list", "\"list-name\":\"" name "\"")
+#define LOCAL_PREF                                                                                \
+	SET("frr-bgp-route-map:set-local-preference", "\"frr-bgp-route-map:local-pref\":\"200\"")
+#define METRIC_TYPE                                                                               \
+	SET("frr-ospf-route-map:metric-type", "\"frr-ospf-route-map:metric-type\":\"type-1\"")
+
+/* a list of frr-bgp-policy has an entry at least */
+#define REGEX_ENTRY "\"entry\":[{\"sequence\":5,\"action\":\"permit\",\"regex\":\"_1_\"}]"
+#define CLIST(name)                                                                               \
+	"\"community-list\":[{\"name\":\"" name "\",\"type\":\"expanded\"," REGEX_ENTRY "}]"
+#define PLIST(type, name) "\"prefix-list\":[{\"type\":\"" type "\",\"name\":\"" name "\"}]"
+#define ALIST(type, name) "\"access-list\":[{\"type\":\"" type "\",\"name\":\"" name "\"}]"
+
+/* the maps of the cases, one entry 10 each, joined by AND */
+#define AND		 ","
+#define M_COMM_C	 MAP("M", ENTRY(10, MATCHES(COMM_LIST("C"))))
+#define M_PREFIX_P	 MAP("M", ENTRY(10, MATCHES(PREFIX_LIST("P"))))
+#define N_COMM_C	 MAP("N", ENTRY(10, MATCHES(COMM_LIST("C"))))
+#define N_PREFIX_P	 MAP("N", ENTRY(10, MATCHES(PREFIX_LIST("P"))))
+#define CALLS(map, name) MAP(map, ENTRY(10, CALL(name)))
+
+#define NOT_BUILT "this setting is not built yet in bgpd, remove it from the configuration"
+
+/* The JSON of parts into buf. */
+static void json_of(const struct parts *parts, char *buf, size_t size)
+{
+	snprintfrr(buf, size,
+		   "{\"frr-route-map:lib\":{\"route-map\":[%s]},\"frr-filter:lib\":{%s},\"frr-bgp-policy:bgp-policy\":{%s}%s%s%s,\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s}}%s]}}",
+		   parts->maps, parts->filter ? parts->filter : "",
+		   parts->policy ? parts->policy : "", parts->top ? ",\"frr-bgp:bgp\":{" : "",
+		   parts->top ? parts->top : "", parts->top ? "}" : "",
+		   parts->bgp ? parts->bgp : "", parts->l3vpns ? parts->l3vpns : "");
+}
+
+/* A validated tree of parts, as mgmtd holds a candidate. */
+static struct nb_config *config_of(const struct parts *parts)
+{
+	struct lyd_node *dnode = NULL;
+	char json[8192];
+
+	json_of(parts, json, sizeof(json));
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
+		exit(1);
+	}
+	return nb_config_new(dnode);
+}
+
+/*
+ * Whether the rules took the tree or refused it only because the
+ * binding (a leaf named leaf) is not built yet: the references passed.
+ */
+static bool references_passed(int ret, const char *errmsg, const char *leaf)
+{
+	if (ret == NB_OK)
+		return true;
+	return strstr(errmsg, NOT_BUILT) && strstr(errmsg, leaf);
+}
+
+/* The rules on the tree of parts: the result, the text in errmsg. */
+static int rules_on(const struct parts *parts, char *errmsg, size_t size)
+{
+	struct nb_config *config = config_of(parts);
+	int ret;
+
+	errmsg[0] = '\0';
+	ret = bgp_model_instance_rules(config, NULL, errmsg, size);
+	nb_config_free(config);
+	return ret;
+}
+
+/* The references of parts pass; leaf: the name of the binding's leaf. */
+static void accepted(const char *name, const struct parts *parts, const char *leaf)
+{
+	char errmsg[1024];
+	bool ok = references_passed(rules_on(parts, errmsg, sizeof(errmsg)), errmsg, leaf);
+
+	if (!ok)
+		printf("refused: %s\n", errmsg);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of parts with exactly want. */
+static void refused(const char *name, const struct parts *parts, const char *want)
+{
+	char errmsg[1024];
+	bool ok = rules_on(parts, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  !strcmp(errmsg, want);
+
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", errmsg, want);
+	check(name, ok);
+}
+
+/*
+ * The validation of the modules mgmtd runs on a commit from the tree of
+ * before to the tree of after: only the modules whose nodes changed, or
+ * whose validate_on names a changed node, run their rules.
+ */
+static int commit_on(const struct parts *before, const struct parts *after, char *errmsg,
+		     size_t size)
+{
+	struct nb_config *running = config_of(before);
+	struct nb_config *candidate = config_of(after);
+	struct nb_config_cbs changes = { 0 };
+	int ret;
+
+	RB_INIT(nb_config_cbs, &changes);
+	nb_config_diff(running, candidate, &changes);
+	errmsg[0] = '\0';
+	ret = nb_candidate_validate_modules(candidate, &changes, errmsg, size);
+	nb_config_diff_del_changes(&changes);
+	nb_config_free(candidate);
+	nb_config_free(running);
+	return ret;
+}
+
+/*
+ * The references of the bindings of the BGP of l3vpn default: lists,
+ * calls, set clauses, and maps no binding names.
+ */
+static void reference_cases(void)
+{
+	struct parts parts = {
+		.maps = M_COMM_C,
+		.bgp = IMPORT_M,
+	};
+
+	refused("refs: the community-list an import map names does not exist", &parts,
+		"route-map M entry 10 names community-list C, which does not exist");
+	parts.policy = CLIST("C");
+	accepted("refs: the community-list an import map names exists", &parts, "import-route-map");
+	parts.policy = CLIST("D");
+	refused("refs: another community-list than the one named exists", &parts,
+		"route-map M entry 10 names community-list C, which does not exist");
+
+	parts = (struct parts){
+		.maps = M_PREFIX_P,
+		.filter = PLIST("ipv6", "P"),
+		.bgp = IMPORT_M,
+	};
+	refused("refs: an IPv6 prefix-list named by match ip address prefix-list", &parts,
+		"route-map M entry 10 names ipv4 prefix-list P, which does not exist");
+	parts.filter = ALIST("ipv4", "P");
+	refused("refs: an IPv4 access-list named by match ip address prefix-list", &parts,
+		"route-map M entry 10 names ipv4 prefix-list P, which does not exist");
+	parts.filter = PLIST("ipv4", "P");
+	accepted("refs: the IPv4 prefix-list named by match ip address prefix-list", &parts,
+		 "import-route-map");
+
+	parts = (struct parts){
+		.maps = M_PREFIX_P AND N_COMM_C,
+		.filter = PLIST("ipv4", "P"),
+		.bgp = IMPORT_M,
+	};
+	accepted("refs: a map no binding names may name a list that does not exist", &parts,
+		 "import-route-map");
+	parts.bgp = NEIGHBOR_AF("\"import-route-map\":\"N\"");
+	refused("refs: the same map bound is checked", &parts,
+		"route-map N entry 10 names community-list C, which does not exist");
+
+	parts = (struct parts){
+		.maps = M_COMM_C,
+		.bgp = ",\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":{\"import-route-map\":\"M\"}}}]",
+	};
+	refused("refs: the import map of a peer-group", &parts,
+		"route-map M entry 10 names community-list C, which does not exist");
+	parts.bgp = NULL;
+	parts.top = "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010" IMPORT_M "}]";
+	refused("refs: the import map of a neighbor of a view", &parts,
+		"route-map M entry 10 names community-list C, which does not exist");
+	parts.top = NULL;
+	parts.l3vpns = ",{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65003" IMPORT_M
+		       "}}";
+	refused("refs: the import map of a neighbor of a tenant", &parts,
+		"route-map M entry 10 names community-list C, which does not exist");
+}
+
+/* The calls of a bound map. */
+static void call_cases(void)
+{
+	char maps[4096];
+	char want[256];
+	struct parts parts = {
+		.maps = CALLS("M", "M2") AND CALLS("M2", "M"),
+		.bgp = IMPORT_M,
+	};
+	size_t len;
+	int at;
+
+	refused("calls: M calls M2, M2 calls M", &parts,
+		"route-map M2 entry 10 calls route-map M, a call cycle");
+	parts.maps = CALLS("M", "M");
+	refused("calls: M calls itself", &parts,
+		"route-map M entry 10 calls route-map M, a call cycle");
+	parts.maps = CALLS("M", "M2");
+	refused("calls: M calls M2, which does not exist", &parts,
+		"route-map M entry 10 calls route-map M2, which does not exist");
+	/* M calls M2 and M4, M2 calls M4, M4 calls M5: no cycle */
+	parts.maps = MAP("M", ENTRY(10, CALL("M2")) AND ENTRY(20, CALL("M4")))
+		AND CALLS("M2", "M4") AND CALLS("M4", "M5") AND MAP("M5", ENTRY(10, ""));
+	accepted("calls: two paths to one map, no cycle", &parts, "import-route-map");
+	parts.maps = CALLS("M", "M2") AND MAP("M2", ENTRY(10, MATCHES(COMM_LIST("C"))));
+	refused("calls: the list of a called map does not exist", &parts,
+		"route-map M2 entry 10 names community-list C, which does not exist");
+
+	/* a chain of maps R0 .. Rn, R0 bound: R0 calls R1 and so on */
+	for (int depth = RMAP_RECURSION_LIMIT; depth <= RMAP_RECURSION_LIMIT + 1; depth++) {
+		len = strlcpy(maps, "", sizeof(maps));
+		for (at = 0; at <= depth; at++) {
+			char call[64] = "";
+
+			if (at < depth)
+				snprintfrr(call, sizeof(call), ",\"call\":\"R%d\"", at + 1);
+			len += snprintfrr(maps + len, sizeof(maps) - len,
+					  "%s{\"name\":\"R%d\",\"entry\":[{\"sequence\":10,\"action\":\"permit\"%s}]}",
+					  at ? "," : "", at, call);
+		}
+		parts.maps = maps;
+		parts.bgp = NEIGHBOR_AF("\"import-route-map\":\"R0\"");
+		if (depth == RMAP_RECURSION_LIMIT) {
+			accepted("calls: a chain of as many calls as a route-map applies", &parts,
+				 "import-route-map");
+			continue;
+		}
+		snprintfrr(want, sizeof(want),
+			   "route-map R%d entry 10 calls route-map R%d, deeper than the %d nested calls a route-map applies",
+			   depth - 1, depth, RMAP_RECURSION_LIMIT);
+		refused("calls: a chain of one call more", &parts, want);
+	}
+}
+
+/* The set clauses the context of a binding applies. */
+static void set_cases(void)
+{
+	struct parts parts = {
+		.maps = CALLS("M", "M2") AND MAP("M2", ENTRY(10, SETS(LOCAL_PREF AND METRIC_TYPE))),
+		.bgp = IMPORT_M,
+	};
+
+	refused("sets: an OSPF set in a map an import map calls", &parts,
+		"route-map M2 entry 10: frr-ospf-route-map:metric-type is never applied in a bgp-import map");
+	parts.maps = CALLS("M", "M2") AND MAP("M2", ENTRY(10, SETS(LOCAL_PREF)));
+	accepted("sets: a BGP set in a map an import map calls", &parts, "import-route-map");
+
+	parts.maps = MAP("M3", ENTRY(10, SETS(LOCAL_PREF)));
+	parts.bgp = NEIGHBOR_AF("\"allow-own-as\":1,\"allow-own-as-route-map\":\"M3\"");
+	refused("sets: a set in an allow-own-as map", &parts,
+		"route-map M3 entry 10: frr-bgp-route-map:set-local-preference is never applied in a bgp-allow-own-as map");
+	parts.maps = MAP("M3", ENTRY(10, MATCHES(PREFIX_LIST("P"))));
+	parts.filter = PLIST("ipv4", "P");
+	accepted("sets: a match alone in an allow-own-as map", &parts, "allow-own-as-route-map");
+
+	parts.maps = MAP("M", ENTRY(10, SETS(LOCAL_PREF)));
+	parts.filter = NULL;
+	parts.bgp = ",\"address-family\":{\"ipv4-unicast\":{\"rib-route-map\":\"M\"}}";
+	refused("sets: a local-preference set in a RIB map", &parts,
+		"route-map M entry 10: frr-bgp-route-map:set-local-preference is never applied in a bgp-rib map");
+}
+
+/* The kind of the list of row in the texts of the rule: "ipv4 prefix-list". */
+static void kind_text(const struct routemap_clause *row, char *buf, size_t size)
+{
+	static const char *const types[] = {
+		[ROUTEMAP_LIST_TYPE_NONE] = "",
+		[ROUTEMAP_LIST_TYPE_IPV4] = "ipv4 ",
+		[ROUTEMAP_LIST_TYPE_IPV6] = "ipv6 ",
+		[ROUTEMAP_LIST_TYPE_MAC] = "mac ",
+	};
+	static const char *const kinds[] = {
+		[ROUTEMAP_LIST_ACCESS] = "access-list",
+		[ROUTEMAP_LIST_PREFIX] = "prefix-list",
+		[ROUTEMAP_LIST_AS_PATH] = "as-path-list",
+		[ROUTEMAP_LIST_COMMUNITY] = "community-list",
+		[ROUTEMAP_LIST_LARGE_COMMUNITY] = "large-community-list",
+		[ROUTEMAP_LIST_EXTCOMMUNITY] = "extended-community-list",
+	};
+
+	snprintfrr(buf, size, "%s%s", types[row->list_type], kinds[row->list]);
+}
+
+/* The list L of the kind of row, as the content of frr-filter:lib or frr-bgp-policy. */
+static void list_json(const struct routemap_clause *row, char *buf, size_t size)
+{
+	static const char *const types[] = {
+		[ROUTEMAP_LIST_TYPE_IPV4] = "ipv4",
+		[ROUTEMAP_LIST_TYPE_IPV6] = "ipv6",
+		[ROUTEMAP_LIST_TYPE_MAC] = "mac",
+	};
+
+	switch (row->list) {
+	case ROUTEMAP_LIST_ACCESS:
+	case ROUTEMAP_LIST_PREFIX:
+		snprintfrr(buf, size, "\"%s\":[{\"type\":\"%s\",\"name\":\"L\"}]",
+			   row->list == ROUTEMAP_LIST_ACCESS ? "access-list" : "prefix-list",
+			   types[row->list_type]);
+		break;
+	case ROUTEMAP_LIST_AS_PATH:
+		snprintfrr(buf, size, "\"as-path-list\":[{\"name\":\"L\"," REGEX_ENTRY "}]");
+		break;
+	case ROUTEMAP_LIST_COMMUNITY:
+	case ROUTEMAP_LIST_LARGE_COMMUNITY:
+	case ROUTEMAP_LIST_EXTCOMMUNITY:
+		snprintfrr(buf, size,
+			   "\"%s\":[{\"name\":\"L\",\"type\":\"expanded\"," REGEX_ENTRY "}]",
+			   row->list == ROUTEMAP_LIST_COMMUNITY	     ? "community-list"
+			   : row->list == ROUTEMAP_LIST_EXTCOMMUNITY ? "extended-community-list"
+								     : "large-community-list");
+		break;
+	case ROUTEMAP_LIST_NONE:
+	case ROUTEMAP_LIST_COMMUNITY_ALIAS:
+		buf[0] = '\0';
+		break;
+	}
+}
+
+/*
+ * The clause of row naming the list L, as an item of match-condition or
+ * set-action: its first operand (the name of the list) as nested
+ * objects, the first one of the row's module where it is not
+ * frr-route-map's.
+ */
+static void clause_json(const struct routemap_clause *row, char *buf, size_t size)
+{
+	char path[128], value[512];
+	const char *seg, *slash;
+	size_t len = strcspn(row->operands, " |");
+	int depth = 0;
+	size_t at = 0;
+
+	snprintfrr(path, sizeof(path), "%.*s", (int)len, row->operands);
+	value[0] = '\0';
+	for (seg = path; seg; seg = slash ? slash + 1 : NULL, depth++) {
+		slash = strchr(seg, '/');
+		len = slash ? (size_t)(slash - seg) : strlen(seg);
+		at += snprintfrr(value + at, sizeof(value) - at, "\"%s%s%.*s\":%s",
+				 depth || !strcmp(row->module, "frr-route-map") ? "" : row->module,
+				 depth || !strcmp(row->module, "frr-route-map") ? "" : ":",
+				 (int)len, seg, slash ? "{" : "");
+	}
+	at += snprintfrr(value + at, sizeof(value) - at, "\"%sL\"",
+			 CHECK_FLAG(row->flags, ROUTEMAP_CLAUSE_F_LIST_FORM)
+				 ? "as-path-access-list "
+				 : "");
+	for (; depth > 1; depth--)
+		at += snprintfrr(value + at, sizeof(value) - at, "}");
+	snprintfrr(buf, size, "\"%s\":[{\"%s\":\"%s:%s\",\"%s\":{%s}}]",
+		   row->kind == ROUTEMAP_CLAUSE_SET ? "set-action" : "match-condition",
+		   row->kind == ROUTEMAP_CLAUSE_SET ? "action" : "condition", row->module,
+		   row->identity,
+		   row->kind == ROUTEMAP_CLAUSE_SET ? "rmap-set-action" : "rmap-match-condition",
+		   value);
+}
+
+/*
+ * Every clause of frr-route-map and frr-bgp-route-map that bgpd applies
+ * and that names a list: taken with its list, refused without it.
+ */
+static void row_cases(void)
+{
+	unsigned int rows[2] = { 0 }, taken = 0, refusals = 0;
+	char clause[1024], map[1200], list[256], kind[64], want[256], errmsg[1024];
+	const struct routemap_clause *row;
+	struct parts parts = { .maps = map, .bgp = IMPORT_M };
+	size_t i;
+	int ret;
+
+	for (i = 0; i < routemap_clauses_count; i++) {
+		bool common;
+
+		row = &routemap_clauses[i];
+		common = !strcmp(row->module, "frr-route-map");
+		if (row->list == ROUTEMAP_LIST_NONE || row->list == ROUTEMAP_LIST_COMMUNITY_ALIAS ||
+		    !(row->daemons & ROUTEMAP_DAEMON_BGPD) ||
+		    (!common && strcmp(row->module, "frr-bgp-route-map")))
+			continue;
+		rows[common]++;
+		clause_json(row, clause, sizeof(clause));
+		snprintfrr(map, sizeof(map),
+			   "{\"name\":\"M\",\"entry\":[{\"sequence\":10,\"action\":\"permit\",%s}]}",
+			   clause);
+		list_json(row, list, sizeof(list));
+		kind_text(row, kind, sizeof(kind));
+
+		parts.filter = row->list <= ROUTEMAP_LIST_PREFIX ? list : NULL;
+		parts.policy = row->list > ROUTEMAP_LIST_PREFIX ? list : NULL;
+		ret = rules_on(&parts, errmsg, sizeof(errmsg));
+		if (references_passed(ret, errmsg, "import-route-map"))
+			taken++;
+		else
+			printf("%s:%s with its list: refused: %s\n", row->module, row->identity,
+			       errmsg);
+
+		parts.filter = NULL;
+		parts.policy = NULL;
+		snprintfrr(want, sizeof(want),
+			   "route-map M entry 10 names %s L, which does not exist", kind);
+		ret = rules_on(&parts, errmsg, sizeof(errmsg));
+		if (ret == NB_ERR_VALIDATION && !strcmp(errmsg, want))
+			refusals++;
+		else
+			printf("%s:%s without its list: got '%s' where '%s' was due\n",
+			       row->module, row->identity, errmsg, want);
+	}
+	printf("   %u rows of frr-route-map, %u of frr-bgp-route-map\n", rows[1], rows[0]);
+	check("rows: every clause of the two modules that names a list is taken with its list",
+	      rows[0] && rows[1] && taken == rows[0] + rows[1]);
+	check("rows: every clause of the two modules that names a list is refused without it",
+	      rows[0] && rows[1] && refusals == rows[0] + rows[1]);
+}
+
+/* A change of a list alone runs the rules, as mgmtd validates a commit. */
+static void delete_cases(void)
+{
+	struct parts before = {
+		.maps = M_COMM_C AND N_PREFIX_P,
+		.filter = PLIST("ipv4", "P"),
+		.policy = CLIST("C"),
+		.bgp = IMPORT_M,
+	};
+	struct parts after = before;
+	char errmsg[1024];
+	int ret;
+
+	after.policy = NULL;
+	ret = commit_on(&before, &after, errmsg, sizeof(errmsg));
+	if (ret != NB_ERR_VALIDATION)
+		printf("got %d '%s'\n", ret, errmsg);
+	check("delete: the community-list a bound map names",
+	      ret == NB_ERR_VALIDATION &&
+		      !strcmp(errmsg,
+			      "route-map M entry 10 names community-list C, which does not exist"));
+
+	after = before;
+	after.filter = NULL;
+	ret = commit_on(&before, &after, errmsg, sizeof(errmsg));
+	if (!references_passed(ret, errmsg, "import-route-map"))
+		printf("got %d '%s'\n", ret, errmsg);
+	check("delete: the prefix-list only a map no binding names names",
+	      references_passed(ret, errmsg, "import-route-map"));
+
+	before.bgp = NEIGHBOR_AF("\"import-route-map\":\"N\"");
+	after = before;
+	after.filter = NULL;
+	ret = commit_on(&before, &after, errmsg, sizeof(errmsg));
+	check("delete: the prefix-list a bound map names",
+	      ret == NB_ERR_VALIDATION &&
+		      !strcmp(errmsg,
+			      "route-map N entry 10 names ipv4 prefix-list P, which does not exist"));
+
+	after = before;
+	after.maps = M_COMM_C AND MAP("N", ENTRY(10, MATCHES(PREFIX_LIST("P")))
+						   AND ENTRY(20, CALL("N")));
+	ret = commit_on(&before, &after, errmsg, sizeof(errmsg));
+	check("edit: an entry of a bound map that calls the map",
+	      ret == NB_ERR_VALIDATION &&
+		      !strcmp(errmsg, "route-map N entry 20 calls route-map N, a call cycle"));
+}
+
+int main(int argc, char **argv)
+{
+	master = event_master_create(NULL);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(master, modules, array_size(modules), false);
+
+	reference_cases();
+	call_cases();
+	set_cases();
+	row_cases();
+	delete_cases();
+
+	printf("end.\n");
+
+	cmd_terminate();
+	vty_terminate();
+	nb_terminate();
+	yang_terminate();
+	event_master_free(master);
+	return failed;
+}
