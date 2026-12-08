@@ -32,6 +32,8 @@ class SuiteResult:
         self.notes = []
         self.runtime_lines = 0
         self.sites = []  # (program, form, lineno, state)
+        self.loadable = {}  # files emptied by the conversion -> classic text
+        self.loaded = {}  # program -> lines of loads converted to edits
 
     @property
     def has_bgp(self):
@@ -121,6 +123,17 @@ def convert_suite(suite_dir):
     if not sres.has_bgp:
         return sres
     starts, start_problems = runtime.start_texts(suite_dir, classic_texts)
+    # files the conversion empties of everything but comments: loading one
+    # at run time is its BGP lines as edits
+    sres.loadable = {
+        rel: classic_texts[rel]
+        for rel, text in sres.outputs.items()
+        if rel.endswith(".conf")
+        and all(
+            not line.strip() or line.lstrip().startswith("!")
+            for line in text.splitlines()
+        )
+    }
     for path in test_programs(suite_dir):
         rel = os.path.relpath(path, suite_dir)
         with open(path) as f:
@@ -129,8 +142,10 @@ def convert_suite(suite_dir):
         new, problems = model_start(src, bool(per_daemon))
         for lineno, reason in problems:
             sres.refuse(rel, lineno, "", reason)
+        started = new
         new = _runtime(sres, rel, new, starts, start_problems)
-        _config_loads(sres, suite_dir, rel, src)
+        # the lines of the program the run-time stage read
+        _config_loads(sres, suite_dir, rel, started)
         try:
             checks = sites.running_config_checks(src)
         except SyntaxError:
@@ -153,7 +168,7 @@ def convert_suite(suite_dir):
 def _runtime(sres, rel, src, starts, start_problems):
     """The program with its run-time BGP configuration as model edits."""
     try:
-        pres = runtime.convert_program(src, starts)
+        pres = runtime.convert_program(src, starts, sres.loadable)
     except SyntaxError as err:
         sres.refuse(rel, err.lineno or 0, "", "the test program does not parse")
         return src
@@ -166,6 +181,7 @@ def _runtime(sres, rel, src, starts, start_problems):
             sres.refuse(path, 0, "", reason)
     for lineno, text, reason in pres.refusals:
         sres.refuse(rel, lineno, text, reason)
+    sres.loaded.setdefault(rel, set()).update(pres.loaded)
     return pres.src
 
 
@@ -196,6 +212,8 @@ def _config_loads(sres, suite_dir, rel, src):
                 os.path.relpath(os.path.join(root, name), suite_dir)
             )
     for lineno, names in loads:
+        if lineno in sres.loaded.get(rel, ()):
+            continue
         files = [f for name in names for f in found.get(name, [])]
         if not files:
             sres.refuse(rel, lineno, "", LOAD_UNKNOWN)

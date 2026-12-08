@@ -65,6 +65,7 @@ class ProgramResult:
         self.sites = []
         self.notes = []
         self.uses = set()
+        self.loaded = set()  # lines of vtysh loads turned into edits
 
 
 def has_bgp(lines):
@@ -77,14 +78,16 @@ def has_bgp(lines):
     return classic.read(text).bgp_lines > 0
 
 
-def convert_program(src, start_texts):
+def convert_program(src, start_texts, files=None):
     """Convert the run-time sites of a test program. start_texts: router
-    name -> classic start text of that router's BGP. A ProgramResult whose
+    name -> classic start text of that router's BGP. files: the files of
+    the suite the conversion empties (path -> classic text), which a vtysh
+    load at run time turns into edits. A ProgramResult whose
     src is the new program (unchanged when there is nothing to do), or
     with refusals."""
     pres = ProgramResult()
     pres.src = src
-    found, loose, prog = sites.analyse(src)
+    found, loose, prog = sites.analyse(src, files)
     for lineno, detail, reason in loose:
         pres.refusals.append((lineno, detail, "%s: %s" % (REASON_TEXT, reason)))
     bgp_sites, usable = [], []
@@ -144,6 +147,8 @@ def convert_program(src, start_texts):
         return pres
     for site in bgp_sites:
         pres.sites.append((site.form, site.lineno, "converted"))
+        if site.load:
+            pres.loaded.update(range(site.node.lineno, site.node.end_lineno + 1))
     new = _replace(src, replacements)
     new = _drop_unused(new, plan.callees)
     pres.src = _with_import(new, pres.uses)
@@ -665,6 +670,8 @@ def _triple(src, node):
 
 
 def _edit_call(node, edits, pres):
+    # the edit helpers take a router of the topology, not its mininet node
+    node = re.sub(r"\.net(\[[^\[\]]*\])$", r".gears\1", node)
     if len(edits) == 1:
         op, xpath, data = edits[0]
         pres.uses.add("edit_ok")

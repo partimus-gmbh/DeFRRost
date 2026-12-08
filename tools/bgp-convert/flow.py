@@ -852,7 +852,7 @@ class Program:
 
     def _e_Attribute(self, node, scope):
         value = self.eval(node.value, scope)
-        if node.attr == "gears" and (value is TGEN or value is UNKNOWN):
+        if node.attr in ("gears", "net") and (value is TGEN or value is UNKNOWN):
             return GEARS
         return UNKNOWN
 
