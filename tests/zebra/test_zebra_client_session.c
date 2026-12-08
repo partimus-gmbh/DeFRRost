@@ -153,13 +153,13 @@ static void gr_to_the_next_asynchronous_session(void)
 
 /*
  * bgpd's session sent remote EVPN state (a MAC/IP route, a VTEP, an ES)
- * that waits in the meta queue when the session closes. Its close cleans
- * up what the session installed, or keeps it for graceful restart, where
- * the successor's refresh sweeps what it does not send again: the work
- * still queued must not be applied after that, as nobody would own it.
- * What the next session queued stays.
+ * that waits in the meta queue when the session closes with graceful
+ * restart. Its close keeps what it installed, and the successor's refresh
+ * sweeps what it does not send again. An add still queued would be
+ * applied after the close and outlive the session: it goes with it. A
+ * delete still queued is a withdrawal the session made: nothing would
+ * send it again, it stays. What the next session queued stays.
  */
-
 /*
  * A session's close hooks, called as zserv.c calls them: hook_call() is
  * private to the file that defines the hook, the list of entries is not.
@@ -181,33 +181,81 @@ static void close_hooks(struct zserv *client)
 	}
 }
 
-static void queued_remote_work_of_a_closed_session(void)
+enum queued_kind { QUEUED_MACIP, QUEUED_VTEP, QUEUED_ES };
+
+static void queue_remote(enum queued_kind kind, bool add, struct zserv *client)
 {
-	struct zserv *old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
-	struct zserv *new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	struct ethaddr mac = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x01 } };
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 }, ip = { .ipa_type = IPADDR_NONE };
 	esi_t esi = {};
-	uint32_t before = zebra_rib_meta_queue_size();
-	bool ok;
 
 	vtep.ipaddr_v4.s_addr = htonl(0xc0000201);
-	zebra_rib_queue_evpn_rem_macip_add(100, &mac, &ip, 0, 0, 1, &vtep, &esi, &vtep, old);
-	zebra_rib_queue_evpn_rem_macip_del(100, &mac, &ip, &vtep, old);
-	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 100, &vtep, 0, old);
-	zebra_rib_queue_evpn_rem_vtep_del(VRF_DEFAULT, 100, &vtep, old);
-	zebra_rib_queue_evpn_rem_es_add(&esi, &vtep, true, 0, 0, old);
-	zebra_rib_queue_evpn_rem_es_del(&esi, &vtep, old);
-	zebra_rib_queue_evpn_rem_macip_add(100, &mac, &ip, 0, 0, 2, &vtep, &esi, &vtep, new);
-	ok = zebra_rib_meta_queue_size() == before + 7;
+	switch (kind) {
+	case QUEUED_MACIP:
+		if (add)
+			zebra_rib_queue_evpn_rem_macip_add(100, &mac, &ip, 0, 0, 1, &vtep, &esi,
+							   &vtep, client);
+		else
+			zebra_rib_queue_evpn_rem_macip_del(100, &mac, &ip, &vtep, client);
+		break;
+	case QUEUED_VTEP:
+		if (add)
+			zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 100, &vtep, 0, client);
+		else
+			zebra_rib_queue_evpn_rem_vtep_del(VRF_DEFAULT, 100, &vtep, client);
+		break;
+	case QUEUED_ES:
+		if (add)
+			zebra_rib_queue_evpn_rem_es_add(&esi, &vtep, true, 0, 0, client);
+		else
+			zebra_rib_queue_evpn_rem_es_del(&esi, &vtep, client);
+		break;
+	}
+}
 
-	/* the close with graceful restart, as zserv_close_client() runs it */
-	old->gr_instance_count = 1;
-	unlist(old);
-	close_hooks(old);
-	ok = ok && zebra_rib_meta_queue_size() == before + 1;
-	check("the remote EVPN work a session queued goes with its close", ok);
-	unlist(new);
+/* the close with graceful restart, as zserv_close_client() runs it */
+static void close_with_gr(struct zserv *client)
+{
+	client->gr_instance_count = 1;
+	unlist(client);
+	close_hooks(client);
+}
+
+static void queued_remote_work_of_a_closed_session(void)
+{
+	struct zserv *old, *new;
+	uint32_t before;
+	bool adds_go = true, deletes_stay = true, next_stays;
+	int kind;
+
+	/* one item of one kind queued at a time: the count names it */
+	for (kind = QUEUED_MACIP; kind <= QUEUED_ES; kind++) {
+		old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+		before = zebra_rib_meta_queue_size();
+		queue_remote(kind, true, old);
+		close_with_gr(old);
+		adds_go = adds_go && zebra_rib_meta_queue_size() == before;
+
+		old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+		before = zebra_rib_meta_queue_size();
+		queue_remote(kind, false, old);
+		close_with_gr(old);
+		deletes_stay = deletes_stay && zebra_rib_meta_queue_size() == before + 1;
+	}
+	check("the remote EVPN adds a session queued go with its close", adds_go);
+	check("the remote EVPN deletes a session queued stay after its close", deletes_stay);
+
+	/* the next session's add stays at the old one's close, goes at its own */
+	old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	before = zebra_rib_meta_queue_size();
+	queue_remote(QUEUED_MACIP, true, old);
+	queue_remote(QUEUED_MACIP, true, new);
+	close_with_gr(old);
+	next_stays = zebra_rib_meta_queue_size() == before + 1;
+	close_with_gr(new);
+	next_stays = next_stays && zebra_rib_meta_queue_size() == before;
+	check("the next session's queued EVPN work stays at the old one's close", next_stays);
 }
 
 /*
