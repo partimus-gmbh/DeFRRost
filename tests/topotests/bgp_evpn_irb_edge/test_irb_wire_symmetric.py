@@ -64,6 +64,7 @@ sys.path.append(CWD)
 from lib import evpn_wire as wire
 from lib.topogen import get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 from irb_edge_common import (
     HOSTS,
@@ -138,6 +139,23 @@ state = {
     # learnt, router when the host is an IPv6 router (its NAs carry R)
     "hosts": {},
 }
+
+
+def route_map_permit(leaf, name, set_action=()):
+    "Make route-map name on leaf: entry 10 permits, with set_action."
+    entry = {"sequence": 10, "action": "permit"}
+    if set_action:
+        entry["set-action"] = list(set_action)
+    edit_ok(
+        leaf,
+        "merge",
+        "/frr-route-map:lib",
+        {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}},
+    )
+
+
+def route_map_delete(leaf, name):
+    edit_ok(leaf, "delete", "/frr-route-map:lib/route-map[name='%s']" % name)
 
 
 def dataplane_symmetric(leaf):
@@ -847,9 +865,15 @@ def test_router_id_change_with_one_prefix_from_two_sources():
     check_state()
 
     for leaf in LEAVES:
-        config(
+        route_map_permit(
             tgen.gears[leaf],
-            "configure terminal\nroute-map LP200 permit 10\n set local-preference 200\n",
+            "LP200",
+            [
+                {
+                    "action": "frr-bgp-route-map:set-local-preference",
+                    "rmap-set-action": {"frr-bgp-route-map:local-pref": "200"},
+                }
+            ],
         )
     lines = []
     for afi, v6 in (("ipv4", False), ("ipv6", True)):
@@ -874,7 +898,7 @@ def test_router_id_change_with_one_prefix_from_two_sources():
     change_rid(LEAF_LO["leaf1"])
     check_state()
     for leaf in LEAVES:
-        config(tgen.gears[leaf], "configure terminal\nno route-map LP200\n")
+        route_map_delete(tgen.gears[leaf], "LP200")
     evpn_af("leaf1", "no vni 100")
     check_state()
 
@@ -959,7 +983,7 @@ def test_prefix_routes_wait_for_the_l3vni():
     networks([], state["rt5"])
     state["rt5"] = ()
     for leaf in LEAVES:
-        config(tgen.gears[leaf], "configure terminal\nroute-map RT5ALL permit 10\n")
+        route_map_permit(tgen.gears[leaf], "RT5ALL")
     bgp_vrf(
         " address-family l2vpn evpn",
         "  advertise ipv4 unicast route-map RT5ALL",
@@ -1024,7 +1048,7 @@ def test_prefix_routes_wait_for_the_l3vni():
     networks([], v200)
     state["rt5"] = ()
     for leaf in LEAVES:
-        config(tgen.gears[leaf], "configure terminal\nno route-map RT5ALL\n")
+        route_map_delete(tgen.gears[leaf], "RT5ALL")
     for subnet_addr in NEW_SUBNETS.values():
         addr(leaf1, "vlan100", subnet_addr, add=False)
     evpn_af("leaf1", "vni 100", " no advertise-subnet", "exit-vni")

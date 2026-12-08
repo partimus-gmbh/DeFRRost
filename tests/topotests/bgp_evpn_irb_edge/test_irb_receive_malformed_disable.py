@@ -281,7 +281,18 @@ def test_no_refresh_of_a_disabled_family(stored):
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     set_handling(leaf2, VALUE)
-    config(leaf2, "configure terminal\nroute-map A52-IN permit 10")
+    edit_ok(
+        leaf2,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {"name": "A52-IN", "entry": [{"sequence": 10, "action": "permit"}]}
+                ]
+            }
+        },
+    )
     before = accepted_v4(tgen, ["192.0.2.0/24"])
     soft = "clear bgp l2vpn evpn %s soft" % INJ_IP
     try:
