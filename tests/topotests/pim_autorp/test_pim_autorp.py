@@ -20,6 +20,7 @@ from lib.topogen import Topogen, topotest, get_topogen
 from lib.topolog import logger
 from lib.pim import verify_pim_rp_info
 from lib.common_config import step, write_test_header
+from lib.mgmt_edit import edit_ok
 
 from time import sleep
 
@@ -797,13 +798,38 @@ def test_pim_autorp_discovery_multiple_rp_different(request):
 
     # Switch R3 candidate to prefix list with different groups
     step("Change R3 candidate to a prefix list")
+    edit_ok(
+        tgen.routers()["r3"],
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "MYLIST",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv4-prefix": "225.0.0.0/8",
+                            },
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "226.0.0.0/8",
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     tgen.routers()["r3"].vtysh_cmd(
         """
         conf
-         ip prefix-list MYLIST permit 225.0.0.0/8
-         ip prefix-list MYLIST permit 226.0.0.0/8
-         router pim
-          autorp announce 10.0.1.3 group-list MYLIST
+        router pim
+        autorp announce 10.0.1.3 group-list MYLIST
         """
     )
 
@@ -904,12 +930,32 @@ def test_pim_autorp_discovery_neg_prefixes(request):
 
     # Add negative prefixes to the R3 candidate prefix list
     step("Change R3 candidate prefix list to include overlapping negative prefixes")
-    tgen.routers()["r3"].vtysh_cmd(
-        """
-        conf
-         ip prefix-list MYLIST deny 225.1.0.0/16
-         ip prefix-list MYLIST deny 226.1.0.0/16
-        """
+    edit_ok(
+        tgen.routers()["r3"],
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "MYLIST",
+                        "entry": [
+                            {
+                                "sequence": 15,
+                                "action": "deny",
+                                "ipv4-prefix": "225.1.0.0/16",
+                            },
+                            {
+                                "sequence": 20,
+                                "action": "deny",
+                                "ipv4-prefix": "226.1.0.0/16",
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify rp-info stays the same")

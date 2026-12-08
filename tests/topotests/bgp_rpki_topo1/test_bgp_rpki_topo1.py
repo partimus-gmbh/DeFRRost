@@ -18,6 +18,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -370,16 +371,41 @@ def test_show_bgp_rpki_route_map():
     step("Apply RPKI valid route-map on neighbor")
 
     rname = "r2"
+    edit_ok(
+        tgen.gears[rname],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "RPKI",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:rpki",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:rpki": "valid"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     tgen.gears[rname].vtysh_cmd(
         """
-configure
-route-map RPKI permit 10
- match rpki valid
-!
-router bgp 65002
- address-family ipv4 unicast
-  neighbor 192.0.2.1 route-map RPKI in
-"""
+        configure
+        router bgp 65002
+        address-family ipv4 unicast
+        neighbor 192.0.2.1 route-map RPKI in
+        """
     )
 
     for rpki_state in ["valid", "invalid", "notfound", None]:
@@ -752,18 +778,42 @@ def test_rpki_route_map_deny_invalid():
 
     step("Apply route-map denying RPKI invalid routes on neighbor")
     rname = "r2"
+    edit_ok(
+        tgen.gears[rname],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "DENY-INVALID",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:rpki",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:rpki": "invalid"
+                                        },
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     tgen.gears[rname].vtysh_cmd(
         """
-configure
-route-map DENY-INVALID deny 10
- match rpki invalid
-!
-route-map DENY-INVALID permit 20
-!
-router bgp 65002
- address-family ipv4 unicast
-  neighbor 192.0.2.1 route-map DENY-INVALID in
-"""
+        configure
+        router bgp 65002
+        address-family ipv4 unicast
+        neighbor 192.0.2.1 route-map DENY-INVALID in
+        """
     )
 
     step("Verify invalid route 10.0.0.0/24 is rejected")
@@ -924,16 +974,41 @@ router bgp 65002
     assert result is None, "r4 did not receive OVS:invalid extended community"
 
     step("Apply route-map on r4 matching rpki-extcommunity valid")
+    edit_ok(
+        r4,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "MATCH-OVS",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:rpki-extcommunity",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:rpki-extcommunity": "valid"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r4.vtysh_cmd(
         """
-configure
-route-map MATCH-OVS permit 10
- match rpki-extcommunity valid
-!
-router bgp 65002
- address-family ipv4 unicast
-  neighbor 192.168.4.2 route-map MATCH-OVS in
-"""
+        configure
+        router bgp 65002
+        address-family ipv4 unicast
+        neighbor 192.168.4.2 route-map MATCH-OVS in
+        """
     )
 
     step("Verify r4 only accepts routes with OVS:valid")

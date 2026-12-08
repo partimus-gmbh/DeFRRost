@@ -56,7 +56,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config
+from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -491,14 +491,21 @@ def test_all_neighbor_adjacencies_received():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {"name": "R2_IN", "entry": [{"sequence": 10, "action": "deny"}]}
+                ]
+            }
+        },
+    )
     config(
         r1,
-        "configure terminal\nroute-map R2_IN deny 10\nexit\n"
-        "router bgp 65000\naddress-family ipv4 vpn\n"
-        "neighbor {0} soft-reconfiguration inbound\n"
-        "neighbor {0} route-map R2_IN in\nexit-address-family\n"
-        "address-family l2vpn evpn\n"
-        "neighbor {0} soft-reconfiguration inbound\n".format(R2),
+        "configure terminal\nrouter bgp 65000\naddress-family ipv4 vpn\nneighbor 192.168.1.2 soft-reconfiguration inbound\nneighbor 192.168.1.2 route-map R2_IN in\nexit-address-family\naddress-family l2vpn evpn\nneighbor 192.168.1.2 soft-reconfiguration inbound",
     )
     config(
         r2,

@@ -34,7 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config, rejections
+from lib.mgmt_edit import config, edit_ok, rejections
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -198,7 +198,33 @@ def test_soft_reconfig_keeps_no_destination():
     expect(functools.partial(check_local_pref, r1, R2_PREFIX, 111), "LP not applied")
 
     # the changed route-map takes effect only when the route is replayed
-    config(r1, "configure terminal\nroute-map LP permit 10\nset local-preference 222\n")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "LP",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-local-preference",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:local-pref": "222"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     got = local_pref(r1, R2_PREFIX)
     assert got == 111, "r1 applied the changed LP without a replay: {}".format(got)
 

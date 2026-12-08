@@ -107,6 +107,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -1849,20 +1850,67 @@ def test_route_refresh_upa_persistence():
 
     # Step 7: Apply route-map to filter UPA aggregate on R1→R2
     step("Step 9.7: Apply route-map to filter UPA aggregate 10.1.0.0/16 from R1 to R2")
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "FILTER_AGGREGATE",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "10.1.0.0/16",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "TO_R2",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "deny",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "FILTER_AGGREGATE"
+                                                },
+                                            }
+                                        ],
+                                    },
+                                    {"sequence": 20, "action": "permit"},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
-    conf t
-    ip prefix-list FILTER_AGGREGATE permit 10.1.0.0/16
-    !
-    route-map TO_R2 deny 10
-     match ip address prefix-list FILTER_AGGREGATE
-    !
-    route-map TO_R2 permit 20
-    !
-    router bgp 65001
-     address-family ipv4 unicast
-      neighbor 10.0.2.2 route-map TO_R2 out
-    """
+        conf t
+        router bgp 65001
+        address-family ipv4 unicast
+        neighbor 10.0.2.2 route-map TO_R2 out
+        """
     )
 
     step("  - Prefix-list matches aggregate 10.1.0.0/16")
@@ -1932,16 +1980,24 @@ def test_route_refresh_upa_persistence():
     topotest.run_and_expect(_r1_switched_to_normal, None, count=30, wait=1)
 
     # Remove route-map
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='TO_R2']", None),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='FILTER_AGGREGATE']",
+                None,
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
-    conf t
-    router bgp 65001
-     address-family ipv4 unicast
-      no neighbor 10.0.2.2 route-map TO_R2 out
-    !
-    no route-map TO_R2
-    no ip prefix-list FILTER_AGGREGATE
-    """
+        conf t
+        router bgp 65001
+        address-family ipv4 unicast
+        no neighbor 10.0.2.2 route-map TO_R2 out
+        """
     )
 
     # Soft refresh to advertise aggregate without filter

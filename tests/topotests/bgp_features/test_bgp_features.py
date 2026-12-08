@@ -29,6 +29,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 
 # Required to instantiate the topology builder class.
 
@@ -486,34 +487,156 @@ def test_bgp_metric_config():
         + '-c "neighbor 192.168.101.2 route-map setmetric-in in" '
         + '-c "neighbor 192.168.101.2 route-map setmetric-out out" '
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "ip prefix-list net1 seq 10 permit 192.168.101.0/24" '
-        + '-c "ip prefix-list net2 seq 20 permit 192.168.1.0/24"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "net1",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "192.168.101.0/24",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "ipv4",
+                        "name": "net2",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "action": "permit",
+                                "ipv4-prefix": "192.168.1.0/24",
+                            }
+                        ],
+                    },
+                ]
+            }
+        },
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map setmetric-in permit 10" '
-        + '-c "match ip address prefix-list net1" '
-        + '-c "set metric 111" '
-        + '-c "route-map setmetric-in permit 20"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "setmetric-in",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {"list-name": "net1"},
+                                    }
+                                ],
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 111},
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map setmetric-out permit 10" '
-        + '-c "match ip address prefix-list net2" '
-        + '-c "set metric 1011" '
-        + '-c "route-map setmetric-out permit 20"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "setmetric-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {"list-name": "net2"},
+                                    }
+                                ],
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 1011},
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map addmetric-in permit 10" '
-        + '-c "set metric +11"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "addmetric-in",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"add-metric": 11},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map addmetric-out permit 10" '
-        + '-c "set metric +12"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "addmetric-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"add-metric": 12},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # # Adding the following configuration to r2:
@@ -555,34 +678,156 @@ def test_bgp_metric_config():
         + '-c "neighbor 192.168.201.2 route-map setmetric-in in" '
         + '-c "neighbor 192.168.201.2 route-map setmetric-out out" '
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "ip prefix-list net1 seq 10 permit 192.168.201.0/24" '
-        + '-c "ip prefix-list net2 seq 20 permit 192.168.2.0/24" '
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "net1",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "192.168.201.0/24",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "ipv4",
+                        "name": "net2",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "action": "permit",
+                                "ipv4-prefix": "192.168.2.0/24",
+                            }
+                        ],
+                    },
+                ]
+            }
+        },
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map setmetric-in permit 10" '
-        + '-c "match ip address prefix-list net1" '
-        + '-c "set metric 222" '
-        + '-c "route-map setmetric-in permit 20"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "setmetric-in",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {"list-name": "net1"},
+                                    }
+                                ],
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 222},
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map setmetric-out permit 10" '
-        + '-c "match ip address prefix-list net2" '
-        + '-c "set metric 2022" '
-        + '-c "route-map setmetric-out permit 20"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "setmetric-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {"list-name": "net2"},
+                                    }
+                                ],
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 2022},
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map subtractmetric-in permit 10" '
-        + '-c "set metric -22"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "subtractmetric-in",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"subtract-metric": 22},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map subtractmetric-out permit 10" '
-        + '-c "set metric -23"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "subtractmetric-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"subtract-metric": 23},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # Clear IN the bgp neighbors to make sure the route-maps are applied
@@ -703,15 +948,25 @@ def test_bgp_remove_metric_rmaps():
         + '-c "no neighbor 192.168.101.2 route-map setmetric-in in" '
         + '-c "no neighbor 192.168.101.2 route-map setmetric-out out" '
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "no ip prefix-list net1" '
-        + '-c "no ip prefix-list net2"'
+    edits_ok(
+        tgen.gears["r1"],
+        [
+            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net2']", None),
+            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net1']", None),
+        ],
     )
-    tgen.net["r1"].cmd('vtysh -c "conf t" ' + '-c "no route-map setmetric-in" ')
-    tgen.net["r1"].cmd('vtysh -c "conf t" ' + '-c "no route-map setmetric-out" ')
-    tgen.net["r1"].cmd('vtysh -c "conf t" ' + '-c "no route-map addmetric-in" ')
-    tgen.net["r1"].cmd('vtysh -c "conf t" ' + '-c "no route-map addmetric-out" ')
+    edit_ok(
+        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='setmetric-in']"
+    )
+    edit_ok(
+        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='setmetric-out']"
+    )
+    edit_ok(
+        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='addmetric-in']"
+    )
+    edit_ok(
+        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='addmetric-out']"
+    )
 
     tgen.net["r2"].cmd(
         'vtysh -c "conf t" -c "router bgp 65000" '
@@ -721,15 +976,19 @@ def test_bgp_remove_metric_rmaps():
         + '-c "no neighbor 192.168.201.2 route-map setmetric-in in" '
         + '-c "no neighbor 192.168.201.2 route-map setmetric-out out" '
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "no ip prefix-list net1" '
-        + '-c "no ip prefix-list net2" '
+    edits_ok(
+        tgen.gears["r2"],
+        [
+            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net2']", None),
+            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net1']", None),
+        ],
     )
-    tgen.net["r2"].cmd('vtysh -c "conf t" ' + '-c "no route-map setmetric-in" ')
-    tgen.net["r2"].cmd('vtysh -c "conf t" ' + '-c "no route-map setmetric-out" ')
-    tgen.net["r2"].cmd('vtysh -c "conf t" ' + '-c "no route-map addmetric-in" ')
-    tgen.net["r2"].cmd('vtysh -c "conf t" ' + '-c "no route-map addmetric-out" ')
+    edit_ok(
+        tgen.gears["r2"], "delete", "/frr-route-map:lib/route-map[name='setmetric-in']"
+    )
+    edit_ok(
+        tgen.gears["r2"], "delete", "/frr-route-map:lib/route-map[name='setmetric-out']"
+    )
 
     # Clear IN the bgp neighbors to make sure the route-maps are applied
     tgen.net["r1"].cmd(

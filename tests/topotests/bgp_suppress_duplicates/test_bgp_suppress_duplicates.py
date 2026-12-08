@@ -59,6 +59,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -174,13 +175,32 @@ def test_bgp_suppress_duplicates_tc1():
     dup_before = int(dup_string[0])
 
     step("TC: Attribute A --> Attribute A")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap-network permit 10
-         set local-preference 600
-         set metric 2000
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rmap-network",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-local-preference",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:local-pref": "600"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect
@@ -216,13 +236,36 @@ def test_bgp_suppress_duplicates_tc2():
     dup_before = int(dup_string[0])
 
     step("TC: Attribute A --> Attribute B --> Attribute A")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap-network permit 10
-         set local-preference 500
-         set metric 3000
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rmap-network",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-local-preference",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:local-pref": "500"
+                                        },
+                                    },
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 3000},
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect
@@ -235,13 +278,30 @@ def test_bgp_suppress_duplicates_tc2():
     if secs > 0:
         sleep(secs + 1)
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap-network permit 10
-         set local-preference 500
-         set metric 2000
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rmap-network",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 2000},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect
@@ -249,13 +309,30 @@ def test_bgp_suppress_duplicates_tc2():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, "bgp route not created with correct attributes"
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap-network permit 10
-         set local-preference 500
-         set metric 3000
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rmap-network",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 3000},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect
@@ -291,13 +368,30 @@ def test_bgp_suppress_duplicates_tc3():
     dup_before = int(dup_string[0])
 
     step("TC: Attribute A --> Attribute B --> Attribute B")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap-network permit 10
-         set local-preference 500
-         set metric 2000
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rmap-network",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 2000},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect
@@ -310,13 +404,30 @@ def test_bgp_suppress_duplicates_tc3():
     if secs > 0:
         sleep(secs + 1)
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap-network permit 10
-         set local-preference 500
-         set metric 3000
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rmap-network",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 3000},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect
@@ -324,13 +435,32 @@ def test_bgp_suppress_duplicates_tc3():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, "bgp route not created with correct attributes"
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap-network permit 10
-         set local-preference 600
-         set metric 3000
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rmap-network",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-local-preference",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:local-pref": "600"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect
@@ -366,13 +496,36 @@ def test_bgp_suppress_duplicates_tc4():
     dup_before = int(dup_string[0])
 
     step("TC: Attribute A --> Withdraw --> Attribute A")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap-network permit 10
-         set local-preference 500
-         set metric 2000
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rmap-network",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-local-preference",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:local-pref": "500"
+                                        },
+                                    },
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 2000},
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # For route-map to take effect

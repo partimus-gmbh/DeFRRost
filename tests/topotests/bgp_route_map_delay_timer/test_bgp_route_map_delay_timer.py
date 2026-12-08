@@ -83,9 +83,8 @@ def test_bgp_route_map_delay_timer():
     r2.vtysh_cmd(
         """
         configure terminal
-            bgp route-map delay-timer 600
-            no ip prefix-list r1 seq 10 permit 10.10.10.2/32
-    """
+        bgp route-map delay-timer 600
+        """
     )
 
     def _bgp_converge_2():

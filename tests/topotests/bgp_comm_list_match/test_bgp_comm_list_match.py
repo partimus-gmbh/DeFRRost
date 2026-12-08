@@ -34,6 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -140,12 +141,32 @@ def test_bgp_comm_list_limit_match():
         pytest.skip(tgen.errors)
 
     router = tgen.gears["r3"]
-    router.vtysh_cmd(
-        """
-        configure terminal
-        route-map r1 permit 20
-        match community-limit 3
-        """
+    edit_ok(
+        router,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r1",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:match-community-limit",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:community-limit": 3
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_count():
@@ -177,12 +198,32 @@ def test_bgp_comm_list_limit_match_no_community():
         pytest.skip(tgen.errors)
 
     router = tgen.gears["r3"]
-    router.vtysh_cmd(
-        """
-        configure terminal
-        route-map r1 permit 20
-        match community-limit 0
-        """
+    edit_ok(
+        router,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r1",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:match-community-limit",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:community-limit": 0
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_count():
@@ -213,12 +254,10 @@ def test_bgp_comm_list_reset_limit_match():
         pytest.skip(tgen.errors)
 
     router = tgen.gears["r3"]
-    router.vtysh_cmd(
-        """
-        configure terminal
-        route-map r1 permit 20
-        no match community-limit
-        """
+    edit_ok(
+        router,
+        "delete",
+        "/frr-route-map:lib/route-map[name='r1']/entry[sequence='20']/match-condition[condition='frr-bgp-route-map:match-community-limit']",
     )
 
     def _bgp_count_two():
