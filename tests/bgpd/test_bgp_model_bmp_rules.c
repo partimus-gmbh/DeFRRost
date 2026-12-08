@@ -197,6 +197,12 @@ static void tree_cases(void)
 		 TREE("", GROUP(",\"monitor-instance\":[\"default\"]")));
 	accepted("monitor-instance: a view names l3vpn default and a tenant",
 		 VIEW_TREE("", GROUP(",\"monitor-instance\":[\"default\"]")));
+	refused("listener: port 0",
+		TREE(GROUP(",\"listener\":[{\"address\":\"192.0.2.1\",\"port\":0}]"), ""),
+		"value \"0\" is out of the allowed range");
+	refused("connect: port 0",
+		TREE(GROUP(",\"connect\":[{\"host\":\"192.0.2.9\",\"port\":0}]"), ""),
+		"value \"0\" is out of the allowed range");
 	initiation_cases();
 	refused("monitor-instance: l3vpn default names itself",
 		TREE(GROUP(",\"monitor-instance\":[\"red\",\"default\"]"), ""), SELF);
