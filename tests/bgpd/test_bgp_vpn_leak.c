@@ -1338,8 +1338,9 @@ static void refused_import_case(void)
  * originator (bgp_evpn.c). It is no accept-own admission: an edit of an
  * export route-target elsewhere keeps it and its import, and a VPN route
  * of the same peer, RD and prefix is a path of its own, whose receipt and
- * withdrawal keep the projection. RED imports 65001:1, 192.0.2.3 is the
- * EVPN peer.
+ * withdrawal keep the projection, and so does an enhanced route refresh
+ * of the VPN family alone, which the peer answers without the projection's
+ * prefix. RED imports 65001:1, 192.0.2.3 is the EVPN peer.
  */
 
 /* The EVPN route a projection stands for: only compared, never read. */
@@ -1430,6 +1431,25 @@ static void projection_case(void)
 		  imports_of(red, pi, true, ANY_TRANSPORT), 1);
 	probe_end_case("a projection of an EVPN route",
 		       "a VPN route of the same peer, RD and prefix");
+
+	probe_call(
+		"an enhanced route refresh of the VPN routes of 192.0.2.3, without the projection");
+	receive_vpn(peer3, 0, false, 100, 0, NULL);
+	received = vpn_path_of(peer3, BGP_ROUTE_NORMAL);
+	SET_FLAG(peer3->af_sflags[AFI_IP][SAFI_MPLS_VPN], PEER_STATUS_ENHANCED_REFRESH);
+	bgp_set_stale_route(peer3, AFI_IP, SAFI_MPLS_VPN);
+	UNSET_FLAG(peer3->af_sflags[AFI_IP][SAFI_MPLS_VPN], PEER_STATUS_ENHANCED_REFRESH);
+	probe_due("at its begin", "the received path stale",
+		  received && CHECK_FLAG(received->flags, BGP_PATH_STALE), true);
+	probe_due("at its begin", "the projection stale", !!CHECK_FLAG(pi->flags, BGP_PATH_STALE),
+		  false);
+	bgp_clear_stale_route(peer3, AFI_IP, SAFI_MPLS_VPN);
+	probe_due("at its end", "the received path live", !!vpn_path_of(peer3, BGP_ROUTE_NORMAL),
+		  false);
+	probe_due("at its end", "the projection intact", projection_intact(pi), true);
+	probe_due("at its end", "RED's valid import of the projection",
+		  imports_of(red, pi, true, ANY_TRANSPORT), 1);
+	probe_end_case("a projection of an EVPN route", "a VPN-only enhanced route refresh");
 
 	if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
 		vpn_leak_to_vrf_withdraw(pi);

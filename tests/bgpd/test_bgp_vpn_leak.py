@@ -48,6 +48,7 @@ for case in [
     "an import refused, an AS loop after a change of transport",
     "a projection of an EVPN route, kept at an export route-target edit",
     "a projection of an EVPN route, a VPN route of the same peer, RD and prefix",
+    "a projection of an EVPN route, a VPN-only enhanced route refresh",
     "the VRF of an RD's owner, late, the default instance imports",
     "an import refused, the VRF of its source gone",
     "the end of an importer, BLUE, the only importer of GREEN, ends",
