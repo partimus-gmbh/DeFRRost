@@ -55,9 +55,14 @@ from lib.bgp import (
 
 
 def check_port_179_open(vrf):
+    """The match of vrf (default: 0.0.0.0) in r1's sockets of port 179, None
+    where none matches. ss must answer with its header: a failed or empty
+    answer raises, so that it never reads as a closed port."""
     tgen = get_topogen()
     r1 = tgen.gears["r1"]
-    output = r1.cmd("ss -tuplen | grep ':179 '")
+    lines = r1.cmd_raises("ss -tuplen").splitlines()
+    assert lines and lines[0].startswith("Netid"), "ss gave no table: %s" % lines
+    output = "\n".join(line for line in lines[1:] if ":179 " in line)
     logger.info(output)
     if vrf == "default":
         match = re.search("0.0.0.0", output)

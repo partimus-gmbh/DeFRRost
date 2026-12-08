@@ -88,11 +88,19 @@ def instances(router):
     return set(got)
 
 
-def runs(router, name, want=True):
-    "A check: router's bgpd runs the instance name (want) or does not."
+def runs(router, name, want=True, beside="v1"):
+    """A check: router's bgpd runs the instance name (want) or does not. It
+    does not only where the show lists beside, an instance that stays, so
+    that an answer without instances never reads as an ended one."""
 
     def check():
         got = instances(router)
+        if not want and beside not in got:
+            return "%s: the instances are %s, without %s" % (
+                router.name,
+                sorted(got),
+                beside,
+            )
         if (name in got) == want:
             return None
         return "%s: the instances are %s, %s %s" % (
