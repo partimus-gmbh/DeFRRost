@@ -333,6 +333,41 @@ def test_session_settings():
     assert n["capability"] == {"hostname": False}
 
 
+def test_no_form_of_a_flag_on_a_member_inherits_the_group():
+    # classic peer_flag_modify(): unsetting a flag that is off by default
+    # takes the member's override away, the member follows its group
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor PG peer-group\n"
+        " neighbor PG remote-as 2\n"
+        " neighbor PG graceful-shutdown\n"
+        " neighbor 10.0.0.2 peer-group PG\n"
+        " neighbor 10.0.0.2 passive\n"
+        " no neighbor 10.0.0.2 graceful-shutdown\n"
+        " no neighbor 10.0.0.2 passive\n"
+    )
+    assert b["neighbor"] == [{"address": "10.0.0.2", "peer-group": "PG"}]
+
+
+def test_no_form_of_a_flag_on_by_default_is_an_explicit_false():
+    # flags classic inverts (on by default): unsetting one is an override
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor PG peer-group\n"
+        " neighbor PG remote-as 2\n"
+        " neighbor 10.0.0.2 peer-group PG\n"
+        " no neighbor 10.0.0.2 enforce-first-as\n"
+        " neighbor eth0 interface peer-group PG\n"
+        " no neighbor eth0 capability extended-nexthop\n"
+        " neighbor 10.0.0.3 remote-as 2\n"
+        " neighbor 10.0.0.3 capability extended-nexthop\n"
+        " no neighbor 10.0.0.3 capability extended-nexthop\n"
+    )
+    assert b["neighbor"][0]["enforce-first-as"] is False
+    assert b["neighbor"][1] == {"address": "10.0.0.3", "remote-as": 2}
+    assert b["interface-neighbor"][0]["capability"] == {"extended-next-hop": False}
+
+
 def test_family_settings_default_to_ipv4_unicast_outside_a_family():
     b = bgp(
         "router bgp 1\n"
