@@ -25,7 +25,6 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_bmp.h"
 #include "zebra/zebra_cli.h"
-#include "ospfd/ospf_routemap_cli.h"
 #include "zebra/zebra_services.h"
 
 /* mgmt options, we use GNU getopt library. */
@@ -224,7 +223,6 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	 * and community-lists among them, are loaded without callbacks by
 	 * nb_init().
 	 */
-	&frr_ospf_route_map_cli_info,
 	&ietf_key_chain_cli_info,
 	&ietf_key_chain_deviation_info,
 	&ietf_srv6_types_info,
