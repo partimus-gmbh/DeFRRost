@@ -6,18 +6,24 @@
 A test program's run-time BGP configuration as edits of the model.
 
 Each test module starts its routers from their start configuration. Its
-sites (sites.py) run in the order of the source, and each router's
-classic state moves on with each snippet (snippet.py). A site's BGP lines
-become one call of lib/mgmt_edit.py, edit_ok() for one edit and edits_ok()
-for several in one commit. Its other lines stay in a classic call of the
-same form, before the edits where they came before the first BGP line,
-after them where they came after it. The rest of the program is left as
-it is.
+sites (sites.py) run in the order the execution of the program finds
+(flow.py), and each router's classic state moves on with each run of a
+site (snippet.py). A run's BGP lines become one call of lib/mgmt_edit.py,
+edit_ok() for one edit and edits_ok() for several in one commit. Its other
+lines stay in a classic call of the same form, before the edits where they
+came before the first BGP line, after them where they came after it.
+
+Where the calls go: a call of a function of the module that does nothing
+but compute and send is replaced by the calls of all it sends, when every
+execution of that call sends the same; a function nothing calls any more
+goes. Otherwise the send itself is replaced, when every run of it sends
+the same. The rest of the program is left as it is.
 
 What refuses a program: a site with BGP lines whose text or order the
-source does not fix, a BGP-looking string at no site, a line the reader
-cannot apply, and a daemon restart after a run-time change (classic bgpd
-reads its file again, mgmtd keeps the change).
+source does not fix, runs of one send that differ where no call above it
+can take them, a BGP-looking string at no site, a line the reader cannot
+apply, and a daemon restart after a run-time change (classic bgpd reads
+its file again, mgmtd keeps the change).
 """
 
 import ast
@@ -25,6 +31,7 @@ import json
 import re
 
 import classic
+import flow
 import sites
 import snippet
 
@@ -77,13 +84,18 @@ def convert_program(src, start_texts):
     with refusals."""
     pres = ProgramResult()
     pres.src = src
-    found, loose = sites.find(src)
+    found, loose, prog = sites.analyse(src)
     for lineno, detail, reason in loose:
         pres.refusals.append((lineno, detail, "%s: %s" % (REASON_TEXT, reason)))
-    bgp_sites = []
+    bgp_sites, usable = [], []
     for site in found:
-        if site.routers and not any(has_bgp(x) for x in site.routers.values()):
+        with_bgp = any(has_bgp(x) for x in site.routers.values()) or any(
+            has_bgp(lines) for _, routers in site.runs for lines in routers.values()
+        )
+        if not with_bgp and (site.routers or site.runs):
             pres.sites.append((site.form, site.lineno, "no-bgp"))
+            if not site.reason:
+                usable.append(site)
             continue
         if site.reason:
             pres.sites.append((site.form, site.lineno, "refused"))
@@ -92,8 +104,10 @@ def convert_program(src, start_texts):
             )
             continue
         bgp_sites.append(site)
+        usable.append(site)
+    tree = ast.parse(src)
     if bgp_sites and not pres.refusals:
-        restart = _restart_after(ast.parse(src), bgp_sites)
+        restart = _restart_after(tree, _first_key(tree, bgp_sites))
         if restart:
             pres.refusals.append((restart, "", REASON_RESTART))
     if not bgp_sites or pres.refusals:
@@ -102,38 +116,51 @@ def convert_program(src, start_texts):
             pres.sites.append((site.form, site.lineno, "held"))
         return pres
 
+    plan = _Plan(src, tree, prog, usable, pres)
+    runs = sorted(
+        ((run, site, routers) for site in usable for run, routers in site.runs),
+        key=lambda x: x[0].seq,
+    )
     states = {}
-    replacements = []
-    order = sorted(bgp_sites, key=_order_key)
-    for at, site in enumerate(order):
+    for at, (run, site, routers) in enumerate(runs):
         try:
-            code = _convert_site(src, site, states, start_texts, pres)
-        except snippet.Refused as err:
-            pres.refusals.append((site.lineno, err.line, err.reason))
-        except ValueError as err:
-            pres.refusals.append(
-                (site.lineno, "", "a value the model does not take: %s" % err)
-            )
-        else:
-            replacements.append((site, code))
-            pres.sites.append((site.form, site.lineno, "converted"))
-            continue
-        # the state of the later sites is not known: they wait
-        pres.sites.append((site.form, site.lineno, "refused"))
-        for later in order[at + 1 :]:
-            pres.sites.append((later.form, later.lineno, "held"))
-        break
+            plan.pieces[run] = _run_changes(site, routers, states, start_texts, pres)
+        except (snippet.Refused, ValueError) as err:
+            if isinstance(err, snippet.Refused):
+                pres.refusals.append((site.lineno, err.line, err.reason))
+            else:
+                pres.refusals.append(
+                    (site.lineno, "", "a value the model does not take: %s" % err)
+                )
+            # the state of the later sites is not known: they wait
+            for later in bgp_sites:
+                state = "refused" if later is site else "held"
+                pres.sites.append((later.form, later.lineno, state))
+            return pres
+    replacements = plan.decide()
     if pres.refusals:
+        for site in bgp_sites:
+            pres.sites.append((site.form, site.lineno, "held"))
         return pres
-    pres.src = _with_import(_replace(src, replacements), pres.uses)
+    for site in bgp_sites:
+        pres.sites.append((site.form, site.lineno, "converted"))
+    new = _replace(src, replacements)
+    new = _drop_unused(new, plan.callees)
+    pres.src = _with_import(new, pres.uses)
     return pres
 
 
-def _convert_site(src, site, states, start_texts, pres):
-    """The statements that replace a site, the states moved on. Raises
-    snippet.Refused."""
-    code = []
-    for router, lines in site.routers.items():
+REASON_DIFFERS = "the runs of the call give different edits"
+
+
+def _run_changes(site, routers, states, start_texts, pres):
+    """[(router, change or None, lines)] of a run, the states moved on. A
+    router without BGP in its lines keeps its classic lines."""
+    out = []
+    for router, lines in routers.items():
+        if not has_bgp(lines):
+            out.append((router, None, lines))
+            continue
         if router not in states:
             try:
                 states[router] = snippet.State(start_texts.get(router, ""))
@@ -143,17 +170,29 @@ def _convert_site(src, site, states, start_texts, pres):
                 )
         change = states[router].apply(lines)
         pres.notes += ["%d: %s" % (site.lineno, n) for n in change.notes]
-        code += _site_code(src, site, router, change, pres)
-    return code
+        out.append((router, change, lines))
+    return out
 
 
-def _order_key(site):
-    return (0 if site.function == "setup_module" else 1, site.lineno)
+def _first_key(tree, bgp_sites):
+    """The place of the first run of a BGP site among the functions pytest
+    runs: (0, line) in setup_module, (1, line) in a test function."""
+    keys = []
+    for site in bgp_sites:
+        for run, _ in site.runs:
+            node = run.path[0][0]
+            for top in tree.body:
+                if (
+                    isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and top.lineno <= node.lineno <= top.end_lineno
+                ):
+                    keys.append((0 if top.name == "setup_module" else 1, node.lineno))
+    return min(keys) if keys else (1, 0)
 
 
-def _restart_after(tree, bgp_sites):
-    """The line of a daemon restart that can run after a site, if any."""
-    first = min(_order_key(s) for s in bgp_sites)
+def _restart_after(tree, first):
+    """The line of a daemon restart that can run after the first site,
+    (0, line) in setup_module or (1, line) in a test function, if any."""
     for top in tree.body:
         if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -174,6 +213,382 @@ def _restart_after(tree, bgp_sites):
                 if key > first:
                     return node.lineno
     return None
+
+
+class _Plan:
+    """Where the runs of a program are rewritten: a call of a function of
+    the module that does nothing but send, where every execution of that
+    call sends the same, or else the send itself, where every run of it
+    sends the same."""
+
+    def __init__(self, src, tree, prog, usable, pres):
+        self.src = src
+        self.tree = tree
+        self.prog = prog
+        self.pres = pres
+        self.pieces = {}  # run -> [(router, change or None, lines)]
+        self.site_of = {site.node: site for site in usable}
+        self.parents = prog.parents
+        self.callees = set()
+        self._send_only = {}
+
+    def _bgp(self, run):
+        return any(change is not None for _, change, _ in self.pieces.get(run, []))
+
+    def decide(self):
+        runs = sorted(self.pieces, key=lambda r: r.seq)
+        through = {}
+        order = []
+        for run in runs:
+            for node, _ in run.path:
+                if node not in through:
+                    through[node] = []
+                    order.append(node)
+                through[node].append(run)
+        order = self._ancestors_first(runs, order)
+        covered = set()
+        replacements = []
+        for node in order:
+            rest = [r for r in through[node] if r not in covered]
+            if not rest or not any(self._bgp(r) for r in rest):
+                continue
+            if node in self.site_of and all(r.node is node for r in rest):
+                site = self.site_of[node]
+                if site.stmt is None:
+                    self.pres.refusals.append(
+                        (
+                            site.lineno,
+                            "",
+                            "%s: the result of the call is used" % REASON_ORDER,
+                        )
+                    )
+                    continue
+                codes = {tuple(self._at_send(site, r)) for r in rest}
+                if len(codes) != 1:
+                    self.pres.refusals.append(
+                        (site.lineno, "", "%s: %s" % (REASON_ORDER, REASON_DIFFERS))
+                    )
+                    continue
+                replacements.append((site.stmt, site.alone, list(next(iter(codes)))))
+                covered.update(rest)
+                continue
+            code = self._at_call(node, rest)
+            if code is not None:
+                stmt = self.parents[node]
+                replacements.append((stmt, _alone(self.parents, stmt), code))
+                covered.update(rest)
+                callee = self._callee(node, rest)
+                self.callees.add(callee.name)
+        return replacements
+
+    def _ancestors_first(self, runs, order):
+        """The call nodes so that every node comes after the calls that
+        lead to it."""
+        before = {node: set() for node in order}
+        for run in runs:
+            nodes = [n for n, _ in run.path]
+            for i, node in enumerate(nodes):
+                before[node].update(nodes[:i])
+        out, done = [], set()
+        pending = list(order)
+        while pending:
+            for node in pending:
+                if before[node] <= done:
+                    out.append(node)
+                    done.add(node)
+                    pending.remove(node)
+                    break
+            else:
+                out.extend(pending)
+                break
+        return out
+
+    # ----------------------------------------------------------- at a send
+
+    def _at_send(self, site, run):
+        code = []
+        for router, change, lines in self.pieces[run]:
+            if change is None:
+                code.append(
+                    _classic_call(self.src, site, router, lines, False) or "pass"
+                )
+                continue
+            code += _site_code(self.src, site, router, change, self.pres)
+        return code
+
+    # ----------------------------------------------------------- at a call
+
+    def _callee(self, call, runs):
+        for run in runs:
+            for i, (node, ident) in enumerate(run.path):
+                if node is call:
+                    return self.prog.instances[ident].callee
+        return None
+
+    def _at_call(self, call, runs):
+        """The code that replaces a call of a function of the module, None
+        when it cannot."""
+        stmt = self.parents.get(call)
+        if not isinstance(stmt, ast.Expr) or stmt.value is not call:
+            return None
+        callee = self._callee(call, runs)
+        if callee is None or not self.send_only(callee, set()):
+            return None
+        by_instance = {}
+        for run in runs:
+            ident = next(i for n, i in run.path if n is call)
+            by_instance.setdefault(ident, []).append(run)
+        codes = set()
+        for ident, mine in by_instance.items():
+            inst = self.prog.instances[ident]
+            code = []
+            for run in sorted(mine, key=lambda r: r.seq):
+                if run.node not in self.site_of or run not in self.pieces:
+                    return None
+                site = self.site_of[run.node]
+                for router, change, lines in self.pieces[run]:
+                    recv = self._receiver(call, inst, router)
+                    if recv is None or not _plain_keywords(site):
+                        return None
+                    if site.form == sites.RAW_CONFIG:
+                        return None
+                    col = stmt.col_offset
+                    if change is None:
+                        code.append(
+                            _classic_call(
+                                self.src, site, router, lines, False, recv, col
+                            )
+                            or "pass"
+                        )
+                        continue
+                    before = _classic_call(
+                        self.src, site, router, change.before, True, recv, col
+                    )
+                    if before:
+                        code.append(before)
+                    if change.edits:
+                        code.append(_edit_call(recv, change.edits, self.pres))
+                    after = _classic_call(
+                        self.src,
+                        site,
+                        router,
+                        change.after,
+                        change.after_config,
+                        recv,
+                        col,
+                    )
+                    if after:
+                        code.append(after)
+            codes.add(tuple(code))
+        if len(codes) != 1:
+            return None
+        return list(next(iter(codes)))
+
+    def _receiver(self, call, inst, router):
+        """An expression for a router, valid where the call is."""
+        if router in inst.args:
+            return inst.args[router]
+        func = inst.func
+        if func is not None:
+            names = _router_names(func, call.lineno)
+            if router in names:
+                return names[router]
+            tgen = names.get(None)
+            if tgen:
+                return '%s.gears["%s"]' % (tgen, router)
+        if self.prog.module.values.get("get_topogen") is flow.GET_TOPOGEN:
+            return 'get_topogen().gears["%s"]' % router
+        return None
+
+    def send_only(self, func, seen):
+        """Whether a function does nothing but compute and send."""
+        if func in self._send_only:
+            return self._send_only[func]
+        if func in seen or func.decorator_list:
+            return False
+        seen = seen | {func}
+        ok = all(self._stmt_ok(stmt, func, seen) for stmt in func.body)
+        self._send_only[func] = ok
+        return ok
+
+    def _stmt_ok(self, stmt, func, seen, pure=False):
+        if isinstance(stmt, ast.Expr):
+            if isinstance(stmt.value, ast.Constant):
+                return True
+            call = stmt.value
+            if not isinstance(call, ast.Call):
+                return False
+            if pure:
+                return False
+            if call in self.prog.sends:
+                return (
+                    all(self._pure(a, func) for a in call.args)
+                    and all(self._pure(k.value, func) for k in call.keywords)
+                    and self._pure(call.func.value, func)
+                    if isinstance(call.func, ast.Attribute)
+                    else False
+                )
+            if (
+                isinstance(call.func, ast.Attribute)
+                and call.func.attr in flow.LIST_MUTATORS
+                and isinstance(call.func.value, ast.Name)
+            ):
+                return all(self._pure(a, func) for a in call.args)
+            if isinstance(call.func, ast.Name):
+                target = self.prog.resolve(call.func.id, func)
+                return (
+                    target is not None
+                    and self.send_only(target, seen)
+                    and all(self._pure(a, func) for a in call.args)
+                    and all(self._pure(k.value, func) for k in call.keywords)
+                )
+            return False
+        if isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            for target in targets:
+                for node in ast.walk(target):
+                    if not isinstance(
+                        node, (ast.Name, ast.Tuple, ast.List, ast.expr_context)
+                    ):
+                        return False
+            return stmt.value is None or self._pure(stmt.value, func)
+        if isinstance(stmt, (ast.For, ast.If)):
+            head = stmt.iter if isinstance(stmt, ast.For) else stmt.test
+            return self._pure(head, func) and all(
+                self._stmt_ok(s, func, seen, pure) for s in stmt.body + stmt.orelse
+            )
+        if isinstance(stmt, ast.Pass):
+            return True
+        if isinstance(stmt, ast.Return):
+            return pure or stmt.value is None
+        return False
+
+    def _pure(self, expr, func):
+        """Whether an expression only computes: no call but of builtins,
+        string and dict methods, get_topogen() and pure functions of the
+        module."""
+        for node in ast.walk(expr):
+            if isinstance(node, (ast.Lambda, ast.NamedExpr, ast.Await, ast.Yield)):
+                return False
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name):
+                name = node.func.id
+                target = self.prog.resolve(name, func)
+                if target is not None:
+                    if not self._pure_function(target):
+                        return False
+                elif name not in flow.BUILTINS and name != "get_topogen":
+                    return False
+            elif isinstance(node.func, ast.Attribute):
+                if node.func.attr not in flow.STR_METHODS | flow.DICT_METHODS:
+                    return False
+            else:
+                return False
+        return True
+
+    def _pure_function(self, func):
+        key = ("pure", func)
+        if key in self._send_only:
+            return self._send_only[key]
+        self._send_only[key] = False  # no recursion
+        ok = not func.decorator_list and all(
+            self._stmt_ok(s, func, set(), pure=True)
+            or (
+                isinstance(s, ast.Return)
+                and s.value is not None
+                and self._pure(s.value, func)
+            )
+            for s in func.body
+        )
+        self._send_only[key] = ok
+        return ok
+
+
+def _plain_keywords(site):
+    return all(isinstance(kw.value, ast.Constant) for kw in site.node.keywords)
+
+
+def _alone(parents, stmt):
+    owner = parents.get(stmt)
+    for field in ("body", "orelse", "finalbody"):
+        block = getattr(owner, field, None)
+        if isinstance(block, list) and any(x is stmt for x in block):
+            return len(block) == 1
+    return False
+
+
+def _router_names(func, before):
+    """Names a function binds once, in its own body before a line, to a
+    router (name -> expression) or to get_topogen() (None -> name)."""
+    count, out = {}, {}
+    for node in ast.walk(func):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            count[node.id] = count.get(node.id, 0) + 1
+    args = func.args
+    params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
+    for stmt in func.body:
+        if not isinstance(stmt, ast.Assign) or stmt.lineno >= before:
+            continue
+        if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+            continue
+        name = stmt.targets[0].id
+        if count.get(name) != 1 or name in params:
+            continue
+        router = sites._subscript_router(stmt.value)
+        if router and router not in out:
+            out[router] = name
+        elif (
+            isinstance(stmt.value, ast.Call)
+            and isinstance(stmt.value.func, ast.Name)
+            and stmt.value.func.id == "get_topogen"
+            and None not in out
+        ):
+            out[None] = name
+    return out
+
+
+def _drop_unused(src, names):
+    """The program without the functions of these names that nothing
+    calls any more, and the functions only they called."""
+    while names:
+        tree = ast.parse(src)
+        used = {
+            n.id
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+        }
+        gone = None
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name in names
+                and node.name not in used
+            ):
+                gone = node
+                break
+        if gone is None:
+            return src
+        called = {
+            n.func.id
+            for n in ast.walk(gone)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        }
+        names = (set(names) - {gone.name}) | called
+        lines = src.splitlines(keepends=True)
+        start = gone.lineno - 1
+        if gone.decorator_list:
+            start = gone.decorator_list[0].lineno - 1
+        while start > 0 and lines[start - 1].strip().startswith("#"):
+            start -= 1
+        end = gone.end_lineno
+        while end < len(lines) and not lines[end].strip():
+            end += 1
+        if start > 0 and not lines[start - 1].strip() and end < len(lines):
+            # keep the blank lines before it, the next statement follows
+            pass
+        src = "".join(lines[:start] + lines[end:])
+    return src
 
 
 # ------------------------------------------------------------- code
@@ -210,9 +625,10 @@ def _meaningful(lines):
     return False
 
 
-def _classic_call(src, site, router, lines, config):
+def _classic_call(src, site, router, lines, config, recv=None, col=None):
     """A classic call of the site's form with the non-BGP lines, None when
-    they do nothing."""
+    they do nothing. recv and col: the receiver and the column of the
+    statement where it goes, when that is not the site."""
     if not _meaningful(lines):
         return None
     if config and lines[0].split()[0] not in ("configure", "conf", "config"):
@@ -225,14 +641,17 @@ def _classic_call(src, site, router, lines, config):
             tgen,
             pyfmt({router: {"raw_config": body}}, 0),
         )
-    recv = ast.get_source_segment(src, site.node.func.value)
+    if recv is None:
+        recv = ast.get_source_segment(src, site.node.func.value)
+    if col is None:
+        col = site.stmt.col_offset
     method = site.node.func.attr
     extra = "".join(", " + ast.get_source_segment(src, kw) for kw in site.node.keywords)
     if site.form.endswith("(vtysh -c)"):
         shell = "vtysh " + " ".join('-c "%s"' % line for line in lines)
         return "%s.%s(%s%s)" % (recv, method, json.dumps(shell), extra)
     if len(lines) > 1 and _triple(src, site.quote):
-        pad = " " * (site.stmt.col_offset + 4)
+        pad = " " * (col + 4)
         text = '"""\n%s\n%s"""' % ("\n".join(pad + line for line in lines), pad)
     else:
         text = json.dumps("\n".join(lines))
@@ -288,12 +707,11 @@ def _replace(src, replacements):
     for line in lines:
         offsets.append(offsets[-1] + len(line))
     out, pos = [], 0
-    for site, code in sorted(replacements, key=lambda r: r[0].stmt.lineno):
-        stmt = site.stmt
+    for stmt, alone, code in sorted(replacements, key=lambda r: r[0].lineno):
         start = offsets[stmt.lineno - 1] + stmt.col_offset
         end = offsets[stmt.end_lineno - 1] + stmt.end_col_offset
         indent = " " * stmt.col_offset
-        if not code and not site.alone:
+        if not code and not alone:
             # the statement goes with its line
             line_start = offsets[stmt.lineno - 1]
             line_end = offsets[stmt.end_lineno]
