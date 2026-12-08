@@ -27,12 +27,14 @@ section too.
 
 import json
 import os
+import subprocess
 import time
 
 import pytest
 from lib import topotest
 from lib.md_cli import md_ok, terminal
-from lib.mgmt_edit import datastore, edit_ok, vtysh_ok
+from lib.mgmt_apply_order import HOLD, RELEASE, apply_state, hook
+from lib.mgmt_edit import backend_init_held, datastore, edit_ok, vtysh_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
 from lib.topotest import write_daemon_file
@@ -2041,6 +2043,241 @@ def test_mgmtd_own_file(tgen):
         r1.cmd("rm -f %s %s.yang-rejected" % (MGMTD_CONF, MGMTD_CONF))
         write_daemon_file(r1, CONF, with_section(text, EXPECTED))
     restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+#
+# a load and the initial configuration of a backend
+#
+
+
+def log_offset(node, name):
+    "The size of the log of daemon name: the records after it are new."
+    return os.path.getsize(os.path.join(node.gearlogdir, name + ".log"))
+
+
+def log_records(node, name, offset, words):
+    "The records of the log of name after offset that hold each of words."
+    with open(os.path.join(node.gearlogdir, name + ".log"), "rb") as log:
+        log.seek(offset)
+        text = log.read().decode("utf-8", "replace")
+    return [line for line in text.splitlines() if all(w in line for w in words)]
+
+
+def backend_state(node, name):
+    """The test hook's state of backend name ({} while it does not answer):
+    'connected', and 'initialConfig' once mgmtd sent CFG_INIT_DONE on that
+    connection."""
+    out = node.cmd("vtysh -d %s -c '%s' 2>&1" % (name, "mgmt backend test apply-state"))
+    try:
+        state = json.loads(out)
+    except ValueError:
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def check_initial_config(node, name):
+    state = backend_state(node, name)
+    if state.get("connected") and state.get("initialConfig"):
+        return None
+    return "%s has no initial configuration from mgmtd: %s" % (name, state)
+
+
+def blocked_reading(node, pid, path):
+    """Whether process pid of node sleeps in a read of path:
+    /proc/PID/syscall gives the number of the call (read: 0 on x86_64, 63 on
+    arm64) and its arguments, the first the descriptor."""
+    fields = node.cmd("cat /proc/%s/syscall 2>/dev/null" % pid).split()
+    if len(fields) < 2 or fields[0] not in ("0", "63"):
+        return False
+    target = node.cmd("readlink /proc/%s/fd/%d 2>/dev/null" % (pid, int(fields[1], 16)))
+    return target.strip() == path
+
+
+def ended(proc):
+    return None if proc.poll() is not None else "pid %d still runs" % proc.pid
+
+
+def stop(proc):
+    if proc is not None and proc.poll() is None:
+        proc.kill()
+        proc.wait()
+
+
+def staticd_back(node):
+    "Start staticd if it does not run: it takes what mgmtd sends it."
+    if "staticd" not in [name for name, _ in node.net.listDaemons()]:
+        node.net.startRouterDaemons(["staticd"], replay_config=False)
+    expect(check_initial_config, node, "staticd")
+    expect(check_text_config, node)
+
+
+def test_a_backend_that_registers_during_a_load_waits_for_its_section(tgen):
+    """A backend that registers while a load of a file is between its text
+    part and its YANG section gets its initial configuration after the
+    section. The load keeps running locked from the text part to the
+    section: the init of the backend, which needs the locks of every engine,
+    finds running locked and retries. Without that the init took running
+    between the parts and the section was refused (exit 13, "could not lock
+    running DS"), its configuration only in the .yang-rejected file.
+
+    vtysh --no-fork reads the file from a FIFO whose writer stops after the
+    divider, so vtysh waits in a read for the section. staticd starts in that
+    wait. Its init comes 50 ms after it registered, and nothing else holds
+    a lock then: either the init retries, or staticd has its configuration
+    already."""
+    r1 = tgen.gears["r1"]
+    fifo = "/tmp/lock-span.fifo"
+    go = "/tmp/lock-span.go"
+    parts = ("/tmp/lock-span-a", "/tmp/lock-span-b")
+    pidfile = "/tmp/lock-span.pid"
+    out = "/tmp/lock-span.out"
+    head, sep, tail = with_section(text_part(r1), T20).partition("\n" + DIVIDER + "\n")
+    writer = load = None
+    try:
+        write_daemon_file(r1, parts[0], head + sep)
+        write_daemon_file(r1, parts[1], tail)
+        r1.cmd_raises("rm -f %s %s %s.yang-rejected" % (fifo, go, fifo))
+        r1.cmd_raises("mkfifo -m 0644 %s %s" % (fifo, go))
+        r1.net.killRouterDaemons(["staticd"])
+        offset = log_offset(r1, "mgmtd")
+        writer = r1.net.popen(
+            [
+                "sh",
+                "-c",
+                "exec 3>%s; cat %s >&3; read word < %s; cat %s >&3"
+                % (fifo, parts[0], go, parts[1]),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        load = r1.net.popen(
+            [
+                "sh",
+                "-c",
+                "echo $$ > %s; exec vtysh --no-fork -f %s > %s 2>&1"
+                % (pidfile, fifo, out),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        def between_the_parts():
+            if not log_records(r1, "mgmtd", offset, ("XFRR_end_configuration",)):
+                return "mgmtd did not get the end of the text part"
+            pid = r1.cmd("cat %s 2>/dev/null" % pidfile).strip()
+            if not pid or not blocked_reading(r1, pid, fifo):
+                return "vtysh (pid %r) does not wait for the section" % pid
+            return None
+
+        expect(between_the_parts)
+
+        offset = log_offset(r1, "mgmtd")
+        error = r1.net.startRouterDaemons(["staticd"], replay_config=False)
+        assert error == "", "starting staticd: %s" % error
+        retries = ("init config of BE client 'staticd' will retry",)
+
+        def init_retries():
+            if log_records(r1, "mgmtd", offset, retries):
+                return None
+            return "the init of staticd did not find running locked: %s" % (
+                backend_state(r1, "staticd")
+            )
+
+        expect(init_retries)
+
+        r1.cmd_raises("echo go > %s" % go)
+        expect(ended, load)
+        output = r1.cmd("cat %s" % out)
+        assert load.returncode == 0, "vtysh -f exited %s\n%s" % (
+            load.returncode,
+            output,
+        )
+        rejected = r1.cmd("ls %s.yang-rejected 2>&1" % fifo)
+        assert "No such file" in rejected, (rejected, output)
+        assert l3vpns(r1) == ["T10", "T20"], services(r1)
+        expect(check_initial_config, r1, "staticd")
+        expect(check_text_config, r1)
+    finally:
+        stop(writer)
+        stop(load)
+        r1.cmd(
+            "rm -f %s %s %s.yang-rejected %s %s %s %s"
+            % (fifo, go, fifo, parts[0], parts[1], pidfile, out)
+        )
+        staticd_back(r1)
+        configure(r1, EXPECTED)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
+    """A load of a file that starts while mgmtd holds running for the initial
+    configuration of a backend waits for its end and then loads the text
+    part and the section. The refusal of its lock names the holder, and
+    vtysh asks again. staticd's init is kept in its apply by the backend's
+    test hook (hold-apply), set while a barrier holds the init back."""
+    r1 = tgen.gears["r1"]
+    path = "/tmp/lock-wait.conf"
+    holder = ("held by mgmtd for the initial configuration of a backend",)
+    load = None
+    released = False
+    try:
+        write_daemon_file(r1, path, with_section(text_part(r1), T20))
+        r1.cmd_raises("rm -f %s.yang-rejected" % path)
+        r1.net.killRouterDaemons(["staticd"])
+        offset = log_offset(r1, "mgmtd")
+        with backend_init_held(r1):
+            error = r1.net.startRouterDaemons(["staticd"], replay_config=False)
+            assert error == "", "starting staticd: %s" % error
+            registers = ("Backend daemon: staticd registers",)
+            expect(
+                lambda: None
+                if log_records(r1, "mgmtd", offset, registers)
+                else "staticd did not register"
+            )
+            hook(r1, "staticd", HOLD)
+        expect(
+            lambda: None
+            if apply_state(r1, "staticd").get("held")
+            else "staticd keeps no apply: %s" % apply_state(r1, "staticd")
+        )
+
+        offset = log_offset(r1, "mgmtd")
+        load = r1.net.popen(
+            ["vtysh", "-f", path],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        expect(
+            lambda: None
+            if log_records(r1, "mgmtd", offset, holder)
+            else "no lock refusal names the init: %s"
+            % log_records(r1, "mgmtd", offset, ("Locking for DS",))
+        )
+        assert load.poll() is None, "vtysh -f ended while the init held running"
+
+        hook(r1, "staticd", RELEASE)
+        released = True
+        output, _ = load.communicate(timeout=120)
+        assert load.returncode == 0, "vtysh -f exited %s\n%s" % (
+            load.returncode,
+            output,
+        )
+        rejected = r1.cmd("ls %s.yang-rejected 2>&1" % path)
+        assert "No such file" in rejected, (rejected, output)
+        assert l3vpns(r1) == ["T10", "T20"], services(r1)
+        expect(check_initial_config, r1, "staticd")
+        expect(check_text_config, r1)
+    finally:
+        if not released:
+            r1.cmd("vtysh -d staticd -c '%s'" % RELEASE)
+        stop(load)
+        r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
+        staticd_back(r1)
+        configure(r1, EXPECTED)
     assert {MODULE: services(r1)} == EXPECTED
 
 
