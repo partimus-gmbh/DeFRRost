@@ -24,6 +24,11 @@
 """
 test_bgp_evpn_vxlan.py: Test VXLAN EVPN MAC and route signalling over BGP
 using Single Vxlan Device Configurtion
+
+PE1 and PE2 run bgpd --model: their configuration is frr.conf, BGP and
+EVPN its YANG section. VNI 101 is the bridge domain bd101 of l3vpn
+default, the L3VNIs are those of the tenants vrf-red, vrf-purple (PE1)
+and vrf-blue (PE2).
 """
 
 import os
@@ -47,6 +52,7 @@ from lib.evpn import (
     evpn_mac_test_local_remote,
     evpn_show_vni_json_elide_ifindex,
 )
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import (
@@ -57,7 +63,7 @@ from lib.common_config import (
 
 # Required to instantiate the topology builder class.
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.ospfd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.ospfd, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -207,6 +213,12 @@ def setup_module(mod):
 
     # For all registred routers, load the zebra configuration file
     for rname, router in router_list.items():
+        if rname in ("PE1", "PE2"):
+            router.load_frr_config(
+                os.path.join(CWD, "{}/frr.conf".format(rname)),
+                extra_daemons=[("bgpd", "--model")],
+            )
+            continue
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
@@ -250,6 +262,16 @@ def check_flood_entry_present(pe, vni, vtep):
         return output
 
     return None
+
+
+def test_the_configuration_loads():
+    "frr.conf of PE1 and PE2, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for rname in ("PE1", "PE2"):
+        config_loads_ok(tgen.gears[rname])
 
 
 def test_pe1_converge_evpn():
@@ -532,10 +554,27 @@ def test_pe_advertise_aggr_evpn_route():
     assert result is None, assertmsg
 
     logger.info("Configure BGP aggregate-address summary-only under ipv4-unicast")
-    pe1.cmd(
-        'vtysh -c "config t" -c "router bgp 65000 vrf vrf-purple" '
-        + ' -c "address-family ipv4 unicast" '
-        + ' -c "aggregate-address 10.27.0.0/16 summary-only" '
+    # classic: router bgp 65000 vrf vrf-purple, address-family ipv4 unicast,
+    # aggregate-address 10.27.0.0/16 summary-only
+    aggregate = {"prefix": "10.27.0.0/16", "summary-only": True}
+    edit_ok(
+        pe1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "vrf-purple",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {"aggregate": [aggregate]}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     logger.info("Checking BGP EVPN route contains aggregated prefix")
