@@ -404,3 +404,117 @@ def test_the_last_listen_setting_removed_takes_the_container():
         DYN, "router bgp 65001\n no bgp listen range 10.1.0.0/16 peer-group PG"
     )
     assert change.edits == [("delete", BGP + "/dynamic-neighbors", None)]
+
+
+# ------------------------------------------------ the RD of an import source
+
+VRFS = (
+    "router bgp 1\n bgp router-id 10.0.0.1\nexit\n"
+    "router bgp 1 vrf a\nexit\n"
+    "router bgp 1 vrf b\nexit\n"
+    "router bgp 1 vrf m\nexit\n"
+)
+IMPORT_B = "router bgp 1 vrf a\n address-family ipv4 unicast\n  import vrf b"
+NO_IMPORT_B = "router bgp 1 vrf a\n address-family ipv4 unicast\n  no import vrf b"
+
+
+def _rd_num(state, name, family="ipv4-unicast"):
+    for entry in state.doc["frr-services:services"]["l3vpn"]:
+        if entry["name"] == name:
+            afs = entry["frr-bgp:bgp"].get("address-family", {})
+            rd = afs.get(family, {}).get("vpn-leaking", {})
+            rd = rd.get("export-route-distinguisher")
+            return rd and rd["ipv4"]["assigned-number"]
+    return None
+
+
+def _l3vpn_merge(entries):
+    return (
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": entries}},
+    )
+
+
+def test_an_import_at_run_time_writes_the_rd_of_its_source_in_the_same_edit():
+    state = snippet.State(VRFS)
+    change = state.apply(["configure terminal"] + IMPORT_B.split("\n"))
+    rd = {"ipv4": {"administrator": "10.0.0.1", "assigned-number": 1}}
+    assert change.edits == [
+        _l3vpn_merge(
+            [
+                {
+                    "name": "a",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "vpn-leaking": {
+                                    "import-from-instance": [{"instance": "b"}]
+                                }
+                            }
+                        }
+                    },
+                },
+                {
+                    "name": "b",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "vpn-leaking": {"export-route-distinguisher": rd}
+                            }
+                        }
+                    },
+                },
+            ]
+        )
+    ]
+    assert change.notes == [
+        "RD 10.0.0.1:1 written on l3vpn b (ipv4-unicast), which another"
+        " instance imports"
+    ]
+
+
+def test_an_import_removed_at_run_time_leaves_the_rd_of_its_source():
+    state = snippet.State(VRFS)
+    state.apply(["configure terminal"] + IMPORT_B.split("\n"))
+    change = state.apply(["configure terminal"] + NO_IMPORT_B.split("\n"))
+    path = "/frr-services:services/l3vpn[name='a']/frr-bgp:bgp/address-family"
+    assert [e[:2] for e in change.edits] == [("delete", path)]
+    assert _rd_num(state, "b") == 1
+    # imported again: the same RD, no edit of it
+    change = state.apply(["configure terminal"] + IMPORT_B.split("\n"))
+    assert "export-route-distinguisher" not in repr(change.edits)
+    assert _rd_num(state, "b") == 1
+
+
+def test_the_rd_of_a_source_stays_when_another_source_comes():
+    # m has its RD from the start: a source that sorts before it does not
+    # take it
+    start = VRFS + "router bgp 1 vrf a\n address-family ipv4 unicast\n  import vrf m\n"
+    state = snippet.State(start)
+    assert _rd_num(state, "m") == 1
+    state.apply(["configure terminal"] + IMPORT_B.split("\n"))
+    assert (_rd_num(state, "m"), _rd_num(state, "b")) == (1, 2)
+
+
+def test_the_rd_left_on_a_family_that_imports_goes():
+    # a family that imports and is no source writes no RD
+    state = snippet.State(VRFS)
+    state.apply(["configure terminal"] + IMPORT_B.split("\n"))
+    state.apply(["configure terminal"] + NO_IMPORT_B.split("\n"))
+    change = state.apply(
+        [
+            "configure terminal",
+            "router bgp 1 vrf b",
+            " address-family ipv4 unicast",
+            "  import vrf m",
+        ]
+    )
+    assert _rd_num(state, "b") is None
+    assert _rd_num(state, "m") == 2
+    assert (
+        "delete",
+        "/frr-services:services/l3vpn[name='b']/frr-bgp:bgp/address-family"
+        "/ipv4-unicast/vpn-leaking/export-route-distinguisher",
+        None,
+    ) in change.edits
