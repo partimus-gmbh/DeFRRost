@@ -728,6 +728,12 @@ static void main_dispatch_lde(struct event *event)
 			rlfa_labels = imsg.data;
 			ldp_zebra_send_rlfa_labels(rlfa_labels);
 			break;
+		case IMSG_LM_UP:
+			ldp_zebra_lm_up();
+			break;
+		case IMSG_LM_LOST:
+			ldp_zebra_lost();
+			break;
 		default:
 			log_debug("%s: error handling imsg %d", __func__,
 			    imsg.hdr.type);
@@ -813,6 +819,9 @@ main_imsg_compose_ldpe(int type, pid_t pid, void *data, uint16_t datalen)
 void
 main_imsg_compose_lde(int type, pid_t pid, void *data, uint16_t datalen)
 {
+	if (iev_lde == NULL)
+		return;
+
 	imsg_compose_event(iev_lde, type, 0, pid, -1, data, datalen);
 }
 
