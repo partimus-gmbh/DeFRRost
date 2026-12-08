@@ -1019,6 +1019,7 @@ tests_bgpd_test_bgp_evpn_cli_instance_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_flood_control_change \
 	-Wl,--wrap=bgp_evpn_handle_autort_change \
 	-Wl,--wrap=bgp_evpn_install_uninstall_default_route \
+	-Wl,--wrap=bgp_evpn_type5_unsourced_withdraw \
 	-Wl,--wrap=bgp_zebra_dup_addr_detection \
 	-Wl,--wrap=bgp_evpn_handle_global_macvrf_soo_change \
 	-Wl,--wrap=bgp_evpn_withdraw_type5_routes \
