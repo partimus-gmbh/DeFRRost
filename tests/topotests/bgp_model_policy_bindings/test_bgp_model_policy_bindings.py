@@ -468,6 +468,39 @@ def test_default_originate_route_map(tgen):
     )
 
 
+def test_allow_own_as_route_map(tgen):
+    """r2's allow-own-as 1 lets r1 take the routes with its own AS. Its
+    route-map O and O's prefix-list in one commit: r1 takes only the
+    looped routes O permits. An edit of the list moves them, the removal
+    of the map takes them all again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    steps(
+        tgen,
+        [
+            (merge(family(R2, {"allow-own-as": 1})), {"r1": ALL | {E, F}}),
+            (
+                merge(
+                    joined(
+                        route_map("O", "L"),
+                        prefix_list("L", E),
+                        family(R2, {"allow-own-as-route-map": "O"}),
+                    )
+                ),
+                {"r1": ALL | {E}},
+            ),
+            (merge(prefix_list("L", F)), {"r1": ALL | {F}}),
+            (remove(leaf_xpath(R2, "allow-own-as-route-map")), {"r1": ALL | {E, F}}),
+            (
+                remove(
+                    leaf_xpath(R2, "allow-own-as"), map_xpath("O"), plist_xpath("L")
+                ),
+                {"r1": ALL},
+            ),
+        ],
+    )
+
+
 @pytest.mark.parametrize(
     "leaf",
     ["export-prefix-list", "export-access-list", "export-as-path-list"],
