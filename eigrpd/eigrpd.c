@@ -185,12 +185,6 @@ static struct eigrp *eigrp_new(uint16_t as, vrf_id_t vrf_id)
 	eigrp->topology_changes_externalIPV4 = list_new();
 	eigrp->topology_changes_internalIPV4 = list_new();
 
-	eigrp->list[EIGRP_FILTER_IN] = NULL;
-	eigrp->list[EIGRP_FILTER_OUT] = NULL;
-
-	eigrp->prefix[EIGRP_FILTER_IN] = NULL;
-	eigrp->prefix[EIGRP_FILTER_OUT] = NULL;
-
 	eigrp->routemap[EIGRP_FILTER_IN] = NULL;
 	eigrp->routemap[EIGRP_FILTER_OUT] = NULL;
 
