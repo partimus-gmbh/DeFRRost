@@ -27,11 +27,11 @@
  *
  * Inside one commit the reservations stay those of its final tree when the
  * router-id changes in it. Each commit below changes the router-id and an
- * RD of the form router-id:k, k the lowest index an allocation gives; an
- * instance the commit makes after the router-id (the tenants come after
- * the base instance's rows) allocates an index, then the EVPN objects
- * claim. The instance gets another index and the object holds k, as a
- * bgpd started with the final tree would have it:
+ * RD of the form router-id:k, k the lowest index an allocation gives; a
+ * dynamic holder (an ES fragment, a model instance takes none) allocates
+ * an index after the router-id of l3vpn default is set, then the EVPN
+ * objects claim. The holder gets another index and the object holds k, as
+ * a bgpd started with the final tree would have it:
  * - a new bridge domain bd300 with the RD of the new router-id;
  * - bd300's RD edited onto the next router-id, the same number;
  * - a new IP-VRF of RED with the RD of the next router-id;
@@ -288,9 +288,9 @@ static uint16_t lowest_free(void)
 /*
  * One commit of the tree of commit() (bd200 with 10.0.0.2:30) and extra,
  * which writes the router-id router_id (NULL: none), in the order
- * bgp_model.c runs one: the reservations, pass R, the base instance's
- * router-id, an instance made (a test holder in its place, its index in
- * *dynamic), the EVPN objects. Whether index was reserved right after the
+ * bgp_model.c runs one: the reservations, pass R, the router-id of l3vpn
+ * default, a dynamic holder (a test holder, its index in *dynamic), the
+ * EVPN objects. Whether index was reserved right after the
  * reservations of the commit's start.
  */
 static bool commit_router_id(const char *router_id, const char *extra, uint16_t index,
@@ -302,9 +302,9 @@ static bool commit_router_id(const char *router_id, const char *extra, uint16_t 
 	bool reserved;
 
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-bgp:bgp\":{\"autonomous-system\":65001%s%s%s},"
-		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
-		   "\"l3vpn\":[{\"name\":\"RED\",\"vpls\":["
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
+		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s%s%s}},"
+		   "{\"name\":\"RED\",\"vpls\":["
 		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
 		   "\"rd\":{\"auto-index\":10}}}]},"
 		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
@@ -344,11 +344,11 @@ static bool held_by_ipvrf(uint16_t index)
 	return ok;
 }
 
-/* The commit's object holds index and the instance got another one. */
+/* The commit's object holds index and the dynamic holder got another one. */
 static bool instance_beside(uint16_t index, uint16_t dynamic)
 {
 	if (dynamic == index)
-		printf("the instance made in the commit got %u\n", dynamic);
+		printf("the dynamic holder of the commit got %u\n", dynamic);
 	return dynamic != 0 && dynamic != index;
 }
 
