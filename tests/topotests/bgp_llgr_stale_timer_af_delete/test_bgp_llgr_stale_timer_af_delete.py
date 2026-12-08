@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import kill_router_daemons, step
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -47,7 +48,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -151,15 +152,29 @@ def test_bgp_llgr_stale_timer_cancelled_on_peer_af_delete():
     assert result is None, result
 
     step("Delete R2 IPv4 peer AF before the LLGR stale timer expires")
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp {}
-      address-family ipv4 unicast
-       no neighbor {} activate
-    """.format(
-            R2_AS, R2_NEIGHBOR
-        )
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {"admin-state": "disable"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     deadline = time.monotonic() + LLGR_STALE_TIME + 2

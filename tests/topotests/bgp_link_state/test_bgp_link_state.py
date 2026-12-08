@@ -48,6 +48,7 @@ import pytest
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 # Required to instantiate the topology builder class.
 pytestmark = [pytest.mark.bgpd, pytest.mark.isisd]
@@ -272,7 +273,7 @@ def setup_module(mod):
 
     # Initialize all routers
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Start routers
     tgen.start_router()
@@ -957,11 +958,10 @@ def test_bgp_ls_peer_deactivate():
     r2 = tgen.gears["r2"]
 
     # Deactivate the only BGP-LS peer on r2 (neighbor 10.0.3.4 = rr).
-    r2.vtysh_cmd(
-        "configure terminal\n"
-        "router bgp 65000\n"
-        "address-family link-state\n"
-        "no neighbor 10.0.3.4 activate"
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.0.3.4']/address-family",
     )
 
     # r2 must have withdrawn all its locally originated BGP-LS routes
@@ -997,11 +997,29 @@ def test_bgp_ls_peer_reactivate():
     r2 = tgen.gears["r2"]
 
     # Reactivate the BGP-LS peer.
-    r2.vtysh_cmd(
-        "configure terminal\n"
-        "router bgp 65000\n"
-        "address-family link-state\n"
-        "neighbor 10.0.3.4 activate"
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "10.0.3.4",
+                                    "address-family": {
+                                        "link-state": {"admin-state": "enable"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # r2 must re-originate all BGP-LS NLRIs for the full ISIS topology
@@ -1047,11 +1065,10 @@ def test_bgp_ls_sync_on_isis_producer_registration():
     consumer = tgen.gears["rr"]
 
     # Drop the existing BGP-LS consumer registration and clear its routes.
-    r2.vtysh_cmd(
-        "configure terminal\n"
-        "router bgp 65000\n"
-        "address-family link-state link-state\n"
-        "no neighbor 10.0.3.4 activate"
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.0.3.4']/address-family",
     )
     test_func = functools.partial(check_bgp_ls_empty, r2)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -1067,13 +1084,30 @@ def test_bgp_ls_sync_on_isis_producer_registration():
 
     # Reactivate the consumer while the IS-IS producer is unavailable. BGP
     # should request a sync when Zebra notifies it that IS-IS registers later.
-    r2.vtysh_cmd(
-        "configure terminal\n"
-        "router isis 1\n"
-        "no mpls-te export\n"
-        "router bgp 65000\n"
-        "address-family link-state link-state\n"
-        "neighbor 10.0.3.4 activate"
+    r2.vtysh_cmd("configure terminal\nrouter isis 1\nno mpls-te export")
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "10.0.3.4",
+                                    "address-family": {
+                                        "link-state": {"admin-state": "enable"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(check_bgp_ls_empty, r2)

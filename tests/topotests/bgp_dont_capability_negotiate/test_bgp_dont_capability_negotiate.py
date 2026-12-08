@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -39,7 +40,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -106,15 +109,17 @@ def test_bgp_check_fqdn():
         return topotest.json_cmp(output, expected)
 
     step("Enable all capabilities")
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/capability",
+    )
     r1.vtysh_cmd(
         """
-    configure terminal
-        router bgp
-            address-family ipv4 unicast
-                no neighbor 192.168.1.2 dont-capability-negotiate
-    end
-    clear bgp 192.168.1.2
-    """
+        configure terminal
+        end
+        clear bgp 192.168.1.2
+        """
     )
 
     step("Wait to converge")
@@ -128,15 +133,34 @@ def test_bgp_check_fqdn():
     assert result is None, "FQDN capability enabled, but r1 can't see it"
 
     step("Disable sending any capabilities from r2")
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.1",
+                                    "capability": {"negotiation": False},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
     r2.vtysh_cmd(
         """
-    configure terminal
-        router bgp
-            address-family ipv4 unicast
-                neighbor 192.168.1.1 dont-capability-negotiate
-    end
-    clear bgp 192.168.1.1
-    """
+        configure terminal
+        end
+        clear bgp 192.168.1.1
+        """
     )
 
     step("Wait to converge")
@@ -150,15 +174,17 @@ def test_bgp_check_fqdn():
     assert result is None, "FQDN capability disabled, but we still have a hostname"
 
     step("Re-enable sending any capability from r2")
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/capability",
+    )
     r2.vtysh_cmd(
         """
-    configure terminal
-        router bgp 65002
-            address-family ipv4 unicast
-                 no neighbor 192.168.1.1 dont-capability-negotiate
-    end
-    clear bgp 192.168.1.1
-    """
+        configure terminal
+        end
+        clear bgp 192.168.1.1
+        """
     )
     step("Wait to converge")
     tgen = get_topogen()
@@ -172,14 +198,34 @@ def test_bgp_check_fqdn():
     assert result is None, "FQDN capability enabled, but r1 can't see it"
 
     step("Disable sending fqdn capability")
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.1",
+                                    "capability": {"hostname": False},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
     r2.vtysh_cmd(
         """
-    configure terminal
-        router bgp 65002
-            no neighbor 192.168.1.1 capability fqdn
-    end
-    clear bgp 192.168.1.1
-    """
+        configure terminal
+        end
+        clear bgp 192.168.1.1
+        """
     )
     step("Wait to converge")
     tgen = get_topogen()

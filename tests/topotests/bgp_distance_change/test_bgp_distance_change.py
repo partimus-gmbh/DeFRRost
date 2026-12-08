@@ -32,6 +32,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -56,7 +57,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -85,16 +88,6 @@ def test_bgp_maximum_prefix_invalid():
         }
         return topotest.json_cmp(output, expected)
 
-    def _bgp_distance_change(router):
-        router.vtysh_cmd(
-            """
-          configure terminal
-            router bgp 65000
-              address-family ipv4 unicast
-                distance bgp 123 123 123
-        """
-        )
-
     def _bgp_check_distance_change(router):
         output = json.loads(router.vtysh_cmd("show ip route 172.16.255.254/32 json"))
         expected = {"172.16.255.254/32": [{"protocol": "bgp", "distance": 123}]}
@@ -105,7 +98,31 @@ def test_bgp_maximum_prefix_invalid():
 
     assert result is None, 'Failed to see BGP convergence in "{}"'.format(router)
 
-    _bgp_distance_change(router)
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "distance": {
+                                        "external": 123,
+                                        "internal": 123,
+                                        "local": 123,
+                                    }
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     test_func = functools.partial(_bgp_check_distance_change, router)
     _, result = topotest.run_and_expect(test_func, None, count=15, wait=0.5)
