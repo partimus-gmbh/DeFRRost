@@ -19,11 +19,14 @@ configuration are lu_owner_lib's).
   implicit null), as a start with the setting gives it.
 """
 
+import json
+
 from lib.mgmt_edit import config, edit_ok
 from lu_owner_lib import (
     BGP,
     LEARNED,
     MODULE,
+    NO_ANSWER,
     SHARED,
     is_now,
     r1_selected,
@@ -41,8 +44,12 @@ IPV4_EXPLICIT_NULL = 0
 
 
 def pool_records(r1):
-    "The labels of r1's label pool by prefix (show bgp labelpool inuse json)."
-    reply = vtysh_json(r1, "show bgp labelpool inuse json")
+    """The labels of r1's label pool by prefix (show bgp labelpool inuse
+    json, a list)."""
+    try:
+        reply = json.loads(r1.vtysh_cmd("show bgp labelpool inuse json"))
+    except ValueError:
+        reply = None
     found = {}
     for entry in reply if isinstance(reply, list) else []:
         found.setdefault(entry.get("prefix"), set()).add(entry.get("label"))
@@ -50,13 +57,19 @@ def pool_records(r1):
 
 
 def local_label(r1, prefix):
-    "The label r1 holds for prefix in its unicast RIB, None without one."
-    return vtysh_json(r1, "show bgp ipv4 unicast %s json" % prefix).get("localLabel")
+    """The label r1 holds for prefix in its unicast RIB, None without one,
+    NO_ANSWER where bgpd did not answer."""
+    reply = vtysh_json(r1, "show bgp ipv4 unicast %s json" % prefix)
+    if reply is None:
+        return NO_ANSWER
+    return reply.get("localLabel")
 
 
 def r3_labels(r3, prefix):
-    "The label stacks of r3's paths of prefix."
+    "The label stacks of r3's paths of prefix, NO_ANSWER where bgpd did not answer."
     route = vtysh_json(r3, "show bgp ipv4 unicast %s json" % prefix)
+    if route is None:
+        return NO_ANSWER
     return [path.get("remoteLabels") for path in route.get("paths", [])]
 
 
@@ -70,8 +83,8 @@ def labels_of_the_pool(r1, r3):
         held = {}
         for prefix in POOLED:
             label = local_label(r1, prefix)
-            if label is None:
-                return "r1 holds no label for %s" % prefix
+            if label in (None, NO_ANSWER):
+                return "r1 holds no label for %s: %s" % (prefix, label)
             if label not in records.get(prefix, set()):
                 return "r1 holds label %s for %s, the pool has %s" % (
                     label,
@@ -90,8 +103,8 @@ def labels_of_the_pool(r1, r3):
 
 
 def reconnects(r1):
-    "How often r1's label pool saw zebra come back."
-    return vtysh_json(r1, "show bgp labelpool summary json").get("reconnects", 0)
+    "How often r1's label pool saw zebra come back, None where bgpd did not answer."
+    return (vtysh_json(r1, "show bgp labelpool summary json") or {}).get("reconnects")
 
 
 def bgpd_on_zebra(r1):
@@ -110,12 +123,13 @@ def labels_after_zebra_restart(tgen, model):
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
     wait_for(labels_of_the_pool(r1, r3), "the labels before the restart", count=90)
     before = reconnects(r1)
+    assert before is not None, "r1 printed no label pool summary"
     r1.net.killRouterDaemons(["zebra"])
     error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
     assert error == "", "starting zebra: %s" % error
     wait_for(bgpd_on_zebra(r1), "bgpd did not come back to zebra")
     wait_for(
-        is_now(lambda: reconnects(r1) > before, True, "r1's label pool"),
+        is_now(lambda: (reconnects(r1) or 0) > before, True, "r1's label pool"),
         "the label pool did not see zebra again",
     )
     wait_for(labels_of_the_pool(r1, r3), "the labels after the restart", count=90)
