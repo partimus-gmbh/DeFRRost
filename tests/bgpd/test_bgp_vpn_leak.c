@@ -37,6 +37,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_leak_hold.h"
+#include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_rd_index.h"
@@ -902,6 +903,78 @@ static void last_extcommunity_case(void)
 }
 
 /*
+ * A VPN path sent again with another transport (MPLS, then SRv6) gets a
+ * second import in a VRF: leak_update() does not let the one replace the
+ * other. The withdrawal of the path takes back both. RED imports 65001:1,
+ * its VRF known while the routes come and go.
+ */
+
+/* peer2 sends own_p with the route-target 65001:1, with an SRv6 service where srv6. */
+static void receive_transport(bool srv6, uint32_t value)
+{
+	struct bgp_attr_srv6_service *service;
+	struct attr attr;
+	mpls_label_t label;
+
+	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
+	attr.mp_nexthop_global_in.s_addr = htonl(0xc000020a);
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	bgp_attr_set_ecommunity(&attr,
+				ecommunity_intern(ecommunity_str2com("65001:1",
+								     ECOMMUNITY_ROUTE_TARGET, 0)));
+	if (srv6) {
+		service = XCALLOC(MTYPE_BGP_SRV6_SERVICE, sizeof(*service));
+		assert(inet_pton(AF_INET6, "2001:db8:1::", &service->sid) == 1);
+		service->endpoint_behavior = SRV6_ENDPOINT_BEHAVIOR_END_DT4;
+		bgp_attr_set_srv6_l3service(&attr, bgp_attr_srv6_l3service_intern(service));
+	}
+	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
+	attr.attr_intern_reuse.parsed_attr = &attr;
+	encode_label(value, &label);
+	bgp_set_valid_label(&label);
+	bgp_update(peer2, &own_p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
+		   BGP_ROUTE_NORMAL, &own_rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_unintern_sub(&attr);
+}
+
+/* The imports in RED's table of own_p that are not removed. */
+static int red_imports(void)
+{
+	struct bgp_dest *dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &own_p);
+	struct bgp_path_info *pi;
+	int n = 0;
+
+	if (!dest)
+		return 0;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->sub_type == BGP_ROUTE_IMPORTED && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			n++;
+	bgp_dest_unlock_node(dest);
+	return n;
+}
+
+static void two_transports_case(void)
+{
+	assert(str2prefix_rd("65001:1", &own_rd));
+	assert(str2prefix("10.10.9.0/24", &own_p));
+	configure(INST_RED, AF4, "rt vpn import 65001:1");
+	configure(INST_RED, AF4, "import vpn");
+	red->vrf_id = FAKE_VRF_ID;
+
+	probe_call("a VPN route with an MPLS label, again with an SRv6 service, then withdrawn");
+	receive_transport(false, 100);
+	receive_transport(true, 200);
+	probe_due("before the withdrawal", "the imports in RED", red_imports(), 2);
+	withdraw();
+	probe_due("after it", "the imports in RED", red_imports(), 0);
+	probe_end_case("a VPN route of two transports", "withdrawn, every import taken back");
+
+	red->vrf_id = VRF_UNKNOWN;
+	configure(INST_RED, AF4, "no import vpn");
+	configure(INST_RED, AF4, "no rt vpn import");
+}
+
+/*
  * An RD written, changed or removed decides
  * again the imports of the accept-own paths of the VPN table that carry
  * the old or the new RD, and nothing else: the import of an accept-own
@@ -1165,6 +1238,7 @@ int main(void)
 	rd_owner_case();
 	rt_of_rd_case();
 	rd_index_zero_case();
+	two_transports_case();
 	/* last: BLUE ends and is made again */
 	importer_end_case();
 	/* after all that need the default instance's neighbors: it is hidden and made again */
