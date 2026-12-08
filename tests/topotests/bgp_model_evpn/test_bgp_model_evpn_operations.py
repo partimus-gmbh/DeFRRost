@@ -34,6 +34,7 @@ The tests run in order and each starts from the state the one before left.
 """
 
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -41,6 +42,10 @@ from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused, edits_
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -49,10 +54,11 @@ AS = 4200000001
 AS_LOW = AS & 0xFFFF
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 DOMAIN = ROOT + "/domain[name='dc']"
 L3VPN = ROOT + "/l3vpn[name='RED']"
+# the top of frr-bgp: the views and all-instances
+TOP = "/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='192.168.1.2']"
 # the MAC that h1 and h2 both use for the detection of a duplicate
 MOVING_MAC = "00:00:5e:00:53:31"
@@ -353,7 +359,7 @@ def view_is(tgen, want):
 
 
 def test_base_and_bridge_domains(tgen):
-    "The base instance with a four-byte AS, the domain and bd100, bd200."
+    "The BGP of l3vpn default with a four-byte AS, the domain and bd100, bd200."
     r1 = tgen.gears["r1"]
     expect(backends(r1, ["bgpd", "zebra"]), "bgpd or zebra is no backend")
     edit_ok(r1, "merge", BGP, BASE)
@@ -784,7 +790,7 @@ def test_cold_start_against_live_edit(tgen):
     daemon of r1 stopped and started with the written configuration: r2
     sees r1's routes and r1's bgpd holds its VNIs as they were live."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, FULL_TREE)
+    edit_ok(r1, "replace", ROOT, with_base(FULL_TREE, BASE))
     expect(rt3_rds(tgen, ["65000:7", "10.0.0.1:9"]), "the live tree at r2")
     expect(r1_vtep_at_r2(tgen, 300, False), "bd300 floods by RT-3")
     expect(
@@ -877,10 +883,10 @@ def test_neighbor_evpn_domain(tgen):
     edit_refused(
         r1,
         "merge",
-        BGP,
+        TOP,
         {"frr-bgp:bgp": {"view": [view]}},
-        "only the base instance exchanges the EVPN routes of a service domain",
-        BGP,
+        "only l3vpn default exchanges the EVPN routes of a service domain",
+        TOP,
         unchanged,
     )
     edit_ok(r1, "remove", BGP + "/peer-group[name='EVPN']")

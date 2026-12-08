@@ -28,6 +28,7 @@ The tests run in order and each starts from the state the one before left.
 """
 
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -35,12 +36,15 @@ from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from services_lib import BGP, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-BGP = "/frr-bgp:bgp"
 DOMAIN = ROOT + "/domain[name='dc']"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 VNIS = (100, 200, 300)
@@ -300,7 +304,7 @@ def test_base_and_bridge_domains(tgen):
     r1 = tgen.gears["r1"]
     expect(backend(r1), "bgpd is no backend")
     edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, services())
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(split_as(tgen, DEFAULT_LIMIT), "unset", count=90)
     BASE_RD["rd"] = list(ead_es_at_r2(tgen))[0]
