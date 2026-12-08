@@ -363,3 +363,44 @@ def test_a_top_level_line_after_a_family_of_the_instance():
     assert change.edits == [
         ("merge", TOP, {"frr-bgp:bgp": {"all-instances": {"advertisement-delay": 30}}})
     ]
+
+
+DYN = START + "router bgp 65001\n bgp listen range 10.1.0.0/16 peer-group PG\nexit\n"
+
+
+def test_a_listen_range_given_at_run_time_is_a_merge():
+    change = apply(
+        START, "router bgp 65001\n bgp listen range 10.1.0.0/16 peer-group PG"
+    )
+    assert change.edits == [
+        merge(
+            {"dynamic-neighbors": {"range": [{"prefix": "10.1.0.0/16", "group": "PG"}]}}
+        )
+    ]
+
+
+def test_a_listen_range_removed_is_a_delete_of_its_entry():
+    change = apply(
+        DYN,
+        "router bgp 65001\n bgp listen range 10.2.0.0/16 peer-group PG",
+        "router bgp 65001\n no bgp listen range 10.1.0.0/16 peer-group PG",
+    )
+    assert change.edits == [
+        ("delete", BGP + "/dynamic-neighbors/range[prefix='10.1.0.0/16']", None)
+    ]
+
+
+def test_a_listen_limit_removed_is_a_delete_of_the_maximum():
+    change = apply(
+        DYN,
+        "router bgp 65001\n bgp listen limit 5",
+        "router bgp 65001\n no bgp listen limit",
+    )
+    assert change.edits == [("delete", BGP + "/dynamic-neighbors/maximum", None)]
+
+
+def test_the_last_listen_setting_removed_takes_the_container():
+    change = apply(
+        DYN, "router bgp 65001\n no bgp listen range 10.1.0.0/16 peer-group PG"
+    )
+    assert change.edits == [("delete", BGP + "/dynamic-neighbors", None)]
