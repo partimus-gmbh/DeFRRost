@@ -10912,7 +10912,6 @@ static struct bgp_nexthop_cache *bgp_evpn_gateway_ip_bnc_find(struct bgp *bgp_vr
 {
 	afi_t afi;
 	struct prefix p;
-	struct bgp_nexthop_cache *bnc;
 
 	memset(&p, 0, sizeof(p));
 
@@ -10931,11 +10930,7 @@ static struct bgp_nexthop_cache *bgp_evpn_gateway_ip_bnc_find(struct bgp *bgp_vr
 	} else
 		return NULL;
 
-	bnc = bnc_find(&bgp_vrf->nexthop_cache_table[afi], &p, 0, 0);
-	if (!bnc || !bnc->is_evpn_gwip_nexthop)
-		return NULL;
-
-	return bnc;
+	return bnc_find(&bgp_vrf->nexthop_cache_table[afi], &p, 0, 0, true);
 }
 
 /*
