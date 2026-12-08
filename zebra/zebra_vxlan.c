@@ -5695,10 +5695,11 @@ void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up)
 			zebra_evpn_send_add_to_client(zevpn);
 		return;
 	}
-	if (!zl3vni->svi_if && if_is_operative(svi)) {
+	if (!zl3vni->svi_if && if_is_operative(svi))
 		zl3vni->svi_if = svi;
+	/* the MAC-VLANs that qualify are those in the SVI's VRF */
+	if (zl3vni->svi_if == svi)
 		zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);
-	}
 	zl3vni_svi_vrf_check(zl3vni);
 	if (is_l3vni_oper_up(zl3vni)) {
 		if (!was_up)
