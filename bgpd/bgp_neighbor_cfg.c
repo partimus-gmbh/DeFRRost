@@ -36,8 +36,6 @@
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
 
-static enum bgp_cfg_result bgp_listen_follow(struct bgp *bgp, enum bgp_cfg_result result);
-
 /* The part that all groups share. */
 
 /*
@@ -1401,8 +1399,11 @@ static void bgp_may_stop_listening(struct bgp *bgp)
  * refusal nor the kind of the neighbor leaves another state than the
  * configuration. The base instance listens while it is there: nothing
  * changes here for it. Answers result.
+ *
+ * The model's apply of the ranges of an instance calls it too, after it
+ * changed the table (bgp_model_neighbor.c).
  */
-static enum bgp_cfg_result bgp_listen_follow(struct bgp *bgp, enum bgp_cfg_result result)
+enum bgp_cfg_result bgp_listen_follow(struct bgp *bgp, enum bgp_cfg_result result)
 {
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
 		return result;

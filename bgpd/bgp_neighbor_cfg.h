@@ -687,6 +687,12 @@ extern enum bgp_cfg_result bgp_neighbor_oad_unset(struct peer *peer);
 
 /* Rule: the address is one of the local system. self: it is. */
 extern enum bgp_cfg_result bgp_neighbor_self_rule(bool self, struct bgp_cfg_out *out);
+/*
+ * The listener of bgp follows what its configuration wants: a listen
+ * range or a neighbor whose AS is known opens it, the last one going
+ * closes it. Answers result.
+ */
+extern enum bgp_cfg_result bgp_listen_follow(struct bgp *bgp, enum bgp_cfg_result result);
 /* Rule: the neighbor is a dynamic one (made by a listen range). */
 extern enum bgp_cfg_result bgp_neighbor_dynamic_rule(bool dynamic, struct bgp_cfg_out *out);
 /* Rule: a name is a neighbor on an interface or a peer-group. found: it is. */

@@ -42,6 +42,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_listen_range.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
@@ -2276,6 +2277,118 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 	zlog_debug("BGP model: %zu neighbors applied, %zu removed", applied_count, gone_count);
 }
 
+/*
+ * The ranges of dynamic neighbors.
+ */
+
+/* The range entries of inst (below dynamic-neighbors), one after the other; NULL: none more. */
+static const struct lyd_node *range_next(const struct lyd_node *inst, const struct lyd_node *at)
+{
+	const struct lyd_node *dynamic;
+
+	if (!at) {
+		dynamic = yang_dnode_get(inst, "dynamic-neighbors");
+		at = dynamic ? lyd_child(dynamic) : NULL;
+	} else
+		at = at->next;
+	for (; at; at = at->next)
+		if (is_named(at, "range"))
+			return at;
+	return NULL;
+}
+
+/* The prefix of a range entry, masked. */
+static void range_prefix(const struct lyd_node *range, struct prefix *prefix)
+{
+	yang_dnode_get_prefix(prefix, range, "prefix");
+	apply_mask(prefix);
+}
+
+/* The range entry of inst with prefix, NULL where the tree has none. */
+static const struct lyd_node *range_entry(const struct lyd_node *inst, const struct prefix *prefix)
+{
+	const struct lyd_node *range;
+	struct prefix p;
+
+	for (range = range_next(inst, NULL); range; range = range_next(inst, range)) {
+		range_prefix(range, &p);
+		if (prefix_same(&p, prefix))
+			return range;
+	}
+	return NULL;
+}
+
+/*
+ * The layers a dynamic neighbor of the peer-group name of inst resolves
+ * over: no own entry, the group, neighbor-defaults. false where the tree
+ * has no such group (the leafref of a range refuses that).
+ */
+static bool range_layers(const struct lyd_node *inst, const char *name,
+			 struct bgp_model_layers *layers)
+{
+	layers->own = NULL;
+	layers->group = bgp_model_peer_group(inst, name);
+	layers->defaults = yang_dnode_get(inst, "neighbor-defaults");
+	return layers->group != NULL;
+}
+
+/*
+ * The table of ranges of bgp (bgp_listen_range.h) as inst says: an entry
+ * the tree lacks or gives to another peer-group goes (a move is a removal
+ * and an add), an entry of the tree comes with the password its group
+ * resolves, a changed password of a group changes the keys of all its
+ * entries; the limit is the tree's maximum. The listener follows the
+ * table. The dynamic neighbors are not the table's: the apply decides
+ * their fate (dynamics_depart()).
+ */
+static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	const struct bgp_listen_range *entry;
+	struct bgp_listen_range *range;
+	struct bgp_model_layers layers;
+	const struct lyd_node *node;
+	struct listnode *lnode, *nnode;
+	const char *group, *password;
+	struct prefix prefix;
+	int ret;
+
+	for (ALL_LIST_ELEMENTS(bgp->listen_ranges, lnode, nnode, range)) {
+		node = range_entry(inst, &range->prefix);
+		if (node && !strcmp(yang_dnode_get_string(node, "peer-group"), range->group))
+			continue;
+		prefix = range->prefix;
+		group = XSTRDUP(MTYPE_BGP_MODEL_NEIGHBOR, range->group);
+		(void)bgp_listen_range_del(bgp, &prefix, group);
+		XFREE(MTYPE_BGP_MODEL_NEIGHBOR, group);
+	}
+
+	for (node = range_next(inst, NULL); node; node = range_next(inst, node)) {
+		range_prefix(node, &prefix);
+		group = yang_dnode_get_string(node, "peer-group");
+		if (!range_layers(inst, group, &layers)) {
+			zlog_err("BGP model: range %pFX: no peer-group %s, not applied", &prefix,
+				 group);
+			continue;
+		}
+		password = bgp_model_inherited_string(&layers, "tcp-md5-password", NULL);
+		entry = bgp_listen_range_find(bgp, &prefix);
+		if (!entry) {
+			ret = bgp_listen_range_add(bgp, &prefix, group, password);
+			if (ret)
+				zlog_err("BGP model: range %pFX: refused by bgpd (%d), not applied",
+					 &prefix, ret);
+			continue;
+		}
+		if (!text_equal(entry->password, password))
+			bgp_listen_range_password_set(bgp, group, password);
+	}
+
+	node = yang_dnode_get(inst, "dynamic-neighbors/maximum");
+	bgp->dynamic_neighbors_limit = node ? yang_dnode_get_uint16(node, NULL)
+					    : BGP_DYNAMIC_NEIGHBORS_LIMIT_DEFAULT;
+	(void)bgp_listen_follow(bgp, BGP_CFG_OK);
+}
+
 void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *inst)
 {
 	struct neighbor_gone *gone = NULL;
@@ -2287,6 +2400,9 @@ void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *inst)
 	struct peer *peer;
 
 	assert(bgp_session_held());
+
+	/* the ranges first: the dynamic neighbors are judged by the table */
+	ranges_apply(bgp, inst);
 
 	/* the peers the tree's entries name by their key, no call */
 	wanted = hash_create(peer_key, peer_same, "BGP model kept peers");
