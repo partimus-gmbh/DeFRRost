@@ -1760,31 +1760,50 @@ static int bgp_mplsvpn_get_label_per_nexthop_cb(mpls_label_t label,
 }
 
 /*
- * The resolution of the next hop of a cache entry: the one of bnc, saved, and
- * what zebra holds replaced where it changed. bnc resolves through the
- * gateway that keys the entry (_vpn_leak_from_vrf_get_per_nexthop_label()),
- * so only its interface can differ: the entry's forwarding always pairs its
- * own gateway with an interface that gateway is reached through.
+ * The resolution *nh of a label entry, a per-next-hop label or a swap,
+ * follows resolved, the one the tracking of its next hop gives now, and
+ * zebra's entry of the label (*zebra_label) follows it: replace() sends the
+ * entry anew for the new resolution. Without a session zebra holds nothing,
+ * and the session's return installs the label
+ * (bgp_mplsvpn_nh_labels_zebra_replay()). Every label entry follows the
+ * resolution of its next hop here, before anything else of an export or a
+ * selection.
+ */
+static void bgp_mplsvpn_label_resolution_update(struct nexthop **nh, mpls_label_t *zebra_label,
+						const struct nexthop *resolved,
+						bool (*replace)(void *entry, mpls_label_t label),
+						void *entry)
+{
+	if (!resolved || (*nh && nexthop_same(resolved, *nh)))
+		return;
+	if (*nh)
+		nexthop_free(*nh);
+	*nh = nexthop_dup(resolved, NULL);
+	if (*zebra_label != MPLS_INVALID_LABEL && !replace(entry, *zebra_label))
+		*zebra_label = MPLS_INVALID_LABEL;
+}
+
+static bool bgp_mplsvpn_nh_label_replace(void *entry, mpls_label_t label)
+{
+	struct bgp_label_per_nexthop_cache *blnc = entry;
+
+	return bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_REPLACE, label, blnc->nh->ifindex,
+					    blnc->nh->vrf_id, ZEBRA_LSP_BGP, &blnc->nexthop, 0,
+					    NULL);
+}
+
+/*
+ * The resolution of the next hop of a cache entry: the one of bnc. bnc
+ * resolves through the gateway that keys the entry
+ * (_vpn_leak_from_vrf_get_per_nexthop_label()), so only its interface can
+ * differ: the entry's forwarding always pairs its own gateway with an
+ * interface that gateway is reached through.
  */
 static void bgp_mplsvpn_nh_label_resolution_update(struct bgp_label_per_nexthop_cache *blnc,
 						   const struct bgp_nexthop_cache *bnc)
 {
-	if (!bnc->nexthop)
-		return;
-	if (!blnc->nh) {
-		blnc->nh = nexthop_dup(bnc->nexthop, NULL);
-		return;
-	}
-	if (nexthop_same(bnc->nexthop, blnc->nh))
-		return;
-	nexthop_free(blnc->nh);
-	blnc->nh = nexthop_dup(bnc->nexthop, NULL);
-	if (blnc->zebra_label != MPLS_INVALID_LABEL &&
-	    !bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_REPLACE, blnc->zebra_label,
-					  blnc->nh->ifindex, blnc->nh->vrf_id, ZEBRA_LSP_BGP,
-					  &blnc->nexthop, 0, NULL))
-		/* no session: zebra holds nothing, its return installs the label */
-		blnc->zebra_label = MPLS_INVALID_LABEL;
+	bgp_mplsvpn_label_resolution_update(&blnc->nh, &blnc->zebra_label, bnc->nexthop,
+					    bgp_mplsvpn_nh_label_replace, blnc);
 }
 
 /*
@@ -5191,6 +5210,12 @@ bgp_mplsvpn_nh_label_bind_send_nexthop_label(struct bgp_mplsvpn_nh_label_bind_ca
 					    num_labels, &label[0]);
 }
 
+static bool bgp_mplsvpn_nh_label_bind_replace(void *entry, mpls_label_t label)
+{
+	return bgp_mplsvpn_nh_label_bind_send_nexthop_label(entry, ZEBRA_MPLS_LABELS_REPLACE,
+							    label);
+}
+
 /*
  * zebra holds the swap of bmnc's label: installed where it is not, a swap
  * of another in-label taken out first. Recorded only when the message went
@@ -5417,6 +5442,14 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 			   bgp_mplsvpn_nh_label_bind_get_local_label_cb);
 	}
 
+	/*
+	 * the resolution first, before the early return: the path that stays
+	 * on its entry may resolve its next hop through another gateway now,
+	 * and zebra swaps to it there
+	 */
+	bgp_mplsvpn_label_resolution_update(&bmnc->nh, &bmnc->zebra_label, pi->nexthop->nexthop,
+					    bgp_mplsvpn_nh_label_bind_replace, bmnc);
+
 	if (pi->mplsvpn.bmnc.nh_label_bind_cache == bmnc)
 		/* no change */
 		return;
@@ -5436,19 +5469,6 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 	if (pi->net)
 		SET_FLAG(pi->net->flags, BGP_NODE_LABEL_CHANGED);
 	bmnc->last_update = monotime(NULL);
-
-	/* Add or update the selected nexthop */
-	if (!bmnc->nh)
-		bmnc->nh = nexthop_dup(pi->nexthop->nexthop, NULL);
-	else if (!nexthop_same(pi->nexthop->nexthop, bmnc->nh)) {
-		nexthop_free(bmnc->nh);
-		bmnc->nh = nexthop_dup(pi->nexthop->nexthop, NULL);
-		if (bmnc->zebra_label != MPLS_INVALID_LABEL &&
-		    !bgp_mplsvpn_nh_label_bind_send_nexthop_label(bmnc, ZEBRA_MPLS_LABELS_REPLACE,
-								  bmnc->zebra_label))
-			/* no session: zebra holds nothing, its return installs it */
-			bmnc->zebra_label = MPLS_INVALID_LABEL;
-	}
 }
 
 /*
