@@ -141,6 +141,16 @@ def test_a_start_file_loaded_by_a_program_without_run_time_bgp_is_kept(tmp_path)
     assert "vtysh -b -f /etc/frr/frr.conf" in sres.outputs["test_s.py"]
 
 
+def test_a_start_file_rewritten_at_run_time_and_loaded_is_refused(tmp_path):
+    sres = _suite(
+        tmp_path,
+        {"r1/frr.conf": INTEGRATED},
+        "    r1.run(\"sed -i -e '/^ network 10.0.0.0.24$/d' /etc/frr/frr.conf\")\n"
+        '    r1.run("vtysh -b -f /etc/frr/frr.conf >/dev/null 2>&1 || true")\n',
+    )
+    assert [(r[0], r[1]) for r in _load_refusals(sres)] == [("test_s.py", 7)]
+
+
 def test_a_file_of_a_router_with_two_bgp_files_loaded_by_vtysh_is_refused(tmp_path):
     sres = _suite(
         tmp_path,
