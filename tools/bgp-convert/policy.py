@@ -827,9 +827,9 @@ def _order(res):
         if kind != "route-map":
             continue
         for at, (seq, identity, line, lineno) in enumerate(obj.clauses):
-            _, _, _, rank, attr = rows[identity]
+            rank, attr = rows[identity][3:5]
             for before in obj.clauses[:at]:
-                _, _, _, brank, battr = rows[before[1]]
+                brank, battr = rows[before[1]][3:5]
                 if before[0] != seq or not rank or battr != attr:
                     continue
                 # an attribute set to none first is empty either way
@@ -959,10 +959,15 @@ def _clause(res, entry, lineno, line):
                     res.refusals.append((lineno, line, NO_CLAUSE))
                     return
             identity = node[leaf]
+            rule = classic_rule(identity)
             nodes = data.setdefault(key, [])
-            nodes[:] = [n for n in nodes if n[leaf] != identity]
+            for old in [n[leaf] for n in nodes if classic_rule(n[leaf]) == rule]:
+                obj.name(seq, old, None)
+            nodes[:] = [n for n in nodes if classic_rule(n[leaf]) != rule]
             nodes.append(node)
-            obj.clauses = [c for c in obj.clauses if c[:2] != (seq, identity)]
+            obj.clauses = [
+                c for c in obj.clauses if c[0] != seq or classic_rule(c[1]) != rule
+            ]
             obj.clauses.append((seq, identity, line, lineno))
             obj.name(seq, identity, ref)
             return
@@ -1202,8 +1207,8 @@ def collect(reads):
 def clause_table(path=CLAUSES_C):
     """The rows of lib/routemap_clauses.c, the inventory the model checks a
     bound map with: ({"module:identity": (set clause, daemons, flags, rank,
-    attribute)}, {context name: the set clauses it keeps: ALL, NONE or
-    RIB})."""
+    attribute, classic rule)}, {context name: the set clauses it keeps:
+    ALL, NONE or RIB})."""
     with open(path) as f:
         text = re.sub(r"/\*.*?\*/", "", f.read(), flags=re.S)
     mods = dict(re.findall(r'#define (MOD_\w+)\s+"([^"]+)"', text))
@@ -1212,11 +1217,11 @@ def clause_table(path=CLAUSES_C):
     body = body[: body.index("\n};")]
     for row in re.split(r"\n\s*\{ (?=MOD_)", body)[1:]:
         m = re.match(
-            r'(MOD_\w+), "([^"]+)", (CL_MATCH|CL_SET),\s*"[^"]*",\s*([^,]+),', row
+            r'(MOD_\w+), "([^"]+)", (CL_MATCH|CL_SET),\s*"([^"]*)",\s*([^,]+),', row
         )
         if not m:
             continue
-        daemons = set(re.findall(r"D_(\w+)", m[4]))
+        daemons = set(re.findall(r"D_(\w+)", m[5]))
         flags = set(re.findall(r"\.flags = (\w+)", row))
         rank = re.search(r'RANK\((\w+), "([^"]+)"\)', row)
         rows["%s:%s" % (mods[m[1]], m[2])] = (
@@ -1225,6 +1230,7 @@ def clause_table(path=CLAUSES_C):
             flags,
             rank[1] if rank else None,
             rank[2] if rank else None,
+            m[4],
         )
     contexts = dict(
         re.findall(
@@ -1234,11 +1240,20 @@ def clause_table(path=CLAUSES_C):
     return rows, contexts
 
 
+def classic_rule(identity):
+    """The classic rule of a clause: route_map_add_match() and
+    route_map_add_set() replace the clause of an entry with the same rule,
+    which may be another identity of the model (set ip next-hop A.B.C.D and
+    set ip next-hop peer-address)."""
+    row = clause_table()[0].get(identity)
+    return row[5] if row else identity
+
+
 def _not_applied(row, context):
     """Whether a binding of context drops the clause of row, as
     routemap_clause_honoured() decides for the daemon of the context."""
     rows, contexts = clause_table()
-    is_set, daemons, flags, _, _ = row
+    is_set, daemons, flags = row[:3]
     if "BGP" not in daemons:
         return True
     if not is_set:
