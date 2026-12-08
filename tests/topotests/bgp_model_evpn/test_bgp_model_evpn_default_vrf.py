@@ -304,31 +304,52 @@ def ecoms_of(node):
     return got
 
 
-def h1_route_at_r2(tgen):
-    """The extended communities of r1's MAC/IP route of h1's address in
-    r2's EVPN table, under r1's RD of VNI 100; None where r2 has none."""
+def h1_path_at_r2(tgen):
+    """The one path r2 selects of r1's MAC/IP route of h1's address in its
+    EVPN table, under r1's RD of VNI 100; None where it selects none."""
     out = show(tgen.gears["r2"], "show bgp l2vpn evpn route type macip json")
     entry = out.get("10.0.0.1:100")
     if not isinstance(entry, dict):
         return None
-    for prefix, routes in entry.items():
+    for prefix, route in entry.items():
         if prefix.startswith("[2]") and "[32]:[%s]" % H1 in prefix:
-            return ecoms_of(routes)
+            best = [
+                path
+                for paths in route.get("paths", [])
+                for path in paths
+                if path.get("bestpath", {}).get("overall")
+            ]
+            return best[0] if len(best) == 1 else None
     return None
 
 
 def h1_symmetric_at_r2(tgen, symmetric):
-    """A check: r2 has r1's MAC/IP route of h1, with the RT of the L3VNI
-    and a Router's MAC where symmetric, without both where not."""
+    """A check: the path r2 selects of r1's MAC/IP route of h1 carries,
+    all on that path, the RT of the L3VNI, r1's Router's MAC (that of its
+    IP-VRF) and the L3VNI as its second label where symmetric, and none of
+    the three where not."""
 
     def check():
-        ecoms = h1_route_at_r2(tgen)
-        if ecoms is None:
-            return "r2 has no MAC/IP route of %s from r1" % H1
-        text = " ".join(ecoms)
-        has = L3_RT in text and "Rmac:" in text
-        none = L3_RT not in text and "Rmac:" not in text
-        return None if (has if symmetric else none) else "h1 at r2: %s" % text
+        path = h1_path_at_r2(tgen)
+        if path is None:
+            return "r2 selects no MAC/IP route of %s from r1" % H1
+        ecoms = path.get("extendedCommunity", {}).get("string", "").split()
+        rmacs = [ecom for ecom in ecoms if ecom.startswith("Rmac:")]
+        labels = path.get("vni", "").split("/")
+        if symmetric:
+            ipvrf = show(tgen.gears["r1"], "show bgp l2vpn evpn vni 4000 json")
+            if "rmac" not in ipvrf:
+                return "r1 shows no Router's MAC of its IP-VRF: %s" % ipvrf
+            ok = (
+                L3_RT in ecoms
+                and rmacs == ["Rmac:%s" % ipvrf["rmac"]]
+                and labels == ["100", "4000"]
+            )
+        else:
+            ok = L3_RT not in ecoms and not rmacs and labels == ["100"]
+        if ok:
+            return None
+        return "h1 at r2: communities %s, labels %s" % (ecoms, labels)
 
     return check
 
@@ -731,34 +752,48 @@ def test_zebra_restarted(tgen):
     default_vrf_whole(tgen)
 
 
-def rt3_rds_at_r2(tgen):
-    "The RDs of r1's RT-3 routes in r2's EVPN table, None where none shows."
+def rt3_rds_of_vni_at_r2(tgen, vni):
+    """The RDs under which r2's EVPN table has an RT-3 of r1 with the route
+    target of vni (r1's auto RT AS:VNI), sorted; None where r2 shows no
+    EVPN table."""
     out = show(tgen.gears["r2"], "show bgp l2vpn evpn route type multicast json")
     if "numPrefix" not in out:
         return None
-    return sorted(
-        rd
-        for rd, entry in out.items()
-        if isinstance(entry, dict)
-        and any(p.startswith("[3]") and LO["r1"] in p for p in entry)
-    )
+    rt = "RT:65000:%d" % vni
+    rds = set()
+    for rd, entry in out.items():
+        if not isinstance(entry, dict):
+            continue
+        for prefix, route in entry.items():
+            if (
+                prefix.startswith("[3]")
+                and LO["r1"] in prefix
+                and any(rt in ecom.split() for ecom in ecoms_of(route))
+            ):
+                rds.add(rd)
+    return sorted(rds)
 
 
-def bd300_rd_one(tgen):
-    """A check: bd300 publishes under 10.0.0.1:1: bgpd shows it live with
-    no reason (no RD conflict) and r2 has r1's RT-3 under that RD."""
+# bd300's automatic RD: router-id:VNI
+BD300_RD = "10.0.0.1:300"
+
+
+def bd300_rd(tgen, rd):
+    """A check: bd300 publishes under rd: bgpd shows it live with no reason
+    (no RD conflict), and r2 has r1's RT-3 of VNI 300 under rd and under no
+    other RD."""
     r1 = tgen.gears["r1"]
 
     def check():
         diff = topotest.json_cmp(
             show(r1, "show bgp l2vpn evpn vni 300 json"),
-            {"inKernel": "True", "modelReason": "none", "rd": "10.0.0.1:1"},
+            {"inKernel": "True", "modelReason": "none", "rd": rd},
         )
         if diff:
             return diff
-        rds = rt3_rds_at_r2(tgen)
-        if rds is None or "10.0.0.1:1" not in rds:
-            return "r1's RT-3 at r2 under %s" % rds
+        rds = rt3_rds_of_vni_at_r2(tgen, 300)
+        if rds != [rd]:
+            return "r1's RT-3 of VNI 300 at r2 under %s, not %s" % (rds, rd)
         return None
 
     return check
@@ -770,16 +805,18 @@ def test_router_id_rd_beside_the_default_instance(tgen):
     nothing from, so bd300 claims index 1 and publishes under it, and the
     same after a restart of bgpd. Then the RD goes again."""
     r1 = tgen.gears["r1"]
+    expect(bd300_rd(tgen, BD300_RD), "bd300 under its automatic RD first")
     put(r1, services(red_rd=RD_ONE))
-    expect(bd300_rd_one(tgen), "bd300 under 10.0.0.1:1, live")
+    expect(bd300_rd(tgen, "10.0.0.1:1"), "bd300 under 10.0.0.1:1, live")
     r1.net.killRouterDaemons(["bgpd"])
     expect(lambda: session_down(tgen), "the session stays with bgpd stopped")
     error = r1.net.startRouterDaemons(["bgpd"])
     assert not error, "starting bgpd: %s" % error
     expect(lambda: check_backend(r1), "bgpd is no backend again", count=90)
     expect(lambda: check_session(tgen), "no session after the restart", count=90)
-    expect(bd300_rd_one(tgen), "bd300 under 10.0.0.1:1 after the restart")
+    expect(bd300_rd(tgen, "10.0.0.1:1"), "bd300 under 10.0.0.1:1 after the restart")
     put(r1, services())
+    expect(bd300_rd(tgen, BD300_RD), "bd300 back under its automatic RD")
     default_vrf_whole(tgen)
 
 
