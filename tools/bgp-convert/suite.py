@@ -278,11 +278,19 @@ def model_start(src, per_daemon):
             if any(a.startswith("extra_daemons") for a in args):
                 problems.append((lineno, START_REASON + ": extra_daemons given"))
                 continue
-            daemons = [a for a in args if a.startswith("daemons")]
+            # the daemons to start: the keyword or the second positional argument
+            positional = [a for a in args if not re.match(r"\w+\s*=", a)]
+            daemons = [a for a in args if re.match(r"daemons\s*=", a)]
+            daemons = daemons or positional[1:2]
             if daemons:
-                if '"bgpd"' not in daemons[0]:
+                listed, problem = _daemons_with_model(daemons[0])
+                if problem:
+                    problems.append((lineno, START_REASON + ": " + problem))
                     continue
-                new_inner = inner.replace('"bgpd"', MODEL_ARG, 1)
+                if listed is None:
+                    continue
+                at = inner.index(daemons[0])
+                new_inner = inner[:at] + listed + inner[at + len(daemons[0]) :]
             else:
                 sep = ", " if inner.strip() else ""
                 trail = inner.rstrip()
@@ -322,6 +330,39 @@ def model_start(src, per_daemon):
     if not found and not problems:
         return src, []
     return "".join(out), problems
+
+
+BGPD_NAMES = ('"bgpd"', "TopoRouter.RD_BGP")
+
+
+def _daemons_with_model(arg):
+    """The daemons argument of load_frr_config() with bgpd's entry given
+    --model: (new text, None), (None, None) when bgpd is not in it, or
+    (None, problem). An entry is a name or a (name, options) tuple, the name
+    "bgpd" or TopoRouter.RD_BGP (lib/topogen.py, load_frr_config())."""
+    value = re.sub(r"^daemons\s*=", "", arg).strip()
+    if not (value.startswith("[") and value.endswith("]")):
+        return None, "daemons not a list"
+    entries = split_args(value[1:-1])
+    for entry in entries:
+        if entry in BGPD_NAMES:
+            new = "(%s, %s)" % (entry, '"--model"')
+            break
+        if entry.startswith("(") and entry.endswith(")"):
+            parts = split_args(entry[1:-1])
+            if len(parts) == 2 and parts[0] in BGPD_NAMES:
+                if parts[1] == "None":
+                    options = '"--model"'
+                elif re.fullmatch(r'"[^"\\]*"', parts[1]):
+                    options = parts[1][:-1] + ' --model"'
+                else:
+                    return None, "bgpd start options not a string"
+                new = "(%s, %s)" % (parts[0], options)
+                break
+    else:
+        return None, None
+    at = arg.index(entry, arg.index("["))
+    return arg[:at] + new + arg[at + len(entry) :], None
 
 
 RUNTIME = re.compile(
