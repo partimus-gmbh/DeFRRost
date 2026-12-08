@@ -31,6 +31,10 @@ would differ, and it comes back with the AS of the edit, seen at r2:
 r2 and r3 in r1's member AS, internal at r1, r3 its route-reflector-client:
 internal is internal before the OPEN, so r1 takes the flag and reflects
 r2's route to r3.
+
+r3 given as auto is a member as with external. r2, outside, given as
+external or auto is refused at its OPEN (Bad Peer AS): it is sent the
+member AS, and r1's paths to it start with the identifier.
 """
 
 import os
@@ -53,6 +57,8 @@ from neighbor_lib import (
     commit,
     established,
     loads_ok,
+    log_length,
+    log_since,
     neighbor,
     remove,
     restart_bgpd,
@@ -66,6 +72,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 CONFEDERATION = 64500
 # the identifier r1 is given by an edit
 NEW_IDENTIFIER = 64510
+# what r1 sends a neighbor outside the confederation given without a number
+BAD_PEER_AS = "OPEN Message Error/Bad Peer AS"
 R2_ROUTE = "10.2.0.0/24"
 R3_ROUTE = "10.3.0.0/24"
 # r2's route at r3: r1's member AS in a confederation segment, then r2
@@ -414,3 +422,79 @@ def test_internal_reflector_client_in_the_confederation(tgen):
     )
     r3_restored(tgen, 65001)
     r2_restored(tgen, 65001)
+
+
+def test_auto_member(tgen):
+    """r3, a member, given as auto: r1 sends it the member AS, as for
+    external, and the OPEN makes it a member session."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    before3 = session(r3, R1)
+    commit(r1, {"neighbor": [{"address": R3, "remote-as": "auto"}]})
+    wait_for(came_back(r3, before3), "r3 did not take r1's OPEN as auto")
+    seen(tgen)
+    before3 = session(r3, R1)
+    commit(r1, {"neighbor": [{"address": R3, "remote-as": "external"}]})
+    wait_for(came_back(r3, before3), "r3 did not take r1's OPEN back to external")
+    seen(tgen)
+
+
+def refused_outside(router, before):
+    """A check: router's session to r1 is down, router received a
+    NOTIFICATION more than at before (session()), and the last one is Bad
+    Peer AS."""
+
+    def check():
+        got = neighbor(router, R1)
+        if not got:
+            return "%s: no neighbor %s" % (router.name, R1)
+        now = session(router, R1)
+        if (
+            got.get("bgpState") != "Established"
+            and now["notes"] > before["notes"]
+            and got.get("lastNotificationReason") == BAD_PEER_AS
+        ):
+            return None
+        return "%s: the session to r1 is %s, last NOTIFICATION %r, %s -> %s" % (
+            router.name,
+            got.get("bgpState"),
+            got.get("lastNotificationReason"),
+            before,
+            now,
+        )
+
+    return check
+
+
+def test_an_outside_neighbor_without_a_number_is_refused(tgen):
+    """r2 (65002) is outside the confederation. Given at r1 as external or
+    auto it is sent the member AS: r1 refuses its OPEN (Bad Peer AS) and
+    logs that it must be given by its number. r2 takes any AS of r1."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    classic(r2, "router bgp 65002\n neighbor %s remote-as external\n" % R1)
+    wait_for(opened_with(r2, R1, CONFEDERATION), "r2 did not see r1 as the identifier")
+    for form in ("external", "auto"):
+        before = session(r2, R1)
+        at = log_length(r1)
+        commit(r1, {"peer-group": [{"name": "G", "remote-as": form}]})
+        wait_for(refused_outside(r2, before), "r1 took r2 given as %s" % form)
+
+        def logged():
+            for line in log_since(r1, at):
+                if R2 in line and "outside the confederation" in line:
+                    return None
+            return "r1 logged no refusal of %s" % R2
+
+        wait_for(logged, "r1's log for r2 given as %s" % form)
+        got = neighbor(r1, R2)
+        assert got, "r1 has no neighbor %s" % R2
+        assert got.get("bgpState") != "Established", got.get("bgpState")
+        commit(r1, {"peer-group": [{"name": "G", "remote-as": 65002}]})
+        wait_for(
+            opened_with(r2, R1, CONFEDERATION),
+            "r2 did not come back by its number after %s" % form,
+        )
+    r2_restored(tgen, 65002)
