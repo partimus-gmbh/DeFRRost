@@ -54,21 +54,19 @@ static void add_node(struct bgp_table *table, const char *prefix_str, struct tes
 	dest->info = tn;
 }
 
-static bool prefix_in_array(const struct prefix *p, struct prefix *prefix_array,
-			    size_t prefix_array_size)
-{
-	for (size_t i = 0; i < prefix_array_size; ++i) {
-		if (prefix_same(p, &prefix_array[i]))
-			return true;
-	}
-	return false;
-}
-
-static void check_lookup_result(struct bgp_dest *match, va_list arglist)
+/*
+ * check_lookup_result
+ *
+ * Walk the destinations of the table at or below p and require that the
+ * ones holding data are exactly the given prefixes, each met once.
+ */
+static void check_lookup_result(struct bgp_table *table, const struct prefix *p, va_list arglist)
 {
 	char *prefix_str;
 	struct prefix *prefixes = NULL;
 	size_t prefix_count = 0;
+	bool *seen;
+	struct bgp_dest *match, *dest;
 
 	while ((prefix_str = va_arg(arglist, char *))) {
 		++prefix_count;
@@ -77,26 +75,38 @@ static void check_lookup_result(struct bgp_dest *match, va_list arglist)
 		if (str2prefix(prefix_str, &prefixes[prefix_count - 1]) <= 0)
 			assert(0);
 	}
+	seen = calloc(prefix_count + 1, sizeof(*seen));
 
-	/* check if the result is empty and if it is allowd to be empty */
-	assert((prefix_count == 0 && !match) || prefix_count > 0);
-	if (!match) {
-		free(prefixes);
-		return;
+	match = bgp_table_subtree_lookup(table, p);
+	for (dest = match; dest; dest = bgp_route_next_until(dest, match)) {
+		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
+		size_t i;
+
+		if (!bgp_dest_has_bgp_path_info_data(dest))
+			continue;
+
+		for (i = 0; i < prefix_count; i++)
+			if (prefix_same(dest_p, &prefixes[i]))
+				break;
+		if (i == prefix_count) {
+			printf("prefix %pFX was not expected!\n", dest_p);
+			assert(0);
+		}
+		if (seen[i]) {
+			printf("prefix %pFX was found twice!\n", dest_p);
+			assert(0);
+		}
+		seen[i] = true;
 	}
 
-	struct bgp_dest *dest = match;
-
-	while ((dest = bgp_route_next_until(dest, match))) {
-		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-		if (bgp_dest_has_bgp_path_info_data(dest)
-		    && !prefix_in_array(dest_p, prefixes, prefix_count)) {
-			printf("prefix %pFX was not expected!\n", dest_p);
+	for (size_t i = 0; i < prefix_count; i++) {
+		if (!seen[i]) {
+			printf("prefix %pFX was not found!\n", &prefixes[i]);
 			assert(0);
 		}
 	}
 
+	free(seen);
 	free(prefixes);
 }
 
@@ -110,9 +120,8 @@ static void do_test(struct bgp_table *table, const char *prefix, ...)
 	printf("\nDoing lookup for %s\n", prefix);
 	if (str2prefix(prefix, &p) <= 0)
 		assert(0);
-	struct bgp_dest *dest = bgp_table_subtree_lookup(table, &p);
 
-	check_lookup_result(dest, arglist);
+	check_lookup_result(table, &p, arglist);
 
 	va_end(arglist);
 
@@ -139,8 +148,7 @@ static void test_range_lookup(void)
 	for (int i = 0; i < num_prefixes; i++)
 		add_node(table, prefixes[i], &tns[i]);
 
-	do_test(table, "1.16.0.0/17", "1.16.64.0/19", "1.16.32.0/20",
-		"1.16.32.0/20", "1.16.32.0/21", NULL);
+	do_test(table, "1.16.0.0/17", "1.16.64.0/19", "1.16.32.0/20", "1.16.32.0/21", NULL);
 	do_test(table, "1.16.128.0/17", "1.16.128.0/18", "1.16.192.0/18",
 		"1.16.160.0/19", NULL);
 
@@ -308,6 +316,39 @@ static void test_autounlock(void)
 }
 
 /*
+ * test_subtree_structural
+ *
+ * Two destinations whose common ancestor holds no route: the trie keeps
+ * that ancestor as a node without a destination, and it is the root of
+ * the table. A search covering both must find both, and the walks must
+ * leave no reference behind.
+ */
+static void test_subtree_structural(void)
+{
+	struct bgp_table *table = bgp_table_init(NULL, AFI_IP, SAFI_UNICAST);
+	static const char *const prefixes[] = { "10.1.0.0/16", "10.2.0.0/16" };
+	int num_prefixes = array_size(prefixes);
+	struct test_node_t tns[num_prefixes];
+
+	printf("\nTesting subtree lookups through a node without a destination\n");
+
+	for (int i = 0; i < num_prefixes; i++)
+		add_node(table, prefixes[i], &tns[i]);
+
+	do_test(table, "10.0.0.0/8", "10.1.0.0/16", "10.2.0.0/16", NULL);
+	do_test(table, "10.0.0.0/14", "10.1.0.0/16", "10.2.0.0/16", NULL);
+	do_test(table, "0.0.0.0/0", "10.1.0.0/16", "10.2.0.0/16", NULL);
+	do_test(table, "10.2.0.0/16", "10.2.0.0/16", NULL);
+	do_test(table, "10.3.0.0/16", NULL);
+
+	for (int i = 0; i < num_prefixes; i++)
+		assert(stable_lock_count(table, prefixes[i]) == 1);
+	assert(bgp_table_count(table) == (unsigned long)num_prefixes);
+
+	bgp_table_finish(&table);
+}
+
+/*
  * test_top_nolock
  *
  * bgp_table_top_nolock() and bgp_table_count() answer for a trie and for
@@ -349,6 +390,7 @@ int main(void)
 {
 	test_range_lookup();
 	test_autounlock();
+	test_subtree_structural();
 	test_top_nolock(SAFI_UNICAST);
 	test_top_nolock(SAFI_EVPN);
 }
