@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -169,6 +170,28 @@ def test_bgp_allow_as_in():
 
     r2 = tgen.gears["r2"]
 
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "access",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "192.168.1.1/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     config_file = "{}/r2/bgpd.allowas_in.conf".format(CWD)
     r2.run("vtysh -f {}".format(config_file))
 
