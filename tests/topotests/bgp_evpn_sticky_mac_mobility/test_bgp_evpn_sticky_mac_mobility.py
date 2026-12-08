@@ -12,7 +12,7 @@ carry the sticky flag (RFC 7432 section 7.7), and the remote VTEP must install
 the MAC as sticky.
 
 r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
-frr.conf. Each declares VNI 100 as the bridge domain bd100 of the tenant RED.
+frr.conf. Each declares VNI 100 as the bridge domain bd100 of l3vpn default.
 """
 
 import os
