@@ -1766,8 +1766,8 @@ static void bgp_open_capability_orf(struct stream *s, struct peer_connection *co
 	orf_len = stream_get_endp(s) - orfp - 1;
 	stream_putc_at(s, orfp, orf_len);
 
-	/* Total Capability Len. */
-	cap_len = stream_get_endp(s) - capp - 1;
+	/* Total Capability Len: what follows the option's length field */
+	cap_len = stream_get_endp(s) - capp - (ext_opt_params ? 2 : 1);
 	ext_opt_params ? stream_putw_at(s, capp, cap_len)
 		       : stream_putc_at(s, capp, cap_len);
 }
@@ -2065,7 +2065,10 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 		stream_putc(s, peer->local_role);
 	}
 
-	/* AddPath: one tuple per active family, none without one (RFC 7911) */
+	/*
+	 * AddPath: one tuple per active family with a direction, none without
+	 * one (RFC 7911 section 4 defines the values 1, 2 and 3 only)
+	 */
 	list = bgp_open_cap_list_begin(s, CAPABILITY_CODE_ADDPATH, ext_opt_params);
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (peer->afc[afi][safi]) {
@@ -2082,6 +2085,12 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 			safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 			bool adv_addpath_tx = peer->addpath_type[afi][tx_safi] != BGP_ADDPATH_NONE;
 			uint8_t flags = 0;
+
+			if (!adv_addpath_rx && !adv_addpath_tx) {
+				UNSET_FLAG(peer->af_cap[afi][safi], PEER_CAP_ADDPATH_AF_RX_ADV);
+				UNSET_FLAG(peer->af_cap[afi][safi], PEER_CAP_ADDPATH_AF_TX_ADV);
+				continue;
+			}
 
 			/* Convert AFI, SAFI to values for packet. */
 			bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi,
