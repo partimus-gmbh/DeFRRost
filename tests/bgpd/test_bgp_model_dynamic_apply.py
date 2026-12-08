@@ -44,7 +44,7 @@ CASES = [
     "make: the view makes the peer of its range",
     "live: a range removed removes its dynamic neighbors",
     "live: a range narrowed removes the neighbors it no longer covers",
-    "live: a range moved to another group removes its neighbors",
+    "live: a range moved to a group of another remote-as removes its neighbors without a session",
     "live: a wider range of the same group keeps the neighbors",
     "live: a setting of the group and of neighbor-defaults reaches the neighbors",
     "live: a disabled group shuts its neighbors down",
@@ -94,6 +94,11 @@ CASES = [
     "dynamic external to auto: the neighbor in 65003 stays",
     "dynamic auto to 65002: the neighbor in 65002 stays",
     "dynamic external to internal: the neighbor in 65002 leaves",
+    "move: to a group that accepts the session: the session stays",
+    "move: to external: the session stays",
+    "move: to a group whose remote-as refuses its AS: it leaves",
+    "move: to a group with another password: the session is reset",
+    "move: a cold start makes the neighbor a member of K",
 ]
 
 for case in CASES:

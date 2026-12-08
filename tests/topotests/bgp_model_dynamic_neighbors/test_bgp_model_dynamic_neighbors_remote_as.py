@@ -13,10 +13,12 @@ gave, with the same kind and the same AS in r1's OPEN: no NOTIFICATION at
 the remote, its count of established sessions the same, its uptime goes
 on. Else the dynamic neighbor leaves (Cease "peer de-configured") and its
 remote reconnects into the new value, accepted or refused by its OPEN.
-A restart of r1's bgpd with the last tree ends where the live commits
-ended.
+The range re-pointed to another group that accepts both sessions is a
+move: both stay, members of the new group. A restart of r1's bgpd with
+the last tree ends where the live commits ended.
 """
 
+import json
 import os
 import sys
 
@@ -41,6 +43,7 @@ from dynamic_lib import (
     loads_ok,
     neighbor,
     ranges,
+    replace_ranges,
     restart_bgpd,
     session,
     start,
@@ -150,6 +153,30 @@ def test_a_remote_as_change_acts_only_where_it_must(tgen, value, r2_stays, r3_st
                 dynamic(r1, address),
                 "%s did not come up under remote-as %s" % (router.name, value),
             )
+
+
+def test_a_range_moved_to_a_group_that_accepts_keeps_the_sessions(tgen):
+    """G and K both external: the range re-pointed to K is a move of both
+    dynamic neighbors, as of a configured neighbor between groups."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
+    commit(r1, {"peer-group": [group("K", "external", description="moved")]})
+    wait_for(dynamic(r1, R2), "r2 is not up before the move")
+    wait_for(dynamic(r1, R3), "r3 is not up before the move")
+    before2, before3 = session(r2, R1), session(r3, R1)
+    replace_ranges(r1, ("192.0.2.0/24", "K"))
+    wait_for(stays_up(r2, R1, before2), "the move touched r2's session")
+    wait_for(stays_up(r3, R1, before3), "the move touched r3's session")
+    reply = json.loads(r1.vtysh_cmd("show bgp peer-group K json"))
+    assert "K" in reply, "no peer-group K: %s" % reply
+    shown = reply["K"].get("dynamicRanges", {}).get("IPv4", {})
+    assert shown.get("ranges") == ["192.0.2.0/24"], "the ranges of K: %s" % reply
+    members = reply["K"].get("members", {})
+    assert R2 in members and R3 in members, "the members of K: %s" % reply
+    for address in (R2, R3):
+        got = neighbor(r1, address)
+        assert got.get("peerGroup") == "K", "r1's peer %s: %s" % (address, got)
 
 
 def test_a_restart_ends_where_the_commits_ended(tgen):

@@ -16,7 +16,8 @@
  *   removed, narrowed, moved or widened, a setting of the group or of
  *   neighbor-defaults, the group disabled, the limit lowered, a
  *   configured neighbor at their address (also of a view), the group's
- *   remote-as and password;
+ *   remote-as and password; a range re-pointed to another group, as a
+ *   configured neighbor that moves;
  * - a changed remote-as against a live session, of a dynamic neighbor's
  *   group and of a configured neighbor: the session stays where it would
  *   still be accepted with the same kind and the same OPEN of ours
@@ -443,7 +444,9 @@ static void live_cases(void)
 	live_end();
 
 	live(LIVE("", "", RANGES(RANGE("192.0.2.0/24", "H"))), &bgp, &low, &high, &was);
-	check("live: a range moved to another group removes its neighbors", was && !low && !high);
+	check("live: a range moved to a group of another remote-as removes its neighbors without a "
+	      "session",
+	      was && !low && !high);
 	live_end();
 
 	live(LIVE("", "", RANGES(RANGE("192.0.0.0/16", "G"))), &bgp, &low, &high, &was);
@@ -743,6 +746,79 @@ static void dynamic_cases(void)
 		     AS_INTERNAL, false, false);
 }
 
+/*
+ * The tree of the move cases: G of 65002 and K of remote-as k with leaves,
+ * the range 192.0.2.0/24 of group.
+ */
+static void move_tree(char *buf, size_t size, const char *k, const char *leaves, const char *group)
+{
+	snprintfrr(buf, size,
+		   BGP(",\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002},"
+		       "{\"name\":\"K\",\"remote-as\":%s%s}]" DYNAMIC(
+			       "\"range\":[{\"prefix\":\"192.0.2.0/24\",\"peer-group\":\"%s\"}]")),
+		   k, leaves, group);
+}
+
+/*
+ * One move case: the dynamic neighbor 192.0.2.5 of G up with 65002, then
+ * the range re-pointed to K of remote-as k with leaves. stays: the same
+ * peer, no NOTIFICATION, a member of K (also by the name a route-map's
+ * match peer reads); resets: the same peer, one NOTIFICATION, a member of
+ * K; else it leaves with one NOTIFICATION.
+ */
+static void move_case(const char *name, const char *k, const char *leaves, bool stays,
+		      bool resets)
+{
+	char tree[1024], text[256];
+	struct peer *was, *peer;
+	struct bgp *bgp;
+	bool ok;
+
+	move_tree(tree, sizeof(tree), k, leaves, "G");
+	committed(tree);
+	was = accepted(bgp_get_default(), "192.0.2.5");
+	if (was)
+		session_up(was, 65002);
+	told_clear();
+	move_tree(tree, sizeof(tree), k, leaves, "K");
+	committed(tree);
+	bgp = bgp_get_default();
+	peer = peer_at(bgp, "192.0.2.5");
+	if (stays || resets)
+		ok = was && peer == was && told(peer) == (resets ? 1 : 0) &&
+		     peer_dynamic_neighbor(peer) && peer->membership &&
+		     !strcmp(peer->membership->name, "K") && peer_group_name(peer) &&
+		     !strcmp(peer_group_name(peer), "K") && bgp->dynamic_neighbors_count == 1;
+	else
+		ok = was && !peer && told(was) == 1 && bgp->dynamic_neighbors_count == 0;
+	snprintfrr(text, sizeof(text), "move: %s: %s", name,
+		   stays ? "the session stays" : resets ? "the session is reset" : "it leaves");
+	check(text, ok);
+	session_down(peer);
+	committed(NULL);
+}
+
+static void move_cases(void)
+{
+	char tree[1024];
+	struct peer *peer;
+
+	move_case("to a group that accepts the session", "65002", ",\"description\":\"moved\"",
+		  true, false);
+	move_case("to external", "\"external\"", "", true, false);
+	move_case("to a group whose remote-as refuses its AS", "65003", "", false, false);
+	move_case("to a group with another password", "65002", ",\"tcp-md5-password\":\"pw\"",
+		  false, true);
+
+	move_tree(tree, sizeof(tree), "65002", ",\"description\":\"moved\"", "K");
+	committed(tree);
+	peer = accepted(bgp_get_default(), "192.0.2.5");
+	check("move: a cold start makes the neighbor a member of K",
+	      peer && peer->membership && !strcmp(peer->membership->name, "K") && peer->desc &&
+		      !strcmp(peer->desc, "moved"));
+	committed(NULL);
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -773,6 +849,7 @@ int main(int argc, char **argv)
 	keeps_cases();
 	configured_cases();
 	dynamic_cases();
+	move_cases();
 
 	printf("end.\n");
 	bgp_model_evpn_terminate();
