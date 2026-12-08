@@ -632,13 +632,14 @@ static void not_built(const char *name, const struct parts *parts, const char *l
 }
 
 /*
- * The policy objects the built bindings name: the maps M and N, the IPv4
- * prefix-lists P and Q, the IPv4 access-lists P and Q, the AS path lists
- * P and Q.
+ * The policy objects the built bindings name: the maps M and N, the
+ * prefix-lists P and Q and the access-lists P and Q of both types, the AS
+ * path lists P and Q.
  */
-#define BOUND_FILTER                                                                               \
-	"\"prefix-list\":[{\"type\":\"ipv4\",\"name\":\"P\"},{\"type\":\"ipv4\",\"name\":\"Q\"}]," \
-	"\"access-list\":[{\"type\":\"ipv4\",\"name\":\"P\"},{\"type\":\"ipv4\",\"name\":\"Q\"}]"
+#define BOUND_LISTS(kind)                                                                         \
+	"\"" kind "\":[{\"type\":\"ipv4\",\"name\":\"P\"},{\"type\":\"ipv4\",\"name\":\"Q\"},"    \
+	"{\"type\":\"ipv6\",\"name\":\"P\"},{\"type\":\"ipv6\",\"name\":\"Q\"}]"
+#define BOUND_FILTER BOUND_LISTS("prefix-list") "," BOUND_LISTS("access-list")
 #define BOUND_POLICY                                                                              \
 	"\"as-path-list\":[{\"name\":\"P\"," REGEX_ENTRY "},{\"name\":\"Q\"," REGEX_ENTRY "}]"
 
@@ -655,6 +656,12 @@ static const struct {
 } built_bindings[] = {
 	{ "the import map", "\"import-route-map\":\"%s\"", "M", "N" },
 	{ "the export map", "\"export-route-map\":\"%s\"", "M", "N" },
+	{ "the import prefix-list", "\"import-prefix-list\":\"%s\"", "P", "Q" },
+	{ "the export prefix-list", "\"export-prefix-list\":\"%s\"", "P", "Q" },
+	{ "the import access-list", "\"import-access-list\":\"%s\"", "P", "Q" },
+	{ "the export access-list", "\"export-access-list\":\"%s\"", "P", "Q" },
+	{ "the import AS path list", "\"import-as-path-list\":\"%s\"", "P", "Q" },
+	{ "the export AS path list", "\"export-as-path-list\":\"%s\"", "P", "Q" },
 };
 
 /*
@@ -746,10 +753,43 @@ static void built_cases(void)
 		.maps = M_PREFIX_P AND N_PREFIX_P,
 		.filter = PLIST("ipv4", "P"),
 	};
+	char errmsg[1024];
 	size_t i;
+	bool ok;
+	int ret;
 
 	for (i = 0; i < array_size(built_bindings); i++)
 		built_binding_cases(i);
+
+	/* one direction takes a prefix-list or an access-list, over the group too */
+	parts.filter = BOUND_FILTER;
+	parts.bgp = ",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":"
+		    "{\"import-prefix-list\":\"P\"}}}]"
+		    ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\","
+		    "\"address-family\":{\"ipv4-unicast\":{\"import-access-list\":\"Q\"}}}]";
+	ret = rules_on(&parts, errmsg, sizeof(errmsg));
+	ok = ret == NB_ERR_VALIDATION &&
+	     strstr(errmsg, "address-family/ipv4-unicast/import-prefix-list: import-prefix-list "
+			    "and import-access-list exclude each other");
+	if (!ok)
+		printf("got '%s'\n", errmsg);
+	check("built: a group's import prefix-list and its member's import access-list", ok);
+	parts.bgp = ",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":"
+		    "{\"export-access-list\":\"P\"}}}]"
+		    ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\","
+		    "\"address-family\":{\"ipv4-unicast\":{\"export-prefix-list\":\"Q\"}}}]";
+	ret = rules_on(&parts, errmsg, sizeof(errmsg));
+	ok = ret == NB_ERR_VALIDATION &&
+	     strstr(errmsg, "address-family/ipv4-unicast/export-prefix-list: export-prefix-list "
+			    "and export-access-list exclude each other");
+	if (!ok)
+		printf("got '%s'\n", errmsg);
+	check("built: a group's export access-list and its member's export prefix-list", ok);
+	parts.bgp = ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+		    "\"address-family\":{\"ipv4-unicast\":{\"import-prefix-list\":\"P\","
+		    "\"export-access-list\":\"Q\"}}}]";
+	taken("built: an import prefix-list beside an export access-list", &parts);
+	parts.filter = PLIST("ipv4", "P");
 
 	parts.bgp = NEIGHBOR_AF("\"conditional-advertisement\":{\"advertise-route-map\":\"M\","
 				"\"condition\":\"exist\",\"condition-route-map\":\"N\"}");
