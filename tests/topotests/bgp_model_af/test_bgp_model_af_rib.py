@@ -189,4 +189,4 @@ def test_the_same_tree_after_a_cold_start(tgen):
     wait_for(distance_is(r1, EBGP, 30), "external 30")
     wait_for(distance_is(r1, IBGP, 150), "internal 150")
     wait_for(v6_hop_is_global(r1, True), "the global next hop")
-    same_tree(tgen, lambda: observe_rib(tgen), "distance and prefer-global")
+    same_tree(tgen, lambda: observe_rib(tgen), "distance and prefer-global", NAMES)

@@ -186,4 +186,4 @@ def test_the_same_tree_after_a_cold_start(tgen):
             "r2": r2_has(r2, [STATIC, STATIC6]),
         }
 
-    same_tree(tgen, observe, "the redistribution", topology=TOPOLOGY)
+    same_tree(tgen, observe, "the redistribution", NAMES, topology=TOPOLOGY)

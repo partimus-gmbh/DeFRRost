@@ -297,4 +297,4 @@ def test_the_same_tree_after_a_cold_start(tgen):
             "vpn": vpn_state(r3)["received"],
         }
 
-    same_tree(tgen, observe, "the networks", topology=TOPOLOGY)
+    same_tree(tgen, observe, "the networks", NAMES, topology=TOPOLOGY)

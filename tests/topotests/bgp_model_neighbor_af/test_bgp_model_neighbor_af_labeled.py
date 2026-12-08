@@ -153,4 +153,4 @@ def test_same_tree_from_a_cold_start(tgen):
             return None
         return path.get("aspath", {}).get("string", "")
 
-    same_tree(tgen, observe, "r2's path at r1")
+    same_tree(tgen, observe, "r2's path at r1", (("r2", R1),))

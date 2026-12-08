@@ -268,14 +268,16 @@ UNREADABLE = "unreadable"
 ANY = object()
 
 
-def expected_sessions(tgen, topology):
-    """The sessions the topology gives: per classic router of tgen (every
-    router but r1), "ROUTER ADDRESS" for each neighbor of its frr.conf in
-    topology/ROUTER/ (a line " neighbor ADDRESS remote-as AS"). A router
-    without that file fails, and so does a topology without a session: an
-    empty set would certify a cold start that has none."""
+def expected_sessions(names, topology):
+    """The sessions the topology gives: per classic router of names (the
+    routers the module starts, every one but r1), "ROUTER ADDRESS" for each
+    neighbor of its frr.conf in topology/ROUTER/ (a line " neighbor ADDRESS
+    remote-as AS"). The routers come from the module's definition, never
+    from those that run: a router that did not come up is still expected.
+    A router without that file fails, and so does a topology without a
+    session: an empty set would certify a cold start that has none."""
     expected = set()
-    for name in tgen.routers():
+    for name in names:
         if name == "r1":
             continue
         conf = os.path.join(CWD, topology, name, "frr.conf")
@@ -372,7 +374,7 @@ def settled(tgen, observe, expected, want=ANY, newer_than=None, when="live"):
     return check, run
 
 
-def same_tree(tgen, observe, what, topology="scalars"):
+def same_tree(tgen, observe, what, names, topology="scalars"):
     """The tree that the live edits reached gives what observe() gives
     (the caller waited for the state it expects), also when r1 comes to it
     from a cold start: after a restart of bgpd alone, which takes mgmtd's
@@ -382,7 +384,8 @@ def same_tree(tgen, observe, what, topology="scalars"):
     which sessions came up (which of two equal eBGP paths is the older).
 
     Each side is read settled (settled()) on the sessions the topology
-    gives (expected_sessions()): the live one, and after each restart the
+    gives to the routers names the module starts (expected_sessions()):
+    the live one, and after each restart the
     one that waits until it equals the live one or times out showing the
     difference, on sessions newer than those of the read before.
 
@@ -392,7 +395,7 @@ def same_tree(tgen, observe, what, topology="scalars"):
     a later restart_bgpd() does not bring back the tree saved here
     (topology: the directory of the topology's files)."""
     r1 = tgen.gears["r1"]
-    expected = expected_sessions(tgen, topology)
+    expected = expected_sessions(names, topology)
     check, live = settled(tgen, observe, expected)
     wait_for(check, what, count=60)
 

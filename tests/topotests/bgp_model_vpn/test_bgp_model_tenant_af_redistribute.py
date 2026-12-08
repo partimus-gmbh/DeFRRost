@@ -51,6 +51,7 @@ sys.path.append(CWD)
 from lib.mgmt_edit import config, edit_ok
 from scalars_lib import same_tree
 from tenant_af_lib import (
+    NAMES,
     DIRECT,
     DIRECT_TABLE,
     TOPOLOGY,
@@ -423,7 +424,9 @@ def test_the_same_tree_after_a_cold_start(tgen):
 
     # the routes each tenant must have, and the ones nobody else may have
     wait_for(as_written, "the redistribution of the tenants")
-    same_tree(tgen, observe, "the redistribution of the tenants", topology=TOPOLOGY)
+    same_tree(
+        tgen, observe, "the redistribution of the tenants", NAMES, topology=TOPOLOGY
+    )
 
 
 if __name__ == "__main__":

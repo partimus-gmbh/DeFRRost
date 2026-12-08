@@ -43,6 +43,8 @@ from tenant_lib import (
 CWD = os.path.dirname(os.path.realpath(__file__))
 # the directory of the topology's files, for scalars_lib.same_tree()
 TOPOLOGY = os.path.join(CWD, "tenant_af")
+# the routers of the topology
+NAMES = ("r1", "r2")
 
 R1 = "192.0.2.1"
 R2 = "192.0.2.2"
@@ -91,7 +93,7 @@ def tenant_bgp(name):
 def start(request):
     """r1 with mgmtd, staticd and bgpd --model, the VRFs red and blue made
     before its daemons start; r2 with a classic bgpd."""
-    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
+    tgen = Topogen({"s1": NAMES}, request.module.__name__)
     tgen.start_topology()
     r1 = tgen.gears["r1"]
     for vrf, (table, address) in VRFS.items():

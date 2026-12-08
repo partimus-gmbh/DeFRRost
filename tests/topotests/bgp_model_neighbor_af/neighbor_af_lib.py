@@ -35,7 +35,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 # one check behind every cold-start comparison
 sys.path.append(os.path.join(CWD, "../bgp_model_af"))
 # pylint: disable=C0413
-from scalars_lib import peer_sessions, settled
+from scalars_lib import settled
 
 R1 = "192.0.2.1"
 R2 = "192.0.2.2"
@@ -353,7 +353,7 @@ def restart_bgpd(router):
     wait_for(backend(router), "bgpd did not come back")
 
 
-def same_tree(tgen, observe, what):
+def same_tree(tgen, observe, what, peers):
     """The tree the live edits reached gives what observe() gives now (the
     caller waited for it), also when r1 comes to it from a cold start:
     after a restart of bgpd alone, which takes mgmtd's running, and after
@@ -362,16 +362,17 @@ def same_tree(tgen, observe, what):
     configured JSON. The topology's frr.conf of r1 goes back in place at the
     end, so that a later start does not load the tree saved here.
 
-    Each side is read settled (scalars_lib.settled()) on the sessions the
-    classic routers have when it is called, each Established (none fails):
-    the live one, then after each restart one that equals it, on sessions
+    Each side is read settled (scalars_lib.settled()) on the sessions of
+    peers, each (classic router, r1's address there) as the module
+    configured it, never the sessions a read finds: every one Established
+    and no other. The live one, then after each restart one that equals it, on sessions
     newer than those of the read before. A single read that equals the
     live one is not enough: it could be a read right after a restart that
     still comes from the session before it, or from a state that changed
     again."""
     r1 = tgen.gears["r1"]
-    expected = set(peer_sessions(tgen))
-    assert expected, "%s: the classic routers have no session" % what
+    expected = {"%s %s" % peer for peer in peers}
+    assert expected, "%s: no session is expected" % what
     check, live = settled(tgen, observe, expected)
     wait_for(check, what, count=60)
 

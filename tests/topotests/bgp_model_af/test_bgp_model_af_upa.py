@@ -200,7 +200,7 @@ def test_the_same_tree_after_a_cold_start(tgen):
     def observe():
         return [l for l in family_lines(r1, V4) if l.startswith("upa")]
 
-    same_tree(tgen, observe, "the global UPA")
+    same_tree(tgen, observe, "the global UPA", NAMES)
     # a new bgpd originates with the tree's values
     unreachable_again(tgen)
     wait_for(upas_are(tgen, 2, DROP), "two UPA paths with the D-bit after the restarts")

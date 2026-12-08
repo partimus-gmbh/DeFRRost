@@ -135,7 +135,7 @@ def test_cold_start(tgen):
     def observe():
         return {"families": r2_families(r2), "over": over_limit(r1)}
 
-    same_tree(tgen, observe, "IPv4 disabled with its limit")
+    same_tree(tgen, observe, "IPv4 disabled with its limit", (("r2", R1),))
 
 
 def test_no_reset_beyond_the_plan(tgen):

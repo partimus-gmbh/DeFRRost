@@ -247,7 +247,7 @@ def test_cold_start(tgen):
             "r2": established(r2, R1)(),
         }
 
-    same_tree(tgen, observe, "deterministic MED with its user")
+    same_tree(tgen, observe, "deterministic MED with its user", (("r2", R1),))
 
 
 def test_no_reset_beyond_the_plan(tgen):
