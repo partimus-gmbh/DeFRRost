@@ -1786,8 +1786,18 @@ static const struct cmd_variable_handler rmap_var_handlers[] = {
 	{.completions = NULL}
 };
 
+/* Whether the route-map commands are installed (route_map_cli_init()). */
+static bool rmap_cli_installed;
+
+bool route_map_cli_installed(void)
+{
+	return rmap_cli_installed;
+}
+
 void route_map_cli_init(void)
 {
+	rmap_cli_installed = true;
+
 	/* Auto complete handler. */
 	cmd_variable_handler_register(rmap_var_handlers);
 

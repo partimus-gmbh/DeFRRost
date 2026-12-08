@@ -78,13 +78,25 @@ def wait_local_as(router, want):
     return None if got == want else "AS %s where %s was due" % (got, want)
 
 
-def prefix_list(name):
-    "The line of bgpd's running configuration for the prefix list name."
-    return "ip prefix-list %s seq 5 permit 192.0.2.0/24" % name
+# the classic command of a load, by the precision it sets (frr.conf: 6)
+PRECISIONS = {"HELD": 2, "APPLIED": 3, "LOAD": 5}
 
 
-def bgpd_running(router):
-    return router.vtysh_cmd("show running-config", daemon="bgpd")
+def precision_line(name):
+    "The classic command of bgpd of the load name."
+    return "log timestamp precision %d" % PRECISIONS[name]
+
+
+def bgpd_precision(router):
+    "The timestamp precision bgpd logs with (lib/log_vty.c, show logging)."
+    out = router.vtysh_cmd("show logging", daemon="bgpd")
+    found = [
+        line.split(":", 1)[1].strip()
+        for line in out.splitlines()
+        if line.startswith("Timestamp precision:")
+    ]
+    assert len(found) == 1, out
+    return int(found[0])
 
 
 def seed(router):
@@ -299,9 +311,9 @@ def test_a_batch_of_a_load_outlives_mgmtd_s_commit(tgen, hold):
     name = "HELD" if hold else "APPLIED"
     offset = log_offset(r1, "bgpd")
     with held_testc(r1) as proc, pipe_load(r1, "batch-" + name) as (send, result):
-        send(prefix_list(name))
+        send(precision_line(name))
         # bgpd logs a command when it runs it (--command-log-always)
-        assert wait_record(r1, "bgpd", offset, (prefix_list(name),)) is None
+        assert wait_record(r1, "bgpd", offset, (precision_line(name),)) is None
         if hold:
             with held_commit(r1, proc, 150):
                 send("XFRR_end_configuration")
@@ -313,11 +325,11 @@ def test_a_batch_of_a_load_outlives_mgmtd_s_commit(tgen, hold):
     bad = rejections(result["out"])
     why = "loader output: the load reported %s\n%s" % (bad, result["out"])
     assert not bad, why
-    running = bgpd_running(r1)
-    why = "prefix list: bgpd does not run %r\n%s" % (prefix_list(name), running)
-    assert prefix_list(name) in running, why
+    precision = bgpd_precision(r1)
+    why = "bgpd does not run %r: precision %s" % (precision_line(name), precision)
+    assert precision == PRECISIONS[name], why
     if hold:
-        # the prefix list ran before mgmtd's commit: the wait is the end's
+        # the command ran before mgmtd's commit: the wait is the end's
         waited = records(r1, "bgpd", offset, (WAITS,))
         assert waited, "the end of the batch did not meet mgmtd's transaction"
         # the record of the wait names no command (a line can hold a password)
@@ -335,7 +347,9 @@ def test_the_service_load_waits_for_mgmtd_s_commit(tgen):
     r1 = tgen.gears["r1"]
     seed(r1)
     original = r1.cmd_raises("cat " + CONF)
-    fname = topotest.get_file(original.rstrip("\n") + "\n" + prefix_list("LOAD") + "\n")
+    fname = topotest.get_file(
+        original.rstrip("\n") + "\n" + precision_line("LOAD") + "\n"
+    )
     try:
         r1.cmd_raises("cp %s %s" % (fname, CONF))
         r1.cmd_raises("chown frr:frr %s && chmod 0644 %s" % (CONF, CONF))
@@ -360,10 +374,10 @@ def test_the_service_load_waits_for_mgmtd_s_commit(tgen):
         status = load.returncode
         why = "loader status: vtysh -b -d bgpd exited %s\n%s" % (status, out)
         assert status == 0, why
-        running = bgpd_running(r1)
-        line = prefix_list("LOAD")
-        why = "prefix list: bgpd does not run %r\n%s" % (line, running)
-        assert line in running, why
+        precision = bgpd_precision(r1)
+        line = precision_line("LOAD")
+        why = "bgpd does not run %r: precision %s" % (line, precision)
+        assert precision == PRECISIONS["LOAD"], why
         why = "the load did not meet mgmtd's transaction"
         assert records(r1, "bgpd", offset, (WAITS,)), why
     finally:

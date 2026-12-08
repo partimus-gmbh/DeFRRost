@@ -2343,6 +2343,8 @@ const struct frr_yang_module_info frr_services_bgpd_info = {
 static const char *const bgp_config_xpaths[] = {
 	BGP_MODEL_TOP,
 	"/frr-bgp-policy:bgp-policy",
+	"/frr-filter:lib",
+	"/frr-route-map:lib",
 	L3VPN "/vrf",
 	L3VPN "/frr-bgp:bgp",
 	/*

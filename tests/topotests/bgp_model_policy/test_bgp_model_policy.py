@@ -17,7 +17,13 @@ import json
 
 import pytest
 from lib.md_cli import md_ok
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, vtysh_lines
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    native_edit_ok,
+    vtysh_lines,
+)
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -98,7 +104,12 @@ def test_as_path_list(tgen):
     start = "bgp as-path access-list"
     one = entry(5, "permit", regex="^65001_")
     two = entry(10, "deny", regex="_65002$")
-    edit_ok(r1, "merge", POLICY, {MODULE: {"as-path-list": [{"name": "AP1", "entry": [one, two]}]}})
+    edit_ok(
+        r1,
+        "merge",
+        POLICY,
+        {MODULE: {"as-path-list": [{"name": "AP1", "entry": [one, two]}]}},
+    )
     assert lines(r1, start) == [
         start + " AP1 seq 5 permit ^65001_",
         start + " AP1 seq 10 deny _65002$",
@@ -106,7 +117,12 @@ def test_as_path_list(tgen):
     # an entry changes, another list is made
     one = entry(5, "deny", regex="^65003 65004$")
     other = {"name": "AP2", "entry": [entry(7, "permit", regex="^$")]}
-    edit_ok(r1, "merge", POLICY, {MODULE: {"as-path-list": [{"name": "AP1", "entry": [one]}, other]}})
+    edit_ok(
+        r1,
+        "merge",
+        POLICY,
+        {MODULE: {"as-path-list": [{"name": "AP1", "entry": [one]}, other]}},
+    )
     assert lines(r1, start) == [
         start + " AP1 seq 5 deny ^65003 65004$",
         start + " AP1 seq 10 deny _65002$",
@@ -117,7 +133,13 @@ def test_as_path_list(tgen):
         r1,
         "merge",
         POLICY,
-        {MODULE: {"as-path-list": [{"name": "AP1", "entry": [entry(1, "permit", regex="^65009_")]}]}},
+        {
+            MODULE: {
+                "as-path-list": [
+                    {"name": "AP1", "entry": [entry(1, "permit", regex="^65009_")]}
+                ]
+            }
+        },
     )
     edit_ok(r1, "delete", POLICY + "/as-path-list[name='AP1']/entry[sequence='10']")
     assert lines(r1, start) == [
@@ -135,7 +157,10 @@ def test_as_path_list(tgen):
     "entries,message",
     [
         ([entry(5, "permit", regex="[")], "can't compile regexp ["),
-        ([entry(5, "permit", regex="abc")], "Invalid character in as-path access-list abc"),
+        (
+            [entry(5, "permit", regex="abc")],
+            "Invalid character in as-path access-list abc",
+        ),
         (
             [entry(5, "permit", regex="^65001_"), entry(9, "permit", regex="^65001_")],
             "as-path-list APR: entry 9 repeats entry 5",
@@ -177,13 +202,19 @@ KINDS = [
             {"community": [community(65001, 100)], "well-known": ["no-export"]},
             "65001:100 no-export",
         ),
-        ({"community": [community(65001, 200)], "well-known": ["local-as"]}, "65001:200 local-AS"),
+        (
+            {"community": [community(65001, 200)], "well-known": ["local-as"]},
+            "65001:200 local-AS",
+        ),
         "^65002:[0-9]+$",
     ),
     (
         "large-community-list",
         "bgp large-community-list",
-        ({"large-community": [large(65001, 1, 1), large(65001, 2, 2)]}, "65001:1:1 65001:2:2"),
+        (
+            {"large-community": [large(65001, 1, 1), large(65001, 2, 2)]},
+            "65001:1:1 65001:2:2",
+        ),
         ({"large-community": [large(4200000000, 3, 3)]}, "4200000000:3:3"),
         "^65002:[0-9]+:1$",
     ),
@@ -215,7 +246,10 @@ def test_a_community_list(tgen, node, start, first, second, regex):
             r1,
             "replace",
             here,
-            {"frr-bgp-policy:" + node: [{"name": "L1", "type": kind, "entry": entries}]},
+            {
+                "frr-bgp-policy:"
+                + node: [{"name": "L1", "type": kind, "entry": entries}]
+            },
         )
 
     assert lines(r1, start) == []
@@ -246,7 +280,10 @@ def test_a_community_list(tgen, node, start, first, second, regex):
             r1,
             "replace",
             here,
-            {"frr-bgp-policy:" + node: [{"name": "L1", "type": "expanded", "entry": entries}]},
+            {
+                "frr-bgp-policy:"
+                + node: [{"name": "L1", "type": "expanded", "entry": entries}]
+            },
             message,
             POLICY,
             unchanged=state_is(r1, start, kept),
@@ -256,11 +293,15 @@ def test_a_community_list(tgen, node, start, first, second, regex):
         "replace",
         here,
         {
-            "frr-bgp-policy:" + node: [
+            "frr-bgp-policy:"
+            + node: [
                 {
                     "name": "L1",
                     "type": "standard",
-                    "entry": [entry(5, "permit", **first[0]), entry(6, "permit", **first[0])],
+                    "entry": [
+                        entry(5, "permit", **first[0]),
+                        entry(6, "permit", **first[0]),
+                    ],
                 }
             ]
         },
@@ -298,7 +339,10 @@ def test_aliases(tgen):
         POLICY,
         {
             MODULE: {
-                "community-alias": [alias(65001, 100, "CUST"), alias(65001, 200, "PEER")],
+                "community-alias": [
+                    alias(65001, 100, "CUST"),
+                    alias(65001, 200, "PEER"),
+                ],
                 "large-community-alias": [dict(large(65001, 1, 1), alias="BIG")],
             }
         },
@@ -313,7 +357,14 @@ def test_aliases(tgen):
         r1,
         "merge",
         POLICY,
-        {MODULE: {"community-alias": [alias(65001, 100, "PEER"), alias(65001, 200, "CUST")]}},
+        {
+            MODULE: {
+                "community-alias": [
+                    alias(65001, 100, "PEER"),
+                    alias(65001, 200, "CUST"),
+                ]
+            }
+        },
     )
     swapped = [
         start + " 65001:100 PEER",
@@ -336,12 +387,19 @@ def test_aliases(tgen):
         r1,
         [
             "edit-config exclusive",
-            "edit delete %s/community-alias[global-admin='65001'][local-admin='100']" % POLICY,
+            "edit delete %s/community-alias[global-admin='65001'][local-admin='100']"
+            % POLICY,
             "edit merge %s %s"
             % (
                 POLICY,
                 json.dumps(
-                    {MODULE: {"large-community-alias": [dict(large(65001, 1, 1), alias="PEER")]}},
+                    {
+                        MODULE: {
+                            "large-community-alias": [
+                                dict(large(65001, 1, 1), alias="PEER")
+                            ]
+                        }
+                    },
                     separators=(",", ":"),
                 ),
             ),
@@ -356,11 +414,11 @@ def test_aliases(tgen):
     assert shown() == []
 
 
-def test_a_route_map_of_the_classic_cli_uses_a_list_of_the_model(tgen):
-    """Route-maps and prefix-lists are still made by the classic commands, also
-    for a bgpd in model mode. A route-map clause names a list of the model.
-    The classic commands commit in bgpd from a candidate of their own: the
-    list mgmtd sent stays (lib/mgmt_be_client.c)."""
+def test_a_route_map_of_the_model_uses_a_list_of_the_model(tgen):
+    """A route-map and a prefix-list of mgmtd reach a bgpd in model mode
+    (mgmtd's native edit: they have no front end of the model yet). A
+    route-map clause names an as-path list of the model. Their text is no
+    command of bgpd in model mode."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -370,32 +428,79 @@ def test_a_route_map_of_the_classic_cli_uses_a_list_of_the_model(tgen):
         r1,
         "merge",
         POLICY,
-        {MODULE: {"as-path-list": [{"name": "APRM", "entry": [entry(5, "permit", regex="^65001_")]}]}},
+        {
+            MODULE: {
+                "as-path-list": [
+                    {"name": "APRM", "entry": [entry(5, "permit", regex="^65001_")]}
+                ]
+            }
+        },
     )
     assert lines(r1, start) == held
-    status, out = vtysh_lines(
-        r1,
-        [
-            "configure terminal",
-            "ip prefix-list PL1 seq 5 permit 10.0.0.0/8 le 24",
-            "route-map RM1 permit 10",
-            "match as-path APRM",
-            "match ip address prefix-list PL1",
-            "set local-preference 200",
+    for line in (
+        "ip prefix-list PL1 seq 5 permit 10.0.0.0/8 le 24",
+        "route-map RM1 permit 10",
+    ):
+        status, out, err = r1.net.cmd_status(
+            "vtysh -d bgpd -c 'configure terminal' -c '%s'" % line, warn=False
+        )
+        out += err
+        assert status != 0 and "Unknown command" in out, "%s: %s" % (line, out)
+    rm1 = {
+        "name": "RM1",
+        "entry": [
+            {
+                "sequence": 10,
+                "action": "permit",
+                "match-condition": [
+                    {
+                        "condition": "frr-bgp-route-map:as-path-list",
+                        "rmap-match-condition": {"frr-bgp-route-map:list-name": "APRM"},
+                    },
+                    {
+                        "condition": "frr-route-map:ipv4-prefix-list",
+                        "rmap-match-condition": {"list-name": "PL1"},
+                    },
+                ],
+                "set-action": [
+                    {
+                        "action": "frr-bgp-route-map:set-local-preference",
+                        "rmap-set-action": {"frr-bgp-route-map:local-pref": "200"},
+                    }
+                ],
+            }
         ],
+    }
+    pl1 = {
+        "type": "ipv4",
+        "name": "PL1",
+        "entry": [
+            {
+                "sequence": 5,
+                "action": "permit",
+                "ipv4-prefix": "10.0.0.0/8",
+                "ipv4-prefix-length-lesser-or-equal": 24,
+            }
+        ],
+    }
+    native_edit_ok(
+        r1,
+        "merge",
+        "/",
+        {
+            "frr-route-map:lib": {"route-map": [rm1]},
+            "frr-filter:lib": {"prefix-list": [pl1]},
+        },
     )
-    assert status == 0 and "Unknown command" not in out, out
-    shown = r1.vtysh_cmd("show route-map RM1")
+    shown = r1.vtysh_cmd("show route-map RM1", daemon="bgpd")
     for text in ("as-path APRM", "ip address prefix-list PL1", "local-preference 200"):
         assert text in shown, shown
-    assert "10.0.0.0/8 le 24" in r1.vtysh_cmd("show ip prefix-list PL1")
-    running = r1.vtysh_cmd("show running-config")
-    assert "route-map RM1 permit 10" in running and "match as-path APRM" in running, running
+    assert "10.0.0.0/8 le 24" in r1.vtysh_cmd("show ip prefix-list PL1", daemon="bgpd")
     assert lines(r1, start) == held
-    status, out = vtysh_lines(
-        r1, ["configure terminal", "no route-map RM1", "no ip prefix-list PL1"]
-    )
-    assert status == 0, out
+    native_edit_ok(r1, "remove", "/frr-route-map:lib/route-map[name='RM1']")
+    native_edit_ok(r1, "remove", "/frr-filter:lib/prefix-list[type='ipv4'][name='PL1']")
+    shown = r1.vtysh_cmd("show route-map RM1", daemon="bgpd")
+    assert "'route-map RM1' not found" in shown, shown
     assert lines(r1, start) == held
     edit_ok(r1, "delete", POLICY + "/as-path-list[name='APRM']")
     assert lines(r1, start) == []
@@ -413,7 +518,9 @@ def test_saved_lists_are_there_after_a_restart(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     data = {
-        "as-path-list": [{"name": "AP1", "entry": [entry(5, "permit", regex="^65001_")]}],
+        "as-path-list": [
+            {"name": "AP1", "entry": [entry(5, "permit", regex="^65001_")]}
+        ],
         "community-list": [
             {
                 "name": "CL1",
@@ -422,13 +529,19 @@ def test_saved_lists_are_there_after_a_restart(tgen):
             }
         ],
         "large-community-list": [
-            {"name": "LC1", "type": "expanded", "entry": [entry(5, "deny", regex="^65002:")]}
+            {
+                "name": "LC1",
+                "type": "expanded",
+                "entry": [entry(5, "deny", regex="^65002:")],
+            }
         ],
         "extended-community-list": [
             {
                 "name": "EC1",
                 "type": "standard",
-                "entry": [entry(5, "permit", route_target={"as2": [community(65001, 1)]})],
+                "entry": [
+                    entry(5, "permit", route_target={"as2": [community(65001, 1)]})
+                ],
             }
         ],
         "community-alias": [dict(community(65001, 100), alias="CUST")],

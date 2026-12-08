@@ -3466,12 +3466,12 @@ static void install_cli_commands(void)
 
 	/* Install route match */
 	route_map_install_match(&route_match_rpki_cmd);
-	install_element(RMAP_NODE, &match_rpki_cmd);
-	install_element(RMAP_NODE, &no_match_rpki_cmd);
+	route_map_install_command(&match_rpki_cmd);
+	route_map_install_command(&no_match_rpki_cmd);
 #ifdef FOUND_ASPA
 	route_map_install_match(&route_match_aspa_cmd);
-	install_element(RMAP_NODE, &match_aspa_cmd);
-	install_element(RMAP_NODE, &no_match_aspa_cmd);
+	route_map_install_command(&match_aspa_cmd);
+	route_map_install_command(&no_match_aspa_cmd);
 #endif
 }
 

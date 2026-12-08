@@ -52,6 +52,7 @@
 #include "bgpd/bgp_script.h"
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_errors.h"
+#include "bgpd/bgp_model.h"
 
 #include "bgpd/bgp_routemap_clippy.c"
 
@@ -8715,7 +8716,8 @@ DEFPY_YANG (match_vpn_dataplane,
 /* Initialization of route map. */
 void bgp_route_map_init(void)
 {
-	route_map_init();
+	/* in a model mode mgmtd owns the route-maps: no commands for them */
+	route_map_init_new(bgp_model_mode());
 
 	route_map_add_hook(bgp_route_map_add);
 	route_map_delete_hook(bgp_route_map_delete);
@@ -8848,145 +8850,145 @@ void bgp_route_map_init(void)
 	route_map_install_set(&route_set_label_index_cmd);
 	route_map_install_set(&route_set_l3vpn_nexthop_encapsulation_cmd);
 
-	install_element(RMAP_NODE, &match_peer_cmd);
-	install_element(RMAP_NODE, &match_peer_local_cmd);
-	install_element(RMAP_NODE, &match_src_peer_cmd);
-	install_element(RMAP_NODE, &no_match_src_peer_cmd);
-	install_element(RMAP_NODE, &no_match_peer_cmd);
-	install_element(RMAP_NODE, &match_ip_route_source_cmd);
-	install_element(RMAP_NODE, &no_match_ip_route_source_cmd);
-	install_element(RMAP_NODE, &match_ip_route_source_prefix_list_cmd);
-	install_element(RMAP_NODE, &no_match_ip_route_source_prefix_list_cmd);
-	install_element(RMAP_NODE, &match_mac_address_cmd);
-	install_element(RMAP_NODE, &no_match_mac_address_cmd);
-	install_element(RMAP_NODE, &match_evpn_vni_cmd);
-	install_element(RMAP_NODE, &no_match_evpn_vni_cmd);
-	install_element(RMAP_NODE, &match_evpn_route_type_cmd);
-	install_element(RMAP_NODE, &no_match_evpn_route_type_cmd);
-	install_element(RMAP_NODE, &match_evpn_rd_cmd);
-	install_element(RMAP_NODE, &no_match_evpn_rd_cmd);
-	install_element(RMAP_NODE, &match_evpn_default_route_cmd);
-	install_element(RMAP_NODE, &no_match_evpn_default_route_cmd);
-	install_element(RMAP_NODE, &set_evpn_gw_ip_ipv4_cmd);
-	install_element(RMAP_NODE, &no_set_evpn_gw_ip_ipv4_cmd);
-	install_element(RMAP_NODE, &set_evpn_gw_ip_ipv6_cmd);
-	install_element(RMAP_NODE, &no_set_evpn_gw_ip_ipv6_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_evpn_rmac_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_evpn_rmac_cmd);
-	install_element(RMAP_NODE, &match_vrl_source_vrf_cmd);
-	install_element(RMAP_NODE, &no_match_vrl_source_vrf_cmd);
+	route_map_install_command(&match_peer_cmd);
+	route_map_install_command(&match_peer_local_cmd);
+	route_map_install_command(&match_src_peer_cmd);
+	route_map_install_command(&no_match_src_peer_cmd);
+	route_map_install_command(&no_match_peer_cmd);
+	route_map_install_command(&match_ip_route_source_cmd);
+	route_map_install_command(&no_match_ip_route_source_cmd);
+	route_map_install_command(&match_ip_route_source_prefix_list_cmd);
+	route_map_install_command(&no_match_ip_route_source_prefix_list_cmd);
+	route_map_install_command(&match_mac_address_cmd);
+	route_map_install_command(&no_match_mac_address_cmd);
+	route_map_install_command(&match_evpn_vni_cmd);
+	route_map_install_command(&no_match_evpn_vni_cmd);
+	route_map_install_command(&match_evpn_route_type_cmd);
+	route_map_install_command(&no_match_evpn_route_type_cmd);
+	route_map_install_command(&match_evpn_rd_cmd);
+	route_map_install_command(&no_match_evpn_rd_cmd);
+	route_map_install_command(&match_evpn_default_route_cmd);
+	route_map_install_command(&no_match_evpn_default_route_cmd);
+	route_map_install_command(&set_evpn_gw_ip_ipv4_cmd);
+	route_map_install_command(&no_set_evpn_gw_ip_ipv4_cmd);
+	route_map_install_command(&set_evpn_gw_ip_ipv6_cmd);
+	route_map_install_command(&no_set_evpn_gw_ip_ipv6_cmd);
+	route_map_install_command(&set_ecommunity_evpn_rmac_cmd);
+	route_map_install_command(&no_set_ecommunity_evpn_rmac_cmd);
+	route_map_install_command(&match_vrl_source_vrf_cmd);
+	route_map_install_command(&no_match_vrl_source_vrf_cmd);
 
-	install_element(RMAP_NODE, &match_aspath_cmd);
-	install_element(RMAP_NODE, &no_match_aspath_cmd);
-	install_element(RMAP_NODE, &match_aspath_count_cmd);
-	install_element(RMAP_NODE, &match_local_pref_cmd);
-	install_element(RMAP_NODE, &no_match_local_pref_cmd);
-	install_element(RMAP_NODE, &match_alias_cmd);
-	install_element(RMAP_NODE, &no_match_alias_cmd);
-	install_element(RMAP_NODE, &match_community_cmd);
-	install_element(RMAP_NODE, &no_match_community_cmd);
-	install_element(RMAP_NODE, &match_community_limit_cmd);
-	install_element(RMAP_NODE, &match_extcommunity_limit_cmd);
-	install_element(RMAP_NODE, &match_lcommunity_cmd);
-	install_element(RMAP_NODE, &no_match_lcommunity_cmd);
-	install_element(RMAP_NODE, &match_ecommunity_cmd);
-	install_element(RMAP_NODE, &no_match_ecommunity_cmd);
-	install_element(RMAP_NODE, &match_origin_cmd);
-	install_element(RMAP_NODE, &no_match_origin_cmd);
-	install_element(RMAP_NODE, &match_probability_cmd);
-	install_element(RMAP_NODE, &no_match_probability_cmd);
+	route_map_install_command(&match_aspath_cmd);
+	route_map_install_command(&no_match_aspath_cmd);
+	route_map_install_command(&match_aspath_count_cmd);
+	route_map_install_command(&match_local_pref_cmd);
+	route_map_install_command(&no_match_local_pref_cmd);
+	route_map_install_command(&match_alias_cmd);
+	route_map_install_command(&no_match_alias_cmd);
+	route_map_install_command(&match_community_cmd);
+	route_map_install_command(&no_match_community_cmd);
+	route_map_install_command(&match_community_limit_cmd);
+	route_map_install_command(&match_extcommunity_limit_cmd);
+	route_map_install_command(&match_lcommunity_cmd);
+	route_map_install_command(&no_match_lcommunity_cmd);
+	route_map_install_command(&match_ecommunity_cmd);
+	route_map_install_command(&no_match_ecommunity_cmd);
+	route_map_install_command(&match_origin_cmd);
+	route_map_install_command(&no_match_origin_cmd);
+	route_map_install_command(&match_probability_cmd);
+	route_map_install_command(&no_match_probability_cmd);
 
-	install_element(RMAP_NODE, &no_set_table_id_cmd);
-	install_element(RMAP_NODE, &set_table_id_cmd);
-	install_element(RMAP_NODE, &set_ip_nexthop_peer_cmd);
-	install_element(RMAP_NODE, &set_ip_nexthop_unchanged_cmd);
-	install_element(RMAP_NODE, &set_local_pref_cmd);
-	install_element(RMAP_NODE, &set_distance_cmd);
-	install_element(RMAP_NODE, &no_set_distance_cmd);
-	install_element(RMAP_NODE, &no_set_local_pref_cmd);
-	install_element(RMAP_NODE, &set_weight_cmd);
-	install_element(RMAP_NODE, &set_label_index_cmd);
-	install_element(RMAP_NODE, &no_set_weight_cmd);
-	install_element(RMAP_NODE, &no_set_label_index_cmd);
-	install_element(RMAP_NODE, &set_aspath_prepend_asn_cmd);
-	install_element(RMAP_NODE, &set_aspath_prepend_lastas_cmd);
-	install_element(RMAP_NODE, &set_aspath_exclude_cmd);
-	install_element(RMAP_NODE, &set_aspath_exclude_all_cmd);
-	install_element(RMAP_NODE, &set_aspath_exclude_access_list_cmd);
-	install_element(RMAP_NODE, &set_aspath_replace_asn_cmd);
-	install_element(RMAP_NODE, &set_aspath_replace_access_list_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_prepend_last_as_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_prepend_as_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_exclude_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_exclude_all_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_exclude_access_list_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_replace_asn_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_replace_access_list_cmd);
-	install_element(RMAP_NODE, &set_origin_cmd);
-	install_element(RMAP_NODE, &no_set_origin_cmd);
-	install_element(RMAP_NODE, &set_atomic_aggregate_cmd);
-	install_element(RMAP_NODE, &no_set_atomic_aggregate_cmd);
-	install_element(RMAP_NODE, &set_aigp_metric_cmd);
-	install_element(RMAP_NODE, &no_set_aigp_metric_cmd);
-	install_element(RMAP_NODE, &set_aggregator_as_cmd);
-	install_element(RMAP_NODE, &no_set_aggregator_as_cmd);
-	install_element(RMAP_NODE, &set_community_cmd);
-	install_element(RMAP_NODE, &set_community_none_cmd);
-	install_element(RMAP_NODE, &no_set_community_cmd);
-	install_element(RMAP_NODE, &no_set_community_short_cmd);
+	route_map_install_command(&no_set_table_id_cmd);
+	route_map_install_command(&set_table_id_cmd);
+	route_map_install_command(&set_ip_nexthop_peer_cmd);
+	route_map_install_command(&set_ip_nexthop_unchanged_cmd);
+	route_map_install_command(&set_local_pref_cmd);
+	route_map_install_command(&set_distance_cmd);
+	route_map_install_command(&no_set_distance_cmd);
+	route_map_install_command(&no_set_local_pref_cmd);
+	route_map_install_command(&set_weight_cmd);
+	route_map_install_command(&set_label_index_cmd);
+	route_map_install_command(&no_set_weight_cmd);
+	route_map_install_command(&no_set_label_index_cmd);
+	route_map_install_command(&set_aspath_prepend_asn_cmd);
+	route_map_install_command(&set_aspath_prepend_lastas_cmd);
+	route_map_install_command(&set_aspath_exclude_cmd);
+	route_map_install_command(&set_aspath_exclude_all_cmd);
+	route_map_install_command(&set_aspath_exclude_access_list_cmd);
+	route_map_install_command(&set_aspath_replace_asn_cmd);
+	route_map_install_command(&set_aspath_replace_access_list_cmd);
+	route_map_install_command(&no_set_aspath_prepend_last_as_cmd);
+	route_map_install_command(&no_set_aspath_prepend_as_cmd);
+	route_map_install_command(&no_set_aspath_exclude_cmd);
+	route_map_install_command(&no_set_aspath_exclude_all_cmd);
+	route_map_install_command(&no_set_aspath_exclude_access_list_cmd);
+	route_map_install_command(&no_set_aspath_replace_asn_cmd);
+	route_map_install_command(&no_set_aspath_replace_access_list_cmd);
+	route_map_install_command(&set_origin_cmd);
+	route_map_install_command(&no_set_origin_cmd);
+	route_map_install_command(&set_atomic_aggregate_cmd);
+	route_map_install_command(&no_set_atomic_aggregate_cmd);
+	route_map_install_command(&set_aigp_metric_cmd);
+	route_map_install_command(&no_set_aigp_metric_cmd);
+	route_map_install_command(&set_aggregator_as_cmd);
+	route_map_install_command(&no_set_aggregator_as_cmd);
+	route_map_install_command(&set_community_cmd);
+	route_map_install_command(&set_community_none_cmd);
+	route_map_install_command(&no_set_community_cmd);
+	route_map_install_command(&no_set_community_short_cmd);
 #if CONFDATE > 20270527
 	CPP_NOTICE("Remove `[no] set comm-list <COMM_LIST> delete` commands")
 #endif
-	install_element(RMAP_NODE, &set_community_delete_cmd);
-	install_element(RMAP_NODE, &no_set_community_delete_cmd);
-	install_element(RMAP_NODE, &set_community_change_cmd);
-	install_element(RMAP_NODE, &no_set_community_change_cmd);
-	install_element(RMAP_NODE, &set_lcommunity_cmd);
-	install_element(RMAP_NODE, &set_lcommunity_none_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity1_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity1_short_cmd);
+	route_map_install_command(&set_community_delete_cmd);
+	route_map_install_command(&no_set_community_delete_cmd);
+	route_map_install_command(&set_community_change_cmd);
+	route_map_install_command(&no_set_community_change_cmd);
+	route_map_install_command(&set_lcommunity_cmd);
+	route_map_install_command(&set_lcommunity_none_cmd);
+	route_map_install_command(&no_set_lcommunity_cmd);
+	route_map_install_command(&no_set_lcommunity1_cmd);
+	route_map_install_command(&no_set_lcommunity1_short_cmd);
 #if CONFDATE > 20270527
 	CPP_NOTICE("Remove `[no] set large-comm-list <COMM_LIST> delete` commands")
 #endif
-	install_element(RMAP_NODE, &set_lcommunity_delete_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity_delete_cmd);
-	install_element(RMAP_NODE, &set_lcommunity_delete_method2_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity_delete_method2_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity_delete_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_rt_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_rt_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_rt_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_soo_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_soo_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_soo_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_lb_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_lb_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_lb_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_none_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_none_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_nt_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_nt_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_nt_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_color_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_color_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_color_all_cmd);
+	route_map_install_command(&set_lcommunity_delete_cmd);
+	route_map_install_command(&no_set_lcommunity_delete_cmd);
+	route_map_install_command(&set_lcommunity_delete_method2_cmd);
+	route_map_install_command(&no_set_lcommunity_delete_method2_cmd);
+	route_map_install_command(&no_set_lcommunity_delete_short_cmd);
+	route_map_install_command(&set_ecommunity_rt_cmd);
+	route_map_install_command(&no_set_ecommunity_rt_cmd);
+	route_map_install_command(&no_set_ecommunity_rt_short_cmd);
+	route_map_install_command(&set_ecommunity_soo_cmd);
+	route_map_install_command(&no_set_ecommunity_soo_cmd);
+	route_map_install_command(&no_set_ecommunity_soo_short_cmd);
+	route_map_install_command(&set_ecommunity_lb_cmd);
+	route_map_install_command(&no_set_ecommunity_lb_cmd);
+	route_map_install_command(&no_set_ecommunity_lb_short_cmd);
+	route_map_install_command(&set_ecommunity_none_cmd);
+	route_map_install_command(&no_set_ecommunity_none_cmd);
+	route_map_install_command(&set_ecommunity_nt_cmd);
+	route_map_install_command(&no_set_ecommunity_nt_cmd);
+	route_map_install_command(&no_set_ecommunity_nt_short_cmd);
+	route_map_install_command(&set_ecommunity_color_cmd);
+	route_map_install_command(&no_set_ecommunity_color_cmd);
+	route_map_install_command(&no_set_ecommunity_color_all_cmd);
 #if CONFDATE > 20270527
 	CPP_NOTICE("Remove `[no] set ext-comm-list <COMM_LIST> delete` commands")
 #endif
-	install_element(RMAP_NODE, &set_ecommunity_delete_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_delete_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_delete_method2_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_delete_method2_cmd);
+	route_map_install_command(&set_ecommunity_delete_cmd);
+	route_map_install_command(&no_set_ecommunity_delete_cmd);
+	route_map_install_command(&set_ecommunity_delete_method2_cmd);
+	route_map_install_command(&no_set_ecommunity_delete_method2_cmd);
 #ifdef KEEP_OLD_VPN_COMMANDS
-	install_element(RMAP_NODE, &set_vpn_nexthop_cmd);
-	install_element(RMAP_NODE, &no_set_vpn_nexthop_cmd);
+	route_map_install_command(&set_vpn_nexthop_cmd);
+	route_map_install_command(&no_set_vpn_nexthop_cmd);
 #endif /* KEEP_OLD_VPN_COMMANDS */
-	install_element(RMAP_NODE, &set_ipx_vpn_nexthop_cmd);
-	install_element(RMAP_NODE, &no_set_ipx_vpn_nexthop_cmd);
-	install_element(RMAP_NODE, &set_originator_id_cmd);
-	install_element(RMAP_NODE, &no_set_originator_id_cmd);
-	install_element(RMAP_NODE, &set_l3vpn_nexthop_encapsulation_cmd);
+	route_map_install_command(&set_ipx_vpn_nexthop_cmd);
+	route_map_install_command(&no_set_ipx_vpn_nexthop_cmd);
+	route_map_install_command(&set_originator_id_cmd);
+	route_map_install_command(&no_set_originator_id_cmd);
+	route_map_install_command(&set_l3vpn_nexthop_encapsulation_cmd);
 
 	route_map_install_match(&route_match_ipv6_address_cmd);
 	route_map_install_match(&route_match_ipv6_next_hop_cmd);
@@ -9002,24 +9004,24 @@ void bgp_route_map_init(void)
 	route_map_install_match(&route_match_rpki_extcommunity_cmd);
 	route_map_install_match(&route_match_vpn_dataplane_cmd);
 
-	install_element(RMAP_NODE, &match_vpn_dataplane_cmd);
-	install_element(RMAP_NODE, &match_ipv6_next_hop_address_cmd);
-	install_element(RMAP_NODE, &no_match_ipv6_next_hop_address_cmd);
-	install_element(RMAP_NODE, &match_ipv6_next_hop_old_cmd);
-	install_element(RMAP_NODE, &no_match_ipv6_next_hop_old_cmd);
-	install_element(RMAP_NODE, &match_ipv4_next_hop_cmd);
-	install_element(RMAP_NODE, &no_match_ipv4_next_hop_cmd);
-	install_element(RMAP_NODE, &set_ipv6_nexthop_global_cmd);
-	install_element(RMAP_NODE, &no_set_ipv6_nexthop_global_cmd);
-	install_element(RMAP_NODE, &set_ipv6_nexthop_prefer_global_cmd);
-	install_element(RMAP_NODE, &no_set_ipv6_nexthop_prefer_global_cmd);
-	install_element(RMAP_NODE, &set_ipv6_nexthop_peer_cmd);
-	install_element(RMAP_NODE, &no_set_ipv6_nexthop_peer_cmd);
-	install_element(RMAP_NODE, &match_rpki_extcommunity_cmd);
-	install_element(RMAP_NODE, &match_source_protocol_cmd);
-	install_element(RMAP_NODE, &no_match_source_protocol_cmd);
+	route_map_install_command(&match_vpn_dataplane_cmd);
+	route_map_install_command(&match_ipv6_next_hop_address_cmd);
+	route_map_install_command(&no_match_ipv6_next_hop_address_cmd);
+	route_map_install_command(&match_ipv6_next_hop_old_cmd);
+	route_map_install_command(&no_match_ipv6_next_hop_old_cmd);
+	route_map_install_command(&match_ipv4_next_hop_cmd);
+	route_map_install_command(&no_match_ipv4_next_hop_cmd);
+	route_map_install_command(&set_ipv6_nexthop_global_cmd);
+	route_map_install_command(&no_set_ipv6_nexthop_global_cmd);
+	route_map_install_command(&set_ipv6_nexthop_prefer_global_cmd);
+	route_map_install_command(&no_set_ipv6_nexthop_prefer_global_cmd);
+	route_map_install_command(&set_ipv6_nexthop_peer_cmd);
+	route_map_install_command(&no_set_ipv6_nexthop_peer_cmd);
+	route_map_install_command(&match_rpki_extcommunity_cmd);
+	route_map_install_command(&match_source_protocol_cmd);
+	route_map_install_command(&no_match_source_protocol_cmd);
 #ifdef HAVE_SCRIPTING
-	install_element(RMAP_NODE, &match_script_cmd);
+	route_map_install_command(&match_script_cmd);
 #endif
 }
 

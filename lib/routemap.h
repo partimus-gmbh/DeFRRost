@@ -1163,6 +1163,18 @@ extern void route_map_optimization_disabled_show(struct vty *vty,
 						 const struct lyd_node *dnode,
 						 bool show_defaults);
 extern void route_map_cli_init(void);
+/* Whether the route-map commands are installed in this process. */
+extern bool route_map_cli_installed(void);
+/*
+ * Install a command of a route-map entry where the route-map commands are,
+ * none in a process that gets its route-maps from mgmtd
+ * (route_map_init_new()).
+ */
+#define route_map_install_command(cmd_)                                                           \
+	do {                                                                                      \
+		if (route_map_cli_installed())                                                    \
+			install_element(RMAP_NODE, cmd_);                                         \
+	} while (0)
 
 extern void route_map_show_debug(struct vty *vty);
 
