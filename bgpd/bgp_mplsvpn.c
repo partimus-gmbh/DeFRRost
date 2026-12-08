@@ -2690,6 +2690,32 @@ static bool vpn_leak_source_offers_to(const struct bgp *to_bgp, afi_t afi,
 	return false;
 }
 
+/*
+ * Take back every import of path_vpn in the table of bn. A VPN path can
+ * have more than one import in a table (leak_update() keeps an import of
+ * another transport), each of them goes.
+ */
+static void vpn_leak_to_vrf_withdraw_imports(struct bgp *to_bgp, struct bgp_dest *bn,
+					     struct bgp_path_info *path_vpn, afi_t afi,
+					     safi_t safi, int debug)
+{
+	const struct prefix *p = bgp_dest_get_prefix(bn);
+	struct bgp_path_info *bpi;
+
+	for (bpi = bgp_dest_get_bgp_path_info(bn); bpi; bpi = bpi->next) {
+		if (!bpi->extra || !bpi->extra->vrfleak || bpi->extra->vrfleak->parent != path_vpn)
+			continue;
+		if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
+			continue;
+		if (debug)
+			zlog_debug("%s: deleting bpi %p from %s", __func__, bpi,
+				   to_bgp->name_pretty);
+		bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
+		bgp_path_info_mark_for_delete(bn, bpi);
+		bgp_process(to_bgp, bn, bpi, afi, safi);
+	}
+}
+
 static void vpn_leak_to_vrf_update_onevrf(struct bgp *to_bgp,	/* to */
 					  struct bgp *from_bgp, /* from */
 					  struct bgp_path_info *path_vpn, struct prefix_rd *prd,
@@ -2963,6 +2989,8 @@ static void vpn_leak_to_vrf_update_onevrf(struct bgp *to_bgp,	/* to */
 					to_bgp->vpn_policy[afi]
 						.rmap[BGP_VPN_POLICY_DIR_FROMVPN]
 						->name);
+			/* an earlier version of the path may have been imported */
+			vpn_leak_to_vrf_withdraw_imports(to_bgp, bn, path_vpn, afi, safi, debug);
 			bgp_dest_unlock_node(bn);
 			return;
 		}
