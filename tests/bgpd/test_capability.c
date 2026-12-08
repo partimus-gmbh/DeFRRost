@@ -1374,6 +1374,66 @@ static void mp_unset_test(const char *name, const char *desc, safi_t nego_safi,
 	result_print(oldfailed);
 }
 
+static void stalepath_never(struct event *event)
+{
+}
+
+/*
+ * A Dynamic Capability Message that removes IPv6 unicast (MP UNSET), which
+ * the session negotiated, while an inbound replay of it runs: the peer has
+ * begun an enhanced refresh (BoRR, the stale timer armed) and the prefix
+ * limit check waits for its end. The peer sends no EoRR for a family it
+ * removed: the refresh and the wait end with the family, so that its
+ * routes go and a later activation checks the limit at every UPDATE.
+ */
+static void mp_unset_replay_test(void)
+{
+	struct peer *p = peer_create_accept(bgp, NULL);
+	uint8_t msg[] = {
+		CAPABILITY_ACTION_UNSET, CAPABILITY_CODE_MP, 0x04, 0x00, 0x02, 0x00,
+		IANA_SAFI_UNICAST,
+	};
+	struct peer_af *paf;
+	int oldfailed = failed;
+	uint32_t left;
+	bool timer;
+	int ret;
+
+	p->host = (char *)"mp-unset-replay";
+	SET_FLAG(p->cap, PEER_CAP_DYNAMIC_ADV | PEER_CAP_DYNAMIC_RCV);
+	p->connection->status = Established;
+	p->connection->curr = stream_new(BGP_MAX_PACKET_SIZE);
+	/* IPv6 unicast, and IPv4 unicast besides */
+	p->afc[AFI_IP][SAFI_UNICAST] = 1;
+	p->afc_recv[AFI_IP][SAFI_UNICAST] = 1;
+	p->afc_nego[AFI_IP][SAFI_UNICAST] = 1;
+	p->afc[AFI_IP6][SAFI_UNICAST] = 1;
+	p->afc_recv[AFI_IP6][SAFI_UNICAST] = 1;
+	p->afc_nego[AFI_IP6][SAFI_UNICAST] = 1;
+	paf = peer_af_create(p, AFI_IP6, SAFI_UNICAST);
+	assert(paf);
+	SET_FLAG(p->af_sflags[AFI_IP6][SAFI_UNICAST],
+		 PEER_STATUS_ENHANCED_REFRESH | PEER_STATUS_PREFIX_DEFERRED);
+	event_add_timer(bm->master, stalepath_never, paf, 360, &paf->t_refresh_stalepath);
+
+	stream_write(p->connection->curr, msg, sizeof(msg));
+
+	printf("DynCapMP-unset-replay: Dynamic Capability Message, MP UNSET of IPv6 unicast during its enhanced refresh\n");
+
+	ret = bgp_capability_receive(p->connection, sizeof(msg));
+	left = p->af_sflags[AFI_IP6][SAFI_UNICAST] &
+	       (PEER_STATUS_ENHANCED_REFRESH | PEER_STATUS_PREFIX_DEFERRED);
+	timer = event_is_scheduled(paf->t_refresh_stalepath);
+	printf("parsed?: %s\n", ret == BGP_Stop ? "no" : "yes");
+	printf("refresh and wait flags left 0x%x (expected 0), stale timer %s (expected off)\n",
+	       left, timer ? "on" : "off");
+	if (ret == BGP_Stop || left || timer)
+		failed++;
+	event_cancel(&paf->t_refresh_stalepath);
+
+	result_print(oldfailed);
+}
+
 /* What a case of open_send_test() configures besides its family. */
 #define OPEN_ORF   (1 << 0) /* prefix ORF both ways in the family */
 #define OPEN_NO_RX (1 << 1) /* addpath receive disabled, no send: no direction */
@@ -1591,6 +1651,7 @@ int main(void)
 	mp_unset_test("DynCapMP-unset-unicast",
 		      "Dynamic Capability Message, MP UNSET of IPv4 unicast, never negotiated",
 		      SAFI_LABELED_UNICAST, IANA_SAFI_UNICAST);
+	mp_unset_replay_test();
 
 	open_send_test("OPEN-nofamily", "OPEN of a neighbor with no family", AFI_UNSPEC,
 		       SAFI_UNSPEC, false, 0);
