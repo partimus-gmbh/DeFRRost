@@ -72,6 +72,10 @@ REASON_MODEL_START = (
     "run-time BGP text for a model bgpd that starts from the model data of "
     "its section"
 )
+REASON_START_UNKNOWN = (
+    "the start of the router is not known: its files are in several folders "
+    "the program does not choose from, or in files that name no router"
+)
 REASON_RESTART_POLICY = (
     "a daemon restart after a run-time policy change (the daemon reads its "
     "file again, mgmtd keeps the change)"
@@ -109,6 +113,7 @@ def convert_program(
     policy_starts=None,
     model_starts=None,
     zebra_maps=None,
+    starts_closed=True,
 ):
     """Convert the run-time sites of a test program. start_texts: router
     name -> classic start text of that router's BGP. files: the files of
@@ -119,12 +124,16 @@ def convert_program(
     (policy.modules()), read from start_texts when not given.
     model_starts: router name -> the model data of the BGP a model bgpd
     starts from, for routers whose start is not classic text.
-    zebra_maps: router name -> the route-maps its start binds in zebra. A
+    zebra_maps: router name -> the route-maps its start binds in zebra.
+    A start given as None is not known, and with starts_closed false
+    neither is that of a router the starts do not name. A
     ProgramResult whose src is the new program (unchanged when there is
     nothing to do), or with refusals."""
     pres = ProgramResult()
     pres.src = src
-    conv = _Routers(start_texts, classic_bgp, policy_starts, model_starts, zebra_maps)
+    conv = _Routers(
+        start_texts, classic_bgp, policy_starts, model_starts, zebra_maps, starts_closed
+    )
     found, loose, prog = sites.analyse(src, files, conv.kinds)
     for lineno, detail, reason in loose:
         what = REASON_POLICY_TEXT if reason.startswith("policy") else REASON_TEXT
@@ -206,11 +215,18 @@ class _Routers:
     by the runs of its sites."""
 
     def __init__(
-        self, start_texts, classic_bgp, policy_starts, model_starts, zebra_maps
+        self,
+        start_texts,
+        classic_bgp,
+        policy_starts,
+        model_starts,
+        zebra_maps,
+        closed=True,
     ):
         self.start_texts = start_texts
         self.model_starts = model_starts or {}
         self.zebra_maps = zebra_maps or {}
+        self.closed = closed
         self.classic = classic_bgp
         self.policy_starts = policy_starts
         self.kinds = ("policy",) if classic_bgp else sites.KINDS
@@ -264,6 +280,8 @@ class _Routers:
         that is not there, as the start conversion does: refused with the
         first such name. A classic bgpd binds by name late."""
         state = self.states.get(router)
+        if self.model_starts:
+            self._unknown(router, self.model_starts)
         if state is None and router in self.model_starts:
             refs = model.bindings(self.model_starts[router])
         else:
@@ -276,7 +294,14 @@ class _Routers:
         for _, line, reason in policy.undefined(objects, refs):
             raise snippet.Refused(line, reason)
 
+    def _unknown(self, router, starts):
+        """Refuse a router whose start is not known."""
+        if starts.get(router, {}) is None or (router not in starts and not self.closed):
+            raise snippet.Refused("router %s" % router, REASON_START_UNKNOWN)
+
     def _bgp(self, router):
+        if self.model_starts:
+            self._unknown(router, self.model_starts)
         if router in self.model_starts:
             raise snippet.Refused("router %s" % router, REASON_MODEL_START)
         if router not in self.states:
@@ -291,6 +316,7 @@ class _Routers:
     def _policy(self, router):
         if router not in self.policies:
             if self.policy_starts is not None:
+                self._unknown(router, self.policy_starts)
                 doc = self.policy_starts.get(router, {})
             else:
                 text = self.start_texts.get(router, "")
