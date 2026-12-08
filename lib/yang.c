@@ -1496,9 +1496,13 @@ int yang_get_key_preds(char *s, const struct lysc_node *snode, const struct yang
 	ssize_t i = 0;
 
 	LY_FOR_KEYS (snode, skey) {
+		char quote;
+
 		assert(i < keys->num);
-		len2 = snprintf(s + len, space - len, "[%s='%s']", skey->name,
-				keys->key[i]);
+		/* an XPath literal has no escapes: the quote the value lacks */
+		quote = strchr(keys->key[i], '\'') ? '"' : '\'';
+		len2 = snprintf(s + len, space - len, "[%s=%c%s%c]", skey->name, quote,
+				keys->key[i], quote);
 		if (len2 > space - len)
 			len = space;
 		else
