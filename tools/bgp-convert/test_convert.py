@@ -504,7 +504,7 @@ def test_a_setting_before_the_neighbor_exists_is_refused():
 def test_every_refused_line_is_reported():
     lines = refusals(
         "router bgp 1\n address-family l2vpn evpn\n  advertise-all-vni\n exit-address-family\n"
-        " bgp listen range 10.0.0.0/8 peer-group X\n"
+        " bgp bestpath prefer-mpls-over-srv6\n"
         "dump bgp all /tmp/x\n"
     )
     assert [n for n, _, _ in lines] == [2, 5, 6]
@@ -512,10 +512,109 @@ def test_every_refused_line_is_reported():
 
 def test_not_built_settings_are_refused():
     assert "not built" in refusals("dump bgp all /tmp/dump\n")[0][2]
-    assert (
-        "not built"
-        in refusals("router bgp 1\n bgp listen range 10.0.0.0/8 peer-group X\n")[0][2]
+
+
+# ---------------------------------------------------------- dynamic neighbors
+
+DYN = "router bgp 1\n" " neighbor DYN peer-group\n" " neighbor DYN remote-as external\n"
+
+
+def test_listen_ranges_and_limit_are_dynamic_neighbors():
+    b = bgp(
+        DYN + " bgp listen limit 20\n"
+        " bgp listen range 10.0.0.1/24 peer-group DYN\n"
+        " bgp listen range 2001:db8::/64 peer-group DYN\n"
     )
+    assert b["dynamic-neighbors"] == {
+        "maximum": 20,
+        "range": [
+            {"prefix": "10.0.0.0/24", "group": "DYN"},
+            {"prefix": "2001:db8::/64", "group": "DYN"},
+        ],
+    }
+
+
+def test_a_range_given_twice_is_one_entry():
+    b = bgp(
+        DYN + " bgp listen range 10.0.0.0/24 peer-group DYN\n"
+        " bgp listen range 10.0.0.0/24 peer-group DYN\n"
+    )
+    assert b["dynamic-neighbors"] == {
+        "range": [{"prefix": "10.0.0.0/24", "group": "DYN"}]
+    }
+
+
+def test_ranges_of_a_vrf_may_overlap_those_of_the_base_instance():
+    doc = doc_of(
+        DYN + " bgp listen range 10.0.0.0/8 peer-group DYN\n"
+        "exit\n"
+        + DYN.replace("router bgp 1", "router bgp 1 vrf red")
+        + " bgp listen range 10.0.0.0/24 peer-group DYN\n"
+    )
+    assert l3vpn(doc, "red")["dynamic-neighbors"]["range"] == [
+        {"prefix": "10.0.0.0/24", "group": "DYN"}
+    ]
+
+
+def test_ranges_the_model_refuses_are_refused_with_the_reason():
+    cases = [
+        (
+            "router bgp 1\n bgp listen range 10.0.0.0/8 peer-group X\n",
+            "peer-group X is not defined before",
+        ),
+        (
+            "router bgp 1\n neighbor DYN peer-group\n"
+            " bgp listen range 10.0.0.0/8 peer-group DYN\n",
+            classic.RANGE_NO_REMOTE_AS,
+        ),
+        (
+            DYN.replace(
+                "router bgp 1\n", "router bgp 1\n no bgp default ipv4-unicast\n"
+            )
+            + " bgp listen range 10.0.0.0/8 peer-group DYN\n",
+            classic.RANGE_NO_FAMILY,
+        ),
+        (
+            DYN + " bgp listen range fe80::/64 peer-group DYN\n",
+            classic.RANGE_LINK_LOCAL,
+        ),
+        (
+            DYN + " bgp listen range ::ffff:10.0.0.0/104 peer-group DYN\n",
+            classic.RANGE_MAPPED,
+        ),
+        (
+            DYN + " bgp listen range 10.0.0.0/8 peer-group DYN\n"
+            " bgp listen range 10.1.0.0/16 peer-group DYN\n",
+            classic.RANGE_OVERLAP,
+        ),
+        (
+            DYN + " neighbor DYN2 peer-group\n neighbor DYN2 remote-as internal\n"
+            " bgp listen range 10.0.0.0/8 peer-group DYN\n"
+            " bgp listen range 10.0.0.0/8 peer-group DYN2\n",
+            classic.RANGE_OVERLAP,
+        ),
+        (
+            DYN
+            + " bgp listen range 10.0.0.0/8 peer-group DYN\nexit\n"
+            + DYN.replace("router bgp 1", "router bgp 2 view v")
+            + " bgp listen range 10.2.0.0/16 peer-group DYN\n",
+            classic.RANGE_SHARED,
+        ),
+    ]
+    for text, reason in cases:
+        assert reason in [r[2] for r in refusals(text)], text
+
+
+def test_a_range_of_a_group_with_a_bind_interface_is_refused():
+    assert refusals(
+        DYN + " neighbor DYN interface eth0\n"
+        " bgp listen range 10.0.0.0/8 peer-group DYN\n"
+    )
+
+
+def test_a_listen_limit_out_of_range_is_refused():
+    assert refusals("router bgp 1\n bgp listen limit 0\n")
+    assert refusals("router bgp 1\n bgp listen limit 65536\n")
 
 
 def test_what_a_model_bgpd_refuses_is_refused_with_the_reason():
