@@ -112,7 +112,6 @@ from lib.topogen import get_topogen
 from lib.topolog import logger
 
 from irb_edge_common import (
-    ROOT,
     config,
     edit_ok,
     eui64_ll,
@@ -153,6 +152,7 @@ from irb_mh_common import (
     mode2_to_mode1_kernel,
     peer_of,
     ping,
+    put_services,
     set_active,
     start,
     stop,
@@ -176,7 +176,8 @@ from irb_wire_common import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-bgp:bgp"
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 
 ESI_RAW = wire.esi_bytes(ESI)
 # RFC 7432 7.6: the six high-order octets of the ESI value
@@ -244,7 +245,7 @@ def _tgen():
 
 
 def bgp_edit(leaf, data):
-    "A merge of data into the BGP tree of leaf."
+    "A merge of data into the BGP of l3vpn default of leaf."
     edit_ok(get_topogen().gears[leaf], "merge", BGP, {"frr-bgp:bgp": data})
 
 
@@ -1469,7 +1470,7 @@ def test_irb_mode1():
     unchanged."""
     tgen = _tgen()
     for leaf in LEAVES:
-        edit_ok(tgen.gears[leaf], "replace", ROOT, mode_services(1, leaf))
+        put_services(tgen.gears[leaf], mode_services(1, leaf))
     for leaf in LEAVES:
         for vni in VNIS:
             mode2_to_mode1_kernel(tgen.gears[leaf], vni)
