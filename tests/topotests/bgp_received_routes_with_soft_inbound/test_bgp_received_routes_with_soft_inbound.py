@@ -17,6 +17,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -29,7 +30,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -108,14 +109,10 @@ def test_bgp_adj_routes_json_error_paths():
     r1 = tgen.gears["r1"]
 
     # Disable soft-reconfiguration to trigger warning paths
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        no neighbor 192.168.1.2 soft-reconfiguration inbound
-        end
-    """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/address-family/ipv4-unicast/keep-pre-policy-routes",
     )
 
     def _check_adj_route_json_consistency():
@@ -162,14 +159,29 @@ def test_bgp_adj_routes_json_error_paths():
     assert result is None, f"JSON consistency check failed: {result}"
 
     # Restore original configuration
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv4 unicast
-        neighbor 192.168.1.2 soft-reconfiguration inbound
-        end
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {"keep-pre-policy-routes": True}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
 
