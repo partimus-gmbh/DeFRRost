@@ -156,12 +156,50 @@ def config(router, text):
     assert not refused, "%s refused '%s': %s" % (router.name, text, out)
 
 
+DEFAULT = "router bgp 65000"
+RED = "router bgp 65000 vrf RED"
+
+
+def running_blocks(router):
+    """bgpd's running configuration at router by instance: {its router bgp
+    line: its lines, stripped}. The default instance always exists: a
+    configuration without it is no answer and fails the test."""
+    blocks = {}
+    block = None
+    for line in router.vtysh_cmd("show running-config bgpd").splitlines():
+        if line.startswith("router bgp "):
+            block = blocks.setdefault(line.strip(), [])
+        elif line.startswith("exit") or (line and not line[0].isspace()):
+            block = None
+        elif block is not None:
+            block.append(line.strip())
+    assert DEFAULT in blocks, "no running configuration of bgpd at %s" % router.name
+    return blocks
+
+
 def running_lines(router):
-    "bgpd's running configuration at router, as stripped lines."
-    return [
-        line.strip()
-        for line in router.vtysh_cmd("show running-config bgpd").splitlines()
-    ]
+    "bgpd's running configuration of all its instances at router, stripped lines."
+    return [line for lines in running_blocks(router).values() for line in lines]
+
+
+def only_in(router, header, wanted):
+    """What is wrong with the lines wanted at router: each must be in the
+    instance of header and in no other instance. None if nothing."""
+    blocks = running_blocks(router)
+    missing = [line for line in wanted if line not in blocks.get(header, [])]
+    elsewhere = {
+        other: [line for line in wanted if line in lines]
+        for other, lines in blocks.items()
+        if other != header
+    }
+    elsewhere = {other: lines for other, lines in elsewhere.items() if lines}
+    if missing or elsewhere:
+        return "not under %s: %s, under another instance: %s" % (
+            header,
+            missing,
+            elsewhere,
+        )
+    return None
 
 
 def nexthops_of(node):
@@ -280,12 +318,7 @@ def test_red_has_the_role_and_its_settings():
         + "\n".join(RED_LINES),
     )
 
-    def set_in_red():
-        lines = running_lines(tor1)
-        missing = [line for line in RED_LINES if line not in lines]
-        return "not in tor1's configuration: %s" % missing if missing else None
-
-    wait_for(set_in_red, "RED's settings at tor1")
+    wait_for(lambda: only_in(tor1, RED, RED_LINES), "RED's settings at tor1")
 
 
 def test_the_settings_end_with_reds_role():
@@ -361,9 +394,8 @@ def test_the_default_instances_settings_end_when_red_takes_the_role():
         pytest.skip(tgen.errors)
     tor1 = tgen.gears["tor1"]
     config(tor1, "router bgp 65000\naddress-family l2vpn evpn\n" + "\n".join(RED_LINES))
-    lines = running_lines(tor1)
-    missing = [line for line in RED_LINES if line not in lines]
-    assert not missing, "the default instance's settings are not in place: %s" % missing
+    wrong = only_in(tor1, DEFAULT, RED_LINES)
+    assert not wrong, "the default instance's settings are not in place: %s" % wrong
     wait_for(no_ead_evi, "tor1's EAD-EVI routes stay at tor2 with disable-ead-evi-tx")
 
     config(tor1, "router bgp 65000\naddress-family l2vpn evpn\nno advertise-all-vni")
