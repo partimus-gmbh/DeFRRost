@@ -70,16 +70,22 @@ def rd(value):
 
 def export_rts(router, l3vpn, values, family="ipv4-unicast"):
     "l3vpn exports exactly the route-targets values, in one commit."
+    replace_rts(router, l3vpn, "export-route-target", values, family)
+
+
+def import_rts(router, l3vpn, values, family="ipv4-unicast"):
+    "l3vpn imports exactly the route-targets values, in one commit."
+    replace_rts(router, l3vpn, "import-route-target", values, family)
+
+
+def replace_rts(router, l3vpn, leaf, values, family):
+    "The route-target container leaf of l3vpn holds exactly values, in one commit."
     xpath = bgp_xpath(l3vpn) + "/address-family/%s/vpn-leaking" % family
-    data = {
-        "address-family": {
-            family: {"vpn-leaking": {"export-route-target": rts(values)}}
-        }
-    }
+    data = {"address-family": {family: {"vpn-leaking": {leaf: rts(values)}}}}
     edits_ok(
         router,
         [
-            ("remove", xpath + "/export-route-target", None),
+            ("remove", xpath + "/" + leaf, None),
             (
                 "merge",
                 SERVICES,
