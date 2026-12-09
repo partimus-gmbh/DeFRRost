@@ -1466,15 +1466,26 @@ static int rmap_operands_clause(const struct lyd_node *clause, void *arg)
 	struct rmap_operands_walk *walk = arg;
 	const char *value = yang_dnode_get_string(clause, "%s", walk->set ? "action" : "condition");
 	const struct routemap_clause *row = routemap_clause_by_value(value);
-	char missing[256];
+	char missing[256], alts[256], *alt, *rest;
 
 	if (!row || routemap_clause_operands_present(row, routemap_clause_dnode_has,
 						     (void *)clause, missing, sizeof(missing)))
 		return YANG_ITER_CONTINUE;
-	snprintfrr(walk->errmsg, walk->errmsg_len,
-		   "route-map %s sequence %u: %s has no value, it needs %s",
-		   yang_dnode_get_string(clause, "../../name"),
-		   yang_dnode_get_uint16(clause, "../sequence"), value, missing);
+	/* a group none of whose operands is present or true */
+	strlcpy(alts, missing, sizeof(alts));
+	for (rest = alts; (alt = strsep(&rest, "|"));)
+		if (routemap_clause_dnode_false(alt, (void *)clause))
+			break;
+	if (alt)
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: %s with %s false has no meaning, delete the clause or the leaf instead",
+			   yang_dnode_get_string(clause, "../../name"),
+			   yang_dnode_get_uint16(clause, "../sequence"), value, alt);
+	else
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: %s has no value, it needs %s",
+			   yang_dnode_get_string(clause, "../../name"),
+			   yang_dnode_get_uint16(clause, "../sequence"), value, missing);
 	walk->found = true;
 	return YANG_ITER_STOP;
 }

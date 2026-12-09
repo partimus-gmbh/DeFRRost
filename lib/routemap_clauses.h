@@ -170,7 +170,10 @@ struct routemap_clause {
 	 * alternatives of a group apart by '|', one of them is enough; a
 	 * group that starts with '?' is optional. Every clause has at least
 	 * one required group: a clause without a value installs nothing
-	 * (lib/routemap_northbound.c, the create callbacks).
+	 * (lib/routemap_northbound.c, the create callbacks). A boolean
+	 * operand is a value only when true: false means nothing to any
+	 * daemon, and a permit entry whose only clause is a false match
+	 * would match every route.
 	 */
 	const char *operands;
 	/* a set clause: its rank and the attribute it changes ("community") */
@@ -213,9 +216,12 @@ extern bool routemap_clause_operand_known(const struct routemap_clause *row, con
 /*
  * Whether path (relative to rmap-match-condition or rmap-set-action, as
  * in the column) exists below node, the match-condition or set-action
- * entry or its container. For routemap_clause_operands_present().
+ * entry or its container, and is not a boolean set to false. For
+ * routemap_clause_operands_present().
  */
 extern bool routemap_clause_dnode_has(const char *path, void *node);
+/* Whether path exists below node, as above, as a boolean set to false. */
+extern bool routemap_clause_dnode_false(const char *path, void *node);
 /* The node of path below node, as routemap_clause_dnode_has() finds it, NULL for none. */
 extern const struct lyd_node *routemap_clause_dnode_find(const struct lyd_node *node,
 							 const char *path);

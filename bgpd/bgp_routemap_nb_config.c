@@ -115,10 +115,10 @@ static int bgp_route_match_delete(struct route_map_index *index,
 }
 
 /*
- * The rule of a clause whose operand is a boolean: true installs it, false
- * installs none and removes what an earlier true installed, so an entry
- * whose leaf changed holds what an entry created with its value holds. The
- * destroy hook is set only while the rule is installed.
+ * The rule of a clause whose operand is a boolean. The leaf is true: the
+ * candidate check of frr-route-map refuses false, which means nothing
+ * (routemap_clause_dnode_has()), so the leaf is created true and never
+ * changes its value.
  */
 static int bgp_rmap_bool_match(struct nb_cb_modify_args *args, const char *rule, const char *arg)
 {
@@ -129,16 +129,6 @@ static int bgp_rmap_bool_match(struct nb_cb_modify_args *args, const char *rule,
 		return NB_OK;
 
 	rhc = nb_running_get_entry(args->dnode, NULL, true);
-	if (rhc->rhc_mhook) {
-		ret = rhc->rhc_mhook(rhc->rhc_rmi, rhc->rhc_rule, NULL, rhc->rhc_event,
-				     args->errmsg, args->errmsg_len);
-		rhc->rhc_mhook = NULL;
-		if (ret != CMD_SUCCESS)
-			return NB_ERR_INCONSISTENCY;
-	}
-	if (!yang_dnode_get_bool(args->dnode, NULL))
-		return NB_OK;
-
 	ret = bgp_route_match_add(rhc->rhc_rmi, rule, arg, RMAP_EVENT_MATCH_ADDED, args->errmsg,
 				  args->errmsg_len);
 	if (ret != CMD_SUCCESS)
@@ -159,16 +149,6 @@ static int bgp_rmap_bool_set(struct nb_cb_modify_args *args, const char *rule, c
 		return NB_OK;
 
 	rhc = nb_running_get_entry(args->dnode, NULL, true);
-	if (rhc->rhc_shook) {
-		ret = rhc->rhc_shook(rhc->rhc_rmi, rhc->rhc_rule, NULL, args->errmsg,
-				     args->errmsg_len);
-		rhc->rhc_shook = NULL;
-		if (ret != CMD_SUCCESS)
-			return NB_ERR_INCONSISTENCY;
-	}
-	if (!yang_dnode_get_bool(args->dnode, NULL))
-		return NB_OK;
-
 	ret = generic_set_add(rhc->rhc_rmi, rule, arg, args->errmsg, args->errmsg_len);
 	if (ret != CMD_SUCCESS)
 		return NB_ERR_INCONSISTENCY;

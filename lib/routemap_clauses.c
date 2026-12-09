@@ -522,9 +522,21 @@ const struct lyd_node *routemap_clause_dnode_find(const struct lyd_node *node, c
 	return at;
 }
 
+bool routemap_clause_dnode_false(const char *path, void *node)
+{
+	const struct lyd_node *leaf = routemap_clause_dnode_find(node, path);
+	const struct lysc_node_leaf *sleaf;
+
+	if (!leaf || leaf->schema->nodetype != LYS_LEAF)
+		return false;
+	sleaf = (const struct lysc_node_leaf *)leaf->schema;
+	return sleaf->type->basetype == LY_TYPE_BOOL && !yang_dnode_get_bool(leaf, NULL);
+}
+
 bool routemap_clause_dnode_has(const char *path, void *node)
 {
-	return routemap_clause_dnode_find(node, path) != NULL;
+	return routemap_clause_dnode_find(node, path) != NULL &&
+	       !routemap_clause_dnode_false(path, node);
 }
 
 int routemap_clause_set_cmp(const struct routemap_clause *a, const struct routemap_clause *b)
