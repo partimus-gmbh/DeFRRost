@@ -84,23 +84,21 @@ struct mgmt_be_client_cbs {
 	 * not miss a commit.
 	 */
 	bool config_first;
+	/*
+	 * The subtrees of config_xpaths that are mgmtd's alone, the policy
+	 * roots (mgmt_be_policy_replace_roots()), are replaced instead: on
+	 * every connection the client asks for the full configuration first,
+	 * also when it holds some, and the first configuration of the
+	 * connection replaces what it holds there in one transaction. What
+	 * mgmtd deleted while the connection was down is deleted here, and a
+	 * configuration without any of them, which mgmtd sends as no
+	 * transaction at all, deletes them all in a transaction of the
+	 * client's own. The other config_xpaths are merged as before, and
+	 * whatever else running holds stays. A replacement that does not
+	 * complete is repeated on the next connection.
+	 */
 	const char *const *config_xpaths;
 	uint nconfig_xpaths;
-	/*
-	 * Opt in, with config_first: the subtrees at these xpaths, each one
-	 * of config_xpaths too, are mgmtd's alone (the policy roots of
-	 * lib/mgmt_be_policy.h). On every connection the client asks for the
-	 * full configuration first, also when it holds some, and the first
-	 * configuration of the connection replaces what it holds at these
-	 * roots in one transaction: what mgmtd deleted while the connection
-	 * was down is deleted here, and a configuration without any of them,
-	 * which mgmtd sends as no transaction at all, deletes them all in a
-	 * transaction of the client's own. The other config_xpaths are merged
-	 * as before, and whatever else running holds stays. A replacement
-	 * that does not complete is repeated on the next connection.
-	 */
-	const char *const *replace_xpaths;
-	uint nreplace_xpaths;
 	const char *const *oper_xpaths;
 	uint noper_xpaths;
 	const char *const *notify_xpaths;
