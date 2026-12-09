@@ -70,7 +70,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
         router.load_config(
             TopoRouter.RD_LDP, os.path.join(CWD, "{}/ldpd.conf".format(rname))
