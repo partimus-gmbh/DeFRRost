@@ -4866,23 +4866,9 @@ static void bgp_zebra_capabilities(struct zclient_capabilities *cap)
 	bm->v6_with_v4_nexthops = cap->v6_with_v4_nexthop;
 }
 
-void bgp_zebra_init(struct event_loop *master, unsigned short instance)
+void bgp_zebra_init(struct event_loop *master)
 {
 	zclient_num_connects = 0;
-
-	/*
-	 * bgpd runs unnumbered: zebra sends its EVPN messages to BGP instance
-	 * 0 and takes the EVPN mode from that client only. A bgpd -I N would
-	 * state a mode zebra ignores and never get its replays.
-	 */
-	if (instance) {
-		fprintf(stderr,
-			"bgpd --model runs without -I: zebra's EVPN messages go to instance 0, not %u\n",
-			instance);
-		zlog_err("bgpd --model runs without -I: zebra's EVPN messages go to instance 0, not %u",
-			 instance);
-		exit(1);
-	}
 
 	/* the replay request as a test hook */
 	bgp_model_evpn_vty_init();
@@ -4905,13 +4891,11 @@ void bgp_zebra_init(struct event_loop *master, unsigned short instance)
 	bgp_zclient->zebra_disconnected = bgp_zebra_disconnected;
 	bgp_zclient->zebra_capabilities = bgp_zebra_capabilities;
 	bgp_zclient->nexthop_update = bgp_nexthop_update;
-	bgp_zclient->instance = instance;
 
 	/* Initialize special zclient for synchronous message exchanges. */
 	bgp_zclient_sync = zclient_new(master, &zclient_options_sync, NULL, 0);
 	bgp_zclient_sync->sock = -1;
 	bgp_zclient_sync->redist_default = ZEBRA_ROUTE_BGP;
-	bgp_zclient_sync->instance = instance;
 	bgp_zclient_sync->session_id = 1;
 	bgp_zclient_sync->privs = &bgpd_privs;
 

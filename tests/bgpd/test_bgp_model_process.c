@@ -71,7 +71,7 @@ void model_process_startup(void)
 	bgp_option_set(BGP_OPT_NO_ZEBRA);
 	vrf_init(NULL, NULL, NULL, NULL);
 	frr_pthread_init();
-	bgp_init(0);
+	bgp_init();
 	bgp_pthreads_run();
 }
 
