@@ -12,6 +12,7 @@
 
 #include <zebra.h>
 
+#include "buffer.h"
 #include "darr.h"
 #include "model_driven.h"
 
@@ -335,6 +336,23 @@ static void out_ambiguous(struct vty *vty, const struct lysc_node *parent,
 	vty_out(vty, "%% %s is ambiguous here, name one of:", name);
 	mdcli_each_child(parent, region, find_fn, &fa);
 	vty_out(vty, "\n");
+}
+
+struct vty *mdcli_vty_discard_new(void)
+{
+	struct vty *vty = vty_new();
+
+	vty->type = VTY_FILE;
+	vty->wfd = -1;
+	/* never flushed while it is used: what it holds is dropped at the close */
+	vty->vty_buf_threshold = SIZE_MAX;
+	return vty;
+}
+
+void mdcli_vty_discard_close(struct vty *vty)
+{
+	buffer_reset(vty->obuf);
+	vty_close(vty);
 }
 
 const char *mdcli_name(const struct lysc_node *snode, enum mdcli_region region, char *buf,
@@ -720,11 +738,27 @@ struct names_arg {
 	enum mdcli_region region;
 };
 
+/*
+ * The word completion offers for a name that is name where unique and
+ * module:name always (short): a prefix the user qualified, one with a
+ * colon, is completed in the qualified form.
+ */
+static const char *completion_word(const char *prefix, const char *module, const char *name,
+				   const char *short_form, char *buf, size_t size)
+{
+	if (!strchr(prefix, ':'))
+		return short_form;
+	snprintfrr(buf, size, "%s:%s", module, name);
+	return buf;
+}
+
 static void names_fn(const struct lysc_node *c, void *arg)
 {
 	struct names_arg *na = arg;
-	char buf[256];
-	const char *name = mdcli_name(c, na->region, buf, sizeof(buf));
+	char buf[256], qualified[256];
+	const char *name = completion_word(na->prefix, c->module->name, c->name,
+					   mdcli_name(c, na->region, buf, sizeof(buf)), qualified,
+					   sizeof(qualified));
 
 	if (strncmp(name, na->prefix, strlen(na->prefix)))
 		return;
@@ -774,7 +808,7 @@ static void complete_value(struct vty *vty, const struct lysc_node *snode, const
 
 			snprintfrr(canon, sizeof(canon), "%s:%s", set[j]->module->name,
 				   set[j]->name);
-			word = mdcli_value_out(snode, canon);
+			word = strchr(prefix, ':') ? canon : mdcli_value_out(snode, canon);
 			if (strncmp(word, prefix, strlen(prefix)))
 				continue;
 			vty_out(vty, "%s\t", word);
@@ -912,13 +946,11 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 	}
 
 	/* the messages of the walk are no candidates: they go nowhere */
-	quiet = vty_new();
-	quiet->type = VTY_FILE;
-	quiet->wfd = -1;
+	quiet = mdcli_vty_discard_new();
 	s->vty = quiet;
 	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
 	s->vty = vty;
-	vty_close(quiet);
+	mdcli_vty_discard_close(quiet);
 	if (r == MDCLI_WALK_LEAF && i == n) {
 		if (leaf.snode->nodetype & (LYS_LEAF | LYS_LEAFLIST))
 			complete_value(vty, leaf.snode, prefix);
