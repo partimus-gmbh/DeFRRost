@@ -575,9 +575,27 @@ def test_session_settings():
         "as-number": 9,
         "prepend-on-receive": False,
         "prepend-instance-as-on-send": False,
+        "dual-as": False,
     }
     assert n["description"] == "to r2"
     assert n["capability"] == {"hostname": False}
+
+
+def test_a_local_as_line_states_the_whole_setting():
+    """A later local-as line takes back the options an earlier one set,
+    as the classic command did."""
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " neighbor 10.0.0.2 local-as 9 no-prepend replace-as dual-as\n"
+        " neighbor 10.0.0.2 local-as 9\n"
+    )
+    assert b["neighbor"][0]["local-as"] == {
+        "as-number": 9,
+        "prepend-on-receive": True,
+        "prepend-instance-as-on-send": True,
+        "dual-as": False,
+    }
 
 
 def test_the_neighbor_settings_a_model_bgpd_builds():
