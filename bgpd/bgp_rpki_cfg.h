@@ -25,17 +25,11 @@ extern const char *rpki_vrf_name(const struct rpki_vrf *rpki_vrf);
 /* Stop the connection, delete every cache, the timers to their defaults (no rpki). */
 extern void rpki_vrf_unset(struct rpki_vrf *rpki_vrf);
 
-/* Whether the connection of rpki_vrf runs. */
-extern bool rpki_vrf_running(const struct rpki_vrf *rpki_vrf);
-/*
- * Start the connection, stopped first where it runs (rpki reset). false:
- * it does not run after (no cache, the VRF is not active, rtrlib failed).
- */
-extern bool rpki_vrf_restart(struct rpki_vrf *rpki_vrf);
-
 /*
  * The timers. A change is taken by the next start of the connection, a
- * connection that runs keeps the values it started with.
+ * connection that runs keeps the values it started with. A cache that
+ * sends intervals of its own (RTR version 1, RFC 8210 section 6) replaces
+ * them on that connection: they are used while it sends none.
  */
 #define RPKI_POLLING_PERIOD_DEFAULT  3600
 #define RPKI_EXPIRE_INTERVAL_DEFAULT 7200

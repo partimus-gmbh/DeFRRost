@@ -131,6 +131,15 @@ The following commands are available for independent of a specific cache server.
 
    The default value is 600 seconds.
 
+The three intervals are used when the connection to the caches starts. A
+change is stored and does not restart a running connection: it takes effect at
+the next start (``rpki reset``, ``rpki stop`` and ``rpki start``, or the
+*vrf* going down and up). A cache that sends intervals of its own in its End
+of Data (RTR version 1, :rfc:`8210` section 6) replaces them on that
+connection, so the configured values hold while the cache sends none. In the
+model (``frr-bgp-rpki``) the leaves ``polling-period``, ``retry-interval`` and
+``expire-interval`` behave the same.
+
 .. clicmd:: rpki cache tcp HOST PORT [source A.B.C.D] preference (1-255)
 
    Add a TCP cache server to the socket.
