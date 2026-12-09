@@ -860,5 +860,129 @@ def test_underlay_vrf_deleted_and_created():
     _expect_underlay_works(tgen)
 
 
+RT_MAP = "RT5"
+RT_MAP_PATH = "/frr-route-map:lib"
+RT_MAP_TREE = {
+    "frr-route-map:lib": {
+        "route-map": [
+            {
+                "name": RT_MAP,
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "permit",
+                        "set-action": [
+                            {
+                                "action": "frr-bgp-route-map:set-extcommunity-rt",
+                                "rmap-set-action": {
+                                    "frr-bgp-route-map:extcommunity-rt": "65000:5"
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+}
+
+
+def _export_map_path(pe):
+    return UNDERLAY_BGP + (
+        "/neighbor[address='{}']/address-family/l2vpn-evpn/export-route-map".format(
+            PE_CONFIG[pe.name]["peer_ip"]
+        )
+    )
+
+
+def _default_bgp_entry(name):
+    """The BGP of l3vpn default in name's frr.conf."""
+    l3vpns = _model_tree(name)["frr-services:services"]["l3vpn"]
+    return [entry for entry in l3vpns if entry["name"] == "default"][0]["frr-bgp:bgp"]
+
+
+def _show_json(router, command):
+    """The JSON of command at router; the show must answer with JSON."""
+    out = router.vtysh_cmd(command)
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def _underlay_instance_runs(router):
+    """The BGP instance of the underlay VRF answers its show."""
+    out = _show_json(router, "show bgp vrf all json")
+    return bool(out) and UNDERLAY_VRF in out
+
+
+def test_evpn_without_default_bgp():
+    """pe2 without l3vpn default's BGP: EVPN goes on in the underlay, whose
+    instance has an AS of its own."""
+    tgen = _routers_have_failure()
+
+    pe2 = tgen.gears["pe2"]
+    edit_ok(pe2, "delete", DEFAULT_BGP)
+    _, out = topotest.run_and_expect(
+        lambda: sorted(_show_json(pe2, "show bgp vrf all json") or {}),
+        [UNDERLAY_VRF],
+        count=30,
+        wait=1,
+    )
+    assert out == [UNDERLAY_VRF], f"pe2: BGP instances {out}"
+    _expect_underlay_works(tgen)
+
+
+def test_ip_prefix_route_for_the_vpn_table_without_default_bgp():
+    """pe1 sends pe2 an IP prefix route with a label and a route target and
+    without a tunnel encapsulation, a route for the VPN table. pe2 has no
+    default instance and so no VPN table: the route stays in pe2's EVPN
+    table and bgpd runs on."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    edit_ok(pe1, "merge", RT_MAP_PATH, RT_MAP_TREE)
+    binding = {
+        "frr-bgp:bgp": {
+            "neighbor": [
+                {
+                    "address": PE_CONFIG["pe1"]["peer_ip"],
+                    "address-family": {"l2vpn-evpn": {"export-route-map": RT_MAP}},
+                }
+            ]
+        }
+    }
+    edits_ok(
+        pe1,
+        [
+            ("merge", UNDERLAY_BGP, STATIC_ROUTE),
+            ("merge", UNDERLAY_BGP, binding),
+        ],
+    )
+    _expect_static_route(pe1, True)
+    _expect_static_route(pe2, True)
+    assert not tgen.routers_have_failure(), tgen.errors
+    assert _underlay_instance_runs(pe2), "pe2: the underlay instance does not answer"
+    edits_ok(
+        pe1,
+        [
+            ("delete", UNDERLAY_BGP + STATIC_PATH, None),
+            ("delete", _export_map_path(pe1), None),
+        ],
+    )
+    _expect_static_route(pe2, False)
+    edit_ok(pe1, "delete", RT_MAP_PATH + f"/route-map[name='{RT_MAP}']")
+    assert not tgen.routers_have_failure(), tgen.errors
+
+
+def test_default_bgp_back():
+    """l3vpn default's BGP back on pe2: EVPN stays in the underlay."""
+    tgen = _routers_have_failure()
+
+    pe2 = tgen.gears["pe2"]
+    edit_ok(pe2, "merge", DEFAULT_BGP, {"frr-bgp:bgp": _default_bgp_entry("pe2")})
+    _expect_underlay_works(tgen)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main(["-s", os.path.basename(__file__)] + sys.argv[1:]))
