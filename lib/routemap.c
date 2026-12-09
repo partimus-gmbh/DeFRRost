@@ -1052,6 +1052,7 @@ static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
 					map->optimization_disabled);
 		json_object_boolean_add(json_rmap, "processedChange",
 					map->to_be_processed);
+		json_object_int_add(json_rmap, "useCount", map->use_count);
 		json_object_object_add(json_rmap, "rules", json_rules);
 		json_object_int_add(json_rmap, "cpuTimeMS", map->time_ns / 1000000);
 	} else {
