@@ -6,9 +6,10 @@
 """
 A BFD session that falls back to one client runs with that client's last
 settings (test_bfd_client_timers_live for a session that had one client
-all along). r1 and r2 run a classic bgpd with `neighbor X bfd 3 1000
-1000`. On r1, staticd registers the same session as well (a static route
-through r2 with bfd), so that two clients hold it.
+all along). r1 and r2 run a model bgpd with BFD for the neighbor, detect
+multiplier 3 and intervals of 1000 ms. On r1, staticd registers the same
+session as well (a static route through r2 with bfd), so that two clients
+hold it.
 
 - bgpd's detect multiplier 5 while staticd holds the session too: the
   shared session keeps its values (a client changes nothing but the
@@ -29,6 +30,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -41,7 +43,7 @@ def setup_module(mod):
     tgen = Topogen({"s1": ("r1", "r2")}, mod.__name__)
     tgen.start_topology()
     for router in tgen.routers().values():
-        router.load_frr_config(extra_daemons=["bfdd"])
+        router.load_frr_config(extra_daemons=["bfdd", ("bgpd", "--model")])
     tgen.start_router()
 
 
@@ -70,18 +72,48 @@ def notifications(router, address):
     return out["zebra-notifications"]
 
 
-def registered(commands):
-    """Configure commands on r1 and wait until r1's bfdd processed the
-    registration they make (one notification more for the session to r2)."""
+def bfd_timers(router, address, multiplier, rx, tx):
+    "router's BFD timers for its BGP neighbor address."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": address,
+                                    "bfd": {
+                                        "detect-multiplier": multiplier,
+                                        "receive-interval": rx,
+                                        "transmit-interval": tx,
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
+
+
+def registered(what, configure):
+    """Run configure on r1 and wait until r1's bfdd processed the
+    registration it makes (one notification more for the session to r2)."""
     r1 = get_topogen().gears["r1"]
     count = notifications(r1, R2)
-    r1.vtysh_cmd("configure terminal\n" + commands)
+    configure(r1)
 
     def check():
         now = notifications(r1, R2)
         return None if now > count else "r1's bfdd sent %s notifications" % now
 
-    wait_for(check, "r1's bfdd did not process the registration of %r" % commands)
+    wait_for(check, "r1's bfdd did not process the registration of %s" % what)
 
 
 def r2_sees(multiplier, before=None):
@@ -122,8 +154,16 @@ def test_staticd_shares_the_session_bgp_changes_its_multiplier():
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    registered("ip route %s %s bfd" % (STATIC_PREFIX, R2))
-    registered("router bgp 65001\n neighbor %s bfd 5 1000 1000" % R2)
+    registered(
+        "the static route",
+        lambda r1: r1.vtysh_cmd(
+            "configure terminal\nip route %s %s bfd" % (STATIC_PREFIX, R2)
+        ),
+    )
+    registered(
+        "bgpd's multiplier 5",
+        lambda r1: bfd_timers(r1, R2, 5, 1000, 1000),
+    )
     got = bfd_peer(tgen.gears["r1"], R2).get("detect-multiplier")
     assert got == 3, "r1's shared session took bgpd's multiplier: %s" % got
 

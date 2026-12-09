@@ -9,12 +9,12 @@ other client) takes the client's new detect multiplier and intervals while
 it runs (bfdd_dest_register(), bfd_session_update_client_config()): new
 intervals by a poll sequence (RFC 5880 6.8.3), the session stays up.
 
-r1 and r2 run a classic bgpd with `neighbor X bfd` and timers of their own.
-r1 changes its timers on the live session (the hidden `neighbor X bfd
-(2-255) (50-60000) (50-60000)`), and back to the defaults. Seen at r2: its
-BFD peer r1 shows the new remote values, with the same discriminators (the
-session was not made again) and up; r2's BGP session to r1 keeps its
-connection and its uptime.
+r1 and r2 run a model bgpd with BFD for the neighbor and timers of their
+own. r1 changes its timers on the live session (the neighbor's
+bfd/detect-multiplier, receive-interval and transmit-interval), and back
+to the defaults. Seen at r2: its BFD peer r1 shows the new remote values, with
+the same discriminators (the session was not made again) and up; r2's BGP
+session to r1 keeps its connection and its uptime.
 
 Detect times, so that a loaded runner does not take the session down: r2
 detects r1 after r1's multiplier times r2's receive interval of 1000 ms
@@ -34,6 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -45,7 +46,7 @@ def setup_module(mod):
     tgen = Topogen({"s1": ("r1", "r2")}, mod.__name__)
     tgen.start_topology()
     for router in tgen.routers().values():
-        router.load_frr_config(extra_daemons=["bfdd"])
+        router.load_frr_config(extra_daemons=["bfdd", ("bgpd", "--model")])
     tgen.start_router()
 
 
@@ -129,10 +130,32 @@ def bgp_stays(before):
 
 
 def change(multiplier, rx, tx):
-    "r1's timers for r2, one command on the live session."
-    get_topogen().gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\n neighbor %s bfd %d %d %d"
-        % (R2, multiplier, rx, tx)
+    "r1's timers for r2, one edit on the live session."
+    edit_ok(
+        get_topogen().gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": R2,
+                                    "bfd": {
+                                        "detect-multiplier": multiplier,
+                                        "receive-interval": rx,
+                                        "transmit-interval": tx,
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
 
