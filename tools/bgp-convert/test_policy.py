@@ -1333,6 +1333,31 @@ def test_the_remaining_lists_the_schema_holds_are_mapped():
     ]
 
 
+def test_the_colors_of_an_extended_community_list_keep_their_bits():
+    doc = objects(
+        "bgp extcommunity-list standard C seq 5 permit color 00:100\n"
+        "bgp extcommunity-list standard C seq 10 permit color 11:4294967295\n"
+        "bgp extcommunity-list standard C seq 15 permit rt 65001:1 color 100\n"
+        "bgp extcommunity-list standard C seq 20 deny color 0 color 1:7\n"
+    )[policy.BGP_POLICY]
+    entries = doc["extended-community-list"][0]["entry"]
+    assert [e.get("color") for e in entries] == [
+        [{"co-bits": 0, "value": 100}],
+        [{"co-bits": 3, "value": 4294967295}],
+        # bgpd reads a color without its bits as one with the bits 01
+        [{"co-bits": 1, "value": 100}],
+        [{"co-bits": 0, "value": 0}, {"co-bits": 1, "value": 7}],
+    ]
+    assert entries[2]["route-target"] == {
+        "as2": [{"global-admin": 65001, "local-admin": 1}]
+    }
+    for value in ("2:1", "100:1", "01:4294967296", "01:", "x"):
+        res = policy.read(
+            "bgp extcommunity-list standard C permit color %s\n" % value, "f"
+        )
+        assert res.refusals, value
+
+
 def test_cisco_forms_of_ipv6_access_lists_and_exact_match():
     doc = objects(
         "ipv6 access-list A seq 5 permit ff05::1 ::ffff\n"
