@@ -39,9 +39,7 @@ def test_bgp_table_map():
     r1 = tgen.gears["r1"]
 
     def _bgp_converge():
-        output = json.loads(
-            r1.vtysh_cmd( "show bgp ipv4 unicast summary json")
-        )
+        output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast summary json"))
         expected = {
             "peers": {
                 "10.255.0.2": {
