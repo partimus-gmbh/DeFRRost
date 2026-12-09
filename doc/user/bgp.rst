@@ -1245,6 +1245,17 @@ the neighbor or inherited from its group, and a route-map that is bound
 cannot be deleted. A group's values reach its members, a member's own
 value wins.
 
+``orf-prefix-list`` of a neighbor's unicast, multicast or labeled unicast
+family is the address prefix Outbound Route Filtering capability (RFC 5291,
+RFC 5292). With ``send`` true this router sends the entries of the family's
+``import-prefix-list`` to the neighbor, which then advertises only the routes
+they permit. With ``receive`` true it takes such a list from the neighbor and
+filters what it advertises to it. The two leaves are independent, both true
+is the classic ``both``. The capability is in the OPEN: a change reaches an
+Established session by the dynamic capability where both sides negotiated it,
+else the session is reset. A group's values reach its members, a member's own
+value wins, also a written false.
+
 Displaying Information about Peers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
