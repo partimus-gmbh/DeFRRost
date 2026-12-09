@@ -3024,8 +3024,6 @@ extern void peer_xfer_config(struct peer *dst, struct peer *src);
 extern char *peer_uptime(time_t uptime2, char *buf, size_t len, bool use_json,
 			 json_object *json);
 
-extern int bgp_config_write(struct vty *vty);
-
 extern void bgp_master_init(struct event_loop *master, const int buffer_size,
 			    struct list *addresses);
 
