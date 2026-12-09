@@ -89,6 +89,7 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_neighbor_cfg.h"
+#include "bgpd/bgp_open.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 
@@ -174,6 +175,8 @@ static const struct af_flag_row {
 #define AP_COUNT       "addpath/best-selected-count"
 #define AP_RX	       "addpath/receive"
 #define AP_LIMIT       "addpath/receive-paths-limit"
+#define ORF_SEND       "orf-prefix-list/send"
+#define ORF_RECEIVE    "orf-prefix-list/receive"
 
 /* The other leaves and their owners, with the families that have them. */
 static const struct af_leaf {
@@ -217,6 +220,8 @@ static const struct af_leaf {
 	{ AP_COUNT, IN_ROUTES, BGP_MODEL_ADDPATH },
 	{ AP_RX, IN_ROUTES, BGP_MODEL_PLAIN },
 	{ AP_LIMIT, IN_ROUTES, BGP_MODEL_PLAIN },
+	{ ORF_SEND, FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ ORF_RECEIVE, FAM_UNICAST, BGP_MODEL_PLAIN },
 };
 
 /* What bgpd stores the name of a row of name_rows[] in. */
@@ -342,6 +347,8 @@ struct af_want {
 	/* addpath receive (true where unset), receive-paths-limit (0: none) */
 	bool addpath_rx;
 	uint16_t paths_limit;
+	/* the prefix ORF: PEER_FLAG_ORF_PREFIX_SM and _RM */
+	uint64_t orf;
 };
 
 static bool has_leaf(size_t fam, unsigned int in)
@@ -602,6 +609,10 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		want->reuse = af_number(layers, fam, DAMP_REUSE, DEFAULT_REUSE);
 		want->suppress = af_number(layers, fam, DAMP_SUPPRESS, DEFAULT_SUPPRESS);
 		want->max = af_number(layers, fam, DAMP_MAX, want->half * 4);
+		if (af_bool(layers, fam, ORF_SEND, false))
+			SET_FLAG(want->orf, PEER_FLAG_ORF_PREFIX_SM);
+		if (af_bool(layers, fam, ORF_RECEIVE, false))
+			SET_FLAG(want->orf, PEER_FLAG_ORF_PREFIX_RM);
 	}
 	for (i = 0; i < NAME_COUNT; i++)
 		if (has_leaf(fam, name_rows[i].in))
@@ -1015,6 +1026,16 @@ static bool replay_resets(const struct peer *peer, safi_t safi, size_t fam, bool
  * - the prefix limit: none; its check at the release may end the session
  *   with the Cease of the limit, which is no action of the hold.
  */
+/* The prefix ORF the family's slot holds differs from the tree's. */
+static bool orf_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	return has_leaf(fam, FAM_UNICAST) &&
+	       (held(peer, fam, PEER_FLAG_ORF_PREFIX_SM) !=
+			!!CHECK_FLAG(want->orf, PEER_FLAG_ORF_PREFIX_SM) ||
+		held(peer, fam, PEER_FLAG_ORF_PREFIX_RM) !=
+			!!CHECK_FLAG(want->orf, PEER_FLAG_ORF_PREFIX_RM));
+}
+
 static void session_plan(const struct peer *peer, const struct af_want *wants,
 			 enum bgp_session_action *action, uint8_t *reason)
 {
@@ -1023,12 +1044,18 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 	bool opened = status == OpenSent || status == OpenConfirm;
 	bool incoming = !established && peer_incoming(peer);
 	bool dynamic = established && peer_cap_dynamic_nego(peer);
-	bool resets = false, carried = false, type, rx, limit, nego, own;
+	bool resets = false, carried = false, type, rx, limit, nego, own, orf;
 	size_t fam;
 
 	for (fam = 0; fam < AF_COUNT; fam++) {
 		if (!wants[fam].present || !has_leaf(fam, IN_ROUTES))
 			continue;
+		/*
+		 * The prefix ORF is in the OPEN: a session that negotiated the
+		 * family takes a change by the dynamic capability where both
+		 * sides have it (peer_af_flag_modify()), else in a new session.
+		 */
+		orf = orf_differs(peer, fam, &wants[fam]);
 		type = owns_send_slot(fam) && addpath_type_differs(peer, fam, &wants[fam]);
 		rx = rx_differs(peer, fam, &wants[fam]);
 		limit = paths_limit_differs(peer, fam, &wants[fam]);
@@ -1041,8 +1068,8 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 		nego = bgp_peer_in_negotiated(peer, bgp_model_fam(fam)->afi,
 					      bgp_model_fam(fam)->safi);
 		own = peer->afc_nego[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi];
-		resets = resets || (nego && type) || (own && (rx || (limit && !dynamic)));
-		carried = carried || type || rx || limit;
+		resets = resets || (nego && type) || (own && (rx || ((limit || orf) && !dynamic)));
+		carried = carried || type || rx || limit || orf;
 	}
 	if ((established && resets) || ((opened || incoming) && carried))
 		plan_raise(action, reason, PEER_DOWN_CAPABILITY_CHANGE);
@@ -1227,6 +1254,34 @@ static void session_release(struct peer *peer, const char *address, size_t fam,
  * rows turned deterministic MED on), receive turned off, the
  * receive-paths-limit that comes or changes.
  */
+/*
+ * The prefix ORF of a family: both flags to the tree's value, then one
+ * dynamic capability message with what is left, as the OPEN would carry
+ * it (bgp_capability_send() sends only where both sides have the dynamic
+ * capability).
+ */
+static void orf_apply(struct peer *peer, const char *address, size_t fam,
+		      const struct af_want *want)
+{
+	static const struct {
+		const char *path;
+		uint64_t flag;
+	} rows[] = { { ORF_SEND, PEER_FLAG_ORF_PREFIX_SM },
+		     { ORF_RECEIVE, PEER_FLAG_ORF_PREFIX_RM } };
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
+	bool wanted;
+	size_t i;
+
+	for (i = 0; i < array_size(rows); i++) {
+		wanted = CHECK_FLAG(want->orf, rows[i].flag);
+		if (held(peer, fam, rows[i].flag) != wanted)
+			flag_call(peer, address, fam, rows[i].path, rows[i].flag, wanted);
+	}
+	bgp_neighbor_capability_send(peer, afi, safi, CAPABILITY_CODE_ORF,
+				     want->orf ? CAPABILITY_ACTION_SET : CAPABILITY_ACTION_UNSET);
+}
+
 static void session_apply(struct peer *peer, const char *address, size_t fam,
 			  const struct af_want *want)
 {
@@ -1254,6 +1309,8 @@ static void session_apply(struct peer *peer, const char *address, size_t fam,
 			bgp_neighbor_af_paths_limit_set(peer, afi, safi, want->paths_limit, &out),
 			&out);
 	}
+	if (orf_differs(peer, fam, want))
+		orf_apply(peer, address, fam, want);
 }
 
 /* Pass R of one family: what goes, under the sort the neighbor has. */
