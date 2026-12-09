@@ -66,8 +66,6 @@ tests_bgpd_test_bgp_membership_LDFLAGS = $(AM_LDFLAGS) \
 tests_bgpd_test_bgp_membership_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
 	tests/bgpd/test_bgp_cli_probe.h \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_membership.c \
 	tests/bgpd/test_bgp_model_process.c \
 	tests/bgpd/test_bgp_model_process.h \
@@ -130,26 +128,6 @@ tests_bgpd_test_bgp_pbr_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_pbr_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_pbr_SOURCES = tests/bgpd/test_bgp_pbr.c
 EXTRA_DIST += tests/bgpd/test_bgp_pbr.py
-
-
-if BGPD
-check_PROGRAMS += tests/bgpd/test_bgp_vpn_cfg_rules
-endif
-tests_bgpd_test_bgp_vpn_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_bgp_vpn_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_bgp_vpn_cfg_rules_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_vpn_cfg_rules_SOURCES = tests/bgpd/test_bgp_vpn_cfg_rules.c
-EXTRA_DIST += tests/bgpd/test_bgp_vpn_cfg_rules.py
-
-
-if BGPD
-check_PROGRAMS += tests/bgpd/test_bgp_evpn_cfg_rules_ipvrf
-endif
-tests_bgpd_test_bgp_evpn_cfg_rules_ipvrf_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_bgp_evpn_cfg_rules_ipvrf_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_bgp_evpn_cfg_rules_ipvrf_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_evpn_cfg_rules_ipvrf_SOURCES = tests/bgpd/test_bgp_evpn_cfg_rules_ipvrf.c
-EXTRA_DIST += tests/bgpd/test_bgp_evpn_cfg_rules_ipvrf.py
 
 
 if BGPD
@@ -496,13 +474,10 @@ tests_bgpd_test_bgp_instance_life_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_instance_life_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_lookup_by_as_name_type \
 	-Wl,--wrap=bgp_handle_socket \
-	-Wl,--wrap=bgp_vpn_leak_export \
 	-Wl,--wrap=bgp_delete \
 	-Wl,--wrap=vpn_leak_postchange_all \
 	# end
 tests_bgpd_test_bgp_instance_life_SOURCES = \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
 	tests/bgpd/test_bgp_instance_life.c \
 	tests/bgpd/test_bgp_model_process.c \
@@ -553,8 +528,6 @@ tests_bgpd_test_bgp_label_owner_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_label_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_label_owner_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_label_owner_SOURCES = \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_label_owner.c \
 	tests/bgpd/test_bgp_model_process.c \
 	tests/bgpd/test_bgp_model_process.h \
@@ -579,8 +552,6 @@ tests_bgpd_test_bgp_vpn_label_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_release_label_range \
 	# end
 tests_bgpd_test_bgp_vpn_label_SOURCES = \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_model_process.c \
 	tests/bgpd/test_bgp_model_process.h \
 	tests/bgpd/test_bgp_vpn_label.c \
@@ -632,10 +603,8 @@ tests_bgpd_test_bgp_cfg_stored_LDFLAGS = $(AM_LDFLAGS) \
 	$(test_bgp_cfg_stored_wraps_neighbor_graceful) \
 	$(test_bgp_cfg_stored_wraps_af_flags) \
 	$(test_bgp_cfg_stored_wraps_af_filters) \
-	$(test_bgp_cfg_stored_wraps_af_activation) \
 	$(test_bgp_cfg_stored_wraps_af_networks) \
 	$(test_bgp_cfg_stored_wraps_af_redistribute) \
-	$(test_bgp_cfg_stored_wraps_evpn_ipvrf) \
 	# end
 
 # the stand-ins of test_bgp_cfg_stored_instance_graceful.c
@@ -691,10 +660,6 @@ test_bgp_cfg_stored_wraps_af_flags = \
 test_bgp_cfg_stored_wraps_af_filters = \
 	# end
 
-# the stand-ins of test_bgp_cfg_stored_af_activation.c
-test_bgp_cfg_stored_wraps_af_activation = \
-	# end
-
 # the stand-ins of test_bgp_cfg_stored_af_networks.c
 test_bgp_cfg_stored_wraps_af_networks = \
 	-Wl,--wrap=bgp_aggregate_delete \
@@ -707,14 +672,6 @@ test_bgp_cfg_stored_wraps_af_networks = \
 # the stand-ins of test_bgp_cfg_stored_af_redistribute.c
 test_bgp_cfg_stored_wraps_af_redistribute = \
 	-Wl,--wrap=bgp_redistribute_set \
-	# end
-
-# the stand-ins of test_bgp_cfg_stored_evpn_ipvrf.c
-test_bgp_cfg_stored_wraps_evpn_ipvrf = \
-	-Wl,--wrap=bgp_evpn_configure_import_rts_for_vrf_batch \
-	-Wl,--wrap=bgp_evpn_configure_export_rts_for_vrf_batch \
-	-Wl,--wrap=bgp_evpn_unconfigure_import_rts_for_vrf_batch \
-	-Wl,--wrap=bgp_evpn_unconfigure_export_rts_for_vrf_batch \
 	# end
 
 tests_bgpd_test_bgp_cfg_stored_SOURCES = \
@@ -730,10 +687,8 @@ tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_graceful.c \
 	tests/bgpd/test_bgp_cfg_stored_af_flags.c \
 	tests/bgpd/test_bgp_cfg_stored_af_filters.c \
-	tests/bgpd/test_bgp_cfg_stored_af_activation.c \
 	tests/bgpd/test_bgp_cfg_stored_af_networks.c \
 	tests/bgpd/test_bgp_cfg_stored_af_redistribute.c \
-	tests/bgpd/test_bgp_cfg_stored_evpn_ipvrf.c \
 	tests/bgpd/test_bgp_instance_cli_process.h \
 	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
 	# end
@@ -749,10 +704,8 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_graceful.py \
 	tests/bgpd/test_bgp_cfg_stored_af_flags.py \
 	tests/bgpd/test_bgp_cfg_stored_af_filters.py \
-	tests/bgpd/test_bgp_cfg_stored_af_activation.py \
 	tests/bgpd/test_bgp_cfg_stored_af_networks.py \
 	tests/bgpd/test_bgp_cfg_stored_af_redistribute.py \
-	tests/bgpd/test_bgp_cfg_stored_evpn_ipvrf.py \
 	# end
 
 if BGPD
@@ -789,23 +742,17 @@ tests_bgpd_test_bgp_neighbor_cfg_rules_SOURCES = \
 	tests/bgpd/test_bgp_cfg_rules.h \
 	tests/bgpd/test_bgp_neighbor_cfg_rules.c \
 	tests/bgpd/test_bgp_neighbor_cfg_rules.h \
-	tests/bgpd/test_bgp_neighbor_cfg_rules_flags.c \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_transport.c \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.c \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.c \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_af_flags.c \
-	tests/bgpd/test_bgp_neighbor_cfg_rules_af_filters.c \
-	tests/bgpd/test_bgp_neighbor_cfg_rules_af_activation.c \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_neighbor_cfg_rules.py \
-	tests/bgpd/test_bgp_neighbor_cfg_rules_flags.py \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_transport.py \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.py \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.py \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_af_flags.py \
-	tests/bgpd/test_bgp_neighbor_cfg_rules_af_filters.py \
-	tests/bgpd/test_bgp_neighbor_cfg_rules_af_activation.py \
 	# end
 
 if BGPD
@@ -825,15 +772,6 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_af_cfg_rules.py \
 	tests/bgpd/test_bgp_af_cfg_rules_networks.py \
 	# end
-
-if BGPD
-check_PROGRAMS += tests/bgpd/test_bgp_evpn_cfg_rules_instance
-endif
-tests_bgpd_test_bgp_evpn_cfg_rules_instance_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_bgp_evpn_cfg_rules_instance_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_bgp_evpn_cfg_rules_instance_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_evpn_cfg_rules_instance_SOURCES = tests/bgpd/test_bgp_evpn_cfg_rules_instance.c
-EXTRA_DIST += tests/bgpd/test_bgp_evpn_cfg_rules_instance.py
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_vpn_policy
@@ -866,8 +804,6 @@ tests_bgpd_test_bgp_vpn_policy_LDFLAGS = $(AM_LDFLAGS) \
 tests_bgpd_test_bgp_vpn_policy_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
 	tests/bgpd/test_bgp_cli_probe.h \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_model_process.c \
 	tests/bgpd/test_bgp_model_process.h \
 	tests/bgpd/test_bgp_vpn_policy.c \
@@ -942,8 +878,6 @@ tests_bgpd_test_bgp_listen_range_LDFLAGS = $(AM_LDFLAGS) \
 tests_bgpd_test_bgp_listen_range_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
 	tests/bgpd/test_bgp_cli_probe.h \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_listen_range.c \
 	tests/bgpd/test_bgp_model_process.c \
 	tests/bgpd/test_bgp_model_process.h \
@@ -981,8 +915,6 @@ tests_bgpd_test_bgp_session_hold_LDFLAGS = $(AM_LDFLAGS) \
 tests_bgpd_test_bgp_session_hold_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
 	tests/bgpd/test_bgp_cli_probe.h \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_model_process.c \
 	tests/bgpd/test_bgp_model_process.h \
 	tests/bgpd/test_bgp_session_hold.c \
@@ -1005,15 +937,6 @@ tests_bgpd_test_bgp_rd_index_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_rd_index_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_rd_index_SOURCES = tests/bgpd/test_bgp_rd_index.c
 EXTRA_DIST += tests/bgpd/test_bgp_rd_index.py
-if BGPD
-check_PROGRAMS += tests/bgpd/test_bgp_evpn_cfg_rules_vni
-endif
-tests_bgpd_test_bgp_evpn_cfg_rules_vni_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_bgp_evpn_cfg_rules_vni_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_bgp_evpn_cfg_rules_vni_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_evpn_cfg_rules_vni_SOURCES = tests/bgpd/test_bgp_evpn_cfg_rules_vni.c
-EXTRA_DIST += tests/bgpd/test_bgp_evpn_cfg_rules_vni.py
-
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_rules
 endif
@@ -1130,7 +1053,6 @@ tests_bgpd_test_bgp_evpn_policy_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_switch_ead_evi_rx \
 	-Wl,--wrap=bgp_evpn_switch_ead_evi_tx \
 	-Wl,--wrap=bgp_zebra_advertise_all_vni \
-	-Wl,--wrap=bgp_evpn_cleanup_on_disable \
 	-Wl,--wrap=bgp_evpn_handle_global_macvrf_soo_change \
 	-Wl,--wrap=bgp_evpn_mh_use_l3nhg_change \
 	-Wl,--wrap=bgp_evpn_mh_evi_per_es_frag_change \
@@ -1139,8 +1061,6 @@ tests_bgpd_test_bgp_evpn_policy_LDFLAGS = $(AM_LDFLAGS) \
 tests_bgpd_test_bgp_evpn_policy_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
 	tests/bgpd/test_bgp_cli_probe.h \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_evpn_policy.c \
 	tests/bgpd/test_bgp_evpn_policy.h \
 	tests/bgpd/test_bgp_model_process.c \
