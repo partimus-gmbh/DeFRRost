@@ -494,8 +494,7 @@ def test_all_version_json_without_rd():
     edit_ok(
         r1,
         "remove",
-        BGP
-        + "/address-family/ipv4-vpn/network/rd-as2[administrator='{}']"
+        BGP + "/address-family/ipv4-vpn/network/rd-as2[administrator='{}']"
         "[assigned-number='{}'][prefix='{}']".format(administrator, number, BACK),
     )
 

@@ -56,10 +56,9 @@ def bgp_merge(node, name, bgp):
 
 
 def prefix_routes_xpath(name, family):
-    return (
-        SERVICES
-        + "/l3vpn[name='%s']/domain[name='dc']/evpn/ip-prefix-routes/%s"
-        % (name, family)
+    return SERVICES + "/l3vpn[name='%s']/domain[name='dc']/evpn/ip-prefix-routes/%s" % (
+        name,
+        family,
     )
 
 
@@ -99,6 +98,7 @@ def evpn_peer(address, source, import_map=None, reflect=False):
         "transport": {"source-address": source},
         "address-family": {"l2vpn-evpn": evpn},
     }
+
 
 # Required to instantiate the topology builder class.
 

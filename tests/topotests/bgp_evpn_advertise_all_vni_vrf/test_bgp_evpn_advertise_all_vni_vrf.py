@@ -369,9 +369,7 @@ def _evpn_state(pe):
         "bgpInstance": bgp.get("evpnInstance"),
         "bgpEvpn": bgp.get("advertiseAllVnis"),
         # a VNI bgpd is configured with stays while zebra has none: live only
-        "bgpVni": (
-            str(bvni.get("vni")) == str(VNI) and bvni.get("inKernel") == "True"
-        ),
+        "bgpVni": (str(bvni.get("vni")) == str(VNI) and bvni.get("inKernel") == "True"),
     }
 
 

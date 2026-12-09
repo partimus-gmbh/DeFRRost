@@ -30,9 +30,7 @@ def _bgp(link, build=True, state=None):
     entry = {
         "bgp": {
             "local_as": "100",
-            "peer-group": {
-                "G": {"capability": "extended-nexthop", "remote-as": "200"}
-            },
+            "peer-group": {"G": {"capability": "extended-nexthop", "remote-as": "200"}},
             "address_family": {
                 "ipv6": {"unicast": {"neighbor": {"r2": {"dest_link": {"r1": link}}}}}
             },

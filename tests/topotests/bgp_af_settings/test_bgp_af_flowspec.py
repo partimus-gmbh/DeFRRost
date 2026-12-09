@@ -116,9 +116,7 @@ def test_hidden_instance(tgen):
         "prefix": "10.80.1.0/24",
         "label": 100,
     }
-    bgp_merge(
-        r1, {"address-family": {"ipv4-vpn": {"network": {"rd-as2": [network]}}}}
-    )
+    bgp_merge(r1, {"address-family": {"ipv4-vpn": {"network": {"rd-as2": [network]}}}})
     edit_ok(r1, "remove", bgp_xpath())
     zebra_back(tgen, before)
 

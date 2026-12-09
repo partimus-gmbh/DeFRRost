@@ -4785,9 +4785,7 @@ def test_import_vrf_leaked_dvni_without_dest_l3vni(tgen_and_ip_version):
         _remove_nol3vni_leak_vrf(bordertor11, dest_vrf, hub_vrf, families)
         _remove_hub_blackholes(bordertor11, hub_vrf, local_routes)
         _remove_hub_rt_import(bordertor11, hub_vrf)
-        _remove_tenant_type5_origin(
-            tor21, tenant_vrf, tenant_vlan, dvni, dvni_routes
-        )
+        _remove_tenant_type5_origin(tor21, tenant_vrf, tenant_vlan, dvni, dvni_routes)
 
     services_before = {
         router.name: _running_services(router) for router in (bordertor11, tor21)

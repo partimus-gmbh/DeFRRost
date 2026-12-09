@@ -771,12 +771,15 @@ def test_the_prefix_orf_of_a_family_adds_up_and_stays_out_of_vpn():
         {"ipv4-unicast": {"send": True}, "ipv6-multicast": {"receive": True}},
         {"ipv4-unicast": {"send": True, "receive": True}},
     ]
-    assert [r[2] for r in refusals(
-        "router bgp 1\n"
-        " neighbor 10.0.0.2 remote-as 2\n"
-        " address-family ipv4 vpn\n"
-        "  neighbor 10.0.0.2 capability orf prefix-list both\n"
-    )] == ["orf-prefix-list/send in family ipv4-vpn"]
+    assert [
+        r[2]
+        for r in refusals(
+            "router bgp 1\n"
+            " neighbor 10.0.0.2 remote-as 2\n"
+            " address-family ipv4 vpn\n"
+            "  neighbor 10.0.0.2 capability orf prefix-list both\n"
+        )
+    ] == ["orf-prefix-list/send in family ipv4-vpn"]
 
 
 # ---------------------------------------------------------- instance families

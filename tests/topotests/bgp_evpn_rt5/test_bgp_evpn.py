@@ -69,10 +69,9 @@ def bgp_merge(node, name, bgp):
 
 
 def prefix_routes_xpath(name, family):
-    return (
-        SERVICES
-        + "/l3vpn[name='%s']/domain[name='dc']/evpn/ip-prefix-routes/%s"
-        % (name, family)
+    return SERVICES + "/l3vpn[name='%s']/domain[name='dc']/evpn/ip-prefix-routes/%s" % (
+        name,
+        family,
     )
 
 
@@ -118,6 +117,7 @@ def peers_down(node, addresses):
     "Shut down peers of the default instance."
     down = [{"address": a, "admin-state": "disable"} for a in addresses]
     bgp_merge(node, "default", {"neighbor": down})
+
 
 # Required to instantiate the topology builder class.
 
@@ -1272,7 +1272,6 @@ def test_l3vni_rmac_reinstall_on_fdb_flush():
             f"{dut.name}: VNI {vni} RMAC set changed after "
             f"bridge fdb flush dev {bridge}: before {macs}, after {still_there}"
         )
-
 
 
 def test_memory_leak():

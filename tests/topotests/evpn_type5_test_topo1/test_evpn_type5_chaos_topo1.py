@@ -556,8 +556,7 @@ def test_RT_verification_auto_p0(request):
     # the VRF instances first: the tenants keep their L3VNI until
     # their IP-VRF is gone, the base instance gives an L3VNI its AS
     vrf_deletes = {
-        r: {"bgp": [b for b in d["bgp"] if "vrf" in b]}
-        for r, d in input_dict_2.items()
+        r: {"bgp": [b for b in d["bgp"] if "vrf" in b]} for r, d in input_dict_2.items()
     }
     base_deletes = {
         r: {"bgp": [b for b in d["bgp"] if "vrf" not in b]}

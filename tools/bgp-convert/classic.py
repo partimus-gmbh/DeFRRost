@@ -918,7 +918,12 @@ INSTANCE_BOOL = [
         False,
     ),
     ("bgp graceful-restart notification", "graceful-restart/notification", True, False),
-    ("bgp graceful-restart disable-eor", "graceful-restart/send-end-of-rib", False, None),
+    (
+        "bgp graceful-restart disable-eor",
+        "graceful-restart/send-end-of-rib",
+        False,
+        None,
+    ),
     ("bgp ipv6-auto-ra", "router-advertisement-on-interface-neighbors", True, False),
     ("bgp graceful-restart", "graceful-restart/mode", "restarter", None),
     ("bgp graceful-restart-disable", "graceful-restart/mode", "disable", None),
@@ -1571,7 +1576,9 @@ class Reader:
                 raise Refused("%s in family %s" % (text, family))
             self._af_leaves([("retain-all-vpn-routes", not neg)])
             return
-        m = re.fullmatch(r"distribute bgp-fabric-link-state(?: instance-id (\S+))?", text)
+        m = re.fullmatch(
+            r"distribute bgp-fabric-link-state(?: instance-id (\S+))?", text
+        )
         if m:
             family = self._cur_family()
             if family != "link-state":

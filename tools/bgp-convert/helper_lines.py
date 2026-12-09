@@ -466,6 +466,7 @@ def create_bgp_community_lists(tgen, input_dict, build=False):
     logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
     return result
 
+
 def create_router_bgp(tgen, topo=None, input_dict=None, build=False, load_config=True):
     "The classic lines of create_router_bgp() for input_dict."
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))

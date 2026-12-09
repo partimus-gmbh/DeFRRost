@@ -302,7 +302,9 @@ def _matches(match_data):
     ext = match_data.get("extcommunity")
     if ext:
         matches.append(
-            _comm_list("match-extcommunity", ext if isinstance(ext, dict) else {"id": ext})
+            _comm_list(
+                "match-extcommunity", ext if isinstance(ext, dict) else {"id": ext}
+            )
         )
     evpn = match_data.get("evpn") or {}
     if evpn.get("route-type"):

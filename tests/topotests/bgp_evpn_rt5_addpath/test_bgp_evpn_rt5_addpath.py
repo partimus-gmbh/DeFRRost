@@ -64,8 +64,7 @@ from lib.mgmt_edit import edit_ok, edits_ok
 
 SERVICES = "/frr-services:services"
 R1_IPV4 = (
-    SERVICES
-    + "/l3vpn[name='vrf100']/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
+    SERVICES + "/l3vpn[name='vrf100']/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
 )
 IMPORT_MAP = "/neighbor[address='%s']/address-family/ipv4-unicast/import-route-map"
 ADDPATH_RX = "/neighbor[address='%s']/address-family/l2vpn-evpn/addpath/receive"

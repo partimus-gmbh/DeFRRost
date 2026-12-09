@@ -112,6 +112,7 @@ def _entry_key(lst, entry):
         return tuple(entry.get(k) for k in key)
     return entry.get(key) if key else None
 
+
 # Unbuilt keys and why.
 EVPN_OFF_REASON = (
     "advertise-all-vni False: the model turns EVPN off only by removing the"
@@ -575,7 +576,9 @@ class _Reader:
                 for link, action in (actions or {}).items():
                     key = self.topo[name]["links"][link][addr_type].split("/")[0]
                     if action in ("activate", "deactivate"):
-                        inst.activate(inst.peer(key), "l2vpn-evpn", action == "activate")
+                        inst.activate(
+                            inst.peer(key), "l2vpn-evpn", action == "activate"
+                        )
                         continue
                     if not isinstance(action, dict) or set(action) - EVPN_PEER_KEYS:
                         raise NotBuilt("neighbor", EVPN_NEIGHBOR_REASON % action)
@@ -594,7 +597,9 @@ class _Reader:
                     tree = inst.evpn.setdefault("route-target", {}).setdefault(side, {})
                     if entry.get("delete"):
                         key = _entry_key(case, rt)
-                        tree[case] = [e for e in tree.get(case, []) if _entry_key(case, e) != key]
+                        tree[case] = [
+                            e for e in tree.get(case, []) if _entry_key(case, e) != key
+                        ]
                         if not tree[case]:
                             del tree[case]
                         inst.evpn_removes.append(
@@ -1573,8 +1578,7 @@ def changed_as(start, running):
                     ("evpn", None),
                 )
                 removes += [
-                    evpn + ((key, None),)
-                    for key in ("l3vni",) + TENANT_EVPN_KEYS
+                    evpn + ((key, None),) for key in ("l3vni",) + TENANT_EVPN_KEYS
                 ]
     return removes
 

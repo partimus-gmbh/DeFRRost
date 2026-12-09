@@ -49,7 +49,10 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname)), "--model")
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
+        )
 
     tgen.start_router()
 
@@ -226,7 +229,11 @@ def test_bgp_orf_remove_neighbor_plist():
     r2 = tgen.gears["r2"]
 
     # Remove the inbound prefix-list config from r2.
-    edit_ok(r2, "delete", "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/import-prefix-list")
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/import-prefix-list",
+    )
 
     # r1 should now advertise both prefixes to r2 (ORF filter cleared).
     def _r1_advertised_all():
@@ -281,7 +288,30 @@ def test_bgp_orf_reattach_neighbor_plist():
     r2 = tgen.gears["r2"]
 
     # Re-attach the inbound prefix-list config on r2.
-    edit_ok(r2, "merge", "/frr-services:services", {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": {"neighbor": [{"address": "192.168.1.1", "address-family": {"ipv4-unicast": {"import-prefix-list": "r1"}}}]}}]}})
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {"import-prefix-list": "r1"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     # r1 should now advertise only 10.10.10.1/32 to r2 (ORF filter re-installed).
     def _r1_advertised_filtered():

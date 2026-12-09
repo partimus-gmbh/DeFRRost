@@ -265,9 +265,7 @@ def test_bgp_unique_rid_ebgp_p0():
                     "l2vpn": {
                         "evpn": {
                             "neighbor": {
-                                peer: {
-                                    "ipv4": {link: "activate" for link in links}
-                                }
+                                peer: {"ipv4": {link: "activate" for link in links}}
                             }
                         }
                     }

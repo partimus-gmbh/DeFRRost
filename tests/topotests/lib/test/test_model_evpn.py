@@ -42,9 +42,7 @@ def _edits(evpn, vrf=None, build=False, state=None):
 
 
 def _l3vpn(doc, name):
-    (entry,) = [
-        e for e in doc["frr-services:services"]["l3vpn"] if e["name"] == name
-    ]
+    (entry,) = [e for e in doc["frr-services:services"]["l3vpn"] if e["name"] == name]
     return entry
 
 
