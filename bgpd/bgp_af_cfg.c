@@ -109,6 +109,22 @@ static void network_rd_table_release(struct bgp_dest *pdest)
 	bgp_dest_table_detach(pdest);
 }
 
+/* The EVPN attributes of a network that holds none: each one given (NULL: none). */
+static void network_evpn_set(struct bgp_static *bgp_static, const esi_t *esi,
+			     const struct ethaddr *routermac, const struct prefix *gw_ip)
+{
+	if (esi) {
+		bgp_static->eth_s_id = XCALLOC(MTYPE_ATTR, sizeof(esi_t));
+		*bgp_static->eth_s_id = *esi;
+	}
+	if (routermac) {
+		bgp_static->router_mac = XCALLOC(MTYPE_ATTR, ETH_ALEN + 1);
+		memcpy(bgp_static->router_mac, routermac, ETH_ALEN);
+	}
+	if (gw_ip)
+		prefix_copy(&bgp_static->gatewayIp, gw_ip);
+}
+
 /* The body of upstream FRR's bgp_static_set() (bgp_route.c), the part behind the parse. */
 enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 				       const struct prefix *p, const struct prefix_rd *prd,
@@ -169,19 +185,12 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 			bgp_static->valid = 0;
 		}
 
+		/* the EVPN attributes are the ones given, NULL takes one away */
 		if (safi == SAFI_EVPN) {
-			if (esi) {
-				XFREE(MTYPE_ATTR, bgp_static->eth_s_id);
-				bgp_static->eth_s_id = XCALLOC(MTYPE_ATTR, sizeof(esi_t));
-				*bgp_static->eth_s_id = *esi;
-			}
-			if (routermac) {
-				XFREE(MTYPE_ATTR, bgp_static->router_mac);
-				bgp_static->router_mac = XCALLOC(MTYPE_ATTR, ETH_ALEN + 1);
-				memcpy(bgp_static->router_mac, routermac, ETH_ALEN);
-			}
-			if (gw_ip)
-				prefix_copy(&bgp_static->gatewayIp, gw_ip);
+			XFREE(MTYPE_ATTR, bgp_static->eth_s_id);
+			XFREE(MTYPE_ATTR, bgp_static->router_mac);
+			memset(&bgp_static->gatewayIp, 0, sizeof(bgp_static->gatewayIp));
+			network_evpn_set(bgp_static, esi, routermac, gw_ip);
 		}
 		bgp_dest_unlock_node(dest);
 	} else {
@@ -208,18 +217,8 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 			route_map_counter_increment(bgp_static->rmap.map);
 		}
 
-		if (safi == SAFI_EVPN) {
-			if (esi) {
-				bgp_static->eth_s_id = XCALLOC(MTYPE_ATTR, sizeof(esi_t));
-				*bgp_static->eth_s_id = *esi;
-			}
-			if (routermac) {
-				bgp_static->router_mac = XCALLOC(MTYPE_ATTR, ETH_ALEN + 1);
-				memcpy(bgp_static->router_mac, routermac, ETH_ALEN);
-			}
-			if (gw_ip)
-				prefix_copy(&bgp_static->gatewayIp, gw_ip);
-		}
+		if (safi == SAFI_EVPN)
+			network_evpn_set(bgp_static, esi, routermac, gw_ip);
 
 		bgp_dest_set_bgp_static_info(dest, bgp_static);
 	}

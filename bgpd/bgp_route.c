@@ -9508,21 +9508,28 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	}
 
 	if (afi == AFI_L2VPN) {
-		if (bgp_static->gatewayIp.family == AF_INET) {
-			struct bgp_route_evpn *bre =
-				XCALLOC(MTYPE_BGP_EVPN_OVERLAY,
-					sizeof(struct bgp_route_evpn));
+		struct bgp_route_evpn *bre = NULL;
 
-			ipaddr_set_v4(&bre->gw_ip, bgp_static->gatewayIp.u.prefix4);
-			bgp_attr_set_evpn_overlay(&attr, bre);
-		} else if (bgp_static->gatewayIp.family == AF_INET6) {
-			struct bgp_route_evpn *bre =
-				XCALLOC(MTYPE_BGP_EVPN_OVERLAY,
-					sizeof(struct bgp_route_evpn));
-
-			ipaddr_set_v6(&bre->gw_ip, &bgp_static->gatewayIp.u.prefix6);
-			bgp_attr_set_evpn_overlay(&attr, bre);
+		/*
+		 * The overlay index (RFC 9136 section 3.2) is what the encoding
+		 * of the route reads its gateway IP or ESI from: its type says
+		 * which (evpn_mpattr_encode_type5()), none is sent without it.
+		 */
+		if (bgp_static->gatewayIp.family == AF_INET ||
+		    bgp_static->gatewayIp.family == AF_INET6) {
+			bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(struct bgp_route_evpn));
+			bre->type = OVERLAY_INDEX_GATEWAY_IP;
+			if (bgp_static->gatewayIp.family == AF_INET)
+				ipaddr_set_v4(&bre->gw_ip, bgp_static->gatewayIp.u.prefix4);
+			else
+				ipaddr_set_v6(&bre->gw_ip, &bgp_static->gatewayIp.u.prefix6);
+		} else if (bgp_static->eth_s_id) {
+			bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(struct bgp_route_evpn));
+			bre->type = OVERLAY_INDEX_ESI;
+			bre->eth_s_id = *bgp_static->eth_s_id;
 		}
+		if (bre)
+			bgp_attr_set_evpn_overlay(&attr, bre);
 		if (bgp_static->eth_s_id)
 			bgp_attr_set_esi(&attr, bgp_static->eth_s_id);
 		if (bgp_static->encap_tunneltype == BGP_ENCAP_TYPE_VXLAN) {
