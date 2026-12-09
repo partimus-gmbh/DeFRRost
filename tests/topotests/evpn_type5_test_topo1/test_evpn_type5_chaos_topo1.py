@@ -535,19 +535,6 @@ def test_RT_verification_auto_p0(request):
     topo_local = deepcopy(topo)
 
     step("Delete BGP config for vrf RED.")
-
-    input_dict_vni = {
-        "e1": {
-            "vrfs": [
-                {"name": "RED", "no_vni": VNI_1},
-                {"name": "BLUE", "no_vni": VNI_2},
-                {"name": "GREEN", "no_vni": VNI_3},
-            ]
-        }
-    }
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
     input_dict_2 = {}
     for dut in ["e1"]:
         temp = {dut: {"bgp": []}}
@@ -567,6 +554,18 @@ def test_RT_verification_auto_p0(request):
                 temp[dut]["bgp"].append({"local_as": as_num, "delete": True})
 
     result = create_router_bgp(tgen, topo, input_dict_2)
+    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+
+    input_dict_vni = {
+        "e1": {
+            "vrfs": [
+                {"name": "RED", "no_vni": VNI_1},
+                {"name": "BLUE", "no_vni": VNI_2},
+                {"name": "GREEN", "no_vni": VNI_3},
+            ]
+        }
+    }
+    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     input_dict_vni = {

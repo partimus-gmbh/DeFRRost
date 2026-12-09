@@ -868,7 +868,9 @@ def test_RT_verification_manual_p0(request):
     }
 
     result = create_router_bgp(tgen, topo, input_dict_rt)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+    assert result is not True, "Testcase {} :Failed \n Error: {}".format(
+        tc_name, "the out of range RT was taken"
+    )
 
     step(
         "CLI error: RT value: 100:100000010000010000101010 should not " "be configured"
