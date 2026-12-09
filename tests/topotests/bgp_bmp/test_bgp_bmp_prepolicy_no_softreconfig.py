@@ -49,13 +49,13 @@ sys.path.append(os.path.join("../lib/"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
-from lib.bgp import bgp_configure_prefixes
 from .bgpbmp import (
     BGPD_MODEL,
     BMPSequenceContext,
     bmp_update_seq,
     get_bmp_messages,
     station_group_merge,
+    networks_update,
 )
 from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
@@ -94,7 +94,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     tgen.gears["r1nosr"].load_frr_config(daemons=["zebra", BGPD_MODEL])
-    tgen.gears["r2nosr"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
+    tgen.gears["r2nosr"].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
     config_loads_ok(tgen.gears["r1nosr"])
@@ -225,12 +225,8 @@ def test_prepolicy_feed_announce():
 
     # Announce the watched prefix, then a sentinel prefix.  Both are injected
     # from r2nosr and travel over a session with no soft-reconfiguration.
-    bgp_configure_prefixes(
-        tgen.gears["r2nosr"], 65502, "unicast", [WATCHED_PREFIX], update=True
-    )
-    bgp_configure_prefixes(
-        tgen.gears["r2nosr"], 65502, "unicast", [SENTINEL_PREFIX], update=True
-    )
+    networks_update(tgen.gears["r2nosr"], [WATCHED_PREFIX])
+    networks_update(tgen.gears["r2nosr"], [SENTINEL_PREFIX])
 
     # Wait until both prefixes have reached r1nosr's BGP table.
     def _prefixes_in_rib():
@@ -356,9 +352,7 @@ def test_prepolicy_genuine_withdraw():
 
     bmp_update_seq(tgen.gears["bmp1nosr"], _bmp_log_file(), bmp_seq_context)
 
-    bgp_configure_prefixes(
-        tgen.gears["r2nosr"], 65502, "unicast", [WATCHED_PREFIX], update=False
-    )
+    networks_update(tgen.gears["r2nosr"], [WATCHED_PREFIX], update=False)
 
     def _withdraw_seen():
         if _route_messages("pre-policy", "withdraw", WATCHED_PREFIX):

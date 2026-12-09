@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 # Copyright 2023, 6wind
+import ipaddress
 import json
 import os
 
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
@@ -78,6 +79,30 @@ def neighbors_admin_state(router, neighbors, state, l3vpn="default"):
             }
         },
     )
+
+
+def networks_update(router, prefixes, update=True, l3vpn="default"):
+    """Announce prefixes as networks of the unicast families of an l3vpn's
+    BGP instance, or withdraw them (update False), in one commit."""
+    xpath = bgp_xpath(l3vpn)
+    families = {}
+    for prefix in prefixes:
+        network = ipaddress.ip_network(prefix)
+        family = "ipv%d-unicast" % network.version
+        families.setdefault(family, []).append(str(network))
+    if update:
+        tree = {
+            family: {"network": [{"prefix": p} for p in nets]}
+            for family, nets in families.items()
+        }
+        edits = [("merge", xpath, {"frr-bgp:bgp": {"address-family": tree}})]
+    else:
+        edits = [
+            ("remove", xpath + "/address-family/%s/network[prefix='%s']" % (f, p), None)
+            for f, nets in families.items()
+            for p in nets
+        ]
+    edits_ok(router, edits)
 
 
 class BMPSequenceContext:

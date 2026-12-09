@@ -42,7 +42,6 @@ sys.path.append(os.path.join("../lib/"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
-from lib.bgp import bgp_configure_prefixes
 from .bgpbmp import (
     BGPD_MODEL,
     bgp_xpath,
@@ -58,6 +57,7 @@ from .bgpbmp import (
     bmp_reset_seq,
     BMPSequenceContext,
     get_bmp_messages,
+    networks_update,
 )
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, get_topogen
@@ -159,7 +159,7 @@ ip link set r1import-eth2 master vrf1
 
     tgen.gears["r1import"].load_frr_config(daemons=["zebra", BGPD_MODEL])
     for rname in ("r2", "r3"):
-        tgen.gears[rname].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
+        tgen.gears[rname].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
     config_loads_ok(tgen.gears["r1import"])
@@ -230,14 +230,7 @@ def _test_prefixes(policy, vrf=None, step=0):
             bmp_seq_context,
         )
 
-        bgp_configure_prefixes(
-            tgen.gears["r3"],
-            65501,
-            "unicast",
-            prefixes,
-            vrf=None,
-            update=(type == "update"),
-        )
+        networks_update(tgen.gears["r3"], prefixes, update=(type == "update"))
 
         logger.info(f"checking for prefixes {type}")
 
@@ -345,14 +338,7 @@ def _test_r1import_update_networks(update=True):
     tgen = get_topogen()
 
     prefixes = ["172.31.0.77/32", "2001::1125/128"]
-    bgp_configure_prefixes(
-        tgen.gears["r3"],
-        65501,
-        "unicast",
-        prefixes,
-        vrf=None,
-        update=update,
-    )
+    networks_update(tgen.gears["r3"], prefixes, update=update)
 
 
 def test_r1import_add_networks():
@@ -453,14 +439,7 @@ def test_reconfigure_prefixes():
     tgen = get_topogen()
 
     prefixes = ["172.31.0.77/32", "2001::1125/128"]
-    bgp_configure_prefixes(
-        tgen.gears["r3"],
-        65501,
-        "unicast",
-        prefixes,
-        vrf=None,
-        update=True,
-    )
+    networks_update(tgen.gears["r3"], prefixes)
 
     for ipver in [4, 6]:
         ref_file = "{}/r1import/show-bgp-{}-ipv{}-{}-step{}.json".format(
