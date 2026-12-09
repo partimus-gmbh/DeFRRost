@@ -253,36 +253,25 @@ def test_bgp_unique_rid_ebgp_p0():
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Configure neighbours between R3 and R4 in EVPN address family.")
-    input_dict = {
-        "r3": {
+    input_dict = {}
+    for rtr, peer, asn in (("r3", "r4", 100), ("r4", "r3", 200)):
+        links = [
+            link for link in topo["routers"][peer]["links"] if link.startswith(rtr)
+        ]
+        input_dict[rtr] = {
             "bgp": {
+                "local_as": asn,
                 "address_family": {
                     "l2vpn": {
                         "evpn": {
-                            "advertise": {
-                                "ipv4": {"unicast": {}},
-                                "ipv6": {"unicast": {}},
+                            "neighbor": {
+                                peer: {"ipv4": {link: "activate" for link in links}}
                             }
                         }
                     }
-                }
+                },
             }
-        },
-        "r4": {
-            "bgp": {
-                "address_family": {
-                    "l2vpn": {
-                        "evpn": {
-                            "advertise": {
-                                "ipv4": {"unicast": {}},
-                                "ipv6": {"unicast": {}},
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    }
+        }
     result = create_router_bgp(tgen, topo, input_dict)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
