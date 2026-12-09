@@ -1570,6 +1570,19 @@ class Reader:
                 raise Refused("%s in family %s" % (text, family))
             self._af_leaves([("retain-all-vpn-routes", not neg)])
             return
+        m = re.fullmatch(
+            r"distribute bgp-fabric-link-state(?: instance-id (\S+))?", text
+        )
+        if m:
+            family = self._cur_family()
+            if family != "link-state":
+                raise Refused("%s in family %s" % (text, family))
+            fabric = {"enabled": not neg}
+            if m.group(1) and not neg:
+                # a uint64 is a string in YANG's JSON (RFC 7951 section 6.1)
+                fabric["instance-id"] = str(parse_int(m.group(1), 0, 2**64 - 1))
+            self._af_leaves([("distribute-fabric-topology", fabric)])
+            return
         m = re.fullmatch(r"bgp default (\S+)", text)
         if m and m.group(1) in DEFAULT_WORDS:
             family = m.group(1)
