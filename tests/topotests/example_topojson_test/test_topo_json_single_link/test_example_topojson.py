@@ -29,12 +29,14 @@ from lib.topogen import Topogen, get_topogen
 
 # Import topoJson from lib, to create topology and initial configuration
 from lib.common_config import (
+    reset_config_on_routers,
     start_topology,
     write_test_header,
     write_test_footer,
     verify_rib,
 )
 from lib.topolog import logger
+from lib.topotest import run_and_expect
 from lib.bgp import verify_bgp_convergence
 from lib.topojson import build_topo_from_json, build_config_from_json
 
@@ -176,6 +178,65 @@ def test_static_routes(request):
     # tgen.mininet_cli()
     result = verify_rib(tgen, "ipv4", dut, input_dict, next_hop=next_hop)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+
+    write_test_footer(tc_name)
+
+
+def _sessions(router):
+    """When each established session of router came up (epoch seconds),
+    and how long it has been up (milliseconds), by neighbor."""
+    out = router.vtysh_cmd("show bgp neighbors json", isjson=True)
+    return {
+        peer: (data["bgpTimerUpEstablishedEpoch"], data["bgpTimerUpMsec"])
+        for peer, data in out.items()
+        if isinstance(data, dict) and data.get("bgpState") == "Established"
+    }
+
+
+def test_a_reset_with_nothing_to_undo_keeps_the_sessions(request):
+    """A reset of routers whose configuration is still their start sends
+    nothing that differs: every established session stays the session it
+    was, it is not torn down and made again."""
+
+    tgen = get_topogen()
+    if bgp_convergence is not True:
+        pytest.skip("skipped because of BGP Convergence failure")
+
+    tc_name = request.node.name
+    write_test_header(tc_name)
+
+    # A session made again during the reset would come up after it began:
+    # each session is up for a while first, so that the two differ.
+    up_for = 5000
+    routers = tgen.routers()
+    expected = {name: 2 for name in routers}
+
+    def all_up():
+        got = {}
+        for name, router in routers.items():
+            sessions = _sessions(router)
+            if len(sessions) != expected[name]:
+                got[name] = sessions
+            elif any(up < up_for for _, up in sessions.values()):
+                got[name] = sessions
+        return got or None
+
+    _, result = run_and_expect(all_up, None, count=30, wait=1)
+    assert result is None, "sessions not up for {} ms: {}".format(up_for, result)
+
+    before = {name: _sessions(router) for name, router in routers.items()}
+    assert reset_config_on_routers(tgen) is True
+    after = {name: _sessions(router) for name, router in routers.items()}
+
+    for name in routers:
+        assert sorted(after[name]) == sorted(before[name]), (name, before, after)
+        for peer, (epoch, _) in before[name].items():
+            # the epoch is computed from whole seconds when shown
+            assert abs(after[name][peer][0] - epoch) <= 1, (
+                "{} {}: session made again in the reset".format(name, peer),
+                before[name],
+                after[name],
+            )
 
     write_test_footer(tc_name)
 
