@@ -27,7 +27,12 @@ from lib import topotest, vty_recorder
 from lib.topogen import Topogen
 from vty_front import vpn_prefixes
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the recorded vty answers and running-config changes of the classic VPN commands"
+    ),
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 

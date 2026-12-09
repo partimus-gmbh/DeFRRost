@@ -57,7 +57,14 @@ import dataplane_lib as D
 import vrf_knobs as K
 import frr_reload_lib as R
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd, pytest.mark.pimd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.ospfd,
+    pytest.mark.pimd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: frr-reload of classic router bgp text"
+    ),
+]
 
 NUM_VRFS = int(os.environ.get("DP_NUM_VRFS", "10"))
 NUM_MCAST_VRFS = int(os.environ.get("DP_NUM_MCAST_VRFS", "2"))

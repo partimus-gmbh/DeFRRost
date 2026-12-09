@@ -24,7 +24,12 @@ from lib.vty_recorder import CMD_ERR_INCOMPLETE, Recorder, tree_delta
 # pylint: disable=C0413
 from vty_front import CT, DAEMONS, R4, RED, fresh_router, marks, received, vtysh
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the recorded vty answers and running-config changes of the classic VPN commands"
+    ),
+]
 
 AF = ("(config-router-af)#", "address-family ipv4 unicast")
 

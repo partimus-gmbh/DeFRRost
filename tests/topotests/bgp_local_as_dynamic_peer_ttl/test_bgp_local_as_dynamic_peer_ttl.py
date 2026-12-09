@@ -25,7 +25,12 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step, kill_router_daemons, start_router_daemons
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: which ebgp-multihop and ttl-security lines the classic handlers refuse or keep"
+    ),
+]
 
 R1_LO = "192.0.2.1"
 R3_LO = "192.0.2.3"

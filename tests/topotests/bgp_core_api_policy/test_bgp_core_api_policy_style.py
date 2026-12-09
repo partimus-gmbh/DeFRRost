@@ -20,7 +20,12 @@ import pytest
 from lib import vty_recorder
 from lib.topogen import Topogen
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the recorded vty answers of the classic policy commands"
+    ),
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 

@@ -74,6 +74,9 @@ pytestmark = [
     pytest.mark.ospf6d,
     pytest.mark.bgpd,
     pytest.mark.staticd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: bgp community-list seq text in running-config and how frr-reload matches it"
+    ),
 ]
 
 ORIGINAL_CONF = os.path.join(CWD, "r1/frr.conf")

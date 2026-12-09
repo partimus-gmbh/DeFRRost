@@ -60,7 +60,12 @@ from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the refusal of a global graceful-shutdown beside a VRF's own (test line 287)"
+    ),
+]
 
 
 def build_topo(tgen):

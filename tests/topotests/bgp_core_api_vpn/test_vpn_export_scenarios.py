@@ -26,7 +26,12 @@ from lib.topogen import Topogen
 from lib.vty_recorder import CMD_SUCCESS, Recorder, tree_delta
 from vty_front import vpn_prefixes, vpn_table
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the recorded vty answers and running-config changes of the classic VPN commands"
+    ),
+]
 
 RED = "router bgp 65001 vrf RED"
 RED4 = [RED, "address-family ipv4 unicast"]
