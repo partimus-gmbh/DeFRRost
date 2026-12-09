@@ -12,7 +12,7 @@
  * reaches it. A callback guarded only by a lookup of the VRF ID would reach
  * the next instance of the same VRF with the labelid of the one that ended.
  *
- * The process is the one of the classic CLI probes, without zebra: a
+ * The process is a model bgpd without zebra whose instances commits make: a
  * chunk is given by hand (bgp_lp_event_chunk()), and the queued callbacks
  * are run by hand, item by item, with the function of the queue. The
  * requests are made by hand with the type and labelid bgpd uses
@@ -38,7 +38,7 @@
 #include "bgpd/bgp_labelpool.h"
 #include "bgpd/bgp_mplsvpn.h"
 
-#include "tests/bgpd/test_bgp_cli_process.h"
+#include "tests/bgpd/test_bgp_model_process.h"
 
 /* the VRF of the instances, made by hand with an ID: the callbacks look it up */
 #define RED_ID 42
@@ -69,29 +69,13 @@ static void due(const char *what, bool holds)
 	case_bad = true;
 }
 
-/* The lines one after the other in one session from the configuration node. */
-static int lines(const char *const *line, int n)
-{
-	struct vty *vty = vty_new();
-	int ret = CMD_SUCCESS;
-	int i;
-
-	vty->type = VTY_TERM;
-	vty->node = CONFIG_NODE;
-	for (i = 0; i < n && ret == CMD_SUCCESS; i++) {
-		vector vline = cmd_make_strvec(line[i]);
-
-		ret = cmd_execute_command(vline, vty, NULL, 0);
-		cmd_free_strvec(vline);
-	}
-	vty_close(vty);
-	return ret;
-}
-
-static int line(const char *one)
-{
-	return lines(&one, 1);
-}
+/* The l3vpn RED on the VRF RED, AS 65001. */
+#define RED                                                                                       \
+	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"RED\",\"vrf\":\"RED\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}}]}}"
+/* l3vpn default with the BGP of AS 65001. */
+#define DEFAULT                                                                                   \
+	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
+	"\"autonomous-system\":65001}}]}}"
 
 /* Whom the callback of this program was called for. */
 static int calls_for_gone;
@@ -137,10 +121,9 @@ static void run_callbacks(void)
 
 static struct bgp *red_made(void)
 {
-	static const char *const make[] = { "router bgp 65001 vrf RED" };
 	struct bgp *red;
 
-	due("the instance of RED being made", lines(make, 1) == CMD_SUCCESS);
+	due("the instance of RED being made", model_committed(RED));
 	red = bgp_lookup_by_name("RED");
 	due("the instance of RED being there", red != NULL);
 	if (red)
@@ -165,7 +148,7 @@ static void waiting_case(void)
 	due("the request in the ledger", in_ledger(gone));
 
 	bgp_lock(red);
-	due("the instance ending", line("no router bgp 65001 vrf RED") == CMD_SUCCESS);
+	due("the instance ending", model_committed(NULL));
 	due("no request waiting behind it", waiting() == 0);
 	due("no ledger entry of the ended instance", !in_ledger(gone));
 	bgp_unlock(red);
@@ -196,7 +179,7 @@ static void queued_case(void)
 	due("the request in the ledger", in_ledger(gone));
 
 	bgp_lock(red);
-	due("the instance ending", line("no router bgp 65001 vrf RED") == CMD_SUCCESS);
+	due("the instance ending", model_committed(NULL));
 	due("its label back in the chunk", labels_in_use() == 0);
 	due("no ledger entry of the ended instance", !in_ledger(gone));
 	again = red_made();
@@ -204,8 +187,7 @@ static void queued_case(void)
 	calls_for_gone = 0;
 	run_callbacks();
 	due("no callback for the ended instance", calls_for_gone == 0);
-	due("the next instance of the VRF ending",
-	    line("no router bgp 65001 vrf RED") == CMD_SUCCESS);
+	due("the next instance of the VRF ending", model_committed(NULL));
 	bgp_unlock(red);
 	gone = NULL;
 	end();
@@ -219,7 +201,7 @@ static void bind_case(void)
 	struct prefix p;
 
 	begin("a label of the bind cache in flight, the entry is freed");
-	due("the default instance being made", line("router bgp 65001") == CMD_SUCCESS);
+	due("the default instance being made", model_committed(DEFAULT));
 	bgp = bgp_get_default();
 	if (!bgp) {
 		end();
@@ -245,19 +227,19 @@ static void bind_case(void)
 	run_callbacks();
 	due("no callback for the freed entry", calls_for_gone == 0);
 	gone = NULL;
-	due("the default instance ending", line("no router bgp 65001") == CMD_SUCCESS);
+	due("the default instance ending", model_committed(NULL));
 	end();
 }
 
 int main(void)
 {
-	cli_process_startup();
+	model_process_startup();
 	vrf_get(RED_ID, "RED");
 
 	waiting_case();
 	queued_case();
 	bind_case();
 
-	cli_process_shutdown();
+	model_process_shutdown();
 	return failed;
 }
