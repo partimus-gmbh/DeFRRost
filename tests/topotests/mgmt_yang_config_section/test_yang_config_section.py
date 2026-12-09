@@ -1563,6 +1563,45 @@ def test_frr_reload(tgen):
     expect(check_irb_resolved, r1)
 
 
+def test_frr_reload_daemon_held_by_mgmtd(tgen):
+    """A reload of one daemon whose configuration in the file's YANG section
+    changed fails and names mgmtd, as preview and as reload: the section is
+    mgmtd's, so that reload would apply none of it. A daemon whose
+    configuration the change leaves alone reloads."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    new = copy(EXPECTED)
+    new[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
+    fname = topotest.get_file(with_section(text, new))
+    try:
+        for daemon in ("bgpd", "zebra"):
+            for mode in ("test", "reload"):
+                cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
+                status, out, err = r1.net.cmd_status(cmd, warn=False)
+                assert status == 1, (cmd, out, err)
+                assert "mgmtd" in err and "frr-services" in err, (cmd, err)
+                assert "YANG Section To Load" not in out, (cmd, out)
+                assert {MODULE: services(r1)} == EXPECTED
+
+        r1.cmd_raises("%s --reload %s --daemon staticd" % (RELOAD, fname))
+        assert {MODULE: services(r1)} == EXPECTED
+
+        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
+        assert {MODULE: services(r1)} == new
+        # the section equals running now: nothing is left out
+        r1.cmd_raises("%s --test %s --daemon bgpd" % (RELOAD, fname))
+    finally:
+        os.unlink(fname)
+
+    fname = topotest.get_file(with_section(text, EXPECTED))
+    try:
+        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
+    finally:
+        os.unlink(fname)
+    assert {MODULE: services(r1)} == EXPECTED
+    expect(check_irb_resolved, r1)
+
+
 def test_frr_reload_test_reset(tgen):
     """The delta of frr-reload.py --test-reset, which the topotests' reset
     of a router to its configuration file (lib/common_config.py) applies
