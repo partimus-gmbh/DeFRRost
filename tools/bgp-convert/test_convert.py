@@ -595,6 +595,52 @@ def test_family_settings_default_to_ipv4_unicast_outside_a_family():
     }
 
 
+def test_allowas_in_with_a_route_map():
+    b = bgp(
+        "route-map M permit 10\n"
+        "!\n"
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " neighbor 10.0.0.3 remote-as 2\n"
+        " neighbor 10.0.0.4 remote-as 2\n"
+        " address-family ipv4 unicast\n"
+        "  neighbor 10.0.0.2 allowas-in route-map M\n"
+        "  neighbor 10.0.0.3 allowas-in route-map M origin\n"
+        "  neighbor 10.0.0.4 allowas-in route-map M 2\n"
+        "  neighbor 10.0.0.4 allowas-in 5\n"
+        " address-family ipv6 unicast\n"
+        "  neighbor 10.0.0.2 allowas-in route-map M 7\n"
+    )
+    own = [
+        {
+            f: {k: v for k, v in af.items() if k.startswith("allow-own-as")}
+            for f, af in n["address-family"].items()
+        }
+        for n in b["neighbor"]
+    ]
+    assert own == [
+        {
+            "ipv4-unicast": {"allow-own-as": 3, "allow-own-as-route-map": "M"},
+            "ipv6-unicast": {"allow-own-as": 7, "allow-own-as-route-map": "M"},
+        },
+        {"ipv4-unicast": {"allow-own-as": "origin", "allow-own-as-route-map": "M"}},
+        # a line without the route-map takes it away
+        {"ipv4-unicast": {"allow-own-as": 5}},
+    ]
+    assert [
+        r[2]
+        for r in refusals(
+            "router bgp 1\n"
+            " neighbor 10.0.0.2 remote-as 2\n"
+            " address-family ipv4 unicast\n"
+            "  neighbor 10.0.0.2 allowas-in route-map NONE\n"
+        )
+    ] == [
+        "names route-map NONE that the router does not define "
+        "(classic denies the routes, the model refuses the reference)"
+    ]
+
+
 # ---------------------------------------------------------- instance families
 
 

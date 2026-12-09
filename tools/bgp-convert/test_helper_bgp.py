@@ -639,6 +639,19 @@ CHANGES = {
         STARTS["allowas-in"],
         _nbr({"allowas-in": {"number_occurences": 4, "delete": True}}),
     ),
+    # a line without the route-map takes it away, the no form takes both
+    "allowas-in-map-plain": (
+        STARTS["allowas-in-map"],
+        _nbr({"allowas-in": {"number_occurences": 2}}),
+    ),
+    "allowas-in-map-origin": (
+        STARTS["allowas-in"],
+        _nbr({"allowas-in": {"route_map": "M", "origin": True}}),
+    ),
+    "allowas-in-map-off": (
+        STARTS["allowas-in-map"],
+        _nbr({"allowas-in": {"route_map": "M", "delete": True}}),
+    ),
     "shutdown-off": (STARTS["shutdown"], _nbr({"shutdown": False})),
     "no-send-community": (BASE, _nbr({"no_send_community": "both"})),
     "route-map-off": (
@@ -664,7 +677,6 @@ EXPECTED_UNBUILT = {
         "disable_connected_check",
         bgp_model_config.CONNECTED_REASON,
     ),
-    "allowas-in-map": ("allowas-in", bgp_model_config.ALLOWAS_MAP_REASON),
     "evpn": ("l2vpn", bgp_model_config.EVPN_REASON),
 }
 

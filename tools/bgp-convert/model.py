@@ -356,6 +356,7 @@ _FAMILY_BINDINGS = {
     "export-as-path-list": ("as-path-list", None),
     "unsuppress-route-map": ("route-map", "bgp-unsuppress"),
     "rib-route-map": ("route-map", "bgp-rib"),
+    "allow-own-as-route-map": ("route-map", "bgp-allow-own-as"),
 }
 # the route-maps of the entries of a family's lists, by the list
 _ENTRY_BINDINGS = {
