@@ -14,7 +14,9 @@
  *   outbound record of the neighbor's subgroup on their destination;
  * - a prefix learned (in the unicast RIB) and originated in labeled
  *   unicast: a labeled-unicast receiver gets it from the RIB of labeled
- *   unicast alone, from the scan as from the full announcement.
+ *   unicast alone, from the scan as from the full announcement;
+ * - a change of a route-map marks the conditional configuration of the
+ *   families whose advertise-map or condition map it is, and no other.
  * The scan runs as its event does, one call of the scanner's function.
  */
 
@@ -154,7 +156,7 @@ static bool has_record(struct bgp_dest *dest, struct update_subgroup *subgrp)
 int main(int argc, char **argv)
 {
 	struct bgp *bgp = NULL;
-	struct peer *peer;
+	struct peer *peer, *labeled_peer;
 	struct bgp_filter *filter;
 	struct update_subgroup *subgrp;
 	struct route_map *amap, *permit, *deny;
@@ -188,6 +190,7 @@ int main(int argc, char **argv)
 	unicast = path_in(bgp, SAFI_UNICAST, 0, "10.3.3.0/24");
 	labeled = path_in(bgp, SAFI_LABELED_UNICAST, 0, "10.3.3.0/24");
 	peer = family_peer(bgp, "192.0.2.3", SAFI_LABELED_UNICAST);
+	labeled_peer = peer;
 	filter = &peer->filter[AFI_IP][SAFI_LABELED_UNICAST];
 	peer_advertise_map_set(peer, AFI_IP, SAFI_LABELED_UNICAST, "A", amap, "C", permit,
 			       CONDITION_EXIST);
@@ -225,6 +228,23 @@ int main(int argc, char **argv)
 	scan(bgp);
 	check("VPN: a path under an RD fails the non-exist condition",
 	      filter->advmap.update_type == UPDATE_TYPE_WITHDRAW);
+
+	/*
+	 * A route-map that is neither family's advertise-map nor condition
+	 * map leaves their configuration as the scans left it, the change of
+	 * a condition map marks the families that have it. The users of a
+	 * map take it at once (no route-map update timer).
+	 */
+	bm->rmap_update_timer = 0;
+	every_route("U", RMAP_PERMIT);
+	check("another route-map: no family's conditional configuration is changed",
+	      !peer->advmap_config_change[AFI_IP][SAFI_MPLS_VPN] &&
+		      !labeled_peer->advmap_config_change[AFI_IP][SAFI_LABELED_UNICAST]);
+	route_map_index_get(permit, RMAP_PERMIT, 20);
+	route_map_notify_event("C");
+	check("the condition map: the conditional configuration of its families is changed",
+	      peer->advmap_config_change[AFI_IP][SAFI_MPLS_VPN] &&
+		      labeled_peer->advmap_config_change[AFI_IP][SAFI_LABELED_UNICAST]);
 
 	bgp_delete(bgp);
 	bgp_pthreads_finish();
