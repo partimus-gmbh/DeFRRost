@@ -510,9 +510,7 @@ def test_show_detail_all_prefixes():
                 f"r3: 'show bgp ipv6 unreachability detail json' missing "
                 f"{INJECT_V6}: keys={list(out)[:8]}"
             )
-        if not any(
-            _reporter_match(p, "1.1.1.1", reporter_as=65001) for p in paths
-        ):
+        if not any(_reporter_match(p, "1.1.1.1", reporter_as=65001) for p in paths):
             return f"r3: detail JSON missing reporter=1.1.1.1 / AS=65001: {paths}"
         return None
 
@@ -534,7 +532,12 @@ def test_reason_codes():
     cases = [
         # (afi, prefix, reason-code arg, expected JSON 'reason' substring)
         ("ipv4", "10.99.1.1/32", "policy-blocked", "Policy"),  # named
-        ("ipv4", "10.99.1.2/32", "2", "Security"),  # numeric, code 2 = security-filtered
+        (
+            "ipv4",
+            "10.99.1.2/32",
+            "2",
+            "Security",
+        ),  # numeric, code 2 = security-filtered
         (
             "ipv4",
             "10.99.1.3/32",
@@ -611,15 +614,24 @@ def test_multiple_prefixes():
                 out = rtr.vtysh_cmd(f"show bgp {afi} unreachability json")
                 logger.error(
                     "DEBUG %s 'show bgp %s unreachability json':\n%s",
-                    rtr.name, afi, out,
+                    rtr.name,
+                    afi,
+                    out,
                 )
         for rtr in (r1, r2, r3):
             out = rtr.vtysh_cmd("show bgp summary json")
             logger.error("DEBUG %s 'show bgp summary json':\n%s", rtr.name, out)
-        for peer in ("192.168.12.1", "192.168.13.1", "2001:db8:12::1", "2001:db8:13::1"):
+        for peer in (
+            "192.168.12.1",
+            "192.168.13.1",
+            "2001:db8:12::1",
+            "2001:db8:13::1",
+        ):
             out = r2.vtysh_cmd(f"show bgp neighbors {peer} graceful-restart json")
             logger.error(
-                "DEBUG r2 'show bgp neighbors %s graceful-restart json':\n%s", peer, out,
+                "DEBUG r2 'show bgp neighbors %s graceful-restart json':\n%s",
+                peer,
+                out,
             )
     assert result is None, result
 
@@ -963,9 +975,7 @@ def test_multi_prefix_withdraw():
     assert result is None, result
 
     step("r1: withdraw all prefixes in a single vtysh session")
-    r1.vtysh_cmd(
-        "\n".join(f"no bgp inject unreachability ipv6 {p}" for p in prefixes)
-    )
+    r1.vtysh_cmd("\n".join(f"no bgp inject unreachability ipv6 {p}" for p in prefixes))
 
     def _all_withdrawn(router):
         out = json.loads(router.vtysh_cmd("show bgp ipv6 unreachability json"))
@@ -1011,13 +1021,13 @@ def test_json_peer_info_unified():
     def _check():
         summary = json.loads(r3.vtysh_cmd("show bgp ipv6 unreachability json"))
         detail = json.loads(r3.vtysh_cmd("show bgp ipv6 unreachability detail json"))
-        single = json.loads(
-            r3.vtysh_cmd(f"show bgp ipv6 unreachability {prefix} json")
-        )
+        single = json.loads(r3.vtysh_cmd(f"show bgp ipv6 unreachability {prefix} json"))
 
         views = {
             "summary": _paths_for_prefix(summary, prefix),
-            "detail": detail.get(prefix) if isinstance(detail.get(prefix), list) else [],
+            "detail": detail.get(prefix)
+            if isinstance(detail.get(prefix), list)
+            else [],
             "single": single.get("paths") or [],
         }
         for name, paths in views.items():
