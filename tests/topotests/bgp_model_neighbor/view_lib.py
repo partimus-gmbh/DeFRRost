@@ -5,7 +5,7 @@
 """
 What the modules of the neighbor of views tests share, on top of
 neighbor_lib: r1 (bgpd --model) runs l3vpn default's BGP (AS 65001) and the
-view v1 (AS 65010), r2 and r3 (classic) peer with r1 by remote-as
+view v1 (AS 65010), r2 and r3 (model) peer with r1 by remote-as
 external. Which of r1's instances talks to r2 or r3 is read at r2 or r3:
 the AS they see (remoteAs). Routes of a view are not installed in zebra:
 they are read in r1's view table and at the other router.
@@ -15,13 +15,13 @@ import json
 import time
 
 from lib.mgmt_edit import edit_ok
-from neighbor_lib import INSTANCE, R1, TOP, classic, neighbor
+from neighbor_lib import INSTANCE, TOP, neighbor, peer
 
 VIEW = "v1"
 VIEW_AS = 65010
 BASE_AS = INSTANCE["autonomous-system"]
 
-# r2's and r3's networks, each announced by its classic instance
+# r2's and r3's networks, each announced by its instance
 NET2 = "10.2.0.0/24"
 NET3 = "10.3.0.0/24"
 
@@ -58,20 +58,14 @@ def remove_view(r1, path="", name=VIEW):
     edit_ok(r1, "remove", TOP + view_path(name) + path)
 
 
-def classic_external(router, local_as, network, extra=""):
-    """router's classic instance with r1 as an external neighbor of any AS,
-    tried every second, announcing network, plus the lines of extra."""
-    classic(
-        router,
-        "router bgp %s\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " neighbor %s remote-as external\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n"
-        " exit-address-family\n%s" % (local_as, R1, R1, network, extra),
-    )
+def external(router, local_as, network, neighbor=None):
+    """router's instance with r1 as an external neighbor of any AS, tried
+    every second, with the leaves of neighbor, announcing network."""
+    announce = {
+        "network-requires-rib-route": False,
+        "address-family": {"ipv4-unicast": {"network": [{"prefix": network}]}},
+    }
+    peer(router, local_as, neighbor, announce, remote_as="external")
 
 
 def view_neighbor(router, address, name):

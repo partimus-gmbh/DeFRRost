@@ -5,7 +5,7 @@
 #
 """
 Dynamic neighbors of the model in l3vpn default, seen at r2 and r3
-(classic), r1 configured through mgmtd only (dynamic_lib.py):
+(bgpd --model), r1 configured through mgmtd only (dynamic_lib.py):
 
 - acceptance with each kind of remote-as of the group (a number, external,
   auto, internal), over IPv4 and IPv6; the shows of r1;
@@ -45,9 +45,8 @@ from dynamic_lib import (
     R2_V6,
     R3,
     UNCONFIGURED,
+    at,
     backend,
-    classic,
-    classic_to,
     commit,
     dynamic,
     dynamic_count,
@@ -56,6 +55,7 @@ from dynamic_lib import (
     loads_ok,
     neighbor,
     no_peer,
+    peer_to,
     ranges,
     remove,
     replace_ranges,
@@ -140,8 +140,8 @@ def test_each_kind_of_remote_as_is_accepted(tgen):
     data["group"] = GROUPS
     data.update(ranges(("192.0.2.2/32", "NUM"), ("192.0.2.3/32", "INT")))
     commit(r1, data)
-    classic_to(r2, 65002)
-    classic_to(r3, 65001)
+    peer_to(r2, 65002)
+    peer_to(r3, 65001)
     wait_for(dynamic(r1, R2), "r2 as a dynamic neighbor of a number")
     wait_for(dynamic(r1, R3), "r3 as a dynamic neighbor of internal")
     wait_for(dynamic_count(r1, 2), "the count of r1")
@@ -165,7 +165,7 @@ def test_ipv6_is_accepted(tgen):
     replace_ranges(
         r1, ("192.0.2.2/32", "NUM"), ("192.0.2.3/32", "INT"), ("2001:db8::/64", "V6")
     )
-    classic_to(r2, 65002, address=R1_V6)
+    peer_to(r2, 65002, address=R1_V6)
     wait_for(dynamic(r1, R2_V6, afi="ipv6"), "r2 over IPv6 as a dynamic neighbor")
     wait_for(dynamic_count(r1, 3), "the count of r1")
 
@@ -263,9 +263,9 @@ def test_a_lowered_limit_keeps_the_neighbors_and_refuses_the_next(tgen):
     wait_for(stays_up(r2, R1, before), "r2's session after the limit")
     wait_for(dynamic_count(r1, 3), "the count of r1 above its limit")
     # r3 resets its session: at 2 of 2 its next connection is refused
-    classic(r3, "router bgp 65001\n neighbor %s shutdown\n" % R1)
+    commit(r3, {"neighbor": [{"address": R1, "admin-state": "disable"}]})
     wait_for(dynamic_count(r1, 2), "the count of r1 without r3")
-    classic(r3, "router bgp 65001\n no neighbor %s shutdown\n" % R1)
+    remove(r3, at(R1, "/admin-state"))
     stays_down(r3, R1)
     wait_for(no_peer(r1, R3), "r1 refused r3 at its limit")
     remove(r1, "/dynamic-neighbors/maximum")
@@ -308,7 +308,7 @@ def test_an_interface_neighbor_wins_at_its_derived_address(tgen):
         ("2001:db8::/64", "V6"),
         ("10.0.0.0/30", "NUM"),
     )
-    classic_to(r2, 65002, address="10.0.0.1")
+    peer_to(r2, 65002, address="10.0.0.1")
     wait_for(dynamic(r1, "10.0.0.2"), "r2 as a dynamic neighbor at 10.0.0.2")
     before = session(r2, "10.0.0.1")
     commit(
@@ -331,7 +331,7 @@ def test_an_interface_neighbor_wins_at_its_derived_address(tgen):
     wait_for(no_peer(r1, "10.0.0.2"), "r1 runs no dynamic neighbor at 10.0.0.2")
 
     remove(r1, "/interface-neighbor[interface='r1-eth0']")
-    classic(r2, "router bgp 65002\n no neighbor 10.0.0.1\n")
+    remove(r2, at("10.0.0.1"))
     replace_ranges(
         r1, ("192.0.2.2/32", "NUM"), ("192.0.2.3/32", "INT"), ("2001:db8::/64", "V6")
     )
@@ -347,10 +347,10 @@ def test_md5_by_the_password_of_the_group(tgen):
     commit(r1, {"group": [group("NUM", 65002, **{"tcp-md5-password": "dyn-secret"})]})
     wait_for(no_peer(r1, R2), "r2 without the key")
     stays_down(r2, R1)
-    classic(r2, "router bgp 65002\n neighbor %s password dyn-secret\n" % R1)
+    commit(r2, {"neighbor": [{"address": R1, "tcp-md5-password": "dyn-secret"}]})
     wait_for(established(r2, R1), "r2 with the key")
     wait_for(dynamic(r1, R2), "r2 as a dynamic neighbor with the key")
-    classic(r2, "router bgp 65002\n no neighbor %s password\n" % R1)
+    remove(r2, at(R1, "/tcp-md5-password"))
     remove(r1, "/group[name='NUM']/tcp-md5-password")
     wait_for(dynamic(r1, R2), "r2 as a dynamic neighbor without the key")
 
@@ -374,17 +374,23 @@ def test_md5_on_ranges_of_every_address(tgen):
     wait_for(no_peer(r1, R2_V6, afi="ipv6"), "r2 without the key of ::/0")
     stays_down(r2, R1)
     stays_down(r2, R1_V6)
-    classic(
+    commit(
         r2,
-        "router bgp 65002\n neighbor %s password zero-secret\n"
-        " neighbor %s password zero-secret\n" % (R1, R1_V6),
+        {
+            "neighbor": [
+                {"address": R1, "tcp-md5-password": "zero-secret"},
+                {"address": R1_V6, "tcp-md5-password": "zero-secret"},
+            ]
+        },
     )
     wait_for(dynamic(r1, R2), "r2 with the key of 0.0.0.0/0")
     wait_for(dynamic(r1, R2_V6, afi="ipv6"), "r2 with the key of ::/0")
-    classic(
+    edits_ok(
         r2,
-        "router bgp 65002\n no neighbor %s password\n no neighbor %s password\n"
-        % (R1, R1_V6),
+        [
+            ("remove", BGP + at(R1, "/tcp-md5-password"), None),
+            ("remove", BGP + at(R1_V6, "/tcp-md5-password"), None),
+        ],
     )
     remove(r1, "/group[name='NUM']/tcp-md5-password")
     remove(r1, "/group[name='V6']/tcp-md5-password")

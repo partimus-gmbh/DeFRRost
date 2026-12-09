@@ -6,7 +6,7 @@
 """
 The one decision per neighbor and commit (bgpd/bgp_session_hold.h) for the
 neighbor of a view, seen at the other end: r1 (bgpd --model)
-runs the BGP of l3vpn default and the view v1 with the neighbor r2 (classic).
+runs the BGP of l3vpn default and the view v1 with the neighbor r2.
 
 The removals of every instance run after the rows of every instance and
 before any instance makes a neighbor (bgp_model_instances_neighbors_apply(),
@@ -51,7 +51,7 @@ from view_lib import (
     ADMIN_SHUTDOWN,
     NET2,
     VIEW_AS,
-    classic_external,
+    external,
     talks_to,
     remove_view,
     view,
@@ -109,7 +109,7 @@ def test_a_silent_view_shutdown_governs_a_removed_neighbor(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic_external(r2, 65002, NET2)
+    external(r2, 65002, NET2)
     commit(r1, dict(INSTANCE))
     view_with_r2(r1, r2)
     count = notifications(r2, R1)

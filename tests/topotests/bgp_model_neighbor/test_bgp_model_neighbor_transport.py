@@ -8,7 +8,7 @@ The plain transport rows of the model's neighbors: remote-port,
 connected-check, ip-transparent, tcp-mss, bind-interface, delay-open and
 advertisement-interval, each by its setter pair where its value changes.
 
-r2 (classic) listens on port 1179 only (bgpd -p 1179) and is passive, so
+r2 listens on port 1179 only (bgpd -p 1179) and is passive, so
 every session is one r1 opens, to the port it resolves.
 
 - remote-port: G's 1179 brings the session up, r2 sees its local port
@@ -42,7 +42,6 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
-    classic,
     commit,
     established,
     loads_ok,
@@ -65,11 +64,11 @@ CONFIG_CHANGE = "Cease/Other Configuration Change"
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 (bgpd --model) and r2 (classic bgpd on port 1179) on one switch."
+    "r1 (bgpd --model) and r2 (bgpd --model on port 1179) on one switch."
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
-    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "-p %d" % PORT)])
+    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model -p %d" % PORT)])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -137,12 +136,15 @@ def test_the_group_port_reaches_r2(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(
+    commit(
         r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s passive\n" % (R1, R1),
+        {
+            "autonomous-system": 65002,
+            "ebgp-requires-policy": False,
+            "neighbor": [
+                {"address": R1, "remote-as": 65001, "transport": {"passive-mode": True}}
+            ],
+        },
     )
     tree = dict(INSTANCE)
     tree["group"] = [

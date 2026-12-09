@@ -5,7 +5,7 @@
 #
 """
 The listening socket of the default VRF, which the BGP of l3vpn default
-and the views of a model bgpd share. r1 (bgpd --model), and r2 (classic),
+and the views of a model bgpd share. r1 (bgpd --model), and r2,
 which peers with r1 only in the last case; r1's listener is read in the
 kernel (ss -ltn, port 179): the IPv4 wildcard socket bound to no device,
 which r1's IPv4 neighbors need. The default instance listens while it is
@@ -45,7 +45,7 @@ from neighbor_lib import (
     start,
     wait_for,
 )
-from view_lib import NET2, classic_external, remove_view, talks_to, view
+from view_lib import NET2, external, remove_view, talks_to, view
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -239,7 +239,7 @@ def test_the_opener_ending_keeps_the_listener_for_another_view(tgen):
     remove_view(r1)
     wait_for(runs(r1, "v1", False, beside="v2"), "r1 still runs v1")
     assert listens(r1)() is None, listens(r1)()
-    classic_external(r2, 65002, NET2)
+    external(r2, 65002, NET2)
     wait_for(talks_to(r2, R1, V2_AS), "r2's connection did not come up in v2")
 
 

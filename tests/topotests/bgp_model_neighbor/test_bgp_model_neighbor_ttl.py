@@ -9,10 +9,10 @@ resolves from the nearest layer that sets either of the two, and r1 moves from
 one arm to the other by removing the old arm first, in both directions. Seen at
 the other routers:
 
-- r2 (classic) runs ttl-security hops 1: it sends with TTL 255 and takes
+- r2 runs ttl-security hops 1: it sends with TTL 255 and takes
   only TTL 255. Its session to r1 is up only while r1 sends with TTL 255
   (ebgp-multihop 255 or ttl-security).
-- r3 (classic) runs ebgp-multihop 254: it sends with TTL 254 and takes any
+- r3 runs ebgp-multihop 254: it sends with TTL 254 and takes any
   TTL. Its session to r1 comes up only while r1 does not ask for TTL 255
   (no ttl-security-hops 1). Where r1 asks for it, r1's kernel drops r3's
   segments (TcpExtTCPMinTTLDrop of r1 grows) and r1's session to r3 never
@@ -26,7 +26,7 @@ OpenSent or OpenConfirm for an answer that never comes, while r1's reset
 of the connection never reaches it (r1's TCP waits for ACKs that are
 dropped, or r1 sends with a TTL the other end drops). A passive router
 holds such a connection only as the accepted one, and r1's next
-connection replaces it (bgp_accept()). A connection the classic router
+connection replaces it (bgp_accept()). A connection the other router
 opened itself, or one it took to Established, wins the collision against
 r1's next connection (bgp_collision_detect()) until its hold time runs
 out: the step after one that keeps a router out would wait for that, not
@@ -54,12 +54,12 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
-    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
     notifications,
+    peer,
     remove,
     session,
     start,
@@ -154,16 +154,8 @@ def test_the_group_multihop_reaches_both(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    classic_peer(
-        r2,
-        65002,
-        " neighbor %s ttl-security hops 1\n neighbor %s passive\n" % (R1, R1),
-    )
-    classic_peer(
-        r3,
-        65003,
-        " neighbor %s ebgp-multihop 254\n neighbor %s passive\n" % (R1, R1),
-    )
+    peer(r2, 65002, {"ttl-security-hops": 1, "transport": {"passive-mode": True}})
+    peer(r3, 65003, {"ebgp-multihop": 254, "transport": {"passive-mode": True}})
     tree = dict(INSTANCE)
     tree["group"] = [
         {
