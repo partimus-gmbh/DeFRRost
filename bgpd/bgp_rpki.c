@@ -1793,10 +1793,10 @@ static int rpki_create_socket(void *_cache)
 	struct cache *cache = (struct cache *)_cache;
 	struct rpki_vrf *rpki_vrf;
 	struct rtr_tr_tcp_config *tcp_config;
-	struct addrinfo *res = NULL;
-	struct addrinfo hints = {};
+	struct addrinfo *res = NULL, *source = NULL;
+	struct addrinfo hints = {}, source_hints = {};
 	socklen_t optlen;
-	char *host, *port;
+	char *host, *port, *bindaddr = NULL;
 	struct vrf *vrf;
 	int cancel_state = 0;
 	int socket;
@@ -1858,6 +1858,7 @@ static int rpki_create_socket(void *_cache)
 		tcp_config = cache->tr_config.tcp_config;
 		host = tcp_config->host;
 		port = tcp_config->port;
+		bindaddr = tcp_config->bindaddr;
 	}
 #if defined(FOUND_SSH)
 	else if (cache->type == SSH) {
@@ -1865,6 +1866,7 @@ static int rpki_create_socket(void *_cache)
 		host = ssh_config->host;
 		snprintf(s_port, sizeof(s_port), "%u", ssh_config->port);
 		port = s_port;
+		bindaddr = ssh_config->bindaddr;
 
 		hints.ai_flags |= AI_NUMERICHOST;
 		hints.ai_protocol = IPPROTO_TCP;
@@ -1889,6 +1891,29 @@ static int rpki_create_socket(void *_cache)
 	if (socket < 0) {
 		freeaddrinfo(res);
 		return -1;
+	}
+
+	/*
+	 * The source address of the cache: rtrlib binds it only on sockets
+	 * it opens itself, this function opens them all.
+	 */
+	if (bindaddr) {
+		source_hints.ai_family = res->ai_family;
+		source_hints.ai_socktype = SOCK_STREAM;
+		source_hints.ai_flags = AI_NUMERICHOST | AI_PASSIVE;
+		ret = getaddrinfo(bindaddr, NULL, &source_hints, &source);
+		if (ret != 0 || bind(socket, source->ai_addr, source->ai_addrlen) == -1) {
+			flog_err_sys(EC_LIB_SOCKET,
+				     "RPKI: cache %s: cannot open the connection from %s: %s",
+				     host, bindaddr,
+				     ret != 0 ? gai_strerror(ret) : safe_strerror(errno));
+			if (source)
+				freeaddrinfo(source);
+			freeaddrinfo(res);
+			close(socket);
+			return -1;
+		}
+		freeaddrinfo(source);
 	}
 
 	pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, &cancel_state);
