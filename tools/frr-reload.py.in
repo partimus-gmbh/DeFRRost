@@ -1548,6 +1548,57 @@ def yang_section_handled(daemon):
     return daemon in ("", "mgmtd")
 
 
+# The model-driven modules of the YANG section and the daemons mgmtd hands
+# their configuration to, as the daemons subscribe to it (their
+# config_xpaths): the configuration of these daemons there is mgmtd's.
+YANG_SECTION_DAEMONS = {
+    "frr-bgp": ("bgpd",),
+    "frr-bgp-policy": ("bgpd",),
+    "frr-services": ("bgpd", "zebra"),
+    "frr-route-map": ("bgpd", "ripd", "ripngd", "zebra"),
+    "frr-filter": ("bgpd", "ripd", "ripngd", "staticd", "zebra"),
+}
+
+
+def yang_section_modules_changed(new, running):
+    "The modules whose top-level members differ between two sections' data."
+    return set(
+        name.split(":")[0]
+        for name in set(new) | set(running)
+        if json_text(new.get(name)) != json_text(running.get(name))
+    )
+
+
+def yang_section_left_out(newconf, running_section, daemon):
+    """The modules of the file's YANG section that change configuration of
+    the one daemon a reload targets. mgmtd holds them, so that reload would
+    apply none of them. A module the table does not name may hold any
+    daemon's configuration. A file without a section says nothing about
+    the model-driven configuration of one daemon."""
+    new = newconf.yang_section
+    if yang_section_handled(daemon) or not new or new.error:
+        return []
+    running = running_section.data if running_section else {}
+    return sorted(
+        module
+        for module in yang_section_modules_changed(new.data, running)
+        if daemon in YANG_SECTION_DAEMONS.get(module, (daemon,))
+    )
+
+
+def load_running_yang_section(vtysh, args):
+    """The running YANG section. mgmtd holds it whatever daemon a reload
+    targets, so show running-config of that daemon does not have it."""
+    running = Config(vtysh)
+    if args.test and args.input:
+        what = "the running configuration %s" % args.input
+        load_config(what, running.load_from_file, args.input)
+    else:
+        what = "the running configuration of mgmtd"
+        load_config(what, running.load_from_show_running, "mgmtd")
+    return running.yang_section
+
+
 def yang_section_target(newconf):
     """The text of the YANG section the reload makes running. A reload
     replaces the configuration with the file's, so a file without a section
@@ -2514,6 +2565,23 @@ if __name__ == "__main__":
     newconf = Config(vtysh)
     load_config("new configuration", newconf.load_from_file, args.filename)
     reload_ok = True
+
+    # A reload of one daemon applies only that daemon's text: refuse it
+    # when the file changes configuration of the daemon that mgmtd holds
+    left_out = []
+    if newconf.yang_section and not yang_section_handled(args.daemon):
+        left_out = yang_section_left_out(
+            newconf, load_running_yang_section(vtysh, args), args.daemon
+        )
+    if left_out:
+        msg = (
+            "%s changes configuration of %s in its YANG section (%s), which "
+            "mgmtd holds: reload with --daemon mgmtd or without --daemon"
+            % (args.filename, args.daemon, ", ".join(left_out))
+        )
+        print(msg, file=sys.stderr)
+        log.error(msg)
+        sys.exit(1)
 
     if args.test:
         # Create a Config object from the running config
