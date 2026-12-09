@@ -48,7 +48,7 @@ from lib.common_config import (
     delete_address_on_interface,
 )
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -1336,6 +1336,127 @@ def test_fabric_topology_states():
     # back to the file's state for the modules after this one
     edit_ok(r1, "delete", FABRIC + "/instance-id")
     expect_exports(rr, 0, "instance-id deleted after the restart")
+
+
+IPV4_UNICAST = R1_BGP + "/address-family/ipv4-unicast"
+
+
+def r1_topology(rr):
+    """r1's NLRIs in rr's table: the count of its node and link NLRIs, the
+    set of its prefixes and the set of identifiers of all of them."""
+    data = json.loads(rr.vtysh_cmd("show bgp link-state link-state json"))
+    others, prefixes, identifiers = 0, set(), set()
+    for paths in data.get("routes", {}).values():
+        for path in paths:
+            nlri = path.get("nlri", {})
+            if nlri.get("localNodeDescriptors", {}).get("bgpRouterId") != "1.1.1.1":
+                continue
+            identifiers.add(nlri.get("identifier"))
+            if nlri.get("nlriType") in ("ipv4Prefix", "ipv6Prefix"):
+                prefixes.add(
+                    nlri.get("prefixDescriptors", {}).get("ipReachabilityInformation")
+                )
+            else:
+                others += 1
+    return others, prefixes, identifiers
+
+
+def expect_prefixes(rr, want, what):
+    """Wait until rr has r1's node, its two links and exactly the prefixes
+    of want, every NLRI with identifier 0."""
+
+    def check():
+        others, prefixes, identifiers = r1_topology(rr)
+        if others != 3 or prefixes != want or identifiers != {0}:
+            return "%d node and link NLRIs, identifiers %s, extra %s, missing %s" % (
+                others,
+                identifiers,
+                sorted(prefixes - want),
+                sorted(want - prefixes),
+            )
+        return None
+
+    _, result = topotest.run_and_expect(check, None, 60, 1)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def expect_r1_route(r1, prefix, present):
+    "Wait until r1's IPv4 unicast table has prefix (present) or has it not."
+
+    def check():
+        data = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast %s json" % prefix))
+        return bool(data.get("paths")) == present
+
+    success, _ = topotest.run_and_expect(check, True, 30, 1)
+    assert success, "r1: %s %s" % (prefix, "missing" if present else "still there")
+
+
+def test_fabric_enabled_with_removals_in_one_commit():
+    """A route of r1 removed in the commit that enables
+    distribute-fabric-topology is not exported: a network, an aggregate and
+    the redistribution of static routes, each removed in one commit with
+    enabled true."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    rr = tgen.gears["rr"]
+    r1 = tgen.gears["r1"]
+
+    expect_exports(rr, 0, "baseline: on, instance-id unset")
+    _, baseline, _ = r1_topology(rr)
+    assert "192.0.2.0/24" in baseline, "baseline: no 192.0.2.0/24 of r1"
+    removals = [
+        (
+            "network 198.51.100.0/24",
+            "198.51.100.0/24",
+            {"ipv4-unicast": {"network": [{"prefix": "198.51.100.0/24"}]}},
+            IPV4_UNICAST + "/network[prefix='198.51.100.0/24']",
+        ),
+        (
+            "aggregate 192.0.0.0/16",
+            "192.0.0.0/16",
+            {"ipv4-unicast": {"aggregate": [{"prefix": "192.0.0.0/16"}]}},
+            IPV4_UNICAST + "/aggregate[prefix='192.0.0.0/16']",
+        ),
+    ]
+    for what, prefix, added, xpath in removals:
+        edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"enabled": False}})
+        expect_exports(rr, None, "%s: enabled false" % what)
+        edit_ok(r1, "merge", IPV4_UNICAST, added)
+        expect_r1_route(r1, prefix, True)
+        edits_ok(
+            r1,
+            [
+                ("delete", xpath, None),
+                ("merge", FABRIC, {"distribute-fabric-topology": {"enabled": True}}),
+            ],
+        )
+        expect_r1_route(r1, prefix, False)
+        expect_prefixes(rr, baseline, "%s removed while enabled" % what)
+
+    redistribute = IPV4_UNICAST + "/redistribute[protocol='static']"
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"enabled": False}})
+    expect_exports(rr, None, "redistribute static: enabled false")
+    edits_ok(
+        r1,
+        [
+            ("delete", redistribute, None),
+            ("merge", FABRIC, {"distribute-fabric-topology": {"enabled": True}}),
+        ],
+    )
+    expect_r1_route(r1, "192.0.2.0/24", False)
+    expect_prefixes(
+        rr, baseline - {"192.0.2.0/24"}, "redistribute static removed while enabled"
+    )
+
+    # back to the file's state
+    edit_ok(
+        r1,
+        "merge",
+        IPV4_UNICAST,
+        {"ipv4-unicast": {"redistribute": [{"protocol": "static"}]}},
+    )
+    expect_exports(rr, 0, "redistribute static again")
 
 
 if __name__ == "__main__":
