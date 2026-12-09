@@ -202,6 +202,21 @@ def test_route_map_bound_before_it_exists():
     _, result = topotest.run_and_expect(_bgpd_unused, None, count=20, wait=1)
     assert result is None, result
 
+    def _bgpd_uses():
+        output = r1.vtysh_cmd("show route-map json", isjson=True, daemon="bgpd")
+        if not isinstance(output, dict) or "bgpd" not in output:
+            return "bgpd did not answer: %s" % output
+        uses = {}
+        for name in ("test3", "test4", "test5"):
+            if name not in output["bgpd"]:
+                return "bgpd has no route-map %s: %s" % (name, output)
+            uses[name] = output["bgpd"][name].get("useCount")
+        want = {"test3": 1, "test4": 1, "test5": 1}
+        return None if uses == want else "bgpd counts %s, not %s" % (uses, want)
+
+    _, result = topotest.run_and_expect(_bgpd_uses, None, count=20, wait=1)
+    assert result is None, result
+
 
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]

@@ -549,6 +549,72 @@ def test_unsuppress_route_map(tgen):
     )
 
 
+def route_map_uses(r1, names):
+    "The number of bindings that count each route-map of names in r1's bgpd."
+    out = r1.vtysh_cmd("show route-map json", isjson=True, daemon="bgpd")
+    assert isinstance(out, dict) and "bgpd" in out, "bgpd did not answer: %s" % out
+    uses = {}
+    for name in names:
+        assert name in out["bgpd"], "bgpd has no route-map %s: %s" % (name, out)
+        uses[name] = out["bgpd"][name]["useCount"]
+    return uses
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_route_map_uses(r1, want):
+    got = route_map_uses(r1, want.keys())
+    return None if got == want else "bgpd counts %s, not %s" % (got, want)
+
+
+def test_deleted_neighbor_releases_route_maps(tgen):
+    """A neighbor deleted with its bindings releases the route-maps they
+    counted: its import, export and advertise maps count one binding
+    each while it is there, none once it is gone."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    address = "192.0.2.9"
+    neighbor = {
+        "address": address,
+        "remote-as": 65009,
+        "address-family": {
+            "ipv4-unicast": {
+                "admin-state": "enable",
+                "import-route-map": "NI",
+                "export-route-map": "NO",
+                "conditional-advertisement": {
+                    "advertise-route-map": "NA",
+                    "condition": "exist",
+                    "condition-route-map": "NC",
+                },
+            }
+        },
+    }
+    native_edit_ok(
+        r1,
+        "merge",
+        "/",
+        joined(
+            route_map("NI", "N"),
+            route_map("NO", "N"),
+            route_map("NA", "N"),
+            route_map("NC", "N"),
+            prefix_list("N", ABSENT),
+            bgp({"neighbor": [neighbor]}),
+        ),
+    )
+    result = _wait_route_map_uses(r1, {"NI": 1, "NO": 1, "NA": 1})
+    assert result is None, result
+
+    native_edit_ok(r1, "remove", BGP + "/neighbor[address='%s']" % address)
+    result = _wait_route_map_uses(r1, {"NI": 0, "NO": 0, "NA": 0})
+    assert result is None, result
+
+    for name in ("NI", "NO", "NA", "NC"):
+        native_edit_ok(r1, "remove", map_xpath(name))
+    native_edit_ok(r1, "remove", plist_xpath("N"))
+
+
 @pytest.mark.parametrize(
     "leaf",
     ["export-prefix-list", "export-access-list", "export-as-path-list"],
