@@ -6,7 +6,7 @@
 
 """
 The bridge domains of a model bgpd (r1: zebra, mgmtd, bgpd --model) in
-operation, seen at the classic VTEP r2 where they show there:
+operation, seen at the VTEP r2 where they show there:
 
 - the auto route target with a four-byte AS (4200000001 on both): r2
   derives the same value and imports r1's routes, as-vni and rfc8365;
@@ -177,7 +177,9 @@ def tgen(request):
         os.path.join(CWD, "operations/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    r2.load_frr_config(os.path.join(CWD, "operations/r2/frr.conf"))
+    r2.load_frr_config(
+        os.path.join(CWD, "operations/r2/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -398,7 +400,6 @@ def test_four_byte_as_auto_route_target(tgen):
     and at r2), on r1's RT-3 at r2, and r2 imports it (r1 is a remote VTEP
     of 100 at r2). Unset at both: as-vni again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    evpn = "configure terminal\nrouter bgp %d\naddress-family l2vpn evpn\n" % AS
 
     def same_as_r2(value):
         def check():
@@ -421,17 +422,17 @@ def test_four_byte_as_auto_route_target(tgen):
     rfc8365 = "%d:%d" % (AS_LOW, 0x10000000 + 100)
     expect(same_as_r2(as_vni), "as-vni with a four-byte AS")
     expect(r1_vtep_at_r2(tgen, 100, True), "r2 does not import r1's RT-3 of 100")
-    config(r2, evpn + "auto-route-target both rfc8365-compatible\n")
-    edit_ok(
-        r1,
-        "merge",
-        ROOT,
-        domain_data(evpn={"auto-route-target-format": "rfc8365"}),
-    )
+    for router in (r2, r1):
+        edit_ok(
+            router,
+            "merge",
+            ROOT,
+            domain_data(evpn={"auto-route-target-format": "rfc8365"}),
+        )
     expect(same_as_r2(rfc8365), "rfc8365 with a four-byte AS")
     expect(r1_vtep_at_r2(tgen, 100, True), "r2 does not import r1's rfc8365 RT-3")
-    edit_ok(r1, "remove", DOMAIN + "/evpn/auto-route-target-format")
-    config(r2, evpn + "no auto-route-target both rfc8365-compatible\n")
+    for router in (r1, r2):
+        edit_ok(router, "remove", DOMAIN + "/evpn/auto-route-target-format")
     expect(same_as_r2(as_vni), "as-vni again")
 
 
