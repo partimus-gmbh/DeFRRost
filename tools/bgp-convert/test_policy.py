@@ -354,13 +354,103 @@ def per_daemon_refusals(text):
 
 def test_the_bindings_the_model_does_not_build_stay_refused():
     for line in (
-        " neighbor 10.0.0.2 advertise-map M exist-map M\n",
         " neighbor 10.0.0.2 capability orf prefix-list both\n",
         " distance 20 10.0.0.0/8 A\n",
-        " address-family ipv4 vpn\n  neighbor 10.0.0.2 route-map M in\n",
         " address-family ipv6 multicast\n  table-map M\n",
+        " address-family link-state link-state\n  neighbor 10.0.0.2 route-map M in\n",
     ):
         assert classic.POLICY_REASON in per_daemon_refusals(HEAD + line), line
+
+
+def test_the_bindings_of_a_neighbor_in_the_vpn_families():
+    for afi in ("ipv4", "ipv6"):
+        lines = (
+            "  neighbor 10.0.0.2 activate\n"
+            "  neighbor 10.0.0.2 route-map M in\n"
+            "  neighbor 10.0.0.2 route-map M out\n"
+            "  neighbor 10.0.0.2 filter-list F in\n"
+            "  neighbor 10.0.0.2 unsuppress-map M\n"
+        )
+        bgp = converted(HEAD + " address-family %s vpn\n" % afi + lines)
+        af = bgp["neighbor"][0]["address-family"]["%s-vpn" % afi]
+        assert {k: v for k, v in af.items() if k != "admin-state"} == {
+            "import-route-map": "M",
+            "export-route-map": "M",
+            "import-as-path-list": "F",
+            "unsuppress-route-map": "M",
+        }
+    bgp = converted(
+        HEAD + " address-family ipv4 vpn\n  neighbor 10.0.0.2 prefix-list P out\n"
+    )
+    assert bgp["neighbor"][0]["address-family"]["ipv4-vpn"] == {
+        "export-prefix-list": "P"
+    }
+
+
+CONDITION = "route-map C permit 10\n match ip address prefix-list P\n!\n"
+
+
+def test_an_advertise_map_is_a_conditional_advertisement():
+    for sense in ("exist", "non-exist"):
+        bgp = converted(
+            CONDITION
+            + HEAD
+            + " address-family ipv4 unicast\n"
+            + "  neighbor 10.0.0.2 advertise-map C %s-map C\n" % sense
+        )
+        assert bgp["neighbor"][0]["address-family"]["ipv4-unicast"] == {
+            "conditional-advertisement": {
+                "advertise-route-map": "C",
+                "condition": sense,
+                "condition-route-map": "C",
+            }
+        }
+    bgp = converted(
+        CONDITION + HEAD + " address-family ipv4 vpn\n"
+        "  neighbor 10.0.0.2 advertise-map C exist-map C\n"
+    )
+    assert "conditional-advertisement" in (
+        bgp["neighbor"][0]["address-family"]["ipv4-vpn"]
+    )
+
+
+def test_an_advertise_map_takes_no_set_clause_and_no_other_family():
+    assert binding_refusals(
+        CONDITION, " neighbor 10.0.0.2 advertise-map M exist-map C\n"
+    ) == [
+        policy.NOT_APPLIED % ("M", 10, "set metric 5", "bgp-advertise"),
+    ]
+    assert binding_refusals(
+        CONDITION,
+        " address-family ipv4 flowspec\n"
+        "  neighbor 10.0.0.2 advertise-map C exist-map C\n",
+    ) == [classic.POLICY_REASON]
+
+
+def test_import_vrf_route_map_is_the_import_route_map_of_the_leaking():
+    head = "router bgp 1\n!\nrouter bgp 1 vrf red\n address-family ipv4 unicast\n"
+    doc = section(
+        conffile.convert_text(
+            OBJECTS + head + "  import vrf route-map M\n  import vrf default\n"
+        )[0]
+    )
+    red = doc["frr-services:services"]["l3vpn"][1]
+    assert red["frr-bgp:bgp"]["address-family"]["ipv4-unicast"]["vpn-leaking"] == {
+        "import-route-map": "M",
+        "import-from-instance": [{"instance": "default"}],
+    }
+    # classic keeps one map for both forms: the later line replaces it
+    doc = section(
+        conffile.convert_text(
+            OBJECTS
+            + "route-map N permit 10\n"
+            + head
+            + "  route-map vpn import N\n  import vrf route-map M\n"
+        )[0]
+    )
+    red = doc["frr-services:services"]["l3vpn"][1]
+    leaking = red["frr-bgp:bgp"]["address-family"]["ipv4-unicast"]["vpn-leaking"]
+    assert leaking["import-route-map"] == "M"
 
 
 def test_a_prefix_list_of_the_other_family_is_not_defined():
@@ -1382,6 +1472,7 @@ def test_the_bindings_of_model_data_are_those_of_its_text():
         "  neighbor 10.0.0.2 filter-list F in\n"
         "  neighbor 10.0.0.2 unsuppress-map M\n"
         "  neighbor 10.0.0.2 default-originate route-map M\n"
+        "  neighbor 10.0.0.2 advertise-map S non-exist-map C\n"
         "  network 10.1.0.0/16 route-map M\n"
         "  aggregate-address 10.2.0.0/16 route-map M suppress-map S\n"
         "  redistribute connected route-map M\n"
@@ -1393,6 +1484,9 @@ def test_the_bindings_of_model_data_are_those_of_its_text():
         " address-family ipv6 multicast\n"
         "  neighbor 10.0.0.2 activate\n"
         "  neighbor 10.0.0.2 prefix-list P6 out\n"
+        " exit-address-family\n"
+        " address-family ipv4 vpn\n"
+        "  neighbor 10.0.0.2 route-map C out\n"
         " exit-address-family\n"
         "router bgp 1 vrf V\n"
         " address-family ipv4 unicast\n"
