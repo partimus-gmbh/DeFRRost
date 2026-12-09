@@ -2285,9 +2285,12 @@ const struct frr_yang_module_info frr_bgp_info = {
 /*
  * The BMP of the instances: bgpd takes it with its bmp module, which
  * registers bgp_model_bmp_apply. While bgpd runs without the module a
- * commit that writes BMP is refused. The configuration a bgpd without the
- * module gets at its start is taken, so the rest of BGP runs: its BMP is
- * not applied, and the log says so. The rules of mgmtd run first.
+ * commit that changes BMP data is refused: the northbound validates a
+ * module on changes of its own nodes, so a commit of other data passes and
+ * leaves the BMP the tree holds unapplied. The configuration a bgpd
+ * without the module gets at its start is taken, so the rest of BGP runs:
+ * its BMP is not applied, and the log says so. The rules of mgmtd run
+ * first.
  */
 static int bgp_model_bmp_validate(const struct nb_config *candidate,
 				  const struct nb_config_cbs *changes, char *errmsg,
@@ -2327,7 +2330,8 @@ const struct frr_yang_module_info frr_bgp_bmp_info = {
 /*
  * The RPKI of the l3vpns: bgpd takes it with its rpki module, which
  * registers bgp_model_rpki_apply. Without the module as BMP without its
- * module (bgp_model_bmp_validate()).
+ * module (bgp_model_bmp_validate()): a commit that changes RPKI data is
+ * refused.
  */
 static int bgp_model_rpki_validate(const struct nb_config *candidate,
 				   const struct nb_config_cbs *changes, char *errmsg,
