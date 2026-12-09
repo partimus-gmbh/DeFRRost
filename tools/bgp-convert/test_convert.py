@@ -108,6 +108,51 @@ def test_a_line_of_another_daemon_leaves_the_instance_without_exit():
     assert new.startswith("interface eth0\n ip address 10.0.0.1/24\n")
 
 
+def test_a_list_of_bgp_after_an_instance_is_a_top_level_line():
+    # vtysh takes a list line it cannot place in the instance at the top,
+    # from the instance, from a family and from a refused block alike
+    lists = (
+        "bgp community-list standard C seq 5 permit 65001:1\n"
+        "bgp extcommunity-list standard X seq 5 permit rt 65001:1\n"
+        "bgp large-community-list standard L seq 5 permit 65001:1:1\n"
+        "bgp as-path access-list A seq 5 permit ^65001$\n"
+    )
+    route_map = (
+        "route-map M permit 10\n"
+        " match community C\n"
+        " match extcommunity X\n"
+        " match large-community L\n"
+        " match as-path A\n"
+    )
+    instance = (
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " neighbor 10.0.0.2 route-map M in\n"
+    )
+    for opening in (
+        instance + "!\n",
+        instance + " address-family ipv4 unicast\n  network 10.1.0.0/24\n",
+    ):
+        doc = doc_of(opening + lists + route_map)
+        policy = doc["frr-bgp-policy:bgp-policy"]
+        assert sorted(policy) == [
+            "as-path-list",
+            "community-list",
+            "extended-community-list",
+            "large-community-list",
+        ]
+        (peer,) = l3vpn(doc, "default")["neighbor"]
+        assert peer["remote-as"] == 2
+    new, fres = conffile.convert_text(
+        "router bgp 1\n"
+        " address-family l2vpn evpn\n"
+        "  advertise-all-vni\n" + lists + "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+    )
+    assert new is None
+    assert [(n, f) for n, _, _, f in fres.refusals] == [(2, False), (3, True)]
+
+
 def test_a_file_without_bgp_is_not_changed():
     new, fres = conffile.convert_text("hostname r1\ninterface eth0\n")
     assert new is None and fres.refusals == [] and not fres.has_bgp
