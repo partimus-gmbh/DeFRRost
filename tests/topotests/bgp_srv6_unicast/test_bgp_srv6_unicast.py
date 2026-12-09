@@ -77,21 +77,23 @@ def setup_module(mod):
     tgen.start_topology()
 
     router_list = tgen.routers()
-    tgen.net['r1'].cmd(
+    tgen.net["r1"].cmd(
         """
 
         sysctl -w net.vrf.strict_mode=1
         ip link add vrfdefault type vrf table 254
-    """)
-    shutdown_bringup_interface_in_kernel(tgen, 'r1', "vrfdefault", True)
+    """
+    )
+    shutdown_bringup_interface_in_kernel(tgen, "r1", "vrfdefault", True)
     create_interface_in_kernel(tgen, "r1", "sr0")
-    tgen.net['r3'].cmd(
+    tgen.net["r3"].cmd(
         """
 
         sysctl -w net.vrf.strict_mode=1
         ip link add vrfdefault type vrf table 254
-    """)
-    shutdown_bringup_interface_in_kernel(tgen, 'r3', "vrfdefault", True)
+    """
+    )
+    shutdown_bringup_interface_in_kernel(tgen, "r3", "vrfdefault", True)
     create_interface_in_kernel(tgen, "r3", "sr0")
 
     for router in router_list.values():
