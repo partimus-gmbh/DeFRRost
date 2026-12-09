@@ -25,10 +25,11 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import edit_ok
 from af_lib import TOP, commit_top
 from lists_lib import R2, R2_PREFIX, TOPOLOGY, start, up
 from scalars_lib import (
+    announce_prefixes,
     commit,
     distance_is,
     family,
@@ -76,14 +77,13 @@ def view(data):
 def r2_announces_again(tgen):
     "r2 withdraws its route and announces it again: r1's zebra gets it anew."
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    lines = "configure terminal\nrouter bgp 65002\naddress-family ipv4 unicast\n"
-    config(r2, lines + "no network %s\n" % R2_PREFIX)
+    announce_prefixes(r2, [R2_PREFIX], False)
 
     def gone():
         return None if not zebra_route(r1, R2_PREFIX) else "r2's route still at r1"
 
     wait_for(gone, "r2's route withdrawn")
-    config(r2, lines + "network %s\n" % R2_PREFIX)
+    announce_prefixes(r2, [R2_PREFIX])
 
 
 def test_the_sessions_come_up(tgen):
