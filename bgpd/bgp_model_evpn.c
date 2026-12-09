@@ -1983,6 +1983,12 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	mevpn_init();
 	if (!base || !mevpn_tree_on(new)) {
 		mevpn.on = false;
+		/*
+		 * EVPN off: the role goes where bgpd keeps it without EVPN, to
+		 * the default instance (none without one), as at the end of
+		 * the instance that held it.
+		 */
+		bgp_set_evpn(bgp_get_default());
 		mevpn_apply_end();
 		return;
 	}
