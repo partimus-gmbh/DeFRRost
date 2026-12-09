@@ -2318,6 +2318,13 @@ is not met, the routes the advertise-map permits are not sent. Until the
 condition was evaluated for the neighbor for the first time, the
 advertise-map does not act and the export route-map applies.
 
+Which routes the advertise-map permits is decided on the attributes a
+route was received with and on the neighbor it came from (``match peer``),
+the same for the scan and for every announcement: a MED the announcement
+to an eBGP neighbor drops still matches. Its set clauses apply to the
+attributes that are sent, and a later entry of the map matches the
+received attributes, not what an earlier entry set.
+
 The conditional advertisement process is triggered by the BGP scanner process,
 which runs every 60 by default. This means that the maximum time for the
 conditional advertisement to take effect is the value of the process timer.
