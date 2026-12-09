@@ -47,7 +47,6 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import (
     step,
@@ -71,10 +70,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for _, (rname, router) in enumerate(tgen.routers().items(), 1):
-        router.load_frr_config(
-            os.path.join(CWD, "{}/frr.conf".format(rname)),
-            extra_daemons=[("bgpd", "--model")],
-        )
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
 
     tgen.start_router()
 
@@ -135,13 +131,14 @@ def test_bgp_gr_clear_stale_after_eor():
             _bgp_prefix_present(r2, prefix) is None
         ), "Prefix {} missing on r2 before restart".format(prefix)
 
-    step("Kill bgpd on r1")
+    step("Kill bgpd on r1 (write memory persists current config)")
     # NOTE: We deliberately bypass kill_router_daemons() here because in this
     # 2-router topology the topotest framework's wait loop never observes the
     # killed bgpd as gone (its parent does not reap the zombie within the
     # poll window) and the call hangs indefinitely. A direct SIGKILL plus
     # pid-file cleanup is sufficient for our purposes; the only requirement
     # is that bgpd is no longer accepting BGP messages from r2.
+    r1.vtysh_cmd("write memory")
     r1.signal_locked_pidfile("/var/run/frr/bgpd.pid", signal.SIGKILL)
     r1.run("rm -f /var/run/frr/bgpd.pid /var/run/frr/bgpd.vty")
 
@@ -151,19 +148,21 @@ def test_bgp_gr_clear_stale_after_eor():
     assert result is None, "r2 did not mark 172.16.255.2/32 stale: {}".format(result)
 
     step(
-        "Delete the BGP network 172.16.255.2/32 of r1 while its bgpd is down, "
-        "so that the restarted bgpd gets the configuration without it from "
-        "mgmtd and only re-advertises 172.16.255.1/32"
+        "Rewrite r1 unified frr.conf to drop both the static route and the "
+        "BGP network statement for 172.16.255.2/32 so when bgpd restarts and "
+        "vtysh -b replays the config, r1 only re-advertises 172.16.255.1/32"
     )
-    edit_ok(
-        r1,
-        "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-        "/address-family/ipv4-unicast/network[prefix='172.16.255.2/32']",
+    r1.run(
+        "sed -i -e '/^ip route 172.16.255.2\\/32 Null0$/d' "
+        "-e '/^  network 172.16.255.2\\/32$/d' /etc/frr/frr.conf"
     )
 
     step("Restart bgpd on r1")
     start_router_daemons(tgen, "r1", ["bgpd"])
+    # In unified-config mode the per-daemon /etc/frr/bgpd.conf is empty;
+    # bgpd needs the unified config re-pushed via vtysh to learn its neighbors
+    # and networks again. start_router_daemons() does not do this.
+    r1.run("vtysh -b -f /etc/frr/frr.conf >/dev/null 2>&1 || true")
 
     step("Wait for r2 to see the session re-established and 1 prefix accepted")
 
