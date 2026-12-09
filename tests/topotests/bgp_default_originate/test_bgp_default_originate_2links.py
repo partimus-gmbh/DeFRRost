@@ -655,9 +655,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
     bgp_before_ipv6 = _bgp_stable_attrs_from_peer(
         r2, "ipv6", "::/0", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv6"]
     )
-    dup_before_ipv4 = _get_dup_count(
-        r2, "ipv4", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv4"]
-    )
+    dup_before_ipv4 = _get_dup_count(r2, "ipv4", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv4"])
     dup_before_ipv6 = _get_dup_count(r2, "ipv6", ipv6_peer_link2)
     sleep(1)
 
@@ -740,9 +738,7 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
     bgp_after_ipv6 = _bgp_stable_attrs_from_peer(
         r2, "ipv6", "::/0", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv6"]
     )
-    dup_after_ipv4 = _get_dup_count(
-        r2, "ipv4", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv4"]
-    )
+    dup_after_ipv4 = _get_dup_count(r2, "ipv4", DEFAULT_ROUTE_NXT_HOP_LINK2["ipv4"])
     dup_after_ipv6 = _get_dup_count(r2, "ipv6", ipv6_peer_link2)
 
     step(
@@ -750,28 +746,28 @@ def test_verify_bgp_default_originate_with_default_static_route_p1(request):
         "received on link-2 (network command route is independent of link-1): "
         "verify path attrs unchanged and no duplicate UPDATE received"
     )
-    assert bgp_before_ipv4 is not None, (
-        "{}: link-2 IPv4 path not found in r2 BGP table before re-config".format(
-            tc_name
-        )
-    )
+    assert (
+        bgp_before_ipv4 is not None
+    ), "{}: link-2 IPv4 path not found in r2 BGP table before re-config".format(tc_name)
     assert bgp_before_ipv4 == bgp_after_ipv4, (
         "{}: link-2 IPv4 BGP path changed after default-originate re-config "
-        "on link-1 — before={}, after={}".format(tc_name, bgp_before_ipv4, bgp_after_ipv4)
+        "on link-1 — before={}, after={}".format(
+            tc_name, bgp_before_ipv4, bgp_after_ipv4
+        )
     )
     assert dup_after_ipv4 == dup_before_ipv4, (
         "{}: link-2 IPv4 received duplicate count increased from {} to {} "
         "after default-originate re-config on link-1 — spurious UPDATE sent on "
         "link-2".format(tc_name, dup_before_ipv4, dup_after_ipv4)
     )
-    assert bgp_before_ipv6 is not None, (
-        "{}: link-2 IPv6 path not found in r2 BGP table before re-config".format(
-            tc_name
-        )
-    )
+    assert (
+        bgp_before_ipv6 is not None
+    ), "{}: link-2 IPv6 path not found in r2 BGP table before re-config".format(tc_name)
     assert bgp_before_ipv6 == bgp_after_ipv6, (
         "{}: link-2 IPv6 BGP path changed after default-originate re-config "
-        "on link-1 — before={}, after={}".format(tc_name, bgp_before_ipv6, bgp_after_ipv6)
+        "on link-1 — before={}, after={}".format(
+            tc_name, bgp_before_ipv6, bgp_after_ipv6
+        )
     )
     assert dup_after_ipv6 == dup_before_ipv6, (
         "{}: link-2 IPv6 received duplicate count increased from {} to {} "
@@ -1719,7 +1715,9 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
             active_interface = dut_links[key]["interface"]
 
     if active_interface == None:
-        logger.info("The v4 and v6 best paths do not use the same neighbors on r2, we are skipping the rest of this test")
+        logger.info(
+            "The v4 and v6 best paths do not use the same neighbors on r2, we are skipping the rest of this test"
+        )
         return
 
     logger.info(
