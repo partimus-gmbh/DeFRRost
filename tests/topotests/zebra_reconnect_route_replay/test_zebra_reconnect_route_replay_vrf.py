@@ -99,7 +99,9 @@ def setup_module(module):
         with open(VRF_L3MDEV_SYSCTL, "w") as f:
             f.write("0")
     except OSError as e:
-        return pytest.skip("Skipping VRF test. Linux VRF not available on System: {}".format(e))
+        return pytest.skip(
+            "Skipping VRF test. Linux VRF not available on System: {}".format(e)
+        )
 
     # Create the tenant VRF in each router's netns and move the peer interface
     # and vr1's stub interfaces into it, so each daemon runs per-VRF.
@@ -165,8 +167,14 @@ def test_converge():
     _, result = topotest.run_and_expect(
         partial(_all_routes_installed, vr2), None, count=120, wait=1
     )
-    assert result is None, "vr2 did not install all prefixes initially: {}".format(result)
-    logger.info("vr2 initial routes:\n{}".format(vr2.vtysh_cmd("show ip route vrf {}".format(VRF))))
+    assert result is None, "vr2 did not install all prefixes initially: {}".format(
+        result
+    )
+    logger.info(
+        "vr2 initial routes:\n{}".format(
+            vr2.vtysh_cmd("show ip route vrf {}".format(VRF))
+        )
+    )
 
 
 def test_zebra_reconnect_replays_routes():
@@ -192,10 +200,14 @@ def test_zebra_reconnect_replays_routes():
     _, result = topotest.run_and_expect(
         partial(_all_routes_installed, vr2), None, count=120, wait=1
     )
-    assert result is None, "vr2 did not get routes replayed after zebra restart: {}".format(
-        result
+    assert (
+        result is None
+    ), "vr2 did not get routes replayed after zebra restart: {}".format(result)
+    logger.info(
+        "vr2 routes after zebra restart:\n{}".format(
+            vr2.vtysh_cmd("show ip route vrf {}".format(VRF))
+        )
     )
-    logger.info("vr2 routes after zebra restart:\n{}".format(vr2.vtysh_cmd("show ip route vrf {}".format(VRF))))
 
 
 def test_shutdown_check_stderr():
