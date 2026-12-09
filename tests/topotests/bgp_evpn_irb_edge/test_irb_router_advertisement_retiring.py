@@ -65,10 +65,6 @@ pytestmark = pytestmark + [
 ]
 
 
-# runs on a classic bgpd, with the files under classic/
-CLASSIC_BGPD = True
-
-
 def test_more_to_drop_than_one_packet_holds():
     """leaf1's device has the smallest IPv6 MTU and its advertisement is
     full: 36 listed prefixes, each on-link and a source of addresses. A

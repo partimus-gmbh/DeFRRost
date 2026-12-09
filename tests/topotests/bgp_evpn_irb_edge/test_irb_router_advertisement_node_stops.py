@@ -60,10 +60,6 @@ pytestmark = pytestmark + [
 ]
 
 
-# runs on a classic bgpd, with the files under classic/
-CLASSIC_BGPD = True
-
-
 def test_a_node_stops_and_the_router_stays():
     """leaf1 stops sending in every way it can: admin-state disable, the
     configuration removed, zebra stopped. It never announces that, because

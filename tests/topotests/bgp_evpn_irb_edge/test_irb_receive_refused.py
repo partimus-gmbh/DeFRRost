@@ -26,16 +26,20 @@ from irb_edge_common import (
     LEAF_LO,
     ROOT,
     VMAC4,
+    VPLS,
     any_mac,
+    bd,
     check_type2,
     edit_ok,
     expect,
     host_mac,
     ping,
+    services,
     std_routes,
     unique_ip,
     unique_mac,
     vip,
+    vpls,
     vpls_merge,
 )
 from irb_receive_common import (
@@ -78,10 +82,6 @@ pytestmark = pytestmark + [
 ]
 
 
-# runs on a classic bgpd, with the files under classic/
-CLASSIC_BGPD = True
-
-
 def test_peer_irb_routes_kept_by_bgp():
     """leaf2's bgpd keeps all of leaf1's IRB routes, the anycast ones whose
     MAC leaf2 owns too included."""
@@ -99,7 +99,7 @@ def test_remote_mac_echo_logged_with_its_vlan():
     device's. VNI 5030 is carried on VLAN 30 for this test, so a VNI logged
     as the VLAN fails too: every echo on leaf2 of leaf1's MAC in VNI 5030
     has VLAN 30, every echo of leaf1's unique MAC of bridge domain 100 has
-    VLAN 100."""
+    VLAN 100. Both leaves declare bridge domain bd5030 for the test."""
     tgen = _tgen()
     leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
     vni, vid, mac30 = 5030, 30, "02:be:ef:00:01:1e"
@@ -113,6 +113,7 @@ def test_remote_mac_echo_logged_with_its_vlan():
             leaf.cmd("bridge vlan del vid %d dev leaf1-eth1" % vid)
         leaf.cmd("bridge vlan del vid %d dev vxlan0" % vid)
         leaf.cmd("bridge vlan del vid %d dev bridge self" % vid)
+        edit_ok(leaf, "remove", VPLS.format(bd(vni)))
 
     def vni_up(leaf):
         out = json.loads(leaf.vtysh_cmd("show evpn vni %d json" % vni) or "{}")
@@ -133,6 +134,7 @@ def test_remote_mac_echo_logged_with_its_vlan():
 
     try:
         for leaf in (leaf1, leaf2):
+            edit_ok(leaf, "merge", ROOT, services(vpls(vni)))
             leaf.cmd_raises("bridge vlan add vid %d dev vxlan0" % vid)
             leaf.cmd_raises(
                 "bridge vlan add vid %d dev vxlan0 tunnel_info id %d" % (vid, vni)
