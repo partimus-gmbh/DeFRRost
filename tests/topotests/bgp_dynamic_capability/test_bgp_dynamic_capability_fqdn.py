@@ -15,12 +15,7 @@ import json
 import pytest
 import functools
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: r1 and r2's frr.conf, shared with the ORF module"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -28,6 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 from lib.common_config import step
 
 
@@ -85,12 +81,27 @@ def test_bgp_dynamic_capability_fqdn():
     # Clear message stats to check if we receive a notification or not after we
     # disable fqdn capability.
     r1.vtysh_cmd("clear bgp 192.168.1.2 message-stats")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-    router bgp
-      no neighbor 192.168.1.2 capability fqdn
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.2",
+                                    "capability": {"hostname": False},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_if_fqdn_capability_is_absent():

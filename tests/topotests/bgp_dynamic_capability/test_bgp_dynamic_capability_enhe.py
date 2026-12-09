@@ -18,12 +18,7 @@ import pytest
 import functools
 import time
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: r1 and r2's frr.conf, shared with the ORF module"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -31,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 from lib.common_config import step
 
 
@@ -121,12 +117,27 @@ def test_bgp_dynamic_capability_enhe():
 
     # Clear message stats to count the notification the change sends.
     r2.vtysh_cmd("clear bgp 2001:db8::1 message-stats")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-    router bgp
-      neighbor 2001:db8::2 capability extended-nexthop
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "2001:db8::2",
+                                    "capability": {"extended-next-hop": True},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_if_session_reset_once():
