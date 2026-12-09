@@ -42,6 +42,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok
 from time import sleep
 
 pytestmark = [pytest.mark.bgpd]
@@ -102,7 +103,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -172,8 +175,20 @@ def test_bgp_community_update_path_change():
     ), "Seen duplicate BGP UPDATE message in c1 from x1"
 
     step("Disable bgp suppress-duplicates at x1")
-    tgen.gears["x1"].run(
-        "vtysh -c 'conf' -c 'router bgp' -c 'no bgp suppress-duplicates'"
+    edit_ok(
+        tgen.gears["x1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"suppress-duplicate-updates": False},
+                    }
+                ]
+            }
+        },
     )
 
     dup_before = _bgp_get_dup_count()

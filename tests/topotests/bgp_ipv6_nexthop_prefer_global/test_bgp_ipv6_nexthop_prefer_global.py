@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -55,7 +56,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -181,13 +182,24 @@ def test_bgp_ipv6_nexthop_prefer_global_enabled():
     r2 = tgen.gears["r2"]
 
     # Enable nexthop prefer-global
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-        address-family ipv6 unicast
-        nexthop prefer-global
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv6-unicast": {"prefer-global-next-hop": True}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Verify BGP RIB still has both nexthops (this doesn't change)
@@ -217,13 +229,10 @@ def test_bgp_ipv6_nexthop_prefer_global_disabled_again():
     r2 = tgen.gears["r2"]
 
     # Disable nexthop prefer-global
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-        address-family ipv6 unicast
-        no nexthop prefer-global
-        """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
     )
 
     verify_link_local_behavior(r2)
@@ -241,13 +250,24 @@ def test_bgp_config_save():
     r2 = tgen.gears["r2"]
 
     # Enable prefer-global and check config
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-        address-family ipv6 unicast
-        nexthop prefer-global
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv6-unicast": {"prefer-global-next-hop": True}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Check that it appears in the running config

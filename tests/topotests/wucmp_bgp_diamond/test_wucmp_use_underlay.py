@@ -31,7 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 
 
 def build_topo(tgen):
@@ -79,7 +79,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -442,16 +442,36 @@ def test_show_bgp_redistribute_json():
     # Add two OSPF instances and redistribute both into BGP
     r1.vtysh_cmd(
         """
-    configure terminal
-    router ospf 1
-    exit
-    router ospf 2
-    exit
-    router bgp 65001
-     address-family ipv4 unicast
-      redistribute ospf 1 metric 100
-      redistribute ospf 2 metric 200
-    """
+        configure terminal
+        router ospf 1
+        exit
+        router ospf 2
+        exit
+        """
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "redistribute-ospf-instance": [
+                                        {"instance": 1, "metric": 100},
+                                        {"instance": 2, "metric": 200},
+                                    ]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify JSON output shows both OSPF instances in array")
@@ -475,17 +495,27 @@ def test_show_bgp_redistribute_json():
 
     step("Cleanup: remove OSPF instances and redistribution")
 
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-ospf-instance[instance='2']",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-ospf-instance[instance='1']",
+                None,
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
-    configure terminal
-    router bgp 65001
-     address-family ipv4 unicast
-      no redistribute ospf 1
-      no redistribute ospf 2
-    exit
-    no router ospf 1
-    no router ospf 2
-    """
+        configure terminal
+        no router ospf 1
+        no router ospf 2
+        """
     )
 
 
