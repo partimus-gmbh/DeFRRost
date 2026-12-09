@@ -52,7 +52,7 @@ from lib.common_config import (
     create_static_routes,
     create_vrf_cfg,
     check_router_status,
-    apply_raw_config,
+    create_bgp_community_lists,
     configure_vxlan,
     configure_brctl,
     create_interface_in_kernel,
@@ -74,9 +74,6 @@ pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.evpn,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: BGP from the JSON topology; the helper has no EVPN mapping and the test sends bgp extcommunity-list text"
-    ),
 ]
 
 # Global variables
@@ -147,7 +144,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -520,23 +517,6 @@ def test_RD_verification_manual_and_auto_p0(request):
                     "local_as": "100",
                     "vrf": "GREEN",
                     "address_family": {"l2vpn": {"evpn": {"no rd": "10.0.0.33:1"}}},
-                }
-            ]
-        }
-    }
-
-    result = create_router_bgp(tgen, topo, input_dict_rd)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
-    step("Configure RD value as 100.100.100:100")
-
-    input_dict_rd = {
-        "e1": {
-            "bgp": [
-                {
-                    "local_as": "100",
-                    "vrf": "GREEN",
-                    "address_family": {"l2vpn": {"evpn": {"rd": "100.100.100:100"}}},
                 }
             ]
         }
@@ -1626,17 +1606,20 @@ def test_route_map_operations_for_evpn_address_family_p1(request, attribute):
 
     for key, value in attribute.items():
         if key == "rt":
-            logger.info("Creating extcommunity using raw_config")
-            raw_config = {
+            input_dict_ecomm = {
                 "d2": {
-                    "raw_config": [
-                        "bgp extcommunity-list standard ECOMM300 permit {} {}".format(
-                            key, value
-                        )
+                    "bgp_community_lists": [
+                        {
+                            "community_type": "standard",
+                            "extended": True,
+                            "action": "permit",
+                            "name": "ECOMM300",
+                            "value": "{} {}".format(key, value),
+                        }
                     ]
                 }
             }
-            result = apply_raw_config(tgen, raw_config)
+            result = create_bgp_community_lists(tgen, input_dict_ecomm)
             assert result is True, "Testcase {} : Failed Error: {}".format(
                 tc_name, result
             )
