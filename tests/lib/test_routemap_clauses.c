@@ -391,6 +391,95 @@ static void mgmtd_rule_cases(void)
 		      validate_edits(NULL, plist_good, errmsg, sizeof(errmsg)) == NB_OK);
 }
 
+/* Make running hold the tree of edits, or nothing for NULL. */
+static void running_holds(const struct tree_edit *edits)
+{
+	struct nb_config *base = nb_config_new(NULL);
+
+	for (; edits && edits->xpath; edits++)
+		if (nb_candidate_edit_config_change(base, edits->op, edits->xpath, edits->value,
+						    false) != NB_CHANGE_OK)
+			printf("   the edit of %s fails\n", edits->xpath);
+	nb_config_replace(running_config, base, false);
+}
+
+#define ACL_ENTRY(name, seq)                                                                      \
+	"/frr-filter:lib/access-list[type='ipv4'][name='" name "']/entry[sequence='" seq "']"
+#define QUOTED_ACL "/frr-filter:lib/access-list[type='ipv4'][name=\"O'Brien\"]/entry[sequence='5']"
+#define QUOTED_PL  "/frr-filter:lib/prefix-list[type='ipv4'][name=\"O'Brien\"]/entry[sequence='5']"
+
+/*
+ * The checks of the lists in mgmtd: a name that needs quoting, entries
+ * that differ in a value only one of them has, and the lists a commit
+ * does not change.
+ */
+static void mgmtd_filter_cases(void)
+{
+	const struct tree_edit quoted[] = {
+		{ NB_OP_MODIFY, QUOTED_ACL "/action", "permit" },
+		{ NB_OP_MODIFY, QUOTED_ACL "/host", "10.0.0.1" },
+		{ NB_OP_MODIFY, QUOTED_PL "/action", "permit" },
+		{ NB_OP_MODIFY, QUOTED_PL "/ipv4-prefix", "10.0.0.0/24" },
+		{},
+	};
+	/* the source alone, and the same source with a destination */
+	const struct tree_edit narrower[] = {
+		{ NB_OP_MODIFY, ACL_ENTRY("W", "5") "/action", "permit" },
+		{ NB_OP_MODIFY, ACL_ENTRY("W", "5") "/host", "10.0.0.1" },
+		{ NB_OP_MODIFY, ACL_ENTRY("W", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, ACL_ENTRY("W", "10") "/host", "10.0.0.1" },
+		{ NB_OP_MODIFY, ACL_ENTRY("W", "10") "/destination-host", "10.0.0.2" },
+		{},
+	};
+	const struct tree_edit same[] = {
+		{ NB_OP_MODIFY, ACL_ENTRY("S", "5") "/action", "permit" },
+		{ NB_OP_MODIFY, ACL_ENTRY("S", "5") "/host", "10.0.0.1" },
+		{ NB_OP_CREATE, ACL_ENTRY("S", "5") "/destination-any", NULL },
+		{ NB_OP_MODIFY, ACL_ENTRY("S", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, ACL_ENTRY("S", "10") "/host", "10.0.0.1" },
+		{ NB_OP_CREATE, ACL_ENTRY("S", "10") "/destination-any", NULL },
+		{},
+	};
+	/* a list that holds a duplicate already, as no commit makes one */
+	const struct tree_edit held_dup[] = {
+		{ NB_OP_MODIFY, ACL_ENTRY("D", "5") "/action", "permit" },
+		{ NB_OP_CREATE, ACL_ENTRY("D", "5") "/any", NULL },
+		{ NB_OP_MODIFY, ACL_ENTRY("D", "10") "/action", "permit" },
+		{ NB_OP_CREATE, ACL_ENTRY("D", "10") "/any", NULL },
+		{},
+	};
+	const struct tree_edit other_list[] = {
+		{ NB_OP_MODIFY, PL_ENTRY "/action", "permit" },
+		{ NB_OP_MODIFY, PL_ENTRY "/ipv4-prefix", "10.0.0.0/24" },
+		{},
+	};
+	const struct tree_edit destination_goes[] = {
+		{ NB_OP_DESTROY, ACL_ENTRY("W", "10") "/destination-host", NULL },
+		{},
+	};
+	char errmsg[BUFSIZ];
+	bool distinct, dup, unchanged, goes;
+
+	check("mgmtd: an access-list and a prefix-list whose name needs quoting are taken",
+	      validate_edits(NULL, quoted, errmsg, sizeof(errmsg)) == NB_OK);
+
+	distinct = validate_edits(NULL, narrower, errmsg, sizeof(errmsg)) == NB_OK;
+	dup = validate_edits(NULL, same, errmsg, sizeof(errmsg)) != NB_OK &&
+	      strstr(errmsg, "duplicated access list value") && strstr(errmsg, "sequence 5");
+	check("mgmtd: two entries that differ in a value one of them has are taken, a duplicate refused",
+	      distinct && dup);
+
+	running_holds(held_dup);
+	unchanged = validate_edits(NULL, other_list, errmsg, sizeof(errmsg)) == NB_OK;
+	running_holds(narrower);
+	goes = validate_edits(NULL, destination_goes, errmsg, sizeof(errmsg)) != NB_OK &&
+	       strstr(errmsg, "duplicated access list value");
+	running_holds(NULL);
+	check("mgmtd: a commit is checked on the lists it changes, a list it leaves alone is not",
+	      unchanged);
+	check("mgmtd: taking a value away so that an entry repeats another is refused", goes);
+}
+
 static void identity_key_cases(void)
 {
 	check("identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by its identity",
@@ -1205,6 +1294,7 @@ int main(int argc, char **argv)
 		      routemap_clauses_check_rows(ROUTEMAP_DAEMON_BGPD, count_finding, NULL) > 0 &&
 			      routemap_clauses_check_rules(ROUTEMAP_DAEMON_BGPD, print_finding,
 							   NULL) == 0);
+		mgmtd_filter_cases();
 		printf("end.\n");
 	}
 
