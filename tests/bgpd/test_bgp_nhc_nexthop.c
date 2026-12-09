@@ -4,8 +4,9 @@
  *
  * The next hop of the Next Hop Dependent Characteristics attribute in an
  * UPDATE as one peer receives it: built by the update group, formatted for
- * the peer, it must be the next hop the same UPDATE carries in NEXT_HOP or
- * MP_REACH_NLRI.
+ * the peer. An NHC this router makes carries only TLVs it generates and the
+ * next hop the same UPDATE carries in NEXT_HOP or MP_REACH_NLRI. An NHC it
+ * forwards keeps the received TLVs and the next hop they were received for.
  */
 #ifdef NDEBUG
 #undef NDEBUG
@@ -23,6 +24,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_nhc.h"
 #include "bgpd/bgp_ls_nlri.h"
 
@@ -43,7 +45,18 @@ struct nhc_case {
 	uint8_t mp_nexthop_len;
 	/* the next hop the peer must receive in both attributes */
 	const char *want;
+	/*
+	 * The path's NHC: made here (its BGPID TLV), received from the
+	 * previous hop with a TLV this router does not generate, or received
+	 * beside a multipath list this router makes its own NHC from.
+	 */
+	enum { NHC_MADE_HERE, NHC_RECEIVED, NHC_RECEIVED_MULTIPATH } nhc_kind;
+	/* the next hop of the NHC sent, if not the next hop sent */
+	const char *nhc_want;
 };
+
+/* the code of a TLV this router does not generate */
+#define FOREIGN_TLV 0x7f00
 
 static const struct nhc_case cases[] = {
 	{ "ipv4-unicast-next-hop-self", AFI_IP, SAFI_UNICAST, BGP_PEER_EBGP, "0.0.0.0", NULL, NULL,
@@ -56,6 +69,10 @@ static const struct nhc_case cases[] = {
 	  NULL, "2001:db8::7", BGP_ATTR_NHLEN_IPV6_GLOBAL, "203.0.113.9" },
 	{ "link-state-v4-session-kept", AFI_BGP_LS, SAFI_BGP_LS, BGP_PEER_IBGP, NULL, "192.0.2.7",
 	  NULL, BGP_ATTR_NHLEN_IPV4, "192.0.2.7" },
+	{ "ipv4-received-next-hop-self", AFI_IP, SAFI_UNICAST, BGP_PEER_EBGP, "0.0.0.0", NULL,
+	  NULL, 0, "203.0.113.9", NHC_RECEIVED, "192.0.2.50" },
+	{ "ipv4-received-beside-multipath", AFI_IP, SAFI_UNICAST, BGP_PEER_EBGP, "0.0.0.0", NULL,
+	  NULL, 0, "203.0.113.9", NHC_RECEIVED_MULTIPATH, NULL },
 	{ NULL },
 };
 
@@ -118,6 +135,10 @@ static void run_case(const struct nhc_case *c)
 	struct update_subgroup subgroup = {};
 	struct bgp_synchronize sync = {};
 	struct bgp_path_info path = {};
+	struct bgp_path_info other_path = {};
+	struct bgp_path_info_mpath mpath = {};
+	struct peer self = {};
+	struct peer other = {};
 	struct bgp_ls_nlri ls_nlri;
 	struct attr attr = {};
 	struct attr *interned;
@@ -129,6 +150,8 @@ static void run_case(const struct nhc_case *c)
 	const uint8_t *mp, *nhc;
 	uint16_t mp_len = 0, nhc_len = 0;
 	uint8_t sent[IPV6_MAX_BYTELEN] = {}, want[IPV6_MAX_BYTELEN] = {};
+	uint8_t nhc_want[IPV6_MAX_BYTELEN] = {};
+	bool foreign = false, nnhn = false, other_tlv = false;
 	size_t nh_len = 0;
 	bool v6_want = strchr(c->want, ':') != NULL;
 	bool ok = true;
@@ -189,9 +212,24 @@ static void run_case(const struct nhc_case *c)
 		ls_node_nlri(&ls_nlri);
 		dest->ls_nlri = &ls_nlri;
 	}
+	self = conf;
+	bgp.peer_self = &self;
+	inet_pton(AF_INET, "192.0.2.61", &conf.remote_id);
+	other = conf;
+	inet_pton(AF_INET, "192.0.2.62", &other.remote_id);
 	path.lock = 1;
-	path.peer = &conf;
+	path.peer = c->nhc_kind == NHC_MADE_HERE ? &self : &conf;
 	path.net = dest;
+	if (c->nhc_kind == NHC_RECEIVED_MULTIPATH) {
+		other_path.lock = 1;
+		other_path.peer = &other;
+		other_path.net = dest;
+		SET_FLAG(other_path.flags, BGP_PATH_MULTIPATH);
+		path.next = &other_path;
+		mpath.mp_dest = dest;
+		mpath.mp_count = 2;
+		dest->mpath = &mpath;
+	}
 
 	attr.origin = BGP_ORIGIN_IGP;
 	attr.aspath = aspath_str2aspath("65030", ASNOTATION_PLAIN);
@@ -209,6 +247,14 @@ static void run_case(const struct nhc_case *c)
 	attr.mp_nexthop_len = c->mp_nexthop_len;
 	bgp_nhc_add_bgpid_tlv(&bgp, &attr, c->afi, c->safi,
 			      v6_want ? IPV6_MAX_BYTELEN : IPV4_MAX_BYTELEN);
+	if (c->nhc_kind != NHC_MADE_HERE) {
+		static const uint8_t value[4] = { 1, 2, 3, 4 };
+		struct bgp_nhc *received = bgp_attr_get_nhc(&attr);
+
+		received->nh_length = IPV4_MAX_BYTELEN;
+		assert(inet_pton(AF_INET, "192.0.2.50", &received->nh_ipv4) == 1);
+		bgp_nhc_tlv_add(received, bgp_nhc_tlv_new(FOREIGN_TLV, sizeof(value), value));
+	}
 	bgp_attr_set(&attr, BGP_ATTR_NHC);
 	interned = bgp_attr_intern(&attr);
 
@@ -247,10 +293,39 @@ static void run_case(const struct nhc_case *c)
 		printf("%s: NHC missing or of the wrong length\n", c->name);
 		ok = false;
 	} else {
-		bool same = !memcmp(nhc + 4, sent, nh_len);
+		bool same;
+		size_t pos = 4 + nh_len;
 
-		printf("%s: NHC next hop is the sent next hop: %s\n", c->name, same ? "yes" : "no");
+		if (c->nhc_want)
+			assert(inet_pton(AF_INET, c->nhc_want, nhc_want) == 1);
+		else
+			memcpy(nhc_want, sent, nh_len);
+		same = !memcmp(nhc + 4, nhc_want, nh_len);
+		printf("%s: NHC next hop is the %s: %s\n", c->name,
+		       c->nhc_want ? "received one" : "sent next hop", same ? "yes" : "no");
 		ok = ok && same;
+
+		while (pos + 4 <= nhc_len) {
+			uint16_t code = (nhc[pos] << 8) | nhc[pos + 1];
+			uint16_t len = (nhc[pos + 2] << 8) | nhc[pos + 3];
+
+			if (code == FOREIGN_TLV)
+				foreign = true;
+			else if (code == BGP_ATTR_NHC_TLV_NNHN)
+				nnhn = true;
+			else
+				other_tlv = true;
+			pos += 4 + len;
+		}
+		if (c->nhc_kind == NHC_RECEIVED) {
+			printf("%s: NHC holds the received TLV: %s\n", c->name,
+			       foreign ? "yes" : "no");
+			ok = ok && foreign;
+		} else if (c->nhc_kind == NHC_RECEIVED_MULTIPATH) {
+			printf("%s: NHC holds the NNHN TLV and no received TLV: %s\n", c->name,
+			       nnhn && !foreign && !other_tlv ? "yes" : "no");
+			ok = ok && nnhn && !foreign && !other_tlv;
+		}
 	}
 
 	if (!ok)
@@ -266,6 +341,7 @@ static void run_case(const struct nhc_case *c)
 	stream_free(subgroup.work);
 	stream_free(subgroup.scratch);
 	dest->ls_nlri = NULL;
+	dest->mpath = NULL;
 	bgp_dest_unlock_node(dest);
 	bgp_table_finish(&table);
 }

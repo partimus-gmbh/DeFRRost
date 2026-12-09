@@ -203,8 +203,11 @@ def test_bgp_nhc():
 def test_bgp_nhc_next_hop_is_route_next_hop():
     """
     r2 and r6 send r1 routes learned over another subnet, so each fills in
-    its own address as next hop for r1. The NHC attribute of the same
-    UPDATE must carry that next hop, not the one of the update group.
+    its own address as next hop for r1. An NHC they make (the next-next-hop
+    nodes of their multipath list, the BGPID of a route they originate)
+    carries that next hop and no TLV received from the previous hop. An NHC
+    they forward (r3's for 10.0.0.3) keeps the next hop r3 sent it for, so
+    r1 sees it is not about r2.
     """
     tgen = get_topogen()
 
@@ -212,10 +215,14 @@ def test_bgp_nhc_next_hop_is_route_next_hop():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
+    # prefix: {route next hop: (NHC next hop, the BGPID TLV it carries)}
     want = {
-        "10.0.0.1/32": {"10.255.0.2", "10.255.16.6"},
-        "10.0.0.2/32": {"10.255.0.2"},
-        "10.0.0.3/32": {"10.255.0.2"},
+        "10.0.0.1/32": {
+            "10.255.0.2": ("10.255.0.2", None),
+            "10.255.16.6": ("10.255.16.6", None),
+        },
+        "10.0.0.2/32": {"10.255.0.2": ("10.255.0.2", "10.255.0.2")},
+        "10.0.0.3/32": {"10.255.0.2": ("10.254.0.3", "10.255.0.3")},
     }
 
     def _nhc_next_hops():
@@ -223,18 +230,16 @@ def test_bgp_nhc_next_hop_is_route_next_hop():
         routes = output.get("routes")
         if not routes:
             return "no routes in the show"
-        for prefix, next_hops in want.items():
-            seen = set()
+        for prefix, by_next_hop in want.items():
+            seen = {}
             for path in routes.get(prefix, {}).get("paths", []):
                 route_nh = path.get("nexthops", [{}])[0].get("ip")
-                nhc_nh = path.get("characteristicsNextHop")
-                if nhc_nh != route_nh:
-                    return "{}: NHC next hop {} but route next hop {}".format(
-                        prefix, nhc_nh, route_nh
-                    )
-                seen.add(route_nh)
-            if seen != next_hops:
-                return "{}: next hops {}, want {}".format(prefix, seen, next_hops)
+                seen[route_nh] = (
+                    path.get("characteristicsNextHop"),
+                    path.get("bgpId"),
+                )
+            if seen != by_next_hop:
+                return "{}: {}, want {}".format(prefix, seen, by_next_hop)
         return None
 
     _, result = topotest.run_and_expect(_nhc_next_hops, None, count=30, wait=1)
