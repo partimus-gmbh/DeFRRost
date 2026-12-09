@@ -1117,12 +1117,57 @@ def xpath(path):
     return "/" + "/".join(parts)
 
 
+# The longest JSON of one edit: vtysh refuses a line of VTY_BUFSIZ (8192)
+# bytes or more, and the line also holds the edit's op and xpath.
+EDIT_LIMIT = 6000
+
+
+def _size(data):
+    return len(json.dumps(data, separators=(",", ":")))
+
+
+def _cut(name, value, limit=EDIT_LIMIT):
+    """{name: value} cut into documents of at most limit that merge into
+    it: a container by its children, a list by its entries, an entry too
+    large by its children, each with the entry's key."""
+    if _size({name: value}) <= limit:
+        return [{name: value}]
+    if isinstance(value, dict) and value:
+        inner = limit - _size({name: {}})
+        return [{name: p} for k in value for p in _cut(k, value[k], inner)]
+    if isinstance(value, list):
+        key = LIST_KEYS.get(name.split(":")[-1])
+        out, group = [], []
+        for entry in value:
+            if _size({name: group + [entry]}) <= limit:
+                group.append(entry)
+                continue
+            if group:
+                out.append({name: group})
+            group = []
+            if _size({name: [entry]}) <= limit or key is None:
+                group = [entry]
+                continue
+            head = {key: entry[key]}
+            inner = limit - _size({name: [dict(head, x={})]})
+            for child in entry:
+                if child == key:
+                    continue
+                for part in _cut(child, entry[child], inner):
+                    out.append({name: [dict(head, **part)]})
+        if group:
+            out.append({name: group})
+        return out
+    return [{name: value}]
+
+
 def edit_list(doc, removes):
     """The (op, xpath, data) edits of one commit: the removals first, then
-    a merge per module."""
+    the merges of each module, cut to fit a vtysh line (EDIT_LIMIT)."""
     out = [("remove", xpath(path), None) for path in removes]
     for module, data in doc.items():
-        out.append(("merge", "/" + module, {module: data}))
+        for part in _cut(module, data):
+            out.append(("merge", "/" + module, part))
     return out
 
 
