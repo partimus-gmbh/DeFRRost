@@ -600,6 +600,3 @@ Sample configuration
     network eth0
     route 10.0.0.0/8
     distribute-list private-only in eth0
-
-   access-list private-only permit 10.0.0.0/8
-   access-list private-only deny any
