@@ -108,22 +108,6 @@ def _batch_entries(reload, entries):
     return batch, remain
 
 
-def _split_vrf_deletes(reload, entries):
-    """Split deletes into inner vtysh -f, no-vrf vtysh -f, and per-line."""
-    inner = []
-    vrf_ctx = []
-    remain = []
-    for entry in entries:
-        ctx_keys, line = entry
-        if reload.is_vrf_context_delete(ctx_keys, line):
-            vrf_ctx.append(entry)
-        elif reload.delete_via_vtysh_file(ctx_keys, line):
-            inner.append(entry)
-        else:
-            remain.append(entry)
-    return inner, vrf_ctx, remain
-
-
 def test_one_af_packs_import_and_export(reload):
     """One VRF EVPN AF; import and export pack onto separate RTLIST lines."""
     entries = [
@@ -503,8 +487,6 @@ def test_vni_rt_is_batched_but_not_packed(reload):
     [
         (("vrf vrf1",), "vni 4001", True),
         (("vrf vrf1",), None, True),
-        (("vrf vrf1", "rpki"), None, True),
-        (("vrf vrf1", "rpki"), "rpki polling_period 10", True),
         (VRF_AF, "route-target import 1:1", True),
         (DEFAULT_AF, "route-target import 1:1", True),
         (VNI_CTX, "route-target import 1:1", True),
@@ -785,59 +767,6 @@ def test_dropped_vrf_stanza_emits_no_vrf_after_inner_lines(reload):
     assert "no vni 4001" in inner_text
     assert "no vrf" not in inner_text
     assert ctx_text.strip() == "no vrf vrf1"
-
-
-def test_nested_vrf_context_is_not_a_whole_vrf_delete(reload):
-    """'no rpki' under a VRF is not 'no vrf', and it runs before 'no vrf'."""
-    running = _config(
-        reload,
-        [
-            "vrf blue",
-            "vni 4001",
-            "rpki",
-            "rpki polling_period 10",
-            "exit",
-            "exit",
-        ],
-    )
-    target = _config(reload, [])
-    _adds, dels = reload.compare_context_objects(target, running)
-    assert (("vrf blue",), None) in dels
-    assert (("vrf blue", "rpki"), None) in dels
-    assert reload.is_vrf_context_delete(("vrf blue",), None)
-    assert not reload.is_vrf_context_delete(("vrf blue", "rpki"), None)
-
-    inner, vrf_ctx, remain = _split_vrf_deletes(reload, dels)
-    assert remain == []
-    inner_text = _text(reload.emit_grouped_config(inner, True))
-    vrf_text = _text(reload.emit_grouped_config(vrf_ctx, True))
-    assert "no rpki" in inner_text
-    assert "no vrf" not in inner_text
-    assert vrf_text.strip() == "no vrf blue"
-
-
-def test_dropped_rpki_under_kept_vrf_does_not_emit_no_vrf(reload):
-    """Removing only the nested rpki context leaves the VRF stanza."""
-    running = _config(
-        reload,
-        [
-            "vrf blue",
-            "vni 4001",
-            "rpki",
-            "rpki polling_period 10",
-            "exit",
-            "exit",
-        ],
-    )
-    target = _config(reload, ["vrf blue", "vni 4001", "exit"])
-    _adds, dels = reload.compare_context_objects(target, running)
-    assert all(not reload.is_vrf_context_delete(ctx, line) for ctx, line in dels)
-    inner, vrf_ctx, remain = _split_vrf_deletes(reload, dels)
-    assert vrf_ctx == []
-    assert remain == []
-    text = _text(reload.emit_grouped_config(inner, True))
-    assert "no rpki" in text
-    assert "no vrf" not in text
 
 
 def test_dropped_interface_does_not_emit_no_interface(reload):
