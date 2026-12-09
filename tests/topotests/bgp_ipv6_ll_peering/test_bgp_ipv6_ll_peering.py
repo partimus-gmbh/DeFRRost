@@ -24,7 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -53,7 +53,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -209,29 +211,59 @@ def test_bgp_ipv6_gua_to_linklocal_fallback():
     assert result is None, "R2 r2-eth0 should have GUA 2001:db8:1::2"
 
     step("Configure IPv6 unicast peering")
-    r1.vtysh_cmd(
-        """
-         configure terminal
-          router bgp 65001
-           address-family ipv6 unicast
-            neighbor fe80:1::2 activate
-            network 2001:db8:100::1/128
-           exit-address-family
-          exit
-         end
-     """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "fe80:1::2",
+                                    "address-family": {
+                                        "ipv6-unicast": {"admin-state": "enable"}
+                                    },
+                                }
+                            ],
+                            "address-family": {
+                                "ipv6-unicast": {
+                                    "network": [{"prefix": "2001:db8:100::1/128"}]
+                                }
+                            },
+                        },
+                    }
+                ]
+            }
+        },
     )
 
-    r2.vtysh_cmd(
-        """
-         configure terminal
-          router bgp 65002
-           address-family ipv6 unicast
-            neighbor fe80:1::1 activate
-           exit-address-family
-          exit
-         end
-     """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "fe80:1::1",
+                                    "address-family": {
+                                        "ipv6-unicast": {"admin-state": "enable"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Wait for BGP IPv6 unicast session to establish")
@@ -306,36 +338,43 @@ def test_bgp_ipv6_gua_to_linklocal_fallback():
     step("Cleanup: Restore original configuration")
     r1.vtysh_cmd(
         """
-         configure terminal
-          interface r1-eth0
-           ipv6 address 2001:db8:1::1/64
-          exit
-          interface lo
-           no ipv6 address 2001:db8:100::1/128
-          exit
-          router bgp 65001
-           address-family ipv6 unicast
-            no network 2001:db8:100::1/128
-            no neighbor fe80:1::2 activate
-           exit-address-family
-          exit
-         end
-     """
+        configure terminal
+        interface r1-eth0
+        ipv6 address 2001:db8:1::1/64
+        exit
+        interface lo
+        no ipv6 address 2001:db8:100::1/128
+        exit
+        """
+    )
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::2']/address-family",
+                None,
+            ),
+        ],
     )
 
     r2.vtysh_cmd(
         """
-         configure terminal
-          interface r2-eth0
-           no ipv6 address 2001:db8:1::2/64
-          exit
-          router bgp 65002
-           address-family ipv6 unicast
-            no neighbor fe80:1::1 activate
-           exit-address-family
-          exit
-         end
-     """
+        configure terminal
+        interface r2-eth0
+        no ipv6 address 2001:db8:1::2/64
+        exit
+        """
+    )
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::1']/address-family",
     )
 
 
@@ -374,26 +413,63 @@ def test_bgp_explicit_ll_nht_after_clear():
     r2.vtysh_cmd(
         """
         configure terminal
-         interface lo
-          ipv6 address 2001:db8:2::1/128
-         exit
-         router bgp 65002
-          address-family ipv6 unicast
-           neighbor fe80:1::1 activate
-           network 2001:db8:2::1/128
-          exit-address-family
-        end
-    """
-    )
-    r1.vtysh_cmd(
+        interface lo
+        ipv6 address 2001:db8:2::1/128
+        exit
         """
-        configure terminal
-         router bgp 65001
-          address-family ipv6 unicast
-           neighbor fe80:1::2 activate
-          exit-address-family
-        end
-    """
+    )
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "fe80:1::1",
+                                    "address-family": {
+                                        "ipv6-unicast": {"admin-state": "enable"}
+                                    },
+                                }
+                            ],
+                            "address-family": {
+                                "ipv6-unicast": {
+                                    "network": [{"prefix": "2001:db8:2::1/128"}]
+                                }
+                            },
+                        },
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "fe80:1::2",
+                                    "address-family": {
+                                        "ipv6-unicast": {"admin-state": "enable"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Wait for r1 to receive the route from r2")
@@ -450,23 +526,45 @@ def test_bgp_explicit_ll_nht_after_remote_restart():
     r2 = tgen.gears["r2"]
 
     step("Shutdown neighbor on r2")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65002
-          neighbor fe80:1::1 shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "fe80:1::1", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Re-enable neighbor on r2")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65002
-          no neighbor fe80:1::1 shutdown
-        end
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "fe80:1::1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Wait for BGP session to re-establish")
@@ -540,13 +638,10 @@ def test_bgp_explicit_ll_nht_no_orphan_on_peer_delete():
     assert result is None, "BGP session not established before peer delete test"
 
     step("Delete the explicit LL neighbor on r1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          no neighbor fe80:1::2
-        end
-    """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::2']",
     )
 
     step("Verify no orphan BNC remains for fe80:1::2")
@@ -558,18 +653,32 @@ def test_bgp_explicit_ll_nht_no_orphan_on_peer_delete():
     ), "Orphan BNC after peer delete (cleanup missed BNC): {}".format(result)
 
     step("Re-add the neighbor so subsequent tests are not affected")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          neighbor fe80:1::2 remote-as external
-          neighbor fe80:1::2 timers 3 10
-          neighbor fe80:1::2 interface r1-eth0
-          address-family ipv6 unicast
-           neighbor fe80:1::2 activate
-          exit-address-family
-        end
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "fe80:1::2",
+                                    "remote-as": "external",
+                                    "timers": {"keepalive": 3, "holdtime": 10},
+                                    "transport": {"bind-interface": "r1-eth0"},
+                                    "address-family": {
+                                        "ipv6-unicast": {"admin-state": "enable"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
 
@@ -655,36 +764,68 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
             }
         },
     )
-    r3.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65003
-        bgp router-id 10.0.0.3
-        neighbor 2001:db8:2::1 remote-as external
-        neighbor 2001:db8:2::1 timers 3 10
-        address-family ipv6 unicast
-        neighbor 2001:db8:2::1 activate
-        neighbor 2001:db8:2::1 route-map SET_LL_NH out
-        network 2001:db8:3::1/128
-        exit-address-family
-        exit
-        end
-        """
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "router-id": "10.0.0.3",
+                            "neighbor": [
+                                {
+                                    "address": "2001:db8:2::1",
+                                    "remote-as": "external",
+                                    "timers": {"keepalive": 3, "holdtime": 10},
+                                    "address-family": {
+                                        "ipv6-unicast": {
+                                            "admin-state": "enable",
+                                            "export-route-map": "SET_LL_NH",
+                                        }
+                                    },
+                                }
+                            ],
+                            "address-family": {
+                                "ipv6-unicast": {
+                                    "network": [{"prefix": "2001:db8:3::1/128"}]
+                                }
+                            },
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Configure r1: add global-address peer to r3")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          neighbor 2001:db8:2::3 remote-as external
-          neighbor 2001:db8:2::3 timers 3 10
-          address-family ipv6 unicast
-           neighbor 2001:db8:2::3 activate
-          exit-address-family
-         exit
-        end
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "2001:db8:2::3",
+                                    "remote-as": "external",
+                                    "timers": {"keepalive": 3, "holdtime": 10},
+                                    "address-family": {
+                                        "ipv6-unicast": {"admin-state": "enable"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # --- Verify session and route ---
@@ -761,13 +902,15 @@ def test_bgp_ll_peer_without_interface():
         return "No neighbor entry for fe80:1::3 on r1-eth0"
 
     step("Make sure r3 has a router-id, so the r1 <-> r3 session can come up")
-    r3.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65003
-          bgp router-id 10.0.0.3
-        end
-    """
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [{"name": "default", "frr-bgp:bgp": {"router-id": "10.0.0.3"}}]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_r3_established)
@@ -775,16 +918,37 @@ def test_bgp_ll_peer_without_interface():
     assert result is None, "r1 <-> r3 link-local session did not establish"
 
     step("Re-add fe80:1::3 on r1 without an interface")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          no neighbor fe80:1::3
-          neighbor fe80:1::3 remote-as external
-          neighbor fe80:1::3 timers 3 10
-          neighbor fe80:1::3 timers connect 1
-        end
-    """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::3']",
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "fe80:1::3",
+                                    "remote-as": "external",
+                                    "timers": {
+                                        "keepalive": 3,
+                                        "holdtime": 10,
+                                        "connect-retry": 1,
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify r1 sends nothing for fe80:1::3 out r1-eth0")
@@ -793,13 +957,27 @@ def test_bgp_ll_peer_without_interface():
     assert result is not None, "r1 sent packets for fe80:1::3 out r1-eth0"
 
     step("Add the interface on r1 and verify the session comes up")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          neighbor fe80:1::3 interface r1-eth1
-        end
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "fe80:1::3",
+                                    "transport": {"bind-interface": "r1-eth1"},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     r3.vtysh_cmd("clear bgp fe80:1::1")
 
