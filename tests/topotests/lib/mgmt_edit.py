@@ -242,10 +242,13 @@ def edits_ok(node, edits):
 
 
 def datastore(node, name, xpath):
-    "The configuration below xpath in mgmtd's datastore name (running, candidate)."
+    """The configuration below xpath in mgmtd's datastore name (running,
+    candidate), {} where nothing is there: mgmtd shows that as (null)."""
     out = node.vtysh_cmd(
         "show mgmt datastore-contents %s xpath %s json" % (name, xpath)
     )
+    if out.strip() in ("", "(null)"):
+        return {}
     return json.loads(out)
 
 
