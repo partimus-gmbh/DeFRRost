@@ -10,16 +10,16 @@ registrations when zebra goes (zclient_stop()), bgpd keeps the routes zebra
 sent; the removal withdraws the routes also where the registration is
 missing (no reconnect would remove them after).
 
-r1 runs zebra, staticd and bgpd (classic) with the default instance and
+r1 runs zebra, staticd and bgpd (--model) with the default instance and
 the VRF instance RED, both redistributing static routes (zebra_away_frr.conf, with
 debug bgp zebra: bgpd logs the loss of zebra). The routes are read in r1's
 BGP tables, where the redistribution shows.
 
-- zebra stops; once bgpd has seen it go, `no redistribute static` in the
-  default instance: its static route leaves the table while zebra is
+- zebra stops; once bgpd has seen it go, the default instance's
+  redistribution of static routes is deleted: its static route leaves the table while zebra is
   away, RED keeps its own.
 - zebra comes back: the route stays away (nothing registers it), RED's
-  stays; `redistribute static` given again brings it back, as at a start
+  stays; the redistribution given again brings it back, as at a start
   of bgpd with that configuration.
 """
 
@@ -36,6 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import kill_router_daemons
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -51,7 +52,10 @@ def setup_module(mod):
     tgen = Topogen({"s1": ("r1",)}, mod.__name__)
     tgen.start_topology()
     r1 = tgen.gears["r1"]
-    r1.load_frr_config(os.path.join(CWD, "r1/zebra_away_frr.conf"))
+    r1.load_frr_config(
+        os.path.join(CWD, "r1/zebra_away_frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     r1.run("ip link add RED type vrf table 10")
     r1.run("ip link set RED up")
     tgen.start_router()
@@ -80,10 +84,6 @@ def has(vrf, prefix, present=True, what=None):
     assert result is None, what or "{}: {} {}".format(
         vrf or "default", prefix, "missing" if present else "still there"
     )
-
-
-def configure(lines):
-    get_topogen().gears["r1"].vtysh_multicmd("configure terminal\n" + lines)
 
 
 def losses(router):
@@ -121,8 +121,11 @@ def test_removed_while_zebra_is_away():
     _, result = topotest.run_and_expect(bgpd_saw_it, None, count=60, wait=1)
     assert result is None, result
 
-    configure(
-        "router bgp 65001\n address-family ipv4 unicast\n  no redistribute static\n"
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family"
+        "/ipv4-unicast/redistribute[protocol='static']",
     )
     has(None, BASE_STATIC, present=False, what="the route stayed with zebra away")
     has("RED", RED_STATIC, what="RED lost its route with the default's removal")
@@ -141,7 +144,27 @@ def test_removed_while_zebra_is_away():
     has("RED", RED_STATIC, what="RED's route after zebra came back")
     has(None, BASE_STATIC, present=False, what="the route came back unregistered")
 
-    configure("router bgp 65001\n address-family ipv4 unicast\n  redistribute static\n")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "redistribute": [{"protocol": "static"}]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
+    )
     has(None, BASE_STATIC, what="redistribute static given again")
 
 

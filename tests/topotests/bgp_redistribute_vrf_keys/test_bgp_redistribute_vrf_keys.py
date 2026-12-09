@@ -6,7 +6,7 @@
 """
 The registration of a redistribution with zebra is kept per VRF for
 every kind, in a
-classic bgpd. r1 runs zebra, staticd and bgpd with the default instance
+bgpd. r1 runs zebra, staticd and bgpd with the default instance
 and the VRF instances RED and BLUE.
 
 - `redistribute table 100` (zebra's `ip import-table 100` makes
@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -57,7 +58,9 @@ def setup_module(mod):
     tgen = Topogen({"s1": ("r1",)}, mod.__name__)
     tgen.start_topology()
     r1 = tgen.gears["r1"]
-    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    r1.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     for name in VRF_TABLES:
         make_vrf(r1, name)
     tgen.start_router()
@@ -92,6 +95,42 @@ def configure(lines):
     get_topogen().gears["r1"].vtysh_multicmd("configure terminal\n" + lines)
 
 
+def redistribute(vrf, kind, table, present=True):
+    """Gives (present) or removes r1's `redistribute KIND TABLE` in the IPv4
+    unicast family of the instance of vrf (None: the default one). kind is
+    table or table-direct."""
+    r1 = get_topogen().gears["r1"]
+    l3vpn = vrf or "default"
+    leaf = "redistribute-" + kind
+    if present:
+        edit_ok(
+            r1,
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": l3vpn,
+                            "frr-bgp:bgp": {
+                                "address-family": {
+                                    "ipv4-unicast": {leaf: [{"table-id": table}]}
+                                }
+                            },
+                        }
+                    ]
+                }
+            },
+        )
+    else:
+        edit_ok(
+            r1,
+            "delete",
+            "/frr-services:services/l3vpn[name='{}']/frr-bgp:bgp/address-family"
+            "/ipv4-unicast/{}[table-id='{}']".format(l3vpn, leaf, table),
+        )
+
+
 def test_routes_in_zebra():
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -117,13 +156,8 @@ def test_second_registration_of_a_number_gets_the_routes():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    configure(
-        "router bgp 65001 vrf RED\n address-family ipv4 unicast\n"
-        "  redistribute table 100\n"
-    )
-    configure(
-        "router bgp 65001\n address-family ipv4 unicast\n  redistribute table 100\n"
-    )
+    redistribute("RED", "table", 100)
+    redistribute(None, "table", 100)
     has(None, IMPORTED, what="the default instance has not the route of table 100")
     has("RED", IMPORTED, present=False)
 
@@ -135,10 +169,7 @@ def test_removal_in_one_vrf_leaves_the_other():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    configure(
-        "router bgp 65001 vrf RED\n address-family ipv4 unicast\n"
-        "  no redistribute table 100\n"
-    )
+    redistribute("RED", "table", 100, present=False)
     configure("ip route {} lo table 100\n".format(IMPORTED_LATER))
     has(
         None,
@@ -147,9 +178,7 @@ def test_removal_in_one_vrf_leaves_the_other():
     )
     has(None, IMPORTED)
 
-    configure(
-        "router bgp 65001\n address-family ipv4 unicast\n  no redistribute table 100\n"
-    )
+    redistribute(None, "table", 100, present=False)
     has(None, IMPORTED, present=False)
     has(None, IMPORTED_LATER, present=False)
 
@@ -160,17 +189,11 @@ def test_table_direct_in_two_vrfs():
         pytest.skip(tgen.errors)
 
     for vrf in ("RED", "BLUE"):
-        configure(
-            "router bgp 65001 vrf {}\n address-family ipv4 unicast\n"
-            "  redistribute table-direct 2000\n".format(vrf)
-        )
+        redistribute(vrf, "table-direct", 2000)
     has("RED", DIRECT)
     has("BLUE", DIRECT)
 
-    configure(
-        "router bgp 65001 vrf RED\n address-family ipv4 unicast\n"
-        "  no redistribute table-direct 2000\n"
-    )
+    redistribute("RED", "table-direct", 2000, present=False)
     has("RED", DIRECT, present=False)
     has("BLUE", DIRECT)
 
@@ -183,10 +206,7 @@ def test_vrf_device_made_again_with_another_id():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    configure(
-        "router bgp 65001 vrf RED\n address-family ipv4 unicast\n"
-        "  redistribute table-direct 2000\n"
-    )
+    redistribute("RED", "table-direct", 2000)
     has("RED", DIRECT)
 
     def vrf_id():
@@ -221,14 +241,8 @@ def test_vrf_device_made_again_with_another_id():
     has("RED", DIRECT, what="RED did not register table-direct 2000 under its new ID")
     has("BLUE", DIRECT)
 
-    configure(
-        "router bgp 65001 vrf RED\n address-family ipv4 unicast\n"
-        "  no redistribute table-direct 2000\n"
-    )
-    configure(
-        "router bgp 65001 vrf BLUE\n address-family ipv4 unicast\n"
-        "  no redistribute table-direct 2000\n"
-    )
+    redistribute("RED", "table-direct", 2000, present=False)
+    redistribute("BLUE", "table-direct", 2000, present=False)
     has("RED", DIRECT, present=False)
     has("BLUE", DIRECT, present=False)
 
