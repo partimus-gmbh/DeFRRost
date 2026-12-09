@@ -251,8 +251,11 @@ def __create_bgp_model(tgen, topo, input_dict, build):
             return False
         if build:
             bgp_model_config.keep_start(tgen, router, doc)
-        else:
-            bgp_model_config.load(tgen, router, doc, removes)
+            continue
+        result = bgp_model_config.commit(tgen, router, doc, removes)
+        if result is not True:
+            logger.error("create_router_bgp: %s", result)
+            return result
     return True
 
 
