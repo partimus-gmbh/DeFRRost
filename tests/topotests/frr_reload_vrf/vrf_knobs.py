@@ -36,9 +36,6 @@ call sites in the tree (verified, not guessed):
 Exact command strings were taken from those files' DEFPY/DEFUN definitions and
 the "vty_out()" running-config emitters in zebra_cli.c, so the "match" form used
 by the tests is what actually appears in "show running-config".
-
-Intentionally excluded (documented, not silently dropped):
-  * "rpki"                - opens a sub-node (RPKI config) rather than a leaf knob.
 """
 
 import ipaddress
