@@ -1545,6 +1545,20 @@ static const struct lyd_node *all_instances(const struct lyd_node *root)
 	return root ? yang_dnode_get(root, BGP_MODEL_TOP "/all-instances") : NULL;
 }
 
+void bgp_model_all_instances_shown(struct bgp_model_all_instances_shown *shown)
+{
+	const struct lyd_node *all = all_instances(running_config->dnode);
+	uint32_t delay, wait;
+
+	update_delay_want(NULL, all, &delay, &wait);
+	shown->graceful_shutdown = onoff(all, "graceful-shutdown", false);
+	shown->advertise_after_fib_install = onoff(all, "advertise-after-fib-install", false);
+	shown->update_delay = delay;
+	shown->establish_wait = wait;
+	shown->advertisement_delay = number(all, "advertisement-delay",
+					    BGP_ADVERTISEMENT_DELAY_DEFAULT);
+}
+
 /*
  * What bgpd refuses of the tenants, beyond the shared rules (old: the
  * running tree, new: the candidate):

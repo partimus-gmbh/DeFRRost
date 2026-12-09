@@ -2675,6 +2675,15 @@ DEFPY (show_bgp_vrfs,
 	return CMD_SUCCESS;
 }
 
+/*
+ * The settings of the daemon that show bgp router reports. The model keeps
+ * them under all-instances, and each instance has the value it resolved.
+ */
+static void bgp_router_shown(struct bgp_model_all_instances_shown *shown)
+{
+	bgp_model_all_instances_shown(shown);
+}
+
 DEFPY(show_bgp_router,
       show_bgp_router_cmd,
       "show bgp router [json]",
@@ -2690,7 +2699,9 @@ DEFPY(show_bgp_router,
 	uint32_t total_established = 0;
 	struct listnode *node;
 	struct bgp *bgp;
+	struct bgp_model_all_instances_shown shown;
 
+	bgp_router_shown(&shown);
 	if (uj)
 		json = json_object_new_object();
 
@@ -2728,11 +2739,10 @@ DEFPY(show_bgp_router,
 	}
 
 	if (uj) {
-		json_object_boolean_add(json, "bgpGshutEnabled",
-					CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_SHUTDOWN));
+		json_object_boolean_add(json, "bgpGshutEnabled", shown.graceful_shutdown);
 	} else {
 		vty_out(vty, "BGP Graceful Shutdown is %s\n",
-			CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_SHUTDOWN) ? "enabled" : "disabled");
+			shown.graceful_shutdown ? "enabled" : "disabled");
 	}
 
 	/* Sum established peers across all BGP instances */
@@ -2754,10 +2764,11 @@ DEFPY(show_bgp_router,
 	}
 
 	if (uj) {
-		json_object_boolean_add(json, "bgpWaitForFibSet", bm->wait_for_fib);
+		json_object_boolean_add(json, "bgpWaitForFibSet",
+					shown.advertise_after_fib_install);
 	} else {
 		vty_out(vty, "BGP suppress FIB pending is %s\n",
-			bm->wait_for_fib ? "enabled" : "disabled");
+			shown.advertise_after_fib_install ? "enabled" : "disabled");
 	}
 
 	bgp_evpn_show_global(vty, json);
@@ -2769,11 +2780,11 @@ DEFPY(show_bgp_router,
 				    zebra_announce_count(&bm->zebra_announce_head));
 		json_object_int_add(json, "zebraAnnounceEarlyCount",
 				    zebra_announce_count(&bm->zebra_announce_early_head));
-		json_object_int_add(json, "bgpUpdateDelayTime", bm->v_update_delay);
-		json_object_int_add(json, "bgpEstablishWaitTime", bm->v_establish_wait);
-		if (bm->v_advertisement_delay != BGP_ADVERTISEMENT_DELAY_DEFAULT)
+		json_object_int_add(json, "bgpUpdateDelayTime", shown.update_delay);
+		json_object_int_add(json, "bgpEstablishWaitTime", shown.establish_wait);
+		if (shown.advertisement_delay != BGP_ADVERTISEMENT_DELAY_DEFAULT)
 			json_object_int_add(json, "bgpAdvertisementDelayTime",
-					    bm->v_advertisement_delay);
+					    shown.advertisement_delay);
 		json_object_int_add(json, "bgpRmapDelayTimer", bm->rmap_update_timer);
 		json_object_int_add(json, "bgpRmapDelayTimerRemaining",
 				    event_timer_remain_second(bm->t_rmap_update));
@@ -2787,11 +2798,11 @@ DEFPY(show_bgp_router,
 			zebra_announce_count(&bm->zebra_announce_head));
 
 		vty_out(vty, "BGP Global Update Delay Timers:\n");
-		vty_out(vty, "  Update Delay Time: %ds\n", bm->v_update_delay);
-		vty_out(vty, "  Establish Wait Time: %ds\n", bm->v_establish_wait);
-		if (bm->v_advertisement_delay != BGP_ADVERTISEMENT_DELAY_DEFAULT)
+		vty_out(vty, "  Update Delay Time: %ds\n", shown.update_delay);
+		vty_out(vty, "  Establish Wait Time: %ds\n", shown.establish_wait);
+		if (shown.advertisement_delay != BGP_ADVERTISEMENT_DELAY_DEFAULT)
 			vty_out(vty, "  Advertisement Delay Time: %ds\n",
-				bm->v_advertisement_delay);
+				shown.advertisement_delay);
 
 		vty_out(vty, "BGP route-map Delay Timer: %ds (remaining: %lds)\n",
 			bm->rmap_update_timer, event_timer_remain_second(bm->t_rmap_update));
