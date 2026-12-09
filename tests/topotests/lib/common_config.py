@@ -1607,6 +1607,8 @@ def create_vrf_cfg(tgen, topo, input_dict=None, build=False):
         result = create_common_configurations(
             tgen, config_data_dict, "vrf", build=build
         )
+        if result is True:
+            result = _vni_to_model(tgen, input_dict, build)
 
     except InvalidCLIError:
         # Traceback
@@ -1615,6 +1617,28 @@ def create_vrf_cfg(tgen, topo, input_dict=None, build=False):
         return errormsg
 
     return result
+
+
+def _vni_to_model(tgen, input_dict, build):
+    """The VNIs of create_vrf_cfg()'s input as model data: the L3VNI of
+    the tenant in the EVPN domain (lib/bgp_model_config.py), kept for a
+    build or committed."""
+    from lib import bgp_model_config
+
+    for rname, data in input_dict.items():
+        vrfs = [v for v in data.get("vrfs", []) if v.get("vni") or v.get("no_vni")]
+        if not vrfs or tgen.net[rname].daemons.get("bgpd") != 1:
+            continue
+        state = bgp_model_config.router_state(tgen, rname, build)
+        doc, removes = bgp_model_config.vni_edits(vrfs, state)
+        if build:
+            bgp_model_config.keep_start(tgen, rname, doc, removes)
+            continue
+        result = bgp_model_config.commit(tgen, rname, doc, removes)
+        if result is not True:
+            logger.error("create_vrf_cfg: %s", result)
+            return result
+    return True
 
 
 def create_interface_in_kernel(

@@ -535,12 +535,6 @@ class _Reader:
             self.unicast(inst, bgp_data)
         if (afs.get("l2vpn") or {}).get("evpn"):
             self.evpn(inst, afs["l2vpn"]["evpn"])
-        if self.build and inst.kind == "vrf":
-            # zebra's `vrf NAME / vni N` of the topology: in the model the
-            # L3VNI of the tenant
-            for vrf in self.topo[self.router].get("vrfs", []):
-                if vrf.get("name") == inst.name and vrf.get("vni"):
-                    inst.evpn["l3vni"] = int(vrf["vni"])
 
     # ------------------------------------------------------------- evpn
 
@@ -1163,7 +1157,7 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
     doc = {}
     removes = []
     if state is None and tgen is not None:
-        state = _state(tgen, router, build)
+        state = router_state(tgen, router, build)
     domain = _domain(state or {})
     declare = reader.domain
     for inst in reader.instances:
@@ -1190,6 +1184,34 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
     return doc, removes
 
 
+def vni_edits(vrfs, state):
+    """The edits of the VNIs of vrfs (the entries of create_vrf_cfg():
+    name, vni, no_vni): zebra's `vrf NAME / vni N` is in the model the
+    L3VNI of the tenant NAME in the EVPN domain. state is the router's
+    model data, the domain is declared where it has none."""
+    domain = _domain(state)
+    name = domain or EVPN_DOMAIN
+    doc, removes = {}, []
+    for vrf in vrfs:
+        top = (("frr-services:services", None), ("l3vpn", vrf["name"]))
+        evpn = top + (("domain", name), ("evpn", None))
+        if vrf.get("no_vni"):
+            removes.append(evpn + (("l3vni", None),))
+        if vrf.get("vni"):
+            l3vpns = doc.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
+            l3vpns.append(
+                {
+                    "name": vrf["name"],
+                    "domain": [{"name": name, "evpn": {"l3vni": int(vrf["vni"])}}],
+                }
+            )
+    if doc and domain is None:
+        doc["frr-services:services"]["domain"] = [
+            {"name": EVPN_DOMAIN, "transport": {"vxlan": {}}}
+        ]
+    return doc, removes
+
+
 def _domain(state):
     """The name of the EVPN domain of state (model data), or None."""
     domains = state.get("frr-services:services", {}).get("domain", [])
@@ -1203,7 +1225,9 @@ def _l3vpn(doc, name):
     raise KeyError(name)
 
 
-def _state(tgen, router, build):
+def router_state(tgen, router, build):
+    """The model data edits of router apply to: the start kept for a
+    build, else mgmtd's running datastore."""
     if build:
         return _read(_path(tgen, router, BUILD_FILE)) or {}
     from lib.mgmt_edit import datastore
