@@ -159,70 +159,6 @@ struct bgp_evpn_cfgd_rt *bgp_evpn_cfgd_rt_dup(const struct bgp_evpn_cfgd_rt *cfg
 }
 
 /*
- * Convert a single-entry ecommunity to a newly allocated bgp_evpn_cfgd_rt.
- * is_wildcard must be set when the original route target string used '*'
- * as the global admin (the caller replaces '*' with '0' before parsing,
- * so the ecommunity itself carries AS=0 and is indistinguishable from a
- * real AS=0 route target). Returns NULL on any validation failure.
- */
-struct bgp_evpn_cfgd_rt *bgp_evpn_cfgd_rt_from_ecom(const struct ecommunity *ecom, bool is_wildcard)
-{
-	struct bgp_evpn_cfgd_rt *cfgd_rt;
-	const uint8_t *ecom_val;
-	uint8_t type, sub_type;
-
-	if (!ecom || ecom->size != 1 || ecom->unit_size != ECOMMUNITY_SIZE)
-		return NULL;
-
-	ecom_val = ecom->val;
-	type = ecom_val[0];
-	sub_type = ecom_val[1];
-
-	if (sub_type != ECOMMUNITY_ROUTE_TARGET)
-		return NULL;
-
-	if (is_wildcard) {
-		/* Wildcard parsing uses AS 0, so the ecommunity must be an
-		 * AS2 type route target.
-		 */
-		if (type != ECOMMUNITY_ENCODE_AS)
-			return NULL;
-
-		cfgd_rt = bgp_evpn_cfgd_rt_new();
-		cfgd_rt->type = BGP_EVPN_CFGD_RT_TYPE_WILDCARD;
-		ptr_get_be32(ecom_val + 4, &cfgd_rt->payload.wildcard_rt.local_admin);
-
-		return cfgd_rt;
-	}
-
-	switch (type) {
-	case ECOMMUNITY_ENCODE_AS:
-		cfgd_rt = bgp_evpn_cfgd_rt_new();
-		cfgd_rt->type = BGP_EVPN_CFGD_RT_TYPE_AS2;
-		ptr_get_be16(ecom_val + 2, &cfgd_rt->payload.as2_rt.as);
-		ptr_get_be32(ecom_val + 4, &cfgd_rt->payload.as2_rt.local_admin);
-
-		return cfgd_rt;
-	case ECOMMUNITY_ENCODE_IP:
-		cfgd_rt = bgp_evpn_cfgd_rt_new();
-		cfgd_rt->type = BGP_EVPN_CFGD_RT_TYPE_IP4;
-		memcpy(&cfgd_rt->payload.ip4_rt.ip, ecom_val + 2, sizeof(struct in_addr));
-		ptr_get_be16(ecom_val + 6, &cfgd_rt->payload.ip4_rt.local_admin);
-
-		return cfgd_rt;
-	case ECOMMUNITY_ENCODE_AS4:
-		cfgd_rt = bgp_evpn_cfgd_rt_new();
-		cfgd_rt->type = BGP_EVPN_CFGD_RT_TYPE_AS4;
-		ptr_get_be32(ecom_val + 2, &cfgd_rt->payload.as4_rt.as);
-		ptr_get_be16(ecom_val + 6, &cfgd_rt->payload.as4_rt.local_admin);
-
-		return cfgd_rt;
-	default:
-		return NULL;
-	}
-}
-
-/*
  * Comparison function for user configured route targets. Sort order:
  * 1) by type, in order of enum bgp_evpn_cfgd_rt_type
  * 2) within a type by AS number/IP address (ascending), then by local
@@ -6451,14 +6387,6 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct bgpevpn *vpn)
 }
 
 /*
- * Cleanup specific VNI upon EVPN (advertise-all-vni) being disabled.
- */
-static void cleanup_vni_on_disable(struct hash_bucket *bucket, struct bgp *bgp)
-{
-	bgp_evpn_vni_zebra_gone(bgp, (struct bgpevpn *)bucket->data);
-}
-
-/*
  * Free a VNI entry; iterator function called during cleanup.
  */
 static void free_vni_entry(struct hash_bucket *bucket, struct bgp *bgp)
@@ -6501,56 +6429,6 @@ void bgp_evpn_cleanup_per_vni_routes(struct bgp *bgp)
 		return;
 
 	hash_iterate(bgp->vnihash, (void (*)(struct hash_bucket *, void *))drain_vni_routes, bgp);
-}
-
-/*
- * Should the auto import RT be part of the effective import route
- * targets of the VRF?
- */
-static bool bgp_evpn_vrf_should_generate_import_auto_rt(struct bgp *bgp_vrf)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	/* Never add the auto route target */
-	if (rt_config->autort_cfgd_import == BGP_EVPN_AUTORT_ADD_NEVER)
-		return false;
-
-	/* Always add the auto route target, even when manual route targets
-	 * are configured as well
-	 */
-	if (rt_config->autort_cfgd_import == BGP_EVPN_AUTORT_ADD_ALWAYS)
-		return true;
-
-	/* NOT_CFGD and ADD_IF_NO_MANUAL only differ in the configuration
-	 * round-trip: add the auto route target unless a manual route
-	 * target is configured for this direction.
-	 */
-	return !bgp_evpn_vrf_has_manual_import_rt_cfgd(bgp_vrf);
-}
-
-/*
- * Should the auto export RT be part of the effective export route
- * targets of the VRF?
- */
-static bool bgp_evpn_vrf_should_generate_export_auto_rt(struct bgp *bgp_vrf)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	/* Never add the auto route target */
-	if (rt_config->autort_cfgd_export == BGP_EVPN_AUTORT_ADD_NEVER)
-		return false;
-
-	/* Always add the auto route target, even when manual route targets
-	 * are configured as well
-	 */
-	if (rt_config->autort_cfgd_export == BGP_EVPN_AUTORT_ADD_ALWAYS)
-		return true;
-
-	/* NOT_CFGD and ADD_IF_NO_MANUAL only differ in the configuration
-	 * round-trip: add the auto route target unless a manual route
-	 * target is configured for this direction.
-	 */
-	return !bgp_evpn_vrf_has_manual_export_rt_cfgd(bgp_vrf);
 }
 
 /* Encode a fully qualified user configured route target into an
@@ -6792,56 +6670,6 @@ static void bgp_evpn_vrf_regenerate_effective_export_rts(struct bgp *bgp_vrf)
 }
 
 /*
- * Should the auto import RT be part of the effective import route
- * targets of the L2VNI?
- */
-static bool bgp_evpn_l2vni_should_generate_import_auto_rt(struct bgpevpn *vpn)
-{
-	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
-
-	/* Never add the auto route target */
-	if (rt_config->autort_cfgd_import == BGP_EVPN_AUTORT_ADD_NEVER)
-		return false;
-
-	/* Always add the auto route target, even when manual route targets
-	 * are configured as well
-	 */
-	if (rt_config->autort_cfgd_import == BGP_EVPN_AUTORT_ADD_ALWAYS)
-		return true;
-
-	/* NOT_CFGD and ADD_IF_NO_MANUAL only differ in the configuration
-	 * round-trip: add the auto route target unless a manual route
-	 * target is configured for this direction.
-	 */
-	return !bgp_evpn_l2vni_has_manual_import_rt_cfgd(vpn);
-}
-
-/*
- * Should the auto export RT be part of the effective export route
- * targets of the L2VNI? See the import variant above.
- */
-static bool bgp_evpn_l2vni_should_generate_export_auto_rt(struct bgpevpn *vpn)
-{
-	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
-
-	/* Never add the auto route target */
-	if (rt_config->autort_cfgd_export == BGP_EVPN_AUTORT_ADD_NEVER)
-		return false;
-
-	/* Always add the auto route target, even when manual route targets
-	 * are configured as well
-	 */
-	if (rt_config->autort_cfgd_export == BGP_EVPN_AUTORT_ADD_ALWAYS)
-		return true;
-
-	/* NOT_CFGD and ADD_IF_NO_MANUAL only differ in the configuration
-	 * round-trip: add the auto route target unless a manual route
-	 * target is configured for this direction.
-	 */
-	return !bgp_evpn_l2vni_has_manual_export_rt_cfgd(vpn);
-}
-
-/*
  * Recompute the effective import route targets of the L2VNI from its
  * route-target configuration. The wildcard entries are the manually
  * configured wildcard route targets and the auto import route target
@@ -6886,80 +6714,6 @@ static void bgp_evpn_handle_export_rt_change_for_vrf(struct bgp *bgp_vrf)
 	/* update all type-2 routes */
 	for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
 		update_routes_for_vni(bgp_evpn, vpn);
-}
-
-/*
- * Handle autort change for a given VNI.
- */
-static void update_autort_vni(struct hash_bucket *bucket, struct bgp *bgp)
-{
-	struct bgpevpn *vpn = bucket->data;
-
-	/* Re-derive whenever the direction has an auto route target in
-	 * effect - with "add-always" that includes directions that also
-	 * have manual route targets.
-	 */
-	if (bgp_evpn_l2vni_should_generate_import_auto_rt(vpn)) {
-		if (is_vni_live(vpn))
-			bgp_evpn_uninstall_routes(bgp, vpn);
-		bgp_evpn_unmap_vni_from_its_rts(bgp, vpn);
-		bgp_evpn_derive_auto_rt_import(bgp, vpn);
-		if (is_vni_live(vpn))
-			bgp_evpn_install_routes(bgp, vpn);
-	}
-	if (bgp_evpn_l2vni_should_generate_export_auto_rt(vpn)) {
-		bgp_evpn_derive_auto_rt_export(bgp, vpn);
-		if (is_vni_live(vpn))
-			bgp_evpn_handle_export_rt_change(bgp, vpn);
-	}
-}
-
-/*
- * Handle autort change for L3VNI.
- */
-static void update_autort_l3vni(struct bgp *bgp)
-{
-	bool import_auto = bgp_evpn_vrf_should_generate_import_auto_rt(bgp);
-	bool export_auto = bgp_evpn_vrf_should_generate_export_auto_rt(bgp);
-
-	/* Re-derive whenever the direction has an auto route target in
-	 * effect - with "add-always" that includes directions that also
-	 * have manual route targets.
-	 */
-	if (!import_auto && !export_auto)
-		return;
-
-	if (import_auto) {
-		if (is_l3vni_live(bgp))
-			uninstall_routes_for_vrf(bgp);
-
-		/* Cleanup the RT to VRF mapping */
-		bgp_evpn_unmap_vrf_from_its_rts(bgp);
-
-		/* Rederive the auto RT */
-		bgp_evpn_vrf_regenerate_effective_import_rts(bgp);
-
-		/* Map auto derived RTs */
-		bgp_evpn_map_vrf_to_its_rts(bgp);
-	}
-
-	if (export_auto) {
-		bgp_evpn_vrf_regenerate_effective_export_rts(bgp);
-
-		if (is_l3vni_live(bgp))
-			bgp_evpn_map_vrf_to_its_rts(bgp);
-	}
-
-	if (!is_l3vni_live(bgp))
-		return;
-
-	/* advertise type-5 routes if needed */
-	update_advertise_vrf_routes(bgp);
-
-	/* install all remote routes belonging to this l3vni
-	 * into corresponding vrf
-	 */
-	install_routes_for_vrf(bgp);
 }
 
 /*
@@ -7243,211 +6997,6 @@ static void evpn_vrf_rt_routes_unmap(struct bgp *bgp_vrf)
 	bgp_evpn_unmap_vrf_from_its_rts(bgp_vrf);
 }
 
-/* Remove a route target from a configured route target list and free it */
-static void cfgd_rt_list_del(struct bgp_evpn_cfgd_rt_slu_head *head,
-			     struct bgp_evpn_cfgd_rt *cfgd_rt)
-{
-	bgp_evpn_cfgd_rt_slu_del(head, cfgd_rt);
-	bgp_evpn_cfgd_rt_free(cfgd_rt);
-}
-
-/* Insert a route target into a configured route target list, taking
- * ownership. Duplicates (normally caught by the CLI) are freed.
- */
-static void cfgd_rt_list_add(struct bgp_evpn_cfgd_rt_slu_head *head,
-			     struct bgp_evpn_cfgd_rt *cfgd_rt)
-{
-	if (bgp_evpn_cfgd_rt_slu_add(head, cfgd_rt))
-		bgp_evpn_cfgd_rt_free(cfgd_rt);
-}
-
-/* Move every RT of cfgd_rts into a configured route target list, leaving
- * cfgd_rts empty.
- */
-static void cfgd_rt_list_add_batch(struct bgp_evpn_cfgd_rt_slu_head *head,
-				   struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts)
-{
-	struct bgp_evpn_cfgd_rt *cfgd_rt;
-
-	while ((cfgd_rt = bgp_evpn_cfgd_rt_slu_pop(cfgd_rts)))
-		cfgd_rt_list_add(head, cfgd_rt);
-}
-
-/* Remove every RT of cfgd_rts from a configured route target list, then
- * free cfgd_rts' entries, leaving it empty. RTs not configured are ignored.
- */
-static void cfgd_rt_list_del_batch(struct bgp_evpn_cfgd_rt_slu_head *head,
-				   struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts)
-{
-	struct bgp_evpn_cfgd_rt *cfgd_rt, *existing;
-
-	while ((cfgd_rt = bgp_evpn_cfgd_rt_slu_pop(cfgd_rts))) {
-		existing = bgp_evpn_cfgd_rt_slu_find(head, cfgd_rt);
-		if (existing)
-			cfgd_rt_list_del(head, existing);
-		bgp_evpn_cfgd_rt_free(cfgd_rt);
-	}
-}
-
-/* Add a set of import RTs to the VRF, taking ownership of every entry and
- * leaving cfgd_rts empty. The VRF's routes are unmapped and remapped once
- * for the whole set instead of once per RT.
- */
-void bgp_evpn_configure_import_rts_for_vrf_batch(struct bgp *bgp_vrf,
-						 struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	if (!bgp_evpn_cfgd_rt_slu_count(cfgd_rts))
-		return;
-
-	evpn_vrf_rt_routes_unmap(bgp_vrf);
-
-	cfgd_rt_list_add_batch(&rt_config->cfgd_import, cfgd_rts);
-
-	/* This also removes the implicit auto RT, if there was one */
-	bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
-
-	evpn_vrf_rt_routes_map(bgp_vrf);
-}
-
-void bgp_evpn_configure_import_auto_rt_for_vrf(struct bgp *bgp_vrf,
-					       enum bgp_evpn_autort_cfgd autort)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	if (rt_config->autort_cfgd_import == autort)
-		return; /* Already configured */
-
-	rt_config->autort_cfgd_import = autort;
-
-	if (!is_l3vni_live(bgp_vrf))
-		return; /* Wait for VNI before adding rts */
-
-	evpn_vrf_rt_routes_unmap(bgp_vrf);
-
-	bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
-
-	evpn_vrf_rt_routes_map(bgp_vrf);
-}
-
-/* Remove a set of import RTs from the VRF. Every entry of cfgd_rts is
- * freed and cfgd_rts is left empty. The VRF's routes are unmapped and
- * remapped once for the whole set instead of once per RT.
- */
-void bgp_evpn_unconfigure_import_rts_for_vrf_batch(struct bgp *bgp_vrf,
-						   struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	if (!bgp_evpn_cfgd_rt_slu_count(cfgd_rts))
-		return;
-
-	evpn_vrf_rt_routes_unmap(bgp_vrf);
-
-	cfgd_rt_list_del_batch(&rt_config->cfgd_import, cfgd_rts);
-
-	/* This also restores the implicit auto RT if the last manual import
-	 * RT was removed
-	 */
-	bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
-
-	evpn_vrf_rt_routes_map(bgp_vrf);
-}
-
-void bgp_evpn_unconfigure_import_auto_rt_for_vrf(struct bgp *bgp_vrf)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	if (rt_config->autort_cfgd_import == BGP_EVPN_AUTORT_NOT_CFGD)
-		return; /* Already un-configured */
-
-	rt_config->autort_cfgd_import = BGP_EVPN_AUTORT_NOT_CFGD;
-
-	evpn_vrf_rt_routes_unmap(bgp_vrf);
-
-	bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
-
-	evpn_vrf_rt_routes_map(bgp_vrf);
-}
-
-/* Add a set of export RTs to the VRF, taking ownership of every entry and
- * leaving cfgd_rts empty. The VRF's routes are re-advertised once for the
- * whole set instead of once per RT.
- */
-void bgp_evpn_configure_export_rts_for_vrf_batch(struct bgp *bgp_vrf,
-						 struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	if (!bgp_evpn_cfgd_rt_slu_count(cfgd_rts))
-		return;
-
-	cfgd_rt_list_add_batch(&rt_config->cfgd_export, cfgd_rts);
-
-	/* This also removes the implicit auto RT, if there was one */
-	bgp_evpn_vrf_regenerate_effective_export_rts(bgp_vrf);
-
-	if (is_l3vni_live(bgp_vrf))
-		bgp_evpn_handle_export_rt_change_for_vrf(bgp_vrf);
-}
-
-void bgp_evpn_configure_export_auto_rt_for_vrf(struct bgp *bgp_vrf,
-					       enum bgp_evpn_autort_cfgd autort)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	if (rt_config->autort_cfgd_export == autort)
-		return; /* Already configured */
-
-	rt_config->autort_cfgd_export = autort;
-
-	if (!is_l3vni_live(bgp_vrf))
-		return; /* Wait for VNI before adding rts */
-
-	bgp_evpn_vrf_regenerate_effective_export_rts(bgp_vrf);
-
-	bgp_evpn_handle_export_rt_change_for_vrf(bgp_vrf);
-}
-
-/* Remove a set of export RTs from the VRF. Every entry of cfgd_rts is
- * freed and cfgd_rts is left empty. The VRF's routes are re-advertised
- * once for the whole set instead of once per RT.
- */
-void bgp_evpn_unconfigure_export_rts_for_vrf_batch(struct bgp *bgp_vrf,
-						   struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	if (!bgp_evpn_cfgd_rt_slu_count(cfgd_rts))
-		return;
-
-	cfgd_rt_list_del_batch(&rt_config->cfgd_export, cfgd_rts);
-
-	/* This also restores the implicit auto RT if the last manual export
-	 * RT was removed
-	 */
-	bgp_evpn_vrf_regenerate_effective_export_rts(bgp_vrf);
-
-	if (is_l3vni_live(bgp_vrf))
-		bgp_evpn_handle_export_rt_change_for_vrf(bgp_vrf);
-}
-
-void bgp_evpn_unconfigure_export_auto_rt_for_vrf(struct bgp *bgp_vrf)
-{
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-
-	if (rt_config->autort_cfgd_export == BGP_EVPN_AUTORT_NOT_CFGD)
-		return; /* Already un-configured */
-
-	rt_config->autort_cfgd_export = BGP_EVPN_AUTORT_NOT_CFGD;
-
-	bgp_evpn_vrf_regenerate_effective_export_rts(bgp_vrf);
-
-	if (is_l3vni_live(bgp_vrf))
-		bgp_evpn_handle_export_rt_change_for_vrf(bgp_vrf);
-}
-
 /* Two sorted route target lists hold the same entries. */
 static bool vrf_rt_list_same(struct bgp_evpn_cfgd_rt_slu_head *a,
 			     struct bgp_evpn_cfgd_rt_slu_head *b)
@@ -7602,19 +7151,6 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	bgp_evpn_es_handle_router_id_update(bgp, false);
 	hash_iterate(bgp->vnihash, (void (*)(struct hash_bucket *, void *))update_router_id_vni,
 		     bgp);
-}
-
-/*
- * Handle change to auto-RT algorithm - update and advertise local routes.
- */
-void bgp_evpn_handle_autort_change(struct bgp *bgp)
-{
-	hash_iterate(bgp->vnihash,
-		     (void (*)(struct hash_bucket *,
-			       void*))update_autort_vni,
-		     bgp);
-	if (bgp->l3vni)
-		update_autort_l3vni(bgp);
 }
 
 struct vni_gr_walk {
@@ -10383,26 +9919,6 @@ void bgp_evpn_flood_control_change(struct bgp *bgp)
 	if (EVPN_ENABLED(bgp))
 		bgp_zebra_vxlan_flood_control(bgp, NULL);
 	hash_iterate(bgp->vnihash, advertise_withdraw_type3, bgp);
-}
-
-/*
- * Cleanup EVPN information on disable - Need to delete and withdraw
- * EVPN routes from peers.
- */
-void bgp_evpn_cleanup_on_disable(struct bgp *bgp)
-{
-	struct bgpevpn *vpn = NULL;
-	uint32_t vni_count = zebra_l2_vni_count(&bm->zebra_l2_vni_head);
-
-	/* Cleanup VNI FIFO list from this bgp instance */
-	while (vni_count) {
-		vpn = zebra_l2_vni_pop(&bm->zebra_l2_vni_head);
-		UNSET_FLAG(vpn->flags, VNI_FLAG_ADD);
-		vni_count--;
-	}
-
-	hash_iterate(bgp->vnihash, (void (*)(struct hash_bucket *, void *))cleanup_vni_on_disable,
-		     bgp);
 }
 
 /*

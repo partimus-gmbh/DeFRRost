@@ -25,7 +25,6 @@ for case in [
     "flooding disable removed, disable set",
     "the export format of VNI 100 alone, the primitive, live",
     "the formats of VNI 100 under manual route targets, no auto route target in effect, live",
-    "autort rfc8365-compatible of the instance, copied to the VNI",
     "duplicate-address-detection max-moves 7 detection-time 70, the defaults",
     "duplicate-address-detection removed, max-moves 7 detection-time 70",
     "duplicate-address-detection detect enable, on with the defaults",
@@ -50,12 +49,6 @@ for case in [
     "advertise-primary-ip 10.1.1.2 00:00:00:00:00:02, another IP, the same MAC",
     "advertise-primary-ip removed, set",
     "an L3VNI delete of 4002, 4001 bound",
-    "route-target 65001:20 *:5, export, VNI 100, the setter",
-    "route-target 65001:20 *:5, both, VNI 100, the setter",
-    "no route-target 65001:20 *:5, no, both, VNI 100, the setter",
-    "route-target 65001:20 *:5, export, RED, the setter",
-    "route-target 65001:20 *:5, both, RED, the setter",
-    "no route-target 65001:20 *:5, no, export, RED, the setter",
     "the RD and the export route target of VNI 100 in one change, the primitive, live",
 ]:
     TestBgpEvpnPolicy.okfail(case)
