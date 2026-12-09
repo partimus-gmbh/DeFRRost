@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -55,7 +56,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -70,7 +71,9 @@ def check_bgp_has_both_nexthops(router):
     Helper function to verify BGP RIB contains both global and link-local nexthops.
     This should always be true regardless of prefer-global setting.
     """
-    output = json.loads(router.vtysh_cmd("show bgp ipv6 unicast 2001:db8:100::/64 json"))
+    output = json.loads(
+        router.vtysh_cmd("show bgp ipv6 unicast 2001:db8:100::/64 json")
+    )
     if "paths" not in output or len(output["paths"]) == 0:
         return "No paths found in BGP table"
 
@@ -142,16 +145,12 @@ def verify_link_local_behavior(router):
     # Verify BGP RIB has both nexthops (global and link-local)
     test_func = functools.partial(check_bgp_has_both_nexthops, router)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert (
-        result is None
-    ), f"BGP RIB check failed: {result}"
+    assert result is None, f"BGP RIB check failed: {result}"
 
     # Verify the route is installed to Zebra with a link-local nexthop (fe80::...)
     test_func = functools.partial(check_zebra_routes_link_local, router)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert (
-        result is None
-    ), f"Expected link-local nexthop in Zebra, but got: {result}"
+    assert result is None, f"Expected link-local nexthop in Zebra, but got: {result}"
 
 
 def test_bgp_ipv6_nexthop_prefer_global_disabled():
@@ -183,21 +182,30 @@ def test_bgp_ipv6_nexthop_prefer_global_enabled():
     r2 = tgen.gears["r2"]
 
     # Enable nexthop prefer-global
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-        address-family ipv6 unicast
-        nexthop prefer-global
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv6-unicast": {"prefer-global-next-hop": True}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Verify BGP RIB still has both nexthops (this doesn't change)
     test_func = functools.partial(check_bgp_has_both_nexthops, r2)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert (
-        result is None
-    ), f"BGP RIB check failed: {result}"
+    assert result is None, f"BGP RIB check failed: {result}"
 
     # Verify the route is installed to Zebra with global nexthop (NOT link-local)
     test_func = functools.partial(check_zebra_routes_global, r2)
@@ -221,13 +229,10 @@ def test_bgp_ipv6_nexthop_prefer_global_disabled_again():
     r2 = tgen.gears["r2"]
 
     # Disable nexthop prefer-global
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-        address-family ipv6 unicast
-        no nexthop prefer-global
-        """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
     )
 
     verify_link_local_behavior(r2)
@@ -245,18 +250,31 @@ def test_bgp_config_save():
     r2 = tgen.gears["r2"]
 
     # Enable prefer-global and check config
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-        address-family ipv6 unicast
-        nexthop prefer-global
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv6-unicast": {"prefer-global-next-hop": True}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Check that it appears in the running config
     output = r2.vtysh_cmd("show running-config")
-    assert "nexthop prefer-global" in output, "prefer-global config not found in running config"
+    assert (
+        "nexthop prefer-global" in output
+    ), "prefer-global config not found in running config"
 
 
 if __name__ == "__main__":
