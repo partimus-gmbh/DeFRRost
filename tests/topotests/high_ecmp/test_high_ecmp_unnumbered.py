@@ -30,12 +30,7 @@ from lib.common_config import (
     start_router_daemons,
 )
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the BGP files loaded at run time; test_bgp_route_cleanup fails on a classic bgpd too"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -90,7 +85,7 @@ def setup_module(module):
         router.load_frr_config(
             daemons=[
                 ("zebra", "-s 180000000"),
-                ("bgpd", "--model"),
+                "bgpd",
                 "sharpd",
             ],
         )
@@ -218,8 +213,8 @@ def test_v6_rtadv():
     logger.info("Remove r1-eth200")
     existing_config = tgen.gears["r1"].vtysh_cmd("show interface r1-eth200")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['r1'].tgen,
-        tgen.gears['r1'].name,
+        tgen.gears["r1"].tgen,
+        tgen.gears["r1"].name,
         "r1-eth200",
         False,
     )
@@ -244,8 +239,8 @@ def test_v6_rtadv():
     ), f"RA sent count changed from {ra_sent_count1} to {ra_sent_count2} within {ra_interval + 1} seconds while interface is down"
 
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['r1'].tgen,
-        tgen.gears['r1'].name,
+        tgen.gears["r1"].tgen,
+        tgen.gears["r1"].name,
         "r1-eth200",
         True,
     )
@@ -377,7 +372,7 @@ def test_bgp_route_cleanup():
 
     # Phase 1: Shutdown all interfaces
     for interface in interfaces:
-        shutdown_bringup_interface_in_kernel(get_topogen(), 'r1', interface, False)
+        shutdown_bringup_interface_in_kernel(get_topogen(), "r1", interface, False)
 
     # Define test functions for route checking
     def _check_ipv4_routes_removed():
@@ -416,7 +411,7 @@ def test_bgp_route_cleanup():
 
     # Phase 2: Bring interfaces back up
     for interface in interfaces:
-        shutdown_bringup_interface_in_kernel(get_topogen(), 'r1', interface, True)
+        shutdown_bringup_interface_in_kernel(get_topogen(), "r1", interface, True)
 
     # Define test functions for route restoration checking
     def _check_ipv4_routes_restored():
@@ -474,7 +469,7 @@ def test_bgp_route_cleanup():
 
     # Phase 1: Shutdown interfaces on r2
     for interface in r2_interfaces:
-        shutdown_bringup_interface_in_kernel(get_topogen(), 'r2', interface, False)
+        shutdown_bringup_interface_in_kernel(get_topogen(), "r2", interface, False)
 
     # Wait for routes to be deleted (even with GR, routes should be deleted when interfaces go down)
     test_func = functools.partial(_check_ipv4_routes_removed)
@@ -497,7 +492,7 @@ def test_bgp_route_cleanup():
 
     # Phase 2: Bring r2 interfaces back up
     for interface in r2_interfaces:
-        shutdown_bringup_interface_in_kernel(get_topogen(), 'r2', interface, True)
+        shutdown_bringup_interface_in_kernel(get_topogen(), "r2", interface, True)
 
     # Wait for route restoration
     test_func = functools.partial(_check_ipv4_routes_restored)
