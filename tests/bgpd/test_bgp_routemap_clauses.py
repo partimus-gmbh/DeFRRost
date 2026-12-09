@@ -20,6 +20,7 @@ CASES = [
     "is installed",
     "bgpd: match script is refused in VALIDATE exactly where scripting is not built",
     "bgpd: two clauses that install one rule are refused in one entry, each alone is taken",
+    "bgpd: a required boolean operand is refused at false and taken at true",
 ]
 
 for case in CASES:

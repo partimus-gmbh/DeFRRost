@@ -159,17 +159,17 @@ static void entry_xpath(char *xpath, size_t len, unsigned int seq)
 
 /*
  * Write a clause of row with value into entry seq of candidate: its
- * action, its condition or action key and its first operand.
+ * action, its condition or action key and its operand.
  */
-static bool edit_clause(struct nb_config *candidate, unsigned int seq,
-			const struct routemap_clause *row, const char *value)
+static bool edit_clause_operand(struct nb_config *candidate, unsigned int seq,
+				const struct routemap_clause *row, const char *operand,
+				const char *value)
 {
-	char entry[256], xpath[XPATH_MAXLEN], operand[128] = "";
+	char entry[256], xpath[XPATH_MAXLEN];
 	bool set = row->kind == ROUTEMAP_CLAUSE_SET;
 	bool augment = strcmp(row->module, "frr-route-map") != 0;
 
 	entry_xpath(entry, sizeof(entry), seq);
-	routemap_clause_operands_present(row, first_operand, operand, NULL, 0);
 	snprintfrr(xpath, sizeof(xpath), "%s/action", entry);
 	if (nb_candidate_edit_config_change(candidate, NB_OP_MODIFY, xpath, "permit", false) !=
 	    NB_CHANGE_OK)
@@ -180,6 +180,16 @@ static bool edit_clause(struct nb_config *candidate, unsigned int seq,
 		   augment ? row->module : "", augment ? ":" : "", operand);
 	return nb_candidate_edit_config_change(candidate, NB_OP_MODIFY, xpath, value, false) ==
 	       NB_CHANGE_OK;
+}
+
+/* edit_clause_operand() of the first operand of row. */
+static bool edit_clause(struct nb_config *candidate, unsigned int seq,
+			const struct routemap_clause *row, const char *value)
+{
+	char operand[128] = "";
+
+	routemap_clause_operands_present(row, first_operand, operand, NULL, 0);
+	return edit_clause_operand(candidate, seq, row, operand, value);
 }
 
 /*
@@ -243,6 +253,87 @@ static void match_event_cases(void)
 	check("bgpd: every match that names an object registers it under the event of its kind",
 	      edited && depends && rows > 0);
 	check("bgpd: the operands of every such match are found in the tree", edited && operands);
+}
+
+/* Whether operand of row is a boolean leaf of a loaded module. */
+static bool operand_is_boolean(const struct routemap_clause *row, const char *operand)
+{
+	bool set = row->kind == ROUTEMAP_CLAUSE_SET;
+	bool augment = strcmp(row->module, "frr-route-map") != 0;
+	const struct lysc_node *snode;
+	char path[XPATH_MAXLEN];
+
+	snprintfrr(path, sizeof(path), "/frr-route-map:lib/route-map/entry/%s/%s/%s%s%s",
+		   set ? "set-action" : "match-condition",
+		   set ? "rmap-set-action" : "rmap-match-condition", augment ? row->module : "",
+		   augment ? ":" : "", operand);
+	snode = lys_find_path(ly_native_ctx, NULL, path, 0);
+	return snode && snode->nodetype == LYS_LEAF &&
+	       ((const struct lysc_node_leaf *)snode)->type->basetype == LY_TYPE_BOOL;
+}
+
+/*
+ * The candidate with the clause of row in entry 5, operand at value:
+ * whether it validates, errmsg the refusal.
+ */
+static int validate_operand(const struct routemap_clause *row, const char *operand,
+			    const char *value, char *errmsg, size_t errmsg_len)
+{
+	struct nb_config *candidate = nb_config_dup(running_config);
+	struct nb_context context = { .client = NB_CLIENT_NONE };
+	int ret = NB_ERR;
+
+	errmsg[0] = '\0';
+	if (edit_clause_operand(candidate, 5, row, operand, value))
+		ret = nb_candidate_validate(&context, candidate, errmsg, errmsg_len);
+	else
+		snprintfrr(errmsg, errmsg_len, "the edit fails");
+	nb_config_free(candidate);
+	return ret;
+}
+
+/*
+ * A boolean operand that a clause requires is a value only when true:
+ * every such operand of every row is refused at false, with the advice
+ * to delete it, and taken at true.
+ */
+static void boolean_operand_cases(void)
+{
+	char groups[512], errmsg[BUFSIZ], *group, *rest, *alt, *alts;
+	unsigned int cases = 0;
+	bool ok = true;
+	size_t i;
+	int ret;
+
+	for (i = 0; i < routemap_clauses_count; i++) {
+		const struct routemap_clause *row = &routemap_clauses[i];
+
+		strlcpy(groups, row->operands ? row->operands : "", sizeof(groups));
+		for (rest = groups; (group = strsep(&rest, " "));) {
+			if (!*group || *group == '?')
+				continue;
+			for (alts = group; (alt = strsep(&alts, "|"));) {
+				if (!operand_is_boolean(row, alt))
+					continue;
+				cases++;
+				ret = validate_operand(row, alt, "false", errmsg, sizeof(errmsg));
+				printf("   %s:%s %s false: %d %s\n", row->module, row->identity,
+				       alt, ret, errmsg);
+				if (ret != NB_ERR_VALIDATION ||
+				    !strstr(errmsg, "delete the clause or the leaf"))
+					ok = false;
+				ret = validate_operand(row, alt, "true", errmsg, sizeof(errmsg));
+				if (ret != NB_OK) {
+					printf("   %s:%s %s true: %d %s\n", row->module,
+					       row->identity, alt, ret, errmsg);
+					ok = false;
+				}
+			}
+		}
+	}
+	/* peer-local, preference twice, the three none leaves, the five of set-metric */
+	check("bgpd: a required boolean operand is refused at false and taken at true",
+	      ok && cases >= 11);
 }
 
 /* Whether a candidate with the clauses rows (value each) in one entry validates. */
@@ -367,6 +458,7 @@ int main(void)
 	dependency_cases(rmi);
 	match_event_cases();
 	runtime_cases();
+	boolean_operand_cases();
 
 	printf("end.\n");
 	return failed;
