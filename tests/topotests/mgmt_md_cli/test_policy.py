@@ -348,13 +348,20 @@ def test_info_round_trip(tgen):
     clear(r1)
 
 
+def socket_errors(r1):
+    "The socket write errors mgmtd has logged."
+    return r1.net.getLog("log", "mgmtd").count("write error to fd")
+
+
 def test_identities(tgen):
     """A clause identity of an augment module is typed bare where only one
     module has it, as module:name where several do, and completion offers
-    it in the form info prints."""
+    it in the form info prints, or qualified where the word typed is. The
+    help of a list's first key logs no error in mgmtd."""
     r1 = tgen.gears["r1"]
     clear(r1)
     entry = RM + " entry 10"
+    errors = socket_errors(r1)
     res = terminal(
         r1,
         [
@@ -378,6 +385,17 @@ def test_identities(tgen):
                 "end": "",
                 "until": "as-path-list ",
             },
+            {
+                "send": "\x15" + entry + " match-condition frr-bgp-route-map:as-pa\t",
+                "end": "",
+                "until": "frr-bgp-route-map:as-path-list ",
+            },
+            {
+                "send": "\x15" + entry + " frr-route-map:acti\t",
+                "end": "",
+                "until": "frr-route-map:action ",
+            },
+            {"send": "\x15" + RMAP + " route-map ?", "end": "", "until": "RM"},
             {"send": "\x15discard"},
             {"send": "exit all"},
             {"send": "quit-config"},
@@ -404,6 +422,10 @@ def test_identities(tgen):
     for name in ("frr-ospf-route-map:metric-type", "frr-ospf6-route-map:metric-type"):
         assert any(line.strip().startswith(name + " ") for line in help_set), res[7]
     assert "as-path-list " in res[8], res[8]
+    assert "frr-bgp-route-map:as-path-list " in res[9], res[9]
+    assert "frr-route-map:action " in res[10], res[10]
+    assert "RM" in res[11], res[11]
+    assert socket_errors(r1) == errors, "mgmtd logged a socket write error"
     assert policy(r1) == {}
 
 
