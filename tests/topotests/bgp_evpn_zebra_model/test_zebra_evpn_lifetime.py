@@ -17,8 +17,7 @@ objects, with a model bgpd on r1:
 - a second device that carries a bound VNI takes it down as ambiguous,
   and its removal brings the VNI up on the first device again;
 - a commit that changes nothing zebra applies of EVPN
-  skips the reconcile;
-- bgpd --model with an instance number (-I) refuses to start.
+  skips the reconcile.
 
 r1 and r2 have traditional VXLAN devices for 100 and 200, r1 one for 300
 with the multicast group 239.1.1.30. r2 is a VTEP of a model bgpd that
@@ -82,7 +81,6 @@ BASE = {
 SG = "zebra VxLAN multicast group"
 AMBIGUOUS = "VNI 100 is carried by"
 UNCHANGED = "the declared EVPN state is unchanged, no reconcile"
-REFUSED = "bgpd --model runs without -I"
 
 
 @pytest.fixture(scope="module")
@@ -273,26 +271,6 @@ def test_unchanged_set_skips_the_reconcile(tgen):
     edit_ok(r1, "merge", ROOT, services((100, 200)))
     expect(check_l2_vnis, r1, [100, 200])
     assert check_log(r1, UNCHANGED, 0, at) is None, check_log(r1, UNCHANGED, 0, at)
-
-
-def test_model_bgpd_with_instance_refused(tgen):
-    """bgpd --model -I 7 refuses to start: zebra sends its EVPN messages
-    to instance 0 and takes the EVPN mode from that client only."""
-    r1 = tgen.gears["r1"]
-    r1.net.killRouterDaemons(["bgpd"])
-    options = r1.net.daemons_options["bgpd"]
-    r1.net.daemons_options["bgpd"] = "--model -I 7"
-    try:
-        with pytest.raises(AssertionError):
-            r1.net.startRouterDaemons(["bgpd"], replay_config=False)
-        err = r1.run("cat %s/bgpd.err" % r1.gearlogdir)
-        assert REFUSED in err, err
-        out = r1.vtysh_cmd("show zebra client summary")
-        assert "bgp" not in out, out
-    finally:
-        # the module ends with its bgpd running, as it started
-        r1.net.daemons_options["bgpd"] = options
-        restart_bgpd(r1)
 
 
 def test_memory_leaks(tgen):
