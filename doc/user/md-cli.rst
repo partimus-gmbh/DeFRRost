@@ -330,7 +330,9 @@ Each loader treats the section as it treats the text:
 
 ``vtysh -b`` and mgmtd's own file at startup
    Start from no model-driven configuration. The section becomes the
-   model-driven configuration, a file without one has none.
+   model-driven configuration, a file without one has none. The per-daemon
+   files mgmtd reads at startup add up: each section merges into those of
+   the files read before it, as their text does.
 
 ``frr-reload.py --reload``
    Replaces. The section replaces the model-driven configuration, a file
