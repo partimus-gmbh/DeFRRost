@@ -108,7 +108,9 @@ extern void nb_config_copy_engines(struct nb_config *dst, const struct nb_config
  * The line that ends the text configuration of a file. A loader merges the
  * section into the model-driven configuration, except at startup and when
  * the divider is followed by YANG_CONFIG_SECTION_REPLACE (the files
- * frr-reload hands to vtysh): then the section replaces it.
+ * frr-reload hands to vtysh): then the section replaces it. At the start
+ * of mgmtd from per-daemon files, the sections of all its files together
+ * replace it, each merged into those read before it.
  */
 #define YANG_CONFIG_SECTION_DIVIDER "yang-config json"
 #define YANG_CONFIG_SECTION_REPLACE "replace"
