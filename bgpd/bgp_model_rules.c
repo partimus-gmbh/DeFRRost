@@ -1016,6 +1016,8 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 	AF_LEAF(f, "default-originate/enabled", BGP_MODEL_PLAIN),                                 \
 		AF_LEAF(f, "default-originate/route-map", BGP_MODEL_PLAIN),                       \
 		AF_LEAF(f, "upa", BGP_MODEL_PLAIN),                                               \
+		AF_LEAF(f, "orf-prefix-list/send", BGP_MODEL_PLAIN),                              \
+		AF_LEAF(f, "orf-prefix-list/receive", BGP_MODEL_PLAIN),                           \
 		AF_LEAF(f, "dampening/enabled", BGP_MODEL_DAMPENING),                             \
 		AF_UNIT(f, "dampening/half-life", BGP_MODEL_UNIT_DAMPENING, BGP_MODEL_DAMPENING), \
 		AF_UNIT(f, "dampening/reuse-threshold", BGP_MODEL_UNIT_DAMPENING,                 \

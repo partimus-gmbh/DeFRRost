@@ -1395,6 +1395,27 @@ module frr-bgp {
          D-bit of received ones is honored (draft-ietf-idr-
          unreachable-prefix-announcement). Unset: false.";
     }
+    container orf-prefix-list {
+      description
+        "The address prefix Outbound Route Filtering capability (RFC
+         5291, RFC 5292) toward the peer. It is in the OPEN: a change
+         reaches an Established session by the dynamic capability where
+         both sides have it, else the session is reset.";
+      leaf send {
+        type boolean;
+        description
+          "This router sends the entries of import-prefix-list of the
+           family to the peer, which advertises only the routes they
+           permit. Unset: false.";
+      }
+      leaf receive {
+        type boolean;
+        description
+          "This router takes the prefix list the peer sends and
+           advertises to the peer only the routes it permits. Unset:
+           false.";
+      }
+    }
   }
 
   grouping peer-af-ipv4-filters {
