@@ -23,10 +23,11 @@ of the l3vpn of that name.
 A key the model or this module does not build raises NotBuilt with the
 reason. The classic helper stays the path for a suite that needs one.
 
-load() commits one router's edits through mgmtd. A start built with
-build=True is kept per router in the router's log directory
-(START_FILE) and committed by load_start(), after the rest of the start
-configuration; reset() takes a router's BGP back to it.
+load() commits one router's edits through mgmtd. What build=True builds
+is kept per router in the router's log directory (BUILD_FILE) and
+committed by load_start(), after the rest of the configuration of
+build_config_from_json(). Saved, it becomes the router's start
+(START_FILE), which reset() takes the router's BGP back to.
 """
 
 import copy
@@ -52,6 +53,7 @@ tool_model = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tool_model)
 
 START_FILE = "bgp_model_start.json"
+BUILD_FILE = "bgp_model_build.json"
 
 # The families a neighbor is in when nothing says otherwise: classic's
 # `bgp default ipv4-unicast`, which the helper never changes, and the
@@ -1019,7 +1021,7 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
 
 def _state(tgen, router, build):
     if build:
-        return start_of(tgen, router) or {}
+        return _read(_path(tgen, router, BUILD_FILE)) or {}
     from lib.mgmt_edit import datastore
 
     return datastore(tgen.gears[router], "running", "/frr-services:services")
@@ -1161,37 +1163,46 @@ def load(tgen, router, doc, removes):
     return True
 
 
-def _start_path(tgen, router):
-    return os.path.join(tgen.logdir, router, START_FILE)
+def _path(tgen, router, name):
+    return os.path.join(tgen.logdir, router, name)
 
 
-def keep_start(tgen, router, doc):
-    """Add doc to the start of router that load_start() commits."""
-    path = _start_path(tgen, router)
-    start = {}
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            start = json.load(f)
-    merge(start, doc)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(start, f, indent=2)
-
-
-def start_of(tgen, router):
-    """The start of router's BGP kept by keep_start(), None if none."""
-    path = _start_path(tgen, router)
+def _read(path):
     if not os.path.exists(path):
         return None
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
-def load_start(tgen, routers):
-    """Commit the start of each router that has one, one commit each."""
+def keep_start(tgen, router, doc):
+    """Add doc to the build of router that load_start() commits."""
+    path = _path(tgen, router, BUILD_FILE)
+    built = _read(path) or {}
+    merge(built, doc)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(built, f, indent=2)
+
+
+def start_of(tgen, router):
+    """The start of router's BGP that reset() goes back to, None if none."""
+    return _read(_path(tgen, router, START_FILE))
+
+
+def load_start(tgen, routers, save=True):
+    """Commit the build of each router that has one, one commit each, and
+    with save make it the router's start, as save_bkup of
+    load_config_to_routers() makes the classic text the backup."""
     for router in routers:
-        start = start_of(tgen, router)
-        if start:
-            load(tgen, router, start, [])
+        path = _path(tgen, router, BUILD_FILE)
+        built = _read(path)
+        if built is None:
+            continue
+        if built:
+            load(tgen, router, built, [])
+        if save:
+            os.replace(path, _path(tgen, router, START_FILE))
+        else:
+            os.unlink(path)
     return True
 
 

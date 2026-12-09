@@ -354,7 +354,7 @@ def build_config_from_json(tgen, topo=None, save_bkup=True, bgp_model=None):
         logger.info("build_config_from_json: failed to configure topology")
         assert False
     if bgp_model is not False:
-        bgp_model_config.load_start(tgen, routers)
+        bgp_model_config.load_start(tgen, routers, save_bkup)
 
     logger.info(
         "Built config now clearing ospf neighbors as that router-id might not be what is used"
