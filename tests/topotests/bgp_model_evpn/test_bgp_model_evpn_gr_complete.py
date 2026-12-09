@@ -14,9 +14,9 @@ br4000) and the bridge domain bd200 (br200, pure L2). The tenant RED (VRF
 RED, L3VNI 4001) has an IP-VRF and a BGP instance without peers. r1's
 session to r2 carries EVPN only.
 
-r2 is a classic VTEP: the default VRF with `vni 4000` and RED with
-`vni 4001`, two RT-5s of each (KEPT and GONE), and bd200 with the MACs
-MAC_KEPT and MAC_GONE on a port of br200. So r1 holds:
+r2 is a VTEP with a model bgpd: the IP-VRFs of l3vpn default (L3VNI
+4000) and RED (L3VNI 4001), two RT-5s of each (KEPT and GONE), and bd200
+with the MACs MAC_KEPT and MAC_GONE on a port of br200. So r1 holds:
 
 - r2's RT-5s imported into the default VRF (br4000) and into RED (br4001),
   installed in the kernel;
@@ -52,6 +52,8 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 TOP = "/frr-bgp:bgp"
 GR = TOP + "/all-instances/graceful-restart"
+# r2's default instance
+R2_BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 # r2's RT-5s by the VRF they are imported into at r1
 KEPT = {"default": "10.20.9.0/24", "RED": "10.30.9.0/24"}
@@ -161,7 +163,10 @@ def tgen(request):
         os.path.join(CWD, "gr_complete/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    r2.load_frr_config(os.path.join(CWD, "gr_complete/r2/frr.conf"))
+    r2.load_frr_config(
+        os.path.join(CWD, "gr_complete/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -404,26 +409,29 @@ def r1_received(r1):
     return check
 
 
-def r2_config(r2, lines, vrf=None):
-    "r2's router bgp (of vrf) takes lines."
-    r2.vtysh_multicmd(
-        "configure terminal\nrouter bgp 65000%s\n%s\nend"
-        % (" vrf %s" % vrf if vrf else "", "\n".join(lines)),
-        raises=True,
-    )
+def r2_end_of_rib(r2, send):
+    "r2's default instance sends End-of-RIB (send), or holds it back."
+    leaf = R2_BGP + "/graceful-restart/send-end-of-rib"
+    if send:
+        edit_ok(r2, "remove", leaf)
+        return
+    gr = {"graceful-restart": {"send-end-of-rib": False}}
+    edit_ok(r2, "merge", R2_BGP, {"frr-bgp:bgp": gr})
 
 
 def r2_networks(r2, nets, on):
     "r2 originates the RT-5s of nets (KEPT, GONE), or not."
     for vrf, net in nets.items():
-        r2_config(
-            r2,
-            [
-                "address-family ipv4 unicast",
-                "%snetwork %s" % ("" if on else "no ", net),
-            ],
-            vrf=None if vrf == "default" else vrf,
-        )
+        bgp = ROOT + "/l3vpn[name='%s']/frr-bgp:bgp" % vrf
+        if not on:
+            edit_ok(
+                r2,
+                "remove",
+                bgp + "/address-family/ipv4-unicast/network[prefix='%s']" % net,
+            )
+            continue
+        networks = {"ipv4-unicast": {"network": [{"prefix": net}]}}
+        edit_ok(r2, "merge", bgp, {"frr-bgp:bgp": {"address-family": networks}})
 
 
 def observe_wait(tgen, routes, fdb):
@@ -455,7 +463,7 @@ def restart_r1(tgen, end):
     After the wait, GONE and MAC_GONE are gone and KEPT is installed."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     if end != "at once":
-        r2_config(r2, ["bgp graceful-restart disable-eor"])
+        r2_end_of_rib(r2, False)
     routes, fdb = monitors(tgen)
     routes.start()
     fdb.start()
@@ -472,8 +480,8 @@ def restart_r1(tgen, end):
             expect(r1_received(r1), "r2's routes at r1 after the restart", count=30)
             observe_wait(tgen, routes, fdb)
         if end == "late":
-            # removing disable-eor sends the End-of-RIB held back
-            r2_config(r2, ["no bgp graceful-restart disable-eor"])
+            # sending End-of-RIB again sends the one held back
+            r2_end_of_rib(r2, True)
         for vrf in VRFS:
             expect(
                 selected_in(r1, vrf, KEPT[vrf]),
@@ -491,7 +499,7 @@ def restart_r1(tgen, end):
         route_lines = routes.stop()
         fdb_lines = fdb.stop()
         if end == "timer":
-            r2_config(r2, ["no bgp graceful-restart disable-eor"])
+            r2_end_of_rib(r2, True)
     seen = no_gap(route_lines, fdb_lines, reinstalled=end == "at once")
     assert not seen, "deleted across the restart: %s" % seen
 
