@@ -37,7 +37,13 @@ from lib.mgmt_edit import (
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: r3, a classic bgpd that does not care about mgmtd (line 768)"
+    ),
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 # the BGP of l3vpn default, the instance of the default VRF

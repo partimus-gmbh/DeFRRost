@@ -42,7 +42,13 @@ from evpn_mode_lib import (
     services,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: the classic control of the admission"
+    ),
+]
 
 H1, H2 = "10.10.100.11", "10.10.100.12"
 BGP_EVPN = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"

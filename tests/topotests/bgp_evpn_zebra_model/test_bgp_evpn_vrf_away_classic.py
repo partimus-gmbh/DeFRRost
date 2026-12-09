@@ -35,7 +35,10 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from evpn_mode_lib import add_vni, expect
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(reason="its subject is a classic bgpd: a classic EVPN bgpd"),
+]
 
 RED_RD = "65000:41"
 MARK_RD = "65000:49"

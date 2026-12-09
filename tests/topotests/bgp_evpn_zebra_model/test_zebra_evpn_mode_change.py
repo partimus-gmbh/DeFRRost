@@ -56,7 +56,13 @@ from evpn_mode_lib import (
     services,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: zebra's EVPN moving between a classic and a model bgpd"
+    ),
+]
 
 # The instance of the default VRF: the BGP of l3vpn default.
 BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"

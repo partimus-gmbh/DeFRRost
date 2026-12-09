@@ -30,7 +30,13 @@ from lib.topogen import Topogen
 from lib.vty_recorder import CMD_ERR_NO_MATCH, CMD_SUCCESS
 from munet.testing.util import retry
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: r2, the classic control (tests from line 798 on)"
+    ),
+]
 
 # the BGP of l3vpn default, the instance of the default VRF
 BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"

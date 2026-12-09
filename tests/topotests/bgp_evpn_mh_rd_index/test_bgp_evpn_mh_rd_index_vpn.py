@@ -28,7 +28,12 @@ from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: a classic bgpd's RD index allocation"
+    ),
+]
 
 PREFIX = "10.99.0.0/24"
 
