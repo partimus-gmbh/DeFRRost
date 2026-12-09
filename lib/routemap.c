@@ -3720,6 +3720,21 @@ void route_map_binding_resolve(struct route_map **binding, struct route_map *map
 	*binding = map;
 }
 
+void route_map_binding_set(struct route_map **binding, struct route_map *map)
+{
+	if (*binding == map)
+		return;
+	route_map_counter_decrement(*binding);
+	route_map_counter_increment(map);
+	*binding = map;
+}
+
+void route_map_binding_release(struct route_map **binding)
+{
+	route_map_counter_decrement(*binding);
+	*binding = NULL;
+}
+
 DEFUN_HIDDEN(show_route_map_pfx_tbl, show_route_map_pfx_tbl_cmd,
 	     "show route-map RMAP_NAME prefix-table",
 	     SHOW_STR
