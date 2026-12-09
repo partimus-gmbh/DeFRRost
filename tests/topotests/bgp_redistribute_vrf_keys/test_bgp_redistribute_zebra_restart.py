@@ -5,8 +5,7 @@
 #
 """
 The repeated redistribution: the
-registrations of redistribution follow the configuration of bgpd, in a
-classic bgpd. r1 runs zebra, staticd and bgpd with the default instance,
+registrations of redistribution follow the configuration of bgpd. r1 runs zebra, staticd and bgpd with the default instance,
 which redistributes static routes, and the VRF instances RED (static
 routes too) and BLUE.
 
@@ -37,14 +36,13 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest, vty_recorder
 from lib.common_config import kill_router_daemons
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: r1/zebra_restart_frr.conf and the run-time text"
-    ),
+    pytest.mark.mgmtd,
 ]
 
 DIRECT = "10.254.254.1/32"
@@ -103,6 +101,30 @@ def configure(lines):
     get_topogen().gears["r1"].vtysh_multicmd("configure terminal\n" + lines)
 
 
+def table_direct(router, op, vrf):
+    "op (merge, remove) table-direct 2000 as a redistribution of vrf's IPv4 unicast."
+    xpath = "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % vrf
+    if op == "remove":
+        edit_ok(
+            router,
+            op,
+            xpath
+            + "/address-family/ipv4-unicast/redistribute-table-direct[table-id='2000']",
+        )
+        return
+    af = {"ipv4-unicast": {"redistribute-table-direct": [{"table-id": 2000}]}}
+    edit_ok(
+        router,
+        op,
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [{"name": vrf, "frr-bgp:bgp": {"address-family": af}}]
+            }
+        },
+    )
+
+
 def redist_adds(router):
     "The routes zebra sent to bgpd for redistribution, IPv4, all of bgpd's sessions."
     output = json.loads(router.vtysh_cmd("show zebra client json"))
@@ -147,29 +169,23 @@ def test_table_direct_snapshot_to_the_new_vrf_only():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
 
-    configure(
-        "router bgp 65001 vrf RED\n address-family ipv4 unicast\n"
-        "  redistribute table-direct 2000\n"
-    )
+    table_direct(r1, "merge", "RED")
     has("RED", DIRECT)
     before = redist_adds(r1)
 
-    configure(
-        "router bgp 65001 vrf BLUE\n address-family ipv4 unicast\n"
-        "  redistribute table-direct 2000\n"
-    )
+    table_direct(r1, "merge", "BLUE")
     has("BLUE", DIRECT)
     sent = redist_adds(r1) - before
     assert sent == 1, "zebra sent {} routes for one route and one new VRF".format(sent)
 
     for vrf in ("RED", "BLUE"):
-        configure(
-            "router bgp 65001 vrf {}\n address-family ipv4 unicast\n"
-            "  no redistribute table-direct 2000\n".format(vrf)
-        )
+        table_direct(r1, "remove", vrf)
         has(vrf, DIRECT, present=False)
 
 
+@pytest.mark.skip(
+    reason="its subject is the answer of the classic redistribute command given again"
+)
 def test_given_again_one_answer():
     """The same redistribution given again answers CMD_WARNING with a VRF
     ID and without one."""
