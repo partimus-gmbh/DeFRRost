@@ -1632,20 +1632,6 @@ struct cmd_node link_params_node = {
 	.prompt = "%s(config-link-params)# ",
 };
 
-static struct cmd_node rpki_node = {
-	.name = "rpki",
-	.node = RPKI_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-rpki)# ",
-};
-
-static struct cmd_node rpki_vrf_node = {
-	.name = "rpki",
-	.node = RPKI_VRF_NODE,
-	.parent_node = VRF_NODE,
-	.prompt = "%s(config-vrf-rpki)# ",
-};
-
 static struct cmd_node bfd_node = {
 	.name = "bfd",
 	.node = BFD_NODE,
@@ -1789,21 +1775,6 @@ DEFUNSH(VTYSH_ZEBRA, srv6_sid_format_f4024_uncompressed, srv6_sid_format_f4024_u
 	vty->node = SRV6_SID_FORMAT_UNCOMPRESSED_F4024_NODE;
 	return CMD_SUCCESS;
 }
-
-#ifdef HAVE_BGPD
-DEFUNSH(VTYSH_BGPD,
-	rpki,
-	rpki_cmd,
-	"rpki",
-	"Enable rpki and enter rpki configuration mode\n")
-{
-	if (vty->node == CONFIG_NODE)
-		vty->node = RPKI_NODE;
-	else
-		vty->node = RPKI_VRF_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* HAVE_BGPD */
 
 DEFUNSH(VTYSH_KEYS, key_chain, key_chain_cmd, "key chain WORD",
 	"Authentication key management\n"
@@ -2332,21 +2303,6 @@ DEFUNSH(VTYSH_REALLYALL, vtysh_quit_all, vtysh_quit_all_cmd, "quit",
 {
 	return vtysh_exit_all(self, vty, argc, argv);
 }
-
-#ifdef HAVE_BGPD
-DEFUNSH(VTYSH_BGPD, rpki_exit, rpki_exit_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	vtysh_exit(vty);
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, rpki_quit, rpki_quit_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return rpki_exit(self, vty, argc, argv);
-}
-#endif /* HAVE_BGPD */
 
 DEFUNSH(VTYSH_VRF, exit_vrf_config, exit_vrf_config_cmd, "exit-vrf",
 	"Exit from VRF configuration mode\n")
@@ -5042,7 +4998,6 @@ void vtysh_init_vty(void)
 	cmd_variable_handler_register(vtysh_var_handler);
 
 	install_node(&babel_node);
-	install_node(&rpki_node);
 	install_node(&rip_node);
 	install_node(&ripng_node);
 	install_node(&ospf_node);
@@ -5083,7 +5038,6 @@ void vtysh_init_vty(void)
 	install_node(&link_params_node);
 	install_node(&pw_node);
 	install_node(&vrf_node);
-	install_node(&rpki_vrf_node);
 	install_node(&vty_node);
 	install_node(&srv6_node);
 	install_node(&srv6_sids_node);
@@ -5096,14 +5050,6 @@ void vtysh_init_vty(void)
 	install_node(&srv6_sid_format_uncompressed_f4024_node);
 
 	vtysh_init_cmd();
-
-	/* bgpd */
-#ifdef HAVE_BGPD
-	install_element(CONFIG_NODE, &rpki_cmd);
-	install_element(RPKI_NODE, &rpki_exit_cmd);
-	install_element(RPKI_NODE, &rpki_quit_cmd);
-	install_element(RPKI_NODE, &vtysh_end_all_cmd);
-#endif /* HAVE_BGPD */
 
 	/* ripd */
 #ifdef HAVE_RIPD
@@ -5365,13 +5311,6 @@ void vtysh_init_vty(void)
 	install_element(VRF_NODE, &vtysh_end_all_cmd);
 	install_element(VRF_NODE, &vtysh_exit_vrf_cmd);
 	install_element(VRF_NODE, &vtysh_quit_vrf_cmd);
-
-#ifdef HAVE_BGPD
-	install_element(VRF_NODE, &rpki_cmd);
-	install_element(RPKI_VRF_NODE, &rpki_exit_cmd);
-	install_element(RPKI_VRF_NODE, &rpki_quit_cmd);
-	install_element(RPKI_VRF_NODE, &vtysh_end_all_cmd);
-#endif
 
 	install_element(CONFIG_NODE, &vtysh_affinity_map_cmd);
 	install_element(CONFIG_NODE, &vtysh_no_affinity_map_cmd);
