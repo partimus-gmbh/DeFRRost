@@ -77,7 +77,7 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    for name, args in (("r1", BGPD_MODEL), ("r2", None)):
+    for name, args in (("r1", BGPD_MODEL), ("r2", "--model")):
         tgen.gears[name].load_frr_config(
             os.path.join(CWD, "sync_prepolicy/{}/frr.conf".format(name)),
             [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, args)],
@@ -115,10 +115,6 @@ def _vtysh_json(router, command):
         return json.loads(router.vtysh_cmd(command))
     except ValueError:
         return {}
-
-
-def _configure(router, lines):
-    router.vtysh_cmd("\n".join(["configure terminal"] + lines + ["end"]) + "\n")
 
 
 def _memory_count(router, name):
@@ -180,18 +176,6 @@ def _local_prefix(rd_index, i):
     return "10.{}.{}.0/24".format(rd_index + 1, i)
 
 
-def _vpn_networks(asn, networks, present):
-    no = "" if present else "no "
-    return (
-        ["router bgp {}".format(asn), " address-family ipv4 vpn"]
-        + [
-            "  {}network {} rd {} label 100".format(no, prefix, rd)
-            for rd, prefix in networks
-        ]
-        + [" exit-address-family", "exit"]
-    )
-
-
 def _local_networks():
     return [
         (rd, _local_prefix(n, i))
@@ -222,7 +206,7 @@ def _set_routes(tgen, present):
     r1's VPN table has them all or has no RD left."""
     r1 = tgen.gears["r1"]
     vpn_networks(r1, _local_networks(), present)
-    _configure(tgen.gears["r2"], _vpn_networks(65002, [(R2_RD, R2_PREFIX)], present))
+    vpn_networks(tgen.gears["r2"], [(R2_RD, R2_PREFIX)], present)
 
     want = {}
     if present:

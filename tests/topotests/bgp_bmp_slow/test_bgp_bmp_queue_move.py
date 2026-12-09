@@ -89,7 +89,7 @@ def setup_module(mod):
     )
     tgen.gears["r2"].load_frr_config(
         os.path.join(CWD, "queue_move/r2/frr.conf"),
-        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, None)],
+        [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "--model")],
     )
     tgen.start_router()
     config_loads_ok(tgen.gears["r1"])
@@ -103,10 +103,6 @@ def teardown_module(_mod):
     for name in ("bmpa", "bmpb"):
         tgen.gears[name].stop()
     tgen.stop_topology()
-
-
-def _configure(router, lines):
-    router.vtysh_cmd("\n".join(["configure terminal"] + lines + ["end"]) + "\n")
 
 
 # The BMP configuration of the test, the only place that knows its syntax.
@@ -249,14 +245,9 @@ def test_change_while_held():
 
     assert bmpb.hold(), "bmpb could not be held"
     try:
-        _configure(
+        networks(
             r2,
-            ["router bgp 65002", " address-family ipv4 unicast"]
-            + [
-                "  network 172.20.{}.{}/32".format(i // 256, i % 256)
-                for i in range(NBURST)
-            ]
-            + [" exit-address-family", "exit"],
+            ["172.20.{}.{}/32".format(i // 256, i % 256) for i in range(NBURST)],
         )
         _, got = topotest.run_and_expect(
             lambda: _ipv4_count(r1), NBURST, count=120, wait=1

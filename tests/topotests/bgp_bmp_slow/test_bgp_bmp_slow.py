@@ -116,7 +116,7 @@ def setup_module(mod):
         [
             (TopoRouter.RD_ZEBRA, None),
             (TopoRouter.RD_SHARP, None),
-            (TopoRouter.RD_BGP, None),
+            (TopoRouter.RD_BGP, "--model"),
         ],
     )
 
