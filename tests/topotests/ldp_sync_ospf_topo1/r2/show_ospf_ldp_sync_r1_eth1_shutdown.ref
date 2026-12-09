@@ -5,8 +5,8 @@
     "ldpIgpSyncState":"Holding down until Sync"
   },
   "r2-eth2":{
-    "ldpIgpSyncEnabled":true,
+    "ldpIgpSyncEnabled":false,
     "holdDownTimeInSec":50,
-    "ldpIgpSyncState":"Sync achieved"
+    "ldpIgpSyncState":"Sync not required"
   }
 }
