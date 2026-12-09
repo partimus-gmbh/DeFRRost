@@ -68,7 +68,7 @@ def setup_module(mod):
                 (TopoRouter.RD_MGMTD, None),
                 (TopoRouter.RD_STATIC, None),
                 (TopoRouter.RD_BFD, None),
-                (TopoRouter.RD_BGP, None),
+                (TopoRouter.RD_BGP, "--model"),
                 (TopoRouter.RD_SHARP, None),
             ],
         )
