@@ -12,7 +12,7 @@ in (an RD as2 0:7 has no text in asdot+ that parses back). And the import
 between instances in IPv6 unicast.
 
 Topology leak/ (as test_bgp_model_vpn_import.py): r1 runs bgpd --model,
-base instance AS 65001 with r2 (classic PE, AS 65002) as its VPN neighbor.
+base instance AS 65001 with r2 (PE, AS 65002) as its VPN neighbor.
 The tenants RED (VRF red, r1-eth1, CE r3 with NET3) and BLUE (VRF blue,
 r1-eth2, CE r4 with NET4) have no AS of their own; BLUE shows its AS
 numbers in asdot+. RED has an IPv6 session to r3 as well, BLUE a
@@ -41,9 +41,11 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, edit_ok, vtysh_lines, vtysh_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen
 from tenant_lib import (
+    ORIGINS,
+    origin_vrfs,
     BGP,
     SERVICES,
     backend,
@@ -161,21 +163,19 @@ def services():
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    """r1 with bgpd --model, r2, r3 and r4 with a classic bgpd, from leak/.
+    """r1 with bgpd --model, r2, r3 and r4 with bgpd --model, from leak/.
     The VRFs of r1 and the IPv6 addresses are made after the start (a start
     flushes the addresses the test gives); r3 gets its IPv6 session to RED
-    by commands."""
+    by an edit."""
     tgen = Topogen(
         {"s1": ("r1", "r2"), "s2": ("r1", "r3"), "s3": ("r1", "r4")},
         request.module.__name__,
     )
     tgen.start_topology()
+    origin_vrfs(tgen.gears["r2"], *ORIGINS)
     for name, router in tgen.routers().items():
         conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
-        if name == "r1":
-            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(conf, extra_daemons=["bgpd"])
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     r1 = tgen.gears["r1"]
     for vrf, table, device, address, address6 in (
@@ -190,19 +190,23 @@ def tgen(request):
         r1.cmd_raises("ip -6 addr replace %s dev %s nodad" % (address6, device))
     r3 = tgen.gears["r3"]
     r3.cmd_raises("ip -6 addr replace %s/64 dev r3-eth0 nodad" % R3_6)
-    status, out = vtysh_lines(
+    edit_ok(
         r3,
-        [
-            "configure terminal",
-            "router bgp 65003",
-            "neighbor %s remote-as 65001" % R1_RED6,
-            "neighbor %s timers 3 10" % R1_RED6,
-            "neighbor %s timers connect 1" % R1_RED6,
-            "address-family ipv6 unicast",
-            "neighbor %s activate" % R1_RED6,
-        ],
+        "merge",
+        BGP,
+        {
+            "frr-bgp:bgp": {
+                "neighbor": [
+                    {
+                        "address": R1_RED6,
+                        "remote-as": 65001,
+                        "timers": {"keepalive": 3, "holdtime": 10, "connect-retry": 1},
+                        "address-family": {"ipv6-unicast": {"admin-state": "enable"}},
+                    }
+                ]
+            }
+        },
     )
-    vtysh_ok(r3, "r3's IPv6 session to RED", status, out)
     yield tgen
     tgen.stop_topology()
 
