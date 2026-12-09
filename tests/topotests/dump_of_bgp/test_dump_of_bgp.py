@@ -49,6 +49,7 @@ def test_bgp_dump():
     r1 = tgen.gears["r1"]
 
     logger.info("Converge BGP")
+
     def _converge():
         output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast 10.10.10.10/32 json"))
         expected = {
@@ -91,11 +92,14 @@ def test_bgp_dump():
         return os.path.isfile(dump_file)
 
     logger.info("Ensure that Log file exists")
-    _, result = topotest.run_and_expect(_test_dump_file_existence, True, count=30, wait = 3)
+    _, result = topotest.run_and_expect(
+        _test_dump_file_existence, True, count=30, wait=3
+    )
     assert result is True
 
     # At this point all we have done is ensure that the dump file
     # is generated for r1.  What is correctness of the dump anyways?
+
 
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]

@@ -147,10 +147,10 @@ def test_bgp_color_extcommunity_list_config_roundtrip():
     for name, value in (("COLOR1", "00:100"), ("COLOR2", "11:55555")):
         line = _generated_line(name)
         assert line is not None, "{} missing from running-config".format(name)
-        assert "permit color {}".format(value) in line, (
-            "{} rendered as {!r}, expected a re-parseable 'color {}'".format(
-                name, line, value
-            )
+        assert (
+            "permit color {}".format(value) in line
+        ), "{} rendered as {!r}, expected a re-parseable 'color {}'".format(
+            name, line, value
         )
 
     # Feed the generated lines back in under new names; they must parse.
@@ -164,9 +164,9 @@ def test_bgp_color_extcommunity_list_config_roundtrip():
             reentered, output
         )
 
-        assert _generated_line("RT_{}".format(name)) == reentered, (
-            "round-trip of {} is not idempotent".format(name)
-        )
+        assert (
+            _generated_line("RT_{}".format(name)) == reentered
+        ), "round-trip of {} is not idempotent".format(name)
 
 
 if __name__ == "__main__":

@@ -119,10 +119,19 @@ def count_node_nlris(data, bgp_router_id, asn=None):
     if "routes" in data:
         for nlri_key, route_list in data["routes"].items():
             all_routes.extend(route_list)
-    nodes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "node" and
-             r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId") == bgp_router_id]
+    nodes = [
+        r
+        for r in all_routes
+        if r.get("nlri", {}).get("nlriType") == "node"
+        and r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId")
+        == bgp_router_id
+    ]
     if asn is not None:
-        nodes = [r for r in nodes if r.get("nlri", {}).get("localNodeDescriptors", {}).get("asn") == asn]
+        nodes = [
+            r
+            for r in nodes
+            if r.get("nlri", {}).get("localNodeDescriptors", {}).get("asn") == asn
+        ]
     return nodes
 
 
@@ -144,11 +153,21 @@ def count_link_nlris(data, local_bgp_router_id, remote_bgp_router_id=None):
         for nlri_key, route_list in data["routes"].items():
             all_routes.extend(route_list)
 
-    links = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "link" and
-             r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId") == local_bgp_router_id]
+    links = [
+        r
+        for r in all_routes
+        if r.get("nlri", {}).get("nlriType") == "link"
+        and r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId")
+        == local_bgp_router_id
+    ]
 
     if remote_bgp_router_id is not None:
-        links = [r for r in links if r.get("nlri", {}).get("remoteNodeDescriptors", {}).get("bgpRouterId") == remote_bgp_router_id]
+        links = [
+            r
+            for r in links
+            if r.get("nlri", {}).get("remoteNodeDescriptors", {}).get("bgpRouterId")
+            == remote_bgp_router_id
+        ]
 
     return links
 
@@ -171,11 +190,23 @@ def count_prefix_nlris(data, bgp_router_id, prefix=None):
         for nlri_key, route_list in data["routes"].items():
             all_routes.extend(route_list)
 
-    prefixes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") in ["ipv4Prefix", "ipv6Prefix"] and
-                r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId") == bgp_router_id]
+    prefixes = [
+        r
+        for r in all_routes
+        if r.get("nlri", {}).get("nlriType") in ["ipv4Prefix", "ipv6Prefix"]
+        and r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId")
+        == bgp_router_id
+    ]
 
     if prefix is not None:
-        prefixes = [r for r in prefixes if r.get("nlri", {}).get("prefixDescriptors", {}).get("ipReachabilityInformation") == prefix]
+        prefixes = [
+            r
+            for r in prefixes
+            if r.get("nlri", {})
+            .get("prefixDescriptors", {})
+            .get("ipReachabilityInformation")
+            == prefix
+        ]
 
     return prefixes
 
@@ -203,13 +234,17 @@ def count_all_nlris_by_type(data):
 
     nodes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "node"]
     links = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "link"]
-    prefixes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") in ["ipv4Prefix", "ipv6Prefix"]]
+    prefixes = [
+        r
+        for r in all_routes
+        if r.get("nlri", {}).get("nlriType") in ["ipv4Prefix", "ipv6Prefix"]
+    ]
 
     return {
-        'nodes': len(nodes),
-        'links': len(links),
-        'prefixes': len(prefixes),
-        'total': len(nodes) + len(links) + len(prefixes)
+        "nodes": len(nodes),
+        "links": len(links),
+        "prefixes": len(prefixes),
+        "total": len(nodes) + len(links) + len(prefixes),
     }
 
 
@@ -235,10 +270,10 @@ def count_router_nlris(data, bgp_router_id, asn=None):
     prefixes = count_prefix_nlris(data, bgp_router_id)
 
     return {
-        'nodes': len(nodes),
-        'links': len(links),
-        'prefixes': len(prefixes),
-        'total': len(nodes) + len(links) + len(prefixes)
+        "nodes": len(nodes),
+        "links": len(links),
+        "prefixes": len(prefixes),
+        "total": len(nodes) + len(links) + len(prefixes),
     }
 
 
@@ -246,11 +281,11 @@ def build_topo(tgen):
     """Build test topology with rr collector and iBGP/eBGP peer pairs."""
 
     # Create 5 routers
-    tgen.add_router("rr")   # BGP-LS speaker (route reflector)
-    tgen.add_router("r1")   # AS65001
-    tgen.add_router("r2")   # AS65001
-    tgen.add_router("r3")   # AS65002
-    tgen.add_router("r4")   # AS65003
+    tgen.add_router("rr")  # BGP-LS speaker (route reflector)
+    tgen.add_router("r1")  # AS65001
+    tgen.add_router("r2")  # AS65001
+    tgen.add_router("r3")  # AS65002
+    tgen.add_router("r4")  # AS65003
 
     # Create point-to-point switches for RR connections
     # rr to r1 (10.255.1.0/30)
@@ -348,7 +383,7 @@ def test_bgp_ls_nlris():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected output'
+    assertmsg = "BGP-LS NLRIs do not match expected output"
     assert result is None, assertmsg
 
     logger.info("All NLRIs verified successfully")
@@ -379,19 +414,24 @@ def test_bgp_router_id_unset_reset():
 
         # Store counts for error reporting
         check_r1_nlris_present.last_counts = {
-            "r1_nodes": r1_counts['nodes'],
-            "r1_links": r1_counts['links'],
-            "r1_prefixes": r1_counts['prefixes'],
-            "r1_total": r1_counts['total'],
-            "total_nodes": total_counts['nodes'],
-            "total_links": total_counts['links'],
-            "total_prefixes": total_counts['prefixes'],
-            "total_nlris": total_counts['total']
+            "r1_nodes": r1_counts["nodes"],
+            "r1_links": r1_counts["links"],
+            "r1_prefixes": r1_counts["prefixes"],
+            "r1_total": r1_counts["total"],
+            "total_nodes": total_counts["nodes"],
+            "total_links": total_counts["links"],
+            "total_prefixes": total_counts["prefixes"],
+            "total_nlris": total_counts["total"],
         }
 
         # r1 should have: 1 node, 2 links, 11 prefixes
         # Total should have: 54 NLRIs
-        if r1_counts['nodes'] == 1 and r1_counts['links'] == 2 and r1_counts['prefixes'] == 11 and total_counts['total'] == 54:
+        if (
+            r1_counts["nodes"] == 1
+            and r1_counts["links"] == 2
+            and r1_counts["prefixes"] == 11
+            and total_counts["total"] == 54
+        ):
             return True
         return False
 
@@ -411,14 +451,18 @@ def test_bgp_router_id_unset_reset():
 
     # Step 2: Unset BGP router-id on r1
     logger.info("Step 2: Unsetting BGP router-id on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         router bgp 65001
         no bgp router-id
-    """)
+    """
+    )
 
     # Step 3: Verify NLRIs are re-advertised with zebra-provided router-id (10.1.1.1)
-    logger.info("Step 3: Verifying r1 NLRIs are re-advertised with zebra router-id 10.1.1.1")
+    logger.info(
+        "Step 3: Verifying r1 NLRIs are re-advertised with zebra router-id 10.1.1.1"
+    )
 
     def check_r1_nlris_with_zebra_id():
         output = rr.vtysh_cmd("show bgp link-state link-state json")
@@ -435,21 +479,24 @@ def test_bgp_router_id_unset_reset():
 
         # Store counts for error reporting
         check_r1_nlris_with_zebra_id.last_counts = {
-            "old_id_total": old_counts['total'],
-            "zebra_id_nodes": zebra_counts['nodes'],
-            "zebra_id_links": zebra_counts['links'],
-            "zebra_id_prefixes": zebra_counts['prefixes'],
-            "zebra_id_total": zebra_counts['total'],
-            "total_nlris": total_counts['total'],
-            "expected_total": check_r1_nlris_present.last_counts['total_nlris']
+            "old_id_total": old_counts["total"],
+            "zebra_id_nodes": zebra_counts["nodes"],
+            "zebra_id_links": zebra_counts["links"],
+            "zebra_id_prefixes": zebra_counts["prefixes"],
+            "zebra_id_total": zebra_counts["total"],
+            "total_nlris": total_counts["total"],
+            "expected_total": check_r1_nlris_present.last_counts["total_nlris"],
         }
 
         # Old router-id should have no NLRIs, zebra router-id should have all r1's NLRIs
-        if (old_counts['total'] == 0 and
-            zebra_counts['nodes'] == 1 and
-            zebra_counts['links'] == 2 and
-            zebra_counts['prefixes'] == 11 and
-            total_counts['total'] == check_r1_nlris_present.last_counts['total_nlris']):
+        if (
+            old_counts["total"] == 0
+            and zebra_counts["nodes"] == 1
+            and zebra_counts["links"] == 2
+            and zebra_counts["prefixes"] == 11
+            and total_counts["total"]
+            == check_r1_nlris_present.last_counts["total_nlris"]
+        ):
             return True
         return False
 
@@ -468,14 +515,18 @@ def test_bgp_router_id_unset_reset():
 
     # Step 4: Reconfigure BGP router-id on r1
     logger.info("Step 4: Reconfiguring BGP router-id to 1.1.1.1 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         router bgp 65001
         bgp router-id 1.1.1.1
-    """)
+    """
+    )
 
     # Step 5: Verify NLRIs are re-advertised with configured router-id (1.1.1.1)
-    logger.info("Step 5: Verifying r1 NLRIs are re-advertised with configured router-id 1.1.1.1")
+    logger.info(
+        "Step 5: Verifying r1 NLRIs are re-advertised with configured router-id 1.1.1.1"
+    )
 
     def check_r1_nlris_with_configured_id():
         output = rr.vtysh_cmd("show bgp link-state link-state json")
@@ -492,20 +543,22 @@ def test_bgp_router_id_unset_reset():
 
         # Store counts for error reporting
         check_r1_nlris_with_configured_id.last_counts = {
-            "zebra_id_total": zebra_counts['total'],
-            "configured_id_nodes": configured_counts['nodes'],
-            "configured_id_links": configured_counts['links'],
-            "configured_id_prefixes": configured_counts['prefixes'],
-            "configured_id_total": configured_counts['total'],
-            "total_nlris": total_counts['total']
+            "zebra_id_total": zebra_counts["total"],
+            "configured_id_nodes": configured_counts["nodes"],
+            "configured_id_links": configured_counts["links"],
+            "configured_id_prefixes": configured_counts["prefixes"],
+            "configured_id_total": configured_counts["total"],
+            "total_nlris": total_counts["total"],
         }
 
         # Zebra router-id should have no NLRIs, configured router-id should have all r1's NLRIs
-        if (zebra_counts['total'] == 0 and
-            configured_counts['nodes'] == 1 and
-            configured_counts['links'] == 2 and
-            configured_counts['prefixes'] == 11 and
-            total_counts['total'] == 54):
+        if (
+            zebra_counts["total"] == 0
+            and configured_counts["nodes"] == 1
+            and configured_counts["links"] == 2
+            and configured_counts["prefixes"] == 11
+            and total_counts["total"] == 54
+        ):
             return True
         return False
 
@@ -532,7 +585,9 @@ def test_bgp_router_id_unset_reset():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("BGP router-id unset/reset test completed successfully")
@@ -580,10 +635,12 @@ def test_bgp_asn_unset_reset():
 
     # Step 2: Remove BGP instance on r1
     logger.info("Step 2: Removing BGP instance (unsetting ASN) on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         no router bgp 65001
-    """)
+    """
+    )
 
     # Step 3: Verify all NLRIs from r1 are withdrawn
     logger.info("Step 3: Verifying r1 NLRIs are withdrawn from rr")
@@ -614,7 +671,8 @@ def test_bgp_asn_unset_reset():
 
     # Step 4: Reconfigure BGP with full config on r1
     logger.info("Step 4: Reconfiguring BGP with ASN on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         router bgp 65001
         bgp router-id 1.1.1.1
@@ -633,7 +691,8 @@ def test_bgp_asn_unset_reset():
          distribute bgp-fabric-link-state
          neighbor 10.255.1.2 activate
         exit-address-family
-    """)
+    """
+    )
 
     # Step 5: Verify all NLRIs from r1 are re-advertised
     logger.info("Step 5: Verifying r1 NLRIs are re-advertised to rr")
@@ -656,7 +715,9 @@ def test_bgp_asn_unset_reset():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("BGP ASN unset/reset test completed successfully")
@@ -700,11 +761,13 @@ def test_bgp_session_teardown_restore():
 
     # Step 2: Tear down BGP session with r2
     logger.info("Step 2: Tearing down BGP session on r1 with r2")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         router bgp 65001
         no neighbor 172.16.1.2
-    """)
+    """
+    )
 
     # Step 3: Verify link NLRI is withdrawn
     logger.info("Step 3: Verifying r1-r2 link NLRI is withdrawn from rr")
@@ -732,7 +795,8 @@ def test_bgp_session_teardown_restore():
 
     # Step 4: Restore BGP session with r2
     logger.info("Step 4: Restoring BGP session on r1 with r2")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         router bgp 65001
         neighbor 172.16.1.2 remote-as 65001
@@ -740,7 +804,8 @@ def test_bgp_session_teardown_restore():
         address-family ipv4 unicast
          neighbor 172.16.1.2 activate
         exit-address-family
-    """)
+    """
+    )
 
     # Step 5: Verify link NLRI is re-advertised
     logger.info("Step 5: Verifying r1-r2 link NLRI is re-advertised to rr")
@@ -763,7 +828,9 @@ def test_bgp_session_teardown_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("BGP session teardown/restore test completed successfully")
@@ -807,10 +874,12 @@ def test_prefix_removal_restore():
 
     # Step 2: Remove static prefix
     logger.info("Step 2: Removing static prefix 192.0.2.0/24 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         no ip route 192.0.2.0/24 Null0
-    """)
+    """
+    )
 
     # Step 3: Verify prefix NLRI is withdrawn
     logger.info("Step 3: Verifying prefix NLRI is withdrawn from rr")
@@ -838,10 +907,12 @@ def test_prefix_removal_restore():
 
     # Step 4: Restore static prefix
     logger.info("Step 4: Restoring static prefix 192.0.2.0/24 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         ip route 192.0.2.0/24 Null0
-    """)
+    """
+    )
 
     # Step 5: Verify prefix NLRI is re-advertised
     logger.info("Step 5: Verifying prefix NLRI is re-advertised to rr")
@@ -864,7 +935,9 @@ def test_prefix_removal_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("Prefix removal/restore test completed successfully")
@@ -959,7 +1032,9 @@ def test_loopback_address_unset_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("Loopback address unset/restore test completed successfully")
@@ -1003,11 +1078,13 @@ def test_link_down_restore():
 
     # Step 2: Shut down interface r1-eth1
     logger.info("Step 2: Shutting down interface r1-eth1 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth1
         shutdown
-    """)
+    """
+    )
 
     # Step 3: Verify link NLRI is withdrawn
     logger.info("Step 3: Verifying r1-r2 link NLRI is withdrawn from rr")
@@ -1035,11 +1112,13 @@ def test_link_down_restore():
 
     # Step 4: Bring up interface r1-eth1
     logger.info("Step 4: Bringing up interface r1-eth1 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth1
          no shutdown
-    """)
+    """
+    )
 
     # Step 5: Verify link NLRI is re-advertised
     logger.info("Step 5: Verifying r1-r2 link NLRI is re-advertised to rr")
@@ -1062,7 +1141,9 @@ def test_link_down_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("Link down/restore test completed successfully")
@@ -1095,7 +1176,9 @@ def test_static_route_removal_restore():
                 all_routes.extend(route_list)
 
         # Count all ipv4Prefix NLRIs
-        ipv4_prefixes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "ipv4Prefix"]
+        ipv4_prefixes = [
+            r for r in all_routes if r.get("nlri", {}).get("nlriType") == "ipv4Prefix"
+        ]
         return len(ipv4_prefixes)
 
     baseline_count = get_ipv4_prefix_count()
@@ -1103,10 +1186,12 @@ def test_static_route_removal_restore():
 
     # Step 2: Remove static route
     logger.info("Step 2: Removing static route 192.0.2.0/24 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         no ip route 192.0.2.0/24 Null0
-    """)
+    """
+    )
 
     # Step 3: Verify ipv4Prefix count drops by 2
     logger.info("Step 3: Verifying ipv4Prefix count drops by 2")
@@ -1134,10 +1219,12 @@ def test_static_route_removal_restore():
 
     # Step 4: Restore static route
     logger.info("Step 4: Restoring static route 192.0.2.0/24 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         ip route 192.0.2.0/24 Null0
-    """)
+    """
+    )
 
     # Step 5: Verify ipv4Prefix count is restored
     logger.info("Step 5: Verifying ipv4Prefix count is restored")
@@ -1173,7 +1260,9 @@ def test_static_route_removal_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("Static route removal/restore test completed successfully")
