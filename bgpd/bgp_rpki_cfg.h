@@ -24,6 +24,8 @@ extern const char *rpki_vrf_name(const struct rpki_vrf *rpki_vrf);
 
 /* Stop the connection, delete every cache, the timers to their defaults (no rpki). */
 extern void rpki_vrf_unset(struct rpki_vrf *rpki_vrf);
+/* Stop the connection and free rpki_vrf with its caches, sockets and events. */
+extern void rpki_vrf_delete(struct rpki_vrf *rpki_vrf);
 
 /*
  * The timers. A change is taken by the next start of the connection, a

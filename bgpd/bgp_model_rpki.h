@@ -60,7 +60,7 @@ extern const struct frr_yang_module_info frr_bgp_rpki_info;
  * commit (and of the tree at the start) calls it once, after the instances
  * and their neighbors, with the whole tree. RPKI belongs to the VRF of an
  * l3vpn, not to its instance: a VRF whose l3vpn has no rpki (or no BGP, or
- * no longer exists) gets none.
+ * no longer exists) has none, its RPKI is freed.
  */
 DECLARE_HOOK(bgp_model_rpki_apply, (const struct lyd_node *tree), (tree));
 

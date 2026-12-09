@@ -1163,33 +1163,40 @@ static int bgp_rpki_init(struct event_loop *master)
 	return 0;
 }
 
+/* Stop the connection of rpki_vrf and free it with its caches, sockets and events. */
+static void bgp_rpki_free(struct rpki_vrf *rpki_vrf)
+{
+	stop(rpki_vrf);
+	/* the reads of the sync sockets are not kept in rpki_vrf, they take it as argument */
+	event_cancel_event(bm->master, rpki_vrf);
+	list_delete(&rpki_vrf->cache_list);
+
+	close(rpki_vrf->rpki_sync_socket_rtr);
+	close(rpki_vrf->rpki_sync_socket_bgpd);
+#ifdef FOUND_ASPA
+	rpki_aspa_queue_flush(rpki_vrf);
+	close(rpki_vrf->rpki_aspa_sync_socket_rtr);
+	close(rpki_vrf->rpki_aspa_sync_socket_bgpd);
+	rpki_aspa_msgq_fini(&rpki_vrf->aspa_queue);
+	pthread_mutex_destroy(&rpki_vrf->aspa_queue_mtx);
+	rpki_aspa_table_flush(rpki_vrf);
+	rpki_aspa_table_fini(&rpki_vrf->aspa_table);
+#endif
+
+	listnode_delete(rpki_vrf_list, rpki_vrf);
+	QOBJ_UNREG(rpki_vrf);
+	if (rpki_vrf->vrfname)
+		XFREE(MTYPE_BGP_RPKI_CACHE, rpki_vrf->vrfname);
+	XFREE(MTYPE_BGP_RPKI_CACHE, rpki_vrf);
+}
+
 static int bgp_rpki_fini(void)
 {
 	struct listnode *node, *nnode;
 	struct rpki_vrf *rpki_vrf;
 
-	for (ALL_LIST_ELEMENTS(rpki_vrf_list, node, nnode, rpki_vrf)) {
-		stop(rpki_vrf);
-		list_delete(&rpki_vrf->cache_list);
-
-		close(rpki_vrf->rpki_sync_socket_rtr);
-		close(rpki_vrf->rpki_sync_socket_bgpd);
-#ifdef FOUND_ASPA
-		rpki_aspa_queue_flush(rpki_vrf);
-		close(rpki_vrf->rpki_aspa_sync_socket_rtr);
-		close(rpki_vrf->rpki_aspa_sync_socket_bgpd);
-		rpki_aspa_msgq_fini(&rpki_vrf->aspa_queue);
-		pthread_mutex_destroy(&rpki_vrf->aspa_queue_mtx);
-		rpki_aspa_table_flush(rpki_vrf);
-		rpki_aspa_table_fini(&rpki_vrf->aspa_table);
-#endif
-
-		listnode_delete(rpki_vrf_list, rpki_vrf);
-		QOBJ_UNREG(rpki_vrf);
-		if (rpki_vrf->vrfname)
-			XFREE(MTYPE_BGP_RPKI_CACHE, rpki_vrf->vrfname);
-		XFREE(MTYPE_BGP_RPKI_CACHE, rpki_vrf);
-	}
+	for (ALL_LIST_ELEMENTS(rpki_vrf_list, node, nnode, rpki_vrf))
+		bgp_rpki_free(rpki_vrf);
 
 	list_delete(&rpki_vrf_list);
 
@@ -2242,6 +2249,11 @@ struct rpki_vrf *rpki_vrf_next(struct rpki_vrf *at)
 const char *rpki_vrf_name(const struct rpki_vrf *rpki_vrf)
 {
 	return rpki_vrf->vrfname;
+}
+
+void rpki_vrf_delete(struct rpki_vrf *rpki_vrf)
+{
+	bgp_rpki_free(rpki_vrf);
 }
 
 void rpki_vrf_unset(struct rpki_vrf *rpki_vrf)
