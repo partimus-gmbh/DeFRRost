@@ -4,10 +4,10 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The VPN leaking of classic
+The VPN leaking of
 bgpd, each case observed where it shows.
 
-r1 is a classic PE in IPv4 VPN, with r2 (AS 65002) as its eBGP peer and
+r1 is a PE in IPv4 VPN, with r2 (AS 65002) as its eBGP peer and
 r3 as its route-reflector client. r2 is eBGP, with mpls bgp forwarding on
 r1-eth0, so that an import of its routes is valid: from an iBGP peer
 without a labelled path to its next hop, BLUE had r2's route in its table
@@ -59,12 +59,12 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN of r1/leaking_frr.conf and the run-time text"
-    ),
-]
+os.sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+
+# pylint: disable=C0413
+from leaking_lib import bgp_merge, bgp_remove, leaking, leaking_remove, retain_all, rts
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
@@ -256,24 +256,6 @@ def all_of(*checks):
     return check
 
 
-def configure(router, instance, *lines, family="ipv4 unicast"):
-    "lines in the address family of instance (a `router bgp` line) at router."
-    return router.vtysh_cmd(
-        "\n".join(
-            ["configure terminal", instance, "address-family {}".format(family)]
-            + list(lines)
-        )
-    )
-
-
-def vrf(r1, name, *lines):
-    return configure(r1, "router bgp 65001 vrf {}".format(name), *lines)
-
-
-def vpn(r1, *lines):
-    return configure(r1, "router bgp 65001", *lines, family="ipv4 vpn")
-
-
 def neighbor(router, address):
     """bgpd's answer about the neighbor address, None where the show failed
     or did not show it."""
@@ -316,12 +298,16 @@ def barrier(r1, r2):
     r2 has it (one session, in order)."""
     BARRIER[0] += 1
     prefix = "10.10.{}.0/24".format(BARRIER[0])
-    vrf(r1, "RED", "network {}".format(prefix))
+    bgp_merge(
+        r1,
+        "RED",
+        {"address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}}},
+    )
     expect(vpn_has(r2, RED_RD, prefix), "the barrier {} at r2".format(prefix))
 
 
 def retain(r1, on):
-    vpn(r1, "{}bgp retain route-target all".format("" if on else "no "))
+    retain_all(r1, on)
 
 
 def test_start():
@@ -359,9 +345,9 @@ def test_named_only_export_stays_named():
     expect(ce_has(r4, REMOTE_NET), "r2's route at r4")
     expect(green_only_named(r1, r3, r4), "GREEN's route at the start")
 
-    vrf(r1, "GOLD", "no import vrf GREEN")
+    leaking_remove(r1, "GOLD", "import-from-instance[instance='GREEN']")
     expect(vrf_has(r1, "GOLD", GREEN_NET, False), "GREEN's route left GOLD")
-    vrf(r1, "GOLD", "import vrf GREEN")
+    leaking(r1, "GOLD", {"import-from-instance": [{"instance": "GREEN"}]})
     expect(green_only_named(r1, r3, r4), "GREEN's route after GOLD's import again")
     # r4 is a step behind BLUE: a route BLUE took would reach it by now
     barrier(r1, r2)
@@ -407,14 +393,23 @@ def test_staged_import_asks_no_peer():
     before = refreshes_at_r2(r2)
     sessions = connections(r1)
     assert None not in (before, sessions), "r1 and r2 did not show each other"
-    vrf(r1, "RED", "rt vpn import 65001:888")
+    leaking(r1, "RED", {"import-route-target": rts(["65001:888"])})
     barrier(r1, r2)
-    vrf(r1, "RED", "no rt vpn import 65001:888")
+    leaking_remove(r1, "RED", "import-route-target")
     barrier(r1, r2)
     assert refreshes_at_r2(r2) == before, "a staged route-target asked r2"
     assert connections(r1) == sessions, "a staged route-target reset r2's session"
     retain(r1, True)
     expect(vpn_has(r1, NOBODY_RD, NOBODY_NET), "retain-all on again")
+
+
+def r2_policy(r1, data):
+    "Merge data into the IPv4 VPN settings of r1's neighbor r2."
+    bgp_merge(
+        r1,
+        "default",
+        {"neighbor": [{"address": R2, "address-family": {"ipv4-vpn": data}}]},
+    )
 
 
 def fresh_session(r1):
@@ -477,11 +472,7 @@ def test_retain_decided_as_stored():
             }
         },
     )
-    vpn(
-        r1,
-        "neighbor {} soft-reconfiguration inbound".format(R2),
-        "neighbor {} route-map STRIP in".format(R2),
-    )
+    r2_policy(r1, {"keep-pre-policy-routes": True, "import-route-map": "STRIP"})
     expect(vrf_has(r1, "BLUE", REMOTE_NET, False), "BLUE without r2's route-target")
     expect(vpn_has(r1, REMOTE_RD, REMOTE_NET), "r1 keeps the route with retain-all")
 
@@ -495,25 +486,38 @@ def test_retain_decided_as_stored():
 
     retain(r1, True)
     expect(vpn_has(r1, REMOTE_RD, REMOTE_NET), "the route with retain-all again")
-    vpn(
+    bgp_remove(
         r1,
-        "no neighbor {} route-map STRIP in".format(R2),
-        "no neighbor {} soft-reconfiguration inbound".format(R2),
+        "default",
+        "/neighbor[address='{}']/address-family/ipv4-vpn/import-route-map".format(R2),
     )
+    r2_policy(r1, {"keep-pre-policy-routes": False})
     expect(vrf_has(r1, "BLUE", REMOTE_NET), "r2's route back in BLUE")
 
 
-def base(r1, *lines):
-    return configure(r1, "router bgp 65001", *lines)
-
-
 def r2_network(r2, prefix, rd, label, rmap, present):
-    """r2's VPN network prefix: configured, or removed (a withdrawal at r1).
-    The `no` form takes no route-map (bgp_mplsvpn.c); r2 must accept it."""
-    line = "network {} rd {} label {}".format(prefix, rd, label)
-    line = line + " route-map {}".format(rmap) if present else "no " + line
-    out = configure(r2, "router bgp 65002", line, family="ipv4 vpn")
-    assert "% " not in out, "r2 refused {!r}: {}".format(line, out)
+    "r2's VPN network prefix: configured, or removed (a withdrawal at r1)."
+    admin, number = rd.split(":")
+    if not present:
+        bgp_remove(
+            r2,
+            "default",
+            "/address-family/ipv4-vpn/network/rd-as2[administrator='{}']"
+            "[assigned-number='{}'][prefix='{}']".format(admin, number, prefix),
+        )
+        return
+    route = {
+        "administrator": int(admin),
+        "assigned-number": int(number),
+        "prefix": prefix,
+        "label": label,
+        "route-map": rmap,
+    }
+    bgp_merge(
+        r2,
+        "default",
+        {"address-family": {"ipv4-vpn": {"network": {"rd-as2": [route]}}}},
+    )
 
 
 def base_has(r1, prefix, present=True):
@@ -532,10 +536,15 @@ def test_base_import_route_target_changed():
     gone; r2 withdraws and sends it again: still gone.
     """
     r1, r2, _, _ = routers()
-    base(r1, "rt vpn import 65001:301", "import vpn")
+    leaking(
+        r1,
+        "default",
+        {"import-route-target": rts(["65001:301"]), "import-from-vpn": True},
+    )
     expect(base_has(r1, REMOTE_NET), "the base imports 65001:301")
 
-    base(r1, "no rt vpn import 65001:301", "rt vpn import 65001:999")
+    leaking_remove(r1, "default", "import-route-target")
+    leaking(r1, "default", {"import-route-target": rts(["65001:999"])})
     expect(base_has(r1, NOBODY_NET), "the base imports 65001:999")
     expect(base_has(r1, REMOTE_NET, False), "the base kept 65001:301's route")
 
@@ -544,14 +553,14 @@ def test_base_import_route_target_changed():
     r2_network(r2, NOBODY_NET, NOBODY_RD, 1009, "RT999", True)
     expect(base_has(r1, NOBODY_NET), "r2's route again in the base")
 
-    base(r1, "no import vpn")
+    leaking_remove(r1, "default", "import-from-vpn")
     expect(base_has(r1, NOBODY_NET, False), "the base after no import vpn")
     r2_network(r2, NOBODY_NET, NOBODY_RD, 1009, "RT999", False)
     expect(vpn_has(r1, NOBODY_RD, NOBODY_NET, False), "r2's withdrawal at r1")
     r2_network(r2, NOBODY_NET, NOBODY_RD, 1009, "RT999", True)
     expect(vpn_has(r1, NOBODY_RD, NOBODY_NET), "r2's route again at r1")
     assert base_has(r1, NOBODY_NET, False)() is None, "the base took it again"
-    base(r1, "no rt vpn import 65001:999")
+    leaking_remove(r1, "default", "import-route-target")
 
 
 def route_leak(r1, name):
@@ -560,6 +569,10 @@ def route_leak(r1, name):
     )
 
 
+@pytest.mark.skip(
+    reason="its subject is a BGP instance EVPN makes by itself; a model bgpd "
+    "makes instances from model data only"
+)
 def test_automatic_source_left_by_its_importer():
     """
     IMP imports SVRF, an instance EVPN made (its
@@ -568,7 +581,7 @@ def test_automatic_source_left_by_its_importer():
     IMP.
     """
     r1, _, _, _ = routers()
-    vrf(r1, "IMP", "import vrf SVRF")
+    leaking(r1, "IMP", {"import-from-instance": [{"instance": "SVRF"}]})
 
     def imports_svrf():
         leak = route_leak(r1, "IMP")
