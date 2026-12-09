@@ -186,9 +186,20 @@ def _lsps(router, level):
     return rv
 
 
+def _purged(lsp):
+    """The LSP is a purge: a remaining lifetime of 0, shown as its hold time
+    in parentheses. A purge is signed once, when it is sent, and stays in the
+    database for its hold time (the purge of a pseudonode of a former DIS:
+    at its originator for the maximum LSP lifetime)."""
+    return isinstance(lsp.get("holdtime"), str)
+
+
 def _check_lsp_key_ids(router, level, key_id):
-    """Every LSP of every router, in the database of router, is signed with key_id."""
-    lsps = _lsps(router, level)
+    """Every LSP of every router, in the database of router, is signed with
+    key_id. Purges are not signed again and are left out."""
+    lsps = {
+        lsp_id: lsp for lsp_id, lsp in _lsps(router, level).items() if not _purged(lsp)
+    }
     wrong = {
         lsp_id: lsp.get("authKeyId")
         for lsp_id, lsp in lsps.items()
