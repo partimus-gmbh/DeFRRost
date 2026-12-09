@@ -110,29 +110,6 @@ The current implementation includes:
 - Enhanced capability with aggregation (A) bit
 
 
-Configuration Guide
--------------------
-
-Basic Address Family Configuration
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-To enable Unreachability Information SAFI with a neighbor:
-
-.. code-block:: frr
-
-   router bgp 65001
-     neighbor 192.0.2.1 remote-as 65002
-     !
-     address-family ipv4 unreachability
-      neighbor 192.0.2.1 activate
-     exit-address-family
-     !
-     address-family ipv6 unreachability
-      neighbor 2001:db8::1 activate
-     exit-address-family
-   exit
-
-
 Show Commands
 -------------
 
@@ -356,27 +333,6 @@ Standard BGP filtering mechanisms apply:
 - Community matching for policy control
 - AS-path filtering
 
-**Example with route-map:**
-
-.. code-block:: frr
-
-   router bgp 65001
-     neighbor 198.51.100.1 remote-as 65002
-     !
-     address-family ipv4 unreachability
-      neighbor 198.51.100.1 activate
-      neighbor 198.51.100.1 route-map UNREACH-IN in
-      neighbor 198.51.100.1 route-map UNREACH-OUT out
-     exit-address-family
-   !
-   route-map UNREACH-IN permit 10
-     set local-preference 50
-   !
-   route-map UNREACH-OUT permit 10
-     match community NO-EXPORT-UNREACH
-   !
-
-
 Limitations / Known Issues
 --------------------------
 
@@ -462,55 +418,15 @@ Use Cases
 **Inter-AS Debugging**
 
 Share unreachability information between cooperating ASes for troubleshooting
-without affecting production traffic:
-
-.. code-block:: frr
-
-   router bgp 65001
-     neighbor 198.51.100.1 remote-as 65002
-     neighbor 198.51.100.1 description "Peer for debugging"
-     !
-     address-family ipv4 unreachability
-      neighbor 198.51.100.1 activate
-      neighbor 198.51.100.1 maximum-prefix 10000
-     exit-address-family
+without affecting production traffic.
 
 **Route Collector Integration**
 
-Deploy on route collector sessions for enhanced telemetry:
-
-.. code-block:: frr
-
-   router bgp 65001
-     neighbor 203.0.113.1 remote-as 65001
-     neighbor 203.0.113.1 description "Route Collector"
-     !
-     address-family ipv4 unreachability
-      neighbor 203.0.113.1 activate
-     exit-address-family
-     !
-     address-family ipv6 unreachability
-      neighbor 203.0.113.1 activate
-     exit-address-family
+Deploy on route collector sessions for enhanced telemetry.
 
 **DDoS Target Coordination**
 
-Share attack target information across network boundaries without null-routing:
-
-.. code-block:: frr
-
-   router bgp 65001
-     neighbor 198.51.100.1 remote-as 65002
-     !
-     address-family ipv4 unreachability
-      neighbor 198.51.100.1 activate
-      neighbor 198.51.100.1 route-map DDOS-TARGETS-OUT out
-     exit-address-family
-   !
-   route-map DDOS-TARGETS-OUT permit 10
-     match community DDOS-TARGET
-   !
-
+Share attack target information across network boundaries without null-routing.
 
 References
 ----------
