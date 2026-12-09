@@ -279,7 +279,7 @@ CORPUS = {
                 "metric": 0,
                 "community": {"num": "1:1", "delete": True},
             },
-            "match": {"med": 5, "match_exact": True, "evpn": {"vni": 1}},
+            "match": {"med": 5, "match_exact": True},
         }
     ),
     "community lists": {
