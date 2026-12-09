@@ -33,9 +33,12 @@ for bgp instances
 # pylint: disable=C0413
 
 import json
+import ipaddress
 import os
 
 from lib import common_config
+from lib.frr_conf_yang import yang_section
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, native_edit_ok
 from lib.topogen import get_topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -48,6 +51,59 @@ def vrf_str(vrf):
         vrf_str = "vrf {}".format(vrf)
 
     return vrf_str
+
+
+def remove_bgp(router):
+    "Removes every BGP instance of router in one commit."
+    running = datastore(router, "running", "/frr-services:services")
+    edits = [
+        (
+            "delete",
+            "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % entry["name"],
+            None,
+        )
+        for entry in running.get("frr-services:services", {}).get("l3vpn", [])
+        if "frr-bgp:bgp" in entry
+    ]
+    if edits:
+        edits_ok(router, edits)
+
+
+def reset_with_new_configs(tgen, bgpd_conf, ospfd_conf):
+    """Every router back to its start, then the OSPF text of ospfd_conf and
+    the BGP of the YANG section of bgpd_conf."""
+    for router in tgen.routers().values():
+        remove_bgp(router)
+    common_config.reset_with_new_configs(tgen, ospfd_conf)
+    for rname, router in tgen.routers().items():
+        section = yang_section(os.path.join(CWD, rname, bgpd_conf))
+        native_edit_ok(router, "merge", "/", section)
+
+
+def set_password(router, vrf, peer, password):
+    """The TCP MD5 password of peer (a neighbor address or a group name) in
+    router's instance of vrf ("": the default VRF), None: removed."""
+    try:
+        ipaddress.ip_address(peer)
+        lst, key = "neighbor", "address"
+    except ValueError:
+        lst, key = "group", "name"
+    name = vrf or "default"
+    if password is None:
+        edit_ok(
+            router,
+            "delete",
+            "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp/%s[%s='%s']"
+            "/tcp-md5-password" % (name, lst, key, peer),
+        )
+        return
+    bgp = {lst: [{key: peer, "tcp-md5-password": password}]}
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": name, "frr-bgp:bgp": bgp}]}},
+    )
 
 
 def peer_name(rtr, prefix, vrf):
@@ -133,11 +189,7 @@ def check_vrf_peer_remove_passwords(vrf="", prefix="no"):
 
     check_all_peers_established(vrf)
 
-    r1.vtysh_cmd(
-        "conf t\nrouter bgp 65001 {}\nno neighbor {} password".format(
-            vrf_str(vrf), peer_name("R2", prefix, vrf)
-        )
-    )
+    set_password(r1, vrf, peer_name("R2", prefix, vrf), None)
 
     check_neigh_state(r2, "1.1.1.1", "Connect", vrf)
     check_neigh_state(r2, "3.3.3.3", "Established", vrf)
@@ -148,16 +200,10 @@ def check_vrf_peer_remove_passwords(vrf="", prefix="no"):
         check_neigh_state(r1, "2.2.2.2", "Connect", vrf)
     check_neigh_state(r1, "3.3.3.3", "Established", vrf)
 
-    r2.vtysh_cmd(
-        "conf t\nrouter bgp 65002 {}\nno neighbor 1.1.1.1 password".format(vrf_str(vrf))
-    )
+    set_password(r2, vrf, "1.1.1.1", None)
     check_all_peers_established(vrf)
 
-    r1.vtysh_cmd(
-        "conf t\nrouter bgp 65001 {}\nno neighbor {} password".format(
-            vrf_str(vrf), peer_name("R3", prefix, vrf)
-        )
-    )
+    set_password(r1, vrf, peer_name("R3", prefix, vrf), None)
     check_neigh_state(r2, "1.1.1.1", "Established", vrf)
     check_neigh_state(r2, "3.3.3.3", "Established", vrf)
     check_neigh_state(r3, "1.1.1.1", "Connect", vrf)
@@ -167,14 +213,10 @@ def check_vrf_peer_remove_passwords(vrf="", prefix="no"):
     if prefix == "no":
         check_neigh_state(r1, "3.3.3.3", "Connect", vrf)
 
-    r3.vtysh_cmd(
-        "conf t\nrouter bgp 65003 {}\nno neighbor 1.1.1.1 password".format(vrf_str(vrf))
-    )
+    set_password(r3, vrf, "1.1.1.1", None)
     check_all_peers_established(vrf)
 
-    r2.vtysh_cmd(
-        "conf t\nrouter bgp 65002 {}\nno neighbor 3.3.3.3 password".format(vrf_str(vrf))
-    )
+    set_password(r2, vrf, "3.3.3.3", None)
     check_neigh_state(r2, "1.1.1.1", "Established", vrf)
     check_neigh_state(r2, "3.3.3.3", "Connect", vrf)
     check_neigh_state(r3, "1.1.1.1", "Established", vrf)
@@ -182,9 +224,7 @@ def check_vrf_peer_remove_passwords(vrf="", prefix="no"):
     check_neigh_state(r1, "2.2.2.2", "Established", vrf)
     check_neigh_state(r1, "3.3.3.3", "Established", vrf)
 
-    r3.vtysh_cmd(
-        "conf t\nrouter bgp 65003 {}\nno neighbor 2.2.2.2 password".format(vrf_str(vrf))
-    )
+    set_password(r3, vrf, "2.2.2.2", None)
     check_all_peers_established(vrf)
 
 
@@ -197,11 +237,7 @@ def check_vrf_peer_change_passwords(vrf="", prefix="no"):
     r3 = tgen.gears["R3"]
     check_all_peers_established(vrf)
 
-    r1.vtysh_cmd(
-        "conf t\nrouter bgp 65001 {}\nneighbor {} password change1".format(
-            vrf_str(vrf), peer_name("R2", prefix, vrf)
-        )
-    )
+    set_password(r1, vrf, peer_name("R2", prefix, vrf), "change1")
     check_neigh_state(r2, "1.1.1.1", "Connect", vrf)
     check_neigh_state(r2, "3.3.3.3", "Established", vrf)
     check_neigh_state(r3, "1.1.1.1", "Established", vrf)
@@ -211,18 +247,10 @@ def check_vrf_peer_change_passwords(vrf="", prefix="no"):
         check_neigh_state(r1, "2.2.2.2", "Connect", vrf)
     check_neigh_state(r1, "3.3.3.3", "Established", vrf)
 
-    r2.vtysh_cmd(
-        "conf t\nrouter bgp 65002 {}\nneighbor 1.1.1.1 password change1".format(
-            vrf_str(vrf)
-        )
-    )
+    set_password(r2, vrf, "1.1.1.1", "change1")
     check_all_peers_established(vrf)
 
-    r1.vtysh_cmd(
-        "conf t\nrouter bgp 65001 {}\nneighbor {} password change2".format(
-            vrf_str(vrf), peer_name("R3", prefix, vrf)
-        )
-    )
+    set_password(r1, vrf, peer_name("R3", prefix, vrf), "change2")
     check_neigh_state(r2, "1.1.1.1", "Established", vrf)
     check_neigh_state(r2, "3.3.3.3", "Established", vrf)
     check_neigh_state(r3, "1.1.1.1", "Connect", vrf)
@@ -232,18 +260,10 @@ def check_vrf_peer_change_passwords(vrf="", prefix="no"):
     if prefix == "no":
         check_neigh_state(r1, "3.3.3.3", "Connect", vrf)
 
-    r3.vtysh_cmd(
-        "conf t\nrouter bgp 65003 {}\nneighbor 1.1.1.1 password change2".format(
-            vrf_str(vrf)
-        )
-    )
+    set_password(r3, vrf, "1.1.1.1", "change2")
     check_all_peers_established(vrf)
 
-    r2.vtysh_cmd(
-        "conf t\nrouter bgp 65002 {}\nneighbor 3.3.3.3 password change3".format(
-            vrf_str(vrf)
-        )
-    )
+    set_password(r2, vrf, "3.3.3.3", "change3")
     check_neigh_state(r2, "1.1.1.1", "Established", vrf)
     check_neigh_state(r2, "3.3.3.3", "Connect", vrf)
     check_neigh_state(r3, "1.1.1.1", "Established", vrf)
@@ -251,9 +271,5 @@ def check_vrf_peer_change_passwords(vrf="", prefix="no"):
     check_neigh_state(r1, "2.2.2.2", "Established", vrf)
     check_neigh_state(r1, "3.3.3.3", "Established", vrf)
 
-    r3.vtysh_cmd(
-        "conf t\nrouter bgp 65003 {}\nneighbor 2.2.2.2 password change3".format(
-            vrf_str(vrf)
-        )
-    )
+    set_password(r3, vrf, "2.2.2.2", "change3")
     check_all_peers_established(vrf)
