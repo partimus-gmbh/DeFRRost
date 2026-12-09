@@ -14918,6 +14918,22 @@ skip_nexthop:
 			if (!json_paths)
 				vty_out(vty, "    Characteristics:\n");
 
+			/* the next hop as the neighbor sent it, a local route has none */
+			if (path->peer != bgp->peer_self && nhc->nh_length == IPV4_MAX_BYTELEN) {
+				if (!json_paths)
+					vty_out(vty, "      Next hop: %pI4\n", &nhc->nh_ipv4);
+				else
+					json_object_string_addf(json_path, "characteristicsNextHop",
+								"%pI4", &nhc->nh_ipv4);
+			} else if (path->peer != bgp->peer_self &&
+				   nhc->nh_length == IPV6_MAX_BYTELEN) {
+				if (!json_paths)
+					vty_out(vty, "      Next hop: %pI6\n", &nhc->nh_ipv6);
+				else
+					json_object_string_addf(json_path, "characteristicsNextHop",
+								"%pI6", &nhc->nh_ipv6);
+			}
+
 			for (tlv = nhc->tlvs; tlv; tlv = tlv->next) {
 				if (tlv->code == BGP_ATTR_NHC_TLV_NNHN) {
 					json_object *json_nhc_nnhn = NULL;
