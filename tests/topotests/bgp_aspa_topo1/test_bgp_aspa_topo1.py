@@ -48,6 +48,8 @@ PREFIX_UNKNOWN = "172.16.3.0/24"
 LOCPRF_VALID = 300
 LOCPRF_INVALID = 100
 LOCPRF_UNKNOWN = 200
+# ASPA-IN 40: no ASPA verdict at all, as while RPKI is stopped or not synced.
+LOCPRF_NO_VERDICT = 50
 
 
 def build_topo(tgen):
@@ -227,6 +229,46 @@ def test_aspa_upstream_unknown():
         result == LOCPRF_UNKNOWN
     ), "{} should be ASPA upstream unknown (locPrf {}), got {}".format(
         PREFIX_UNKNOWN, LOCPRF_UNKNOWN, result
+    )
+
+
+def _expect_locprefs(expected, why):
+    for prefix, locprf in expected.items():
+        test_func = functools.partial(_locpref, "r2", prefix)
+        _, result = topotest.run_and_expect(test_func, locprf, count=30, wait=1)
+        assert result == locprf, "{}: {} has locPrf {}, expected {}".format(
+            why, prefix, result, locprf
+        )
+
+
+def test_aspa_verdicts_follow_rpki_stop_and_start():
+    """Stopping RPKI takes every ASPA verdict away and starting it brings
+    them back once the cache is synced again.  Stored routes must be
+    re-evaluated on both edges, without any change of the ASPA records."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    step("stop RPKI on r2: no route keeps an ASPA verdict")
+    tgen.gears["r2"].vtysh_cmd("rpki stop")
+    _expect_locprefs(
+        {
+            PREFIX_VALID: LOCPRF_NO_VERDICT,
+            PREFIX_INVALID: LOCPRF_NO_VERDICT,
+            PREFIX_UNKNOWN: LOCPRF_NO_VERDICT,
+        },
+        "after 'rpki stop'",
+    )
+
+    step("start RPKI on r2: every route gets its verdict back")
+    tgen.gears["r2"].vtysh_cmd("rpki start")
+    _expect_locprefs(
+        {
+            PREFIX_VALID: LOCPRF_VALID,
+            PREFIX_INVALID: LOCPRF_INVALID,
+            PREFIX_UNKNOWN: LOCPRF_UNKNOWN,
+        },
+        "after 'rpki start'",
     )
 
 
