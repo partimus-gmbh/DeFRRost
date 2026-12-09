@@ -6,7 +6,8 @@
 """
 The table-map of a tenant
 VRF decides on an EVPN MH host route also when bgpd installs it
-through the L3 nexthop group of its ES (use-es-l3nhg).
+through the L3 nexthop group of its ES (the domain's
+es-host-routes-use-nexthop-group, use-es-l3nhg below).
 
 The topology and the fixture are the ones of test_evpn_mh_v4_v6_num.py, on
 the IPv4 underlay only: with the IPv6 underlay torm11 has no router MACs on
@@ -59,13 +60,14 @@ pytestmark = [
     pytest.mark.parametrize(
         "tgen_and_ip_version", ["ipv4"], indirect=True, scope="module"
     ),
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of every router"
-    ),
 ]
 
 DUT = "torm11"
-ASN = 65002
+SERVICES = "/frr-services:services"
+VRF1_RIB_MAP = (
+    SERVICES
+    + "/l3vpn[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map"
+)
 HOST = "hostd21"
 CONTROL_IP = "45.0.0.121"
 CONTROL_METRIC = 777
@@ -201,7 +203,7 @@ def tmap_merge(*entries):
 
 def apply_deny(dut, restore):
     """
-    The table-map in its denying form. The table-map line is given every
+    The table-map in its denying form. The table-map is bound again every
     time: bgpd hands every route of vrf1 to zebra again on it, so the knob
     set before applies to the installed routes too.
     """
@@ -237,16 +239,10 @@ def apply_deny(dut, restore):
             tmap_entry(20, "permit", metric=CONTROL_METRIC),
         ]
     edits_ok(dut, edits + [tmap_merge(*entries)])
-    cmds = [
-        "configure terminal",
-        "router bgp {} vrf vrf1".format(ASN),
-        " address-family ipv4 unicast",
-        "  table-map TMAP",
-        " exit-address-family",
-        "exit",
-        "end",
-    ]
-    dut.vtysh_cmd("\n".join(cmds))
+    edits_ok(dut, [("remove", VRF1_RIB_MAP, None)])
+    rib_map = {"address-family": {"ipv4-unicast": {"rib-route-map": "TMAP"}}}
+    l3vpn = {"name": "vrf1", "frr-bgp:bgp": rib_map}
+    edits_ok(dut, [("merge", SERVICES, {SERVICES[1:]: {"l3vpn": [l3vpn]}})])
 
 
 def apply_permit(dut):
@@ -260,18 +256,10 @@ def apply_permit(dut):
 
 
 def set_knob(dut, knob):
-    dut.vtysh_cmd(
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp {}".format(ASN),
-                " address-family l2vpn evpn",
-                "  {}use-es-l3nhg".format("" if knob else "no "),
-                " exit-address-family",
-                "end",
-            ]
-        )
-    )
+    "The domain's es-host-routes-use-nexthop-group, enable or disable."
+    leaves = {"es-host-routes-use-nexthop-group": "enable" if knob else "disable"}
+    domain = {"name": "dc", "evpn": {"multihoming": leaves}}
+    edits_ok(dut, [("merge", SERVICES, {SERVICES[1:]: {"domain": [domain]}})])
 
 
 def run_phase(tgen, knob, restore):
