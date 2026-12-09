@@ -9,7 +9,6 @@ See https://github.com/FRRouting/frr/commit/4d0e7a49cf8d4311a485281fa50bbff6ee8c
 
 import os
 import sys
-import re
 import json
 import pytest
 import functools
@@ -22,6 +21,8 @@ from lib import topotest
 from lib.topolog import logger
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
+from lib.frr_conf_yang import yang_section
+from lib.mgmt_edit import edit_ok
 
 
 pytestmark = [
@@ -96,7 +97,7 @@ ip link set eth-ce1 master RED
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -192,10 +193,10 @@ def check_bgp_convergence(step=None):
 
 
 def configure_bgp(vrf=None, router_name="all", activate=False):
+    """Add the BGP instance of vrf (the default one when None) as the
+    router's frr.conf has it, or delete it."""
     tgen = get_topogen()
-
-    vrf_suffix = f" vrf {vrf}" if vrf else ""
-    as_pattern = re.compile(rf"^router bgp (\d+){vrf_suffix}$")
+    name = vrf if vrf else "default"
 
     for rname, router in tgen.routers().items():
         if router_name != "all" and router_name != rname:
@@ -204,36 +205,24 @@ def configure_bgp(vrf=None, router_name="all", activate=False):
         if "ce" in rname:
             continue
 
-        as_number = ""
-        cmds = []
-        router_bgp = False
-        with open(os.path.join(CWD, f"{rname}/frr.conf"), "r") as f:
-            for line in f:
-                line = line.strip()
-                if "router bgp" in line:
-                    match = as_pattern.match(line)
-                    if match:
-                        as_number = match.group(1)
-                        router_bgp = True
-                        continue
-                    if router_bgp:
-                        # If we already hit "router bgp <as_number>" once,
-                        # and see another "router bgp" line, break.
-                        break
-                if not router_bgp:
-                    # Only capture lines after we've matched "router bgp"
-                    continue
-                cmds.append(line)
+        if not activate:
+            edit_ok(
+                router,
+                "delete",
+                f"/frr-services:services/l3vpn[name='{name}']/frr-bgp:bgp",
+            )
+            continue
 
-        cfg = "configure terminal\n"
-        if activate:
-            cfg += f"router bgp {as_number}{vrf_suffix}\n"
-            for cmd in cmds:
-                cfg += f"{cmd}\n"
-        else:
-            cfg += f"no router bgp {as_number}{vrf_suffix}\n"
-
-        router.vtysh_cmd(cfg)
+        tree = yang_section(os.path.join(CWD, f"{rname}/frr.conf"))
+        services = tree["frr-services:services"]
+        entries = [e for e in services["l3vpn"] if e["name"] == name]
+        assert entries, f"{rname}/frr.conf has no BGP instance {name}"
+        edit_ok(
+            router,
+            "merge",
+            "/frr-services:services",
+            {"frr-services:services": {"l3vpn": entries}},
+        )
 
 
 def test_bgp_convergence():
