@@ -973,6 +973,36 @@ def test_ip_prefix_route_for_the_vpn_table_without_default_bgp():
     assert not tgen.routers_have_failure(), tgen.errors
 
 
+def test_evpn_off_gives_the_role_back():
+    """The transport of the domain disabled on pe2, the underlay's BGP
+    stays: bgpd has EVPN off and no instance keeps the EVPN role (pe2 has no
+    default instance to take it). Enabled again: EVPN runs in the
+    underlay."""
+    tgen = _routers_have_failure()
+
+    pe2 = tgen.gears["pe2"]
+    admin = DOMAIN + "/transport/vxlan/admin-state"
+    edit_ok(
+        pe2,
+        "merge",
+        SVC,
+        {
+            "frr-services:services": {
+                "domain": [
+                    {"name": "dc", "transport": {"vxlan": {"admin-state": "disable"}}}
+                ]
+            }
+        },
+    )
+    _, out = topotest.run_and_expect(
+        lambda: _show_json(pe2, "show bgp l2vpn evpn vni json"), {}, count=30, wait=1
+    )
+    assert out == {}, f"pe2: an instance keeps the EVPN role: {out}"
+    assert _underlay_instance_runs(pe2), "pe2: the underlay instance does not answer"
+    edit_ok(pe2, "delete", admin)
+    _expect_underlay_works(tgen)
+
+
 def test_default_bgp_back():
     """l3vpn default's BGP back on pe2: EVPN stays in the underlay."""
     tgen = _routers_have_failure()
