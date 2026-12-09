@@ -39,7 +39,6 @@ from lib.bgp import (
 from lib.common_config import (
     kill_router_daemons,
     start_router_daemons,
-    apply_raw_config,
     check_address_types,
     check_router_status,
     create_static_routes,
@@ -48,6 +47,7 @@ from lib.common_config import (
     step,
     write_test_footer,
 )
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topotest import platform_has_vrf
 
 # Global variables
@@ -98,9 +98,9 @@ def setup_module(mod):
     # ... and here it calls Mininet initialization functions.
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
     # Creating configuration from JSON
-    build_config_from_json(tgen, topo)
+    build_config_from_json(tgen, topo, bgp_model=True)
 
     global ADDR_TYPES
     global BGP_CONVERGENCE
@@ -132,6 +132,46 @@ def teardown_module():
 #   Testcases
 #
 #####################################################
+
+
+def tcp_mss(tgen, rname, vrf, addresses, mss):
+    """The TCP MSS of the neighbors addresses of the BGP instance of vrf at
+    rname: set to mss, or removed for None."""
+    base = "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % vrf
+    router = tgen.gears[rname]
+    if mss is None:
+        edits_ok(
+            router,
+            [
+                (
+                    "delete",
+                    "%s/neighbor[address='%s']/transport/tcp-mss" % (base, a),
+                    None,
+                )
+                for a in addresses
+            ],
+        )
+        return
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": vrf,
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": a, "transport": {"tcp-mss": mss}}
+                                for a in addresses
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
 
 def test_bgp_vrf_tcp_mss(request):
@@ -256,7 +296,7 @@ def test_bgp_vrf_tcp_mss(request):
                 ]
             }
         }
-        result = create_router_bgp(tgen, topo, input_import_vrf)
+        result = create_router_bgp(tgen, topo, input_import_vrf, model=True)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -337,27 +377,16 @@ def test_bgp_vrf_tcp_mss(request):
 
     step("Enabling tcp-mss 150 on Router R1 in VRF RED")
     TCP_MSS = 150
-    raw_config = {
-        "r1": {
-            "raw_config": [
-                "router bgp {} vrf {}".format(
-                    topo["routers"]["r1"]["bgp"][0]["local_as"],
-                    topo["routers"]["r1"]["bgp"][0]["vrf"],
-                ),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r1-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r1-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        },
-    }
-
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    tcp_mss(
+        tgen,
+        "r1",
+        topo["routers"]["r1"]["bgp"][0]["vrf"],
+        [
+            topo["routers"]["r2"]["links"]["r1-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r2"]["links"]["r1-link1"]["ipv6"].split("/")[0],
+        ],
+        TCP_MSS,
+    )
 
     step("Clearing BGP on R1 and R2 ")
     for addr_type in ADDR_TYPES:
@@ -390,36 +419,26 @@ def test_bgp_vrf_tcp_mss(request):
 
     step("Enabling tcp-mss 500 between R2 and R3 of VRF Default")
     TCP_MSS = 500
-    raw_config = {
-        "r2": {
-            "raw_config": [
-                "router bgp {} ".format(topo["routers"]["r2"]["bgp"][0]["local_as"]),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r3"]["links"]["r2-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r3"]["links"]["r2-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        },
-        "r3": {
-            "raw_config": [
-                "router bgp {} ".format(topo["routers"]["r3"]["bgp"][0]["local_as"]),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r3-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r3-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        },
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    tcp_mss(
+        tgen,
+        "r2",
+        "default",
+        [
+            topo["routers"]["r3"]["links"]["r2-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r3"]["links"]["r2-link1"]["ipv6"].split("/")[0],
+        ],
+        TCP_MSS,
+    )
+    tcp_mss(
+        tgen,
+        "r3",
+        "default",
+        [
+            topo["routers"]["r2"]["links"]["r3-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r2"]["links"]["r3-link1"]["ipv6"].split("/")[0],
+        ],
+        TCP_MSS,
+    )
 
     step("Clear BGP at router R2 and R3")
     for addr_type in ADDR_TYPES:
@@ -462,46 +481,26 @@ def test_bgp_vrf_tcp_mss(request):
 
     step("Removing tcp-mss 150 between R1 and R2 of VRF RED ")
     TCP_MSS = 150
-    raw_config = {
-        "r1": {
-            "raw_config": [
-                "router bgp {} vrf {}".format(
-                    topo["routers"]["r1"]["bgp"][0]["local_as"],
-                    topo["routers"]["r1"]["bgp"][0]["vrf"],
-                ),
-                "no neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r1-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "no neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r1-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
-    raw_config = {
-        "r2": {
-            "raw_config": [
-                "router bgp {} vrf {}".format(
-                    topo["routers"]["r2"]["bgp"][0]["local_as"],
-                    topo["routers"]["r2"]["bgp"][1]["vrf"],
-                ),
-                "no neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r1"]["links"]["r2-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "no neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r1"]["links"]["r2-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    tcp_mss(
+        tgen,
+        "r1",
+        topo["routers"]["r1"]["bgp"][0]["vrf"],
+        [
+            topo["routers"]["r2"]["links"]["r1-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r2"]["links"]["r1-link1"]["ipv6"].split("/")[0],
+        ],
+        None,
+    )
+    tcp_mss(
+        tgen,
+        "r2",
+        topo["routers"]["r2"]["bgp"][1]["vrf"],
+        [
+            topo["routers"]["r1"]["links"]["r2-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r1"]["links"]["r2-link1"]["ipv6"].split("/")[0],
+        ],
+        None,
+    )
 
     step("Verify the TCP-MSS  value cleared on both Router R1 and R2")
     for addr_type in ADDR_TYPES:
@@ -531,41 +530,27 @@ def test_bgp_vrf_tcp_mss(request):
 
     step("Removing tcp-mss 500 between R2 and R3 of VRF Default ")
     TCP_MSS = 500
-    raw_config = {
-        "r2": {
-            "raw_config": [
-                "router bgp {} ".format(topo["routers"]["r2"]["bgp"][0]["local_as"]),
-                "no neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r3"]["links"]["r2-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "no neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r3"]["links"]["r2-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    tcp_mss(
+        tgen,
+        "r2",
+        "default",
+        [
+            topo["routers"]["r3"]["links"]["r2-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r3"]["links"]["r2-link1"]["ipv6"].split("/")[0],
+        ],
+        None,
+    )
 
-    raw_config = {
-        "r3": {
-            "raw_config": [
-                "router bgp {} ".format(topo["routers"]["r3"]["bgp"][0]["local_as"]),
-                "no neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r3-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "no neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r3-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    tcp_mss(
+        tgen,
+        "r3",
+        "default",
+        [
+            topo["routers"]["r2"]["links"]["r3-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r2"]["links"]["r3-link1"]["ipv6"].split("/")[0],
+        ],
+        None,
+    )
 
     step("Verify the TCP-MSS value got cleared on both Router R2 and R3")
     for addr_type in ADDR_TYPES:
@@ -593,41 +578,27 @@ def test_bgp_vrf_tcp_mss(request):
 
     step("Configuring different TCP-MSS  R2 and R3 ")
     TCP_MSS = 500
-    raw_config = {
-        "r2": {
-            "raw_config": [
-                "router bgp {}".format(topo["routers"]["r2"]["bgp"][0]["local_as"]),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r3"]["links"]["r2-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r3"]["links"]["r2-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    tcp_mss(
+        tgen,
+        "r2",
+        "default",
+        [
+            topo["routers"]["r3"]["links"]["r2-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r3"]["links"]["r2-link1"]["ipv6"].split("/")[0],
+        ],
+        TCP_MSS,
+    )
     TCP_MSS = 300
-    raw_config = {
-        "r3": {
-            "raw_config": [
-                "router bgp {} ".format(topo["routers"]["r3"]["bgp"][0]["local_as"]),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r3-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r3-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    tcp_mss(
+        tgen,
+        "r3",
+        "default",
+        [
+            topo["routers"]["r2"]["links"]["r3-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r2"]["links"]["r3-link1"]["ipv6"].split("/")[0],
+        ],
+        TCP_MSS,
+    )
 
     step("Verify the TCP-MSS value on both Router R2 and R3")
     for addr_type in ADDR_TYPES:
@@ -658,40 +629,26 @@ def test_bgp_vrf_tcp_mss(request):
     step("Configure TCP_MSS > MTU on R2 and R3 and it should be 1460 ")
     TCP_MSS = 4096
     REF_TCP_MSS = 1460
-    raw_config = {
-        "r2": {
-            "raw_config": [
-                "router bgp {} ".format(topo["routers"]["r2"]["bgp"][0]["local_as"]),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r3"]["links"]["r2-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r3"]["links"]["r2-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
-    raw_config = {
-        "r3": {
-            "raw_config": [
-                "router bgp {} ".format(topo["routers"]["r3"]["bgp"][0]["local_as"]),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r3-link1"]["ipv4"].split("/")[0],
-                    TCP_MSS,
-                ),
-                "neighbor {} tcp-mss {}".format(
-                    topo["routers"]["r2"]["links"]["r3-link1"]["ipv6"].split("/")[0],
-                    TCP_MSS,
-                ),
-            ]
-        }
-    }
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    tcp_mss(
+        tgen,
+        "r2",
+        "default",
+        [
+            topo["routers"]["r3"]["links"]["r2-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r3"]["links"]["r2-link1"]["ipv6"].split("/")[0],
+        ],
+        TCP_MSS,
+    )
+    tcp_mss(
+        tgen,
+        "r3",
+        "default",
+        [
+            topo["routers"]["r2"]["links"]["r3-link1"]["ipv4"].split("/")[0],
+            topo["routers"]["r2"]["links"]["r3-link1"]["ipv6"].split("/")[0],
+        ],
+        TCP_MSS,
+    )
 
     step("Restarting  BGP Daemon on R3")
 

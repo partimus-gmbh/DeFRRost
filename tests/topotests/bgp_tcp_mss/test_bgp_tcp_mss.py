@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 
 def build_topo(tgen):
@@ -61,7 +62,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -95,15 +98,6 @@ def test_bgp_tcp_mss():
         }
         return topotest.json_cmp(output, expected)
 
-    def _bgp_conf_tcp_mss(router, as_num, neigh):
-        router.vtysh_cmd(
-            """configure terminal
-               router bgp {0}
-                 neighbor {1} tcp-mss 500""".format(
-                as_num, neigh
-            )
-        )
-
     def _bgp_clear_session(router):
         router.vtysh_cmd("clear bgp *")
 
@@ -124,15 +118,89 @@ def test_bgp_tcp_mss():
     logger.info(
         "Configure tcp-mss 500 on {} and reset the session".format(router1.name)
     )
-    _bgp_conf_tcp_mss(router1, "65000", "192.168.255.2")
-    _bgp_conf_tcp_mss(router1, "65000", "aaa")
+    edit_ok(
+        router1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.2",
+                                    "transport": {"tcp-mss": 500},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        router1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
+                        },
+                    }
+                ]
+            }
+        },
+    )
     _bgp_clear_session(router1)
 
     logger.info(
         "Configure tcp-mss 500 on {} and reset the session".format(router2.name)
     )
-    _bgp_conf_tcp_mss(router2, "65001", "192.168.255.1")
-    _bgp_conf_tcp_mss(router2, "65001", "aaa")
+    edit_ok(
+        router2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.1",
+                                    "transport": {"tcp-mss": 500},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        router2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
+                        },
+                    }
+                ]
+            }
+        },
+    )
     _bgp_clear_session(router2)
 
     logger.info(
