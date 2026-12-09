@@ -31,6 +31,17 @@ const char *zsvc_l3vpn_vrf(const struct lyd_node *l3vpn, bool *configured)
 	return yang_dnode_get_string(l3vpn, has_vrf ? "vrf" : "name");
 }
 
+void zsvc_underlay_vrf(const struct lyd_node *domain, char *vrf, size_t size)
+{
+	const struct lyd_node *l3vpn = NULL;
+
+	if (domain && yang_dnode_exists(domain, "underlay-l3vpn"))
+		/* a name-type has no quote; the leafref has the entry */
+		l3vpn = yang_dnode_getf(domain, "/frr-services:services/l3vpn[name='%s']",
+					yang_dnode_get_string(domain, "underlay-l3vpn"));
+	strlcpy(vrf, l3vpn ? zsvc_l3vpn_vrf(l3vpn, NULL) : VRF_DEFAULT_NAME, size);
+}
+
 bool zsvc_anycast_mac(const struct lyd_node *anycast, bool ipv6, struct ethaddr *mac)
 {
 	const char *value = yang_dnode_get_string(anycast, "mac");
@@ -485,6 +496,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	/* a domain */
 	{ "domain", SVC_Z | SVC_B },
 	{ "domain/transport/vxlan/admin-state", SVC_Z },
+	{ "domain/underlay-l3vpn", SVC_Z | SVC_B },
 	{ "domain/evpn/default-gateway-community/receive", SVC_Z },
 	{ "domain/evpn/arp-nd-community/send", SVC_Z },
 	{ "domain/evpn/arp-nd-community/default-router-flag", SVC_Z },
@@ -859,6 +871,7 @@ void zsvc_l3vni_plan(const struct zsvc_l3vni *realized, const struct zsvc_l3vni 
 
 /* The rows zebra applies from the tree in model mode only, besides bgpd's. */
 static const char *const svc_by_mode[] = {
+	"domain/underlay-l3vpn",
 	"domain/evpn/flooding",
 	"domain/evpn/duplicate-address-detection",
 	"l3vpn/domain/evpn/l3vni",

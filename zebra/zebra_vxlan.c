@@ -124,6 +124,8 @@ static enum zapi_evpn_mode zevpn_mode = ZAPI_EVPN_MODE_UNSET;
  */
 static bool zevpn_declared_domain;
 static bool zevpn_declared_enabled;
+/* the VRF of the declared domain's underlay (underlay-l3vpn), the EVPN VRF of model mode */
+static char zevpn_declared_underlay[VRF_NAMSIZ] = VRF_DEFAULT_NAME;
 /*
  * The bridge domains' VNIs (darr sorted by VNI) with their owner, flooding
  * and subnet advertisement; the VNIs whose owner the last commit changed
@@ -4571,6 +4573,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json_object_string_add(json, "evpnVrf", zvrf_name(zebra_vrf_get_evpn()));
 		json_object_boolean_add(json, "declaredDomain", zevpn_declared_domain);
 		json_object_boolean_add(json, "declaredVxlanEnabled", zevpn_declared_enabled);
+		json_object_string_add(json, "declaredUnderlayVrf", zevpn_declared_underlay);
 		zevpn_ignored_json(json);
 		if (zebra_evpn_dad_not_applied()) {
 			json_object *json_na = json_object_new_array();
@@ -6450,10 +6453,22 @@ static bool zebra_evpn_classic(void)
 	return zevpn_mode != ZAPI_EVPN_MODE_MODEL && zvrf && zvrf->advertise_all_vni;
 }
 
+/*
+ * The EVPN VRF model mode wants: the VRF of the declared underlay while it
+ * is active, NULL while it is not (deleted, or not created yet).
+ */
+static struct zebra_vrf *zevpn_underlay_zvrf(void)
+{
+	struct vrf *vrf = vrf_lookup_by_name(zevpn_declared_underlay);
+
+	return vrf && vrf_is_enabled(vrf) ? vrf->info : NULL;
+}
+
 bool zebra_evpn_on(void)
 {
+	/* model mode: a declared domain whose underlay VRF is active */
 	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL)
-		return zevpn_declared_domain;
+		return zevpn_declared_domain && zevpn_underlay_zvrf();
 	return zebra_evpn_classic();
 }
 
@@ -6798,12 +6813,13 @@ static void zevpn_went_off(struct zebra_vrf *zvrf)
  * or a change of the mode (replay false: the bgpd that stated the mode
  * asks for the full replay itself; a request kept while EVPN was off is
  * read now). was_on is zebra_evpn_on() before the change.
- * - Went off, or on in another VRF than the default one (a classic EVPN
- *   instance in a VRF): zevpn_went_off().
+ * - Went off, or on in another VRF than the declared underlay's (a
+ *   classic EVPN instance in a VRF, or the underlay that moved, or whose
+ *   VRF went): zevpn_went_off().
  * - The L3VNIs of the mode's owner realized, the others taken back, the
  *   model settings applied (flooding, subnet advertisement and DAD from
  *   the tree).
- * - Went on: the EVPN VRF is the default VRF, the zevpns of VNIs not
+ * - Went on: the EVPN VRF is the underlay's VRF, the zevpns of VNIs not
  *   admitted are retired; with replay, or a kept request, the full read.
  * - Stayed on: the VNIs not admitted or with a new owner are retired,
  *   those admitted since are made and announced with their own read
@@ -6811,16 +6827,17 @@ static void zevpn_went_off(struct zebra_vrf *zvrf)
  */
 static void zebra_evpn_model_change(bool was_on, bool replay)
 {
-	struct zebra_vrf *def = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct zebra_vrf *def = zevpn_underlay_zvrf();
 	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
 	bool on = zebra_evpn_on();
 	bool live = on && def && def->evpn_table;
 
 	/*
-	 * In model mode the EVPN VRF is the default one: an EVPN VRF
-	 * elsewhere (classic's, in a VRF) ends with the objects it holds
-	 * before the EVPN VRF changes, whatever its flag says now: a
-	 * GR-less disconnect clears the flag and keeps the local EVPNs.
+	 * In model mode the EVPN VRF is the declared underlay's: an EVPN VRF
+	 * elsewhere (classic's, in a VRF, or an underlay the declaration left)
+	 * ends with the objects it holds before the EVPN VRF changes,
+	 * whatever its flag says now: a GR-less disconnect clears the flag
+	 * and keeps the local EVPNs.
 	 */
 	if (zvrf &&
 	    ((was_on && !on) || (zvrf != def && (was_on || zevpn_mode == ZAPI_EVPN_MODE_MODEL)))) {
@@ -6994,6 +7011,7 @@ static bool zevpn_decl_same(const struct zebra_evpn_decl *decl)
 	uint i;
 
 	if (decl->domain != zevpn_declared_domain || decl->enabled != zevpn_declared_enabled ||
+	    strcmp(decl->underlay_vrf, zevpn_declared_underlay) ||
 	    darr_len(decl->bds) != darr_len(zevpn_declared_bds) ||
 	    darr_len(decl->l3vnis) != darr_len(zevpn_declared_l3vnis))
 		return false;
@@ -7044,13 +7062,15 @@ void zebra_evpn_services_declare(struct zebra_evpn_decl *decl)
 	strlcpy(zevpn_dad_path, decl->dad_path, sizeof(zevpn_dad_path));
 	zevpn_declared_domain = decl->domain;
 	zevpn_declared_enabled = decl->enabled;
+	strlcpy(zevpn_declared_underlay, decl->underlay_vrf, sizeof(zevpn_declared_underlay));
 	strlcpy(zevpn_mode_owned, decl->mode_owned, sizeof(zevpn_mode_owned));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: domain %s%s, %u L2VNIs, %u L3VNIs declared, EVPN mode %s",
+		zlog_debug("frr-services: domain %s%s, underlay VRF %s, %u L2VNIs, %u L3VNIs declared, EVPN mode %s",
 			   decl->domain ? "declared" : "none",
-			   decl->enabled ? "" : " (vxlan disabled)", darr_len(zevpn_declared_bds),
-			   darr_len(zevpn_declared_l3vnis), zevpn_mode2str(zevpn_mode));
+			   decl->enabled ? "" : " (vxlan disabled)", zevpn_declared_underlay,
+			   darr_len(zevpn_declared_bds), darr_len(zevpn_declared_l3vnis),
+			   zevpn_mode2str(zevpn_mode));
 	zebra_evpn_dad_applied_check();
 	/* applied in model mode only, kept for a later mode change */
 	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL) {
@@ -7213,6 +7233,17 @@ void zebra_evpn_l3vni_reconcile(void)
 
 void zebra_evpn_vrf_state_changed(struct zebra_vrf *zvrf)
 {
+	/*
+	 * The VRF of the declared underlay came or went: EVPN starts in it
+	 * with the full replay, or ends with the objects it holds (before the
+	 * VRF's own VXLAN cleanup).
+	 */
+	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL && zevpn_declared_domain &&
+	    strmatch(zvrf_name(zvrf), zevpn_declared_underlay)) {
+		/* EVPN was on before exactly when the VRF went */
+		zebra_evpn_model_change(!vrf_is_enabled(zvrf->vrf), true);
+		return;
+	}
 	if (zevpn_l3_find(zevpn_declared_l3vnis, zvrf_name(zvrf), 0) ||
 	    zevpn_l3_find(zevpn_realized_l3vnis, zvrf_name(zvrf), 0))
 		zebra_evpn_l3vni_reconcile();

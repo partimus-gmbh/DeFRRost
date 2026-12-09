@@ -82,9 +82,16 @@ CASES += [
     "mode owned: an l3vpn's l3vni",
     "mode owned: the domain's DAD",
     "mode owned: a bridge domain's advertise-subnet-prefix-route",
+    "mode owned: the domain's underlay-l3vpn",
     "mode owned: what zebra applies in every mode is none of it",
     "mode: every built row, the node's rt2-irb-model first",
     "mode owned: the default of the node's rt2-irb-model is not written",
+    "underlay: no domain, the default VRF",
+    "underlay: unset, the default VRF",
+    "underlay: l3vpn default named, the default VRF",
+    "underlay: an l3vpn without vrf, the VRF of its name",
+    "underlay: an l3vpn with vrf, that VRF",
+    "underlay: a missing l3vpn is refused",
 ]
 
 for case in CASES:

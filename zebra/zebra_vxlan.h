@@ -87,6 +87,8 @@ struct zebra_evpn_bd_decl {
 struct zebra_evpn_decl {
 	bool domain;
 	bool enabled;
+	/* the VRF of the domain's underlay l3vpn, the EVPN VRF */
+	char underlay_vrf[VRF_NAMSIZ];
 	struct zebra_evpn_bd_decl *bds;
 	struct zsvc_l3vni *l3vnis;
 	struct zsvc_dad dad;
