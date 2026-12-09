@@ -6,12 +6,11 @@
 """
 A bgpd in model mode and the loss of its connection to mgmtd.
 
-r1 runs bgpd --model, r2 bgpd --model -n, r3 a classic bgpd. A bgpd in
-model mode lives for one connection to mgmtd: when it loses it, it ends
-with exit status 75 and a new bgpd takes the configuration of mgmtd, all
-of it before any commit. A classic bgpd does not care about mgmtd. vtysh
--b -d bgpd leaves the YANG section of frr.conf to the vtysh that talks to
-mgmtd.
+r1 runs bgpd --model, r2 bgpd --model -n. A bgpd in model mode lives for
+one connection to mgmtd: when it loses it, it ends with exit status 75 and
+a new bgpd takes the configuration of mgmtd, all of it before any commit.
+vtysh -b -d bgpd leaves the YANG section of frr.conf to the vtysh that
+talks to mgmtd.
 
 A daemon that must take only what mgmtd sends it starts without the load
 of frr.conf (startRouterDaemons(replay_config=False)). Log records are
@@ -40,9 +39,6 @@ from munet.testing.util import retry
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="its subject is a classic bgpd: r3, a classic bgpd that does not care about mgmtd (line 768)"
-    ),
 ]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -67,11 +63,10 @@ STATUS_75 = "exit status 75"
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = Topogen({"s1": ("r1", "r2", "r3")}, request.module.__name__)
+    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model -n")])
-    tgen.gears["r3"].load_frr_config(extra_daemons=["bgpd"])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -474,7 +469,7 @@ def test_a_bgpd_started_before_mgmtd_takes_the_saved_configuration(tgen):
     mgmtd loads from frr.conf."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    for name in ("r1", "r2", "r3"):
+    for name in ("r1", "r2"):
         config_loads_ok(tgen.gears[name])
     r1 = tgen.gears["r1"]
     seed(r1)
@@ -765,24 +760,3 @@ def test_a_single_daemon_load_leaves_the_section_to_mgmtd(tgen):
     assert status == 0, "vtysh -b -d mgmtd exited %s\n%s" % (status, out)
     assert mgmtd_trees(r1).get(BASE_KEY) == SPLIT_BGP
     all_run(r1)
-
-
-def test_a_classic_bgpd_outlives_mgmtd(tgen):
-    "A classic bgpd is no backend of mgmtd: it keeps running without it."
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r3 = tgen.gears["r3"]
-    assert wait_local_as(r3, 65003) is None
-    bgpd = daemon(r3, "bgpd")
-    try:
-        kill(r3, "mgmtd")
-        assert bgpd.running(), "the classic bgpd ended with mgmtd"
-        assert local_as(r3) == 65003
-        start(r3, ["mgmtd"])
-        assert wait_backend(r3, "zebra") is None
-        assert bgpd.running(), "the classic bgpd ended with mgmtd"
-        assert pid_of(r3, "bgpd") == bgpd.pid
-        assert wait_local_as(r3, 65003) is None
-        all_run(r3)
-    finally:
-        restore(r3)
