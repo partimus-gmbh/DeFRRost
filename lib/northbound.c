@@ -3538,7 +3538,39 @@ int nb_assure_module(const char *module_name)
 		.nodes = { { .xpath = NULL } },                                                   \
 	}
 
-NB_AUGMENT_HELD(nb_bgp_filter_held, "frr-bgp-filter");
+/*
+ * The BGP lists that frr-bgp-filter puts below /frr-filter:lib: no process
+ * builds them, bgpd reads its lists from /frr-bgp-policy:bgp-policy. A
+ * candidate that holds one is refused, in mgmtd before any backend sees
+ * it.
+ */
+static int nb_bgp_filter_refuse(const struct nb_config *candidate,
+				const struct nb_config_cbs *changes, char *errmsg,
+				size_t errmsg_len)
+{
+	const struct lyd_node *lib, *child;
+
+	lib = candidate->dnode ? yang_dnode_get(candidate->dnode, "/frr-filter:lib") : NULL;
+	if (!lib)
+		return NB_OK;
+	LY_LIST_FOR (lyd_child(lib), child) {
+		if (strcmp(child->schema->module->name, "frr-bgp-filter"))
+			continue;
+		snprintfrr(errmsg, errmsg_len,
+			   "frr-bgp-filter:%s below /frr-filter:lib is built by no daemon: configure BGP lists in /frr-bgp-policy:bgp-policy",
+			   child->schema->name);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
+static const struct frr_yang_module_info nb_bgp_filter_held = {
+	.name = "frr-bgp-filter",
+	.ignore_cfg_cbs = true,
+	.validate_candidate = nb_bgp_filter_refuse,
+	.nodes = { { .xpath = NULL } },
+};
+
 NB_AUGMENT_HELD(nb_bgp_route_map_held, "frr-bgp-route-map");
 NB_AUGMENT_HELD(nb_ospf_route_map_held, "frr-ospf-route-map");
 NB_AUGMENT_HELD(nb_ospf6_route_map_held, "frr-ospf6-route-map");
