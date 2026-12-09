@@ -1236,6 +1236,15 @@ Configuring Peers
    This is because the conditional advertisement feature has its own timers to
    trigger the advertisement/scanning of desired routes.
 
+In the model, ``allow-own-as`` of a neighbor's address family accepts
+routes whose AS path holds this router's AS up to that many times, or
+``origin``: when the AS is the origin AS. ``allow-own-as-route-map`` limits
+it to the routes the route-map permits; the route-map only matches, its
+set actions are refused. The route-map needs ``allow-own-as``, written at
+the neighbor or inherited from its group, and a route-map that is bound
+cannot be deleted. A group's values reach its members, a member's own
+value wins.
+
 Displaying Information about Peers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
