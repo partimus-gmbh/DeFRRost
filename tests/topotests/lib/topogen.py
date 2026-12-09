@@ -465,13 +465,31 @@ class Topogen(object):
         if router is None:
             # pylint: disable=r1704
             # XXX should be hosts?
-            for router in self.routers().values():
-                router.start()
+            routers = list(self.routers().values())
         else:
             if isinstance(router, str):
                 router = self.gears[router]
+            routers = [router]
 
+        for router in routers:
+            loads = getattr(router.net, "config_loads", [])
+            before = len(loads)
             router.start()
+            # A start whose YANG section was rejected runs the text part
+            # alone: the suite would test daemons without their model
+            # configuration and fail far from the cause, or not at all.
+            # Suites that test a rejection restart through router.start().
+            rejected = [
+                out
+                for _, out in getattr(router.net, "config_loads", [])[before:]
+                if "% The YANG section of " in out and " was not loaded" in out
+            ]
+            assert (
+                not rejected
+            ), "%s: the YANG section of its configuration was rejected:\n%s" % (
+                router.name,
+                "\n".join(rejected),
+            )
 
     def stop_topology(self):
         """
