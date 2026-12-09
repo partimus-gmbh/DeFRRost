@@ -16,7 +16,7 @@ CASES = [
     "acl: a cisco-style duplicate is found, other values are none",
     "acl: a mac duplicate is found",
     "acl: an ipv6 cisco-style entry is compared with its own list only",
-    "plist: a duplicate is found with the other's sequence, it is no finding of the tree",
+    "plist: a duplicate is no finding of the tree",
     "tree: the check of a whole tree finds the duplicates and the bad lengths, "
     "nothing else",
     "callbacks: bad lengths and a duplicate are refused with their texts, "
