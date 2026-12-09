@@ -1101,9 +1101,6 @@ extern bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char
 #define AGGREGATE_AS_SET   1
 #define AGGREGATE_AS_UNSET 0
 
-extern afi_t bgp_node_afi(struct vty *vty);
-extern safi_t bgp_node_safi(struct vty *vty);
-
 extern struct bgp_path_info *info_make(int type, int sub_type,
 				       unsigned short instance,
 				       struct peer *peer, struct attr *attr,
