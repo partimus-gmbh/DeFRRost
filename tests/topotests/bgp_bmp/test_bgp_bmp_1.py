@@ -99,7 +99,7 @@ ip link add vrf1 type vrf table 10
     shutdown_bringup_interface_in_kernel(tgen, "r2", "vrf1", True)
 
     tgen.gears["r1"].load_frr_config(daemons=["zebra", BGPD_MODEL])
-    tgen.gears["r2"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
 
     tgen.start_router()
     config_loads_ok(tgen.gears["r1"])

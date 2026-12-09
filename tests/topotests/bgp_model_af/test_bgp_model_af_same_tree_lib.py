@@ -8,7 +8,7 @@ The check behind same_tree() (scalars_lib.py) certifies only the sessions
 the topology gives. No router runs here: stand-ins answer the neighbor
 reply each case gives, and settled() is read more often than SETTLE.
 
-- The topology's sessions: from the frr.conf of each other router the
+- The topology's sessions: from the frr.conf of each classic router the
   module starts (its names, never the routers that run); a router without
   one fails.
 - An unreadable reply of a router never settles, nor does a router that is

@@ -4,7 +4,7 @@
 #
 """
 What the modules of bgp_model_af share: r1 runs mgmtd and bgpd in model
-mode (bgpd --model), r2 runs a model bgpd too and peers with r1, both on one
+mode (bgpd --model), r2 runs a classic bgpd and peers with r1, both on one
 switch (192.0.2.1 and 192.0.2.2; the frr.conf files hold the addresses
 and, for r2, debug bgp neighbor-events). Each module configures BGP
 itself, in its own topology.
@@ -17,7 +17,7 @@ import json
 import os
 
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import config, config_loads_ok, edit_ok
 from lib.topogen import Topogen
 
 R1 = "192.0.2.1"
@@ -69,11 +69,14 @@ BASE_FAMILIES = FAMILIES + [
 
 
 def start(request, names=("r1", "r2")):
-    "The routers of names with bgpd --model, on one switch."
+    "r1 with bgpd --model and r2 with a classic bgpd, on one switch."
     tgen = Topogen({"s1": tuple(names)}, request.module.__name__)
     tgen.start_topology()
     for name in names:
-        tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
+        if name == "r1":
+            tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
+        else:
+            tgen.gears[name].load_frr_config(extra_daemons=["bgpd"])
     tgen.start_router()
     return tgen
 
@@ -120,15 +123,16 @@ def commit_top(r1, data):
     edit_ok(r1, "merge", TOP, {MODULE: data})
 
 
-def peer(router, local_as):
-    "router's instance with r1 as neighbor, which it tries every second."
-    neighbor = {"address": R1, "remote-as": 65001, "timers": {"connect-retry": 1}}
-    data = {
-        "autonomous-system": local_as,
-        "ebgp-requires-policy": False,
-        "neighbor": [neighbor],
-    }
-    edit_ok(router, "merge", BGP, {MODULE: data})
+def classic_peer(router, local_as):
+    "router's classic instance with r1 as neighbor, which it tries every second."
+    config(
+        router,
+        "configure terminal\n"
+        "router bgp %s\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n" % (local_as, R1, R1),
+    )
 
 
 def neighbor(router, address):

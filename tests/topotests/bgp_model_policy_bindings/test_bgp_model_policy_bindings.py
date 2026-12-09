@@ -9,7 +9,7 @@ binding with its route-map or list in one commit, an edit of the map or
 list alone, and the binding's removal, all applied inside the commit
 that carries them, without a session reset.
 
-r1 runs mgmtd, zebra and bgpd --model. r2, r3 and r4 run one too.
+r1 runs mgmtd, zebra and bgpd --model. r2, r3 and r4 run a classic bgpd.
 r2 sends r1 203.0.113.0/24 and 203.0.114.0/24 with the AS path 65002,
 203.0.115.0/24 with 65002 65002 65002, and 203.0.116.0/24 and
 203.0.117.0/24 with 65002 65001, which r1 drops as a loop unless
@@ -67,12 +67,12 @@ INSTANCE = {
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 to r4 with bgpd --model, on s1."
+    "r1 with bgpd --model, r2 to r4 classic, on s1."
     tgen = Topogen({"s1": ("r1", "r2", "r3", "r4")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     for name in ("r2", "r3", "r4"):
-        tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
+        tgen.gears[name].load_frr_config()
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

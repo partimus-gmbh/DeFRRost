@@ -4,8 +4,8 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The TCP MD5 password of an interface neighbor of the model, seen at r2.
-r1 (bgpd --model) has the interface neighbor r1-eth0 in group
+The TCP MD5 password of an interface neighbor of the model, seen at r2
+(classic). r1 (bgpd --model) has the interface neighbor r1-eth0 in group
 G, r2 the interface neighbor r2-eth0; the session runs over the IPv6 link-local
 addresses, so the key is one of r1's link-local address of r2.
 
@@ -51,6 +51,7 @@ from interface_lib import (
 from neighbor_lib import (
     INSTANCE,
     backend,
+    classic,
     commit,
     established,
     loads_ok,
@@ -83,12 +84,9 @@ def tgen(request):
 def r2_password(r2, password, name=R2_IF):
     "r2's key toward r1 on name, None: none."
     if password is None:
-        remove(r2, "/interface-neighbor[interface='%s']/tcp-md5-password" % name)
+        classic(r2, "router bgp 65002\n no neighbor %s password\n" % name)
     else:
-        commit(
-            r2,
-            {"interface-neighbor": [{"interface": name, "tcp-md5-password": password}]},
-        )
+        classic(r2, "router bgp 65002\n neighbor %s password %s\n" % (name, password))
 
 
 def kept_out(r1, r2, counter, since):
@@ -111,20 +109,13 @@ def test_the_group_password_with_r2_s_same_key(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(
+    classic(
         r2,
-        {
-            "autonomous-system": 65002,
-            "ebgp-requires-policy": False,
-            "interface-neighbor": [
-                {
-                    "interface": R2_IF,
-                    "remote-as": "external",
-                    "timers": {"connect-retry": 1},
-                    "tcp-md5-password": "secret1",
-                }
-            ],
-        },
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s interface remote-as external\n"
+        " neighbor %s timers connect 1\n"
+        " neighbor %s password secret1\n" % (R2_IF, R2_IF, R2_IF),
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
@@ -236,18 +227,12 @@ def test_the_interface_appears_and_r2_comes_in_with_the_key(tgen):
     )
     r1.cmd_raises("ip link set %s up" % R1_LATE)
     r2.cmd_raises("ip link set %s up" % R2_LATE)
-    commit(
+    classic(
         r2,
-        {
-            "interface-neighbor": [
-                {
-                    "interface": R2_LATE,
-                    "remote-as": "external",
-                    "timers": {"connect-retry": 1},
-                    "tcp-md5-password": "late1",
-                }
-            ]
-        },
+        "router bgp 65002\n"
+        " neighbor %s interface remote-as external\n"
+        " neighbor %s timers connect 1\n"
+        " neighbor %s password late1\n" % (R2_LATE, R2_LATE, R2_LATE),
     )
     wait_for(
         talks(r2, R2_LATE, True),

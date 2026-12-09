@@ -6,7 +6,7 @@
 """
 BFD of an interface neighbor of the model, seen at
 r2's bfdd. r1 (bgpd --model) has the interface neighbor r1-eth0 in
-group G, r2 the interface neighbor r2-eth0 with `neighbor
+group G, r2 (classic) the interface neighbor r2-eth0 with `neighbor
 r2-eth0 bfd`; both run bfdd. The session runs over the IPv6 link-local
 addresses, so the BFD session does as well: r2's BFD peer is r1's
 link-local address on r1-eth0.
@@ -50,7 +50,6 @@ from neighbor_lib import (
     classic,
     commit,
     established,
-    interface_peer,
     loads_ok,
     neighbor,
     remove,
@@ -76,7 +75,7 @@ MULTIPLIER, RX, TX = 4, 1200, 1500
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 and r2 (bgpd --model), both with bfdd, two links."
+    "r1 (bgpd --model) and r2 (classic), both with bfdd, two links."
     tgen = start_two_links(request, others=["bfdd"])
     yield tgen
     tgen.stop_topology()
@@ -184,7 +183,15 @@ def test_enabled_false_under_the_group_profile(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     classic(r1, SLOW_PROFILE)
     classic(r2, CALM_PROFILE)
-    interface_peer(r2, 65002, R2_IF, {"bfd": {"enabled": True, "profile": "calm"}})
+    classic(
+        r2,
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s interface remote-as external\n"
+        " neighbor %s timers connect 1\n"
+        " neighbor %s bfd\n"
+        " neighbor %s bfd profile calm\n" % (R2_IF, R2_IF, R2_IF, R2_IF),
+    )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["group"] = [
@@ -316,7 +323,7 @@ def test_wait_for_bfd_up_holds_the_session(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     lla2 = address_of(r2, R2_IF)
-    remove(r2, "/interface-neighbor[interface='%s']/bfd" % R2_IF)
+    classic(r2, "router bgp 65002\n no neighbor %s bfd\n" % R2_IF)
     commit(
         r1,
         {

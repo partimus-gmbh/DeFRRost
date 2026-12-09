@@ -76,7 +76,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     tgen.gears["r1mirror"].load_frr_config(daemons=["zebra", BGPD_MODEL])
-    tgen.gears["r2mirror"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2mirror"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
 
     tgen.start_router()
     config_loads_ok(tgen.gears["r1mirror"])

@@ -4,7 +4,8 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The TCP MD5 password of the model's neighbors, seen at r2:
+The TCP MD5 password of the model's neighbors, seen at r2
+(classic):
 
 - The group's password reaches r2: the session with r2's matching
   password comes up.
@@ -50,6 +51,8 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
+    classic,
+    classic_peer,
     commit,
     established,
     loads_ok,
@@ -58,7 +61,6 @@ from neighbor_lib import (
     neighbor,
     not_established,
     notifications,
-    peer,
     remove,
     session,
     start,
@@ -91,7 +93,7 @@ def tgen(request):
 
 def r2_password(r2, password):
     "r2's password to r1."
-    commit(r2, {"neighbor": [{"address": R1, "tcp-md5-password": password}]})
+    classic(r2, "router bgp 65002\n neighbor %s password %s\n" % (R1, password))
 
 
 def md5_unexpected(router):
@@ -131,7 +133,7 @@ def test_the_group_password_reaches_r2(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    peer(r2, 65002, {"tcp-md5-password": "secret1"})
+    classic_peer(r2, 65002, " neighbor %s password secret1\n" % R1)
     tree = dict(INSTANCE)
     tree["group"] = [
         {
@@ -223,7 +225,7 @@ def test_a_key_that_cannot_be_installed_is_installed_later(tgen):
     notes = notifications(r2, R1)
     remove(r1, "/group[name='G']/tcp-md5-password")
     wait_for(told_once(r2, notes), "r2 was not told once")
-    remove(r2, "/neighbor[address='%s']/tcp-md5-password" % R1)
+    classic(r2, "router bgp 65002\n no neighbor %s password\n" % R1)
     wait_for(established(r2, R1), "r2 did not reach the passive r1 without a key")
     optmem = r1.cmd_raises("sysctl -n net.core.optmem_max").strip()
     at = log_length(r1)

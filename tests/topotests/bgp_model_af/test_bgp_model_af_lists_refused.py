@@ -32,7 +32,7 @@ from af_lib import (
     NOT_OF_FAMILY,
     R1,
     backend,
-    peer,
+    classic_peer,
     commit,
     established,
     loads_ok,
@@ -142,7 +142,7 @@ def test_the_session_comes_up(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    peer(r2, 65002)
+    classic_peer(r2, 65002)
     commit(r1, INSTANCE)
     wait_for(established(r2, R1), "r2 never reached r1")
     BEFORE.update(session(r2, R1))

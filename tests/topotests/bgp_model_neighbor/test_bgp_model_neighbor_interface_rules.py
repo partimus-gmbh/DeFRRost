@@ -9,7 +9,7 @@ interface neighbor of the model
 (bgp_model_interface_neighbor_refused() and local_as_layers_validate(),
 bgpd/bgp_model_rules.c), at the neighbor and through its group G,
 with bgpd running and with bgpd stopped, while r1's interface neighbor
-r1-eth0 has a running session with r2:
+r1-eth0 has a running session with r2 (classic):
 
 - ttl-security-hops 2 (the peer is one hop away: at most 1);
 - ebgp-multihop, connected-check false, transport/source-address,
@@ -42,8 +42,8 @@ from neighbor_lib import (
     INSTANCE,
     MODULE,
     backend,
+    classic,
     commit,
-    interface_peer,
     loads_ok,
     session,
     wait_for,
@@ -174,7 +174,13 @@ def test_the_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    interface_peer(r2, 65002, R2_IF)
+    classic(
+        r2,
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s interface remote-as external\n"
+        " neighbor %s timers connect 1\n" % (R2_IF, R2_IF),
+    )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["group"] = [{"name": "G", "remote-as": "external"}]

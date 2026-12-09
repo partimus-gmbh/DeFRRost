@@ -12,8 +12,7 @@ test_bgp_lu_owner_model.py runs r1 with bgpd --model and puts its whole tree
 with each step. Both import the cases of this module.
 
 r1 (AS 65001) shares s1 with r2 (AS 65002), r4 (AS 65004) and r5
-(AS 65005), and s2 with r3 (AS 65003). All of them run bgpd --model,
-their BGP the YANG section of their frr.conf.
+(AS 65005), and s2 with r3 (AS 65003). All of them are classic but r1.
 
 - r2 at 192.0.2.2: IPv4 labeled unicast and IPv4 multicast, dynamic
   capability on both ends; a family that goes or comes resets the
@@ -75,16 +74,16 @@ STATE = dict(DEFAULTS)
 
 
 def start(request, model):
-    """r1 with bgpd --model (model) or a classic bgpd, the others with
-    bgpd --model, each with its frr.conf."""
+    """r1 with bgpd --model (model) or a classic bgpd, the others classic,
+    each with its frr.conf."""
     links = {"s1": ("r1", "r2", "r4", "r5"), "s2": ("r1", "r3")}
     tgen = Topogen(links, request.module.__name__)
     tgen.start_topology()
     for name in ("r1", "r2", "r3", "r4", "r5"):
-        if name == "r1" and not model:
-            tgen.gears[name].load_frr_config(extra_daemons=["bgpd"])
-        else:
+        if name == "r1" and model:
             tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
+        else:
+            tgen.gears[name].load_frr_config(extra_daemons=["bgpd"])
     tgen.start_router()
     STATE.clear()
     STATE.update(DEFAULTS)

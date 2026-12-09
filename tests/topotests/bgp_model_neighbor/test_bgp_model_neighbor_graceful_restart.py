@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-graceful-restart/mode of a model neighbor, seen at r2 (
+graceful-restart/mode of a model neighbor, seen at r2 (classic,
 helper by default) as the mode r1 announces in its OPEN ("remoteGrMode":
 Restart, Helper or Disable).
 
@@ -32,11 +32,11 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
+    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
-    peer,
     remove,
     session,
     start,
@@ -51,7 +51,7 @@ MODE = "graceful-restart/mode"
 SHOWN = {"restarter": "Restart", "helper": "Helper", "disable": "Disable"}
 # r2 is passive: r1's connection is the only one, so no collision Cease
 # from r1 adds to the NOTIFICATIONs r2 counts (peer_xfer_stats(), bgp_fsm.c).
-PASSIVE = {"transport": {"passive-mode": True}}
+PASSIVE = " neighbor %s passive\n" % R1
 
 # Each of the twelve moves between unset (None) and the three modes once.
 CIRCUIT = [
@@ -126,7 +126,7 @@ def test_the_session_comes_up_in_the_instances_mode(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    peer(r2, 65002, PASSIVE)
+    classic_peer(r2, 65002, PASSIVE)
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["group"] = [{"name": "G", "remote-as": 65002}]

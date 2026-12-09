@@ -5,7 +5,7 @@
 #
 """
 What a commit does to the sessions of the model's neighbors, seen at the
-other end (r2 and r3).
+other end (r2 and r3, classic).
 
 - remote-as auto takes an iBGP OPEN (r3 in r1's AS) and an eBGP OPEN (r2),
   and an unrelated commit afterwards leaves both sessions: the OPEN
@@ -36,12 +36,13 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
+    classic,
+    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
     notifications,
-    peer,
     remove,
     session,
     start,
@@ -125,8 +126,8 @@ def test_remote_as_auto_takes_an_ibgp_and_an_ebgp_open(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    peer(r2, 65002)
-    peer(r3, 65001)
+    classic_peer(r2, 65002)
+    classic_peer(r3, 65001)
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["neighbor"] = [
@@ -154,8 +155,8 @@ def test_a_move_between_equal_groups_keeps_the_session(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    remove(r3, "")
-    peer(r3, 65003)
+    classic(r3, "no router bgp 65001\n")
+    classic_peer(r3, 65003)
     wait_for(established(r3, R1), "r3 (now eBGP) never reached r1")
     equal = {"remote-as": "external", "timers": {"connect-retry": 1}}
     commit(

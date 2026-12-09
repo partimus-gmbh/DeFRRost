@@ -5,7 +5,7 @@
 #
 """
 discard-attributes and treat-as-withdraw-attributes of a model neighbor, seen
-in the route r1 takes from r2: r2 sends 198.51.100.0/24 with a
+in the route r1 takes from r2: r2 (classic) sends 198.51.100.0/24 with a
 COMMUNITIES attribute (8) and a LARGE_COMMUNITIES attribute (32).
 
 - A list of the group G applies to its member r2; r2's own list
@@ -39,10 +39,10 @@ from neighbor_lib import (
     R2,
     backend,
     bgp_set,
+    classic_peer,
     commit,
     established,
     loads_ok,
-    peer,
     policy,
     remove,
     session,
@@ -153,14 +153,14 @@ def test_the_route_comes_with_both_attributes(tgen):
             }
         ],
     )
-    peer(
+    classic_peer(
         r2,
         65002,
-        neighbor={"address-family": {"ipv4-unicast": {"export-route-map": "MARK"}}},
-        tree={
-            "network-requires-rib-route": False,
-            "address-family": {"ipv4-unicast": {"network": [{"prefix": PREFIX}]}},
-        },
+        " no bgp network import-check\n"
+        " address-family ipv4 unicast\n"
+        "  network %s\n"
+        "  neighbor %s route-map MARK out\n"
+        " exit-address-family\n" % (PREFIX, R1),
     )
     commit(r1, tree())
     wait_for(established(r2, R1), "r2 never reached r1")

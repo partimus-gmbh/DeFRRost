@@ -38,11 +38,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import vtysh_lines, vtysh_ok
+from lib.mgmt_edit import config, vtysh_lines, vtysh_ok
 from af_lib import BGP, MODULE
 from lists_lib import R4_PREFIXES, TOPOLOGY, paths, r2_has, r2_has_is, start, up
 from scalars_lib import (
-    announce_prefixes,
     commit,
     family,
     family_lines,
@@ -102,7 +101,11 @@ def aggregate_line(r1, want):
 
 def r4_announces(tgen, prefix, announce):
     "r4 announces prefix (announce) or withdraws it."
-    announce_prefixes(tgen.gears["r4"], [prefix], announce)
+    config(
+        tgen.gears["r4"],
+        "configure terminal\nrouter bgp 65004\naddress-family ipv4 unicast\n"
+        "%snetwork %s\n" % ("" if announce else "no ", prefix),
+    )
 
 
 def r1_has_r4(tgen, prefix):

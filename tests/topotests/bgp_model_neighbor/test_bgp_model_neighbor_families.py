@@ -32,11 +32,11 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
+    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
-    peer,
     restart_bgpd,
     start,
     wait_for,
@@ -92,14 +92,16 @@ def test_a_default_family_disabled_with_a_peer_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    peer(
+    classic_peer(
         r2,
         65002,
-        neighbor={"address-family": {"ipv4-multicast": {"admin-state": "enable"}}},
-        tree={
-            "network-requires-rib-route": False,
-            "address-family": {"ipv4-unicast": {"network": [{"prefix": ROUTE}]}},
-        },
+        " no bgp network import-check\n"
+        " address-family ipv4 unicast\n"
+        "  network %s\n"
+        " exit-address-family\n"
+        " address-family ipv4 multicast\n"
+        "  neighbor %s activate\n"
+        " exit-address-family\n" % (ROUTE, R1),
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
@@ -138,17 +140,17 @@ def test_labeled_unicast_defaults_give_a_first_peer_labels(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
-    # ipv4 unicast is on for a neighbor by default: it leaves it before
-    # it can take ipv4 labeled-unicast
-    peer(
+    # classic_peer() made the neighbor with bgp default ipv4-unicast on: it
+    # leaves ipv4 unicast before it can activate ipv4 labeled-unicast
+    classic_peer(
         r3,
         65003,
-        neighbor={
-            "address-family": {
-                "ipv4-unicast": {"admin-state": "disable"},
-                "ipv4-labeled-unicast": {"admin-state": "enable"},
-            }
-        },
+        " address-family ipv4 unicast\n"
+        "  no neighbor %s activate\n"
+        " exit-address-family\n"
+        " address-family ipv4 labeled-unicast\n"
+        "  neighbor %s activate\n"
+        " exit-address-family\n" % (R1, R1),
     )
     own = {
         "ipv4-unicast": {"admin-state": "enable"},

@@ -4,8 +4,8 @@
 #
 """
 What the session tests of bgp_model_neighbor share: r1 runs mgmtd and bgpd
-in model mode (bgpd --model), r2 and r3 run a model bgpd as well and peer
-with r1, all on one switch (192.0.2.1 to 192.0.2.3; the frr.conf files hold
+in model mode (bgpd --model), r2 and r3 run a classic bgpd and peer with
+r1, all on one switch (192.0.2.1 to 192.0.2.3; the frr.conf files hold
 the addresses and, for r2 and r3, debug bgp neighbor-events). Each test
 module configures BGP itself, in its own topology.
 
@@ -43,16 +43,15 @@ INSTANCE = {
 }
 
 
-def start(request, names=("r1", "r2", "r3"), classic=()):
-    """The routers names with bgpd --model on one switch, the ones of
-    classic with a classic bgpd."""
+def start(request, names=("r1", "r2", "r3")):
+    "r1 with bgpd --model and the others with a classic bgpd, on one switch."
     tgen = Topogen({"s1": tuple(names)}, request.module.__name__)
     tgen.start_topology()
     for name in names:
-        if name in classic:
-            tgen.gears[name].load_frr_config(extra_daemons=["bgpd"])
-        else:
+        if name == "r1":
             tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
+        else:
+            tgen.gears[name].load_frr_config(extra_daemons=["bgpd"])
     tgen.start_router()
     return tgen
 
@@ -132,8 +131,7 @@ def remove(r1, path):
 
 
 def classic(router, text):
-    """Configure router from 'configure terminal' on with classic text (bfdd,
-    a classic bgpd): it must succeed."""
+    "Configure a classic router from 'configure terminal' on: it must succeed."
     config(router, "configure terminal\n" + text)
 
 
@@ -158,58 +156,15 @@ def policy(router, route_maps, prefix_lists=()):
     edits_ok(router, edits)
 
 
-def merged(data, more):
-    """data with more merged into it, containers key by key (a copy, the
-    lists of more replace those of data)."""
-    out = dict(data)
-    for key, value in more.items():
-        if isinstance(value, dict) and isinstance(out.get(key), dict):
-            out[key] = merged(out[key], value)
-        else:
-            out[key] = value
-    return out
-
-
-def peer_tree(local_as, neighbor=None, tree=None, remote_as=65001):
-    """The instance of AS local_as of a peer of r1, without eBGP policy:
-    r1 its neighbor of AS remote_as, which it tries every second, with the
-    leaves of neighbor, and the instance with those of tree (its neighbor
-    list goes after r1)."""
-    entry = merged(
-        {"address": R1, "remote-as": remote_as, "timers": {"connect-retry": 1}},
-        neighbor or {},
-    )
-    data = merged(
-        {"autonomous-system": local_as, "ebgp-requires-policy": False}, tree or {}
-    )
-    data["neighbor"] = [entry] + list(data.get("neighbor", []))
-    return data
-
-
-def peer(router, local_as, neighbor=None, tree=None, remote_as=65001):
-    "Commit peer_tree() at router."
-    commit(router, peer_tree(local_as, neighbor, tree, remote_as))
-
-
-def interface_peer(router, local_as, interface, neighbor=None):
-    """Commit at router its instance of AS local_as, without eBGP policy,
-    with the interface neighbor interface of remote-as external, tried
-    every second, with the leaves of neighbor."""
-    entry = merged(
-        {
-            "interface": interface,
-            "remote-as": "external",
-            "timers": {"connect-retry": 1},
-        },
-        neighbor or {},
-    )
-    commit(
+def classic_peer(router, local_as, extra=""):
+    """router's classic instance with r1 as neighbor, which it tries every
+    second, plus the lines of extra."""
+    classic(
         router,
-        {
-            "autonomous-system": local_as,
-            "ebgp-requires-policy": False,
-            "interface-neighbor": [entry],
-        },
+        "router bgp %s\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n%s" % (local_as, R1, R1, extra),
     )
 
 

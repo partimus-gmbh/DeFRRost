@@ -30,9 +30,9 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.mgmt_edit import config
 from scalars_lib import (
     UNREACHABLE,
-    announce_prefixes,
     bgp_paths,
     commit,
     family,
@@ -69,7 +69,13 @@ def upa(data):
 
 def r3_announces(tgen, announce):
     "r3 announces the three prefixes (announce) or withdraws them."
-    announce_prefixes(tgen.gears["r3"], UNREACHABLE, announce)
+    lines = "".join(
+        "%snetwork %s\n" % ("" if announce else "no ", prefix) for prefix in UNREACHABLE
+    )
+    config(
+        tgen.gears["r3"],
+        "configure terminal\nrouter bgp 65003\naddress-family ipv4 unicast\n" + lines,
+    )
 
 
 def r1_reachable(tgen):

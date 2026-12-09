@@ -8,7 +8,7 @@ The address rule with a password: an address neighbor of the
 model claims the derived address of an interface neighbor that has a
 password. r1 (bgpd --model) on r1-eth1 (10.0.0.0/31) has the interface
 neighbor r1-eth1 with the key "ifkey", which derives r2's address
-10.0.0.1. r2 has one neighbor, 10.0.0.0, and changes its key to
+10.0.0.1. r2 (classic) has one neighbor, 10.0.0.0, and changes its key to
 what the neighbor of r1 that talks to it has. Which of r1's two neighbors
 talks to r2 shows at r1 (interface_lib.holds()).
 
@@ -59,11 +59,11 @@ from interface_lib import (
 from neighbor_lib import (
     INSTANCE,
     backend,
+    classic,
     commit,
     established,
     loads_ok,
     not_established,
-    peer_tree,
     remove,
     session,
     wait_for,
@@ -86,9 +86,9 @@ def tgen(request):
 def r2_password(r2, password):
     "r2's key toward 10.0.0.0, None: none."
     if password is None:
-        remove(r2, "/neighbor[address='%s']/tcp-md5-password" % R1_V4)
+        classic(r2, "router bgp 65002\n no neighbor %s password\n" % R1_V4)
     else:
-        commit(r2, {"neighbor": [{"address": R1_V4, "tcp-md5-password": password}]})
+        classic(r2, "router bgp 65002\n neighbor %s password %s\n" % (R1_V4, password))
 
 
 def address_neighbor(password=None):
@@ -119,7 +119,14 @@ def test_the_interface_neighbor_with_r2_s_key(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(r2, peer_tree(65002, {"address": R1_V4, "tcp-md5-password": "ifkey"}))
+    classic(
+        r2,
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n"
+        " neighbor %s password ifkey\n" % (R1_V4, R1_V4, R1_V4),
+    )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["interface-neighbor"] = [

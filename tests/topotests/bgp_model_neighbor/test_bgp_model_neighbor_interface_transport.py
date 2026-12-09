@@ -6,7 +6,7 @@
 """
 The transport leaves that an interface neighbor of the model
  takes: remote-port, tcp-mss, shutdown-on-high-rtt and
-ttl-security-hops 1, seen at r2. r1 (bgpd --model) has the
+ttl-security-hops 1, seen at r2 (classic). r1 (bgpd --model) has the
 interface neighbor r1-eth0 in group G; r2 has the interface neighbor
 r2-eth0, listens on port 1179 only (bgpd -p 1179) and is passive, so
 every session is one r1 opens over the IPv6 link-local addresses, to the
@@ -57,6 +57,7 @@ from interface_lib import (
 from neighbor_lib import (
     INSTANCE,
     backend,
+    classic,
     commit,
     established,
     loads_ok,
@@ -83,7 +84,7 @@ REASON = "shutdown due to high round-trip-time"
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 (bgpd --model) and r2 (bgpd --model on port 1179), two links."
+    "r1 (bgpd --model) and r2 (classic bgpd on port 1179), two links."
     tgen = start_two_links(request, r2_bgpd=("bgpd", "-p %d" % PORT))
     yield tgen
     tgen.stop_topology()
@@ -145,19 +146,12 @@ def test_the_group_port_reaches_r2(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(
+    classic(
         r2,
-        {
-            "autonomous-system": 65002,
-            "ebgp-requires-policy": False,
-            "interface-neighbor": [
-                {
-                    "interface": R2_IF,
-                    "remote-as": "external",
-                    "transport": {"passive-mode": True},
-                }
-            ],
-        },
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s interface remote-as external\n"
+        " neighbor %s passive\n" % (R2_IF, R2_IF),
     )
     tree = dict(INSTANCE)
     tree["group"] = [
@@ -243,14 +237,7 @@ def test_the_rtt_trip(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(
-        r2,
-        {
-            "interface-neighbor": [
-                {"interface": R2_IF, "timers": {"keepalive": 1, "holdtime": 3}}
-            ]
-        },
-    )
+    classic(r2, "router bgp 65002\n neighbor %s timers 1 3\n" % R2_IF)
     commit(
         r1,
         group(
@@ -297,7 +284,7 @@ def test_the_timers_back_to_their_defaults(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    remove(r2, "/interface-neighbor[interface='%s']/timers" % R2_IF)
+    classic(r2, "router bgp 65002\n no neighbor %s timers\n" % R2_IF)
     # G keeps its connect-retry of 1: r1 keeps connecting where r2 drops it
     remove(r1, GROUP + "/timers/holdtime")
     remove(r1, GROUP + "/timers/keepalive")
@@ -335,7 +322,7 @@ def test_r2_takes_only_ttl_255(tgen):
         pytest.skip(tgen.errors)
     r2 = tgen.gears["r2"]
     drops = tcp_ext(r2, "TCPMinTTLDrop")
-    commit(r2, {"interface-neighbor": [{"interface": R2_IF, "ttl-security-hops": 1}]})
+    classic(r2, "router bgp 65002\n neighbor %s ttl-security hops 1\n" % R2_IF)
     wait_for(kept_out(r2, drops), "r2 takes r1's hop limit 1")
 
 

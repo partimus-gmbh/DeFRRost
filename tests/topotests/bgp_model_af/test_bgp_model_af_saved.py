@@ -39,7 +39,7 @@ from af_lib import (
     R1,
     TOP,
     backend,
-    peer,
+    classic_peer,
     established,
     loads_ok,
     neighbor,
@@ -141,7 +141,7 @@ def test_the_configuration_loads(tgen):
         pytest.skip(tgen.errors)
     loads_ok(tgen)
     wait_for(backend(tgen.gears["r1"]), "bgpd is no backend of mgmtd")
-    peer(tgen.gears["r2"], 65002)
+    classic_peer(tgen.gears["r2"], 65002)
 
 
 @pytest.mark.parametrize("name", sorted(ENTRIES))
