@@ -27,6 +27,7 @@ from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.topojson import build_topo_from_json, build_config_from_json
 from lib.common_config import retry, run_frr_cmd
+from lib.mgmt_edit import edit_ok
 
 # Import topoJson from lib, to create topology and initial configuration
 from lib.common_config import (
@@ -41,6 +42,13 @@ from lib.common_config import (
 
 # pytest, bgp only
 pytestmark = pytest.mark.bgpd
+
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+
+
+def bgp_merge(router, bgp):
+    "Merge bgp into the router's BGP instance of the default VRF."
+    edit_ok(router, "merge", BGP, {"frr-bgp:bgp": bgp})
 
 
 def build_topo(tgen):
@@ -78,7 +86,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Don't run this test if we have any failure.
     if tgen.routers_have_failure():
@@ -93,14 +101,18 @@ def setup_module(mod):
     # debug bgp neighbor-events
     # debug bgp nht
     # """)
-    r1.vtysh_cmd(
-        f"""
-    configure terminal
-    router bgp 20101
-      bgp disable-ebgp-connected-route-check
-      neighbor 15.20.100.2 remote-as 20102
-      neighbor 15.20.100.2 timers connect 3
-    """
+    bgp_merge(
+        r1,
+        {
+            "ebgp-next-hop-connected-check": False,
+            "neighbor": [
+                {
+                    "address": "15.20.100.2",
+                    "remote-as": 20102,
+                    "timers": {"connect-retry": 3},
+                }
+            ],
+        },
     )
 
     # needed to enforce socket() receive for a transparent IP socket
@@ -115,15 +127,19 @@ def setup_module(mod):
     # debug bgp neighbor-events
     # debug bgp nht
     # """)
-    r2.vtysh_cmd(
-        f"""
-    configure terminal
-    router bgp 20102
-      bgp disable-ebgp-connected-route-check
-      neighbor 10.20.100.1 remote-as 20101
-      neighbor 10.20.100.1 update-source 15.20.100.2
-      neighbor 10.20.100.1 timers connect 3
-    """
+    bgp_merge(
+        r2,
+        {
+            "ebgp-next-hop-connected-check": False,
+            "neighbor": [
+                {
+                    "address": "10.20.100.1",
+                    "remote-as": 20101,
+                    "transport": {"source-address": "15.20.100.2"},
+                    "timers": {"connect-retry": 3},
+                }
+            ],
+        },
     )
 
     logger.info("Running setup_module() done")
@@ -238,12 +254,13 @@ def test_bgp_session_established(request):
         pytest.skip(tgen.errors)
 
     r2 = tgen.gears["r2"]
-    r2.vtysh_cmd(
-        f"""
-    configure terminal
-    router bgp 20102
-      neighbor 10.20.100.1 ip-transparent
-    """
+    bgp_merge(
+        r2,
+        {
+            "neighbor": [
+                {"address": "10.20.100.1", "transport": {"ip-transparent": True}}
+            ]
+        },
     )
 
     # Uncomment below to debug
