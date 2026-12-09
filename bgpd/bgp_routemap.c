@@ -4977,8 +4977,10 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 		route_map_binding_resolve(&filter->usmap.map, map);
 
 	/*
-	 * A model mode sends the conditional advertisement again at a change
-	 * of its maps, as the other outbound bindings
+	 * A change of the advertise-map or the condition map is one of the
+	 * family's conditional configuration, for the scanner; a model mode
+	 * sends the conditional advertisement again at once, as the other
+	 * outbound bindings
 	 */
 	if ((filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0) ||
 	    (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)) {
@@ -4986,10 +4988,9 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 			route_map_binding_resolve(&filter->advmap.amap, map);
 		if (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)
 			filter->advmap.cmap = map;
-		if (route_update && bgp_model_mode()) {
-			peer->advmap_config_change[afi][safi] = true;
+		peer->advmap_config_change[afi][safi] = true;
+		if (route_update && bgp_model_mode())
 			peer_on_policy_change(peer, afi, safi, 1);
-		}
 	}
 
 	if (peer->default_rmap[afi][safi].name
@@ -5006,9 +5007,6 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 		if (route_update && bgp_model_mode())
 			peer_on_policy_change(peer, afi, safi, 0);
 	}
-
-	/* Notify BGP conditional advertisement scanner percess */
-	peer->advmap_config_change[afi][safi] = true;
 }
 
 static void bgp_route_map_update_peer_group(const char *rmap_name,
