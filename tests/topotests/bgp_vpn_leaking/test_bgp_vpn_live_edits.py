@@ -4,22 +4,22 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Three live edits of classic bgpd, each with the result of a cold start
+Three live edits of bgpd, each with the result of a cold start
 with the same configuration.
 
-r1 is a classic PE and the route reflector of r2 and r3 in IPv4 VPN, and
+r1 is a PE and the route reflector of r2 and r3 in IPv4 VPN, and
 does not retain every VPN route. r2 sends the VPN route 10.99.1.0/24 (RD
 65002:1, route-target 65001:301). GREEN exports its connected route
 10.30.1.0/24 (RD 65001:3); r3 sees what r1 advertises of it. The base
 instance has the import route-target 65001:301 configured, without
-`import vpn`. BLUE, a VRF without devices, imports nothing at the start.
+import-from-vpn. BLUE, a VRF without devices, imports nothing at the start.
 
-- The export next hop (`nexthop vpn export`): set, changed, removed and set
+- The export next hop (export-next-hop): set, changed, removed and set
   again live, GREEN's route in r1's VPN table and at r3 has the next hop
   the policy names (r1's own address where it names none), as after a cold
   start.
-- The base instance's import: `import vpn` brings r2's route into the
-  default VRF's unicast table, `no import vpn` takes it out again, as a
+- The base instance's import: import-from-vpn brings r2's route into the
+  default VRF's unicast table, its removal takes it out again, as a
   cold start without the import has it.
 - The replay of the VPN peers: a route-target staged where nothing
   imports, then the import that wants r2's route: r1 sends r2 one
@@ -35,12 +35,12 @@ import pytest
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: live_edits_frr.conf and the run-time text"
-    ),
-]
+os.sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+
+# pylint: disable=C0413
+from leaking_lib import leaking, leaking_remove, rts
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
@@ -113,28 +113,6 @@ def vpn_paths(router, rd, prefix):
     if output is None:
         return None
     return output.get(rd, {}).get("paths", [])
-
-
-def configure(router, instance, *lines):
-    "lines in IPv4 unicast of instance (a `router bgp` line) at router."
-    return router.vtysh_cmd(
-        "\n".join(
-            ["configure terminal", instance, "address-family ipv4 unicast"]
-            + list(lines)
-        )
-    )
-
-
-def green(r1, *lines):
-    return configure(r1, "router bgp 65001 vrf GREEN", *lines)
-
-
-def blue(r1, *lines):
-    return configure(r1, "router bgp 65001 vrf BLUE", *lines)
-
-
-def base(r1, *lines):
-    return configure(r1, "router bgp 65001", *lines)
 
 
 def green_next_hop(r1, r3, next_hop):
@@ -232,16 +210,16 @@ def test_export_next_hop_live():
     GREEN's route has the next hop of the policy, at r1 and at r3.
     """
     r1, _, r3 = routers()
-    green(r1, "nexthop vpn export {}".format(EXPORT_NH))
+    leaking(r1, "GREEN", {"export-next-hop": EXPORT_NH})
     expect(green_next_hop(r1, r3, EXPORT_NH), "the export next hop set")
 
-    green(r1, "nexthop vpn export {}".format(EXPORT_NH_OTHER))
+    leaking(r1, "GREEN", {"export-next-hop": EXPORT_NH_OTHER})
     expect(green_next_hop(r1, r3, EXPORT_NH_OTHER), "the export next hop changed")
 
-    green(r1, "no nexthop vpn export")
+    leaking_remove(r1, "GREEN", "export-next-hop")
     expect(green_next_hop(r1, r3, None), "the export next hop removed")
 
-    green(r1, "nexthop vpn export {}".format(EXPORT_NH))
+    leaking(r1, "GREEN", {"export-next-hop": EXPORT_NH})
     expect(green_next_hop(r1, r3, EXPORT_NH), "the export next hop set again")
 
 
@@ -256,12 +234,16 @@ def test_replay_by_interest():
     r1, _, _ = routers()
     before = refreshes_to_r2(r1)
     assert before is not None, "r1 did not show its neighbor r2"
-    green(r1, "rt vpn import 65001:777")
+    leaking(r1, "GREEN", {"import-route-target": rts(["65001:777"])})
     got = refreshes_to_r2(r1)
     assert got == before, "the staged target: {} refreshes to r2, not {}".format(
         got, before
     )
-    blue(r1, "rt vpn import 65001:301", "import vpn")
+    leaking(
+        r1,
+        "BLUE",
+        {"import-route-target": rts(["65001:301"]), "import-from-vpn": True},
+    )
 
     def blue_has():
         output = r1.vtysh_json("show bgp vrf BLUE ipv4 unicast json")
@@ -275,8 +257,9 @@ def test_replay_by_interest():
     got = refreshes_to_r2(r1)
     assert got == before + 1, "r1 sent r2 {} refreshes, not {}".format(got, before + 1)
 
-    blue(r1, "no import vpn", "no rt vpn import")
-    green(r1, "no rt vpn import")
+    leaking_remove(r1, "BLUE", "import-from-vpn")
+    leaking_remove(r1, "BLUE", "import-route-target")
+    leaking_remove(r1, "GREEN", "import-route-target")
 
 
 def test_base_import_and_back():
@@ -286,11 +269,11 @@ def test_base_import_and_back():
     start without the import.
     """
     r1, _, _ = routers()
-    base(r1, "import vpn")
+    leaking(r1, "default", {"import-from-vpn": True})
     expect(base_has(r1, True), "r2's route in the base")
 
-    base(r1, "no import vpn")
-    expect(base_has(r1, False), "r2's route left in the base after no import vpn")
+    leaking_remove(r1, "default", "import-from-vpn")
+    expect(base_has(r1, False), "r2's route left in the base after the import went")
     expect(functools.partial(zebra_lacks, r1), "r2's route left in zebra")
 
 
