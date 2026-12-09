@@ -117,8 +117,7 @@ static struct frr_signal_t bfd_signals[] = {
 /* clang-format off */
 
 static const struct frr_yang_module_info *const bfdd_yang_modules[] = {
-	/* CLI-only filter YANG; do not use frr_filter_info (no filter backend). */
-	&frr_filter_cli_info,
+	&frr_filter_info,
 	&frr_interface_info,
 	&frr_bfdd_info,
 	&frr_vrf_info,
@@ -137,6 +136,8 @@ FRR_DAEMON_INFO(bfdd, BFD,
 
 	.yang_modules = bfdd_yang_modules,
 	.n_yang_modules = array_size(bfdd_yang_modules),
+
+	.flags = FRR_POLICY_BACKEND,
 );
 
 #define OPTION_DPLANEADDR 2000
@@ -307,6 +308,10 @@ int main(int argc, char *argv[])
 
 	/* Initialize FRR infrastructure. */
 	master = frr_init();
+
+	/* mgmtd owns the lists, the access-class of the vty reads them */
+	access_list_init_new(true);
+	prefix_list_init();
 
 	keychain_init();
 

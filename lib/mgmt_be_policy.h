@@ -13,8 +13,8 @@
  *
  * The client asks for the full configuration first. mgmtd alone owns the
  * two roots: every client of mgmtd that subscribes to one of them, the
- * policy client as well as zebra, ripd and ripngd with their own clients,
- * lets mgmtd's configuration replace what it holds there on every
+ * policy client as well as zebra, ripd, ripngd and staticd with their own
+ * clients, lets mgmtd's configuration replace what it holds there on every
  * connection (mgmt_be_policy_replace_roots()), so a daemon that outlives
  * mgmtd drops what mgmtd deleted meanwhile, also the last object.
  *
