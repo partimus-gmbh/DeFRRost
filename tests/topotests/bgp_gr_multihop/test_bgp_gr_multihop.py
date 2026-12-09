@@ -55,12 +55,12 @@ def setup_module(mod):
         # Enable mgmtd, zebra, and bgpd
         router.load_config(router.RD_MGMTD, "")
         router.load_config(router.RD_ZEBRA, "")
-        router.load_config(router.RD_BGP, "")
+        router.load_config(router.RD_BGP, "", "--model")
 
     # Load FRR configuration for each router
     for rname, router in router_list.items():
         logger.info(f"Loading config to router {rname}")
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers
     tgen.start_router()
@@ -215,18 +215,13 @@ def test_bgp_gr_multihop():
 
 
     # Get config file path and router object
-    source_config = os.path.join(CWD, "r1/frr.conf")
-    router_r1 = tgen.gears["r1"]
-    # Restart BGP daemon and load configuration using load_config
+    # Restart BGP daemon
     logger.info("Starting BGP daemon on r1...")
     try:
         start_router_daemons(tgen, "r1", ["bgpd"])
         logger.info("BGP daemon start command completed")
 
-        # Apply BGP configuration using vtysh -f
-        logger.info(f"Applying BGP config from: {source_config}")
-        config_result = router_r1.cmd(f"vtysh -f {source_config}")
-        logger.info("BGP configuration applied successfully")
+        # mgmtd hands the restarted bgpd its configuration
 
     except Exception as e:
         logger.error(f"Failed to start daemon or load BGP config: {e}")
@@ -311,18 +306,13 @@ def test_r1_kernel_retains_routes_on_bgpd_kill():
     step("Start bgpd on r1 and re-verify neighbors")
 
     # Get config file path and router object
-    source_config = os.path.join(CWD, "r1/frr.conf")
-    router_r1 = tgen.gears["r1"]
-    # Restart BGP daemon and load configuration using load_config
+    # Restart BGP daemon
     logger.info("Starting BGP daemon on r1...")
     try:
         start_router_daemons(tgen, "r1", ["bgpd"])
         logger.info("BGP daemon start command completed")
 
-        # Apply BGP configuration using vtysh -f
-        logger.info(f"Applying BGP config from: {source_config}")
-        config_result = router_r1.cmd(f"vtysh -f {source_config}")
-        logger.info("BGP configuration applied successfully")
+        # mgmtd hands the restarted bgpd its configuration
 
     except Exception as e:
         logger.error(f"Failed to start daemon or load BGP config: {e}")
