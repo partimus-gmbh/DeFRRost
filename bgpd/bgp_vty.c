@@ -2730,21 +2730,12 @@ DEFPY (show_bgp_vrfs,
 }
 
 /*
- * The settings of the daemon that show bgp router reports. A classic bgpd
- * keeps them in bm, where they act for every instance. The model keeps them
- * under all-instances, and each instance has the value it resolved.
+ * The settings of the daemon that show bgp router reports. The model keeps
+ * them under all-instances, and each instance has the value it resolved.
  */
 static void bgp_router_shown(struct bgp_model_all_instances_shown *shown)
 {
-	if (bgp_model_mode()) {
-		bgp_model_all_instances_shown(shown);
-		return;
-	}
-	shown->graceful_shutdown = CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_SHUTDOWN);
-	shown->advertise_after_fib_install = bm->wait_for_fib;
-	shown->update_delay = bm->v_update_delay;
-	shown->establish_wait = bm->v_establish_wait;
-	shown->advertisement_delay = bm->v_advertisement_delay;
+	bgp_model_all_instances_shown(shown);
 }
 
 DEFPY(show_bgp_router,
