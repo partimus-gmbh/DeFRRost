@@ -2617,22 +2617,29 @@ void subgroup_announce_reset_nhop(uint8_t family, struct attr *attr)
 }
 
 /*
- * Apply the advertise-map amap to attr, the attributes of pi on their way
- * to peer, as the outbound route-map of peer is applied; true if amap
- * permits the route.
+ * The advertise-map amap on pi, the path of dest: whether amap permits pi,
+ * decided on the attributes pi was received with and the neighbor it came
+ * from, the same for the scan of the condition and for every announcement;
+ * the set clauses of amap applied to attr, the attributes of pi on their
+ * way to peer, as the outbound route-map of peer sets them.
  */
 static bool bgp_advmap_apply(struct route_map *amap, struct peer *peer, struct peer *from,
 			     struct bgp_dest *dest, struct bgp_path_info *pi,
 			     const struct prefix *p, struct attr *attr)
 {
-	struct bgp_path_info rmap_path;
-	struct bgp_path_info_extra rmap_path_extra;
+	struct bgp_path_info match_path, set_path;
+	struct bgp_path_info_extra match_extra, set_extra;
+	struct attr match_attr;
 	route_map_result_t ret;
 
-	prep_for_rmap_apply(&rmap_path, &rmap_path_extra, dest, pi, peer, from, attr);
+	bgp_attr_dup_into(&match_attr, pi->attr);
+	RESET_FLAG(match_attr.rmap_change_flags);
+	prep_for_rmap_apply(&match_path, &match_extra, dest, pi, pi->peer, NULL, &match_attr);
+	prep_for_rmap_apply(&set_path, &set_extra, dest, pi, peer, from, attr);
 	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
-	ret = route_map_apply(amap, p, &rmap_path);
+	ret = route_map_apply_ext(amap, p, &match_path, &set_path, NULL);
 	peer->rmap_type = 0;
+	bgp_attr_flush(&match_attr);
 	return ret == RMAP_PERMITMATCH;
 }
 

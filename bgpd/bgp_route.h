@@ -1132,8 +1132,9 @@ extern bool subgroup_announce_check(struct bgp_dest *dest,
 				    struct update_subgroup *subgrp,
 				    const struct prefix *p, struct attr *attr);
 /*
- * The advertise-map amap of peer permits pi, the path of dest, read as
- * subgroup_announce_check() reads it, on the attributes of pi.
+ * The advertise-map amap of peer permits pi, the path of dest, as
+ * subgroup_announce_check() decides it: on the attributes pi was received
+ * with and the neighbor it came from.
  */
 extern bool bgp_advmap_permits(struct route_map *amap, struct peer *peer,
 			       struct bgp_dest *dest, struct bgp_path_info *pi);
