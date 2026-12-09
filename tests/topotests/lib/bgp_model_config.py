@@ -130,10 +130,6 @@ CONNECTED_REASON = (
     "disable_connected_check: the helper sends 'True disable-connected-check',"
     " which classic refuses too"
 )
-GROUP_MEMBER_REASON = (
-    "peer-group of a neighbor with an address: the helper sends 'neighbor"
-    " ADDRESS interface peer-group', which classic refuses"
-)
 EOR_REASON = (
     "graceful-restart disable-eor (graceful-restart/send-end-of-rib): the"
     " converter has no rule for it"
@@ -880,9 +876,7 @@ class _Reader:
                     return
                 update_source = None
                 if "peer-group" in peer:
-                    if _kind(key) == "neighbor":
-                        raise NotBuilt("peer-group", GROUP_MEMBER_REASON)
-                    p = inst.make(key, "interface-neighbor", peer["peer-group"])
+                    p = inst.make(key, _kind(key), peer["peer-group"])
                 if "source_link" in peer:
                     links = self.topo[self.router]["links"]
                     if peer["source_link"] == "lo":
