@@ -714,27 +714,15 @@ def test_RT_verification_auto_p0(request):
 
     step(
         "Change the VNI number for all 3 VRFs on Edge-1 as:"
-        "RED : 75400, GREEN: 75500, BLUE: 75600"
+        "RED : 65400, GREEN: 65500, BLUE: 65600"
     )
 
     input_dict_vni = {
         "e1": {
             "vrfs": [
-                {"name": "RED", "no_vni": VNI_1},
-                {"name": "BLUE", "no_vni": VNI_2},
-                {"name": "GREEN", "no_vni": VNI_3},
-            ]
-        }
-    }
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
-    input_dict_vni = {
-        "e1": {
-            "vrfs": [
-                {"name": "RED", "vni": 75400},
-                {"name": "BLUE", "vni": 75500},
-                {"name": "GREEN", "vni": 75600},
+                {"name": "RED", "vni": 65400},
+                {"name": "BLUE", "vni": 65500},
+                {"name": "GREEN", "vni": 65600},
             ]
         }
     }
@@ -762,7 +750,7 @@ def test_RT_verification_auto_p0(request):
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Configured vxlan")
-    VXLAN["vxlan_id"] = [75400, 75500, 75600]
+    VXLAN["vxlan_id"] = [65400, 65500, 65600]
     vxlan_input = {
         dut: {
             "vxlan": [
@@ -804,9 +792,9 @@ def test_RT_verification_auto_p0(request):
     input_dict = {
         "e1": {
             "vrfs": [
-                {"RED": {"vni": 75400}},
-                {"BLUE": {"vni": 75500}},
-                {"GREEN": {"vni": 75600}},
+                {"RED": {"vni": 65400}},
+                {"BLUE": {"vni": 65500}},
+                {"GREEN": {"vni": 65600}},
             ]
         }
     }
@@ -853,18 +841,6 @@ def test_RT_verification_auto_p0(request):
         "Revert back to original VNI number for all 3 VRFs on Edge-1 "
         "as: RED : 65100, GREEN: 65200, BLUE: 65300"
     )
-
-    input_dict_vni = {
-        "e1": {
-            "vrfs": [
-                {"name": "RED", "no_vni": 75400},
-                {"name": "BLUE", "no_vni": 75500},
-                {"name": "GREEN", "no_vni": 75600},
-            ]
-        }
-    }
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     input_dict_vni = {
         "e1": {
@@ -959,10 +935,6 @@ def test_RT_verification_auto_p0(request):
 
     step("Test with smaller VNI numbers (1-75000)")
 
-    input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "no_vni": VNI_1}]}}
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
     input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "vni": 111}]}}
     result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
@@ -988,23 +960,11 @@ def test_RT_verification_auto_p0(request):
 
     step("Configure VNI number more than boundary limit (16777215)")
 
-    input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "no_vni": 111}]}}
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
     input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "vni": 16777215}]}}
     result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
-    step("CLI error for malformed VNI.")
-    input_dict = {
-        "e1": {
-            "vrfs": [{"RED": {"vni": 16777215, "routerMac": "None", "state": "Down"}}]
-        }
-    }
-
-    result = verify_vrf_vni(tgen, input_dict)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+    assert result is not True, "Testcase {} :Failed \n Error: {}".format(
+        tc_name, "VNI 16777215 was taken: its automatic RD has no type 1 index"
+    )
 
     for addr_type in ADDR_TYPES:
         input_routes_1 = {
@@ -1019,12 +979,6 @@ def test_RT_verification_auto_p0(request):
             "Expected: Malformed Auto-RT value should not be accepted in {} \n "
             "Found: {}".format(tc_name, "d2", result)
         )
-
-    step("Un-configure VNI number more than boundary limit (16777215)")
-
-    input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "no_vni": 16777215}]}}
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     write_test_footer(tc_name)
 
