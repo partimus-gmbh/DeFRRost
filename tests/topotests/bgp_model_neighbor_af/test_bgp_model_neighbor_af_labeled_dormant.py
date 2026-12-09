@@ -9,7 +9,7 @@ labeled unicast only. Labeled unicast selects its routes in the unicast
 RIB, but keep-pre-policy-routes and addpath receive are settings of the
 wire family: those of unicast do not act on the labeled unicast session.
 
-r2 (classic, AS 65002) exchanges IPv4 labeled unicast only with r1 and
+r2 (AS 65002) exchanges IPv4 labeled unicast only with r1 and
 sends it 203.0.113.0/24. r1 keeps the routes of r2 in both families.
 
 - keep-pre-policy-routes removed from the disabled unicast: the stored
@@ -33,15 +33,17 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_af_lib import (
+    NO_DEFAULT_FAMILY,
     R1,
     R2,
     after_change,
     backend,
-    classic,
     established,
+    families,
     loads_ok,
     neighbor,
     path_from,
+    peer,
     put,
     session,
     start,
@@ -120,20 +122,13 @@ def test_the_route_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic(
+    peer(
         r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " no bgp default ipv4-unicast\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n"
-        " exit-address-family\n"
-        " address-family ipv4 labeled-unicast\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n" % (R1, R1, PREFIX, R1),
+        65002,
+        R1,
+        families(ipv4_labeled_unicast=True),
+        networks=[PREFIX],
+        tree=NO_DEFAULT_FAMILY,
     )
     put(r1, tree())
     wait_for(established(r2, R1), "r2 never reached r1")

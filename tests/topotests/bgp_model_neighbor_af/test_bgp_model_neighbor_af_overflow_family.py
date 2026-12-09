@@ -6,7 +6,7 @@
 """
 The overflow of a prefix limit ends with the family whose limit tripped.
 
-r2 (classic, AS 65002, passive) sends r1 five IPv4 routes and has IPv6
+r2 (AS 65002, passive) sends r1 five IPv4 routes and has IPv6
 unicast with r1 too. r1 limits IPv4 unicast of r2 to 3 routes (no
 restart).
 
@@ -28,14 +28,17 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_af_lib import (
+    PASSIVE,
     R1,
     R2,
     backend,
-    classic_peer,
     established,
+    families,
     loads_ok,
+    merged,
     neighbor,
     no_reset_beyond_the_plan,
+    peer,
     put,
     same_tree,
     start,
@@ -90,19 +93,8 @@ def test_the_limit_trips(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    networks = "".join("  network 10.97.%d.0/24\n" % n for n in range(1, 6))
-    classic_peer(
-        r2,
-        65002,
-        R1,
-        " neighbor %s passive\n"
-        " address-family ipv4 unicast\n"
-        "%s"
-        " exit-address-family\n"
-        " address-family ipv6 unicast\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n" % (R1, networks, R1),
-    )
+    networks = ["10.97.%d.0/24" % n for n in range(1, 6)]
+    peer(r2, 65002, R1, merged(PASSIVE, families(ipv6_unicast=True)), networks=networks)
     put(r1, tree("enable"))
 
     def check():

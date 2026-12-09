@@ -8,7 +8,7 @@ The settings of a neighbor in a family that bgpd takes by the sort of the
 session: as-override and remove-private-as
 (external only), route-reflector-client (internal only).
 
-r2 (classic, AS 65002) is passive toward r1: r1's connection is the only
+r2 (AS 65002) is passive toward r1: r1's connection is the only
 one, so no collision Cease adds to what r2 counts.
 
 - One commit makes the external r2 internal (remote-as 65001) and removes
@@ -36,11 +36,11 @@ from lib.mgmt_edit import config_loads_ok, edit_refused
 from neighbor_af_lib import (
     BGP,
     MODULE,
+    PASSIVE,
     R1,
     R2,
     after_change,
     backend,
-    classic_peer,
     entry_of,
     established,
     family_lines,
@@ -48,6 +48,7 @@ from neighbor_af_lib import (
     loads_ok,
     log_length,
     log_since,
+    peer,
     put,
     session,
     set_leaf,
@@ -92,7 +93,7 @@ def test_the_configuration_loads(tgen):
         pytest.skip(tgen.errors)
     loads_ok(tgen)
     wait_for(backend(tgen.gears["r1"]), "bgpd is no backend of mgmtd")
-    classic_peer(tgen.gears["r2"], 65002, R1, " neighbor %s passive\n" % R1)
+    peer(tgen.gears["r2"], 65002, R1, PASSIVE)
 
 
 def test_as_override_made_internal(tgen):

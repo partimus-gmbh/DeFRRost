@@ -39,18 +39,19 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_af_lib import (
+    PASSIVE,
     R1,
     R1_S2,
     R2,
     R3,
     after_change,
     backend,
-    classic_peer,
     entry_of,
     established,
     loads_ok,
     next_hop_is,
     path_from,
+    peer,
     put,
     same_tree,
     session,
@@ -102,18 +103,8 @@ def test_the_routes_come(tgen):
     loads_ok(tgen)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic_peer(
-        r2,
-        65002,
-        R1,
-        " neighbor %s passive\n no neighbor %s enforce-first-as\n" % (R1, R1),
-    )
-    classic_peer(
-        r3,
-        65003,
-        R1_S2,
-        " address-family ipv4 unicast\n  network %s\n exit-address-family\n" % PREFIX,
-    )
+    peer(r2, 65002, R1, dict(PASSIVE, **{"enforce-first-as": False}))
+    peer(r3, 65003, R1_S2, networks=[PREFIX])
     put(r1, tree())
     wait_for(established(r2, R1), "r2 never reached r1")
     wait_for(established(r3, R1_S2), "r3 never reached r1")

@@ -6,7 +6,7 @@
 """
 The families a commit changes on a session of the dynamic capability.
 
-r2 (classic, AS 65002) has the dynamic capability with r1 and is in IPv4
+r2 (AS 65002) has the dynamic capability with r1 and is in IPv4
 unicast, IPv6 unicast, IPv4 unreachability, IPv6 flowspec and link-state
 with it. r1 writes capability/dynamic true for r2. The families of a
 session are negotiated by its OPEN alone: a commit that enables or
@@ -39,17 +39,20 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_af_lib import (
+    DYNAMIC,
     R1,
     R2,
     after_change,
     backend,
-    classic_peer,
     entry_of,
     established,
+    families,
     lines_are,
     loads_ok,
+    merged,
     neighbor,
     no_reset_beyond_the_plan,
+    peer,
     put,
     same_tree,
     session,
@@ -120,24 +123,19 @@ def test_the_session_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic_peer(
+    peer(
         r2,
         65002,
         R1,
-        " neighbor %s passive\n"
-        " neighbor %s capability dynamic\n"
-        " address-family ipv6 unicast\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n"
-        " address-family ipv4 unreachability\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n"
-        " address-family ipv6 flowspec\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n"
-        " address-family link-state link-state\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n" % (R1, R1, R1, R1, R1, R1),
+        merged(
+            DYNAMIC,
+            families(
+                ipv6_unicast=True,
+                ipv4_unreachability=True,
+                ipv6_flowspec=True,
+                link_state=True,
+            ),
+        ),
     )
     put(r1, tree())
     wait_for(established(r2, R1), "r2 never reached r1")

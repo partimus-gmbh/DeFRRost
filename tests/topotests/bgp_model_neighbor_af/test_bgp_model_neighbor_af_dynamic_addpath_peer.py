@@ -9,7 +9,7 @@ resets the session once: it comes up with the ADD-PATH state a new OPEN
 exchange gives it, also where this end changed its ADD-PATH after its
 OPEN.
 
-r1 (model) has IPv4 and IPv6 unicast with r2, r2 (classic, AS 65002,
+r1 (model) has IPv4 and IPv6 unicast with r2, r2 (AS 65002,
 passive) IPv4 alone; both have the dynamic capability. Read at r2: the
 families both exchange, the ones in which r2 sends paths with IDs and the
 ones in which r1 does.
@@ -31,15 +31,17 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_af_lib import (
+    DYNAMIC,
     R1,
     R2,
     after_change,
     backend,
-    classic,
-    classic_peer,
     established,
+    families,
     loads_ok,
+    merge,
     neighbor,
+    peer,
     put,
     session,
     start,
@@ -123,12 +125,7 @@ def test_the_session_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic_peer(
-        r2,
-        65002,
-        R1,
-        " neighbor %s passive\n neighbor %s capability dynamic\n" % (R1, R1),
-    )
+    peer(r2, 65002, R1, DYNAMIC)
     put(r1, tree())
     wait_for(state_is(r2, IPV4_ALONE), "IPv4 alone")
 
@@ -149,13 +146,7 @@ def test_activation_by_the_peer_resets(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     # r2 sends the Cease: r1 counts it
     before = session(r1, R2)
-    classic(
-        r2,
-        "router bgp 65002\n"
-        " address-family ipv6 unicast\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n" % R1,
-    )
+    merge(r2, {"neighbor": [dict(families(ipv6_unicast=True), address=R1)]})
     after_change(r1, R2, before, True)
     wait_for(state_is(r2, R1_SENDS_IPV6), "IPv6 with r1's send")
 

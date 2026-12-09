@@ -7,7 +7,7 @@ What the modules of bgp_model_neighbor_af share (the settings of a
 neighbor in its families, policy side).
 
 r1 runs mgmtd and bgpd in model mode (bgpd --model, AS 65001), r2 and r3
-run a classic bgpd. r1 and r2 share the switch s1 (192.0.2.1 and .2), r1
+run a model bgpd as well. r1 and r2 share the switch s1 (192.0.2.1 and .2), r1
 and r3 the switch s2 (198.51.100.1 and .3), so that a next hop of r3 is
 not on r2's subnet and r1 sends r2 its own address unless it keeps the
 next hop. r2 and r3 log their neighbor events (debug bgp neighbor-events
@@ -27,7 +27,7 @@ import os
 import sys
 
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok, edits_ok
+from lib.mgmt_edit import config_loads_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -61,18 +61,15 @@ INSTANCE = {
 
 
 def start(request, names=("r1", "r2")):
-    """r1 with bgpd --model, the others with a classic bgpd: r2 on s1 with
-    r1, r3 on s2 with r1."""
+    """r1 and the others with bgpd --model: r2 on s1 with r1, r3 on s2 with
+    r1."""
     links = {"s1": ("r1", "r2")}
     if "r3" in names:
         links["s2"] = ("r1", "r3")
     tgen = Topogen(links, request.module.__name__)
     tgen.start_topology()
     for name in names:
-        if name == "r1":
-            tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
-        else:
-            tgen.gears[name].load_frr_config(extra_daemons=["bgpd"])
+        tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     return tgen
 
@@ -128,9 +125,53 @@ def tree_of(neighbors, groups=None):
     return tree
 
 
-def classic(router, text):
-    "Configure a classic router from 'configure terminal' on: it must succeed."
-    config(router, "configure terminal\n" + text)
+def merge(router, data):
+    """Merge data, a tree of the BGP of l3vpn default, into router's and
+    commit it: it must succeed."""
+    edits_ok(router, [("merge", BGP, {MODULE: data})])
+
+
+def merged(data, more):
+    """data with more merged into it, containers key by key (a copy, the
+    lists of more replace those of data)."""
+    out = dict(data)
+    for key, value in more.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = merged(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def families(**states):
+    """The address-family container of a neighbor with the families of
+    states (ipv6_unicast=True: enabled, False: disabled)."""
+    return {
+        "address-family": {
+            name.replace("_", "-"): {"admin-state": "enable" if on else "disable"}
+            for name, on in states.items()
+        }
+    }
+
+
+def announced(networks):
+    "The address-family container of an instance that announces networks."
+    return {
+        "address-family": {
+            "ipv4-unicast": {"network": [{"prefix": net} for net in networks]}
+        }
+    }
+
+
+PASSIVE = {"transport": {"passive-mode": True}}
+# passive, with the dynamic capability
+DYNAMIC = {"transport": {"passive-mode": True}, "capability": {"dynamic": True}}
+# the instance's neighbors without IPv4 unicast unless they enable it
+NO_DEFAULT_FAMILY = {
+    "neighbor-defaults": {
+        "address-family": {"ipv4-unicast": {"admin-state": "disable"}}
+    }
+}
 
 
 def bgp_set(action, leaf, value):
@@ -144,7 +185,7 @@ def bgp_set(action, leaf, value):
 def policy(router, route_maps, prefix_lists=()):
     """Merge route_maps and prefix_lists (entries of frr-route-map's and
     frr-filter's lists) into router's mgmtd in one commit. Every daemon of
-    router, a classic bgpd too, takes its policy from there."""
+    router takes its policy from there."""
     edits = []
     if prefix_lists:
         filters = {"frr-filter:lib": {"prefix-list": list(prefix_lists)}}
@@ -154,17 +195,27 @@ def policy(router, route_maps, prefix_lists=()):
     edits_ok(router, edits)
 
 
-def classic_peer(router, local_as, r1_address, extra=""):
-    """router's classic instance with r1 (at r1_address) as neighbor, tried
-    every second, plus the lines of extra."""
-    classic(
-        router,
-        "router bgp %s\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n%s" % (local_as, r1_address, r1_address, extra),
+def peer(router, local_as, r1_address, neighbor=None, networks=(), tree=None):
+    """router's instance with r1 (at r1_address) as neighbor, tried every
+    second, with the leaves of neighbor, announcing networks in IPv4
+    unicast, with the leaves of tree; committed in one commit."""
+    entry = merged(
+        {
+            "address": r1_address,
+            "remote-as": 65001,
+            "timers": {"connect-retry": 1},
+        },
+        neighbor or {},
     )
+    data = {
+        "autonomous-system": local_as,
+        "ebgp-requires-policy": False,
+        "network-requires-rib-route": False,
+        "neighbor": [entry],
+    }
+    if networks:
+        data.update(announced(networks))
+    merge(router, merged(data, tree or {}))
 
 
 def neighbor(router, address):
@@ -419,7 +470,7 @@ def same_tree(tgen, observe, what, peers):
     end, so that a later start does not load the tree saved here.
 
     Each side is read settled (scalars_lib.settled()) on the sessions of
-    peers, each (classic router, r1's address there) as the module
+    peers, each (peer router, r1's address there) as the module
     configured it, never the sessions a read finds: every one Established
     and no other. The live one, then after each restart one that equals it, on sessions
     newer than those of the read before. A single read that equals the
