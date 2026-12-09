@@ -69,6 +69,10 @@ CASES = [
     "a duplicate refused",
     "mgmtd: a commit is checked on the lists it changes, a list it leaves alone is not",
     "mgmtd: taking a value away so that an entry repeats another is refused",
+    "mgmtd: a deny entry with exit-policy next, a map calling itself and a goto back "
+    "are refused",
+    "mgmtd: an entry with a goto forward and a call of another map is taken",
+    "mgmtd: a permit entry with exit-policy next that becomes a deny is refused",
 ]
 
 for case in CASES:

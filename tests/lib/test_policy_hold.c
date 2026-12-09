@@ -922,6 +922,33 @@ static void augment_cases(void)
 	      other == NB_CHANGE_OK);
 }
 
+/*
+ * The rules of an entry that read other leaves of it hold for the tree
+ * the commit makes, not for the leaf it edits: a permit entry with
+ * exit-policy next that becomes a deny is refused, as the same tree sent
+ * whole is.
+ */
+static void entry_rule_cases(void)
+{
+	struct nb_config *candidate;
+	bool made, deny;
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, ENTRY("E", "10") "/action", "permit");
+	edit(candidate, NB_OP_MODIFY, ENTRY("E", "10") "/exit-policy", "next");
+	made = commit(candidate) == NB_OK;
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, ENTRY("E", "10") "/action", "deny");
+	deny = commit(candidate) != NB_OK;
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, RMAP("E"), NULL);
+	commit(candidate);
+	check("rules: a permit entry with exit-policy next is taken, its action changed to deny refused",
+	      made && deny);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -965,6 +992,7 @@ int main(int argc, char **argv)
 	dispatch_cases();
 	clause_identity_cases();
 	augment_cases();
+	entry_rule_cases();
 	printf("end.\n");
 
 	hook_unregister(nb_transaction_applied, applied);
