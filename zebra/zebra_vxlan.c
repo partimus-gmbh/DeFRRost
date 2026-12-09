@@ -6476,7 +6476,7 @@ bool zebra_evpn_on(void)
 
 bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf)
 {
-	return zebra_evpn_on() && zvrf == zebra_vrf_get_evpn();
+	return zebra_evpn_on() && zvrf == zrouter.evpn_vrf;
 }
 
 /*
@@ -6818,7 +6818,8 @@ static void zevpn_went_off(struct zebra_vrf *zvrf)
  * read now). was_on is zebra_evpn_on() before the change.
  * - Went off, or on in another VRF than the declared underlay's (a
  *   classic EVPN instance in a VRF, or the underlay that moved, or whose
- *   VRF went): zevpn_went_off().
+ *   VRF went): zevpn_went_off() of the EVPN VRF, nothing while
+ *   there is none.
  * - The L3VNIs of the mode's owner realized, the others taken back, the
  *   model settings applied (flooding, subnet advertisement and DAD from
  *   the tree).
@@ -6831,7 +6832,7 @@ static void zevpn_went_off(struct zebra_vrf *zvrf)
 static void zebra_evpn_model_change(bool was_on, bool replay)
 {
 	struct zebra_vrf *def = zevpn_underlay_zvrf();
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	struct zebra_vrf *zvrf = zrouter.evpn_vrf;
 	bool on = zebra_evpn_on();
 	bool live = on && def && def->evpn_table;
 
@@ -6915,7 +6916,7 @@ bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
  */
 static void zevpn_model_settings_apply(void)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	struct zebra_vrf *zvrf = zrouter.evpn_vrf;
 	const struct zsvc_dad *dad = &zevpn_declared_dad;
 	vni_t all = VNI_MAX;
 	bool global_changed;
@@ -6984,7 +6985,7 @@ static void zevpn_model_defaults(struct zebra_vrf *zvrf)
  */
 static void zebra_evpn_mode_set(enum zapi_evpn_mode mode)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	struct zebra_vrf *zvrf = zrouter.evpn_vrf;
 	bool was_on = zebra_evpn_on();
 
 	if (zevpn_mode == mode)
