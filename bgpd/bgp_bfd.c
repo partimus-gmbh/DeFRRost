@@ -601,30 +601,6 @@ static void bgp_peer_remove_bfd(struct peer *p)
 	XFREE(MTYPE_BFD_CONFIG, p->bfd_config);
 }
 
-void bgp_group_configure_bfd(struct peer *p)
-{
-	struct listnode *n;
-	struct peer *pn;
-
-	/* Peers should not call this. */
-	assert(CHECK_FLAG(p->sflags, PEER_STATUS_GROUP));
-
-	/* Already allocated: do nothing. */
-	if (p->bfd_config)
-		return;
-
-	p->bfd_config = XCALLOC(MTYPE_BFD_CONFIG, sizeof(*p->bfd_config));
-
-	/* Set defaults. */
-	p->bfd_config->detection_multiplier = BFD_DEF_DETECT_MULT;
-	p->bfd_config->min_rx = BFD_DEF_MIN_RX;
-	p->bfd_config->min_tx = BFD_DEF_MIN_TX;
-	p->bfd_config->hold_time = BFD_DEF_STRICT_HOLD_TIME;
-
-	for (ALL_LIST_ELEMENTS_RO(p->group->peer, n, pn))
-		bgp_peer_configure_bfd(pn, false);
-}
-
 static void bgp_group_remove_bfd(struct peer *p)
 {
 	struct listnode *n;

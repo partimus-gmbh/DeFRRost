@@ -447,8 +447,6 @@ extern bool ecommunity_cmp(const void *arg1, const void *arg2);
 extern void ecommunity_unintern(struct ecommunity **ecommunity);
 extern unsigned int ecommunity_hash_make(const void *arg);
 extern struct ecommunity *ecommunity_str2com(const char *str, int sub_type, int keyword_included);
-extern struct ecommunity *ecommunity_str2com_ipv6(const char *str, int sub_type,
-						  int keyword_included);
 /*
  * The route target an RD gives where none is
  * configured (`import vrf`, the model's source): of the RD's own type, with

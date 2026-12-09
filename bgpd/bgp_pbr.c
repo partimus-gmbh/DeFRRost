@@ -2864,16 +2864,6 @@ int bgp_pbr_interface_compare(const struct bgp_pbr_interface *a,
 	return strcmp(a->name, b->name);
 }
 
-struct bgp_pbr_interface *bgp_pbr_interface_lookup(const char *name,
-					   struct bgp_pbr_interface_head *head)
-{
-	struct bgp_pbr_interface pbr_if;
-
-	strlcpy(pbr_if.name, name, sizeof(pbr_if.name));
-	return (RB_FIND(bgp_pbr_interface_head,
-			head, &pbr_if));
-}
-
 /* this function resets to the default policy routing
  * go back to default status
  */

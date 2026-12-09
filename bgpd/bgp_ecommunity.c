@@ -1180,11 +1180,6 @@ struct ecommunity *ecommunity_str2com(const char *str, int sub_type, int keyword
 	return ecommunity_str2com_internal(str, sub_type, keyword_included, false);
 }
 
-struct ecommunity *ecommunity_str2com_ipv6(const char *str, int sub_type, int keyword_included)
-{
-	return ecommunity_str2com_internal(str, sub_type, keyword_included, true);
-}
-
 /* See bgp_ecommunity.h. */
 bool encode_route_target_of_rd(const struct prefix_rd *prd, struct ecommunity_val *eval)
 {

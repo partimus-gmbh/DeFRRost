@@ -162,19 +162,6 @@ const struct bgp_listen_range *bgp_listen_range_lookup(const struct bgp *bgp,
 	return bgp_listen_range_lookup_group(bgp, NULL, host);
 }
 
-const struct bgp_listen_range *bgp_listen_range_overlap(const struct bgp *bgp,
-							const struct prefix *prefix)
-{
-	struct listnode *node;
-	struct bgp_listen_range *range;
-
-	for (BGP_LISTEN_RANGES(bgp, node, range))
-		if (bgp_listen_range_holds(&range->prefix, prefix) ||
-		    bgp_listen_range_holds(prefix, &range->prefix))
-			return range;
-	return NULL;
-}
-
 unsigned int bgp_listen_range_count(const struct bgp *bgp, const char *group, afi_t afi)
 {
 	struct listnode *node;
