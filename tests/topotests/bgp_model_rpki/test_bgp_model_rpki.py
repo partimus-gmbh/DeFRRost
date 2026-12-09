@@ -215,6 +215,21 @@ def no_connection(router, vrf=None):
     return check
 
 
+def no_rpki(router, vrf=None):
+    "A check: the VRF has no RPKI left, neither a connection nor a configuration."
+
+    def check():
+        got = show(router, "show rpki cache-connection%s json" % vrf_arg(vrf))
+        if got != {}:
+            return "the RPKI of the VRF is still there: %s" % got
+        got = configuration(router, vrf)
+        if got != {}:
+            return "the RPKI configuration of the VRF is still there: %s" % got
+        return None
+
+    return check
+
+
 def one_more_connection(tgen, name, port, before, want_from=None, want_to=None):
     """A check: the cache of name on port took exactly one connection more
     than before, from want_from and to want_to where given."""
@@ -618,9 +633,7 @@ def test_the_last_cache_and_the_rpki_of_a_vrf(tgen):
     restarted(tgen, lambda: rpki_merge(r2, {"cache": [cache()]}), "the cache again")
     # the rpki of red: deleted ends its connection, the default VRF's stays
     edit_ok(r2, "delete", RED_RPKI)
-    wait_for(no_connection(r2, "vrf10"), "red without rpki")
-    # the VRF has no rpki left: no configuration to show
-    assert configuration(r2, "vrf10") == {}
+    wait_for(no_rpki(r2, "vrf10"), "red without rpki")
     wait_for(synced(r2, "192.0.2.1", 15432), "l3vpn default beside red")
     restarted(
         tgen,
