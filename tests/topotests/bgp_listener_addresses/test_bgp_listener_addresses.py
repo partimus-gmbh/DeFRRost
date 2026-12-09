@@ -6,7 +6,7 @@
 """
 Every listen socket of a family takes the per-peer socket settings of the
 peers it serves, in
-a classic bgpd. r1's bgpd listens on two IPv4 addresses (-l 192.0.2.1
+a model bgpd. r1's bgpd listens on two IPv4 addresses (-l 192.0.2.1
 -l 198.51.100.1): two listen sockets of one family, 192.0.2.1 the first.
 
 - r3 (198.51.100.3) is a passive neighbor of r1 with a password and TCP
@@ -37,6 +37,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -58,9 +59,9 @@ def setup_module(mod):
                 router.run("ip addr add {} dev {}".format(address, ifname))
             # startRouter() flushes the addresses of the interfaces unless told not to
             router.net.skip_remove_ips = True
-            router.load_frr_config(conf, extra_daemons=[("bgpd", LISTEN)])
+            router.load_frr_config(conf, extra_daemons=[("bgpd", LISTEN + " --model")])
         else:
-            router.load_frr_config(conf)
+            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
 
 
@@ -142,8 +143,11 @@ def test_mss_removed():
 
     r1 = tgen.gears["r1"]
     r3 = tgen.gears["r3"]
-    r1.vtysh_multicmd(
-        "configure terminal\nrouter bgp 65001\nno neighbor 198.51.100.3 tcp-mss\n"
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/neighbor[address='198.51.100.3']/transport/tcp-mss",
     )
     r1.vtysh_cmd("clear bgp 198.51.100.3")
 

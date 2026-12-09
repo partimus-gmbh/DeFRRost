@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The TCP MSS of the listen sockets in a classic bgpd from mss/. A listener
+The TCP MSS of the listen sockets in a model bgpd from mss/. A listener
 carries the smallest MSS of the passive peers of its own address family among
 the instances it serves, recomputed whenever the peers it counts change.
 
@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -49,23 +50,31 @@ R1_VIEW = "198.51.100.1"
 # what the peer sees with MSS 300 on the listener (bgp_tcp_mss_passive)
 SYNCED_300 = 288
 
-VIEW = [
-    "router bgp 65009 view V",
-    "bgp router-id 10.0.0.9",
-    "no bgp ebgp-requires-policy",
-    "neighbor 198.51.100.3 remote-as external",
-    "neighbor 198.51.100.3 timers 1 3",
-    "neighbor 198.51.100.3 timers connect 1",
-    "neighbor 198.51.100.3 passive",
-    "neighbor 198.51.100.3 tcp-mss 300",
-]
+VIEW = {
+    "name": "V",
+    "autonomous-system": 65009,
+    "router-id": "10.0.0.9",
+    "ebgp-requires-policy": False,
+    "neighbor": [
+        {
+            "address": "198.51.100.3",
+            "remote-as": "external",
+            "timers": {"keepalive": 1, "holdtime": 3, "connect-retry": 1},
+            "transport": {"passive-mode": True, "tcp-mss": 300},
+        }
+    ],
+}
+BASE = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 
 
 def setup_module(mod):
     tgen = Topogen({"s1": ("r1", "r2"), "s2": ("r1", "r3")}, mod.__name__)
     tgen.start_topology()
     for name, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, TOPOLOGY, name, "frr.conf"))
+        router.load_frr_config(
+            os.path.join(CWD, TOPOLOGY, name, "frr.conf"),
+            extra_daemons=[("bgpd", "--model")],
+        )
     tgen.start_router()
 
 
@@ -78,11 +87,19 @@ def wait_for(check, what):
     assert result is None, "{}: {}".format(what, result)
 
 
-def configure(router, lines, instance="router bgp 65001"):
-    "lines in the configuration of instance at router."
-    router.vtysh_multicmd(
-        "configure terminal\n{}\n{}\n".format(instance, "\n".join(lines))
+def merge(router, bgp):
+    "A merge of bgp into the base instance of router."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
     )
+
+
+def delete(router, xpath):
+    "A delete of xpath below the base instance of router."
+    edit_ok(router, "delete", BASE + xpath)
 
 
 def neighbor(router, address):
@@ -160,14 +177,14 @@ def test_each_family_its_own_mss_by_a_live_edit():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    configure(r1, ["no neighbor {} tcp-mss".format(V4)])
+    delete(r1, "/neighbor[address='{}']/transport/tcp-mss".format(V4))
     before = reconnect(r1, r2, V4)
     new_session(r2, before, V4, False, "the IPv4 listener without the MSS")
-    configure(r1, ["neighbor {} tcp-mss 300".format(V4)])
+    merge(r1, {"neighbor": [{"address": V4, "transport": {"tcp-mss": 300}}]})
     before = reconnect(r1, r2, V4, V6)
     new_session(r2, before, V4, True, "the IPv4 listener with the MSS again")
     new_session(r2, before, V6, False, "the IPv6 listener after the IPv4 edit")
-    configure(r1, ["no neighbor {} tcp-mss".format(V4)])
+    delete(r1, "/neighbor[address='{}']/transport/tcp-mss".format(V4))
     before = reconnect(r1, r2, V4)
     new_session(r2, before, V4, False, "the IPv4 listener without the MSS")
 
@@ -180,11 +197,11 @@ def test_a_neighbor_takes_the_mss_of_its_peer_group():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = {V4: sessions(r2, R1_V4)}
-    configure(r1, ["neighbor {} peer-group MSS".format(V4)])
+    merge(r1, {"neighbor": [{"address": V4, "group": "MSS"}]})
     # the bind resets the session itself where it changed it: clear it anyway
     r1.vtysh_cmd("clear bgp {}".format(V4))
     new_session(r2, before, V4, True, "the IPv4 listener with the group's MSS")
-    configure(r1, ["no neighbor MSS tcp-mss"])
+    delete(r1, "/group[name='MSS']/transport/tcp-mss")
     before = reconnect(r1, r2, V4)
     new_session(r2, before, V4, False, "the IPv4 listener without the group's MSS")
 
@@ -196,7 +213,7 @@ def test_a_view_shares_the_listener():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    configure(r1, VIEW[1:], VIEW[0])
+    edit_ok(r1, "merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"view": [VIEW]}})
     wait_for(synced(r3, R1_VIEW, True), "r3 in the view V")
     before = reconnect(r1, r2, V4)
     new_session(r2, before, V4, True, "the shared IPv4 listener with the view's MSS")
@@ -209,7 +226,7 @@ def test_the_deleted_view_takes_its_mss_along():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    r1.vtysh_multicmd("configure terminal\nno {}\n".format(VIEW[0]))
+    edit_ok(r1, "delete", "/frr-bgp:bgp/view[name='V']")
 
     def view_gone():
         out = r1.vtysh_cmd("show bgp views")
