@@ -24,9 +24,12 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import datastore, edit_ok
 
 pytestmark = [pytest.mark.bgpd]
+
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+FIB_DELAY = "advertise-after-fib-install-delay"
 
 
 def build_topo(tgen):
@@ -53,7 +56,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -62,6 +67,43 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def bgp_merge(router, bgp):
+    "Merge bgp into the default instance of router."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+    )
+
+
+def running_bgp(router):
+    "The default instance of router in mgmtd's running data."
+    out = datastore(router, "running", BGP)
+    assert "frr-bgp:bgp" in out, "{}: no default instance in running data: {}".format(
+        router.name, out
+    )
+    return out["frr-bgp:bgp"]
+
+
+def running_all_instances(router):
+    "The all-instances settings of router in mgmtd's running data."
+    out = datastore(router, "running", "/frr-bgp:bgp")
+    # The answer holds the queried node at its top, or nothing when no
+    # setting below it is left
+    assert out == {} or "frr-bgp:bgp" in out, "{}: no BGP in running data: {}".format(
+        router.name, out
+    )
+    return out.get("frr-bgp:bgp", {}).get("all-instances", {})
+
+
+def check_fib_delay(router, delay, what):
+    "The wait for the FIB is on, with delay explicit (None: not set)."
+    bgp = running_bgp(router)
+    assert bgp.get("advertise-after-fib-install") is True, "{}: {}".format(what, bgp)
+    assert bgp.get(FIB_DELAY) == delay, "{}: {}".format(what, bgp)
 
 
 def test_bgp_route():
@@ -194,6 +236,24 @@ def test_bgp_allow_as_in():
     )
     config_file = "{}/r2/bgpd.allowas_in.conf".format(CWD)
     r2.run("vtysh -f {}".format(config_file))
+    bgp_merge(
+        r2,
+        {
+            "neighbor": [
+                {
+                    "address": "10.0.0.10",
+                    "address-family": {"ipv4-unicast": {"allow-own-as": 1}},
+                },
+                {
+                    "address": "10.0.0.1",
+                    "address-family": {"ipv4-unicast": {"allow-own-as": 1}},
+                },
+            ],
+            "address-family": {
+                "ipv4-unicast": {"redistribute": [{"protocol": "static"}]}
+            },
+        },
+    )
 
     json_file = "{}/r2/bgp_ipv4_allowas.json".format(CWD)
     expected = json.loads(open(json_file).read())
@@ -283,12 +343,8 @@ def test_bgp_suppress_fib_adv_delay():
     r2 = tgen.gears["r2"]
 
     # Verify default: suppress-fib-pending is already configured without
-    # explicit delay, so running-config should show bare command
-    output = r2.vtysh_cmd("show running-config")
-    assert "bgp suppress-fib-pending" in output
-    assert (
-        "bgp suppress-fib-pending 1000" not in output
-    ), "Default delay should not appear in running-config"
+    # explicit delay, so the running data has no delay
+    check_fib_delay(r2, None, "Default delay should not be in the running data")
 
     # Wait for peers to be established before testing delay changes
     def _check_peers_established():
@@ -331,11 +387,8 @@ def test_bgp_suppress_fib_adv_delay():
     }
 
     # Change delay while suppress-fib is already enabled (delay-only change)
-    r2.vtysh_cmd("conf\nrouter bgp 2\nbgp suppress-fib-pending 50")
-    output = r2.vtysh_cmd("show running-config")
-    assert (
-        "bgp suppress-fib-pending 50" in output
-    ), "Custom delay should appear in running-config"
+    bgp_merge(r2, {FIB_DELAY: 50})
+    check_fib_delay(r2, 50, "Custom delay should be in the running data")
 
     # Verify peers were NOT reset — they should still be Established
     # with the same prefix count (no session flap)
@@ -350,11 +403,8 @@ def test_bgp_suppress_fib_adv_delay():
         ), "Peer {} prefix count should not change on delay-only update".format(peer)
 
     # Change delay to 0 (no batching) — still delay-only, no reset
-    r2.vtysh_cmd("conf\nrouter bgp 2\nbgp suppress-fib-pending 0")
-    output = r2.vtysh_cmd("show running-config")
-    assert (
-        "bgp suppress-fib-pending 0" in output
-    ), "Zero delay should appear in running-config"
+    bgp_merge(r2, {FIB_DELAY: 0})
+    check_fib_delay(r2, 0, "Zero delay should be in the running data")
 
     output = json.loads(r2.vtysh_cmd("show bgp summary json"))
     peers_after = output.get("ipv4Unicast", {}).get("peers", {})
@@ -364,11 +414,8 @@ def test_bgp_suppress_fib_adv_delay():
         ), "Peer {} should remain Established after delay change to 0".format(peer)
 
     # Change delay to >1000ms — validates extended range up to 10000
-    r2.vtysh_cmd("conf\nrouter bgp 2\nbgp suppress-fib-pending 5000")
-    output = r2.vtysh_cmd("show running-config")
-    assert (
-        "bgp suppress-fib-pending 5000" in output
-    ), "Extended delay (5000ms) should appear in running-config"
+    bgp_merge(r2, {FIB_DELAY: 5000})
+    check_fib_delay(r2, 5000, "Extended delay (5000ms) should be in the running data")
 
     output = json.loads(r2.vtysh_cmd("show bgp summary json"))
     peers_after = output.get("ipv4Unicast", {}).get("peers", {})
@@ -378,12 +425,8 @@ def test_bgp_suppress_fib_adv_delay():
         ), "Peer {} should remain Established after delay change to 5000".format(peer)
 
     # Restore default delay (no explicit value)
-    r2.vtysh_cmd("conf\nrouter bgp 2\nbgp suppress-fib-pending")
-    output = r2.vtysh_cmd("show running-config")
-    assert "bgp suppress-fib-pending" in output
-    assert (
-        "bgp suppress-fib-pending 1000" not in output
-    ), "Default delay should not appear after restore"
+    edit_ok(r2, "remove", "{}/{}".format(BGP, FIB_DELAY))
+    check_fib_delay(r2, None, "Default delay should not be set after restore")
 
     # Verify routes still work after delay changes
     r3 = tgen.gears["r3"]
@@ -411,28 +454,32 @@ def test_bgp_suppress_fib_adv_delay_global():
     r1 = tgen.gears["r1"]
 
     # Enable global suppress-fib-pending with custom delay
-    r1.vtysh_cmd("conf\nbgp suppress-fib-pending 100")
-    output = r1.vtysh_cmd("show running-config")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-bgp:bgp",
+        {
+            "frr-bgp:bgp": {
+                "all-instances": {
+                    "advertise-after-fib-install": True,
+                    FIB_DELAY: 100,
+                }
+            }
+        },
+    )
+    output = running_all_instances(r1)
     assert (
-        "bgp suppress-fib-pending 100" in output
-    ), "Global custom delay should appear in running-config"
+        output.get("advertise-after-fib-install") is True
+        and output.get(FIB_DELAY) == 100
+    ), "Global custom delay should be in the running data: {}".format(output)
 
     # Disable global suppress-fib-pending
-    r1.vtysh_cmd("conf\nno bgp suppress-fib-pending")
-    output = r1.vtysh_cmd("show running-config")
-    # After 'no', the command should not appear at global level
-    lines = output.split("\n")
-    global_lines = [
-        l
-        for l in lines
-        if l.strip() == "bgp suppress-fib-pending"
-        or "bgp suppress-fib-pending" in l
-        and not l.startswith(" ")
-    ]
-    # Filter out per-instance lines (indented with space)
-    assert not any(
-        not l.startswith(" ") and "bgp suppress-fib-pending" in l for l in lines
-    ), "Global suppress-fib-pending should be removed after 'no'"
+    edit_ok(r1, "remove", "/frr-bgp:bgp/all-instances/advertise-after-fib-install")
+    edit_ok(r1, "remove", "/frr-bgp:bgp/all-instances/" + FIB_DELAY)
+    output = running_all_instances(r1)
+    assert (
+        "advertise-after-fib-install" not in output and FIB_DELAY not in output
+    ), "Global suppress-fib-pending should be removed: {}".format(output)
 
 
 if __name__ == "__main__":
