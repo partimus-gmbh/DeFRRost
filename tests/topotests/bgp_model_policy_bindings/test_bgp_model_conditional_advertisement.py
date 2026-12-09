@@ -37,6 +37,7 @@ A = "203.0.113.0/24"
 B = "203.0.114.0/24"
 D = "203.0.115.0/24"
 ABSENT = "198.51.100.0/24"
+NET = "192.0.2.0/24"
 ALL = {A, B, D}
 
 RMAP = "/frr-route-map:lib"
@@ -371,6 +372,90 @@ def test_advertised_routes_outlast_announcements(tgen):
     since = updates_from_r1(r3)
     r3.vtysh_cmd("clear bgp ipv4 unicast 192.0.2.1 soft in")
     wait_update(r3, since, ALL)
+
+
+def r1_network(present):
+    "A step: r1 originates NET, its connected prefix, or no longer."
+    xpath = BGP + "/address-family/ipv4-unicast/network[prefix='%s']" % NET
+
+    def step(tgen):
+        if present:
+            native_edit_ok(
+                tgen.gears["r1"],
+                "merge",
+                "/",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "address-family": {
+                                        "ipv4-unicast": {"network": [{"prefix": NET}]}
+                                    }
+                                },
+                            }
+                        ]
+                    }
+                },
+            )
+        else:
+            native_edit_ok(tgen.gears["r1"], "remove", xpath)
+
+    return step
+
+
+def test_condition_met_by_a_local_route(tgen):
+    """r3's advertise-map ADV (B) with the exist condition COND on NET, a
+    prefix r1 originates itself. A network of r1 meets the condition and
+    B goes to r3 at the next scan (its period 5 seconds), the removal of
+    the network withdraws B again: no UPDATE received tells the scan."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    native_edit_ok(
+        r1,
+        "remove",
+        BGP
+        + "/neighbor[address='%s']/address-family/ipv4-unicast/export-route-map" % R3,
+    )
+    maps = {
+        "frr-route-map:lib": {
+            "route-map": [route_map("ADV", "PA"), route_map("COND", "PC")]
+        }
+    }
+    first = dict(maps)
+    first.update(lists(prefix_list("PA", B), prefix_list("PC", NET)))
+    first.update(
+        conditional(
+            {
+                "advertise-route-map": "ADV",
+                "condition": "exist",
+                "condition-route-map": "COND",
+            }
+        )
+    )
+    steps(
+        tgen,
+        [
+            (merge(first), {A, D}, ALL),
+            (interval(5), {A, D}, ALL),
+            (r1_network(True), ALL | {NET}, ALL | {NET}),
+            (r1_network(False), {A, D}, ALL),
+            (interval(240), {A, D}, ALL),
+            (
+                remove(
+                    COND,
+                    RMAP + "/route-map[name='ADV']",
+                    RMAP + "/route-map[name='COND']",
+                    FILTER + "/prefix-list[type='ipv4'][name='PA']",
+                    FILTER + "/prefix-list[type='ipv4'][name='PC']",
+                ),
+                ALL,
+                ALL,
+            ),
+        ],
+    )
 
 
 if __name__ == "__main__":
