@@ -14,7 +14,8 @@ there in a commit of its own after the text part. Without model-driven
 configuration there is no section, and the output is what it was before
 the section existed.
 
-r1 has a text configuration for zebra, staticd and bgpd. The tests put an
+r1 has a text configuration for zebra and staticd, and runs a model bgpd
+(bgpd --model) without BGP configuration of its own. The tests put an
 l3vpn with a vpls and an IRB into frr-services, save, restart the daemons
 and find both parts again: the text part in the daemons, the YANG part in
 mgmtd's running datastore and in zebra's operational state. A section that
@@ -118,7 +119,8 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     dataplane(r1)
     r1.load_frr_config(
-        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd", "bgpd"]
+        os.path.join(CWD, "r1/frr.conf"),
+        daemons=["zebra", "staticd", ("bgpd", "--model")],
     )
     tgen.start_router()
     yield tgen
@@ -171,18 +173,14 @@ def check_irb_resolved(node):
 
 
 def check_text_config(node):
-    "The text part reached its daemons: staticd's route, bgpd's instance."
+    "The text part reached its daemons: staticd's route."
     route = json.loads(node.vtysh_cmd("show ip route 192.0.2.0/24 json"))
     if "192.0.2.0/24" not in route:
         return "no static route 192.0.2.0/24: %s" % route
     text = [line.strip() for line in node.vtysh_cmd("show running-config").splitlines()]
-    for line in (
-        "ip route 192.0.2.0/24 blackhole",
-        "router bgp 65000",
-        "advertise-all-vni",
-    ):
-        if line not in text:
-            return "%r missing from show running-config" % line
+    line = "ip route 192.0.2.0/24 blackhole"
+    if line not in text:
+        return "%r missing from show running-config" % line
     return None
 
 
@@ -315,7 +313,7 @@ def test_show_running_config(tgen):
     r1 = tgen.gears["r1"]
     configure(r1, EXPECTED)
     text, section = running_config(r1)
-    assert "router bgp 65000" in text.splitlines(), text
+    assert "ip route 192.0.2.0/24 blackhole" in text.splitlines(), text
     assert "services" not in text, text
     assert section == EXPECTED, section
     expect(check_irb_resolved, r1)
@@ -1099,7 +1097,7 @@ def test_section_read_error(tgen):
     reload (vtysh -m on its file) fails before it changes anything, its new
     route included. Running keeps T10. In the text part the reader has three
     lines of the file by then: a reload that took them for the file would
-    remove the rest of the text (the route 192.0.2.0/24, bgpd's instance) and
+    remove the rest of the text (the route 192.0.2.0/24) and
     all of frr-services, so the reload goes first there. The same for vtysh
     -f without mgmtd, where the child for mgmtd only looks for the section."""
     r1 = tgen.gears["r1"]
@@ -1540,9 +1538,9 @@ def test_frr_reload(tgen):
     assert "YANG Section To Load" in out, out
     assert {MODULE: services(r1)} == EXPECTED
 
-    out = reload("test", with_section(text, new), daemon="bgpd")
+    out = reload("test", with_section(text, new), daemon="staticd")
     assert "YANG Section To Load" not in out, out
-    reload("reload", with_section(text, new), daemon="bgpd")
+    reload("reload", with_section(text, new), daemon="staticd")
     assert {MODULE: services(r1)} == EXPECTED
 
     reload("reload", with_section(text, new))
@@ -1854,7 +1852,7 @@ def test_frr_reload_bad_section(tgen):
     section as the file has it in FILE.yang-rejected. A section mgmtd
     refuses is kept there too, not in the run directory: one that does not
     validate, and one that equals running as Python data but not as JSON
-    (VNI 100.0 for running's 100). A reload of bgpd alone applies its text
+    (VNI 100.0 for running's 100). A reload of staticd alone applies its text
     whatever the section."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
@@ -1890,21 +1888,16 @@ def test_frr_reload_bad_section(tgen):
             left = r1.cmd("ls /var/run/frr/ | grep reload-yang")
             assert not left.strip(), left
 
-        bgp = text.replace(
-            "router bgp 65000\n", "router bgp 65000\n timers bgp 10 30\n"
-        )
-        assert bgp != text
+        r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+        static = text + "\nip route %s blackhole" % route
         r1.cmd("rm -f %s.yang-rejected" % path)
-        write_daemon_file(r1, path, with_section(bgp, BAD_SECTIONS[-1]))
-        r1.cmd_raises("%s --reload --daemon bgpd %s" % (RELOAD, path))
-        assert "timers bgp 10 30" in r1.vtysh_cmd("show running-config bgpd")
+        write_daemon_file(r1, path, with_section(static, BAD_SECTIONS[-1]))
+        r1.cmd_raises("%s --reload --daemon staticd %s" % (RELOAD, path))
+        expect(has_route)
         assert r1.cmd("ls %s.yang-rejected 2>/dev/null" % path).strip() == ""
         assert {MODULE: services(r1)} == EXPECTED
     finally:
-        r1.vtysh_cmd(
-            "configure terminal\nno ip route %s blackhole\nrouter bgp 65000\n"
-            "no timers bgp" % route
-        )
+        r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
         write_daemon_file(r1, CONF, with_section(text, EXPECTED))
     expect(check_text_config, r1)
 
@@ -1912,7 +1905,7 @@ def test_frr_reload_bad_section(tgen):
 def test_frr_reload_daemon_mgmtd(tgen):
     """frr-reload --daemon mgmtd reaches the YANG section: --test shows a
     changed one, --reload loads it. The text is the whole configuration, as
-    in the reload of bgpd above."""
+    in the reload of staticd above."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
