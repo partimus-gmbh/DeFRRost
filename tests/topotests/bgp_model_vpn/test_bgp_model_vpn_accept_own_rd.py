@@ -14,7 +14,7 @@ paths of the old and the new RD decided again in every importer
 has the source a start with the final tree finds.
 
 Topology accept_own/ (as test_bgp_model_vpn_accept_own.py): r1 runs bgpd
---model, base instance AS 65001; r2 (classic) is its route reflector in
+--model, base instance AS 65001; r2 (bgpd --model) is its route reflector in
 IPv4 VPN and sends r1's own VPN routes back with ACCEPT_OWN and the route
 targets 65001:101 and 65001:201. RED (VRF red) exports with RD 65001:1 and
 route target 65001:101; BLUE (VRF blue) imports 65001:201. The base
@@ -150,15 +150,12 @@ def services(red_rd=1):
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 with bgpd --model, r2 with a classic bgpd, from accept_own/; r1's VRFs after the start."
+    "r1 and r2 with bgpd --model, from accept_own/; r1's VRFs after the start."
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     for name, router in tgen.routers().items():
         conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
-        if name == "r1":
-            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(conf, extra_daemons=["bgpd"])
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     r1 = tgen.gears["r1"]
     for cmd in (

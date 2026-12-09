@@ -11,7 +11,7 @@ bgp_vpn_leaking/test_bgp_vpn_accept_own_replay.py with the leaking from the
 tree.
 
 Topology accept_own/: r1 runs bgpd --model, base instance AS 65001; r2
-(classic) is its route reflector (iBGP) in IPv4 VPN and sends r1's own VPN
+(bgpd --model) is its route reflector (iBGP) in IPv4 VPN and sends r1's own VPN
 routes back with ACCEPT_OWN and the route targets 65001:101 and 65001:201.
 r1's neighbor r2 has accept-own and keeps the routes it received
 (keep-pre-policy-routes). The tenant RED (VRF red, red0 10.10.1.0/24,
@@ -138,15 +138,12 @@ def services(red_rt=101, blue_rd=2):
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 with bgpd --model, r2 with a classic bgpd, from accept_own/; r1's VRFs after the start."
+    "r1 and r2 with bgpd --model, from accept_own/; r1's VRFs after the start."
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     for name, router in tgen.routers().items():
         conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
-        if name == "r1":
-            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(conf, extra_daemons=["bgpd"])
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     r1 = tgen.gears["r1"]
     for cmd in (

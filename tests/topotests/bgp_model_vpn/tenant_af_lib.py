@@ -12,7 +12,7 @@ r1 runs mgmtd, staticd and bgpd --model: the base instance (AS 65001,
 r2 its neighbor), the tenants RED (AS 65010, VRF red, table 10) and BLUE
 (AS 65020, VRF blue, table 20). staticd puts 10.254.254.1/32 into the
 kernel table 2000 of the default VRF, the route of table-direct 2000. r2
-runs a classic bgpd (AS 65002) with r1's base instance as its only
+runs bgpd --model (AS 65002) with r1's base instance as its only
 neighbor: a route of a tenant must never reach it.
 
 The tenants of the topology have no neighbors:
@@ -92,8 +92,8 @@ def tenant_bgp(name):
 
 def start(request, more_vrfs=None):
     """r1 with mgmtd, staticd and bgpd --model, the VRFs red and blue and
-    those of more_vrfs (as VRFS) made before its daemons start; r2 with a
-    classic bgpd."""
+    those of more_vrfs (as VRFS) made before its daemons start; r2 with
+    bgpd --model."""
     tgen = Topogen({"s1": NAMES}, request.module.__name__)
     tgen.start_topology()
     r1 = tgen.gears["r1"]
@@ -104,7 +104,7 @@ def start(request, more_vrfs=None):
         extra_daemons=[("bgpd", "--model"), "staticd"],
     )
     tgen.gears["r2"].load_frr_config(
-        os.path.join(TOPOLOGY, "r2", "frr.conf"), extra_daemons=["bgpd"]
+        os.path.join(TOPOLOGY, "r2", "frr.conf"), extra_daemons=[("bgpd", "--model")]
     )
     tgen.start_router()
     return tgen
