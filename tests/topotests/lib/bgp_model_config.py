@@ -759,12 +759,19 @@ class _Reader:
                             "no_prepend"
                         ):
                             raise NotBuilt("replace_as", REPLACE_AS_REASON)
-                        if local_asn.get("no_prepend"):
-                            _put(p.leaves, "local-as/prepend-on-receive", False)
-                        if local_asn.get("replace_as"):
-                            _put(
-                                p.leaves, "local-as/prepend-instance-as-on-send", False
-                            )
+                        # The entry states the whole local-as setting, as
+                        # the classic command did: an option it leaves out
+                        # is off, also when an earlier entry turned it on.
+                        _put(
+                            p.leaves,
+                            "local-as/prepend-on-receive",
+                            not local_asn.get("no_prepend"),
+                        )
+                        _put(
+                            p.leaves,
+                            "local-as/prepend-instance-as-on-send",
+                            not local_asn.get("replace_as"),
+                        )
                 if addr_type == "ipv6":
                     inst.family = "ipv6-unicast"
                     inst.activate(p, "ipv6-unicast", True)
