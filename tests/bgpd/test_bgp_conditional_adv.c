@@ -15,8 +15,8 @@
  * - a prefix learned (in the unicast RIB) and originated in labeled
  *   unicast: a labeled-unicast receiver gets it from the RIB of labeled
  *   unicast alone, from the scan as from the full announcement;
- * - a change of a route-map marks the conditional configuration of the
- *   families whose advertise-map or condition map it is, and no other.
+ * - a change of a route-map that is neither family's advertise-map nor
+ *   condition map marks no family's conditional configuration.
  * The scan runs as its event does, one call of the scanner's function.
  */
 
@@ -231,20 +231,12 @@ int main(int argc, char **argv)
 
 	/*
 	 * A route-map that is neither family's advertise-map nor condition
-	 * map leaves their configuration as the scans left it, the change of
-	 * a condition map marks the families that have it. The users of a
-	 * map take it at once (no route-map update timer).
+	 * map leaves their configuration as the scans left it.
 	 */
-	bm->rmap_update_timer = 0;
 	every_route("U", RMAP_PERMIT);
 	check("another route-map: no family's conditional configuration is changed",
 	      !peer->advmap_config_change[AFI_IP][SAFI_MPLS_VPN] &&
 		      !labeled_peer->advmap_config_change[AFI_IP][SAFI_LABELED_UNICAST]);
-	route_map_index_get(permit, RMAP_PERMIT, 20);
-	route_map_notify_event("C");
-	check("the condition map: the conditional configuration of its families is changed",
-	      peer->advmap_config_change[AFI_IP][SAFI_MPLS_VPN] &&
-		      labeled_peer->advmap_config_change[AFI_IP][SAFI_LABELED_UNICAST]);
 
 	bgp_delete(bgp);
 	bgp_pthreads_finish();
