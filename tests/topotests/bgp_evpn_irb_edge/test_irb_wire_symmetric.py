@@ -23,7 +23,8 @@ What a route must be, beyond test_irb_wire.py:
 - A MAC/IP route of a link-local address and a MAC-only route carry none
   of them. The link-local rule is FRR's: such an address only means
   something on its segment (RFC 9135 7).
-- With prefix-routes-only on the VRF's VNI no MAC/IP route carries them.
+- With the IP-VRF's MAC/IP routes asymmetric-only (prefix-routes-only) no
+  MAC/IP route carries them.
 - The IP Prefix routes of "advertise ipv4|ipv6 unicast" (RFC 9136 3.1 and
   4.4.1, the interface-less model): the VRF's RD, ESI 0, Ethernet Tag 0,
   gateway IP 0, the L3VNI as label, the IP-VRF's Route Target, the BGP
@@ -64,23 +65,32 @@ sys.path.append(CWD)
 from lib import evpn_wire as wire
 from lib.topogen import get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 from irb_edge_common import (
     HOSTS,
     LEAF_LO,
+    MODULE,
+    ROOT,
     VLL,
+    VPLS,
     access_port,
     add_macvlan,
     add_svi,
     addr,
+    bd,
+    bgp_merge,
     check_vteps,
-    config,
     expect,
     host_mac,
+    ip_vrf,
+    keep_bgp,
+    services,
+    set_leaf,
     vip,
     vip6,
     vni_map,
+    vpls,
 )
 from irb_wire_common import (
     ASN,
@@ -88,7 +98,6 @@ from irb_wire_common import (
     LEAVES,
     LL200,
     VNIS,
-    apply,
     arp_nd,
     check_rd,
     check_rd_is,
@@ -96,6 +105,8 @@ from irb_wire_common import (
     check_wire,
     dataplane,
     expected,
+    irb100,
+    irb200,
     macip_routes,
     macip_want,
     peer,
@@ -139,16 +150,6 @@ state = {
     # learnt, router when the host is an IPv6 router (its NAs carry R)
     "hosts": {},
 }
-
-
-# its run-time configuration is classic BGP text
-CLASSIC_BGPD = True
-
-pytestmark = pytestmark + [
-    pytest.mark.skip(
-        reason="not converted to the model yet: the tenant BGP and L3VNI text of the module"
-    )
-]
 
 
 def route_map_permit(leaf, name, set_action=()):
@@ -303,41 +304,120 @@ def check_state(router_flag=None, unique=None, anycast=None):
 #
 
 
-def bgp_vrf(*lines):
-    "Lines below router bgp of VRF t10 on both leaves."
+T10 = ROOT + "/l3vpn[name='T10']"
+T10_BGP = T10 + "/frr-bgp:bgp"
+# the IP-VRF of t10 in domain dc
+TENANT = T10 + "/domain[name='dc']/evpn"
+RD100 = VPLS.format(bd(100)) + "/domain[name='dc']/evpn"
+
+
+def tenant(values, leaves=LEAVES, l3vpn="T10"):
+    """Set the leaves of values ({path: value}, path relative to the IP-VRF
+    of l3vpn in domain dc) on each of leaves in one commit, a value None
+    removes that leaf."""
+    edits = []
+    node = {}
+    for path, value in values.items():
+        if value is None:
+            xpath = ROOT + "/l3vpn[name='%s']/domain[name='dc']/evpn/%s" % (l3vpn, path)
+            edits.append(("remove", xpath, None))
+            continue
+        here = node
+        parts = path.split("/")
+        for part in parts[:-1]:
+            here = here.setdefault(part, {})
+        here[parts[-1]] = value
+    if node:
+        entry = {"name": l3vpn, "domain": [{"name": "dc", "evpn": node}]}
+        edits.append(("merge", ROOT, {MODULE: {"l3vpn": [entry]}}))
+    for leaf in leaves:
+        edits_ok(get_topogen().gears[leaf], edits)
+
+
+def prefix_only(on, leaves=LEAVES):
+    """The IP-VRF's MAC/IP routes without the L3 attributes (asymmetric-only)
+    or with them, off as prefer-symmetric or unset."""
+    send = "asymmetric-only" if on is True else on
+    tenant({"rt2-irb-model/send": send}, leaves)
+
+
+def pip(value):
+    "advertise-primary-ip of the IP-VRF on both leaves: enable, disable, None."
+    tenant({"advertise-primary-ip/advertise": value})
+
+
+def advertise(families, value="enable"):
+    "The IP-VRF's IP prefix routes of families (ipv4, ipv6) set to value."
+    tenant({"ip-prefix-routes/%s/advertise" % f: value for f in families})
+
+
+def af_of(prefix):
+    return "ipv6-unicast" if ":" in prefix else "ipv4-unicast"
+
+
+def networks(add, remove, route_map=None, leaves=LEAVES):
+    """Network statements of t10's BGP instance on leaves for the prefixes
+    of add (with route_map), none for those of remove, in one commit."""
+    net = T10_BGP + "/address-family/%s/network[prefix='%s']"
+    edits = [("remove", net % (af_of(p), p), None) for p in remove]
+    if add:
+        families = {}
+        for p in add:
+            net = {"prefix": p}
+            if route_map:
+                net["route-map"] = route_map
+            families.setdefault(af_of(p), {"network": []})["network"].append(net)
+        entry = {"name": "T10", "frr-bgp:bgp": {"address-family": families}}
+        edits.append(("merge", ROOT, {MODULE: {"l3vpn": [entry]}}))
+    if not edits:
+        return
+    for leaf in leaves:
+        edits_ok(get_topogen().gears[leaf], edits)
+
+
+def advertise_subnet(leaf, on):
+    "advertise-subnet-prefix-route of bd100 on leaf, enable or unset."
+    gear = get_topogen().gears[leaf]
+    if on:
+        path = "domain[name=dc]/evpn/advertise-subnet-prefix-route"
+        set_leaf(gear, 100, path, "enable")
+    else:
+        edit_ok(gear, "remove", RD100 + "/advertise-subnet-prefix-route")
+
+
+def keep_tenant(leaf, data):
+    """data with what of leaf's running configuration of T10 is no bridge
+    domain: the IP-VRF and the BGP instance."""
+    run = datastore(leaf, "running", ROOT).get(MODULE, {})
+    have = next((e for e in run.get("l3vpn", []) if e["name"] == "T10"), {})
+    entry = next(e for e in data[MODULE]["l3vpn"] if e["name"] == "T10")
+    for key, value in have.items():
+        entry.setdefault(key, value)
+    return data
+
+
+def apply(router_flag=None, unique=None, anycast=None):
+    """The IRB sets of both bridge domains on both leaves, one commit each,
+    t10's IP-VRF and BGP instance as they are."""
     tgen = get_topogen()
     for leaf in LEAVES:
-        config(
-            tgen.gears[leaf],
-            "\n".join(
-                ["configure terminal", "router bgp %d vrf t10" % ASN] + list(lines)
-            ),
+        gear = tgen.gears[leaf]
+        data = services(
+            vpls(100, irb100(leaf, router_flag, unique, anycast)),
+            vpls(200, irb200(router_flag, anycast)),
         )
+        edit_ok(gear, "replace", ROOT, keep_tenant(gear, keep_bgp(gear, data)))
 
 
-def vrf_vni(leaf, prefix_only):
-    config(
-        get_topogen().gears[leaf],
-        "\n".join(
-            [
-                "configure terminal",
-                "vrf t10",
-                " vni %d%s" % (L3VNI, " prefix-routes-only" if prefix_only else ""),
-                "exit-vrf",
-            ]
-        ),
-    )
-
-
-def evpn_af(leaf, *lines):
-    "Lines below address-family l2vpn evpn of leaf's bgpd."
-    head = ["configure terminal", "router bgp %d" % ASN, "address-family l2vpn evpn"]
-    config(get_topogen().gears[leaf], "\n".join(head + list(lines)) + "\n")
+def set_router_id(leaf, rid):
+    "The router ID of leaf's l3vpn default."
+    bgp_merge(get_topogen().gears[leaf], {"router-id": rid})
 
 
 def check_l3vni(leaf, prefix_only=False, rmac=None):
-    """bgpd has L3VNI 4000 as the kernel's, with both L2VNIs linked, the
-    VNI filter and the Router's MAC as configured."""
+    """bgpd has L3VNI 4000 as the kernel's, with the L2VNIs of the kernel
+    linked (those of state["gone"] are not), the VNI filter and the
+    Router's MAC as configured."""
     out = (
         get_topogen()
         .gears[leaf]
@@ -350,7 +430,8 @@ def check_l3vni(leaf, prefix_only=False, rmac=None):
         "sysMac": SYS_MAC[leaf],
     }
     got = {k: out.get(k) for k in want}
-    if got != want or sorted(out.get("l2Vnis", [])) != list(VNIS):
+    l2vnis = [v for v in VNIS if v not in state["gone"].get(leaf, {})]
+    if got != want or sorted(out.get("l2Vnis", [])) != l2vnis:
         return "%s L3VNI %d: %s" % (leaf, L3VNI, out)
     return None
 
@@ -410,8 +491,7 @@ def test_evpn_convergence():
     tgen = _tgen()
     expect(check_vteps, tgen, count=60)
     for leaf in LEAVES:
-        vrf_vni(leaf, False)
-    bgp_vrf(" address-family l2vpn evpn", " exit-address-family")
+        ip_vrf(tgen.gears[leaf], L3VNI, vip(200))
     apply()
     start_exabgp()
     for leaf in LEAVES:
@@ -476,42 +556,30 @@ def test_prefix_routes():
     prefixes only, adding it again brings them back."""
     _tgen()
     v4 = [p for p in PREFIXES if ":" not in p]
-    v6 = [p for p in PREFIXES if ":" in p]
-    bgp_vrf(
-        " address-family ipv4 unicast",
-        *["  network %s" % p for p in v4],
-        " exit-address-family",
-        " address-family ipv6 unicast",
-        *["  network %s" % p for p in v6],
-        " exit-address-family",
-        " address-family l2vpn evpn",
-        "  advertise ipv4 unicast",
-        "  advertise ipv6 unicast",
-    )
+    networks(PREFIXES, [])
+    advertise(("ipv4", "ipv6"))
     state["rt5"] = PREFIXES
     check_state()
-    bgp_vrf(" address-family l2vpn evpn", "  no advertise ipv6 unicast")
+    advertise(("ipv6",), None)
     state["rt5"] = tuple(v4)
     check_state()
-    bgp_vrf(" address-family l2vpn evpn", "  advertise ipv6 unicast")
+    advertise(("ipv6",))
     state["rt5"] = PREFIXES
     check_state()
 
 
 def test_prefix_routes_only():
-    """prefix-routes-only on the VRF's VNI of a running L3VNI: no MAC/IP
-    route carries Label2 or the L3 attributes any more, the IP Prefix
-    routes stay, and bgpd shows the filter. Taking it off brings the L3
-    attributes back."""
+    """The IP-VRF's MAC/IP routes asymmetric-only (FRR's prefix-routes-only)
+    with a running L3VNI: no MAC/IP route carries Label2 or the L3
+    attributes any more, the IP Prefix routes stay, and bgpd shows the
+    filter. prefer-symmetric brings the L3 attributes back."""
     _tgen()
-    for leaf in LEAVES:
-        vrf_vni(leaf, True)
+    prefix_only(True)
     state["prefix_only"] = True
     check_state()
     for leaf in LEAVES:
         assert check_l3vni(leaf, prefix_only=True) is None
-    for leaf in LEAVES:
-        vrf_vni(leaf, False)
+    prefix_only("prefer-symmetric")
     state["prefix_only"] = False
     check_state()
     for leaf in LEAVES:
@@ -519,29 +587,26 @@ def test_prefix_routes_only():
 
 
 def test_l3vni_changes_keep_a_gone_l2vni_gone():
-    """VNI 200 of leaf1 stays configured in bgpd (vni 200, no RD) while its
-    kernel mapping goes: leaf1 withdraws every route of VNI 200, the IMET
+    """Bridge domain 200 of leaf1 stays configured while its kernel mapping
+    goes: leaf1 withdraws every route of VNI 200, the IMET
     route included, so no peer floods VNI 200 to leaf1 any more. Changes
     of t10's L3VNI touch the MAC/IP routes of the live VNI 100 and leave
     VNI 200's routes withdrawn: prefix-routes-only on and off, and the
     L3VNI's kernel mapping removed (zebra deletes the L3VNI in bgpd) and
-    added again. The mapping back brings VNI 200's routes back, the
-    configuration goes last."""
+    added again. The mapping back brings VNI 200's routes back."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
-    evpn_af("leaf1", "vni 200", "exit-vni")
     rd = rd_of("leaf1", 200)
     vni_map(leaf1, 200, add=False)
     state["gone"] = {"leaf1": {200: rd}}
     check_state()
 
-    for prefix_only in (True, False):
-        for leaf in LEAVES:
-            vrf_vni(leaf, prefix_only)
-        state["prefix_only"] = prefix_only
+    for only in (True, None):
+        prefix_only(only)
+        state["prefix_only"] = bool(only)
         check_state()
         for leaf in LEAVES:
-            expect(check_l3vni, leaf, prefix_only=prefix_only)
+            expect(check_l3vni, leaf, prefix_only=bool(only))
 
     for leaf in LEAVES:
         vni_map(tgen.gears[leaf], L3VNI, add=False)
@@ -556,8 +621,6 @@ def test_l3vni_changes_keep_a_gone_l2vni_gone():
 
     vni_map(leaf1, 200)
     state["gone"] = {}
-    check_state()
-    evpn_af("leaf1", "no vni 200")
     check_state()
 
 
@@ -646,10 +709,10 @@ def test_anycast_router_mac():
     state["vrr"] = True
     check_state()
 
-    bgp_vrf(" address-family l2vpn evpn", "  no advertise-pip")
+    pip("disable")
     state["pip"] = False
     check_state()
-    bgp_vrf(" address-family l2vpn evpn", "  advertise-pip")
+    pip("enable")
     state["pip"] = True
     check_state()
 
@@ -673,19 +736,16 @@ def test_router_id_change():
     advertise-pip is off for the test: with it on the system IP of an
     IPv4 VTEP is the router ID, and 10.10.10.11 is no VTEP."""
     tgen = _tgen()
-    leaf1 = tgen.gears["leaf1"]
-    bgp_vrf(" address-family l2vpn evpn", "  no advertise-pip")
+    pip("disable")
     state["pip"] = False
     for rid in (NEW_RID, LEAF_LO["leaf1"]):
-        config(
-            leaf1, "configure terminal\nrouter bgp %d\n bgp router-id %s\n" % (ASN, rid)
-        )
+        set_router_id("leaf1", rid)
         expect(check_session, "leaf1", count=60)
         for host, learnt in state["hosts"].items():
             speak(tgen.gears[host], learnt[1])
         check_state()
         expect(check_rd, "leaf1", VNIS + (L3VNI,), rid)
-    bgp_vrf(" address-family l2vpn evpn", "  advertise-pip")
+    pip(None)
     state["pip"] = True
     check_state()
 
@@ -719,31 +779,10 @@ def new_rid_reachable():
         tgen.gears[node].cmd_raises("ip route replace %s/32 via 10.20.1.1" % NEW_RID)
 
 
-def networks(add, remove):
-    """Network statements of t10 on both leaves for the prefixes of add,
-    none for those of remove, and both families advertised in EVPN."""
-    lines = []
-    for afi, v6 in (("ipv4", False), ("ipv6", True)):
-        lines += [" address-family %s unicast" % afi]
-        lines += ["  network %s" % p for p in add if (":" in p) == v6]
-        lines += ["  no network %s" % p for p in remove if (":" in p) == v6]
-        lines += [" exit-address-family"]
-    lines += [
-        " address-family l2vpn evpn",
-        "  advertise ipv4 unicast",
-        "  advertise ipv6 unicast",
-    ]
-    bgp_vrf(*lines)
-
-
 def change_rid(rid):
     """leaf1's router ID becomes rid, which is its system IP: the session
     comes back, the hosts speak again."""
-    tgen = get_topogen()
-    config(
-        tgen.gears["leaf1"],
-        "configure terminal\nrouter bgp %d\n bgp router-id %s\n" % (ASN, rid),
-    )
+    set_router_id("leaf1", rid)
     state["sysip"]["leaf1"] = rid
     expect(check_session, "leaf1", count=60)
     hosts_speak()
@@ -798,7 +837,8 @@ def test_router_id_change_with_pip_configured_rd():
     new_rid_reachable()
     networks([], state["rt5"])
     state["rt5"] = ()
-    evpn_af("leaf1", "vni 100", " rd 65000:100", "exit-vni")
+    rd100 = {"as2": {"administrator": ASN, "assigned-number": 100}}
+    set_leaf(get_topogen().gears["leaf1"], 100, "domain[name=dc]/evpn/rd", rd100)
     expect(check_rd_is, "leaf1", 100, "65000:100")
     anycast_rmac(True)
     hosts_speak()
@@ -810,17 +850,18 @@ def test_router_id_change_with_pip_configured_rd():
         check_state()
         expect(check_rd, "leaf1", (200, L3VNI), rid)
     anycast_rmac(False)
-    evpn_af("leaf1", "no vni 100")
+    edit_ok(get_topogen().gears["leaf1"], "remove", RD100 + "/rd")
     check_state()
 
 
 def test_router_id_change_with_pip_prefixes():
     """advertise-pip on with an anycast Router's MAC, two kinds of IP Prefix
     routes on leaf1: the subnets of VNI 200 from network statements of t10
-    (in t10's BGP table) and those of VNI 100 from advertise-subnet (from
-    zebra, in no BGP table of t10). After a router ID change to
-    10.10.10.11 both kinds go out under the new IP-VRF RD with the new
-    system IP as next hop and none under the old RD. Removing both
+    (in t10's BGP table) and those of VNI 100 from bd100's
+    advertise-subnet-prefix-route (from zebra, in no BGP table of t10).
+    After a router ID change to 10.10.10.11 both kinds go out under the
+    new IP-VRF RD with the new system IP as next hop and none under the
+    old RD. Removing both
     sources withdraws them under every RD. Then the old router ID."""
     _tgen()
     v100 = tuple(p for p in PREFIXES if ":100" in p or ".100." in p)
@@ -831,7 +872,7 @@ def test_router_id_change_with_pip_prefixes():
         [p for p in state["rt5"] if p in v100],
     )
     state["rt5"] = v200
-    evpn_af("leaf1", "vni 100", " advertise-subnet", "exit-vni")
+    advertise_subnet("leaf1", True)
     state["subnets"] = {"leaf1": v100}
     anycast_rmac(True)
     hosts_speak()
@@ -844,14 +885,13 @@ def test_router_id_change_with_pip_prefixes():
 
     networks([], v200)
     state["rt5"] = ()
-    evpn_af("leaf1", "vni 100", " no advertise-subnet", "exit-vni")
+    advertise_subnet("leaf1", False)
     state["subnets"] = {}
     check_state()
 
     change_rid(LEAF_LO["leaf1"])
     check_state()
     anycast_rmac(False)
-    evpn_af("leaf1", "no vni 100")
     check_state()
 
 
@@ -870,7 +910,7 @@ def test_router_id_change_with_one_prefix_from_two_sources():
     new_rid_reachable()
     networks([], state["rt5"])
     state["rt5"] = ()
-    evpn_af("leaf1", "vni 100", " advertise-subnet", "exit-vni")
+    advertise_subnet("leaf1", True)
     state["subnets"] = {"leaf1": v100}
     check_state()
 
@@ -885,12 +925,7 @@ def test_router_id_change_with_one_prefix_from_two_sources():
                 }
             ],
         )
-    lines = []
-    for afi, v6 in (("ipv4", False), ("ipv6", True)):
-        lines += [" address-family %s unicast" % afi]
-        lines += ["  network %s route-map LP200" % p for p in v100 if (":" in p) == v6]
-        lines += [" exit-address-family"]
-    bgp_vrf(*lines)
+    networks(v100, [], route_map="LP200")
     state["rt5"] = v100
     check_state()
 
@@ -898,7 +933,7 @@ def test_router_id_change_with_one_prefix_from_two_sources():
     check_state()
     expect(check_rd, "leaf1", VNIS + (L3VNI,), NEW_RID)
 
-    evpn_af("leaf1", "vni 100", " no advertise-subnet", "exit-vni")
+    advertise_subnet("leaf1", False)
     state["subnets"] = {}
     check_state()
     networks([], v100)
@@ -909,7 +944,6 @@ def test_router_id_change_with_one_prefix_from_two_sources():
     check_state()
     for leaf in LEAVES:
         route_map_delete(tgen.gears[leaf], "LP200")
-    evpn_af("leaf1", "no vni 100")
     check_state()
 
 
@@ -979,8 +1013,9 @@ def test_prefix_routes_wait_for_the_l3vni():
     advertises its BGP routes through route-map RT5ALL (permit all), then
     its L3VNI mapping goes on both leaves, the L2VNIs and their SVIs stay.
     While it is gone, leaf1 gets a new subnet on vlan100 (zebra's source,
-    advertise-subnet on VNI 100), and both leaves get network statements of
-    VNI 200's subnets (t10's BGP table) and drop the route-map, which
+    bd100's advertise-subnet-prefix-route), and both leaves get network
+    statements of VNI 200's subnets (t10's BGP table) and drop the
+    route-map, which
     advertises t10's BGP routes again. Once bgpd has handled all of it, no
     EVPN table of the leaves holds an IP Prefix route and the peer got
     none since the withdrawals of the mapping's removal: no UPDATE of the
@@ -994,12 +1029,11 @@ def test_prefix_routes_wait_for_the_l3vni():
     state["rt5"] = ()
     for leaf in LEAVES:
         route_map_permit(tgen.gears[leaf], "RT5ALL")
-    bgp_vrf(
-        " address-family l2vpn evpn",
-        "  advertise ipv4 unicast route-map RT5ALL",
-        "  advertise ipv6 unicast route-map RT5ALL",
-    )
-    evpn_af("leaf1", "vni 100", " advertise-subnet", "exit-vni")
+    rt5all = {
+        "ip-prefix-routes/%s/export-route-map" % f: "RT5ALL" for f in ("ipv4", "ipv6")
+    }
+    tenant(rt5all)
+    advertise_subnet("leaf1", True)
     state["subnets"] = {"leaf1": v100}
     hosts_speak()
     check_state()
@@ -1015,20 +1049,11 @@ def test_prefix_routes_wait_for_the_l3vni():
 
     for subnet_addr in NEW_SUBNETS.values():
         addr(leaf1, "vlan100", subnet_addr)
-    lines = []
-    for afi, v6 in (("ipv4", False), ("ipv6", True)):
-        lines += [" address-family %s unicast" % afi]
-        lines += ["  network %s" % p for p in v200 if (":" in p) == v6]
-        lines += [" exit-address-family"]
-    bgp_vrf(*lines)
+    networks(v200, [])
     for leaf in LEAVES:
         for prefix in v200:
             expect(check_network_best, leaf, prefix)
-    bgp_vrf(
-        " address-family l2vpn evpn",
-        "  no advertise ipv4 unicast route-map RT5ALL",
-        "  no advertise ipv6 unicast route-map RT5ALL",
-    )
+    tenant({path: None for path in rt5all})
     for prefix in NEW_SUBNETS:
         expect(check_zebra_prefix_seen, "leaf1", prefix)
     for leaf in LEAVES:
@@ -1061,8 +1086,7 @@ def test_prefix_routes_wait_for_the_l3vni():
         route_map_delete(tgen.gears[leaf], "RT5ALL")
     for subnet_addr in NEW_SUBNETS.values():
         addr(leaf1, "vlan100", subnet_addr, add=False)
-    evpn_af("leaf1", "vni 100", " no advertise-subnet", "exit-vni")
-    evpn_af("leaf1", "no vni 100")
+    advertise_subnet("leaf1", False)
     state["subnets"] = {}
     check_state()
 
@@ -1077,16 +1101,10 @@ DEFAULTS = ("0.0.0.0/0", "::/0")
 MARKER = "10.0.100.0/24"
 
 
-def default_originate(leaf, vrf, add):
-    "default-originate ipv4 and ipv6 of vrf on leaf, on or off."
-    lines = [
-        "configure terminal",
-        "router bgp %d vrf %s" % (ASN, vrf),
-        " address-family l2vpn evpn",
-    ]
-    no = "" if add else "no "
-    lines += ["  %sdefault-originate %s" % (no, afi) for afi in ("ipv4", "ipv6")]
-    config(get_topogen().gears[leaf], "\n".join(lines))
+def default_originate(leaf, l3vpn, value):
+    "originate-default-route of ipv4 and ipv6 of l3vpn's IP-VRF on leaf."
+    path = "ip-prefix-routes/%s/originate-default-route"
+    tenant({path % f: value for f in ("ipv4", "ipv6")}, (leaf,), l3vpn)
 
 
 def check_defaults_kept(leaf, since, rd):
@@ -1124,29 +1142,33 @@ def check_marker(leaf, rd):
 
 
 def test_default_routes_of_a_vrf_without_l3vni():
-    """t10 of leaf1 originates the default routes. t11 is a VRF of leaf1
-    with t10's RD and no L3VNI: default-originate in t11 originates
-    nothing, and neither its enable nor its disable withdraws t10's
-    default routes or changes their label. The peer's UPDATEs from before
+    """t10 of leaf1 originates the default routes. T11 is a tenant of
+    leaf1 in VRF t11 with an IP-VRF of L3VNI 4011 and a BGP instance, and
+    no VXLAN mapping of VNI 4011, so its L3VNI is not live:
+    originate-default-route in it originates nothing, and neither its
+    enable nor its disable withdraws t10's default routes or changes
+    their label. The peer's UPDATEs from before
     the enable on show no withdrawal and no other label, the default
     routes stay at the peer with label 4000."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
-    default_originate("leaf1", "t10", True)
+    default_originate("leaf1", "T10", "enable")
     state["defaults"] = {"leaf1": DEFAULTS}
     check_state()
 
     rd = rd_of("leaf1", L3VNI)
     leaf1.cmd_raises("ip link add t11 type vrf table 11")
     leaf1.cmd_raises("ip link set t11 up")
-    config(
-        leaf1,
-        "configure terminal\nrouter bgp %d vrf t11\n address-family l2vpn evpn\n"
-        "  rd %s\n" % (ASN, rd),
-    )
+    t11 = {
+        "name": "T11",
+        "vrf": "t11",
+        "domain": [{"name": "dc", "evpn": {"l3vni": 4011}}],
+        "frr-bgp:bgp": {"autonomous-system": ASN},
+    }
+    edit_ok(leaf1, "merge", ROOT, {MODULE: {"l3vpn": [t11]}})
     since = peer["exabgp"].mark(LEAF_ADDR["leaf1"])
     for add in (True, False):
-        default_originate("leaf1", "t11", add)
+        default_originate("leaf1", "T11", "enable" if add else "disable")
         networks([MARKER], [])
         expect(check_marker, "leaf1", rd, count=60)
         err = check_defaults_kept("leaf1", since, rd)
@@ -1160,9 +1182,9 @@ def test_default_routes_of_a_vrf_without_l3vni():
         state["rt5"] = ()
         check_state()
 
-    config(leaf1, "configure terminal\nno router bgp %d vrf t11\n" % ASN)
+    edit_ok(leaf1, "remove", ROOT + "/l3vpn[name='T11']")
     leaf1.cmd_raises("ip link del t11")
-    default_originate("leaf1", "t10", False)
+    default_originate("leaf1", "T10", None)
     state["defaults"] = {}
     check_state()
 
