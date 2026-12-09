@@ -38,12 +38,12 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
-    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
     not_established,
+    peer,
     session,
     start,
     wait_for,
@@ -61,7 +61,7 @@ REMOTE_ID = " neighbor %s remote-link-id %%s" % R2
 RPKI_DOWN = "No RPKI cache server connected"
 # r2 is passive: r1's connection is the only one, so no collision Cease
 # from r1 adds to the NOTIFICATIONs r2 counts (peer_xfer_stats(), bgp_fsm.c).
-PASSIVE = " neighbor %s passive\n" % R1
+PASSIVE = {"transport": {"passive-mode": True}}
 
 
 @pytest.fixture(scope="module")
@@ -97,7 +97,7 @@ def test_the_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic_peer(r2, 65002, PASSIVE)
+    peer(r2, 65002, PASSIVE)
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["group"] = [{"name": "G", "remote-as": 65002}]

@@ -9,7 +9,7 @@ keyed on bfd/enabled. Each leaf resolves alone; while enabled does not
 resolve true the neighbor has no BFD session, whatever options a layer
 sets, and the options set none up by themselves.
 
-Seen at r2's bfdd (r2 is classic and runs `neighbor r1 bfd`): its BFD
+Seen at r2's bfdd (r2 runs `neighbor r1 bfd`): its BFD
 peer 192.0.2.1 is up exactly while r1's bgpd has a BFD session to r2, and
 it shows what r1 asks for (remote-detect-multiplier, remote-receive-
 interval, remote-transmit-interval). The profile "slow" of r1's bfdd
@@ -49,11 +49,11 @@ from neighbor_lib import (
     R2,
     backend,
     classic,
-    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
+    peer,
     remove,
     session,
     stays_up,
@@ -83,11 +83,11 @@ MULTIPLIER, RX, TX = 4, 1200, 1500
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 (bgpd --model) and r2 (classic), both with bfdd, on one switch."
+    "r1 and r2 (bgpd --model), both with bfdd, on one switch."
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model"), "bfdd"])
-    tgen.gears["r2"].load_frr_config(extra_daemons=["bgpd", "bfdd"])
+    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model"), "bfdd"])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -95,9 +95,9 @@ def tgen(request):
 
 def bfd_peer(router, address):
     "router's bfdd session to address (show bfd peers json), {} if none."
-    for peer in json.loads(router.vtysh_cmd("show bfd peers json")):
-        if peer.get("peer") == address:
-            return peer
+    for entry in json.loads(router.vtysh_cmd("show bfd peers json")):
+        if entry.get("peer") == address:
+            return entry
     return {}
 
 
@@ -184,9 +184,7 @@ def test_enabled_false_under_the_group_profile(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     classic(r1, SLOW_PROFILE)
     classic(r2, CALM_PROFILE)
-    classic_peer(
-        r2, 65002, " neighbor %s bfd\n neighbor %s bfd profile calm\n" % (R1, R1)
-    )
+    peer(r2, 65002, {"bfd": {"enabled": True, "profile": "calm"}})
     tree = dict(INSTANCE)
     tree["group"] = [
         {
@@ -311,7 +309,7 @@ def test_wait_for_bfd_up_holds_the_session(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(r2, "router bgp 65002\n no neighbor %s bfd\n" % R1)
+    remove(r2, "/neighbor[address='%s']/bfd" % R1)
     commit(
         r1,
         {

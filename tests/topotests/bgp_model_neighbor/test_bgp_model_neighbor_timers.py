@@ -5,7 +5,7 @@
 #
 """
 The timers and capabilities of a model neighbor at its three layers
-(neighbor-defaults, its group G, itself), seen at r2 (classic) after
+(neighbor-defaults, its group G, itself), seen at r2 after
 a new session: what r1 proposed and announced in its OPEN.
 
 - holdtime from the profile, neighbor-defaults, the group and the
@@ -39,13 +39,13 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
-    classic_peer,
     commit,
     established,
     loads_ok,
     log_length,
     log_since,
     neighbor,
+    peer,
     remove,
     session,
     start,
@@ -134,7 +134,7 @@ def test_the_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic_peer(r2, 65002)
+    peer(r2, 65002)
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["group"] = [{"name": "G", "remote-as": 65002}]

@@ -6,7 +6,7 @@
 """
 ipv6-only of an interface neighbor, unset, true, false and unset
 again, as r2 sees it. r1 (bgpd --model) has the interface neighbor r1-eth1
-on a /31 link. r2 (classic) has two address neighbors for r1 there: its
+on a /31 link. r2 has two address neighbors for r1 there: its
 IPv4 address 10.0.0.0 and its IPv6 link-local address. r1's interface
 neighbor talks to exactly one of them, and r2 shows which: the IPv4 one
 where ipv6-only is unset or false (bgpd derives the IPv4 address of the
@@ -39,10 +39,10 @@ from interface_lib import (
 from neighbor_lib import (
     INSTANCE,
     backend,
-    classic,
     commit,
     loads_ok,
     not_established,
+    peer_tree,
     remove,
     session,
     stays_up,
@@ -92,15 +92,22 @@ def test_unset_the_session_runs_over_ipv4(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     lla = r1_link_local(r1)
-    classic(
+    commit(
         r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s interface r2-eth1\n"
-        " neighbor %s timers connect 1\n" % (R1_V4, R1_V4, lla, lla, lla),
+        peer_tree(
+            65002,
+            {"address": R1_V4},
+            tree={
+                "neighbor": [
+                    {
+                        "address": lla,
+                        "remote-as": 65001,
+                        "transport": {"bind-interface": "r2-eth1"},
+                        "timers": {"connect-retry": 1},
+                    }
+                ]
+            },
+        ),
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}

@@ -8,7 +8,7 @@ Which of r1's instances takes a connection that r2 opens. r1
 (bgpd --model) runs the BGP of l3vpn default (AS 65001) and the view v1 (AS
 65010); its neighbor r2 is passive and has a TCP MD5 password, so only a
 connection r2 opens, signed, and accepted by the instance that holds r2's
-address can bring the session up. r2 (classic, remote-as external) shows
+address can bring the session up. r2 (remote-as external) shows
 which instance talks to it by the AS.
 
 Classic bgpd looks a connection of the default VRF up in the instance of
@@ -55,12 +55,12 @@ from view_lib import (
     DECONFIGURED,
     NET2,
     VIEW_AS,
-    classic_external,
+    external,
     md5_unexpected,
     md5_unexpected_grows,
+    remove_view,
     stays_down,
     talks_to,
-    remove_view,
     view,
 )
 
@@ -105,7 +105,9 @@ def test_a_passive_view_neighbor_beside_the_base_instance(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic_external(r2, 65002, NET2, " neighbor %s password %s\n" % (R1, PASSWORD))
+    external(
+        r2, 65002, NET2, {"neighbor": [{"address": R1, "tcp-md5-password": PASSWORD}]}
+    )
     replace(r1, tree(in_view=True))
     wait_for(talks_to(r2, R1, VIEW_AS), "r1 did not take r2's connection", count=90)
 

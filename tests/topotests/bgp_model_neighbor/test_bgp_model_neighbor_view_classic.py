@@ -64,7 +64,7 @@ REJECTED = "%s connection rejected(no base instance:0:" % R3_V6
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = start_dual_stack(request, ("r2", "r3"))
+    tgen = start_dual_stack(request, ("r2", "r3"), classic=("r2", "r3"))
     yield tgen
     tgen.stop_topology()
 

@@ -7,7 +7,7 @@
 What mgmtd refuses of the neighbors of views with bgpd running and with bgpd
 stopped, from the same code (bgpd/bgp_model_rules.c). r1 (bgpd --model) runs
 the BGP of l3vpn default (AS 65001) and the view v1 (AS 65010) with the
-neighbor r2 (classic, remote-as external).
+neighbor r2 (remote-as external).
 
 Refused, each naming what it is about:
 - one address in l3vpn default and in a view, and in two views: they
@@ -40,10 +40,10 @@ from neighbor_lib import (
     R2,
     adapters,
     backend,
-    classic,
     commit,
     edit_path,
     loads_ok,
+    peer,
     session,
     start,
     stays_up,
@@ -144,13 +144,7 @@ def test_the_view_neighbor_runs(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(
-        r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as external\n"
-        " neighbor %s timers connect 1\n" % (R1, R1),
-    )
+    peer(r2, 65002, remote_as="external")
     tree = dict(INSTANCE)
     tree["group"] = [{"name": "G", "remote-as": "external"}]
     tree["view"] = [view(neighbor=[{"address": R2, "remote-as": 65002}])]

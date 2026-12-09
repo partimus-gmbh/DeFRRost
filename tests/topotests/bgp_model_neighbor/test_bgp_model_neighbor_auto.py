@@ -8,7 +8,7 @@ What an OPEN teaches about a remote-as auto neighbor is replaced whole by
 the next session, also when r1 takes that session over from the peer of
 an incoming connection.
 
-r2 (classic, AS 65002) sends r1 the route 198.51.100.0/24. r1 (model, AS
+r2 (AS 65002) sends r1 the route 198.51.100.0/24. r1 (model, AS
 65001) has r3 as remote-as auto and passes the route on. r3 sees in the
 AS_PATH whether r1 runs it as internal (r1 does not prepend 65001) or as
 external (r1 prepends it).
@@ -37,12 +37,12 @@ from neighbor_lib import (
     R1,
     R3,
     backend,
-    classic,
-    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
+    peer,
+    remove,
     session,
     start,
     stays_up,
@@ -120,15 +120,15 @@ def test_r1_connects_to_r3_in_its_own_as(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    classic_peer(
+    peer(
         r2,
         65002,
-        extra=" no bgp network import-check\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n"
-        " exit-address-family\n" % PREFIX,
+        tree={
+            "network-requires-rib-route": False,
+            "address-family": {"ipv4-unicast": {"network": [{"prefix": PREFIX}]}},
+        },
     )
-    classic_peer(r3, 65001, extra=" neighbor %s passive\n" % R1)
+    peer(r3, 65001, neighbor={"transport": {"passive-mode": True}})
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["neighbor"] = [
@@ -147,8 +147,8 @@ def test_r3_connects_from_another_as(tgen):
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
     # both passive for a while: nobody connects
     commit(r1, {"neighbor": [{"address": R3, "transport": {"passive-mode": True}}]})
-    classic(r3, "no router bgp 65001\n")
-    classic_peer(r3, 65003)
+    remove(r3, "")
+    peer(r3, 65003)
     wait_for(established(r3, R1), "r3 never reached r1 from AS 65003")
     wait_for(accepted(r1), "r1 did not take the session from the incoming connection")
     wait_for(link_at_r1(r1, False), "r1 still runs r3 as internal")

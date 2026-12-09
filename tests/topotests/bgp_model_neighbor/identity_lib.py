@@ -18,19 +18,14 @@ R1_6 = "2001:db8::1"
 R2_6 = "2001:db8::2"
 
 
-def start_dual_stack(request, names=("r1", "r2", "r3")):
-    "r1 with bgpd --model and the others with a classic bgpd, each on frr-dual-stack.conf."
+def start_dual_stack(request, names=("r1", "r2", "r3"), classic=()):
+    """The routers names with bgpd --model, the ones of classic with a
+    classic bgpd, each on frr-dual-stack.conf."""
     tgen = Topogen({"s1": tuple(names)}, request.module.__name__)
     tgen.start_topology()
     for name in names:
-        if name == "r1":
-            tgen.gears[name].load_frr_config(
-                "frr-dual-stack.conf", extra_daemons=[("bgpd", "--model")]
-            )
-        else:
-            tgen.gears[name].load_frr_config(
-                "frr-dual-stack.conf", extra_daemons=["bgpd"]
-            )
+        bgpd = "bgpd" if name in classic else ("bgpd", "--model")
+        tgen.gears[name].load_frr_config("frr-dual-stack.conf", extra_daemons=[bgpd])
     tgen.start_router()
     return tgen
 
