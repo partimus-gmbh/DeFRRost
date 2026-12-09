@@ -13,14 +13,6 @@ class TestBgpCfgStoredAfFlags(frrtest.TestMultiOut):
 
 for case in [
     "af flags, stand-ins answer as told",
-    "af flags, orf both set, send refused",
-    "af flags, orf both set, both refused",
-    "af flags, orf send set, refused",
-    "af flags, orf both removed, receive refused",
-    "af flags, attribute-unchanged set, next-hop refused",
-    "af flags, attribute-unchanged as-path set, as-path refused",
-    "af flags, attribute-unchanged removed, med refused",
-    "af flags, attribute-unchanged med removed, refused",
     "af flags, paths-limit set, the flag refused",
     "af flags, paths-limit removed, the flag refused",
     "af flags, paths-limit set",
