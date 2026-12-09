@@ -7,8 +7,8 @@ Route Maps
 Route maps provide a means to both filter and/or apply actions to route, hence
 allowing policy to be applied to routes.
 
-For a route reflector to apply a ``route-map`` to reflected routes, be sure to
-include ``bgp route-reflector allow-outbound-policy`` in ``router bgp`` mode.
+For a route reflector to apply a ``route-map`` to reflected routes, the route
+reflector must allow outbound policy.
 
 Route maps are configuration data of the YANG module ``frr-route-map``, with
 the match conditions and set actions of the daemons in the augmenting modules
