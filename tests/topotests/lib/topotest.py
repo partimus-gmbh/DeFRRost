@@ -69,6 +69,22 @@ def oom_kill_note(before, after):
     )
 
 
+# AddressSanitizer's default of 256 MB of freed memory held per process,
+# times the bgpd and mgmtd of every router of the parallel workers, runs a
+# runner out of memory. A use after free is still caught while the block
+# is among the last 32 MB freed.
+ASAN_QUARANTINE_MB = 32
+
+
+def daemon_asan_options(logdir, router, daemon, abort):
+    """The ASAN_OPTIONS assignment a daemon starts with: its report in the
+    log directory, the bounded quarantine, an abort on a report if asked."""
+    opts = ["abort_on_error=1"] if abort else []
+    opts.append("quarantine_size_mb=%d" % ASAN_QUARANTINE_MB)
+    opts.append("log_path={0}/{1}.asan.{2}".format(logdir, router, daemon))
+    return "ASAN_OPTIONS=" + ":".join(opts)
+
+
 def get_logs_path(rundir):
     logspath = topolog.get_test_logdir(module=True)
     return os.path.join(rundir, logspath)
@@ -2457,11 +2473,9 @@ class Router(Node):
                 else:
                     check_daemon_files.extend([runbase + ".pid", runbase + ".vty"])
 
-                cmdenv = "ASAN_OPTIONS="
-                if asan_abort:
-                    cmdenv += "abort_on_error=1:"
-                cmdenv += "log_path={0}/{1}.asan.{2} ".format(
-                    self.logdir, self.name, dfname
+                cmdenv = (
+                    daemon_asan_options(self.logdir, self.name, dfname, asan_abort)
+                    + " "
                 )
 
                 if cov_option:
