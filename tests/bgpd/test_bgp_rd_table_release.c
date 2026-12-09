@@ -597,6 +597,33 @@ static void case_version_outlives_the_table(void)
 	end("the RIB numbers its changes on across the release of an RD's table");
 }
 
+/*
+ * An instance that goes down purges the routes it originates from its
+ * one-level RIBs; the table of an RD of a two-level RIB is no path.
+ */
+static void case_purge_skips_rd_tables(void)
+{
+	static struct peer self;
+	struct bgp_dest *vdest, *edest;
+
+	begin();
+	/* an instance with an AS, as a running one has */
+	bgp.as = 65000;
+	bgp.peer_self = &self;
+	vdest = dest_in(vpn(), 3, "10.3.1.0/24");
+	edest = dest_in(evpn(), 3, "10.3.1.0/24");
+	bgp_purge_static_redist_routes(&bgp);
+	due("the VPN RD after the purge", rd_present_in(vpn(), 3), 1);
+	due("the EVPN RD after the purge", rd_present_in(evpn(), 3), 1);
+	bgp.peer_self = NULL;
+	bgp.as = 0;
+	bgp_dest_unlock_node(vdest);
+	bgp_dest_unlock_node(edest);
+	due("the events run", run_release(), 1);
+	nothing_left();
+	end("the purge of an instance going down reads no RD's table as paths");
+}
+
 int main(void)
 {
 	qobj_init();
@@ -618,6 +645,7 @@ int main(void)
 	case_promoted_hidden_default();
 	case_clearing_resumes();
 	case_version_outlives_the_table();
+	case_purge_skips_rd_tables();
 	frame_fini();
 
 	return failed;
