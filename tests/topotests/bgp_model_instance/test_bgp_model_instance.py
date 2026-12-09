@@ -705,6 +705,70 @@ def test_the_instance_wins_over_the_setting_of_all_instances(tgen, path, everyon
     assert shown() == [], state_lines(r1)
 
 
+def router_shown(router, keys):
+    "The values of keys in bgpd's show bgp router json, absent ones as None."
+    out = router.vtysh_cmd("show bgp router json")
+    reply = json.loads(out)
+    assert "bgpStartedAt" in reply, "bgpd answered: %s" % out
+    return {key: reply.get(key) for key in keys}
+
+
+@retry(retry_timeout=30)
+def wait_router_shown(router, want):
+    got = router_shown(router, want.keys())
+    return None if got == want else "show bgp router: %s where %s was due" % (got, want)
+
+
+# Settings of all instances that show bgp router reports for the daemon: the
+# data below all-instances, what the show reports with it and without it.
+ROUTER_SHOWN = [
+    (
+        {"graceful-shutdown": True},
+        {"bgpGshutEnabled": True},
+        {"bgpGshutEnabled": False},
+    ),
+    (
+        {"advertise-after-fib-install": True},
+        {"bgpWaitForFibSet": True},
+        {"bgpWaitForFibSet": False},
+    ),
+    (
+        {"update-delay": {"maximum-delay": 94}},
+        {"bgpUpdateDelayTime": 94, "bgpEstablishWaitTime": 94},
+        {"bgpUpdateDelayTime": 0, "bgpEstablishWaitTime": 0},
+    ),
+    (
+        {"update-delay": {"maximum-delay": 94, "establish-wait": 30}},
+        {"bgpUpdateDelayTime": 94, "bgpEstablishWaitTime": 30},
+        {"bgpUpdateDelayTime": 0, "bgpEstablishWaitTime": 0},
+    ),
+    (
+        {"advertisement-delay": 95},
+        {"bgpAdvertisementDelayTime": 95},
+        {"bgpAdvertisementDelayTime": None},
+    ),
+]
+
+
+@pytest.mark.parametrize("data,everyone,none", ROUTER_SHOWN)
+def test_show_bgp_router_reports_the_settings_of_all_instances(
+    tgen, data, everyone, none
+):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert wait_router_shown(r1, none) is None
+    # the instance's own value is not the one of the daemon
+    edit_ok(r1, "merge", BGP, {MODULE: data})
+    assert wait_router_shown(r1, none) is None
+    edit_ok(r1, "merge", TOP, {MODULE: {"all-instances": data}})
+    assert wait_router_shown(r1, everyone) is None
+    for leaf in data:
+        edit_ok(r1, "delete", "%s/%s" % (BGP, leaf))
+        edit_ok(r1, "delete", "%s/all-instances/%s" % (TOP, leaf))
+    assert wait_router_shown(r1, none) is None
+
+
 def test_the_notation_of_as_numbers(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
