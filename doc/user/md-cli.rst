@@ -302,7 +302,7 @@ configuration.
 ::
 
    ...
-   ip prefix-list LO seq 5 permit 10.10.10.10/32
+   hostname r1
    !
    yang-config json
    {
