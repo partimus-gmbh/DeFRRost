@@ -61,6 +61,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -98,7 +99,7 @@ def setup_module(mod):
     # Configure and start r2 (FRR)
     router = tgen.gears["r2"]
     router.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r2/zebra.conf"))
-    router.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r2/bgpd.conf"))
+    router.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r2/bgpd.conf"), "--model")
     router.start()
 
     # Start raw BGP sender on peer1 in background.
@@ -125,8 +126,24 @@ def teardown_module(mod):
     # bgpd can free all memory before the topology is torn down.
     # Without this, --memleaks flags the 20000 routes still in the
     # deletion work queue when bgpd receives SIGTERM.
-    tgen.gears["r2"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65002\nneighbor 192.168.1.1 shutdown"
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.1.1", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _check_routes_cleared():
