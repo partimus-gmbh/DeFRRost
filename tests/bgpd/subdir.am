@@ -541,6 +541,29 @@ nodist_tests_bgpd_test_bgp_label_owner_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_label_owner.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_global_apply
+endif
+tests_bgpd_test_bgp_model_global_apply_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_global_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_global_apply_LDADD = $(BGP_TEST_LDADD)
+# the iptable entries, written down and not sent
+tests_bgpd_test_bgp_model_global_apply_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_send_pbr_iptable \
+	# end
+tests_bgpd_test_bgp_model_global_apply_SOURCES = \
+	tests/bgpd/test_bgp_model_global_apply.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_model_global_apply_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_global_apply.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_vpn_label
 endif
 tests_bgpd_test_bgp_vpn_label_CFLAGS = $(TESTS_CFLAGS)

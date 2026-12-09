@@ -458,7 +458,7 @@ static const struct {
 	  "\"assigned-number\":7," P4 ",\"label\":100}]}}",
 	  "ipv4-vpn/network/rd-as4[", true },
 	{ "install-interface", "\"ipv4-flowspec\":{\"install-interface\":[\"eth0\"]}",
-	  "ipv4-flowspec/install-interface", false },
+	  "ipv4-flowspec/install-interface", true },
 };
 
 /* One leaf of each family that bgpd does not build, written itself. */
@@ -473,10 +473,6 @@ static const struct {
 	  "ipv6-unicast/vpn-leaking/export-srv6-sid" },
 	{ "\"ipv6-unicast\":{\"srv6-sid-export\":{\"sid\":\"auto\"}}",
 	  "ipv6-unicast/srv6-sid-export/sid" },
-	{ "\"ipv4-flowspec\":{\"install-interface\":[\"eth1\"]}",
-	  "ipv4-flowspec/install-interface" },
-	{ "\"ipv6-flowspec\":{\"install-interface\":[\"eth1\"]}",
-	  "ipv6-flowspec/install-interface" },
 	{ "\"link-state\":{\"distribute-fabric-topology\":{\"enabled\":true}}",
 	  "link-state/distribute-fabric-topology/enabled" },
 };
@@ -813,6 +809,7 @@ static const struct {
 	{ "vpn-leaking/export-route-map", "\"vpn-leaking\":{\"export-route-map\":\"RM\"}" },
 	{ "vpn-leaking/import-route-map", "\"vpn-leaking\":{\"import-route-map\":\"RM\"}" },
 	{ "retain-all-vpn-routes", "\"retain-all-vpn-routes\":false" },
+	{ "install-interface", "\"install-interface\":[\"eth0\",\"eth1\"]" },
 	/* no data, import_from_instance_taken() */
 	{ "vpn-leaking/import-from-instance", NULL },
 };

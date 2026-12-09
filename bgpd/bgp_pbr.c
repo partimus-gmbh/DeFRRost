@@ -36,10 +36,7 @@ DEFINE_MTYPE_STATIC(BGPD, PBR_VALMASK, "BGP PBR Val Mask Value");
 #define FSPEC_ACTION_EXCEED_LIMIT "flowspec actions exceeds limit"
 #define IPV6_FRAGMENT_INVALID "fragment not valid for IPv6 for this implementation"
 
-RB_GENERATE(bgp_pbr_interface_head, bgp_pbr_interface,
-	    id_entry, bgp_pbr_interface_compare);
-struct bgp_pbr_interface_head ifaces_by_name_ipv4 =
-	RB_INITIALIZER(&ifaces_by_name_ipv4);
+RB_GENERATE(bgp_pbr_interface_head, bgp_pbr_interface, id_entry, bgp_pbr_interface_compare);
 
 static int bgp_pbr_match_counter_unique;
 static int bgp_pbr_match_entry_counter_unique;
@@ -1424,7 +1421,6 @@ void bgp_pbr_init(struct bgp *bgp)
 				 "Match Rule");
 
 	bgp->bgp_pbr_cfg = XCALLOC(MTYPE_PBR, sizeof(struct bgp_pbr_config));
-	bgp->bgp_pbr_cfg->pbr_interface_any_ipv4 = true;
 }
 
 void bgp_pbr_print_policy_route(struct bgp_pbr_entry_main *api)
@@ -2864,24 +2860,114 @@ int bgp_pbr_interface_compare(const struct bgp_pbr_interface *a,
 	return strcmp(a->name, b->name);
 }
 
-/* this function resets to the default policy routing
- * go back to default status
- */
+/* The interfaces of the flowspec rules of afi, NULL outside IPv4 and IPv6. */
+static struct bgp_pbr_interface_head *bgp_pbr_interfaces(struct bgp *bgp, afi_t afi)
+{
+	if (!bgp->bgp_pbr_cfg)
+		return NULL;
+	if (afi == AFI_IP)
+		return &bgp->bgp_pbr_cfg->ifaces_by_name_ipv4;
+	if (afi == AFI_IP6)
+		return &bgp->bgp_pbr_cfg->ifaces_by_name_ipv6;
+	return NULL;
+}
+
+/* Empty the interfaces of afi (every interface), and send nothing. */
 void bgp_pbr_reset(struct bgp *bgp, afi_t afi)
 {
-	struct bgp_pbr_config *bgp_pbr_cfg = bgp->bgp_pbr_cfg;
-	struct bgp_pbr_interface_head *head;
+	struct bgp_pbr_interface_head *head = bgp_pbr_interfaces(bgp, afi);
 	struct bgp_pbr_interface *pbr_if;
 
-	if (!bgp_pbr_cfg)
+	if (!head)
 		return;
-	if (afi == AFI_IP)
-		head = &(bgp_pbr_cfg->ifaces_by_name_ipv4);
-	else
-		head = &(bgp_pbr_cfg->ifaces_by_name_ipv6);
 	while (!RB_EMPTY(bgp_pbr_interface_head, head)) {
 		pbr_if = RB_ROOT(bgp_pbr_interface_head, head);
 		RB_REMOVE(bgp_pbr_interface_head, head, pbr_if);
 		XFREE(MTYPE_TMP, pbr_if);
 	}
+}
+
+struct bgp_pbr_iptable_resend {
+	uint8_t family;
+	bool install;
+};
+
+/*
+ * One iptable entry of a family whose ipset is installed: install false
+ * takes the entry down where zebra has it, install true sends it again.
+ * The interfaces go into the message, so taking down runs with the old
+ * list and sending with the new one.
+ */
+static int bgp_pbr_iptable_resend_walkcb(struct hash_bucket *bucket, void *arg)
+{
+	struct bgp_pbr_match *bpm = bucket->data;
+	struct bgp_pbr_iptable_resend *resend = arg;
+
+	if (bpm->family != resend->family || !bpm->installed || !bpm->action)
+		return HASHWALK_CONTINUE;
+	if (!resend->install) {
+		if (bpm->installed_in_iptable) {
+			bgp_send_pbr_iptable(bpm->action, bpm, false);
+			bpm->installed_in_iptable = false;
+			bpm->action->refcnt--;
+		}
+		return HASHWALK_CONTINUE;
+	}
+	if (!bpm->installed_in_iptable)
+		bgp_send_pbr_iptable(bpm->action, bpm, true);
+	return HASHWALK_CONTINUE;
+}
+
+/* Whether head holds exactly the count names. */
+static bool bgp_pbr_interfaces_are(struct bgp_pbr_interface_head *head, const char *const *names,
+				   size_t count)
+{
+	struct bgp_pbr_interface key = {};
+	struct bgp_pbr_interface *pbr_if;
+	size_t has = 0, i;
+
+	RB_FOREACH (pbr_if, bgp_pbr_interface_head, head)
+		has++;
+	if (has != count)
+		return false;
+	for (i = 0; i < count; i++) {
+		strlcpy(key.name, names[i], sizeof(key.name));
+		if (!RB_FIND(bgp_pbr_interface_head, head, &key))
+			return false;
+	}
+	return true;
+}
+
+/*
+ * The flowspec rules of afi are installed for the count interfaces of
+ * names, for every interface where count is 0. The iptable entries
+ * already sent are sent again with the new list, so a change reaches the
+ * rules bgpd holds, not only the ones it makes later. An interface is
+ * resolved when an entry is sent: one that does not exist then is left
+ * out of that entry. false: the list was this already.
+ */
+bool bgp_pbr_interfaces_set(struct bgp *bgp, afi_t afi, const char *const *names, size_t count)
+{
+	struct bgp_pbr_interface_head *head = bgp_pbr_interfaces(bgp, afi);
+	struct bgp_pbr_iptable_resend resend = {
+		.family = afi2family(afi),
+	};
+	struct bgp_pbr_interface *pbr_if;
+	size_t i;
+
+	if (!head || bgp_pbr_interfaces_are(head, names, count))
+		return false;
+	if (bgp->pbr_match_hash)
+		hash_walk(bgp->pbr_match_hash, bgp_pbr_iptable_resend_walkcb, &resend);
+	bgp_pbr_reset(bgp, afi);
+	for (i = 0; i < count; i++) {
+		pbr_if = XCALLOC(MTYPE_TMP, sizeof(*pbr_if));
+		strlcpy(pbr_if->name, names[i], sizeof(pbr_if->name));
+		if (RB_INSERT(bgp_pbr_interface_head, head, pbr_if))
+			XFREE(MTYPE_TMP, pbr_if);
+	}
+	resend.install = true;
+	if (bgp->pbr_match_hash)
+		hash_walk(bgp->pbr_match_hash, bgp_pbr_iptable_resend_walkcb, &resend);
+	return true;
 }

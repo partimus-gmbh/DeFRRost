@@ -495,29 +495,21 @@ int bgp_fs_config_write_pbr(struct vty *vty, struct bgp *bgp,
 			    afi_t afi, safi_t safi)
 {
 	struct bgp_pbr_interface *pbr_if;
-	bool declare_node = false;
 	struct bgp_pbr_config *bgp_pbr_cfg = bgp->bgp_pbr_cfg;
 	struct bgp_pbr_interface_head *head;
-	bool bgp_pbr_interface_any;
 
 	if (!bgp_pbr_cfg || safi != SAFI_FLOWSPEC)
 		return 0;
-	if (afi == AFI_IP) {
+	if (afi == AFI_IP)
 		head = &(bgp_pbr_cfg->ifaces_by_name_ipv4);
-		bgp_pbr_interface_any = bgp_pbr_cfg->pbr_interface_any_ipv4;
-	} else if (afi == AFI_IP6) {
+	else if (afi == AFI_IP6)
 		head = &(bgp_pbr_cfg->ifaces_by_name_ipv6);
-		bgp_pbr_interface_any = bgp_pbr_cfg->pbr_interface_any_ipv6;
-	} else {
+	else
 		return 0;
-	}
-	if (!RB_EMPTY(bgp_pbr_interface_head, head) ||
-	     !bgp_pbr_interface_any)
-		declare_node = true;
 	RB_FOREACH (pbr_if, bgp_pbr_interface_head, head) {
 		vty_out(vty, "  local-install %s\n", pbr_if->name);
 	}
-	return declare_node ? 1 : 0;
+	return RB_EMPTY(bgp_pbr_interface_head, head) ? 0 : 1;
 }
 
 extern int bgp_flowspec_display_match_per_ip(afi_t afi, struct bgp_table *rib,

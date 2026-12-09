@@ -113,6 +113,27 @@ You can see Flowspec entries, by using one of the following show commands:
 
 .. clicmd:: show bgp ipv6 flowspec [detail | A:B::C:D]
 
+Interfaces of the installed rules
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+By default the policy routing rules that *bgpd* installs for the flowspec
+entries apply to traffic arriving on every interface. The leaf-list
+``install-interface`` of a flowspec family of the default instance limits
+them to the interfaces it names, for that family:
+
+.. code-block:: json
+
+   {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": {
+     "autonomous-system": 65001,
+     "address-family": {
+       "ipv4-flowspec": {"install-interface": ["eth0", "eth1"]},
+       "ipv6-flowspec": {"install-interface": ["eth0"]}}}}]}}
+
+An empty list is every interface. A change of the list is sent again for
+the rules already installed. An interface is looked up when a rule is sent
+to *zebra*: one that does not exist then is left out of that rule. This is
+the classic ``local-install IFNAME`` of the flowspec address families.
+
 VRF redirection
 ^^^^^^^^^^^^^^^
 
