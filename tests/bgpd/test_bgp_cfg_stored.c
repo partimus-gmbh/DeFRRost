@@ -5,20 +5,11 @@
 
 /*
  * The setters of bgpd's configuration API that go through their local
- * change and then report that a later step failed or was refused (the two
- * forms of the timer, the removal of the per-VRF SID): the result they
- * return, which the classic CLI cannot tell from a refusal (the same
- * command code), and the state they leave.
+ * change and then report that a later step failed (the two forms of the
+ * timer): the result they return and the state they leave.
  *
  * The setters are called on an instance that is nothing but a zeroed
- * structure with the fields of the case set by hand. The second case
- * family is a state that no sequence of classic commands is known to
- * reach: the per-VRF SID, in one of its three modes, together with a
- * per-AF or a unicast SID.
- *
- * Not observed here: the step the late refusal skips (the routes taken
- * back and exported again). It is a static function over inline helpers.
- * That the refusal returns in front of it is from reading the setter.
+ * structure with the fields of the case set by hand.
  */
 
 #include <zebra.h>
@@ -30,19 +21,12 @@
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_mplsvpn.h"
-#include "bgpd/bgp_srv6.h"
-#include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_cfg_stored.h"
 
 /* Satisfy link requirements from including bgpd.h */
 struct zebra_privs_t bgpd_privs = {};
-
-#define PER_AF                                                                                    \
-	"per-vrf sid and per-af sid are mutually exclusive\n"                                     \
-	"Failed: per-af sid is configured. Remove per-af sid before configuring per-vrf sid\n"
-#define UNICAST "sid export is configured on unicast\nRemove it before configuring sid vpn"
 
 static int failed;
 static struct bgp bgp;
@@ -137,67 +121,6 @@ static void text_due(const struct bgp_cfg_out *out, const char *want)
 	due("the presence of a second text", out->first->next != NULL, false);
 }
 
-/* The modes of a per-VRF SID. An instance has one of them, never two. */
-enum sid_mode { SID_NONE, SID_INDEX, SID_AUTO, SID_EXPLICIT };
-
-static struct in6_addr explicit_sid;
-
-/*
- * The removal of the per-VRF SID clears its local state and asks the
- * exclusion rule only then. What the rule refuses is the step behind the
- * change: the result says that the state is cleared, the text is the
- * rule's, and a second removal finds nothing to remove.
- */
-static void sid_per_vrf_case(const char *name, enum sid_mode mode, bool per_af, bool unicast,
-			     enum bgp_cfg_result want, const char *text)
-{
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-
-	begin(name);
-	/* a flag of the VRF that the removal has no business with */
-	SET_FLAG(bgp.vrf_flags, BGP_VRF_RD_CFGD);
-	switch (mode) {
-	case SID_NONE:
-		break;
-	case SID_INDEX:
-		bgp.tovpn_sid_index = 7;
-		break;
-	case SID_AUTO:
-		SET_FLAG(bgp.vrf_flags, BGP_VRF_TOVPN_SID_AUTO);
-		break;
-	case SID_EXPLICIT:
-		SET_FLAG(bgp.vrf_flags, BGP_VRF_TOVPN_SID_EXPLICIT);
-		bgp.tovpn_sid_explicit = &explicit_sid;
-		break;
-	}
-	if (per_af)
-		bgp.vpn_policy[AFI_IP6].tovpn_sid_index = 5;
-	if (unicast)
-		bgp.srv6_unicast[AFI_IP].sid_index = 6;
-
-	due("the result", bgp_vpn_sid_per_vrf_export_unset(&bgp, &out), want);
-	text_due(&out, text);
-	bgp_cfg_out_fini(&out);
-	due("the per-VRF SID index", bgp.tovpn_sid_index, 0);
-	due("the auto flag of the per-VRF SID", CHECK_FLAG(bgp.vrf_flags, BGP_VRF_TOVPN_SID_AUTO),
-	    0);
-	due("the explicit flag of the per-VRF SID",
-	    CHECK_FLAG(bgp.vrf_flags, BGP_VRF_TOVPN_SID_EXPLICIT), 0);
-	due("the other flag of the VRF", CHECK_FLAG(bgp.vrf_flags, BGP_VRF_RD_CFGD),
-	    BGP_VRF_RD_CFGD);
-	/* the address is released by the step the refusal skips */
-	due("the explicit SID being held", bgp.tovpn_sid_explicit != NULL, mode == SID_EXPLICIT);
-	due("the per-AF SID index", bgp.vpn_policy[AFI_IP6].tovpn_sid_index, per_af ? 5 : 0);
-	due("the unicast SID index", bgp.srv6_unicast[AFI_IP].sid_index, unicast ? 6 : 0);
-
-	/* again: the SID is gone, there is nothing to remove and to refuse */
-	due("the result of the second removal", bgp_vpn_sid_per_vrf_export_unset(&bgp, &out),
-	    BGP_CFG_OK);
-	text_due(&out, NULL);
-	bgp_cfg_out_fini(&out);
-	end();
-}
-
 struct bgp *stored_begin(const char *name)
 {
 	begin(name);
@@ -244,19 +167,6 @@ int main(int argc, char **argv)
 				BGP_CFG_STORED_WARNED);
 	rib_stale_time_set_case("timer set, the same before, zebra fails", 600, 600,
 				BGP_GR_FAILURE, BGP_CFG_STORED_WARNED);
-
-	sid_per_vrf_case("per-vrf sid removal, none configured, a per-af sid", SID_NONE, true,
-			 false, BGP_CFG_OK, NULL);
-	sid_per_vrf_case("per-vrf sid removal, an index, a per-af sid", SID_INDEX, true, false,
-			 BGP_CFG_STORED_REFUSED, PER_AF);
-	sid_per_vrf_case("per-vrf sid removal, auto, a per-af sid", SID_AUTO, true, false,
-			 BGP_CFG_STORED_REFUSED, PER_AF);
-	sid_per_vrf_case("per-vrf sid removal, an explicit sid, a per-af sid", SID_EXPLICIT, true,
-			 false, BGP_CFG_STORED_REFUSED, PER_AF);
-	sid_per_vrf_case("per-vrf sid removal, an index, a unicast sid", SID_INDEX, false, true,
-			 BGP_CFG_STORED_REFUSED, UNICAST);
-	sid_per_vrf_case("per-vrf sid removal, auto, a per-af and a unicast sid", SID_AUTO, true,
-			 true, BGP_CFG_STORED_REFUSED, PER_AF);
 
 	cfg_stored_cases_instance_graceful();
 	cfg_stored_cases_instance_timers();

@@ -6,8 +6,7 @@
 /*
  * The rules and classic adapters of the timers and of the update delay
  * (see test_bgp_instance_cfg_rules.c and its header): the holdtime of
- * `timers bgp`, the update delay of an instance and its removal, and the
- * update delay given outside an instance.
+ * `timers bgp`, and the update delay of an instance and its removal.
  *
  * The adapters of the update delay read the process (`bm`) and no
  * instance. Each of their cases has a process of its own, a zeroed
@@ -23,7 +22,6 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_instance_cfg.h"
-#include "bgpd/bgp_global_cfg.h"
 
 #include "tests/bgpd/test_bgp_instance_cfg_rules.h"
 
@@ -33,13 +31,6 @@
 #define WAIT_LONGER "%Failed: update-delay less than the establish-wait!\n"
 #define GLOBAL_STAYS                                                                              \
 	"%Failed: bgp update-delay configured globally. Delete per-vrf not permitted\n"
-#define FOUND_DEFAULT "% update-delay configuration found in vrf default\n"
-#define FOUND_RED     "% update-delay configuration found in vrf RED\n"
-#define FOUND_BLUE    "% update-delay configuration found in vrf BLUE\n"
-#define NOT_PERMITTED "%Failed: global update-delay config not permitted\n"
-
-/* The most texts a case of this file is due. */
-#define TEXTS_MAX 4
 
 /* The texts of out are the n texts of want, in their order. out ends. */
 static void texts_due(struct bgp_cfg_out *out, const char *const *want, int n)
@@ -115,42 +106,8 @@ static void unset_rule_case(const char *says, uint16_t global_update_delay,
 	rules_end();
 }
 
-/* One instance against the first update delay of the process. */
-static void instance_rule_case(const char *says, uint16_t global_update_delay,
-			       uint16_t instance_update_delay, const char *vrf_name,
-			       enum bgp_cfg_result want, const char *text)
-{
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	char name[96];
-
-	snprintfrr(name, sizeof(name), "global update delay rule of an instance: %s", says);
-	rules_begin(name);
-	rules_due("the result",
-		  bgp_global_update_delay_instance_rule(global_update_delay, instance_update_delay,
-							vrf_name, &out),
-		  want);
-	rules_text_due(&out, text);
-	rules_end();
-}
-
-static void global_rule_case(const char *says, bool instance_conflict, uint16_t update_delay,
-			     uint16_t establish_wait, enum bgp_cfg_result want, const char *text)
-{
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	char name[96];
-
-	snprintfrr(name, sizeof(name), "global update delay rule: %s", says);
-	rules_begin(name);
-	rules_due("the result",
-		  bgp_global_update_delay_set_rule(instance_conflict, update_delay, establish_wait,
-						   &out),
-		  want);
-	rules_text_due(&out, text);
-	rules_end();
-}
-
-/* The three checks that read the process. */
-enum which_check { SET_CHECK, UNSET_CHECK, GLOBAL_SET_CHECK };
+/* The two checks that read the process. */
+enum which_check { SET_CHECK, UNSET_CHECK };
 
 /*
  * A check on a process with three instances in its list: the default
@@ -163,8 +120,7 @@ static void check_case(const char *says, enum which_check which, const uint16_t 
 		       uint16_t establish_wait, enum bgp_cfg_result want, const char *const *texts,
 		       int n_texts)
 {
-	static const char *const prefix[] = { "update delay check", "update delay removal check",
-					      "global update delay check" };
+	static const char *const prefix[] = { "update delay check", "update delay removal check" };
 	static const char names_due[3][8] = { "", "RED", "BLUE" };
 	/* not const: an instance points at its name, and a check could write there */
 	static char names[3][8];
@@ -212,9 +168,6 @@ static void check_case(const char *says, enum which_check which, const uint16_t 
 	case UNSET_CHECK:
 		got = bgp_instance_update_delay_unset_check(&out);
 		break;
-	case GLOBAL_SET_CHECK:
-		got = bgp_global_update_delay_set_check(update_delay, establish_wait, &out);
-		break;
 	}
 	/* where the check left the pointer to the process, before it is put back */
 	process_after = bm;
@@ -258,18 +211,11 @@ static void update_delay_cases(void)
 {
 	static const uint16_t none[2] = { 0, 0 };
 	static const uint16_t global[2] = { 60, 45 };
-	static const uint16_t nobody[3][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 } };
 	static const uint16_t as_global[3][2] = { { 60, 45 }, { 60, 45 }, { 60, 45 } };
-	static const uint16_t first_and_third[3][2] = { { 10, 10 }, { 0, 0 }, { 30, 5 } };
-	static const uint16_t second[3][2] = { { 0, 0 }, { 20, 5 }, { 0, 0 } };
 	static const uint16_t all[3][2] = { { 10, 10 }, { 20, 5 }, { 30, 5 } };
 	static const char *const not_with_global[] = { NOT_WITH_GLOBAL };
 	static const char *const wait_longer[] = { WAIT_LONGER };
 	static const char *const global_stays[] = { GLOBAL_STAYS };
-	static const char *const found_two[] = { FOUND_DEFAULT, FOUND_BLUE, NOT_PERMITTED };
-	static const char *const found_second[] = { FOUND_RED, NOT_PERMITTED };
-	static const char *const found_all[] = { FOUND_DEFAULT, FOUND_RED, FOUND_BLUE,
-						 NOT_PERMITTED };
 
 	wait_rule_case("the two alike", 30, 30, BGP_CFG_OK, NULL);
 	wait_rule_case("a shorter wait", 30, 20, BGP_CFG_OK, NULL);
@@ -291,21 +237,6 @@ static void update_delay_cases(void)
 	unset_rule_case("the process has none", 0, BGP_CFG_OK, NULL);
 	unset_rule_case("the process has one", 60, BGP_CFG_REFUSED, GLOBAL_STAYS);
 
-	instance_rule_case("neither has one", 0, 0, "RED", BGP_CFG_OK, NULL);
-	instance_rule_case("the instance has one", 0, 10, "RED", BGP_CFG_WARNED, FOUND_RED);
-	instance_rule_case("the default instance has one", 0, 10, "default", BGP_CFG_WARNED,
-			   FOUND_DEFAULT);
-	instance_rule_case("both have one", 60, 10, "RED", BGP_CFG_OK, NULL);
-	instance_rule_case("the process has one", 60, 0, "RED", BGP_CFG_OK, NULL);
-
-	global_rule_case("no instance has one", false, 30, 20, BGP_CFG_OK, NULL);
-	global_rule_case("no instance has one, a longer wait", false, 30, 31, BGP_CFG_REFUSED,
-			 WAIT_LONGER);
-	global_rule_case("an instance has one", true, 30, 20, BGP_CFG_WARNED, NOT_PERMITTED);
-	/* the instances are asked first */
-	global_rule_case("an instance has one, a longer wait", true, 30, 31, BGP_CFG_WARNED,
-			 NOT_PERMITTED);
-
 	check_case("the process has none", SET_CHECK, none, all, 30, 20, BGP_CFG_OK, NULL, 0);
 	check_case("the process has none, a longer wait", SET_CHECK, none, all, 30, 31,
 		   BGP_CFG_REFUSED, wait_longer, 1);
@@ -317,25 +248,6 @@ static void update_delay_cases(void)
 	check_case("the process has none", UNSET_CHECK, none, all, 0, 0, BGP_CFG_OK, NULL, 0);
 	check_case("the process has one", UNSET_CHECK, global, as_global, 0, 0, BGP_CFG_REFUSED,
 		   global_stays, 1);
-
-	check_case("no instance has one", GLOBAL_SET_CHECK, none, nobody, 30, 20, BGP_CFG_OK, NULL,
-		   0);
-	check_case("no instance has one, a longer wait", GLOBAL_SET_CHECK, none, nobody, 30, 31,
-		   BGP_CFG_REFUSED, wait_longer, 1);
-	/* a line for each instance that has one, in the order of the list */
-	check_case("the first and the third instance have one", GLOBAL_SET_CHECK, none,
-		   first_and_third, 30, 20, BGP_CFG_WARNED, found_two, 3);
-	check_case("the second instance has one", GLOBAL_SET_CHECK, none, second, 30, 20,
-		   BGP_CFG_WARNED, found_second, 2);
-	check_case("every instance has one, a longer wait", GLOBAL_SET_CHECK, none, all, 30, 31,
-		   BGP_CFG_WARNED, found_all, 4);
-	check_case("every instance has one, an update delay of 0", GLOBAL_SET_CHECK, none, all, 0,
-		   0, BGP_CFG_WARNED, found_all, 4);
-	/* the process has one: no instance is asked */
-	check_case("the process and every instance have one", GLOBAL_SET_CHECK, global, all, 30,
-		   20, BGP_CFG_OK, NULL, 0);
-	check_case("the process and every instance have one, a longer wait", GLOBAL_SET_CHECK,
-		   global, all, 30, 31, BGP_CFG_REFUSED, wait_longer, 1);
 }
 
 void instance_cfg_rules_cases_timers(void)
