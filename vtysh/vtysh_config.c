@@ -435,8 +435,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			config = config_get(LDP_NODE, line);
 		else if (strncmp(line, "l2vpn", strlen("l2vpn")) == 0)
 			config = config_get(LDP_L2VPN_NODE, line);
-		else if (strncmp(line, "router bgp", strlen("router bgp")) == 0)
-			config = config_get(BGP_NODE, line);
 		else if (strncmp(line, "router isis", strlen("router isis"))
 			 == 0)
 			config = config_get(ISIS_NODE, line);
@@ -448,23 +446,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			config = config_get(AFFMAP_NODE, line);
 		else if (strncmp(line, "pbr-map", strlen("pbr-map")) == 0)
 			config = config_get(PBRMAP_NODE, line);
-		else if (strncmp(line, "bgp as-path access-list",
-				 strlen("bgp as-path access-list"))
-			 == 0)
-			config = config_get(AS_LIST_NODE, line);
-		else if (strncmp(line, "bgp community-list",
-				 strlen("bgp community-list"))
-				 == 0
-			 || strncmp(line, "bgp extcommunity-list",
-				    strlen("bgp extcommunity-list"))
-				    == 0
-			 || strncmp(line, "bgp large-community-list",
-				    strlen("bgp large-community-list"))
-				    == 0)
-			config = config_get(COMMUNITY_LIST_NODE, line);
-		else if (strncmp(line, "bgp community alias",
-				 strlen("bgp community alias")) == 0)
-			config = config_get(COMMUNITY_ALIAS_NODE, line);
 		else if (strncmp(line, "ip route", strlen("ip route")) == 0)
 			config = config_get(IP_NODE, line);
 		else if (strncmp(line, "ipv6 route", strlen("ipv6 route")) == 0)
@@ -537,10 +518,9 @@ void vtysh_config_parse_line(void *arg, const char *line)
 /* Macro to check delimiter is needed between each configuration line
  * or not. */
 #define NO_DELIMITER(I)                                                                           \
-	((I) == AFFMAP_NODE || (I) == IP_NODE || (I) == AS_LIST_NODE ||                           \
-	 (I) == COMMUNITY_LIST_NODE || (I) == COMMUNITY_ALIAS_NODE || (I) == DEBUG_NODE ||        \
-	 (I) == AAA_NODE || (I) == VRF_DEBUG_NODE || (I) == RMAP_DEBUG_NODE ||                    \
-	 (I) == RESOLVER_DEBUG_NODE || (I) == MPLS_NODE || (I) == KEYCHAIN_KEY_NODE)
+	((I) == AFFMAP_NODE || (I) == IP_NODE || (I) == DEBUG_NODE || (I) == AAA_NODE ||          \
+	 (I) == VRF_DEBUG_NODE || (I) == RMAP_DEBUG_NODE || (I) == RESOLVER_DEBUG_NODE ||         \
+	 (I) == MPLS_NODE || (I) == KEYCHAIN_KEY_NODE)
 
 static void configvec_dump(vector vec, bool nested)
 {
