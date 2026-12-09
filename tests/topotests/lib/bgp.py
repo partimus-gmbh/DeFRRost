@@ -5831,66 +5831,41 @@ def verify_bgp_received_routes_from_neighbor(tgen, topo, dut, peer, expected_rou
 
 def configure_bgp_soft_configuration(tgen, dut, neighbor_dict, direction):
     """
-    Api to configure the bgp soft configuration to show  the received routes from peer
+    Api to keep the routes received from the peers before the import
+    policy (classic soft-reconfiguration inbound), so that the received
+    routes of the peers can be shown
     params
     ======
     dut : device under test route on which the sonfiguration to be applied
     neighbor_dict : dict element contains ipv4 and ipv6 neigbor ip
-    direction : Directionon which it should be applied in/out
-
+    direction : only "inbound" (routes are kept as received)
     returns:
     ========
-    boolean
+    True or the error of the commit
     """
-    logger.info("Enabling Soft configuration to neighbor INBOUND ")
-    local_as = get_dut_as_number(tgen, dut)
-    ipv4_neighbor = neighbor_dict["ipv4"]
-    ipv6_neighbor = neighbor_dict["ipv6"]
-    direction = direction.lower()
-    if ipv4_neighbor and ipv4_neighbor:
-        raw_config = {
-            dut: {
-                "raw_config": [
-                    "router bgp {}".format(local_as),
-                    "address-family ipv4 unicast",
-                    "neighbor {} soft-reconfiguration {} ".format(
-                        ipv4_neighbor, direction
-                    ),
-                    "exit-address-family",
-                    "address-family ipv6 unicast",
-                    "neighbor {}  soft-reconfiguration {} ".format(
-                        ipv6_neighbor, direction
-                    ),
-                    "exit-address-family",
-                ]
-            }
-        }
-        result = apply_raw_config(tgen, raw_config)
-        logger.info(
-            "Success... [DUT : {}] The soft configuration onis applied on neighbors {} ".format(
-                dut, neighbor_dict
+    logger.info("Keeping the received routes of the neighbors of %s", dut)
+    if direction.lower() != "inbound":
+        return "soft configuration {}: only inbound exists".format(direction)
+    neighbors = []
+    for family, key in (("ipv4-unicast", "ipv4"), ("ipv6-unicast", "ipv6")):
+        if neighbor_dict.get(key):
+            neighbors.append(
+                {
+                    "address": neighbor_dict[key],
+                    "address-family": {family: {"keep-pre-policy-routes": True}},
+                }
             )
-        )
-        return True
-
-
-def bgp_configure_prefixes(router, asn, safi, prefixes, vrf=None, update=True):
-    """
-    Configure the bgp prefixes.
-    """
-    withdraw = "no " if not update else ""
-    vrf = " vrf {}".format(vrf) if vrf else ""
-    for p in prefixes:
-        ip = ipaddress.ip_network(p)
-        cmd = [
-            "conf t\n",
-            f"router bgp {asn}{vrf}\n"
-            f"address-family ipv{ip.version} {safi}\n"
-            f"{withdraw}network {ip}\n".format(withdraw, ip),
-            "exit-address-family\n",
-        ]
-        logger.debug(f"setting prefix: ipv{ip.version} {safi} {ip}")
-        router.vtysh_cmd("".join(cmd))
+    doc = {
+        "frr-services:services": {
+            "l3vpn": [
+                {
+                    "name": bgp_model_config.tool_model.DEFAULT_L3VPN,
+                    "frr-bgp:bgp": {"neighbor": neighbors},
+                }
+            ]
+        }
+    }
+    return bgp_model_config.commit(tgen, dut, doc, [])
 
 
 # compare exact fields of 'show bgp ipv4 vpn' and related commands
