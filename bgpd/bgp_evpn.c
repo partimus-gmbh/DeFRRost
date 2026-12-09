@@ -5820,8 +5820,6 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 	zlog_info("L2VPN EVPN BUM handling for VNI %u is %s", vpn->vni,
 		  vxlan_flood_control_str(vpn->vxlan_flood_ctrl));
 
-	bgp_zebra_vxlan_flood_control(bgp, vpn);
-
 	flood_control = bgp_evpn_vni_flood_mode_get(bgp, vpn);
 
 	/* Create RT-3 for a VNI and schedule for processing and advertisement.
@@ -9544,8 +9542,6 @@ void bgp_evpn_zebra_connected(struct bgp *bgp)
 	}
 	if (bgp != bgp_get_evpn())
 		return;
-	/* instance policy, zebra has EVPN enabled by now */
-	bgp_zebra_dup_addr_detection(bgp);
 	if (bgp->vnihash)
 		hash_iterate(bgp->vnihash, bgp_evpn_vni_zebra_lost, bgp);
 	bgp_evpn_mh_zebra_mark_stale();
@@ -9698,28 +9694,14 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 }
 
 /*
- * The per-VNI policy zebra keeps for BGP: the flooding mode and
- * advertise-subnet. zebra knows the VNI by now, a setting sent while it
- * did not (configuration read before the VNI came up, or an earlier zebra)
- * was lost.
- */
-static void bgp_evpn_vni_zebra_policy(struct bgp *bgp, struct bgpevpn *vpn)
-{
-	bgp_zebra_vxlan_flood_control(bgp, vpn);
-	if (vpn->advertise_subnet)
-		bgp_zebra_advertise_subnet(bgp, 1, vpn->vni);
-}
-
-/*
  * Send the selected remote routes of a live VNI to zebra again: the remote
- * VTEPs (type-3) and MAC/IP routes, and the flooding mode. A re-import
+ * VTEPs (type-3) and MAC/IP routes. A re-import
  * would not do it, it skips paths whose attributes did not change.
  */
 static void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct bgpevpn *vpn)
 {
 	struct bgp_dest *dest;
 
-	bgp_evpn_vni_zebra_policy(bgp, vpn);
 	for (dest = bgp_table_top(vpn->mac_table); dest; dest = bgp_route_next(dest))
 		evpn_zebra_reinstall_best_route(bgp, vpn, dest);
 	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest))
@@ -9885,12 +9867,6 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		}
 	}
 
-	/* The VNI's policy must be conveyed to zebra too, the flooding mode
-	 * inherit included: zebra may still have a mode of its own for the VNI
-	 * that was removed while the VNI was down, or by a bgpd restart.
-	 */
-	bgp_evpn_vni_zebra_policy(bgp, vpn);
-
 	bgp_evpn_l2vni_remote_route_processing(vpn);
 
 	return 0;
@@ -9913,11 +9889,6 @@ void bgp_evpn_flood_control_change(struct bgp *bgp)
 	if (bgp_evpn_hold_note(bgp, 0, BGP_EVPN_HOLD_FLOOD))
 		return;
 
-	/* The global mode first, for the VNIs that inherit it in zebra. zebra
-	 * gets it with advertise-all-vni otherwise.
-	 */
-	if (EVPN_ENABLED(bgp))
-		bgp_zebra_vxlan_flood_control(bgp, NULL);
 	hash_iterate(bgp->vnihash, advertise_withdraw_type3, bgp);
 }
 
@@ -10040,12 +10011,6 @@ void bgp_evpn_init(struct bgp *bgp)
 		bgp->evpn_info->dad_max_moves = EVPN_DAD_DEFAULT_MAX_MOVES;
 		bgp->evpn_info->dad_freeze = false;
 		bgp->evpn_info->dad_freeze_time = 0;
-		/*
-		 * Initialize zebra vxlan, not for the state a hiding
-		 * bgp_delete() makes anew: zebra still has the instance.
-		 */
-		if (!IS_BGP_INSTANCE_HIDDEN(bgp))
-			bgp_zebra_dup_addr_detection(bgp);
 
 		/*
 		 * The default of an IP-VRF's primary IP. In model mode the

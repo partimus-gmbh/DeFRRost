@@ -2787,10 +2787,6 @@ void bgp_zebra_instance_register(struct bgp *bgp)
 	/* Register for router-id, interfaces, redistributed routes. */
 	zclient_send_reg_requests(bgp_zclient, bgp->vrf_id);
 
-	/* For EVPN instance, register to learn about VNIs, if appropriate. */
-	if (bgp->advertise_all_vni)
-		bgp_zebra_advertise_all_vni(bgp, 1);
-
 	bgp_nht_register_nexthops(bgp);
 
 	/*
@@ -2814,10 +2810,6 @@ void bgp_zebra_instance_deregister(struct bgp *bgp)
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Deregistering %s", bgp->name_pretty);
-
-	/* For EVPN instance, unregister learning about VNIs, if appropriate. */
-	if (bgp->advertise_all_vni)
-		bgp_zebra_advertise_all_vni(bgp, 0);
 
 	/* Deregister for router-id, interfaces, redistributed routes. */
 	zclient_send_dereg_requests(bgp_zclient, bgp->vrf_id);
@@ -2872,153 +2864,6 @@ void bgp_zebra_terminate_radv(struct bgp *bgp, struct peer *peer)
 	peer->ifp ? zclient_send_interface_radv_req(bgp_zclient, bgp->vrf_id,
 						    peer->ifp, 0, 0)
 		  : bgp_nht_dereg_enhe_cap_intfs(peer);
-}
-
-int bgp_zebra_advertise_subnet(struct bgp *bgp, int advertise, vni_t vni)
-{
-	struct stream *s = NULL;
-
-	/* a model bgpd sends none, zebra reads the tree */
-	if (bgp_model_mode())
-		return 0;
-
-	/* Check socket. */
-	if (!bgp_zclient || bgp_zclient->sock < 0)
-		return 0;
-
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp)) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"%s: No zebra instance to talk to, cannot advertise subnet",
-				__func__);
-		return 0;
-	}
-
-	frrtrace(4, frr_bgp, bgp_zebra_evpn_advertise_type, bgp, advertise, vni, 1);
-	s = bgp_zclient->obuf;
-	stream_reset(s);
-
-	zclient_create_header(s, ZEBRA_ADVERTISE_SUBNET, bgp->vrf_id);
-	stream_putc(s, advertise);
-	stream_putl(s, vni);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	return zclient_send_message(bgp_zclient);
-}
-
-int bgp_zebra_vxlan_flood_control(struct bgp *bgp, struct bgpevpn *evpn)
-{
-	struct stream *s;
-	vni_t vni = evpn ? evpn->vni : VNI_MAX;
-	/* The mode of the VNI as configured, VXLAN_FLOOD_INHERIT_GLOBAL included:
-	 * zebra keeps the global mode apart, for the VNIs that inherit it.
-	 */
-	int flood_control = evpn ? evpn->vxlan_flood_ctrl : bgp->vxlan_flood_ctrl;
-
-	/* a model bgpd sends none, zebra reads the tree */
-	if (bgp_model_mode())
-		return 0;
-
-	/* Check socket. */
-	if (!bgp_zclient || bgp_zclient->sock < 0)
-		return 0;
-
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp)) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"%s: No zebra instance to talk to, not installing all vni",
-				__func__);
-		return 0;
-	}
-
-	frrtrace(2, frr_bgp, bgp_zebra_vxlan_flood_control, bgp, flood_control);
-	s = bgp_zclient->obuf;
-	stream_reset(s);
-
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%s: Setting flood control for vni %u, flood_ctrl %d", __func__, vni,
-			   flood_control);
-
-	zclient_create_header(s, ZEBRA_VXLAN_FLOOD_CONTROL, bgp->vrf_id);
-	stream_putc(s, flood_control);
-	stream_putl(s, vni);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	return zclient_send_message(bgp_zclient);
-}
-
-int bgp_zebra_advertise_all_vni(struct bgp *bgp, int advertise)
-{
-	struct stream *s;
-
-	/* a model bgpd sends none, zebra reads the tree */
-	if (bgp_model_mode())
-		return 0;
-
-	/* Check socket. */
-	if (!bgp_zclient || bgp_zclient->sock < 0)
-		return 0;
-
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp))
-		return 0;
-
-	frrtrace(4, frr_bgp, bgp_zebra_evpn_advertise_type, bgp, advertise, 0, 4);
-	s = bgp_zclient->obuf;
-	stream_reset(s);
-
-	zclient_create_header(s, ZEBRA_ADVERTISE_ALL_VNI, bgp->vrf_id);
-	stream_putc(s, advertise);
-	/* Also inform current BUM handling setting. This is really
-	 * relevant only when 'advertise' is set.
-	 */
-	stream_putc(s, bgp->vxlan_flood_ctrl);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	return zclient_send_message(bgp_zclient);
-}
-
-int bgp_zebra_dup_addr_detection(struct bgp *bgp)
-{
-	struct stream *s;
-
-	/* a model bgpd sends none, zebra reads the tree */
-	if (bgp_model_mode())
-		return 0;
-
-	/* Check socket. */
-	if (!bgp_zclient || bgp_zclient->sock < 0)
-		return 0;
-
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp))
-		return 0;
-
-	frrtrace(1, frr_bgp, bgp_zebra_dup_addr_detection, bgp);
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("dup addr detect %s max_moves %u time %u freeze %s freeze_time %u",
-			   bgp->evpn_info->dup_addr_detect ?
-			   "enable" : "disable",
-			   bgp->evpn_info->dad_max_moves,
-			   bgp->evpn_info->dad_time,
-			   bgp->evpn_info->dad_freeze ?
-			   "enable" : "disable",
-			   bgp->evpn_info->dad_freeze_time);
-
-	s = bgp_zclient->obuf;
-	stream_reset(s);
-	zclient_create_header(s, ZEBRA_DUPLICATE_ADDR_DETECTION,
-			      bgp->vrf_id);
-	stream_putl(s, bgp->evpn_info->dup_addr_detect);
-	stream_putl(s, bgp->evpn_info->dad_time);
-	stream_putl(s, bgp->evpn_info->dad_max_moves);
-	stream_putl(s, bgp->evpn_info->dad_freeze);
-	stream_putl(s, bgp->evpn_info->dad_freeze_time);
-	stream_putw_at(s, 0, stream_get_endp(s));
-
-	return zclient_send_message(bgp_zclient);
 }
 
 static int rule_notify_owner(ZAPI_CALLBACK_ARGS)

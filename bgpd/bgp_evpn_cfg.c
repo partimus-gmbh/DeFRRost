@@ -260,8 +260,6 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_
 		bgp_evpn_handle_rd_change(bgp, vpn, 0);
 	if (flood)
 		bgp_evpn_flood_control_change(bgp);
-	if (subnet)
-		bgp_zebra_advertise_subnet(bgp, vpn->advertise_subnet, vpn->vni);
 }
 
 /* The IP-VRF. */
@@ -429,7 +427,6 @@ void bgp_evpn_domain_apply(struct bgp *bgp, const struct bgp_evpn_domain_want *w
 			info->dad_time = want->dad_time;
 			info->dad_freeze = want->dad_freeze;
 			info->dad_freeze_time = want->dad_freeze_time;
-			bgp_zebra_dup_addr_detection(bgp);
 		}
 	}
 
