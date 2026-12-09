@@ -14,13 +14,16 @@ of that neighbor has:
 - a reflected route keeps its attributes unless
   route-reflection/apply-outbound-set-actions is true;
 - what an export route-map keeps towards an eBGP neighbor is kept: a MED,
-  a next hop beside next-hop-self.
+  a next hop beside next-hop-self, a next hop off the shared subnet, also
+  without an export route-map (as for an unsuppress-map).
 
 r1 runs mgmtd, zebra and bgpd --model, its BGP comes from the test. r2
-(AS 65002) sends r1 A and B, r3 (AS 65003) receives the conditional
-advertisement of B. r4 and r5 are route-reflector clients of r1 in its AS:
-r4 sends C, r5 receives the conditional advertisement of C (reflected) and
-of B (not reflected). The condition is A.
+(AS 65002) sends r1 A and B, and A6 and B6 over IPv6, r3 (AS 65003)
+receives the conditional advertisement of B (of B6 over IPv6). r3 also
+holds 198.51.100.3/24 and 2001:db8:99::3/64, subnets r1 is not on. r4
+and r5 are route-reflector clients of r1 in its AS: r4 sends C, r5
+receives the conditional advertisement of C (reflected) and of B (not
+reflected). The condition is A (A6 over IPv6).
 
 The scan of the condition runs every 240 seconds, longer than a step
 waits, except in the steps where A comes and goes.
@@ -40,15 +43,24 @@ R2 = "192.0.2.2"
 R3 = "192.0.2.3"
 R4 = "192.0.2.4"
 R5 = "192.0.2.5"
+R1_V6 = "2001:db8:1::1"
+R2_V6 = "2001:db8:1::2"
+R3_V6 = "2001:db8:1::3"
+OFF_LINK = "198.51.100.1"
+OFF_LINK_V6 = "2001:db8:99::1"
 A = "203.0.113.0/24"
 B = "203.0.114.0/24"
 C = "203.0.120.0/24"
 ALL = {A, B, C}
+AGGREGATE = "203.0.112.0/22"
+A6 = "2001:db8:a::/48"
+B6 = "2001:db8:b::/48"
 
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
 BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast"
+FAMILY_V6 = BGP + "/neighbor[address='%s']/address-family/ipv6-unicast"
 COND = FAMILY + "/conditional-advertisement"
 OUTBOUND = BGP + "/route-reflection/apply-outbound-set-actions"
 
@@ -69,6 +81,17 @@ INSTANCE = {
             (R4, 65001, {"admin-state": "enable", "route-reflector-client": True}),
             (R5, 65001, {"admin-state": "enable", "route-reflector-client": True}),
         )
+    ]
+    + [
+        {
+            "address": address,
+            "remote-as": remote,
+            "address-family": {
+                "ipv4-unicast": {"admin-state": "disable"},
+                "ipv6-unicast": {"admin-state": "enable"},
+            },
+        }
+        for address, remote in ((R2_V6, 65002), (R3_V6, 65003))
     ],
 }
 
@@ -85,20 +108,25 @@ def tgen(request):
     tgen.stop_topology()
 
 
+def ip(prefix):
+    "ipv4 or ipv6, the family of prefix."
+    return "ipv6" if ":" in prefix else "ipv4"
+
+
 def prefix_list(name, *prefixes):
-    "The IPv4 prefix-list name, permitting prefixes."
+    "The prefix-list name of the family of prefixes, permitting them."
     entries = [
-        {"sequence": 5 * (i + 1), "action": "permit", "ipv4-prefix": prefix}
+        {"sequence": 5 * (i + 1), "action": "permit", ip(prefix) + "-prefix": prefix}
         for i, prefix in enumerate(prefixes)
     ]
-    return {"type": "ipv4", "name": name, "entry": entries}
+    return {"type": ip(prefixes[0]), "name": name, "entry": entries}
 
 
-def route_map(name, plist_name, *sets):
-    """Route-map name: entry 10 permits what the IPv4 prefix-list plist_name
-    matches, with the set actions sets."""
+def route_map(name, plist_name, *sets, afi="ipv4"):
+    """Route-map name: entry 10 permits what the prefix-list plist_name of
+    the family afi matches, with the set actions sets."""
     condition = {
-        "condition": "frr-route-map:ipv4-prefix-list",
+        "condition": "frr-route-map:%s-prefix-list" % afi,
         "rmap-match-condition": {"list-name": plist_name},
     }
     entry = {"sequence": 10, "action": "permit", "match-condition": [condition]}
@@ -125,6 +153,13 @@ def next_hop(address):
     }
 
 
+def next_hop_v6(address):
+    return {
+        "action": "frr-bgp-route-map:ipv6-nexthop-global",
+        "rmap-set-action": {"frr-bgp-route-map:ipv6-address": address},
+    }
+
+
 def instance(data):
     "data merged into r1's BGP instance."
     return {
@@ -138,21 +173,21 @@ def outbound(r1, value):
     native_edit_ok(r1, "merge", "/", data)
 
 
-def family(address, data):
-    "data as the IPv4 unicast of r1's neighbor address."
-    return instance(
-        {"neighbor": [{"address": address, "address-family": {"ipv4-unicast": data}}]}
-    )
+def family(address, data, afi="ipv4"):
+    "data as the unicast family afi of r1's neighbor address."
+    data = {afi + "-unicast": data}
+    return instance({"neighbor": [{"address": address, "address-family": data}]})
 
 
-def conditional(address, advertise):
-    "The conditional advertisement of neighbor address: advertise while A is there."
+def conditional(address, advertise, afi="ipv4", cond="COND"):
+    """The conditional advertisement of neighbor address in the family afi:
+    advertise while the condition route-map cond matches a route."""
     pair = {
         "advertise-route-map": advertise,
         "condition": "exist",
-        "condition-route-map": "COND",
+        "condition-route-map": cond,
     }
-    return family(address, {"conditional-advertisement": pair})
+    return family(address, {"conditional-advertisement": pair}, afi)
 
 
 def policy(maps, plists):
@@ -203,10 +238,10 @@ def r2_prepend(tgen, on):
     edits_ok(tgen.gears["r2"], edits)
 
 
-def prefixes(router):
-    "The prefixes of router's IPv4 unicast table that have a best path."
-    out = json.loads(router.vtysh_cmd("show bgp ipv4 unicast json"))
-    assert "routes" in out, "no IPv4 unicast table in %s: %s" % (router.name, out)
+def prefixes(router, afi="ipv4"):
+    "The prefixes of router's unicast table of the family afi that have a best path."
+    out = json.loads(router.vtysh_cmd("show bgp %s unicast json" % afi))
+    assert "routes" in out, "no %s unicast table in %s: %s" % (afi, router.name, out)
     return {
         prefix
         for prefix, paths in out["routes"].items()
@@ -215,21 +250,23 @@ def prefixes(router):
 
 
 @retry(retry_timeout=30, retry_sleep=0.5)
-def _wait_prefixes(router, want):
-    got = prefixes(router)
+def _wait_prefixes(router, want, afi):
+    got = prefixes(router, afi)
     return None if got == want else "%s holds %s, not %s" % (router.name, got, want)
 
 
-def wait_prefixes(router, want):
-    "router holds the prefixes want, within the wait of a step."
-    result = _wait_prefixes(router, want)
+def wait_prefixes(router, want, afi="ipv4"):
+    "router holds the prefixes want of the family afi, within the wait of a step."
+    result = _wait_prefixes(router, want, afi)
     assert result is None, result
 
 
 def attributes(router, prefix):
     """The community, MED, next hop and AS_PATH of the best path of prefix
     in router, None where the path has none; None without a best path."""
-    out = json.loads(router.vtysh_cmd("show bgp ipv4 unicast %s json" % prefix))
+    out = json.loads(
+        router.vtysh_cmd("show bgp %s unicast %s json" % (ip(prefix), prefix))
+    )
     best = [path for path in out.get("paths", []) if path.get("bestpath")]
     if not best:
         return None
@@ -281,6 +318,7 @@ def test_sessions(tgen):
     edits_ok(tgen.gears["r1"], [("replace", BGP, {"frr-bgp:bgp": INSTANCE})])
     for name in ("r1", "r3", "r5"):
         wait_prefixes(tgen.gears[name], ALL)
+    wait_prefixes(tgen.gears["r3"], {A6, B6}, "ipv6")
 
 
 def test_every_announcement(tgen):
@@ -412,6 +450,99 @@ def test_med_and_next_hop(tgen):
         RMAP + "/route-map[name='COND']",
         FILTER + "/prefix-list[type='ipv4'][name='PB']",
         FILTER + "/prefix-list[type='ipv4'][name='PA']",
+    )
+    wait_prefixes(r3, ALL)
+
+
+def next_hop_off_link(tgen, afi, neighbor, b, a, nexthop, set_action, own):
+    """The steps of test_next_hop_off_link in the family afi: r3's session
+    neighbor, the conditional prefix b, the condition prefix a."""
+    r3 = tgen.gears["r3"]
+    v4 = afi == "ipv4"
+    cond = FAMILY % neighbor if v4 else FAMILY_V6 % neighbor
+    others = {A, C} if v4 else {A6}
+    merge(
+        tgen,
+        policy(
+            [
+                route_map("ADV", "PB", set_action(nexthop), afi=afi),
+                route_map("COND", "PA", afi=afi),
+            ],
+            [prefix_list("PB", b), prefix_list("PA", a)],
+        ),
+    )
+    wait_attributes(r3, b, nexthop=own)
+    merge(tgen, conditional(neighbor, "ADV", afi))
+    wait_attributes(r3, b, holds=3, nexthop=nexthop)
+
+    # the condition not met: b is not sent
+    data = {"conditional-advertisement": {"condition": "non-exist"}}
+    merge(tgen, family(neighbor, data, afi))
+    wait_prefixes(r3, others, afi)
+    data = {"conditional-advertisement": {"condition": "exist"}}
+    merge(tgen, family(neighbor, data, afi))
+    wait_attributes(r3, b, nexthop=nexthop)
+
+    # removed: b goes as the export policy has it
+    remove(tgen, cond + "/conditional-advertisement")
+    wait_attributes(r3, b, holds=3, nexthop=own)
+    remove(
+        tgen,
+        RMAP + "/route-map[name='ADV']",
+        RMAP + "/route-map[name='COND']",
+        FILTER + "/prefix-list[type='%s'][name='PB']" % afi,
+        FILTER + "/prefix-list[type='%s'][name='PA']" % afi,
+    )
+    wait_prefixes(r3, others | {b}, afi)
+
+
+def test_next_hop_off_link(tgen):
+    """r3's advertise-map sets a next hop on B that r1 shares no subnet
+    with, and r3 has no export route-map: r3 gets B with it. Without the
+    conditional advertisement r3 gets B with r2's next hop, on the subnet
+    r3 shares with r1 and r2; while the condition is not met, not at all."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    next_hop_off_link(tgen, "ipv4", R3, B, A, OFF_LINK, next_hop, R2)
+
+
+def test_next_hop_off_link_v6(tgen):
+    "test_next_hop_off_link over IPv6, with B6 and A6."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    next_hop_off_link(tgen, "ipv6", R3_V6, B6, A6, OFF_LINK_V6, next_hop_v6, R2_V6)
+
+
+def test_unsuppress_next_hop_off_link(tgen):
+    """r1 aggregates A and B summary-only. r3's unsuppress-map sends B with
+    a next hop r1 shares no subnet with, and r3 has no export route-map:
+    r3 gets B with it, the aggregate, and not A."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r3 = tgen.gears["r3"]
+    aggregate = {"prefix": AGGREGATE, "summary-only": True}
+    merge(
+        tgen,
+        policy(
+            [route_map("UNSUPPRESS", "PB", next_hop(OFF_LINK))],
+            [prefix_list("PB", B)],
+        ),
+    )
+    merge(
+        tgen, instance({"address-family": {"ipv4-unicast": {"aggregate": [aggregate]}}})
+    )
+    wait_prefixes(r3, {AGGREGATE, C})
+    merge(tgen, family(R3, {"unsuppress-route-map": "UNSUPPRESS"}))
+    wait_prefixes(r3, {AGGREGATE, B, C})
+    wait_attributes(r3, B, holds=3, nexthop=OFF_LINK)
+
+    remove(tgen, FAMILY % R3 + "/unsuppress-route-map")
+    wait_prefixes(r3, {AGGREGATE, C})
+    remove(
+        tgen,
+        BGP + "/address-family/ipv4-unicast/aggregate[prefix='%s']" % AGGREGATE,
+        RMAP + "/route-map[name='UNSUPPRESS']",
+        FILTER + "/prefix-list[type='ipv4'][name='PB']",
     )
     wait_prefixes(r3, ALL)
 
