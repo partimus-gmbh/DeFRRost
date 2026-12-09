@@ -10,18 +10,17 @@
  *
  * The object a setter takes is the live struct peer of a configured
  * neighbor or of a peer-group (the group's conf), which the caller looked
- * up. What the classic callers guarantee about a dynamic neighbor (one
- * that a listen range made): peer_and_group_lookup_vty() refuses one
- * however it found it, so the setters behind it are never given one.
- * peer_lookup_vty() refuses one only where the command names it by an
- * address: by a name it also finds a neighbor by its host name
- * (peer_lookup_by_hostname()), which can be a dynamic one, and
- * bgp_neighbor_member_unset() is then given it (kept from the classic
- * CLI). A function that makes or removes a neighbor or a group takes the
- * instance and the key: an address as union sockunion by value, the name
- * of an interface or of a group as const char *. The lookups by the text
- * of a command stay in bgp_vty.c (peer_and_group_lookup_vty(),
- * peer_lookup_vty()): they print their own texts.
+ * up. What the classic callers guarantee about a dynamic neighbor (one that
+ * a listen range made): peer_and_group_lookup_vty() refuses one however it
+ * found it, so the setters behind it are never given one. peer_lookup_vty()
+ * refuses one only where the command names it by an address: by a name it
+ * also finds a neighbor by its host name (peer_lookup_by_hostname()), which
+ * can be a dynamic one. A function that makes or removes a neighbor or a
+ * group takes the instance and the key: an address as union sockunion by
+ * value, the name of an interface or of a group as const char *. The
+ * lookups by the text of a command stay in bgp_vty.c
+ * (peer_and_group_lookup_vty(), peer_lookup_vty()): they print their own
+ * texts.
  *
  * The file has a part that all commands of the area share, and then one
  * section per group of commands.
@@ -58,68 +57,9 @@ extern void bgp_neighbor_capability_send(struct peer *peer, afi_t afi, safi_t sa
 /* Flags and BFD of a neighbor. */
 
 /*
- * The flags of a neighbor or of a peer-group (peer->flags). A check and a
- * setter take the live peer that the caller looked up (the group's conf
- * for a group). A check only reads it: it is not const because the
- * readers of bgpd.h that it calls (peergroup_flag_check()) take none.
- * name is the neighbor or the group as the caller names it: the texts of
- * two rules print it, nothing looks it up.
- *
- * The helper of the classic flag commands (peer_flag_set_vty() and
- * peer_flag_unset_vty() in bgp_vty.c), whose handlers stay as they are:
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> passive
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> passive
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> shutdown message MSG...
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> shutdown
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> capability dynamic
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> capability dynamic
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> dont-capability-negotiate
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> dont-capability-negotiate
- * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor aigp
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> <disable-connected-check|enforce-multihop>
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> <disable-connected-check|enforce-multihop>
- * CLI: [no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor extended-link-bandwidth
- * CLI: [no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor send-nexthop-characteristics
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> disable-link-bw-encoding-ieee
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> disable-link-bw-encoding-ieee
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> extended-optional-parameters
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> extended-optional-parameters
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> enforce-first-as
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> enforce-first-as
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> override-capability
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> override-capability
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> strict-capability-match
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> strict-capability-match
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor sender-as-path-loop-detection
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor sender-as-path-loop-detection
- * The handler of graceful shutdown of a neighbor (below) calls the same
- * helper.
+ * The flags of a neighbor or of a peer-group (peer->flags). A setter takes
+ * the live peer that the caller looked up (the group's conf for a group).
  */
-/*
- * Rule: a neighbor on an interface is directly connected, its
- * disable-connected-check (also spelled enforce-multihop) is refused, in
- * both forms. on_interface: the neighbor is one on an interface.
- */
-extern enum bgp_cfg_result bgp_neighbor_connected_check_rule(bool on_interface, const char *name,
-							     struct bgp_cfg_out *out);
-/*
- * Rule: override-capability and strict-capability-match are not set
- * together. Each argument: the flag would be set after the change.
- */
-extern enum bgp_cfg_result bgp_neighbor_capability_match_rule(bool strict_cap_match,
-							      bool override_capability,
-							      struct bgp_cfg_out *out);
-/*
- * The checks of the helper: for PEER_FLAG_DISABLE_CONNECTED_CHECK the
- * connected check rule, and when setting the capability match rule with
- * the flags of peer together with flag. The second is the refusal of
- * peer_flag_modify() (BGP_ERR_PEER_FLAG_CONFLICT), asked before the setter
- * with the same text.
- */
-extern enum bgp_cfg_result bgp_neighbor_flag_set_check(struct peer *peer, uint64_t flag,
-						       const char *name, struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_flag_unset_check(struct peer *peer, uint64_t flag,
-							 const char *name, struct bgp_cfg_out *out);
 /*
  * The setters of the helper: peer_flag_set() or peer_flag_unset() with
  * flag. The removal of PEER_FLAG_SHUTDOWN first frees the shutdown message
@@ -146,19 +86,6 @@ extern enum bgp_cfg_result bgp_neighbor_flag_unset(struct peer *peer, uint64_t f
  * writes before the flag, that refusal comes behind the write: the setter
  * says which result it gives then.
  */
-
-/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> shutdown message MSG... */
-/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> shutdown */
-/*
- * message (NULL: none given) is stored as the shutdown message of peer
- * first. Without one the message in place stays. Then the flag. A refusal
- * of the flag step with a message given: BGP_CFG_STORED_REFUSED with its
- * text, the new message in place and the flag as it was (kept: the
- * classic CLI printed the text and answered CMD_WARNING_CONFIG_FAILED
- * behind the write). Without a message: BGP_CFG_REFUSED with its text.
- */
-extern enum bgp_cfg_result bgp_neighbor_shutdown_set(struct peer *peer, const char *message,
-						     struct bgp_cfg_out *out);
 
 /* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> shutdown rtt (1-65535) [count (1-255)] */
 /*
@@ -204,13 +131,6 @@ extern enum bgp_cfg_result bgp_neighbor_capability_enhe_set(struct peer *peer,
 							    struct bgp_cfg_out *out);
 
 /* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> capability extended-nexthop */
-/* Rule: a neighbor on an interface keeps the capability. */
-extern enum bgp_cfg_result bgp_neighbor_capability_enhe_unset_rule(bool on_interface,
-								   const char *name,
-								   struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_capability_enhe_unset_check(struct peer *peer,
-								    const char *name,
-								    struct bgp_cfg_out *out);
 /*
  * bgp_neighbor_capability_send() of the capability (UNSET) while the flag
  * is still set, then the flag.
@@ -258,11 +178,6 @@ extern enum bgp_cfg_result bgp_neighbor_rpki_strict_set(struct peer *peer);
 extern enum bgp_cfg_result bgp_neighbor_rpki_strict_unset(struct peer *peer);
 
 /* CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor ip-transparent */
-/* Rule: IP_TRANSPARENT needs an update-source. update_source: it has one. */
-extern enum bgp_cfg_result bgp_neighbor_ip_transparent_set_rule(bool update_source,
-								struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_ip_transparent_set_check(struct peer *peer,
-								 struct bgp_cfg_out *out);
 /* The flag. The removal has no check: it needs no update-source. */
 extern enum bgp_cfg_result bgp_neighbor_ip_transparent_set(struct peer *peer,
 							   struct bgp_cfg_out *out);
@@ -282,89 +197,13 @@ extern enum bgp_cfg_result bgp_neighbor_ip_transparent_unset(struct peer *peer,
  * classic CLI gives a setter a dynamic neighbor.
  */
 
-/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> bfd */
-/* Configures BFD, then bgp_peer_config_apply() with the peer's group. */
-extern enum bgp_cfg_result bgp_neighbor_bfd_set(struct peer *peer);
-
-/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> bfd (2-255) (50-60000) (50-60000) */
-/*
- * Configures BFD, stores the three timers, then bgp_peer_config_apply().
- * With bfdd the command is hidden and the configuration shows "bfd" only.
- */
-extern enum bgp_cfg_result bgp_neighbor_bfd_param_set(struct peer *peer,
-						      uint8_t detection_multiplier,
-						      uint32_t min_rx, uint32_t min_tx);
-
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> bfd */
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> bfd [(2-255) (50-60000) (50-60000)] */
-/*
- * bgp_peer_remove_bfd_config(): a group loses its BFD and each member its
- * own unless it is manual; a neighbor loses its BFD unless its group has
- * BFD, then it keeps the group's. Nothing without BFD.
- */
-extern enum bgp_cfg_result bgp_neighbor_bfd_unset(struct peer *peer);
-
-/* CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor bfd strict */
-/*
- * Set: peer_flag_set() of PEER_FLAG_BFD_STRICT, then
- * bgp_peer_bfd_update_source() for the peer or for each member of a group
- * in the order of its list, whatever the flag step answered. Removed:
- * peer_flag_unset(). Neither configures BFD: without it the flag is stored
- * and the configuration does not show it. The classic handler printed no
- * text for an error of bgpd.c and returned its code as the code of the
- * command. As rpki strict: BGP_CFG_FLAG_CONFLICT on a member that holds
- * both capability flags, BGP_CFG_REFUSED for any other error, no text.
- */
-extern enum bgp_cfg_result bgp_neighbor_bfd_strict_set(struct peer *peer);
-extern enum bgp_cfg_result bgp_neighbor_bfd_strict_unset(struct peer *peer);
-
-/*
- * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor bfd strict hold-time
- * ![(1-4294967295)$hold_time]
- */
-/*
- * Configures BFD (the removal too), event_cancel() of the hold timer,
- * stores hold_time (the removal: BFD_DEF_STRICT_HOLD_TIME), then
- * peer_flag_set() (the removal: peer_flag_unset()) of
- * PEER_FLAG_BFD_STRICT, whose answer is not looked at, then
- * bgp_peer_config_apply(). Always BGP_CFG_OK.
- */
-extern enum bgp_cfg_result bgp_neighbor_bfd_strict_hold_time_set(struct peer *peer,
-								 uint32_t hold_time);
-extern enum bgp_cfg_result bgp_neighbor_bfd_strict_hold_time_unset(struct peer *peer);
-
-/* CLI: [no] neighbor <A.B.C.D|X:X::X:X|WORD> bfd check-control-plane-failure */
-/*
- * Configures BFD (the removal too), stores the control plane bit (set:
- * true, removed: false), then bgp_peer_config_apply().
- */
-extern enum bgp_cfg_result bgp_neighbor_bfd_check_control_plane_failure_set(struct peer *peer);
-extern enum bgp_cfg_result bgp_neighbor_bfd_check_control_plane_failure_unset(struct peer *peer);
-
-/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> bfd profile BFDPROF */
-/*
- * Configures BFD, stores profile (strlcpy(): a longer name is cut to
- * BFD_PROFILE_NAME_LEN - 1 bytes), then bgp_peer_config_apply().
- */
-extern enum bgp_cfg_result bgp_neighbor_bfd_profile_set(struct peer *peer, const char *profile);
-
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> bfd profile [BFDPROF] */
-/*
- * Without BFD nothing. Else configures BFD (a member whose BFD is its
- * group's becomes manual), clears the profile, then
- * bgp_peer_config_apply().
- */
-extern enum bgp_cfg_result bgp_neighbor_bfd_profile_unset(struct peer *peer);
-
 /* Transport, timers and identity of a neighbor. */
 
 /*
  * The transport and the timers of a neighbor or of a peer-group. A check
  * and a setter take the live peer that the caller looked up (the group's
- * conf for a group), as for the flags. A check only reads it: it is not const
- * because the readers of bgpd.c that it calls (peer_gtsm_configured()) take
- * none. name is the neighbor as the caller names it: the texts of two
- * rules print it, nothing looks it up.
+ * conf for a group), as for the flags. name is the neighbor as the caller
+ * names it: the texts of two rules print it, nothing looks it up.
  *
  * The setters whose callee of bgpd.c answers an error code give, for an
  * error, BGP_CFG_REFUSED with the text that the classic CLI printed for it
@@ -374,24 +213,6 @@ extern enum bgp_cfg_result bgp_neighbor_bfd_profile_unset(struct peer *peer);
  * BGP_CFG_OK.
  */
 
-/*
- * The helpers of the classic commands (peer_ebgp_multihop_set_vty() and
- * peer_ebgp_multihop_unset_vty() in bgp_vty.c), whose handlers stay:
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> ebgp-multihop
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> ebgp-multihop (1-255)
- */
-/*
- * Rule: ebgp-multihop is refused on a neighbor on an interface (the text of
- * BGP_ERR_INVALID_FOR_DIRECT_PEER), then beside ttl-security (the text of
- * BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK). on_interface: the neighbor is one
- * on an interface. ttl_security: ttl-security is configured on the peer,
- * or for a group on the group or on any of its members.
- */
-extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set_rule(bool on_interface, bool ttl_security,
-							       struct bgp_cfg_out *out);
-/* The rule with the facts of peer (peer_gtsm_configured()). */
-extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set_check(struct peer *peer,
-								struct bgp_cfg_out *out);
 /*
  * peer_ebgp_multihop_set() with ttl as the configured hop count. ttl:
  * MAXTTL when the command gives none. Its refusals (beside ttl-security,
@@ -408,23 +229,6 @@ extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set(struct peer *peer, int
 extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_unset(struct peer *peer,
 							    struct bgp_cfg_out *out);
 
-/*
- * The helper of the classic commands (peer_update_source_vty() in
- * bgp_vty.c), whose handlers stay:
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> update-source <A.B.C.D|X:X::X:X|WORD>
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> update-source [<A.B.C.D|X:X::X:X|WORD>]
- */
-/*
- * Rule: a neighbor on an interface keeps its update-source, in both forms:
- * BGP_CFG_WARNED without a text (kept: the classic CLI answers CMD_WARNING
- * and prints nothing).
- */
-extern enum bgp_cfg_result bgp_neighbor_update_source_rule(bool on_interface,
-							   struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_update_source_set_check(struct peer *peer,
-								struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_update_source_unset_check(struct peer *peer,
-								  struct bgp_cfg_out *out);
 /*
  * The two kinds of source, each a setter of its own (bgpd.c keeps them in
  * two fields, and a source of one kind drops the other):
@@ -445,32 +249,7 @@ extern enum bgp_cfg_result bgp_neighbor_update_source_unset(struct peer *peer);
  */
 /* peer_port_set(): the port, then the flag. */
 extern enum bgp_cfg_result bgp_neighbor_port_set(struct peer *peer, uint16_t port);
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> port [(0-65535)] */
-/*
- * Kept as the classic CLI does it: peer_port_set() (not peer_port_unset())
- * with the port of the service "bgp" over TCP (getservbyname()), or
- * BGP_PORT_DEFAULT when the system has none. The flag of the port is SET,
- * whatever port the command gives.
- */
-extern enum bgp_cfg_result bgp_neighbor_port_unset(struct peer *peer);
 
-/*
- * The helper of the classic commands (peer_interface_vty() in bgp_vty.c),
- * whose handlers stay:
- * CLI: neighbor <A.B.C.D|X:X::X:X> interface WORD
- * CLI: no neighbor <A.B.C.D|X:X::X:X> interface WORD
- */
-/*
- * Rule: a neighbor on an interface is refused in both forms, with the text
- * that the helper also prints when its lookup finds no neighbor: "% BGP
- * invalid peer <name>".
- */
-extern enum bgp_cfg_result bgp_neighbor_ifname_rule(bool on_interface, const char *name,
-						       struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_ifname_set_check(struct peer *peer, const char *name,
-							    struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_ifname_unset_check(struct peer *peer, const char *name,
-							      struct bgp_cfg_out *out);
 /* peer_interface_set() with ifname. */
 extern enum bgp_cfg_result bgp_neighbor_ifname_set(struct peer *peer, const char *ifname);
 /* peer_interface_unset(), whatever name the command gives. */
@@ -487,27 +266,12 @@ extern enum bgp_cfg_result bgp_neighbor_tcp_mss_set(struct peer *peer, uint32_t 
 extern enum bgp_cfg_result bgp_neighbor_tcp_mss_unset(struct peer *peer);
 
 /*
- * The helpers of the classic commands (peer_timers_set_vty() and
- * peer_timers_unset_vty() in bgp_vty.c), whose handlers stay:
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> timers (0-65535) (0-65535)
- */
-/*
- * Rule: the refusals of peer_timers_set(), in its order, with the text of
- * BGP_ERR_INVALID_VALUE: a keepalive or a holdtime above UINT16_MAX, a
- * holdtime of 1 or 2. Only the last one is an input of the classic CLI.
- */
-extern enum bgp_cfg_result bgp_neighbor_timers_set_rule(uint32_t keepalive, uint32_t holdtime,
-							struct bgp_cfg_out *out);
-/*
  * peer_timers_set(): the flag, the holdtime, and as keepalive the smaller
  * of keepalive and a third of the holdtime (kept). Its refusals come before
  * its first write and are the rule's: behind the rule no input reaches one.
  */
 extern enum bgp_cfg_result bgp_neighbor_timers_set(struct peer *peer, uint32_t keepalive,
 						   uint32_t holdtime, struct bgp_cfg_out *out);
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> timers [(0-65535) (0-65535)] */
-/* peer_timers_unset(), whatever values are given. It has no refusal. */
-extern enum bgp_cfg_result bgp_neighbor_timers_unset(struct peer *peer, struct bgp_cfg_out *out);
 
 /*
  * The helpers of the classic commands (peer_timers_connect_set_vty() and
@@ -520,10 +284,6 @@ extern enum bgp_cfg_result bgp_neighbor_timers_unset(struct peer *peer, struct b
  */
 extern enum bgp_cfg_result bgp_neighbor_timers_connect_set(struct peer *peer, uint32_t connect,
 							   struct bgp_cfg_out *out);
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> timers connect [(1-65535)] */
-/* peer_timers_connect_unset(), whatever value is given. It has no refusal. */
-extern enum bgp_cfg_result bgp_neighbor_timers_connect_unset(struct peer *peer,
-							     struct bgp_cfg_out *out);
 
 /*
  * The helper of the classic commands (peer_advertise_interval_vty() in
@@ -553,16 +313,6 @@ extern enum bgp_cfg_result bgp_neighbor_timers_delayopen_set(struct peer *peer, 
 extern enum bgp_cfg_result bgp_neighbor_timers_delayopen_unset(struct peer *peer);
 
 /* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> ttl-security hops (1-254) */
-/*
- * Rule: a neighbor on an interface takes at most BGP_GTSM_HOPS_CONNECTED
- * hops: "<name> is directly connected peer, hops cannot exceed 1".
- */
-extern enum bgp_cfg_result bgp_neighbor_ttl_security_set_rule(bool on_interface, int gtsm_hops,
-							      const char *name,
-							      struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_ttl_security_set_check(struct peer *peer, int gtsm_hops,
-							       const char *name,
-							       struct bgp_cfg_out *out);
 /*
  * peer_ttl_security_hops_set(). It refuses beside a configured
  * ebgp-multihop (the text of BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK) before
@@ -692,8 +442,6 @@ extern enum bgp_cfg_result bgp_neighbor_oad_unset(struct peer *peer);
  * that a neighbor keeps as its AS as given.
  */
 
-/* Rule: the address is one of the local system. self: it is. */
-extern enum bgp_cfg_result bgp_neighbor_self_rule(bool self, struct bgp_cfg_out *out);
 /*
  * The listener of bgp follows what its configuration wants: a listen
  * range or a neighbor whose AS is known opens it, the last one going
@@ -709,18 +457,6 @@ extern enum bgp_cfg_result bgp_neighbor_interface_or_group_rule(bool found,
 extern enum bgp_cfg_result bgp_neighbor_group_found_rule(bool found, struct bgp_cfg_out *out);
 
 /*
- * The classic helper peer_remote_as_vty(), whose handler stays as it is:
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> remote-as <ASNUM|internal|external|auto>
- *
- * The check of an address: the self rule. The address is one of the local
- * system when an interface of the VRF of the instance has it and a
- * listening socket of BGP has it or is the one of every address
- * (0.0.0.0 or ::) of its family.
- */
-extern enum bgp_cfg_result bgp_neighbor_remote_as_set_check(const struct bgp *bgp,
-							    union sockunion su,
-							    struct bgp_cfg_out *out);
-/*
  * bgp_need_listening(), then peer_remote_as() with the address: a new
  * neighbor is made, the AS of one that is there changed. peer_remote_as()
  * refuses a dynamic neighbor before its own first write. Kept: that
@@ -734,9 +470,6 @@ extern enum bgp_cfg_result bgp_neighbor_remote_as_set_check(const struct bgp *bg
 extern enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union sockunion su, as_t as,
 						      enum peer_asn_type as_type,
 						      const char *as_str, struct bgp_cfg_out *out);
-/* The check of a name: the interface or group rule. */
-extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set_check(struct bgp *bgp, const char *name,
-								 struct bgp_cfg_out *out);
 /*
  * A name of a neighbor on an interface: peer_remote_as() with it. Else the
  * name of a peer-group: peer_group_remote_as() (the group and its members
@@ -751,33 +484,6 @@ extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, cons
 							   const char *as_str,
 							   struct bgp_cfg_out *out);
 
-/* CLI: no neighbor WORD remote-as <ASNUM|internal|external|auto> */
-/* The check: the interface or group rule. */
-extern enum bgp_cfg_result bgp_neighbor_remote_as_name_unset_check(struct bgp *bgp,
-								   const char *name,
-								   struct bgp_cfg_out *out);
-/*
- * Kept: the AS of the command is not looked at. A neighbor on an interface
- * of that name: peer_as_change() to no AS. Else a peer-group of that name:
- * peer_group_remote_as_delete(). Else the interface or group rule, which
- * the check asked before.
- */
-extern enum bgp_cfg_result bgp_neighbor_remote_as_name_unset(struct bgp *bgp, const char *name,
-							     struct bgp_cfg_out *out);
-
-/*
- * The classic helper peer_conf_interface_get(), whose handlers stay as
- * they are:
- * CLI: neighbor WORD interface [peer-group PGNAME]
- * CLI: neighbor WORD interface v6only [peer-group PGNAME]
- * CLI: neighbor WORD interface remote-as <ASNUM|internal|external|auto>
- * CLI: neighbor WORD interface v6only remote-as <ASNUM|internal|external|auto>
- */
-/* Rule: a neighbor on an interface is not named like a peer-group. */
-extern enum bgp_cfg_result bgp_neighbor_interface_name_rule(bool group_named,
-							    struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_interface_set_check(struct bgp *bgp, const char *conf_if,
-							    struct bgp_cfg_out *out);
 /*
  * The neighbor on the interface conf_if. When it is there and as_str is
  * given (NULL: not given), peer_remote_as() with as and as_type (kept: an
@@ -809,65 +515,6 @@ extern enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const cha
 						      enum peer_asn_type as_type,
 						      const char *as_str, struct bgp_cfg_out *out);
 
-/* CLI: neighbor WORD peer-group */
-/* Rule: a peer-group is not named like a neighbor on an interface. */
-extern enum bgp_cfg_result bgp_neighbor_group_name_rule(bool interface_named,
-							struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_group_set_check(struct bgp *bgp, const char *name,
-							struct bgp_cfg_out *out);
-/*
- * peer_group_get(): the group is made unless it is there. It never
- * answers NULL: the classic text for that stays, as BGP_CFG_REFUSED.
- */
-extern enum bgp_cfg_result bgp_neighbor_group_set(struct bgp *bgp, const char *name,
-						  struct bgp_cfg_out *out);
-
-/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> peer-group PGNAME */
-/* Rule: a name that is no address is a neighbor on an interface. */
-extern enum bgp_cfg_result bgp_neighbor_member_name_rule(bool found, const char *name,
-							 struct bgp_cfg_out *out);
-/*
- * Rule: the refusals of peer_group_bind() for a neighbor that is there.
- * member: it is a member of a group. same_group: of the group to bind to,
- * which accepts before the rest (an early accept). ttl_conflict: it has
- * ebgp-multihop and the group ttl-security, or it has ttl-security and the
- * group a configured ebgp-multihop.
- */
-extern enum bgp_cfg_result bgp_neighbor_bind_rule(bool member, bool same_group, bool ttl_conflict,
-						  struct bgp_cfg_out *out);
-/*
- * Rule: the refusal of peer_group_bind() for a new neighbor. no_remote_as:
- * the group has a specified AS that is 0.
- */
-extern enum bgp_cfg_result bgp_neighbor_bind_new_rule(bool no_remote_as, struct bgp_cfg_out *out);
-/*
- * The checks of an address and of a name, in the order of the classic
- * handler: the self rule, the dynamic rule (an address) or the member name
- * rule (a name), the group found rule, then the bind rules with what
- * peer_group_bind() reads.
- */
-extern enum bgp_cfg_result bgp_neighbor_member_set_check(struct bgp *bgp, union sockunion su,
-							 const char *group_name,
-							 struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_interface_member_set_check(struct bgp *bgp,
-								   const char *conf_if,
-								   const char *group_name,
-								   struct bgp_cfg_out *out);
-/*
- * peer_group_bind() of the neighbor (an address: made when it is not
- * there) to the group, then bgp_need_listening() when the bind succeeded
- * and the group has an AS, also when the neighbor was a member of it
- * already. peer_group_bind() answers its errors before its first write:
- * BGP_CFG_REFUSED with the text of the classic CLI. A name that is no
- * neighbor and a group that is not there give the texts of their rules,
- * which the checks asked before.
- */
-extern enum bgp_cfg_result bgp_neighbor_member_set(struct bgp *bgp, union sockunion su,
-						   const char *group_name, struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, const char *conf_if,
-							     const char *group_name,
-							     struct bgp_cfg_out *out);
-
 /*
  * Removing a neighbor, a group or a member, and listening. A removal
  * deletes the neighbor and then its doppelganger (the session of the
@@ -889,26 +536,7 @@ extern enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, co
  */
 extern bool bgp_config_inprocess(void);
 
-/* Rule: a peer-group of that name is there (removal). found: it is. */
-extern enum bgp_cfg_result bgp_neighbor_group_unset_rule(bool found, struct bgp_cfg_out *out);
-/*
- * Rule: a peer-group with listen ranges is not removed. ranges: the number
- * of its listen ranges of one address family. The classic check asks it
- * per address family, IPv4 first, and refuses at the first family with a
- * range, with the count of that family alone. Kept: the text has no space
- * behind its "%".
- */
-extern enum bgp_cfg_result bgp_neighbor_group_listen_range_rule(const char *name, int ranges,
-								struct bgp_cfg_out *out);
-
 /* CLI: no neighbor <WORD|<A.B.C.D|X:X::X:X> [remote-as <ASNUM|internal|external|auto>]> */
-/*
- * The address form. Kept: the AS of the command is not looked at. The
- * check: the dynamic rule for the neighbor of that address, OK when there
- * is none.
- */
-extern enum bgp_cfg_result bgp_neighbor_address_unset_check(struct bgp *bgp, union sockunion su,
-							    struct bgp_cfg_out *out);
 /*
  * The neighbor of that address, when there is one: when it has extended
  * next-hop (PEER_FLAG_CAPABILITY_ENHE), bgp_zebra_terminate_radv(), then
@@ -918,32 +546,10 @@ extern enum bgp_cfg_result bgp_neighbor_address_unset_check(struct bgp *bgp, uni
  */
 extern enum bgp_cfg_result bgp_neighbor_address_unset(struct bgp *bgp, union sockunion su,
 						      struct bgp_cfg_out *out);
-/*
- * The name form. The check: OK for the name of a neighbor on an
- * interface. Else the group unset rule, then the listen range rule per
- * address family.
- */
-extern enum bgp_cfg_result bgp_neighbor_name_unset_check(struct bgp *bgp, const char *name,
-							 struct bgp_cfg_out *out);
-/*
- * A neighbor on an interface of that name: bgp_zebra_terminate_radv() when
- * it has its interface, then the removal with its doppelganger, nothing
- * more (kept: no stop of the listening). Else the peer-group of that name:
- * peer_group_notify_unconfig(), peer_group_delete() (the group and its
- * members), then the stop of the listening. Else the text of the group
- * unset rule and BGP_CFG_REFUSED, which the check asked before. The
- * listen ranges of a group are the check's: this setter deletes a group
- * with ranges.
- */
-extern enum bgp_cfg_result bgp_neighbor_name_unset(struct bgp *bgp, const char *name,
-						   struct bgp_cfg_out *out);
 
 /* CLI: no neighbor WORD interface [v6only] [peer-group PGNAME] [remote-as <ASNUM|internal|external|auto>] */
 /* Rule: a neighbor on an interface of that name is there. found: it is. */
 extern enum bgp_cfg_result bgp_neighbor_interface_unset_rule(bool found, struct bgp_cfg_out *out);
-/* Kept: v6only, the group and the AS of the command are not looked at. */
-extern enum bgp_cfg_result bgp_neighbor_interface_unset_check(struct bgp *bgp, const char *conf_if,
-							      struct bgp_cfg_out *out);
 /*
  * bgp_zebra_terminate_radv() when the neighbor has its interface, then the
  * removal with its doppelganger. Kept: no stop of the listening. A name
@@ -953,122 +559,7 @@ extern enum bgp_cfg_result bgp_neighbor_interface_unset_check(struct bgp *bgp, c
 extern enum bgp_cfg_result bgp_neighbor_interface_unset(struct bgp *bgp, const char *conf_if,
 							struct bgp_cfg_out *out);
 
-/* CLI: no neighbor WORD peer-group */
-/* The group unset rule, then the listen range rule per address family. */
-extern enum bgp_cfg_result bgp_neighbor_group_unset_check(struct bgp *bgp, const char *name,
-							  struct bgp_cfg_out *out);
-/*
- * peer_group_notify_unconfig(), peer_group_delete() (the group and its
- * members), then the stop of the listening. A group that is not there
- * gives the text of the group unset rule and BGP_CFG_REFUSED, which the
- * check asked before. A group with listen ranges is deleted (the check
- * refuses it).
- */
-extern enum bgp_cfg_result bgp_neighbor_group_unset(struct bgp *bgp, const char *name,
-						    struct bgp_cfg_out *out);
-
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> peer-group PGNAME */
-/*
- * The neighbor is looked up by the classic handler (peer_lookup_vty(),
- * which prints its own texts and refuses a dynamic neighbor named by an
- * address, not one found by its host name). The check: the group found
- * rule for group_name. Kept: nothing checks that the neighbor is a member
- * of that group, or of any.
- */
-extern enum bgp_cfg_result bgp_neighbor_member_unset_check(struct bgp *bgp, const char *group_name,
-							   struct bgp_cfg_out *out);
-/*
- * Kept: the neighbor is deleted, whatever group it is in, with the
- * settings of its own, a dynamic neighbor too (see the head of this
- * file). bgp_zebra_terminate_radv() when it has extended
- * next-hop, the removal with its doppelganger, then the stop of the
- * listening of bgp, the instance of peer. The answer of peer_delete() is
- * mapped as the classic handler did (it answers 0).
- */
-extern enum bgp_cfg_result bgp_neighbor_member_unset(struct bgp *bgp, struct peer *peer,
-						     struct bgp_cfg_out *out);
-
-/* CLI: bgp listen range <A.B.C.D/M|X:X::X:X/M> peer-group PGNAME */
-/*
- * The parse of the range, its two "Malformed" texts and apply_mask() stay
- * in the classic handler: range is the masked prefix.
- *
- * Rule: the same range is attached to another group. other_group: the
- * name of that group (NULL: none, or the group named by the command).
- */
-extern enum bgp_cfg_result bgp_listen_range_attached_rule(const char *other_group,
-							  struct bgp_cfg_out *out);
-/* Rule: the range overlaps a listen range of a group of the instance. */
-extern enum bgp_cfg_result bgp_listen_range_overlap_rule(bool overlap, struct bgp_cfg_out *out);
-/*
- * In the order of the classic handler: the same range in a group of the
- * instance gives OK when it is the group of the command (an early accept:
- * nothing more is read), else the attached rule. Then the overlap rule
- * (a range that contains the given one or is contained in it, in any
- * group), then the group found rule.
- */
-extern enum bgp_cfg_result bgp_listen_range_set_check(struct bgp *bgp, struct prefix range,
-						      const char *group_name,
-						      struct bgp_cfg_out *out);
-/*
- * Kept: when the group has the range, nothing is called and the answer is
- * OK. Else bgp_need_listening(), then peer_group_listen_range_add(). It
- * refuses a group without an AS before its own first write. Kept: that
- * refusal comes behind bgp_need_listening(), so it gives
- * BGP_CFG_STORED_REFUSED with the text of the classic CLI. Behind the
- * refusal the listener of an instance other than the base instance
- * follows its neighbors and ranges (bgp_listen_follow()): it stays where
- * they want it, else it is closed and BGP_FLAG_VRF_MAY_LISTEN cleared.
- * The ranges are as they were.
- * Added, and while bgp_config_inprocess() is false, a range of length 0
- * of a group without a password gives a warning, with BGP_CFG_OK. A group
- * that is not there gives the text of the group found rule, which the
- * check asked before. The other refusals of the check are not asked again.
- */
-extern enum bgp_cfg_result bgp_listen_range_set(struct bgp *bgp, struct prefix range,
-						const char *group_name, struct bgp_cfg_out *out);
-
-/* CLI: no bgp listen range <A.B.C.D/M|X:X::X:X/M> peer-group PGNAME */
-/* Rule: the peer-group of the command is there. found: it is. */
-extern enum bgp_cfg_result bgp_listen_range_group_rule(bool found, struct bgp_cfg_out *out);
-/* The group rule. */
-extern enum bgp_cfg_result bgp_listen_range_unset_check(struct bgp *bgp, const char *group_name,
-							struct bgp_cfg_out *out);
-/*
- * peer_group_listen_range_del() (the dynamic neighbors of the range are
- * deleted with it), then the stop of the listening, also when the range
- * was not there (kept). A range that is not there: BGP_CFG_STORED_REFUSED
- * with the text of the classic CLI, behind the stop of the listening (for
- * an instance that is not the default one and has no range and no
- * neighbor left, the socket closed and BGP_FLAG_VRF_MAY_LISTEN cleared):
- * the range is absent, as the removal promises, and the ranges are as
- * they were. A group that is not there gives the text of the
- * group rule, which the check asked before.
- */
-extern enum bgp_cfg_result bgp_listen_range_unset(struct bgp *bgp, struct prefix range,
-						  const char *group_name, struct bgp_cfg_out *out);
-
-/*
- * CLI: bgp listen limit (1-65535)
- * CLI: no bgp listen limit [(1-65535)]
- * The handlers stay as they are: they call bgp_listen_limit_set() and
- * bgp_listen_limit_unset() of bgpd.c, which take no vty and refuse
- * nothing. Kept: the removal does not look at the number given.
- */
-
 /* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> password LINE */
-/*
- * The neighbor or the group is looked up by the classic handler
- * (peer_and_group_lookup_vty(), which prints its own texts and refuses a
- * dynamic neighbor).
- *
- * Rule: the length of a password, from PEER_PASSWORD_MINLEN to
- * PEER_PASSWORD_MAXLEN.
- */
-extern enum bgp_cfg_result bgp_neighbor_password_set_rule(size_t len, struct bgp_cfg_out *out);
-/* The rule with the length of password. */
-extern enum bgp_cfg_result bgp_neighbor_password_set_check(const char *password,
-							   struct bgp_cfg_out *out);
 /*
  * peer_password_set(). It refuses the length before its first write:
  * BGP_CFG_REFUSED with the text of the classic CLI. Kept: the flag is set
@@ -1148,48 +639,25 @@ extern enum bgp_cfg_result bgp_neighbor_gr_disabled_unset(struct peer *peer,
 
 /* CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor_str graceful-shutdown */
 /*
- * The check is the one of the flag helper above
- * (bgp_neighbor_flag_set_check() and bgp_neighbor_flag_unset_check() with
- * PEER_FLAG_GRACEFUL_SHUTDOWN). The setter calls bgp_neighbor_flag_set()
- * or bgp_neighbor_flag_unset() with that flag and returns its result.
- * Only when that is BGP_CFG_OK it then calls, for a neighbor,
- * bgp_clear_peer_soft_in() with the instance of peer and name, and for a
- * group bgp_clear_group_soft_in() with the instance and name (bgp_clear.h
- * says what they look up, call and print, into out). name is the neighbor
- * or the group as the caller looked it up, the text of the classic
- * command: the clear looks it up again by that text, as the classic
- * command did. A neighbor on an interface that was found by the address
- * of its other end is cleared by that address, not by the name of its
- * interface. Behind the clear it calls, for the neighbor or for each
- * member of the group in the order of its list, update_group_adjust_peer()
- * and bgp_announce_route() in each address family that is activated and
- * has its peer_af.
+ * The setter calls bgp_neighbor_flag_set() or bgp_neighbor_flag_unset()
+ * with that flag and returns its result. Only when that is BGP_CFG_OK it
+ * then calls, for a neighbor, bgp_clear_peer_soft_in() with the instance of
+ * peer and name, and for a group bgp_clear_group_soft_in() with the
+ * instance and name (bgp_clear.h says what they look up, call and print,
+ * into out). name is the neighbor or the group as the caller looked it up,
+ * the text of the classic command: the clear looks it up again by that
+ * text, as the classic command did. A neighbor on an interface that was
+ * found by the address of its other end is cleared by that address, not by
+ * the name of its interface. Behind the clear it calls, for the neighbor or
+ * for each member of the group in the order of its list,
+ * update_group_adjust_peer() and bgp_announce_route() in each address
+ * family that is activated and has its peer_af.
  */
 extern enum bgp_cfg_result bgp_neighbor_graceful_shutdown_set(struct peer *peer, const char *name,
 							      struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer, const char *name,
 								struct bgp_cfg_out *out);
 
-/*
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor local-role
- * <provider|rs-server|rs-client|customer|peer>$role
- */
-/*
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor local-role
- * <provider|rs-server|rs-client|customer|peer>$role strict-mode
- */
-/*
- * Rule: a role is set for an external session only. external: the sort
- * of the neighbor, or of one member of the group, is BGP_PEER_EBGP.
- */
-extern enum bgp_cfg_result bgp_neighbor_role_set_rule(bool external, struct bgp_cfg_out *out);
-/*
- * The check: for a neighbor the rule with its sort (the field
- * peer->sort, as peer_role_set() reads it), for a group the rule with the
- * sort of each member in the order of the group's list up to the first
- * refusal (a group without members is accepted).
- */
-extern enum bgp_cfg_result bgp_neighbor_role_set_check(struct peer *peer, struct bgp_cfg_out *out);
 /*
  * role is one of ROLE_PROVIDER, ROLE_RS_SERVER, ROLE_RS_CLIENT,
  * ROLE_CUSTOMER, ROLE_PEER. peer_role_set() with role and strict_mode,
@@ -1463,103 +931,6 @@ extern enum bgp_cfg_result bgp_neighbor_af_flag_unset(struct peer *peer, afi_t a
 						      uint64_t flag, struct bgp_cfg_out *out);
 
 /*
- * The commands below make one or more flag calls through the setters
- * above, with the peer their handler looked up by the text the operator
- * typed (the classic code looked it up again by that text for each call,
- * and found the same peer: peer_lookup() finds only a configured neighbor,
- * and no flag call deletes one). None of their flags is refused by
- * peer_af_flag_modify() (it refuses an unknown flag and three flags by
- * the sort, none of them here), so on every input today each flag call
- * answers OK. Where a command makes several calls, its result says per
- * flag what is stored: OK when no call refused, BGP_CFG_STORED_REFUSED when
- * one refused and another answered OK (that flag is in place), a plain
- * BGP_CFG_REFUSED when every call refused. The text of a refused call is
- * added when the call returns.
- */
-/*
- * The kinds of send-community and the encapsulation flags of the vpn nodes
- * are flag calls of the helper above, by the text of the command, from
- * handlers that stay as they are (`both` and `all` OR the CMD codes of two
- * or three calls):
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> send-community <both|all|extended|standard|large>
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> send-community <both|all|extended|standard|large>
- * CLI: [no] neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str <encapsulation-srv6$srv6|encapsulation-mpls$mpls>
- */
-/*
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> capability orf prefix-list <both|send|receive>
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> capability orf prefix-list <both|send|receive>
- * The flag calls of the directions given (send: PEER_FLAG_ORF_PREFIX_SM,
- * receive: PEER_FLAG_ORF_PREFIX_RM, in that order; `both` is both), then
- * bgp_capability_send() of CAPABILITY_CODE_ORF with CAPABILITY_ACTION_SET
- * or _UNSET for the session of peer (for a group its conf, not its
- * members), also after a refusal of a flag call.
- */
-extern enum bgp_cfg_result bgp_neighbor_af_orf_prefix_set(struct peer *peer, afi_t afi,
-							  safi_t safi, bool send, bool receive,
-							  struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_af_orf_prefix_unset(struct peer *peer, afi_t afi,
-							    safi_t safi, bool send, bool receive,
-							    struct bgp_cfg_out *out);
-/*
- * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> attribute-unchanged [{as-path|next-hop|med}]
- * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> attribute-unchanged [{as-path|next-hop|med}]
- * The flags PEER_FLAG_AS_PATH_UNCHANGED, PEER_FLAG_NEXTHOP_UNCHANGED and
- * PEER_FLAG_MED_UNCHANGED, in that order; none of the three named means
- * all three. The set sets each named flag and removes each other one
- * only where peer_af_flag_check() finds it set (no call for one that is
- * not: such a call would write the mark of an own setting). The removal
- * removes each named flag, set or not. Kept: in l2vpn evpn a neighbor
- * holds next-hop-unchanged from its creation, and a set that does not
- * name next-hop removes it.
- */
-extern enum bgp_cfg_result bgp_neighbor_af_attr_unchanged_set(struct peer *peer, afi_t afi,
-							      safi_t safi, bool as_path,
-							      bool next_hop, bool med,
-							      struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_af_attr_unchanged_unset(struct peer *peer, afi_t afi,
-								safi_t safi, bool as_path,
-								bool next_hop, bool med,
-								struct bgp_cfg_out *out);
-/*
- * CLI: [no] neighbor <X:X::X:X|WORD>$neighbor <encapsulation-srv6|encapsulation-srv6-relax>$encap
- * One of two flags, PEER_FLAG_CONFIG_ENCAPSULATION_SRV6 or (relax)
- * PEER_FLAG_CONFIG_ENCAPSULATION_SRV6_RELAX. "Configured" is
- * peergroup_af_flag_check(): for a member of a peer-group its mark of an
- * own setting, so a flag the member holds from its group is not
- * configured. The handler passes SAFI_UNICAST whatever its node (it is
- * installed in IPv4 and IPv6 unicast only).
- *
- * Rule of the set: the form configured is accepted (and the setter does
- * nothing), else either form configured is refused ("% Peer is already
- * configured, unset it first.").
- */
-extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_set_rule(bool configured,
-							       bool either_configured,
-							       struct bgp_cfg_out *out);
-/* Rule of the removal: the form not configured is refused ("% Peer is not configured."). */
-extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_unset_rule(bool configured,
-								 struct bgp_cfg_out *out);
-/*
- * The checks read the flags with peergroup_af_flag_check() in the order
- * of the classic handler (the form given, then encapsulation-srv6, then
- * the relaxed form) and ask the rules. They change nothing.
- */
-extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_set_check(struct peer *peer, afi_t afi,
-								safi_t safi, bool relax,
-								struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_unset_check(struct peer *peer, afi_t afi,
-								  safi_t safi, bool relax,
-								  struct bgp_cfg_out *out);
-/*
- * The set: nothing for the form configured, else its flag call. The
- * removal: its flag call.
- */
-extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_set(struct peer *peer, afi_t afi, safi_t safi,
-							  bool relax, struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_unset(struct peer *peer, afi_t afi,
-							    safi_t safi, bool relax,
-							    struct bgp_cfg_out *out);
-/*
  * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-rx-paths-limit (1-65535)$paths_limit
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-rx-paths-limit [(1-65535)]
  * The flag call of PEER_FLAG_ADDPATH_RX_PATHS_LIMIT, then the limit of
@@ -1616,24 +987,8 @@ extern enum bgp_cfg_result bgp_neighbor_af_paths_limit_unset(struct peer *peer, 
  */
 
 /*
- * Rules: a distribute-list and a prefix-list are not configured on one
- * neighbor in one direction together (BGP_ERR_PEER_FILTER_CONFLICT,
- * "% Prefix/distribute list can not co-exist"). The rule of each command
- * takes whether the OTHER list is configured in that direction now.
- */
-extern enum bgp_cfg_result bgp_neighbor_af_distribute_list_set_rule(bool prefix_list,
-								    struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_af_prefix_list_set_rule(bool distribute_list,
-								struct bgp_cfg_out *out);
-
-/*
  * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> distribute-list ACCESSLIST_NAME <in|out>
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> distribute-list ACCESSLIST_NAME <in|out>
- *
- * The check asks the rule with the prefix-list of peer in direct as peer
- * holds it: for a member that is also the one copied from its group. It
- * answers BGP_CFG_OK for a direct that is neither FILTER_IN nor FILTER_OUT
- * (the setter refuses that first, as peer_distribute_set() does).
  *
  * The setters call peer_distribute_set() and peer_distribute_unset().
  * peer_distribute_set() refuses a direct that is not FILTER_IN or
@@ -1643,9 +998,6 @@ extern enum bgp_cfg_result bgp_neighbor_af_prefix_list_set_rule(bool distribute_
  * group's distribute-list beside it. peer_distribute_unset() refuses only
  * the direct.
  */
-extern enum bgp_cfg_result bgp_neighbor_af_distribute_list_set_check(struct peer *peer, afi_t afi,
-								     safi_t safi, int direct,
-								     struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_neighbor_af_distribute_list_set(struct peer *peer, afi_t afi,
 							       safi_t safi, int direct,
 							       const char *name,
@@ -1658,16 +1010,12 @@ extern enum bgp_cfg_result bgp_neighbor_af_distribute_list_unset(struct peer *pe
  * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> prefix-list WORD <in|out>
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> prefix-list WORD <in|out>
  *
- * The same as the distribute-list with the two lists exchanged: the check
- * asks the rule with the distribute-list of peer in direct, the setters
- * call peer_prefix_list_set() and peer_prefix_list_unset(), which refuse
- * as their distribute-list twins do, before their first write. Kept: a
- * member with a distribute-list of its own gets its group's prefix-list
- * beside it.
+ * The same as the distribute-list with the two lists exchanged: the
+ * setters call peer_prefix_list_set() and peer_prefix_list_unset(), which
+ * refuse as their distribute-list twins do, before their first write.
+ * Kept: a member with a distribute-list of its own gets its group's
+ * prefix-list beside it.
  */
-extern enum bgp_cfg_result bgp_neighbor_af_prefix_list_set_check(struct peer *peer, afi_t afi,
-								 safi_t safi, int direct,
-								 struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_neighbor_af_prefix_list_set(struct peer *peer, afi_t afi,
 							   safi_t safi, int direct,
 							   const char *name,
@@ -1881,69 +1229,6 @@ extern enum bgp_cfg_result bgp_neighbor_af_allowas_in_unset(struct peer *peer, a
 
 /* Activation, limits and addpath of a neighbor. */
 
-/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> activate */
-/*
- * Also the hidden alias of the instance's node, where the handler's
- * bgp_node_afi() and bgp_node_safi() give IPv4 unicast.
- *
- * Rule: the refusals that peer_activate() (bgpd.c) makes before its first
- * write, in its order. Already active in the family: accepted, nothing more
- * is looked at. Active in the other one of unicast and labeled-unicast of
- * the afi: BGP_CFG_REFUSED with the text of BGP_ERR_PEER_SAFI_CONFLICT,
- * "% Cannot activate peer for both 'ipv4 unicast' and 'ipv4
- * labeled-unicast'", which names IPv4 also for IPv6 (kept). activated is
- * the activation in the family, other_activated the one in the other
- * family (false where safi is neither unicast nor labeled-unicast).
- */
-extern enum bgp_cfg_result bgp_neighbor_af_activate_set_rule(bool activated, bool other_activated,
-							     struct bgp_cfg_out *out);
-/*
- * The rule with the activations of peer (a neighbor, or the conf of a
- * group) in afi and safi. A conflict of a MEMBER of a group is not the
- * rule's: peer_activate() finds it after it has written the group's
- * activation, so the setter reports it.
- */
-extern enum bgp_cfg_result bgp_neighbor_af_activate_set_check(const struct peer *peer, afi_t afi,
-							      safi_t safi, struct bgp_cfg_out *out);
-/*
- * peer_activate(peer, afi, safi), and its code as the classic CLI printed
- * it (bgp_vty_return()): a code with a text gives the text, a code without
- * one (0, 1) gives BGP_CFG_OK. Of a code with a text the result tells:
- * - BGP_CFG_REFUSED: peer is not active in the family. The code came
- *   before peer_activate() wrote anything: the conflict of unicast and
- *   labeled-unicast of the neighbor or of the group itself.
- * - BGP_CFG_STORED_REFUSED: peer is active in the family (an error comes
- *   only where peer_activate() found it inactive, so this call wrote it).
- *   Two paths. A group: its activation is written, then each member is
- *   activated and the codes of the members are OR-ed. A member active in
- *   the other one of unicast and labeled-unicast stays inactive and gives
- *   the code of the conflict, the others are active. With that code the
- *   first activation of labeled-unicast or vpn in the instance does not
- *   allocate labels (kept). Link-state: the activation is written, then
- *   in an instance without link-state data (bgp->ls_info: any but the
- *   default one) the code is -1, "% Invalid value". In the default
- *   instance bgp_ls_registration_update() registers with zebra's
- *   link-state database when not registered yet; a registration that
- *   fails is tried again at the next connection to zebra and leaves the
- *   code. A second call finds the activation in place and answers
- *   BGP_CFG_OK without a registration (kept).
- * Its one call that changes state is peer_activate().
- */
-extern enum bgp_cfg_result bgp_neighbor_af_activate_set(struct peer *peer, afi_t afi, safi_t safi,
-							struct bgp_cfg_out *out);
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> activate */
-/*
- * Also the hidden alias of the instance's node. peer_deactivate(peer, afi,
- * safi), no refusal: BGP_CFG_OK on every path. Its codes are 0 and 1, and
- * the classic CLI printed nothing for either and answered success
- * (bgp_vty_return() has no text for 1). 1 is the code of a neighbor whose
- * family structure peer_af_delete() did not find: its activation was
- * cleared BEFORE that and stays cleared, bgpd.c logs the failure and goes
- * on with the next member (kept).
- */
-extern enum bgp_cfg_result bgp_neighbor_af_activate_unset(struct peer *peer, afi_t afi,
-							  safi_t safi);
-
 /* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix-out (1-4294967295) */
 /*
  * Also in the instance's node, where the handler's afi and safi are IPv4
@@ -1962,18 +1247,6 @@ extern enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_out_unset(struct peer 
 								    safi_t safi);
 
 /* CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor dampening [(1-45)$half [(1-20000)$reuse (1-20000)$suppress (1-255)$max]] */
-/*
- * Also in the instance's node (IPv4 unicast). The values the handler gives
- * when they are absent stay in the handler: half DEFAULT_HALF_LIFE, and
- * without reuse DEFAULT_REUSE, DEFAULT_SUPPRESS and four times half as max
- * (also when half was given).
- *
- * Rule: suppress less than reuse is refused, BGP_CFG_REFUSED with
- * "Suppress value cannot be less than reuse value" and its newline, no "% "
- * (kept). Equal values are accepted.
- */
-extern enum bgp_cfg_result bgp_neighbor_af_damp_set_rule(unsigned int reuse, unsigned int suppress,
-							 struct bgp_cfg_out *out);
 /*
  * bgp_peer_damp_enable() (bgp_damp.c) with half and max in seconds (the
  * minutes given times 60), no refusal. Kept: for a group only the group's
@@ -2035,23 +1308,6 @@ extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_set(struct peer 
 								    safi_t safi);
 /* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-all-paths */
 /*
- * Also a hidden alias of the instance's node.
- *
- * Rule: configured is false (the type in the family is another one or
- * none): BGP_CFG_REFUSED with "% Peer not currently configured to transmit
- * all paths." WITHOUT a newline (kept).
- */
-extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_unset_rule(bool configured,
-									   struct bgp_cfg_out *out);
-/*
- * The rule with whether peer (a neighbor, or the conf of a group) holds
- * BGP_ADDPATH_ALL in afi and safi, labeled-unicast read as unicast of the
- * afi (where bgp_addpath_set_peer_type() stores it).
- */
-extern enum bgp_cfg_result
-bgp_neighbor_af_addpath_tx_all_paths_unset_check(const struct peer *peer, afi_t afi, safi_t safi,
-						 struct bgp_cfg_out *out);
-/*
  * bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_NONE, 0), no
  * refusal: BGP_CFG_OK. Kept: a member of a group is given the group's type
  * by that function.
@@ -2069,15 +1325,6 @@ extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_unset(struct pee
 extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_best_selected_set(struct peer *peer,
 									afi_t afi, safi_t safi,
 									uint16_t paths);
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-tx-best-selected [(1-6)] */
-/*
- * bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_BEST_SELECTED, 0),
- * no refusal: BGP_CFG_OK. Kept: the type becomes or stays best-selected
- * with the number 0, which the configuration does not print; the number
- * given is not looked at.
- */
-extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_best_selected_unset(struct peer *peer,
-									  afi_t afi, safi_t safi);
 
 /* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-bestpath-per-AS */
 /*
@@ -2088,28 +1335,5 @@ extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_best_selected_unset(struct
  */
 extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_bestpath_per_as_set(struct peer *peer,
 									  afi_t afi, safi_t safi);
-/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-bestpath-per-AS */
-/*
- * Also a hidden alias of the instance's node.
- *
- * Rule: configured is false: BGP_CFG_REFUSED with "% Peer not currently
- * configured to transmit all best path per as." WITHOUT a newline (kept).
- */
-extern enum bgp_cfg_result
-bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_rule(bool configured, struct bgp_cfg_out *out);
-/*
- * The rule with whether peer holds BGP_ADDPATH_BEST_PER_AS in afi and
- * safi, labeled-unicast read as unicast of the afi.
- */
-extern enum bgp_cfg_result
-bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_check(const struct peer *peer, afi_t afi,
-						       safi_t safi, struct bgp_cfg_out *out);
-/*
- * bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_NONE, 0), no
- * refusal: BGP_CFG_OK. Kept: deterministic-med stays on; a member of a
- * group is given the group's type.
- */
-extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_bestpath_per_as_unset(struct peer *peer,
-									    afi_t afi, safi_t safi);
 
 #endif /* _FRR_BGP_NEIGHBOR_CFG_H */
