@@ -168,6 +168,24 @@ def generate_oid(numoids, index1, index2):
     return oid
 
 
+def r1_circuit_indices(r1, r1_snmp):
+    """
+    The isisCircIndex of r1-eth0 and of r1-eth1. The daemon allocates it
+    and promises only that it is unique: a circuit that is enabled again
+    (a network type set on a circuit that is up) gets a new one. The
+    circuits are found by their isisCircIfIndex.
+    """
+    by_ifindex = {v: k for k, v in r1_snmp.walk("isisCircIfIndex")[0].items()}
+    indices = []
+    for ifname in ("r1-eth0", "r1-eth1"):
+        ifindex = r1.cmd("cat /sys/class/net/{}/ifindex".format(ifname)).strip()
+        assert ifindex in by_ifindex, "no circuit of {} (ifIndex {}) in {}".format(
+            ifname, ifindex, by_ifindex
+        )
+        indices.append(by_ifindex[ifindex])
+    return indices
+
+
 def test_isis_convergence():
     logger.info("Test: check ISIS adjacencies")
     tgen = get_topogen()
@@ -232,9 +250,10 @@ def test_r1_isisCircTable():
     r1 = tgen.gears["r1"]
     r1_snmp = SnmpTester(r1, "1.1.1.1", "public", "2c")
 
+    eth0, eth1 = r1_circuit_indices(r1, r1_snmp)
     oids = []
-    oids.append(generate_oid(1, 1, 0))
-    oids.append(generate_oid(1, 2, 0))
+    oids.append(generate_oid(1, eth0, 0))
+    oids.append(generate_oid(1, eth1, 0))
 
     # check items
     for item in circtable_test.keys():
@@ -266,9 +285,10 @@ def test_r1_isislevelCircTable():
     r1 = tgen.gears["r1"]
     r1_snmp = SnmpTester(r1, "1.1.1.1", "public", "2c")
 
+    eth0, eth1 = r1_circuit_indices(r1, r1_snmp)
     oids = []
-    oids.append(generate_oid(2, 1, "area"))
-    oids.append(generate_oid(2, 2, "area"))
+    oids.append(generate_oid(2, eth0, "area"))
+    oids.append(generate_oid(2, eth1, "area"))
 
     # check items
     for item in circleveltable_test.keys():
@@ -303,12 +323,13 @@ def test_r1_isisAdjTable():
     r1 = tgen.gears["r1"]
     r1_snmp = SnmpTester(r1, "1.1.1.1", "public", "2c")
 
+    eth0, eth1 = r1_circuit_indices(r1, r1_snmp)
     oids = []
-    oids.append(generate_oid(2, 1, 1))
-    oids.append(generate_oid(2, 2, 1))
+    oids.append(generate_oid(2, eth0, 1))
+    oids.append(generate_oid(2, eth1, 1))
 
     oids_down = []
-    oids_down.append(generate_oid(2, 1, 1))
+    oids_down.append(generate_oid(2, eth0, 1))
 
     # check items
     for item in adjtable_test.keys():

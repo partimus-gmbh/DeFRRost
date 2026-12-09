@@ -42,7 +42,9 @@ def setup_module(mod):
     tgen.start_topology()
 
     r1 = tgen.gears["r1"]
-    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    r1.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     r1.start()
 
     for pname, peer in tgen.exabgp_peers().items():

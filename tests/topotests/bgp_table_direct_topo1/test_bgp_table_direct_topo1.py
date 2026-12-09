@@ -34,6 +34,7 @@ from lib.topolog import logger
 
 from lib.pim import McastTesterHelper
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.pimd]
 
@@ -74,12 +75,12 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.gears["r1"].run("ip link add blue type vrf table 10")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['r1'].tgen,
-        tgen.gears['r1'].name,
+        tgen.gears["r1"].tgen,
+        tgen.gears["r1"].name,
         "blue",
         True,
     )
@@ -116,7 +117,7 @@ def expect_bgp_route(router, iptype, route, missing=False):
         topotest.router_json_cmp,
         tgen.gears[router],
         "show {} route json".format(iptype),
-        expected_output
+        expected_output,
     )
 
     _, result = topotest.run_and_expect(test_func, None, count=130, wait=1)
@@ -149,11 +150,13 @@ def test_route_change_convergence():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_cmd("""
+    tgen.gears["r1"].vtysh_cmd(
+        """
         configure terminal
         no ip route 10.254.254.2/32 lo table 2000
         ip route 10.254.254.10/32 lo table 2000
-    """)
+    """
+    )
 
     # Check R2
     expect_bgp_route("r2", "ip", "10.254.254.2/32", missing=True)
@@ -170,20 +173,21 @@ def test_configuration_removal_convergence():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_cmd("""
-        configure terminal
-        router bgp 65001
-         address-family ipv4 unicast
-          no redistribute table-direct 2000
-         exit-address-family
-        exit
-
-        router bgp 65001 vrf blue
-         address-family ipv4 unicast
-          no redistribute table-direct 2000
-         exit-address-family
-        exit
-    """)
+    edits_ok(
+        tgen.gears["r1"],
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='blue']/frr-bgp:bgp/address-family",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+                None,
+            ),
+        ],
+    )
 
     # Check R2
     expect_bgp_route("r2", "ip", "10.254.254.1/32", missing=True)

@@ -10,6 +10,7 @@ Basics
    basic
    extlog
    vtysh
+   md-cli
    grpc
    filter
    routemap

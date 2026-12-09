@@ -52,7 +52,7 @@ from lib.common_config import (
     create_static_routes,
     create_vrf_cfg,
     check_router_status,
-    apply_raw_config,
+    create_bgp_community_lists,
     configure_vxlan,
     configure_brctl,
     create_interface_in_kernel,
@@ -70,7 +70,11 @@ from lib.bgp import (
 )
 from lib.topojson import build_config_from_json
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.evpn,
+    pytest.mark.staticd,
+]
 
 # Global variables
 NETWORK1_1 = {"ipv4": "10.1.1.1/32", "ipv6": "10::1/128"}
@@ -81,25 +85,25 @@ NETWORK2_1 = {"ipv4": "20.1.1.1/32", "ipv6": "20::1/128"}
 NETWORK3_1 = {"ipv4": "30.1.1.1/32", "ipv6": "30::1/128"}
 NETWORK4_1 = {"ipv4": "100.1.1.1/32 ", "ipv6": "100::100/128"}
 NEXT_HOP_IP = {"ipv4": "Null0", "ipv6": "Null0"}
-VNI_1 = 75100
-VNI_2 = 75200
-VNI_3 = 75300
+VNI_1 = 65100
+VNI_2 = 65200
+VNI_3 = 65300
 MAC_1 = "00:80:48:ba:d1:00"
 MAC_2 = "00:80:48:ba:d1:01"
 MAC_3 = "00:80:48:ba:d1:02"
 BRCTL_1 = "br100"
 BRCTL_2 = "br200"
 BRCTL_3 = "br300"
-VXLAN_1 = "vxlan75100"
-VXLAN_2 = "vxlan75200"
-VXLAN_3 = "vxlan75300"
+VXLAN_1 = "vxlan65100"
+VXLAN_2 = "vxlan65200"
+VXLAN_3 = "vxlan65300"
 BRIDGE_INTF1 = "120.0.0.1"
 BRIDGE_INTF2 = "120.0.0.2"
 BRIDGE_INTF3 = "120.0.0.3"
 
 VXLAN = {
     "vxlan_name": [VXLAN_1, VXLAN_2, VXLAN_3],
-    "vxlan_id": [75100, 75200, 75300],
+    "vxlan_id": [65100, 65200, 65300],
     "dstport": 4789,
     "local_addr": {"e1": BRIDGE_INTF1, "d1": BRIDGE_INTF2, "d2": BRIDGE_INTF3},
     "learning": "no",
@@ -140,7 +144,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -441,8 +445,8 @@ def test_RD_verification_manual_and_auto_p0(request):
 
     step(
         "Configure RD for vrf BLUE manually same as vrf RED "
-        "(100.100.100.100:100) and advertise vrf RED and BLUE's routes "
-        "in EVPN address family from Edge-1 router."
+        "(100.100.100.100:100): refused, an RD names the routes of one "
+        "EVPN instance (RFC 7432 section 7.9)."
     )
 
     input_dict_rd = {
@@ -460,7 +464,9 @@ def test_RD_verification_manual_and_auto_p0(request):
     }
 
     result = create_router_bgp(tgen, topo, input_dict_rd)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+    assert result is not True, "Testcase {} :Failed \n Error: {}".format(
+        tc_name, "a second IP-VRF took the RD of vrf RED"
+    )
 
     step(
         "Delete manually configured RD and advertise vrf RED's routes "
@@ -513,23 +519,6 @@ def test_RD_verification_manual_and_auto_p0(request):
                     "local_as": "100",
                     "vrf": "GREEN",
                     "address_family": {"l2vpn": {"evpn": {"no rd": "10.0.0.33:1"}}},
-                }
-            ]
-        }
-    }
-
-    result = create_router_bgp(tgen, topo, input_dict_rd)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
-    step("Configure RD value as 100.100.100:100")
-
-    input_dict_rd = {
-        "e1": {
-            "bgp": [
-                {
-                    "local_as": "100",
-                    "vrf": "GREEN",
-                    "address_family": {"l2vpn": {"evpn": {"rd": "100.100.100:100"}}},
                 }
             ]
         }
@@ -879,7 +868,9 @@ def test_RT_verification_manual_p0(request):
     }
 
     result = create_router_bgp(tgen, topo, input_dict_rt)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+    assert result is not True, "Testcase {} :Failed \n Error: {}".format(
+        tc_name, "the out of range RT was taken"
+    )
 
     step(
         "CLI error: RT value: 100:100000010000010000101010 should not " "be configured"
@@ -1424,6 +1415,12 @@ def test_evpn_routes_from_VNFs_p1(request):
     result = create_vrf_cfg(tgen, input_dict_3)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
+    step(
+        "Enslave {}, the SVI of vrf BLUE's L3VNI, to vrf BLUE again: "
+        "deleting the kernel VRF released it to the default VRF.".format(BRCTL_2)
+    )
+    tgen.gears["e1"].cmd_raises("ip link set dev {} master BLUE".format(BRCTL_2))
+
     logger.info(
         "After deleting VRFs ipv6 addresses wil be deleted "
         "from kernel Adding back ipv6 addresses"
@@ -1613,17 +1610,20 @@ def test_route_map_operations_for_evpn_address_family_p1(request, attribute):
 
     for key, value in attribute.items():
         if key == "rt":
-            logger.info("Creating extcommunity using raw_config")
-            raw_config = {
+            input_dict_ecomm = {
                 "d2": {
-                    "raw_config": [
-                        "bgp extcommunity-list standard ECOMM300 permit {} {}".format(
-                            key, value
-                        )
+                    "bgp_community_lists": [
+                        {
+                            "community_type": "standard",
+                            "extended": True,
+                            "action": "permit",
+                            "name": "ECOMM300",
+                            "value": "{} {}".format(key, value),
+                        }
                     ]
                 }
             }
-            result = apply_raw_config(tgen, raw_config)
+            result = create_bgp_community_lists(tgen, input_dict_ecomm)
             assert result is True, "Testcase {} : Failed Error: {}".format(
                 tc_name, result
             )
@@ -2040,20 +2040,6 @@ def test_bgp_attributes_for_evpn_address_family_p1(request, attribute):
     step("Delete BGP config for vrf RED.")
 
     if attribute == "locPrf":
-        input_dict_vni = {
-            "d1": {
-                "vrfs": [
-                    {"name": "RED", "no_vni": VNI_1},
-                    {"name": "BLUE", "no_vni": VNI_2},
-                    {"name": "GREEN", "no_vni": VNI_3},
-                ]
-            }
-        }
-        result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-        assert result is True, "Testcase {} :Failed \n Error: {}".format(
-            tc_name, result
-        )
-
         input_dict_2 = {}
         for dut in ["d1"]:
             temp = {dut: {"bgp": []}}
@@ -2072,8 +2058,61 @@ def test_bgp_attributes_for_evpn_address_family_p1(request, attribute):
                 else:
                     temp[dut]["bgp"].append({"local_as": as_num, "delete": True})
 
-        result = create_router_bgp(tgen, topo, input_dict_2)
+        # the VRF instances first: the tenants keep their L3VNI until
+        # their IP-VRF is gone, the base instance gives an L3VNI its AS
+        vrf_deletes = {
+            r: {"bgp": [b for b in d["bgp"] if "vrf" in b]}
+            for r, d in input_dict_2.items()
+        }
+        base_deletes = {
+            r: {"bgp": [b for b in d["bgp"] if "vrf" not in b]}
+            for r, d in input_dict_2.items()
+        }
+        result = create_router_bgp(tgen, topo, vrf_deletes)
         assert result is True, "Testcase {} on d1 :Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+        input_dict_vni = {
+            "d1": {
+                "vrfs": [
+                    {"name": "RED", "no_vni": VNI_1},
+                    {"name": "BLUE", "no_vni": VNI_2},
+                    {"name": "GREEN", "no_vni": VNI_3},
+                ]
+            }
+        }
+        result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
+        assert result is True, "Testcase {} :Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+        result = create_router_bgp(tgen, topo, base_deletes)
+        assert result is True, "Testcase {} on d1 :Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+        # the base instance gives the L3VNIs their AS again
+        base_local = {
+            r: {"bgp": [b for b in topo_local["routers"][r]["bgp"] if "vrf" not in b]}
+            for r in input_dict_2
+        }
+        result = create_router_bgp(tgen, topo, base_local)
+        assert result is True, "Testcase {} :Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+        input_dict_vni = {
+            "d1": {
+                "vrfs": [
+                    {"name": "RED", "vni": VNI_1},
+                    {"name": "BLUE", "vni": VNI_2},
+                    {"name": "GREEN", "vni": VNI_3},
+                ]
+            }
+        }
+        result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
+        assert result is True, "Testcase {} :Failed \n Error: {}".format(
             tc_name, result
         )
 

@@ -3651,8 +3651,16 @@ backups_done:
 
 		remove = new_nhe;
 
+		/*
+		 * The route sent its nexthops, not a group id: it may take
+		 * over the group of the route it replaces only if zebra owns
+		 * that group. A group a protocol owns is used by the routes
+		 * that name it, and a protocol that moves a route off its
+		 * group (or released it) must see the route leave it even
+		 * when the group's nexthops are the route's.
+		 */
 		if (old_re && old_re->type == re->type && old_re->instance == re->instance &&
-		    new_nhe != old_re->nhe)
+		    new_nhe != old_re->nhe && !PROTO_OWNED(old_re->nhe))
 			new_nhe = zebra_nhg_rib_compare_old_nhe(rn, re, new_nhe,
 								old_re->nhe);
 

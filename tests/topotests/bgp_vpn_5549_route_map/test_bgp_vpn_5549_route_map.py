@@ -23,6 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ldpd, pytest.mark.ospf6d]
 
@@ -75,7 +76,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
         router.load_config(
             TopoRouter.RD_OSPF6, os.path.join(CWD, "{}/ospf6d.conf".format(rname))
@@ -214,12 +217,10 @@ def test_show_interface_rtadv_params_not_found():
     tgen = get_topogen()
 
     router = tgen.gears["pe1"]
-    router.vtysh_cmd(
-        "configure \n \
-        router bgp 65001 \n \
-        no neighbor 2001:db8:1::2 \n \
-        exit \n \
-        exit"
+    edit_ok(
+        router,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='2001:db8:1::2']",
     )
 
     test_func = functools.partial(check_show_interface_rtadv_params_not_found, router)
@@ -242,16 +243,40 @@ def test_show_interface_rtadv_params_found_reapply():
     tgen = get_topogen()
 
     router = tgen.gears["pe1"]
-    router.vtysh_cmd(
-        "configure \n \
-            router bgp 65001 \n \
-            neighbor 2001:db8:1::2 remote-as internal \n \
-            neighbor 2001:db8:1::2 update-source 2001:db8:1::1 \n \
-            neighbor 2001:db8:1::2 timers 1 3 \n \
-            neighbor 2001:db8:1::2 timers connect 1 \n \
-            neighbor 2001:db8:1::2 capability extended-nexthop \n \
-            exit \n \
-            exit"
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "2001:db8:1::2",
+                                    "remote-as": "internal",
+                                    "transport": {"source-address": "2001:db8:1::1"},
+                                    "timers": {
+                                        "keepalive": 1,
+                                        "holdtime": 3,
+                                        "connect-retry": 1,
+                                    },
+                                    "capability": {"extended-next-hop": True},
+                                    "address-family": {
+                                        "ipv4-vpn": {
+                                            "admin-state": "enable",
+                                            "export-route-map": "pe2",
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(
@@ -281,11 +306,16 @@ def test_show_interface_rtadv_params_not_found_after_reapply():
     tgen = get_topogen()
 
     router = tgen.gears["pe1"]
-    router.vtysh_cmd(
-        "configure \n \
-            no router bgp 65001 vrf RED \n \
-            no router bgp 65001 \n \
-            exit"
+    edits_ok(
+        router,
+        [
+            ("delete", "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp", None),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp",
+                None,
+            ),
+        ],
     )
     test_func = functools.partial(
         check_show_interface_rtadv_params_not_found_after_reapply, router

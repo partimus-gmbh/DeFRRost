@@ -40,6 +40,16 @@ static bool resolver_debug;
  */
 
 DEFINE_MTYPE_STATIC(LIB, ARES_FD, "c-ares (DNS) file descriptor information");
+DEFINE_MTYPE_STATIC(LIB, ARES_PENDING, "c-ares (DNS) lookup in flight");
+
+/*
+ * The argument of a c-ares lookup: its query, NULL once the query was
+ * cancelled (resolver_cancel()), so the answer that c-ares still delivers
+ * finds no freed query.
+ */
+struct resolver_pending {
+	struct resolver_query *query;
+};
 PREDECL_HASH(resolver_fds);
 
 struct resolver_fd {
@@ -183,13 +193,21 @@ static void ares_socket_cb(void *data, ares_socket_t fd, int readable,
 static void ares_address_cb(void *arg, int status, int timeouts,
 			    struct ares_addrinfo *result)
 {
-	struct resolver_query *query = (struct resolver_query *)arg;
+	struct resolver_pending *pending = arg;
+	struct resolver_query *query = pending->query;
 	union sockunion addr[16];
 	void (*callback)(struct resolver_query *q, const char *err, int ret,
 			 union sockunion *s);
 	size_t i;
 	struct ares_addrinfo_node *node;
 
+	XFREE(MTYPE_ARES_PENDING, pending);
+	if (!query) {
+		if (result)
+			ares_freeaddrinfo(result);
+		return;
+	}
+	query->pending = NULL;
 	callback = query->callback;
 	query->callback = NULL;
 
@@ -223,12 +241,17 @@ static void ares_address_cb(void *arg, int status, int timeouts,
 static void ares_address_cb(void *arg, int status, int timeouts,
 			    struct hostent *he)
 {
-	struct resolver_query *query = (struct resolver_query *)arg;
+	struct resolver_pending *pending = arg;
+	struct resolver_query *query = pending->query;
 	union sockunion addr[16];
 	void (*callback)(struct resolver_query *, const char *, int,
 			 union sockunion *);
 	size_t i;
 
+	XFREE(MTYPE_ARES_PENDING, pending);
+	if (!query)
+		return;
+	query->pending = NULL;
 	callback = query->callback;
 	query->callback = NULL;
 
@@ -321,13 +344,24 @@ void resolver_resolve(struct resolver_query *query, int af, const char *hostname
 	if (resolver_debug)
 		zlog_debug("[%p] Resolving '%s'", query, hostname);
 
+	query->pending = XCALLOC(MTYPE_ARES_PENDING, sizeof(*query->pending));
+	query->pending->query = query;
 #if (ARES_VERSION >= 0x011c00)
-	ares_getaddrinfo(state.channel, hostname, NULL, &hints, ares_address_cb,
-			 query);
+	ares_getaddrinfo(state.channel, hostname, NULL, &hints, ares_address_cb, query->pending);
 #else
-	ares_gethostbyname(state.channel, hostname, af, ares_address_cb, query);
+	ares_gethostbyname(state.channel, hostname, af, ares_address_cb, query->pending);
 #endif
 	resolver_update_timeouts(&state);
+}
+
+void resolver_cancel(struct resolver_query *query)
+{
+	event_cancel(&query->literal_cb);
+	if (query->pending) {
+		query->pending->query = NULL;
+		query->pending = NULL;
+	}
+	query->callback = NULL;
 }
 
 DEFUN(debug_resolver,

@@ -37,7 +37,9 @@ TestAttrParse.okfail(
 TestAttrParse.okfail(
     "as4-aggregator-partial-ebgp: partial AS4_AGGREGATOR re-advertised as a partial AGGREGATOR, eBGP"
 )
-TestAttrParse.okfail("nexthop-flag-optional-ebgp: NEXT_HOP with the optional bit set, eBGP")
+TestAttrParse.okfail(
+    "nexthop-flag-optional-ebgp: NEXT_HOP with the optional bit set, eBGP"
+)
 TestAttrParse.okfail("nexthop-len-3-ebgp: NEXT_HOP with length 3, eBGP")
 TestAttrParse.okfail("nexthop-len-5-ebgp: NEXT_HOP with length 5, eBGP")
 TestAttrParse.okfail("nexthop-len-0-ebgp: NEXT_HOP with length 0, eBGP")

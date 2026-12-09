@@ -137,6 +137,17 @@ struct bgpevpn {
 
 	enum vxlan_flood_control vxlan_flood_ctrl;
 
+	/*
+	 * The RFC 8365 form of the automatic route targets of this VNI, per
+	 * direction: the auto export RT and the
+	 * wildcard auto import RT are derived from these, not from the
+	 * instance. A classic bgpd copies the instance's fields
+	 * (autort_rfc8365_import, _export) here at creation and at each
+	 * change of them; the model writes them per bridge domain.
+	 */
+	bool autort_rfc8365_import;
+	bool autort_rfc8365_export;
+
 	QOBJ_FIELDS;
 };
 
@@ -301,8 +312,6 @@ struct bgp_evpn_cfgd_rt {
 
 extern int bgp_evpn_cfgd_rt_cmp(const struct bgp_evpn_cfgd_rt *rt1,
 				const struct bgp_evpn_cfgd_rt *rt2);
-extern struct bgp_evpn_cfgd_rt *bgp_evpn_cfgd_rt_from_ecom(const struct ecommunity *ecom,
-							   bool is_wildcard);
 extern struct bgp_evpn_cfgd_rt *bgp_evpn_cfgd_rt_dup(const struct bgp_evpn_cfgd_rt *cfgd_rt);
 extern void bgp_evpn_cfgd_rt_free(struct bgp_evpn_cfgd_rt *cfgd_rt);
 
@@ -497,6 +506,11 @@ struct bgp_evpn_info {
 	struct prefix *zebra_stale;
 	/* zebra's replay read the kernel's tables completely */
 	bool zebra_reads_complete;
+	/*
+	 * The id of the EVPN_REPLAY_SYNC sent after zebra's replay and not
+	 * echoed yet, 0: none. Only its echo lets bgpd sweep.
+	 */
+	uint32_t zebra_sync_id;
 
 	/* Detection time(M) */
 	int dad_time;
@@ -518,7 +532,13 @@ struct bgp_evpn_info {
 	bool advertise_pip;
 	/* PIP IP (sys ip) */
 	struct ipaddr pip_ip;
+	/* the configured PIP IP, of either family (IPADDR_NONE: none) */
 	struct ipaddr pip_ip_static;
+	/*
+	 * the configured PIP IP last logged as not applied, IPADDR_NONE
+	 * while it applies: the log says it once per change
+	 */
+	struct ipaddr pip_ip_static_said;
 	/* PIP MAC (sys MAC) */
 	struct ethaddr pip_rmac;
 	struct ethaddr pip_rmac_static;
@@ -648,30 +668,6 @@ static inline void bgpevpn_unlink_from_l3vni(struct bgpevpn *vpn)
 	vpn->bgp_vrf = NULL;
 }
 
-static inline void bgpevpn_link_to_l3vni(struct bgpevpn *vpn)
-{
-	struct bgp *bgp_vrf = NULL;
-
-	/* bail if vpn is already associated to vrf */
-	if (vpn->bgp_vrf)
-		return;
-
-	/* bail if VRF still doesn't exist */
-	bgp_vrf = bgp_lookup_by_vrf_id(vpn->tenant_vrf_id);
-	if (!bgp_vrf)
-		return;
-
-	/* or if there is no l3vni */
-	if (!bgp_vrf->l3vni)
-		return;
-
-	/* associate the vpn to the bgp_vrf instance */
-	vpn->bgp_vrf = bgp_lock(bgp_vrf);
-	listnode_add_sort(bgp_vrf->l2vnis, vpn);
-
-	bgp_evpn_es_evi_vrf_ref(vpn);
-}
-
 static inline int is_vni_configured(struct bgpevpn *vpn)
 {
 	return (CHECK_FLAG(vpn->flags, VNI_FLAG_CFGD));
@@ -690,28 +686,6 @@ static inline int is_l3vni_live(struct bgp *bgp_vrf)
 static inline int is_rd_configured(struct bgpevpn *vpn)
 {
 	return (CHECK_FLAG(vpn->flags, VNI_FLAG_RD_CFGD));
-}
-
-static inline int bgp_evpn_rd_matches_existing(struct bgpevpn *vpn,
-					       struct prefix_rd *prd)
-{
-	return (memcmp(&vpn->prd.val, prd->val, ECOMMUNITY_SIZE) == 0);
-}
-
-/* Is at least one manual (non-auto) import route target configured for
- * the L2VNI?
- */
-static inline int bgp_evpn_l2vni_has_manual_import_rt_cfgd(struct bgpevpn *vpn)
-{
-	return bgp_evpn_cfgd_rt_slu_count(&vpn->rt_config->cfgd_import);
-}
-
-/* Is at least one manual (non-auto) export route target configured for
- * the L2VNI?
- */
-static inline int bgp_evpn_l2vni_has_manual_export_rt_cfgd(struct bgpevpn *vpn)
-{
-	return bgp_evpn_cfgd_rt_slu_count(&vpn->rt_config->cfgd_export);
 }
 
 static inline void encode_es_rt_extcomm(struct ecommunity_val *eval,
@@ -1107,25 +1081,16 @@ extern void bgp_evpn_install_uninstall_default_route(struct bgp *bgp_vrf, afi_t 
 						     struct bgp_path_info *originator, bool add);
 extern void bgp_evpn_l2vni_regenerate_effective_import_rts(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_l2vni_regenerate_effective_export_rts(struct bgp *bgp, struct bgpevpn *vpn);
-extern void bgp_evpn_configure_export_rts_for_vrf_batch(struct bgp *bgp_vrf,
-							struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
-extern void bgp_evpn_configure_export_auto_rt_for_vrf(struct bgp *bgp_vrf,
-						      enum bgp_evpn_autort_cfgd autort);
-extern void
-bgp_evpn_unconfigure_export_rts_for_vrf_batch(struct bgp *bgp_vrf,
-					      struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
-extern void bgp_evpn_unconfigure_export_auto_rt_for_vrf(struct bgp *bgp_vrf);
-extern void bgp_evpn_configure_import_rts_for_vrf_batch(struct bgp *bgp_vrf,
-							struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
-extern void bgp_evpn_configure_import_auto_rt_for_vrf(struct bgp *bgp_vrf,
-						      enum bgp_evpn_autort_cfgd autort);
-extern void
-bgp_evpn_unconfigure_import_rts_for_vrf_batch(struct bgp *bgp_vrf,
-					      struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
-extern void bgp_evpn_unconfigure_import_auto_rt_for_vrf(struct bgp *bgp_vrf);
-extern int bgp_evpn_handle_export_rt_change(struct bgp *bgp,
-					    struct bgpevpn *vpn);
-extern void bgp_evpn_handle_autort_change(struct bgp *bgp);
+/*
+ * Whether the route-target configuration want, with the auto route target
+ * format rfc8365, gives vpn other effective import (export) route targets
+ * than it has: only then do its imports (its routes) change.
+ */
+extern bool bgp_evpn_l2vni_import_rts_differ(struct bgpevpn *vpn, struct bgp_evpn_rt_config *want,
+					     bool rfc8365);
+extern bool bgp_evpn_l2vni_export_rts_differ(struct bgp *bgp, struct bgpevpn *vpn,
+					     struct bgp_evpn_rt_config *want, bool rfc8365);
+extern int bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw);
 extern void bgp_evpn_handle_rd_change(struct bgp *bgp, struct bgpevpn *vpn,
 				      int withdraw);
@@ -1135,6 +1100,18 @@ extern int bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn);
 extern int bgp_evpn_uninstall_routes(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_map_vrf_to_its_rts(struct bgp *bgp_vrf);
 extern void bgp_evpn_unmap_vrf_from_its_rts(struct bgp *bgp_vrf);
+/*
+ * The route targets of the IP-VRF bgp_vrf become want (the manual lists and
+ * the auto modes) with the RFC 8365 form of its auto route targets per
+ * direction, each direction in one transition: an import change uninstalls
+ * what the old set imported and unmaps the VRF once, then maps the final
+ * set and installs once; an export change updates the VRF's routes once
+ * under the final set. A direction equal to what the VRF holds does
+ * nothing. The entries of a changed list move into the VRF and want gets
+ * the old ones: the caller frees what want holds after the call.
+ */
+extern void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config *want,
+					 bool rfc8365_import, bool rfc8365_export);
 extern void bgp_evpn_map_vni_to_its_rts(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_unmap_vni_from_its_rts(struct bgp *bgp,
 					    struct bgpevpn *vpn);
@@ -1144,6 +1121,34 @@ extern void bgp_evpn_derive_auto_rt_export(struct bgp *bgp,
 					   struct bgpevpn *vpn);
 extern void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp);
+/*
+ * The RD a holder originates its routes under, NULL while it holds none:
+ * of an L2VNI (its MAC/IP, IMET and EAD per EVI routes) and of an IP-VRF
+ * (its IP prefix routes). Every local route of the holder enters the
+ * global table under this RD and only while there is one.
+ */
+extern struct prefix_rd *bgp_evpn_vni_held_rd(struct bgpevpn *vpn);
+extern struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf);
+/*
+ * Why an object has no RD, as the shows say it (NULL: it has one, the
+ * gate above gives it): an L2VNI, an IP-VRF. buf holds the text.
+ */
+extern const char *bgp_evpn_vni_rd_none(struct bgpevpn *vpn, char *buf, size_t size);
+extern const char *bgp_evpn_vrf_rd_none(struct bgp *bgp_vrf, char *buf, size_t size);
+
+/*
+ * The RD of an EVPN object in the shows, one form for every object: rd
+ * where it has one, else none and why. The JSON has key with the RD, or
+ * key_none with the reason; the text is the RD, or "none, " and the
+ * reason.
+ */
+extern void bgp_evpn_rd_json(json_object *json, const char *key, const char *key_none,
+			     const struct prefix_rd *rd, enum asnotation_mode asnotation,
+			     const char *none);
+extern const char *bgp_evpn_rd_text(char *buf, size_t size, const struct prefix_rd *rd,
+				    enum asnotation_mode asnotation, const char *none);
+/* the grant functions of the RD indexes of the VNIs and the instances */
+extern void bgp_evpn_rd_index_init(void);
 extern struct bgpevpn *bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
 extern struct bgpevpn *bgp_evpn_new(struct bgp *bgp, vni_t vni,
 		struct ipaddr *originator_ip,
@@ -1153,8 +1158,29 @@ extern struct bgpevpn *bgp_evpn_new(struct bgp *bgp, vni_t vni,
 extern void bgp_evpn_free(struct bgp *bgp, struct bgpevpn *vpn);
 extern bool bgp_evpn_lookup_l3vni_l2vni_table(vni_t vni);
 extern int update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn);
+/*
+ * The acts of the release of the EVPN hold (bgp_evpn_hold.h) that have no
+ * public function of their own: the local routes of vpn advertised into
+ * the global table under its RD (the advertising half of
+ * bgp_evpn_handle_rd_change()); the install of the imports of bgp_vrf.
+ * And the RT-3 of a live vpn whose flood mode is head-end replication, as
+ * the flood walk (bgp_evpn_flood_control_change()) originates it.
+ */
+extern void bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn);
+extern void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct bgpevpn *vpn);
+extern void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
+/*
+ * The local path of dest that publisher published (bgp_route.h,
+ * bgp_path_info_extra_evpn.publisher): an L2VNI, an Ethernet segment, a
+ * VRF instance. Every update and withdrawal of a local route finds its
+ * path here, in the global table and in the object's own tables.
+ */
+extern struct bgp_path_info *bgp_evpn_published_path(struct bgp *bgp, struct bgp_dest *dest,
+						     const void *publisher);
+extern void bgp_evpn_path_publisher_set(struct bgp_path_info *pi, const void *publisher);
+/* publisher's local path of dest marked for deletion, NULL: it published none there */
 extern struct bgp_path_info *delete_evpn_route_entry(struct bgp *bgp, afi_t afi, safi_t safi,
-						     struct bgp_dest *dest);
+						     struct bgp_dest *dest, const void *publisher);
 int vni_list_cmp(void *p1, void *p2);
 extern int evpn_route_select_install(struct bgp *bgp, struct bgpevpn *vpn,
 				     struct bgp_dest *dest,

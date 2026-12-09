@@ -233,6 +233,7 @@ void l2vpn_pw_init(struct l2vpn_pw *pw);
 void l2vpn_pw_exit(struct l2vpn_pw *pw);
 void l2vpn_pw_reset(struct l2vpn_pw *pw);
 int l2vpn_pw_ok(struct l2vpn_pw *pw, struct fec_nh *fnh);
+void l2vpn_pw_zebra_replay(void);
 int l2vpn_pw_negotiate(struct lde_nbr *ln, struct fec_node *fn, struct map *map);
 void l2vpn_send_pw_status(struct lde_nbr *ln, uint32_t status, struct fec *fec);
 void l2vpn_send_pw_status_wcard(struct lde_nbr *ln, uint32_t status, uint16_t pw_type,

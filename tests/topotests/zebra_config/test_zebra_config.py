@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 from lib import topotest
 from lib.common_config import retry, step
+from lib.mgmt_edit import edit_ok
+from lib.policy_model import running
 from lib.topogen import Topogen, TopoRouter
 
 pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
@@ -49,8 +51,34 @@ def confdir():
     return Path(os.environ["PYTEST_TOPOTEST_SCRIPTDIR"]) / "r1"
 
 
+@pytest.fixture(scope="module")
+def router(tgen):
+    return tgen.gears["r1"]
+
+
+def route_maps(router):
+    "The names of the route-maps in mgmtd's running data."
+    return [
+        m["name"] for m in running(router, "frr-route-map:lib").get("route-map", [])
+    ]
+
+
+def import_filter():
+    "The data of route-map IMPORT-FILTER, one permit entry."
+    return {
+        "frr-route-map:lib": {
+            "route-map": [
+                {
+                    "name": "IMPORT-FILTER",
+                    "entry": [{"sequence": 10, "action": "permit"}],
+                }
+            ]
+        }
+    }
+
+
 @pytest.fixture(autouse=True, scope="function")
-def cleanup_config(r1):
+def cleanup_config(r1, router):
     yield
 
     r1.cmd_nostatus("vtysh -c 'conf t' -c 'no allow-external-route-update'")
@@ -64,7 +92,7 @@ def cleanup_config(r1):
     r1.cmd_nostatus(
         "vtysh -c 'conf t' -c 'no ipv6 import-table 11 mrib route-map IMPORT-FILTER'"
     )
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no route-map IMPORT-FILTER'")
+    edit_ok(router, "remove", "/frr-route-map:lib/route-map[name='IMPORT-FILTER']")
     r1.cmd_nostatus("vtysh -c 'conf t' -c 'no zebra work-queue'")
     r1.cmd_nostatus("vtysh -c 'conf t' -c 'no zebra zapi-packets'")
     r1.cmd_nostatus("vtysh -c 'conf t' -c 'no zebra dplane limit'")
@@ -76,12 +104,12 @@ def cleanup_config(r1):
             "ipv6 import-table 10 mrib",
             "ip import-table 11 route-map IMPORT-FILTER",
             "ipv6 import-table 11 mrib route-map IMPORT-FILTER",
-            "route-map IMPORT-FILTER permit 10",
             "zebra work-queue",
             "zebra zapi-packets",
             "zebra dplane limit",
         ],
     )
+    assert "IMPORT-FILTER" not in route_maps(router)
 
 
 def check_show_running(r1, present=None, absent=None):
@@ -104,7 +132,7 @@ def expect_show_running(r1, present=None, absent=None):
     assert result is None, result
 
 
-def test_zebra_import_table_file(r1, confdir):
+def test_zebra_import_table_file(r1, router, confdir):
     conf = "import-table-zebra.conf"
     step(f"load {conf} file with vtysh -f ")
     output = r1.cmd_nostatus(f"vtysh -f {confdir / conf}")
@@ -113,11 +141,14 @@ def test_zebra_import_table_file(r1, confdir):
     expect_show_running(
         r1,
         present=["ip import-table 10", "ipv6 import-table 10 mrib"],
-        absent=["route-map IMPORT-FILTER"],
     )
+    assert "IMPORT-FILTER" not in route_maps(router)
 
 
-def test_zebra_import_table_route_map_file(r1, confdir):
+def test_zebra_import_table_route_map_file(r1, router, confdir):
+    step("create route-map IMPORT-FILTER in mgmtd")
+    edit_ok(router, "merge", "/frr-route-map:lib", import_filter())
+
     conf = "import-table-route-map-zebra.conf"
     step(f"load {conf} file with vtysh -f ")
     output = r1.cmd_nostatus(f"vtysh -f {confdir / conf}")
@@ -126,11 +157,11 @@ def test_zebra_import_table_route_map_file(r1, confdir):
     expect_show_running(
         r1,
         present=[
-            "route-map IMPORT-FILTER permit 10",
             "ip import-table 11 route-map IMPORT-FILTER",
             "ipv6 import-table 11 mrib route-map IMPORT-FILTER",
         ],
     )
+    assert "IMPORT-FILTER" in route_maps(router)
 
 
 def test_zebra_mgmt_frontend_smoke(r1):

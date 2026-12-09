@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -40,7 +41,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for i, (rname, router) in enumerate(router_list.items(), 1):
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -61,9 +62,9 @@ def test_bgp_aggregate_address_zebra_announce():
     def _bgp_aggregate_address_has_metric(router, metric):
         output = json.loads(router.vtysh_cmd("show ip route 10.0.10.0/24 json"))
         expected = {
-	    "10.0.10.0/24":[
-	        {
-	            "metric": metric,
+            "10.0.10.0/24": [
+                {
+                    "metric": metric,
                 }
             ]
         }
@@ -75,12 +76,30 @@ def test_bgp_aggregate_address_zebra_announce():
     assert result is None, "failed to see the aggregate route with metric 0"
 
     step("modify the table-map")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map tmap permit 10
-        set metric 100
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "tmap",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 100},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     step("check if the aggregate route is changed in zebra")

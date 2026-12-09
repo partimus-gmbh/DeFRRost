@@ -15,6 +15,7 @@
 #include "libfrr.h"
 #include "vrf.h"
 #include "filter.h"
+#include "plist.h"
 
 #include "pathd.h"
 #include "path_nb.h"
@@ -107,6 +108,9 @@ FRR_DAEMON_INFO(pathd, PATH,
 
 	.yang_modules = pathd_yang_modules,
 	.n_yang_modules = array_size(pathd_yang_modules),
+
+	/* the access- and prefix-lists come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
 );
 /* clang-format on */
 
@@ -133,7 +137,13 @@ int main(int argc, char **argv, char **envp)
 
 	master = frr_init();
 
-	access_list_init();
+	/*
+	 * mgmtd owns the lists and sends both kinds: no commands of their own
+	 * (FRR_POLICY_BACKEND). pathd applies none, a vty's access-class names
+	 * one.
+	 */
+	access_list_init_new(true);
+	prefix_list_init();
 
 	path_error_init();
 	path_zebra_init(master);

@@ -19,6 +19,7 @@ import os
 import platform
 import re
 import resource
+import shlex
 import signal
 import subprocess
 import sys
@@ -39,6 +40,49 @@ from lib import micronet
 from lib.kernel_routes import kernel_routes
 
 g_pytest_config = None
+
+
+def kernel_oom_kills(path="/proc/vmstat"):
+    """The count of processes the kernel killed for memory since boot, or
+    None where the kernel does not say. It counts kills the kernel log may
+    no longer hold: that ring buffer wraps in a long run."""
+    try:
+        with open(path, encoding="ascii") as f:
+            for line in f:
+                key, _, value = line.partition(" ")
+                if key == "oom_kill":
+                    return int(value)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def oom_kill_note(before, after):
+    """A sentence on the memory kills between two counts of
+    kernel_oom_kills(), empty if there were none or a count is unknown."""
+    if before is None or after is None or after <= before:
+        return ""
+    return (
+        "the kernel killed %d process(es) for memory on this machine since "
+        "this test process started (/proc/vmstat oom_kill): a daemon that vanished without a line in its "
+        "log may be one of them" % (after - before)
+    )
+
+
+def daemon_asan_options(logdir, router, daemon, abort, quarantine_mb=None):
+    """The ASAN_OPTIONS assignment a daemon starts with: its report in the
+    log directory, an abort on a report if asked, and a bound on the freed
+    memory it keeps if one is given.
+
+    AddressSanitizer keeps up to 256 MB of freed memory per process to
+    catch a use after free. bgpd and mgmtd free enough to fill that, and
+    many routers under many parallel workers then run a machine out of
+    memory. A bound trades that for the late uses it no longer catches."""
+    opts = ["abort_on_error=1"] if abort else []
+    if quarantine_mb is not None:
+        opts.append("quarantine_size_mb=%d" % quarantine_mb)
+    opts.append("log_path={0}/{1}.asan.{2}".format(logdir, router, daemon))
+    return "ASAN_OPTIONS=" + ":".join(opts)
 
 
 def get_logs_path(rundir):
@@ -750,6 +794,31 @@ def get_file(content):
     return fname
 
 
+def write_daemon_file(node, path, content, mode=0o644):
+    """Write `content` (a str, bytes, or a list of lines) to `path` in
+    `node`, for a daemon to read.
+
+    The daemons run as frr after their start. The file is frr's with
+    `mode`, set by install(1) inside the node (path may be in a mount of the
+    node only, such as /etc/frr), so neither the umask of the run nor the
+    0600 of a temporary file decides whether a daemon can open it. Every
+    directory above path must let frr through: the rundir does
+    (conftest.py), the directory of a router does (startRouterDaemons)."""
+    if isinstance(content, (list, tuple)):
+        content = "\n".join(content)
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    fname = get_file("")
+    try:
+        with open(fname, "wb") as fh:
+            fh.write(content)
+        node.cmd_raises(
+            "install -o frr -g frr -m %o %s %s" % (mode, fname, shlex.quote(path))
+        )
+    finally:
+        os.unlink(fname)
+
+
 def normalize_text(text):
     """
     Strips formating spaces/tabs, carriage returns and trailing whitespace.
@@ -1322,6 +1391,9 @@ def checkAddressSanitizerError(output, router, component, logdir=""):
                     and (callingProc != "stopRouter")
                     and (callingProc != "stop")
                     and (callingProc != "stop_topology")
+                    and (callingProc != "_daemons_down")
+                    and (callingProc != "daemonsNotRunning")
+                    and (callingProc != "daemons_not_running")
                     and (callingProc != "checkRouterRunning")
                     and (callingProc != "check_router_running")
                     and (callingProc != "routers_have_failure")
@@ -1770,6 +1842,11 @@ class Router(Node):
         # Individual tests can override this flag (e.g., to drive config via
         # tools/frr-reload.py instead).
         self.skip_unified_vtysh = False
+        # (exit status, output) of every "vtysh -f /etc/frr/frr.conf" the
+        # start of daemons ran, in order. Nothing here fails on a status
+        # other than 0: a suite that requires a clean load checks the list
+        # (lib/mgmt_edit.py, config_loads_ok()).
+        self.config_loads = []
         # Control whether startRouter() flushes all IP addresses from kernel
         # interfaces before daemons are started. Some tests intentionally
         # manage all interface addresses via Linux iproute2 (not via FRR
@@ -1802,6 +1879,18 @@ class Router(Node):
             "bfd_dplane_listener": 0,
         }
         self.daemon_instances = {"ospfd": []}
+        # The daemons a test killed with killRouterDaemons(), or recorded as
+        # ended by what it did (daemonsEndedByTest()), and has not started
+        # again, by the names they were killed for (bgpd, ospfd, ospfd-1). daemonsNotRunning() lists them, checkRouterRunning()
+        # does not report them as crashed (daemonKilledByTest()).
+        self.killed_by_test = set()
+        # {daemon: path} of the file log each FRR daemon was started with
+        # (--log file:), for the harness check that the daemons still log to
+        # them (file_logs_without()). A test that takes these files from the
+        # daemons on purpose (clear log cmdline-targets) sets
+        # check_file_logs to False.
+        self.file_logs = {}
+        self.check_file_logs = True
         self.daemons_options = {"zebra": ""}
         self.reportCores = True
         self.version = None
@@ -1946,6 +2035,7 @@ class Router(Node):
                 time.sleep(0.1)
 
         # Stop Running FRR Daemons
+        self.file_logs = {}
         running = self.listDaemons()
         if not running:
             return ""
@@ -2234,10 +2324,16 @@ class Router(Node):
             log = file.read()
         return log
 
-    def startRouterDaemons(self, daemons=None, tgen=None):
-        "Starts FRR daemons for this router."
+    def startRouterDaemons(self, daemons=None, tgen=None, replay_config=True):
+        """Starts FRR daemons for this router. With a unified config the
+        start then waits until no datastore is locked and loads
+        /etc/frr/frr.conf ("vtysh -f", see skip_unified_vtysh).
+        replay_config=False skips both: the daemons started take only what
+        mgmtd sends them, and a lock that a test holds on purpose does not
+        hold up the start."""
 
         asan_abort = bool(g_pytest_config.option.asan_abort)
+        asan_quarantine_mb = g_pytest_config.option.asan_quarantine_mb
         cov_option = bool(g_pytest_config.option.cov_topotest)
         cov_dir = Path(g_pytest_config.option.rundir) / "gcda"
         gdb_breakpoints = g_pytest_config.get_option_list("--gdb-breakpoints")
@@ -2310,6 +2406,7 @@ class Router(Node):
             for daemon in self.daemons:
                 if self.daemons[daemon] == 1:
                     daemons_list.append(daemon)
+        self.expectDaemons(daemons_list)
 
         tail_log_files = []
         check_daemon_files = []
@@ -2321,14 +2418,11 @@ class Router(Node):
             m = re.match(r"(.* |^)-n (\d+)( ?.*|$)", daemon_opts)
             dfname = daemon if not m else "{}-{}".format(daemon, m.group(2))
             if instance != None:
-                inst = "-" + instance
-                dfname = daemon + inst
-            else:
-                inst = ""
+                dfname = "{}-{}".format(daemon, instance)
             runbase = "/var/run/{}/{}".format(self.routertype, dfname)
             # If this is a new system bring-up remove the pid/vty files, otherwise
             # do not since apparently presence of the pidfile impacts BGP GR
-            self.cmd_status("rm -f {0}{1}.pid {0}{1}.vty".format(runbase, inst))
+            self.cmd_status("rm -f {0}.pid {0}.vty".format(runbase))
 
             def do_gdb_or_rr(gdb):
                 routers = gdb_routers if gdb else rr_routers
@@ -2380,11 +2474,15 @@ class Router(Node):
                 else:
                     check_daemon_files.extend([runbase + ".pid", runbase + ".vty"])
 
-                cmdenv = "ASAN_OPTIONS="
-                if asan_abort:
-                    cmdenv += "abort_on_error=1:"
-                cmdenv += "log_path={0}/{1}.asan.{2} ".format(
-                    self.logdir, self.name, dfname
+                cmdenv = (
+                    daemon_asan_options(
+                        self.logdir,
+                        self.name,
+                        dfname,
+                        asan_abort,
+                        asan_quarantine_mb,
+                    )
+                    + " "
                 )
 
                 if cov_option:
@@ -2429,10 +2527,17 @@ class Router(Node):
                 if lttng_fork_pre:
                     cmdenv = "LD_PRELOAD={} {}".format(lttng_fork_pre, cmdenv)
 
-                cmdopt = "{} --command-log-always ".format(daemon_opts)
+                # Options as a list joined with blanks: an option glued to the
+                # one before it ("--instance 5--log") is read as part of its
+                # value, and the daemon starts without its file log.
+                opts = [daemon_opts, "--command-log-always"]
                 if instance != None:
-                    cmdopt += " --instance " + instance
-                cmdopt += "--log file:{}.log --log-level debug".format(dfname)
+                    opts += ["--instance", instance]
+                opts += ["--log", "file:{}.log".format(dfname), "--log-level", "debug"]
+                cmdopt = " ".join(o for o in opts if o)
+                self.file_logs[dfname] = "{}/{}/{}.log".format(
+                    self.logdir, self.name, dfname
+                )
 
                 if daemon in logd_options:
                     logdopt = logd_options[daemon]
@@ -2837,7 +2942,7 @@ class Router(Node):
         for tailf in tail_log_files:
             self.run_in_window("tail -n10000 -F " + tailf, title=tailf, background=True)
 
-        if self.unified_config:
+        if self.unified_config and replay_config:
             # Check that none of the datastores are locked before proceeding
             def check_datastores_unlocked():
                 """Check that all datastores are unlocked"""
@@ -2877,7 +2982,10 @@ class Router(Node):
             # mechanisms) can set skip_unified_vtysh = True on the router
             # instance before calling start_router().
             if not self.skip_unified_vtysh:
-                self.cmd("vtysh -f /etc/frr/frr.conf")
+                status, out, _ = self.cmd_status(
+                    "vtysh -f /etc/frr/frr.conf", stderr=subprocess.STDOUT
+                )
+                self.config_loads.append((status, out))
             else:
                 logger.info(
                     "%s: skipping 'vtysh -f /etc/frr/frr.conf'; "
@@ -2892,10 +3000,21 @@ class Router(Node):
         (ospfd) or one instance (ospfd-1), wait until they exited if wait,
         and remove their pidfiles. Returns the core check's errors (with
         wait), and the names no daemon was killed for as not running. The
-        core check runs also when a daemon had exited before (a crash)."""
+        core check runs also when a daemon had exited before (a crash).
+        The names a daemon was killed for are recorded (killed_by_test)
+        until startRouterDaemons() starts them again: checkRouterRunning()
+        and with it tgen.routers_have_failure() do not report them as
+        crashed, daemonsNotRunning() still lists them, so that
+        check_router_status() starts them. A daemon that had exited before
+        it was killed is not recorded, so its crash shows."""
 
         def asked(name, d):
             return name == d or name.startswith(d + "-")
+
+        # one name for a list (kill_router_daemons(tgen, "r1", "bgpd")),
+        # not its letters
+        if isinstance(daemons, str):
+            daemons = [daemons]
 
         killed = []
         for name, proc in self.listDaemons():
@@ -2919,10 +3038,70 @@ class Router(Node):
         daemonsNotRunning = [
             d for d in daemons if not any(asked(name, d) for name, _ in killed)
         ]
+        self.killed_by_test.update(d for d in daemons if d not in daemonsNotRunning)
         if len(daemonsNotRunning) > 0:
             errors = errors + "Daemons are not running", daemonsNotRunning
 
         return errors
+
+    def file_log_sizes(self):
+        """{daemon: size} of the file logs to check (self.file_logs), without
+        the daemons a test killed. Taken before a text is sent to the logs,
+        for file_logs_without()."""
+        if not self.check_file_logs:
+            return {}
+        sizes = {}
+        for dfname, path in self.file_logs.items():
+            program = re.sub(r"-[0-9]+$", "", dfname)
+            if dfname in self.killed_by_test or program in self.killed_by_test:
+                continue
+            try:
+                sizes[dfname] = os.path.getsize(path)
+            except OSError:
+                sizes[dfname] = 0
+        return sizes
+
+    def file_logs_without(self, text, sizes):
+        """The daemons of sizes (file_log_sizes()) whose file log has no
+        text after its size, sorted, but for a daemon a test killed since
+        the sizes were taken: one that died on its own is in the list. The text is sent at a level
+        below informational, which the daemons write before they answer
+        (lib/zlog.c): the files are read again for two seconds only for a
+        busy system. Reads only what came after the sizes, and asks which
+        daemons run only when a file lacks the text."""
+
+        def without():
+            missing = []
+            for dfname, size in sizes.items():
+                try:
+                    with open(self.file_logs[dfname], "rb") as fh:
+                        if os.fstat(fh.fileno()).st_size >= size:
+                            fh.seek(size)
+                        if text.encode() not in fh.read():
+                            missing.append(dfname)
+                except OSError:
+                    missing.append(dfname)
+            return missing
+
+        missing = without()
+        timeout = Timeout(2)
+        while missing and not timeout.is_expired():
+            time.sleep(0.1)
+            missing = without()
+        if missing:
+            # a daemon a test stopped writes no more; one that died on
+            # its own lacks the text as well and is reported
+            running = {name for name, _ in self.listDaemons()}
+            missing = [
+                dfname
+                for dfname in missing
+                if dfname in running
+                or not (
+                    dfname in self.killed_by_test
+                    or self.daemonKilledByTest(re.sub(r"-[0-9]+$", "", dfname))
+                )
+            ]
+        return sorted(missing)
 
     def check_daemon(self, daemon, reportLeaks=True, traces="", instance=None):
         reportMade = False
@@ -2998,28 +3177,93 @@ class Router(Node):
             self.reportCores = False
         return traces
 
-    def checkRouterRunning(self):
-        "Check if router daemons are running and collect crashinfo they don't run"
-
-        global fatal_error
-
+    def _daemons_down(self):
+        """(error, down): down lists the daemons this router runs
+        (self.daemons) that "show logging" does not list, in the order of
+        self.daemons, the ones a test killed included. The helpers that are
+        not FRR daemons are left out. error is set, and down empty, when
+        vtysh failed with an AddressSanitizer error."""
         daemonsRunning = self.cmd(
             'vtysh -c "show logging" | grep "Logging configuration for"'
         )
         # Look for AddressSanitizer Errors in vtysh output and append to /tmp/AddressSanitzer.txt if found
         if checkAddressSanitizerError(daemonsRunning, self.name, "vtysh"):
-            return "%s: vtysh killed by AddressSanitizer" % (self.name)
+            return "%s: vtysh killed by AddressSanitizer" % (self.name), []
+        notListed = ("snmpd", "snmptrapd", "fpm_listener", "bfd_dplane_listener")
+        down = [
+            daemon
+            for daemon, enabled in self.daemons.items()
+            if enabled == 1 and daemon not in notListed and daemon not in daemonsRunning
+        ]
+        return "", down
 
-        for daemon in self.daemons:
-            if daemon == "snmpd":
-                continue
-            if daemon == "snmptrapd":
-                continue
-            if daemon == "fpm_listener":
-                continue
-            if daemon == "bfd_dplane_listener":
-                continue
-            if (self.daemons[daemon] == 1) and not (daemon in daemonsRunning):
+    def expectDaemons(self, daemons):
+        """The daemons (program names) startRouterDaemons() starts are
+        expected to run from now on, also when a test had killed them:
+        their killed marks go, those of all their instances included."""
+        self.killed_by_test = {
+            name
+            for name in self.killed_by_test
+            if name not in daemons and re.sub(r"-[0-9]+$", "", name) not in daemons
+        }
+
+    def daemonsEndedByTest(self, daemons):
+        """Record daemons (program or instance names) that ended because of
+        what the test did on purpose, as killRouterDaemons() records the
+        ones it kills: a daemon that ends with another it needs (a bgpd in
+        model mode ends with its connection to mgmtd). checkRouterRunning()
+        and the log checks take them as stopped by the test until
+        startRouterDaemons() starts them again. A daemon that still runs is
+        not recorded: the call fails, so a test cannot excuse a daemon
+        before it ended."""
+        if isinstance(daemons, str):
+            daemons = [daemons]
+        running = {name for name, _ in self.listDaemons()}
+        runs = [
+            d
+            for d in daemons
+            if any(name == d or name.startswith(d + "-") for name in running)
+        ]
+        assert not runs, "%s: %s still run, they did not end" % (self.name, runs)
+        self.killed_by_test.update(daemons)
+
+    def daemonKilledByTest(self, daemon):
+        """Whether a test killed daemon (a program name) with
+        killRouterDaemons() and did not start it again: the program, or
+        each of its instances."""
+        if daemon in self.killed_by_test:
+            return True
+        instances = self.daemon_instances.get(daemon, [])
+        return len(instances) > 0 and all(
+            "{}-{}".format(daemon, inst) in self.killed_by_test for inst in instances
+        )
+
+    def daemonsNotRunning(self):
+        """The daemons this router should run and that do not run, the ones
+        a test killed included: what startRouterDaemons() has to start to
+        put the router back in shape (check_router_status()). Raises when
+        vtysh failed with an AddressSanitizer error. checkRouterRunning()
+        answers the other question from the same list: which of them are
+        down unexpectedly."""
+        error, down = self._daemons_down()
+        if error:
+            raise RuntimeError(error)
+        return down
+
+    def checkRouterRunning(self):
+        """Check that the daemons this router should run run, and collect
+        crash information for the first one that does not. A daemon a test
+        killed (daemonKilledByTest()) is not reported: it is down on
+        purpose. Returns "" or the error."""
+
+        global fatal_error
+
+        error, down = self._daemons_down()
+        if error:
+            return error
+
+        for daemon in down:
+            if not self.daemonKilledByTest(daemon):
                 sys.stderr.write("%s: Daemon %s not running\n" % (self.name, daemon))
                 if daemon == "staticd":
                     sys.stderr.write(

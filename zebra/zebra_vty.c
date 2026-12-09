@@ -290,10 +290,13 @@ static void show_nexthop_detail_helper(struct vty *vty,
 
 	case NEXTHOP_TYPE_IPV6:
 	case NEXTHOP_TYPE_IPV6_IFINDEX:
-		/* Allow for 5549 ipv4 prefix with ipv6 nexthop */
-		if (rn->p.family == AF_INET && nexthop->rmap_src.ipv4.s_addr)
-			vty_out(vty, ", rmapsrc %pI4", &nexthop->rmap_src.ipv4);
-		else if (!IPV6_ADDR_SAME(&nexthop->rmap_src.ipv6, &in6addr_any))
+		/* an IPv4 prefix with an IPv6 next hop (RFC 8950) has IPv4 sources */
+		if (rn->p.family == AF_INET) {
+			if (nexthop->rmap_src.ipv4.s_addr)
+				vty_out(vty, ", rmapsrc %pI4", &nexthop->rmap_src.ipv4);
+			else if (nexthop->src.ipv4.s_addr)
+				vty_out(vty, ", src %pI4", &nexthop->src.ipv4);
+		} else if (!IPV6_ADDR_SAME(&nexthop->rmap_src.ipv6, &in6addr_any))
 			vty_out(vty, ", rmapsrc %pI6", &nexthop->rmap_src.ipv6);
 		else if (!IPV6_ADDR_SAME(&nexthop->src.ipv6, &in6addr_any))
 			vty_out(vty, ", src %pI6", &nexthop->src.ipv6);
@@ -2703,14 +2706,22 @@ static void vty_show_ip_route_summary_prefix(struct vty *vty,
 }
 
 /* show vrf */
-DEFUN (show_vrf,
+DEFPY (show_vrf,
        show_vrf_cmd,
-       "show vrf",
+       "show vrf [json$uj]",
        SHOW_STR
-       "VRF\n")
+       "VRF\n"
+       JSON_STR)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
+	json_object *json = NULL, *json_vrf;
+	const char *refusal;
+	char reason[64 + VRF_NAMSIZ];
+	bool active;
+
+	if (uj)
+		json = json_object_new_object();
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
 		if (!(zvrf = vrf->info))
@@ -2718,16 +2729,41 @@ DEFUN (show_vrf,
 		if (zvrf_id(zvrf) == VRF_DEFAULT)
 			continue;
 
+		active = zvrf_id(zvrf) != VRF_UNKNOWN && zvrf_is_active(zvrf);
+		refusal = zebra_vrf_table_refusal(zvrf, reason, sizeof(reason));
+
+		if (json) {
+			json_vrf = json_object_new_object();
+			if (zvrf_id(zvrf) != VRF_UNKNOWN)
+				json_object_int_add(json_vrf, "id", zvrf_id(zvrf));
+			json_object_boolean_add(json_vrf, "active", active);
+			if (active)
+				json_object_int_add(json_vrf, "table", zvrf->table_id);
+			if (refusal) {
+				json_object_int_add(json_vrf, "refusedTable",
+						    zvrf->refused_table_id);
+				json_object_string_add(json_vrf, "refusal", refusal);
+			}
+			json_object_boolean_add(json_vrf, "configured", vrf_is_user_cfged(vrf));
+			json_object_object_add(json, zvrf_name(zvrf), json_vrf);
+			continue;
+		}
+
 		vty_out(vty, "vrf %s ", zvrf_name(zvrf));
-		if (zvrf_id(zvrf) == VRF_UNKNOWN || !zvrf_is_active(zvrf))
+		if (!active)
 			vty_out(vty, "inactive");
 		else
 			vty_out(vty, "id %u table %u", zvrf_id(zvrf),
 				zvrf->table_id);
+		if (refusal)
+			vty_out(vty, " (%s)", refusal);
 		if (vrf_is_user_cfged(vrf))
 			vty_out(vty, " (configured)");
 		vty_out(vty, "\n");
 	}
+
+	if (json)
+		vty_json(vty, json);
 
 	return CMD_SUCCESS;
 }
@@ -2821,10 +2857,9 @@ DEFPY (show_vrf_vni,
 		}
 		if (use_vrf) {
 			if (!uj)
-				vty_out(vty,
-					"%-37s %-10s %-20s %-20s %-5s %-18s\n",
-					"VRF", "VNI", "VxLAN IF", "L3-SVI",
-					"State", "Rmac");
+				vty_out(vty, "%-37s %-10s %-20s %-20s %-5s %-18s %s\n", "VRF",
+					"VNI", "VxLAN IF", "L3-SVI", "State", "Rmac",
+					"Down Reason");
 			else
 				json_vrfs = json_object_new_array();
 		} else {
@@ -2859,9 +2894,8 @@ DEFPY (show_vrf_vni,
 		}
 
 		if (!uj)
-			vty_out(vty, "%-37s %-10s %-20s %-20s %-5s %-18s\n",
-				"VRF", "VNI", "VxLAN IF", "L3-SVI", "State",
-				"Rmac");
+			vty_out(vty, "%-37s %-10s %-20s %-20s %-5s %-18s %s\n", "VRF", "VNI",
+				"VxLAN IF", "L3-SVI", "State", "Rmac", "Down Reason");
 		else
 			json_vrfs = json_object_new_array();
 
@@ -2947,10 +2981,8 @@ DEFPY(show_evpn_es,
 	bool uj = !!json;
 
 	if (esi_str) {
-		if (!str_to_esi(esi_str, &esi)) {
-			vty_out(vty, "%% Malformed ESI\n");
-			return CMD_WARNING;
-		}
+		if (!str_to_esi(esi_str, &esi))
+			return vty_show_refuse(vty, uj, "Malformed ESI");
 		zebra_evpn_es_show_esi(vty, uj, &esi);
 	} else {
 		if (detail)
@@ -3025,10 +3057,8 @@ DEFPY(show_evpn_access_vlan, show_evpn_access_vlan_cmd,
 				}
 			}
 		}
-		if (!found) {
-			vty_out(vty, "%% Can't find interface %s\n", if_name);
-			return CMD_WARNING;
-		}
+		if (!found)
+			return vty_show_refuse(vty, uj, "Can't find interface %s", if_name);
 	} else {
 		if (detail)
 			zebra_evpn_acc_vl_show_detail(vty, uj);
@@ -3107,10 +3137,8 @@ DEFUN (show_evpn_rmac_vni_mac,
 	bool uj = use_json(argc, argv);
 
 	l3vni = strtoul(argv[4]->arg, NULL, 10);
-	if (!prefix_str2mac(argv[6]->arg, &mac)) {
-		vty_out(vty, "%% Malformed MAC address\n");
-		return CMD_WARNING;
-	}
+	if (!prefix_str2mac(argv[6]->arg, &mac))
+		return vty_show_refuse(vty, uj, "Malformed MAC address");
 	zebra_vxlan_print_specific_rmac_l3vni(vty, l3vni, &mac, uj);
 	return CMD_SUCCESS;
 }
@@ -3168,11 +3196,8 @@ DEFUN (show_evpn_nh_vni_ip,
 	bool uj = use_json(argc, argv);
 
 	l3vni = strtoul(argv[4]->arg, NULL, 10);
-	if (str2ipaddr(argv[6]->arg, &ip) != 0) {
-		if (!uj)
-			vty_out(vty, "%% Malformed Neighbor address\n");
-		return CMD_WARNING;
-	}
+	if (str2ipaddr(argv[6]->arg, &ip) != 0)
+		return vty_show_refuse(vty, uj, "Malformed Neighbor address");
 	zebra_vxlan_print_specific_nh_l3vni(vty, l3vni, &ip, uj);
 
 	return CMD_SUCCESS;
@@ -3192,11 +3217,8 @@ DEFUN_HIDDEN (show_evpn_nh_svd_ip,
 	struct ipaddr ip;
 	bool uj = use_json(argc, argv);
 
-	if (str2ipaddr(argv[5]->arg, &ip) != 0) {
-		if (!uj)
-			vty_out(vty, "%% Malformed Neighbor address\n");
-		return CMD_WARNING;
-	}
+	if (str2ipaddr(argv[5]->arg, &ip) != 0)
+		return vty_show_refuse(vty, uj, "Malformed Neighbor address");
 	zebra_vxlan_print_specific_nh_l3vni(vty, 0, &ip, uj);
 
 	return CMD_SUCCESS;
@@ -3353,11 +3375,8 @@ DEFPY (show_evpn_mac_vni_all_vtep,
 			ipaddr_set_v6(&vtep_ip, &ip->sin6.sin6_addr);
 	}
 
-	if (IS_IPADDR_NONE(&vtep_ip)) {
-		if (!uj)
-			vty_out(vty, "%% Malformed VTEP IP address\n");
-		return CMD_WARNING;
-	}
+	if (IS_IPADDR_NONE(&vtep_ip))
+		return vty_show_refuse(vty, uj, "Malformed VTEP IP address");
 	zvrf = zebra_vrf_get_evpn();
 	assert(zvrf);
 
@@ -3386,10 +3405,8 @@ DEFUN (show_evpn_mac_vni_mac,
 	bool uj = use_json(argc, argv);
 
 	vni = strtoul(argv[4]->arg, NULL, 10);
-	if (!prefix_str2mac(argv[6]->arg, &mac)) {
-		vty_out(vty, "%% Malformed MAC address\n");
-		return CMD_WARNING;
-	}
+	if (!prefix_str2mac(argv[6]->arg, &mac))
+		return vty_show_refuse(vty, uj, "Malformed MAC address");
 	zvrf = zebra_vrf_get_evpn();
 	zebra_vxlan_print_specific_mac_vni(vty, zvrf, vni, &mac, uj);
 	return CMD_SUCCESS;
@@ -3419,11 +3436,8 @@ DEFPY (show_evpn_mac_vni_vtep,
 			ipaddr_set_v6(&vtep_ip, &ip->sin6.sin6_addr);
 	}
 
-	if (IS_IPADDR_NONE(&vtep_ip)) {
-		if (!uj)
-			vty_out(vty, "%% Malformed VTEP IP address\n");
-		return CMD_WARNING;
-	}
+	if (IS_IPADDR_NONE(&vtep_ip))
+		return vty_show_refuse(vty, uj, "Malformed VTEP IP address");
 
 	zvrf = zebra_vrf_get_evpn();
 	zebra_vxlan_print_macs_vni_vtep(vty, zvrf, vni, &vtep_ip, uj);
@@ -3583,11 +3597,8 @@ DEFUN (show_evpn_neigh_vni_neigh,
 	bool uj = use_json(argc, argv);
 
 	vni = strtoul(argv[4]->arg, NULL, 10);
-	if (str2ipaddr(argv[6]->arg, &ip) != 0) {
-		if (!uj)
-			vty_out(vty, "%% Malformed Neighbor address\n");
-		return CMD_WARNING;
-	}
+	if (str2ipaddr(argv[6]->arg, &ip) != 0)
+		return vty_show_refuse(vty, uj, "Malformed Neighbor address");
 	zvrf = zebra_vrf_get_evpn();
 	zebra_vxlan_print_specific_neigh_vni(vty, zvrf, vni, &ip, uj);
 	return CMD_SUCCESS;
@@ -3619,11 +3630,8 @@ DEFPY (show_evpn_neigh_vni_vtep,
 		SET_IPADDR_NONE(&vtep_ip);
 	}
 
-	if (IS_IPADDR_NONE(&vtep_ip)) {
-		if (!uj)
-			vty_out(vty, "%% Malformed VTEP IP address\n");
-		return CMD_WARNING;
-	}
+	if (IS_IPADDR_NONE(&vtep_ip))
+		return vty_show_refuse(vty, uj, "Malformed VTEP IP address");
 
 	zvrf = zebra_vrf_get_evpn();
 	zebra_vxlan_print_neigh_vni_vtep(vty, zvrf, vni, &vtep_ip, uj);
@@ -4058,6 +4066,20 @@ DEFPY_HIDDEN(zebra_test_dplane_install_plug,
 
 	return CMD_SUCCESS;
 }
+
+DEFPY_HIDDEN(zebra_test_evpn_replay_reads_fail,
+	     zebra_test_evpn_replay_reads_fail_cmd,
+	     "[no] zebra test evpn replay fail-reads",
+	     NO_STR
+	     ZEBRA_STR
+	     "Test command\n"
+	     "EVPN\n"
+	     "Full EVPN replay\n"
+	     "Take every kernel read of a full EVPN replay as failed\n")
+{
+	zebra_vxlan_evpn_replay_reads_fail(!no);
+	return CMD_SUCCESS;
+}
 #endif
 
 /* Display Zebra MetaQ counters */
@@ -4333,6 +4355,7 @@ void zebra_vty_init(void)
 #ifdef DEV_BUILD
 	install_element(VIEW_NODE, &zebra_test_dplane_results_plug_cmd);
 	install_element(VIEW_NODE, &zebra_test_dplane_install_plug_cmd);
+	install_element(VIEW_NODE, &zebra_test_evpn_replay_reads_fail_cmd);
 #endif
 
 #ifdef HAVE_NETLINK

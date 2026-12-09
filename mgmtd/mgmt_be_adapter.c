@@ -179,7 +179,35 @@ static bool mgmt_be_xpath_prefix(const char *map_path, const char *xpath)
 }
 
 /*
- * Get the mask of clients interested in an xpath.
+ * Whether the client has implemented the YANG module of the schema node
+ * snode and of each of its ancestors. A subscription to a tree matches the
+ * nodes other modules add to it by augments too, and a client that lacks
+ * such a module cannot take them.
+ */
+static bool be_adapter_has_modules_of(const struct mgmt_be_client_adapter *adapter,
+				      const struct lysc_node *snode)
+{
+	char *const *module;
+	bool found;
+
+	for (; snode; snode = snode->parent) {
+		found = false;
+		darr_foreach_p (adapter->modules, module) {
+			if (!strcmp(*module, snode->module->name)) {
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+			return false;
+	}
+	return true;
+}
+
+/*
+ * Get the mask of clients interested in an xpath: the clients subscribed to
+ * it. The clients that take a configuration change are fewer, see
+ * mgmt_be_cfg_clients().
  */
 uint64_t mgmt_be_interested_clients(const char *xpath, enum mgmt_be_xpath_subscr_type type,
 				    const char *dbg_user)
@@ -225,6 +253,28 @@ uint64_t mgmt_be_interested_clients(const char *xpath, enum mgmt_be_xpath_subscr
 }
 
 /*
+ * The clients that take a change of the configuration node at xpath, whose
+ * schema node is snode: a client that subscribed to xpath and has the module
+ * of snode and of each of its ancestors. A commit and the configuration of a
+ * client that connects both ask here.
+ */
+uint64_t mgmt_be_cfg_clients(const char *xpath, const struct lysc_node *snode, const char *dbg_user)
+{
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+	uint64_t clients;
+
+	clients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG, dbg_user);
+	FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
+		if (snode && be_adapter_has_modules_of(adapter, snode))
+			continue;
+		_dbg_nf("%s: xpath: '%s' is of a module client %pMBI lacks", dbg_user, xpath, &id);
+		UNSET_IDBIT(clients, id);
+	}
+	return clients;
+}
+
+/*
  * Test for interest by mgmtd in xpath.
  *
  * Mgmtd handles it's own config directly vs as a backend client of
@@ -246,21 +296,17 @@ bool mgmt_is_mgmtd_interested(const char *xpath)
 
 
 /*
- * This function is inefficient. For each xpath it walks the global map list.
- * We should keep a separate per-client map and use that here.
- *
- * NOTE: Fix this when removing the global constant maps used for bootstrapping.
+ * Whether the configuration of a connecting client holds the node at xpath:
+ * the same answer as for a commit that changes it.
  */
-static bool be_client_wants_cfg(const char *xpath, mgmt_be_client_id_t id)
+static bool be_client_wants_cfg(const char *xpath, const struct lyd_node *dnode,
+				mgmt_be_client_id_t id)
 {
-	struct mgmt_be_xpath_map *map;
+	uint64_t clients = mgmt_be_cfg_clients(xpath, dnode->schema, "init-config");
 
-	darr_foreach_p (be_cfg_xpath_map, map) {
-		if (IS_IDBIT_SET(map->clients, id) &&
-		    mgmt_be_xpath_prefix(map->xpath_prefix, xpath)) {
-			_dbg_nf("init-config: %pMBI: WANTS: %s", &id, xpath);
-			return true;
-		}
+	if (IS_IDBIT_SET(clients, id)) {
+		_dbg_nf("init-config: %pMBI: WANTS: %s", &id, xpath);
+		return true;
 	}
 	_dbg_nf("init-config: %pMBI: unwanted: %s", &id, xpath);
 	return false;
@@ -296,7 +342,7 @@ struct nb_config_cbs mgmt_be_adapter_get_config(struct mgmt_be_client_adapter *a
 				LYD_TREE_DFS_continue = 1;
 			} else if (!lysc_is_key(dnode->schema)) {
 				xpath = lyd_path(dnode, LYD_PATH_STD, NULL, 0);
-				if (be_client_wants_cfg(xpath, adapter->id))
+				if (be_client_wants_cfg(xpath, dnode, adapter->id))
 					nb_config_diff_add_change(&changes, NB_CB_CREATE, &seq,
 								  dnode);
 				else
@@ -471,8 +517,20 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 		msg_conn_disconnect(adapter->conn, false);
 		return;
 	}
-	if (darr_len(s) != (1u + msg->nconfig + msg->noper + msg->nnotify + msg->nrpc)) {
+	if (darr_len(s) !=
+	    (1u + msg->nconfig + msg->noper + msg->nnotify + msg->nrpc + msg->nmodules)) {
 		_log_err("Corrupt subscribe msg from '%s': len == %u", adapter->name, darr_len(s));
+		msg_conn_disconnect(adapter->conn, false);
+		goto done;
+	}
+
+	/*
+	 * Every configuration path names a module: a client that names none
+	 * (one older than the module list) would register and be sent nothing.
+	 */
+	if (!msg->nmodules) {
+		_log_err("Backend '%s' names no YANG modules, it could take no configuration: disconnecting",
+			 s[i]);
 		msg_conn_disconnect(adapter->conn, false);
 		goto done;
 	}
@@ -481,7 +539,7 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 	_dbg("\"%s\" now known as \"%s\"", adapter->name, new_name);
 	darr_in_strdup(adapter->name, new_name);
 
-	for (j = i; j < darr_len(s); j++) {
+	for (j = i; j < darr_len(s) - msg->nmodules; j++) {
 		if (!be_adapter_subscribe_prefix_ok(s[j]))
 			_log_warn("invalid xpath prefix: %s", s[j]);
 	}
@@ -511,7 +569,15 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 	}
 	mgmt_be_adapters_by_id[adapter->id] = adapter;
 
-	_dbg("\"%s\" backend has client id: %u", adapter->name, id);
+	/*
+	 * Nothing but the full configuration until CFG_INIT_DONE. mgmtd's own
+	 * client gets no initial configuration and no CFG_INIT_DONE
+	 * (txn_cfg_be_client_connect()), so it is never pending.
+	 */
+	adapter->cfg_pending = msg->fresh && id != MGMTD_BE_CLIENT_ID_MGMTD;
+
+	_dbg("\"%s\" backend has client id: %u%s", adapter->name, id,
+	     adapter->cfg_pending ? ", full configuration first" : "");
 
 	/* schedule INIT sequence now that it is registered */
 	be_adapter_sched_init_event(adapter);
@@ -531,6 +597,10 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 	for (j = 0; j < msg->nrpc; j++)
 		be_adapter_register_client_xpath(adapter->id, s[i++],
 						 MGMT_BE_XPATH_SUBSCR_TYPE_RPC);
+
+	darr_ensure_avail(adapter->modules, msg->nmodules);
+	for (j = 0; j < msg->nmodules; i++, j++)
+		*darr_append(adapter->modules) = darr_strdup(s[i]);
 
 	/* Now add our notify-select strings to the global ADT */
 	if (darr_len(adapter->notify_xpaths))
@@ -563,6 +633,13 @@ static void be_adapter_process_msg(uint8_t version, uint8_t *data, size_t msg_le
 	}
 	if (msg_len < sizeof(*msg)) {
 		_log_err("native message to adapter %s too short %zu", adapter->name, msg_len);
+		return;
+	}
+	/* the handlers read the fixed fields of their message */
+	if (msg_len < mgmt_msg_get_min_size(msg->code)) {
+		_log_err("%s from adapter %s too short %zu", mgmt_msg_code_name(msg->code),
+			 adapter->name, msg_len);
+		msg_conn_disconnect(adapter->conn, false);
 		return;
 	}
 
@@ -695,8 +772,17 @@ void mgmt_be_adapter_show_xpath_registries(struct vty *vty, const char *xpath)
 	mgmt_be_client_id_t id;
 	struct mgmt_be_client_adapter *adapter;
 	uint64_t cclients, nclients, oclients, rclients, combined;
+	const struct lysc_node *snode = yang_find_snode(ly_native_ctx, xpath, 0);
 
-	cclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG, "SHOW");
+	/*
+	 * The modules are checked for one schema node. A query of none (the
+	 * root, "/*") selects every subscription, as mgmt_be_interested_clients()
+	 * does for it.
+	 */
+	if (snode)
+		cclients = mgmt_be_cfg_clients(xpath, snode, "SHOW");
+	else
+		cclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG, "SHOW");
 	oclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_OPER, "SHOW");
 	nclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_NOTIF, "SHOW");
 	rclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_RPC, "SHOW");
@@ -738,6 +824,7 @@ static void be_adapter_delete(struct mgmt_be_client_adapter *adapter)
 		mgmt_be_adapters_by_id[adapter->id] = NULL;
 	}
 	darr_free_free(adapter->notify_xpaths);
+	darr_free_free(adapter->modules);
 	LIST_REMOVE(adapter, link);
 	event_cancel(&adapter->conn_init_ev);
 	msg_server_conn_delete(adapter->conn);
@@ -794,7 +881,21 @@ void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter)
 	msg->code = MGMT_MSG_CODE_CFG_INIT_DONE;
 	if (mgmt_be_adapter_send(adapter, msg))
 		msg_conn_disconnect(adapter->conn, false);
+	else
+		/* queued behind the configuration: commits may follow it now */
+		adapter->cfg_pending = false;
 	mgmt_msg_native_free_msg(msg);
+}
+
+uint64_t mgmt_be_cfg_pending_clients(void)
+{
+	struct mgmt_be_client_adapter *adapter;
+	uint64_t clients = 0;
+
+	LIST_FOREACH (adapter, &be_adapters, link)
+		if (adapter->cfg_pending && adapter->id < MGMTD_BE_CLIENT_ID_MAX)
+			SET_IDBIT(clients, adapter->id);
+	return clients;
 }
 
 /*

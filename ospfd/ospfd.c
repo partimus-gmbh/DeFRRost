@@ -676,11 +676,6 @@ void ospf_terminate(void)
 	/* Cleanup route maps */
 	route_map_finish();
 
-	/* reverse prefix_list_init */
-	prefix_list_add_hook(NULL);
-	prefix_list_delete_hook(NULL);
-	prefix_list_reset();
-
 	/* Cleanup vrf info */
 	ospf_vrf_terminate();
 
@@ -750,6 +745,13 @@ static void ospf_finish_final(struct ospf *ospf)
 			ospf_redist_del(ospf, i, red->instance);
 		}
 	}
+	/* the names of the distribute-lists go with the instance */
+	for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+		free(DISTRIBUTE_NAME(ospf, i));
+		DISTRIBUTE_NAME(ospf, i) = NULL;
+		DISTRIBUTE_LIST(ospf, i) = NULL;
+	}
+
 	red = ospf_redist_lookup(ospf, DEFAULT_ROUTE, 0);
 	if (red) {
 		ospf_routemap_unset(red);
@@ -1144,10 +1146,8 @@ struct ospf_interface *add_ospf_interface(struct connected *co,
 	 * If a neighbor filter is configured, update the neighbor filter
 	 * for the interface.
 	 */
-	if (OSPF_IF_PARAM_CONFIGURED(IF_DEF_PARAMS(co->ifp), nbr_filter_name))
-		oi->nbr_filter = prefix_list_lookup(AFI_IP,
-						    IF_DEF_PARAMS(co->ifp)
-							    ->nbr_filter_name);
+	if (OSPF_IF_PARAM(oi, nbr_filter_name))
+		oi->nbr_filter = prefix_list_lookup(AFI_IP, OSPF_IF_PARAM(oi, nbr_filter_name));
 
 	/* Add pseudo neighbor. */
 	ospf_nbr_self_reset(oi, oi->ospf->router_id);

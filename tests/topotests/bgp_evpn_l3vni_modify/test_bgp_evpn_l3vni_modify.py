@@ -5,18 +5,22 @@
 #
 # Test: L3VNI value change via NB MODIFY must tear down old VNI
 #
-# When a VRF's L3VNI value is changed with a single "vni <new>" command
-# (without first doing "no vni <old>"), the northbound system generates
-# a single NB_CB_MODIFY callback. The modify handler must tear down the
-# old L3VNI before adding the new one. If it does not, the old L3VNI is
-# orphaned in zrouter.l3vni_table and bgpd is never notified of its
-# deletion.
+# When a VRF's L3VNI value is changed in one step (without first removing
+# the old one), the northbound system generates a single NB_CB_MODIFY
+# callback. The change must tear down the old L3VNI before adding the new
+# one. If it does not, the old L3VNI is orphaned in zrouter.l3vni_table and
+# bgpd is never notified of its deletion.
+#
+# The routers run bgpd --model: BGP and EVPN are the YANG section of their
+# frr.conf. The L3VNI of vrf-blue is the l3vni of the tenant vrf-blue in
+# frr-services (zebra ignores a VRF's own "vni" under a model bgpd), and a
+# change of it is one commit that modifies that leaf.
 #
 # Reproduction sequence (matches HBN field bug):
 #   1. Start with correct VNI 3109 (working state)
-#   2. Change to wrong VNI 60810 via vtysh
+#   2. Change to wrong VNI 60810 by a commit
 #   3. Restart FRR (now running with VNI 60810 fully established)
-#   4. Change back to correct VNI 3109 via vtysh (BUG TRIGGER)
+#   4. Change back to correct VNI 3109 by a commit (BUG TRIGGER)
 #   5. Assert old VNI 60810 is gone from zebra and bgpd
 #
 # Topology:
@@ -37,9 +41,29 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import topotest
 from lib.common_config import create_address_on_interface
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd, pytest.mark.mgmtd]
+
+
+def set_l3vni(router, vni):
+    "The L3VNI of the tenant vrf-blue becomes vni: one modify of the leaf."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "vrf-blue",
+                        "domain": [{"name": "dc", "evpn": {"l3vni": vni}}],
+                    }
+                ]
+            }
+        },
+    )
 
 
 def setup_module(mod):
@@ -57,7 +81,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -69,6 +93,16 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_step1_initial_l3vni_3109():
@@ -107,21 +141,15 @@ def test_step1_initial_l3vni_3109():
 
 
 def test_step2_change_to_wrong_vni_60810():
-    """Change VNI from 3109 to 60810 via vtysh (simulates wrong nv config apply)."""
+    """Change VNI from 3109 to 60810 by a commit (simulates wrong nv config apply)."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     pe1 = tgen.gears["PE1"]
 
-    pe1.vtysh_cmd(
-        """
-        configure terminal
-        vrf vrf-blue
-         vni 60810
-        end
-        """
-    )
+    # classic: vrf vrf-blue / vni 60810
+    set_l3vni(pe1, 60810)
 
     def _check_vni_60810():
         output = pe1.vtysh_cmd("show vrf vni json", isjson=True)
@@ -148,13 +176,15 @@ def test_step3_restart_frr_with_wrong_vni():
     wrong_conf_path = os.path.join(tgen.logdir, "PE1", "frr_wrong_vni.conf")
     with open(os.path.join(CWD, "PE1/frr.conf"), "r") as f:
         conf = f.read()
-    conf = conf.replace("vni 3109", "vni 60810")
+    assert '"l3vni": 3109' in conf
+    conf = conf.replace('"l3vni": 3109', '"l3vni": 60810')
     with open(wrong_conf_path, "w") as f:
         f.write(conf)
 
     pe1.stop()
-    pe1.load_frr_config(wrong_conf_path)
+    pe1.load_frr_config(wrong_conf_path, extra_daemons=[("bgpd", "--model")])
     pe1.start()
+    config_loads_ok(pe1)
 
     def _check_l3vni_60810():
         output = pe1.vtysh_cmd("show evpn vni 60810", isjson=False)
@@ -178,14 +208,8 @@ def test_step4_change_back_to_correct_vni_3109():
 
     pe1 = tgen.gears["PE1"]
 
-    pe1.vtysh_cmd(
-        """
-        configure terminal
-        vrf vrf-blue
-         vni 3109
-        end
-        """
-    )
+    # classic: vrf vrf-blue / vni 3109
+    set_l3vni(pe1, 3109)
 
     def _check_vni_3109():
         output = pe1.vtysh_cmd("show vrf vni json", isjson=True)
@@ -203,9 +227,9 @@ def test_step4_change_back_to_correct_vni_3109():
 def test_step5_old_vni_must_not_exist():
     """Assert old L3VNI 60810 is no longer present in zebra.
 
-    BUG: lib_vrf_zebra_l3vni_id_modify calls zebra_vxlan_process_vrf_vni_cmd
-    with add=1 for the new VNI without first calling the destroy path for
-    the old VNI. The old zl3vni entry stays orphaned in zrouter.l3vni_table.
+    BUG: a change that calls zebra_vxlan_process_vrf_vni_cmd with add=1
+    for the new VNI without first calling the destroy path for the old VNI
+    leaves the old zl3vni entry orphaned in zrouter.l3vni_table.
 
     This assertion FAILS on unfixed code.
     """

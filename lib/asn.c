@@ -181,13 +181,23 @@ const char *asn_mode2str(enum asnotation_mode asnotation)
 			  "Unrecognized AS notation mode");
 }
 
+/*
+ * Whether asnotation shows asn as a plain number. asdot shows the numbers
+ * below 65536, 65535 included, as asplain and the others as asdot+ (RFC
+ * 5396, section 1).
+ */
+bool asn_is_plain(as_t asn, enum asnotation_mode asnotation)
+{
+	return asnotation == ASNOTATION_PLAIN ||
+	       (asnotation == ASNOTATION_DOT && asn <= UINT16_MAX);
+}
+
 void asn_asn2json(json_object *json, const char *attr,
 		  as_t asn, enum asnotation_mode asnotation)
 {
 	static char as_str[ASN_STRING_MAX_SIZE];
 
-	if ((asnotation == ASNOTATION_PLAIN) ||
-	    ((asnotation == ASNOTATION_DOT) && asn < UINT16_MAX))
+	if (asn_is_plain(asn, asnotation))
 		json_object_int_add(json, attr, asn);
 	else {
 		asn_asn2asdot(asn, as_str, sizeof(as_str));
@@ -200,8 +210,7 @@ void asn_asn2json_array(json_object *jseg_list, as_t asn,
 {
 	static char as_str[ASN_STRING_MAX_SIZE];
 
-	if ((asnotation == ASNOTATION_PLAIN) ||
-	    ((asnotation == ASNOTATION_DOT) && asn < UINT16_MAX))
+	if (asn_is_plain(asn, asnotation))
 		json_object_array_add(jseg_list,
 				      json_object_new_int64(asn));
 	else {
@@ -213,8 +222,7 @@ void asn_asn2json_array(json_object *jseg_list, as_t asn,
 char *asn_asn2string(const as_t *asn, char *buf, size_t len,
 		     enum asnotation_mode asnotation)
 {
-	if ((asnotation == ASNOTATION_PLAIN) ||
-	    ((asnotation == ASNOTATION_DOT) && *asn < UINT16_MAX))
+	if (asn_is_plain(*asn, asnotation))
 		snprintf(buf, len, "%u", *asn);
 	else
 		asn_asn2asdot(*asn, buf, len);

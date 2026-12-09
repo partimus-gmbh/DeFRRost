@@ -26,11 +26,11 @@
  * That can be nothing: the value was in place, or the classic CLI keeps
  * what is there.
  *
- * BGP_CFG_REFUSED, BGP_CFG_WARNED, BGP_CFG_NO_MATCH: a refusal. The setter
- * left the configuration of BGP as it was. It may have added a text. The
- * classic CLI handlers returned three different codes for a refusal, the
- * values keep them apart so that the handlers still do. A caller that has
- * only "refused" treats the three alike.
+ * BGP_CFG_REFUSED, BGP_CFG_WARNED, BGP_CFG_NO_MATCH, BGP_CFG_FLAG_CONFLICT:
+ * a refusal. The setter left the configuration of BGP as it was. It may
+ * have added a text. The classic CLI handlers returned four different
+ * codes for a refusal, the values keep them apart so that the handlers
+ * still do. A caller that has only "refused" treats the four alike.
  *
  * BGP_CFG_STORED_WARNED, BGP_CFG_STORED_REFUSED: no refusal. The local
  * state that the setter documents is in place, as it may have been before
@@ -54,6 +54,12 @@ enum bgp_cfg_result {
 	BGP_CFG_STORED_WARNED,
 	/* stored, then refused, CMD_WARNING_CONFIG_FAILED in the classic CLI */
 	BGP_CFG_STORED_REFUSED,
+	/*
+	 * refused, the code BGP_ERR_PEER_FLAG_CONFLICT of bgpd.h in the classic
+	 * CLI: the handlers that returned the answer of peer_flag_set() as
+	 * their own code (rpki strict, bfd strict)
+	 */
+	BGP_CFG_FLAG_CONFLICT,
 };
 
 /*

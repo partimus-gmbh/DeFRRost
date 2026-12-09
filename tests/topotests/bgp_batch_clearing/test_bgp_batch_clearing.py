@@ -27,12 +27,17 @@ import pytest
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.frr_conf_yang import yang_section
+from lib.mgmt_edit import datastore, native_edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
+
+
+BGP_XPATH = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 
 
 def build_topo(tgen):
@@ -51,7 +56,7 @@ def setup_module(module):
 
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -266,12 +271,21 @@ def test_delete_bgp_during_batch_clearing():
         _wait_for_r1_convergence(r1)
 
         # The first sleep lets vtysh start up, so that "delay" is the gap
-        # bgpd sees between the two commands.
+        # bgpd sees between the two commands. The delete is staged before
+        # the delay, so that only its commit follows it.
         output = r1.cmd(
-            f'(sleep 1; echo "clear bgp *"; sleep {delay}; '
-            'echo "configure terminal"; echo "no router bgp 65001") | vtysh'
+            f'(sleep 1; echo "clear bgp *"; echo "/!md-cli"; '
+            'echo "edit-config exclusive"; '
+            f'echo "edit delete {BGP_XPATH}"; sleep {delay}; '
+            'echo "commit"; echo "quit-config") | vtysh'
         )
         assert "%" not in output, f"vtysh reported an error: {output}"
+        running = datastore(r1, "running", "/frr-services:services")
+        assert not [
+            l3vpn
+            for l3vpn in running.get("frr-services:services", {}).get("l3vpn", [])
+            if "frr-bgp:bgp" in l3vpn
+        ], f"the instance was not deleted: {output} {running}"
 
         # Give the cancelled resume event time to fire if it was left queued.
         time.sleep(1)
@@ -279,7 +293,12 @@ def test_delete_bgp_during_batch_clearing():
             r1.check_router_running() == ""
         ), f"bgpd died after instance delete, delay {delay}"
 
-        r1.cmd(f"vtysh -f {os.path.join(CWD, 'r1/frr.conf')}")
+        native_edit_ok(
+            r1,
+            "merge",
+            "/frr-services:services",
+            yang_section(os.path.join(CWD, "r1/frr.conf")),
+        )
 
 
 if __name__ == "__main__":

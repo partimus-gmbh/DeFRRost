@@ -4,6 +4,10 @@
 """
 Verify that an L2VNI with no VXLAN local address reaches bgpd and uses the
 router-id as its originator IP.
+
+r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf. r1 declares VNI 101 as the bridge domain bd101 of l3vpn
+default, the default VRF.
 """
 
 import os
@@ -17,8 +21,9 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import config_loads_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 VNI = 101
 ROUTER_ID = "10.0.0.1"
@@ -44,7 +49,7 @@ def setup_module(mod):
     shutdown_bringup_interface_in_kernel(router.tgen, router.name, f"vxlan{VNI}", True)
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -52,6 +57,16 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_bgp_vni_without_local_vtep_uses_router_id():
@@ -63,16 +78,14 @@ def test_bgp_vni_without_local_vtep_uses_router_id():
     router = tgen.gears["r1"]
 
     def _check_bgp_vni():
-        output = router.vtysh_cmd(
-            f"show bgp l2vpn evpn vni {VNI} json", isjson=True
-        )
+        output = router.vtysh_cmd(f"show bgp l2vpn evpn vni {VNI} json", isjson=True)
         expected = {"originatorIp": ROUTER_ID}
         return topotest.json_cmp(output, expected)
 
     _, result = topotest.run_and_expect(_check_bgp_vni, None, count=30, wait=1)
-    assert result is None, (
-        f"VNI {VNI} originator IP did not fall back to router-id {ROUTER_ID}"
-    )
+    assert (
+        result is None
+    ), f"VNI {VNI} originator IP did not fall back to router-id {ROUTER_ID}"
 
 
 if __name__ == "__main__":

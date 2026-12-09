@@ -138,14 +138,14 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Don"t run this test if we have any failure.
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     # Creating configuration from JSON
-    build_config_from_json(tgen, tgen.json_topo)
+    build_config_from_json(tgen, tgen.json_topo, bgp_model=True)
 
     # Pre-requisite data
     get_interfaces_names(topo)
@@ -2721,7 +2721,7 @@ def test_mroutes_updated_after_changing_rp_config_p1(request):
 
         temp[dut]["bgp"].update({"local_as": asn, "delete": True})
 
-    result = create_router_bgp(tgen, topo, input_dict)
+    result = create_router_bgp(tgen, topo, input_dict, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Enable IGMP on DUT and R4 interface")

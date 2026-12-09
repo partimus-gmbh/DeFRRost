@@ -39,6 +39,7 @@ from os import path as os_path
 import sys
 
 # Required to instantiate the topology builder class.
+from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
 from lib.common_config import (
@@ -129,7 +130,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -1234,30 +1235,39 @@ def test_large_community_buffer_limit(request):
 
     step("Configuring route-map with 150 large communities (~4770 bytes)")
     router = tgen.gears["r1"]
+    input_dict = {
+        "r1": {
+            "route_maps": {
+                "LARGE_COMM_150": [
+                    {
+                        "action": "permit",
+                        "seq_id": 10,
+                        "set": {"large_community": {"num": large_comm_str}},
+                    }
+                ]
+            }
+        }
+    }
+    result = create_route_maps(tgen, input_dict)
+    assert result is True, "Test case {} : Failed \n Error: {}".format(tc_name, result)
 
-    try:
-        output = router.vtysh_cmd(
-            f"""
-configure terminal
-route-map LARGE_COMM_150 permit 10
-set large-community {large_comm_str}
-"""
-        )
-        step("Successfully applied configuration")
-    except Exception as e:
-        step(f"Configuration failed (may indicate buffer limit issue): {e}")
-        pytest.fail(
-            "Failed to configure 150 large communities - buffer limit may be too small"
-        )
+    step("Verifying that bgpd holds the route-map with 150 large communities")
 
-    step("Verifying route-map configuration with 150 large communities")
-    output = router.vtysh_cmd("show running-config")
-    assert (
-        "route-map LARGE_COMM_150 permit 10" in output
-    ), f"Test case {tc_name} : Failed - route-map not found in configuration"
-    assert (
-        "4294967295:4294967295" in output
-    ), f"Test case {tc_name} : Failed - large communities not found in configuration"
+    def bgpd_sets():
+        out = router.vtysh_cmd(
+            "show route-map LARGE_COMM_150 json", isjson=True, daemon="bgpd"
+        )
+        rmap = out.get("bgpd", {}).get("LARGE_COMM_150", {})
+        return [c for rule in rmap.get("rules", []) for c in rule["setClauses"]]
+
+    def has_all():
+        sets = bgpd_sets()
+        return len(sets) == 1 and sets[0].split()[1:] == large_comm_values
+
+    _, result = topotest.run_and_expect(has_all, True, count=30, wait=1)
+    assert result is True, "Test case {} : Failed - bgpd shows {}".format(
+        tc_name, bgpd_sets()
+    )
 
     step("Test passed: Successfully configured 150 large communities (~4770 bytes)")
     write_test_footer(tc_name)

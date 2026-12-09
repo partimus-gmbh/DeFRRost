@@ -29,10 +29,30 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 # Required to instantiate the topology builder class.
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospf6d, pytest.mark.ospfd]
+
+
+def set_metric_in_running(router, rmap, sequence):
+    """The set-metric values of entry sequence of route-map rmap in mgmtd's
+    running configuration, None if the map, the entry or its set-metric is
+    not there."""
+    tree = datastore(router, "running", "/frr-route-map:lib")
+    for rm in tree.get("frr-route-map:lib", {}).get("route-map", []):
+        if rm["name"] != rmap:
+            continue
+        for entry in rm.get("entry", []):
+            if entry["sequence"] != sequence:
+                continue
+            for action in entry.get("set-action", []):
+                # mgmtd prints an identity of the list's own module bare
+                if action["action"].split(":")[-1] == "set-metric":
+                    return action.get("rmap-set-action")
+    return None
+
 
 #####################################################
 #
@@ -105,7 +125,9 @@ def setup_module(module):
         if os.path.exists(os.path.join(CWD, "{}/bgpd.conf".format(rname))):
             logger.info("{} uses BGPd".format(rname))
             router.load_config(
-                TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+                TopoRouter.RD_BGP,
+                os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+                "--model",
             )
         if os.path.exists(os.path.join(CWD, "{}/ospfd.conf".format(rname))):
             logger.info("{} uses OSPFd".format(rname))
@@ -265,13 +287,43 @@ def test_bgp_neighbors_established_failed():
     logger.info(
         f"Shutting down neighbor {neighbor_fail} on r1 to test established/failed"
     )
-    tgen.net["r1"].cmd(
-        f'vtysh -c "conf t" -c "router bgp 65000" '
-        f'-c "neighbor {neighbor_fail} shutdown"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.2", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r4"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65100" '
-        '-c "neighbor 192.168.101.1 shutdown"'
+    edit_ok(
+        tgen.gears["r4"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.1", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Wait for peer to leave Established
@@ -312,13 +364,43 @@ def test_bgp_neighbors_established_failed():
 
     # --- Restore neighbor ---
     logger.info(f"Restoring neighbor {neighbor_fail} on r1")
-    tgen.net["r1"].cmd(
-        f'vtysh -c "conf t" -c "router bgp 65000" '
-        f'-c "no neighbor {neighbor_fail} shutdown"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.2", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r4"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65100" '
-        '-c "no neighbor 192.168.101.1 shutdown"'
+    edit_ok(
+        tgen.gears["r4"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Wait for reconvergence
@@ -355,8 +437,23 @@ def test_bgp_shutdown():
 
     shuts_before = get_shut_msg_count(tgen)
 
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "bgp shutdown message ABCDabcd"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "admin-state": "disable",
+                            "shutdown-message": "ABCDabcd",
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Check BGP Summary on local and remote routers
@@ -412,7 +509,21 @@ def test_bgp_no_shutdown():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.net["r1"].cmd('vtysh -c "conf t" -c "router bgp 65000" -c "no bgp shutdown"')
+    edits_ok(
+        tgen.gears["r1"],
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/shutdown-message",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/admin-state",
+                None,
+            ),
+        ],
+    )
 
     # Check BGP Summary on local and remote routers
     for rtrNum in [1, 2, 4]:
@@ -478,42 +589,193 @@ def test_bgp_metric_config():
     #  set metric +12
     # !
 
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" '
-        + '-c "address-family ipv4 unicast" '
-        + '-c "neighbor 192.168.0.2 route-map addmetric-in in" '
-        + '-c "neighbor 192.168.0.2 route-map addmetric-out out" '
-        + '-c "neighbor 192.168.101.2 route-map setmetric-in in" '
-        + '-c "neighbor 192.168.101.2 route-map setmetric-out out" '
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "net1",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "192.168.101.0/24",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "ipv4",
+                        "name": "net2",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "action": "permit",
+                                "ipv4-prefix": "192.168.1.0/24",
+                            }
+                        ],
+                    },
+                ]
+            }
+        },
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "ip prefix-list net1 seq 10 permit 192.168.101.0/24" '
-        + '-c "ip prefix-list net2 seq 20 permit 192.168.1.0/24"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "setmetric-in",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {"list-name": "net1"},
+                                    }
+                                ],
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 111},
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map setmetric-in permit 10" '
-        + '-c "match ip address prefix-list net1" '
-        + '-c "set metric 111" '
-        + '-c "route-map setmetric-in permit 20"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "setmetric-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {"list-name": "net2"},
+                                    }
+                                ],
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 1011},
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map setmetric-out permit 10" '
-        + '-c "match ip address prefix-list net2" '
-        + '-c "set metric 1011" '
-        + '-c "route-map setmetric-out permit 20"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "addmetric-in",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"add-metric": 11},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map addmetric-in permit 10" '
-        + '-c "set metric +11"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "addmetric-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"add-metric": 12},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map addmetric-out permit 10" '
-        + '-c "set metric +12"'
+
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.0.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "import-route-map": "addmetric-in",
+                                            "export-route-map": "addmetric-out",
+                                        }
+                                    },
+                                },
+                                {
+                                    "address": "192.168.101.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "import-route-map": "setmetric-in",
+                                            "export-route-map": "setmetric-out",
+                                        }
+                                    },
+                                },
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # # Adding the following configuration to r2:
@@ -547,42 +809,193 @@ def test_bgp_metric_config():
     #  set metric -23
     # !
 
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" '
-        + '-c "address-family ipv4 unicast" '
-        + '-c "neighbor 192.168.0.1 route-map subtractmetric-in in" '
-        + '-c "neighbor 192.168.0.1 route-map subtractmetric-out out" '
-        + '-c "neighbor 192.168.201.2 route-map setmetric-in in" '
-        + '-c "neighbor 192.168.201.2 route-map setmetric-out out" '
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "net1",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "192.168.201.0/24",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "ipv4",
+                        "name": "net2",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "action": "permit",
+                                "ipv4-prefix": "192.168.2.0/24",
+                            }
+                        ],
+                    },
+                ]
+            }
+        },
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "ip prefix-list net1 seq 10 permit 192.168.201.0/24" '
-        + '-c "ip prefix-list net2 seq 20 permit 192.168.2.0/24" '
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "setmetric-in",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {"list-name": "net1"},
+                                    }
+                                ],
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 222},
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map setmetric-in permit 10" '
-        + '-c "match ip address prefix-list net1" '
-        + '-c "set metric 222" '
-        + '-c "route-map setmetric-in permit 20"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "setmetric-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {"list-name": "net2"},
+                                    }
+                                ],
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 2022},
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map setmetric-out permit 10" '
-        + '-c "match ip address prefix-list net2" '
-        + '-c "set metric 2022" '
-        + '-c "route-map setmetric-out permit 20"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "subtractmetric-in",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"subtract-metric": 22},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map subtractmetric-in permit 10" '
-        + '-c "set metric -22"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "subtractmetric-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"subtract-metric": 23},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "route-map subtractmetric-out permit 10" '
-        + '-c "set metric -23"'
+
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.0.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "import-route-map": "subtractmetric-in",
+                                            "export-route-map": "subtractmetric-out",
+                                        }
+                                    },
+                                },
+                                {
+                                    "address": "192.168.201.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "import-route-map": "setmetric-in",
+                                            "export-route-map": "setmetric-out",
+                                        }
+                                    },
+                                },
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Clear IN the bgp neighbors to make sure the route-maps are applied
@@ -598,21 +1011,17 @@ def test_bgp_metric_config():
     # Checking BGP config - should show the bgp metric settings in the route-maps
     logger.info("Checking BGP configuration for correct 'set metric' values")
 
-    setmetric111 = (
-        tgen.net["r1"].cmd('vtysh -c "show running" | grep "^ set metric 111"').rstrip()
-    )
+    setmetric111 = set_metric_in_running(tgen.gears["r1"], "setmetric-in", 10)
     assertmsg = (
         "'set metric 111' configuration applied to R1, but not visible in configuration"
     )
-    assert setmetric111 == " set metric 111", assertmsg
+    assert setmetric111 == {"value": 111}, assertmsg
 
-    setmetric222 = (
-        tgen.net["r2"].cmd('vtysh -c "show running" | grep "^ set metric 222"').rstrip()
-    )
+    setmetric222 = set_metric_in_running(tgen.gears["r2"], "setmetric-in", 10)
     assertmsg = (
         "'set metric 222' configuration applied to R2, but not visible in configuration"
     )
-    assert setmetric222 == " set metric 222", assertmsg
+    assert setmetric222 == {"value": 222}, assertmsg
 
 
 def test_bgp_metric_add_config():
@@ -626,13 +1035,11 @@ def test_bgp_metric_add_config():
 
     logger.info("Checking BGP configuration for correct 'set metric' ADD value")
 
-    setmetricP11 = (
-        tgen.net["r1"].cmd('vtysh -c "show running" | grep "^ set metric +11"').rstrip()
-    )
+    setmetricP11 = set_metric_in_running(tgen.gears["r1"], "addmetric-in", 10)
     assertmsg = (
         "'set metric +11' configuration applied to R1, but not visible in configuration"
     )
-    assert setmetricP11 == " set metric +11", assertmsg
+    assert setmetricP11 == {"add-metric": 11}, assertmsg
 
 
 def test_bgp_metric_subtract_config():
@@ -646,13 +1053,11 @@ def test_bgp_metric_subtract_config():
 
     logger.info("Checking BGP configuration for correct 'set metric' SUBTRACT value")
 
-    setmetricM22 = (
-        tgen.net["r2"].cmd('vtysh -c "show running" | grep "^ set metric -22"').rstrip()
-    )
+    setmetricM22 = set_metric_in_running(tgen.gears["r2"], "subtractmetric-in", 10)
     assertmsg = (
         "'set metric -22' configuration applied to R2, but not visible in configuration"
     )
-    assert setmetricM22 == " set metric -22", assertmsg
+    assert setmetricM22 == {"subtract-metric": 22}, assertmsg
 
 
 def test_bgp_set_metric():
@@ -695,41 +1100,89 @@ def test_bgp_remove_metric_rmaps():
 
     # Remove metric route-maps and relevant comfiguration
 
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" '
-        + '-c "address-family ipv4 unicast" '
-        + '-c "no neighbor 192.168.0.2 route-map addmetric-in in" '
-        + '-c "no neighbor 192.168.0.2 route-map addmetric-out out" '
-        + '-c "no neighbor 192.168.101.2 route-map setmetric-in in" '
-        + '-c "no neighbor 192.168.101.2 route-map setmetric-out out" '
+    edits_ok(
+        tgen.gears["r1"],
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/import-route-map",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/export-route-map",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/import-route-map",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/export-route-map",
+                None,
+            ),
+        ],
     )
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "no ip prefix-list net1" '
-        + '-c "no ip prefix-list net2"'
+    edits_ok(
+        tgen.gears["r1"],
+        [
+            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net2']", None),
+            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net1']", None),
+        ],
     )
-    tgen.net["r1"].cmd('vtysh -c "conf t" ' + '-c "no route-map setmetric-in" ')
-    tgen.net["r1"].cmd('vtysh -c "conf t" ' + '-c "no route-map setmetric-out" ')
-    tgen.net["r1"].cmd('vtysh -c "conf t" ' + '-c "no route-map addmetric-in" ')
-    tgen.net["r1"].cmd('vtysh -c "conf t" ' + '-c "no route-map addmetric-out" ')
+    edit_ok(
+        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='setmetric-in']"
+    )
+    edit_ok(
+        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='setmetric-out']"
+    )
+    edit_ok(
+        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='addmetric-in']"
+    )
+    edit_ok(
+        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='addmetric-out']"
+    )
 
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" '
-        + '-c "address-family ipv4 unicast" '
-        + '-c "no neighbor 192.168.0.1 route-map subtractmetric-in in" '
-        + '-c "no neighbor 192.168.0.1 route-map subtractmetric-out out" '
-        + '-c "no neighbor 192.168.201.2 route-map setmetric-in in" '
-        + '-c "no neighbor 192.168.201.2 route-map setmetric-out out" '
+    edits_ok(
+        tgen.gears["r2"],
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/import-route-map",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/export-route-map",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/import-route-map",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/export-route-map",
+                None,
+            ),
+        ],
     )
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" '
-        + '-c "no ip prefix-list net1" '
-        + '-c "no ip prefix-list net2" '
+    edits_ok(
+        tgen.gears["r2"],
+        [
+            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net2']", None),
+            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net1']", None),
+        ],
     )
-    tgen.net["r2"].cmd('vtysh -c "conf t" ' + '-c "no route-map setmetric-in" ')
-    tgen.net["r2"].cmd('vtysh -c "conf t" ' + '-c "no route-map setmetric-out" ')
-    tgen.net["r2"].cmd('vtysh -c "conf t" ' + '-c "no route-map addmetric-in" ')
-    tgen.net["r2"].cmd('vtysh -c "conf t" ' + '-c "no route-map addmetric-out" ')
+    edit_ok(
+        tgen.gears["r2"], "delete", "/frr-route-map:lib/route-map[name='setmetric-in']"
+    )
+    edit_ok(
+        tgen.gears["r2"], "delete", "/frr-route-map:lib/route-map[name='setmetric-out']"
+    )
 
     # Clear IN the bgp neighbors to make sure the route-maps are applied
     tgen.net["r1"].cmd(
@@ -759,6 +1212,13 @@ def test_bgp_remove_metric_rmaps():
         assert res is None, assertmsg
 
 
+def rib_install_cfg(router):
+    "install-routes-in-rib of all-instances in mgmtd's running data (None: unset)."
+    data = datastore(router, "running", "/frr-bgp:bgp")
+    assert "frr-bgp:bgp" in data, "no BGP in mgmtd's running data: %s" % data
+    return data["frr-bgp:bgp"].get("all-instances", {}).get("install-routes-in-rib")
+
+
 def test_bgp_norib():
     "Test BGP disable RIB (Zebra) Route Install"
 
@@ -770,17 +1230,20 @@ def test_bgp_norib():
 
     logger.info("Configuring 'bgp no-rib' on router r1")
 
-    tgen.net["r1"].cmd('vtysh -c "conf t" -c "bgp no-rib"')
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"install-routes-in-rib": False}}},
+    )
 
     # Checking BGP config - should show the "bgp no-rib" under the router bgp section
     logger.info("Checking BGP configuration for 'bgp no-rib'")
 
-    norib_cfg = (
-        tgen.net["r1"].cmd('vtysh -c "show running" | grep "^bgp no-rib"').rstrip()
-    )
+    norib_cfg = rib_install_cfg(tgen.gears["r1"])
 
     assertmsg = "'bgp no-rib' configuration applied, but not visible in configuration"
-    assert norib_cfg == "bgp no-rib", assertmsg
+    assert norib_cfg is False, assertmsg
 
 
 def test_bgp_norib_routes():
@@ -841,19 +1304,22 @@ def test_bgp_disable_norib():
 
     logger.info("Configuring 'no bgp no-rib' on router r1")
 
-    tgen.net["r1"].cmd('vtysh -c "conf t" -c "no bgp no-rib"')
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"install-routes-in-rib": True}}},
+    )
 
     # Checking BGP config - should show the "bgp no-rib" under the router bgp section
     logger.info("Checking BGP configuration for 'bgp no-rib'")
 
-    norib_cfg = (
-        tgen.net["r1"].cmd('vtysh -c "show running" | grep "^ bgp no-rib"').rstrip()
-    )
+    norib_cfg = rib_install_cfg(tgen.gears["r1"])
 
     assertmsg = (
         "'no bgp no-rib'configuration applied, but still visible in configuration"
     )
-    assert norib_cfg == "", assertmsg
+    assert norib_cfg is not False, assertmsg
 
 
 def test_bgp_disable_norib_routes():
@@ -916,11 +1382,43 @@ def test_bgp_delayopen_without():
 
     # 1.1 enable peering shutdown
     logger.info("Enable shutdown of peering between r1 and r4")
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "neighbor 192.168.101.2 shutdown"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.2", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r4"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65100" -c "neighbor 192.168.101.1 shutdown"'
+    edit_ok(
+        tgen.gears["r4"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.1", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # 1.2 wait for peers to shut down (poll output)
@@ -944,11 +1442,43 @@ def test_bgp_delayopen_without():
 
     # 1.3 disable peering shutdown
     logger.info("Disable shutdown of peering between r1 and r4")
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "no neighbor 192.168.101.2 shutdown"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.2", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r4"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65100" -c "no neighbor 192.168.101.1 shutdown"'
+    edit_ok(
+        tgen.gears["r4"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # 1.4 wait for peers to establish connection (poll output)
@@ -993,11 +1523,43 @@ def test_bgp_delayopen_singular():
 
     # 2.1 enable peering shutdown
     logger.info("Enable shutdown of peering between r1 and r4")
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "neighbor 192.168.101.2 shutdown"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.2", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r4"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65100" -c "neighbor 192.168.101.1 shutdown"'
+    edit_ok(
+        tgen.gears["r4"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.1", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # 2.2 wait for peers to shut down (poll output)
@@ -1021,8 +1583,27 @@ def test_bgp_delayopen_singular():
 
     # 2.3 set delayopen on R1 to 240
     logger.info("Setting DelayOpenTime for neighbor r4 to 240 seconds on r1")
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "neighbor 192.168.101.2 timers delayopen 240"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.101.2",
+                                    "timers": {"delay-open": 240},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # 2.4 check config (poll output)
@@ -1039,11 +1620,43 @@ def test_bgp_delayopen_singular():
 
     # 2.5 disable peering shutdown
     logger.info("Disable shutdown of peering between r1 and r4")
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "no neighbor 192.168.101.2 shutdown"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.2", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r4"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65100" -c "no neighbor 192.168.101.1 shutdown"'
+    edit_ok(
+        tgen.gears["r4"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.101.1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # 2.6 wait for peers to establish connection (poll output)
@@ -1071,8 +1684,10 @@ def test_bgp_delayopen_singular():
 
     # 2.7 unset delayopen on R1
     logger.info("Disabling DelayOpenTimer for neighbor r4 on r1")
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "no neighbor 192.168.101.2 timers delayopen"'
+    edit_ok(
+        tgen.gears["r1"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/timers/delay-open",
     )
 
     # 2.8 check config (poll output)
@@ -1105,11 +1720,43 @@ def test_bgp_delayopen_dual():
 
     # 3.1 enable peering shutdown
     logger.info("Enable shutdown of peering between r2 and r5")
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "neighbor 192.168.201.2 shutdown"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.201.2", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r5"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65200" -c "neighbor 192.168.201.1 shutdown"'
+    edit_ok(
+        tgen.gears["r5"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.201.1", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # 3.2 wait for peers to shut down (pool output)
@@ -1133,12 +1780,50 @@ def test_bgp_delayopen_dual():
 
     # 3.3 set delayopen on R2 to 60s and on R5 to 30s
     logger.info("Setting DelayOpenTime for neighbor r5 to 60 seconds on r2")
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "neighbor 192.168.201.2 timers delayopen 60"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.201.2",
+                                    "timers": {"delay-open": 60},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     logger.info("Setting DelayOpenTime for neighbor r2 to 30 seconds on r5")
-    tgen.net["r5"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65200" -c "neighbor 192.168.201.1 timers delayopen 30"'
+    edit_ok(
+        tgen.gears["r5"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.201.1",
+                                    "timers": {"delay-open": 30},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # 3.4 check config (poll output)
@@ -1162,11 +1847,43 @@ def test_bgp_delayopen_dual():
 
     ## 3.5 disable peering shutdown
     logger.info("Disable shutdown of peering between r2 and r5")
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "no neighbor 192.168.201.2 shutdown"'
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.201.2", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    tgen.net["r5"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65200" -c "no neighbor 192.168.201.1 shutdown"'
+    edit_ok(
+        tgen.gears["r5"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.201.1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     ## 3.6 wait for peers to reach connect or active state (poll output)
@@ -1220,12 +1937,16 @@ def test_bgp_delayopen_dual():
 
     # 3.8 unset delayopen on R2 and R5
     logger.info("Disabling DelayOpenTimer for neighbor r5 on r2")
-    tgen.net["r2"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65000" -c "no neighbor 192.168.201.2 timers delayopen"'
+    edit_ok(
+        tgen.gears["r2"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/timers/delay-open",
     )
     logger.info("Disabling DelayOpenTimer for neighbor r2 on r5")
-    tgen.net["r5"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65200" -c "no neighbor 192.168.201.1 timers delayopen"'
+    edit_ok(
+        tgen.gears["r5"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.1']/timers/delay-open",
     )
 
     # 3.9 check config (poll output)

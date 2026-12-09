@@ -6,7 +6,6 @@
 #
 
 import os
-import re
 import sys
 import json
 import pytest
@@ -17,6 +16,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
@@ -33,7 +33,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -41,6 +41,38 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+SERVICES = "/frr-services:services"
+DOMAIN = SERVICES + "/domain[name='dc']/evpn/flooding"
+# the l3vpn of the bridge domain of each VNI of r1
+L3VPN = {10: "default", 20: "default", 30: "default", 40: "vrf-red"}
+BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+
+
+def bd_flooding(vni):
+    "The path of the flooding mode of the bridge domain of vni on r1."
+    return SERVICES + (
+        "/l3vpn[name='%s']/vpls[name='bd%d']/domain[name='dc']/evpn/flooding"
+        % (L3VPN[vni], vni)
+    )
+
+
+def set_bd_flooding(vni, mode):
+    "A merge of the flooding mode of the bridge domain of vni."
+    bd = {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": {"flooding": mode}}]}
+    data = {"frr-services:services": {"l3vpn": [{"name": L3VPN[vni], "vpls": [bd]}]}}
+    return ("merge", SERVICES, data)
+
+
+def set_domain_flooding(mode):
+    "A merge of the flooding mode of the domain, which the bridge domains inherit."
+    data = {
+        "frr-services:services": {
+            "domain": [{"name": "dc", "evpn": {"flooding": mode}}]
+        }
+    }
+    return ("merge", SERVICES, data)
 
 
 def test_bgp_evpn_flooding_per_vni():
@@ -198,38 +230,31 @@ def test_bgp_evpn_flooding_per_vni_local():
     def _relearn_remote_vteps(step):
         # zebra installs the flood entries of the remote VTEPs as they come,
         # with the mode it has for their VNI at that time.
-        r1.vtysh_cmd(
-            """
-            configure terminal
-             router bgp 65001
-              neighbor 192.168.1.2 shutdown
-            """
-        )
+        tree = {"neighbor": [{"address": "192.168.1.2", "admin-state": "disable"}]}
+        data = {
+            "frr-services:services": {
+                "l3vpn": [{"name": "default", "frr-bgp:bgp": tree}]
+            }
+        }
+        edit_ok(r1, "merge", SERVICES, data)
         _expect_json(
             "show evpn vni json",
             {str(vni): {"numRemoteVteps": 0} for vni in (10, 20, 30)},
             step + ", remote VTEPs withdrawn",
         )
-        r1.vtysh_cmd(
-            """
-            configure terminal
-             router bgp 65001
-              no neighbor 192.168.1.2 shutdown
-            """
-        )
+        edit_ok(r1, "remove", BGP + "/neighbor[address='192.168.1.2']/admin-state")
         _expect_json(
             "show evpn vni json",
             {str(vni): {"numRemoteVteps": 1} for vni in (10, 20, 30)},
             step + ", remote VTEPs learnt again",
         )
 
-    def _expect_vni_config(vni, line, step):
+    def _expect_vni_config(vni, mode, step):
         def _check():
-            output = r1.vtysh_cmd("show running-config bgpd")
-            match = re.search(r"\n  vni %d\n(.*?)\n  exit-vni" % vni, output, re.DOTALL)
-            if match and line in match.group(1).splitlines():
+            data = datastore(r1, "running", bd_flooding(vni))
+            if data.get("frr-services:flooding") == mode:
                 return None
-            return "no '%s' under vni %d" % (line.strip(), vni)
+            return "flooding of bd%d is not %s in mgmtd: %s" % (vni, mode, data)
 
         _, result = topotest.run_and_expect(_check, None, count=5, wait=1)
         assert result is None, "%s: %s" % (step, result)
@@ -239,162 +264,73 @@ def test_bgp_evpn_flooding_per_vni_local():
     _expect_flooded_vnis([20], "startup")
 
     # A mode of its own for VNI 10 must not change the other VNIs.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           vni 10
-            flooding head-end-replication
-        """
-    )
+    edits_ok(r1, [set_bd_flooding(10, "head-end-replication")])
     _expect_flooded_vnis([10, 20], "head-end replication on VNI 10")
 
     # Back to the global mode.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           vni 10
-            no flooding head-end-replication
-        """
-    )
+    edit_ok(r1, "remove", bd_flooding(10))
     _expect_flooded_vnis([20], "VNI 10 back to the global mode")
 
     # The global mode applies to the VNIs that inherit it only.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           flooding head-end-replication
-        """
-    )
+    edits_ok(r1, [set_domain_flooding("head-end-replication")])
     _expect_flooded_vnis([10, 20, 30], "global head-end replication")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           vni 20
-            flooding disable
-        """
-    )
+    edits_ok(r1, [set_bd_flooding(20, "disable")])
     _expect_flooded_vnis([10, 30], "flooding disabled on VNI 20")
     _relearn_remote_vteps("flooding disabled on VNI 20")
     _expect_flooded_vnis([10, 30], "flooding disabled on VNI 20, relearnt")
 
     # Back to the initial configuration.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           vni 20
-            flooding head-end-replication
-           exit-vni
-           flooding disable
-        """
+    edits_ok(
+        r1,
+        [
+            set_bd_flooding(20, "head-end-replication"),
+            set_domain_flooding("disable"),
+        ],
     )
     _expect_flooded_vnis([20], "initial configuration")
     _relearn_remote_vteps("initial configuration")
     _expect_flooded_vnis([20], "initial configuration, relearnt")
 
-    # "no vni" puts the VNI back to the global mode.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           vni 30
-            flooding head-end-replication
-        """
-    )
+    # Removing the mode of a VNI puts it back to the global mode.
+    edits_ok(r1, [set_bd_flooding(30, "head-end-replication")])
     _expect_flooded_vnis([20, 30], "head-end replication on VNI 30")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           no vni 30
-        """
-    )
+    edit_ok(r1, "remove", bd_flooding(30))
     _expect_flooded_vnis([20], "VNI 30 unconfigured")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           vni 30
-        """
-    )
 
     # A mode removed while its VNI is down must not stay in zebra.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           flooding head-end-replication
-           vni 20
-            flooding disable
-        """
+    edits_ok(
+        r1,
+        [
+            set_domain_flooding("head-end-replication"),
+            set_bd_flooding(20, "disable"),
+        ],
     )
     _expect_flooded_vnis([10, 30], "flooding disabled on VNI 20")
     r1.run("ip link set dev vxlan20 down")
     _expect_json(
         "show bgp l2vpn evpn vni 20 json", {"inKernel": "False"}, "VNI 20 down"
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           vni 20
-            no flooding disable
-        """
-    )
+    edit_ok(r1, "remove", bd_flooding(20))
     r1.run("ip link set dev vxlan20 up")
     _expect_flooded_vnis([10, 20, 30], "VNI 20 back to the global mode while down")
 
     # Back to the initial configuration.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           vni 20
-            flooding head-end-replication
-           exit-vni
-           flooding disable
-        """
+    edits_ok(
+        r1,
+        [
+            set_bd_flooding(20, "head-end-replication"),
+            set_domain_flooding("disable"),
+        ],
     )
     _expect_flooded_vnis([20], "initial configuration")
 
-    # The mode of a VNI is kept in the configuration, even if it is the same
-    # as the one of the BGP instance of the VRF of the VNI (VNI 40 in vrf-red,
-    # which has an L3VNI).
+    # The mode of a VNI of a tenant's bridge domain is kept in the
+    # configuration (VNI 40 in vrf-red, which has an L3VNI).
     _expect_json("show bgp vrf vrf-red vni json", {"l2Vnis": [40]}, "VNI 40 in vrf-red")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           vni 40
-            flooding head-end-replication
-        """
-    )
-    _expect_vni_config(40, "   flooding head-end-replication", "VNI 40 configuration")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65001
-          address-family l2vpn evpn
-           no vni 40
-        """
-    )
+    edits_ok(r1, [set_bd_flooding(40, "head-end-replication")])
+    _expect_vni_config(40, "head-end-replication", "VNI 40 configuration")
+    edit_ok(r1, "remove", bd_flooding(40))
 
 
 if __name__ == "__main__":

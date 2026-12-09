@@ -1219,6 +1219,112 @@ static void parse_test(struct peer *peer, struct test_segment *t, int type)
 	bgp_attr_unintern_sub(&attr);
 }
 
+/*
+ * Encoding test: the next hop of an MP_REACH_NLRI is written in the address
+ * family of the session it goes out on, whatever length the attribute
+ * arrived with. The length byte must match the bytes written, and the
+ * attribute must parse back.
+ */
+static struct encode_segment {
+	const char *name;
+	const char *desc;
+	afi_t afi;
+	safi_t safi;
+	bool ipv6_session;
+	uint8_t attr_nhlen;
+	uint8_t want_nhlen;
+} mp_reach_encode_segments[] = {
+	{ "BGP-LS-v6-nhlen0", "BGP-LS MP Reach on an IPv6 session, locally originated", AFI_BGP_LS,
+	  SAFI_BGP_LS, true, 0, BGP_ATTR_NHLEN_IPV6_GLOBAL },
+	{ "BGP-LS-v6-nhlen4", "BGP-LS MP Reach on an IPv6 session, learned over IPv4", AFI_BGP_LS,
+	  SAFI_BGP_LS, true, BGP_ATTR_NHLEN_IPV4, BGP_ATTR_NHLEN_IPV6_GLOBAL },
+	{ "BGP-LS-v6-nhlen16", "BGP-LS MP Reach on an IPv6 session, global next hop", AFI_BGP_LS,
+	  SAFI_BGP_LS, true, BGP_ATTR_NHLEN_IPV6_GLOBAL, BGP_ATTR_NHLEN_IPV6_GLOBAL },
+	{ "BGP-LS-v6-nhlen32",
+	  "BGP-LS MP Reach on an IPv6 session, global and link-local next hop", AFI_BGP_LS,
+	  SAFI_BGP_LS, true, BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL, BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL },
+	{ "BGP-LS-v4-nhlen0", "BGP-LS MP Reach on an IPv4 session, locally originated", AFI_BGP_LS,
+	  SAFI_BGP_LS, false, 0, BGP_ATTR_NHLEN_IPV4 },
+	{ "BGP-LS-v4-nhlen16", "BGP-LS MP Reach on an IPv4 session, learned over IPv6", AFI_BGP_LS,
+	  SAFI_BGP_LS, false, BGP_ATTR_NHLEN_IPV6_GLOBAL, BGP_ATTR_NHLEN_IPV4 },
+	{ "BGP-LS-v4-nhlen32", "BGP-LS MP Reach on an IPv4 session, learned with a link-local",
+	  AFI_BGP_LS, SAFI_BGP_LS, false, BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL, BGP_ATTR_NHLEN_IPV4 },
+	{ NULL, NULL, 0, 0, false, 0, 0 },
+};
+
+static void encode_test(struct peer *peer, struct encode_segment *t)
+{
+	struct attr attr = {};
+	struct attr parsed = {};
+	struct bgp_nlri nlri = {};
+	struct stream *s = stream_new(BGP_MAX_PACKET_SIZE);
+	size_t sizep, nhlenp, bodylen;
+	uint8_t nhlen;
+	int parse_ret;
+	int oldfailed = failed;
+	bool ok;
+
+	printf("%s: %s\n", t->name, t->desc);
+
+	if (t->ipv6_session) {
+		SET_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6);
+		UNSET_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV4);
+	} else {
+		SET_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV4);
+		UNSET_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6);
+	}
+
+	attr.mp_nexthop_len = t->attr_nhlen;
+	inet_pton(AF_INET, "192.0.2.1", &attr.mp_nexthop_global_in);
+	attr.nexthop = attr.mp_nexthop_global_in;
+	if (t->attr_nhlen >= BGP_ATTR_NHLEN_IPV6_GLOBAL)
+		inet_pton(AF_INET6, "2001:db8::1", &attr.mp_nexthop_global);
+	if (t->attr_nhlen == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL)
+		inet_pton(AF_INET6, "fe80::1", &attr.mp_nexthop_local);
+
+	sizep = bgp_packet_mpattr_start(s, peer, t->afi, t->safi, NULL, &attr);
+	bgp_packet_mpattr_end(s, sizep);
+
+	/* length(2), AFI(2), SAFI(1), then the next hop length */
+	nhlenp = sizep + 5;
+	nhlen = stream_getc_from(s, nhlenp);
+	/* next hop, then the reserved byte ends the attribute */
+	ok = nhlen == t->want_nhlen && stream_get_endp(s) == nhlenp + 1 + nhlen + 1;
+	printf("next hop length: %u, want %u, bytes %zu\n", nhlen, t->want_nhlen,
+	       stream_get_endp(s) - nhlenp - 2);
+
+	bodylen = stream_get_endp(s) - sizep - 2;
+	stream_reset(peer->connection->curr);
+	stream_put(peer->connection->curr, s->data + sizep + 2, bodylen);
+	/* The NLRI field is not parsed here, it only must not be empty. */
+	stream_putl(peer->connection->curr, 0);
+	{
+		struct bgp_attr_parser_args attr_args = {
+			.connection = peer->connection,
+			.length = bodylen + 4,
+			.total = 1,
+			.attr = &parsed,
+			.type = BGP_ATTR_MP_REACH_NLRI,
+			.flags = BGP_ATTR_FLAG_OPTIONAL,
+			.startp = BGP_INPUT_PNT(peer->connection),
+		};
+
+		parse_ret = bgp_mp_reach_parse(&attr_args, &nlri);
+	}
+	printf("parses back?: %s\n", parse_ret ? "no" : "yes");
+	ok = ok && parse_ret == 0 && parsed.mp_nexthop_len == t->want_nhlen;
+
+	if (!ok)
+		failed++;
+	printf("%s", (failed > oldfailed) ? "failed!" : "OK");
+	if (failed)
+		printf(" (%u)", failed);
+	printf("\n\n");
+
+	bgp_attr_unintern_sub(&parsed);
+	stream_free(s);
+}
+
 static struct bgp *bgp;
 static as_t asn = 100;
 
@@ -1282,6 +1388,10 @@ int main(void)
 	while (mp_prefix_sid[i].name)
 		parse_test(peer, &mp_prefix_sid[i++],
 			   BGP_ATTR_PREFIX_SID);
+
+	i = 0;
+	while (mp_reach_encode_segments[i].name)
+		encode_test(peer, &mp_reach_encode_segments[i++]);
 	printf("failures: %d\n", failed);
 	return failed;
 }

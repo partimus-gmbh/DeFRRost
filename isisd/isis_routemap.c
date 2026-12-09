@@ -261,6 +261,17 @@ static void isis_route_map_update(const char *name)
 
 							if (redist->map_name &&
 							    strcmp(redist->map_name, name) == 0) {
+								/*
+								 * The map may have arrived, changed
+								 * or gone: an absent map denies.
+								 */
+								route_map_counter_decrement(
+									redist->map);
+								redist->map =
+									route_map_lookup_by_name(
+										redist->map_name);
+								route_map_counter_increment(
+									redist->map);
 								isis_redist_update(area, level + 1,
 										   afi_skt_for_redist_protocol(
 											   protocol),
@@ -273,7 +284,8 @@ static void isis_route_map_update(const char *name)
 
 void isis_route_map_init(void)
 {
-	route_map_init();
+	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
+	route_map_init_new(true);
 
 	route_map_add_hook(isis_route_map_update);
 	route_map_delete_hook(isis_route_map_update);

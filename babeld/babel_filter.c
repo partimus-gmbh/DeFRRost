@@ -15,14 +15,31 @@ Copyright 2011 by Matthieu Boutier and Juliusz Chroboczek
 #include "distribute.h"
 #include "util.h"
 
+/*
+ * Whether the distribute-list dist denies p in the direction distribute. A
+ * list it names that is absent denies every prefix (the apply of NULL
+ * denies): it may not have arrived yet, and once it does its hook applies
+ * it (babel_distribute_update_all()).
+ */
+static bool babel_distribute_denies(const struct distribute *dist, int distribute, afi_t family,
+				    struct prefix *p)
+{
+	if (!dist)
+		return false;
+	if (dist->list[distribute] &&
+	    access_list_apply(access_list_lookup(family, dist->list[distribute]), p) == FILTER_DENY)
+		return true;
+	if (dist->prefix[distribute] &&
+	    prefix_list_apply(prefix_list_lookup(family, dist->prefix[distribute]), p) ==
+		    PREFIX_DENY)
+		return true;
+	return false;
+}
+
 int babel_filter(int output, const unsigned char *prefix, unsigned short plen, unsigned int ifindex)
 {
 	struct interface *ifp = if_lookup_by_index(ifindex, VRF_DEFAULT);
-	babel_interface_nfo *babel_ifp = ifp ? babel_get_if_nfo(ifp) : NULL;
 	struct prefix p;
-	struct distribute *dist = NULL;
-	struct access_list *alist;
-	struct prefix_list *plist;
 	int distribute;
 	struct babel *babel;
 	afi_t family;
@@ -39,47 +56,18 @@ int babel_filter(int output, const unsigned char *prefix, unsigned short plen, u
 		family = AFI_IP6;
 	}
 
-	if (babel_ifp != NULL && babel_ifp->list[distribute]) {
-		if (access_list_apply(babel_ifp->list[distribute], &p) == FILTER_DENY) {
-			debugf(BABEL_DEBUG_FILTER, "%pFX filtered by distribute %s", &p,
-			       output ? "out" : "in");
-			return INFINITY;
-		}
-	}
-	if (babel_ifp != NULL && babel_ifp->prefix[distribute]) {
-		if (prefix_list_apply(babel_ifp->prefix[distribute], &p) == PREFIX_DENY) {
-			debugf(BABEL_DEBUG_FILTER, "%pFX filtered by distribute %s", &p,
-			       output ? "out" : "in");
-			return INFINITY;
-		}
-	}
-
-	/* All interface filter check. */
 	babel = babel_lookup();
-	if (babel)
-		dist = distribute_lookup(babel->distribute_ctx, NULL);
-	if (dist) {
-		if (dist->list[distribute]) {
-			alist = access_list_lookup(family, dist->list[distribute]);
+	if (!babel)
+		return 0;
 
-			if (alist) {
-				if (access_list_apply(alist, &p) == FILTER_DENY) {
-					debugf(BABEL_DEBUG_FILTER, "%pFX filtered by distribute %s",
-					       &p, output ? "out" : "in");
-					return INFINITY;
-				}
-			}
-		}
-		if (dist->prefix[distribute]) {
-			plist = prefix_list_lookup(family, dist->prefix[distribute]);
-			if (plist) {
-				if (prefix_list_apply(plist, &p) == PREFIX_DENY) {
-					debugf(BABEL_DEBUG_FILTER, "%pFX filtered by distribute %s",
-					       &p, output ? "out" : "in");
-					return INFINITY;
-				}
-			}
-		}
+	/* the interface's distribute-list, then the one for all interfaces */
+	if ((ifp && babel_distribute_denies(distribute_lookup(babel->distribute_ctx, ifp->name),
+					    distribute, family, &p)) ||
+	    babel_distribute_denies(distribute_lookup(babel->distribute_ctx, NULL), distribute,
+				    family, &p)) {
+		debugf(BABEL_DEBUG_FILTER, "%pFX filtered by distribute %s", &p,
+		       output ? "out" : "in");
+		return INFINITY;
 	}
 	return 0;
 }

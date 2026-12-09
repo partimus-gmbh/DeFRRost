@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-vpn-types {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/vpn-types";
+  prefix frr-vpn-types;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "Typed values shared by the service model and BGP: route
+     distinguishers (RFC 4364), route targets and route origins (RFC
+     4360, RFC 5668). Every value is stored in its parts with integer or
+     address types, never as a pattern-checked string, so each part is
+     range-checked and the 2-octet and 4-octet AS encodings stay
+     distinct. The MD-CLI reads and writes them in the compact
+     '<admin>:<number>' form (frr-cli:compact-form).
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-04 {
+    description
+      "Initial revision.";
+  }
+
+  grouping route-distinguisher {
+    description
+      "One route distinguisher (RFC 4364 section 4.2). The type follows
+       from the case: as2 is type 0, ipv4 type 1, as4 type 2.";
+    choice type {
+      mandatory true;
+      description
+        "Encoding of the route distinguisher.";
+      container as2 {
+        description
+          "Type 0: 2-octet AS administrator, 4-octet assigned number.";
+        leaf administrator {
+          type uint16;
+          mandatory true;
+          description
+            "AS number.";
+        }
+        leaf assigned-number {
+          type uint32;
+          mandatory true;
+          description
+            "Number assigned by the AS.";
+        }
+      }
+      container ipv4 {
+        description
+          "Type 1: IPv4 address administrator, 2-octet assigned number.";
+        leaf administrator {
+          type inet:ipv4-address-no-zone;
+          mandatory true;
+          description
+            "IPv4 address, usually the router ID.";
+        }
+        leaf assigned-number {
+          type uint16;
+          mandatory true;
+          description
+            "Number assigned by the address owner.";
+        }
+      }
+      container as4 {
+        description
+          "Type 2: 4-octet AS administrator, 2-octet assigned number.";
+        leaf administrator {
+          type uint32;
+          mandatory true;
+          description
+            "AS number.";
+        }
+        leaf assigned-number {
+          type uint16;
+          mandatory true;
+          description
+            "Number assigned by the AS.";
+        }
+      }
+    }
+  }
+
+  grouping extended-community-value {
+    description
+      "One AS-specific, IPv4-address-specific or 4-octet-AS-specific
+       extended community value (RFC 4360 section 3, RFC 5668). The
+       subtype (route target or route origin) comes from where it is
+       used.";
+    choice type {
+      mandatory true;
+      description
+        "Encoding of the value.";
+      container as2 {
+        description
+          "2-octet AS specific: global administrator 2 octets, local
+           administrator 4 octets.";
+        leaf global-admin {
+          type uint16;
+          mandatory true;
+          description
+            "AS number.";
+        }
+        leaf local-admin {
+          type uint32;
+          mandatory true;
+          description
+            "Value assigned by the AS.";
+        }
+      }
+      container ipv4 {
+        description
+          "IPv4 address specific: global administrator 4 octets (an
+           address), local administrator 2 octets.";
+        leaf global-admin {
+          type inet:ipv4-address-no-zone;
+          mandatory true;
+          description
+            "IPv4 address.";
+        }
+        leaf local-admin {
+          type uint16;
+          mandatory true;
+          description
+            "Value assigned by the address owner.";
+        }
+      }
+      container as4 {
+        description
+          "4-octet AS specific (RFC 5668): global administrator 4
+           octets, local administrator 2 octets.";
+        leaf global-admin {
+          type uint32;
+          mandatory true;
+          description
+            "AS number.";
+        }
+        leaf local-admin {
+          type uint16;
+          mandatory true;
+          description
+            "Value assigned by the AS.";
+        }
+      }
+    }
+  }
+
+  grouping extended-community-set {
+    description
+      "A set of extended community values of one subtype, one list per
+       encoding. The parts are the keys, so a value appears once.";
+    list as2 {
+      key "global-admin local-admin";
+      description
+        "2-octet AS specific values.";
+      leaf global-admin {
+        type uint16;
+        description
+          "AS number.";
+      }
+      leaf local-admin {
+        type uint32;
+        description
+          "Value assigned by the AS.";
+      }
+    }
+    list ipv4 {
+      key "global-admin local-admin";
+      description
+        "IPv4 address specific values.";
+      leaf global-admin {
+        type inet:ipv4-address-no-zone;
+        description
+          "IPv4 address.";
+      }
+      leaf local-admin {
+        type uint16;
+        description
+          "Value assigned by the address owner.";
+      }
+    }
+    list as4 {
+      key "global-admin local-admin";
+      description
+        "4-octet AS specific values (RFC 5668).";
+      leaf global-admin {
+        type uint32;
+        description
+          "AS number.";
+      }
+      leaf local-admin {
+        type uint16;
+        description
+          "Value assigned by the AS.";
+      }
+    }
+  }
+
+  grouping route-target {
+    description
+      "One route target (RFC 4360 subtype 0x02).";
+    uses extended-community-value;
+  }
+
+  grouping route-target-set {
+    description
+      "A set of route targets (RFC 4360 subtype 0x02).";
+    uses extended-community-set;
+  }
+
+  grouping import-route-target-set {
+    description
+      "Route targets a received route is matched against: fully
+       qualified values, and values that match any global
+       administrator.";
+    uses extended-community-set;
+    list any-global-admin {
+      key "local-admin";
+      description
+        "Matches a route target with this local administrator and any
+         global administrator ('*:<number>'). Import only: an advertised
+         route carries fully qualified route targets.";
+      leaf local-admin {
+        type uint32;
+        description
+          "Local administrator to match.";
+      }
+    }
+  }
+
+  grouping route-origin {
+    description
+      "One route origin, the site of origin (RFC 4360 subtype 0x03). A
+       route origin is a different extended community from a route
+       target with the same parts.";
+    uses extended-community-value;
+  }
+
+  grouping route-origin-set {
+    description
+      "A set of route origins (RFC 4360 subtype 0x03).";
+    uses extended-community-set;
+  }
+}

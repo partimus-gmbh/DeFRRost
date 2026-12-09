@@ -178,6 +178,10 @@ void eigrp_nbr_delete(struct eigrp_neighbor *nbr)
 	eigrp_fifo_free(nbr->multicast_queue);
 	eigrp_fifo_free(nbr->retrans_queue);
 	event_cancel(&nbr->t_holddown);
+	if (nbr->nbr_gr_prefixes)
+		list_delete(&nbr->nbr_gr_prefixes);
+	if (nbr->nbr_gr_prefixes_send)
+		list_delete(&nbr->nbr_gr_prefixes_send);
 
 	if (nbr->ei)
 		eigrp_nbr_hash_del(&nbr->ei->nbr_hash_head, nbr);

@@ -15,6 +15,7 @@ extern "C" {
 #include "frrevent.h"
 #include "mgmt_defines.h"
 #include "mgmt_msg_native.h"
+#include "model_driven.h"
 
 /***************************************************************
  * Macros
@@ -66,13 +67,15 @@ struct mgmt_fe_client_cbs {
 	void (*lock_ds_notify)(struct mgmt_fe_client *client, uintptr_t user_data,
 			       uint64_t client_id, uintptr_t session_id,
 			       uintptr_t user_session_client, uint64_t req_id, bool lock_ds,
-			       bool success, enum mgmt_ds_id ds_id, char *errmsg_if_any);
+			       bool success, enum mgmt_ds_id ds_id, enum cli_engine engine,
+			       char *errmsg_if_any);
 
 	void (*commit_config_notify)(struct mgmt_fe_client *client, uintptr_t user_data,
 				     uint64_t client_id, uintptr_t session_id,
 				     uintptr_t user_session_client, uint64_t req_id, bool success,
 				     enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
-				     bool validate_only, bool unlock, const char *errmsg_if_any);
+				     enum cli_engine engine, bool validate_only, bool unlock,
+				     const char *errmsg_if_any);
 
 	/* Called when get-tree result is returned */
 	int (*get_tree_notify)(struct mgmt_fe_client *client, uintptr_t user_data,
@@ -191,6 +194,9 @@ mgmt_fe_destroy_client_session(struct mgmt_fe_client *client,
  * ds_id
  *    Datastore ID (Running/Candidate/Oper/Startup)
  *
+ * engine
+ *    The CLI engine whose modules the lock covers.
+ *
  * lock_ds
  *    TRUE for lock request, FALSE for unlock request.
  *
@@ -198,7 +204,8 @@ mgmt_fe_destroy_client_session(struct mgmt_fe_client *client,
  *    0 on success, otherwise msg_conn_send_msg() return values.
  */
 extern int mgmt_fe_send_lockds_req(struct mgmt_fe_client *client, uint64_t session_id,
-				   uint64_t req_id, enum mgmt_ds_id ds_id, bool lock_ds, bool scok);
+				   uint64_t req_id, enum mgmt_ds_id ds_id, enum cli_engine engine,
+				   bool lock_ds, bool scok);
 
 /*
  * Send SET_COMMMIT_REQ to MGMTD for one or more config data(s).
@@ -218,6 +225,9 @@ extern int mgmt_fe_send_lockds_req(struct mgmt_fe_client *client, uint64_t sessi
  * dst_ds_id
  *    Destination datastore ID where data needs to be committed to.
  *
+ * engine
+ *    The CLI engine whose modules are committed, see struct mgmt_msg_commit.
+ *
  * validate_only
  *    TRUE if data needs to be validated only, FALSE otherwise.
  *
@@ -225,15 +235,19 @@ extern int mgmt_fe_send_lockds_req(struct mgmt_fe_client *client, uint64_t sessi
  *    TRUE if need to restore Src DS back to Dest DS, FALSE otherwise.
  *
  * unlock
- *    Passed through to the resulting reply.
+ *    An implicit commit, see struct mgmt_msg_commit. Passed through to the
+ *    resulting reply.
+ *
+ * no_history
+ *    Keep no record of the commit in the commit history.
  *
  * Returns:
  *    0 on success, otherwise msg_conn_send_msg() return values.
  */
 extern int mgmt_fe_send_commit_req(struct mgmt_fe_client *client, uint64_t session_id,
 				   uint64_t req_id, enum mgmt_ds_id src_ds_id,
-				   enum mgmt_ds_id dst_ds_id, bool validate_only, bool abort,
-				   bool unlock);
+				   enum mgmt_ds_id dst_ds_id, enum cli_engine engine,
+				   bool validate_only, bool abort, bool unlock, bool no_history);
 
 /*
  * Send NOTIFY-SELECT to MGMTD daemon.

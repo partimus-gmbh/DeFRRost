@@ -270,7 +270,6 @@ struct attr {
 	ifindex_t nh_ifindex;
 	uint8_t nh_flags;
 
-#define BGP_ATTR_NH_VALID 0x01
 #define BGP_ATTR_NH_IF_OPERSTATE 0x02
 #define BGP_ATTR_NH_MP_PREFER_GLOBAL 0x04 /* MP Nexthop preference */
 
@@ -482,11 +481,7 @@ extern unsigned int attrhash_key_make(const void *p);
 extern void attr_show_all(struct vty *vty, bool summary);
 extern unsigned long int attr_count(void);
 extern unsigned long int attr_unknown_count(void);
-extern void bgp_path_attribute_discard_vty(struct vty *vty, struct peer *peer,
-					   const char *discard_attrs, bool set);
-extern void bgp_path_attribute_withdraw_vty(struct vty *vty, struct peer *peer,
-					    const char *withdraw_attrs,
-					    bool set);
+extern const char *bgp_path_attribute_type_name(uint8_t type);
 extern enum bgp_attr_parse_ret bgp_attr_ignore(struct peer *peer, uint8_t type);
 
 /* Cluster list prototypes. */

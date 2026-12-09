@@ -68,6 +68,9 @@ const size_t cap_minsizes[] = {
 	[CAPABILITY_CODE_LINK_LOCAL] = CAPABILITY_CODE_LINK_LOCAL_LEN,
 };
 
+/* The number of entries of cap_minsizes[], for readers outside this file. */
+const size_t cap_minsizes_count = array_size(cap_minsizes);
+
 /* value the capability must be a multiple of.
  * 0-data capabilities won't be checked against this.
  * Other capabilities whose data doesn't fall on convenient boundaries for this
@@ -323,6 +326,41 @@ void bgp_capability_vty_out(struct vty *vty, struct peer *peer, bool use_json,
 	}
 }
 
+bool bgp_capability_af_taken(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (!peer->afc[afi][safi])
+		return false;
+	return !peer_established(peer->connection) || peer->afc_nego[afi][safi];
+}
+
+bool bgp_capability_llgr_af_taken(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return bgp_capability_af_taken(peer, afi, safi) &&
+	       CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_RESTART_AF_RCV);
+}
+
+bool bgp_capability_paths_limit_af_taken(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return bgp_capability_af_taken(peer, afi, safi) &&
+	       CHECK_FLAG(peer->cap, PEER_CAP_ADDPATH_RCV) &&
+	       CHECK_FLAG(peer->af_cap[afi][safi],
+			  PEER_CAP_ADDPATH_AF_RX_RCV | PEER_CAP_ADDPATH_AF_TX_RCV);
+}
+
+bool bgp_capability_orf_af_taken(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (!((afi == AFI_IP && safi == SAFI_UNICAST) || (afi == AFI_IP && safi == SAFI_MULTICAST) ||
+	      (afi == AFI_IP6 && safi == SAFI_UNICAST)))
+		return false;
+	return bgp_capability_af_taken(peer, afi, safi);
+}
+
+bool bgp_capability_enhe_valid(afi_t afi, safi_t safi, afi_t nh_afi)
+{
+	return afi == AFI_IP && nh_afi == AFI_IP6 &&
+	       (safi == SAFI_UNICAST || safi == SAFI_MPLS_VPN || safi == SAFI_LABELED_UNICAST);
+}
+
 static void bgp_capability_mp_data(struct stream *s, struct capability_mp_data *mpc)
 {
 	mpc->afi = stream_getw(s);
@@ -477,9 +515,7 @@ static int bgp_capability_orf_entry(struct peer_connection *connection,
 		}
 
 		/* AFI vs SAFI */
-		if (!((afi == AFI_IP && safi == SAFI_UNICAST)
-		      || (afi == AFI_IP && safi == SAFI_MULTICAST)
-		      || (afi == AFI_IP6 && safi == SAFI_UNICAST))) {
+		if (!bgp_capability_orf_af_taken(peer, afi, safi)) {
 			bgp_capability_orf_not_support(peer, pkt_afi, pkt_safi,
 						       type, mode);
 			continue;
@@ -583,7 +619,7 @@ static int bgp_capability_restart(struct peer_connection *connection,
 					"%s Addr-family %s/%s(afi/safi) not supported. Ignore the Graceful Restart capability for this AFI/SAFI",
 					peer->host, iana_afi2str(pkt_afi),
 					iana_safi2str(pkt_safi));
-		} else if (!peer->afc[afi][safi]) {
+		} else if (!bgp_capability_af_taken(peer, afi, safi)) {
 			if (bgp_debug_neighbor_events(peer))
 				zlog_debug(
 					"%s Addr-family %s/%s(afi/safi) not enabled. Ignore the Graceful Restart capability",
@@ -628,9 +664,7 @@ static int bgp_capability_llgr(struct peer_connection *connection, struct capabi
 					"%s Addr-family %s/%s(afi/safi) not supported. Ignore the Long-lived Graceful Restart capability for this AFI/SAFI",
 					peer->host, iana_afi2str(pkt_afi),
 					iana_safi2str(pkt_safi));
-		} else if (!peer->afc[afi][safi]
-			   || !CHECK_FLAG(peer->af_cap[afi][safi],
-					  PEER_CAP_RESTART_AF_RCV)) {
+		} else if (!bgp_capability_llgr_af_taken(peer, afi, safi)) {
 			if (bgp_debug_neighbor_events(peer))
 				zlog_debug(
 					"%s Addr-family %s/%s(afi/safi) not enabled. Ignore the Long-lived Graceful Restart capability",
@@ -750,7 +784,9 @@ static int bgp_capability_addpath(struct peer_connection *connection, struct cap
 					peer->host, iana_afi2str(pkt_afi),
 					iana_safi2str(pkt_safi));
 			continue;
-		} else if (!peer->afc[afi][safi]) {
+		}
+
+		if (!bgp_capability_af_taken(peer, afi, safi)) {
 			if (bgp_debug_neighbor_events(peer))
 				zlog_debug(
 					"%s Addr-family %s/%s(afi/safi) not enabled. Ignore the AddPath capability for this AFI/SAFI",
@@ -813,7 +849,7 @@ static int bgp_capability_paths_limit(struct peer_connection *connection,
 					   peer->host, iana_afi2str(pkt_afi),
 					   iana_safi2str(pkt_safi));
 			continue;
-		} else if (!peer->afc[afi][safi]) {
+		} else if (!bgp_capability_af_taken(peer, afi, safi)) {
 			if (bgp_debug_neighbor_events(peer))
 				zlog_debug("%s Addr-family %s/%s(afi/safi) not enabled. Ignore the Paths-Limit capability for this AFI/SAFI",
 					   peer->host, iana_afi2str(pkt_afi),
@@ -871,8 +907,7 @@ static void bgp_capability_paths_limit_check(struct peer *peer)
 			continue;
 
 		if (CHECK_FLAG(peer->cap, PEER_CAP_PATHS_LIMIT_RCV) &&
-		    CHECK_FLAG(peer->af_cap[afi][safi],
-			       PEER_CAP_ADDPATH_AF_RX_RCV | PEER_CAP_ADDPATH_AF_TX_RCV))
+		    bgp_capability_paths_limit_af_taken(peer, afi, safi))
 			continue;
 
 		if (bgp_debug_neighbor_events(peer))
@@ -933,9 +968,7 @@ static int bgp_capability_enhe(struct peer_connection *connection, struct capabi
 		 */
 		nh_afi = afi_iana2int(pkt_nh_afi);
 
-		if (afi != AFI_IP || nh_afi != AFI_IP6
-		    || !(safi == SAFI_UNICAST || safi == SAFI_MPLS_VPN
-			 || safi == SAFI_LABELED_UNICAST)) {
+		if (!bgp_capability_enhe_valid(afi, safi, nh_afi)) {
 			flog_warn(
 				EC_BGP_CAPABILITY_INVALID_DATA,
 				"%s Unexpected afi/safi/next-hop afi: %s/%s/%u in Extended Next-hop capability, ignoring",
@@ -943,6 +976,8 @@ static int bgp_capability_enhe(struct peer_connection *connection, struct capabi
 				iana_safi2str(pkt_safi), pkt_nh_afi);
 			continue;
 		}
+		if (!bgp_capability_af_taken(peer, afi, safi))
+			continue;
 
 		SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_ENHE_AF_RCV);
 
@@ -1635,24 +1670,14 @@ int bgp_open_option_parse(struct peer_connection *connection, uint16_t length, i
 	if (bgp_role_violation(connection))
 		return -1;
 
-	/* Check there are no common AFI/SAFIs and send Unsupported Capability
-	   error. */
+	/*
+	 * Check there are no common AFI/SAFIs and send Unsupported Capability
+	 * error. Every family counts (peer_active_nego()): a list by hand left
+	 * unreachability out, so a sole common unreachability family failed.
+	 */
 	if (*mp_capability
 	    && !CHECK_FLAG(peer->flags, PEER_FLAG_OVERRIDE_CAPABILITY)) {
-		if (!peer->afc_nego[AFI_IP][SAFI_UNICAST]
-		    && !peer->afc_nego[AFI_IP][SAFI_MULTICAST]
-		    && !peer->afc_nego[AFI_IP][SAFI_LABELED_UNICAST]
-		    && !peer->afc_nego[AFI_IP][SAFI_MPLS_VPN]
-		    && !peer->afc_nego[AFI_IP][SAFI_ENCAP]
-		    && !peer->afc_nego[AFI_IP][SAFI_FLOWSPEC]
-		    && !peer->afc_nego[AFI_IP6][SAFI_UNICAST]
-		    && !peer->afc_nego[AFI_IP6][SAFI_MULTICAST]
-		    && !peer->afc_nego[AFI_IP6][SAFI_LABELED_UNICAST]
-		    && !peer->afc_nego[AFI_IP6][SAFI_MPLS_VPN]
-		    && !peer->afc_nego[AFI_IP6][SAFI_ENCAP]
-		    && !peer->afc_nego[AFI_IP6][SAFI_FLOWSPEC]
-		    && !peer->afc_nego[AFI_L2VPN][SAFI_EVPN]
-		    && !peer->afc_nego[AFI_BGP_LS][SAFI_BGP_LS]) {
+		if (!peer_active_nego(peer)) {
 			flog_err(EC_BGP_PKT_OPEN,
 				 "%s [Error] Configured AFI/SAFIs do not overlap with received MP capabilities",
 				 peer->host);
@@ -1663,6 +1688,41 @@ int bgp_open_option_parse(struct peer_connection *connection, uint16_t length, i
 		}
 	}
 	return 0;
+}
+
+/*
+ * A capability whose value is a list of per-family tuples with at least one
+ * entry (ADD-PATH, RFC 7911 section 4: "one or more"; Paths-Limit): begin
+ * writes the option and capability headers, the caller writes the tuples,
+ * end sets both lengths, or takes the headers back out of the stream when no
+ * tuple was written. Returns whether the capability went out.
+ */
+static size_t bgp_open_cap_list_begin(struct stream *s, uint8_t code, bool ext_opt_params)
+{
+	size_t start = stream_get_endp(s);
+
+	stream_putc(s, BGP_OPEN_OPT_CAP);
+	ext_opt_params ? stream_putw(s, 0) : stream_putc(s, 0); /* Option Length */
+	stream_putc(s, code);
+	stream_putc(s, 0); /* Capability Length */
+	return start;
+}
+
+static bool bgp_open_cap_list_end(struct stream *s, size_t start, bool ext_opt_params)
+{
+	size_t optlen_at = start + 1;
+	size_t caplen_at = optlen_at + (ext_opt_params ? 2 : 1) + 1;
+	size_t caplen = stream_get_endp(s) - caplen_at - 1;
+
+	if (!caplen) {
+		stream_set_endp(s, start);
+		return false;
+	}
+
+	ext_opt_params ? stream_putw_at(s, optlen_at, caplen + 2)
+		       : stream_putc_at(s, optlen_at, caplen + 2);
+	stream_putc_at(s, caplen_at, caplen);
+	return true;
 }
 
 static void bgp_open_capability_orf(struct stream *s, struct peer_connection *connection,
@@ -1728,8 +1788,8 @@ static void bgp_open_capability_orf(struct stream *s, struct peer_connection *co
 	orf_len = stream_get_endp(s) - orfp - 1;
 	stream_putc_at(s, orfp, orf_len);
 
-	/* Total Capability Len. */
-	cap_len = stream_get_endp(s) - capp - 1;
+	/* Total Capability Len: what follows the option's length field */
+	cap_len = stream_get_endp(s) - capp - (ext_opt_params ? 2 : 1);
 	ext_opt_params ? stream_putw_at(s, capp, cap_len)
 		       : stream_putc_at(s, capp, cap_len);
 }
@@ -1894,8 +1954,7 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	safi_t safi;
 	iana_safi_t pkt_safi = IANA_SAFI_UNICAST;
 	as_t local_as;
-	uint8_t afi_safi_count = 0;
-	bool adv_addpath_tx = false;
+	size_t list;
 
 	/* Non-Ext OP Len. */
 	cp = stream_get_endp(s);
@@ -2021,51 +2080,39 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_ROLE)) {
 		SET_FLAG(peer->cap, PEER_CAP_ROLE_ADV);
 		stream_putc(s, BGP_OPEN_OPT_CAP);
-		stream_putc(s, CAPABILITY_CODE_ROLE_LEN + 2);
+		ext_opt_params ? stream_putw(s, CAPABILITY_CODE_ROLE_LEN + 2)
+			       : stream_putc(s, CAPABILITY_CODE_ROLE_LEN + 2);
 		stream_putc(s, CAPABILITY_CODE_ROLE);
 		stream_putc(s, CAPABILITY_CODE_ROLE_LEN);
 		stream_putc(s, peer->local_role);
 	}
 
-	/* AddPath */
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (peer->afc[afi][safi]) {
-			afi_safi_count++;
-
-			/* Only advertise addpath TX if a feature that
-			 * will use it is
-			 * configured */
-			if (peer->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
-				adv_addpath_tx = true;
-
-			/* If we have enabled labeled unicast, we MUST check
-			 * against unicast SAFI because addpath IDs are
-			 * allocated under unicast SAFI, the same as the RIB
-			 * is managed in unicast SAFI.
-			 */
-			if (safi == SAFI_LABELED_UNICAST)
-				if (peer->addpath_type[afi][SAFI_UNICAST] !=
-				    BGP_ADDPATH_NONE)
-					adv_addpath_tx = true;
-		}
-	}
-
-	SET_FLAG(peer->cap, PEER_CAP_ADDPATH_ADV);
-	stream_putc(s, BGP_OPEN_OPT_CAP);
-	ext_opt_params
-		? stream_putw(s, (CAPABILITY_CODE_ADDPATH_LEN * afi_safi_count)
-					 + 2)
-		: stream_putc(s, (CAPABILITY_CODE_ADDPATH_LEN * afi_safi_count)
-					 + 2);
-	stream_putc(s, CAPABILITY_CODE_ADDPATH);
-	stream_putc(s, CAPABILITY_CODE_ADDPATH_LEN * afi_safi_count);
-
+	/*
+	 * AddPath: one tuple per active family with a direction, none without
+	 * one (RFC 7911 section 4 defines the values 1, 2 and 3 only)
+	 */
+	list = bgp_open_cap_list_begin(s, CAPABILITY_CODE_ADDPATH, ext_opt_params);
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (peer->afc[afi][safi]) {
 			bool adv_addpath_rx =
 				!CHECK_FLAG(peer->af_flags[afi][safi],
 					    PEER_FLAG_DISABLE_ADDPATH_RX);
+			/*
+			 * TX only where a feature that uses it is configured,
+			 * per family: one flag for all families advertised TX
+			 * where the configuration leaves it off. The type is
+			 * read from its slot (bgp_cfg_safi()), the one the
+			 * setter writes and the update group reads.
+			 */
+			safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
+			bool adv_addpath_tx = peer->addpath_type[afi][tx_safi] != BGP_ADDPATH_NONE;
 			uint8_t flags = 0;
+
+			if (!adv_addpath_rx && !adv_addpath_tx) {
+				UNSET_FLAG(peer->af_cap[afi][safi], PEER_CAP_ADDPATH_AF_RX_ADV);
+				UNSET_FLAG(peer->af_cap[afi][safi], PEER_CAP_ADDPATH_AF_TX_ADV);
+				continue;
+			}
 
 			/* Convert AFI, SAFI to values for packet. */
 			bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi,
@@ -2099,19 +2146,10 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 			stream_putc(s, flags);
 		}
 	}
+	COND_FLAG(peer->cap, PEER_CAP_ADDPATH_ADV, bgp_open_cap_list_end(s, list, ext_opt_params));
 
-	/* Paths-Limit capability */
-	SET_FLAG(peer->cap, PEER_CAP_PATHS_LIMIT_ADV);
-	stream_putc(s, BGP_OPEN_OPT_CAP);
-	ext_opt_params ? stream_putw(s, (CAPABILITY_CODE_PATHS_LIMIT_LEN *
-					 afi_safi_count) +
-						2)
-		       : stream_putc(s, (CAPABILITY_CODE_PATHS_LIMIT_LEN *
-					 afi_safi_count) +
-						2);
-	stream_putc(s, CAPABILITY_CODE_PATHS_LIMIT);
-	stream_putc(s, CAPABILITY_CODE_PATHS_LIMIT_LEN * afi_safi_count);
-
+	/* Paths-Limit capability: as AddPath, a tuple per active family */
+	list = bgp_open_cap_list_begin(s, CAPABILITY_CODE_PATHS_LIMIT, ext_opt_params);
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!peer->afc[afi][safi])
 			continue;
@@ -2124,6 +2162,8 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 
 		SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_PATHS_LIMIT_AF_ADV);
 	}
+	COND_FLAG(peer->cap, PEER_CAP_PATHS_LIMIT_ADV,
+		  bgp_open_cap_list_end(s, list, ext_opt_params));
 
 	/* ORF capability. */
 	FOREACH_AFI_SAFI (afi, safi) {
@@ -2136,8 +2176,14 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 		}
 	}
 
+	/*
+	 * The capabilities whose default the instance gives: what the peer
+	 * holds, of its own, of its group or of the instance (bgpd.h,
+	 * peer_default_flag_line()).
+	 */
+
 	/* Dynamic capability. */
-	if (peergroup_flag_check(peer, PEER_FLAG_DYNAMIC_CAPABILITY)) {
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_DYNAMIC_CAPABILITY)) {
 		SET_FLAG(peer->cap, PEER_CAP_DYNAMIC_ADV);
 		stream_putc(s, BGP_OPEN_OPT_CAP);
 		ext_opt_params
@@ -2148,7 +2194,7 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	}
 
 	/* Link-Local Next Hop capability. */
-	if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL)) {
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_LINK_LOCAL)) {
 		SET_FLAG(peer->cap, PEER_CAP_LINK_LOCAL_ADV);
 		stream_putc(s, BGP_OPEN_OPT_CAP);
 		ext_opt_params ? stream_putw(s, CAPABILITY_CODE_LINK_LOCAL_LEN + 2)
@@ -2210,8 +2256,8 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	 * the implementation MUST include a configuration switch to enable
 	 * or disable its use, and that switch MUST be off by default.
 	 */
-	if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD) ||
-	    peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW)) {
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD) ||
+	    CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW)) {
 		SET_FLAG(peer->cap, PEER_CAP_SOFT_VERSION_ADV);
 		stream_putc(s, BGP_OPEN_OPT_CAP);
 		rcapp = stream_get_endp(s);
@@ -2229,7 +2275,7 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 		if (len > BGP_MAX_SOFT_VERSION)
 			len = BGP_MAX_SOFT_VERSION;
 
-		if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
 			/* For old software version capability, prepend the length byte. */
 			stream_putc(s, len);
 		stream_put(s, cmd_software_version_get(), len);

@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen, TopoRouter
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.bfdd, pytest.mark.ospfd]
 
@@ -46,6 +47,7 @@ ROUTES = 20000
 PEER = "10.0.12.2"
 OSPF_NBR = "10.254.0.2"
 BFD_DROP = "iptables {} INPUT -p udp --dport 3784 -j DROP"
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 
 
 def build_topo(tgen):
@@ -69,7 +71,7 @@ def setup_module(mod):
                 (TopoRouter.RD_MGMTD, None),
                 (TopoRouter.RD_BFD, None),
                 (TopoRouter.RD_OSPF, None),
-                (TopoRouter.RD_BGP, None),
+                (TopoRouter.RD_BGP, "--model"),
                 (TopoRouter.RD_SHARP, None),
             ],
         )
@@ -225,18 +227,36 @@ def _bgp_peer_count():
     return int(match.group(1)) if match else None
 
 
-def _change_and_check(msg, lines, group):
+def _change_and_check(msg, group):
     """
-    Apply lines under router bgp on r1, wait for convergence and for the old
-    peer object to be freed (bgpd back to the prior number of peer objects),
-    then check both BFD clients still get notified and bgpd still holds
-    the session on its own.
+    Delete the BGP neighbor on r1 and add it again into group, each in a
+    commit of its own, wait for convergence and for the old peer object to
+    be freed (bgpd back to the prior number of peer objects), then check
+    both BFD clients still get notified and bgpd still holds the session on
+    its own.
     """
     r1 = get_topogen().gears["r1"]
     peers = _bgp_peer_count()
     assert peers, "r1: cannot read the BGP peer count from show memory"
 
-    r1.vtysh_cmd("\n".join(["configure terminal", "router bgp 65001"] + lines))
+    edit_ok(r1, "delete", "{}/neighbor[address='{}']".format(BGP, PEER))
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [{"address": PEER, "group": group}]
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     _expect_converged(msg, group)
     _, result = topotest.run_and_expect(_bgp_peer_count, peers, count=60, wait=1)
@@ -270,24 +290,10 @@ def test_bgp_ospf_bfd_peer_group_move():
         pytest.skip(tgen.errors)
 
     step("Move the BGP neighbor SH1 -> SH2")
-    _change_and_check(
-        "after moving to SH2",
-        [
-            "no neighbor {} peer-group SH1".format(PEER),
-            "neighbor {} peer-group SH2".format(PEER),
-        ],
-        "SH2",
-    )
+    _change_and_check("after moving to SH2", "SH2")
 
     step("Move the BGP neighbor back SH2 -> SH1")
-    _change_and_check(
-        "after moving back to SH1",
-        [
-            "no neighbor {} peer-group SH2".format(PEER),
-            "neighbor {} peer-group SH1".format(PEER),
-        ],
-        "SH1",
-    )
+    _change_and_check("after moving back to SH1", "SH1")
 
 
 def test_bgp_ospf_bfd_neighbor_delete_readd():
@@ -296,11 +302,7 @@ def test_bgp_ospf_bfd_neighbor_delete_readd():
         pytest.skip(tgen.errors)
 
     step("Delete the BGP neighbor and re-add it into SH2")
-    _change_and_check(
-        "after delete and re-add",
-        ["no neighbor {}".format(PEER), "neighbor {} peer-group SH2".format(PEER)],
-        "SH2",
-    )
+    _change_and_check("after delete and re-add", "SH2")
 
 
 def test_memory_leak():

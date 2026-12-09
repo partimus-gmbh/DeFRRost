@@ -71,7 +71,7 @@ def setup_module(mod):
             daemons=[
                 ("zebra", "-M snmp"),
                 ("isisd", "-M snmp"),
-                ("bgpd", "-M snmp"),
+                ("bgpd", "-M snmp --model"),
                 ("ripd", "-M snmp"),
                 ("ospfd", "-M snmp"),
                 ("ospf6d", "-M snmp"),

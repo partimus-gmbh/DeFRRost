@@ -40,6 +40,9 @@
 #include "json.h"
 #include "ferr.h"
 #include "sockopt.h"
+#include "base64.h"
+#include "model_driven.h"
+#include "vtysh/vtysh_mdcli.h"
 
 DEFINE_MTYPE_STATIC(MVTYSH, VTYSH_CMD, "Vtysh cmd copy");
 
@@ -251,8 +254,12 @@ static int vtysh_client_run(struct vtysh_client *vclient, const char *line,
 	char *bufvalid, *end = NULL;
 	char terminator[3] = {0, 0, 0};
 
+	vclient->sent = false;
+
 	/* vclinet was previously active, try to reconnect */
 	if (vclient->fd == VTYSH_WAS_ACTIVE) {
+		if (vclient->held)
+			goto out_err;
 		ret = vtysh_reconnect(vclient);
 		if (ret < 0)
 			goto out_err;
@@ -265,6 +272,8 @@ static int vtysh_client_run(struct vtysh_client *vclient, const char *line,
 	if (ret <= 0) {
 		/* close connection and try to reconnect */
 		vclient_close(vclient);
+		if (vclient->held)
+			goto out_err;
 		ret = vtysh_reconnect(vclient);
 		if (ret < 0)
 			goto out_err;
@@ -273,6 +282,7 @@ static int vtysh_client_run(struct vtysh_client *vclient, const char *line,
 		if (ret <= 0)
 			goto out_err;
 	}
+	vclient->sent = true;
 
 	bufvalid = buf;
 	do {
@@ -458,6 +468,18 @@ static int vtysh_client_execute(struct vtysh_client *head_client,
 	return vtysh_client_run_all(head_client, line, 0, NULL, NULL);
 }
 
+/*
+ * Send a marker of a configuration load to every connected instance of a
+ * daemon type. A daemon arms state at the start marker that only its end
+ * marker takes back (ospfd sends no Hello in between), so an instance
+ * that fails does not keep the marker from the instances after it. The
+ * failure is returned once all of them have the marker.
+ */
+static int vtysh_client_execute_marker(struct vtysh_client *head_client, const char *line)
+{
+	return vtysh_client_run_all(head_client, line, 1, NULL, NULL);
+}
+
 /* Execute by name */
 static int vtysh_client_execute_name(const char *name, const char *line)
 {
@@ -485,25 +507,42 @@ static int vtysh_client_execute_name(const char *name, const char *line)
  * line
  *    the specific command to execute
  */
-static void vtysh_client_config(struct vtysh_client *head_client, char *line)
+static int vtysh_client_config(struct vtysh_client *head_client, char *line)
 {
+	int ret;
+
 	/* watchfrr currently doesn't load any config, and has some hardcoded
 	 * settings that show up in "show run".  skip it here (for now at
 	 * least) so we don't get that mangled up in config-write.
 	 */
 	if (head_client->flag == VTYSH_WATCHFRR)
-		return;
+		return CMD_SUCCESS;
 
 	/* suppress output to user */
 	gvty->of_saved = gvty->of;
 	gvty->of = NULL;
-	vtysh_client_run_all(head_client, line, 1, vtysh_config_parse_line,
-			     NULL);
+	ret = vtysh_client_run_all(head_client, line, 1, vtysh_config_parse_line, NULL);
+	vtysh_config_yang_section_done();
 	gvty->of = gvty->of_saved;
+	return ret;
+}
+
+/*
+ * mgmtd holds the model-driven configuration, which no other daemon writes:
+ * its part is whole only when mgmtd answered the command. A daemon that is
+ * not connected or lost on the way answers nothing (vtysh_client_run()
+ * reports that as a success), which leaves the connection closed.
+ */
+static bool vtysh_client_config_whole(const struct vtysh_client *vclient, int ret)
+{
+	if (vclient->flag != VTYSH_MGMTD)
+		return true;
+	return vclient->fd >= 0 && ret == CMD_SUCCESS;
 }
 
 /* Command execution over the vty interface. */
-static int vtysh_execute_func(const char *line, int pager)
+/* Command execution over the vty interface: the legacy CLI engine. */
+static int vtysh_execute_legacy_func(const char *line, int pager)
 {
 	int ret, cmd_stat;
 	unsigned int i;
@@ -662,6 +701,50 @@ static int vtysh_execute_func(const char *line, int pager)
 	return cmd_stat;
 }
 
+/* The switch between the engines sits in front of the legacy engine. */
+static int vtysh_execute_func(const char *line, int pager)
+{
+	int ret;
+
+	if (vtysh_mdcli_dispatch(line, pager, &ret))
+		return ret;
+	return vtysh_execute_legacy_func(line, pager);
+}
+
+int vtysh_execute_legacy(const char *line, int pager)
+{
+	return vtysh_execute_legacy_func(line, pager);
+}
+
+/*
+ * The MD-CLI has a vty of its own in mgmtd: its session is apart from the
+ * legacy CLI's, whose node follows the legacy context.
+ */
+static struct vtysh_client mdcli_client = {
+	.fd = -1,
+	.name = "mgmtd",
+	.flag = VTYSH_MGMTD,
+};
+
+static int vtysh_connect(struct vtysh_client *vclient);
+
+int vtysh_mdcli_run(const char *line, void (*callback)(void *, const char *), void *arg)
+{
+	FILE *saved = gvty->of;
+	int ret;
+
+	if (mdcli_client.fd < 0 && vtysh_connect(&mdcli_client) < 0) {
+		vty_out(gvty, "%% mgmtd is not running\n");
+		return CMD_WARNING;
+	}
+	/* with a callback the lines go to it only */
+	if (callback)
+		gvty->of = NULL;
+	ret = vtysh_client_run(&mdcli_client, line, callback, arg, NULL);
+	gvty->of = saved;
+	return ret;
+}
+
 int vtysh_execute_no_pager(const char *line)
 {
 	return vtysh_execute_func(line, 0);
@@ -705,6 +788,7 @@ int vtysh_mark_file(const char *filename)
 	int lineno = 0;
 	char *vty_buf_copy = NULL;
 	char *vty_buf_trimmed = NULL;
+	bool section = false, replace = false;
 
 	if (strncmp("-", filename, 1) == 0)
 		confp = stdin;
@@ -729,6 +813,12 @@ int vtysh_mark_file(const char *filename)
 	while (fgets(vty->buf, VTY_BUFSIZ, confp)) {
 		lineno++;
 		tried = 0;
+
+		/* the YANG section is no CLI, it is copied after the text */
+		if (yang_config_section_is_divider(vty->buf, &replace)) {
+			section = true;
+			break;
+		}
 		strlcpy(vty_buf_copy, vty->buf, VTY_BUFSIZ);
 		vty_buf_trimmed = trim(vty_buf_copy);
 
@@ -844,18 +934,50 @@ int vtysh_mark_file(const char *filename)
 		}
 		}
 	}
+	if (ferror(confp)) {
+		/* the lines so far are a part of the file, frr-reload takes
+		 * the output of a successful run for all of it
+		 */
+		fprintf(stderr, "%% Could not read the configuration file %s after line %d: %s\n",
+			filename, lineno, safe_strerror(errno));
+		vty_close(vty);
+		XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);
+		if (closefp)
+			fclose(closefp);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	/* This is the end */
 	vty_out(vty, "\nend\n");
+	ret = 0;
+	if (section) {
+		/* the section's bytes as they are, NUL bytes included */
+		size_t len;
+		char *data = yang_config_read(confp, &len);
+
+		if (data) {
+			vty_out(vty, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, replace ? " " : "",
+				replace ? YANG_CONFIG_SECTION_REPLACE : "");
+			buffer_put(vty->obuf, data, len);
+			XFREE(MTYPE_TMP, data);
+		} else {
+			fprintf(stderr, "%% Could not read the YANG section of %s: %s\n", filename,
+				safe_strerror(errno));
+			ret = CMD_WARNING_CONFIG_FAILED;
+		}
+	}
 	vty_close(vty);
 	XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);
 
 	if (closefp)
 		fclose(closefp);
-	return 0;
+	return ret;
 }
 
-/* Configuration make from file. */
-int vtysh_config_from_file(struct vty *vty, FILE *fp)
+/* Configuration make from file. The text ends at the line of the YANG
+ * section, *section then says that fp is at the section's first line and
+ * *replace whether the line asks for replacement.
+ */
+int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *replace)
 {
 	int ret;
 	const struct cmd_element *cmd;
@@ -865,11 +987,18 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp)
 	char *vty_buf_copy = XCALLOC(MTYPE_VTYSH_CMD, VTY_BUFSIZ);
 	char *vty_buf_trimmed = NULL;
 
+	*section = false;
+	*replace = false;
 	while (fgets(vty->buf, VTY_BUFSIZ, fp)) {
 		lineno++;
 
 		strlcpy(vty_buf_copy, vty->buf, VTY_BUFSIZ);
 		vty_buf_trimmed = trim(vty_buf_copy);
+
+		if (yang_config_section_is_divider(vty->buf, replace)) {
+			*section = true;
+			break;
+		}
 
 		/*
 		 * Ignore the "end" lines, we will generate these where
@@ -950,6 +1079,19 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp)
 				(*cmd->func)(cmd, vty, 0, NULL);
 		}
 		}
+	}
+	/*
+	 * fgets() ends the loop on a read error as at the end of the file.
+	 * The load is a stream and no transaction: the error does not roll
+	 * back what the daemons applied, and a "no" line that was applied has
+	 * removed its configuration. A line that waits in a daemon's batch
+	 * still depends on the commit of that batch, which the end marker of
+	 * the caller asks for. The load fails.
+	 */
+	if (ferror(fp)) {
+		fprintf(stderr, "%% Could not read the configuration file after line %d: %s\n",
+			lineno, safe_strerror(errno));
+		retcode = CMD_WARNING_CONFIG_FAILED;
 	}
 
 	XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);
@@ -1052,13 +1194,29 @@ static int vtysh_process_questionmark(const char *input, int input_len)
  * the usual vtysh's stdin interface. This is the function being registered with
  * readline() api's.
  */
+/* The help of the legacy CLI for a show command, from the MD-CLI's /show. */
+void vtysh_legacy_describe(const char *words)
+{
+	int saved = gvty->node;
+	char *line = XMALLOC(MTYPE_TMP, strlen(words) + 2);
+
+	snprintfrr(line, strlen(words) + 2, "%s ", words);
+	gvty->node = ENABLE_NODE;
+	vtysh_process_questionmark(line, strlen(line));
+	gvty->node = saved;
+	XFREE(MTYPE_TMP, line);
+}
+
 static int vtysh_rl_describe(int a, int b)
 {
 	int ret;
 
 	vty_out(gvty, "\n");
 
-	ret = vtysh_process_questionmark(rl_line_buffer, rl_end);
+	if (vtysh_mdcli_active())
+		ret = vtysh_mdcli_describe(rl_line_buffer, rl_end);
+	else
+		ret = vtysh_process_questionmark(rl_line_buffer, rl_end);
 	rl_on_new_line();
 
 	return ret;
@@ -1145,6 +1303,9 @@ static char **new_completion(const char *text, int start, int end)
 {
 	char **matches;
 
+	if (vtysh_mdcli_active())
+		return vtysh_mdcli_completion(text);
+
 	matches = rl_completion_matches(text, command_generator);
 
 	if (matches) {
@@ -1158,13 +1319,6 @@ static char **new_completion(const char *text, int start, int end)
 }
 
 /* Vty node structures. */
-static struct cmd_node bgp_node = {
-	.name = "bgp",
-	.node = BGP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
 static struct cmd_node rip_node = {
 	.name = "rip",
 	.node = RIP_NODE,
@@ -1298,13 +1452,6 @@ static struct cmd_node nh_group_node = {
 	.prompt = "%s(config-nh-group)# ",
 };
 
-static struct cmd_node rmap_node = {
-	.name = "routemap",
-	.node = RMAP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-route-map)# ",
-};
-
 static struct cmd_node srv6_node = {
 	.name = "srv6",
 	.node = SRV6_NODE,
@@ -1378,138 +1525,6 @@ static struct cmd_node zebra_node = {
 	.node = ZEBRA_NODE,
 	.parent_node = CONFIG_NODE,
 	.prompt = "%s(config-router)# ",
-};
-
-static struct cmd_node bgp_vpnv4_node = {
-	.name = "bgp vpnv4",
-	.node = BGP_VPNV4_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_vpnv6_node = {
-	.name = "bgp vpnv6",
-	.node = BGP_VPNV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_flowspecv4_node = {
-	.name = "bgp ipv4 flowspec",
-	.node = BGP_FLOWSPECV4_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_flowspecv6_node = {
-	.name = "bgp ipv6 flowspec",
-	.node = BGP_FLOWSPECV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4_unreachability_node = {
-	.name = "bgp ipv4 unreachability",
-	.node = BGP_IPV4U_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6_unreachability_node = {
-	.name = "bgp ipv6 unreachability",
-	.node = BGP_IPV6U_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4_node = {
-	.name = "bgp ipv4 unicast",
-	.node = BGP_IPV4_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4m_node = {
-	.name = "bgp ipv4 multicast",
-	.node = BGP_IPV4M_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4l_node = {
-	.name = "bgp ipv4 labeled unicast",
-	.node = BGP_IPV4L_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6_node = {
-	.name = "bgp ipv6",
-	.node = BGP_IPV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6m_node = {
-	.name = "bgp ipv6 multicast",
-	.node = BGP_IPV6M_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_evpn_node = {
-	.name = "bgp evpn",
-	.node = BGP_EVPN_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_evpn_vni_node = {
-	.name = "bgp evpn vni",
-	.node = BGP_EVPN_VNI_NODE,
-	.parent_node = BGP_EVPN_NODE,
-	.prompt = "%s(config-router-af-vni)# ",
-};
-
-static struct cmd_node bgp_ipv6l_node = {
-	.name = "bgp ipv6 labeled unicast",
-	.node = BGP_IPV6L_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bmp_node = {
-	.name = "bmp",
-	.node = BMP_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-bgp-bmp)# "
-};
-
-static struct cmd_node bgp_srv6_node = {
-	.name = "bgp srv6",
-	.node = BGP_SRV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-srv6)# ",
-};
-
-static struct cmd_node bgp_ls_node = {
-	.name = "bgp link-state",
-	.node = BGP_LS_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
 };
 
 static struct cmd_node ospf_node = {
@@ -1615,20 +1630,6 @@ struct cmd_node link_params_node = {
 	.node = LINK_PARAMS_NODE,
 	.parent_node = INTERFACE_NODE,
 	.prompt = "%s(config-link-params)# ",
-};
-
-static struct cmd_node rpki_node = {
-	.name = "rpki",
-	.node = RPKI_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-rpki)# ",
-};
-
-static struct cmd_node rpki_vrf_node = {
-	.name = "rpki",
-	.node = RPKI_VRF_NODE,
-	.parent_node = VRF_NODE,
-	.prompt = "%s(config-vrf-rpki)# ",
 };
 
 static struct cmd_node bfd_node = {
@@ -1774,249 +1775,6 @@ DEFUNSH(VTYSH_ZEBRA, srv6_sid_format_f4024_uncompressed, srv6_sid_format_f4024_u
 	vty->node = SRV6_SID_FORMAT_UNCOMPRESSED_F4024_NODE;
 	return CMD_SUCCESS;
 }
-
-#ifdef HAVE_BGPD
-DEFUNSH(VTYSH_BGPD, router_bgp, router_bgp_cmd,
-	"router bgp [ASNUM [<view|vrf> VIEWVRFNAME] [as-notation <dot|dot+|plain>]]",
-	ROUTER_STR BGP_STR AS_STR
-	"BGP view\nBGP VRF\n"
-	"View/VRF name\n"
-	"Force the AS notation output\n"
-	"use 'AA.BB' format for AS 4 byte values\n"
-	"use 'AA.BB' format for all AS values\n"
-	"use plain format for all AS values\n")
-{
-	vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
-#ifdef KEEP_OLD_VPN_COMMANDS
-DEFUNSH(VTYSH_BGPD, address_family_vpnv4, address_family_vpnv4_cmd,
-	"address-family vpnv4 [unicast]",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV4_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_vpnv6, address_family_vpnv6_cmd,
-	"address-family vpnv6 [unicast]",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV6_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* KEEP_OLD_VPN_COMMANDS */
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4, address_family_ipv4_cmd,
-	"address-family ipv4 [unicast]",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV4_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_flowspecv4, address_family_flowspecv4_cmd,
-	"address-family ipv4 flowspec",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_FLOWSPECV4_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_flowspecv6, address_family_flowspecv6_cmd,
-	"address-family ipv6 flowspec",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_FLOWSPECV6_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4_unreachability, address_family_ipv4_unreachability_cmd,
-	"address-family ipv4 unreachability",
-	"Enter Address Family command mode\n" BGP_AF_STR BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV4U_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6_unreachability, address_family_ipv6_unreachability_cmd,
-	"address-family ipv6 unreachability",
-	"Enter Address Family command mode\n" BGP_AF_STR BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV6U_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4_multicast,
-	address_family_ipv4_multicast_cmd, "address-family ipv4 multicast",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV4M_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4_vpn, address_family_ipv4_vpn_cmd,
-	"address-family ipv4 vpn",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV4_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4_labeled_unicast,
-	address_family_ipv4_labeled_unicast_cmd,
-	"address-family ipv4 labeled-unicast",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV4L_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6, address_family_ipv6_cmd,
-	"address-family ipv6 [unicast]",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV6_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6_multicast,
-	address_family_ipv6_multicast_cmd, "address-family ipv6 multicast",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV6M_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6_vpn, address_family_ipv6_vpn_cmd,
-	"address-family ipv6 vpn",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV6_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6_labeled_unicast,
-	address_family_ipv6_labeled_unicast_cmd,
-	"address-family ipv6 labeled-unicast",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV6L_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD,
-	rpki,
-	rpki_cmd,
-	"rpki",
-	"Enable rpki and enter rpki configuration mode\n")
-{
-	if (vty->node == CONFIG_NODE)
-		vty->node = RPKI_NODE;
-	else
-		vty->node = RPKI_VRF_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD,
-	bmp_targets,
-	bmp_targets_cmd,
-	"bmp targets BMPTARGETS",
-	"BGP Monitoring Protocol\n"
-	"Create BMP target group\n"
-	"Name of the BMP target group\n")
-{
-	vty->node = BMP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD,
-        bgp_srv6,
-        bgp_srv6_cmd,
-        "segment-routing srv6",
-        "Segment-Routing configuration\n"
-        "Segment-Routing SRv6 configuration\n")
-{
-	vty->node = BGP_SRV6_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD,
-        exit_bgp_srv6,
-        exit_bgp_srv6_cmd,
-        "exit",
-        "exit Segment-Routing SRv6 configuration\n")
-{
-	if (vty->node == BGP_SRV6_NODE)
-		vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD,
-        quit_bgp_srv6,
-        quit_bgp_srv6_cmd,
-        "quit",
-        "quit Segment-Routing SRv6 configuration\n")
-{
-	if (vty->node == BGP_SRV6_NODE)
-		vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_evpn, address_family_evpn_cmd,
-	"address-family <l2vpn evpn>",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_EVPN_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, bgp_evpn_vni, bgp_evpn_vni_cmd, "vni " CMD_VNI_RANGE,
-	"VXLAN Network Identifier\n"
-	"VNI number\n")
-{
-	vty->node = BGP_EVPN_VNI_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_link_state, address_family_link_state_cmd,
-	"address-family link-state [link-state]",
-	"Enter Address Family command mode\n"
-	"Link-State Address Family\n"
-	"Link-State Subsequent Address Family\n")
-{
-	vty->node = BGP_LS_NODE;
-	return CMD_SUCCESS;
-}
-
-#endif /* HAVE_BGPD */
 
 DEFUNSH(VTYSH_KEYS, key_chain, key_chain_cmd, "key chain WORD",
 	"Authentication key management\n"
@@ -2335,18 +2093,6 @@ DEFUNSH(VTYSH_AFFMAP, no_affinity_map, vtysh_no_affinity_map_cmd,
 	return CMD_SUCCESS;
 }
 
-DEFUNSH(VTYSH_RMAP_CONFIG, vtysh_route_map, vtysh_route_map_cmd,
-	"route-map RMAP_NAME <deny|permit> (1-65535)",
-	"Create route-map or enter route-map command mode\n"
-	"Route map tag\n"
-	"Route map denies set operations\n"
-	"Route map permits set operations\n"
-	"Sequence to insert to/delete from existing route-map entry\n")
-{
-	vty->node = RMAP_NODE;
-	return CMD_SUCCESS;
-}
-
 #ifdef HAVE_PBRD
 DEFUNSH(VTYSH_PBRD, vtysh_pbr_map, vtysh_pbr_map_cmd,
 	"pbr-map PBRMAP seq (1-700)",
@@ -2558,58 +2304,6 @@ DEFUNSH(VTYSH_REALLYALL, vtysh_quit_all, vtysh_quit_all_cmd, "quit",
 	return vtysh_exit_all(self, vty, argc, argv);
 }
 
-#ifdef HAVE_BGPD
-DEFUNSH(VTYSH_BGPD, exit_address_family, exit_address_family_cmd,
-	"exit-address-family", "Exit from Address Family configuration mode\n")
-{
-	if (vty->node == BGP_IPV4_NODE || vty->node == BGP_IPV4M_NODE
-	    || vty->node == BGP_IPV4L_NODE || vty->node == BGP_VPNV4_NODE
-	    || vty->node == BGP_VPNV6_NODE || vty->node == BGP_IPV6_NODE
-	    || vty->node == BGP_IPV6L_NODE || vty->node == BGP_IPV6M_NODE
-	    || vty->node == BGP_EVPN_NODE
-	    || vty->node == BGP_FLOWSPECV4_NODE
-	    || vty->node == BGP_FLOWSPECV6_NODE
-	    || vty->node == BGP_LS_NODE
-	    || vty->node == BGP_IPV4U_NODE
-	    || vty->node == BGP_IPV6U_NODE)
-		vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, exit_vni, exit_vni_cmd, "exit-vni", "Exit from VNI mode\n")
-{
-	if (vty->node == BGP_EVPN_VNI_NODE)
-		vty->node = BGP_EVPN_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, rpki_exit, rpki_exit_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	vtysh_exit(vty);
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, rpki_quit, rpki_quit_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return rpki_exit(self, vty, argc, argv);
-}
-
-DEFUNSH(VTYSH_BGPD, bmp_exit, bmp_exit_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	vtysh_exit(vty);
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, bmp_quit, bmp_quit_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return bmp_exit(self, vty, argc, argv);
-}
-#endif /* HAVE_BGPD */
-
 DEFUNSH(VTYSH_VRF, exit_vrf_config, exit_vrf_config_cmd, "exit-vrf",
 	"Exit from VRF configuration mode\n")
 {
@@ -2704,18 +2398,6 @@ DEFUNSH(VTYSH_MGMTD, vtysh_quit_ripngd, vtysh_quit_ripngd_cmd, "quit",
 }
 #endif /* HAVE_RIPNGD */
 
-DEFUNSH(VTYSH_RMAP_CONFIG, vtysh_exit_rmap, vtysh_exit_rmap_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_RMAP_CONFIG, vtysh_quit_rmap, vtysh_quit_rmap_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit_rmap(self, vty, argc, argv);
-}
-
 #ifdef HAVE_PBRD
 DEFUNSH(VTYSH_PBRD, vtysh_exit_pbr_map, vtysh_exit_pbr_map_cmd, "exit",
 	"Exit current mode and down to previous mode\n")
@@ -2726,23 +2408,9 @@ DEFUNSH(VTYSH_PBRD, vtysh_exit_pbr_map, vtysh_exit_pbr_map_cmd, "exit",
 DEFUNSH(VTYSH_PBRD, vtysh_quit_pbr_map, vtysh_quit_pbr_map_cmd, "quit",
 	"Exit current mode and down to previous mode\n")
 {
-	return vtysh_exit_rmap(self, vty, argc, argv);
+	return vtysh_exit_pbr_map(self, vty, argc, argv);
 }
 #endif /* HAVE_PBRD */
-
-#ifdef HAVE_BGPD
-DEFUNSH(VTYSH_BGPD, vtysh_exit_bgpd, vtysh_exit_bgpd_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_BGPD, vtysh_quit_bgpd, vtysh_quit_bgpd_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit_bgpd(self, vty, argc, argv);
-}
-#endif /* HAVE_BGPD */
 
 #ifdef HAVE_OSPFD
 DEFUNSH(VTYSH_OSPFD, vtysh_exit_ospfd, vtysh_exit_ospfd_cmd, "exit",
@@ -3390,6 +3058,63 @@ DEFUN (vtysh_show_history,
 	return CMD_SUCCESS;
 }
 
+/*
+ * The process name of a client in a show that collates daemons: its
+ * socket's name without ".vty" for an instance (ospfd-1), else the daemon's.
+ */
+static void vtysh_client_procname(const struct vtysh_client *client, char *buf, size_t len)
+{
+	const char *base = strrchr(client->path, '/');
+	char *ext;
+
+	if (!client->path[0]) {
+		strlcpy(buf, client->name, len);
+		return;
+	}
+	strlcpy(buf, base ? base + 1 : client->path, len);
+	ext = strstr(buf, ".vty");
+	if (ext)
+		*ext = '\0';
+}
+
+/*
+ * Send command_line to every connected process of the daemons that have a
+ * flag of flags (all when 0) or are named daemon, each instance of a daemon
+ * one process. With json, collate their answers into one object keyed by
+ * process name.
+ */
+static void show_collate_send(int flags, const char *daemon, const char *command_line, bool json)
+{
+	struct vtysh_client *client;
+	char procname[MAXPATHLEN];
+	bool first = true;
+	unsigned int i;
+
+	if (json)
+		vty_out(gvty, "{");
+
+	for (i = 0; i < array_size(vtysh_client); i++) {
+		if (flags && !CHECK_FLAG(vtysh_client[i].flag, flags))
+			continue;
+		if (daemon && !strmatch(daemon, vtysh_client[i].name))
+			continue;
+
+		for (client = &vtysh_client[i]; client; client = client->next) {
+			if (client->fd < 0)
+				continue;
+			if (json) {
+				vtysh_client_procname(client, procname, sizeof(procname));
+				vty_out(gvty, "%s\"%s\":", first ? "" : ",", procname);
+			}
+			first = false;
+			vtysh_client_run(client, command_line, NULL, NULL, NULL);
+		}
+	}
+
+	if (json)
+		vty_out(gvty, "}\n");
+}
+
 /* A helper function that is needed because we need to send
  * the "show memory json" command to multiple daemons and
  * collate the results, especially in JSON format.
@@ -3398,36 +3123,7 @@ DEFUN (vtysh_show_history,
  */
 static void show_collate_json_send(const char *daemon, const char *command_line)
 {
-	unsigned int i;
-	bool first = true;
-
-	vty_out(gvty, "{");
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		const struct vtysh_client *client = &vtysh_client[i];
-		bool is_connected = true;
-
-		if (daemon && !strmatch(daemon, vtysh_client[i].name))
-			continue;
-
-		for (; client; client = client->next)
-			if (client->fd < 0)
-				is_connected = false;
-
-		if (!is_connected)
-			continue;
-
-		if (!first)
-			vty_out(gvty, ",");
-		else
-			first = false;
-
-		vty_out(gvty, "\"%s\":", vtysh_client[i].name);
-
-		vtysh_client_execute_name(vtysh_client[i].name, command_line);
-	}
-
-	vty_out(gvty, "}\n");
+	show_collate_send(0, daemon, command_line, true);
 }
 
 /* Memory */
@@ -3683,6 +3379,7 @@ DEFUN (vtysh_write_terminal,
 	vtysh_config_dump();
 	vty_close_pager(vty);
 	vty_out(vty, "end\n");
+	vtysh_config_dump_yang_section();
 
 	return CMD_SUCCESS;
 }
@@ -3700,8 +3397,6 @@ DEFUN (vtysh_show_running_config,
 
 static void show_route_map_send(const char *route_map, bool unused, bool json)
 {
-	unsigned int i;
-	bool first = true;
 	char command_line[128];
 
 	if (unused)
@@ -3714,36 +3409,7 @@ static void show_route_map_send(const char *route_map, bool unused, bool json)
 	if (json)
 		strlcat(command_line, " json", sizeof(command_line));
 
-	if (json)
-		vty_out(gvty, "{");
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		const struct vtysh_client *client = &vtysh_client[i];
-		bool is_connected = true;
-
-		if (!CHECK_FLAG(client->flag, VTYSH_RMAP_SHOW))
-			continue;
-
-		for (; client; client = client->next)
-			if (client->fd < 0)
-				is_connected = false;
-
-		if (!is_connected)
-			continue;
-
-		if (json && !first)
-			vty_out(gvty, ",");
-		else
-			first = false;
-
-		if (json)
-			vty_out(gvty, "\"%s\":", vtysh_client[i].name);
-
-		vtysh_client_execute_name(vtysh_client[i].name, command_line);
-	}
-
-	if (json)
-		vty_out(gvty, "}\n");
+	show_collate_send(VTYSH_RMAP_SHOW, NULL, command_line, json);
 }
 
 DEFPY (show_route_map,
@@ -3775,8 +3441,6 @@ static void show_prefix_list_send(afi_t afi, const char *prefix_list,
 				  const char *seq, enum display_type dtype,
 				  bool json)
 {
-	unsigned int i;
-	bool first = true;
 	char command_line[128];
 
 	if (afi == AFI_IP)
@@ -3798,36 +3462,7 @@ static void show_prefix_list_send(afi_t afi, const char *prefix_list,
 	if (json)
 		strlcat(command_line, " json", sizeof(command_line));
 
-	if (json)
-		vty_out(gvty, "{");
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		const struct vtysh_client *client = &vtysh_client[i];
-		bool is_connected = true;
-
-		if (!CHECK_FLAG(client->flag, VTYSH_PREFIX_LIST_SHOW))
-			continue;
-
-		for (; client; client = client->next)
-			if (client->fd < 0)
-				is_connected = false;
-
-		if (!is_connected)
-			continue;
-
-		if (json && !first)
-			vty_out(gvty, ",");
-		else
-			first = false;
-
-		if (json)
-			vty_out(gvty, "\"%s\":", vtysh_client[i].name);
-
-		vtysh_client_execute_name(vtysh_client[i].name, command_line);
-	}
-
-	if (json)
-		vty_out(gvty, "}\n");
+	show_collate_send(VTYSH_PREFIX_LIST_SHOW, NULL, command_line, json);
 }
 
 DEFPY (show_ip_prefix_list,
@@ -3928,8 +3563,6 @@ DEFPY (show_ipv6_prefix_list_detail,
 
 static void show_access_list_send(afi_t afi, const char *access_list, bool json)
 {
-	unsigned int i;
-	bool first = true;
 	char command_line[128];
 
 	if (afi == AFI_IP)
@@ -3940,38 +3573,10 @@ static void show_access_list_send(afi_t afi, const char *access_list, bool json)
 			 "do show ipv6 access-list ");
 	if (access_list)
 		strlcat(command_line, access_list, sizeof(command_line));
-	if (json) {
-		strlcat(command_line, " json", sizeof(command_line));
-		vty_out(gvty, "{");
-	}
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		const struct vtysh_client *client = &vtysh_client[i];
-		bool is_connected = true;
-
-		if (!CHECK_FLAG(client->flag, VTYSH_ACCESS_LIST_SHOW))
-			continue;
-
-		for (; client; client = client->next)
-			if (client->fd < 0)
-				is_connected = false;
-
-		if (!is_connected)
-			continue;
-
-		if (json && !first)
-			vty_out(gvty, ",");
-		else
-			first = false;
-
-		if (json)
-			vty_out(gvty, "\"%s\":", vtysh_client[i].name);
-
-		vtysh_client_execute_name(vtysh_client[i].name, command_line);
-	}
-
 	if (json)
-		vty_out(gvty, "}\n");
+		strlcat(command_line, " json", sizeof(command_line));
+
+	show_collate_send(VTYSH_ACCESS_LIST_SHOW, NULL, command_line, json);
 }
 
 DEFPY (show_ip_access_list,
@@ -4080,8 +3685,25 @@ int vtysh_write_config_integrated(void)
 	gid_t gid = -1;
 	struct stat st;
 	int err = 0;
+	bool whole = true;
 
 	vty_out(gvty, "Building Configuration...\n");
+
+	/* the file is replaced only by a configuration that is whole */
+	for (i = 0; i < array_size(vtysh_client); i++) {
+		int ret = vtysh_client_config(&vtysh_client[i], line);
+
+		if (!vtysh_client_config_whole(&vtysh_client[i], ret))
+			whole = false;
+	}
+	vtysh_config_write();
+	if (!whole) {
+		vty_out(gvty,
+			"%% Error: mgmtd did not give its configuration whole, %s is kept as it is\n",
+			frr_config);
+		vtysh_config_discard();
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 
 	backup_config_file(frr_config);
 	fp = fopen(frr_config, "w");
@@ -4089,17 +3711,15 @@ int vtysh_write_config_integrated(void)
 		vty_out(gvty,
 			"%% Error: failed to open configuration file %s: %s\n",
 			frr_config, safe_strerror(errno));
+		vtysh_config_discard();
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	fd = fileno(fp);
 
-	for (i = 0; i < array_size(vtysh_client); i++)
-		vtysh_client_config(&vtysh_client[i], line);
-
-	vtysh_config_write();
 	gvty->of_saved = gvty->of;
 	gvty->of = fp;
 	vtysh_config_dump();
+	vtysh_config_dump_yang_section();
 	gvty->of = gvty->of_saved;
 
 	if (fchmod(fd, CONFIGFILE_MASK) != 0) {
@@ -4167,6 +3787,23 @@ int vtysh_write_config_integrated(void)
 	return CMD_SUCCESS;
 }
 
+/*
+ * Before a load locks mgmtd's datastores: a daemon that waits for its first
+ * configuration from mgmtd answers once it has it (lib/vty.c, at most its
+ * bound), every other daemon at once. Under the lock mgmtd could not send it.
+ */
+DEFUN_HIDDEN(await_config, await_config_cmd, "XFRR_await_configuration",
+	     "Wait for the first configuration from mgmtd\n")
+{
+	unsigned int i;
+	char line[] = "XFRR_await_configuration";
+
+	for (i = 0; i < array_size(vtysh_client); i++)
+		vtysh_client_execute_marker(&vtysh_client[i], line);
+
+	return CMD_SUCCESS;
+}
+
 DEFUN_HIDDEN(start_config, start_config_cmd, "XFRR_start_configuration",
 	     "The Beginning of Configuration\n")
 {
@@ -4174,7 +3811,7 @@ DEFUN_HIDDEN(start_config, start_config_cmd, "XFRR_start_configuration",
 	char line[] = "XFRR_start_configuration";
 
 	for (i = 0; i < array_size(vtysh_client); i++)
-		vtysh_client_execute(&vtysh_client[i], line);
+		vtysh_client_execute_marker(&vtysh_client[i], line);
 
 	return CMD_SUCCESS;
 }
@@ -4187,7 +3824,7 @@ DEFUN_HIDDEN(end_config, end_config_cmd, "XFRR_end_configuration",
 	int ret, err_gathered = CMD_SUCCESS;
 
 	for (i = 0; i < array_size(vtysh_client); i++) {
-		ret = vtysh_client_execute(&vtysh_client[i], line);
+		ret = vtysh_client_execute_marker(&vtysh_client[i], line);
 		if (ret != CMD_SUCCESS)
 			err_gathered = ret;
 	}
@@ -4281,7 +3918,7 @@ DEFUN (vtysh_copy_to_running,
 	const char *fname = argv[1]->arg;
 
 	/* Don't fork, no dry-run */
-	ret = vtysh_apply_config(fname, false, false);
+	ret = vtysh_apply_config(fname, false, false, false);
 
 	/* Return to enable mode - the 'apply_config' api leaves us up a level */
 	vtysh_execute_no_pager("enable");
@@ -4948,6 +4585,109 @@ static void vtysh_install_default(enum node_type node)
 	_install_element(node, &no_vtysh_output_file_cmd);
 }
 
+/* A YANG section mgmtd refused is saved next to the file it came from, so
+ * that a later "write memory" cannot lose it, behind the divider the file
+ * had (file_replace).
+ */
+static void vtysh_yang_section_save_rejected(const char *path, bool file_replace, const char *data,
+					     size_t len)
+{
+	char rejected[MAXPATHLEN];
+	FILE *fp;
+
+	snprintfrr(rejected, sizeof(rejected), "%s.yang-rejected", path);
+	fp = fopen(rejected, "w");
+	if (!fp) {
+		fprintf(stderr, "%% Could not save the refused YANG section to %s: %s\n", rejected,
+			safe_strerror(errno));
+		return;
+	}
+	fprintf(fp, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, file_replace ? " " : "",
+		file_replace ? YANG_CONFIG_SECTION_REPLACE : "");
+	if (fwrite(data, 1, len, fp) != len)
+		fprintf(stderr, "%% Could not save the refused YANG section to %s\n", rejected);
+	fclose(fp);
+	fprintf(stderr, "%% The YANG section of %s was not loaded, it is saved in %s\n", path,
+		rejected);
+}
+
+/* a multiple of 3, so that every chunk encodes on its own */
+#define YANG_SECTION_CHUNK 3000
+
+int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace)
+{
+	struct base64_encodestate state;
+	struct vtysh_client *mgmtd;
+	char *data;
+	size_t len;
+	char *line;
+	int idx, w, ret = CMD_SUCCESS;
+
+	/* the file still has the section, a part of it would be no sidecar */
+	data = yang_config_read(fp, &len);
+	if (!data) {
+		fprintf(stderr, "%% Could not read the YANG section of %s: %s\n", path,
+			safe_strerror(errno));
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
+	idx = vtysh_client_lookup("mgmtd");
+	if (idx < 0 || vtysh_client[idx].fd < 0) {
+		fprintf(stderr, "%% mgmtd is not running, it takes the YANG section of %s\n", path);
+		vtysh_yang_section_save_rejected(path, file_replace, data, len);
+		XFREE(MTYPE_TMP, data);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	mgmtd = &vtysh_client[idx];
+
+	/*
+	 * The chunks gather in the vty of one connection: every chunk and the
+	 * load go on the connection of the first, which is never replaced. A
+	 * lost connection answers CMD_SUCCESS: it is checked after each line.
+	 */
+	mgmtd->held = true;
+	line = XMALLOC(MTYPE_TMP, 64 + YANG_SECTION_CHUNK * 2);
+	for (size_t off = 0; off < len && ret == CMD_SUCCESS; off += YANG_SECTION_CHUNK) {
+		size_t clen = MIN(len - off, (size_t)YANG_SECTION_CHUNK);
+
+		w = snprintfrr(line, 64, "XFRR_yang_section_data ");
+		base64_init_encodestate(&state);
+		w += base64_encode_block(data + off, clen, line + w, &state);
+		w += base64_encode_blockend(line + w, &state);
+		line[w] = '\0';
+		ret = vtysh_client_execute(mgmtd, line);
+		if (mgmtd->fd < 0) {
+			fprintf(stderr,
+				"%% The connection to mgmtd was lost while the YANG section of %s was sent\n",
+				path);
+			ret = CMD_WARNING_CONFIG_FAILED;
+		}
+	}
+	XFREE(MTYPE_TMP, line);
+
+	if (ret == CMD_SUCCESS) {
+		ret = vtysh_client_execute(mgmtd, replace ? "XFRR_yang_section_load replace"
+							  : "XFRR_yang_section_load");
+		if (mgmtd->fd < 0 && mgmtd->sent) {
+			fprintf(stderr,
+				"%% The connection to mgmtd was lost before it answered the load of the YANG section of %s, whether it was loaded is unknown\n",
+				path);
+			ret = CMD_WARNING_CONFIG_FAILED;
+		} else if (mgmtd->fd < 0) {
+			fprintf(stderr,
+				"%% The connection to mgmtd was lost before the load of the YANG section of %s was sent\n",
+				path);
+			ret = CMD_WARNING_CONFIG_FAILED;
+		}
+	}
+	mgmtd->held = false;
+	if (ret != CMD_SUCCESS)
+		vtysh_yang_section_save_rejected(path, file_replace, data, len);
+
+	XFREE(MTYPE_TMP, data);
+	return ret;
+}
+
 /* Making connection to protocol daemon. */
 static int vtysh_connect(struct vtysh_client *vclient)
 {
@@ -5177,6 +4917,9 @@ char *vtysh_prompt(void)
 {
 	static char buf[512];
 
+	if (vtysh_mdcli_active())
+		return vtysh_mdcli_prompt();
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
 	/* prompt formatting has a %s in the cmd_node prompt string. */
@@ -5254,24 +4997,7 @@ void vtysh_init_vty(void)
 	cmd_init(0);
 	cmd_variable_handler_register(vtysh_var_handler);
 
-	install_node(&bgp_node);
 	install_node(&babel_node);
-	install_node(&bgp_vpnv4_node);
-	install_node(&bgp_vpnv6_node);
-	install_node(&bgp_flowspecv4_node);
-	install_node(&bgp_flowspecv6_node);
-	install_node(&bgp_ipv4_node);
-	install_node(&bgp_ipv4m_node);
-	install_node(&bgp_ipv4l_node);
-	install_node(&bgp_ipv6_node);
-	install_node(&bgp_ipv6m_node);
-	install_node(&bgp_ipv6l_node);
-	install_node(&bgp_evpn_node);
-	install_node(&bgp_evpn_vni_node);
-	install_node(&rpki_node);
-	install_node(&bmp_node);
-	install_node(&bgp_srv6_node);
-	install_node(&bgp_ls_node);
 	install_node(&rip_node);
 	install_node(&ripng_node);
 	install_node(&ospf_node);
@@ -5312,8 +5038,6 @@ void vtysh_init_vty(void)
 	install_node(&link_params_node);
 	install_node(&pw_node);
 	install_node(&vrf_node);
-	install_node(&rpki_vrf_node);
-	install_node(&rmap_node);
 	install_node(&vty_node);
 	install_node(&srv6_node);
 	install_node(&srv6_sids_node);
@@ -5324,129 +5048,8 @@ void vtysh_init_vty(void)
 	install_node(&srv6_sid_format_usid_f3216_node);
 	install_node(&srv6_sid_format_usid_f4816_node);
 	install_node(&srv6_sid_format_uncompressed_f4024_node);
-	install_node(&bgp_ipv4_unreachability_node);
-	install_node(&bgp_ipv6_unreachability_node);
 
 	vtysh_init_cmd();
-
-	/* bgpd */
-#ifdef HAVE_BGPD
-	install_element(CONFIG_NODE, &router_bgp_cmd);
-	install_element(BGP_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_NODE, &vtysh_end_all_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_vpn_cmd);
-#ifdef KEEP_OLD_VPN_COMMANDS
-	install_element(BGP_NODE, &address_family_vpnv4_cmd);
-#endif /* KEEP_OLD_VPN_COMMANDS */
-	install_element(BGP_VPNV4_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_VPNV4_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_VPNV4_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_VPNV4_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_vpn_cmd);
-#ifdef KEEP_OLD_VPN_COMMANDS
-	install_element(BGP_NODE, &address_family_vpnv6_cmd);
-#endif /* KEEP_OLD_VPN_COMMANDS */
-	install_element(BGP_VPNV6_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_VPNV6_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_VPNV6_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_VPNV6_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_flowspecv4_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_flowspecv6_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_unreachability_cmd);
-	install_element(BGP_IPV4U_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV4U_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV4U_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV4U_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_unreachability_cmd);
-	install_element(BGP_IPV6U_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV6U_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV6U_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV6U_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_cmd);
-	install_element(BGP_IPV4_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV4_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV4_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV4_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_multicast_cmd);
-	install_element(BGP_IPV4M_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV4M_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV4M_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV4M_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_labeled_unicast_cmd);
-	install_element(BGP_IPV4L_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV4L_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV4L_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV4L_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_cmd);
-	install_element(BGP_IPV6_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV6_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV6_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV6_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_multicast_cmd);
-	install_element(BGP_IPV6M_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV6M_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV6M_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV6M_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_labeled_unicast_cmd);
-	install_element(BGP_IPV6L_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV6L_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV6L_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV6L_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_evpn_cmd);
-	install_element(BGP_EVPN_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_EVPN_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_EVPN_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_EVPN_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_EVPN_NODE, &bgp_evpn_vni_cmd);
-	install_element(BGP_EVPN_VNI_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_EVPN_VNI_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_EVPN_VNI_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_EVPN_VNI_NODE, &exit_vni_cmd);
-
-	install_element(CONFIG_NODE, &rpki_cmd);
-	install_element(RPKI_NODE, &rpki_exit_cmd);
-	install_element(RPKI_NODE, &rpki_quit_cmd);
-	install_element(RPKI_NODE, &vtysh_end_all_cmd);
-
-	install_element(BGP_NODE, &bmp_targets_cmd);
-	install_element(BMP_NODE, &bmp_exit_cmd);
-	install_element(BMP_NODE, &bmp_quit_cmd);
-	install_element(BMP_NODE, &vtysh_end_all_cmd);
-
-	install_element(BGP_NODE, &bgp_srv6_cmd);
-	install_element(BGP_SRV6_NODE, &exit_bgp_srv6_cmd);
-	install_element(BGP_SRV6_NODE, &quit_bgp_srv6_cmd);
-	install_element(BGP_SRV6_NODE, &vtysh_end_all_cmd);
-
-	install_element(BGP_NODE, &address_family_link_state_cmd);
-	install_element(BGP_LS_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_LS_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_LS_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_LS_NODE, &exit_address_family_cmd);
-#endif /* HAVE_BGPD */
 
 	/* ripd */
 #ifdef HAVE_RIPD
@@ -5709,20 +5312,8 @@ void vtysh_init_vty(void)
 	install_element(VRF_NODE, &vtysh_exit_vrf_cmd);
 	install_element(VRF_NODE, &vtysh_quit_vrf_cmd);
 
-#ifdef HAVE_BGPD
-	install_element(VRF_NODE, &rpki_cmd);
-	install_element(RPKI_VRF_NODE, &rpki_exit_cmd);
-	install_element(RPKI_VRF_NODE, &rpki_quit_cmd);
-	install_element(RPKI_VRF_NODE, &vtysh_end_all_cmd);
-#endif
-
 	install_element(CONFIG_NODE, &vtysh_affinity_map_cmd);
 	install_element(CONFIG_NODE, &vtysh_no_affinity_map_cmd);
-
-	install_element(CONFIG_NODE, &vtysh_route_map_cmd);
-	install_element(RMAP_NODE, &vtysh_exit_rmap_cmd);
-	install_element(RMAP_NODE, &vtysh_quit_rmap_cmd);
-	install_element(RMAP_NODE, &vtysh_end_all_cmd);
 
 	install_element(CONFIG_NODE, &vtysh_line_vty_cmd);
 	install_element(VTY_NODE, &vtysh_exit_line_vty_cmd);
@@ -5825,6 +5416,7 @@ void vtysh_init_vty(void)
 
 	install_element(CONFIG_NODE, &start_config_cmd);
 	install_element(CONFIG_NODE, &end_config_cmd);
+	install_element(ENABLE_NODE, &await_config_cmd);
 
 	install_element(CONFIG_NODE, &vtysh_terminal_paginate_cmd);
 	install_element(VIEW_NODE, &vtysh_terminal_paginate_cmd);

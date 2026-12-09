@@ -43,6 +43,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 PREFIX = "10.1.1.0/24"
 
@@ -163,13 +164,34 @@ def test_outbound_filter_retracts_route():
     )
     assert result is None, "r2 never had a reachable {} to retract".format(PREFIX)
 
-    logger.info("Applying outbound distribute-list denying {} on r1-eth0".format(PREFIX))
+    logger.info(
+        "Applying outbound distribute-list denying {} on r1-eth0".format(PREFIX)
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "DENY10",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "deny",
+                                "ipv4-prefix": "10.1.1.0/24",
+                            },
+                            {"sequence": 10, "action": "permit", "any": [None]},
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
-        "configure terminal\n"
-        "ip prefix-list DENY10 seq 5 deny {}\n".format(PREFIX)
-        + "ip prefix-list DENY10 seq 10 permit any\n"
-        "router babel\n"
-        "distribute-list prefix DENY10 out r1-eth0\n"
+        "configure terminal\nrouter babel\ndistribute-list prefix DENY10 out r1-eth0"
     )
 
     # The Babel update-interval is 20s, so the route's natural hold time is well
@@ -200,9 +222,9 @@ def test_route_readvertised_when_filter_removed():
     _, result = topotest.run_and_expect(
         partial(_prefix_reachable, r2), None, count=60, wait=1
     )
-    assert result is None, "r2 did not relearn a reachable {} after filter removal".format(
-        PREFIX
-    )
+    assert (
+        result is None
+    ), "r2 did not relearn a reachable {} after filter removal".format(PREFIX)
 
 
 def test_shutdown_check_stderr():

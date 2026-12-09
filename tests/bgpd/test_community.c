@@ -12,6 +12,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_community.h"
+#include "bgpd/bgp_lcommunity.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -72,9 +73,105 @@ static void test_large_community_not_truncated(void)
 	XFREE(MTYPE_TMP, input);
 }
 
+/*
+ * Whether name is the text the attribute of one community or one large
+ * community spells it with: what `match alias` compares an alias name with
+ * where that value has no alias (route_match_alias()).
+ */
+static bool spelled_by_one_community(const char *name)
+{
+	struct community *com = community_str2com(name);
+	struct lcommunity *lcom;
+	bool spelled = false;
+
+	if (com) {
+		spelled = com->size == 1 && !strcmp(community_str(com, false), name);
+		community_free(&com);
+	}
+	if (spelled)
+		return true;
+	lcom = lcommunity_str2com(name);
+	if (lcom) {
+		spelled = lcom->size == 1 && !strcmp(lcommunity_str(lcom, false), name);
+		lcommunity_free(&lcom);
+	}
+	return spelled;
+}
+
+/*
+ * The names community_alias_name_reads_as_community() refuses are exactly
+ * the texts a community or large community spells itself with: each name
+ * has the answer the table gives, and the answer is the one of the
+ * attribute's own texts.
+ */
+static void test_alias_name_rule(void)
+{
+	static const struct {
+		const char *name;
+		bool reads;
+	} cases[] = {
+		{ "1:12", true },
+		{ "0:0", true },
+		{ "65535:65535", true },
+		{ "65001:1:1", true },
+		{ "0:0:0", true },
+		{ "4294967295:4294967295:4294967295", true },
+		{ "no-export", true },
+		{ "local-AS", true },
+		{ "graceful-shutdown", true },
+		{ "blackhole", true },
+		/* well-known: the attribute spells them by their keyword */
+		{ "65535:65281", false },
+		{ "65535:666", false },
+		{ "65535:0", false },
+		/* no "%u" */
+		{ "01:12", false },
+		{ "1:012", false },
+		{ "+1:12", false },
+		{ " 1:12", false },
+		{ "1:12 ", false },
+		{ ":12", false },
+		{ "1:", false },
+		{ "1::2", false },
+		/* out of range */
+		{ "65536:1", false },
+		{ "1:65536", false },
+		{ "4294967296:1:1", false },
+		{ "99999999999:1:1", false },
+		/* no community at all */
+		{ "1:2:3:4", false },
+		{ "12", false },
+		{ "", false },
+		{ "A1:12", false },
+		{ "internet", false },
+		{ "NO-EXPORT", false },
+		{ "no-export2", false },
+	};
+	bool reads, spelled;
+	int errors = 0;
+
+	printf("alias-name-rule\n");
+
+	for (size_t i = 0; i < array_size(cases); i++) {
+		reads = community_alias_name_reads_as_community(cases[i].name);
+		spelled = spelled_by_one_community(cases[i].name);
+		if (reads != cases[i].reads || spelled != cases[i].reads) {
+			printf("failed: '%s' reads as a community: %d, spelled by one: %d, due: %d\n",
+			       cases[i].name, reads, spelled, cases[i].reads);
+			errors++;
+		}
+	}
+
+	if (errors)
+		failed++;
+	else
+		printf("OK\n");
+}
+
 int main(void)
 {
 	test_large_community_not_truncated();
+	test_alias_name_rule();
 
 	printf("failures: %d\n", failed);
 	return failed;

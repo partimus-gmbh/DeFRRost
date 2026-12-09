@@ -13,6 +13,8 @@
 #include "qobj.h"
 #include "resolver.h"
 
+#include "bgpd/bgp_bmp_fanq.h"
+
 #define BMP_VERSION_3	3
 
 #define BMP_LENGTH_POS  1
@@ -40,32 +42,27 @@
  *
  * So, at most one of these can exist for each (bgp, afi, safi, prefix, peerid)
  * tuple; if some prefix is "re-added" to the queue, the existing entry is
- * instead moved to the end of the queue.  This ensures that the queue size is
- * bounded by the BGP table size.
+ * instead moved to the end of the queue (bmp_fanq_requeue()).  This ensures
+ * that the queue size is bounded by the BGP table size.
  *
- * bmp_qlist is the queue itself while bmp_rbtree is used to efficiently check
- * whether a tuple is already on the list.  The queue is maintained per
- * bmp_target.
- *
- * refcount = number of "struct bmp *" whose queue position is before this
- * entry, i.e. number of BMP sessions where we still want to send this out.
- * Decremented on send so we know when we're done with an entry (i.e. this
- * always happens from the front of the queue.)
+ * The queue is a fan-out queue per bmp_target (bgp_bmp_fanq.h): each session
+ * of the target reads it with its own cursor, and refcount is the number of
+ * sessions that still reach the entry.  bmp_rbtree holds exactly the entries
+ * in the queue, to find the one of a tuple.
  */
 
-PREDECL_DLIST(bmp_qlist);
 PREDECL_RBTREE_UNIQ(bmp_rbtree);
 
 struct bmp_queue_entry {
-	struct bmp_qlist_item bli;
+	/* first: the queue's links, refcount and size */
+	struct bmp_fanq_item;
+
 	struct bmp_rbtree_item bhi;
 
 	struct prefix p;
 	uint64_t peerid;
 	afi_t afi;
 	safi_t safi;
-
-	size_t refcount;
 
 	/* initialized only for L2VPN/EVPN (S)AFIs */
 	struct prefix_rd rd;
@@ -75,16 +72,17 @@ struct bmp_queue_entry {
  * receivers.  So, this goes directly off packet RX/TX handling instead of
  * grabbing bits from tables.
  *
- * There is *one* queue for each "struct bgp *" where we throw everything on,
- * with a size limit.  Refcount works the same as for monitoring above.
+ * Each bmp_target that mirrors has its own fan-out queue of the packets of
+ * the instances it monitors, read like the monitoring queues above.  The
+ * size limit is per BGP instance, over the queues of all its targets.
  */
 
-PREDECL_LIST(bmp_mirrorq);
-
 struct bmp_mirrorq {
-	struct bmp_mirrorq_item bmi;
+	/* first: the queue's links, refcount and size */
+	struct bmp_fanq_item;
 
-	size_t refcount;
+	/* order of the packets of the instance, over all its targets */
+	uint64_t seq;
 	uint64_t peerid;
 	struct timeval tv;
 
@@ -118,15 +116,12 @@ struct bmp {
 
 	int state;
 
-	/* queue positions must remain synced with refcounts in the items.
-	 * Whenever appending a queue item, we need to know the correct number
-	 * of "struct bmp *" that want it, and when moving these positions
-	 * ahead we need to make sure that refcount is decremented.  Also, on
-	 * disconnects we need to walk the queue and drop our reference.
+	/* the session's places in its target's queues, from bmp_new() to
+	 * bmp_close()
 	 */
-	struct bmp_queue_entry *locrib_queuepos;
-	struct bmp_queue_entry *queuepos;
-	struct bmp_mirrorq *mirrorpos;
+	struct bmp_fanq_cursor locrib_queuepos;
+	struct bmp_fanq_cursor queuepos;
+	struct bmp_fanq_cursor mirrorpos;
 	bool mirror_lost;
 
 	/* enum BMP_AFI_* */
@@ -240,10 +235,12 @@ struct bmp_targets {
 	struct bmp_session_head sessions;
 
 	struct bmp_rbtree_head updhash;
-	struct bmp_qlist_head updlist;
+	struct bmp_fanq updlist;
 
 	struct bmp_rbtree_head locupdhash;
-	struct bmp_qlist_head locupdlist;
+	struct bmp_fanq locupdlist;
+
+	struct bmp_fanq mirrorq;
 
 	struct bmp_imported_bgps_head imported_bgps;
 
@@ -304,13 +301,20 @@ struct bmp_bgp {
 
 	struct bgp *bgp;
 
+	/* The delete hook of the instance ran: BMP sends nothing more of it,
+	 * whatever bgpd does with it until it is freed (bmp_bgp_deleted()).
+	 */
+	bool deleted;
+
 	enum bmp_vrf_state vrf_state;
 
 	struct bmp_targets_head targets;
 
-	struct bmp_mirrorq_head mirrorq;
-	size_t mirror_qsize, mirror_qsizemax;
+	/* the next bmp_mirrorq.seq */
+	uint64_t mirror_seq;
+	size_t mirror_qsizemax;
 
+	/* over the mirror queues of all targets */
 	size_t mirror_qsizelimit;
 };
 
@@ -345,6 +349,57 @@ enum {
 	BMP_STATS_UPD_DUP               = 13,
 	BMP_STATS_FRR_NH_INVALID        = 65531,
 };
+
+/*
+ * The configuration of BMP: the setters the classic commands and the model
+ * (bgpd/bgp_bmp_model.c) share. A sweep ends every object of its kind that
+ * keep does not keep.
+ */
+#define BMP_MIRROR_UNLIMITED (~0UL)
+extern void bmp_mirror_limit_set(struct bgp *bgp, size_t limit);
+extern size_t bmp_mirror_limit(struct bgp *bgp);
+
+extern struct bmp_targets *bmp_targets_find1(struct bgp *bgp, const char *name);
+extern struct bmp_targets *bmp_targets_get(struct bgp *bgp, const char *name);
+extern void bmp_targets_put(struct bmp_targets *bt);
+extern void bmp_targets_sweep(struct bgp *bgp, bool (*keep)(const char *name, void *arg),
+			      void *arg);
+
+extern void bmp_targets_acl_set(struct bmp_targets *bt, bool ipv6, const char *name);
+/* false, and nothing set, for a text longer than an Initiation message takes */
+extern bool bmp_targets_initiation_set(struct bmp_targets *bt, bool sysname, const char *text);
+/* 0: no Statistics Reports */
+extern void bmp_targets_stats_set(struct bmp_targets *bt, uint32_t msec);
+extern void bmp_targets_stats_experimental_set(struct bmp_targets *bt, bool on);
+/* flag: one of BMP_MON_* */
+extern void bmp_targets_monitor_set(struct bmp_targets *bt, afi_t afi, safi_t safi, uint8_t flag,
+				    bool on);
+extern void bmp_targets_mirror_set(struct bmp_targets *bt, bool on);
+
+/* name: of the instance, NULL for the default instance */
+extern void bmp_targets_import_set(struct bmp_targets *bt, const char *name);
+extern bool bmp_targets_import_unset(struct bmp_targets *bt, const char *name);
+extern void bmp_targets_imports_sweep(struct bmp_targets *bt,
+				      bool (*keep)(const char *name, void *arg), void *arg);
+
+extern void bmp_targets_listener_set(struct bmp_targets *bt, const union sockunion *su, int port);
+extern void bmp_targets_listeners_sweep(struct bmp_targets *bt,
+					bool (*keep)(const union sockunion *su, int port,
+						     void *arg),
+					void *arg);
+
+extern struct bmp_active *bmp_active_find(struct bmp_targets *bt, const char *hostname, int port);
+extern struct bmp_active *bmp_active_get(struct bmp_targets *bt, const char *hostname, int port);
+/* the retries and the source interface of a station, then its connect is set up anew */
+extern void bmp_active_config_set(struct bmp_active *ba, unsigned int minretry,
+				  unsigned int maxretry, const char *ifsrc);
+extern void bmp_active_put(struct bmp_active *ba);
+extern void bmp_targets_actives_sweep(struct bmp_targets *bt,
+				      bool (*keep)(const char *hostname, int port, void *arg),
+				      void *arg);
+
+/* The model of BMP (bgpd/bgp_bmp_model.c): registers its apply. */
+extern void bmp_model_init(void);
 
 DECLARE_MGROUP(BMP);
 

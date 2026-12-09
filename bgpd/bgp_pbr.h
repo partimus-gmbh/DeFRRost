@@ -144,11 +144,13 @@ RB_PROTOTYPE(bgp_pbr_interface_head, bgp_pbr_interface, id_entry,
 extern int bgp_pbr_interface_compare(const struct bgp_pbr_interface *a,
 				     const struct bgp_pbr_interface *b);
 
+/*
+ * The interfaces the flowspec rules of a family are installed for, by
+ * name. Empty: every interface.
+ */
 struct bgp_pbr_config {
 	struct bgp_pbr_interface_head ifaces_by_name_ipv4;
-	bool pbr_interface_any_ipv4;
 	struct bgp_pbr_interface_head ifaces_by_name_ipv6;
-	bool pbr_interface_any_ipv6;
 };
 
 struct bgp_pbr_rule {
@@ -291,10 +293,9 @@ extern void bgp_pbr_update_entry(struct bgp *bgp, const struct prefix *p,
 				 safi_t safi, bool nlri_update);
 
 /* bgp pbr utilities */
-extern struct bgp_pbr_interface *pbr_interface_lookup(const char *name);
 extern void bgp_pbr_reset(struct bgp *bgp, afi_t afi);
-extern struct bgp_pbr_interface *bgp_pbr_interface_lookup(const char *name,
-				   struct bgp_pbr_interface_head *head);
+extern bool bgp_pbr_interfaces_set(struct bgp *bgp, afi_t afi, const char *const *names,
+				   size_t count);
 
 extern int bgp_pbr_build_and_validate_entry(const struct prefix *p,
 					    struct bgp_path_info *path,

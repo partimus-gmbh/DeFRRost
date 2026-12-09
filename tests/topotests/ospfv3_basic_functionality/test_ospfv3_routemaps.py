@@ -119,7 +119,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -522,7 +522,9 @@ def test_ospfv3_routemaps_functionality_tc20_p0(request):
         tc_name, result
     )
 
-    result = verify_rib(tgen, "ipv6", dut, input_dict, protocol=protocol, expected=False)
+    result = verify_rib(
+        tgen, "ipv6", dut, input_dict, protocol=protocol, expected=False
+    )
     assert (
         result is not True
     ), "Testcase {} : Failed \n Route found in the RIB, Error: {}".format(

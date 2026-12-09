@@ -29,13 +29,9 @@ struct bgp_route_evpn {
 	struct ipaddr gw_ip;
 };
 
-extern bool str2esi(const char *str, esi_t *id);
 extern char *ecom_mac2str(char *ecom_mac);
 
-extern void bgp_add_routermac_ecom(struct attr *attr,
-				   struct ethaddr *routermac);
-extern int bgp_build_evpn_prefix(int type, uint32_t eth_tag,
-				 struct prefix *dst);
+extern void bgp_add_routermac_ecom(struct attr *attr, struct ethaddr *routermac);
 extern bool bgp_attr_rmac(struct attr *attr, struct ethaddr *rmac);
 extern bool bgp_attr_esi_label(struct attr *attr, mpls_label_t *label);
 extern uint32_t bgp_attr_mac_mobility_seqnum(struct attr *attr);

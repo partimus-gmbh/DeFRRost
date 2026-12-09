@@ -40,6 +40,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -82,7 +83,7 @@ def setup_module(mod):
 
     # Load router configs
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -180,14 +181,10 @@ def test_bgp_convergence_of_r3():
 
     # First, activate the BGP peer on R3
     step("Activating BGP peer on R3")
-    r3.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65003
-        address-family ipv4 unicast
-        neighbor 192.16.3.1 activate
-        end
-    """
+    edit_ok(
+        r3,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.16.3.1']/address-family/ipv4-unicast/admin-state",
     )
 
     # Now verify the BGP session comes up
@@ -215,14 +212,10 @@ def test_bgp_convergence_of_r4():
 
     # First, activate the BGP peer on R4
     step("Activating BGP peer on R4")
-    r4.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65024
-        address-family ipv4 unicast
-        neighbor 192.16.4.1 activate
-        end
-    """
+    edit_ok(
+        r4,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.16.4.1']/address-family/ipv4-unicast/admin-state",
     )
 
     # Now verify the BGP session comes up

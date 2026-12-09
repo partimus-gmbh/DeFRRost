@@ -37,6 +37,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.topolog import logger
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -47,6 +48,18 @@ PREFIX_UNKNOWN = "172.16.3.0/24"
 LOCPRF_VALID = 300
 LOCPRF_INVALID = 100
 LOCPRF_UNKNOWN = 200
+# ASPA-IN 40: no ASPA verdict at all, as while RPKI is stopped or not synced.
+LOCPRF_NO_VERDICT = 50
+
+# the RPKI of r2 (r2/frr.conf): created again after a test deleted it
+RPKI = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
+RPKI_CONFIG = {
+    "frr-bgp-rpki:rpki": {
+        "polling-period": 5,
+        "retry-interval": 5,
+        "cache": [{"preference": 1, "host": "10.0.0.1", "tcp": {"port": 15432}}],
+    }
+}
 
 
 def build_topo(tgen):
@@ -63,9 +76,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     for rname, router in tgen.routers().items():
-        # r2 is the only router that needs the RPKI module.
+        # r2 is the only router that needs the RPKI module. Its BGP and RPKI
+        # are the model tree of r2/frr.conf.
         daemons = (
-            ["zebra", ("bgpd", "-M bgpd_rpki")]
+            ["zebra", ("bgpd", "--model -M bgpd_rpki")]
             if rname == "r2"
             else ["zebra", "staticd", "bgpd"]
         )
@@ -84,11 +98,16 @@ def setup_module(mod):
     tgen.gears["r1"].cmd("chmod u+x {}/rtrd.py".format(rtr_path))
     rtrd_process = tgen.gears["r1"].popen("{}/rtrd.py {}".format(rtr_path, log_file))
 
-    tgen.start_router()
-
     # ASPA is a build-time capability: it exists only when FRR was built
     # against a librtr that provides it.  Without it the rpki module registers
-    # neither "show rpki aspa" nor "match aspa", so there is nothing to test.
+    # neither "show rpki aspa" nor "match aspa": mgmtd then refuses r2's
+    # section, which matches on ASPA, and there is nothing to test.
+    try:
+        tgen.start_router()
+    except AssertionError as error:
+        if 'no match rule "aspa"' not in str(error):
+            raise
+
     probe = tgen.gears["r2"].vtysh_cmd("show rpki aspa")
     if "Unknown command" in probe:
         rtrd_process.kill()
@@ -98,6 +117,8 @@ def setup_module(mod):
             "FRR was built against a librtr without ASPA support",
             allow_module_level=True,
         )
+    # Only with ASPA: the route-map's "match aspa" is refused without it.
+    config_loads_ok(tgen.gears["r2"])
 
 
 def teardown_module(mod):
@@ -221,6 +242,78 @@ def test_aspa_upstream_unknown():
     )
 
 
+def _expect_locprefs(expected, why):
+    for prefix, locprf in expected.items():
+        test_func = functools.partial(_locpref, "r2", prefix)
+        _, result = topotest.run_and_expect(test_func, locprf, count=30, wait=1)
+        assert result == locprf, "{}: {} has locPrf {}, expected {}".format(
+            why, prefix, result, locprf
+        )
+
+
+def test_aspa_verdicts_follow_rpki_stop_and_start():
+    """Stopping RPKI takes every ASPA verdict away and starting it brings
+    them back once the cache is synced again.  Stored routes must be
+    re-evaluated on both edges, without any change of the ASPA records."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    step("stop RPKI on r2: no route keeps an ASPA verdict")
+    tgen.gears["r2"].vtysh_cmd("rpki stop")
+    _expect_locprefs(
+        {
+            PREFIX_VALID: LOCPRF_NO_VERDICT,
+            PREFIX_INVALID: LOCPRF_NO_VERDICT,
+            PREFIX_UNKNOWN: LOCPRF_NO_VERDICT,
+        },
+        "after 'rpki stop'",
+    )
+
+    step("start RPKI on r2: every route gets its verdict back")
+    tgen.gears["r2"].vtysh_cmd("rpki start")
+    _expect_locprefs(
+        {
+            PREFIX_VALID: LOCPRF_VALID,
+            PREFIX_INVALID: LOCPRF_INVALID,
+            PREFIX_UNKNOWN: LOCPRF_UNKNOWN,
+        },
+        "after 'rpki start'",
+    )
+
+
+def test_aspa_verdicts_go_with_the_rpki_container():
+    """Deleting the RPKI container takes every ASPA verdict away: no cache
+    is left, the stored routes are evaluated again. Created again, the
+    verdicts come back once the cache is synced."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+
+    step("delete the RPKI container of r2: no route keeps an ASPA verdict")
+    edit_ok(r2, "delete", RPKI)
+    _expect_locprefs(
+        {
+            PREFIX_VALID: LOCPRF_NO_VERDICT,
+            PREFIX_INVALID: LOCPRF_NO_VERDICT,
+            PREFIX_UNKNOWN: LOCPRF_NO_VERDICT,
+        },
+        "after the RPKI container was deleted",
+    )
+
+    step("create it again: every route gets its verdict back")
+    edit_ok(r2, "merge", RPKI, RPKI_CONFIG)
+    _expect_locprefs(
+        {
+            PREFIX_VALID: LOCPRF_VALID,
+            PREFIX_INVALID: LOCPRF_INVALID,
+            PREFIX_UNKNOWN: LOCPRF_UNKNOWN,
+        },
+        "after the RPKI container was created again",
+    )
+
+
 def test_aspa_direction_matters():
     """Same route, opposite direction, different verdict.
 
@@ -235,19 +328,54 @@ def test_aspa_direction_matters():
 
     step("re-evaluate the same prefix as a downstream path")
 
-    tgen.gears["r2"].vtysh_cmd(
-        """
-        configure terminal
-         route-map ASPA-IN permit 10
-          match aspa downstream valid
-         exit
-         route-map ASPA-IN permit 20
-          match aspa downstream invalid
-         exit
-         route-map ASPA-IN permit 30
-          match aspa downstream unknown
-         exit
-        """
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "ASPA-IN",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:aspa",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:aspa-direction": "downstream"
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "sequence": 20,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:aspa",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:aspa-direction": "downstream"
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "sequence": 30,
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:aspa",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:aspa-direction": "downstream"
+                                        },
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
     )
     tgen.gears["r2"].vtysh_cmd("clear bgp * soft in")
 
@@ -359,16 +487,35 @@ def test_show_bgp_aspa_filter():
 
 
 def test_aspa_match_survives_config_write():
-    """'match aspa' must render back into running-config, or the condition is
-    silently lost on save/restore."""
+    """'match aspa' must be kept in mgmtd's running configuration, or the
+    condition is silently lost on save/restore."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    output = tgen.gears["r2"].vtysh_cmd("show running-config")
-    assert (
-        "match aspa downstream valid" in output
-    ), "'match aspa' missing from running-config:\n{}".format(output)
+    data = datastore(tgen.gears["r2"], "running", "/frr-route-map:lib")
+    assert "frr-route-map:lib" in data, data
+    maps = data["frr-route-map:lib"].get("route-map", [])
+    entries = [
+        entry
+        for rmap in maps
+        if rmap["name"] == "ASPA-IN"
+        for entry in rmap.get("entry", [])
+        if entry["sequence"] == 10
+    ]
+    assert len(entries) == 1, "ASPA-IN 10 missing from running: {}".format(data)
+    conditions = [
+        match.get("rmap-match-condition", {})
+        for match in entries[0].get("match-condition", [])
+        if match["condition"] == "frr-bgp-route-map:aspa"
+    ]
+    want = {
+        "frr-bgp-route-map:aspa-direction": "downstream",
+        "frr-bgp-route-map:aspa-state": "valid",
+    }
+    assert conditions == [want], "'match aspa' of ASPA-IN 10 is {}, expected {}".format(
+        conditions, [want]
+    )
 
 
 if __name__ == "__main__":

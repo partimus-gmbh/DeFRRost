@@ -3113,7 +3113,8 @@ module frr-zebra {
           leaf fec-nexthop-resolution {
             type boolean;
             description
-              "Authorise nexthop resolution over all labeled routes.";
+              "Authorise nexthop resolution over all labeled routes.
+               Removing the leaf turns it off, as in a new VRF.";
           }
       }
 

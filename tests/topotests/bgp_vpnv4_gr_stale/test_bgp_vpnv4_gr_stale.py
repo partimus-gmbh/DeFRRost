@@ -64,7 +64,9 @@ def setup_module(mod):
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link add vrf1 type vrf table 10")
     shutdown_bringup_interface_in_kernel(r1.tgen, r1.name, "vrf1", True)
-    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    r1.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     tgen.start_router()
 
     start_peer1(tgen, "peer1")

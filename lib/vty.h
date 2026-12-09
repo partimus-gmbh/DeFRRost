@@ -121,6 +121,8 @@ struct vty {
 	/* Changes enqueued to be applied in the candidate configuration. */
 	size_t num_cfg_changes;
 	struct nb_cfg_change cfg_changes[VTY_MAXCFGCHANGES];
+	/* the command enqueued more changes than cfg_changes holds */
+	bool cfg_changes_overflow;
 
 	/* Input parameters */
 	size_t num_rpc_params;
@@ -145,20 +147,26 @@ struct vty {
 	/* Candidate configuration. */
 	struct nb_config *candidate_config;
 
-	/* Base candidate configuration. */
-	struct nb_config *candidate_config_base;
-
 	/* Dynamic transaction information. */
 	size_t buffer_cmd_count;
 	bool pending_allowed;
 	bool pending_commit;
+	/* a commit of pending commands failed and no command has said so yet */
+	bool pending_commit_failed;
+	/*
+	 * vtysh: the line in buf waits for the first configuration from mgmtd
+	 * or for the end of the open configuration transaction (lib/vty.c,
+	 * vtysh_nb_wait()), at most until t_nb_wait. nb_wait_given_up: the
+	 * transaction whose wait ran out, nb_wait_init_given_up: the wait for
+	 * the first configuration ran out; neither is waited for again.
+	 */
+	bool nb_wait;
+	struct event *t_nb_wait;
+	uint64_t nb_wait_given_up;
+	bool nb_wait_init_given_up;
 	char *pending_cmds_buf;
 	size_t pending_cmds_buflen;
 	size_t pending_cmds_bufpos;
-
-	/* Confirmed-commit timeout and rollback configuration. */
-	struct event *t_confirmed_commit_timeout;
-	struct nb_config *confirmed_commit_rollback;
 
 	/* qobj object ID (replacement for "index") */
 	uint64_t qobj_index;
@@ -229,8 +237,18 @@ struct vty {
 	 * vty user. */
 	const char *mgmt_req_pending_cmd;
 	uintptr_t mgmt_req_pending_data;
-	bool mgmt_locked_candidate_ds;
-	bool mgmt_locked_running_ds;
+	/* the datastore locks the vty holds, per CLI engine (mgmtd) */
+	bool mgmt_locked_candidate_ds[CLI_ENGINE_COUNT];
+	bool mgmt_locked_running_ds[CLI_ENGINE_COUNT];
+	/*
+	 * "configure terminal file-lock" took the legacy CLI's locks: they
+	 * belong to the configuration mode, a commit taken in it keeps them, a
+	 * refused commit and leaving the mode release them (mgmtd).
+	 */
+	bool mgmt_config_locked;
+	/* The YANG section of a configuration file as vtysh sends it (mgmtd). */
+	char *mgmt_yang_section;
+	size_t mgmt_yang_section_len;
 	/* Incremental write/flush limit and current accumulator. When
 	 * producing large outputs, we try to avoid buffering the entire
 	 * output, sending incremental output periodically
@@ -394,6 +412,11 @@ extern int vty_json_no_pretty(struct vty *vty, struct json_object *json);
 void vty_json_key(struct vty *vty, const char *key, bool *first_key);
 void vty_json_close(struct vty *vty, bool first_key);
 extern void vty_json_empty(struct vty *vty, struct json_object *json);
+/* Answer of a show command that refuses its arguments: "% <msg>" in the text
+ * form, {"warning": "<msg>"} for JSON, so that a caller that asked for JSON
+ * gets JSON on this path too. Returns CMD_WARNING.
+ */
+extern int vty_show_refuse(struct vty *vty, bool use_json, const char *format, ...) PRINTFRR(3, 4);
 /* post fd to be passed to the vtysh client
  * fd is owned by the VTY code after this and will be closed when done
  */
@@ -410,8 +433,7 @@ extern void vty_serv_stop(void);
 extern void vty_close(struct vty *vty);
 extern char *vty_get_cwd(void);
 extern void vty_update_xpath(const char *oldpath, const char *newpath);
-extern int vty_config_enter(struct vty *vty, bool private_config,
-			    bool exclusive, bool file_lock);
+extern int vty_config_enter(struct vty *vty, bool file_lock);
 extern void vty_config_exit(struct vty *vty);
 extern int vty_config_node_exit(struct vty *vty);
 extern int vty_is_shell(const struct vty *vty);
@@ -457,12 +479,19 @@ void vty_defer_scheduling(struct vty *vty, bool defer_p);
 /* --------------------------------------------------- */
 extern void (*vty_new_mgmt_cb)(struct vty *vty);
 extern void (*vty_close_mgmt_cb)(struct vty *vty);
-extern int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool private_config, bool exclusive,
-				       bool file_lock);
+extern int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);
 extern void (*vty_config_node_exit_mgmt_cb)(struct vty *vty);
 extern int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
 extern int (*nb_cli_rpc_mgmt_cb)(struct vty *vty, const char *xpath, const struct lyd_node *input);
 
+
+/*
+ * The longest a configuration of the vty waits for the first configuration
+ * a process gets from mgmtd, or for a transaction of mgmtd in flight
+ * (lib/vty.c, lib/libfrr.c). When it runs out the configuration goes on
+ * without it, logged.
+ */
+#define VTY_NB_WAIT_SEC 60
 
 #ifdef __cplusplus
 }

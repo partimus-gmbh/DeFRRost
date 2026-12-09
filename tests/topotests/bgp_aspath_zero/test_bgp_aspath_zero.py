@@ -42,7 +42,7 @@ def setup_module(mod):
 
     router = tgen.gears["r1"]
     router.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    router.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"))
+    router.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"), "--model")
     router.start()
 
     peer = tgen.gears["peer1"]

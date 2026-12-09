@@ -33,11 +33,17 @@ sys.path.append(os.path.join("../lib/"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib.bgp import bgp_configure_prefixes
-from .bgpbmp import BMPSequenceContext, bmp_update_seq, get_bmp_messages
+from .bgpbmp import (
+    BGPD_MODEL,
+    BMPSequenceContext,
+    bmp_update_seq,
+    get_bmp_messages,
+    networks_update,
+)
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 POLICIES = ("pre-policy", "post-policy", "loc-rib")
 
@@ -74,12 +80,12 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    for router in tgen.routers().values():
-        router.load_frr_config(
-            daemons=["zebra", ("bgpd", "-M bmp")],
-        )
+    tgen.gears["r1enhe"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    for rname in ("r2enhe", "r3enhe"):
+        tgen.gears[rname].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1enhe"])
 
     for bmp_name, server in tgen.get_bmp_servers().items():
         server.start(log_file=os.path.join(tgen.logdir, bmp_name, "bmp.log"))
@@ -182,7 +188,7 @@ def test_bmp_ipv4_enhe_update():
     bmp_update_seq(tgen.gears["bmp1enhe"], _bmp_log_file(), bmp_seq_context)
 
     for router, (asn, prefix) in ANNOUNCEMENTS.items():
-        bgp_configure_prefixes(tgen.gears[router], asn, "unicast", [prefix])
+        networks_update(tgen.gears[router], [prefix])
 
     checks = {
         ANNOUNCEMENTS["r2enhe"]: (_is_r2_nexthop, R2_NEXTHOP),
@@ -223,9 +229,7 @@ def test_bmp_ipv4_enhe_withdraw():
     bmp_update_seq(tgen.gears["bmp1enhe"], _bmp_log_file(), bmp_seq_context)
 
     for router, (asn, prefix) in ANNOUNCEMENTS.items():
-        bgp_configure_prefixes(
-            tgen.gears[router], asn, "unicast", [prefix], update=False
-        )
+        networks_update(tgen.gears[router], [prefix], update=False)
 
     def _withdrawals_ok():
         for asn, prefix in ANNOUNCEMENTS.values():

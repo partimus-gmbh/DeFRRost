@@ -44,7 +44,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.bfdd]
 
 def setup_module(mod):
     "Sets up the pytest environment"
-    return common_setup_module({"r1": "bgpd_passive.conf"}, mod)
+    return common_setup_module({"r1": "zebra_passive.conf"}, mod)
 
 
 def teardown_module(_mod):

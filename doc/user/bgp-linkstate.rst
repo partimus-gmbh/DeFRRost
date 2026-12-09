@@ -35,38 +35,12 @@ Configuration
 BGP-LS Producer Configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-To enable BGP-LS and originate topology information from the local IGP, configure
-the link-state address family:
-
-.. code-block:: frr
-
-   router bgp 65001
-    neighbor 192.0.2.1 remote-as 65002
-    !
-    address-family link-state
-     neighbor 192.0.2.1 activate
-    exit-address-family
-
 When the link-state address family is activated on a neighbor, BGP will:
 
 1. Negotiate BGP-LS capability during session establishment
 2. Receive IGP topology updates from Zebra (IS-IS and OSPF)
 3. Convert IGP topology to BGP-LS NLRI (Node, Link, Prefix)
 4. Advertise BGP-LS routes to the activated neighbor
-
-BGP-LS Consumer Configuration
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-To receive and process BGP-LS information from peers without originating routes:
-
-.. code-block:: frr
-
-   router bgp 65002
-    neighbor 192.0.2.2 remote-as 65001
-    !
-    address-family link-state
-     neighbor 192.0.2.2 activate
-    exit-address-family
 
 BGP-only Fabric Topology Distribution
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -80,60 +54,46 @@ This behavior aligns with the IETF document
 
 FRR uses BGP-LS to advertise Node, Link, and Prefix topology for the fabric.
 
-Use the following command under the link-state address family to enable
-export of BGP-only fabric topology:
+When the export of the BGP-only fabric topology is enabled, FRR originates
+BGP-LS Node, Link, and Prefix NLRIs from BGP adjacency and BGP RIB data. The
+BGP-LS identifier in the originated NLRIs is ``0`` unless an instance id is
+set.
 
-.. clicmd:: distribute bgp-fabric-link-state [instance-id WORD]
+The export is the container ``distribute-fabric-topology`` of the link-state
+family of ``l3vpn default`` (``address-family/link-state`` of
+``/frr-services:services/l3vpn[name='default']/frr-bgp:bgp``); another l3vpn
+has no link-state family:
 
-   Enable BGP-LS export for BGP-only fabrics. When enabled, FRR originates
-   BGP-LS Node, Link, and Prefix NLRIs from BGP adjacency and BGP RIB data.
+- ``enabled`` (default ``false``): the topology is advertised. Set to
+  ``false`` or deleted, every route of the export is withdrawn.
+- ``instance-id`` (``uint64``, default ``0``): the BGP-LS identifier of the
+  routes (:rfc:`9552` section 5.2). A change while the export runs withdraws
+  the routes with the old identifier and advertises them with the new one.
+  It has no effect while ``enabled`` is ``false``.
 
-   This command is configured under ``address-family link-state link-state``.
+While the export runs, bgpd also takes every IPv6 route of zebra, so that the
+static SRv6 SIDs reach BGP-LS. The routes go to the neighbors whose link-state
+family is enabled. A route-map of a neighbor's link-state family is refused.
 
-   ``instance-id`` is optional and sets the BGP-LS identifier in originated
-   NLRIs. If omitted, FRR uses ``0``.
+Example of a speaker that exports its fabric topology with instance id 100 to
+the collector 10.255.1.2:
 
-Example for a BGP-only fabric speaker with default instance-id:
+.. code-block:: json
 
-.. code-block:: frr
-
-   router bgp 65001
-    neighbor 10.255.1.2 remote-as 65000
-    !
-    address-family link-state link-state
-     distribute bgp-fabric-link-state
-     neighbor 10.255.1.2 activate
-    exit-address-family
-
-Example for a BGP-only fabric speaker with explicit instance-id:
-
-.. code-block:: frr
-
-   router bgp 65001
-    neighbor 10.255.1.2 remote-as 65000
-    !
-    address-family link-state link-state
-     distribute bgp-fabric-link-state instance-id 100
-     neighbor 10.255.1.2 activate
-    exit-address-family
+   {"frr-services:services":{"l3vpn":[{"name":"default",
+     "frr-bgp:bgp":{"autonomous-system":65001,"router-id":"1.1.1.1",
+       "address-family":{"link-state":{
+         "distribute-fabric-topology":{"enabled":true,"instance-id":"100"}}},
+       "neighbor":[{"address":"10.255.1.2","remote-as":65000,
+         "address-family":{"link-state":{"admin-state":"enable"}}}]}}]}}
 
 Per-neighbor Link Identifier Configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The following commands let you override local and remote link identifiers
-carried in BGP-LS Link NLRIs for a specific BGP neighbor. These commands are
-configured under ``router bgp`` and accept 32-bit values.
-
-.. clicmd:: neighbor <A.B.C.D|X:X::X:X|WORD> local-link-id (1-4294967295)
-
-   Set the local link identifier in the neighbor's Link NLRI.
-   If unset, FRR uses the interface kernel ifindex (a unique per-interface
-   identifier) as the fallback value.
-
-.. clicmd:: neighbor <A.B.C.D|X:X::X:X|WORD> remote-link-id (1-4294967295)
-
-   Set the remote link identifier in the neighbor's Link NLRI.
-   If unset, FRR uses ``0`` as fallback.
+The local and remote link identifiers carried in BGP-LS Link NLRIs can be
+overridden for a specific BGP neighbor with 32-bit values. If unset, FRR uses
+the interface kernel ifindex (a unique per-interface identifier) as the local
+link identifier and ``0`` as the remote one.
 
 Displaying BGP-LS Information
 ------------------------------
@@ -216,41 +176,6 @@ Debugging
    - IGP topology updates
    - Route origination and withdrawal
    - TED updates
-
-Configuration Example
----------------------
-
-Complete example with IS-IS IGP and BGP-LS:
-
-.. code-block:: frr
-
-   ! IS-IS configuration
-   router isis 1
-    net 49.0001.0300.0000.0001.00
-    is-type level-2-only
-    topology ipv6-unicast
-   !
-   interface eth0
-    ip router isis 1
-    isis network point-to-point
-   !
-   ! BGP configuration with Link-State
-   router bgp 65001
-    bgp router-id 192.0.2.1
-    neighbor 192.0.2.100 remote-as 65002
-    neighbor 192.0.2.100 description SDN-Controller
-    !
-    address-family link-state
-     neighbor 192.0.2.100 activate
-    exit-address-family
-
-In this example:
-
-- IS-IS is configured to run on the local router
-- BGP session is established with an SDN controller (192.0.2.100)
-- Link-state address family is activated for the controller neighbor
-- BGP-LS will automatically convert IS-IS topology to BGP-LS NLRI and
-  advertise it to the controller
 
 Use Cases
 ---------

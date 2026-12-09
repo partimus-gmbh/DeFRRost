@@ -147,6 +147,11 @@ static void zebra_gr_client_info_delete(struct zserv *client,
 
 /*
  * Function to handle client when it disconnect.
+ *
+ * What stays stale is the client's routes. Its MPLS entries and VRF labels
+ * went with the session (zserv_client_end()), and its label manager
+ * session closed with it, giving its label chunks back: an entry kept
+ * stale could forward a label the label manager gives another client.
  */
 int32_t zebra_gr_client_disconnect(struct zserv *client)
 {
@@ -168,14 +173,19 @@ int32_t zebra_gr_client_disconnect(struct zserv *client)
 
 	client->restart_time = monotime(&tv);
 
-	/* For all the GR instance start the stale removal timer. */
+	/*
+	 * For all the GR instances the state is stale from now on. Start the
+	 * stale removal timer, unless one inherited from an earlier session
+	 * of this restart runs: it ends the restart.
+	 */
 	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
-		if (ZEBRA_CLIENT_GR_ENABLED(info->capabilities)
-		    && (info->t_stale_removal == NULL)) {
+		if (!ZEBRA_CLIENT_GR_ENABLED(info->capabilities))
+			continue;
+		info->stale_client_ptr = client;
+		info->stale_client = true;
+		if (info->t_stale_removal == NULL) {
 			struct vrf *vrf = vrf_lookup_by_id(info->vrf_id);
 
-			info->stale_client_ptr = client;
-			info->stale_client = true;
 			event_add_timer(zrouter.master, zebra_gr_route_stale_delete_timer_expiry,
 					info, info->stale_removal_time, &info->t_stale_removal);
 			LOG_GR("%s: Client %s vrf %s(%u) Stale timer update to %d",
@@ -248,12 +258,17 @@ static struct zserv *zebra_gr_find_stale_client(uint8_t proto, uint16_t instance
 }
 
 /*
- * Function to handle reconnect of client post restart.
+ * Function to handle reconnect of client post restart. The graceful
+ * restart state is the asynchronous session's: a synchronous one of the
+ * same protocol and instance (a label manager session) takes none of it.
  */
 void zebra_gr_client_reconnect(struct zserv *client)
 {
 	struct zserv *old_client = NULL;
 	struct client_gr_info *info = NULL;
+
+	if (client->synchronous)
+		return;
 
 	/* Find the stale client */
 	old_client = zebra_gr_find_stale_client(client->proto, client->instance);
@@ -264,6 +279,8 @@ void zebra_gr_client_reconnect(struct zserv *client)
 
 	client->gr_instance_count = old_client->gr_instance_count;
 	client->restart_time = old_client->restart_time;
+	/* the EVPN sweep keeps what was refreshed since the old session closed */
+	client->update_pending_time = old_client->restart_time;
 
 	LOG_GR("%s : old client %s, gr_instance_count %d", __func__,
 	       zebra_route_string(old_client->proto),
@@ -277,6 +294,7 @@ void zebra_gr_client_reconnect(struct zserv *client)
 
 	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
 		info->stale_client_ptr = client;
+		info->client_ptr = client;
 		info->stale_client = false;
 	}
 
@@ -452,7 +470,8 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 				 api.safi);
 
 			info->af_enabled[api.afi] = true;
-			if (!zrouter.gr_update_pending_time_recorded) {
+			if (!client->update_pending_time &&
+			    !zrouter.gr_update_pending_time_recorded) {
 				client->update_pending_time = monotime(NULL);
 				zrouter.gr_update_pending_time_recorded = true;
 			}
@@ -689,9 +708,12 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 
 	frrtrace(2, frr_zebra, gr_delete_stale_route_table_afi, zvrf->vrf->name, gac->afi);
 
-	if (gac->afi == AFI_L2VPN && zvrf == zebra_vrf_get_evpn()) {
-		zebra_gr_cleanup_of_non_gr_vrf(gac);
-		zebra_evpn_stale_entries_cleanup(gac->update_pending_time);
+	if (gac->afi == AFI_L2VPN) {
+		/* the EVPN state and its imports are its owner's to sweep */
+		if (zvrf == zebra_vrf_get_evpn() && zebra_evpn_owner(gac->proto, gac->instance)) {
+			zebra_gr_cleanup_of_non_gr_vrf(gac);
+			zebra_evpn_stale_entries_cleanup(gac->update_pending_time);
+		}
 		goto done;
 	}
 

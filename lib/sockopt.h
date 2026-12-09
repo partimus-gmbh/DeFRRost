@@ -121,8 +121,8 @@ extern int sockopt_tcp_signature(int sock, union sockunion *su,
  *    Sockunion specifying address (or prefix) to enable option on.
  *
  * prefixlen
- *    0    - su is an address; fall back to non-extended mode
- *    Else - su is a prefix; prefixlen is the mask length
+ *    The mask length of the prefix su: 0 is the key of every address of
+ *    the family. The key of one address is sockopt_tcp_signature()'s.
  *
  * password
  *    MD5 auth password

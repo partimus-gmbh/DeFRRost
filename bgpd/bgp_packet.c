@@ -52,6 +52,7 @@
 #include "bgpd/bgp_unreach.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_ls.h"
+#include "bgpd/bgp_session_hold.h"
 
 DEFINE_HOOK(bgp_packet_dump,
 	    (struct peer_connection *connection, uint8_t type, bgp_size_t size, struct stream *s),
@@ -128,10 +129,7 @@ static void bgp_packet_add(struct peer_connection *connection, struct stream *s)
 	delta = monotime(NULL) -
 		atomic_load_explicit(&connection->last_sendq_ok, memory_order_relaxed);
 
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
-		holdtime = atomic_load_explicit(&peer->holdtime, memory_order_relaxed);
-	else
-		holdtime = peer->bgp->default_holdtime;
+	holdtime = peer_cfg_holdtime(peer);
 
 	sendholdtime = holdtime * 2;
 
@@ -771,10 +769,7 @@ void bgp_open_send(struct peer_connection *connection)
 	as_t local_as;
 	struct peer *peer = connection->peer;
 
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
-		send_holdtime = peer->holdtime;
-	else
-		send_holdtime = peer->bgp->default_holdtime;
+	send_holdtime = peer_cfg_holdtime(peer);
 
 	/* local-as Change */
 	if (peer->change_local_as)
@@ -1232,6 +1227,13 @@ void bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_
 	 */
 	if (subtype == BGP_ROUTE_REFRESH_NORMAL && peer_af_rx_disabled(peer, afi, safi))
 		return;
+	/*
+	 * Nor for a family the session did not negotiate: the peer ignores it
+	 * (RFC 2918, section 4), and a setting of such a family acts at its
+	 * activation.
+	 */
+	if (subtype == BGP_ROUTE_REFRESH_NORMAL && !peer->afc_nego[afi][safi])
+		return;
 
 	filter = &peer->filter[afi][safi];
 
@@ -1321,6 +1323,43 @@ void bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_
 	bgp_writes_on(connection);
 }
 
+/* The update-groups of a peer's families, by id: 0 where a family has none. */
+struct bgp_capability_groups {
+	uint64_t id[BGP_AF_MAX];
+};
+
+static void bgp_capability_groups_get(struct peer *peer, struct bgp_capability_groups *groups)
+{
+	struct peer_af *paf;
+	int afidx;
+
+	for (afidx = BGP_AF_START; afidx < BGP_AF_MAX; afidx++) {
+		paf = peer->peer_af_array[afidx];
+		groups->id[afidx] = paf && paf->subgroup ? paf->subgroup->update_group->id : 0;
+	}
+}
+
+/*
+ * A capability changed, sent or received: the peer moves to the
+ * update-groups of what it has now. The key of a group is all that shapes
+ * what its peers are sent (updgrp_hash_key_make()), so a family that moved
+ * may be sent other routes or encodings than before: it is announced again
+ * whole, as after an OPEN. A family whose group stayed is sent as before.
+ */
+static void bgp_capability_regroup(struct peer *peer, const struct bgp_capability_groups *before)
+{
+	struct peer_af *paf;
+	int afidx;
+
+	update_group_adjust_peer_afs(peer);
+	for (afidx = BGP_AF_START; afidx < BGP_AF_MAX; afidx++) {
+		paf = peer->peer_af_array[afidx];
+		if (!paf || !paf->subgroup || paf->subgroup->update_group->id == before->id[afidx])
+			continue;
+		bgp_announce_route(peer, paf->afi, paf->safi, true);
+	}
+}
+
 /*
  * Create a BGP Capability packet and append it to the peer's output queue.
  *
@@ -1347,6 +1386,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 					    "Unknown");
 	const char *hostname = cmd_hostname_get();
 	const char *domainname = cmd_domainname_get();
+	struct bgp_capability_groups groups;
 
 	if (!peer_established(connection))
 		return;
@@ -1354,6 +1394,15 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 	if (!CHECK_FLAG(peer->cap, PEER_CAP_DYNAMIC_RCV) ||
 	    !CHECK_FLAG(peer->cap, PEER_CAP_DYNAMIC_ADV))
 		return;
+
+	/*
+	 * Held: the message is recorded, the release sends one per capability
+	 * from the values the configuration ends with (bgp_session_hold.h).
+	 */
+	if (bgp_session_record_capability(peer, afi, safi, capability_code, action))
+		return;
+
+	bgp_capability_groups_get(peer, &groups);
 
 	/* Convert AFI, SAFI to values for packet. */
 	bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi, &pkt_safi);
@@ -1363,7 +1412,11 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 	/* Make BGP update packet. */
 	bgp_packet_set_marker(s, BGP_MSG_CAPABILITY);
 
-	/* Encode MP_EXT capability. */
+	/*
+	 * No MP: the families of a session are its OPEN's
+	 * (peer_af_change_resets()). A tuple of a family goes only for one the
+	 * session negotiated.
+	 */
 	switch (capability_code) {
 	case CAPABILITY_CODE_LINK_LOCAL:
 		stream_putc(s, action);
@@ -1393,7 +1446,8 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		if (len > BGP_MAX_SOFT_VERSION)
 			len = BGP_MAX_SOFT_VERSION;
 
-		if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
+		/* what the peer holds (bgpd.h, peer_default_flag_line()) */
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
 			stream_putc(s, len);
 		stream_put(s, soft_version, len);
 
@@ -1412,23 +1466,6 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 
 		COND_FLAG(peer->cap, PEER_CAP_SOFT_VERSION_ADV,
 			  action == CAPABILITY_ACTION_SET);
-		break;
-	case CAPABILITY_CODE_MP:
-		stream_putc(s, action);
-		stream_putc(s, CAPABILITY_CODE_MP);
-		stream_putc(s, CAPABILITY_CODE_MP_LEN);
-		stream_putw(s, pkt_afi);
-		stream_putc(s, 0);
-		stream_putc(s, pkt_safi);
-
-		if (bgp_debug_neighbor_events(peer))
-			zlog_debug("%pBP sending CAPABILITY has %s %s for afi/safi: %s/%s",
-				   peer,
-				   action == CAPABILITY_ACTION_SET
-					   ? "Advertising"
-					   : "Removing",
-				   capability, iana_afi2str(pkt_afi),
-				   iana_safi2str(pkt_safi));
 		break;
 	case CAPABILITY_CODE_RESTART:
 		stream_putc(s, action);
@@ -1452,7 +1489,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 
 		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART)) {
 			FOREACH_AFI_SAFI (afi, safi) {
-				if (!peer->afc[afi][safi])
+				if (!peer->afc_nego[afi][safi])
 					continue;
 
 				bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi,
@@ -1489,7 +1526,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		stream_putc(s, 0);
 
 		FOREACH_AFI_SAFI (afi, safi) {
-			if (!peer->afc[afi][safi])
+			if (!peer->afc_nego[afi][safi])
 				continue;
 
 			bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi,
@@ -1520,7 +1557,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		break;
 	case CAPABILITY_CODE_PATHS_LIMIT:
 		FOREACH_AFI_SAFI (afi, safi) {
-			if (!peer->afc[afi][safi])
+			if (!peer->afc_nego[afi][safi])
 				continue;
 
 			addpath_afi_safi_count++;
@@ -1532,7 +1569,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 				       addpath_afi_safi_count);
 
 		FOREACH_AFI_SAFI (afi, safi) {
-			if (!peer->afc[afi][safi])
+			if (!peer->afc_nego[afi][safi])
 				continue;
 
 			bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi,
@@ -1562,6 +1599,12 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 			  action == CAPABILITY_ACTION_SET);
 		break;
 	case CAPABILITY_CODE_ORF:
+		/* the family is the session's (bgp_capability_orf_af_taken()) */
+		if (!peer->afc_nego[afi][safi]) {
+			stream_free(s);
+			return;
+		}
+
 		/* Convert AFI, SAFI to values for packet. */
 		bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi, &pkt_safi);
 
@@ -1701,7 +1744,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		break;
 	case CAPABILITY_CODE_ENHE:
 		FOREACH_AFI_SAFI (afi, safi) {
-			if (!peer->afc[afi][safi])
+			if (!peer->afc_nego[afi][safi])
 				continue;
 
 			bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi, &pkt_safi);
@@ -1723,8 +1766,11 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 			}
 		}
 		COND_FLAG(peer->cap, PEER_CAP_ENHE_ADV, action == CAPABILITY_ACTION_SET);
-		update_group_adjust_peer_afs(peer);
-		bgp_announce_route_all(peer);
+		/*
+		 * The next hops change in every family: OUT, which the release
+		 * of a hold adds to the neighbor's own (bgp_session_hold.h).
+		 */
+		bgp_peer_out_redo_all(peer);
 		break;
 	case CAPABILITY_CODE_ROLE:
 		stream_putc(s, action);
@@ -1738,6 +1784,13 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		break;
 	}
 
+	/* none encoded: a message of the header alone is one the peer refuses */
+	if (stream_get_endp(s) == BGP_HEADER_SIZE) {
+		stream_free(s);
+		bgp_capability_regroup(peer, &groups);
+		return;
+	}
+
 	/* Set packet size. */
 	bgp_packet_set_size(s);
 
@@ -1745,6 +1798,8 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 	bgp_packet_add(connection, s);
 
 	bgp_writes_on(connection);
+
+	bgp_capability_regroup(peer, &groups);
 }
 
 /* RFC1771 6.8 Connection collision detection. */
@@ -1894,6 +1949,7 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 	uint16_t optlen;
 	uint16_t holdtime;
 	uint16_t send_holdtime;
+	uint32_t keepalive;
 	as_t remote_as;
 	as_t as4 = 0, as4_be;
 	struct in_addr remote_id;
@@ -2137,64 +2193,20 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 		return BGP_Stop;
 	}
 
-	/* Check neighbor as number. */
-	if (peer->as_type == AS_UNSPECIFIED) {
-		if (bgp_debug_neighbor_events(peer))
-			zlog_debug(
-				"%s bad OPEN, remote AS is unspecified currently",
-				peer->host);
+	/* Check neighbor as number (also what a remote-as change keeps, peer_remote_as_keeps_session()). */
+	if (!peer_remote_as_accepts(peer, peer->as, peer->as_type, remote_as)) {
+		if (peer->as_type != AS_INTERNAL && peer_remote_as_outside(peer, remote_as))
+			zlog_warn("%pBP: OPEN refused, AS %u is outside the confederation %u: give the neighbor by its AS number",
+				  peer, remote_as, peer->bgp->confed_id);
+		else if (bgp_debug_neighbor_events(peer))
+			zlog_debug("%s bad OPEN, remote AS is %u, not accepted by its remote-as",
+				   peer->host, remote_as);
 		bgp_notify_send_with_data(connection, BGP_NOTIFY_OPEN_ERR,
-					  BGP_NOTIFY_OPEN_BAD_PEER_AS,
-					  notify_data_remote_as, 2);
-		return BGP_Stop;
-	} else if (CHECK_FLAG(peer->as_type, AS_AUTO)) {
-		if (remote_as == peer->bgp->as) {
-			peer->as = peer->local_as;
-			SET_FLAG(peer->as_type, AS_INTERNAL);
-			UNSET_FLAG(peer->as_type, AS_EXTERNAL);
-		} else {
-			peer->as = remote_as;
-			SET_FLAG(peer->as_type, AS_EXTERNAL);
-			UNSET_FLAG(peer->as_type, AS_INTERNAL);
-		}
-		(void)peer_sort(peer);
-	} else if (peer->as_type == AS_INTERNAL) {
-		as_t local_as = peer->change_local_as ? peer->change_local_as : peer->bgp->as;
-
-		if (remote_as != local_as) {
-			if (bgp_debug_neighbor_events(peer))
-				zlog_debug(
-					"%s bad OPEN, remote AS is %u, internal specified",
-					peer->host, remote_as);
-			bgp_notify_send_with_data(connection,
-						  BGP_NOTIFY_OPEN_ERR,
-						  BGP_NOTIFY_OPEN_BAD_PEER_AS,
-						  notify_data_remote_as, 2);
-			return BGP_Stop;
-		}
-		peer->as = peer->change_local_as ? peer->change_local_as : peer->local_as;
-	} else if (peer->as_type == AS_EXTERNAL) {
-		if (remote_as == peer->bgp->as) {
-			if (bgp_debug_neighbor_events(peer))
-				zlog_debug(
-					"%s bad OPEN, remote AS is %u, external specified",
-					peer->host, remote_as);
-			bgp_notify_send_with_data(connection,
-						  BGP_NOTIFY_OPEN_ERR,
-						  BGP_NOTIFY_OPEN_BAD_PEER_AS,
-						  notify_data_remote_as, 2);
-			return BGP_Stop;
-		}
-		peer->as = remote_as;
-	} else if ((peer->as_type == AS_SPECIFIED) && (remote_as != peer->as)) {
-		if (bgp_debug_neighbor_events(peer))
-			zlog_debug("%s bad OPEN, remote AS is %u, expected %u",
-				   peer->host, remote_as, peer->as);
-		bgp_notify_send_with_data(connection, BGP_NOTIFY_OPEN_ERR,
-					  BGP_NOTIFY_OPEN_BAD_PEER_AS,
-					  notify_data_remote_as, 2);
+					  BGP_NOTIFY_OPEN_BAD_PEER_AS, notify_data_remote_as, 2);
 		return BGP_Stop;
 	}
+	/* its AS and, for auto, whether it is internal, together (a number teaches nothing) */
+	peer_remote_as_learn(peer, remote_as);
 
 	/*
 	 * When collision is detected and this peer is closed.
@@ -2245,10 +2257,7 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 	   implementation MAY adjust the rate at which it sends KEEPALIVE
 	   messages as a function of the Hold Time interval. */
 
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
-		send_holdtime = peer->holdtime;
-	else
-		send_holdtime = peer->bgp->default_holdtime;
+	send_holdtime = peer_cfg_holdtime(peer);
 
 	if (holdtime < send_holdtime)
 		peer->v_holdtime = holdtime;
@@ -2259,14 +2268,9 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 	 * Use configured keeplive when < effective keepalive.
 	 */
 	peer->v_keepalive = peer->v_holdtime / 3;
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER)) {
-		if (peer->keepalive && peer->keepalive < peer->v_keepalive)
-			peer->v_keepalive = peer->keepalive;
-	} else {
-		if (peer->bgp->default_keepalive
-		    && peer->bgp->default_keepalive < peer->v_keepalive)
-			peer->v_keepalive = peer->bgp->default_keepalive;
-	}
+	keepalive = peer_cfg_keepalive(peer);
+	if (keepalive && keepalive < peer->v_keepalive)
+		peer->v_keepalive = keepalive;
 
 	/* If another side disabled sending Software Version capability,
 	 * we MUST drop the previous from showing in the outputs to avoid
@@ -2397,9 +2401,7 @@ static int bgp_keepalive_receive(struct peer_connection *connection, bgp_size_t 
 				peer->rtt, peer->rtt_expected,
 				peer->rtt_keepalive_rcv);
 			zlog_warn("%s %s", peer->host, rtt_shutdown_reason);
-			SET_FLAG(peer->sflags, PEER_STATUS_RTT_SHUTDOWN);
-			peer_tx_shutdown_message_set(peer, rtt_shutdown_reason);
-			peer_flag_set(peer, PEER_FLAG_SHUTDOWN);
+			peer_rtt_shutdown_trip(peer, rtt_shutdown_reason);
 		}
 	} else {
 		if (peer->rtt_keepalive_rcv)
@@ -2421,6 +2423,8 @@ static void bgp_refresh_stalepath_timer_expire(struct event *event)
 
 	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_ENHANCED_REFRESH);
 	bgp_clear_stale_route(peer, afi, safi);
+	/* the refresh ended without its EoRR: a deferred limit check runs */
+	bgp_maximum_prefix_defer_end(peer, afi, safi);
 
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug(
@@ -3049,9 +3053,8 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 		}
 	}
 
-	/* peer count update */
-	atomic_fetch_add_explicit(&peer->notify_in, 1, memory_order_relaxed);
-
+	/* notify_in is counted once, with the other types, by the caller
+	 * bgp_process_packet() */
 	peer_set_last_reset(peer, PEER_DOWN_NOTIFY_RECEIVED);
 
 	/* We have to check for Notify with Unsupported Optional Parameter.
@@ -3064,7 +3067,8 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 
 	/* Resend the next OPEN message with a global AS number if we received
 	 * a `Bad Peer AS` notification. This is only valid if `dual-as` is
-	 * configured.
+	 * configured. The AS in use alternates between the configured local
+	 * AS and the instance's; the configured one stays as it is.
 	 */
 	if (inner.code == BGP_NOTIFY_OPEN_ERR &&
 	    inner.subcode == BGP_NOTIFY_OPEN_BAD_PEER_AS &&
@@ -3072,7 +3076,7 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 		if (peer->change_local_as != peer->bgp->as)
 			peer->change_local_as = peer->bgp->as;
 		else
-			peer->change_local_as = peer->local_as;
+			peer->change_local_as = peer->change_local_as_cfg;
 	}
 
 	/* If Graceful-Restart N-bit (Notification) is exchanged,
@@ -3183,6 +3187,8 @@ static void bgp_route_refresh_marker_receive(struct peer_connection *connection,
 				   peer, afi2str(afi), safi2str(safi));
 
 		bgp_clear_stale_route(peer, afi, safi);
+		/* the replay by refresh ended (RFC 7313): a deferred limit check runs */
+		bgp_maximum_prefix_defer_end(peer, afi, safi);
 	}
 }
 
@@ -3571,11 +3577,10 @@ static void bgp_dynamic_capability_paths_limit(uint8_t *pnt, int action,
 						   iana_afi2str(pkt_afi),
 						   iana_safi2str(pkt_safi));
 				goto ignore;
-			} else if (!peer->afc[afi][safi]) {
+			} else if (!bgp_capability_paths_limit_af_taken(peer, afi, safi)) {
 				if (bgp_debug_neighbor_events(peer))
-					zlog_debug("%s Addr-family %s/%s(afi/safi) not enabled. Ignore the Paths-Limit capability for this AFI/SAFI",
-						   peer->host,
-						   iana_afi2str(pkt_afi),
+					zlog_debug("%s Addr-family %s/%s(afi/safi) not negotiated with Add-Path. Ignore the Paths-Limit capability for this AFI/SAFI",
+						   peer->host, iana_afi2str(pkt_afi),
 						   iana_safi2str(pkt_safi));
 				goto ignore;
 			}
@@ -3632,9 +3637,6 @@ ignore:
 
 		UNSET_FLAG(peer->cap, PEER_CAP_PATHS_LIMIT_RCV);
 	}
-
-	update_group_adjust_peer_afs(peer);
-	bgp_announce_route_all(peer);
 }
 
 static void bgp_dynamic_capability_enhe(uint8_t *pnt, int action, struct capability_header *hdr,
@@ -3666,9 +3668,10 @@ static void bgp_dynamic_capability_enhe(uint8_t *pnt, int action, struct capabil
 			struct bgp_enhe_capability bec = {};
 
 			memcpy(&bec, data, sizeof(bec));
-			afi = ntohs(bec.afi);
-			safi = ntohs(bec.safi);
 			nh_afi = afi_iana2int(ntohs(bec.nh_afi));
+			/* the IANA values, as the OPEN's receiver maps them */
+			if (bgp_map_afi_safi_iana2int(ntohs(bec.afi), ntohs(bec.safi), &afi, &safi))
+				goto ignore;
 
 			/* RFC 5549 specifies use of this capability only for IPv4 AFI,
 			 * with the Nexthop AFI being IPv6. A future spec may introduce
@@ -3676,14 +3679,14 @@ static void bgp_dynamic_capability_enhe(uint8_t *pnt, int action, struct capabil
 			 * Also, only SAFI_UNICAST and SAFI_LABELED_UNICAST are currently
 			 * supported (and expected).
 			 */
-			if (afi != AFI_IP || nh_afi != AFI_IP6 ||
-			    !(safi == SAFI_UNICAST || safi == SAFI_MPLS_VPN ||
-			      safi == SAFI_LABELED_UNICAST)) {
+			if (!bgp_capability_enhe_valid(afi, safi, nh_afi)) {
 				flog_warn(EC_BGP_CAPABILITY_INVALID_DATA,
 					  "%s Unexpected afi/safi/next-hop afi: %s/%s/%u in Extended Next-hop capability, ignoring",
 					  peer->host, afi2str(afi), safi2str(safi), nh_afi);
 				goto ignore;
 			}
+			if (!bgp_capability_af_taken(peer, afi, safi))
+				goto ignore;
 
 			SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_ENHE_AF_RCV);
 
@@ -3695,8 +3698,6 @@ ignore:
 		}
 
 		SET_FLAG(peer->cap, PEER_CAP_ENHE_RCV);
-		update_group_adjust_peer_afs(peer);
-		bgp_announce_route_all(peer);
 	} else {
 		afi_t afi;
 		safi_t safi;
@@ -3796,11 +3797,9 @@ static void bgp_dynamic_capability_orf(uint8_t *pnt, int action,
 			continue;
 		}
 
-		if (!((afi == AFI_IP && safi == SAFI_UNICAST) ||
-		      (afi == AFI_IP && safi == SAFI_MULTICAST) ||
-		      (afi == AFI_IP6 && safi == SAFI_UNICAST))) {
+		if (!bgp_capability_orf_af_taken(peer, afi, safi)) {
 			if (bgp_debug_neighbor_events(peer))
-				zlog_debug("%pBP Addr-family %d/%d unsupported AFI/SAFI received",
+				zlog_debug("%pBP Addr-family %d/%d unsupported or not negotiated AFI/SAFI received",
 					   peer, afi, safi);
 			continue;
 		}
@@ -3988,9 +3987,7 @@ static void bgp_dynamic_capability_llgr(uint8_t *pnt, int action,
 						   peer->host,
 						   iana_afi2str(pkt_afi),
 						   iana_safi2str(pkt_safi));
-			} else if (!peer->afc[afi][safi] ||
-				   !CHECK_FLAG(peer->af_cap[afi][safi],
-					       PEER_CAP_RESTART_AF_RCV)) {
+			} else if (!bgp_capability_llgr_af_taken(peer, afi, safi)) {
 				if (bgp_debug_neighbor_events(peer))
 					zlog_debug("%s Addr-family %s/%s(afi/safi) not enabled. Ignore the Long-lived Graceful Restart capability",
 						   peer->host,
@@ -4084,7 +4081,7 @@ static void bgp_dynamic_capability_graceful_restart(uint8_t *pnt, int action,
 					zlog_debug("%pBP: Addr-family %s/%s(afi/safi) not supported. Ignore the Graceful Restart capability for this AFI/SAFI",
 						   peer, iana_afi2str(pkt_afi),
 						   iana_safi2str(pkt_safi));
-			} else if (!peer->afc[afi][safi]) {
+			} else if (!bgp_capability_af_taken(peer, afi, safi)) {
 				if (bgp_debug_neighbor_events(peer))
 					zlog_debug("%pBP: Addr-family %s/%s(afi/safi) not enabled. Ignore the Graceful Restart capability",
 						   peer, iana_afi2str(pkt_afi),
@@ -4187,6 +4184,9 @@ static int bgp_capability_msg_parse(struct peer_connection *connection, uint8_t 
 	iana_safi_t pkt_safi;
 	safi_t safi;
 	const char *capability;
+	struct bgp_capability_groups groups;
+
+	bgp_capability_groups_get(peer, &groups);
 
 	/* Start every CAPABILITY message with no Paths-Limit tuple received,
 	 * so a later message can update the limit.
@@ -4324,37 +4324,16 @@ static int bgp_capability_msg_parse(struct peer_connection *connection, uint8_t 
 					   capability, iana_afi2str(pkt_afi),
 					   iana_safi2str(pkt_safi));
 
-			if (action == CAPABILITY_ACTION_SET) {
-				peer->afc_recv[afi][safi] = 1;
-				if (peer->afc[afi][safi]) {
-					peer->afc_nego[afi][safi] = 1;
-					update_group_adjust_peer(peer_af_find(peer, afi, safi));
-					bgp_announce_route(peer, afi, safi,
-							   false);
-				}
-			} else {
-				peer->afc_recv[afi][safi] = 0;
-				peer->afc_nego[afi][safi] = 0;
-
-				if (peer_active_nego(peer)) {
-					struct peer_af *paf = peer_af_find(peer, afi, safi);
-
-					/*
-					 * Leave the update-group, so that the
-					 * Adj-RIB-Out is flushed and the routes
-					 * are re-announced if this AFI/SAFI is
-					 * negotiated again later.
-					 */
-					if (paf) {
-						bgp_stop_announce_route_timer(paf);
-						update_subgroup_remove_peer(PAF_SUBGRP(paf), paf);
-					}
-
-					bgp_clear_route(peer, afi, safi);
-				} else
-					goto done;
-			}
-			break;
+			/*
+			 * The families of a session are negotiated by its
+			 * OPEN and by nothing else: a peer that adds or
+			 * removes one gets a new OPEN, with nothing of the
+			 * family changed before (bgpd.h,
+			 * peer_af_change_resets()).
+			 */
+			bgp_notify_send(connection, BGP_NOTIFY_CEASE,
+					BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+			return BGP_Stop;
 		case CAPABILITY_CODE_RESTART:
 			bgp_dynamic_capability_graceful_restart(pnt, action,
 								hdr, peer);
@@ -4401,6 +4380,8 @@ static int bgp_capability_msg_parse(struct peer_connection *connection, uint8_t 
 done:
 		pnt += hdr->length + 3;
 	}
+
+	bgp_capability_regroup(peer, &groups);
 
 	/* No FSM action necessary */
 	return BGP_PACKET_NOOP;

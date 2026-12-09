@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -59,7 +60,10 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for _, (rname, router) in enumerate(router_list.items(), 1):
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -112,10 +116,19 @@ def test_bgp_shutdown_no_notify():
         return None
 
     def _bgp_check_config_no_notify():
-        output = r1.vtysh_cmd("show running-config")
-        if "bgp shutdown no-notify" in output:
+        cfg = datastore(r1, "running", "/frr-services:services")
+        bgp = [
+            l3vpn.get("frr-bgp:bgp", {})
+            for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", [])
+            if l3vpn.get("name") == "default"
+        ]
+        if (
+            bgp
+            and bgp[0].get("admin-state") == "disable"
+            and bgp[0].get("shutdown-sends-notification") is False
+        ):
             return None
-        return "Config does not show 'bgp shutdown no-notify'"
+        return "Running config has no shutdown without notification: {}".format(cfg)
 
     step("Initial BGP converge")
     test_func = functools.partial(_bgp_converge)
@@ -123,12 +136,23 @@ def test_bgp_shutdown_no_notify():
     assert result is None, "Failed to see BGP convergence on R2"
 
     step("Apply bgp shutdown no-notify on R1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         bgp shutdown no-notify
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "admin-state": "disable",
+                            "shutdown-sends-notification": False,
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Check that no notification was sent to R2")
@@ -185,12 +209,20 @@ def test_bgp_shutdown_no_notify_recovery():
         return None
 
     step("Remove shutdown with 'no bgp shutdown'")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         no bgp shutdown
-        """
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/shutdown-sends-notification",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/admin-state",
+                None,
+            ),
+        ],
     )
 
     step("Check BGP session re-establishes")
@@ -238,12 +270,17 @@ def test_bgp_shutdown_with_notify():
     assert result is None, "Failed to see BGP convergence on R2"
 
     step("Apply regular bgp shutdown on R1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-         bgp shutdown
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
+                ]
+            }
+        },
     )
 
     step("Check that notification was sent to R2")

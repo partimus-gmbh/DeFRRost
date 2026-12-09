@@ -107,15 +107,17 @@ def setup_module(mod):
     _populate_iface(mod)
 
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        bgp_config = (
-            f"{rname}/bgpd_{TUNNEL_TYPE}.conf"
+        zebra_config = (
+            f"{rname}/zebra_{TUNNEL_TYPE}.conf"
             if rname == "r1"
-            else f"{rname}/bgpd.conf"
+            else f"{rname}/zebra.conf"
         )
-        router.load_config(TopoRouter.RD_BGP, os.path.join(CWD, bgp_config))
+        router.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, zebra_config))
+        router.load_config(
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
+        )
 
     # Initialize all routers.
     tgen.start_router()

@@ -16,6 +16,12 @@ module frr-route-map {
     prefix frr-interface;
   }
 
+  import frr-cli {
+    prefix frr-cli;
+  }
+
+  frr-cli:model-driven;
+
   organization
     "FRRouting";
   contact

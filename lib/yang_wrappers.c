@@ -53,7 +53,7 @@ yang_dnode_xpath_get_canon(const struct lyd_node *dnode, const char *xpath_fmt,
 	if (xpath_fmt) {
 		char xpath[XPATH_MAXLEN];
 
-		vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+		vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 		dleaf = (const struct lyd_node_term *)yang_dnode_get(dnode, xpath);
 		YANG_DNODE_GET_ASSERT(dleaf, xpath);
 	}
@@ -72,7 +72,7 @@ yang_dnode_xpath_get_value(const struct lyd_node *dnode, const char *xpath_fmt,
 	if (xpath_fmt) {
 		char _xpath[XPATH_MAXLEN];
 
-		vsnprintf(_xpath, sizeof(_xpath), xpath_fmt, ap);
+		vsnprintfrr(_xpath, sizeof(_xpath), xpath_fmt, ap);
 		dleaf = (const struct lyd_node_term *)yang_dnode_get(dnode, _xpath);
 		YANG_DNODE_GET_ASSERT(dleaf, _xpath);
 	}
@@ -134,7 +134,7 @@ bool yang_get_default_bool(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -191,7 +191,7 @@ double yang_get_default_dec64(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -289,7 +289,7 @@ int yang_get_default_enum(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -330,7 +330,7 @@ int8_t yang_get_default_int8(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -371,7 +371,7 @@ int16_t yang_get_default_int16(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -412,7 +412,7 @@ int32_t yang_get_default_int32(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -453,7 +453,7 @@ int64_t yang_get_default_int64(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -494,7 +494,7 @@ uint8_t yang_get_default_uint8(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -535,7 +535,7 @@ uint16_t yang_get_default_uint16(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -576,7 +576,7 @@ uint32_t yang_get_default_uint32(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -617,7 +617,7 @@ uint64_t yang_get_default_uint64(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -668,7 +668,7 @@ const char *yang_get_default_string(const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	return yang_get_default_value(xpath);
@@ -682,7 +682,7 @@ void yang_get_default_string_buf(char *buf, size_t size, const char *xpath_fmt,
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -769,7 +769,7 @@ bool yang_dnode_get_empty(const struct lyd_node *dnode, const char *xpath_fmt,
 	assert(dnode);
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	dnode = yang_dnode_get(dnode, xpath);
@@ -824,7 +824,7 @@ void yang_get_default_prefix(union prefixptr var, const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -866,7 +866,7 @@ void yang_get_default_ipv4(struct in_addr *var, const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -912,7 +912,7 @@ void yang_get_default_ipv4p(union prefixptr var, const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -954,7 +954,7 @@ void yang_get_default_ipv6(struct in6_addr *var, const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -1000,7 +1000,7 @@ void yang_get_default_ipv6p(union prefixptr var, const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);
@@ -1042,7 +1042,7 @@ void yang_get_default_ip(struct ipaddr *var, const char *xpath_fmt, ...)
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	value = yang_get_default_value(xpath);

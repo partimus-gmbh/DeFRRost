@@ -39,8 +39,10 @@ static void lptest_finish(void);
 
 static void bgp_sync_label_manager(struct event *e);
 static void lp_chunk_free(void *goner);
+static bool lp_chunk_ask(void);
 static void bgp_lp_release(mpls_label_t label, void *labelid, int type, bool check_type,
 			   bool debug_enabled);
+static void lp_chunks_give_back(void);
 
 /*
  * Remember where pool data are kept
@@ -80,8 +82,7 @@ struct lp_chunk {
 struct lp_lcb {
 	mpls_label_t	label;		/* MPLS_LABEL_NONE = not allocated */
 	int		type;
-	void		*labelid;	/* unique ID */
-	vrf_id_t	vrf_id;
+	void *labelid; /* unique ID */
 	/*
 	 * callback for label allocation and loss
 	 *
@@ -101,8 +102,7 @@ struct lp_cbq_item {
 	int		(*cbfunc)(mpls_label_t label, void *lblid, bool alloc);
 	int		type;
 	mpls_label_t	label;
-	void		*labelid;
-	vrf_id_t	vrf_id;
+	void *labelid;
 	bool		allocated;	/* false = lost */
 };
 
@@ -111,7 +111,6 @@ static wq_item_status lp_cbq_docallback(struct work_queue *wq, void *data)
 	struct lp_cbq_item *lcbq = data;
 	int rc;
 	int debug = BGP_DEBUG(labelpool, LABELPOOL);
-	struct bgp *bgp = bgp_lookup_by_vrf_id(lcbq->vrf_id);
 
 	if (debug)
 		zlog_debug("%s: calling callback with labelid=%p label=%u allocated=%d",
@@ -132,17 +131,13 @@ static wq_item_status lp_cbq_docallback(struct work_queue *wq, void *data)
 	if (!lcbq->labelid)
 		return WQ_SUCCESS;
 
-	if (!bgp) {
-		/*
-		 * If we can't find the BGP instance, we should still release
-		 * the label back to the pool since we can't process the callback
-		 */
-		if (lcbq->allocated)
-			bgp_lp_release(lcbq->label, lcbq->labelid, 0, false, debug);
-
-		return WQ_SUCCESS;
-	}
-
+	/*
+	 * The requester is alive: every owner cancels
+	 * its request before its memory goes (bgp_lp_cancel() and
+	 * bgp_lp_release_instance_lu() neutralize a queued item). Its VRF is
+	 * not asked: an instance whose VRF device went and came back with
+	 * another ID is the same requester, and its grant is its own.
+	 */
 	rc = (*(lcbq->cbfunc))(lcbq->label, lcbq->labelid, lcbq->allocated);
 
 	if (lcbq->allocated && rc) {
@@ -351,7 +346,14 @@ void bgp_lp_release_instance_lu(struct bgp *bgp)
 		cursor = next_cursor;
 		rc = next_rc;
 	}
+
+	/* also where only requests went, no label */
+	lp_chunks_give_back();
 }
+
+/* the retry of a refused chunk request, used below and by lp_chunk_retry() */
+static struct event *lp_chunk_retry_ev;
+static unsigned int lp_chunk_retry_s = 1;
 
 void bgp_lp_finish(void)
 {
@@ -366,6 +368,10 @@ void bgp_lp_finish(void)
 #endif
 	if (!lp)
 		return;
+
+	/* the retry goes with the pool, the next pool starts at 1 s */
+	event_cancel(&lp_chunk_retry_ev);
+	lp_chunk_retry_s = 1;
 
 	skiplist_free(lp->ledger);
 	lp->ledger = NULL;
@@ -471,7 +477,7 @@ static mpls_label_t get_label_from_pool(void *labelid)
 /*
  * Success indicated by value of "label" field in returned LCB
  */
-static struct lp_lcb *lcb_alloc(int type, void *labelid, vrf_id_t vrf_id,
+static struct lp_lcb *lcb_alloc(int type, void *labelid,
 				int (*cbfunc)(mpls_label_t label, void *labelid, bool allocated))
 {
 	/*
@@ -483,7 +489,6 @@ static struct lp_lcb *lcb_alloc(int type, void *labelid, vrf_id_t vrf_id,
 	new->label = get_label_from_pool(labelid);
 	new->type = type;
 	new->labelid = labelid;
-	new->vrf_id = vrf_id;
 	new->cbfunc = cbfunc;
 
 	return new;
@@ -515,7 +520,7 @@ static struct lp_lcb *lcb_alloc(int type, void *labelid, vrf_id_t vrf_id,
  * Prior requests for a given labelid are detected so that requests and
  * assignments are not duplicated.
  */
-void bgp_lp_get(int type, void *labelid, vrf_id_t vrf_id,
+void bgp_lp_get(int type, void *labelid,
 		int (*cbfunc)(mpls_label_t label, void *labelid, bool allocated))
 {
 	struct lp_lcb *lcb;
@@ -531,7 +536,7 @@ void bgp_lp_get(int type, void *labelid, vrf_id_t vrf_id,
 	if (!skiplist_search(lp->ledger, labelid, (void **)&lcb)) {
 		requested = 1;
 	} else {
-		lcb = lcb_alloc(type, labelid, vrf_id, cbfunc);
+		lcb = lcb_alloc(type, labelid, cbfunc);
 		if (debug)
 			zlog_debug("%s: inserting lcb=%p label=%u",
 				__func__, lcb, lcb->label);
@@ -561,7 +566,6 @@ void bgp_lp_get(int type, void *labelid, vrf_id_t vrf_id,
 		q->type = lcb->type;
 		q->label = lcb->label;
 		q->labelid = lcb->labelid;
-		q->vrf_id = lcb->vrf_id;
 		q->allocated = true;
 
 		/* if this is a LU request, lock node before queueing */
@@ -597,18 +601,135 @@ void bgp_lp_get(int type, void *labelid, vrf_id_t vrf_id,
 
 	lp_fifo_add_tail(&lp->requests, lf);
 
-	if (lp_fifo_count(&lp->requests) > lp->pending_count) {
-		if (!bgp_zebra_request_label_range(MPLS_LABEL_BASE_ANY,
-						   lp->next_chunksize, true))
-			return;
-
-		lp->pending_count += lp->next_chunksize;
-		if ((lp->next_chunksize << 1) <= LP_CHUNK_SIZE_MAX)
-			lp->next_chunksize <<= 1;
-	}
+	if (!lp_chunk_ask())
+		return;
 
 	event_add_timer(bm->master, bgp_sync_label_manager, NULL, 1,
 			&bm->t_bgp_sync_label_manager);
+}
+
+/*
+ * A chunk for the requests beyond what is asked for already. A chunk zebra
+ * does not give (its label manager refuses it, a dynamic block too small,
+ * or is not connected) is asked for again by a timer, 1 s doubled up to a
+ * minute: the requests do not wait for another request or a reconnection
+ * of zebra. False when a chunk was needed and not given.
+ */
+#define LP_CHUNK_RETRY_MAX 60
+
+static void lp_chunk_retry(struct event *e)
+{
+	if (lp && lp_chunk_ask())
+		event_add_timer(bm->master, bgp_sync_label_manager, NULL, 1,
+				&bm->t_bgp_sync_label_manager);
+}
+
+/*
+ * The free labels of the chunks the pool holds: the requests that wait are
+ * served from them by the next run of bgp_sync_label_manager() (a chunk
+ * given at the connection is in the pool before its requests are served).
+ */
+static uint32_t lp_free_count(void)
+{
+	struct listnode *node;
+	struct lp_chunk *chunk;
+	uint32_t free_count = 0;
+
+	for (ALL_LIST_ELEMENTS_RO(lp->chunks, node, chunk))
+		free_count += chunk->nfree;
+	return free_count;
+}
+
+/*
+ * One chunk of size asked for. The label manager answers at once: a chunk
+ * it gives is in the pool when this returns (bgp_lp_event_chunk(), which
+ * counts it off pending_count), so nothing of it stays pending, whatever
+ * size the label manager gave.
+ */
+static bool lp_chunk_request(uint32_t size)
+{
+	uint32_t pending = lp->pending_count;
+	bool given;
+
+	lp->pending_count += size;
+	given = bgp_zebra_request_label_range(MPLS_LABEL_BASE_ANY, size, true);
+	lp->pending_count = pending;
+	return given;
+}
+
+bool bgp_lp_chunk_retry_armed(void)
+{
+	return lp_chunk_retry_ev != NULL;
+}
+
+static bool lp_chunk_ask(void)
+{
+	uint32_t size = lp->next_chunksize;
+	bool given;
+
+	/*
+	 * what waits beyond the labels the pool has
+	 * free and the chunks asked for: a retry that fires while the chunk
+	 * of the connection is not served yet asks for no second one
+	 */
+	if (lp_fifo_count(&lp->requests) <= lp_free_count() + lp->pending_count)
+		return true;
+
+	/*
+	 * the size grows with every chunk given; a
+	 * block that cannot hold the grown size can hold the smallest: asked
+	 * for at once, and the next chunks start small again
+	 */
+	given = lp_chunk_request(size);
+	if (!given && size > LP_CHUNK_SIZE_MIN) {
+		size = LP_CHUNK_SIZE_MIN;
+		given = lp_chunk_request(size);
+	}
+	if (!given) {
+		lp->next_chunksize = LP_CHUNK_SIZE_MIN;
+		/* an armed retry stays as it is: only a new one backs off */
+		if (!lp_chunk_retry_ev) {
+			event_add_timer(bm->master, lp_chunk_retry, NULL, lp_chunk_retry_s,
+					&lp_chunk_retry_ev);
+			lp_chunk_retry_s = MIN(lp_chunk_retry_s * 2, LP_CHUNK_RETRY_MAX);
+		}
+		return false;
+	}
+	/* given, a retry armed before has nothing to ask */
+	event_cancel(&lp_chunk_retry_ev);
+	lp_chunk_retry_s = 1;
+
+	lp->next_chunksize = size;
+	if ((lp->next_chunksize << 1) <= LP_CHUNK_SIZE_MAX)
+		lp->next_chunksize <<= 1;
+	return true;
+}
+
+/*
+ * Every chunk no label of which is in use goes back to zebra, while no
+ * request waits for a label. Called wherever a label or a request leaves
+ * the pool: a release, a cancelled request, a run of the requests. Were
+ * only a release that empties a chunk to give it back, a chunk asked for a
+ * request that was cancelled before it was served (a commit that asks for
+ * a label and the next that drops it) would stay with bgpd, empty, and a
+ * manual label inside it would be taken from bgpd's chunk instead of being
+ * reserved at zebra.
+ */
+static void lp_chunks_give_back(void)
+{
+	struct listnode *node, *nnode;
+	struct lp_chunk *chunk;
+
+	if (!lp || lp_fifo_count(&lp->requests) != 0)
+		return;
+	for (ALL_LIST_ELEMENTS(lp->chunks, node, nnode, chunk)) {
+		if (chunk->nfree != chunk->last - chunk->first + 1)
+			continue;
+		bgp_zebra_release_label_range(chunk->first, chunk->last);
+		list_delete_node(lp->chunks, node);
+		lp_chunk_free(chunk);
+		lp->next_chunksize = LP_CHUNK_SIZE_MIN;
+	}
 }
 
 /* Label release logic - releases label from skiplists and chunk bitfield */
@@ -621,7 +742,6 @@ static void bgp_lp_release(mpls_label_t label, void *labelid, int type, bool che
 	void *found_labelid;
 	struct lp_lcb *lcb;
 	bool deallocated = false;
-	bool found = false;
 
 	/*
 	 * Find the label in the skiplists and validate it matches
@@ -632,10 +752,8 @@ static void bgp_lp_release(mpls_label_t label, void *labelid, int type, bool che
 			if (check_type && (label != lcb->label || type != lcb->type))
 				return;
 
-			if (label == lcb->label) {
+			if (label == lcb->label)
 				skiplist_delete(lp->ledger, labelid, NULL);
-				found = true;
-			}
 		}
 		skiplist_delete(lp->inuse, (void *)lbl, NULL);
 
@@ -667,17 +785,74 @@ static void bgp_lp_release(mpls_label_t label, void *labelid, int type, bool che
 		}
 
 		/*
-		 * Handle chunk deletion for normal release
+		 * Handle chunk deletion (one rule for every
+		 * way a label leaves, a refused grant too)
 		 */
-		if (found && deallocated && check_type &&
-		    chunk->nfree == chunk->last - chunk->first + 1 &&
-		    lp_fifo_count(&lp->requests) == 0) {
-			bgp_zebra_release_label_range(chunk->first, chunk->last);
-			list_delete_node(lp->chunks, node);
-			lp_chunk_free(chunk);
-			lp->next_chunksize = LP_CHUNK_SIZE_MIN;
-		}
+		if (deallocated)
+			lp_chunks_give_back();
 	}
+}
+
+/*
+ * A label of a chunk the pool holds, taken by
+ * a holder outside the pool's requests (a manual export label inside
+ * bgpd's own chunk): zebra refuses a range inside a chunk it gave bgpd,
+ * and a live configuration waited for a label a cold start reserved
+ * before the chunk existed. Its slot is marked used, so the pool grants it
+ * to no request, and the chunk stays while it is held.
+ */
+static struct lp_chunk *lp_chunk_of(mpls_label_t label, struct listnode **pnode)
+{
+	struct listnode *node;
+	struct lp_chunk *chunk;
+
+	for (ALL_LIST_ELEMENTS_RO(lp->chunks, node, chunk))
+		if (label >= chunk->first && label <= chunk->last) {
+			if (pnode)
+				*pnode = node;
+			return chunk;
+		}
+	return NULL;
+}
+
+enum bgp_lp_take bgp_lp_label_take(mpls_label_t label, void *holder)
+{
+	uintptr_t lbl = label;
+	struct lp_chunk *chunk;
+	uint32_t index;
+
+	if (!lp)
+		return BGP_LP_TAKE_NOT_OWNED;
+	chunk = lp_chunk_of(label, NULL);
+	if (!chunk)
+		return BGP_LP_TAKE_NOT_OWNED;
+	index = label - chunk->first;
+	if (bf_test_index(chunk->allocated_map, index))
+		return BGP_LP_TAKE_IN_USE;
+	if (skiplist_insert(lp->inuse, (void *)lbl, holder))
+		return BGP_LP_TAKE_IN_USE;
+	bf_set_bit(chunk->allocated_map, index);
+	chunk->nfree -= 1;
+	return BGP_LP_TAKE_TAKEN;
+}
+
+bool bgp_lp_label_give(mpls_label_t label, void *holder)
+{
+	uintptr_t lbl = label;
+	struct lp_chunk *chunk;
+	void *found;
+
+	if (!lp || skiplist_search(lp->inuse, (void *)lbl, &found) || found != holder)
+		return false;
+	skiplist_delete(lp->inuse, (void *)lbl, NULL);
+	chunk = lp_chunk_of(label, NULL);
+	if (!chunk)
+		return true;
+	bf_release_index(chunk->allocated_map, label - chunk->first);
+	chunk->nfree += 1;
+	/* as a release of the pool's own: an empty chunk goes back when nothing waits */
+	lp_chunks_give_back();
+	return true;
 }
 
 /*
@@ -698,7 +873,20 @@ static void bgp_nh_lp_release(struct bgp_label_per_nexthop_cache *blnc,
 	bgp_lp_release(label, blnc, LP_TYPE_NEXTHOP, true, false);
 }
 
-static void bgp_nh_lp_cancel(struct bgp_label_per_nexthop_cache *blnc)
+/*
+ * The end of a requester: nothing of the pool refers to labelid any more.
+ * Its request waiting for a chunk is dropped, a callback queued for it is
+ * neutralized (lp_cbq_docallback() skips a NULL labelid), and the label it
+ * holds or is promised goes back to the pool with its ledger entry. Every
+ * requester whose labelid is memory of its own calls this before that
+ * memory goes, in whatever state its request is: in flight, assigned with
+ * the callback still queued, or invalidated by the loss of the sessions to
+ * zebra (bgp_lp_event_zebra_down()). A callback guarded only by a lookup of the
+ * VRF ID could otherwise reach a new instance of the same VRF with the
+ * labelid of the old one. Not for LP_TYPE_BGP_LU: its labelid is a dest
+ * that holds a lock, see bgp_lp_release_instance_lu().
+ */
+static void bgp_lp_cancel(int type, void *labelid)
 {
 	struct lp_fifo *lf;
 	struct work_queue_item *item;
@@ -710,7 +898,7 @@ static void bgp_nh_lp_cancel(struct bgp_label_per_nexthop_cache *blnc)
 		return;
 
 	frr_each_safe (lp_fifo, &lp->requests, lf) {
-		if (lf->lcb.type == LP_TYPE_NEXTHOP && lf->lcb.labelid == blnc) {
+		if (lf->lcb.type == type && lf->lcb.labelid == labelid) {
 			lp_fifo_del(&lp->requests, lf);
 			XFREE(MTYPE_BGP_LABEL_FIFO, lf);
 		}
@@ -719,31 +907,42 @@ static void bgp_nh_lp_cancel(struct bgp_label_per_nexthop_cache *blnc)
 	if (lp->callback_q) {
 		STAILQ_FOREACH (item, &lp->callback_q->items, wq) {
 			q = item->data;
-			if (q && q->type == LP_TYPE_NEXTHOP && q->labelid == blnc)
+			if (q && q->type == type && q->labelid == labelid)
 				q->labelid = NULL;
 		}
 	}
 
-	if (skiplist_search(lp->ledger, blnc, (void **)&lcb) || lcb->type != LP_TYPE_NEXTHOP)
+	if (skiplist_search(lp->ledger, labelid, (void **)&lcb) || lcb->type != type) {
+		/* a request that went may leave its chunk empty */
+		lp_chunks_give_back();
 		return;
+	}
 
 	if (debug)
-		zlog_debug("%s: cancelling request labelid=%p label=%u", __func__, blnc,
+		zlog_debug("%s: cancelling request labelid=%p label=%u", __func__, labelid,
 			   lcb->label);
 
 	if (lcb->label != MPLS_LABEL_NONE)
-		bgp_lp_release(lcb->label, blnc, LP_TYPE_NEXTHOP, true, debug);
+		bgp_lp_release(lcb->label, labelid, type, true, debug);
 
-	skiplist_delete(lp->ledger, blnc, NULL);
+	skiplist_delete(lp->ledger, labelid, NULL);
+	/* the chunk asked for a request not served yet goes back */
+	lp_chunks_give_back();
 }
 
-/*
- * Public typed release api
- */
-void bgp_vpn_lp_release(struct vpn_policy *policy, mpls_label_t label)
+static void bgp_nh_lp_cancel(struct bgp_label_per_nexthop_cache *blnc)
 {
-	bgp_lp_release(label, policy, LP_TYPE_VRF, true, false);
-	policy->tovpn_label = MPLS_LABEL_NONE;
+	bgp_lp_cancel(LP_TYPE_NEXTHOP, blnc);
+}
+
+void bgp_vpn_lp_cancel(struct vpn_policy *policy)
+{
+	bgp_lp_cancel(LP_TYPE_VRF, policy);
+}
+
+void bgp_vpn_nh_lp_cancel(struct bgp_mplsvpn_nh_label_bind_cache *bmnc)
+{
+	bgp_lp_cancel(LP_TYPE_BGP_L3VPN_BIND, bmnc);
 }
 
 /*
@@ -798,15 +997,20 @@ static void bgp_sync_label_manager(struct event *e)
 		if (lcb->label == MPLS_LABEL_NONE) {
 			/*
 			 * Out of labels in local pool, await next chunk
+			 * which is asked for now: the
+			 * request keeps its place, and the pool asks for the
+			 * chunk the waiting requests need (a refusal arms the
+			 * retry, which runs this again once a chunk is given)
 			 */
 			if (debug) {
 				zlog_debug("%s: out of labels, await more",
 					   __func__);
 			}
 
-			lp_fifo_add_tail(&lp->requests, lf);
-			event_add_timer(bm->master, bgp_sync_label_manager,
-					NULL, 1, &bm->t_bgp_sync_label_manager);
+			lp_fifo_add_head(&lp->requests, lf);
+			if (lp_chunk_ask())
+				event_add_timer(bm->master, bgp_sync_label_manager, NULL, 1,
+						&bm->t_bgp_sync_label_manager);
 			break;
 		}
 
@@ -821,7 +1025,6 @@ static void bgp_sync_label_manager(struct event *e)
 		q->type = lcb->type;
 		q->label = lcb->label;
 		q->labelid = lcb->labelid;
-		q->vrf_id = lcb->vrf_id;
 		q->allocated = true;
 
 		if (debug)
@@ -833,6 +1036,9 @@ static void bgp_sync_label_manager(struct event *e)
 finishedrequest:
 		XFREE(MTYPE_BGP_LABEL_FIFO, lf);
 	}
+
+	/* requests no longer in effect may leave a chunk empty */
+	lp_chunks_give_back();
 }
 
 void bgp_lp_event_chunk(uint32_t first, uint32_t last)
@@ -866,76 +1072,45 @@ void bgp_lp_event_chunk(uint32_t first, uint32_t last)
 }
 
 /*
- * continue using allocated labels until zebra returns
+ * bgpd's sessions to zebra went, both (they share fate, zclient_share_fate()):
+ * zebra took back every chunk of the pool, and with them every label. At
+ * once, not at the next connection:
+ * - a grant still queued is cancelled: it is never delivered, also not
+ *   after the sessions are back
+ * - every label of the pool is invalidated (the invalidation queued for
+ *   its requester, who withdraws what it published with it) and its
+ *   requester waits for a label of the next session
+ * - the chunks go
+ * Until the connection (bgp_lp_event_zebra_up()) the pool has no label to
+ * give, and a chunk asked for is refused.
  */
 void bgp_lp_event_zebra_down(void)
 {
-	/* rats. */
-}
-
-/*
- * Inform owners of previously-allocated labels that their labels
- * are not valid. Request chunk from zebra large enough to satisfy
- * previously-allocated labels plus any outstanding requests.
- */
-void bgp_lp_event_zebra_up(void)
-{
-	unsigned int labels_needed;
-	unsigned int chunks_needed;
+	struct work_queue_item *item;
+	struct lp_cbq_item *q;
 	void *labelid;
 	struct lp_lcb *lcb;
 
-	lp->reconnect_count++;
-	/*
-	 * Get label chunk allocation request dispatched to zebra
-	 */
-	labels_needed = lp_fifo_count(&lp->requests) +
-		skiplist_count(lp->inuse);
+	if (!lp)
+		return;
 
-	if (labels_needed > lp->next_chunksize) {
-		while ((lp->next_chunksize < labels_needed) &&
-		       (lp->next_chunksize << 1 <= LP_CHUNK_SIZE_MAX))
-
-			lp->next_chunksize <<= 1;
+	STAILQ_FOREACH (item, &lp->callback_q->items, wq) {
+		q = item->data;
+		if (!q || !q->allocated || !q->labelid)
+			continue;
+		if (q->type == LP_TYPE_BGP_LU)
+			bgp_dest_unlock_node(q->labelid);
+		q->labelid = NULL;
 	}
 
-	/* round up */
-	chunks_needed = (labels_needed + lp->next_chunksize - 1) / lp->next_chunksize;
-	labels_needed = chunks_needed * lp->next_chunksize;
-
-	/*
-	 * Invalidate current list of chunks
-	 */
-	list_delete_all_node(lp->chunks);
-
-	if (labels_needed && !bgp_zebra_request_label_range(MPLS_LABEL_BASE_ANY,
-							    labels_needed, true))
-		return;
-	lp->pending_count += labels_needed;
-
-	/*
-	 * Invalidate any existing labels and requeue them as requests
-	 */
 	while (!skiplist_first(lp->inuse, NULL, &labelid)) {
-
-		/*
-		 * Get LCB
-		 */
 		if (!skiplist_search(lp->ledger, labelid, (void **)&lcb)) {
-
 			if (lcb->label != MPLS_LABEL_NONE) {
-				/*
-				 * invalidate
-				 */
-				struct lp_cbq_item *q;
-
-				q = XCALLOC(MTYPE_BGP_LABEL_CBQ,
-					sizeof(struct lp_cbq_item));
+				q = XCALLOC(MTYPE_BGP_LABEL_CBQ, sizeof(struct lp_cbq_item));
 				q->cbfunc = lcb->cbfunc;
 				q->type = lcb->type;
 				q->label = lcb->label;
 				q->labelid = lcb->labelid;
-				q->vrf_id = lcb->vrf_id;
 				q->allocated = false;
 				check_bgp_lu_cb_lock(lcb);
 				work_queue_add(lp->callback_q, q);
@@ -943,11 +1118,7 @@ void bgp_lp_event_zebra_up(void)
 				lcb->label = MPLS_LABEL_NONE;
 			}
 
-			/*
-			 * request queue
-			 */
-			struct lp_fifo *lf = XCALLOC(MTYPE_BGP_LABEL_FIFO,
-				sizeof(struct lp_fifo));
+			struct lp_fifo *lf = XCALLOC(MTYPE_BGP_LABEL_FIFO, sizeof(struct lp_fifo));
 
 			lf->lcb = *lcb;
 			check_bgp_lu_cb_lock(lcb);
@@ -957,8 +1128,33 @@ void bgp_lp_event_zebra_up(void)
 		skiplist_delete_first(lp->inuse);
 	}
 
-	event_add_timer(bm->master, bgp_sync_label_manager, NULL, 1,
-			&bm->t_bgp_sync_label_manager);
+	list_delete_all_node(lp->chunks);
+	lp->pending_count = 0;
+}
+
+/*
+ * bgpd's sessions to zebra are back (and the manual labels reserved): one
+ * chunk for every request that waits where it fits. A refused one arms
+ * the retry (lp_chunk_ask()). A request of the new session made before
+ * this (an export of a manual label just reserved) may have its chunk
+ * already: its labels are counted, nothing of it is invalidated.
+ */
+void bgp_lp_event_zebra_up(void)
+{
+	unsigned int labels_needed;
+
+	if (!lp)
+		return;
+
+	lp->reconnect_count++;
+
+	labels_needed = lp_fifo_count(&lp->requests);
+	while (lp->next_chunksize < labels_needed && (lp->next_chunksize << 1) <= LP_CHUNK_SIZE_MAX)
+		lp->next_chunksize <<= 1;
+
+	if (lp_chunk_ask())
+		event_add_timer(bm->master, bgp_sync_label_manager, NULL, 1,
+				&bm->t_bgp_sync_label_manager);
 }
 
 DEFUN(show_bgp_labelpool_summary, show_bgp_labelpool_summary_cmd,
@@ -1379,10 +1575,13 @@ static void show_bgp_nexthop_label_afi(struct vty *vty, afi_t afi,
 		else
 			src = (void *)&iter->nexthop.u.prefix6;
 
-		vty_out(vty, " %s, label %s #paths %u\n",
-			inet_ntop(afi2family(afi), src, buf, sizeof(buf)),
-			mpls_label2str(1, &iter->label, labelstr,
-				       sizeof(labelstr), 0, true),
+		vty_out(vty, " %s", inet_ntop(afi2family(afi), src, buf, sizeof(buf)));
+		if (iter->ifindex != IFINDEX_INTERNAL)
+			vty_out(vty, " interface %s",
+				ifindex2ifname(iter->ifindex,
+					       iter->nh ? iter->nh->vrf_id : bgp->vrf_id));
+		vty_out(vty, ", label %s #paths %u\n",
+			mpls_label2str(1, &iter->label, labelstr, sizeof(labelstr), 0, true),
 			iter->path_count);
 		if (iter->nh)
 			vty_out(vty, "  if %s\n",
@@ -1402,8 +1601,8 @@ static void show_bgp_nexthop_label_afi(struct vty *vty, afi_t afi,
 			bgp_path = table->bgp;
 
 			if (dest->pdest) {
-				vty_out(vty, "    %d/%d %pBD RD ", afi, safi,
-					dest);
+				vty_out(vty, "    %d/%d %pFX RD ", afi, safi,
+					bgp_dest_get_prefix(dest));
 
 				vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation),
 					(struct prefix_rd *)bgp_dest_get_prefix(
@@ -1411,8 +1610,8 @@ static void show_bgp_nexthop_label_afi(struct vty *vty, afi_t afi,
 				vty_out(vty, " %s flags 0x%x\n",
 					bgp_path->name_pretty, path->flags);
 			} else
-				vty_out(vty, "    %d/%d %pBD %s flags 0x%x\n",
-					afi, safi, dest, bgp_path->name_pretty,
+				vty_out(vty, "    %d/%d %pFX %s flags 0x%x\n", afi, safi,
+					bgp_dest_get_prefix(dest), bgp_path->name_pretty,
 					path->flags);
 		}
 	}
@@ -1934,12 +2133,16 @@ DEFINE_MTYPE_STATIC(BGPD, LABEL_PER_NEXTHOP_CACHE,
 int bgp_label_per_nexthop_cache_cmp(const struct bgp_label_per_nexthop_cache *a,
 				    const struct bgp_label_per_nexthop_cache *b)
 {
-	return prefix_cmp(&a->nexthop, &b->nexthop);
+	int ret = prefix_cmp(&a->nexthop, &b->nexthop);
+
+	if (ret)
+		return ret;
+	return numcmp(a->ifindex, b->ifindex);
 }
 
 struct bgp_label_per_nexthop_cache *
-bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree,
-			  struct prefix *nexthop)
+bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree, struct prefix *nexthop,
+			  ifindex_t ifindex)
 {
 	struct bgp_label_per_nexthop_cache *blnc;
 
@@ -1947,7 +2150,9 @@ bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree,
 		       sizeof(struct bgp_label_per_nexthop_cache));
 	blnc->tree = tree;
 	blnc->label = MPLS_INVALID_LABEL;
+	blnc->zebra_label = MPLS_INVALID_LABEL;
 	prefix_copy(&blnc->nexthop, nexthop);
+	blnc->ifindex = ifindex;
 	LIST_INIT(&(blnc->paths));
 	bgp_label_per_nexthop_cache_add(tree, blnc);
 
@@ -1955,8 +2160,8 @@ bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree,
 }
 
 struct bgp_label_per_nexthop_cache *
-bgp_label_per_nexthop_find(struct bgp_label_per_nexthop_cache_head *tree,
-			   struct prefix *nexthop)
+bgp_label_per_nexthop_find(struct bgp_label_per_nexthop_cache_head *tree, struct prefix *nexthop,
+			   ifindex_t ifindex)
 {
 	struct bgp_label_per_nexthop_cache blnc = {};
 
@@ -1964,18 +2169,19 @@ bgp_label_per_nexthop_find(struct bgp_label_per_nexthop_cache_head *tree,
 		return NULL;
 
 	memcpy(&blnc.nexthop, nexthop, sizeof(struct prefix));
+	blnc.ifindex = ifindex;
 	return bgp_label_per_nexthop_cache_find(tree, &blnc);
 }
 
 void bgp_label_per_nexthop_free(struct bgp_label_per_nexthop_cache *blnc)
 {
-	if (blnc->label != MPLS_INVALID_LABEL) {
-		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_DELETE,
-					     blnc->label, blnc->nh->ifindex,
-					     blnc->nh->vrf_id, ZEBRA_LSP_BGP,
+	/* zebra loses what it was told, not what was granted */
+	if (blnc->zebra_label != MPLS_INVALID_LABEL && blnc->nh)
+		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_DELETE, blnc->zebra_label,
+					     blnc->nh->ifindex, blnc->nh->vrf_id, ZEBRA_LSP_BGP,
 					     &blnc->nexthop, 0, NULL);
+	if (blnc->label != MPLS_INVALID_LABEL)
 		bgp_nh_lp_release(blnc, blnc->label);
-	}
 	bgp_nh_lp_cancel(blnc);
 	bgp_label_per_nexthop_cache_del(blnc->tree, blnc);
 	if (blnc->nh)

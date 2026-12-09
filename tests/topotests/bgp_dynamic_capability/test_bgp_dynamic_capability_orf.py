@@ -15,7 +15,9 @@ import json
 import pytest
 import functools
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+SERVICES = "/frr-services:services"
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -24,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -83,23 +86,65 @@ def test_bgp_dynamic_capability_orf():
     # Clear message stats to check if we receive a notification or not after we
     # enable ORF capability.
     r1.vtysh_cmd("clear bgp 192.168.1.2 message-stats")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-    router bgp
-     address-family ipv4 unicast
-      neighbor 192.168.1.2 prefix-list r2 in
-      neighbor 192.168.1.2 capability orf prefix-list both
-    """
+    edit_ok(
+        r1,
+        "merge",
+        SERVICES,
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "import-prefix-list": "r2",
+                                            "orf-prefix-list": {
+                                                "send": True,
+                                                "receive": True,
+                                            },
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp
-     address-family ipv4 unicast
-      neighbor 192.168.1.1 capability orf prefix-list both
-    """
+    edit_ok(
+        r2,
+        "merge",
+        SERVICES,
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "orf-prefix-list": {
+                                                "send": True,
+                                                "receive": True,
+                                            }
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_if_session_not_reset():
@@ -138,11 +183,21 @@ def test_bgp_dynamic_capability_orf():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Session was reset after setting up ORF capability"
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-    ip prefix-list r2 seq 5 permit 10.10.10.20/32
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "r2",
+                        "entry": [{"sequence": 5, "ipv4-prefix": "10.10.10.20/32"}],
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_if_we_send_correct_prefix():
@@ -169,16 +224,60 @@ def test_bgp_dynamic_capability_orf():
         result is None
     ), "Only 10.10.10.20/32 SHOULD be advertised due to ORF filtering"
 
+    step("r1 stops receiving the ORF and keeps sending it, without a reset")
+    r1.vtysh_cmd("clear bgp 192.168.1.2 message-stats")
+    edit_ok(
+        r1,
+        "delete",
+        SERVICES
+        + "/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']"
+        + "/address-family/ipv4-unicast/orf-prefix-list/receive",
+    )
+
+    def _bgp_check_send_mode_only():
+        output = json.loads(r2.vtysh_cmd("show bgp neighbor 192.168.1.1 json"))
+        nb = output.get("192.168.1.1", {})
+        orf = (
+            nb.get("addressFamilyInfo", {})
+            .get("ipv4Unicast", {})
+            .get("afDependentCap", {})
+            .get("orfPrefixList", {})
+        )
+        stats = (
+            json.loads(r1.vtysh_cmd("show bgp neighbor 192.168.1.2 json"))
+            .get("192.168.1.2", {})
+            .get("messageStats", {})
+        )
+        got = (
+            nb.get("bgpState"),
+            stats.get("notificationsRecv"),
+            stats.get("notificationsSent"),
+            orf.get("sendMode"),
+            orf.get("recvMode"),
+        )
+        want = (
+            "Established",
+            0,
+            0,
+            "advertisedAndReceived",
+            "advertised",
+        )
+        return None if got == want else "r2 sees %s, not %s" % (got, want)
+
+    _, result = topotest.run_and_expect(
+        _bgp_check_send_mode_only, None, count=30, wait=1
+    )
+    assert result is None, result
+
     # Clear message stats to check if we receive a notification or not after we
     # disable ORF capability.
     r1.vtysh_cmd("clear bgp 192.168.1.2 message-stats")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-    router bgp
-     address-family ipv4 unicast
-      no neighbor 192.168.1.2 capability orf prefix-list both
-    """
+    edit_ok(
+        r1,
+        "delete",
+        SERVICES
+        + "/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']"
+        + "/address-family/ipv4-unicast/orf-prefix-list",
     )
 
     def _bgp_check_if_orf_capability_is_absent():
@@ -213,6 +312,36 @@ def test_bgp_dynamic_capability_orf():
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Failed to disable ORF capability"
+
+    step("Check that r2 advertises again what the removed ORF filtered")
+
+    def _bgp_check_if_we_send_all_prefixes():
+        output = json.loads(
+            r2.vtysh_cmd(
+                "show bgp ipv4 unicast neighbors 192.168.1.1 advertised-routes json"
+            )
+        )
+        expected = {
+            "advertisedRoutes": {
+                "10.10.10.10/32": {
+                    "valid": True,
+                },
+                "10.10.10.20/32": {
+                    "valid": True,
+                },
+                "192.168.1.0/24": {
+                    "valid": True,
+                },
+            },
+            "totalPrefixCounter": 3,
+        }
+        return topotest.json_cmp(output, expected)
+
+    test_func = functools.partial(
+        _bgp_check_if_we_send_all_prefixes,
+    )
+    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+    assert result is None, "All prefixes SHOULD be advertised again once ORF is removed"
 
 
 if __name__ == "__main__":

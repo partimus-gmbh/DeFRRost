@@ -32,6 +32,7 @@ from lib.common_config import (
     shutdown_bringup_interface_in_kernel,
 )
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 # Required to instantiate the topology builder class.
 
@@ -147,7 +148,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     # Initialize all routers.
@@ -372,7 +375,7 @@ def test_weighted_ecmp_link_flap():
     # Bring down link on server r9
     logger.info("Bring down link on server r9")
 
-    shutdown_bringup_interface_in_kernel(tgen, 'r9', "r9-eth1", False)
+    shutdown_bringup_interface_in_kernel(tgen, "r9", "r9-eth1", False)
 
     # Check spine router r2 has only one path
     logger.info("Check spine router r2 has only one path")
@@ -412,7 +415,7 @@ def test_weighted_ecmp_link_flap():
     # Bring up link on server r9
     logger.info("Bring up link on server r9")
 
-    shutdown_bringup_interface_in_kernel(tgen, 'r9', "r9-eth1", True)
+    shutdown_bringup_interface_in_kernel(tgen, "r9", "r9-eth1", True)
 
     # Check link-bandwidth change and weighted ECMP rebalance on super-spine router r1
     logger.info(
@@ -493,8 +496,10 @@ def test_paths_with_and_without_linkbw():
     # Configure leaf router r6 to not advertise any link-bandwidth
     logger.info("Configure leaf router r6 to not advertise any link-bandwidth")
 
-    tgen.net["r6"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65303" -c "address-family ipv4 unicast" -c "no neighbor 11.1.3.1 route-map anycast_ip out"'
+    edit_ok(
+        tgen.gears["r6"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='11.1.3.1']/address-family",
     )
 
     # Check link-bandwidth change on super-spine router r1
@@ -546,8 +551,22 @@ def test_linkbw_handling_options():
     # Configure super-spine r1 to skip multipaths without link-bandwidth
     logger.info("Configure super-spine r1 to skip multipaths without link-bandwidth")
 
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65101" -c "bgp bestpath bandwidth skip-missing"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "best-path": {"link-bandwidth": "skip-missing"}
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Check super-spine router r1 resorts to only one path as other path is skipped
@@ -578,8 +597,24 @@ def test_linkbw_handling_options():
         "Configure super-spine r1 to use default-weight for multipaths without link-bandwidth"
     )
 
-    tgen.net["r1"].cmd(
-        'vtysh -c "conf t" -c "router bgp 65101" -c "bgp bestpath bandwidth default-weight-for-missing"'
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "best-path": {
+                                "link-bandwidth": "default-weight-for-missing"
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Check super-spine router r1 uses ECMP with weight 1 for path without link-bandwidth

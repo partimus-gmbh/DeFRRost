@@ -14,6 +14,10 @@ the PMSI Tunnel attribute with an IPv6 tunnel identifier (length 21).
 Type-3 IMET routes carry the PMSI Tunnel attribute, so this test verifies
 that two FRR routers with IPv6-only EVPN peering and IPv6 VTEPs can
 exchange type-3 routes and install remote VTEPs.
+
+r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf. Each declares VNI 101 as the bridge domain bd101 of l3vpn
+default.
 """
 
 import json
@@ -30,8 +34,9 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import config_loads_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -79,7 +84,7 @@ def setup_module(mod):
             logger.info("result: " + output)
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -87,6 +92,16 @@ def setup_module(mod):
 def teardown_module(_mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_bgp_convergence():

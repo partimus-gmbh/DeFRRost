@@ -323,6 +323,66 @@ static int wait_child(pid_t pid, int *status)
 	return rc;
 }
 
+/* Whether the IPv4 install interfaces of bgp are exactly the count names. */
+static bool interfaces_hold(struct bgp *bgp, const char *const *names, size_t count)
+{
+	struct bgp_pbr_interface_head *head = &bgp->bgp_pbr_cfg->ifaces_by_name_ipv4;
+	struct bgp_pbr_interface *pbr_if;
+	size_t has = 0, i;
+	bool found;
+
+	RB_FOREACH (pbr_if, bgp_pbr_interface_head, head) {
+		found = false;
+		for (i = 0; i < count; i++)
+			found = found || !strcmp(pbr_if->name, names[i]);
+		if (!found)
+			return false;
+		has++;
+	}
+	return has == count;
+}
+
+/*
+ * A list of install interfaces is replaced by one whose names share their
+ * first IFNAMSIZ - 1 bytes with an entry of the old list: it is a change.
+ */
+static int interface_cases(void)
+{
+	static const char *const old[] = { "abcdefghijklmno", "eth1" };
+	static const char *const longer[] = { "abcdefghijklmno_x", "abcdefghijklmno_y" };
+	static const char *const same[] = { "eth1", "abcdefghijklmno" };
+	struct bgp *bgp = XCALLOC(MTYPE_TMP, sizeof(*bgp));
+	int failures = 0;
+	bool ok;
+
+	bgp->bgp_pbr_cfg = XCALLOC(MTYPE_TMP, sizeof(*bgp->bgp_pbr_cfg));
+	RB_INIT(bgp_pbr_interface_head, &bgp->bgp_pbr_cfg->ifaces_by_name_ipv4);
+	RB_INIT(bgp_pbr_interface_head, &bgp->bgp_pbr_cfg->ifaces_by_name_ipv6);
+
+	ok = bgp_pbr_interfaces_set(bgp, AFI_IP, old, array_size(old)) &&
+	     interfaces_hold(bgp, old, array_size(old));
+	printf("[interface] a first list of install interfaces is set ... %s\n",
+	       ok ? "OK" : "failed");
+	failures += !ok;
+
+	ok = !bgp_pbr_interfaces_set(bgp, AFI_IP, same, array_size(same)) &&
+	     interfaces_hold(bgp, old, array_size(old));
+	printf("[interface] the same names in another order change nothing ... %s\n",
+	       ok ? "OK" : "failed");
+	failures += !ok;
+
+	ok = bgp_pbr_interfaces_set(bgp, AFI_IP, longer, array_size(longer)) &&
+	     !interfaces_hold(bgp, old, array_size(old));
+	printf("[interface] names longer than an interface name are no match of a shorter one ... %s\n",
+	       ok ? "OK" : "failed");
+	failures += !ok;
+
+	bgp_pbr_reset(bgp, AFI_IP);
+	XFREE(MTYPE_TMP, bgp->bgp_pbr_cfg);
+	XFREE(MTYPE_TMP, bgp);
+	return failures;
+}
+
 int main(int argc, char **argv)
 {
 	int failures = 0;
@@ -373,6 +433,8 @@ int main(int argc, char **argv)
 			failures++;
 	}
 
-	printf("\n%d of %zu cases failed\n", failures, array_size(tcases));
+	failures += interface_cases();
+
+	printf("\n%d of %zu cases failed\n", failures, array_size(tcases) + 3);
 	return failures ? 1 : 0;
 }

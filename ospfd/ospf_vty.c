@@ -10753,13 +10753,11 @@ DEFPY(ip_ospf_neighbor_filter, ip_ospf_neighbor_filter_addr_cmd,
 	for (rn = route_top(IF_OIFS(ifp)); rn; rn = route_next(rn)) {
 		struct ospf_interface *oi = rn->info;
 
-		if (oi &&
-		    (ip_addr.s_addr == INADDR_ANY ||
-		     IPV4_ADDR_SAME(&oi->address->u.prefix4, &ip_addr)) &&
-		    oi->nbr_filter != nbr_filter) {
+		/* a filter naming an absent list admits no neighbor */
+		if (oi && (ip_addr.s_addr == INADDR_ANY ||
+			   IPV4_ADDR_SAME(&oi->address->u.prefix4, &ip_addr))) {
 			oi->nbr_filter = nbr_filter;
-			if (oi->nbr_filter)
-				ospf_intf_neighbor_filter_apply(oi);
+			ospf_intf_neighbor_filter_apply(oi);
 		}
 	}
 	return CMD_SUCCESS;

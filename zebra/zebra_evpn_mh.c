@@ -481,6 +481,21 @@ void zebra_evpn_update_all_es(struct zebra_evpn *zevpn)
 		zebra_evpn_es_evi_re_eval_send_to_client(es_evi);
 }
 
+/*
+ * A replay of the L2VNI (zebra_evpn_replay_to_client()): send every ES-EVI
+ * of zevpn that BGP has (READY) again. Its READY flag does not change, so
+ * zebra_evpn_update_all_es() would send nothing.
+ */
+void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn)
+{
+	struct zebra_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zevpn->local_es_evi_list, node, es_evi))
+		if (es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP)
+			zebra_evpn_es_evi_send_to_client(es_evi->es, zevpn, true /* add */);
+}
+
 /*****************************************************************************/
 /* Access broadcast domains (BD)
  * 1. These broadcast domains can be VLAN aware (in which case
@@ -763,6 +778,13 @@ void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 
 	old_zevpn = acc_bd->zevpn;
 	acc_bd->zevpn = zebra_evpn_lookup(vni_id);
+	/*
+	 * the EVPN of the VNI if this device binds it (or none does): a
+	 * device that makes the VNI ambiguous is referenced before its add
+	 * takes the EVPN down (zebra_vxlan_vni_device())
+	 */
+	if (acc_bd->zevpn && acc_bd->zevpn->vxlan_if && acc_bd->zevpn->vxlan_if != vxlan_zif->ifp)
+		acc_bd->zevpn = NULL;
 	if (acc_bd->zevpn == old_zevpn)
 		return;
 
@@ -808,6 +830,12 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 
 	acc_bd = zebra_evpn_acc_vl_find_index(vid, bridge_ifindex);
 	if (!acc_bd)
+		return;
+	/*
+	 * Another device with the VLAN's VNI took no reference
+	 * (zebra_evpn_vl_vxl_ref()): its deref leaves the one that did.
+	 */
+	if (acc_bd->vni == vni_id && acc_bd->vxlan_zif && acc_bd->vxlan_zif != vxlan_zif)
 		return;
 	if (acc_bd->vni_refcnt > 1) {
 		tmp_cnt = acc_bd->vni_refcnt;
@@ -885,6 +913,23 @@ void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn,
 		return;
 
 	acc_bd = zebra_evpn_acc_vl_find_index(vni->access_vlan, br_ifindex);
+	/*
+	 * Binding an L2VNI makes or restores the access bridge domain of its
+	 * VLAN with its VNI: an L3VNI that gave the VLAN back
+	 * (zebra_vxlan_if_vni_deref()) cleared the VNI or freed the entry, and
+	 * the SVI's neighbors find their EVPN by that VNI
+	 * (zebra_evpn_from_svi()). A VLAN another VNI holds stays its.
+	 */
+	if (set && vni->access_vlan) {
+		if (!acc_bd)
+			acc_bd = zebra_evpn_acc_bd_alloc_on_ref(vni->access_vlan,
+								zif->brslave_info.br_if);
+		if (acc_bd && !acc_bd->vni) {
+			acc_bd->vni = zevpn->vni;
+			acc_bd->vxlan_zif = zif;
+			acc_bd->vni_refcnt = 1;
+		}
+	}
 	if (!acc_bd)
 		return;
 
@@ -2314,26 +2359,19 @@ static void zebra_evpn_es_setup_evis(struct zebra_evpn_es *es)
 static void zebra_evpn_flush_local_mac(struct zebra_mac *mac,
 				       struct interface *ifp)
 {
-	vlanid_t vid;
 	struct zebra_if *zif;
 	struct interface *br_ifp;
-	struct zebra_vxlan_vni *vni;
 
 	zif = ifp->info;
 	br_ifp = zif->brslave_info.br_if;
 	if (!br_ifp)
 		return;
 
-	if (mac->zevpn->vxlan_if) {
-		zif = mac->zevpn->vxlan_if->info;
-		vni = zebra_vxlan_if_vni_find(zif, mac->zevpn->vni);
-		vid = vni->access_vlan;
-	} else {
-		vid = 0;
-	}
-
-	/* delete the local mac from the dataplane */
-	dplane_local_mac_del(ifp, br_ifp, vid, &mac->macaddr);
+	/*
+	 * delete the local mac from the dataplane, so that the kernel
+	 * relearns it and tells zebra about it again
+	 */
+	dplane_local_mac_del(ifp, br_ifp, zebra_evpn_fdb_vid(mac->zevpn), &mac->macaddr);
 	/* delete the local mac in zebra */
 	zebra_evpn_del_local_mac(mac->zevpn, mac, true);
 }
@@ -2422,6 +2460,23 @@ static void zebra_evpn_mh_dup_addr_detect_off(void)
 				new_detect ? "on" : "off");
 		zebra_vxlan_clear_dup_detect_vni_all(zvrf);
 	}
+	zebra_evpn_dad_applied_check();
+}
+
+/*
+ * The last local ES is gone: DAD as configured again. DAD is off while a
+ * local ES exists, the fact it follows: a MAC that moves between the
+ * segment's peers is no duplicate.
+ */
+static void zebra_evpn_mh_dup_addr_detect_on(void)
+{
+	if (!(zmh_info->flags & ZEBRA_EVPN_MH_DUP_ADDR_DETECT_OFF))
+		return;
+
+	zmh_info->flags &= ~ZEBRA_EVPN_MH_DUP_ADDR_DETECT_OFF;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("evpn-mh: no local ES left, DAD as configured");
+	zebra_evpn_dad_applied_check();
 }
 
 /* On config of first local-ES turn off advertisement of STALE/DELAY/PROBE
@@ -2590,6 +2645,8 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 
 	/* remove from the ES list */
 	list_delete_node(zmh_info->local_es_list, &es->local_es_listnode);
+	if (!listcount(zmh_info->local_es_list))
+		zebra_evpn_mh_dup_addr_detect_on();
 
 	/* free up the ES if there is no remote reference */
 	zebra_evpn_es_free(esp);
@@ -2807,10 +2864,9 @@ void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS)
 								     : false;
 		STREAM_GETC(s, df_alg);
 		STREAM_GETW(s, df_pref);
-		zebra_rib_queue_evpn_rem_es_add(&esi, &vtep_ip, esr_rxed,
-						df_alg, df_pref);
+		zebra_rib_queue_evpn_rem_es_add(&esi, &vtep_ip, esr_rxed, df_alg, df_pref, client);
 	} else {
-		zebra_rib_queue_evpn_rem_es_del(&esi, &vtep_ip);
+		zebra_rib_queue_evpn_rem_es_del(&esi, &vtep_ip, client);
 	}
 
 stream_failure:
@@ -2899,7 +2955,11 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 				es->esi_str, zevpn->vni,
 				zebra_route_string(client->proto));
 
-	client->local_es_add_cnt++;
+	/* counted as ES-EVIs (show zebra client), not as ESs */
+	if (add)
+		client->local_es_evi_add_cnt++;
+	else
+		client->local_es_evi_del_cnt++;
 	return zserv_send_message(client, s);
 }
 
@@ -3623,6 +3683,10 @@ void zebra_evpn_mh_json(json_object *json)
 			    zmh_info->uplink_cfg_cnt);
 	json_object_int_add(json, "uplinkActiveCount",
 			    zmh_info->uplink_oper_up_cnt);
+	/* the base L2VNI and the ES originator it gives */
+	if (zmh_info->es_base_evpn)
+		json_object_int_add(json, "esBaseVni", zmh_info->es_base_evpn->vni);
+	json_object_string_addf(json, "esOriginatorIp", "%pIA", &zmh_info->es_originator_ip);
 
 	if (zmh_info->protodown_rc) {
 		json_array = json_object_new_array();

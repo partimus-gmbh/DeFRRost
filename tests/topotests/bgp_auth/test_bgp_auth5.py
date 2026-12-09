@@ -37,6 +37,7 @@ from lib.common_config import (
     step,
 )
 from bgp_auth_common import check_neigh_state
+from lib.mgmt_edit import native_edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -89,7 +90,8 @@ def setup_module(mod):
     # For all registered routers, load the zebra configuration file
     for rname, router in router_list.items():
         router.load_frr_config(
-            os.path.join(CWD, "{}/frr_dynamic_peers_vrf.conf".format(rname))
+            os.path.join(CWD, "{}/frr_dynamic_peers_vrf.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
         )
 
     # After copying the configurations, this function loads configured daemons.
@@ -139,22 +141,49 @@ def test_bgp_dynamic_peer_establish_vrf_order(tgen):
 
     # Step 3: Configure peers in default VRF
     step("Configure peers in default vrf")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        bgp router-id 10.0.1.1
-        neighbor fabric_pg1 peer-group
-        neighbor fabric_pg1 remote-as internal
-        neighbor fabric_pg1 bfd 3 300 300
-        neighbor fabric_pg1 password default123
-        neighbor fabric_pg1 advertisement-interval 0
-        neighbor fabric_pg1 timers 1 3
-        neighbor fabric_pg1 timers connect 3
-        neighbor fabric_pg1 capability extended-nexthop
-        bgp listen limit 500
-        bgp listen range 192.168.2.0/24 peer-group fabric_pg1
-    """
+    native_edit_ok(
+        r1,
+        "merge",
+        "/",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "autonomous-system": 65001,
+                            "router-id": "10.0.1.1",
+                            "dynamic-neighbors": {
+                                "maximum": 500,
+                                "range": [
+                                    {"prefix": "192.168.2.0/24", "group": "fabric_pg1"}
+                                ],
+                            },
+                            "group": [
+                                {
+                                    "name": "fabric_pg1",
+                                    "remote-as": "internal",
+                                    "bfd": {
+                                        "enabled": True,
+                                        "detect-multiplier": 3,
+                                        "receive-interval": 300,
+                                        "transmit-interval": 300,
+                                    },
+                                    "tcp-md5-password": "default123",
+                                    "timers": {
+                                        "advertisement-interval": 0,
+                                        "keepalive": 1,
+                                        "holdtime": 3,
+                                        "connect-retry": 3,
+                                    },
+                                    "capability": {"extended-next-hop": True},
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # Step 4: Verify peers are established in all VRFs

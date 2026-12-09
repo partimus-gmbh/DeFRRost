@@ -88,7 +88,7 @@ static struct peer *peer_setup(struct bgp *bgp, const char *addr)
 	struct peer_af *paf;
 
 	str2sockunion(addr, &su);
-	peer = peer_create(&su, NULL, bgp, asn, asn, AS_SPECIFIED, NULL, true, NULL,
+	peer = peer_create(&su, NULL, bgp, asn, AS_SPECIFIED, NULL, true, NULL,
 			   CONNECTION_OUTGOING);
 	assert(peer);
 	peer_activate(peer, AFI_IP, SAFI_UNICAST);
@@ -149,7 +149,7 @@ int main(int argc, char **argv)
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	vrf_init(NULL, NULL, NULL, NULL);
 	frr_pthread_init();
-	bgp_init(0);
+	bgp_init();
 	bgp_pthreads_run();
 
 	if (bgp_get(&bgp_a, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0 ||

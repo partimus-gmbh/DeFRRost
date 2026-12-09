@@ -14,6 +14,10 @@ gw1 and gw2 (AS 65002) advertise 10.10.10.0/24. The leaf imports both
 into Vrf1 and uses them as multipath. gw3 (AS 65004) advertises the same
 prefix with a prepended AS path, so that path stays non-best.
 
+All routers run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf, and a change of a test is a commit of the tree. gw3's path is
+prepended by a route-map on its network.
+
             +-----+  AS 65002, 10.10.10.0/24
        +----| gw1 |
        |    +-----+
@@ -41,8 +45,9 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import config_loads_ok, edit_ok
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PREFIX = "10.10.10.0/24"
 VRF = "Vrf1"
@@ -105,7 +110,10 @@ def setup_module(mod):
         )
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -232,20 +240,40 @@ def _assert_not_reinstalled(router, before, settle):
 
 
 def _network(router, asn, add):
-    router.vtysh_cmd(
-        """
-        configure terminal
-        router bgp {} vrf {}
-        address-family ipv4 unicast
-        {}network {}{}
-        """.format(
-            asn,
-            VRF,
-            "" if add else "no ",
-            PREFIX,
-            " route-map PREPEND" if add and asn == 65004 else "",
+    "Add or remove the network of Vrf1's BGP; gw3's goes through PREPEND."
+    if add:
+        network = {"prefix": PREFIX}
+        if asn == 65004:
+            network["route-map"] = "PREPEND"
+        family = {"network": [network]}
+        tenant = {
+            "name": VRF,
+            "frr-bgp:bgp": {"address-family": {"ipv4-unicast": family}},
+        }
+        edit_ok(
+            router,
+            "merge",
+            "/frr-services:services",
+            {"frr-services:services": {"l3vpn": [tenant]}},
         )
-    )
+    else:
+        edit_ok(
+            router,
+            "remove",
+            "/frr-services:services/l3vpn[name='{}']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='{}']".format(
+                VRF, PREFIX
+            ),
+        )
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_bgp_converge():

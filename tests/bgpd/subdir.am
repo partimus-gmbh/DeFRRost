@@ -35,6 +35,51 @@ EXTRA_DIST += tests/bgpd/test_bgp_cfg_out.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_peer_timers
+endif
+tests_bgpd_test_bgp_peer_timers_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_peer_timers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_peer_timers_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_peer_timers_SOURCES = tests/bgpd/test_bgp_peer_timers.c
+EXTRA_DIST += tests/bgpd/test_bgp_peer_timers.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_membership
+endif
+tests_bgpd_test_bgp_membership_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_membership_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_membership_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
+# program's: the NOTIFICATION, the events of bgp_event(), the update group
+# call and the policy run
+tests_bgpd_test_bgp_membership_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_notify_send \
+	-Wl,--wrap=bgp_notify_send_with_data \
+	-Wl,--wrap=_event_add_event \
+	-Wl,--wrap=update_group_adjust_peer \
+	-Wl,--wrap=peer_on_policy_change \
+	# end
+tests_bgpd_test_bgp_membership_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_membership.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_membership_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_membership.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_vty_return
 endif
 tests_bgpd_test_bgp_vty_return_CFLAGS = $(TESTS_CFLAGS)
@@ -59,6 +104,9 @@ tests_bgpd_test_bgp_cfg_headers_SOURCES = \
 	tests/bgpd/test_bgp_cfg_headers_instance_cfg.c \
 	tests/bgpd/test_bgp_cfg_headers_vpn_cfg.c \
 	tests/bgpd/test_bgp_cfg_headers_global_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_neighbor_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_af_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_evpn_cfg.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_cfg_headers.py
 
@@ -83,13 +131,173 @@ EXTRA_DIST += tests/bgpd/test_bgp_pbr.py
 
 
 if BGPD
-check_PROGRAMS += tests/bgpd/test_bgp_vpn_cfg_rules
+check_PROGRAMS += tests/bgpd/test_bgp_model_neighbor_rules
 endif
-tests_bgpd_test_bgp_vpn_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_bgp_vpn_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_bgp_vpn_cfg_rules_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_vpn_cfg_rules_SOURCES = tests/bgpd/test_bgp_vpn_cfg_rules.c
-EXTRA_DIST += tests/bgpd/test_bgp_vpn_cfg_rules.py
+tests_bgpd_test_bgp_model_neighbor_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_neighbor_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_neighbor_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_neighbor_rules_SOURCES = tests/bgpd/test_bgp_model_neighbor_rules.c
+# the schema the rules read, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_neighbor_rules_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_neighbor_rules.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_dynamic_rules
+endif
+tests_bgpd_test_bgp_model_dynamic_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_dynamic_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_dynamic_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_dynamic_rules_SOURCES = tests/bgpd/test_bgp_model_dynamic_rules.c
+# the schema the rules read, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_dynamic_rules_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_dynamic_rules.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_dynamic_apply
+endif
+tests_bgpd_test_bgp_model_dynamic_apply_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_dynamic_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_dynamic_apply_LDADD = $(BGP_TEST_LDADD)
+# the NOTIFICATIONs, counted and not sent
+tests_bgpd_test_bgp_model_dynamic_apply_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_notify_send \
+	-Wl,--wrap=bgp_notify_send_with_data \
+	# end
+tests_bgpd_test_bgp_model_dynamic_apply_SOURCES = tests/bgpd/test_bgp_model_dynamic_apply.c
+# the schema bgpd applies, as it embeds it
+nodist_tests_bgpd_test_bgp_model_dynamic_apply_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_dynamic_apply.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_af_rules
+endif
+tests_bgpd_test_bgp_model_af_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_af_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_af_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_af_rules_SOURCES = tests/bgpd/test_bgp_model_af_rules.c
+# the schema the rules read, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_af_rules_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_af_rules.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_policy_refs
+endif
+tests_bgpd_test_bgp_model_policy_refs_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_policy_refs_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_policy_refs_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_policy_refs_SOURCES = tests/bgpd/test_bgp_model_policy_refs.c
+# the schema the rules read, with the clause modules mgmtd loads
+nodist_tests_bgpd_test_bgp_model_policy_refs_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-bgp-types.yang.c \
+	yang/frr-bgp-filter.yang.c \
+	yang/frr-bgp-route-map.yang.c \
+	yang/frr-ospf-route-map.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_policy_refs.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_vpn_rules
+endif
+tests_bgpd_test_bgp_model_vpn_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_vpn_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_vpn_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_vpn_rules_SOURCES = tests/bgpd/test_bgp_model_vpn_rules.c
+# the schema the rules read, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_vpn_rules_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_vpn_rules.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_bmp_rules
+endif
+tests_bgpd_test_bgp_model_bmp_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_bmp_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_bmp_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_bmp_rules_SOURCES = tests/bgpd/test_bgp_model_bmp_rules.c
+# the schema the rules read, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_bmp_rules_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-bgp-bmp.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_bmp_rules.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_rpki_rules
+endif
+tests_bgpd_test_bgp_model_rpki_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_rpki_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_rpki_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_rpki_rules_SOURCES = tests/bgpd/test_bgp_model_rpki_rules.c
+# the schema the rules read, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_rpki_rules_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-bgp-rpki.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_rpki_rules.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_families
+endif
+tests_bgpd_test_bgp_model_families_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_families_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_families_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_families_SOURCES = tests/bgpd/test_bgp_model_families.c
+# the schema the table is checked against, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_families_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_families.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_profile_defaults
+endif
+tests_bgpd_test_bgp_profile_defaults_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_profile_defaults_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_profile_defaults_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_profile_defaults_SOURCES = tests/bgpd/test_bgp_profile_defaults.c
+# the schema whose profile blocks are checked, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_profile_defaults_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_profile_defaults.py
 
 
 if BGPD
@@ -161,6 +369,15 @@ EXTRA_DIST += tests/bgpd/test_orf_defer.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_conditional_adv
+endif
+tests_bgpd_test_bgp_conditional_adv_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_conditional_adv_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_conditional_adv_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_conditional_adv_SOURCES = tests/bgpd/test_bgp_conditional_adv.c
+EXTRA_DIST += tests/bgpd/test_bgp_conditional_adv.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_orf_instance
 endif
 tests_bgpd_test_orf_instance_CFLAGS = $(TESTS_CFLAGS)
@@ -177,16 +394,6 @@ tests_bgpd_test_packet_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_packet_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_packet_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_packet_SOURCES = tests/bgpd/test_packet.c
-
-
-if BGPD
-check_PROGRAMS += tests/bgpd/test_peer_attr
-endif
-tests_bgpd_test_peer_attr_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_peer_attr_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_peer_attr_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_peer_attr_SOURCES = tests/bgpd/test_peer_attr.c
-EXTRA_DIST += tests/bgpd/test_peer_attr.py
 
 
 if BGPD
@@ -209,6 +416,24 @@ tests_bgpd_test_allowas_rmap_SOURCES = tests/bgpd/test_allowas_rmap.c
 EXTRA_DIST += tests/bgpd/test_allowas_rmap.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_routemap_clauses
+endif
+tests_bgpd_test_bgp_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_routemap_clauses_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_routemap_clauses_SOURCES = tests/bgpd/test_bgp_routemap_clauses.c
+EXTRA_DIST += tests/bgpd/test_bgp_routemap_clauses.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_rmap_set_words
+endif
+tests_bgpd_test_rmap_set_words_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_rmap_set_words_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_rmap_set_words_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_rmap_set_words_SOURCES = tests/bgpd/test_rmap_set_words.c
+EXTRA_DIST += tests/bgpd/test_rmap_set_words.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_unencodable_withdraw
 endif
 tests_bgpd_test_unencodable_withdraw_CFLAGS = $(TESTS_CFLAGS)
@@ -217,113 +442,44 @@ tests_bgpd_test_unencodable_withdraw_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_unencodable_withdraw_SOURCES = tests/bgpd/test_unencodable_withdraw.c
 EXTRA_DIST += tests/bgpd/test_unencodable_withdraw.py
 
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_nhc_nexthop
+endif
+tests_bgpd_test_bgp_nhc_nexthop_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_nhc_nexthop_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_nhc_nexthop_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_nhc_nexthop_SOURCES = tests/bgpd/test_bgp_nhc_nexthop.c
+EXTRA_DIST += tests/bgpd/test_bgp_nhc_nexthop.py
 
 if BGPD
-check_PROGRAMS += tests/bgpd/test_bgp_instance_cli
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_nexthop
 endif
-tests_bgpd_test_bgp_instance_cli_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_bgp_instance_cli_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_bgp_instance_cli_LDADD = $(BGP_TEST_LDADD)
-# The stand-ins of the test take the place of what the commands call out to.
-# The frame's are here, each group of case files has a list of its own
-# below, so that two groups never add a line at the same place. A function
-# is wrapped by one list only. Group c has no stand-in of its own.
-tests_bgpd_test_bgp_instance_cli_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=bgp_recalculate_all_bestpaths \
-	-Wl,--wrap=bgp_zebra_stale_timer_update \
-	-Wl,--wrap=peer_notify_config_change \
-	-Wl,--wrap=event_cancel \
-	-Wl,--wrap=peer_clear_soft \
-	-Wl,--wrap=bgp_zebra_send_capabilities \
-	$(test_bgp_instance_cli_wraps_identity) \
-	$(test_bgp_instance_cli_wraps_restart_notes) \
-	$(test_bgp_instance_cli_wraps_graceful) \
-	$(test_bgp_instance_cli_wraps_timers) \
-	$(test_bgp_instance_cli_wraps_process) \
-	$(test_bgp_instance_cli_wraps_lifecycle) \
+tests_bgpd_test_bgp_evpn_nexthop_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_nexthop_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_nexthop_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_nexthop_SOURCES = tests/bgpd/test_bgp_evpn_nexthop.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_nexthop.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_rd_table_release
+endif
+tests_bgpd_test_bgp_rd_table_release_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_rd_table_release_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_rd_table_release_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_rd_table_release_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_rd_table_release.c \
 	# end
-
-# the stand-ins of test_bgp_instance_cli_identity.c
-test_bgp_instance_cli_wraps_identity = \
-	-Wl,--wrap=bgp_router_id_static_set \
-	-Wl,--wrap=bgp_confederation_id_set \
-	-Wl,--wrap=bgp_confederation_peers_add \
-	-Wl,--wrap=bgp_confederation_peers_remove \
-	-Wl,--wrap=bgp_maxmed_update \
-	-Wl,--wrap=bgp_start_routeadv \
-	-Wl,--wrap=peer_on_policy_change \
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_rd_table_release_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
+EXTRA_DIST += tests/bgpd/test_bgp_rd_table_release.py
 
-
-
-# the stand-ins of test_bgp_instance_cli_restart_notes.c
-test_bgp_instance_cli_wraps_restart_notes = \
-	-Wl,--wrap=bgp_capability_send \
-	-Wl,--wrap=bgp_zebra_announce_table \
-	-Wl,--wrap=bgp_static_redo_import_check \
-	-Wl,--wrap=bgp_shutdown_enable \
-	-Wl,--wrap=bgp_conditional_adv_period_set \
-	# end
-
-
-
-# the stand-ins of test_bgp_instance_cli_graceful.c
-test_bgp_instance_cli_wraps_graceful = \
-	-Wl,--wrap=bgp_session_reset_safe \
-	-Wl,--wrap=bgp_notify_send \
-	-Wl,--wrap=bgp_redistribute_redo \
-	# end
-
-
-
-# the stand-ins of test_bgp_instance_cli_timers.c
-test_bgp_instance_cli_wraps_timers = \
-	-Wl,--wrap=update_group_announce_rrclients \
-	# end
-
-
-
-# the stand-ins of test_bgp_instance_cli_process.c
-test_bgp_instance_cli_wraps_process = \
-	-Wl,--wrap=bgp_evpn_local_macip_add \
-	-Wl,--wrap=bgp_evpn_local_macip_del \
-	-Wl,--wrap=bgp_option_norib_set_runtime \
-	-Wl,--wrap=bgp_option_norib_unset_runtime \
-	-Wl,--wrap=bgp_nht_ifp_up \
-	# end
-
-# the stand-ins of test_bgp_instance_cli_lifecycle.c: none, see test_bgp_instance_life
-test_bgp_instance_cli_wraps_lifecycle = \
-	# end
-
-tests_bgpd_test_bgp_instance_cli_SOURCES = \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
-	tests/bgpd/test_bgp_instance_cli.c \
-	tests/bgpd/test_bgp_instance_cli.h \
-	tests/bgpd/test_bgp_instance_cli_identity.c \
-	tests/bgpd/test_bgp_instance_cli_identity.h \
-	tests/bgpd/test_bgp_instance_cli_restart_notes.c \
-	tests/bgpd/test_bgp_instance_cli_restart_notes.h \
-	tests/bgpd/test_bgp_instance_cli_soft_clear.c \
-	tests/bgpd/test_bgp_instance_cli_graceful.c \
-	tests/bgpd/test_bgp_instance_cli_graceful.h \
-	tests/bgpd/test_bgp_instance_cli_timers.c \
-	tests/bgpd/test_bgp_instance_cli_timers.h \
-	tests/bgpd/test_bgp_instance_cli_process.c \
-	tests/bgpd/test_bgp_instance_cli_process.h \
-	tests/bgpd/test_bgp_instance_cli_lifecycle.c \
-	# end
-EXTRA_DIST += \
-	tests/bgpd/test_bgp_instance_cli.py \
-	tests/bgpd/test_bgp_instance_cli_identity.py \
-	tests/bgpd/test_bgp_instance_cli_restart_notes.py \
-	tests/bgpd/test_bgp_instance_cli_soft_clear.py \
-	tests/bgpd/test_bgp_instance_cli_graceful.py \
-	tests/bgpd/test_bgp_instance_cli_timers.py \
-	tests/bgpd/test_bgp_instance_cli_process.py \
-	tests/bgpd/test_bgp_instance_cli_lifecycle.py \
-	# end
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_instance_life
@@ -336,16 +492,161 @@ tests_bgpd_test_bgp_instance_life_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_instance_life_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_lookup_by_as_name_type \
 	-Wl,--wrap=bgp_handle_socket \
-	-Wl,--wrap=bgp_vpn_leak_export \
 	-Wl,--wrap=bgp_delete \
+	-Wl,--wrap=vpn_leak_postchange_all \
 	# end
 tests_bgpd_test_bgp_instance_life_SOURCES = \
-	tests/bgpd/test_bgp_cli_process.c \
-	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
 	tests/bgpd/test_bgp_instance_life.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_instance_life_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_instance_life.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_main_listener
+endif
+tests_bgpd_test_bgp_main_listener_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_main_listener_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_main_listener_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_main_listener_SOURCES = \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_main_listener.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_main_listener.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_confed_session
+endif
+tests_bgpd_test_bgp_confed_session_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_confed_session_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_confed_session_LDADD = $(BGP_TEST_LDADD)
+# the stand-in of the program: the resets asked for, held
+tests_bgpd_test_bgp_confed_session_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_session_record \
+	# end
+tests_bgpd_test_bgp_confed_session_SOURCES = \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_confed_session.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_confed_session.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_label_owner
+endif
+tests_bgpd_test_bgp_label_owner_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_label_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_label_owner_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_label_owner_SOURCES = \
+	tests/bgpd/test_bgp_label_owner.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_label_owner_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_label_owner.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_global_apply
+endif
+tests_bgpd_test_bgp_model_global_apply_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_global_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_global_apply_LDADD = $(BGP_TEST_LDADD)
+# the iptable entries, written down and not sent
+tests_bgpd_test_bgp_model_global_apply_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_send_pbr_iptable \
+	# end
+tests_bgpd_test_bgp_model_global_apply_SOURCES = \
+	tests/bgpd/test_bgp_model_global_apply.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_model_global_apply_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_global_apply.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vpn_label
+endif
+tests_bgpd_test_bgp_vpn_label_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vpn_label_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vpn_label_LDADD = $(BGP_TEST_LDADD)
+# zebra's label manager (test_bgp_vpn_label.h says what each answers)
+tests_bgpd_test_bgp_vpn_label_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_request_label_range \
+	-Wl,--wrap=bgp_zebra_release_label_range \
+	# end
+tests_bgpd_test_bgp_vpn_label_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_vpn_label.c \
+	tests/bgpd/test_bgp_vpn_label.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_vpn_label_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_vpn_label.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_distance
+endif
+tests_bgpd_test_bgp_model_distance_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_distance_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_distance_LDADD = $(BGP_TEST_LDADD)
+# the routes of a family given to zebra again (test_bgp_model_distance.c)
+tests_bgpd_test_bgp_model_distance_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_announce_table \
+	# end
+tests_bgpd_test_bgp_model_distance_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_model_distance.c \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_model_distance_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_distance.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_labelpool_retry
+endif
+tests_bgpd_test_bgp_labelpool_retry_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_labelpool_retry_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_labelpool_retry_LDADD = $(BGP_TEST_LDADD)
+# zebra's label manager with a block (test_bgp_labelpool_retry.h says what each answers)
+tests_bgpd_test_bgp_labelpool_retry_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_request_label_range \
+	-Wl,--wrap=bgp_zebra_release_label_range \
+	# end
+tests_bgpd_test_bgp_labelpool_retry_SOURCES = \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_labelpool_retry.c \
+	tests/bgpd/test_bgp_labelpool_retry.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_labelpool_retry.py
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_cfg_stored
@@ -360,6 +661,14 @@ tests_bgpd_test_bgp_cfg_stored_LDFLAGS = $(AM_LDFLAGS) \
 	$(test_bgp_cfg_stored_wraps_instance_timers) \
 	$(test_bgp_cfg_stored_wraps_instance_process) \
 	$(test_bgp_cfg_stored_wraps_instance_lifecycle) \
+	$(test_bgp_cfg_stored_wraps_neighbor_flags) \
+	$(test_bgp_cfg_stored_wraps_neighbor_transport) \
+	$(test_bgp_cfg_stored_wraps_neighbor_lifecycle) \
+	$(test_bgp_cfg_stored_wraps_neighbor_graceful) \
+	$(test_bgp_cfg_stored_wraps_af_flags) \
+	$(test_bgp_cfg_stored_wraps_af_filters) \
+	$(test_bgp_cfg_stored_wraps_af_networks) \
+	$(test_bgp_cfg_stored_wraps_af_redistribute) \
 	# end
 
 # the stand-ins of test_bgp_cfg_stored_instance_graceful.c
@@ -388,6 +697,47 @@ test_bgp_cfg_stored_wraps_instance_lifecycle = \
 	-Wl,--wrap=bgp_get_vty \
 	# end
 
+# the stand-ins of test_bgp_cfg_stored_neighbor_flags.c
+test_bgp_cfg_stored_wraps_neighbor_flags = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_neighbor_transport.c
+test_bgp_cfg_stored_wraps_neighbor_transport = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_neighbor_lifecycle.c
+test_bgp_cfg_stored_wraps_neighbor_lifecycle = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_neighbor_graceful.c
+test_bgp_cfg_stored_wraps_neighbor_graceful = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_af_flags.c
+test_bgp_cfg_stored_wraps_af_flags = \
+	-Wl,--wrap=peer_af_flag_set \
+	-Wl,--wrap=peer_af_flag_unset \
+	-Wl,--wrap=bgp_capability_send \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_af_filters.c
+test_bgp_cfg_stored_wraps_af_filters = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_af_networks.c
+test_bgp_cfg_stored_wraps_af_networks = \
+	-Wl,--wrap=bgp_aggregate_delete \
+	-Wl,--wrap=bgp_aggregate_install \
+	-Wl,--wrap=bgp_aggregate_route \
+	-Wl,--wrap=bgp_upa_originate_all \
+	-Wl,--wrap=bgp_upa_withdraw_all \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_af_redistribute.c
+test_bgp_cfg_stored_wraps_af_redistribute = \
+	-Wl,--wrap=bgp_redistribute_set \
+	# end
+
 tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored.c \
 	tests/bgpd/test_bgp_cfg_stored.h \
@@ -395,6 +745,14 @@ tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored_instance_timers.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_process.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.c \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_flags.c \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_transport.c \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.c \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_graceful.c \
+	tests/bgpd/test_bgp_cfg_stored_af_flags.c \
+	tests/bgpd/test_bgp_cfg_stored_af_filters.c \
+	tests/bgpd/test_bgp_cfg_stored_af_networks.c \
+	tests/bgpd/test_bgp_cfg_stored_af_redistribute.c \
 	tests/bgpd/test_bgp_instance_cli_process.h \
 	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
 	# end
@@ -404,6 +762,14 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_cfg_stored_instance_timers.py \
 	tests/bgpd/test_bgp_cfg_stored_instance_process.py \
 	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.py \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_flags.py \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_transport.py \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.py \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_graceful.py \
+	tests/bgpd/test_bgp_cfg_stored_af_flags.py \
+	tests/bgpd/test_bgp_cfg_stored_af_filters.py \
+	tests/bgpd/test_bgp_cfg_stored_af_networks.py \
+	tests/bgpd/test_bgp_cfg_stored_af_redistribute.py \
 	# end
 
 if BGPD
@@ -413,23 +779,412 @@ tests_bgpd_test_bgp_instance_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_instance_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_instance_cfg_rules_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_instance_cfg_rules_SOURCES = \
+	tests/bgpd/test_bgp_cfg_rules.c \
+	tests/bgpd/test_bgp_cfg_rules.h \
 	tests/bgpd/test_bgp_instance_cfg_rules.c \
 	tests/bgpd/test_bgp_instance_cfg_rules.h \
-	tests/bgpd/test_bgp_instance_cfg_rules_identity.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.c \
-	tests/bgpd/test_bgp_instance_cfg_rules_graceful.c \
-	tests/bgpd/test_bgp_instance_cfg_rules_timers.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_process.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.c \
 	# end
 EXTRA_DIST += \
-	tests/bgpd/test_bgp_instance_cfg_rules.py \
-	tests/bgpd/test_bgp_instance_cfg_rules_identity.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.py \
-	tests/bgpd/test_bgp_instance_cfg_rules_graceful.py \
-	tests/bgpd/test_bgp_instance_cfg_rules_timers.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_process.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.py \
 	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_neighbor_cfg_rules
+endif
+tests_bgpd_test_bgp_neighbor_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_neighbor_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_neighbor_cfg_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_neighbor_cfg_rules_SOURCES = \
+	tests/bgpd/test_bgp_cfg_rules.c \
+	tests/bgpd/test_bgp_cfg_rules.h \
+	tests/bgpd/test_bgp_neighbor_cfg_rules.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules.h \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_transport.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_af_flags.c \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_neighbor_cfg_rules.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_transport.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_af_flags.py \
+	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_af_cfg_rules
+endif
+tests_bgpd_test_bgp_af_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_af_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_af_cfg_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_af_cfg_rules_SOURCES = \
+	tests/bgpd/test_bgp_cfg_rules.c \
+	tests/bgpd/test_bgp_cfg_rules.h \
+	tests/bgpd/test_bgp_af_cfg_rules.c \
+	tests/bgpd/test_bgp_af_cfg_rules.h \
+	tests/bgpd/test_bgp_af_cfg_rules_networks.c \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_af_cfg_rules.py \
+	tests/bgpd/test_bgp_af_cfg_rules_networks.py \
+	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vpn_policy
+endif
+tests_bgpd_test_bgp_vpn_policy_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vpn_policy_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vpn_policy_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
+# program's (test_bgp_vpn_policy.h says what each records), and qcalloc
+# and qfree, to make an instance at the address of one that ended.
+tests_bgpd_test_bgp_vpn_policy_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=vpn_leak_to_vrf_withdraw_all \
+	-Wl,--wrap=vpn_leak_to_vrf_update_all \
+	-Wl,--wrap=vpn_leak_from_vrf_withdraw_all \
+	-Wl,--wrap=vpn_leak_from_vrf_update_all \
+	-Wl,--wrap=vpn_leak_no_retain \
+	-Wl,--wrap=vpn_leak_zebra_vrf_label_update \
+	-Wl,--wrap=vpn_leak_zebra_vrf_sid_update \
+	-Wl,--wrap=vpn_leak_zebra_vrf_sid_withdraw \
+	-Wl,--wrap=ensure_vrf_tovpn_sid \
+	-Wl,--wrap=delete_vrf_tovpn_sid \
+	-Wl,--wrap=bgp_zebra_request_label_range \
+	-Wl,--wrap=bgp_peer_in_replay \
+	-Wl,--wrap=qcalloc \
+	-Wl,--wrap=qfree \
+	# end
+tests_bgpd_test_bgp_vpn_policy_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_vpn_policy.c \
+	tests/bgpd/test_bgp_vpn_policy.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_vpn_policy_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_vpn_policy.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vpn_leak
+endif
+tests_bgpd_test_bgp_vpn_leak_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vpn_leak_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vpn_leak_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
+# program's (test_bgp_vpn_leak.h says what each records).
+tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=vpn_leak_to_vrf_withdraw_all \
+	-Wl,--wrap=vpn_leak_to_vrf_update_all \
+	-Wl,--wrap=vpn_leak_from_vrf_withdraw_all \
+	-Wl,--wrap=vpn_leak_from_vrf_update_all \
+	-Wl,--wrap=vpn_leak_no_retain \
+	-Wl,--wrap=vpn_leak_zebra_vrf_label_update \
+	-Wl,--wrap=vpn_leak_zebra_vrf_sid_update \
+	-Wl,--wrap=vpn_leak_zebra_vrf_sid_withdraw \
+	-Wl,--wrap=ensure_vrf_tovpn_sid \
+	-Wl,--wrap=delete_vrf_tovpn_sid \
+	-Wl,--wrap=bgp_zebra_request_label_range \
+	-Wl,--wrap=bgp_peer_in_replay \
+	-Wl,--wrap=vpn_leak_from_vrf_update \
+	-Wl,--wrap=vpn_leak_to_vrf_update \
+	-Wl,--wrap=vpn_leak_to_vrf_withdraw \
+	# end
+tests_bgpd_test_bgp_vpn_leak_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_vpn_leak.c \
+	tests/bgpd/test_bgp_vpn_leak.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_vpn_leak_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_vpn_leak.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_listen_range
+endif
+tests_bgpd_test_bgp_listen_range_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_listen_range_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_listen_range_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c)
+tests_bgpd_test_bgp_listen_range_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	# end
+tests_bgpd_test_bgp_listen_range_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_listen_range.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_listen_range_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_listen_range.py
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_session_hold
+endif
+tests_bgpd_test_bgp_session_hold_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_session_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_session_hold_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
+# program's: the NOTIFICATION, the events of bgp_event() and the family
+# acts (capability, route refresh, update group, announcement)
+tests_bgpd_test_bgp_session_hold_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_notify_send \
+	-Wl,--wrap=bgp_notify_send_with_data \
+	-Wl,--wrap=_event_add_event \
+	-Wl,--wrap=bgp_capability_send \
+	-Wl,--wrap=bgp_route_refresh_send \
+	-Wl,--wrap=update_group_adjust_peer \
+	-Wl,--wrap=bgp_announce_route \
+	-Wl,--wrap=bgp_announce_route_all \
+	-Wl,--wrap=bgp_writes_on \
+	# end
+tests_bgpd_test_bgp_session_hold_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_session_hold.c \
+	tests/bgpd/test_bgp_session_hold.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_session_hold_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_session_hold.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_rd_index
+endif
+tests_bgpd_test_bgp_rd_index_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_rd_index_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_rd_index_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_rd_index_SOURCES = tests/bgpd/test_bgp_rd_index.c
+EXTRA_DIST += tests/bgpd/test_bgp_rd_index.py
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_rules
+endif
+tests_bgpd_test_bgp_model_evpn_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_rules_SOURCES = tests/bgpd/test_bgp_model_evpn_rules.c
+# the schema the rules read, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_evpn_rules_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_rules.py
+# the RD index claims of the model's bridge domains through the passes of a commit
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_claims
+endif
+tests_bgpd_test_bgp_model_evpn_claims_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_claims_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_claims_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_claims_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=_event_add_event \
+	# end
+tests_bgpd_test_bgp_model_evpn_claims_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_claims.c \
+	tests/bgpd/test_bgp_model_evpn_claims.h \
+	# end
+nodist_tests_bgpd_test_bgp_model_evpn_claims_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_claims.py
+# a bridge domain waits for the RD index it claims, the release gives it
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_rd_wait
+endif
+tests_bgpd_test_bgp_model_evpn_rd_wait_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_rd_wait_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_rd_wait_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_rd_wait_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=_event_add_event \
+	# end
+tests_bgpd_test_bgp_model_evpn_rd_wait_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_rd_wait.c \
+	tests/bgpd/test_bgp_model_evpn_claims.h \
+	# end
+nodist_tests_bgpd_test_bgp_model_evpn_rd_wait_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_rd_wait.py
+# the local MAC/IP routes of a VNI as zebra adds and deletes them
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_local_macip
+endif
+tests_bgpd_test_bgp_evpn_local_macip_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_local_macip_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_local_macip_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_local_macip_SOURCES = tests/bgpd/test_bgp_evpn_local_macip.c
+nodist_tests_bgpd_test_bgp_evpn_local_macip_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_local_macip.py
+# the families of an IP-VRF that are sources of its IP prefix routes
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_type5_safi
+endif
+tests_bgpd_test_bgp_evpn_type5_safi_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_type5_safi_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_type5_safi_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_type5_safi_SOURCES = tests/bgpd/test_bgp_evpn_type5_safi.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_type5_safi.py
+# what a model bgpd refuses of a candidate that ends the default instance
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_default_end
+endif
+tests_bgpd_test_bgp_model_default_end_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_default_end_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_default_end_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_default_end_SOURCES = tests/bgpd/test_bgp_model_default_end.c
+nodist_tests_bgpd_test_bgp_model_default_end_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_default_end.py
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_policy
+endif
+tests_bgpd_test_bgp_evpn_policy_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_policy_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_policy_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
+# program's (test_bgp_evpn_policy.h says what each counts and which run).
+tests_bgpd_test_bgp_evpn_policy_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_evpn_handle_rd_change \
+	-Wl,--wrap=bgp_evpn_install_routes \
+	-Wl,--wrap=bgp_evpn_uninstall_routes \
+	-Wl,--wrap=bgp_evpn_handle_export_rt_change \
+	-Wl,--wrap=bgp_evpn_flood_control_change \
+	-Wl,--wrap=bgp_evpn_handle_vrf_rd_change \
+	-Wl,--wrap=update_advertise_vrf_routes \
+	-Wl,--wrap=update_routes_for_vni \
+	-Wl,--wrap=bgp_evpn_switch_ead_evi_rx \
+	-Wl,--wrap=bgp_evpn_switch_ead_evi_tx \
+	-Wl,--wrap=bgp_evpn_handle_global_macvrf_soo_change \
+	-Wl,--wrap=bgp_evpn_mh_use_l3nhg_change \
+	-Wl,--wrap=bgp_evpn_mh_evi_per_es_frag_change \
+	-Wl,--wrap=bgp_evpn_lookup_vni \
+	# end
+tests_bgpd_test_bgp_evpn_policy_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_evpn_policy.c \
+	tests/bgpd/test_bgp_evpn_policy.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_policy_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_policy.py
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_commit_hold
+endif
+tests_bgpd_test_bgp_commit_hold_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_commit_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_commit_hold_LDADD = $(BGP_TEST_LDADD)
+# The stand-ins of the program (test_bgp_commit_hold.h says what each
+# writes into the log and which run their function).
+tests_bgpd_test_bgp_commit_hold_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_session_hold \
+	-Wl,--wrap=bgp_session_release \
+	-Wl,--wrap=vpn_leak_hold_take \
+	-Wl,--wrap=vpn_leak_hold_release \
+	-Wl,--wrap=update_routes_for_vni \
+	-Wl,--wrap=update_advertise_vrf_routes \
+	-Wl,--wrap=bgp_evpn_install_routes \
+	-Wl,--wrap=bgp_evpn_vni_advertise_global \
+	-Wl,--wrap=bgp_evpn_flood_control_change \
+	-Wl,--wrap=bgp_evpn_vrf_install_routes \
+	-Wl,--wrap=bgp_evpn_handle_router_id_update \
+	-Wl,--wrap=bgp_evpn_lookup_vni \
+	-Wl,--wrap=bgp_evpn_export_type5_route \
+	-Wl,--wrap=bgp_evpn_advertise_type5_route \
+	-Wl,--wrap=bgp_evpn_withdraw_type5_route \
+	# end
+tests_bgpd_test_bgp_commit_hold_SOURCES = \
+	tests/bgpd/test_bgp_commit_hold.c \
+	tests/bgpd/test_bgp_commit_hold.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_commit_hold.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_evpn_wait
+endif
+tests_bgpd_test_bgp_gr_evpn_wait_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_evpn_wait_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_evpn_wait_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_evpn_wait_SOURCES = tests/bgpd/test_bgp_gr_evpn_wait.c
+EXTRA_DIST += tests/bgpd/test_bgp_gr_evpn_wait.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bmp_fanq
+endif
+tests_bgpd_test_bmp_fanq_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bmp_fanq_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bmp_fanq_LDADD = $(ALL_TESTS_LDADD)
+# the queue type alone, without the BMP module
+tests_bgpd_test_bmp_fanq_SOURCES = \
+	bgpd/bgp_bmp_fanq.c \
+	bgpd/bgp_bmp_fanq.h \
+	tests/bgpd/test_bmp_fanq.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bmp_fanq.py

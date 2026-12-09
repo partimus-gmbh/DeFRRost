@@ -197,6 +197,19 @@ static void zebra_connected(struct zclient *zclient)
 	static_fixup_vrf_ids(vrf);
 
 	/*
+	 * A VRF stays enabled across a session of zebra, and the VRF_ADD of
+	 * the next zebra does not enable it again: each VRF that is up gives
+	 * the new zebra its registrations and routes as its enabling gave
+	 * them to the zebra before (static_vrf_enable()).
+	 */
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		if (vrf->vrf_id == VRF_DEFAULT || !vrf_is_enabled(vrf))
+			continue;
+		static_zebra_vrf_register(vrf);
+		static_fixup_vrf_ids(vrf);
+	}
+
+	/*
 	 * It's possible that staticd connected after config was read
 	 * in.
 	 */
@@ -254,6 +267,19 @@ static void static_zebra_nexthop_update(struct vrf *vrf, struct prefix *matched,
 				  nhtd->nh_vrf_id);
 	} else
 		zlog_err("No nhtd?");
+}
+
+/*
+ * zebra went and tracks none of the next hops: each is registered anew
+ * with the next zebra (static_install_nexthops_on_startup()), the answer
+ * of the zebra before stays until the new one answers.
+ */
+static void static_zebra_disconnected(struct zclient *zclient)
+{
+	struct static_nht_data *nhtd;
+
+	frr_each (static_nht_hash, static_nht_hash, nhtd)
+		nhtd->registered = false;
 }
 
 static void static_zebra_capabilities(struct zclient_capabilities *cap)
@@ -384,11 +410,10 @@ void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
 				nh->state = STATIC_START;
 			static_nht_update(p, src_p, &nhtd->nh, nhtd->nh_num, afi, si->safi,
 					  nh->nh_vrf_id);
-			return;
 		}
 
+		/* the zebra of this session tracks it already */
 		if (nhtd->registered)
-			/* have no data, but did send register */
 			return;
 
 		cmd = ZEBRA_NEXTHOP_REGISTER;
@@ -1673,6 +1698,7 @@ void static_zebra_init(void)
 	zclient_init(static_zclient, ZEBRA_ROUTE_STATIC, 0, &static_privs);
 	static_zclient->zebra_capabilities = static_zebra_capabilities;
 	static_zclient->zebra_connected = zebra_connected;
+	static_zclient->zebra_disconnected = static_zebra_disconnected;
 	static_zclient->nexthop_update = static_zebra_nexthop_update;
 
 	static_nht_hash_init(static_nht_hash);

@@ -46,8 +46,17 @@ struct mgmt_be_client_adapter {
 	mgmt_be_client_id_t id;
 	char *name;
 	char **notify_xpaths;
+	/* The YANG modules the client has implemented, from its subscribe */
+	char **modules;
 
 	struct mgmt_commit_stats cfg_stats;
+
+	/*
+	 * Subscribed with fresh set and has no CFG_INIT_DONE yet: commits leave
+	 * it out (mgmt_be_cfg_pending_clients()). Lives and dies with the
+	 * adapter, so a disconnect leaves nothing behind.
+	 */
+	bool cfg_pending;
 
 	LIST_ENTRY(mgmt_be_client_adapter) link;
 };
@@ -117,8 +126,18 @@ extern void mgmt_be_adapter_destroy(void);
 /* Fetch backend adapter given an client ID. */
 extern struct mgmt_be_client_adapter *mgmt_be_get_adapter_by_id(mgmt_be_client_id_t id);
 
-/* The initial configuration of adapter is applied, or there is none. */
+/*
+ * The initial configuration of adapter is applied, or there is none. Ends
+ * the adapter's cfg_pending.
+ */
 extern void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter);
+
+/*
+ * The clients that wait for their full configuration (cfg_pending). An
+ * ordinary commit, validate-only included, leaves them out: the full
+ * configuration they get later carries the commit.
+ */
+extern uint64_t mgmt_be_cfg_pending_clients(void);
 
 /* Toggle debug on or off for connected clients. */
 extern void mgmt_be_adapter_toggle_client_debug(bool set);
@@ -166,6 +185,18 @@ enum mgmt_be_xpath_subscr_type {
  */
 extern uint64_t mgmt_be_interested_clients(const char *xpath,
 					   enum mgmt_be_xpath_subscr_type type, const char *dbg_user);
+
+/**
+ * mgmt_be_cfg_clients() - The clients that take a configuration change.
+ * @xpath: The data path of the changed node.
+ * @snode: Its schema node, NULL for a path that names none (no client).
+ * @dbg_user: The caller, for the debug records.
+ *
+ * Returns: the clients subscribed to @xpath that have the YANG module of
+ * @snode and of each of its schema ancestors.
+ */
+extern uint64_t mgmt_be_cfg_clients(const char *xpath, const struct lysc_node *snode,
+				    const char *dbg_user);
 
 /**
  * mgmt_be_get_notify_conn() - Get the connection associated with the special session_id.
