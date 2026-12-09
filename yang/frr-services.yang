@@ -77,6 +77,11 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-09 {
+    description
+      "domain/underlay-l3vpn: the l3vpn whose BGP instance carries the
+       domain's EVPN, the default one or one non-default l3vpn.";
+  }
   revision 2026-12-08 {
     description
       "A domain's transport is one container with exactly one kind, the
@@ -948,6 +953,28 @@ module frr-services {
             }
           }
         }
+      }
+
+      leaf underlay-l3vpn {
+        type leafref {
+          path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
+        }
+        description
+          "The l3vpn of the domain's underlay: its VRF carries the VXLAN
+           tunnels and its BGP instance is the EVPN instance of the
+           domain. The l2vpn-evpn family and the session setting domain
+           are taken in that instance and refused in every other one.
+           EVPN is on while the instance runs with an autonomous system.
+           With a non-default l3vpn, neither it nor the l3vpn named
+           'default' declares an l3vni. Unset: 'default', the default
+           VRF.
+
+           A change at run time ends EVPN in the old underlay and starts
+           it in the new one: the routes the old instance originated are
+           withdrawn, its EVPN sessions go with the commit that moves
+           them, and the new instance reads the VNIs from zebra and
+           originates again. The instance or the VRF of the underlay
+           that ends takes EVPN with it until it comes back.";
       }
 
       container evpn {
