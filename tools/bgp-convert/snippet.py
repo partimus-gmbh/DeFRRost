@@ -266,7 +266,7 @@ class State:
     def __init__(self, text=""):
         self.headers = {}
         rec = _Recorder(self.headers)
-        for lineno, raw in enumerate(text.splitlines(), 1):
+        for lineno, raw in enumerate(classic.text_lines(text), 1):
             rec.feed(lineno, raw)
         self.events = rec.events
         start = classic.read(text)

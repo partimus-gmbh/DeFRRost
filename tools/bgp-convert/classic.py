@@ -23,6 +23,25 @@ import re
 
 import model
 
+# The line that ends the classic text of a file: the YANG section follows
+# it (lib/model_driven.h).
+DIVIDER = "yang-config json"
+
+
+def is_divider(line):
+    return line.split()[:2] == ["yang-config", "json"]
+
+
+def text_lines(text):
+    """The lines of a file's classic text: those before its divider."""
+    out = []
+    for line in text.splitlines():
+        if is_divider(line):
+            break
+        out.append(line)
+    return out
+
+
 # The families of `address-family AFI [SAFI]` and of `bgp default FAMILY`.
 FAMILIES = {
     ("ipv4",): "ipv4-unicast",
@@ -1109,7 +1128,7 @@ class Reader:
     # ------------------------------------------------------------- driving
 
     def read(self, text, committed=True):
-        for lineno, raw in enumerate(text.splitlines(), 1):
+        for lineno, raw in enumerate(text_lines(text), 1):
             self.feed(lineno, raw)
         for lineno, text, name in self.imports:
             if ("vrf", name) not in self.res.instances:
@@ -1971,7 +1990,8 @@ class Reader:
 
 
 def read(text, committed=True):
-    """Read a configuration file's text: a Result. committed: the text is a
-    state a model bgpd gets committed, so the rules it checks at the commit
-    across instances apply too (a hypothetical state is read without)."""
+    """Read a configuration file's classic text, the lines before its YANG
+    section: a Result. committed: the text is a state a model bgpd gets
+    committed, so the rules it checks at the commit across instances apply
+    too (a hypothetical state is read without)."""
     return Reader().read(text, committed)
