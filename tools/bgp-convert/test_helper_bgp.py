@@ -25,6 +25,7 @@ import copy
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -273,11 +274,22 @@ def compare_start(topo, input_dict=None):
             out[name] = ("differ", "the converter refuses %s" % (res.refusals[:2],))
             continue
         tool = model.document(res)
+        _implied_notation(tool, texts.get(name, ""))
         if snippet.flatten(tool) != snippet.flatten(doc):
             out[name] = ("differ", (tool, doc))
             continue
         out[name] = ("equal", doc)
     return out
+
+
+def _implied_notation(doc, text):
+    """classic takes `router bgp 1.100` as as-notation dot, the
+    converter's reader keeps such an instance plain."""
+    for m in re.finditer(r"^router bgp (\d+\.\d+)(?: vrf (\S+))?\s*$", text, re.M):
+        name = m.group(2) or "default"
+        for entry in doc.get("frr-services:services", {}).get("l3vpn", []):
+            if entry["name"] == name and "frr-bgp:bgp" in entry:
+                entry["frr-bgp:bgp"].setdefault("as-notation", "dot")
 
 
 def compare_change(topo, router, start, change):
@@ -647,7 +659,6 @@ CHANGES = {
 EXPECTED_UNBUILT = {
     "gr-eor": ("disable-eor", bgp_model_config.EOR_REASON),
     "group-member": ("peer-group", bgp_model_config.GROUP_MEMBER_REASON),
-    "aggregate-summary": ("summary", bgp_model_config.SUMMARY_REASON),
     "local-as-replace-alone": ("replace_as", bgp_model_config.REPLACE_AS_REASON),
     "connected-check": (
         "disable_connected_check",
@@ -656,6 +667,10 @@ EXPECTED_UNBUILT = {
     "allowas-in-map": ("allowas-in", bgp_model_config.ALLOWAS_MAP_REASON),
     "evpn": ("l2vpn", bgp_model_config.EVPN_REASON),
 }
+
+# Inputs the module builds whose helper lines the converter's reader does
+# not take: an abbreviation of a classic word. Each has a test of its own.
+CONVERTER_REFUSES = {"aggregate-summary"}
 
 # JSON topologies with BGP the module does not build, per router.
 TOPOLOGY_UNBUILT = {
@@ -738,6 +753,9 @@ def test_start(name):
         return
     if name in EXPECTED_UNBUILT:
         _check_unbuilt(outcome, *EXPECTED_UNBUILT[name])
+        return
+    if name in CONVERTER_REFUSES:
+        assert outcome[0] == "differ", outcome
         return
     assert outcome[0] == "equal", outcome
     validate_all([(name, outcome[1])])
@@ -978,3 +996,133 @@ def test_a_large_start_is_committed_in_edits_vtysh_takes():
         )
         bgp_model_config.merge(total, data)
     assert total == doc
+
+
+def _r1_ipv4(doc):
+    for entry in doc["frr-services:services"]["l3vpn"]:
+        if entry["name"] == "default":
+            afs = entry["frr-bgp:bgp"]["address-family"]
+            return afs["ipv4-unicast"]
+    return None
+
+
+def test_the_module_takes_the_summary_of_an_aggregate():
+    """The helper's `summary` is classic's abbreviation of summary-only."""
+    topo = topology(CORPUS_TOPO)
+    agg = {"network": "40.0.0.0/8", "summary": True}
+    doc, _ = bgp_model_config.edits(
+        topo["routers"],
+        _nbr(extra4={"aggregate_address": [agg]}),
+        "r1",
+        build=True,
+    )
+    assert _r1_ipv4(doc)["aggregate"] == [
+        {"prefix": "40.0.0.0/8", "summary-only": True}
+    ]
+    validate_all([("aggregate-summary", doc)])
+
+
+def test_the_module_takes_the_route_map_of_an_import():
+    """`"import": {"vrf": "route-map NAME"}` is the helper's form of
+    `import vrf route-map NAME`: the import policy, no instance."""
+    topo = topology(CORPUS_TOPO)
+    start = {
+        "bgp": [
+            _nbr(extra4={"import": {"vrf": "RED"}})["bgp"],
+            {"local_as": "100", "vrf": "RED"},
+        ]
+    }
+    start["bgp"][0]["address_family"]["ipv4"]["unicast"]["import"] = {"vrf": "RED"}
+    before, _ = bgp_model_config.edits(
+        topo["routers"], copy.deepcopy(start), "r1", build=True
+    )
+    on = _nbr(extra4={"import": {"vrf": "route-map RM"}})
+    doc, removes = bgp_model_config.edits(
+        topo["routers"], copy.deepcopy(on), "r1", state=before
+    )
+    after = applied_doc(before, doc, removes)
+    leaking = _r1_ipv4(after)["vpn-leaking"]
+    assert leaking["import-route-map"] == "RM"
+    assert leaking["import-from-instance"] == [{"instance": "RED"}]
+    off = _nbr(extra4={"import": {"vrf": "route-map RM", "delete": True}})
+    doc, removes = bgp_model_config.edits(
+        topo["routers"], copy.deepcopy(off), "r1", state=after
+    )
+    leaking = _r1_ipv4(applied_doc(after, doc, removes))["vpn-leaking"]
+    assert "import-route-map" not in leaking
+    assert leaking["import-from-instance"] == [{"instance": "RED"}]
+
+
+def test_a_refused_change_is_the_helpers_answer(monkeypatch):
+    """create_router_bgp() answers a change mgmtd refuses with the refusal,
+    not True, as it answers a line a classic bgpd refuses; the next change
+    is committed again."""
+    from lib import mgmt_edit
+
+    topo = topology(CORPUS_TOPO)
+    answers = [(1, "% Configuration failed.\n"), (0, "")]
+    sessions = []
+
+    def vtysh_lines(node, lines):
+        sessions.append(lines)
+        return answers.pop(0)
+
+    monkeypatch.setattr(mgmt_edit, "vtysh_lines", vtysh_lines)
+    with tempfile.TemporaryDirectory() as logdir:
+        tgen = FakeTgen(topo, logdir)
+        for name in topo["routers"]:
+            tgen.add_router(name, "--model")
+        change = {"r1": _nbr({"keepalivetimer": 5, "holddowntimer": 15})}
+        monkeypatch.setattr(bgp_model_config, "_state", lambda *args: {})
+        result = bgp.create_router_bgp(tgen, topo, copy.deepcopy(change))
+        assert result is not True and "Configuration failed" in result, result
+        assert bgp.create_router_bgp(tgen, topo, copy.deepcopy(change)) is True
+    assert len(sessions) == 2
+
+
+def test_a_leaking_vrf_gets_the_base_instance():
+    """An instance of a VRF that imports writes the base instance with its
+    AS when l3vpn default has no BGP, as classic makes it by itself; an
+    existing base instance is left as it is."""
+    topo = topology(CORPUS_TOPO)
+    red = {"local_as": "300", "vrf": "RED"}
+    blue = {
+        "local_as": "300",
+        "vrf": "BLUE",
+        "address_family": {"ipv4": {"unicast": {"import": {"vrf": "RED"}}}},
+    }
+    start, _ = bgp_model_config.edits(
+        topo["routers"],
+        {"bgp": [red, dict(blue, address_family={})]},
+        "r1",
+        build=True,
+    )
+    names = [e["name"] for e in start["frr-services:services"]["l3vpn"]]
+    assert "default" not in names, start
+    doc, removes = bgp_model_config.edits(
+        topo["routers"], {"bgp": [blue]}, "r1", state=start
+    )
+    l3vpns = doc["frr-services:services"]["l3vpn"]
+    assert l3vpns[0] == {
+        "name": "default",
+        "frr-bgp:bgp": {"autonomous-system": 300},
+    }, doc
+    after = applied_doc(start, doc, removes)
+    validate_all([("leak-base", after)])
+    doc, _ = bgp_model_config.edits(topo["routers"], {"bgp": [blue]}, "r1", state=after)
+    assert "autonomous-system" not in json.dumps(
+        [e for e in doc["frr-services:services"]["l3vpn"] if e["name"] == "default"]
+    )
+
+
+def test_an_asdot_instance_keeps_its_notation():
+    """An instance whose local_as is written as asdot gets as-notation
+    dot, as classic gives `router bgp 1.100`; a plain one gets none."""
+    topo = topology(CORPUS_TOPO)
+    dotted = {"bgp": [{"local_as": "1.100"}, {"local_as": "200", "vrf": "RED"}]}
+    doc, _ = bgp_model_config.edits(topo["routers"], dotted, "r1", build=True)
+    bgps = {e["name"]: e["frr-bgp:bgp"] for e in doc["frr-services:services"]["l3vpn"]}
+    assert bgps["default"]["autonomous-system"] == 65636
+    assert bgps["default"]["as-notation"] == "dot"
+    assert "as-notation" not in bgps["RED"]
+    validate_all([("asdot", doc)])
