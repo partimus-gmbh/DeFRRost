@@ -524,7 +524,7 @@ def test_show_bgp_router_json():
     Test that 'show bgp router json' command returns the new fields:
     bgpGshutEnabled, bgpInMaintenanceMode, bgpWaitForFibSet,
     bgpInputQueueLimit, bgpOutputQueueLimit, bgpUpdateDelayTime,
-    bgpEstablishWaitTime, bgpRmapDelayTimer.
+    bgpEstablishWaitTime.
     """
     tgen = get_topogen()
 
@@ -545,14 +545,15 @@ def test_show_bgp_router_json():
         "bgpOutputQueueLimit": 10000,
         "bgpUpdateDelayTime": 0,
         "bgpEstablishWaitTime": 0,
-        "bgpRmapDelayTimer": 5,
-        "bgpRmapDelayTimerRemaining": 0,
     }
 
     result = topotest.json_cmp(output, expected)
     assert (
         result is None
     ), "show bgp router json output does not match expected: {}".format(result)
+    # route-map changes apply at once: no delay timer to report
+    assert "bgpRmapDelayTimer" not in output, output
+    assert "bgpRmapDelayTimerRemaining" not in output, output
 
 
 if __name__ == "__main__":
