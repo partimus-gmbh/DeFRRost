@@ -42,6 +42,33 @@ from lib.kernel_routes import kernel_routes
 g_pytest_config = None
 
 
+def kernel_oom_kills(path="/proc/vmstat"):
+    """The count of processes the kernel killed for memory since boot, or
+    None where the kernel does not say. It counts kills the kernel log may
+    no longer hold: that ring buffer wraps in a long run."""
+    try:
+        with open(path, encoding="ascii") as f:
+            for line in f:
+                key, _, value = line.partition(" ")
+                if key == "oom_kill":
+                    return int(value)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def oom_kill_note(before, after):
+    """A sentence on the memory kills between two counts of
+    kernel_oom_kills(), empty if there were none or a count is unknown."""
+    if before is None or after is None or after <= before:
+        return ""
+    return (
+        "the kernel killed %d process(es) for memory on this machine since "
+        "this test process started (/proc/vmstat oom_kill): a daemon that vanished without a line in its "
+        "log may be one of them" % (after - before)
+    )
+
+
 def get_logs_path(rundir):
     logspath = topolog.get_test_logdir(module=True)
     return os.path.join(rundir, logspath)
