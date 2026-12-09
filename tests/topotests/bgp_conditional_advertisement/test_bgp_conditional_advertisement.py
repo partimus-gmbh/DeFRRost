@@ -138,6 +138,60 @@ pytestmark = [
     ),
 ]
 
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+R3_FAMILY = BGP + "/neighbor[address='10.10.20.3']/address-family/ipv4-unicast"
+
+
+def peer_policy(router, export=None, advertise=None):
+    """Bind in one commit, for r3's IPv4 unicast in router, the export
+    route-map export and the conditional advertisement advertise, a tuple
+    of the advertise-map, the condition (exist or non-exist) and the
+    condition's route-map."""
+    family = {}
+    if export:
+        family["export-route-map"] = export
+    if advertise:
+        family["conditional-advertisement"] = {
+            "advertise-route-map": advertise[0],
+            "condition": advertise[1],
+            "condition-route-map": advertise[2],
+        }
+    neighbor = {"address": "10.10.20.3", "address-family": {"ipv4-unicast": family}}
+    edit_ok(
+        router,
+        "merge",
+        BGP,
+        {"frr-bgp:bgp": {"neighbor": [neighbor]}},
+    )
+
+
+def no_advertise(router):
+    "Remove the conditional advertisement of r3's IPv4 unicast in router."
+    edit_ok(router, "delete", R3_FAMILY + "/conditional-advertisement")
+
+
+def no_export(router):
+    "Remove the export route-map of r3's IPv4 unicast in router."
+    edit_ok(router, "delete", R3_FAMILY + "/export-route-map")
+
+
+def network(router, prefix, route_map=None):
+    "Originate the IPv4 unicast network prefix in router, with route_map."
+    entry = {"prefix": prefix}
+    if route_map:
+        entry["route-map"] = route_map
+    family = {"ipv4-unicast": {"network": [entry]}}
+    edit_ok(router, "merge", BGP, {"frr-bgp:bgp": {"address-family": family}})
+
+
+def no_network(router, prefix):
+    "Remove the IPv4 unicast network prefix of router."
+    edit_ok(
+        router,
+        "delete",
+        BGP + "/address-family/ipv4-unicast/network[prefix='%s']" % prefix,
+    )
+
 
 def build_topo(tgen):
     r1 = tgen.add_router("r1")
@@ -170,7 +224,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -422,14 +478,7 @@ def test_bgp_conditional_advertisement_tc_2_1():
 
     # TC21: exist-map routes present in R2's BGP table.
     # advertise-map routes present in R2's BGP table are advertised to R3.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 2
-              address-family ipv4 unicast
-               neighbor 10.10.20.3 advertise-map ADV-MAP-1 exist-map EXIST-MAP
-        """
-    )
+    peer_policy(router2, advertise=("ADV-MAP-1", "exist", "EXIST-MAP"))
 
     test_func = functools.partial(exist_map_routes_present, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -451,14 +500,7 @@ def test_bgp_conditional_advertisement_tc_2_2():
 
     # TC22: exist-map routes not present in R2's BGP table
     # advertise-map routes present in R2's BGP table are withdrawn from R3.
-    router1.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 1
-              address-family ipv4 unicast
-               no network 0.0.0.0/0 route-map DEF
-        """
-    )
+    no_network(router1, "0.0.0.0/0")
 
     test_func = functools.partial(exist_map_routes_not_present, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -480,14 +522,7 @@ def test_bgp_conditional_advertisement_tc_2_3():
 
     # TC23: advertise-map with exist-map configuration is removed from a peer
     # send normal BGP update to advertise previously withdrawn routes if any.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no neighbor 10.10.20.3 advertise-map ADV-MAP-1 exist-map EXIST-MAP
-        """
-    )
+    no_advertise(router2)
 
     test_func = functools.partial(default_route_withdrawn, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -509,14 +544,7 @@ def test_bgp_conditional_advertisement_tc_3_1():
 
     # TC31: non-exist-map routes not present in R2's BGP table
     # advertise-map routes present in R2's BGP table are advertised to R3.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 2
-              address-family ipv4 unicast
-               neighbor 10.10.20.3 advertise-map ADV-MAP-1 non-exist-map EXIST-MAP
-        """
-    )
+    peer_policy(router2, advertise=("ADV-MAP-1", "non-exist", "EXIST-MAP"))
 
     test_func = functools.partial(non_exist_map_routes_not_present, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -538,14 +566,7 @@ def test_bgp_conditional_advertisement_tc_3_2():
 
     # TC32: non-exist-map routes present in R2's BGP table
     # advertise-map routes present in R2's BGP table are withdrawn from R3.
-    router1.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 1
-              address-family ipv4 unicast
-               network 0.0.0.0/0 route-map DEF
-        """
-    )
+    network(router1, "0.0.0.0/0", "DEF")
 
     test_func = functools.partial(non_exist_map_routes_present, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -567,14 +588,7 @@ def test_bgp_conditional_advertisement_tc_3_3():
 
     # TC33: advertise-map with non-exist-map configuration is removed from a peer
     # send normal BGP update to advertisepreviously withdrawn routes if any.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no neighbor 10.10.20.3 advertise-map ADV-MAP-1 non-exist-map EXIST-MAP
-        """
-    )
+    no_advertise(router2)
 
     test_func = functools.partial(all_routes_advertised, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -603,14 +617,7 @@ def test_bgp_conditional_advertisement_tc_4_1():
         "delete",
         "/frr-route-map:lib/route-map[name='EXIST-MAP']/entry[sequence='10']",
     )
-    router2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 2
-        address-family ipv4 unicast
-        neighbor 10.10.20.3 advertise-map ADV-MAP-1 non-exist-map EXIST-MAP
-        """
-    )
+    peer_policy(router2, advertise=("ADV-MAP-1", "non-exist", "EXIST-MAP"))
 
     test_func = functools.partial(non_exist_map_no_condition_route_map, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -632,14 +639,7 @@ def test_bgp_conditional_advertisement_tc_4_2():
 
     # TC42: exist-map route-map configuration removed in R2
     # advertise-map routes present in R2's BGP table are withdrawn from R3.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 2
-              address-family ipv4 unicast
-               neighbor 10.10.20.3 advertise-map ADV-MAP-1 exist-map EXIST-MAP
-        """
-    )
+    peer_policy(router2, advertise=("ADV-MAP-1", "exist", "EXIST-MAP"))
 
     test_func = functools.partial(exist_map_no_condition_route_map, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -697,14 +697,7 @@ def test_bgp_conditional_advertisement_tc_5_1():
             }
         },
     )
-    router2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 2
-        address-family ipv4 unicast
-        neighbor 10.10.20.3 route-map RMAP-1 out
-        """
-    )
+    peer_policy(router2, export="RMAP-1")
 
     test_func = functools.partial(exist_map_routes_present_rmap_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -726,14 +719,7 @@ def test_bgp_conditional_advertisement_tc_5_2():
 
     # TC52: exist-map routes present in R2's BGP table, no route-map filter.
     # All routes are advertised to R3 including advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no neighbor 10.10.20.3 route-map RMAP-1 out
-        """
-    )
+    no_export(router2)
 
     test_func = functools.partial(exist_map_routes_present_no_rmap_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -755,14 +741,8 @@ def test_bgp_conditional_advertisement_tc_5_3():
 
     # TC53: non-exist-map routes present in R2's BGP table, with route-map filter.
     # All routes are withdrawn from R3 including advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 2
-              address-family ipv4 unicast
-               neighbor 10.10.20.3 route-map RMAP-1 out
-               neighbor 10.10.20.3 advertise-map ADV-MAP-1 non-exist-map EXIST-MAP
-        """
+    peer_policy(
+        router2, export="RMAP-1", advertise=("ADV-MAP-1", "non-exist", "EXIST-MAP")
     )
 
     test_func = functools.partial(non_exist_map_routes_present_rmap_filter, router3)
@@ -785,14 +765,7 @@ def test_bgp_conditional_advertisement_tc_5_4():
 
     # TC54: non-exist-map routes present in R2's BGP table, no route-map filter.
     # All routes are advertised to R3 except advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 2
-              address-family ipv4 unicast
-               no neighbor 10.10.20.3 route-map RMAP-1 out
-        """
-    )
+    no_export(router2)
 
     test_func = functools.partial(non_exist_map_routes_present_no_rmap_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -814,23 +787,8 @@ def test_bgp_conditional_advertisement_tc_6_1():
 
     # TC61: exist-map routes not present in R2's BGP table, with route-map filter.
     # All routes are withdrawn from R3 including advertise-map routes.
-    router1.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 1
-              address-family ipv4 unicast
-               no network 0.0.0.0/0 route-map DEF
-        """
-    )
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             neighbor 10.10.20.3 route-map RMAP-1 out
-             neighbor 10.10.20.3 advertise-map ADV-MAP-1 exist-map EXIST-MAP
-        """
-    )
+    no_network(router1, "0.0.0.0/0")
+    peer_policy(router2, export="RMAP-1", advertise=("ADV-MAP-1", "exist", "EXIST-MAP"))
 
     test_func = functools.partial(exist_map_routes_not_present_rmap_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -852,14 +810,7 @@ def test_bgp_conditional_advertisement_tc_6_2():
 
     # TC62: exist-map routes not present in R2's BGP table, without route-map filter.
     # All routes are advertised to R3 except advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no neighbor 10.10.20.3 route-map RMAP-1 out
-        """
-    )
+    no_export(router2)
 
     test_func = functools.partial(exist_map_routes_not_present_no_rmap_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -881,14 +832,8 @@ def test_bgp_conditional_advertisement_tc_6_3():
 
     # TC63: non-exist-map routes not present in R2's BGP table, with route-map filter.
     # All routes are withdrawn from R3 except advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             neighbor 10.10.20.3 route-map RMAP-1 out
-             neighbor 10.10.20.3 advertise-map ADV-MAP-1 non-exist-map EXIST-MAP
-        """
+    peer_policy(
+        router2, export="RMAP-1", advertise=("ADV-MAP-1", "non-exist", "EXIST-MAP")
     )
 
     test_func = functools.partial(non_exist_map_routes_not_present_rmap_filter, router3)
@@ -911,14 +856,7 @@ def test_bgp_conditional_advertisement_tc_6_4():
 
     # TC64: non-exist-map routes not present in R2's BGP table, without route-map filter.
     # All routes are advertised to R3 including advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no neighbor 10.10.20.3 route-map RMAP-1 out
-        """
-    )
+    no_export(router2)
 
     test_func = functools.partial(
         non_exist_map_routes_not_present_no_rmap_filter, router3
@@ -942,23 +880,8 @@ def test_bgp_conditional_advertisement_tc_7_1():
 
     # TC71: exist-map routes present in R2's BGP table, with route-map filter.
     # All routes are withdrawn from R3 except advertise-map routes.
-    router1.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 1
-            address-family ipv4 unicast
-             network 0.0.0.0/0 route-map DEF
-        """
-    )
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             neighbor 10.10.20.3 route-map RMAP-2 out
-             neighbor 10.10.20.3 advertise-map ADV-MAP-2 exist-map EXIST-MAP
-        """
-    )
+    network(router1, "0.0.0.0/0", "DEF")
+    peer_policy(router2, export="RMAP-2", advertise=("ADV-MAP-2", "exist", "EXIST-MAP"))
 
     test_func = functools.partial(exist_map_routes_present_rmap2_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -980,14 +903,7 @@ def test_bgp_conditional_advertisement_tc_7_2():
 
     # TC72: exist-map routes present in R2's BGP table, without route-map filter.
     # All routes are advertised to R3 including advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no neighbor 10.10.20.3 route-map RMAP-2 out
-        """
-    )
+    no_export(router2)
 
     test_func = functools.partial(exist_map_routes_present_no_rmap2_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -1009,14 +925,8 @@ def test_bgp_conditional_advertisement_tc_7_3():
 
     # TC73: non-exist-map routes present in R2's BGP table, with route-map filter.
     # All routes are advertised to R3 including advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             neighbor 10.10.20.3 route-map RMAP-2 out
-             neighbor 10.10.20.3 advertise-map ADV-MAP-2 non-exist-map EXIST-MAP
-        """
+    peer_policy(
+        router2, export="RMAP-2", advertise=("ADV-MAP-2", "non-exist", "EXIST-MAP")
     )
 
     test_func = functools.partial(non_exist_map_routes_present_rmap2_filter, router3)
@@ -1039,14 +949,7 @@ def test_bgp_conditional_advertisement_tc_7_4():
 
     # TC74: non-exist-map routes present in R2's BGP table, without route-map filter.
     # All routes are advertised to R3 including advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no neighbor 10.10.20.3 route-map RMAP-2 out
-        """
-    )
+    no_export(router2)
 
     test_func = functools.partial(non_exist_map_routes_present_no_rmap2_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -1068,23 +971,8 @@ def test_bgp_conditional_advertisement_tc_8_1():
 
     # TC81: exist-map routes not present in R2's BGP table, with route-map filter.
     # All routes are withdrawn from R3 including advertise-map routes.
-    router1.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 1
-            address-family ipv4 unicast
-             no network 0.0.0.0/0 route-map DEF
-        """
-    )
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             neighbor 10.10.20.3 route-map RMAP-2 out
-             neighbor 10.10.20.3 advertise-map ADV-MAP-2 exist-map EXIST-MAP
-        """
-    )
+    no_network(router1, "0.0.0.0/0")
+    peer_policy(router2, export="RMAP-2", advertise=("ADV-MAP-2", "exist", "EXIST-MAP"))
 
     test_func = functools.partial(exist_map_routes_not_present_rmap2_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -1106,14 +994,7 @@ def test_bgp_conditional_advertisement_tc_8_2():
 
     # TC82: exist-map routes not present in R2's BGP table, without route-map filter.
     # All routes are advertised to R3 except advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no neighbor 10.10.20.3 route-map RMAP-2 out
-        """
-    )
+    no_export(router2)
 
     test_func = functools.partial(exist_map_routes_not_present_no_rmap2_filter, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -1135,14 +1016,8 @@ def test_bgp_conditional_advertisement_tc_8_3():
 
     # TC83: non-exist-map routes not present in R2's BGP table, with route-map filter.
     # All routes are advertised to R3 including advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             neighbor 10.10.20.3 route-map RMAP-2 out
-             neighbor 10.10.20.3 advertise-map ADV-MAP-2 non-exist-map EXIST-MAP
-        """
+    peer_policy(
+        router2, export="RMAP-2", advertise=("ADV-MAP-2", "non-exist", "EXIST-MAP")
     )
 
     test_func = functools.partial(
@@ -1167,14 +1042,7 @@ def test_bgp_conditional_advertisement_tc_8_4():
 
     # TC84: non-exist-map routes not present in R2's BGP table, without route-map filter.
     # All routes are advertised to R3 including advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no neighbor 10.10.20.3 route-map RMAP-2 out
-        """
-    )
+    no_export(router2)
 
     test_func = functools.partial(
         non_exist_map_routes_not_present_no_rmap2_filter, router3
@@ -1198,23 +1066,8 @@ def test_bgp_conditional_advertisement_tc_9_1():
 
     # TC91: exist-map routes present in R2's BGP table, with route-map filter and network.
     # All routes are advertised to R3 including advertise-map routes.
-    router1.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 1
-            address-family ipv4 unicast
-             network 0.0.0.0/0 route-map DEF
-        """
-    )
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             neighbor 10.10.20.3 route-map RMAP-2 out
-             neighbor 10.10.20.3 advertise-map ADV-MAP-2 exist-map EXIST-MAP
-        """
-    )
+    network(router1, "0.0.0.0/0", "DEF")
+    peer_policy(router2, export="RMAP-2", advertise=("ADV-MAP-2", "exist", "EXIST-MAP"))
 
     test_func = functools.partial(exist_map_routes_present_rmap2_network, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -1236,14 +1089,7 @@ def test_bgp_conditional_advertisement_tc_9_2():
 
     # TC92: exist-map routes present in R2's BGP table, with route-map filter and no network.
     # All routes are advertised to R3 except advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no network 203.0.113.1/32
-        """
-    )
+    no_network(router2, "203.0.113.1/32")
 
     test_func = functools.partial(exist_map_routes_present_rmap2_no_network, router3)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -1265,23 +1111,9 @@ def test_bgp_conditional_advertisement_tc_9_3():
 
     # TC93: non-exist-map routes not present in R2's BGP table, with route-map filter and network.
     # All routes are advertised to R3 including advertise-map routes.
-    router1.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 1
-            address-family ipv4 unicast
-             no network 0.0.0.0/0 route-map DEF
-        """
-    )
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             network 203.0.113.1/32
-             neighbor 10.10.20.3 advertise-map ADV-MAP-2 non-exist-map EXIST-MAP
-        """
-    )
+    no_network(router1, "0.0.0.0/0")
+    network(router2, "203.0.113.1/32")
+    peer_policy(router2, advertise=("ADV-MAP-2", "non-exist", "EXIST-MAP"))
 
     test_func = functools.partial(
         non_exist_map_routes_not_present_rmap2_network, router3
@@ -1305,14 +1137,7 @@ def test_bgp_conditional_advertisement_tc_9_4():
 
     # TC94: non-exist-map routes not present in R2's BGP table, with route-map filter and no network.
     # All routes are advertised to R3 except advertise-map routes.
-    router2.vtysh_cmd(
-        """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             no network 203.0.113.1/32
-        """
-    )
+    no_network(router2, "203.0.113.1/32")
 
     test_func = functools.partial(
         non_exist_map_routes_not_present_rmap2_no_network, router3
