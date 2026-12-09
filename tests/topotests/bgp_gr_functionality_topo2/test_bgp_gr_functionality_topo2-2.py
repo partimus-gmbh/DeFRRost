@@ -119,9 +119,6 @@ from lib.common_config import (
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: BGP from the JSON topology; the helper has no disable-eor mapping and test_BGP_GR_26_p2 is not sorted"
-    ),
 ]
 
 
@@ -164,7 +161,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
