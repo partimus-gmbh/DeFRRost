@@ -720,9 +720,10 @@ def test_section_in_chunks(tgen):
     """A section larger than the 3000 bytes vtysh sends in one line loads
     whole, and is saved whole."""
     r1 = tgen.gears["r1"]
-    data = big_services(100)
-    content = with_section(text_part(r1), data)
-    assert len(content) > 3 * 3000
+    data = big_services(200)
+    section = json.dumps(data, indent=2) + "\n"
+    assert (len(section.encode()) + 2999) // 3000 > 3
+    content = with_section(text_part(r1), section)
     path = "/tmp/big.conf"
     write_daemon_file(r1, path, content)
     status, out = vtysh_status(r1, "-f " + path)
