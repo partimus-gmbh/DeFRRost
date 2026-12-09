@@ -3589,15 +3589,28 @@ static const struct nb_policy_augment {
 	{ "frr-route-map", &nb_zebra_route_map_held },
 };
 
-/* Load the augments of every policy root loaded that are not loaded yet. */
-static size_t nb_load_policy_augments(struct yang_module *loaded[])
+/*
+ * Load the augments of the policy root just loaded that the process does
+ * not load itself (modules[]). Right after the root: without explicit
+ * compilation every load compiles the whole context again, which is small
+ * here and holds every daemon schema once the process's modules are in.
+ */
+static size_t nb_load_policy_augments(const char *root,
+				      const struct frr_yang_module_info *const modules[],
+				      size_t nmodules, struct yang_module *loaded[])
 {
 	const struct nb_policy_augment *aug;
 	size_t n = 0;
+	bool own;
 
 	for (size_t i = 0; i < array_size(nb_policy_augments); i++) {
 		aug = &nb_policy_augments[i];
-		if (!yang_module_find(aug->root) || yang_module_find(aug->held->name))
+		if (strcmp(aug->root, root) || yang_module_find(aug->held->name))
+			continue;
+		own = false;
+		for (size_t k = 0; k < nmodules && !own; k++)
+			own = !strcmp(modules[k]->name, aug->held->name);
+		if (own)
 			continue;
 		loaded[n] = yang_module_load(aug->held->name, NULL);
 		loaded[n]->frr_info = aug->held;
@@ -3610,6 +3623,7 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 	     size_t nmodules, bool load_library)
 {
 	struct yang_module *loaded[nmodules + 2 + array_size(nb_policy_augments)];
+	size_t nloaded = 0;
 
 	/*
 	 * Currently using this explicit compile feature in libyang2 leads to
@@ -3630,10 +3644,13 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 	for (size_t i = 0; i < nmodules; i++) {
 		DEBUGD(&nb_dbg_events, "northbound: loading %s.yang",
 		       modules[i]->name);
-		loaded[i] = yang_module_load(modules[i]->name, modules[i]->features);
-		loaded[i]->frr_info = modules[i];
+		loaded[nloaded] = yang_module_load(modules[i]->name, modules[i]->features);
+		loaded[nloaded]->frr_info = modules[i];
+		nloaded++;
+		nloaded += nb_load_policy_augments(modules[i]->name, modules, nmodules,
+						   &loaded[nloaded]);
 	}
-	nmodules += nb_load_policy_augments(&loaded[nmodules]);
+	nmodules = nloaded;
 
 	/* Load the host module if it is not already. */
 	if (!yang_module_find("frr-host")) {
