@@ -146,10 +146,10 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen, bgp_model=True)
+    start_topology(tgen)
 
     # Creating configuration from JSON
-    build_config_from_json(tgen, topo, bgp_model=True)
+    build_config_from_json(tgen, topo)
 
     global ADDR_TYPES
     global BGP_CONVERGENCE
@@ -373,7 +373,7 @@ def test_verify_bgp_default_originate_in_IBGP_p0(request):
             }
         },
     }
-    result = modify_as_number(tgen, topo, input_dict, model=True)
+    result = modify_as_number(tgen, topo, input_dict)
     try:
         assert result is True
     except AssertionError:
@@ -474,7 +474,7 @@ def test_verify_bgp_default_originate_in_IBGP_p0(request):
             }
         },
     }
-    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
+    result = create_router_bgp(tgen, topo, redistribute_static)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the redistribute static configuration \n Error: {}".format(
@@ -546,7 +546,7 @@ def test_verify_bgp_default_originate_in_IBGP_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert (
         result is True
     ), "Testcase {} : Failed Configuring default originate configuration. \n Error: {}".format(
@@ -685,7 +685,7 @@ def test_verify_bgp_default_originate_in_EBGP_p0(request):
             }
         },
     }
-    result = modify_as_number(tgen, topo, input_dict, model=True)
+    result = modify_as_number(tgen, topo, input_dict)
     try:
         assert result is True
     except AssertionError:
@@ -786,7 +786,7 @@ def test_verify_bgp_default_originate_in_EBGP_p0(request):
             }
         },
     }
-    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
+    result = create_router_bgp(tgen, topo, redistribute_static)
     assert (
         result is True
     ), "Testcase {} : Failed to configure redistribute configuratin \n Error: {}".format(
@@ -851,7 +851,7 @@ def test_verify_bgp_default_originate_in_EBGP_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the default originate configuration \n Error: {}".format(
@@ -993,7 +993,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
             }
         },
     }
-    result = modify_as_number(tgen, topo, input_dict, model=True)
+    result = modify_as_number(tgen, topo, input_dict)
     try:
         assert result is True
     except AssertionError:
@@ -1067,7 +1067,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
+    result = create_router_bgp(tgen, topo, redistribute_static)
     assert (
         result is True
     ), "Testcase {} : Failed to configure redistribute static configuration....! \n Error: {}".format(
@@ -1197,7 +1197,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the default originate \n Error: {}".format(
@@ -1259,7 +1259,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert (
         result is True
     ), "Testcase {} : Failed  to remove the  default originate conditional route-map \n Error: {}".format(
@@ -1337,7 +1337,7 @@ def test_verify_bgp_default_originate_in_IBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the Default originate route-map \n Error: {}".format(
@@ -1670,7 +1670,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
             }
         },
     }
-    result = modify_as_number(tgen, topo, input_dict, model=True)
+    result = modify_as_number(tgen, topo, input_dict)
     try:
         assert result is True
     except AssertionError:
@@ -1742,7 +1742,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
+    result = create_router_bgp(tgen, topo, redistribute_static)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the redistribute  static \n Error: {}".format(
@@ -1873,7 +1873,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert (
         result is True
     ), "Testcase {} : Failed to configure default-originate \n Error: {}".format(
@@ -2374,7 +2374,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -2491,7 +2491,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -2550,7 +2550,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -2609,7 +2609,7 @@ def test_verify_bgp_default_originate_in_EBGP_with_route_map_p0(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(

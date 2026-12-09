@@ -102,10 +102,10 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen, bgp_model=True)
+    start_topology(tgen)
 
     # Creating configuration from JSON
-    build_config_from_json(tgen, topo, bgp_model=True)
+    build_config_from_json(tgen, topo)
 
     global ADDR_TYPES
     global BGP_CONVERGENCE
@@ -208,7 +208,7 @@ def test_default_originate_delete_conditional_routemap(request):
             }
         },
     }
-    result = modify_as_number(tgen, topo, input_dict, model=True)
+    result = modify_as_number(tgen, topo, input_dict)
     try:
         assert result is True
     except AssertionError:
@@ -274,7 +274,7 @@ def test_default_originate_delete_conditional_routemap(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
+    result = create_router_bgp(tgen, topo, redistribute_static)
     assert (
         result is True
     ), "Testcase {} : Failed to configure redistribute  configuration....! \n Error: {}".format(
@@ -402,7 +402,7 @@ def test_default_originate_delete_conditional_routemap(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the default originate \n Error: {}".format(
@@ -850,7 +850,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         },
     }
-    result = modify_as_number(tgen, topo, input_dict, model=True)
+    result = modify_as_number(tgen, topo, input_dict)
 
     try:
         assert result is True
@@ -912,7 +912,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
+    result = create_router_bgp(tgen, topo, redistribute_static)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1092,7 +1092,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1462,7 +1462,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         },
     }
-    result = modify_as_number(tgen, topo, input_dict, model=True)
+    result = modify_as_number(tgen, topo, input_dict)
     try:
         assert result is True
     except AssertionError:
@@ -1521,7 +1521,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
+    result = create_router_bgp(tgen, topo, redistribute_static)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1566,7 +1566,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1737,7 +1737,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, updated_topo, shut_neighbor, model=True)
+    result = create_router_bgp(tgen, updated_topo, shut_neighbor)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     interface = topo["routers"]["r3"]["links"]["r4"]["interface"]
@@ -1814,7 +1814,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, updated_topo, shut_neighbor, model=True)
+    result = create_router_bgp(tgen, updated_topo, shut_neighbor)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     interface = topo["routers"]["r3"]["links"]["r4"]["interface"]
@@ -2027,7 +2027,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, updated_topo, configure_bgp_on_r1, model=True)
+    result = create_router_bgp(tgen, updated_topo, configure_bgp_on_r1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("After deactivating the BGP neighbor   , verify default route removed on R2")
@@ -2083,7 +2083,7 @@ def test_verify_default_originate_after_BGP_attributes_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, updated_topo, configure_bgp_on_r1, model=True)
+    result = create_router_bgp(tgen, updated_topo, configure_bgp_on_r1)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify bgp convergence.")
