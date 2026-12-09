@@ -584,49 +584,6 @@ void bgp_zebra_route_notify_sync(void)
 	bm->route_notify_requested = want;
 }
 
-void bm_wait_for_fib_set(bool set, uint16_t adv_delay)
-{
-	struct bgp *bgp;
-	struct peer *peer;
-	struct listnode *next, *node;
-
-	/* If only the delay changed, update it without resetting peers */
-	if (bm->wait_for_fib == set) {
-		if (set && bm->suppress_fib_adv_delay != adv_delay)
-			bm->suppress_fib_adv_delay = adv_delay;
-		return;
-	}
-
-	bm->wait_for_fib = set;
-	bm->suppress_fib_adv_delay = adv_delay;
-
-	bgp_zebra_route_notify_sync();
-
-	/*
-	 * If this is configed at a time when peers are already set
-	 * FRR needs to reset the connection(s) as that some installs
-	 * may have already happened in some shape fashion or form
-	 * let's just start over
-	 */
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, next, bgp)) {
-		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-			peer_set_last_reset(peer, PEER_DOWN_SUPPRESS_FIB_PENDING);
-
-			if (!BGP_IS_VALID_STATE_FOR_NOTIF(
-				    peer->connection->status))
-				continue;
-
-			peer_notify_config_change(peer->connection);
-			/* Since this is a local config change, not a graceful restart.
-			 * Clear NSF_WAIT so clearing properly removes paths instead of
-			 * marking them STALE. Routes need a fresh Zebra round-trip to
-			 * set FIB_INSTALLED correctly.
-			 */
-			UNSET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
-		}
-	}
-}
-
 /* Set the suppress fib pending for the bgp configuration */
 void bgp_suppress_fib_pending_set(struct bgp *bgp, bool set, uint16_t adv_delay)
 {
@@ -1126,31 +1083,6 @@ void bgp_default_subgroup_pkt_queue_max_set(struct bgp *bgp,
 		return;
 
 	bgp->default_subgroup_pkt_queue_max = queue_size;
-}
-
-void bgp_default_subgroup_pkt_queue_max_unset(struct bgp *bgp)
-{
-	if (!bgp)
-		return;
-	bgp->default_subgroup_pkt_queue_max =
-		BGP_DEFAULT_SUBGROUP_PKT_QUEUE_MAX;
-}
-
-/* Listen limit configuration.  */
-void bgp_listen_limit_set(struct bgp *bgp, int listen_limit)
-{
-	if (!bgp)
-		return;
-
-	bgp->dynamic_neighbors_limit = listen_limit;
-}
-
-void bgp_listen_limit_unset(struct bgp *bgp)
-{
-	if (!bgp)
-		return;
-
-	bgp->dynamic_neighbors_limit = BGP_DYNAMIC_NEIGHBORS_LIMIT_DEFAULT;
 }
 
 int bgp_map_afi_safi_iana2int(iana_afi_t pkt_afi, iana_safi_t pkt_safi,
@@ -2783,11 +2715,10 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
  * Called by the classic creators right after peer_create() or peer_new()
  * and before the copy of a group: a neighbor by its address
  * (peer_remote_as()) or interface (bgp_neighbor_interface_set()), a new
- * member (peer_group_bind()), a dynamic neighbor
- * (peer_create_bind_dynamic_neighbor()) and a group's template
- * (peer_group_get()). The peer of an incoming connection (bgp_accept())
- * does not call it: it takes the configured peer's values
- * (peer_xfer_config()).
+ * member (peer_group_bind()) and a dynamic neighbor
+ * (peer_create_bind_dynamic_neighbor()). The peer of an incoming
+ * connection (bgp_accept()) does not call it: it takes the configured
+ * peer's values (peer_xfer_config()).
  *
  * The flags are written without the override marks of peer_flag_set():
  * they are the instance's default, not the peer's own setting, so the copy
@@ -3994,11 +3925,6 @@ static int peer_group_cmp(struct peer_group *g1, struct peer_group *g2)
 }
 
 /* Peer group configuration. */
-static struct peer_group *peer_group_new(void)
-{
-	return XCALLOC(MTYPE_PEER_GROUP, sizeof(struct peer_group));
-}
-
 static void peer_group_free(struct peer_group *group)
 {
 	XFREE(MTYPE_PEER_GROUP, group);
@@ -4014,35 +3940,6 @@ struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name)
 			return group;
 	}
 	return NULL;
-}
-
-struct peer_group *peer_group_get(struct bgp *bgp, const char *name)
-{
-	struct peer_group *group;
-
-	group = peer_group_lookup(bgp, name);
-	if (group)
-		return group;
-
-	group = peer_group_new();
-	group->bgp = bgp;
-	XFREE(MTYPE_PEER_GROUP_HOST, group->name);
-	group->name = XSTRDUP(MTYPE_PEER_GROUP_HOST, name);
-	group->peer = list_new();
-	group->conf = peer_new(bgp, NULL, UNKNOWN);
-	XFREE(MTYPE_BGP_PEER_HOST, group->conf->host);
-	group->conf->host = XSTRDUP(MTYPE_BGP_PEER_HOST, name);
-	group->conf->group = group;
-	group->conf->as = 0;
-	group->conf->as_type = AS_UNSPECIFIED;
-	group->conf->ttl = BGP_DEFAULT_TTL;
-	group->conf->gtsm_hops = BGP_GTSM_HOPS_DISABLED;
-	group->conf->v_routeadv = BGP_DEFAULT_EBGP_ROUTEADV;
-	SET_FLAG(group->conf->sflags, PEER_STATUS_GROUP);
-	peer_defaults_apply(group->conf);
-	listnode_add_sort(bgp->group, group);
-
-	return group;
 }
 
 static void peer_group2peer_config_copy(struct peer_group *group,
@@ -4217,7 +4114,7 @@ int peer_group_remote_as(struct bgp *bgp, const char *group_name, as_t *as,
 		/*
 		 * Re-initiate RA for BGP unnumbered peers when peer group gets
 		 * remote-as configured. This ensures RA is restored after
-		 * peer_group_remote_as_delete() terminated it
+		 * the removal of the group's remote-as terminated it
 		 */
 		if (peer->conf_if && peer->ifp &&
 		    CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
@@ -4278,21 +4175,6 @@ static void peer_notify_shutdown(struct peer *peer)
 				BGP_NOTIFY_CEASE_ADMIN_SHUTDOWN);
 }
 
-void peer_group_notify_unconfig(struct peer_group *group)
-{
-	struct peer *peer, *other;
-	struct listnode *node, *nnode;
-
-	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
-		other = peer->doppelganger;
-		if (other && other->connection->status != Deleted) {
-			other->group = NULL;
-			peer_notify_unconfig(other->connection);
-		}
-		peer_notify_unconfig(peer->connection);
-	}
-}
-
 int peer_group_delete(struct peer_group *group)
 {
 	struct bgp *bgp;
@@ -4333,74 +4215,6 @@ int peer_group_delete(struct peer_group *group)
 	peer_group_free(group);
 
 	return 0;
-}
-
-int peer_group_remote_as_delete(struct peer_group *group)
-{
-	struct peer *peer;
-	struct listnode *node, *nnode;
-
-	if ((group->conf->as_type == AS_UNSPECIFIED)
-	    || ((!group->conf->as) && (group->conf->as_type == AS_SPECIFIED)))
-		return 0;
-
-	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
-		/* Preserve per-peer remote-as overrides */
-		if (CHECK_FLAG(peer->flags_override, PEER_FLAG_REMOTE_AS))
-			continue;
-
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
-			bgp_zebra_terminate_radv(peer->bgp, peer);
-
-		/* reset existing peer connection */
-		peer_as_change(peer, 0, AS_UNSPECIFIED, NULL);
-	}
-
-	group->conf->as = 0;
-	group->conf->as_type = AS_UNSPECIFIED;
-
-	return 0;
-}
-
-/*
- * The ranges of a group are entries of its instance's table
- * (bgp_listen_range.h) with the group's name and password.
- */
-int peer_group_listen_range_add(struct peer_group *group, struct prefix *range)
-{
-	/* Group needs remote AS configured. */
-	if (group->conf->as_type == AS_UNSPECIFIED)
-		return BGP_ERR_PEER_GROUP_NO_REMOTE_AS;
-
-	return bgp_listen_range_add(group->bgp, range, group->name, group->conf->password);
-}
-
-int peer_group_listen_range_del(struct peer_group *group, struct prefix *range)
-{
-	struct listnode *node, *nnode;
-	struct prefix host;
-	struct peer *peer;
-	const struct bgp_listen_range *lr = bgp_listen_range_find(group->bgp, range);
-
-	if (!lr || strcmp(lr->group, group->name))
-		return BGP_ERR_DYNAMIC_NEIGHBORS_RANGE_NOT_FOUND;
-
-	/* Dispose off any dynamic neighbors that exist due to this listen range
-	 */
-	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
-		if (!peer_dynamic_neighbor(peer))
-			continue;
-
-		if (sockunion2hostprefix(&peer->connection->su, &host) &&
-		    prefix_match(&lr->prefix, &host)) {
-			if (bgp_debug_neighbor_events(peer))
-				zlog_debug("Deleting dynamic neighbor %s group %s upon delete of listen range %pFX",
-					   peer->host, group->name, &lr->prefix);
-			peer_delete(peer);
-		}
-	}
-
-	return bgp_listen_range_del(group->bgp, range, group->name);
 }
 
 /* Bind specified peer to peer group.  */
@@ -7939,45 +7753,6 @@ int peer_timers_set(struct peer *peer, uint32_t keepalive, uint32_t holdtime)
 	return 0;
 }
 
-int peer_timers_unset(struct peer *peer)
-{
-	struct peer *member;
-	struct listnode *node, *nnode;
-
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_flag_inherit(peer, PEER_FLAG_TIMER);
-		PEER_ATTR_INHERIT(peer, peer->group, holdtime);
-		PEER_ATTR_INHERIT(peer, peer->group, keepalive);
-	} else {
-		/* Otherwise remove flag and configuration from peer. */
-		peer_flag_unset(peer, PEER_FLAG_TIMER);
-		peer->holdtime = 0;
-		peer->keepalive = 0;
-	}
-
-	/* Skip peer-group mechanics for regular peers. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return 0;
-
-	/*
-	 * Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_TIMER))
-			continue;
-
-		/* Remove flag and configuration on peer-group member. */
-		UNSET_FLAG(member->flags, PEER_FLAG_TIMER);
-		member->holdtime = 0;
-		member->keepalive = 0;
-	}
-
-	return 0;
-}
-
 int peer_timers_connect_set(struct peer *peer, uint32_t connect)
 {
 	struct peer *member;
@@ -8015,60 +7790,6 @@ int peer_timers_connect_set(struct peer *peer, uint32_t connect)
 		SET_FLAG(member->flags, PEER_FLAG_TIMER_CONNECT);
 		member->connect = connect;
 		member->v_connect = connect;
-
-		if (!peer_established(member->connection) &&
-		    !bgp_session_record(member, BGP_SESSION_START, PEER_DOWN_NONE)) {
-			if (peer_active(member->connection) == BGP_PEER_ACTIVE)
-				BGP_EVENT_ADD(member->connection, BGP_Stop);
-			BGP_EVENT_ADD(member->connection, BGP_Start);
-		}
-	}
-
-	return 0;
-}
-
-int peer_timers_connect_unset(struct peer *peer)
-{
-	struct peer *member;
-	struct listnode *node, *nnode;
-
-	/* Inherit configuration from peer-group if peer is member. */
-	if (peer_group_active(peer)) {
-		peer_flag_inherit(peer, PEER_FLAG_TIMER_CONNECT);
-		PEER_ATTR_INHERIT(peer, peer->group, connect);
-	} else {
-		/* Otherwise remove flag and configuration from peer. */
-		peer_flag_unset(peer, PEER_FLAG_TIMER_CONNECT);
-		peer->connect = 0;
-	}
-
-	/* Set timer with fallback to default value. */
-	peer->v_connect = peer_cfg_connect_retry(peer);
-
-	/* Skip peer-group mechanics for regular peers. */
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* held: the restart is a start at the release */
-		if (!peer_established(peer->connection) &&
-		    !bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE)) {
-			if (peer_active(peer->connection) == BGP_PEER_ACTIVE)
-				BGP_EVENT_ADD(peer->connection, BGP_Stop);
-			BGP_EVENT_ADD(peer->connection, BGP_Start);
-		}
-		return 0;
-	}
-	/*
-	 * Remove flag and configuration from all peer-group members, unless
-	 * they are explicitly overriding peer-group configuration.
-	 */
-	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/* Skip peers with overridden configuration. */
-		if (CHECK_FLAG(member->flags_override, PEER_FLAG_TIMER_CONNECT))
-			continue;
-
-		/* Remove flag and configuration on peer-group member. */
-		UNSET_FLAG(member->flags, PEER_FLAG_TIMER_CONNECT);
-		member->connect = 0;
-		member->v_connect = peer_cfg_connect_retry(member);
 
 		if (!peer_established(member->connection) &&
 		    !bgp_session_record(member, BGP_SESSION_START, PEER_DOWN_NONE)) {
@@ -9917,33 +9638,6 @@ static int peer_ebgp_multihop_cfg(struct peer *peer)
 		return 1;
 	} else if (peer_group_active(peer) && peer->group->conf->cfg_ttl != 0) {
 		/* Member with no own multihop but inheriting it from the group. */
-		return 1;
-	}
-	return 0;
-}
-
-/*
- * Mirror of peer_ebgp_multihop_cfg() for the other side of the mutual
- * exclusion: returns true if ttl-security (GTSM) is configured on the
- * peer/group/any member. Used by the ebgp-multihop vty path to reject the
- * command on paths peer_ebgp_multihop_set() skips (bare/MAXTTL form, or an
- * iBGP-sorted group with eBGP members).
- */
-int peer_gtsm_configured(struct peer *peer)
-{
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-	struct peer *member;
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		group = peer->group;
-		if (group->conf->gtsm_hops != BGP_GTSM_HOPS_DISABLED)
-			return 1;
-
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member))
-			if (member->gtsm_hops != BGP_GTSM_HOPS_DISABLED)
-				return 1;
-	} else if (peer->gtsm_hops != BGP_GTSM_HOPS_DISABLED) {
 		return 1;
 	}
 	return 0;

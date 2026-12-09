@@ -2961,9 +2961,7 @@ extern struct peer *peer_lookup_shared(struct bgp *bgp, union sockunion *su);
  * with a listen range that takes su makes the dynamic neighbor.
  */
 extern struct peer *peer_lookup_dynamic_shared(struct bgp *bgp, union sockunion *su);
-extern int peer_group_listen_range_del(struct peer_group *group, struct prefix *range);
 extern struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name);
-extern struct peer_group *peer_group_get(struct bgp *bgp, const char *name);
 extern struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp, union sockunion *su,
 						      struct peer_group *group);
 extern struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp,
@@ -3074,7 +3072,6 @@ extern void bgp_router_id_zebra_bump(vrf_id_t vrf_id, const struct prefix *prefi
 extern void bgp_router_id_zebra_pending_apply(struct bgp *bgp);
 extern void bgp_router_id_static_set(struct bgp *bgp, struct in_addr router_id);
 
-extern void bm_wait_for_fib_set(bool set, uint16_t adv_delay);
 extern void bgp_suppress_fib_pending_set(struct bgp *bgp, bool set,
 					  uint16_t adv_delay);
 extern uint16_t bgp_suppress_fib_get_adv_delay(struct bgp *bgp);
@@ -3116,10 +3113,6 @@ extern void bgp_default_local_preference_unset(struct bgp *bgp);
 
 extern void bgp_default_subgroup_pkt_queue_max_set(struct bgp *bgp,
 						   uint32_t queue_size);
-extern void bgp_default_subgroup_pkt_queue_max_unset(struct bgp *bgp);
-
-extern void bgp_listen_limit_set(struct bgp *bgp, int listen_limit);
-extern void bgp_listen_limit_unset(struct bgp *bgp);
 
 extern bool bgp_update_delay_active(struct bgp *bgp);
 extern bool bgp_update_delay_configured(struct bgp *bgp);
@@ -3156,9 +3149,6 @@ extern int peer_delete(struct peer *peer);
 extern void peer_notify_unconfig(struct peer_connection *connection);
 extern bool peer_notify_config_change(struct peer_connection *connection);
 extern int peer_group_delete(struct peer_group *group);
-extern int peer_group_remote_as_delete(struct peer_group *group);
-extern int peer_group_listen_range_add(struct peer_group *group, struct prefix *range);
-extern void peer_group_notify_unconfig(struct peer_group *group);
 
 extern void bgp_zebra_suppress_fib_pending_config_retry(void);
 extern void bgp_zebra_route_notify_sync(void);
@@ -3269,7 +3259,6 @@ extern void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 extern int peer_ebgp_multihop_set(struct peer *peer, int ttl);
 extern int peer_ebgp_multihop_unset(struct peer *peer);
 extern void peer_cfg_ttl_set(struct peer *peer, int cfg_ttl);
-extern int peer_gtsm_configured(struct peer *peer);
 extern int is_ebgp_multihop_configured(struct peer *peer);
 
 extern int peer_role_set(struct peer *peer, uint8_t role, bool strict_mode);
@@ -3300,10 +3289,8 @@ extern int peer_soo_set(struct peer *peer, afi_t afi, safi_t safi, struct ecommu
 extern int peer_soo_unset(struct peer *peer, afi_t afi, safi_t safi);
 
 extern int peer_timers_set(struct peer *peer, uint32_t keepalive, uint32_t holdtime);
-extern int peer_timers_unset(struct peer *peer);
 
 extern int peer_timers_connect_set(struct peer *peer, uint32_t connect);
-extern int peer_timers_connect_unset(struct peer *peer);
 
 extern int peer_advertise_interval_set(struct peer *peer, uint32_t routeadv);
 extern int peer_advertise_interval_unset(struct peer *peer);
