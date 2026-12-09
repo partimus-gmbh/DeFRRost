@@ -130,10 +130,6 @@ CONNECTED_REASON = (
     "disable_connected_check: the helper sends 'True disable-connected-check',"
     " which classic refuses too"
 )
-EOR_REASON = (
-    "graceful-restart disable-eor (graceful-restart/send-end-of-rib): the"
-    " converter has no rule for it"
-)
 REPLACE_AS_REASON = (
     "local_asn replace_as without no_prepend: classic takes replace-as only"
     " after no-prepend"
@@ -660,8 +656,10 @@ class _Reader:
         pfs = gr.get("preserve-fw-state")
         if pfs is True or pfs is False:
             _put(leaves, "graceful-restart/preserve-forwarding-state", pfs)
-        if gr.get("disable-eor") is not None:
-            raise NotBuilt("disable-eor", EOR_REASON)
+        if gr.get("disable-eor"):
+            _put(leaves, "graceful-restart/send-end-of-rib", False)
+        elif gr.get("disable-eor") is False:
+            inst.remove_leaf("graceful-restart/send-end-of-rib", leaves)
         timer = gr.get("timer") or {}
         delete = timer.get("delete", False)
         for name, value in timer.items():

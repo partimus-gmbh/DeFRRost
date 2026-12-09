@@ -918,6 +918,7 @@ INSTANCE_BOOL = [
         False,
     ),
     ("bgp graceful-restart notification", "graceful-restart/notification", True, False),
+    ("bgp graceful-restart disable-eor", "graceful-restart/send-end-of-rib", False, None),
     ("bgp ipv6-auto-ra", "router-advertisement-on-interface-neighbors", True, False),
     ("bgp graceful-restart", "graceful-restart/mode", "restarter", None),
     ("bgp graceful-restart-disable", "graceful-restart/mode", "disable", None),
