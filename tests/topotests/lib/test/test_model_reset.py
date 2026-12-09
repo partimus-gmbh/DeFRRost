@@ -285,3 +285,50 @@ def test_a_build_without_backup_keeps_the_start(tgen):
     assert r1.model != start
     common_config.reset_config_on_routers(tgen)
     assert r1.model == start
+
+
+PEERS = {
+    "routers": {
+        "r1": {
+            "links": {"r2": {"ipv4": "10.0.0.1/24", "interface": "r1-r2-eth0"}},
+            "bgp": {
+                "local_as": "100",
+                "router_id": "1.1.1.1",
+                "address_family": {
+                    "ipv4": {
+                        "unicast": {
+                            "neighbor": {
+                                "r2": {"dest_link": {"r1": {"password": "secret"}}}
+                            }
+                        }
+                    }
+                },
+            },
+        },
+        "r2": {
+            "links": {"r1": {"ipv4": "10.0.0.2/24", "interface": "r2-r1-eth0"}},
+            "bgp": {"local_as": "200", "router_id": "2.2.2.2"},
+        },
+    }
+}
+
+
+def _neighbor(model):
+    (entry,) = model["frr-services:services"]["l3vpn"]
+    (peer,) = entry["frr-bgp:bgp"]["neighbor"]
+    return peer
+
+
+def test_a_build_takes_away_what_its_input_removes(tgen):
+    """A build over a running configuration removes what its input says
+    to remove, as the text it stands for did."""
+    r1 = tgen.add_router("r1")
+    tgen.add_router("r2")
+    build(tgen, PEERS)
+    assert _neighbor(r1.model)["tcp-md5-password"] == "secret"
+    other = copy.deepcopy(PEERS)
+    other["routers"]["r1"]["bgp"]["address_family"]["ipv4"]["unicast"]["neighbor"][
+        "r2"
+    ]["dest_link"]["r1"] = {"no_password": "secret"}
+    build(tgen, other, save_bkup=False)
+    assert "tcp-md5-password" not in _neighbor(r1.model), r1.model
