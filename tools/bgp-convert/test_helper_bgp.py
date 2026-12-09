@@ -1135,7 +1135,7 @@ def test_a_refused_change_is_the_helpers_answer(monkeypatch):
         for name in topo["routers"]:
             tgen.add_router(name, "--model")
         change = {"r1": _nbr({"keepalivetimer": 5, "holddowntimer": 15})}
-        monkeypatch.setattr(bgp_model_config, "_state", lambda *args: {})
+        monkeypatch.setattr(bgp_model_config, "router_state", lambda *args: {})
         result = bgp.create_router_bgp(tgen, topo, copy.deepcopy(change))
         assert result is not True and "Configuration failed" in result, result
         assert bgp.create_router_bgp(tgen, topo, copy.deepcopy(change)) is True
