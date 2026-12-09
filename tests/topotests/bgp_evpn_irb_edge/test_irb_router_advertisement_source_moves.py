@@ -25,6 +25,7 @@ from irb_edge_common import (
     any_mac,
     check_vteps,
     edit_ok,
+    keep_bgp,
     eui64_ll,
     expect,
     services,
@@ -74,6 +75,10 @@ pytestmark = pytestmark + [
 ]
 
 
+# runs on a classic bgpd, with the files under classic/
+CLASSIC_BGPD = True
+
+
 def test_a_router_that_moves_to_another_bridge_domain():
     """One commit on leaf1 swaps the VNIs of the two bridge domains and
     replaces bd100's on-link prefix and its route: the router of bd100
@@ -103,7 +108,7 @@ def test_a_router_that_moves_to_another_bridge_domain():
     bd100, bd200 = vpls(100, irb100("leaf1", new)), vpls(200)
     bd100["domain"][0]["evpn"]["vni"] = 200
     bd200["domain"][0]["evpn"]["vni"] = 100
-    edit_ok(leaf1, "replace", ROOT, services(bd100, bd200))
+    edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, services(bd100, bd200)))
     expect(
         check_ra_oper,
         leaf1,
@@ -197,7 +202,7 @@ def test_a_bridge_domain_that_moves_gives_its_svi_back():
     bd100, bd200 = vpls(100, irb100("leaf1", dict(UNIQUE))), vpls(200)
     bd100["domain"][0]["evpn"]["vni"] = 200
     bd200["domain"][0]["evpn"]["vni"] = 100
-    edit_ok(leaf1, "replace", ROOT, services(bd100, bd200))
+    edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, services(bd100, bd200)))
     expect(check_ra_oper, leaf1, 100, "not-bound", oper_device=None)
     expect(
         lambda: None

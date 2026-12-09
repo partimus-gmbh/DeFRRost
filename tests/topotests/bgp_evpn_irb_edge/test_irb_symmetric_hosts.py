@@ -50,7 +50,6 @@ from irb_edge_common import (
     add_svi,
     check_std,
     check_vteps,
-    config,
     edit_ok,
     expect,
     host_mac,
@@ -61,6 +60,7 @@ from irb_edge_common import (
     std_services,
     vip,
     vni_map,
+    ip_vrf,
 )
 
 pytestmark = [
@@ -212,12 +212,7 @@ def test_evpn_convergence():
     expect(check_vteps, tgen, count=60)
     for leaf in LEAVES:
         node = tgen.gears[leaf]
-        config(node, "configure terminal\nvrf t10\n vni %d\nexit-vrf\n" % L3VNI)
-        config(
-            node,
-            "configure terminal\nrouter bgp 65000 vrf t10\n"
-            " address-family l2vpn evpn\n exit-address-family\n",
-        )
+        ip_vrf(node, L3VNI)
     for leaf in LEAVES:
         expect(check_l3vni, tgen.gears[leaf], count=60)
 

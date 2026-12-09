@@ -78,6 +78,10 @@ pytestmark = pytestmark + [
 ]
 
 
+# runs on a classic bgpd, with the files under classic/
+CLASSIC_BGPD = True
+
+
 def test_peer_irb_routes_kept_by_bgp():
     """leaf2's bgpd keeps all of leaf1's IRB routes, the anycast ones whose
     MAC leaf2 owns too included."""

@@ -44,6 +44,7 @@ from irb_edge_common import (
     check_type2,
     check_vteps,
     edit_ok,
+    keep_bgp,
     expect,
     host_mac,
     host_ports,
@@ -196,7 +197,12 @@ def test_mac_only_role_change():
 
     def commit(irb200):
         irb100 = irb_mode2("leaf1", 100)
-        edit_ok(leaf1, "replace", ROOT, services(vpls(100, irb100), vpls(200, irb200)))
+        edit_ok(
+            leaf1,
+            "replace",
+            ROOT,
+            keep_bgp(leaf1, services(vpls(100, irb100), vpls(200, irb200))),
+        )
 
     def role(anycast):
         m = zebra_mac(leaf1, 200, mac) or {}
@@ -214,7 +220,7 @@ def test_mac_only_role_change():
         expect(
             check_type2, spine, leaf1, 200, [(mac, None)], exact=True, only_macs=(mac,)
         )
-    edit_ok(leaf1, "replace", ROOT, std_services("leaf1"))
+    edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, std_services("leaf1")))
     expect(check_irb, tgen, BASE)
     expect(
         check_type2,

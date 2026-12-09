@@ -54,6 +54,10 @@ SUBNET = {100: "10.0.100.0/24", 300: "10.0.30.0/24"}
 VRF_OF = {100: "t10", 300: "t20"}
 
 
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
+
+
 def rmac(leaf, l3vni):
     return "02:be:ef:00:%02x:%02x" % (LEAF_IDX[leaf], l3vni // 1000)
 

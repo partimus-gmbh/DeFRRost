@@ -14,8 +14,9 @@ hex string and hands it to ExaBGP's generic class.
 
 A malformed EVPN route is one whose route type and length octets are
 intact and whose content is wrong. What leaf2 does with it is the setting
-`bgp evpn malformed-route-handling`, a command of the bgpd process
-outside `router bgp`:
+all-instances/evpn-malformed-route-handling of frr-bgp, one value of the
+bgpd process (classic: `bgp evpn malformed-route-handling`, outside
+`router bgp`):
 
 - withdraw-single-nlri, the default: the route is not used, a route with its key
   is withdrawn if the key can be read, the other routes of the UPDATE are
@@ -50,7 +51,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from irb_edge_common import config, expect, zebra_mac
+from irb_edge_common import bgp_merge, classic_bgpd, config, edit_ok, expect, zebra_mac
 from irb_receive_common import (
     INJ_HOLD,
     INJ_IP,
@@ -76,6 +77,9 @@ MAC_C = "02:aa:00:00:03:04"
 VALUES = ["withdraw-single-nlri", "withdraw-update", "disable-safi", "reset-session"]
 
 SETTING = "bgp evpn malformed-route-handling"
+# the setting in a model bgpd: a leaf of all instances of the process
+BGP_TOP = "/frr-bgp:bgp"
+HANDLING = BGP_TOP + "/all-instances/evpn-malformed-route-handling"
 
 
 #
@@ -477,11 +481,15 @@ def accepted_v4(tgen, prefixes):
     the injector also announces prefixes. Returns that session."""
     leaf2 = tgen.gears["leaf2"]
     injector_peer(leaf2)
-    config(
-        leaf2,
-        "configure terminal\nrouter bgp 65000\naddress-family ipv4 unicast\n"
-        "neighbor %s activate" % INJ_IP,
-    )
+    if classic_bgpd():
+        config(
+            leaf2,
+            "configure terminal\nrouter bgp 65000\naddress-family ipv4 unicast\n"
+            "neighbor %s activate" % INJ_IP,
+        )
+    else:
+        v4 = {"ipv4-unicast": {"admin-state": "enable"}}
+        bgp_merge(leaf2, {"neighbor": [{"address": INJ_IP, "address-family": v4}]})
     inject(tgen, [plain(CONTROL), plain(MAC_A)], conf=v4_conf(tgen, prefixes))
     expect(check_v4, leaf2, prefixes)
     for mac in (CONTROL, MAC_A):
@@ -526,6 +534,13 @@ def malformed_count(leaf2):
 
 def set_handling(leaf2, value):
     "The setting, None for unset."
+    if not classic_bgpd():
+        if value:
+            data = {"all-instances": {"evpn-malformed-route-handling": value}}
+            edit_ok(leaf2, "merge", BGP_TOP, {"frr-bgp:bgp": data})
+        else:
+            edit_ok(leaf2, "remove", HANDLING)
+        return
     line = "%s %s" % (SETTING, value) if value else "no " + SETTING
     config(leaf2, "configure terminal\n" + line)
 
