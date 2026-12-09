@@ -35,10 +35,12 @@ import pytest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from rd_origin import make_origin_vrfs, neighbor_up, vpn_network
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -59,8 +61,12 @@ def build_topo(tgen):
 def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
+    make_origin_vrfs(tgen.gears["r1"])
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
     tgen.start_router()
 
 
@@ -132,10 +138,7 @@ def check_established(router, peer):
 
 
 def network(r1, prefix, add):
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65000\naddress-family ipv4 vpn\n"
-        "{}network {} rd {} label 100".format("" if add else "no ", prefix, RD)
-    )
+    vpn_network(r1, prefix, RD, add)
 
 
 def subgroups(r1):
@@ -193,9 +196,7 @@ def test_rd_made_again_numbers_on():
     got = prefixes_under(vpn_rds(r1, cmd), RD)
     assert got == [BACK], "`{}` shows {} under {}, not {}".format(cmd, got, RD, [BACK])
 
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65000\nno neighbor {} shutdown".format(R3)
-    )
+    neighbor_up(r1, R3, True)
     expect(functools.partial(check_established, r3, "192.168.1.1"), "no session r3")
     expect(functools.partial(check_prefixes, r3, RD, [BACK]), "r3 lacks the route")
     expect(functools.partial(check_one_subgroup, r1), "r2 and r3 apart")
