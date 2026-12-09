@@ -142,6 +142,8 @@ def test_capabilities(tgen):
     modules = sorted(re.findall('name: "([^"]+)"', output))
     expected = [
         "frr-backend",
+        "frr-bgp-filter",
+        "frr-filter",
         "frr-host",
         "frr-interface",
         "frr-logging",
