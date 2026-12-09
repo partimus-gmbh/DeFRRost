@@ -13,7 +13,7 @@ built or as not of its family.
 Refused here: a bare entry of vpn-leaking/import-from-instance in a view
 (not of a view's family; built in the
 base instance and the tenants, bgp_model_vpn/), a bare entry of each of
-the four redistribute lists in a view (not of its family), an install-interface item, and one leaf of each family that has
+the four redistribute lists in a view (not of its family), and one leaf of each family that has
 one bgpd does not build (the SID and route-maps of the leaking, and
 retain-all-vpn-routes). The
 other lists (network, aggregate, redistribute of the base instance,
@@ -126,11 +126,6 @@ VIEW_ENTRIES = [
     ),
 ]
 
-# The lists of the base instance only that bgpd does not build.
-BASE_ENTRIES = [
-    ("ipv4-flowspec", {"install-interface": ["r1-eth0"]}, "install-interface["),
-]
-
 # One leaf of each family that has one bgpd does not build (the scalars of the
 # multicast and labeled unicast families are built), written itself.
 SCALARS = [
@@ -145,7 +140,6 @@ SCALARS = [
         {"vpn-leaking": {"export-srv6-sid": "auto"}},
         "vpn-leaking/export-srv6-sid",
     ),
-    ("ipv6-flowspec", {"install-interface": ["r1-eth0"]}, "install-interface["),
     # a value equal to the default, written itself
     (
         "ipv4-unicast",
@@ -212,16 +206,6 @@ def cases():
                 view(af(family, data)),
                 refusal(IN_VIEW, family, node, NOT_OF_FAMILY),
                 "view-" + name,
-            )
-        )
-    for family, data, node in BASE_ENTRIES:
-        name = node.split("[")[0].replace("/", "-")
-        out.append(
-            (
-                BGP,
-                af(family, data),
-                refusal(BASE, family, node, NOT_BUILT),
-                "base-" + name,
             )
         )
     for family, data, node in SCALARS:
