@@ -30,6 +30,10 @@ from munet.testing.util import pause_test
 
 from lib import topolog, topotest
 
+# the kernel's memory kills before this process (each worker of a parallel
+# run counts from its own start)
+OOM_KILLS_AT_START = topotest.kernel_oom_kills()
+
 try:
     # Used by munet native tests
     from munet.testing.fixtures import stepf, unet  # pylint: disable=all # noqa
@@ -859,6 +863,11 @@ def pytest_runtest_makereport(item, call):
                 )
             )
             title = "{}/{}".format(modname, item.name)
+            oom_note = topotest.oom_kill_note(
+                OOM_KILLS_AT_START, topotest.kernel_oom_kills()
+            )
+            if oom_note:
+                logger.error('test failed at "%s": %s', title, oom_note)
             if tgen is not None:
                 tgen.log_test_result(test_path, "FAIL")
 
@@ -1000,6 +1009,13 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     is_xdist = os.environ["PYTEST_XDIST_MODE"] != "no"
     if config.option.cov_topotest and not is_xdist_worker:
         coverage_finish(terminalreporter, config)
+
+    if not is_xdist_worker:
+        oom_note = topotest.oom_kill_note(
+            OOM_KILLS_AT_START, topotest.kernel_oom_kills()
+        )
+        if oom_note:
+            terminalreporter.write_line("WARNING: " + oom_note)
 
     if (
         is_xdist
