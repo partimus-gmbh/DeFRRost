@@ -1130,8 +1130,13 @@ extern bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 extern bool subgroup_announce_check(struct bgp_dest *dest,
 				    struct bgp_path_info *pi,
 				    struct update_subgroup *subgrp,
-				    const struct prefix *p, struct attr *attr,
-				    struct attr *post_attr);
+				    const struct prefix *p, struct attr *attr);
+/*
+ * The advertise-map amap of peer permits pi, the path of dest, read as
+ * subgroup_announce_check() reads it, on the attributes of pi.
+ */
+extern bool bgp_advmap_permits(struct route_map *amap, struct peer *peer,
+			       struct bgp_dest *dest, struct bgp_path_info *pi);
 
 /* for encap/vpn */
 extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table,

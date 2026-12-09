@@ -2297,6 +2297,25 @@ peering session or partial reachability etc).
 The conditional BGP announcements are sent in addition to the normal
 announcements that a BGP router sends to its peer.
 
+In the model, the conditional advertisement of a neighbor's address family
+is ``conditional-advertisement`` under the family: ``advertise-route-map``,
+``condition`` (``exist`` or ``non-exist``) and ``condition-route-map``. The
+set clauses of the advertise-map follow one rule: while the condition is
+met, the advertise-map takes the place of the neighbor's export route-map
+(or unsuppress-map) for the selected routes it permits, wherever such a
+route is announced to the neighbor: by the scan of the condition, by an
+ordinary update after a new best path, and by a full announcement of the
+table. Its set clauses then have the limits an export route-map has:
+
+- a reflected route keeps its attributes unless
+  ``route-reflection/apply-outbound-set-actions`` of the instance is
+  ``true``; the advertise-map still decides whether the route is sent;
+- a MED it sets reaches an eBGP neighbor, and a next hop it sets is kept
+  beside ``next-hop-self``, as from an export route-map.
+
+The export route-map is not applied to those routes. While the condition
+is not met, the routes the advertise-map permits are not sent.
+
 The conditional advertisement process is triggered by the BGP scanner process,
 which runs every 60 by default. This means that the maximum time for the
 conditional advertisement to take effect is the value of the process timer.

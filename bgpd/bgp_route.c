@@ -2616,10 +2616,43 @@ void subgroup_announce_reset_nhop(uint8_t family, struct attr *attr)
 		memset(&attr->mp_nexthop_global_in, 0, BGP_ATTR_NHLEN_IPV4);
 }
 
+/*
+ * Apply the advertise-map amap to attr, the attributes of pi on their way
+ * to peer, as the outbound route-map of peer is applied; true if amap
+ * permits the route.
+ */
+static bool bgp_advmap_apply(struct route_map *amap, struct peer *peer, struct peer *from,
+			     struct bgp_dest *dest, struct bgp_path_info *pi,
+			     const struct prefix *p, struct attr *attr)
+{
+	struct bgp_path_info rmap_path;
+	struct bgp_path_info_extra rmap_path_extra;
+	route_map_result_t ret;
+
+	prep_for_rmap_apply(&rmap_path, &rmap_path_extra, dest, pi, peer, from, attr);
+	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
+	ret = route_map_apply(amap, p, &rmap_path);
+	peer->rmap_type = 0;
+	return ret == RMAP_PERMITMATCH;
+}
+
+bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct bgp_dest *dest,
+			struct bgp_path_info *pi)
+{
+	struct attr attr;
+	bool permits;
+
+	bgp_attr_dup_into(&attr, pi->attr);
+	RESET_FLAG(attr.rmap_change_flags);
+	permits = bgp_advmap_apply(amap, peer, pi->peer, dest, pi, bgp_dest_get_prefix(dest),
+				   &attr);
+	bgp_attr_flush(&attr);
+	return permits;
+}
+
 bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			     struct update_subgroup *subgrp,
-			     const struct prefix *p, struct attr *attr,
-			     struct attr *post_attr)
+			     const struct prefix *p, struct attr *attr)
 {
 	struct bgp_filter *filter;
 	struct peer *from;
@@ -2636,6 +2669,8 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	bool nh_reset = false;
 	uint64_t cum_bw;
 	bool global_and_ll = false;
+	struct route_map *amap;
+	bool in_amap = false;
 	uint8_t num_labels;
 	mpls_label_t labels[BGP_MAX_LABELS] = { MPLS_INVALID_LABEL };
 
@@ -2927,16 +2962,8 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 		}
 	}
 
-	/* For modify attribute, copy it to temporary structure.
-	 * post_attr comes from BGP conditional advertisements, where
-	 * attributes are already processed by advertise-map route-map,
-	 * and this needs to be saved instead of overwriting from the
-	 * path attributes.
-	 */
-	if (post_attr)
-		bgp_attr_dup_into(attr, post_attr);
-	else
-		bgp_attr_dup_into(attr, piattr);
+	/* For modify attribute, copy it to temporary structure. */
+	bgp_attr_dup_into(attr, piattr);
 
 	/* don't confuse inbound and outbound setting */
 	RESET_FLAG(attr->rmap_change_flags);
@@ -3049,37 +3076,36 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	    bgp_otc_egress(peer, attr))
 		return false;
 
-	if (filter->advmap.update_type == UPDATE_TYPE_WITHDRAW &&
-	    filter->advmap.aname &&
-	    route_map_lookup_by_name(filter->advmap.aname)) {
-		struct bgp_path_info rmap_path = {0};
-		struct bgp_path_info_extra dummy_rmap_path_extra;
-		struct attr dummy_attr;
+	/*
+	 * The advertise-map of a conditional advertisement. While its
+	 * condition is not met, the routes it permits stay out. While it is
+	 * met, it takes the place of the outbound route-map (or the
+	 * unsuppress-map) for those routes, with the limits that map has: a
+	 * reflected route keeps its attributes unless the instance applies
+	 * outbound set actions to it, and what follows the route-map below
+	 * (MED, next hop) treats its sets as those of the outbound route-map.
+	 */
+	amap = filter->advmap.aname ? route_map_lookup_by_name(filter->advmap.aname) : NULL;
+	if (amap) {
+		struct attr amap_attr;
 
-		bgp_attr_dup_into(&dummy_attr, attr);
-
-		/* Fill temp path_info */
-		prep_for_rmap_apply(&rmap_path, &dummy_rmap_path_extra, dest, pi, peer, NULL,
-				    &dummy_attr);
-
-		struct route_map *amap =
-			route_map_lookup_by_name(filter->advmap.aname);
-
-		ret = route_map_apply(amap, p, &rmap_path);
-
-		bgp_attr_flush(&dummy_attr);
-
-		/*
-		 * The conditional advertisement mode is Withdraw and this
-		 * prefix is a conditional prefix. Don't advertise it
-		 */
-		if (ret == RMAP_PERMITMATCH)
+		bgp_attr_dup_into(&amap_attr, attr);
+		in_amap = bgp_advmap_apply(amap, peer, from, dest, pi, p, &amap_attr);
+		if (in_amap && filter->advmap.update_type == UPDATE_TYPE_WITHDRAW) {
+			bgp_attr_flush(&amap_attr);
 			return false;
+		}
+		if (in_amap && !(ibgp_to_ibgp && !CHECK_FLAG(bgp->flags,
+							     BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY))) {
+			/* attr holds only interned parts of piattr here */
+			bgp_attr_extra_discard(attr);
+			*attr = amap_attr;
+		} else
+			bgp_attr_flush(&amap_attr);
 	}
 
 	/* Route map & unsuppress-map apply. */
-	if (!post_attr &&
-	    (ROUTE_MAP_OUT_NAME(filter) || bgp_path_suppressed(pi))) {
+	if (!in_amap && (ROUTE_MAP_OUT_NAME(filter) || bgp_path_suppressed(pi))) {
 		struct bgp_path_info rmap_path = {0};
 		struct bgp_path_info_extra dummy_rmap_path_extra;
 		struct attr dummy_attr = {0};
@@ -3377,8 +3403,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	 * the most sense. However, don't modify if the link-bandwidth has
 	 * been explicitly set by user policy.
 	 */
-	struct attr *rmap_src_attr = post_attr ? post_attr : piattr;
-	bool link_bw_was_set = CHECK_FLAG(rmap_src_attr->rmap_change_flags, BATTR_RMAP_LINK_BW_SET);
+	bool link_bw_was_set = CHECK_FLAG(piattr->rmap_change_flags, BATTR_RMAP_LINK_BW_SET);
 
 	if (nh_reset && bgp_path_info_mpath_chkwtd(bgp, pi->net) == BGP_WECMP_BEHAVIOR_LINK_BW &&
 	    (cum_bw = bgp_path_info_mpath_cumbw(pi->net)) != 0 && !link_bw_was_set &&
@@ -4200,8 +4225,7 @@ bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 	advertise = bgp_check_advertise(bgp, dest, safi);
 
 	if (selected) {
-		if (subgroup_announce_check(dest, selected, subgrp, p, pattr,
-					    NULL)) {
+		if (subgroup_announce_check(dest, selected, subgrp, p, pattr)) {
 			/* Route is selected, if the route is already installed
 			 * in FIB, then it is advertised
 			 */
