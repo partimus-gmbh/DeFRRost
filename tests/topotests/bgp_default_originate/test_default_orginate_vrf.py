@@ -108,10 +108,10 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen, bgp_model=True)
+    start_topology(tgen)
 
     # Creating configuration from JSON
-    build_config_from_json(tgen, topo, bgp_model=True)
+    build_config_from_json(tgen, topo)
 
     global ADDR_TYPES
     global BGP_CONVERGENCE
@@ -400,7 +400,7 @@ def test_verify_default_originate_route_with_non_default_VRF_p1(request):
             }
         },
     }
-    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
+    result = create_router_bgp(tgen, topo, redistribute_static)
     assert (
         result is True
     ), "Testcase {} : Failed to configure the redistribute on R1 and R3 \n Error: {}".format(
@@ -473,7 +473,7 @@ def test_verify_default_originate_route_with_non_default_VRF_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert (
         result is True
     ), "Testcase {} : Failed to configure  the default originate \n Error: {}".format(
@@ -572,7 +572,7 @@ def test_verify_default_originate_route_with_non_default_VRF_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -649,7 +649,7 @@ def test_verify_default_originate_route_with_non_default_VRF_p1(request):
             ]
         }
     }
-    result = create_router_bgp(tgen, topo, input_import_vrf, model=True)
+    result = create_router_bgp(tgen, topo, input_import_vrf)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
     step(
         "Verify VRF RED IPv4 and IPv6,  default-originate, \n static and loopback route are imported to R2 default VRF table  ,\n default-originate route coming from VRF red should not active on R2 default VRF table"
@@ -756,7 +756,7 @@ def test_verify_default_originate_route_with_non_default_VRF_p1(request):
             ]
         }
     }
-    result = create_router_bgp(tgen, topo, input_import_vrf, model=True)
+    result = create_router_bgp(tgen, topo, input_import_vrf)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
     step(
         "Default VR, IPv4 and IPv6 , default-originate, \n static and loopback route are imported to R2  VRF RED table  \n, default-originate route coming from VRF red should not active on R2 default VRF table"
@@ -898,7 +898,7 @@ def test_verify_default_originate_route_with_non_default_VRF_p1(request):
             ]
         }
     }
-    result = create_router_bgp(tgen, topo, input_import_vrf, model=True)
+    result = create_router_bgp(tgen, topo, input_import_vrf)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify that the routes imported from non default VRF  - RED is removed")
@@ -962,7 +962,7 @@ def test_verify_default_originate_route_with_non_default_VRF_p1(request):
             ]
         }
     }
-    result = create_router_bgp(tgen, topo, input_import_vrf, model=True)
+    result = create_router_bgp(tgen, topo, input_import_vrf)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
     step("Verify that the routes impoted from  default VRF   is removed")
     DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
@@ -1034,7 +1034,7 @@ def test_verify_default_originate_route_with_non_default_VRF_with_route_map_p1(r
         "r0": {"bgp": {"local_as": 222, "vrf": "default"}},
         "r1": {"bgp": {"local_as": 333, "vrf": "default"}},
     }
-    result = modify_as_number(tgen, topo, input_dict, model=True)
+    result = modify_as_number(tgen, topo, input_dict)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
     try:
         assert result is True
@@ -1089,7 +1089,7 @@ def test_verify_default_originate_route_with_non_default_VRF_with_route_map_p1(r
             }
         }
     }
-    result = create_router_bgp(tgen, topo, redistribute_static, model=True)
+    result = create_router_bgp(tgen, topo, redistribute_static)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1107,7 +1107,7 @@ def test_verify_default_originate_route_with_non_default_VRF_with_route_map_p1(r
             }
         }
     }
-    result = create_router_bgp(tgen, topo, default_originate_config, model=True)
+    result = create_router_bgp(tgen, topo, default_originate_config)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     snapshot1 = get_prefix_count_route(tgen, topo, dut="r2", peer="r3", vrf="RED")
@@ -1232,7 +1232,7 @@ def test_verify_default_originate_route_with_non_default_VRF_with_route_map_p1(r
             ]
         }
     }
-    result = create_router_bgp(tgen, topo, input_import_vrf, model=True)
+    result = create_router_bgp(tgen, topo, input_import_vrf)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
     step(STEP)
     input_import_vrf = {
@@ -1248,7 +1248,7 @@ def test_verify_default_originate_route_with_non_default_VRF_with_route_map_p1(r
             ]
         }
     }
-    result = create_router_bgp(tgen, topo, input_import_vrf, model=True)
+    result = create_router_bgp(tgen, topo, input_import_vrf)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
     step(
         "Verify IPv4 and IPv6 routes present on VRF red ( static , default-originate) should not get advertised to default VRF "
