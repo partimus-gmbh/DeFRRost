@@ -17,8 +17,9 @@ r3 (AS 65003) announces 10.60.1.0/24 to r1 (AS 65001, router ID
 so r1 originates a UPA for it when a source wants it. r1's count of
 references of the empty AS path is read from "show bgp paths".
 
-- The global UPA in place, "upa originate-all" given five times more:
-  each finds the path in place; the count of references stays.
+- The aggregate 10.60.0.0/16 with UPA and drop owns the path, the global
+  UPA set and removed five times: each finds the path in place; the count
+  of references stays.
 - The aggregates 10.60.0.0/16 with UPA and drop and 10.60.0.0/20 with UPA
   without drop: the /20 owns the path (no D-bit). The /20's UPA removed:
   the /16 owns it (D-bit).
@@ -35,14 +36,12 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import vtysh_json, wait_for
+from af_settings_lib import bgp_merge, bgp_xpath, vtysh_json, wait_for
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+UPA = "unreachable-prefix-announcement"
 
 PREFIX = "10.60.1.0/24"
 DROP = "upa:10.255.0.1:drop"
@@ -61,19 +60,43 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def r1_af(tgen, line):
-    "line in IPv4 unicast of r1."
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\naddress-family ipv4 unicast\n%s\n" % line
+def global_upa(tgen, on):
+    "r1's UPA of every unreachable prefix in IPv4 unicast on or off."
+    bgp_merge(
+        tgen.gears["r1"],
+        {"address-family": {"ipv4-unicast": {UPA: {"originate-for-all-prefixes": on}}}},
     )
 
 
-def r3_network(tgen, announce):
-    "r3 announces 10.60.1.0/24 (announce) or withdraws it."
-    tgen.gears["r3"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65003\naddress-family ipv4 unicast\n"
-        "%snetwork %s\n" % ("" if announce else "no ", PREFIX)
-    )
+def aggregate(tgen, prefix, upa=None, drop=False):
+    """r1's aggregate prefix in IPv4 unicast, with UPA (upa True, with the
+    D-bit when drop), without (upa False) or removed (upa None)."""
+    path = bgp_xpath() + "/address-family/ipv4-unicast/aggregate[prefix='%s']" % prefix
+    if upa is None:
+        edit_ok(tgen.gears["r1"], "remove", path)
+    elif not upa:
+        edit_ok(tgen.gears["r1"], "remove", path + "/" + UPA)
+    else:
+        entry = {"prefix": prefix, UPA: {"enabled": True, "drop": drop}}
+        bgp_merge(
+            tgen.gears["r1"],
+            {"address-family": {"ipv4-unicast": {"aggregate": [entry]}}},
+        )
+
+
+def r3_network(tgen, announce, prefix=PREFIX):
+    "r3 announces prefix (announce) or withdraws it."
+    if announce:
+        bgp_merge(
+            tgen.gears["r3"],
+            {"address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}}},
+        )
+    else:
+        edit_ok(
+            tgen.gears["r3"],
+            "remove",
+            bgp_xpath() + "/address-family/ipv4-unicast/network[prefix='%s']" % prefix,
+        )
 
 
 def r2_sees(tgen, want):
@@ -135,23 +158,23 @@ def test_converged(tgen):
 
 
 def test_the_path_in_place_gives_its_reference_back(tgen):
-    """The global UPA in place, given five times more: the count of
+    """The aggregate's UPA owns the path, the global UPA set and removed
+    five times: each finds the aggregate's path in place; the count of
     references of the empty AS path stays."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    r1_af(tgen, "upa originate-all")
+    aggregate(tgen, "10.60.0.0/16", True, drop=True)
     r3_network(tgen, False)
-    wait_for(r2_sees(tgen, NO_DROP), "the global UPA")
-
+    wait_for(r2_sees(tgen, DROP), "the aggregate's UPA")
     before = empty_path_refs(r1)
     assert before is not None, "no empty AS path at r1"
     for _ in range(5):
-        r1_af(tgen, "upa originate-all")
-    wait_for(r2_sees(tgen, NO_DROP), "the global UPA after it was given again")
+        global_upa(tgen, True)
+        global_upa(tgen, False)
+    wait_for(r2_sees(tgen, DROP), "the aggregate's UPA after the global one")
     wait_for(refs_are(r1, before), "the references of the empty AS path")
-
-    r1_af(tgen, "no upa originate-all")
+    aggregate(tgen, "10.60.0.0/16", False)
     r3_network(tgen, True)
     wait_for(r2_has_the_route(tgen), "r3's route at r2")
 
@@ -161,16 +184,16 @@ def test_the_longest_aggregate_owns_the_path(tgen):
     /20's UPA removed: the /16 owns it. Both removed: no UPA."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1_af(tgen, "aggregate-address 10.60.0.0/16 upa drop")
-    r1_af(tgen, "aggregate-address 10.60.0.0/20 upa")
+    aggregate(tgen, "10.60.0.0/16", True, drop=True)
+    aggregate(tgen, "10.60.0.0/20", True)
     r3_network(tgen, False)
     wait_for(r2_sees(tgen, NO_DROP), "the /20's UPA")
 
-    r1_af(tgen, "aggregate-address 10.60.0.0/20")
+    aggregate(tgen, "10.60.0.0/20", False)
     wait_for(r2_sees(tgen, DROP), "the /16's UPA after the /20's")
 
-    r1_af(tgen, "aggregate-address 10.60.0.0/16")
+    aggregate(tgen, "10.60.0.0/16", False)
     wait_for(r2_sees(tgen, None), "no UPA after both")
-    r1_af(tgen, "no aggregate-address 10.60.0.0/20")
+    aggregate(tgen, "10.60.0.0/20")
     r3_network(tgen, True)
     wait_for(r2_has_the_route(tgen), "r3's route at r2")

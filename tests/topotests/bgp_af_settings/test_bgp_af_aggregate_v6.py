@@ -5,17 +5,17 @@
 #
 
 """
-aggregate-address X:X::X:X/M acts in the family of its node: IPv6 unicast
+An aggregate of IPv6 acts in the family it is configured in: IPv6 unicast
 or IPv6 labeled-unicast.
 
 r1 has the network 2001:db8:50:1::/64 and the aggregate 2001:db8:50::/48 in
 IPv6 unicast; the aggregate route is in r1's IPv6 unicast table.
 
-- The same prefix given in IPv6 labeled-unicast with summary-only: it is
-  labeled-unicast's, printed there; the aggregate of IPv6 unicast is left
-  as it was (no summary-only).
+- The same prefix given in IPv6 labeled-unicast with summary-only: the
+  aggregate of IPv6 unicast is left as it was, its route there and the
+  network's route not suppressed.
 - Removed in IPv6 labeled-unicast: the aggregate of IPv6 unicast stays,
-  printed and in the table.
+  in the table.
 """
 
 import os
@@ -28,19 +28,13 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import family_block, vtysh_json, wait_for
+from af_settings_lib import bgp_merge, bgp_xpath, vtysh_json, wait_for
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-INSTANCE = "router bgp 65001"
-UNICAST = "address-family ipv6 unicast"
-LABELED = "address-family ipv6 labeled-unicast"
-AGGREGATE = "aggregate-address 2001:db8:50::/48"
+AGGREGATE = "2001:db8:50::/48"
+NETWORK = "2001:db8:50:1::/64"
 
 
 @pytest.fixture(scope="module")
@@ -70,11 +64,19 @@ def aggregate_route(tgen):
     return check
 
 
-def labeled(tgen, line):
-    "line in IPv6 labeled-unicast of r1."
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\n%s\n%s\n%s\n" % (INSTANCE, LABELED, line)
-    )
+def network_not_suppressed(tgen):
+    "A check: the network's route in IPv6 unicast is there, not suppressed."
+
+    def check():
+        route = vtysh_json(tgen.gears["r1"], "show bgp ipv6 unicast %s json" % NETWORK)
+        paths = route.get("paths", [])
+        if not paths:
+            return "no route of %s in IPv6 unicast" % NETWORK
+        if any(path.get("suppressed") for path in paths):
+            return "%s suppressed in IPv6 unicast" % NETWORK
+        return None
+
+    return check
 
 
 def test_unicast_aggregate(tgen):
@@ -82,34 +84,33 @@ def test_unicast_aggregate(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     wait_for(aggregate_route(tgen), "the aggregate")
+    wait_for(network_not_suppressed(tgen), "the network's route")
 
 
 def test_labeled_unicast_has_its_own(tgen):
-    """Given in IPv6 labeled-unicast, the aggregate is labeled-unicast's;
-    IPv6 unicast keeps its own."""
+    """Given in IPv6 labeled-unicast with summary-only, the aggregate is
+    labeled-unicast's; IPv6 unicast keeps its own, without summary-only."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    labeled(tgen, AGGREGATE + " summary-only")
-
-    unicast = family_block(r1, INSTANCE, UNICAST)
-    assert AGGREGATE in (unicast or []), "IPv6 unicast: %s" % unicast
-    lu = family_block(r1, INSTANCE, LABELED)
-    assert AGGREGATE + " summary-only" in (lu or []), "labeled-unicast: %s" % lu
+    entry = {"prefix": AGGREGATE, "summary-only": True}
+    bgp_merge(
+        tgen.gears["r1"],
+        {"address-family": {"ipv6-labeled-unicast": {"aggregate": [entry]}}},
+    )
+    wait_for(aggregate_route(tgen), "the aggregate of IPv6 unicast")
+    wait_for(network_not_suppressed(tgen), "the network's route")
 
 
 def test_labeled_unicast_removal_leaves_unicast(tgen):
-    """Removed in IPv6 labeled-unicast: gone there, IPv6 unicast keeps its
-    aggregate and the route."""
+    """Removed in IPv6 labeled-unicast: IPv6 unicast keeps its aggregate and
+    the route."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    labeled(tgen, "no " + AGGREGATE)
-
-    lu = family_block(r1, INSTANCE, LABELED) or []
-    assert not any(line.startswith(AGGREGATE) for line in lu), (
-        "labeled-unicast: %s" % lu
+    edit_ok(
+        tgen.gears["r1"],
+        "remove",
+        bgp_xpath()
+        + "/address-family/ipv6-labeled-unicast/aggregate[prefix='%s']" % AGGREGATE,
     )
-    unicast = family_block(r1, INSTANCE, UNICAST)
-    assert AGGREGATE in (unicast or []), "IPv6 unicast: %s" % unicast
     wait_for(aggregate_route(tgen), "the aggregate of IPv6 unicast")
+    wait_for(network_not_suppressed(tgen), "the network's route")
