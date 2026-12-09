@@ -6,10 +6,12 @@
 """
 Static EVPN IP prefix routes (RT-5) of l3vpn default: the rd lists of
 address-family/l2vpn-evpn/network. r1 originates them, r3 receives them
-in L2VPN EVPN.
+in L2VPN EVPN over its IPv4 session, r2 over its IPv6 session.
 
 - An entry made: r3 has the route under its RD with its label (VNI),
   gateway IP and router MAC.
+- The next hop is r1's address on each session, of its family: 192.0.2.1
+  at r3, 2001:db8:1::1 at r2.
 - Each leaf changed in place: the label, the gateway IP, the router MAC;
   the overlay index from the gateway IP to the ESI (r1's path has the
   ESI, r3's no gateway IP); the router MAC removed.
@@ -30,13 +32,14 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from af_lib import BGP, MODULE, established
 from lib.mgmt_edit import edit_ok, edits_ok
-from lists_lib import R3, start, up, vtysh_json
+from lists_lib import R2_V6, R3, start, up, vtysh_json
 from scalars_lib import commit, family, remove, restart_bgpd, wait_for
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-NAMES = ("r1", "r3")
+NAMES = ("r1", "r2", "r3")
 R1 = "192.0.2.1"
+R1_V6 = "2001:db8:1::1"
 
 RD_A = "65007:7"
 PREFIX_A = "10.71.1.0/24"
@@ -134,6 +137,27 @@ def r1_esi_is(r1, rd, key, want):
     return check
 
 
+def next_hop_is(router, rd, key, want):
+    "A check: router's path of key under rd has the one next hop want."
+
+    def check():
+        path = evpn_path(router, rd, key)
+        if path is None:
+            return "%s has no %s %s" % (router.name, rd, key)
+        got = [nh.get("ip") for nh in path.get("nexthops", [])]
+        if got != [want]:
+            return "%s has %s %s with the next hops %s, not %s" % (
+                router.name,
+                rd,
+                key,
+                got,
+                want,
+            )
+        return None
+
+    return check
+
+
 def want(label, gateway=None, rmac=None):
     """What r3 shows of a route with label, gateway and rmac. The label is
     an MPLS label (bottom of stack set) in the 3 octets that r3's EVPN show
@@ -145,11 +169,14 @@ def test_the_sessions_come_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     up(tgen, NAMES)
-    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     evpn = {"address-family": {"l2vpn-evpn": {"admin-state": "enable"}}}
     edit_ok(r3, "merge", BGP, {MODULE: {"neighbor": [dict(address=R1, **evpn)]}})
-    edit_ok(r1, "merge", BGP, {MODULE: {"neighbor": [dict(address=R3, **evpn)]}})
+    edit_ok(r2, "merge", BGP, {MODULE: {"neighbor": [dict(address=R1_V6, **evpn)]}})
+    peers = [dict(address=R3, **evpn), dict(address=R2_V6, **evpn)]
+    edit_ok(r1, "merge", BGP, {MODULE: {"neighbor": peers}})
     wait_for(established(r3, R1), "r3 never reached r1 with EVPN")
+    wait_for(established(r2, R1_V6), "r2 never reached r1 with EVPN")
 
 
 def test_an_entry_and_each_leaf_changed(tgen):
@@ -187,6 +214,15 @@ def test_an_entry_and_each_leaf_changed(tgen):
     remove(r1, PATH_A + "/esi")
     wait_for(r1_esi_is(r1, RD_A, KEY_A, None), "no ESI at r1")
     wait_for(r3_route_is(r3, RD_A, KEY_A, want(20)), "the entry with its label alone")
+
+
+def test_the_next_hop_follows_the_session(tgen):
+    "r1's address on each session, in the family of the session."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2, r3 = tgen.gears["r2"], tgen.gears["r3"]
+    wait_for(next_hop_is(r3, RD_A, KEY_A, R1), "r1's IPv4 address at r3")
+    wait_for(next_hop_is(r2, RD_A, KEY_A, R1_V6), "r1's IPv6 address at r2")
 
 
 def test_entries_of_each_rd_and_one_removed(tgen):

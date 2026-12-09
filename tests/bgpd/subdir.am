@@ -451,6 +451,15 @@ tests_bgpd_test_bgp_nhc_nexthop_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_nhc_nexthop_SOURCES = tests/bgpd/test_bgp_nhc_nexthop.c
 EXTRA_DIST += tests/bgpd/test_bgp_nhc_nexthop.py
 
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_nexthop
+endif
+tests_bgpd_test_bgp_evpn_nexthop_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_nexthop_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_nexthop_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_nexthop_SOURCES = tests/bgpd/test_bgp_evpn_nexthop.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_nexthop.py
+
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_rd_table_release
