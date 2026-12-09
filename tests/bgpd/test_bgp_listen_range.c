@@ -6,13 +6,14 @@
 /*
  * The listen ranges of an instance and the count of its dynamic neighbors
  * (bgpd/bgp_listen_range.h): the table without a peer-group (add, remove,
- * order, the answers of the lookups and of the overlap), the classic
- * commands that fill it, and the count that every deleted dynamic
- * neighbor gives back, with a group and without one.
+ * order, the answers of the lookups and of the overlap), and the count
+ * that every deleted dynamic neighbor gives back, with a group and
+ * without one. How a commit fills the table is
+ * test_bgp_model_dynamic_apply's.
  *
- * The fixture: the default instance, AS 65001, made by its command. No
- * listener (BGP_OPT_NO_LISTEN), so a password is only stored. Each case
- * leaves the table empty and the count as it found it.
+ * The fixture: a model bgpd with the default instance, AS 65001, made by
+ * a commit. No listener (BGP_OPT_NO_LISTEN), so a password is only
+ * stored. Each case leaves the table empty and the count as it found it.
  */
 
 #include <zebra.h>
@@ -24,9 +25,12 @@
 #include "bgpd/bgp_listen_range.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
-#include "tests/bgpd/test_bgp_cli_process.h"
+#include "tests/bgpd/test_bgp_model_process.h"
 
-#define ENTER "router bgp 65001"
+/* The BGP of l3vpn default with AS 65001 and body. */
+#define BGP(body)                                                                                 \
+	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
+	"\"autonomous-system\":65001" body "}}]}}"
 
 static struct bgp *bgp;
 
@@ -259,41 +263,6 @@ static void password_case(void)
 	probe_end_case("listen range", "the password of a group reaches its ranges only");
 }
 
-static void classic_case(void)
-{
-	const struct bgp_listen_range *range;
-
-	probe_call("bgp listen range");
-	assert(probe_setup(ENTER, "neighbor PG peer-group") == CMD_SUCCESS);
-	assert(probe_setup(ENTER, "neighbor PG remote-as 65010") == CMD_SUCCESS);
-	assert(probe_setup(ENTER, "neighbor PG password secret") == CMD_SUCCESS);
-	probe_due("the command", "its result",
-		  probe_command(ENTER, "bgp listen range 192.0.2.0/24 peer-group PG"), CMD_SUCCESS);
-	range = lookup("192.0.2.7");
-	probe_due("after it", "the entry", is(range, "192.0.2.0/24", "PG"), true);
-	probe_due("after it", "the group's password on the entry",
-		  range && range->password && strcmp(range->password, "secret") == 0, true);
-	probe_due("an overlapping range", "its result",
-		  probe_command(ENTER, "bgp listen range 192.0.2.128/25 peer-group PG"),
-		  CMD_WARNING_CONFIG_FAILED);
-	probe_due("the password removed", "its result",
-		  probe_command(ENTER, "no neighbor PG password"), CMD_SUCCESS);
-	range = lookup("192.0.2.7");
-	probe_due("after it", "a password on the entry", range && range->password != NULL, false);
-	probe_due("the group removed with its range", "its result",
-		  probe_command(ENTER, "no neighbor PG peer-group"), CMD_WARNING_CONFIG_FAILED);
-	probe_due("the range removed", "its result",
-		  probe_command(ENTER, "no bgp listen range 192.0.2.0/24 peer-group PG"),
-		  CMD_SUCCESS);
-	probe_due("after it", "the entries", bgp_listen_range_count(bgp, NULL, AFI_UNSPEC), 0);
-	assert(probe_setup(ENTER, "bgp listen range 198.51.100.0/24 peer-group PG") == CMD_SUCCESS);
-	probe_due("a group with a range deleted", "the entries before",
-		  bgp_listen_range_count(bgp, "PG", AFI_UNSPEC), 1);
-	peer_group_delete(peer_group_lookup(bgp, "PG"));
-	probe_due("after it", "the entries", bgp_listen_range_count(bgp, NULL, AFI_UNSPEC), 0);
-	probe_end_case("listen range", "the classic commands fill and empty the instance's table");
-}
-
 static void room_case(void)
 {
 	int limit = bgp->dynamic_neighbors_limit;
@@ -324,21 +293,20 @@ static void count_group_case(void)
 	struct peer *peer;
 
 	probe_call("peer_delete");
-	assert(probe_setup(ENTER, "neighbor DG peer-group") == CMD_SUCCESS);
-	assert(probe_setup(ENTER, "neighbor DG remote-as 65020") == CMD_SUCCESS);
-	assert(probe_setup(ENTER, "bgp listen range 203.0.113.0/24 peer-group DG") == CMD_SUCCESS);
+	assert(model_committed(BGP(",\"group\":[{\"name\":\"DG\",\"remote-as\":65020}],"
+				   "\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"203.0.113.0/24\","
+				   "\"group\":\"DG\"}]}")));
+	assert(bgp_get_default() == bgp);
 	assert(str2sockunion("203.0.113.5", &su) == 0);
 	peer = peer_lookup_dynamic_neighbor(bgp, &su);
 	probe_due("made at the accept", "the dynamic neighbor missing", peer == NULL, false);
 	probe_due("after it", "the count", bgp->dynamic_neighbors_count, count + 1);
 	if (peer) {
-		probe_due("after it", "the group pointer missing", peer->group == NULL, false);
+		probe_due("after it", "the group missing", peer->membership == NULL, false);
 		peer_delete(peer);
 	}
 	probe_due("deleted", "the count", bgp->dynamic_neighbors_count, count);
-	assert(probe_setup(ENTER, "no bgp listen range 203.0.113.0/24 peer-group DG") ==
-	       CMD_SUCCESS);
-	assert(probe_setup(ENTER, "no neighbor DG peer-group") == CMD_SUCCESS);
+	assert(model_committed(BGP("")));
 	probe_end_case("listen range", "a dynamic neighbor of a group gives its place back");
 }
 
@@ -364,8 +332,8 @@ static void count_no_group_case(void)
 
 int main(void)
 {
-	cli_process_startup();
-	assert(probe_setup(NULL, ENTER) == CMD_SUCCESS);
+	model_process_startup();
+	assert(model_committed(BGP("")));
 	bgp = bgp_get_default();
 	assert(bgp);
 
@@ -376,11 +344,10 @@ int main(void)
 	overlap_case();
 	del_case();
 	password_case();
-	classic_case();
 	room_case();
 	count_group_case();
 	count_no_group_case();
 
-	cli_process_shutdown();
+	model_process_shutdown();
 	return probe_failed();
 }

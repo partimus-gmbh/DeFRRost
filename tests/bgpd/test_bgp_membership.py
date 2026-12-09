@@ -11,7 +11,6 @@ class TestBgpMembership(frrtest.TestMultiOut):
 
 # The cases in the order the program prints them.
 for case in [
-    "a classic peer answers by its bgpd group",
     "a membership is set and cleared without a session action",
     "match peer and match src-peer find a member by its group's name",
     "show, lookup and clear find a member by its group's name",

@@ -18,7 +18,6 @@ for case in [
     "overlap answers a range that contains or lies in the prefix",
     "an entry is removed by its prefix and its group only",
     "the password of a group reaches its ranges only",
-    "the classic commands fill and empty the instance's table",
     "the count stays between zero and what was made",
     "a dynamic neighbor of a group gives its place back",
     "a dynamic neighbor without a group gives its place back",
