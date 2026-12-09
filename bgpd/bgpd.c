@@ -3326,8 +3326,11 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 		PEER_ATTR_INHERIT(peer, group, filter[afi][safi].advmap.cmap);
 		PEER_ATTR_INHERIT(peer, group,
 				  filter[afi][safi].advmap.condition);
-		if (had_advmap != !!peer->filter[afi][safi].advmap.aname)
+		if (had_advmap != !!peer->filter[afi][safi].advmap.aname) {
+			peer->filter[afi][safi].advmap.update_type = UPDATE_TYPE_NONE;
+			peer->advmap_config_change[afi][safi] = true;
 			bgp_conditional_adv_recount(peer->bgp);
+		}
 	}
 
 	if (peer->addpath_type[afi][safi] == BGP_ADDPATH_NONE) {

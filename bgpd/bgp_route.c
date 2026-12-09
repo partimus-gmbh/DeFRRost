@@ -3099,15 +3099,18 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 		return false;
 
 	/*
-	 * The advertise-map of a conditional advertisement. While its
-	 * condition is not met, the routes it permits stay out. While it is
-	 * met, it takes the place of the outbound route-map (or the
-	 * unsuppress-map) for those routes, with the limits that map has: a
-	 * reflected route keeps its attributes unless the instance applies
-	 * outbound set actions to it, and what follows the route-map below
-	 * (MED, next hop) treats its sets as those of the outbound route-map.
+	 * The advertise-map of a conditional advertisement, once its condition
+	 * was evaluated for peer. While the condition is not met, the routes
+	 * it permits stay out. While it is met, it takes the place of the
+	 * outbound route-map (or the unsuppress-map) for those routes, with
+	 * the limits that map has: a reflected route keeps its attributes
+	 * unless the instance applies outbound set actions to it, and what
+	 * follows the route-map below (MED, next hop) treats its sets as those
+	 * of the outbound route-map.
 	 */
-	amap = filter->advmap.aname ? route_map_lookup_by_name(filter->advmap.aname) : NULL;
+	amap = filter->advmap.aname && filter->advmap.update_type != UPDATE_TYPE_NONE
+		       ? route_map_lookup_by_name(filter->advmap.aname)
+		       : NULL;
 	if (amap) {
 		struct attr amap_attr;
 

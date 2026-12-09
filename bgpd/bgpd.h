@@ -1379,7 +1379,12 @@ struct bgp_nexthop {
 #define CONDITION_NON_EXIST	false
 #define CONDITION_EXIST		true
 
-enum update_type { UPDATE_TYPE_WITHDRAW, UPDATE_TYPE_ADVERTISE };
+/*
+ * The state of a conditional advertisement for its neighbor: its condition
+ * not yet evaluated (the outbound policy applies as without it), not met
+ * (the routes of the advertise-map withdrawn) or met (advertised).
+ */
+enum update_type { UPDATE_TYPE_NONE, UPDATE_TYPE_WITHDRAW, UPDATE_TYPE_ADVERTISE };
 
 #include "filter.h"
 

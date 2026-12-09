@@ -5203,9 +5203,9 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 			json_object_string_add(json_advmap, "conditionMap", filter->advmap.cname);
 			json_object_string_add(json_advmap, "advertiseMap", filter->advmap.aname);
 			json_object_string_add(json_advmap, "advertiseStatus",
-					       filter->advmap.update_type == UPDATE_TYPE_ADVERTISE
-						       ? "Advertise"
-						       : "Withdraw");
+					       filter->advmap.update_type == UPDATE_TYPE_WITHDRAW
+						       ? "Withdraw"
+						       : "Advertise");
 			json_object_object_add(json_addr, "advertiseMap", json_advmap);
 		}
 
@@ -5457,8 +5457,8 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t
 				filter->advmap.condition ? "EXIST" : "NON_EXIST",
 				filter->advmap.cmap ? "*" : "", filter->advmap.cname,
 				filter->advmap.amap ? "*" : "", filter->advmap.aname,
-				filter->advmap.update_type == UPDATE_TYPE_ADVERTISE ? "Advertise"
-										    : "Withdraw");
+				filter->advmap.update_type == UPDATE_TYPE_WITHDRAW ? "Withdraw"
+										   : "Advertise");
 
 		/* Receive and sent prefix count, if available */
 		paf = peer_af_find(p, afi, safi);

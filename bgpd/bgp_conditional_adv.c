@@ -427,7 +427,7 @@ static void peer_advertise_map_filter_update(struct peer *peer, afi_t afi,
 
 	/* The first advertise-map starts the scanner. */
 	if (!filter_exists) {
-		filter->advmap.update_type = UPDATE_TYPE_ADVERTISE;
+		filter->advmap.update_type = UPDATE_TYPE_NONE;
 		bgp_conditional_adv_recount(peer->bgp);
 	}
 
