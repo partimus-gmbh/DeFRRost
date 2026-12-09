@@ -13,17 +13,10 @@
 struct event_loop;
 
 /*
- * A bgpd runs in one of two modes, chosen at start and fixed for its
- * life. Classic (the default): every BGP configuration command,
- * and nothing of BGP is configured through the model. Model (the start
- * option --model): bgpd is a backend of mgmtd for frr-bgp, no classic BGP
- * configuration command is installed, and bgpd writes no BGP
- * configuration text: the model holds it.
+ * bgpd is a backend of mgmtd for frr-bgp: the model holds its BGP
+ * configuration. True always, for the callers left.
  */
 extern bool bgp_model_mode(void);
-
-/* Choose the model mode. Before frr_init() and before any command is installed. */
-extern void bgp_model_mode_set(void);
 
 /*
  * The end of a commit of the model: the function bgp_model_init() puts on

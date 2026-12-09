@@ -56,7 +56,6 @@
 /* the l3vpns' object is their entry */
 #define L3VPN "/frr-services:services/l3vpn"
 
-static bool model_mode;
 static struct mgmt_be_client *bgp_be_client;
 /*
  * The start option that keeps routes out of the RIB (-n, or -Z, which
@@ -67,12 +66,7 @@ static const char *no_fib_start;
 
 bool bgp_model_mode(void)
 {
-	return model_mode;
-}
-
-void bgp_model_mode_set(void)
-{
-	model_mode = true;
+	return true;
 }
 
 /* The texts of out as one line in buf, and out is ended. */
@@ -1642,8 +1636,6 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 	const struct lyd_node *all = all_instances(candidate->dnode);
 	int nb_ret;
 
-	if (!model_mode)
-		return NB_OK;
 	nb_ret = bgp_model_instance_rules(candidate, changes, errmsg, errmsg_len);
 	if (nb_ret != NB_OK)
 		return nb_ret;
@@ -2459,10 +2451,9 @@ static void bgp_model_connect_notify(struct mgmt_be_client *client, uintptr_t us
 }
 
 /*
- * Only a model-mode bgpd creates the client (bgp_model_init), so only it asks
- * for the full configuration before any commit: a commit with the AS alone
- * would make the instance before the snapshot sets what its creation reads
- * (bm->ip_tos for the listener).
+ * The client (bgp_model_init) asks for the full configuration before any
+ * commit: a commit with the AS alone would make the instance before the
+ * snapshot sets what its creation reads (bm->ip_tos for the listener).
  */
 static struct mgmt_be_client_cbs bgp_be_client_data = {
 	.client_connect_notify = bgp_model_connect_notify,
@@ -2501,8 +2492,6 @@ static int bgp_model_defaults_change(void)
 
 void bgp_model_init(struct event_loop *master, void (*end)(void))
 {
-	if (!model_mode)
-		return;
 	hook_register(frr_defaults_change, bgp_model_defaults_change);
 	hook_register(nb_transaction_applied, bgp_model_transaction_applied);
 	if (bgp_option_check(BGP_OPT_NO_ZEBRA))
@@ -2519,8 +2508,7 @@ void bgp_model_init(struct event_loop *master, void (*end)(void))
 
 void bgp_model_terminate(void)
 {
-	if (model_mode)
-		hook_unregister(frr_defaults_change, bgp_model_defaults_change);
+	hook_unregister(frr_defaults_change, bgp_model_defaults_change);
 	/* a stop that came first: the end of a lost connection is moot */
 	event_cancel(&bgp_model_end_ev);
 	/* the flags kept by interface name */

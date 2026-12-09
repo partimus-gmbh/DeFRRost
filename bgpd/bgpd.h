@@ -2962,8 +2962,6 @@ extern struct peer *peer_lookup_shared(struct bgp *bgp, union sockunion *su);
  */
 extern struct peer *peer_lookup_dynamic_shared(struct bgp *bgp, union sockunion *su);
 extern struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name);
-extern struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp, union sockunion *su,
-						      struct peer_group *group);
 extern struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp,
 						 union sockunion *su);
 
@@ -3389,7 +3387,6 @@ extern int peer_ttl_security_hops_unset(struct peer *peer);
 extern void peer_tx_shutdown_message_set(struct peer *peer, const char *msg);
 extern void peer_tx_shutdown_message_unset(struct peer *peer);
 
-extern void bgp_route_map_update_timer(struct event *event);
 extern const char *bgp_get_local_role_name(const struct peer *peer);
 extern const char *bgp_get_remote_role_name(const struct peer *peer);
 extern enum asnotation_mode bgp_get_asnotation(struct bgp *bgp);

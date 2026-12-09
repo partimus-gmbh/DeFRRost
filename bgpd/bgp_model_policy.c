@@ -422,8 +422,6 @@ static int bgp_model_policy_validate_candidate(const struct nb_config *candidate
 					       const struct nb_config_cbs *changes, char *errmsg,
 					       size_t errmsg_len)
 {
-	if (!bgp_model_mode())
-		return NB_OK;
 	return bgp_model_policy_rules(candidate, changes, errmsg, errmsg_len);
 }
 

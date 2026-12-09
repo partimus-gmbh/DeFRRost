@@ -164,15 +164,12 @@ static bool bgp_others_need_main_socket(const struct bgp *bgp)
 }
 
 /*
- * Whether bgpd applies its first configuration: in model mode until mgmtd's
- * first configuration is applied (the file timer of a later load is no
- * start), in the classic one while bgpd reads its configuration.
+ * Whether bgpd applies its first configuration: until mgmtd's first
+ * configuration is applied (the file timer of a later load is no start).
  */
 static bool bgp_starting(void)
 {
-	if (bgp_model_mode())
-		return mgmt_be_client_config_awaited(NULL);
-	return bgp_config_inprocess();
+	return mgmt_be_client_config_awaited(NULL);
 }
 
 /*
@@ -2715,8 +2712,7 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
  * Called by the classic creators right after peer_create() or peer_new()
  * and before the copy of a group: a neighbor by its address
  * (peer_remote_as()) or interface (bgp_neighbor_interface_set()), a new
- * member (peer_group_bind()) and a dynamic neighbor
- * (peer_create_bind_dynamic_neighbor()). The peer of an incoming
+ * member (peer_group_bind()). The peer of an incoming
  * connection (bgp_accept()) does not call it: it takes the configured
  * peer's values (peer_xfer_config()).
  *
@@ -2733,9 +2729,8 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
  * a family takes what the instance does for it (MPLS labels, flowspec,
  * BGP-LS). A group's template takes them as configuration only.
  *
- * A model bgpd (bgp_model_mode(), chosen by --model at start and fixed for
- * the life of the daemon) sets every value of a configured neighbor from
- * the tree: there it does nothing for one.
+ * bgpd sets every value of a configured neighbor from the tree: there it
+ * does nothing for one.
  */
 void peer_defaults_apply(struct peer *peer)
 {
@@ -2744,7 +2739,7 @@ void peer_defaults_apply(struct peer *peer)
 	afi_t afi;
 	safi_t safi;
 
-	if (bgp_model_mode() && peer_is_config_node(peer))
+	if (peer_is_config_node(peer))
 		return;
 
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS)) {
@@ -4655,15 +4650,6 @@ peer_init:
 	update_bgp_group_init(bgp);
 
 	if (!hidden) {
-		/*
-		 * a unique rd id for auto derivation of vrf's RD; none
-		 * left: 0, no auto RD. A model instance derives nothing from
-		 * one (its IP-VRF claims its own index, its VPN RDs are
-		 * configured) and holds none, so it blocks no RD of the tree.
-		 */
-		if (!bgp_model_mode())
-			bgp_rd_index_alloc(&bgp->vrf_rd_id, BGP_RD_INDEX_INSTANCE, bgp);
-
 		bgp_evpn_init(bgp);
 		bgp_evpn_vrf_es_init(bgp);
 		bgp_pbr_init(bgp);
@@ -5796,59 +5782,6 @@ struct peer *peer_lookup(struct bgp *bgp, union sockunion *su)
 	return c ? c->peer : NULL;
 }
 
-struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
-					       union sockunion *su,
-					       struct peer_group *group)
-{
-	struct peer *peer;
-	afi_t afi;
-	safi_t safi;
-	bool taken;
-
-	/* Create peer first; we've already checked group config is valid. */
-	peer = peer_create(su, NULL, bgp, group->conf->as, group->conf->as_type, group, true, NULL,
-			   CONNECTION_INCOMING);
-	if (!peer)
-		return NULL;
-	/*
-	 * Dynamic before any of its configuration: its MD5 key is its
-	 * range's (bgp_md5_set()), also for the password the copy below
-	 * installs. Also a "config node" for other things to work.
-	 */
-	SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_NEIGHBOR);
-	peer_defaults_apply(peer);
-
-	/* Link to group */
-	peer = peer_lock(peer);
-	listnode_add(group->peer, peer);
-
-	peer_group2peer_config_copy(group, peer);
-
-	/*
-	 * Bind peer for all AFs configured for the group. We don't call
-	 * peer_group_bind as that is sub-optimal and does some stuff we don't
-	 * want.
-	 */
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (!group->conf->afc[afi][safi]) {
-			if (peer->afc[afi][safi])
-				peer_deactivate(peer, afi, safi);
-			continue;
-		}
-		taken = !peer->afc[afi][safi];
-		peer->afc[afi][safi] = 1;
-
-		if (!peer_af_find(peer, afi, safi))
-			peer_af_create(peer, afi, safi);
-
-		peer_group2peer_config_copy_af(group, peer, afi, safi);
-		if (taken)
-			bgp_afi_safi_take(bgp, peer, afi, safi);
-	}
-
-	return peer;
-}
-
 /* The new dynamic neighbor peer of bgp takes its place under the limit. */
 static struct peer *dynamic_neighbor_counted(struct bgp *bgp, struct peer *peer)
 {
@@ -5868,7 +5801,6 @@ static struct peer *dynamic_neighbor_counted(struct bgp *bgp, struct peer *peer)
 struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp, union sockunion *su)
 {
 	const struct bgp_listen_range *listen_range;
-	struct peer_group *group;
 	struct peer *peer;
 	struct prefix prefix;
 
@@ -5892,39 +5824,10 @@ struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp, union sockunion *su)
 		return NULL;
 	}
 
-	/* the model makes it from its tree: model mode has no bgpd peer-group */
-	if (bgp_model_mode()) {
-		peer = bgp_model_dynamic_neighbor_make(bgp, listen_range->group, su);
-		if (!peer)
-			return NULL;
-		return dynamic_neighbor_counted(bgp, peer);
-	}
-
-	group = peer_group_lookup(bgp, listen_range->group);
-	if (!group)
+	/* the model makes it from its tree: bgpd has no peer-group */
+	peer = bgp_model_dynamic_neighbor_make(bgp, listen_range->group, su);
+	if (!peer)
 		return NULL;
-
-	/* Ensure group is not disabled. */
-	if (CHECK_FLAG(group->conf->flags, PEER_FLAG_SHUTDOWN)) {
-		if (bgp_debug_neighbor_events(NULL))
-			zlog_debug(
-				"Dynamic Neighbor %pFX rejected - group %s disabled",
-				&prefix, group->name);
-		return NULL;
-	}
-
-	/* Check that at least one AF is activated for the group. */
-	if (!peer_group_af_configured(group)) {
-		if (bgp_debug_neighbor_events(NULL))
-			zlog_debug(
-				"Dynamic Neighbor %pFX rejected - no AF activated for group %s",
-				&prefix, group->name);
-		return NULL;
-	}
-
-	/* Create dynamic peer and bind to associated group. */
-	peer = peer_create_bind_dynamic_neighbor(bgp, su, group);
-	assert(peer);
 	return dynamic_neighbor_counted(bgp, peer);
 }
 

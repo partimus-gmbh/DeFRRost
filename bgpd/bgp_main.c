@@ -151,7 +151,7 @@ static FRR_NORETURN void bgp_shutdown(int status)
 	bgp_exit(status);
 }
 
-/* In a model mode: the connection to mgmtd is lost, see bgp_model_init(). */
+/* The connection to mgmtd is lost, see bgp_model_init(). */
 static FRR_NORETURN void bgp_end_mgmtd_lost(void)
 {
 	flog_err(EC_BGP_MGMTD_LOST,
@@ -321,8 +321,7 @@ static int bgp_vrf_enable(struct vrf *vrf)
 		zlog_debug("VRF enable add %s id %u", vrf->name, vrf->vrf_id);
 
 	/* a bridge domain refused for a VRF id bgpd did not know yet */
-	if (bgp_model_mode())
-		bgp_model_evpn_vrf_known(vrf);
+	bgp_model_evpn_vrf_known(vrf);
 
 	bgp = bgp_lookup_vrf_instance(vrf->name, true);
 	if (bgp && bgp->vrf_id != vrf->vrf_id) {
@@ -336,8 +335,7 @@ static int bgp_vrf_enable(struct vrf *vrf)
 		bgp_instance_up(bgp);
 		hook_call(bgp_hook_vrf_update, vrf, true);
 		/* zebra's state of the VRF, sent again as a whole */
-		if (bgp_model_mode())
-			bgp_model_evpn_vrf_back(bgp);
+		bgp_model_evpn_vrf_back(bgp);
 		/* through the label's owner */
 		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
 		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
@@ -386,8 +384,7 @@ static int bgp_vrf_disable(struct vrf *vrf)
 		 * instance still has the VRF's id: zebra's later deletes name
 		 * an id no instance has.
 		 */
-		if (bgp_model_mode())
-			bgp_model_evpn_vrf_away(bgp);
+		bgp_model_evpn_vrf_away(bgp);
 
 		bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, false);
 		/* We have instance configured, unlink from VRF and make it
@@ -438,19 +435,8 @@ static void bgp_vrf_terminate(void)
 	vrf_terminate();
 }
 
+/* The BGP model, with the tenants (the l3vpn entries of frr-services, which frr-bgp augments). */
 static const struct frr_yang_module_info *const bgpd_yang_modules[] = {
-	&frr_filter_info,
-	&frr_interface_info,
-	&frr_route_map_info,
-	&frr_vrf_info,
-	&frr_bgp_route_map_info,
-};
-
-/*
- * In model mode (--model): the same and the BGP model, with the tenants
- * (the l3vpn entries of frr-services, which frr-bgp augments).
- */
-static const struct frr_yang_module_info *const bgpd_model_yang_modules[] = {
 	&frr_filter_info,   &frr_interface_info,     &frr_route_map_info,
 	&frr_vrf_info,	    &frr_bgp_route_map_info, &frr_services_bgpd_info,
 	&frr_bgp_info,	    &frr_bgp_policy_info,    &frr_bgp_bmp_info,
@@ -509,7 +495,7 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 		    "  -I, --int_num            Set instance number (label-manager)\n"
 		    "  -s, --socket_size        Set BGP peer socket send buffer size\n"
 		    "  -x, --v6-with-v4-nexthop Allow BGP to form v6 neighbors using v4 nexthops\n"
-		    "      --model              BGP is configured through the model (mgmtd), not by classic commands\n");
+		    "      --model              Accepted and ignored: BGP is configured through the model (mgmtd)\n");
 
 	/* Command line argument treatment. */
 	while (1) {
@@ -578,28 +564,20 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 			v6_with_v4_nexthops = true;
 			break;
 		case OPTION_MODEL:
-			/*
-			 * A backend of mgmtd for the BGP model only. The host
-			 * and logging commands stay here, as in the classic
-			 * mode: vtysh sends them to bgpd in both modes, and
-			 * bgpd does not subscribe to frr-host or frr-logging.
-			 * So no FRR_MGMTD_BACKEND (lib/libfrr.h).
-			 */
-			bgp_model_mode_set();
-			bgpd_di.yang_modules = bgpd_model_yang_modules;
-			bgpd_di.n_yang_modules = array_size(bgpd_model_yang_modules);
+			/* the one mode bgpd has: accepted for the scripts that give it */
 			break;
 		default:
 			frr_help_exit(1);
 		}
 	}
 	/*
-	 * Classic: the route-maps and access- and prefix-lists come from
-	 * mgmtd, bgpd's text binds them by name. A model bgpd takes them
-	 * through its own client (bgp_model_init()).
+	 * A backend of mgmtd for the BGP model only, which takes the
+	 * route-maps and access- and prefix-lists through its own client
+	 * (bgp_model_init()). The host and logging commands stay here: vtysh
+	 * sends them to bgpd, and bgpd does not subscribe to frr-host or
+	 * frr-logging. So neither FRR_MGMTD_BACKEND nor FRR_POLICY_BACKEND
+	 * (lib/libfrr.h).
 	 */
-	if (!bgp_model_mode())
-		bgpd_di.flags |= FRR_POLICY_BACKEND;
 	if (skip_runas)
 		memset(&bgpd_privs, 0, sizeof(bgpd_privs));
 
