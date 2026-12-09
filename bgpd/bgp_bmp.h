@@ -383,7 +383,6 @@ extern void bmp_targets_imports_sweep(struct bmp_targets *bt,
 				      bool (*keep)(const char *name, void *arg), void *arg);
 
 extern void bmp_targets_listener_set(struct bmp_targets *bt, const union sockunion *su, int port);
-extern bool bmp_targets_listener_unset(struct bmp_targets *bt, const union sockunion *su, int port);
 extern void bmp_targets_listeners_sweep(struct bmp_targets *bt,
 					bool (*keep)(const union sockunion *su, int port,
 						     void *arg),
