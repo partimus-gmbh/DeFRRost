@@ -1561,6 +1561,7 @@ def create_vrf_cfg(tgen, topo, input_dict=None, build=False):
                             )
                             rnode.run(cmd)
 
+                vni_in_model = _vni_in_model(tgen, c_router)
                 for vrf in c_data["vrfs"]:
                     vni = vrf.setdefault("vni", None)
                     del_vni = vrf.setdefault("no_vni", None)
@@ -1591,12 +1592,12 @@ def create_vrf_cfg(tgen, topo, input_dict=None, build=False):
                                     )
                                     rnode.run(cmd)
 
-                    if vni:
+                    if vni and not vni_in_model:
                         config_data.append("vrf {}".format(vrf["name"]))
                         cmd = "vni {}".format(vni)
                         config_data.append(cmd)
 
-                    if del_vni:
+                    if del_vni and not vni_in_model:
                         config_data.append("vrf {}".format(vrf["name"]))
                         cmd = "no vni {}".format(del_vni)
                         config_data.append(cmd)
@@ -1619,6 +1620,13 @@ def create_vrf_cfg(tgen, topo, input_dict=None, build=False):
     return result
 
 
+def _vni_in_model(tgen, rname):
+    """True when the VNIs of rname's JSON VRFs are model data only: with
+    bgpd the VNI is the tenant's L3VNI, and zebra refuses a VNI that is
+    also a VRF's l3vni-id (a VNI has one owner)."""
+    return tgen.net[rname].daemons.get("bgpd") == 1
+
+
 def _vni_to_model(tgen, input_dict, build):
     """The VNIs of create_vrf_cfg()'s input as model data: the L3VNI of
     the tenant in the EVPN domain (lib/bgp_model_config.py), kept for a
@@ -1627,7 +1635,7 @@ def _vni_to_model(tgen, input_dict, build):
 
     for rname, data in input_dict.items():
         vrfs = [v for v in data.get("vrfs", []) if v.get("vni") or v.get("no_vni")]
-        if not vrfs or tgen.net[rname].daemons.get("bgpd") != 1:
+        if not vrfs or not _vni_in_model(tgen, rname):
             continue
         state = bgp_model_config.router_state(tgen, rname, build)
         doc, removes = bgp_model_config.vni_edits(vrfs, state)
