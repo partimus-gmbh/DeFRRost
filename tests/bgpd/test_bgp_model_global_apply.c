@@ -14,12 +14,17 @@
  * - mrt-dump of all-instances: the dump of each kind (bgpd/bgp_dump.h),
  *   its file, its interval and timestamp resolution, set, changed,
  *   removed and after a cold start, a commit that leaves it alone, and
- *   the refusal of a kind without a path.
+ *   the refusal of a kind without a path;
+ * - snmp of all-instances: the notifications of each MIB, on, off, their
+ *   defaults, removed and after a cold start, and the AgentX subagent:
+ *   refused without the snmp module, started once through the hook the
+ *   module registers (a stand-in here), kept on when the leaf goes false.
  */
 
 #include <zebra.h>
 
 #include "hash.h"
+#include "lib/libagentx.h"
 #include "printfrr.h"
 
 #include "bgpd/bgpd.h"
@@ -333,14 +338,110 @@ static void mrt_cases(void)
 	rmdir(mrt_dir);
 }
 
+/* The notifications sent: "4273 4382 v2" each that is on, "-" for none. */
+static const char *traps_of(void)
+{
+	static char buf[32];
+
+	snprintfrr(buf, sizeof(buf), "%s%s%s",
+		   CHECK_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273) ? "4273 " : "",
+		   CHECK_FLAG(bm->options, BGP_OPT_TRAPS_RFC4382) ? "4382 " : "",
+		   CHECK_FLAG(bm->options, BGP_OPT_TRAPS_BGP4MIBV2) ? "v2 " : "");
+	if (!buf[0])
+		strlcpy(buf, "-", sizeof(buf));
+	return buf;
+}
+
+static void traps_due(const char *name, const char *want)
+{
+	bool ok = strmatch(traps_of(), want);
+
+	if (!ok)
+		printf("traps \"%s\" (want \"%s\")\n", traps_of(), want);
+	check(name, ok);
+}
+
+/* The start of the subagent as the snmp module registers it: counted. */
+static int agentx_starts;
+
+static int agentx_start(void)
+{
+	agentx_starts++;
+	agentx_enabled = true;
+	return 0;
+}
+
+#define TRAPS(body) "\"snmp\":{\"traps\":{" body "}}"
+
+static void snmp_cases(void)
+{
+	char live[32];
+
+	check("snmp: a tree without snmp is taken", model_committed(ALL("")));
+	traps_due("snmp: the defaults, BGP4-MIB and MPLS-L3VPN-STD-MIB", "4273 4382 ");
+
+	model_committed(ALL(TRAPS("\"rfc4273\":false")));
+	traps_due("snmp: rfc4273 off", "4382 ");
+	model_committed(ALL(TRAPS("\"rfc4273\":true")));
+	traps_due("snmp: rfc4273 on", "4273 4382 ");
+	model_committed(ALL(TRAPS("\"rfc4382\":false")));
+	traps_due("snmp: rfc4382 off", "4273 ");
+	model_committed(ALL(TRAPS("\"rfc4382\":true")));
+	traps_due("snmp: rfc4382 on", "4273 4382 ");
+	model_committed(ALL(TRAPS("\"bgp4-mibv2\":true")));
+	traps_due("snmp: bgp4-mibv2 on", "4273 4382 v2 ");
+	model_committed(ALL(TRAPS("\"bgp4-mibv2\":false")));
+	traps_due("snmp: bgp4-mibv2 off", "4273 4382 ");
+
+	model_committed(ALL(TRAPS("\"rfc4273\":false,\"rfc4382\":false")));
+	traps_due("snmp: every notification off", "-");
+	model_committed(ALL(TRAPS("\"rfc4273\":false,\"bgp4-mibv2\":true")));
+	traps_due("snmp: one turned on, one back to its default, one off", "4382 v2 ");
+	model_committed(
+		ALL("\"input-queue-limit\":500," TRAPS("\"rfc4273\":false,\"bgp4-mibv2\":true")));
+	traps_due("snmp: another setting leaves them", "4382 v2 ");
+	model_committed(ALL(""));
+	traps_due("snmp: removed, back to the defaults", "4273 4382 ");
+
+	model_committed(ALL(TRAPS("\"rfc4382\":false,\"bgp4-mibv2\":true")));
+	strlcpy(live, traps_of(), sizeof(live));
+	model_committed(NULL);
+	traps_due("snmp: the empty tree, the defaults", "4273 4382 ");
+	model_committed(ALL(TRAPS("\"rfc4382\":false,\"bgp4-mibv2\":true")));
+	traps_due("snmp: a cold start equals the live change", live);
+
+	check("snmp: agentx false is taken without the module",
+	      model_committed(ALL("\"snmp\":{\"agentx\":false}")));
+	check("snmp: agentx true is refused without the module",
+	      !model_committed(ALL("\"snmp\":{\"agentx\":true}")) &&
+		      strstr(model_refusal(), "all-instances/snmp/agentx"));
+	check("snmp: the refused tree started nothing", !agentx_enabled);
+
+	hook_register(agentx_cli_enabled, agentx_start);
+	check("snmp: agentx true is taken with the module",
+	      model_committed(ALL("\"snmp\":{\"agentx\":true}")));
+	check("snmp: it starts the subagent once", agentx_starts == 1 && agentx_enabled);
+	model_committed(ALL("\"input-queue-limit\":500,\"snmp\":{\"agentx\":true}"));
+	check("snmp: a second commit does not start it again", agentx_starts == 1);
+	model_committed(ALL("\"snmp\":{\"agentx\":false}"));
+	check("snmp: agentx false leaves it on", agentx_starts == 1 && agentx_enabled);
+	model_committed(ALL("\"snmp\":{\"agentx\":true}"));
+	check("snmp: true again starts nothing more", agentx_starts == 1);
+	hook_unregister(agentx_cli_enabled, agentx_start);
+	agentx_enabled = false;
+	model_committed(NULL);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
 	model_process_startup();
+	traps_due("snmp: bgpd starts with the default notifications", "4273 4382 ");
 
 	flowspec_cases();
 	resend_cases();
 	mrt_cases();
+	snmp_cases();
 
 	printf("end.\n");
 	model_process_shutdown();

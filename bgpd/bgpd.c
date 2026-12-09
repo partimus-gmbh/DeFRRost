@@ -9902,6 +9902,8 @@ void bgp_master_init(struct event_loop *master, const int buffer_size,
 	memset(&bgp_master, 0, sizeof(bgp_master));
 
 	bm = &bgp_master;
+	/* The defaults of all-instances/snmp/traps: a commit may turn them off. */
+	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273 | BGP_OPT_TRAPS_RFC4382);
 
 	/* Initialize the peer connection FIFO list */
 	peer_connection_fifo_init(&bm->connection_fifo);

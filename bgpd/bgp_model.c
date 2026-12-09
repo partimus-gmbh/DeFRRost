@@ -21,6 +21,7 @@
 
 #include "lib/version.h"
 /* the instances of bm->bgp */
+#include "lib/libagentx.h"
 #include "linklist.h"
 #include "log.h"
 #include "mgmt_be_client.h"
@@ -1347,6 +1348,35 @@ static void bgp_model_mrt_dump_apply(const struct lyd_node *all)
 }
 
 /*
+ * SNMP of the process (all-instances/snmp): the notifications each MIB
+ * sends, and the AgentX subagent. The subagent is started through the
+ * hook the snmp module registers, as the agentx command does. The library
+ * has no stop, so once on it stays on until bgpd restarts and false after
+ * true leaves it running.
+ */
+static void bgp_model_snmp_apply(const struct lyd_node *all)
+{
+	static const struct {
+		const char *path;
+		uint8_t option;
+		bool dflt;
+	} traps[] = {
+		{ "snmp/traps/rfc4273", BGP_OPT_TRAPS_RFC4273, true },
+		{ "snmp/traps/rfc4382", BGP_OPT_TRAPS_RFC4382, true },
+		{ "snmp/traps/bgp4-mibv2", BGP_OPT_TRAPS_BGP4MIBV2, false },
+	};
+	size_t i;
+
+	for (i = 0; i < array_size(traps); i++)
+		if (onoff(all, traps[i].path, traps[i].dflt))
+			SET_FLAG(bm->options, traps[i].option);
+		else
+			UNSET_FLAG(bm->options, traps[i].option);
+	if (onoff(all, "snmp/agentx", false) && !agentx_enabled)
+		libagentx_enable();
+}
+
+/*
  * The settings of the process that no instance has a value of: all is the
  * node of the settings of all instances, NULL where the tree has none, and
  * then each has its default. A start option that keeps routes out of the
@@ -1372,6 +1402,7 @@ static void bgp_model_process_apply(const struct lyd_node *all)
 	/* what a malformed EVPN route does */
 	bgp_model_malformed_handling_apply(all);
 	bgp_model_mrt_dump_apply(all);
+	bgp_model_snmp_apply(all);
 }
 
 /* bgp_model_next_view(), in bgpd/bgp_model_rules.c. */
@@ -1655,6 +1686,8 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
  *   every tenant are written before as well. A tenant that would still
  *   need it (its AS, an import from it) is refused by the rules.
  * - A bgpd started without the RIB is not told to install routes in it.
+ * - A bgpd started without the snmp module (-M snmp), which registers the
+ *   start of the AgentX subagent, is not told to start it.
  * - The views as bgp_model_views_validate() says, independent of the
  *   default instance.
  * - The tenants as bgp_model_tenants_validate() says.
@@ -1691,6 +1724,12 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 		snprintf(errmsg, errmsg_len,
 			 "bgpd was started with %s and installs no routes in the RIB: all-instances/install-routes-in-rib cannot be true",
 			 no_fib_start);
+		return NB_ERR_VALIDATION;
+	}
+	if (written_itself(all, "snmp/agentx") && yang_dnode_get_bool(all, "snmp/agentx") &&
+	    !hook_have_hooks(agentx_cli_enabled)) {
+		snprintf(errmsg, errmsg_len,
+			 "bgpd was started without the snmp module (-M snmp): all-instances/snmp/agentx cannot be true");
 		return NB_ERR_VALIDATION;
 	}
 	nb_ret = bgp_model_views_validate(candidate->dnode, top, was_top, errmsg, errmsg_len);
