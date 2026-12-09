@@ -1554,11 +1554,33 @@ def changed_as(start, running):
     """The removals of the instances of running model data whose AS
     differs from the AS of the same instance in start."""
     want = _instances(start)
-    return [
+    removes = [
         path
         for path, asn in _instances(running).items()
         if path in want and want[path] != asn
     ]
+    base = (
+        ("frr-services:services", None),
+        ("l3vpn", tool_model.DEFAULT_L3VPN),
+        ("frr-bgp:bgp", None),
+    )
+    if base in removes:
+        # an L3VNI takes its AS from l3vpn default: the tenants' L3VNIs and
+        # what needs them go with it, the start brings them back
+        for entry in running.get("frr-services:services", {}).get("l3vpn", []):
+            for domain in entry.get("domain", []):
+                if "l3vni" not in domain.get("evpn", {}):
+                    continue
+                evpn = (
+                    ("frr-services:services", None),
+                    ("l3vpn", entry["name"]),
+                    ("domain", domain["name"]),
+                    ("evpn", None),
+                )
+                removes += [
+                    evpn + ((key, None),) for key in ("l3vni",) + TENANT_EVPN_KEYS
+                ]
+    return removes
 
 
 def remove_changed_as(tgen, router, start, running):
