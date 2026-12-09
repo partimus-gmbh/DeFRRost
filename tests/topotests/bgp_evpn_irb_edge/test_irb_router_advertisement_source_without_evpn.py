@@ -11,6 +11,8 @@ classic bgpd off: they follow the binding of the bridge domain to its SVI.
 Topology, fixtures and helpers: irb_router_advertisement_source_common.py.
 """
 
+import pytest
+
 import os
 import sys
 
@@ -35,6 +37,12 @@ from irb_router_advertisement_source_common import (  # pylint: disable=unused-i
 
 # its subject is a command of a classic bgpd
 CLASSIC_BGPD = True
+
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: no advertise-all-vni"
+    )
+]
 
 
 def test_binding_changes_without_evpn():

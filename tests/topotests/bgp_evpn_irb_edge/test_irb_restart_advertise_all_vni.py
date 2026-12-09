@@ -45,6 +45,12 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 # its subject is a command of a classic bgpd
 CLASSIC_BGPD = True
 
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: no advertise-all-vni"
+    )
+]
+
 
 def test_advertise_all_vni_toggle():
     """no advertise-all-vni withdraws every route of leaf1, and the sets

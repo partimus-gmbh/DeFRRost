@@ -38,14 +38,6 @@ from irb_receive_common import (
     unfreeze_peer_binding,
 )
 
-import pytest
-
-pytestmark = pytestmark + [
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    )
-]
-
 
 def test_cleared_mac_takes_the_recovery_of_its_addresses():
     """A MAC is frozen as a peer's, permanently, and leaf2 learns an

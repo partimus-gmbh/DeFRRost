@@ -57,13 +57,7 @@ from irb_edge_common import (
     vpls,
 )
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PREFIX6 = "2001:db8:100::/64"
 

@@ -50,14 +50,6 @@ from irb_router_advertisement_common import (
     wait_sent,
 )
 
-import pytest
-
-pytestmark = pytestmark + [
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    )
-]
-
 
 def test_what_a_commit_takes_out_is_withdrawn():
     """A prefix, a route, a DNS server and a search domain leave the

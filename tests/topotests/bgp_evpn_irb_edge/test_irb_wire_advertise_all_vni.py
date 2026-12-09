@@ -41,6 +41,12 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 # its subject is a command of a classic bgpd
 CLASSIC_BGPD = True
 
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: vni under advertise-all-vni"
+    )
+]
+
 
 def setup_module(mod):
     setup_wire(mod, dataplane)

@@ -40,12 +40,7 @@ from irb_edge_common import (
     start,
 )
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    ),
-]
+pytestmark = [pytest.mark.bgpd]
 
 VNI = 100
 L3VNIS = {"t10": 1000, "t20": 2000}
@@ -56,6 +51,12 @@ VRF_OF = {100: "t10", 300: "t20"}
 
 # its run-time configuration is classic BGP text
 CLASSIC_BGPD = True
+
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: an L2VNI taking its tenant from the kernel's VLAN binding"
+    )
+]
 
 
 def rmac(leaf, l3vni):
