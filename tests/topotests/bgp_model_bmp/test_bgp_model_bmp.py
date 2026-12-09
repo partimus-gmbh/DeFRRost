@@ -9,7 +9,7 @@ BMP configured through the model (frr-bgp-bmp), bgpd --model -M bmp.
 r1 starts with the tree of r1/frr.conf: in l3vpn default the station-group
 g1 with Adj-RIB-In pre-policy and Loc-RIB monitoring of IPv4 unicast,
 connected to the collector bmp1, and the view v1 with its own
-station-group gv, connected to bmp2. r2 (classic) is r1's neighbor in
+station-group gv, connected to bmp2. r2 (bgpd --model) is r1's neighbor in
 l3vpn default.
 
 - bmp1 gets r2's Peer Up and its route pre-policy and in the Loc-RIB of
@@ -101,7 +101,7 @@ def tgen(request):
     for name in ("bmp1", "bmp2"):
         tgen.gears[name].start(log_file=log_file(tgen, name))
     r1.load_frr_config(extra_daemons=[("bgpd", "--model -M bmp")])
-    tgen.gears["r2"].load_frr_config(extra_daemons=["bgpd"])
+    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.gears["r3"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     yield tgen
