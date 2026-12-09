@@ -4,11 +4,10 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-A route-map clause of bgpd whose operand is a boolean installs the same
-rule whatever value the leaf held before: an entry whose leaf changed from
-true to false holds what an entry created with false holds, so the same
-saved tree filters alike before and after a restart. False installs no
-rule.
+A route-map clause whose operand is a boolean that means nothing when
+false is refused at false: mgmtd refuses the commit, a new clause and a
+change from true alike, and bgpd keeps what it held. True installs the
+clause's rule, and the clause's removal removes it.
 
 r1 runs mgmtd, zebra and bgpd, which gets its route-maps from mgmtd.
 """
@@ -17,7 +16,7 @@ import json
 import os
 
 import pytest
-from lib.mgmt_edit import config_loads_ok, native_edit_ok
+from lib.mgmt_edit import config_loads_ok, native_edit_ok, native_edit_refused
 from lib.policy_model import ROUTE_MAP, running
 from lib.topogen import Topogen, get_topogen
 from munet.testing.util import retry
@@ -27,6 +26,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 BGP = "frr-bgp-route-map:"
+METRIC = "frr-route-map:set-metric"
 # name, clause kind, identity, boolean operand leaf
 CLAUSES = [
     ("PEER", "match", BGP + "peer", BGP + "peer-local"),
@@ -35,7 +35,13 @@ CLAUSES = [
     ("COMM", "set", BGP + "set-community", BGP + "community-none"),
     ("LCOMM", "set", BGP + "set-large-community", BGP + "large-community-none"),
     ("ECOMM", "set", BGP + "set-extcommunity-none", BGP + "extcommunity-none"),
+    ("RTT", "set", METRIC, "use-round-trip-time"),
+    ("ADDRTT", "set", METRIC, "add-round-trip-time"),
+    ("SUBRTT", "set", METRIC, "subtract-round-trip-time"),
+    ("IGP", "set", METRIC, "use-igp"),
+    ("AIGP", "set", METRIC, "use-aigp"),
 ]
+REFUSAL = "false has no meaning, delete the clause or the leaf instead"
 
 
 @pytest.fixture(scope="module")
@@ -114,9 +120,9 @@ def test_started(tgen):
 
 
 @pytest.mark.parametrize("name,kind,identity,leaf", CLAUSES)
-def test_false_after_true_equals_false(tgen, name, kind, identity, leaf):
-    """The leaf set to true installs the clause's rule, changed to false
-    it removes it: the entry then equals one created with false."""
+def test_false_refused(tgen, name, kind, identity, leaf):
+    """The clause with its leaf false is refused, new and as a change
+    from true: bgpd keeps the rule of true and holds no map of false."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -131,18 +137,26 @@ def test_false_after_true_equals_false(tgen, name, kind, identity, leaf):
         ), "bgpd holds %s as %s" % (changed, got)
 
     installed()
-    native_edit_ok(r1, "merge", "/", route_map(changed, kind, identity, leaf, False))
-    native_edit_ok(r1, "merge", "/", route_map(fresh, kind, identity, leaf, False))
-    assert leaf_value(r1, changed, leaf) is False
-    assert leaf_value(r1, fresh, leaf) is False
-    wait_entry(r1, fresh, NO_RULE)
-    wait_entry(r1, changed, NO_RULE)
+    held = bgpd_entry(r1, changed)
+    for rmap in (changed, fresh):
+        native_edit_refused(
+            r1,
+            "merge",
+            "/",
+            route_map(rmap, kind, identity, leaf, False),
+            REFUSAL,
+            ["/" + ROUTE_MAP],
+        )
+    assert leaf_value(r1, changed, leaf) is True
+    assert leaf_value(r1, fresh, leaf) is None
+    assert bgpd_entry(r1, fresh) is None
+    wait_entry(r1, changed, held)
 
 
 @pytest.mark.parametrize("name,kind,identity,leaf", CLAUSES)
-def test_true_after_false(tgen, name, kind, identity, leaf):
-    """The entry created with false takes the rule when its leaf becomes
-    true, and the clause's removal removes it."""
+def test_true_then_removed(tgen, name, kind, identity, leaf):
+    """An entry created with the leaf true takes the rule, and the
+    clause's removal removes it."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
