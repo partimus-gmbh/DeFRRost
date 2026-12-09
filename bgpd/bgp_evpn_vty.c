@@ -393,9 +393,8 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 		}
 	}
 	json_object_string_addf(json_vni, "rmac", "%pEA", &bgp_vrf->rmac);
-	/* why a model's IP-VRF originates nothing, its RD conflict */
-	if (bgp_model_mode())
-		bgp_model_evpn_vrf_json(bgp_vrf, json_vni);
+	/* why the IP-VRF originates nothing, its RD conflict */
+	bgp_model_evpn_vrf_json(bgp_vrf, json_vni);
 }
 
 /* Emit the JSON fields common to the L2VNI (EVI) detailed view and the
@@ -413,9 +412,8 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct bgpevpn *vpn,
 			 bgp_evpn_vni_rd_none(vpn, none, sizeof(none)));
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &vpn->originator_ip);
 	json_object_string_addf(json_vni, "mcastGroup", "%pI4", &vpn->mcast_grp);
-	/* why a model's VNI is not live, its RD conflict */
-	if (bgp_model_mode())
-		bgp_model_evpn_vni_json(vpn->vni, json_vni);
+	/* why the VNI is not live, its RD conflict */
+	bgp_model_evpn_vni_json(vpn->vni, json_vni);
 }
 
 /* Display information about an L3VNI (VRF) */

@@ -3348,22 +3348,21 @@ static void bgp_encode_pbr_iptable_match(struct stream *s,
 }
 
 /*
- * Tell zebra where it takes EVPN from (ZEBRA_EVPN_MODE): the classic messages,
- * or the services a model bgpd shares with zebra through mgmtd.
+ * Tell zebra where it takes EVPN from (ZEBRA_EVPN_MODE): the services bgpd
+ * shares with zebra through mgmtd.
  */
 static void bgp_zebra_evpn_mode_send(void)
 {
-	uint8_t mode = bgp_model_mode() ? ZAPI_EVPN_MODE_MODEL : ZAPI_EVPN_MODE_CLASSIC;
 	struct stream *s;
 
 	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Tx EVPN_MODE %s", mode == ZAPI_EVPN_MODE_MODEL ? "model" : "classic");
+		zlog_debug("Tx EVPN_MODE model");
 	s = bgp_zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_EVPN_MODE, VRF_DEFAULT);
-	stream_putc(s, mode);
+	stream_putc(s, ZAPI_EVPN_MODE_MODEL);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zclient_send_message(bgp_zclient);
 }
@@ -3399,14 +3398,14 @@ bool bgp_zebra_evpn_connected(void)
 }
 
 /*
- * A model bgpd drops what zebra sends of an EVPN object it does not hold:
- * an L2VNI no bridge domain declares, or one that is not live (zebra's VNI
- * add was dropped or refused): the object asks zebra for a replay of it
- * when it can go live. A classic bgpd takes all.
+ * bgpd drops what zebra sends of an EVPN object it does not hold: an L2VNI
+ * no bridge domain declares, or one that is not live (zebra's VNI add was
+ * dropped or refused): the object asks zebra for a replay of it when it can
+ * go live.
  */
 static bool bgp_zebra_evpn_vni_dropped(vni_t vni, const char *what)
 {
-	if (!bgp_model_mode() || bgp_model_evpn_vni_live(vni))
+	if (bgp_model_evpn_vni_live(vni))
 		return false;
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Rx %s of VNI %u dropped, no live bridge domain declares it", what, vni);
@@ -3466,15 +3465,14 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	}
 
 	/*
-	 * A model bgpd asks for zebra's EVPN state at every connect, after the
-	 * marks of bgp_evpn_zebra_connected(): zebra applies the mode without
-	 * a replay of its own, so this is the only one. An object it does not
+	 * bgpd asks for zebra's EVPN state at every connect, after the marks
+	 * of bgp_evpn_zebra_connected(): zebra applies the mode without a
+	 * replay of its own, so this is the only one. An object it does not
 	 * hold yet is dropped as it comes. Only while its EVPN is on (a
 	 * declared domain on the base instance): the request waits for the
 	 * base otherwise, bgp_model_evpn_zebra_connected().
 	 */
-	if (bgp_model_mode())
-		bgp_model_evpn_zebra_connected();
+	bgp_model_evpn_zebra_connected();
 
 	/*
 	 * Link-state: a registration that failed while zebra was away, or one
@@ -3631,9 +3629,9 @@ static int bgp_zebra_process_evpn_replay_done(ZAPI_CALLBACK_ARGS)
 	/*
 	 * "not ready": zebra has EVPN off and keeps the
 	 * request, it replays when EVPN goes on; nothing came, nothing is
-	 * swept. A model bgpd learns whether its request was answered.
+	 * swept. bgpd learns whether its request was answered.
 	 */
-	if (bgp_model_mode() && !bgp_model_evpn_replay_all_done(ready, complete, id))
+	if (!bgp_model_evpn_replay_all_done(ready, complete, id))
 		return 0;
 	if (bgp && bgp == bgp_get_evpn())
 		bgp_evpn_zebra_replay_done(bgp, complete);
@@ -3841,43 +3839,14 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 	}
 
 	/*
-	 * A model bgpd makes no instance on zebra's word (no BGP_VRF_AUTO):
-	 * the IP-VRF object of the VRF takes the L3VNI, checks it and
-	 * publishes it, or drops it (bgp_model_evpn.h).
+	 * bgpd makes no instance on zebra's word (no BGP_VRF_AUTO): the
+	 * IP-VRF object of the VRF takes the L3VNI, checks it and publishes
+	 * it, or drops it (bgp_model_evpn.h).
 	 */
-	if (bgp_model_mode()) {
-		if (cmd == ZEBRA_L3VNI_ADD)
-			return bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi_rmac, &vrr_rmac,
-							&originator_ip, svi_ifindex,
-							is_anycast_mac);
-		return bgp_model_evpn_l3vni_del(l3vni, vrf_id);
-	}
-
-	if (cmd == ZEBRA_L3VNI_ADD) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx L3VNI ADD VRF %s VNI %u Originator-IP %pIA RMAC svi-mac %pEA vrr-mac %pEA filter %s svi-if %u",
-				   vrf_id_to_name(vrf_id), l3vni,
-				   &originator_ip, &svi_rmac, &vrr_rmac,
-				   filter ? "prefix-routes-only" : "none",
-				   svi_ifindex);
-
-		frrtrace(8, frr_bgp, evpn_local_l3vni_add_zrecv, l3vni, vrf_id, &svi_rmac,
-			 &vrr_rmac, filter, &originator_ip, svi_ifindex, is_anycast_mac);
-
-		bgp_evpn_local_l3vni_add(l3vni, vrf_id, &svi_rmac, &vrr_rmac,
-					 &originator_ip, filter, svi_ifindex,
-					 is_anycast_mac);
-	} else {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx L3VNI DEL VRF %s VNI %u",
-				   vrf_id_to_name(vrf_id), l3vni);
-
-		frrtrace(2, frr_bgp, evpn_local_l3vni_del_zrecv, l3vni, vrf_id);
-
-		bgp_evpn_local_l3vni_del(l3vni, vrf_id);
-	}
-
-	return 0;
+	if (cmd == ZEBRA_L3VNI_ADD)
+		return bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi_rmac, &vrr_rmac,
+						&originator_ip, svi_ifindex, is_anycast_mac);
+	return bgp_model_evpn_l3vni_del(l3vni, vrf_id);
 }
 
 static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
@@ -3926,30 +3895,14 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 	}
 
 	/*
-	 * A model bgpd hands the VNI to the object of its bridge domain, which
-	 * checks it and makes it live or keeps it apart with the reason
+	 * bgpd hands the VNI to the object of its bridge domain, which checks
+	 * it and makes it live or keeps it apart with the reason
 	 * (bgp_model_evpn.h); no object: dropped.
 	 */
-	if (bgp_model_mode()) {
-		if (cmd == ZEBRA_VNI_ADD)
-			return bgp_model_evpn_vni_add(bgp, vni, &vtep_ip, tenant_vrf_id, mcast_grp,
-						      svi_ifindex);
-		return bgp_model_evpn_vni_del(bgp, vni);
-	}
-
-	if (cmd == ZEBRA_VNI_ADD) {
-		frrtrace(4, frr_bgp, evpn_local_vni_add_zrecv, vni, &vtep_ip, tenant_vrf_id,
-			 mcast_grp);
-
-		return bgp_evpn_local_vni_add(
-			bgp, vni,
-			&vtep_ip,
-			tenant_vrf_id, mcast_grp, svi_ifindex);
-	} else {
-		frrtrace(1, frr_bgp, evpn_local_vni_del_zrecv, vni);
-
-		return bgp_evpn_local_vni_del(bgp, vni);
-	}
+	if (cmd == ZEBRA_VNI_ADD)
+		return bgp_model_evpn_vni_add(bgp, vni, &vtep_ip, tenant_vrf_id, mcast_grp,
+					      svi_ifindex);
+	return bgp_model_evpn_vni_del(bgp, vni);
 }
 
 static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
@@ -4918,12 +4871,11 @@ void bgp_zebra_init(struct event_loop *master, unsigned short instance)
 	zclient_num_connects = 0;
 
 	/*
-	 * The model mode is for the unnumbered bgpd: zebra sends its EVPN
-	 * messages to BGP instance 0 and takes the EVPN mode from that
-	 * client only. A bgpd --model -I N would
+	 * bgpd runs unnumbered: zebra sends its EVPN messages to BGP instance
+	 * 0 and takes the EVPN mode from that client only. A bgpd -I N would
 	 * state a mode zebra ignores and never get its replays.
 	 */
-	if (bgp_model_mode() && instance) {
+	if (instance) {
 		fprintf(stderr,
 			"bgpd --model runs without -I: zebra's EVPN messages go to instance 0, not %u\n",
 			instance);

@@ -7122,8 +7122,7 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	 * and a VNI without an index stops publishing before anything is
 	 * originated.
 	 */
-	if (bgp_model_mode())
-		bgp_model_evpn_router_id_changed(bgp);
+	bgp_model_evpn_router_id_changed(bgp);
 
 	/*
 	 * Held: the withdrawal above ran at once under the published RDs; the
@@ -8165,12 +8164,12 @@ void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct bgpevpn *vpn)
 
 /*
  * Whether vpn holds its RD: a configured one, or an auto one with an
- * index. A model bgpd asks the object of the VNI: its RD's index may be
+ * index. The object of the VNI is asked first: its RD's index may be
  * another holder's (an RD conflict), configured or not.
  */
 struct prefix_rd *bgp_evpn_vni_held_rd(struct bgpevpn *vpn)
 {
-	if (bgp_model_mode() && !bgp_model_evpn_vni_rd_held(vpn->vni))
+	if (!bgp_model_evpn_vni_rd_held(vpn->vni))
 		return NULL;
 	if (!is_rd_configured(vpn) && !vpn->rd_id)
 		return NULL;
@@ -8179,27 +8178,27 @@ struct prefix_rd *bgp_evpn_vni_held_rd(struct bgpevpn *vpn)
 
 /*
  * Whether bgp_vrf holds the RD of its IP-VRF: a configured one, or an
- * auto one with an index (the instance's, or in a model bgpd the one the
- * IP-VRF object claims, bgp_model_evpn_vrf_rd_index()). A model IP-VRF
- * whose RD's index another holder has holds none, configured or not.
+ * auto one with the index the IP-VRF object claims
+ * (bgp_model_evpn_vrf_rd_index()). An IP-VRF whose RD's index another
+ * holder has holds none, configured or not.
  */
 struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf)
 {
-	if (bgp_model_mode() && !bgp_model_evpn_vrf_rd_held(bgp_vrf))
+	if (!bgp_model_evpn_vrf_rd_held(bgp_vrf))
 		return NULL;
 	if (!is_vrf_rd_configured(bgp_vrf) && !bgp_model_evpn_vrf_rd_index(bgp_vrf))
 		return NULL;
 	return &bgp_vrf->vrf_prd;
 }
 
-/* why a classic object has no RD: no index was free */
+/* why an object that gives no reason of its own has no RD */
 #define EVPN_RD_NONE_NO_INDEX "no free RD index"
 
 const char *bgp_evpn_vni_rd_none(struct bgpevpn *vpn, char *buf, size_t size)
 {
 	if (bgp_evpn_vni_held_rd(vpn))
 		return NULL;
-	if (bgp_model_mode() && bgp_model_evpn_vni_rd_none(vpn->vni, buf, size))
+	if (bgp_model_evpn_vni_rd_none(vpn->vni, buf, size))
 		return buf;
 	strlcpy(buf, EVPN_RD_NONE_NO_INDEX, size);
 	return buf;
@@ -8209,7 +8208,7 @@ const char *bgp_evpn_vrf_rd_none(struct bgp *bgp_vrf, char *buf, size_t size)
 {
 	if (bgp_evpn_vrf_held_rd(bgp_vrf))
 		return NULL;
-	if (bgp_model_mode() && bgp_model_evpn_vrf_rd_none(bgp_vrf, buf, size))
+	if (bgp_model_evpn_vrf_rd_none(bgp_vrf, buf, size))
 		return buf;
 	strlcpy(buf, EVPN_RD_NONE_NO_INDEX, size);
 	return buf;
@@ -8256,22 +8255,15 @@ static void bgp_evpn_vni_rd_index_granted(void *object, uint16_t index)
 }
 
 /*
- * An instance that waited got its RD index: the auto RD of its IP-VRF is
- * derived and, with a live L3VNI, its IP prefix routes are originated
- * under it (classic; the model's IP-VRF has an index of its own). The
- * export to VPN derives its RD and route targets from it and exports.
+ * An instance that waited got its RD index (the IP-VRF has an index of
+ * its own): the export to VPN derives its RD and route targets from it
+ * and exports.
  */
 static void bgp_evpn_instance_rd_index_granted(void *object, uint16_t index)
 {
 	struct bgp *bgp = object;
 
 	bgp->vrf_rd_id = index;
-	if (!bgp_model_mode() && !is_vrf_rd_configured(bgp)) {
-		bgp_evpn_derive_auto_rd_for_vrf(bgp);
-		zlog_info("%s got its RD %pRDP", bgp->name_pretty, &bgp->vrf_prd);
-		if (is_l3vni_live(bgp))
-			bgp_evpn_handle_vrf_rd_change(bgp, 0);
-	}
 	vpn_handle_router_id_update(bgp, true, false);
 	vpn_handle_router_id_update(bgp, false, false);
 }
@@ -8315,9 +8307,9 @@ struct bgpevpn *bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
 
 /*
  * Whether vpn links to the IP-VRF of bgp_vrf: bgp_vrf is the instance of
- * the VRF zebra binds vpn into and holds an L3VNI. In model mode only a VNI
- * zebra binds to an SVI links (a VNI that is not live has none), and the
- * bridge domain decides as well (bgp_model_evpn_vni_links_to()): zebra
+ * the VRF zebra binds vpn into and holds an L3VNI. Only a VNI zebra binds
+ * to an SVI links (a VNI that is not live has none), and the bridge
+ * domain decides as well (bgp_model_evpn_vni_links_to()): zebra
  * names the default VRF for a VNI without an SVI, whichever l3vpn
  * declares it, and the default instance may hold an L3VNI.
  */
@@ -8325,8 +8317,7 @@ static bool bgpevpn_links_to(const struct bgpevpn *vpn, const struct bgp *bgp_vr
 {
 	if (!bgp_vrf || !bgp_vrf->l3vni || bgp_vrf->vrf_id != vpn->tenant_vrf_id)
 		return false;
-	return !bgp_model_mode() ||
-	       (vpn->svi_ifindex && bgp_model_evpn_vni_links_to(vpn->vni, bgp_vrf));
+	return vpn->svi_ifindex && bgp_model_evpn_vni_links_to(vpn->vni, bgp_vrf);
 }
 
 /* vpn linked to the IP-VRF of its tenant VRF where it links to it. */
@@ -8387,12 +8378,7 @@ struct bgpevpn *bgp_evpn_new(struct bgp *bgp, vni_t vni, struct ipaddr *originat
 	bgp_evpn_effective_wildcard_rt_slu_init(&vpn->effective_wildcard_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_export_rts);
-	/*
-	 * A model VNI takes no dynamic index: its
-	 * object claims the index of its auto RD (bgp_model_evpn.c).
-	 */
-	if (!bgp_model_mode())
-		bgp_rd_index_alloc(&vpn->rd_id, BGP_RD_INDEX_VNI, vpn);
+	/* the object of the VNI claims the index of its auto RD (bgp_model_evpn.c) */
 	/* a new VNI takes the format of its instance */
 	vpn->autort_rfc8365_import = bgp->autort_rfc8365_import;
 	vpn->autort_rfc8365_export = bgp->autort_rfc8365_export;
@@ -9664,11 +9650,8 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 		if (is_vni_live(vpn)) {
 			if (bgp_debug_zebra(NULL))
 				zlog_debug("VNI %u gone with the old zebra", vpn->vni);
-			/* may free vpn; a model's object ends zebra's binding with it */
-			if (bgp_model_mode())
-				bgp_model_evpn_vni_del(bgp, vpn->vni);
-			else
-				bgp_evpn_local_vni_del(bgp, vpn->vni);
+			/* may free vpn; the object ends zebra's binding with it */
+			bgp_model_evpn_vni_del(bgp, vpn->vni);
 		}
 	}
 	darr_free(vpns);
@@ -9683,10 +9666,7 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 			if (bgp_debug_zebra(NULL))
 				zlog_debug("L3VNI %u of %s gone with the old zebra",
 					   bgp_vrf->l3vni, bgp_vrf->name_pretty);
-			if (bgp_model_mode())
-				bgp_model_evpn_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
-			else
-				bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
+			bgp_model_evpn_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
 		}
 	}
 
@@ -9826,8 +9806,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	 * index, bgp_evpn_vni_rd_index_granted(), or the model's claim).
 	 */
 	if (!bgp_evpn_vni_held_rd(vpn))
-		zlog_warn("VNI %u has no RD%s: it originates no route until it gets one", vni,
-			  bgp_model_mode() ? "" : ", no RD index is free");
+		zlog_warn("VNI %u has no RD: it originates no route until it gets one", vni);
 
 	/* Mark as "live" */
 	SET_FLAG(vpn->flags, VNI_FLAG_LIVE);
@@ -10013,13 +9992,13 @@ void bgp_evpn_init(struct bgp *bgp)
 		bgp->evpn_info->dad_freeze_time = 0;
 
 		/*
-		 * The default of an IP-VRF's primary IP. In model mode the
-		 * default instance can be an IP-VRF as a tenant's instance is,
-		 * and takes the same value with and without one, as its IP-VRF
-		 * leaves it when it ends (an unset advertise-primary-ip).
+		 * The default of an IP-VRF's primary IP. The default instance
+		 * can be an IP-VRF as a tenant's instance is, and takes the
+		 * same value with and without one, as its IP-VRF leaves it
+		 * when it ends (an unset advertise-primary-ip).
 		 */
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-		    (bgp_model_mode() && bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
+		    bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
 			struct bgp *bgp_default;
 
 			bgp->evpn_info->advertise_pip = DFLT_BGP_EVPN_ADVERTISE_PIP;

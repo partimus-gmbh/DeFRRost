@@ -4978,7 +4978,7 @@ static bool bgp_gr_holds_evpn_imports(const struct bgp *bgp, afi_t afi, safi_t s
 	if (safi != SAFI_UNICAST || (afi != AFI_IP && afi != AFI_IP6))
 		return false;
 
-	return bgp->l3vni || (bgp_model_mode() && bgp_model_evpn_ipvrf_declared(bgp->vrf_id));
+	return bgp->l3vni || bgp_model_evpn_ipvrf_declared(bgp->vrf_id);
 }
 
 bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
