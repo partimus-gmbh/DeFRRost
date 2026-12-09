@@ -3148,6 +3148,13 @@ bool bgp_model_fam_of_instance(enum bgp_model_fam fam, const struct lyd_node *in
 	return bgp_model_fam_of_kind(fam, bgp_model_instance_kind(inst));
 }
 
+unsigned int bgp_model_af_rows_kind(enum bgp_model_af af, const struct lyd_node *inst)
+{
+	if (!bgp_model_fam(bgp_model_fam_of_af(af))->underlay_only)
+		return bgp_model_instance_kind(inst);
+	return bgp_model_is_underlay(inst) ? BGP_MODEL_AF_IN_BASE : 0;
+}
+
 /*
  * The quote a key predicate holds value in: the one value has not. 0 where
  * it has both, an XPath literal cannot hold that.
