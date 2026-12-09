@@ -681,6 +681,17 @@ def _allowas(arg):
     return [("allow-own-as", parse_int(arg, 1, 10))]
 
 
+def _orf(m):
+    """capability orf prefix-list: send and both set send, receive and
+    both set receive; a line adds to what an earlier one set."""
+    mode = m.group(1)
+    return [
+        ("orf-prefix-list/%s" % leaf, True)
+        for leaf in ("send", "receive")
+        if mode in (leaf, "both")
+    ]
+
+
 def _send_community(m):
     kinds = {
         None: ["standard"],
@@ -761,6 +772,7 @@ PEER_AF = [
     (r"default-originate", lambda m: [("default-originate/enabled", True)]),
     (r"remove-private-AS( all)?( replace-AS)?", _remove_private),
     (r"as-override", lambda m: [("as-override", True)]),
+    (r"capability orf prefix-list (send|receive|both)", _orf),
     (r"send-community(?: (standard|extended|large|both|all))?", _send_community),
     (
         r"send-community extended rpki",
@@ -788,7 +800,7 @@ PEER_AF = [
 PEER_AF_POLICY = re.compile(
     r"^((route-map|prefix-list|filter-list|distribute-list) \S+ (in|out)|"
     r"unsuppress-map \S+|advertise-map \S+ (exist-map|non-exist-map) \S+|"
-    r"default-originate route-map \S+|capability orf prefix-list \S+)$"
+    r"default-originate route-map \S+)$"
 )
 
 # The families in which bgpd builds each family setting of a neighbor (the
@@ -813,6 +825,7 @@ PEER_AF_FAMILIES = {
     "advertised-prefix-limit": ROUTES | _VPN | _UNR,
     "default-originate": ROUTES,
     "upa": ROUTES,
+    "orf-prefix-list": ROUTES,
     "dampening": ROUTES,
     "accept-own": _VPN,
     "link-local-next-hop-unchanged": {"ipv6-unicast"},
