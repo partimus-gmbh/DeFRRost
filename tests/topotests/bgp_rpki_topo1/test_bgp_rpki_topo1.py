@@ -104,6 +104,7 @@ def setup_module(mod):
         router.load_config(
             TopoRouter.RD_BGP,
             os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.gears["r2"].run("ip link add vrf10 type vrf table 10")
@@ -986,14 +987,7 @@ def test_rpki_extcommunity_match():
             }
         },
     )
-    r4.vtysh_cmd(
-        """
-        configure
-        router bgp 65002
-        address-family ipv4 unicast
-        neighbor 192.168.4.2 route-map MATCH-OVS in
-        """
-    )
+    import_route_map(r4, "192.168.4.2", "MATCH-OVS")
 
     step("Verify r4 only accepts routes with OVS:valid")
 
@@ -1012,14 +1006,7 @@ def test_rpki_extcommunity_match():
     assert result is None, "rpki-extcommunity route-map filtering failed on r4"
 
     step("Clean up route-map on r4")
-    r4.vtysh_cmd(
-        """
-configure
-router bgp 65002
- address-family ipv4 unicast
-  no neighbor 192.168.4.2 route-map MATCH-OVS in
-"""
-    )
+    import_route_map(r4, "192.168.4.2", None)
 
 
 def test_rpki_ipv6_validation():
@@ -1042,17 +1029,33 @@ def test_rpki_ipv6_validation():
 configure
 interface r1-eth0
  ipv6 address 2001:db8:100::1/64
-!
-router bgp 65530
- neighbor 2001:db8:100::2 remote-as 65002
- neighbor 2001:db8:100::2 timers 1 3
- neighbor 2001:db8:100::2 timers connect 1
- address-family ipv6 unicast
-  network 2001:db8:1::/48
-  network 2001:db8:2::/48
-  neighbor 2001:db8:100::2 activate
- exit-address-family
 """
+    )
+    neighbor_merge(
+        r1,
+        "2001:db8:100::2",
+        {
+            "remote-as": 65002,
+            "timers": {"keepalive": 1, "holdtime": 3, "connect-retry": 1},
+            "address-family": {"ipv6-unicast": {"admin-state": "enable"}},
+        },
+    )
+    edit_ok(
+        r1,
+        "merge",
+        BASE,
+        {
+            "frr-bgp:bgp": {
+                "address-family": {
+                    "ipv6-unicast": {
+                        "network": [
+                            {"prefix": "2001:db8:1::/48"},
+                            {"prefix": "2001:db8:2::/48"},
+                        ]
+                    }
+                }
+            }
+        },
     )
 
     r2.vtysh_cmd(
