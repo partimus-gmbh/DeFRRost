@@ -2486,8 +2486,6 @@ uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)
 {
 	const struct mevpn_ipvrf *ip;
 
-	if (!bgp_model_mode())
-		return bgp_vrf->vrf_rd_id;
 	/* the default instance's IP-VRF too: its claim, from the tree's index space */
 	ip = mevpn_ipvrf_of(bgp_vrf);
 	return ip ? ip->rd_index : 0;
