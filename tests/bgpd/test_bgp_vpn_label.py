@@ -11,13 +11,13 @@ class TestBgpVpnLabel(frrtest.TestMultiOut):
 
 
 CASES = [
+    "a per-next-hop policy gives its fallback per-VRF label back",
+    "a per-next-hop policy cancels its fallback request in flight",
     "one range for a label of both families of an instance",
     "a value another instance holds waits and is handed over",
     "a refused range is asked for again while zebra stays",
     "the label manager away: its connection asks",
     "an automatic label set to its own number by hand",
-    "a per-next-hop policy gives its fallback per-VRF label back",
-    "a per-next-hop policy cancels its fallback request in flight",
     "a label granted while the VRF device came back with another ID",
 ]
 
