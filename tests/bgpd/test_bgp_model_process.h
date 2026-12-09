@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * A model bgpd for a unit program: the libraries and bgpd as the daemon
+ * starts them with its schema (frr-bgp, frr-bgp-policy), without a
+ * listening socket and without zebra, and the commits of mgmtd as the
+ * backend runs them. The program has no instance until a commit makes
+ * one.
+ */
+
+#ifndef _FRR_TEST_BGP_MODEL_PROCESS_H
+#define _FRR_TEST_BGP_MODEL_PROCESS_H
+
+#include <stdbool.h>
+
+struct lyd_node;
+
+extern void model_process_startup(void);
+/* Ends every instance that is left, and then bgpd and the libraries. */
+extern void model_process_shutdown(void);
+
+/* The tree of json with implicit defaults, NULL where libyang refuses it. */
+extern struct lyd_node *model_parsed(const char *json);
+
+/*
+ * Commit json (NULL: the empty tree) as the backend does: bgpd's rules on
+ * the candidate, then inside the policy hold the finish with the running
+ * tree as the old one and the applied step that ends bgpd's commit, then
+ * the committed tree replaces the running one. false where the rules
+ * refuse it (nothing applied) or it does not parse; the reason is in
+ * model_refusal().
+ */
+extern bool model_committed(const char *json);
+extern const char *model_refusal(void);
+
+#endif /* _FRR_TEST_BGP_MODEL_PROCESS_H */

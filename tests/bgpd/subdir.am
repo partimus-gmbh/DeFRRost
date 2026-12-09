@@ -69,6 +69,14 @@ tests_bgpd_test_bgp_membership_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_membership.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_membership_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_membership.py
 
@@ -463,7 +471,17 @@ endif
 tests_bgpd_test_bgp_rd_table_release_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_rd_table_release_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_rd_table_release_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_rd_table_release_SOURCES = tests/bgpd/test_bgp_rd_table_release.c
+tests_bgpd_test_bgp_rd_table_release_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_rd_table_release.c \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_rd_table_release_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_bgp_rd_table_release.py
 
 
@@ -487,6 +505,14 @@ tests_bgpd_test_bgp_instance_life_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
 	tests/bgpd/test_bgp_instance_life.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_instance_life_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_instance_life.py
 
@@ -530,6 +556,14 @@ tests_bgpd_test_bgp_label_owner_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_label_owner.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_label_owner_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_label_owner.py
 
@@ -547,8 +581,16 @@ tests_bgpd_test_bgp_vpn_label_LDFLAGS = $(AM_LDFLAGS) \
 tests_bgpd_test_bgp_vpn_label_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
 	tests/bgpd/test_bgp_vpn_label.c \
 	tests/bgpd/test_bgp_vpn_label.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_vpn_label_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_label.py
 
@@ -835,8 +877,16 @@ tests_bgpd_test_bgp_vpn_policy_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.h \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
 	tests/bgpd/test_bgp_vpn_policy.c \
 	tests/bgpd/test_bgp_vpn_policy.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_vpn_policy_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_policy.py
 
@@ -873,8 +923,16 @@ tests_bgpd_test_bgp_vpn_leak_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.h \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
 	tests/bgpd/test_bgp_vpn_leak.c \
 	tests/bgpd/test_bgp_vpn_leak.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_vpn_leak_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_leak.py
 
@@ -896,6 +954,14 @@ tests_bgpd_test_bgp_listen_range_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_listen_range.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_listen_range_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_listen_range.py
 if BGPD
@@ -926,8 +992,16 @@ tests_bgpd_test_bgp_session_hold_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.h \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
 	tests/bgpd/test_bgp_session_hold.c \
 	tests/bgpd/test_bgp_session_hold.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_session_hold_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_session_hold.py
 
@@ -1078,6 +1152,14 @@ tests_bgpd_test_bgp_evpn_policy_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_evpn_policy.c \
 	tests/bgpd/test_bgp_evpn_policy.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_policy_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_policy.py
 if BGPD
