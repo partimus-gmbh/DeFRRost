@@ -5,14 +5,14 @@
 
 /*
  * The rules of frr-filter that read the tree only, see filter_rules.h.
- * The duplicate checks and the prefix length check came from
- * lib/filter_nb.c as they were (acl_is_dup() and plist_is_dup() keep
- * their declarations in lib/filter.h). mgmtd runs them on every commit
+ * They walk the nodes of a list, never an XPath made of its keys: a name
+ * may hold any character. mgmtd runs them on the lists a commit changes
  * (lib/filter_nb.c, frr_filter_cli_info).
  */
 
 #include <zebra.h>
 
+#include "memory.h"
 #include "prefix.h"
 #include "printfrr.h"
 /* before filter.h, whose prototypes name struct lyd_node */
@@ -21,242 +21,116 @@
 #include "filter.h"
 #include "filter_rules.h"
 
-static int acl_dup_walk(const struct lyd_node *dnode, void *arg)
-{
-	struct acl_dup_args *ada = arg;
-	int idx;
-
-	/* This entry is the caller, so skip it. */
-	if (ada->ada_entry_dnode && ada->ada_entry_dnode == dnode)
-		return YANG_ITER_CONTINUE;
-
-	if (strcmp(yang_dnode_get_string(dnode, "action"), ada->ada_action))
-		return YANG_ITER_CONTINUE;
-
-	/* Check if all values match. */
-	for (idx = 0; idx < ADA_MAX_VALUES; idx++) {
-		/* No more values. */
-		if (ada->ada_xpath[idx] == NULL)
-			break;
-
-		/* Not same type, just skip it. */
-		if (!yang_dnode_exists(dnode, ada->ada_xpath[idx]))
-			return YANG_ITER_CONTINUE;
-
-		/* Check if different value. */
-		if (strcmp(yang_dnode_get_string(dnode, "%s", ada->ada_xpath[idx]),
-			   ada->ada_value[idx]))
-			return YANG_ITER_CONTINUE;
-	}
-
-	ada->ada_found = true;
-	ada->ada_seq = yang_dnode_get_uint32(dnode, "sequence");
-
-	return YANG_ITER_STOP;
-}
-
-bool acl_is_dup(const struct lyd_node *dnode, struct acl_dup_args *ada)
-{
-	ada->ada_found = false;
-
-	yang_dnode_iterate(acl_dup_walk, ada, dnode,
-			   "/frr-filter:lib/access-list[type='%s'][name='%s']/entry",
-			   ada->ada_type, ada->ada_name);
-
-	return ada->ada_found;
-}
-
-/* The values of a cisco-style entry, and of a zebra-style one. */
-static const char *const cisco_entries[] = {
-	"./host",
-	"./network/address",
-	"./network/mask",
-	"./source-any",
-	"./destination-host",
-	"./destination-network/address",
-	"./destination-network/mask",
-	"./destination-any",
-	NULL,
-};
+DEFINE_MTYPE_STATIC(LIB, FILTER_RULES, "Filter rule check");
 
 /*
- * The cisco-style values of an ipv6 entry. lib/filter_nb.c compared an
- * ipv6 entry with the ipv4 values in the ipv4 list of the same name:
- * having none of them, any entry of that list with the same action read
- * as a duplicate.
+ * The values of an access-list entry: its action and every leaf below it
+ * but its sequence, each by its schema node, sorted by it. A leaf with a
+ * default (an exact-match) is there with that value, so an explicit
+ * default is the same as none. The schema has at most four value leaves
+ * in a case; an entry with more than fit is no duplicate of any.
  */
-static const char *const cisco6_entries[] = {
-	"./ipv6-host",
-	"./ipv6-network/address",
-	"./ipv6-network/mask",
-	"./ipv6-source-any",
-	"./ipv6-destination-host",
-	"./ipv6-destination-network/address",
-	"./ipv6-destination-network/mask",
-	"./ipv6-destination-any",
-	NULL,
+#define ACL_VALUES_MAX 16
+
+struct acl_values {
+	const struct lyd_node *entry;
+	uint32_t sequence;
+	size_t pos;
+	const char *action;
+	size_t count;
+	bool overflow;
+	struct {
+		const struct lysc_node *snode;
+		const char *value;
+	} v[ACL_VALUES_MAX];
 };
 
-static const char *const zebra_entries[] = {
-	"./ipv4-prefix",
-	"./ipv4-exact-match",
-	"./ipv6-prefix",
-	"./ipv6-exact-match",
-	"./mac",
-	"./any",
-	NULL,
-};
-
-/* Another entry of the list of entry, of type, with its action and the values it has. */
-static bool acl_entry_dup(const struct lyd_node *entry, const char *type,
-			  const char *const *values, int64_t *seq)
+/* Add the leaf node to the values of av, sorted by its schema node. */
+static void acl_values_add(struct acl_values *av, const struct lyd_node *node)
 {
-	struct acl_dup_args ada = {};
-	int idx, arg_idx = 0;
+	size_t i;
 
-	ada.ada_type = type;
-	ada.ada_name = yang_dnode_get_string(entry, "../name");
-	ada.ada_action = yang_dnode_get_string(entry, "action");
-	ada.ada_entry_dnode = entry;
-
-	/* Load all values/XPaths. */
-	for (idx = 0; values[idx] != NULL && arg_idx < ADA_MAX_VALUES; idx++) {
-		if (!yang_dnode_exists(entry, values[idx]))
-			continue;
-		ada.ada_xpath[arg_idx] = values[idx];
-		ada.ada_value[arg_idx] = yang_dnode_get_string(entry, "%s", values[idx]);
-		arg_idx++;
-	}
-
-	if (!acl_is_dup(entry, &ada))
-		return false;
-	if (seq)
-		*seq = ada.ada_seq;
-	return true;
-}
-
-bool filter_rules_acl_cisco_dup(const struct lyd_node *entry, int64_t *seq)
-{
-	if (yang_dnode_get_enum(entry, "../type") == YALT_IPV6)
-		return acl_entry_dup(entry, "ipv6", cisco6_entries, seq);
-	return acl_entry_dup(entry, "ipv4", cisco_entries, seq);
-}
-
-bool filter_rules_acl_zebra_dup(const struct lyd_node *entry, int64_t *seq)
-{
-	const char *type = "ipv4";
-
-	switch (yang_dnode_get_enum(entry, "../type")) {
-	case YALT_IPV4:
-		type = "ipv4";
-		break;
-	case YALT_IPV6:
-		type = "ipv6";
-		break;
-	case YALT_MAC:
-		type = "mac";
-		break;
-	}
-	return acl_entry_dup(entry, type, zebra_entries, seq);
-}
-
-bool filter_rules_acl_entry_cisco(const struct lyd_node *entry)
-{
-	int idx;
-
-	for (idx = 0; cisco_entries[idx] != NULL; idx++)
-		if (yang_dnode_exists(entry, cisco_entries[idx]) ||
-		    yang_dnode_exists(entry, cisco6_entries[idx]))
-			return true;
-	return false;
-}
-
-static void plist_dnode_to_prefix(const struct lyd_node *dnode, bool *any, struct prefix *p,
-				  int *ge, int *le)
-{
-	*any = false;
-	*ge = 0;
-	*le = 0;
-
-	if (yang_dnode_exists(dnode, "any")) {
-		*any = true;
+	if (av->count == ACL_VALUES_MAX) {
+		av->overflow = true;
 		return;
 	}
+	for (i = av->count; i > 0 && av->v[i - 1].snode > node->schema; i--)
+		av->v[i] = av->v[i - 1];
+	av->v[i].snode = node->schema;
+	av->v[i].value = lyd_get_value(node);
+	av->count++;
+}
 
-	switch (yang_dnode_get_enum(dnode, "../type")) {
-	case YPLT_IPV4:
-		yang_dnode_get_prefix(p, dnode, "ipv4-prefix");
-		if (yang_dnode_exists(dnode, "./ipv4-prefix-length-greater-or-equal"))
-			*ge = yang_dnode_get_uint8(dnode, "./ipv4-prefix-length-greater-or-equal");
-		if (yang_dnode_exists(dnode, "./ipv4-prefix-length-lesser-or-equal"))
-			*le = yang_dnode_get_uint8(dnode, "./ipv4-prefix-length-lesser-or-equal");
-		break;
-	case YPLT_IPV6:
-		yang_dnode_get_prefix(p, dnode, "ipv6-prefix");
-		if (yang_dnode_exists(dnode, "./ipv6-prefix-length-greater-or-equal"))
-			*ge = yang_dnode_get_uint8(dnode, "./ipv6-prefix-length-greater-or-equal");
-		if (yang_dnode_exists(dnode, "./ipv6-prefix-length-lesser-or-equal"))
-			*le = yang_dnode_get_uint8(dnode, "./ipv6-prefix-length-lesser-or-equal");
-		break;
+static void acl_values_get(const struct lyd_node *entry, size_t pos, struct acl_values *av)
+{
+	struct lyd_node *node;
+
+	memset(av, 0, sizeof(*av));
+	av->entry = entry;
+	av->pos = pos;
+	av->action = "";
+	LYD_TREE_DFS_BEGIN ((struct lyd_node *)entry, node) {
+		if (node != entry && (node->schema->nodetype & LYD_NODE_TERM)) {
+			if (lyd_parent(node) == entry && !strcmp(node->schema->name, "sequence"))
+				av->sequence = yang_dnode_get_uint32(node, NULL);
+			else if (lyd_parent(node) == entry && !strcmp(node->schema->name, "action"))
+				av->action = lyd_get_value(node);
+			else
+				acl_values_add(av, node);
+		}
+		LYD_TREE_DFS_END(entry, node);
 	}
 }
 
-static int plist_dup_walk(const struct lyd_node *dnode, void *arg)
+/* The order of two entries by their values, 0 when they are the same. */
+static int acl_values_cmp(const struct acl_values *a, const struct acl_values *b)
 {
-	struct plist_dup_args *pda = arg;
-	struct prefix p = {};
-	int ge, le;
-	bool any;
+	int ret;
 
-	/* This entry is the caller, so skip it. */
-	if (pda->pda_entry_dnode && pda->pda_entry_dnode == dnode)
-		return YANG_ITER_CONTINUE;
-
-	if (strcmp(yang_dnode_get_string(dnode, "action"), pda->pda_action))
-		return YANG_ITER_CONTINUE;
-
-	plist_dnode_to_prefix(dnode, &any, &p, &ge, &le);
-
-	if (pda->any) {
-		if (!any)
-			return YANG_ITER_CONTINUE;
-	} else {
-		if (!prefix_same(&pda->prefix, &p) || pda->ge != ge || pda->le != le)
-			return YANG_ITER_CONTINUE;
+	ret = strcmp(a->action, b->action);
+	if (ret)
+		return ret;
+	if (a->count != b->count)
+		return a->count < b->count ? -1 : 1;
+	for (size_t i = 0; i < a->count; i++) {
+		if (a->v[i].snode != b->v[i].snode)
+			return a->v[i].snode < b->v[i].snode ? -1 : 1;
+		ret = strcmp(a->v[i].value, b->v[i].value);
+		if (ret)
+			return ret;
 	}
-
-	pda->pda_found = true;
-	pda->pda_seq = yang_dnode_get_uint32(dnode, "sequence");
-
-	return YANG_ITER_STOP;
+	return 0;
 }
 
-bool plist_is_dup(const struct lyd_node *dnode, struct plist_dup_args *pda)
+static int acl_values_pos_qsort(const void *a, const void *b)
 {
-	pda->pda_found = false;
+	const struct acl_values *va = a, *vb = b;
 
-	yang_dnode_iterate(plist_dup_walk, pda, dnode,
-			   "/frr-filter:lib/prefix-list[type='%s'][name='%s']/entry",
-			   pda->pda_type, pda->pda_name);
-
-	return pda->pda_found;
+	return va->pos < vb->pos ? -1 : va->pos > vb->pos;
 }
 
-bool filter_rules_plist_dup(const struct lyd_node *entry, int64_t *seq)
+static bool acl_values_same(const struct acl_values *a, const struct acl_values *b)
 {
-	struct plist_dup_args pda = {};
+	return !a->overflow && !b->overflow && acl_values_cmp(a, b) == 0;
+}
 
-	pda.pda_type = yang_dnode_get_enum(entry, "../type") == YPLT_IPV6 ? "ipv6" : "ipv4";
-	pda.pda_name = yang_dnode_get_string(entry, "../name");
-	pda.pda_action = yang_dnode_get_string(entry, "action");
-	pda.pda_entry_dnode = entry;
-	plist_dnode_to_prefix(entry, &pda.any, &pda.prefix, &pda.ge, &pda.le);
+bool filter_rules_acl_dup(const struct lyd_node *entry, int64_t *seq)
+{
+	struct acl_values own, other;
+	const struct lyd_node *sibling;
 
-	if (!plist_is_dup(entry, &pda))
-		return false;
-	if (seq)
-		*seq = pda.pda_seq;
-	return true;
+	acl_values_get(entry, 0, &own);
+	LY_LIST_FOR (lyd_first_sibling(entry), sibling) {
+		if (sibling == entry || sibling->schema != entry->schema)
+			continue;
+		acl_values_get(sibling, 0, &other);
+		if (!acl_values_same(&own, &other))
+			continue;
+		if (seq)
+			*seq = other.sequence;
+		return true;
+	}
+	return false;
 }
 
 bool filter_rules_plist_lengths_ok(const struct lyd_node *entry, char *errmsg, size_t errmsg_len)
@@ -308,7 +182,7 @@ bool filter_rules_plist_lengths_ok(const struct lyd_node *entry, char *errmsg, s
 	return ok;
 }
 
-/* What filter_rules_check() walks with. */
+/* What a check of lists reports to. */
 struct filter_rules_walk {
 	filter_rules_report_fn report;
 	void *arg;
@@ -323,32 +197,96 @@ static void filter_rules_finding(struct filter_rules_walk *walk, const struct ly
 		walk->report(entry, finding, walk->arg);
 }
 
-static int filter_rules_acl_entry(const struct lyd_node *entry, void *arg)
+static int acl_values_qsort(const void *a, const void *b)
 {
-	struct filter_rules_walk *walk = arg;
-	char finding[128];
-	int64_t seq = 0;
-	bool dup;
+	const struct acl_values *va = a, *vb = b;
+	int ret = acl_values_cmp(va, vb);
 
-	if (filter_rules_acl_entry_cisco(entry))
-		dup = filter_rules_acl_cisco_dup(entry, &seq);
-	else
-		dup = filter_rules_acl_zebra_dup(entry, &seq);
-	if (dup) {
-		snprintfrr(finding, sizeof(finding),
-			   "duplicated access list value: the entry of sequence %" PRId64, seq);
-		filter_rules_finding(walk, entry, finding);
-	}
-	return YANG_ITER_CONTINUE;
+	if (ret)
+		return ret;
+	return va->sequence < vb->sequence ? -1 : va->sequence > vb->sequence;
 }
 
-static int filter_rules_plist_entry(const struct lyd_node *entry, void *arg)
+/*
+ * The duplicates of an access-list: its entries sorted by their values,
+ * each entry that has the values of one before it in that order is a
+ * finding, with the sequence of the first of them, in the order of the
+ * list.
+ */
+static void filter_rules_acl(const struct lyd_node *list, struct filter_rules_walk *walk)
 {
-	struct filter_rules_walk *walk = arg;
+	const struct lyd_node *child;
+	struct acl_values *values;
+	uint32_t *dup_of;
+	size_t count = 0, i, first;
+	char finding[128];
+
+	LY_LIST_FOR (lyd_child(list), child)
+		if (!strcmp(child->schema->name, "entry"))
+			count++;
+	if (count < 2)
+		return;
+	values = XCALLOC(MTYPE_FILTER_RULES, count * sizeof(*values));
+	dup_of = XCALLOC(MTYPE_FILTER_RULES, count * sizeof(*dup_of));
+	count = 0;
+	LY_LIST_FOR (lyd_child(list), child)
+		if (!strcmp(child->schema->name, "entry")) {
+			acl_values_get(child, count, &values[count]);
+			count++;
+		}
+	qsort(values, count, sizeof(*values), acl_values_qsort);
+	for (first = 0, i = 1; i < count; i++) {
+		if (!acl_values_same(&values[first], &values[i])) {
+			first = i;
+			continue;
+		}
+		/* a sequence is at least 1, 0 is no duplicate */
+		dup_of[values[i].pos] = values[first].sequence;
+	}
+	/* back in the order of the list */
+	qsort(values, count, sizeof(*values), acl_values_pos_qsort);
+	for (i = 0; i < count; i++) {
+		if (!dup_of[i])
+			continue;
+		snprintfrr(finding, sizeof(finding),
+			   "duplicated access list value: the entry of sequence %u", dup_of[i]);
+		filter_rules_finding(walk, values[i].entry, finding);
+	}
+	XFREE(MTYPE_FILTER_RULES, dup_of);
+	XFREE(MTYPE_FILTER_RULES, values);
+}
+
+static void filter_rules_plist(const struct lyd_node *list, struct filter_rules_walk *walk)
+{
+	const struct lyd_node *child;
 	char finding[256];
 
-	if (!filter_rules_plist_lengths_ok(entry, finding, sizeof(finding)))
-		filter_rules_finding(walk, entry, finding);
+	LY_LIST_FOR (lyd_child(list), child)
+		if (!strcmp(child->schema->name, "entry") &&
+		    !filter_rules_plist_lengths_ok(child, finding, sizeof(finding)))
+			filter_rules_finding(walk, child, finding);
+}
+
+unsigned int filter_rules_check_list(const struct lyd_node *list, filter_rules_report_fn report,
+				     void *arg)
+{
+	struct filter_rules_walk walk = {
+		.report = report,
+		.arg = arg,
+	};
+
+	if (!strcmp(list->schema->name, "access-list"))
+		filter_rules_acl(list, &walk);
+	else if (!strcmp(list->schema->name, "prefix-list"))
+		filter_rules_plist(list, &walk);
+	return walk.findings;
+}
+
+static int filter_rules_list(const struct lyd_node *list, void *arg)
+{
+	struct filter_rules_walk *walk = arg;
+
+	walk->findings += filter_rules_check_list(list, walk->report, walk->arg);
 	return YANG_ITER_CONTINUE;
 }
 
@@ -360,9 +298,7 @@ unsigned int filter_rules_check(const struct lyd_node *root, filter_rules_report
 		.arg = arg,
 	};
 
-	yang_dnode_iterate(filter_rules_acl_entry, &walk, root,
-			   "/frr-filter:lib/access-list/entry");
-	yang_dnode_iterate(filter_rules_plist_entry, &walk, root,
-			   "/frr-filter:lib/prefix-list/entry");
+	yang_dnode_iterate(filter_rules_list, &walk, root, "/frr-filter:lib/access-list");
+	yang_dnode_iterate(filter_rules_list, &walk, root, "/frr-filter:lib/prefix-list");
 	return walk.findings;
 }

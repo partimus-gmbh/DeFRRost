@@ -10,10 +10,11 @@
  * - an ipv6 cisco-style entry is not compared with the ipv4 list of its
  *   name (lib/filter_nb.c refused it when that list had an entry with the
  *   same action);
- * - prefix-list duplicates are found with their sequence and are not
- *   findings of the check of a whole tree;
+ * - prefix-list duplicates are not findings of the check of a whole tree;
  * - the check of a whole tree counts what the callbacks refuse;
- * - the callbacks refuse a candidate with the texts they had.
+ * - the callbacks refuse a candidate with the texts they had;
+ * - two entries that differ in a value only one of them has are no
+ *   duplicates, and a list name that needs quoting is taken.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -142,11 +143,9 @@ static void acl_cases(void)
 	put(config, ACL("ipv4", "A"), 10, "ipv4-prefix", "10.0.0.0/8");
 	put(config, ACL("ipv4", "A"), 5, "action", "permit");
 	put(config, ACL("ipv4", "A"), 5, "ipv4-prefix", "10.0.0.0/8");
-	zebra = filter_rules_acl_zebra_dup(entry_of(config, ACL("ipv4", "A"), 10), &seq) &&
-		seq == 5 &&
-		filter_rules_acl_zebra_dup(entry_of(config, ACL("ipv4", "A"), 5), &seq2) &&
-		seq2 == 10 && !filter_rules_acl_entry_cisco(entry_of(config, ACL("ipv4", "A"), 5));
-	other = !filter_rules_acl_zebra_dup(entry_of(config, ACL("ipv4", "A"), 15), NULL);
+	zebra = filter_rules_acl_dup(entry_of(config, ACL("ipv4", "A"), 10), &seq) && seq == 5 &&
+		filter_rules_acl_dup(entry_of(config, ACL("ipv4", "A"), 5), &seq2) && seq2 == 10;
+	other = !filter_rules_acl_dup(entry_of(config, ACL("ipv4", "A"), 15), NULL);
 
 	put(config, ACL("ipv4", "C"), 20, "action", "permit");
 	put(config, ACL("ipv4", "C"), 20, "network/address", "1.1.1.0");
@@ -159,16 +158,14 @@ static void acl_cases(void)
 	put(config, ACL("ipv4", "C"), 5, "host", "1.1.1.1");
 	put(config, ACL("ipv4", "C"), 5, "destination-any", NULL);
 	seq = 0;
-	cisco = filter_rules_acl_entry_cisco(entry_of(config, ACL("ipv4", "C"), 10)) &&
-		filter_rules_acl_cisco_dup(entry_of(config, ACL("ipv4", "C"), 10), &seq) &&
-		seq == 5 &&
-		!filter_rules_acl_cisco_dup(entry_of(config, ACL("ipv4", "C"), 20), NULL);
+	cisco = filter_rules_acl_dup(entry_of(config, ACL("ipv4", "C"), 10), &seq) && seq == 5 &&
+		!filter_rules_acl_dup(entry_of(config, ACL("ipv4", "C"), 20), NULL);
 
 	put(config, ACL("mac", "M"), 5, "action", "permit");
 	put(config, ACL("mac", "M"), 5, "mac", "00:11:22:33:44:55");
 	put(config, ACL("mac", "M"), 10, "action", "permit");
 	put(config, ACL("mac", "M"), 10, "mac", "00:11:22:33:44:55");
-	mac = filter_rules_acl_zebra_dup(entry_of(config, ACL("mac", "M"), 10), NULL);
+	mac = filter_rules_acl_dup(entry_of(config, ACL("mac", "M"), 10), NULL);
 
 	/* an ipv6 cisco-style entry beside an ipv4 list of its name */
 	put(config, ACL("ipv6", "C"), 5, "action", "permit");
@@ -181,9 +178,8 @@ static void acl_cases(void)
 	put(config, ACL("ipv6", "C"), 15, "ipv6-host", "2001:db8::2");
 	put(config, ACL("ipv6", "C"), 15, "ipv6-destination-any", NULL);
 	seq = 0;
-	v6 = filter_rules_acl_entry_cisco(entry_of(config, ACL("ipv6", "C"), 5)) &&
-	     !filter_rules_acl_cisco_dup(entry_of(config, ACL("ipv6", "C"), 5), NULL) &&
-	     filter_rules_acl_cisco_dup(entry_of(config, ACL("ipv6", "C"), 15), &seq) && seq == 10;
+	v6 = !filter_rules_acl_dup(entry_of(config, ACL("ipv6", "C"), 5), NULL) &&
+	     filter_rules_acl_dup(entry_of(config, ACL("ipv6", "C"), 15), &seq) && seq == 10;
 
 	check("acl: a zebra-style duplicate is found with the other's sequence, either way", zebra);
 	check("acl: another action is no duplicate", other);
@@ -196,17 +192,11 @@ static void acl_cases(void)
 static void plist_dup_cases(void)
 {
 	struct nb_config *config = nb_config_new(NULL);
-	int64_t seq = 0;
-	bool found, none;
 
 	put_plist(config, PLIST("ipv4", "D"), false, 10, "permit", "10.0.0.0/8", NULL, "24");
 	put_plist(config, PLIST("ipv4", "D"), false, 5, "permit", "10.0.0.0/8", NULL, "24");
-	put_plist(config, PLIST("ipv4", "D"), false, 15, "permit", "10.0.0.0/8", NULL, "16");
-	found = filter_rules_plist_dup(entry_of(config, PLIST("ipv4", "D"), 10), &seq) && seq == 5;
-	none = !filter_rules_plist_dup(entry_of(config, PLIST("ipv4", "D"), 15), NULL) &&
-	       filter_rules_check(config->dnode, NULL, NULL) == 0;
-	check("plist: a duplicate is found with the other's sequence, it is no finding of the tree",
-	      found && none);
+	check("plist: a duplicate is no finding of the tree",
+	      filter_rules_check(config->dnode, NULL, NULL) == 0);
 	nb_config_free(config);
 }
 
@@ -220,7 +210,7 @@ static void tree_cases(void)
 	struct nb_config *config = nb_config_new(NULL);
 	unsigned int findings;
 
-	/* one zebra pair (two findings), one bad prefix-list entry, one good of each */
+	/* one zebra pair (the second a finding), one bad prefix-list entry, one good of each */
 	put(config, ACL("ipv4", "A"), 5, "action", "permit");
 	put(config, ACL("ipv4", "A"), 5, "ipv4-prefix", "10.0.0.0/8");
 	put(config, ACL("ipv4", "A"), 10, "action", "permit");
@@ -231,7 +221,7 @@ static void tree_cases(void)
 	put_plist(config, PLIST("ipv4", "P"), false, 10, "permit", "10.0.0.0/16", NULL, "24");
 	findings = filter_rules_check(config->dnode, print_finding, NULL);
 	check("tree: the check of a whole tree finds the duplicates and the bad lengths, nothing else",
-	      findings == 3 && filter_rules_check(running_config->dnode, NULL, NULL) == 0);
+	      findings == 2 && filter_rules_check(running_config->dnode, NULL, NULL) == 0);
 	nb_config_free(config);
 }
 
