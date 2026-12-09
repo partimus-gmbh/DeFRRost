@@ -35,7 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import datastore, edit_ok
 
 
 def setup_module(mod):
@@ -270,11 +270,18 @@ def test_bgp_config_save():
         },
     )
 
-    # Check that it appears in the running config
-    output = r2.vtysh_cmd("show running-config")
+    # Check that it is in mgmtd's running configuration
+    cfg = datastore(r2, "running", "/frr-services:services")
+    bgp = [
+        l3vpn.get("frr-bgp:bgp", {})
+        for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", [])
+        if l3vpn.get("name") == "default"
+    ]
+    assert bgp, "no BGP of the default l3vpn in the running config: {}".format(cfg)
+    family = bgp[0].get("address-family", {}).get("ipv6-unicast", {})
     assert (
-        "nexthop prefer-global" in output
-    ), "prefer-global config not found in running config"
+        family.get("prefer-global-next-hop") is True
+    ), "prefer-global config not found in running config: {}".format(cfg)
 
 
 if __name__ == "__main__":
