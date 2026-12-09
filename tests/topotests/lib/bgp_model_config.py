@@ -35,6 +35,7 @@ import importlib.util
 import ipaddress
 import json
 import os
+import sys
 
 from lib.common_config import check_address_types, generate_ips, get_frr_ipv6_linklocal
 from lib.topotest import frr_unicode
@@ -52,6 +53,26 @@ _spec = importlib.util.spec_from_file_location("bgp_convert_model", _TOOL)
 tool_model = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tool_model)
 
+
+def _load_classic():
+    """The converter's classic.py, which imports model.py as model."""
+    path = os.path.join(os.path.dirname(_TOOL), "classic.py")
+    spec = importlib.util.spec_from_file_location("bgp_convert_classic", path)
+    module = importlib.util.module_from_spec(spec)
+    saved = sys.modules.get("model")
+    sys.modules["model"] = tool_model
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if saved is None:
+            del sys.modules["model"]
+        else:
+            sys.modules["model"] = saved
+    return module
+
+
+tool_classic = _load_classic()
+
 BUILD_FILE = "bgp_model_build.json"
 BUILD_REMOVES_FILE = "bgp_model_build_removes.json"
 
@@ -60,7 +81,12 @@ BUILD_REMOVES_FILE = "bgp_model_build_removes.json"
 # model's default of neighbor-defaults.
 DEFAULT_ACTIVE = {"ipv4-unicast"}
 
-# Keys of the lists a removal names an entry of.
+# The key leaves of a route-target list (frr-vpn-types
+# extended-community-set): an entry's key is the tuple of their values.
+_RT_KEY = ("global-admin", "local-admin")
+
+# Keys of the lists a removal names an entry of: a leaf, or a tuple of
+# leaves for a list with more than one key.
 LIST_KEYS = {
     "l3vpn": "name",
     "view": "name",
@@ -71,10 +97,35 @@ LIST_KEYS = {
     "aggregate": "prefix",
     "redistribute": "protocol",
     "import-from-instance": "instance",
+    "domain": "name",
+    "as2": _RT_KEY,
+    "ipv4": _RT_KEY,
+    "as4": _RT_KEY,
 }
 
+
+def _entry_key(lst, entry):
+    """The key of an entry of the list lst: a value, a tuple of values for
+    a list keyed by more than one leaf, None for a list LIST_KEYS lacks."""
+    key = LIST_KEYS.get(lst)
+    if isinstance(key, tuple):
+        return tuple(entry.get(k) for k in key)
+    return entry.get(key) if key else None
+
 # Unbuilt keys and why.
-EVPN_REASON = "l2vpn evpn: EVPN lives in frr-services, the converter does not take it"
+EVPN_OFF_REASON = (
+    "advertise-all-vni False: the model turns EVPN off only by removing the"
+    " domain, which the tenants' EVPN settings name"
+)
+EVPN_VRF_REASON = "advertise-all-vni of a VRF instance: classic refuses it too"
+EVPN_NEIGHBOR_REASON = (
+    "l2vpn evpn neighbor %s: only activate and deactivate are built"
+)
+RD_RT_REASON = "%s: %s"
+
+# The EVPN domain the helper declares where the router has none: a node
+# has at most one (frr-services).
+EVPN_DOMAIN = "evpn"
 CONNECTED_REASON = (
     "disable_connected_check: the helper sends 'True disable-connected-check',"
     " which classic refuses too"
@@ -193,6 +244,20 @@ def _asn(value):
     return int(word)
 
 
+def _rd(word):
+    try:
+        return tool_classic._rd(word)
+    except tool_classic.Refused as err:
+        raise NotBuilt("rd", RD_RT_REASON % ("rd", err.reason))
+
+
+def _rt(word):
+    try:
+        return tool_classic._rt(word)
+    except tool_classic.Refused as err:
+        raise NotBuilt("route-target", RD_RT_REASON % ("route-target", err.reason))
+
+
 def _remote_as(value):
     if str(value) in ("internal", "external", "auto"):
         return str(value)
@@ -234,6 +299,10 @@ class _Instance:
         self.removed = False
         self.deleted = set()
         self.family = None
+        # the tenant's EVPN in the domain (l3vpn/domain/evpn) and the
+        # nodes below it the input takes away
+        self.evpn = {}
+        self.evpn_removes = []
 
     # ------------------------------------------------------------ peers
 
@@ -313,11 +382,15 @@ class _Instance:
 
     def af_remove(self, family, lst, key):
         entries = self.af.get(family, {}).get(lst, [])
-        name = LIST_KEYS[lst]
-        entries[:] = [e for e in entries if e[name] != key]
+        entries[:] = [e for e in entries if _entry_key(lst, e) != key]
         self.removes.append(
             (("address-family", None), (family, None), (lst, key)),
         )
+
+    def evpn_remove(self, path):
+        """Take the node at path below the tenant's EVPN away."""
+        _drop(self.evpn, path)
+        self.evpn_removes.append(tuple((name, None) for name in path.split("/")))
 
     def af_remove_leaf(self, family, path):
         tree = self.af.setdefault(family, {})
@@ -437,6 +510,8 @@ class _Reader:
         self.tgen = tgen
         self.build = build
         self.instances = []
+        # advertise-all-vni: the domain is declared
+        self.domain = False
 
     def bgp(self, bgp_data):
         # without local_as a start skips the instance, as the classic
@@ -465,11 +540,75 @@ class _Reader:
             inst.leaves["as-notation"] = "dot"
         self.globals(inst, bgp_data)
         afs = bgp_data.get("address_family") or {}
-        for family in ("l2vpn",):
-            if afs.get(family, {}).get("evpn"):
-                raise NotBuilt("l2vpn", EVPN_REASON)
         if any(afs.get(a, {}).get("unicast") for a in ("ipv4", "ipv6")):
             self.unicast(inst, bgp_data)
+        if (afs.get("l2vpn") or {}).get("evpn"):
+            self.evpn(inst, afs["l2vpn"]["evpn"])
+        if self.build and inst.kind == "vrf":
+            # zebra's `vrf NAME / vni N` of the topology: in the model the
+            # L3VNI of the tenant
+            for vrf in self.topo[self.router].get("vrfs", []):
+                if vrf.get("name") == inst.name and vrf.get("vni"):
+                    inst.evpn["l3vni"] = int(vrf["vni"])
+
+    # ------------------------------------------------------------- evpn
+
+    def evpn(self, inst, evpn):
+        """`address-family l2vpn evpn` of the classic helper: the domain
+        (advertise-all-vni), the tenant's EVPN in it and the neighbors'
+        l2vpn-evpn family."""
+        all_vni = evpn.get("advertise-all-vni")
+        if all_vni is not None:
+            if inst.kind != "base":
+                raise NotBuilt("advertise-all-vni", EVPN_VRF_REASON)
+            if not all_vni:
+                raise NotBuilt("advertise-all-vni", EVPN_OFF_REASON)
+            self.domain = True
+        for addr_type, kinds in (evpn.get("advertise") or {}).items():
+            if not isinstance(kinds, dict):
+                continue
+            for kind, value in kinds.items():
+                if kind != "unicast":
+                    raise NotBuilt("advertise", OPTION_REASON % ("advertise", kind))
+                path = "ip-prefix-routes/%s" % addr_type
+                value = value or {}
+                if value.get("delete"):
+                    inst.evpn_remove(path)
+                    continue
+                _put(inst.evpn, path + "/advertise", "enable")
+                if value.get("route-map"):
+                    _put(inst.evpn, path + "/export-route-map", value["route-map"])
+        for name, links in (evpn.get("neighbor") or {}).items():
+            for addr_type, actions in links.items():
+                for link, action in (actions or {}).items():
+                    if action not in ("activate", "deactivate"):
+                        raise NotBuilt("neighbor", EVPN_NEIGHBOR_REASON % action)
+                    key = self.topo[name]["links"][link][addr_type].split("/")[0]
+                    inst.activate(inst.peer(key), "l2vpn-evpn", action == "activate")
+        if evpn.get("rd"):
+            _put(inst.evpn, "rd", _rd(evpn["rd"]))
+        if evpn.get("no rd"):
+            inst.evpn_remove("rd")
+        for kind, values in (evpn.get("route-target") or {}).items():
+            sides = ["import", "export"] if kind == "both" else [kind]
+            for entry in values:
+                case, rt = _rt(entry["value"])
+                for side in sides:
+                    tree = inst.evpn.setdefault("route-target", {}).setdefault(side, {})
+                    if entry.get("delete"):
+                        key = _entry_key(case, rt)
+                        tree[case] = [e for e in tree.get(case, []) if _entry_key(case, e) != key]
+                        if not tree[case]:
+                            del tree[case]
+                        inst.evpn_removes.append(
+                            (("route-target", None), (side, None), (case, key))
+                        )
+                    else:
+                        _add(tree, case, rt)
+                    if not tree:
+                        del inst.evpn["route-target"][side]
+                if not inst.evpn["route-target"]:
+                    del inst.evpn["route-target"]
 
     # ---------------------------------------------------------- globals
 
@@ -972,9 +1111,8 @@ def _allow(value):
 def _add(tree, lst, entry):
     """An entry of a keyed list: a later one of the same key replaces it."""
     entries = tree.setdefault(lst, [])
-    name = LIST_KEYS[lst]
     for i, old in enumerate(entries):
-        if old[name] == entry[name]:
+        if _entry_key(lst, old) == _entry_key(lst, entry):
             entries[i] = entry
             return
     entries.append(entry)
@@ -1031,6 +1169,10 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
         reader.bgp(copy.deepcopy(bgp_data))
     doc = {}
     removes = []
+    if state is None and tgen is not None:
+        state = _state(tgen, router, build)
+    domain = _domain(state or {})
+    declare = reader.domain
     for inst in reader.instances:
         top = _instance_path(inst)
         if inst.removed:
@@ -1038,11 +1180,34 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
             continue
         removes += [top + r for r in inst.removes]
         tool_model.place_instance(doc, inst.kind, inst.name, inst.tree())
-    if state is None and tgen is not None:
-        state = _state(tgen, router, build)
+        evpn = top[:2] + (("domain", domain or EVPN_DOMAIN), ("evpn", None))
+        removes += [evpn + r for r in inst.evpn_removes]
+        if inst.evpn:
+            _l3vpn(doc, top[1][1])["domain"] = [
+                {"name": evpn[2][1], "evpn": copy.deepcopy(inst.evpn)}
+            ]
+            # a tenant names the domain
+            declare = True
+    if declare and domain is None:
+        doc.setdefault("frr-services:services", {})["domain"] = [
+            {"name": EVPN_DOMAIN, "transport": {"vxlan": {}}}
+        ]
     source_rds(doc, removes, state or {})
     leak_base(doc, removes, state or {})
     return doc, removes
+
+
+def _domain(state):
+    """The name of the EVPN domain of state (model data), or None."""
+    domains = state.get("frr-services:services", {}).get("domain", [])
+    return domains[0]["name"] if domains else None
+
+
+def _l3vpn(doc, name):
+    for entry in doc["frr-services:services"]["l3vpn"]:
+        if entry["name"] == name:
+            return entry
+    raise KeyError(name)
 
 
 def _state(tgen, router, build):
@@ -1093,7 +1258,7 @@ def _removed(doc, path):
                 return
             node = node[name]
             continue
-        entries = [e for e in node[name] if e.get(LIST_KEYS[name]) == key]
+        entries = [e for e in node[name] if _entry_key(name, e) == key]
         if not entries:
             return
         if last:
@@ -1161,8 +1326,12 @@ def xpath(path):
     for name, key in path:
         part = name
         if key is not None:
-            quote = "'" if "'" not in str(key) else '"'
-            part += "[%s=%s%s%s]" % (LIST_KEYS[name], quote, key, quote)
+            names = LIST_KEYS[name]
+            if not isinstance(names, tuple):
+                names, key = (names,), (key,)
+            for leaf, value in zip(names, key):
+                quote = "'" if "'" not in str(value) else '"'
+                part += "[%s=%s%s%s]" % (leaf, quote, value, quote)
         parts.append(part)
     return "/" + "/".join(parts)
 
@@ -1187,6 +1356,8 @@ def _cut(name, value, limit=EDIT_LIMIT):
         return [{name: p} for k in value for p in _cut(k, value[k], inner)]
     if isinstance(value, list):
         key = LIST_KEYS.get(name.split(":")[-1])
+        if key is not None and not isinstance(key, tuple):
+            key = (key,)
         out, group = [], []
         for entry in value:
             if _size({name: group + [entry]}) <= limit:
@@ -1198,10 +1369,10 @@ def _cut(name, value, limit=EDIT_LIMIT):
             if _size({name: [entry]}) <= limit or key is None:
                 group = [entry]
                 continue
-            head = {key: entry[key]}
+            head = {k: entry[k] for k in key}
             inner = limit - _size({name: [dict(head, x={})]})
             for child in entry:
-                if child == key:
+                if child in key:
                     continue
                 for part in _cut(child, entry[child], inner):
                     out.append({name: [dict(head, **part)]})
@@ -1233,10 +1404,10 @@ def merge(into, doc):
             and value
             and isinstance(value[0], dict)
         ):
-            key = LIST_KEYS.get(name)
+            keyed = name in LIST_KEYS
             for entry in value:
                 for o in old:
-                    if key and o.get(key) == entry.get(key):
+                    if keyed and _entry_key(name, o) == _entry_key(name, entry):
                         merge(o, entry)
                         break
                 else:
