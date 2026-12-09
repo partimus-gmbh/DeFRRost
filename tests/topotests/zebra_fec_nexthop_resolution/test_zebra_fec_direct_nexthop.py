@@ -36,7 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config
+from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -62,7 +62,10 @@ def tgen(request):
     for name, router in tgen.routers().items():
         router.run("modprobe mpls_router")
         router.run("echo 100000 > /proc/sys/net/mpls/platform_labels")
-        router.load_frr_config(os.path.join(CWD, "direct/%s/frr.conf" % name))
+        router.load_frr_config(
+            os.path.join(CWD, "direct/%s/frr.conf" % name),
+            extra_daemons=[("bgpd", "--model")],
+        )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -248,12 +251,30 @@ def test_reevaluation_frees_the_route_node(tgen):
     before = route_nodes(r3)
     assert before is not None, "no route node count of zebra"
     network = (
-        "configure terminal\nrouter bgp 65001\naddress-family ipv4 unicast\n"
-        "%snetwork %s\n"
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/address-family/ipv4-unicast/network[prefix='%s']" % extra
     )
     try:
         r1.cmd_raises("ip addr add %s dev lo" % extra)
-        config(r1, network % ("", extra))
+        edit_ok(
+            r1,
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "address-family": {
+                                    "ipv4-unicast": {"network": [{"prefix": extra}]}
+                                }
+                            },
+                        }
+                    ]
+                }
+            },
+        )
         expect(
             lambda: None if fec_label(r3, extra) else "no FEC label of %s" % extra,
             "FEC of %s" % extra,
@@ -264,7 +285,7 @@ def test_reevaluation_frees_the_route_node(tgen):
             config(r3, "configure terminal\n%smpls fec nexthop-resolution\n" % setting)
             expect(lambda: processed(r3, label, at), "entry processed")
     finally:
-        config(r1, network % ("no ", extra))
+        edit_ok(r1, "remove", network)
         r1.run("ip addr del %s dev lo" % extra)
     expect(lambda: no_route(r3, extra), "%s gone at r3" % extra)
 
