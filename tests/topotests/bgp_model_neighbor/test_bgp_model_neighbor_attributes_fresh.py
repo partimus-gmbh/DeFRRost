@@ -7,8 +7,7 @@
 A change of discard-attributes or treat-as-withdraw-attributes asks the
 peer for its routes anew: the stored routes were parsed under the old
 lists and lost what they discarded. r2 (AS 65002) sends
-198.51.100.0/24 with a COMMUNITIES attribute (8) to r1 (model) and to r3
-(classic, AS 65003, soft-reconfiguration inbound toward r2). r2 logs its
+198.51.100.0/24 with a COMMUNITIES attribute (8) to r1. r2 logs its
 neighbor events (the ROUTE-REFRESHes it receives).
 
 - Model, r1 keeps r2's routes (keep-pre-policy-routes): 8 moves from
@@ -20,8 +19,6 @@ neighbor events (the ROUTE-REFRESHes it receives).
 - Model, r2 without capabilities (dont-capability-negotiate, no route
   refresh): 8 moves to treat-as-withdraw; one Cease at r2, then r1 has no
   route.
-- Classic, r3: discard 8, then in two commands 8 moves to treat-as-withdraw;
-  r3 loses the route.
 """
 
 import json
@@ -41,16 +38,13 @@ from neighbor_lib import (
     MODULE,
     R1,
     R2,
-    R3,
     backend,
     bgp_set,
-    classic,
     commit,
     established,
     loads_ok,
     log_length,
     log_since,
-    merged,
     peer,
     policy,
     session,
@@ -62,9 +56,6 @@ from neighbor_lib import (
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="its subject is a classic bgpd: r3 as a classic peer (test_classic_a_move_asks_the_peer)"
-    ),
 ]
 
 PREFIX = "198.51.100.0/24"
@@ -76,7 +67,7 @@ REQUEST = "rcvd route-refresh (REQUEST) for IPv4/unicast"
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = start(request, ("r1", "r2", "r3"), classic=("r3",))
+    tgen = start(request, ("r1", "r2"))
     yield tgen
     tgen.stop_topology()
 
@@ -189,7 +180,7 @@ def test_the_routes_come(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     loads_ok(tgen)
-    r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
     mark = [bgp_set("set-community", "community-string", "65002:1")]
     policy(
@@ -208,34 +199,12 @@ def test_the_routes_come(tgen):
         neighbor=marked,
         tree={
             "network-requires-rib-route": False,
-            "neighbor": [
-                merged(
-                    {
-                        "address": R3,
-                        "remote-as": 65003,
-                        "timers": {"connect-retry": 1},
-                    },
-                    marked,
-                )
-            ],
             "address-family": {"ipv4-unicast": {"network": [{"prefix": PREFIX}]}},
         },
     )
-    classic(
-        r3,
-        "router bgp 65003\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65002\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 unicast\n"
-        "  neighbor %s soft-reconfiguration inbound\n"
-        " exit-address-family\n" % (R2, R2, R2),
-    )
     put(r1, {DISCARD: [8]}, True)
     wait_for(established(r2, R1), "r2 never reached r1")
-    wait_for(established(r2, R3), "r2 never reached r3")
     wait_for(carries(r1, False), "r1 does not have r2's route without 8")
-    wait_for(carries(r3, True), "r3 does not have r2's route with 8")
 
 
 def test_a_move_asks_the_peer_not_the_storage(tgen):
@@ -265,18 +234,3 @@ def test_a_peer_without_refresh_is_reset_once(tgen):
     wait_for(stays_up(r2, R1, before, by_ms=1000), "a second reset")
     wait_for(carries(r1, None), "r1 kept the route after the reset")
     capabilities(r2, True)
-
-
-def test_classic_a_move_asks_the_peer(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r3 = tgen.gears["r3"]
-    classic(r3, "router bgp 65003\n neighbor %s path-attribute discard 8\n" % R2)
-    wait_for(carries(r3, False), "r3 kept 8")
-    classic(
-        r3,
-        "router bgp 65003\n"
-        " no neighbor %s path-attribute discard 8\n"
-        " neighbor %s path-attribute treat-as-withdraw 8\n" % (R2, R2),
-    )
-    wait_for(carries(r3, None), "r3 kept the route stored without 8")

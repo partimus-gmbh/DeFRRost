@@ -12,13 +12,12 @@ the default of the profile as it is now: a change of the profile or its
 version reaches every instance of the model in the same step, the base
 instance and a view, and a value the tree writes stays. That also holds
 when bgpd restarts, takes the instance from mgmtd and only then the profile
-from the configuration file. r2 runs bgpd as before: an instance that
-exists keeps the values it was made with.
+from the configuration file.
 
-bgpd's state is read from `show bgp state-text` (r1) and the running
-configuration (r2). Both compare with the profile as it is now (the SAVE_
-values of bgpd/bgp_vty.c): a value that follows the profile is not shown,
-one that does not is shown as the classic line.
+bgpd's state is read from `show bgp state-text`. It compares with the
+profile as it is now (the SAVE_ values of bgpd/bgp_vty.c): a value that
+follows the profile is not shown, one that does not is shown as the
+classic line.
 """
 
 import json
@@ -32,9 +31,6 @@ from munet.testing.util import retry
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="its subject is a classic bgpd: r2's classic instance keeping its values (from line 308)"
-    ),
 ]
 
 # the BGP of l3vpn default, the instance of the default VRF
@@ -51,10 +47,9 @@ FRR_CONF = "/etc/frr/frr.conf"
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
-    tgen.gears["r2"].load_frr_config(extra_daemons=["bgpd"])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -298,28 +293,3 @@ def test_the_profile_of_the_file_after_a_restart_of_bgpd(tgen):
     got = blocks(r1)
     for name in (BASE, VIEW):
         assert timers(got[name]) == [], (name, got[name])
-
-
-def running_lines(router):
-    out = router.vtysh_cmd("show running-config")
-    return [line.strip() for line in out.splitlines()]
-
-
-def test_a_classic_instance_keeps_its_values(tgen):
-    """Classic bgpd as before: an instance made under traditional keeps
-    60/180 when the profile becomes datacenter, which the running
-    configuration then shows."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r2 = tgen.gears["r2"]
-    config(r2, "configure terminal\nrouter bgp 65010\n")
-    assert wait_local_as(r2, 65010) is None
-    assert timers(running_lines(r2)) == []
-
-    profile(r2, "datacenter")
-    assert "timers bgp 60 180" in running_lines(r2), running_lines(r2)
-
-    profile(r2, "traditional")
-    assert timers(running_lines(r2)) == []
-    config(r2, "configure terminal\nno router bgp 65010\n")
-    assert wait_local_as(r2, None) is None

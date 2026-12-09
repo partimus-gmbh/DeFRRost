@@ -10,22 +10,19 @@ them.
 advertise-after-fib-install (classic: bgp suppress-fib-pending) asks zebra
 to tell bgpd the fate of its routes. An instance that is deleted while the
 setting is on no longer wants that. r1 deletes its instance through the
-model, r2 through the classic `no router bgp`.
+model.
 """
 
 import json
 
 import pytest
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="its subject is a classic bgpd: r2's classic no router bgp and bgp suppress-fib-pending"
-    ),
 ]
 
 # the BGP of l3vpn default, the instance of the default VRF
@@ -36,10 +33,9 @@ MODULE = "frr-bgp:bgp"
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
-    tgen.gears["r2"].load_frr_config(extra_daemons=["bgpd"])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -115,29 +111,3 @@ def test_the_model_ends_the_notification_with_the_instance(tgen):
     # the AS was its last leaf: the instance goes with it
     edit_ok(r1, "delete", BGP + "/autonomous-system")
     assert wait_local_as(r1, None) is None
-
-
-def test_the_classic_commands_end_the_notification_with_the_instance(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r2 = tgen.gears["r2"]
-    assert wait_notified(r2, False) is None
-
-    config(r2, "configure terminal\nrouter bgp 65020\n bgp suppress-fib-pending\n")
-    assert wait_local_as(r2, 65020) is None
-    assert wait_notified(r2, True) is None
-
-    # the instance goes while the setting is on
-    config(r2, "configure terminal\nno router bgp 65020\n")
-    assert wait_local_as(r2, None) is None
-    assert wait_notified(r2, False) is None
-
-    # made again and switched off: the gone instance holds no part of it
-    config(r2, "configure terminal\nrouter bgp 65020\n bgp suppress-fib-pending\n")
-    assert wait_local_as(r2, 65020) is None
-    assert wait_notified(r2, True) is None
-    config(r2, "configure terminal\nrouter bgp 65020\n no bgp suppress-fib-pending\n")
-    assert wait_notified(r2, False) is None
-
-    config(r2, "configure terminal\nno router bgp 65020\n")
-    assert wait_local_as(r2, None) is None
