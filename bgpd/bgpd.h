@@ -3751,6 +3751,13 @@ static inline int peer_cap_enhe(struct peer *peer, afi_t afi, safi_t safi)
 	return (CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ENHE_AF_NEGO));
 }
 
+/* The link-state family sends its next hop in the family of the session. */
+static inline afi_t bgp_ls_nexthop_afi(const struct peer *peer)
+{
+	return CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6) ? AFI_IP6
+											: AFI_IP;
+}
+
 /*
  * Dynamic Capability is usable only if both sides advertised it,
  * otherwise bgp_capability_send() does nothing.

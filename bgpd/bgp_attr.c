@@ -5277,6 +5277,24 @@ void bgp_attr_extcom_tunnel_type(struct attr *attr,
 	return;
 }
 
+/*
+ * Address family of the next hop sent to peer in afi/safi: the session's
+ * for IPv4 with extended next hop and for the link-state family, the
+ * family itself where there is no next hop, else the attribute's.
+ */
+static afi_t bgp_packet_nexthop_afi(struct peer *peer, afi_t afi, safi_t safi,
+				    const struct attr *attr)
+{
+	if (afi == AFI_IP && (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST ||
+			      safi == SAFI_MPLS_VPN || safi == SAFI_MULTICAST))
+		return peer_cap_enhe(peer, afi, safi) ? AFI_IP6 : AFI_IP;
+	if (safi == SAFI_FLOWSPEC || safi == SAFI_UNREACH)
+		return afi;
+	if (safi == SAFI_BGP_LS)
+		return bgp_ls_nexthop_afi(peer);
+	return BGP_NEXTHOP_AFI_FROM_NHLEN(attr->mp_nexthop_len);
+}
+
 size_t bgp_packet_mpattr_start(struct stream *s, struct peer *peer, afi_t afi,
 			       safi_t safi, struct bpacket_attr_vec_arr *vecarr,
 			       struct attr *attr)
@@ -5299,19 +5317,7 @@ size_t bgp_packet_mpattr_start(struct stream *s, struct peer *peer, afi_t afi,
 	stream_putw(s, pkt_afi);  /* AFI */
 	stream_putc(s, pkt_safi); /* SAFI */
 
-	/* Nexthop AFI */
-	if (afi == AFI_IP
-	    && (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST
-		|| safi == SAFI_MPLS_VPN || safi == SAFI_MULTICAST))
-		nh_afi = peer_cap_enhe(peer, afi, safi) ? AFI_IP6 : AFI_IP;
-	else if (safi == SAFI_FLOWSPEC || safi == SAFI_UNREACH)
-		nh_afi = afi;
-	else if (safi == SAFI_BGP_LS)
-		nh_afi = CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6)
-				 ? AFI_IP6
-				 : AFI_IP;
-	else
-		nh_afi = BGP_NEXTHOP_AFI_FROM_NHLEN(attr->mp_nexthop_len);
+	nh_afi = bgp_packet_nexthop_afi(peer, afi, safi, attr);
 
 	/* Nexthop */
 	bpacket_attr_vec_arr_set_vec(vecarr, BGP_ATTR_VEC_NH, s, attr);
@@ -5415,10 +5421,18 @@ size_t bgp_packet_mpattr_start(struct stream *s, struct peer *peer, afi_t afi,
 			stream_putc(s, 0); /* no nexthop for flowspec */
 			break;
 		case SAFI_BGP_LS:
-			stream_putc(s, attr->mp_nexthop_len);
-			stream_put(s, &attr->mp_nexthop_global, IPV6_MAX_BYTELEN);
-			if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL)
+			/*
+			 * The family comes from the session, so the attribute
+			 * may have arrived with an IPv4 next hop or none.
+			 */
+			if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL) {
+				stream_putc(s, BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL);
+				stream_put(s, &attr->mp_nexthop_global, IPV6_MAX_BYTELEN);
 				stream_put(s, &attr->mp_nexthop_local, IPV6_MAX_BYTELEN);
+			} else {
+				stream_putc(s, BGP_ATTR_NHLEN_IPV6_GLOBAL);
+				stream_put(s, &attr->mp_nexthop_global, IPV6_MAX_BYTELEN);
+			}
 			break;
 		case SAFI_UNREACH:
 			stream_putc(s, 0); /* no nexthop for unreachability */
@@ -5483,13 +5497,7 @@ static void bgp_packet_nhc(struct stream *s, struct peer *peer, afi_t afi, safi_
 	stream_putw(s, pkt_afi);
 	stream_putc(s, pkt_safi);
 
-	if (afi == AFI_IP && (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST ||
-			      safi == SAFI_MPLS_VPN || safi == SAFI_MULTICAST))
-		nh_afi = peer_cap_enhe(peer, afi, safi) ? AFI_IP6 : AFI_IP;
-	else if (safi == SAFI_FLOWSPEC)
-		nh_afi = afi;
-	else
-		nh_afi = BGP_NEXTHOP_AFI_FROM_NHLEN(attr->mp_nexthop_len);
+	nh_afi = bgp_packet_nexthop_afi(peer, afi, safi, attr);
 
 	if (nh_afi == AFI_IP) {
 		stream_putc(s, IPV4_MAX_BYTELEN);
