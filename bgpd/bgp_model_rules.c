@@ -3473,8 +3473,7 @@ static int interfaces_validate(const struct lyd_node *all, char *errmsg, size_t 
 		len = strlen(yang_dnode_get_string(entry, "name"));
 		if (len < 1 || len >= IFNAMSIZ) {
 			yang_dnode_get_path(entry, xpath, sizeof(xpath));
-			snprintfrr(errmsg, errmsg_len,
-				   "%s: an interface name has 1 to %d characters", xpath,
+			snprintfrr(errmsg, errmsg_len, "%s: " BGP_MODEL_IFNAME_REFUSED, xpath,
 				   IFNAMSIZ - 1);
 			return NB_ERR_VALIDATION;
 		}

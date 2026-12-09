@@ -2581,7 +2581,8 @@ module frr-bgp {
       type interface-name-ref;
       description
         "Flowspec rules are installed only for traffic arriving on these
-         interfaces. Empty: all interfaces.";
+         interfaces. Empty: all interfaces. A name has 1 to 15
+         characters, as an interface name.";
     }
   }
 

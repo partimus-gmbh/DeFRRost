@@ -794,6 +794,7 @@ static int af_lists_validate(const struct lyd_node *family, enum bgp_model_af af
 	uint32_t table;
 	struct prefix p;
 	int ret = NB_OK;
+	size_t len;
 
 	LY_LIST_FOR (lyd_child(family), entry) {
 		name = entry->schema->name;
@@ -831,6 +832,14 @@ static int af_lists_validate(const struct lyd_node *family, enum bgp_model_af af
 			if (af_is_ipv6(af) && bgp_model_value_is(entry, "protocol", "eigrp"))
 				ret = entry_refused(entry, BGP_MODEL_NOT_OF_FAMILY, errmsg,
 						    errmsg_len);
+		} else if (!strcmp(name, "install-interface")) {
+			/* bgp_pbr_interfaces_set() keeps the name in IFNAMSIZ bytes */
+			len = strlen(yang_dnode_get_string(entry, NULL));
+			if (len < 1 || len >= IFNAMSIZ) {
+				snprintfrr(text, sizeof(text), BGP_MODEL_IFNAME_REFUSED,
+					   IFNAMSIZ - 1);
+				ret = entry_refused(entry, text, errmsg, errmsg_len);
+			}
 		} else if (!strcmp(name, "redistribute-table-direct")) {
 			/* bgp_af_redistribute_table_direct_rule() */
 			table = bgp_model_leaf_number(entry, "table-id", 0);
