@@ -37,7 +37,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -64,9 +64,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     for rname, router in tgen.routers().items():
-        # r2 is the only router that needs the RPKI module.
+        # r2 is the only router that needs the RPKI module. Its BGP and RPKI
+        # are the model tree of r2/frr.conf.
         daemons = (
-            ["zebra", ("bgpd", "-M bgpd_rpki")]
+            ["zebra", ("bgpd", "--model -M bgpd_rpki")]
             if rname == "r2"
             else ["zebra", "staticd", "bgpd"]
         )
@@ -99,6 +100,8 @@ def setup_module(mod):
             "FRR was built against a librtr without ASPA support",
             allow_module_level=True,
         )
+    # Only with ASPA: the route-map's "match aspa" is refused without it.
+    config_loads_ok(tgen.gears["r2"])
 
 
 def teardown_module(mod):
