@@ -254,8 +254,9 @@ enum routemap_context {
 	ROUTEMAP_CTX_BGP_UNSUPPRESS,
 	/* decides whether a path with the own AS is taken, sets are flushed */
 	ROUTEMAP_CTX_BGP_ALLOW_OWN_AS,
-	/* decide only (bgp_route.c, subgroup_announce_check; bgp_conditional_adv.c) */
+	/* the sets make the attributes of a route a met condition sends */
 	ROUTEMAP_CTX_BGP_ADVERTISE,
+	/* decides only (bgp_conditional_adv.c) */
 	ROUTEMAP_CTX_BGP_CONDITION,
 	/* the sets make the attributes of the default */
 	ROUTEMAP_CTX_BGP_DEFAULT_ORIGINATE,
