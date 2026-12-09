@@ -18,7 +18,9 @@ connections it takes, from and to which address, and the queries).
 - polling-period, retry-interval, expire-interval: created, changed and
   deleted at run time, each with one restart, the value in show rpki
   configuration; a short polling period brings Serial Queries.
-- cache: host and tcp/port changed move the connection; a second cache
+- cache: host and tcp/port changed move the connection; source-address
+  created, changed and deleted: the cache sees the connection come from
+  that address, then from the interface's again; a second cache
   is added beside a running one and takes over when the first goes; an
   ssh cache is created, changed and deleted; the last cache deleted ends
   the connection, the rpki of a VRF deleted ends it too.
@@ -412,6 +414,32 @@ def test_cache_host_and_port(tgen):
         lambda: rpki_merge(r2, {"cache": [cache()]}),
         "the cache back at its start",
     )
+
+
+def test_source_address(tgen):
+    """source-address created, changed and deleted: each time one new
+    connection, which r1's cache sees coming from that address."""
+    r2 = tgen.gears["r2"]
+    for source, want_from in (
+        ("192.0.2.22", "192.0.2.22"),
+        ("192.0.2.23", "192.0.2.23"),
+        (None, "192.0.2.2"),
+    ):
+        before = connections(tgen, "r1", 15432)
+        if source:
+            rpki_merge(r2, {"cache": [cache(**{"source-address": source})]})
+        else:
+            edit_ok(r2, "delete", RPKI + "/cache[preference='1']/source-address")
+        what = "source-address %s" % (source or "deleted")
+        wait_for(
+            one_more_connection(tgen, "r1", 15432, before, want_from=want_from), what
+        )
+        wait_for(synced(r2, "192.0.2.1", 15432), what + ": not in sync")
+        got = servers(r2)[1]
+        if source:
+            assert got.get("source") == source, got
+        else:
+            assert "source" not in got, got
 
 
 def test_a_second_cache(tgen):
