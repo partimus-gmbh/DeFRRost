@@ -124,7 +124,7 @@ def setup_module(mod):
     logger.info("Testing OSPF VRF support")
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers.
     tgen.start_router()
