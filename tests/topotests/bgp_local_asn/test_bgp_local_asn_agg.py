@@ -240,7 +240,7 @@ def test_verify_bgp_local_as_agg_in_EBGP_p0(request):
                                 ]
                             }
                         }
-                    }
+                    },
                 }
             }
         }
