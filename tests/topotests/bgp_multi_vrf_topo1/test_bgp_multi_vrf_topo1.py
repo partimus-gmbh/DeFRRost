@@ -132,9 +132,6 @@ from lib.mgmt_edit import edit_ok
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: BGP from the JSON topology; three policy tests in a VRF fail on the model bgpd, not sorted"
-    ),
 ]
 
 
