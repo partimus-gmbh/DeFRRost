@@ -106,6 +106,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_model_af.c \
 	bgpd/bgp_model_af_rules.c \
 	bgpd/bgp_model_bmp_rules.c \
+	bgpd/bgp_model_rpki_rules.c \
 	bgpd/bgp_model_evpn.c \
 	bgpd/bgp_model_neighbor.c \
 	bgpd/bgp_model_neighbor_af.c \
@@ -210,6 +211,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_cfg.h \
 	bgpd/bgp_model.h \
 	bgpd/bgp_model_bmp.h \
+	bgpd/bgp_model_rpki.h \
 	bgpd/bgp_model_evpn.h \
 	bgpd/bgp_model_neighbor.h \
 	bgpd/bgp_model_policy_refs.h \
@@ -228,7 +230,7 @@ bgpd_bgpd_snmp_la_CFLAGS = $(AM_CFLAGS) $(SNMP_CFLAGS) -std=gnu11
 bgpd_bgpd_snmp_la_LDFLAGS = $(MODULE_LDFLAGS)
 bgpd_bgpd_snmp_la_LIBADD = lib/libfrrsnmp.la
 
-bgpd_bgpd_rpki_la_SOURCES = bgpd/bgp_rpki.c
+bgpd_bgpd_rpki_la_SOURCES = bgpd/bgp_rpki.c bgpd/bgp_rpki_model.c
 bgpd_bgpd_rpki_la_CFLAGS = $(AM_CFLAGS) $(RTRLIB_CFLAGS)
 bgpd_bgpd_rpki_la_LDFLAGS = $(MODULE_LDFLAGS)
 bgpd_bgpd_rpki_la_LIBADD = $(RTRLIB_LIBS)

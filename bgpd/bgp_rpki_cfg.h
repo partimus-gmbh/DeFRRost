@@ -89,4 +89,7 @@ extern bool rpki_cache_same(const struct rpki_vrf *rpki_vrf, const struct rpki_c
 extern void rpki_cache_sweep(struct rpki_vrf *rpki_vrf,
 			     bool (*keep)(uint8_t preference, void *arg), void *arg);
 
+/* The model of RPKI (bgpd/bgp_rpki_model.c): registers its apply. */
+extern void rpki_model_init(void);
+
 #endif /* _FRR_BGP_RPKI_CFG_H */

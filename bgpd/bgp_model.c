@@ -46,6 +46,7 @@
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_bmp.h"
+#include "bgpd/bgp_model_rpki.h"
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_session_hold.h"
@@ -2104,6 +2105,9 @@ DEFINE_HOOK(bgp_model_bmp_apply,
 	    (struct bgp *bgp, const struct lyd_node *inst, const struct lyd_node *tree),
 	    (bgp, inst, tree));
 
+/* The RPKI of every VRF by the rpki module (bgp_model_rpki.h), once per apply. */
+DEFINE_HOOK(bgp_model_rpki_apply, (const struct lyd_node *tree), (tree));
+
 static void bgp_model_bmp_instances_apply(const struct lyd_node *new)
 {
 	const struct lyd_node *top = bgp_model_top(new);
@@ -2177,6 +2181,8 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	bgp_model_instances_neighbors_apply(top, new);
 	/* BMP last: an instance it monitors runs, with its neighbors */
 	bgp_model_bmp_instances_apply(new);
+	/* RPKI: of the VRFs, whose instances run */
+	hook_call(bgp_model_rpki_apply, new);
 }
 
 /* the commit of the transaction holds bgpd (bgp_model_commit_apply()) until it is applied */
@@ -2314,6 +2320,43 @@ const struct frr_yang_module_info frr_bgp_bmp_info = {
 	.name = "frr-bgp-bmp",
 	.ignore_cfg_cbs = true,
 	.validate_candidate = bgp_model_bmp_validate,
+	.nodes = { { .xpath = NULL } },
+};
+
+/*
+ * The RPKI of the l3vpns: bgpd takes it with its rpki module, which
+ * registers bgp_model_rpki_apply. Without the module as BMP without its
+ * module (bgp_model_bmp_validate()).
+ */
+static int bgp_model_rpki_validate(const struct nb_config *candidate,
+				   const struct nb_config_cbs *changes, char *errmsg,
+				   size_t errmsg_len)
+{
+	const struct lyd_node *node;
+	char xpath[XPATH_MAXLEN];
+	int ret;
+
+	ret = bgp_model_rpki_rules(candidate, changes, errmsg, errmsg_len);
+	if (ret != NB_OK || hook_have_hooks(bgp_model_rpki_apply))
+		return ret;
+	node = bgp_model_rpki_first(candidate->dnode);
+	if (!node)
+		return NB_OK;
+	yang_dnode_get_path(node, xpath, sizeof(xpath));
+	if (mgmt_be_client_config_awaited(NULL)) {
+		zlog_err("BGP model: %s: %s: the RPKI configuration is not applied", xpath,
+			 BGP_MODEL_RPKI_NO_MODULE);
+		return NB_OK;
+	}
+	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, BGP_MODEL_RPKI_NO_MODULE);
+	return NB_ERR_VALIDATION;
+}
+
+/* frr-bgp-rpki: its nodes are below the objects of the BGP of an l3vpn, whose finish applies them. */
+const struct frr_yang_module_info frr_bgp_rpki_info = {
+	.name = "frr-bgp-rpki",
+	.ignore_cfg_cbs = true,
+	.validate_candidate = bgp_model_rpki_validate,
 	.nodes = { { .xpath = NULL } },
 };
 

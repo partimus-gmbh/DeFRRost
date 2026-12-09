@@ -85,7 +85,10 @@ class RTRConnHandler(socketserver.BaseRequestHandler):
         self.session_id = 2345
         self.serial = 1024
 
-        dbg(f"New connection from: {str(self.client_address)} ")
+        dbg(
+            f"New connection from: {str(self.client_address)} "
+            f"to: {str(self.request.getsockname())}"
+        )
         # TODO: register for notifies
 
     def finish(self) -> None:
@@ -312,10 +315,10 @@ class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         self.db = db
 
 
-def main():
+def main(port):
     db = RTRDatabase(VRPS_FILE)
-    server = ThreadedTCPServer((LISTEN_HOST, LISTEN_PORT), RTRConnHandler, db)
-    dbg(f"Server listening on {LISTEN_HOST} port {LISTEN_PORT}")
+    server = ThreadedTCPServer((LISTEN_HOST, port), RTRConnHandler, db)
+    dbg(f"Server listening on {LISTEN_HOST} port {port}")
     server.serve_forever()
 
 
@@ -327,4 +330,5 @@ if __name__ == "__main__":
         sys.__stderr__ = f
         sys.stderr = f
 
-    main()
+    # the port to listen on: the second argument, LISTEN_PORT without it
+    main(int(sys.argv[2]) if len(sys.argv) > 2 else LISTEN_PORT)
