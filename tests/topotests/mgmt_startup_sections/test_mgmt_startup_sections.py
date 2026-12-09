@@ -11,11 +11,12 @@ r1 keeps its configuration per daemon, each file with a section of its
 own: zebra.conf the route-map RZ and the BGP instance (AS 65001),
 staticd.conf the prefix-list PS, mgmtd.conf the access-list AM, the
 route-map RM and the input queue limit of all BGP instances. r2 holds the
-same in one section of an integrated frr.conf. Both run bgpd --model.
-After the start, mgmtd's running data, zebra and bgpd hold all of it, on
-r1 as on r2.
+same in one section of an integrated frr.conf. r3 and r4 hold what r1 and
+r2 hold, each file with the line "end" before its section, as "show
+running-config" prints it. All run bgpd --model. After the start,
+mgmtd's running data, zebra and bgpd hold all of it on each router.
 
-    r1 --- s1 --- r2
+    r1, r2, r3, r4 --- s1
 """
 
 import os
@@ -30,7 +31,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-ROUTERS = ["r1", "r2"]
+ROUTERS = ["r1", "r2", "r3", "r4"]
 ROUTE_MAPS = ["RM", "RZ"]
 PREFIX_LISTS = ["PS"]
 ACCESS_LISTS = ["AM"]
@@ -42,18 +43,21 @@ POLICY_DAEMONS = ["zebra", "bgpd"]
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
+    tgen = Topogen({"s1": tuple(ROUTERS)}, request.module.__name__)
     tgen.start_topology()
-    r1 = tgen.gears["r1"]
-    r1.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    r1.load_config(TopoRouter.RD_STATIC, os.path.join(CWD, "r1/staticd.conf"))
-    # after zebra, which copies its file to mgmtd.conf
-    r1.load_config(TopoRouter.RD_MGMTD, os.path.join(CWD, "r1/mgmtd.conf"))
-    r1.load_config(TopoRouter.RD_BGP, None, "--model")
-    tgen.gears["r2"].load_frr_config(
-        os.path.join(CWD, "r2/frr.conf"),
-        extra_daemons=[("bgpd", "--model"), "staticd"],
-    )
+    for name in ("r1", "r3"):
+        router = tgen.gears[name]
+        path = os.path.join(CWD, name)
+        router.load_config(TopoRouter.RD_ZEBRA, os.path.join(path, "zebra.conf"))
+        router.load_config(TopoRouter.RD_STATIC, os.path.join(path, "staticd.conf"))
+        # after zebra, which copies its file to mgmtd.conf
+        router.load_config(TopoRouter.RD_MGMTD, os.path.join(path, "mgmtd.conf"))
+        router.load_config(TopoRouter.RD_BGP, None, "--model")
+    for name in ("r2", "r4"):
+        tgen.gears[name].load_frr_config(
+            os.path.join(CWD, name, "frr.conf"),
+            extra_daemons=[("bgpd", "--model"), "staticd"],
+        )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
