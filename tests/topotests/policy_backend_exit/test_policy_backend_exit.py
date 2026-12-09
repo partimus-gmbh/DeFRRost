@@ -45,6 +45,9 @@ DAEMONS = [
     "nhrpd",
     "pathd",
 ]
+# bgpd runs as a model bgpd.
+DAEMON_ARGS = {"bgpd": "--model"}
+
 # The daemons that take the lists from mgmtd.
 LIST_HOLDERS = ["zebra"] + DAEMONS
 
@@ -65,7 +68,8 @@ def tgen(request):
     tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(
-        os.path.join(CWD, "r1/frr.conf"), extra_daemons=["staticd"] + DAEMONS
+        os.path.join(CWD, "r1/frr.conf"),
+        extra_daemons=["staticd"] + [(d, DAEMON_ARGS.get(d)) for d in DAEMONS],
     )
     tgen.start_router()
     yield tgen
