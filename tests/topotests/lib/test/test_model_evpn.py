@@ -214,3 +214,45 @@ def test_neighbor_route_map_and_next_hop_self_in_l2vpn_evpn():
     assert peer["address-family"] == {
         "l2vpn-evpn": {"export-route-map": "RM", "next-hop-self": {"enabled": True}}
     }
+
+
+class _Router:
+    def __init__(self, bgpd):
+        self.daemons = {"bgpd": 1} if bgpd else {}
+
+
+class _Tgen:
+    """What create_vrf_cfg() uses of a topogen in build mode."""
+
+    def __init__(self, logdir, bgpd):
+        self.logdir = logdir
+        self.gears = {"r1": None}
+        self.net = {"r1": _Router(bgpd)}
+        os.makedirs(os.path.join(logdir, "r1"))
+
+
+def _vrf_build(tmp_path, bgpd):
+    from lib import common_config
+
+    tgen = _Tgen(str(tmp_path), bgpd)
+    vrfs = [{"name": "RED", "vni": 75100}, {"name": "BLUE", "no_vni": 75200}]
+    assert common_config.create_vrf_cfg(tgen, None, {"r1": {"vrfs": vrfs}}, True)
+    path = os.path.join(str(tmp_path), "r1", common_config.FRRCFG_FILE)
+    text = ""
+    if os.path.exists(path):
+        with open(path) as f:
+            text = f.read()
+    return text, bgp_model_config.router_state(tgen, "r1", True)
+
+
+def test_a_vrf_vni_has_the_tenant_as_its_only_owner(tmp_path):
+    text, built = _vrf_build(tmp_path, bgpd=True)
+    assert "vni" not in text, text
+    (red,) = built["frr-services:services"]["l3vpn"]
+    assert red["domain"] == [{"name": DOMAIN, "evpn": {"l3vni": 75100}}]
+
+
+def test_a_vrf_vni_without_bgpd_is_zebras(tmp_path):
+    text, built = _vrf_build(tmp_path, bgpd=False)
+    assert "vni 75100" in text and "no vni 75200" in text, text
+    assert built == {}
