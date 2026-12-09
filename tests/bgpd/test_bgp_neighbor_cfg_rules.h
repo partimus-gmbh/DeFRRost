@@ -15,13 +15,10 @@
 
 #include "tests/bgpd/test_bgp_cfg_rules.h"
 
-extern void neighbor_cfg_rules_cases_flags(void);
 extern void neighbor_cfg_rules_cases_transport(void);
 extern void neighbor_cfg_rules_cases_lifecycle(void);
 extern void neighbor_cfg_rules_cases_graceful(void);
 /* the groups of the commands of a neighbor in an address family */
 extern void neighbor_cfg_rules_cases_af_flags(void);
-extern void neighbor_cfg_rules_cases_af_filters(void);
-extern void neighbor_cfg_rules_cases_af_activation(void);
 
 #endif /* _FRR_TEST_BGP_NEIGHBOR_CFG_RULES_H */

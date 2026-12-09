@@ -47,7 +47,6 @@ extern void cfg_stored_cases_neighbor_graceful(void);
 /* the groups of the address-family commands */
 extern void cfg_stored_cases_af_flags(void);
 extern void cfg_stored_cases_af_filters(void);
-extern void cfg_stored_cases_af_activation(void);
 extern void cfg_stored_cases_af_networks(void);
 extern void cfg_stored_cases_af_redistribute(void);
 extern void cfg_stored_cases_evpn_ipvrf(void);

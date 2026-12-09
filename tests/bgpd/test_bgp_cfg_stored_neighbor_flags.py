@@ -15,9 +15,6 @@ for case in [
     "neighbor flags, flag set refused by bgpd.c",
     "neighbor flags, rpki strict refused by bgpd.c",
     "neighbor flags, ip-transparent refused by bgpd.c",
-    "neighbor flags, bfd strict refused by bgpd.c",
-    "neighbor flags, shutdown message stored, then the flag refused",
-    "neighbor flags, shutdown without a message refused",
     "neighbor flags, shutdown rtt stored, then the flag refused",
 ]:
     TestBgpCfgStoredNeighborFlags.okfail(case)

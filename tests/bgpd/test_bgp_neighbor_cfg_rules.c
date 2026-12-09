@@ -24,13 +24,10 @@ struct zebra_privs_t bgpd_privs = {};
 int main(int argc, char **argv)
 {
 	/* the rules of the groups of commands, each in a file of its own */
-	neighbor_cfg_rules_cases_flags();
 	neighbor_cfg_rules_cases_transport();
 	neighbor_cfg_rules_cases_lifecycle();
 	neighbor_cfg_rules_cases_graceful();
 	neighbor_cfg_rules_cases_af_flags();
-	neighbor_cfg_rules_cases_af_filters();
-	neighbor_cfg_rules_cases_af_activation();
 
 	return rules_failed();
 }

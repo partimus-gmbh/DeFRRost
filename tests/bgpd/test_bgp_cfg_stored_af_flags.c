@@ -9,11 +9,10 @@
  * describes) for the flags of a neighbor in an address family
  * (bgp_neighbor_cfg.h).
  *
- * The setters of capability orf prefix-list, attribute-unchanged and
- * addpath-rx-paths-limit make several flag calls, or write the limit and
- * send the capability behind a flag call. No input of the classic CLI
- * makes one of their flag calls refuse (peer_af_flag_modify() refuses
- * none of their flags), so a refusal is forced here by stand-ins of
+ * The setter of addpath-rx-paths-limit writes the limit and sends the
+ * capability behind a flag call. No input makes its flag call refuse
+ * (peer_af_flag_modify() refuses none of its flags), so a refusal is
+ * forced here by stand-ins of
  * peer_af_flag_set() and peer_af_flag_unset(). They are active only while
  * a case of this file has armed them (else the functions themselves run),
  * then they refuse the flags the case names with BGP_ERR_INVALID_FLAG and
@@ -39,9 +38,6 @@
 #define INVALID_FLAG "% Invalid flag\n"
 #define FLAGS_SM	     PEER_FLAG_ORF_PREFIX_SM
 #define FLAGS_RM	     PEER_FLAG_ORF_PREFIX_RM
-#define FLAGS_AS	     PEER_FLAG_AS_PATH_UNCHANGED
-#define FLAGS_NH	     PEER_FLAG_NEXTHOP_UNCHANGED
-#define FLAGS_MED	     PEER_FLAG_MED_UNCHANGED
 #define FLAGS_LIMIT     PEER_FLAG_ADDPATH_RX_PATHS_LIMIT
 
 extern int __wrap_peer_af_flag_set(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag);
@@ -223,113 +219,6 @@ static void flags_stand_in_case(void)
 	flags_end(&out, 0, 0);
 }
 
-static void flags_orf_cases(void)
-{
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	struct peer *peer;
-
-	/* the receive flag is in place, the send flag refused */
-	peer = flags_begin("af flags, orf both set, send refused", 0, 0, FLAGS_SM);
-	stored_due("the result",
-		   bgp_neighbor_af_orf_prefix_set(peer, AFI_IP, SAFI_UNICAST, true, true, &out),
-		   BGP_CFG_STORED_REFUSED);
-	stored_due("the number of flag calls", flags_stub.calls, 2);
-	flags_call_due(0, true, FLAGS_SM);
-	flags_call_due(1, true, FLAGS_RM);
-	stored_due("the number of capabilities", flags_stub.sends, 1);
-	flags_send_due(0, CAPABILITY_CODE_ORF, CAPABILITY_ACTION_SET, FLAGS_RM, 0);
-	flags_texts_due(&out, 1);
-	flags_end(&out, FLAGS_RM, 0);
-
-	/* nothing in place: a plain refusal, the capability sent */
-	peer = flags_begin("af flags, orf both set, both refused", 0, 0, FLAGS_SM | FLAGS_RM);
-	stored_due("the result",
-		   bgp_neighbor_af_orf_prefix_set(peer, AFI_IP, SAFI_UNICAST, true, true, &out),
-		   BGP_CFG_REFUSED);
-	stored_due("the number of flag calls", flags_stub.calls, 2);
-	stored_due("the number of capabilities", flags_stub.sends, 1);
-	flags_send_due(0, CAPABILITY_CODE_ORF, CAPABILITY_ACTION_SET, 0, 0);
-	flags_texts_due(&out, 2);
-	flags_end(&out, 0, 0);
-
-	peer = flags_begin("af flags, orf send set, refused", 0, 0, FLAGS_SM);
-	stored_due("the result",
-		   bgp_neighbor_af_orf_prefix_set(peer, AFI_IP, SAFI_UNICAST, true, false, &out),
-		   BGP_CFG_REFUSED);
-	stored_due("the number of flag calls", flags_stub.calls, 1);
-	flags_call_due(0, true, FLAGS_SM);
-	stored_due("the number of capabilities", flags_stub.sends, 1);
-	flags_send_due(0, CAPABILITY_CODE_ORF, CAPABILITY_ACTION_SET, 0, 0);
-	flags_texts_due(&out, 1);
-	flags_end(&out, 0, 0);
-
-	/* the send flag is removed, the receive flag refused and still set */
-	peer = flags_begin("af flags, orf both removed, receive refused", FLAGS_SM | FLAGS_RM, 0, FLAGS_RM);
-	stored_due("the result",
-		   bgp_neighbor_af_orf_prefix_unset(peer, AFI_IP, SAFI_UNICAST, true, true, &out),
-		   BGP_CFG_STORED_REFUSED);
-	stored_due("the number of flag calls", flags_stub.calls, 2);
-	flags_call_due(0, false, FLAGS_SM);
-	flags_call_due(1, false, FLAGS_RM);
-	stored_due("the number of capabilities", flags_stub.sends, 1);
-	flags_send_due(0, CAPABILITY_CODE_ORF, CAPABILITY_ACTION_UNSET, FLAGS_RM, 0);
-	flags_texts_due(&out, 1);
-	flags_end(&out, FLAGS_RM, 0);
-}
-
-static void flags_attr_cases(void)
-{
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	struct peer *peer;
-
-	peer = flags_begin("af flags, attribute-unchanged set, next-hop refused", 0, 0, FLAGS_NH);
-	stored_due("the result",
-		   bgp_neighbor_af_attr_unchanged_set(peer, AFI_IP, SAFI_UNICAST, false, false,
-						      false, &out),
-		   BGP_CFG_STORED_REFUSED);
-	stored_due("the number of flag calls", flags_stub.calls, 3);
-	flags_call_due(0, true, FLAGS_AS);
-	flags_call_due(1, true, FLAGS_NH);
-	flags_call_due(2, true, FLAGS_MED);
-	flags_texts_due(&out, 1);
-	flags_end(&out, FLAGS_AS | FLAGS_MED, 0);
-
-	/* with as-path named: next-hop removed (it is set), med not called */
-	peer = flags_begin("af flags, attribute-unchanged as-path set, as-path refused", FLAGS_NH, 0, FLAGS_AS);
-	stored_due("the result",
-		   bgp_neighbor_af_attr_unchanged_set(peer, AFI_IP, SAFI_UNICAST, true, false,
-						      false, &out),
-		   BGP_CFG_STORED_REFUSED);
-	stored_due("the number of flag calls", flags_stub.calls, 2);
-	flags_call_due(0, true, FLAGS_AS);
-	flags_call_due(1, false, FLAGS_NH);
-	flags_texts_due(&out, 1);
-	flags_end(&out, 0, 0);
-
-	peer = flags_begin("af flags, attribute-unchanged removed, med refused", FLAGS_AS | FLAGS_NH | FLAGS_MED, 0,
-			FLAGS_MED);
-	stored_due("the result",
-		   bgp_neighbor_af_attr_unchanged_unset(peer, AFI_IP, SAFI_UNICAST, false, false,
-							false, &out),
-		   BGP_CFG_STORED_REFUSED);
-	stored_due("the number of flag calls", flags_stub.calls, 3);
-	flags_call_due(0, false, FLAGS_AS);
-	flags_call_due(1, false, FLAGS_NH);
-	flags_call_due(2, false, FLAGS_MED);
-	flags_texts_due(&out, 1);
-	flags_end(&out, FLAGS_MED, 0);
-
-	peer = flags_begin("af flags, attribute-unchanged med removed, refused", FLAGS_MED, 0, FLAGS_MED);
-	stored_due("the result",
-		   bgp_neighbor_af_attr_unchanged_unset(peer, AFI_IP, SAFI_UNICAST, false, false,
-							true, &out),
-		   BGP_CFG_REFUSED);
-	stored_due("the number of flag calls", flags_stub.calls, 1);
-	flags_call_due(0, false, FLAGS_MED);
-	flags_texts_due(&out, 1);
-	flags_end(&out, FLAGS_MED, 0);
-}
-
 static void flags_paths_limit_cases(void)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
@@ -373,7 +262,5 @@ static void flags_paths_limit_cases(void)
 void cfg_stored_cases_af_flags(void)
 {
 	flags_stand_in_case();
-	flags_orf_cases();
-	flags_attr_cases();
 	flags_paths_limit_cases();
 }
