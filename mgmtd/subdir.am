@@ -23,6 +23,7 @@ mgmtd_libmgmt_be_nb_la_SOURCES = \
 	bgpd/bgp_model_rules.c \
 	bgpd/bgp_model_af_rules.c \
 	bgpd/bgp_model_bmp_rules.c \
+	bgpd/bgp_model_rpki_rules.c \
 	bgpd/bgp_model_policy_refs.c \
 	bgpd/bgp_community_wellknown.c \
 	# end
@@ -85,6 +86,7 @@ nodist_mgmtd_mgmtd_SOURCES = \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-bmp.yang.c \
+	yang/frr-bgp-rpki.yang.c \
 	yang/ietf/ietf-netconf.yang.c \
 	yang/ietf/ietf-netconf-with-defaults.yang.c \
 	# nothing

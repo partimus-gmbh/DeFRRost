@@ -24,6 +24,7 @@
 #include "srv6.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_bmp.h"
+#include "bgpd/bgp_model_rpki.h"
 #include "zebra/zebra_cli.h"
 #include "zebra/zebra_services.h"
 
@@ -218,6 +219,8 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_bgp_policy_cli_info,
 	/* the BMP of the instances, which bgpd takes with its bmp module */
 	&frr_bgp_bmp_cli_info,
+	/* the RPKI of the l3vpns, which bgpd takes with its rpki module */
+	&frr_bgp_rpki_cli_info,
 	/*
 	 * The other augments of the route-maps and the lists, BGP's clauses
 	 * and community-lists among them, are loaded without callbacks by

@@ -1212,6 +1212,7 @@ static int bgp_rpki_module_init(void)
 	hook_register(bgp_hook_config_write_debug, &bgp_rpki_write_debug);
 	hook_register(bgp_hook_vrf_update, &bgp_rpki_vrf_update);
 	hook_register(bgp_hook_config_write_vrf, &bgp_rpki_hook_write_vrf);
+	rpki_model_init();
 
 	return 0;
 }
