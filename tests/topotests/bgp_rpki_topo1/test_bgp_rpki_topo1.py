@@ -18,9 +18,49 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.staticd, pytest.mark.mgmtd]
+
+# r2 runs bgpd --model with the rpki module: its BGP and RPKI are model data
+SERVICES = "/frr-services:services"
+BASE = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+RPKI = BASE + "/frr-bgp-rpki:rpki"
+VRF10 = SERVICES + "/l3vpn[name='vrf10']/frr-bgp:bgp"
+RPKI_MODULE = "frr-bgp-rpki:rpki"
+
+
+def rpki_cache(host):
+    "The cache of preference 1 at host, port 15432."
+    return {"preference": 1, "host": host, "tcp": {"port": 15432}}
+
+
+def neighbor_merge(router, neighbor, data, base=BASE):
+    "Merge data into the model node of neighbor of the instance at base."
+    edit_ok(
+        router,
+        "merge",
+        base + "/neighbor[address='%s']" % neighbor,
+        {"frr-bgp:neighbor": [dict({"address": neighbor}, **data)]},
+    )
+
+
+def import_route_map(router, neighbor, name, base=BASE):
+    "The import route-map of neighbor in IPv4 unicast: name, None deletes it."
+    xpath = (
+        base
+        + "/neighbor[address='%s']/address-family/ipv4-unicast/import-route-map"
+        % neighbor
+    )
+    if name is None:
+        edit_ok(router, "delete", xpath)
+        return
+    neighbor_merge(
+        router,
+        neighbor,
+        {"address-family": {"ipv4-unicast": {"import-route-map": name}}},
+        base,
+    )
 
 
 def build_topo(tgen):
@@ -50,6 +90,11 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for _, (rname, router) in enumerate(router_list.items(), 1):
+        if rname == "r2":
+            router.load_frr_config(
+                daemons=["zebra", "staticd", ("bgpd", "--model -M bgpd_rpki")]
+            )
+            continue
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
@@ -59,7 +104,6 @@ def setup_module(mod):
         router.load_config(
             TopoRouter.RD_BGP,
             os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-            " -M bgpd_rpki" if rname == "r2" else "",
         )
 
     tgen.gears["r2"].run("ip link add vrf10 type vrf table 10")
@@ -73,6 +117,7 @@ def setup_module(mod):
     tgen.gears["r2"].run("ip link set r2-eth1 master vrf10")
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r2"])
 
     global rtrd_process
     rtrd_process = {}
@@ -225,14 +270,7 @@ def test_show_bgp_rpki_prefixes_no_rpki_cache():
 
     step("Remove RPKI server from configuration")
     rname = "r2"
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-rpki
- no rpki cache tcp 192.0.2.1 15432 preference 1
-exit
-"""
-    )
+    edit_ok(tgen.gears[rname], "delete", RPKI + "/cache[preference='1']")
 
     step("Check RPKI connection state")
 
@@ -255,13 +293,11 @@ def test_show_bgp_rpki_prefixes_reconnect():
     step("Restore RPKI server configuration")
 
     rname = "r2"
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-rpki
- rpki cache tcp 192.0.2.1 15432 preference 1
-exit
-"""
+    edit_ok(
+        tgen.gears[rname],
+        "merge",
+        RPKI,
+        {RPKI_MODULE: {"cache": [rpki_cache("192.0.2.1")]}},
     )
 
     step("Check RPKI prefix table")
@@ -318,13 +354,8 @@ def test_no_rpki_command():
         )
         return "connectedGroup" in output and "connections" in output
 
-    step("Remove full RPKI configuration using no rpki")
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-no rpki
-"""
-    )
+    step("Remove the full RPKI configuration")
+    edit_ok(tgen.gears[rname], "delete", RPKI)
 
     step("Verify RPKI cache disconnects after no rpki")
     _, result = topotest.run_and_expect(
@@ -333,14 +364,11 @@ no rpki
     assert result, "RPKI is still connected on {} after no rpki".format(rname)
 
     step("Restore RPKI configuration")
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-rpki
- rpki retry_interval 5
- rpki cache tcp 192.0.2.1 15432 preference 1
-exit
-"""
+    edit_ok(
+        tgen.gears[rname],
+        "merge",
+        RPKI,
+        {RPKI_MODULE: {"retry-interval": 5, "cache": [rpki_cache("192.0.2.1")]}},
     )
 
     step("Verify RPKI reconnects after restoring configuration")
@@ -399,14 +427,7 @@ def test_show_bgp_rpki_route_map():
             }
         },
     )
-    tgen.gears[rname].vtysh_cmd(
-        """
-        configure
-        router bgp 65002
-        address-family ipv4 unicast
-        neighbor 192.0.2.1 route-map RPKI in
-        """
-    )
+    import_route_map(tgen.gears[rname], "192.0.2.1", "RPKI")
 
     for rpki_state in ["valid", "invalid", "notfound", None]:
         if rpki_state:
@@ -446,15 +467,11 @@ def test_show_bgp_rpki_prefixes_vrf():
     step("Configure RPKI cache server on vrf10")
 
     rname = "r2"
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-vrf vrf10
- rpki
-  rpki cache tcp 192.0.2.3 15432 preference 1
- exit
-exit
-"""
+    edit_ok(
+        tgen.gears[rname],
+        "merge",
+        VRF10 + "/frr-bgp-rpki:rpki",
+        {RPKI_MODULE: {"cache": [rpki_cache("192.0.2.3")]}},
     )
 
     step("Check vrf10 RPKI prefix table")
@@ -502,14 +519,7 @@ def test_show_bgp_rpki_route_map_vrf():
     step("Apply RPKI valid route-map on vrf10 neighbor")
 
     rname = "r2"
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-router bgp 65002 vrf vrf10
- address-family ipv4 unicast
-  neighbor 192.0.2.3 route-map RPKI in
-"""
-    )
+    import_route_map(tgen.gears[rname], "192.0.2.3", "RPKI", VRF10)
 
     for rpki_state in ["valid", "invalid", "notfound", None]:
         if rpki_state:
@@ -566,13 +576,12 @@ def test_bgp_ecommunity_rpki():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Didn't receive RPKI extended community"
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp 65002
-      address-family ipv4 unicast
-       no neighbor 192.168.4.4 send-community extended rpki
-    """
+    edit_ok(
+        r2,
+        "delete",
+        BASE
+        + "/neighbor[address='192.168.4.4']/address-family/ipv4-unicast"
+        + "/send-community/extended-rpki",
     )
 
     test_func = functools.partial(_bgp_check_ecommunity_rpki)
@@ -713,14 +722,7 @@ def test_rpki_invalid_state():
 
     step("Remove any existing route-map from r1 neighbor to see all routes")
     rname = "r2"
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-router bgp 65002
- address-family ipv4 unicast
-  no neighbor 192.0.2.1 route-map RPKI in
-"""
-    )
+    import_route_map(tgen.gears[rname], "192.0.2.1", None)
 
     step("Verify RPKI invalid route is present")
 
@@ -807,14 +809,7 @@ def test_rpki_route_map_deny_invalid():
             }
         },
     )
-    tgen.gears[rname].vtysh_cmd(
-        """
-        configure
-        router bgp 65002
-        address-family ipv4 unicast
-        neighbor 192.0.2.1 route-map DENY-INVALID in
-        """
-    )
+    import_route_map(tgen.gears[rname], "192.0.2.1", "DENY-INVALID")
 
     step("Verify invalid route 10.0.0.0/24 is rejected")
 
@@ -845,14 +840,7 @@ def test_rpki_route_map_deny_invalid():
     )
 
     step("Remove deny-invalid route-map from neighbor")
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-router bgp 65002
- address-family ipv4 unicast
-  no neighbor 192.0.2.1 route-map DENY-INVALID in
-"""
-    )
+    import_route_map(tgen.gears[rname], "192.0.2.1", None)
 
 
 def test_rpki_strict_mode():
@@ -881,13 +869,7 @@ def test_rpki_strict_mode():
     assert result, "r4 peer not Established before strict test"
 
     step("Configure rpki strict on r4 neighbor and stop RPKI")
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-router bgp 65002
- neighbor 192.168.4.4 rpki strict
-"""
-    )
+    neighbor_merge(tgen.gears[rname], "192.168.4.4", {"wait-for-rpki-cache": True})
     tgen.gears[rname].vtysh_cmd("rpki stop")
 
     step("Clear r4 peer to trigger FSM re-evaluation")
@@ -919,12 +901,10 @@ router bgp 65002
     ), "r4 peer did not reach Established after RPKI started with strict mode"
 
     step("Remove rpki strict from r4 neighbor")
-    tgen.gears[rname].vtysh_cmd(
-        """
-configure
-router bgp 65002
- no neighbor 192.168.4.4 rpki strict
-"""
+    edit_ok(
+        tgen.gears[rname],
+        "delete",
+        BASE + "/neighbor[address='192.168.4.4']/wait-for-rpki-cache",
     )
 
 
@@ -943,13 +923,14 @@ def test_rpki_extcommunity_match():
     r4 = tgen.gears["r4"]
 
     step("Re-enable send-community extended rpki on r2 toward r4")
-    r2.vtysh_cmd(
-        """
-configure
-router bgp 65002
- address-family ipv4 unicast
-  neighbor 192.168.4.4 send-community extended rpki
-"""
+    neighbor_merge(
+        r2,
+        "192.168.4.4",
+        {
+            "address-family": {
+                "ipv4-unicast": {"send-community": {"extended-rpki": True}}
+            }
+        },
     )
     r2.vtysh_cmd("clear ip bgp 192.168.4.4 soft out")
 
@@ -1076,15 +1057,16 @@ router bgp 65530
 configure
 interface r2-eth0
  ipv6 address 2001:db8:100::2/64
-!
-router bgp 65002
- neighbor 2001:db8:100::1 remote-as 65530
- neighbor 2001:db8:100::1 timers 1 3
- neighbor 2001:db8:100::1 timers connect 1
- address-family ipv6 unicast
-  neighbor 2001:db8:100::1 activate
- exit-address-family
 """
+    )
+    neighbor_merge(
+        r2,
+        "2001:db8:100::1",
+        {
+            "remote-as": 65530,
+            "timers": {"keepalive": 1, "holdtime": 3, "connect-retry": 1},
+            "address-family": {"ipv6-unicast": {"admin-state": "enable"}},
+        },
     )
 
     rname = "r2"
