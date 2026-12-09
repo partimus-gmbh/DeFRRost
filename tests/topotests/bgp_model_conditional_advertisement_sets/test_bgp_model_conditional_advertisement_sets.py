@@ -30,6 +30,7 @@ waits, except in the steps where A comes and goes.
 """
 
 import json
+import re
 import time
 
 import pytest
@@ -639,6 +640,60 @@ def test_default_originate_next_hop(tgen):
     failures = [default_next_hop(tgen, *case) for case in cases]
     failures = [failure for failure in failures if failure]
     assert not failures, "\n".join(failures)
+
+
+def attribute_count(router):
+    "The number of BGP attributes router holds."
+    out = router.vtysh_cmd("show bgp memory")
+    match = re.search(r"(\d+) BGP attributes", out)
+    assert match, "no attribute count in %s" % out
+    return int(match.group(1))
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_attribute_count(router, want):
+    got = attribute_count(router)
+    return (
+        None
+        if got == want
+        else "%s holds %s attributes, not %s"
+        % (
+            router.name,
+            got,
+            want,
+        )
+    )
+
+
+def test_default_originate_releases_attributes(tgen):
+    """r1 originates the default for r5 with a route-map that matches A and
+    sets a MED, five MEDs one after the other. Once the default-originate
+    is gone again r1 holds as many attributes as before: none of the
+    defaults it made stays behind."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r5 = tgen.gears["r1"], tgen.gears["r5"]
+    held = prefixes(r5)
+    before = attribute_count(r1)
+    for med in range(1, 6):
+        merge(
+            tgen,
+            policy(
+                [route_map("DEF", "PD", metric(med))],
+                [prefix_list("PD", A)],
+            ),
+            family(R5, {"default-originate": {"enabled": True, "route-map": "DEF"}}),
+        )
+        wait_attributes(r5, "0.0.0.0/0", med=med)
+    remove(tgen, FAMILY % R5 + "/default-originate")
+    wait_prefixes(r5, held)
+    remove(
+        tgen,
+        RMAP + "/route-map[name='DEF']",
+        FILTER + "/prefix-list[type='ipv4'][name='PD']",
+    )
+    result = _wait_attribute_count(r1, before)
+    assert result is None, result
 
 
 if __name__ == "__main__":
