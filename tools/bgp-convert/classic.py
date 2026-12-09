@@ -1145,6 +1145,9 @@ GLOBAL_BOOL = {
         True,
         False,
     ),
+    "bgp snmp traps rfc4273": ("snmp/traps/rfc4273", True, False),
+    "bgp snmp traps rfc4382": ("snmp/traps/rfc4382", True, False),
+    "bgp snmp traps bgp4-mibv2": ("snmp/traps/bgp4-mibv2", True, False),
 }
 
 # The kinds of `dump bgp KIND PATH [INTERVAL]`: the container of mrt-dump
@@ -1465,8 +1468,6 @@ class Reader:
         if neg:
             words = words[1:]
         text = " ".join(words)
-        if text.startswith("bgp snmp "):
-            raise Refused("SNMP: all-instances/snmp is not built in bgpd")
         if text in GLOBAL_BOOL:
             leaf, yes, no = GLOBAL_BOOL[text]
             value = no if neg else yes

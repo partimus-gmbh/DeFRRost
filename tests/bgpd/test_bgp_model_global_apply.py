@@ -11,6 +11,7 @@ class TestBgpModelGlobalApply(frrtest.TestMultiOut):
 
 # the cases of test_bgp_model_global_apply.c, in the order it runs them
 CASES = [
+    "snmp: bgpd starts with the default notifications",
     "flowspec: a tree without the families is taken",
     "flowspec: no family, every interface",
     "flowspec: an interface of IPv4 is taken",
@@ -45,6 +46,28 @@ CASES = [
     "mrt: an interval without a path is refused",
     "mrt: extended timestamps without a path are refused",
     "mrt: a refused tree leaves the dumps",
+    "snmp: a tree without snmp is taken",
+    "snmp: the defaults, BGP4-MIB and MPLS-L3VPN-STD-MIB",
+    "snmp: rfc4273 off",
+    "snmp: rfc4273 on",
+    "snmp: rfc4382 off",
+    "snmp: rfc4382 on",
+    "snmp: bgp4-mibv2 on",
+    "snmp: bgp4-mibv2 off",
+    "snmp: every notification off",
+    "snmp: one turned on, one back to its default, one off",
+    "snmp: another setting leaves them",
+    "snmp: removed, back to the defaults",
+    "snmp: the empty tree, the defaults",
+    "snmp: a cold start equals the live change",
+    "snmp: agentx false is taken without the module",
+    "snmp: agentx true is refused without the module",
+    "snmp: the refused tree started nothing",
+    "snmp: agentx true is taken with the module",
+    "snmp: it starts the subagent once",
+    "snmp: a second commit does not start it again",
+    "snmp: agentx false leaves it on",
+    "snmp: true again starts nothing more",
 ]
 
 for case in CASES:

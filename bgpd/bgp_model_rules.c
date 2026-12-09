@@ -598,13 +598,11 @@ bool bgp_model_view_has(const char *path)
 }
 
 /*
- * The settings of an instance, outside the neighbors, groups and
- * address families, and of /frr-bgp:bgp, that the model has and bgpd does
- * not build yet. A tree that writes a leaf below one of them itself is
- * refused, so that no commit succeeds that changes nothing in bgpd. A
- * setting bgpd builds has no row. The rows of an instance (a view, the BGP
- * of an l3vpn) are the ones of not_built_instance, the rows of
- * /frr-bgp:bgp the ones of not_built.
+ * The settings of an instance (a view, the BGP of an l3vpn), outside the
+ * neighbors, groups and address families, that the model has and bgpd
+ * does not build yet. A tree that writes a leaf below one of them itself
+ * is refused, so that no commit succeeds that changes nothing in bgpd. A
+ * setting bgpd builds has no row.
  *
  * The neighbors, interface neighbors and groups of the BGP of an
  * l3vpn and the neighbors and groups of a view are checked leaf by leaf against the leaf table
@@ -615,11 +613,6 @@ bool bgp_model_view_has(const char *path)
 static const char *const not_built_instance[] = {
 	"srv6",
 	"best-path/prefer-mpls-over-srv6",
-};
-
-/* all-instances/interface is built but its label swap (interfaces_validate()) */
-static const char *const not_built[] = {
-	"all-instances/snmp",
 };
 
 /* The first leaf at or below node that the tree writes itself and that is no list key. */
@@ -776,15 +769,6 @@ static int not_built_validate(const struct lyd_node *node, char *errmsg, size_t 
 	if (leaf)
 		return not_built_refused(leaf, errmsg, errmsg_len);
 	return bgp_model_af_validate(node, errmsg, errmsg_len);
-}
-
-/* top: /frr-bgp:bgp, the rows of all-instances. */
-static int top_not_built_validate(const struct lyd_node *top, char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *leaf;
-
-	leaf = not_built_written(top, not_built, array_size(not_built), false);
-	return leaf ? not_built_refused(leaf, errmsg, errmsg_len) : NB_OK;
 }
 
 /*
@@ -4662,9 +4646,7 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	if (ret != NB_OK || policy_changes_only(changes))
 		return ret;
 	if (top) {
-		ret = top_not_built_validate(top, errmsg, errmsg_len);
-		if (ret == NB_OK)
-			ret = mrt_dump_validate(all, errmsg, errmsg_len);
+		ret = mrt_dump_validate(all, errmsg, errmsg_len);
 		if (ret == NB_OK)
 			ret = interfaces_validate(all, errmsg, errmsg_len);
 		for (view = bgp_model_next_view(top, NULL); ret == NB_OK && view;

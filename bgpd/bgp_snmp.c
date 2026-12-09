@@ -33,14 +33,6 @@
 
 static int bgp_cli_snmp_traps_config_write(struct vty *vty);
 
-static void bgp_snmp_traps_init(void)
-{
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273);
-	/* BGP4MIBv2 traps are disabled by default */
-
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4382);
-}
-
 int bgp_cli_snmp_traps_config_write(struct vty *vty)
 {
 	int write = 0;
@@ -88,7 +80,6 @@ int bgpTrapBackwardTransition(struct peer *peer)
 static int bgp_snmp_init(struct event_loop *tm)
 {
 	smux_init(tm);
-	bgp_snmp_traps_init();
 	bgp_snmp_bgp4_init(tm);
 	bgp_snmp_bgp4v2_init(tm);
 	bgp_mpls_l3vpn_module_init();

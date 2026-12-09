@@ -792,8 +792,19 @@ def test_every_refused_line_is_reported():
     assert [n for n, _, _ in lines] == [2, 5, 6]
 
 
-def test_not_built_settings_are_refused():
-    assert "not built" in refusals("bgp snmp traps bgp4-mibv2\n")[0][2]
+def test_the_snmp_traps():
+    t = top(
+        "bgp snmp traps bgp4-mibv2\n"
+        "no bgp snmp traps rfc4273\n"
+        "no bgp snmp traps rfc4382\n"
+        "bgp snmp traps rfc4382\n"
+    )
+    assert t["all-instances"]["snmp"] == {
+        "traps": {"bgp4-mibv2": True, "rfc4273": False, "rfc4382": True}
+    }
+    assert top("no bgp snmp traps bgp4-mibv2\n")["all-instances"]["snmp"] == {
+        "traps": {"bgp4-mibv2": False}
+    }
 
 
 # ---------------------------------------------------------- dynamic neighbors
