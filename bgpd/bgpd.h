@@ -1357,6 +1357,11 @@ struct bgp_nexthop {
 	struct in_addr v4;
 	struct in6_addr v6_global;
 	struct in6_addr v6_local;
+	/*
+	 * The family of the session: IPv6 between global IPv6 addresses,
+	 * else IPv4 (an unnumbered session too).
+	 */
+	afi_t afi;
 };
 
 /* BGP addpath values */
@@ -3760,6 +3765,18 @@ static inline afi_t bgp_ls_nexthop_afi(const struct peer *peer)
 {
 	return CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6) ? AFI_IP6
 											  : AFI_IP;
+}
+
+/*
+ * The family of the next hop of a network's EVPN route on peer's session:
+ * the session's (struct bgp_nexthop). Every other EVPN route keeps the
+ * family of its own next hop. An unnumbered session's IPv4 next hop is
+ * its interface's address or the router-id (bgp_zebra_nexthop_set()). The
+ * update group's copy of the peer keeps it.
+ */
+static inline afi_t bgp_evpn_self_nexthop_afi(const struct peer *peer)
+{
+	return peer->nexthop.afi == AFI_IP6 ? AFI_IP6 : AFI_IP;
 }
 
 /*

@@ -487,6 +487,10 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	    (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED)))
 		key = jhash(&peer->nexthop.v6_global, IPV6_MAX_BYTELEN, key);
 
+	/* the family of the next hop of a network's EVPN route */
+	if (afi == AFI_L2VPN)
+		key = jhash_1word(bgp_evpn_self_nexthop_afi(peer), key);
+
 	key = jhash_1word(CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV4), key);
 
 	key = jhash_1word(CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6), key);
@@ -724,6 +728,9 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 	    (CHECK_FLAG(flags1, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED) ||
 	     CHECK_FLAG(flags2, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED)) &&
 	    !IPV6_ADDR_SAME(&pe1->nexthop.v6_global, &pe2->nexthop.v6_global))
+		return false;
+
+	if (afi == AFI_L2VPN && bgp_evpn_self_nexthop_afi(pe1) != bgp_evpn_self_nexthop_afi(pe2))
 		return false;
 
 	return true;

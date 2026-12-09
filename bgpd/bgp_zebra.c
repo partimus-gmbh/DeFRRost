@@ -830,6 +830,11 @@ bool bgp_zebra_nexthop_set(union sockunion *local, union sockunion *remote,
 	if (!remote)
 		return false;
 
+	nexthop->afi = remote->sa.sa_family == AF_INET6 &&
+				       !IN6_IS_ADDR_LINKLOCAL(&remote->sin6.sin6_addr)
+			       ? AFI_IP6
+			       : AFI_IP;
+
 	if (local->sa.sa_family == AF_INET) {
 		nexthop->v4 = local->sin.sin_addr;
 		if (peer->update_if)

@@ -570,6 +570,13 @@ families have them. An entry is keyed by the fields of its RD, its
   as withdrawn by its receivers, so the schema takes one.
 - ``router-mac``: sent in the Router's MAC extended community.
 
+Such a route belongs to no VNI and has no tunnel endpoint of its own: it is
+sent with this node's address on each session as its next hop, in the family
+of the session. Between global IPv6 addresses that is this node's global IPv6
+address, on an IPv4 or an unnumbered session its IPv4 address (the
+interface's, else the router-id). Every other EVPN route keeps the family of
+its own next hop, the VTEP address.
+
 A commit is refused, with the path of the entry in front of the reason, for
 an IPv6 link-local prefix, a gateway IP of the other family, a multicast or
 broadcast ``router-mac``, and label 0 with no ESI, gateway IP or router MAC

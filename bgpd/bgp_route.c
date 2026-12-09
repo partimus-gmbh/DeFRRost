@@ -2682,6 +2682,17 @@ static int bgp_announce_nexthop_family(struct peer *peer, afi_t afi, safi_t safi
 	return p->family;
 }
 
+/*
+ * Whether pi is the path of a network of bgp: this node's static path that
+ * no L2VNI, Ethernet segment or IP-VRF published.
+ */
+static bool bgp_path_is_network(const struct bgp *bgp, const struct bgp_path_info *pi)
+{
+	return pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
+	       pi->sub_type == BGP_ROUTE_STATIC &&
+	       !(pi->extra && pi->extra->evpn && pi->extra->evpn->publisher);
+}
+
 bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			     struct update_subgroup *subgrp, const struct prefix *p,
 			     struct attr *attr)
@@ -3380,6 +3391,24 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 
 			subgroup_announce_reset_nhop(nh_family, attr);
 			nh_reset = true;
+		}
+	}
+
+	/*
+	 * A network's EVPN route belongs to no VNI and has no tunnel endpoint
+	 * of its own: it goes out with this node's address on the session, of
+	 * the session's family. This split exists for such routes only, every
+	 * other EVPN route keeps the family of its own next hop, its tunnel
+	 * endpoint. The update group keeps the family (updgrp_hash_key_make()).
+	 */
+	if (safi == SAFI_EVPN && bgp_path_is_network(bgp, pi) &&
+	    !bgp_rmap_nhop_changed(attr->rmap_change_flags)) {
+		if (bgp_evpn_self_nexthop_afi(peer) == AFI_IP6) {
+			memset(&attr->mp_nexthop_global, 0, IPV6_MAX_BYTELEN);
+			attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+		} else {
+			attr->mp_nexthop_global_in.s_addr = INADDR_ANY;
+			attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
 		}
 	}
 
@@ -9519,9 +9548,12 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 		bgp_attr_set(&attr, BGP_ATTR_PREFIX_SID);
 	}
 
+	/*
+	 * An EVPN network has no next hop of its own: an unspecified IPv4 one
+	 * here, which subgroup_announce_check() puts in the session's family.
+	 */
 	if (safi == SAFI_EVPN || safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP) {
-		if (afi == AFI_IP) {
-			/* TODO -- no support for V6 nexthop yet */
+		if (afi == AFI_IP || afi == AFI_L2VPN) {
 			attr.mp_nexthop_global_in = bgp_static->igpnexthop;
 			attr.mp_nexthop_len = IPV4_MAX_BYTELEN;
 		}
