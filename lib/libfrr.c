@@ -1216,6 +1216,17 @@ void frr_early_fini(void)
 {
 	frr_vty_serv_stop();
 	hook_call(frr_early_fini);
+
+	/*
+	 * The daemon tears its state down next, and a list it deletes on the
+	 * way (AutoRP's group lists in pimd, BGP's ORF lists) must not call
+	 * back into that state: the lists' hooks end here, the lists themselves
+	 * in frr_fini().
+	 */
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
+	prefix_list_add_hook(NULL);
+	prefix_list_delete_hook(NULL);
 }
 
 void frr_fini(void)
