@@ -8,7 +8,7 @@
  * path that acts on a session because of a configuration call records the
  * action on the peer, and the release gives each peer one action.
  *
- * The fixture, made by its commands: the default instance, AS 65001, with
+ * The fixture, a model bgpd made by a commit: the default instance, AS 65001, with
  * the neighbors 192.0.2.2 (AS 65002) and 192.0.2.3 (AS 65003). No neighbor
  * ever had a session. A case that needs a session which may get a
  * NOTIFICATION sets the state Established and puts Idle back; a case puts
@@ -77,7 +77,18 @@
 #include "bgpd/bgp_updgrp.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
-#include "tests/bgpd/test_bgp_cli_process.h"
+#include "tests/bgpd/test_bgp_model_process.h"
+
+/* A neighbor of AS remote. */
+#define NEIGHBOR(address, remote) "{\"address\":\"" address "\",\"remote-as\":" remote "}"
+/*
+ * The default instance, AS 65001, with the neighbors of the fixture and
+ * more neighbors in front of them (each with its comma).
+ */
+#define FIXTURE(more)                                                                             \
+	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
+	"\"autonomous-system\":65001,\"neighbor\":[" more                                         \
+		NEIGHBOR("192.0.2.2", "65002") "," NEIGHBOR("192.0.2.3", "65003") "]}}]}}"
 #include "tests/bgpd/test_bgp_session_hold.h"
 
 #define KEPT 8
@@ -658,8 +669,7 @@ static void deleted_case(void)
 	union sockunion su;
 	struct peer *peer;
 
-	assert(probe_setup("router bgp 65001", "neighbor 192.0.2.9 remote-as 65009") ==
-	       CMD_SUCCESS);
+	assert(model_committed(FIXTURE(NEIGHBOR("192.0.2.9", "65009") ",")));
 	assert(str2sockunion("192.0.2.9", &su) == 0);
 	peer = peer_lookup(bgp, &su);
 	assert(peer);
@@ -669,7 +679,7 @@ static void deleted_case(void)
 	bgp_session_reset(peer);
 	probe_due("while held", "the record", bgp_session_recorded(peer), BGP_SESSION_RESET);
 	probe_set_running(false);
-	assert(probe_setup("router bgp 65001", "no neighbor 192.0.2.9") == CMD_SUCCESS);
+	assert(model_committed(FIXTURE("")));
 	probe_due("after the deletion", "the peer still found", peer_lookup(bgp, &su) != NULL,
 		  false);
 	seen_reset();
@@ -853,8 +863,7 @@ static void removal_case(bool silent)
 	union sockunion su;
 	struct peer *peer, *other;
 
-	assert(probe_setup("router bgp 65001", "neighbor 192.0.2.9 remote-as 65009") ==
-	       CMD_SUCCESS);
+	assert(model_committed(FIXTURE(NEIGHBOR("192.0.2.9", "65009") ",")));
 	assert(str2sockunion("192.0.2.9", &su) == 0);
 	peer = peer_lookup(bgp, &su);
 	assert(peer);
@@ -895,6 +904,8 @@ static void removal_case(bool silent)
 	kept_to(peer_b, &kept_b);
 	case_end(silent ? "a silent shutdown of the instance governs a removed neighbor"
 			: "a removal tells each connection once");
+	/* the tree without the neighbor the case removed behind its back */
+	assert(model_committed(FIXTURE("")));
 }
 
 /*
@@ -2188,14 +2199,22 @@ static void many_peers_case(void)
 	struct timeval start;
 	struct peer *peer;
 	char line[64];
+	char *more, *tree;
 	int64_t usecs;
 	unsigned int i;
 
+	more = XCALLOC(MTYPE_TMP, MANY_PEERS * 64);
 	for (i = 0; i < MANY_PEERS; i++) {
-		snprintfrr(line, sizeof(line), "neighbor 198.18.%u.%u remote-as 65010", i / 250,
+		snprintfrr(line, sizeof(line),
+			   "{\"address\":\"198.18.%u.%u\",\"remote-as\":65010},", i / 250,
 			   i % 250 + 1);
-		assert(probe_setup("router bgp 65001", line) == CMD_SUCCESS);
+		strlcat(more, line, MANY_PEERS * 64);
 	}
+	tree = XCALLOC(MTYPE_TMP, MANY_PEERS * 64 + 512);
+	snprintfrr(tree, MANY_PEERS * 64 + 512, FIXTURE("%s"), more);
+	assert(model_committed(tree));
+	XFREE(MTYPE_TMP, tree);
+	XFREE(MTYPE_TMP, more);
 	case_start("one take and release of the hold over many peers");
 	monotime(&start);
 	for (i = 0; i < MANY_ROUNDS; i++) {
@@ -2233,16 +2252,8 @@ static struct peer *lookup(const char *address)
 
 int main(void)
 {
-	static const char *const lines[] = {
-		"neighbor 192.0.2.2 remote-as 65002",
-		"neighbor 192.0.2.3 remote-as 65003",
-	};
-	size_t i;
-
-	cli_process_startup();
-	assert(probe_setup(NULL, "router bgp 65001") == CMD_SUCCESS);
-	for (i = 0; i < array_size(lines); i++)
-		assert(probe_setup("router bgp 65001", lines[i]) == CMD_SUCCESS);
+	model_process_startup();
+	assert(model_committed(FIXTURE("")));
 	bgp = bgp_get_default();
 	assert(bgp);
 	peer_a = lookup("192.0.2.2");
@@ -2321,6 +2332,6 @@ int main(void)
 	new_peer_case();
 	many_peers_case();
 
-	cli_process_shutdown();
+	model_process_shutdown();
 	return probe_failed();
 }
