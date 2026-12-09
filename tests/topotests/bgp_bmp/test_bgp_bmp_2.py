@@ -38,7 +38,6 @@ sys.path.append(os.path.join("../lib/"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
-from lib.bgp import bgp_configure_prefixes
 from .bgpbmp import (
     BGPD_MODEL,
     rd_merge,
@@ -48,6 +47,7 @@ from .bgpbmp import (
     bmp_update_seq,
     bmp_reset_seq,
     BMPSequenceContext,
+    networks_update,
 )
 
 
@@ -108,7 +108,7 @@ ip link set r1vrf-eth1 master vrf1
         )
 
     tgen.gears["r1vrf"].load_frr_config(daemons=["zebra", BGPD_MODEL])
-    tgen.gears["r2vrf"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
+    tgen.gears["r2vrf"].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
     config_loads_ok(tgen.gears["r1vrf"])
@@ -150,9 +150,7 @@ def _test_prefixes(policy, step=1):
         )
 
         # add prefixes
-        bgp_configure_prefixes(
-            tgen.gears["r2vrf"], 65502, "unicast", prefixes, update=(type == "update")
-        )
+        networks_update(tgen.gears["r2vrf"], prefixes, update=(type == "update"))
 
         logger.info(f"checking for prefixes {type}")
 

@@ -37,7 +37,6 @@ sys.path.append(os.path.join("../lib/"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
-from lib.bgp import bgp_configure_prefixes
 from .bgpbmp import (
     BGPD_MODEL,
     BMPSequenceContext,
@@ -46,6 +45,7 @@ from .bgpbmp import (
     bmp_check_for_peer_message,
     bmp_update_seq,
     neighbors_admin_state,
+    networks_update,
 )
 from lib.mgmt_edit import config_loads_ok, edits_ok
 from lib.topogen import Topogen, get_topogen
@@ -99,7 +99,7 @@ ip link add vrf1 type vrf table 10
     shutdown_bringup_interface_in_kernel(tgen, "r2", "vrf1", True)
 
     tgen.gears["r1"].load_frr_config(daemons=["zebra", BGPD_MODEL])
-    tgen.gears["r2"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
+    tgen.gears["r2"].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
     config_loads_ok(tgen.gears["r1"])
@@ -200,13 +200,11 @@ def _test_prefixes(policy, vrf=None, step=0):
             bmp_seq_context,
         )
 
-        bgp_configure_prefixes(
+        networks_update(
             tgen.gears["r2"],
-            65502,
-            "unicast",
             prefixes,
-            vrf=vrf,
             update=(type == "update"),
+            l3vpn=vrf or "default",
         )
 
         logger.info(f"checking for prefixes {type}")
@@ -304,7 +302,7 @@ def _test_locrib_withdraw(neighbor_change):
     prefixes = ["172.31.0.15/32", "2001::1111/128"]
     neighbors = ["192.168.0.2", "192:168::2"]
 
-    bgp_configure_prefixes(tgen.gears["r2"], 65502, "unicast", prefixes, update=True)
+    networks_update(tgen.gears["r2"], prefixes)
     _wait_r1_prefixes("update", "unicast", 1)
 
     bmp_update_seq(
@@ -351,7 +349,7 @@ def test_bmp_bgp_unicast_locrib_peer_shutdown():
     result = verify_bgp_convergence_from_running_config(tgen, dut="r1")
     assert result is True, "BGP is not converging"
 
-    bgp_configure_prefixes(tgen.gears["r2"], 65502, "unicast", prefixes, update=False)
+    networks_update(tgen.gears["r2"], prefixes, update=False)
     _wait_r1_prefixes("withdraw", "unicast", 1)
 
 
