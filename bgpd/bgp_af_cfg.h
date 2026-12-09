@@ -85,15 +85,15 @@ extern enum bgp_cfg_result bgp_af_network_set_rule(uint32_t label_index, uint32_
  *
  * bgp_af_network_set(): label is the label of vpn and evpn
  * (MPLS_INVALID_LABEL: none). label_index BGP_INVALID_LABEL_INDEX: none.
- * esi, routermac and gw_ip are used in SAFI_EVPN only (NULL: not given).
+ * esi, routermac and gw_ip are used in SAFI_EVPN only (NULL: none).
  * With an RD: the node of the RD and its table are made when they are
  * not there (the node holds one lock while the RD has a network). Then the
  * node of p (bgp_node_get()). A network in place: the rule of the label
  * index, BGP_CFG_REFUSED with its text when it refuses. Nothing was made
  * then: the network in place means that its table and the node of the RD
  * were there. Else backdoor, the label (vpn and evpn) and the route-map
- * are written (no route-map: the one in place is removed), the evpn
- * values given replace those in place. A new network is stored with all
+ * are written (no route-map: the one in place is removed), as are the
+ * evpn values (NULL: the one in place is removed). A new network is stored with all
  * of them. Then the network is
  * valid. bgp_static_withdraw() (with no RD) when a valid network changes
  * its backdoor, and bgp_static_update() when it is no backdoor.
