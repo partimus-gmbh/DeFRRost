@@ -1214,6 +1214,11 @@ class Reader:
             if text:
                 self.res.comments_dropped += 1
             return
+        if POLICY_TOP.match(text):
+            # no instance or family takes it: vtysh goes up to the top
+            self._leave()
+            self._top(lineno, raw, text)
+            return
         words = text.split()
         first = words[1] if words[0] == "no" and len(words) > 1 else words[0]
         if self.sink:
