@@ -88,6 +88,17 @@ def pytest_addoption(parser):
     )
 
     parser.addoption(
+        "--asan-quarantine-mb",
+        type=int,
+        metavar="MB",
+        help=(
+            "Freed memory address sanitizer keeps per daemon to catch a use "
+            "after free (its own default is 256). A small value lets more "
+            "parallel workers fit into memory and catches fewer late uses"
+        ),
+    )
+
+    parser.addoption(
         "--cli-on-error",
         action="store_true",
         help="Munet cli on test failure",

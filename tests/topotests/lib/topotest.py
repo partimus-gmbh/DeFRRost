@@ -69,18 +69,18 @@ def oom_kill_note(before, after):
     )
 
 
-# AddressSanitizer's default of 256 MB of freed memory held per process,
-# times the bgpd and mgmtd of every router of the parallel workers, runs a
-# runner out of memory. A use after free is still caught while the block
-# is among the last 32 MB freed.
-ASAN_QUARANTINE_MB = 32
-
-
-def daemon_asan_options(logdir, router, daemon, abort):
+def daemon_asan_options(logdir, router, daemon, abort, quarantine_mb=None):
     """The ASAN_OPTIONS assignment a daemon starts with: its report in the
-    log directory, the bounded quarantine, an abort on a report if asked."""
+    log directory, an abort on a report if asked, and a bound on the freed
+    memory it keeps if one is given.
+
+    AddressSanitizer keeps up to 256 MB of freed memory per process to
+    catch a use after free. bgpd and mgmtd free enough to fill that, and
+    many routers under many parallel workers then run a machine out of
+    memory. A bound trades that for the late uses it no longer catches."""
     opts = ["abort_on_error=1"] if abort else []
-    opts.append("quarantine_size_mb=%d" % ASAN_QUARANTINE_MB)
+    if quarantine_mb is not None:
+        opts.append("quarantine_size_mb=%d" % quarantine_mb)
     opts.append("log_path={0}/{1}.asan.{2}".format(logdir, router, daemon))
     return "ASAN_OPTIONS=" + ":".join(opts)
 
@@ -2333,6 +2333,7 @@ class Router(Node):
         hold up the start."""
 
         asan_abort = bool(g_pytest_config.option.asan_abort)
+        asan_quarantine_mb = g_pytest_config.option.asan_quarantine_mb
         cov_option = bool(g_pytest_config.option.cov_topotest)
         cov_dir = Path(g_pytest_config.option.rundir) / "gcda"
         gdb_breakpoints = g_pytest_config.get_option_list("--gdb-breakpoints")
@@ -2474,7 +2475,13 @@ class Router(Node):
                     check_daemon_files.extend([runbase + ".pid", runbase + ".vty"])
 
                 cmdenv = (
-                    daemon_asan_options(self.logdir, self.name, dfname, asan_abort)
+                    daemon_asan_options(
+                        self.logdir,
+                        self.name,
+                        dfname,
+                        asan_abort,
+                        asan_quarantine_mb,
+                    )
                     + " "
                 )
 

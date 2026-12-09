@@ -7,10 +7,8 @@
 """
 The AddressSanitizer options a daemon of a topology starts with.
 
-AddressSanitizer keeps up to 256 MB of freed memory per process by
-default. bgpd and mgmtd free enough to fill it, so a topology of eleven
-routers held about 4 GB of it, and parallel workers ran the runner out
-of memory: the kernel killed daemons without a line in their logs.
+The freed memory AddressSanitizer keeps per process is left at its own
+default unless the run gives a bound (--asan-quarantine-mb).
 """
 
 import os
@@ -20,7 +18,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../../"))
 
 # pylint: disable=C0413
-from lib.topotest import ASAN_QUARANTINE_MB, daemon_asan_options
+from lib.topotest import daemon_asan_options
 
 
 def options(env):
@@ -28,10 +26,20 @@ def options(env):
     return dict(o.split("=", 1) for o in env[len("ASAN_OPTIONS=") :].split(":"))
 
 
-def test_quarantine_is_bounded():
+def test_quarantine_left_to_the_sanitizer_by_default():
     opts = options(daemon_asan_options("/tmp/t", "r1", "bgpd", False))
-    assert int(opts["quarantine_size_mb"]) == ASAN_QUARANTINE_MB
-    assert 0 < ASAN_QUARANTINE_MB < 256
+    assert "quarantine_size_mb" not in opts
+
+
+def test_quarantine_bounded_when_asked():
+    opts = options(daemon_asan_options("/tmp/t", "r1", "bgpd", False, 32))
+    assert opts["quarantine_size_mb"] == "32"
+
+
+def test_quarantine_can_be_turned_off():
+    opts = options(daemon_asan_options("/tmp/t", "r1", "bgpd", True, 0))
+    assert opts["quarantine_size_mb"] == "0"
+    assert opts["abort_on_error"] == "1"
 
 
 def test_log_path_per_router_and_daemon():
