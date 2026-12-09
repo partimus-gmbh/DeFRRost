@@ -52,8 +52,8 @@ def setup_module(mod):
     for routern in range(1, 4):
         tgen.gears["r{}".format(routern)].cmd("ip link add vrf1 type vrf table 10")
         shutdown_bringup_interface_in_kernel(
-            tgen.gears['r{}'.format(routern)].tgen,
-            tgen.gears['r{}'.format(routern)].name,
+            tgen.gears["r{}".format(routern)].tgen,
+            tgen.gears["r{}".format(routern)].name,
             "vrf1",
             True,
         )
