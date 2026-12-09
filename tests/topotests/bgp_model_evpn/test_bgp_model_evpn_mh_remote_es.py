@@ -37,9 +37,10 @@ is in zebra and the kernel only if it is bgpd's group now and in use.
 
 r1 and r2 have the VRF RED with the L3VNI 4001 (vxlan4001 in br4001) and
 the bridge br100 in RED (vxlan100, VNI 100; r1 10.10.100.1/24, r2
-10.10.100.2/24). r2 is a classic VTEP; h2 (10.10.100.12) sits behind
-r2's hostbond1 in br100, the Ethernet segment ESI. r1 declares the tenant
-RED with its IP-VRF (L3VNI 4001) and the bridge domain bd100.
+10.10.100.2/24). r2 is a VTEP with a model bgpd; h2 (10.10.100.12) sits
+behind r2's hostbond1 in br100, the Ethernet segment ESI. r1 and r2
+declare the tenant RED with its IP-VRF (L3VNI 4001) and the bridge domain
+bd100.
 
 The tests run in order. The first builds the tenant and the host; each
 later one needs them and sets the multihoming settings of r1 and the EAD
@@ -60,7 +61,7 @@ from lib.evpn import (
     evpn_verify_mh_mac,
     evpn_vxlan_dynamic_nh_fdb_reject,
 )
-from lib.mgmt_edit import config, datastore, edit_ok
+from lib.mgmt_edit import config, datastore, edit_ok, edits_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -116,10 +117,10 @@ def services(multihoming=None):
     return {MODULE: {"domain": [domain], "l3vpn": [red]}}
 
 
-def multihoming(r1, leaves):
-    "The domain's multihoming container gets leaves (merged)."
+def multihoming(router, leaves):
+    "The domain's multihoming container of router gets leaves (merged)."
     edit_ok(
-        r1,
+        router,
         "merge",
         ROOT,
         {MODULE: {"domain": [{"name": "dc", "evpn": {"multihoming": leaves}}]}},
@@ -145,10 +146,10 @@ def find_key(data, key):
     return None
 
 
-def multihoming_running(r1):
-    "The leaves of the domain's multihoming container in mgmtd's running."
+def multihoming_running(router):
+    "The leaves of the domain's multihoming container in router's running."
     try:
-        out = datastore(r1, "running", DOMAIN + "/evpn/multihoming")
+        out = datastore(router, "running", DOMAIN + "/evpn/multihoming")
     except ValueError:
         return {}
     found = find_key(out, "multihoming")
@@ -167,8 +168,16 @@ def start_from(tgen, leaves, evi_tx):
     changed = {k: v for k, v in leaves.items() if now.get(k) != v}
     if changed:
         multihoming(r1, changed)
-    evpn = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-    config(r2, evpn + ("no " if evi_tx else "") + "disable-ead-evi-tx\n")
+    r2_ead_evi_send(r2, evi_tx)
+
+
+def r2_ead_evi_send(r2, on):
+    "r2 sends its EAD per EVI routes (on), or not."
+    if on:
+        if "ead-evi-send" in multihoming_running(r2):
+            edit_ok(r2, "remove", DOMAIN + "/evpn/multihoming/ead-evi-send")
+        return
+    multihoming(r2, {"ead-evi-send": "disable"})
 
 
 def add_vrf(router, vrf, table):
@@ -227,7 +236,10 @@ def tgen(request):
         os.path.join(CWD, "mh_remote_es/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    r2.load_frr_config(os.path.join(CWD, "mh_remote_es/r2/frr.conf"))
+    r2.load_frr_config(
+        os.path.join(CWD, "mh_remote_es/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -725,7 +737,7 @@ def r2_is_vtep(tgen, active, evi_sent, check_fdb, use=True, before=None):
 
 
 def test_ead_evi_receive(tgen):
-    """r2 sends no EAD per EVI route (disable-ead-evi-tx). ead-evi-receive
+    """r2 sends no EAD per EVI route (ead-evi-send disable). ead-evi-receive
     unset (enable): r2 is no active VTEP of its segment at r1; disable: it
     is, with h2's MAC and host route through the segment's groups; enable:
     it is not; unset: not. Each live, the session not reset."""
@@ -784,8 +796,7 @@ def test_ead_evi_receive_without_nexthop_group(tgen):
     assert established_count(tgen) == count, "r2's session was reset"
 
     multihoming_unset(r1)
-    evpn = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-    config(r2, evpn + "no disable-ead-evi-tx\n")
+    r2_ead_evi_send(r2, True)
     expect(r2_is_vtep(tgen, True, True, not reject), "the EAD per EVI route back")
 
 
@@ -857,7 +868,10 @@ def host_metric(r1, metric):
 
 def r2_med(r2, on):
     "r2 sends its EVPN routes to r1 with the MED 50 (on), or without."
-    evpn = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
+    leaf = (
+        BGP + "/neighbor[address='192.168.1.1']/address-family/l2vpn-evpn"
+        "/export-route-map"
+    )
     if on:
         med = {
             "sequence": 10,
@@ -868,10 +882,17 @@ def r2_med(r2, on):
         }
         maps = {"route-map": [{"name": "MED50", "entry": [med]}]}
         edit_ok(r2, "merge", "/frr-route-map:lib", {"frr-route-map:lib": maps})
-        config(r2, evpn + "neighbor 192.168.1.1 route-map MED50 out\n")
+        evpn = {"l2vpn-evpn": {"export-route-map": "MED50"}}
+        neighbor = {"address": "192.168.1.1", "address-family": evpn}
+        edit_ok(r2, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
     else:
-        config(r2, evpn + "no neighbor 192.168.1.1 route-map MED50 out\n")
-        edit_ok(r2, "delete", "/frr-route-map:lib/route-map[name='MED50']")
+        edits_ok(
+            r2,
+            [
+                ("remove", leaf, None),
+                ("delete", "/frr-route-map:lib/route-map[name='MED50']", None),
+            ],
+        )
 
 
 def red_bgp():
