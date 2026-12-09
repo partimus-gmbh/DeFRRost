@@ -445,8 +445,8 @@ def test_RD_verification_manual_and_auto_p0(request):
 
     step(
         "Configure RD for vrf BLUE manually same as vrf RED "
-        "(100.100.100.100:100) and advertise vrf RED and BLUE's routes "
-        "in EVPN address family from Edge-1 router."
+        "(100.100.100.100:100): refused, an RD names the routes of one "
+        "EVPN instance (RFC 7432 section 7.9)."
     )
 
     input_dict_rd = {
@@ -464,7 +464,9 @@ def test_RD_verification_manual_and_auto_p0(request):
     }
 
     result = create_router_bgp(tgen, topo, input_dict_rd)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+    assert result is not True, "Testcase {} :Failed \n Error: {}".format(
+        tc_name, "a second IP-VRF took the RD of vrf RED"
+    )
 
     step(
         "Delete manually configured RD and advertise vrf RED's routes "

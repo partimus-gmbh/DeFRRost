@@ -569,9 +569,6 @@ def test_RT_verification_auto_p0(request):
     result = create_router_bgp(tgen, topo, input_dict_2)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
-    result = create_router_bgp(tgen, topo_local["routers"])
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
     input_dict_vni = {
         "e1": {
             "vrfs": [
@@ -582,6 +579,8 @@ def test_RT_verification_auto_p0(request):
         }
     }
     result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
+    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+    result = create_router_bgp(tgen, topo_local["routers"])
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step(
