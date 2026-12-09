@@ -140,9 +140,6 @@ r4_r3_links = []
 
 pytestmark = [
     pytest.mark.pimd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: BGP from the JSON topology"
-    ),
 ]
 
 
@@ -173,7 +170,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Don"t run this test if we have any failure.
     if tgen.routers_have_failure():
