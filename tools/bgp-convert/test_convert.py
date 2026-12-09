@@ -350,6 +350,45 @@ def test_the_mrt_dumps():
     ]
 
 
+def test_the_bgp_fabric_topology_of_link_state():
+    for line, value in (
+        ("distribute bgp-fabric-link-state", {"enabled": True}),
+        (
+            "distribute bgp-fabric-link-state instance-id 100",
+            {"enabled": True, "instance-id": "100"},
+        ),
+        (
+            "distribute bgp-fabric-link-state instance-id 18446744073709551615",
+            {"enabled": True, "instance-id": "18446744073709551615"},
+        ),
+        ("no distribute bgp-fabric-link-state", {"enabled": False}),
+        ("no distribute bgp-fabric-link-state instance-id 100", {"enabled": False}),
+    ):
+        b = bgp("router bgp 1\n address-family link-state link-state\n  %s\n" % line)
+        assert b["address-family"]["link-state"] == {
+            "distribute-fabric-topology": value
+        }
+    assert refusals(
+        "router bgp 1\n address-family ipv4 unicast\n  distribute bgp-fabric-link-state\n"
+    ) == [
+        (
+            3,
+            "distribute bgp-fabric-link-state",
+            "distribute bgp-fabric-link-state in family ipv4-unicast",
+        )
+    ]
+    assert refusals(
+        "router bgp 1\n address-family link-state link-state\n"
+        "  distribute bgp-fabric-link-state instance-id 18446744073709551616\n"
+    ) == [
+        (
+            3,
+            "distribute bgp-fabric-link-state instance-id 18446744073709551616",
+            "18446744073709551616 is not a number in 0..18446744073709551615",
+        )
+    ]
+
+
 def test_the_shutdown_of_an_instance():
     b = bgp("router bgp 1\n bgp shutdown message going down now\n")
     assert b["admin-state"] == "disable"
