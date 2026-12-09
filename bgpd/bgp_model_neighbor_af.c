@@ -231,7 +231,7 @@ enum name_kind {
 	NAME_UNSUPPRESS_MAP,
 };
 
-/* the families with a prefix-list and an AS path list of a neighbor */
+/* the families with an AS path list of a neighbor; a prefix-list is IN_TABLES' */
 #define IN_FILTERS (IN_TABLES | FAM_FLOWSPEC)
 
 /*
@@ -252,8 +252,8 @@ static const struct name_row {
 } name_rows[] = {
 	{ "import-route-map", IN_EVERY, NAME_ROUTE_MAP, FILTER_IN },
 	{ "export-route-map", IN_EVERY, NAME_ROUTE_MAP, FILTER_OUT },
-	{ "import-prefix-list", IN_FILTERS, NAME_PREFIX_LIST, FILTER_IN },
-	{ "export-prefix-list", IN_FILTERS, NAME_PREFIX_LIST, FILTER_OUT },
+	{ "import-prefix-list", IN_TABLES, NAME_PREFIX_LIST, FILTER_IN },
+	{ "export-prefix-list", IN_TABLES, NAME_PREFIX_LIST, FILTER_OUT },
 	{ "import-access-list", IN_TABLES, NAME_ACCESS_LIST, FILTER_IN },
 	{ "export-access-list", IN_TABLES, NAME_ACCESS_LIST, FILTER_OUT },
 	{ "import-as-path-list", IN_FILTERS, NAME_AS_PATH_LIST, FILTER_IN },
