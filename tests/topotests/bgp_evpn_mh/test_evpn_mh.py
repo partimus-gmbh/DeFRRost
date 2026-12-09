@@ -29,9 +29,6 @@ pytestmark = [
     pytest.mark.evpn,
     pytest.mark.mgmtd,
     pytest.mark.pimd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: a bridge domain whose SVI is in the default VRF, and advertise ipv4 unicast in the default instance's l2vpn evpn"
-    ),
 ]
 
 # Save the Current Working Directory to find configuration files.
@@ -55,7 +52,6 @@ from lib.evpn import (
     evpn_bgp_rd_paths,
     evpn_verify_bgp_es_local,
     evpn_verify_bgp_es_vtep,
-    evpn_verify_bgp_instance_absent,
     evpn_verify_df_role,
     evpn_verify_local_es_evi,
     evpn_verify_mac_route,
@@ -68,20 +64,25 @@ from lib.evpn import (
     evpn_vxlan_dynamic_nh_fdb_reject,
 )
 
-from lib.mgmt_edit import config_loads_ok
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 
 # Required to instantiate the topology builder class.
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
-# The spines and leaves run bgpd --model: BGP is the YANG section of their
-# frr.conf. The TORs stay classic: their SVI vlan1000 carries addresses in
-# the default VRF, and a model bgpd publishes a bridge domain only while
-# its SVI is in the tenant's VRF, which cannot be the default VRF. Their
-# tests also configure what the model does not have (EVPN prefix routes of
-# the default instance, the removal of the instance by its classic
-# command).
-MODEL_ROUTERS = ("spine1", "spine2", "leaf1", "leaf2")
+# The spines, leaves and TORs run bgpd --model: BGP and EVPN are the YANG
+# section of their frr.conf. A TOR's VNI 1000 is a bridge domain of the
+# l3vpn default, as its SVI vlan1000 carries addresses in the default VRF.
+MODEL_ROUTERS = (
+    "spine1",
+    "spine2",
+    "leaf1",
+    "leaf2",
+    "torm11",
+    "torm12",
+    "torm21",
+    "torm22",
+)
 
 #####################################################
 ##
@@ -1379,6 +1380,17 @@ def check_rebuilt_es(tgen, dut, observer, esi, originator, mac, vni, vni_count):
     return "\n".join(errors) if errors else None
 
 
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+
+
+def check_default_instance_absent(dut):
+    "None once bgpd has no default instance."
+    output = json.loads(dut.vtysh_cmd("show ip bgp json") or "{}")
+    if "not found" in output.get("warning", ""):
+        return None
+    return "%s still has its default BGP instance" % dut.name
+
+
 def test_evpn_mh_bgp_instance_delete_readd():
     """
     Delete and re-add the BGP instance on torm11 while its local ES stays
@@ -1402,7 +1414,17 @@ def test_evpn_mh_bgp_instance_delete_readd():
     originator = tor_ips["torm11"]
     _, mac = compute_host_ip_mac("hostd12")
     vni = 1000
-    instance = "router bgp 65002"
+    services = datastore(dut, "running", "/frr-services:services")
+    (default,) = [
+        l3vpn
+        for l3vpn in services["frr-services:services"]["l3vpn"]
+        if l3vpn["name"] == "default"
+    ]
+    instance = {
+        "frr-services:services": {
+            "l3vpn": [{"name": "default", "frr-bgp:bgp": default["frr-bgp:bgp"]}]
+        }
+    }
 
     test_fn = partial(evpn_verify_type4_route, observer, esi, originator, True)
     _, result = topotest.run_and_expect(test_fn, None, count=30, wait=1)
@@ -1416,8 +1438,8 @@ def test_evpn_mh_bgp_instance_delete_readd():
     assert vni_count, "ES %s has no ES-EVIs on %s" % (esi, dut.name)
 
     for _ in range(2):
-        dut.vtysh_cmd("configure terminal\nno %s" % instance)
-        test_fn = partial(evpn_verify_bgp_instance_absent, dut, instance)
+        edit_ok(dut, "delete", BGP)
+        test_fn = partial(check_default_instance_absent, dut)
         _, result = topotest.run_and_expect(test_fn, None, count=30, wait=1)
         assert result is None, result
 
@@ -1429,7 +1451,7 @@ def test_evpn_mh_bgp_instance_delete_readd():
         _, result = topotest.run_and_expect(test_fn, None, count=30, wait=1)
         assert result is None, result
 
-        dut.cmd_raises("vtysh -f %s/torm11/evpn.conf" % CWD)
+        edit_ok(dut, "merge", "/frr-services:services", instance)
 
         test_fn = partial(
             check_rebuilt_es, tgen, dut, observer, esi, originator, mac, vni, vni_count
@@ -1440,6 +1462,12 @@ def test_evpn_mh_bgp_instance_delete_readd():
     assert dut.check_router_running() == "", "torm11 daemons are not running"
 
 
+@pytest.mark.skip(
+    reason="its subject is the classic line advertise ipv4 unicast "
+    "skip-evpn-imported in the l2vpn evpn of a default instance without an "
+    "L3VNI, and its running-config text: the line originated no IP prefix "
+    "route there, and the model refuses IP prefix routes without an L3VNI"
+)
 def test_evpn_mh_skip_evpn_imported_smoke():
     """Verify skip-evpn-imported coexists with EVPN-MH forwarding state."""
 
