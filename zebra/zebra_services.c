@@ -2350,6 +2350,7 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 	decl.domain = dom != NULL;
 	if (dom)
 		decl.enabled = zsvc_domain_enabled(dom);
+	zsvc_underlay_vrf(dom, decl.underlay_vrf, sizeof(decl.underlay_vrf));
 	decl.bds = zsvc_bd_decls(services);
 	decl.l3vnis = zsvc_l3vni_declared(services);
 	zsvc_resolve_dad(dom, &decl.dad);

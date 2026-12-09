@@ -38,6 +38,11 @@ enum zsvc_unique_on {
  * 'unique-on-interface svi' or without anycast sets.
  */
 extern const char *zsvc_l3vpn_vrf(const struct lyd_node *l3vpn, bool *configured);
+/*
+ * The VRF of the underlay of domain (a domain entry, NULL for none) into
+ * vrf: the one of the l3vpn its underlay-l3vpn names, else the default VRF.
+ */
+extern void zsvc_underlay_vrf(const struct lyd_node *domain, char *vrf, size_t size);
 extern bool zsvc_anycast_mac(const struct lyd_node *anycast, bool ipv6, struct ethaddr *mac);
 extern bool zsvc_anycast_has_af(const struct lyd_node *anycast, bool ipv6);
 extern bool zsvc_link_local(const struct lyd_node *af, struct in6_addr *ll, bool *is_auto);

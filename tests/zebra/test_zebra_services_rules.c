@@ -34,6 +34,7 @@
 #include "lib_vty.h"
 #include "northbound.h"
 #include "printfrr.h"
+#include "vrf.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -200,26 +201,29 @@ static void not_built(const char *name, const char *json, const char *xpath)
 
 /*
  * The built rows, each with a value: the node's evpn with node, the
- * domain's with dom, the tenant t1 with tenant in front of its bridge
+ * domain's underlay-l3vpn with under (it names the l3vpn underlay), the
+ * domain's evpn with dom, the tenant t1 with tenant in front of its bridge
  * domain, the bridge domain's evpn with bd, each after the communities.
  * The rows a model bgpd's mode applies are apart from the others.
  */
-#define BUILT_TREE_WITH(node, dom, tenant, bd)                                                             \
+#define BUILT_TREE_WITH(node, under, dom, tenant, bd)                                                      \
 	SVC("\"evpn\":{" COMMUNITIES node "},"                                                             \
-	    "\"domain\":[{\"name\":\"dc\","                                                                \
+	    "\"domain\":[{\"name\":\"dc\"," under                                                          \
 	    "\"transport\":{\"vxlan\":{\"admin-state\":\"enable\"}},\"evpn\":{" COMMUNITIES dom            \
 	    "}}],"                                                                                         \
-	    "\"l3vpn\":[{\"name\":\"t1\"," tenant "\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"            \
+	    "\"l3vpn\":[{\"name\":\"underlay\"},{\"name\":\"t1\"," tenant                                  \
+	    "\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"                                                  \
 	    "\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
 	    "}}]}]}]")
 /* Every row that is built, written with a value. */
 #define BUILT_TREE                                                                                \
 	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}",                      \
+			"\"underlay-l3vpn\":\"underlay\",",                                       \
 			"," BUILT_DOMAIN ",\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"},"    \
 			"\"resolve-gateway-ip\":\"enable\"",                                      \
 			BUILT_IPVRF, "," BUILT_BD ",\"advertise-subnet-prefix-route\":\"enable\"")
 /* Every built row that zebra applies in every mode (none that a model bgpd's mode applies). */
-#define EVERY_MODE_TREE BUILT_TREE_WITH("", "", "", "")
+#define EVERY_MODE_TREE BUILT_TREE_WITH("", "", "", "", "")
 
 /* Of each row that is not built: a tree that writes it, the path of the refusal. */
 static const struct {
@@ -832,6 +836,10 @@ static void l3vni_cases(void)
 	mode_owned_case("mode owned: a bridge domain's advertise-subnet-prefix-route",
 			SVC(BD("\"advertise-subnet-prefix-route\":\"enable\"")),
 			X_BD "/evpn/advertise-subnet-prefix-route");
+	mode_owned_case("mode owned: the domain's underlay-l3vpn",
+			SVC("\"domain\":[{\"name\":\"dc\",\"underlay-l3vpn\":\"u\","
+			    "\"transport\":{\"vxlan\":{}}}],\"l3vpn\":[{\"name\":\"u\"}]"),
+			X_DOM "/underlay-l3vpn");
 	mode_owned_case("mode owned: what zebra applies in every mode is none of it",
 			EVERY_MODE_TREE, "");
 	/* of every built row, the first one a model bgpd's mode applies is named */
@@ -839,6 +847,46 @@ static void l3vni_cases(void)
 			X_SVC "/evpn/rt2-irb-model/send");
 	mode_owned_case("mode owned: the default of the node's rt2-irb-model is not written",
 			SVC("\"evpn\":{}," DOM_ONLY), "");
+}
+
+/*
+ * The underlay's VRF.
+ */
+
+/* The domain dc's underlay VRF in the tree of json (no domain: NULL), "unparsed" without a tree. */
+static void underlay_case(const char *name, const char *json, const char *want)
+{
+	struct lyd_node *tree = parsed(json);
+	char vrf[VRF_NAMSIZ] = "unparsed";
+
+	if (tree)
+		zsvc_underlay_vrf(yang_dnode_get(tree, X_DOM), vrf, sizeof(vrf));
+	if (strcmp(vrf, want))
+		printf("got '%s' where '%s' was due\n", vrf, want);
+	check(name, !strcmp(vrf, want));
+	lyd_free_all(tree);
+}
+
+#define UNDERLAY_DOM(under) "\"domain\":[{\"name\":\"dc\"," under "\"transport\":{\"vxlan\":{}}}]"
+
+static void underlay_cases(void)
+{
+	underlay_case("underlay: no domain, the default VRF", SVC("\"l3vpn\":[{\"name\":\"u\"}]"),
+		      VRF_DEFAULT_NAME);
+	underlay_case("underlay: unset, the default VRF", SVC(UNDERLAY_DOM("")), VRF_DEFAULT_NAME);
+	underlay_case("underlay: l3vpn default named, the default VRF",
+		      SVC(UNDERLAY_DOM(
+			      "\"underlay-l3vpn\":\"default\",") ",\"l3vpn\":[{\"name\":\"default\"}]"),
+		      VRF_DEFAULT_NAME);
+	underlay_case("underlay: an l3vpn without vrf, the VRF of its name",
+		      SVC(UNDERLAY_DOM("\"underlay-l3vpn\":\"u\",") ",\"l3vpn\":[{\"name\":\"u\"}]"),
+		      "u");
+	underlay_case("underlay: an l3vpn with vrf, that VRF",
+		      SVC(UNDERLAY_DOM(
+			      "\"underlay-l3vpn\":\"u\",") ",\"l3vpn\":[{\"name\":\"u\",\"vrf\":\"red\"}]"),
+		      "red");
+	underlay_case("underlay: a missing l3vpn is refused",
+		      SVC(UNDERLAY_DOM("\"underlay-l3vpn\":\"u\",")), "unparsed");
 }
 
 int main(int argc, char **argv)
@@ -858,6 +906,7 @@ int main(int argc, char **argv)
 	rule_cases();
 	row_and_order_cases();
 	l3vni_cases();
+	underlay_cases();
 
 	printf("end.\n");
 
