@@ -57,6 +57,14 @@ class _Gear:
         pass
 
 
+class _Node:
+    """The daemons a router was given, as start_topology() leaves them."""
+
+    def __init__(self, bgpd_options=""):
+        self.daemons = {"bgpd": 1}
+        self.daemons_options = {"bgpd": bgpd_options}
+
+
 class FakeTgen:
     """What build_topo_from_json() and create_router_bgp() use of a
     Topogen object, without a network."""
@@ -65,9 +73,11 @@ class FakeTgen:
         self.json_topo = topo
         self.logdir = logdir
         self.gears = {}
+        self.net = {}
 
-    def add_router(self, name):
+    def add_router(self, name, bgpd_options=""):
         self.gears[name] = _Gear()
+        self.net[name] = _Node(bgpd_options)
         os.makedirs(os.path.join(self.logdir, name), exist_ok=True)
 
     def add_switch(self, name):
@@ -102,10 +112,10 @@ def helper_text(topo, input_dict, build):
         for name in topo["routers"]:
             tgen.add_router(name)
         if input_dict is None:
-            bgp.create_router_bgp(tgen, topo["routers"], build=True)
+            bgp.create_router_bgp(tgen, topo["routers"], build=True, model=False)
         else:
             bgp.create_router_bgp(
-                tgen, topo, input_dict, build=build, load_config=build
+                tgen, topo, input_dict, build=build, load_config=build, model=False
             )
         out = {}
         for name in topo["routers"]:
@@ -879,3 +889,21 @@ def test_the_module_writes_the_rd_of_an_import_source():
 
 def applied_doc(start, doc, removes):
     return unflatten(applied(start, doc, removes))
+
+
+def test_the_helper_follows_each_routers_bgpd():
+    """Without model given, create_router_bgp() writes model data for a
+    router whose bgpd runs with --model and classic lines for the others."""
+    topo = topology(CORPUS_TOPO)
+    with tempfile.TemporaryDirectory() as logdir:
+        tgen = FakeTgen(topo, logdir)
+        for name in topo["routers"]:
+            tgen.add_router(name, "-l 0.0.0.0 --model" if name == "r1" else "")
+        assert bgp.create_router_bgp(tgen, topo["routers"], build=True) is True
+        start = bgp_model_config.start_of(tgen, "r1")
+        assert start and "frr-services:services" in start, start
+        assert not os.path.exists(os.path.join(logdir, "r1", FRRCFG_FILE))
+        for name in set(topo["routers"]) - {"r1"}:
+            assert bgp_model_config.start_of(tgen, name) is None, name
+            with open(os.path.join(logdir, name, FRRCFG_FILE)) as f:
+                assert "router bgp " in f.read(), name
