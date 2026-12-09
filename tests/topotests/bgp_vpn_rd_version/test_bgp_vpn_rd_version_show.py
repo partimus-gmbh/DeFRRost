@@ -56,15 +56,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: static EVPN RT-5 networks in l2vpn evpn (test lines 82-85)"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 RD = "65000:1"
 BACK = "10.1.1.0/24"
@@ -84,10 +79,36 @@ ROUTES_KEY = {
     "received-routes": "receivedRoutes",
     "filtered-routes": "receivedRoutes",
 }
-RT5 = (
-    "network {} rd {} ethtag 0 label 10 esi 00:11:22:33:44:55:66:77:88:99 "
-    "gwip 10.40.1.1 routermac 00:11:22:33:44:55"
-)
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+MODULE = "frr-bgp:bgp"
+
+
+def bgp(data):
+    "data in the BGP of l3vpn default, for a merge."
+    return {MODULE: data}
+
+
+def rt5(pair):
+    """The address family l2vpn-evpn with the static RT-5 of pair (RD, prefix,
+    key): Ethernet tag 0, label 10, a gateway IP and a router MAC."""
+    administrator, number = pair[0].split(":")
+    entry = {
+        "administrator": int(administrator),
+        "assigned-number": int(number),
+        "ethernet-tag": 0,
+        "prefix": pair[1],
+        "label": 10,
+        "gateway-ip": "10.40.1.1",
+        "router-mac": "00:11:22:33:44:55",
+    }
+    return {"l2vpn-evpn": {"network": {"rd-as2": [entry]}}}
+
+
+def evpn_neighbor(address, **leaves):
+    "The neighbor address with L2VPN EVPN enabled and leaves in it."
+    family = {"admin-state": "enable"}
+    family.update(leaves)
+    return {"address": address, "address-family": {"l2vpn-evpn": family}}
 
 
 def build_topo(tgen):
@@ -101,7 +122,10 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "classic", rname, "frr.conf"))
+        router.load_frr_config(
+            os.path.join(CWD, "show", rname, "frr.conf"),
+            extra_daemons=[("bgpd", "--model")],
+        )
     tgen.start_router()
 
 
@@ -370,17 +394,14 @@ def test_evpn_version_filter():
     r1 = tgen.gears["r1"]
     pair_a, pair_b = (EVPN_A[0], EVPN_A[2]), (EVPN_B[0], EVPN_B[2])
 
-    config(
+    edit_ok(
         r1,
-        "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-        "neighbor {} activate\n".format(R2) + RT5.format(EVPN_A[1], EVPN_A[0]),
+        "merge",
+        BGP,
+        bgp({"neighbor": [evpn_neighbor(R2)], "address-family": rt5(EVPN_A)}),
     )
     expect(functools.partial(check_evpn, r1, [pair_a]), "no RT-5 A")
-    config(
-        r1,
-        "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-        + RT5.format(EVPN_B[1], EVPN_B[0]),
-    )
+    edit_ok(r1, "merge", BGP, bgp({"address-family": rt5(EVPN_B)}))
     expect(functools.partial(check_evpn, r1, [pair_b]), "no RT-5 B")
     versions = evpn_versions(r1)
     assert versions, "r1 did not answer with its EVPN table"
@@ -469,10 +490,13 @@ def test_all_version_json_without_rd():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
 
-    config(
+    administrator, number = RD.split(":")
+    edit_ok(
         r1,
-        "configure terminal\nrouter bgp 65000\naddress-family ipv4 vpn\n"
-        "no network {} rd {} label 100\n".format(BACK, RD),
+        "remove",
+        BGP
+        + "/address-family/ipv4-vpn/network/rd-as2[administrator='{}']"
+        "[assigned-number='{}'][prefix='{}']".format(administrator, number, BACK),
     )
 
     def rd_gone():
@@ -508,16 +532,26 @@ def test_all_neighbor_adjacencies_received():
             }
         },
     )
-    config(
-        r1,
-        "configure terminal\nrouter bgp 65000\naddress-family ipv4 vpn\nneighbor 192.168.1.2 soft-reconfiguration inbound\nneighbor 192.168.1.2 route-map R2_IN in\nexit-address-family\naddress-family l2vpn evpn\nneighbor 192.168.1.2 soft-reconfiguration inbound",
-    )
-    config(
+    r2_at_r1 = evpn_neighbor(R2, **{"keep-pre-policy-routes": True})
+    r2_at_r1["address-family"]["ipv4-vpn"] = {
+        "keep-pre-policy-routes": True,
+        "import-route-map": "R2_IN",
+    }
+    edit_ok(r1, "merge", BGP, bgp({"neighbor": [r2_at_r1]}))
+    administrator, number = R2_RD.split(":")
+    vpn = {
+        "administrator": int(administrator),
+        "assigned-number": int(number),
+        "prefix": R2_NET,
+        "label": 200,
+    }
+    families = rt5(EVPN_C)
+    families["ipv4-vpn"] = {"network": {"rd-as2": [vpn]}}
+    edit_ok(
         r2,
-        "configure terminal\nrouter bgp 65000\naddress-family ipv4 vpn\n"
-        "network {} rd {} label 200\nexit-address-family\n"
-        "address-family l2vpn evpn\nneighbor {} activate\n".format(R2_NET, R2_RD, R1)
-        + RT5.format(EVPN_C[1], EVPN_C[0]),
+        "merge",
+        BGP,
+        bgp({"neighbor": [evpn_neighbor(R1)], "address-family": families}),
     )
 
     advertised = {
