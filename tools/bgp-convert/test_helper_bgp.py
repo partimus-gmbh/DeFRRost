@@ -673,7 +673,6 @@ CHANGES = {
 # Inputs the module does not build: the key it names, and why. The
 # converter refuses the helper's lines for each of them too.
 EXPECTED_UNBUILT = {
-    "gr-eor": ("disable-eor", bgp_model_config.EOR_REASON),
     "local-as-replace-alone": ("replace_as", bgp_model_config.REPLACE_AS_REASON),
     "connected-check": (
         "disable_connected_check",

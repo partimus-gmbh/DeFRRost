@@ -398,6 +398,11 @@ def test_the_shutdown_of_an_instance():
     assert b["shutdown-sends-notification"] is False
 
 
+def test_graceful_restart_without_end_of_rib():
+    b = bgp("router bgp 1\n bgp graceful-restart disable-eor\n")
+    assert b["graceful-restart"] == {"send-end-of-rib": False}
+
+
 def test_a_keyword_written_short_is_the_keyword():
     # vtysh takes the start of a keyword that no other keyword starts with
     b = bgp(
