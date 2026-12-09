@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-A -l address that a VRF gets after its listeners were made, in a classic bgpd
+A -l address that a VRF gets after its listeners were made, in a model bgpd
 from late/. bgpd needs a listener of a VRF instance per -l address, not one
 listener: the address that its VRF lacked is bound once it appears.
 
@@ -34,6 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -63,9 +64,9 @@ def setup_module(mod):
                 router.cmd_raises(command)
             # startRouter() flushes the addresses of the interfaces unless told not to
             router.net.skip_remove_ips = True
-            router.load_frr_config(conf, extra_daemons=[("bgpd", LISTEN)])
+            router.load_frr_config(conf, extra_daemons=[("bgpd", LISTEN + " --model")])
         else:
-            router.load_frr_config(conf)
+            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
 
 
@@ -151,15 +152,33 @@ def test_each_address_keeps_one_socket():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    r1.vtysh_multicmd(
-        "configure terminal\nrouter bgp 65001 vrf red\n"
-        "neighbor 198.51.100.4 remote-as external\n"
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "red",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "198.51.100.4", "remote-as": "external"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     reply = json.loads(r1.vtysh_cmd("show bgp vrf red neighbors 198.51.100.4 json"))
     assert "198.51.100.4" in reply, reply
     assert listeners(r1, "red") == sorted([FIRST, LATE]), listeners(r1, "red")
-    r1.vtysh_multicmd(
-        "configure terminal\nrouter bgp 65001 vrf red\nno neighbor 198.51.100.4\n"
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='red']/frr-bgp:bgp"
+        "/neighbor[address='198.51.100.4']",
     )
 
 
