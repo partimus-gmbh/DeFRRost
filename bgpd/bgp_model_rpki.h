@@ -46,6 +46,9 @@ extern int bgp_model_rpki_rules(const struct nb_config *candidate,
 #define BGP_MODEL_RPKI_SSH_NAME                                                                   \
 	"bgpd reaches an ssh cache by its address only, host must be an IP address"
 #define BGP_MODEL_RPKI_SOURCE_FAMILY "source-address and host are addresses of different families"
+#define BGP_MODEL_RPKI_ZONE                                                                       \
+	"an IPv4 address takes no zone, host must be an address without one or a name"
+#define BGP_MODEL_RPKI_PORT "port 0 cannot be connected to, the port must be 1 to 65535"
 
 /* The refusal of RPKI while bgpd runs without its rpki module, after the path of the node. */
 #define BGP_MODEL_RPKI_NO_MODULE                                                                  \
