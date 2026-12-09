@@ -28,7 +28,9 @@ connections it takes, from and to which address, and the queries).
   show forms leave it out) and deleted; the last cache deleted ends
   the connection, the rpki of a VRF deleted ends it too.
 - Refused, running and candidate unchanged: expire shorter than polling,
-  an ssh cache by host name, a source-address of the other family.
+  an ssh cache by host name, a source-address of the other family. On a
+  build whose rtrlib has no SSH (no libssh in bgpd's memory map) every
+  ssh cache is refused instead, with that text.
 - The rpki of a tenant ends with its rpki container, its BGP or the
   tenant: bgpd's open descriptors come back to their count without it.
 - A bgpd started with the tree (cold start) connects as before.
@@ -65,6 +67,10 @@ MODULE = "frr-bgp-rpki:rpki"
 # the texts of the refusals: yang/frr-bgp-rpki.yang, bgpd/bgp_model_rpki.h
 EXPIRE = "expire-interval must not be shorter than polling-period."
 SSH_NAME = "bgpd reaches an ssh cache by its address only, host must be an IP address"
+NO_SSH = (
+    "bgpd's rtrlib is built without SSH, an ssh cache cannot be reached: "
+    "use tcp or a build with SSH"
+)
 SOURCE_FAMILY = "source-address and host are addresses of different families"
 NO_MODULE = (
     "bgpd runs without its rpki module (-M rpki), remove the RPKI configuration "
@@ -270,6 +276,14 @@ def reset(tgen, vrf=None, name="r1", host="192.0.2.1"):
     )
 
 
+def ssh_built(router):
+    "Whether the rtrlib of router's bgpd has SSH: libssh is mapped with it."
+    pid = router.cmd_raises("cat /var/run/frr/bgpd.pid").strip()
+    maps = router.cmd_raises("cat /proc/%s/maps" % pid)
+    assert "librtr" in maps, "bgpd of %s runs without rtrlib" % router.name
+    return "libssh" in maps
+
+
 def rpki_merge(router, data, xpath=RPKI):
     edit_ok(router, "merge", xpath, {MODULE: data})
 
@@ -401,7 +415,14 @@ def test_refusals(tgen):
         "host": "cache.example",
         "ssh": {"port": 22, "user": "rpki", "private-key-file": "/etc/frr/rpki"},
     }
-    edit_refused(r2, "merge", RPKI, {MODULE: {"cache": [ssh]}}, SSH_NAME, SERVICES)
+    edit_refused(
+        r2,
+        "merge",
+        RPKI,
+        {MODULE: {"cache": [ssh]}},
+        SSH_NAME if ssh_built(r2) else NO_SSH,
+        SERVICES,
+    )
     edit_refused(
         r2,
         "merge",
@@ -506,7 +527,8 @@ def test_a_second_cache(tgen):
 
 
 def test_an_ssh_cache(tgen):
-    "An ssh cache of preference 3 beside the tcp one: created, changed, deleted."
+    """An ssh cache of preference 3 beside the tcp one: created, changed,
+    deleted. Without SSH in rtrlib: refused."""
     r2 = tgen.gears["r2"]
     ssh = {
         "preference": 3,
@@ -518,6 +540,10 @@ def test_an_ssh_cache(tgen):
             "known-hosts-file": "/etc/frr/known",
         },
     }
+    if not ssh_built(r2):
+        edit_refused(r2, "merge", RPKI, {MODULE: {"cache": [ssh]}}, NO_SSH, SERVICES)
+        assert sorted(servers(r2)) == [1]
+        return
     rpki_merge(r2, {"cache": [ssh]})
     got = servers(r2)[3]
     assert (
