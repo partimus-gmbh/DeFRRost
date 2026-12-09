@@ -267,7 +267,12 @@ enum routemap_context {
 	ROUTEMAP_CTX_BGP_REDISTRIBUTE,
 	/* the copy installed in zebra keeps metric, tag and next hop only */
 	ROUTEMAP_CTX_BGP_RIB,
-	/* VPN leak maps, the EVPN type-5 export map */
+	/*
+	 * VPN leak maps, the EVPN type-5 export map (the export-route-map of
+	 * ip-prefix-routes in frr-services). The export map's sets shape the
+	 * IP prefix route, but its next hop and Router's MAC are the VTEP's:
+	 * a set next hop is only the gateway IP under gateway-ip.
+	 */
 	ROUTEMAP_CTX_BGP_LEAK,
 	ROUTEMAP_CTX_BGP_EVPN_EXPORT,
 	/* zebra: ip protocol, ip import-table, ip nht (decides only) */

@@ -865,7 +865,7 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 /* a bridge domain's subnet routes without the tenant's L3VNI in its domain */
 #define BGP_MODEL_EVPN_SUBNET_NO_L3VNI                                                            \
 	"subnet routes are IP prefix routes of the tenant's IP-VRF: write l3vni in the l3vpn's entry of this domain"
-/* gateway-ip or readvertise-evpn-routes written while advertise is not enable */
+/* gateway-ip, readvertise-evpn-routes or export-route-map written while advertise is not enable */
 #define BGP_MODEL_EVPN_NO_ADVERTISE                                                               \
 	"this setting shapes the advertised IP prefix routes: write advertise enable in the family"
 /* behind "rd RD is in A and in B: " */

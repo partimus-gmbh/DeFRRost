@@ -10,10 +10,7 @@ class TestZebraServicesRules(frrtest.TestMultiOut):
 
 
 # the rows of zebra/zebra_services_model.c that are not built, in table order
-NOT_BUILT = [
-    "l3vpn/domain/evpn/ip-prefix-routes/ipv4/export-route-map",
-    "l3vpn/domain/evpn/ip-prefix-routes/ipv6/export-route-map",
-]
+NOT_BUILT = []
 
 CASES = [
     "table: every node of configuration below the EVPN parts is in exactly one row",
@@ -36,8 +33,8 @@ CASES = [
 CASES += ["not built: %s" % row for row in NOT_BUILT]
 CASES += [
     "built: the default of the node's rt2-irb-model written itself",
-    "not built: a leaf beside built ones in an IP-VRF",
-    "not built: the leaf is named, not the IP-VRF entry that holds it",
+    "built: the export route-map of each family beside the other leaves",
+    "yang: an export route-map that names no route-map is refused",
     "one domain: two domains",
     "one domain: two domains, each with a bridge domain of its own VNI",
     "one VNI: VNI 100 as a bridge domain and as an L3VNI",

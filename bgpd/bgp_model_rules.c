@@ -4174,8 +4174,9 @@ static bool evpn_tenant_has_l3vni(const struct lyd_node *l3vpn)
 
 /*
  * One family of an IP-VRF (fam: ip-prefix-routes/ipv4 or ipv6):
- * gateway-ip and readvertise-evpn-routes shape the routes that advertise
- * enable sends, so either written (also with its unset value) needs it.
+ * gateway-ip, readvertise-evpn-routes and export-route-map shape the
+ * routes that advertise enable sends, so each written (also with its unset
+ * value) needs it.
  */
 static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t errmsg_len)
 {
@@ -4187,6 +4188,8 @@ static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t
 		node = yang_dnode_get(fam, "gateway-ip");
 	else if (bgp_model_written_itself(fam, "readvertise-evpn-routes"))
 		node = yang_dnode_get(fam, "readvertise-evpn-routes");
+	else if (yang_dnode_exists(fam, "export-route-map"))
+		node = yang_dnode_get(fam, "export-route-map");
 	if (!node)
 		return NB_OK;
 	return evpn_refused_at(node, BGP_MODEL_EVPN_NO_ADVERTISE, errmsg, errmsg_len);

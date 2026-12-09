@@ -201,6 +201,15 @@ module frr-services {
       "VXLAN network identifier.";
   }
 
+  typedef route-map-ref {
+    type leafref {
+      path "/frr-route-map:lib/frr-route-map:route-map/frr-route-map:name";
+    }
+    description
+      "An existing route-map: a missing one is refused, and a map that
+       a leaf of this type names cannot be deleted.";
+  }
+
   typedef admin-state {
     type enumeration {
       enum enable {
@@ -870,9 +879,16 @@ module frr-services {
          routes (RT-5, RFC 9136). Unset: disable.";
     }
     leaf export-route-map {
-      type frr-route-map:route-map-ref;
+      type route-map-ref;
       description
-        "Selects and changes the advertised routes. Unset: all.";
+        "Applied to each route of the family before it is advertised:
+         a denied route is not advertised (one advertised before is
+         withdrawn), the set clauses change the attributes the IP
+         prefix route carries. The next hop and the Router's MAC are
+         this VTEP's whatever the map sets, a next hop the map sets is
+         the gateway IP under gateway-ip enable. A change of the map
+         reaches the advertised routes. Needs advertise enable. Unset:
+         every route is advertised as it is.";
     }
     leaf gateway-ip {
       type enable-disable;

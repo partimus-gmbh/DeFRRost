@@ -148,6 +148,10 @@ static void not_built(const char *name, const char *json, const char *xpath)
  */
 
 #define SVC(body) "{\"frr-services:services\":{" body "}}"
+/* the same with the route-map rm1, which export-route-map names */
+#define SVC_RM1(body)                                                                             \
+	"{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"rm1\"}]},"                            \
+	"\"frr-services:services\":{" body "}}"
 #define DOMAIN_DC "{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}"
 #define DOM_ONLY  "\"domain\":[" DOMAIN_DC "]"
 #define DOM_EVPN(body)                                                                            \
@@ -184,19 +188,19 @@ static void not_built(const char *name, const char *json, const char *xpath)
 	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":100}]}}," \
 	"\"flooding\":\"disable\""
 
-/* The IP-VRF of t1 with every leaf it has, the ones not built excepted. */
-#define BUILT_IPVRF                                                                                \
-	"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}},"                             \
-	"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001,"                                   \
-	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":4001}},"                     \
-	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":4001}]}}," \
-	"\"ip-prefix-routes\":{"                                                                   \
-	"\"ipv4\":{\"advertise\":\"enable\",\"gateway-ip\":\"enable\","                            \
-	"\"readvertise-evpn-routes\":\"disable\",\"originate-default-route\":\"enable\"},"         \
-	"\"ipv6\":{\"advertise\":\"enable\",\"gateway-ip\":\"disable\","                           \
-	"\"readvertise-evpn-routes\":\"enable\",\"originate-default-route\":\"disable\"}},"        \
-	"\"advertise-primary-ip\":{\"advertise\":\"enable\",\"address\":\"192.0.2.1\","            \
-	"\"mac\":\"02:00:00:00:00:01\"},"                                                          \
+/* The IP-VRF of t1 with every leaf it has. */
+#define BUILT_IPVRF                                                                                   \
+	"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}},"                                \
+	"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001,"                                      \
+	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":4001}},"                        \
+	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":4001}]}},"    \
+	"\"ip-prefix-routes\":{"                                                                      \
+	"\"ipv4\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\",\"gateway-ip\":\"enable\","  \
+	"\"readvertise-evpn-routes\":\"disable\",\"originate-default-route\":\"enable\"},"            \
+	"\"ipv6\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\",\"gateway-ip\":\"disable\"," \
+	"\"readvertise-evpn-routes\":\"enable\",\"originate-default-route\":\"disable\"}},"           \
+	"\"advertise-primary-ip\":{\"advertise\":\"enable\",\"address\":\"192.0.2.1\","               \
+	"\"mac\":\"02:00:00:00:00:01\"},"                                                             \
 	"\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}}],"
 
 /*
@@ -206,15 +210,15 @@ static void not_built(const char *name, const char *json, const char *xpath)
  * domain, the bridge domain's evpn with bd, each after the communities.
  * The rows a model bgpd's mode applies are apart from the others.
  */
-#define BUILT_TREE_WITH(node, under, dom, tenant, bd)                                                      \
-	SVC("\"evpn\":{" COMMUNITIES node "},"                                                             \
-	    "\"domain\":[{\"name\":\"dc\"," under                                                          \
-	    "\"transport\":{\"vxlan\":{\"admin-state\":\"enable\"}},\"evpn\":{" COMMUNITIES dom            \
-	    "}}],"                                                                                         \
-	    "\"l3vpn\":[{\"name\":\"underlay\"},{\"name\":\"t1\"," tenant                                  \
-	    "\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"                                                  \
-	    "\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
-	    "}}]}]}]")
+#define BUILT_TREE_WITH(node, under, dom, tenant, bd)                                                          \
+	SVC_RM1("\"evpn\":{" COMMUNITIES node "},"                                                             \
+		"\"domain\":[{\"name\":\"dc\"," under                                                          \
+		"\"transport\":{\"vxlan\":{\"admin-state\":\"enable\"}},\"evpn\":{" COMMUNITIES dom            \
+		"}}],"                                                                                         \
+		"\"l3vpn\":[{\"name\":\"underlay\"},{\"name\":\"t1\"," tenant                                  \
+		"\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"                                                  \
+		"\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
+		"}}]}]}]")
 /* Every row that is built, written with a value. */
 #define BUILT_TREE                                                                                \
 	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}",                      \
@@ -225,18 +229,17 @@ static void not_built(const char *name, const char *json, const char *xpath)
 /* Every built row that zebra applies in every mode (none that a model bgpd's mode applies). */
 #define EVERY_MODE_TREE BUILT_TREE_WITH("", "", "", "", "")
 
-/* Of each row that is not built: a tree that writes it, the path of the refusal. */
+/*
+ * Of each row that is not built: a tree that writes it, the path of the
+ * refusal. Every row is built now: a row that is not built gets its case
+ * here.
+ */
 static const struct {
 	const char *row;
 	const char *json;
 	const char *xpath;
 } not_built_cases[] = {
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/export-route-map",
-	  SVC(PREFIX_ROUTES("ipv4", "\"export-route-map\":\"rm1\"")),
-	  X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map" },
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/export-route-map",
-	  SVC(PREFIX_ROUTES("ipv6", "\"export-route-map\":\"rm1\"")),
-	  X_IPVRF "/evpn/ip-prefix-routes/ipv6/export-route-map" },
+	{ NULL },
 };
 
 /*
@@ -356,10 +359,10 @@ static void table_cases(void)
 	for (row = zsvc_evpn_rows; row->path; row++) {
 		if (!row->not_built)
 			continue;
-		for (c = 0; c < array_size(not_built_cases); c++)
+		for (c = 0; not_built_cases[c].row; c++)
 			if (!strcmp(not_built_cases[c].row, row->path))
 				break;
-		if (c == array_size(not_built_cases)) {
+		if (!not_built_cases[c].row) {
 			printf("row %s: no case\n", row->path);
 			cases_had = false;
 		}
@@ -433,21 +436,21 @@ static void not_built_rows(void)
 	char name[256];
 	size_t c;
 
-	for (c = 0; c < array_size(not_built_cases); c++) {
+	for (c = 0; not_built_cases[c].row; c++) {
 		snprintfrr(name, sizeof(name), "not built: %s", not_built_cases[c].row);
 		not_built(name, not_built_cases[c].json, not_built_cases[c].xpath);
 	}
 
 	accepted("built: the default of the node's rt2-irb-model written itself",
 		 SVC("\"evpn\":{\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}"));
-	/* the export route-map is the one leaf of the IP-VRF that is not built */
-	not_built("not built: a leaf beside built ones in an IP-VRF",
-		  SVC(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
-			    "\"advertise\":\"enable\",\"export-route-map\":\"rm1\"}}")),
-		  X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map");
-	not_built("not built: the leaf is named, not the IP-VRF entry that holds it",
-		  SVC(PREFIX_ROUTES("ipv6", "\"export-route-map\":\"rm1\"")),
-		  X_IPVRF "/evpn/ip-prefix-routes/ipv6/export-route-map");
+	accepted("built: the export route-map of each family beside the other leaves",
+		 SVC_RM1(IPVRF(
+			 "\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+			 "\"advertise\":\"enable\",\"export-route-map\":\"rm1\"},"
+			 "\"ipv6\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\"}}")));
+	check("yang: an export route-map that names no route-map is refused",
+	      !parsed(SVC(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+				"\"advertise\":\"enable\",\"export-route-map\":\"rm1\"}}"))));
 }
 
 /*

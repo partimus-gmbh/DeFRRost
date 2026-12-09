@@ -480,10 +480,9 @@ default VRF whichever l3vpn declares it, and it is linked to no L3VNI, also not
 to the default VRF's.
 
 Two things are left to the operator when the default VRF has an IP-VRF. FRR
-has no guard for either, and in model mode neither of the two policy places
-that classic offers for them can be configured yet: an EVPN neighbor has no
-inbound route-map, and a commit with the ``export-route-map`` of a family in
-``ip-prefix-routes`` is refused.
+has no guard for either. In model mode an EVPN neighbor has no inbound
+route-map, the ``export-route-map`` of a family in ``ip-prefix-routes`` is
+the one policy place for them.
 
 * IP prefix routes imported into the default VRF are installed in the same
   table that carries the underlay. An imported route that covers the address
@@ -500,8 +499,8 @@ inbound route-map, and a commit with the ``export-route-map`` of a family in
   the instance's ``network`` statements and of its redistribution, and the
   routes its neighbors of that family send. In model mode neither a
   ``network`` statement nor a redistribution takes a route-map yet. Keep the
-  underlay prefixes out of these, or leave the family's IP prefix routes
-  disabled.
+  underlay prefixes out with a deny of the family's ``export-route-map``, or
+  leave the family's IP prefix routes disabled.
 
 Two limits apply to IP prefix routes imported into a unicast table, the
 default VRF's or a tenant's:

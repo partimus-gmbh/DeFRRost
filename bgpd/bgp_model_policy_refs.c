@@ -4,7 +4,8 @@
  * mgmtd and by bgpd --model alike (bgp_model_instance_rules()).
  *
  * A route-map that a binding of the model names (a leaf of frr-bgp whose
- * type is a reference to a route-map) is strict, together with every map
+ * type is a reference to a route-map, or the export map of the IP prefix
+ * routes of an IP-VRF in frr-services) is strict, together with every map
  * it calls:
  * - every list a clause names exists, of the kind and the family of the
  *   clause (lib/routemap_clauses.h);
@@ -14,7 +15,7 @@
  * - every set clause is one the binding's context applies: a set clause
  *   another daemon applies, or any set in a map that only decides, is
  *   refused.
- * The binding names an existing map (a leafref of frr-bgp). A map that no
+ * The binding names an existing map (a leafref). A map that no
  * binding of the model reaches is not checked: a binding of a daemon's
  * own text names its map late and by name.
  *
@@ -33,36 +34,40 @@
 #include "bgpd/bgp_model_policy_refs.h"
 
 /*
- * The bindings: the leaf, the node it is in (NULL: any) and the context
- * its map is applied in. The first row that fits is taken.
+ * The bindings: the leaf, the node it is in (NULL: any), its module
+ * (NULL: frr-bgp) and the context its map is applied in. The first row
+ * that fits is taken.
  */
 static const struct {
 	const char *leaf;
 	const char *parent;
+	const char *module;
 	enum routemap_context context;
 } bindings[] = {
-	{ "import-route-map", "vpn-leaking", ROUTEMAP_CTX_BGP_LEAK },
-	{ "export-route-map", "vpn-leaking", ROUTEMAP_CTX_BGP_LEAK },
-	{ "import-route-map", NULL, ROUTEMAP_CTX_BGP_IMPORT },
-	{ "export-route-map", NULL, ROUTEMAP_CTX_BGP_EXPORT },
-	{ "unsuppress-route-map", NULL, ROUTEMAP_CTX_BGP_UNSUPPRESS },
-	{ "allow-own-as-route-map", NULL, ROUTEMAP_CTX_BGP_ALLOW_OWN_AS },
-	{ "advertise-route-map", NULL, ROUTEMAP_CTX_BGP_ADVERTISE },
-	{ "condition-route-map", NULL, ROUTEMAP_CTX_BGP_CONDITION },
-	{ "rib-route-map", NULL, ROUTEMAP_CTX_BGP_RIB },
-	{ "suppress-route-map", NULL, ROUTEMAP_CTX_BGP_SUPPRESS },
-	{ "route-map", "default-originate", ROUTEMAP_CTX_BGP_DEFAULT_ORIGINATE },
-	{ "route-map", "network", ROUTEMAP_CTX_BGP_NETWORK },
-	{ "route-map", "rd-as2", ROUTEMAP_CTX_BGP_NETWORK },
-	{ "route-map", "rd-ipv4", ROUTEMAP_CTX_BGP_NETWORK },
-	{ "route-map", "rd-as4", ROUTEMAP_CTX_BGP_NETWORK },
-	{ "route-map", "aggregate", ROUTEMAP_CTX_BGP_AGGREGATE },
-	{ "route-map", "redistribute", ROUTEMAP_CTX_BGP_REDISTRIBUTE },
-	{ "route-map", "redistribute-ospf-instance", ROUTEMAP_CTX_BGP_REDISTRIBUTE },
-	{ "route-map", "redistribute-table", ROUTEMAP_CTX_BGP_REDISTRIBUTE },
-	{ "route-map", "redistribute-table-direct", ROUTEMAP_CTX_BGP_REDISTRIBUTE },
+	/* ip-prefix-routes/<family> of an IP-VRF */
+	{ "export-route-map", NULL, "frr-services", ROUTEMAP_CTX_BGP_EVPN_EXPORT },
+	{ "import-route-map", "vpn-leaking", NULL, ROUTEMAP_CTX_BGP_LEAK },
+	{ "export-route-map", "vpn-leaking", NULL, ROUTEMAP_CTX_BGP_LEAK },
+	{ "import-route-map", NULL, NULL, ROUTEMAP_CTX_BGP_IMPORT },
+	{ "export-route-map", NULL, NULL, ROUTEMAP_CTX_BGP_EXPORT },
+	{ "unsuppress-route-map", NULL, NULL, ROUTEMAP_CTX_BGP_UNSUPPRESS },
+	{ "allow-own-as-route-map", NULL, NULL, ROUTEMAP_CTX_BGP_ALLOW_OWN_AS },
+	{ "advertise-route-map", NULL, NULL, ROUTEMAP_CTX_BGP_ADVERTISE },
+	{ "condition-route-map", NULL, NULL, ROUTEMAP_CTX_BGP_CONDITION },
+	{ "rib-route-map", NULL, NULL, ROUTEMAP_CTX_BGP_RIB },
+	{ "suppress-route-map", NULL, NULL, ROUTEMAP_CTX_BGP_SUPPRESS },
+	{ "route-map", "default-originate", NULL, ROUTEMAP_CTX_BGP_DEFAULT_ORIGINATE },
+	{ "route-map", "network", NULL, ROUTEMAP_CTX_BGP_NETWORK },
+	{ "route-map", "rd-as2", NULL, ROUTEMAP_CTX_BGP_NETWORK },
+	{ "route-map", "rd-ipv4", NULL, ROUTEMAP_CTX_BGP_NETWORK },
+	{ "route-map", "rd-as4", NULL, ROUTEMAP_CTX_BGP_NETWORK },
+	{ "route-map", "aggregate", NULL, ROUTEMAP_CTX_BGP_AGGREGATE },
+	{ "route-map", "redistribute", NULL, ROUTEMAP_CTX_BGP_REDISTRIBUTE },
+	{ "route-map", "redistribute-ospf-instance", NULL, ROUTEMAP_CTX_BGP_REDISTRIBUTE },
+	{ "route-map", "redistribute-table", NULL, ROUTEMAP_CTX_BGP_REDISTRIBUTE },
+	{ "route-map", "redistribute-table-direct", NULL, ROUTEMAP_CTX_BGP_REDISTRIBUTE },
 	/* which paths get the SID: no context describes what its sets do */
-	{ "route-map", "srv6-sid-export", ROUTEMAP_CTX_END },
+	{ "route-map", "srv6-sid-export", NULL, ROUTEMAP_CTX_END },
 };
 
 /* The maps of one call path, from the binding's map down. */
@@ -85,7 +90,7 @@ bool bgp_model_policy_binding_is(const struct lysc_node *snode)
 
 	if (!snode || snode->nodetype != LYS_LEAF ||
 	    ((const struct lysc_node_leaf *)snode)->type->basetype != LY_TYPE_LEAFREF ||
-	    strcmp(snode->module->name, "frr-bgp"))
+	    (strcmp(snode->module->name, "frr-bgp") && strcmp(snode->module->name, "frr-services")))
 		return false;
 	target = lysc_node_lref_target(snode);
 	return target && !strcmp(target->name, "name") && target->parent &&
@@ -102,6 +107,8 @@ bool bgp_model_policy_binding_context(const struct lysc_node *snode, enum routem
 		if (strcmp(snode->name, bindings[at].leaf))
 			continue;
 		if (bindings[at].parent && (!parent || strcmp(parent->name, bindings[at].parent)))
+			continue;
+		if (strcmp(snode->module->name, bindings[at].module ?: "frr-bgp"))
 			continue;
 		*context = bindings[at].context;
 		return true;
@@ -309,7 +316,7 @@ static int map_validate(struct refs_walk *walk, const struct lyd_node *map)
 	return ret;
 }
 
-/* The bindings below root (a node of frr-bgp, NULL for none) and their maps. */
+/* The bindings below root (NULL for none) and their maps. */
 static int bindings_validate(struct refs_walk *walk, const struct lyd_node *root)
 {
 	const struct lyd_node *node, *map;
@@ -340,7 +347,7 @@ static int bindings_validate(struct refs_walk *walk, const struct lyd_node *root
 int bgp_model_policy_refs_validate(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
 	struct refs_walk walk = { .tree = tree, .errmsg = errmsg, .errmsg_len = errmsg_len };
-	const struct lyd_node *l3vpn;
+	const struct lyd_node *l3vpn, *domain;
 	size_t at;
 	int ret;
 
@@ -348,8 +355,16 @@ int bgp_model_policy_refs_validate(const struct lyd_node *tree, char *errmsg, si
 		return NB_OK;
 	ret = bindings_validate(&walk, bgp_model_top(tree));
 	for (l3vpn = bgp_model_tenant_next(tree, NULL); ret == NB_OK && l3vpn;
-	     l3vpn = bgp_model_tenant_next(tree, l3vpn))
+	     l3vpn = bgp_model_tenant_next(tree, l3vpn)) {
 		ret = bindings_validate(&walk, yang_dnode_get(l3vpn, "frr-bgp:bgp"));
+		/* the IP-VRF of the tenant in each domain */
+		LY_LIST_FOR (lyd_child(l3vpn), domain) {
+			if (ret != NB_OK)
+				break;
+			if (!strcmp(domain->schema->name, "domain"))
+				ret = bindings_validate(&walk, domain);
+		}
+	}
 	for (at = 0; at < array_size(walk.done); at++)
 		ly_set_erase(&walk.done[at], NULL);
 	return ret;
