@@ -51,6 +51,16 @@ LOCPRF_UNKNOWN = 200
 # ASPA-IN 40: no ASPA verdict at all, as while RPKI is stopped or not synced.
 LOCPRF_NO_VERDICT = 50
 
+# the RPKI of r2 (r2/frr.conf): created again after a test deleted it
+RPKI = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
+RPKI_CONFIG = {
+    "frr-bgp-rpki:rpki": {
+        "polling-period": 5,
+        "retry-interval": 5,
+        "cache": [{"preference": 1, "host": "10.0.0.1", "tcp": {"port": 15432}}],
+    }
+}
+
 
 def build_topo(tgen):
     tgen.add_router("r1")
@@ -269,6 +279,38 @@ def test_aspa_verdicts_follow_rpki_stop_and_start():
             PREFIX_UNKNOWN: LOCPRF_UNKNOWN,
         },
         "after 'rpki start'",
+    )
+
+
+def test_aspa_verdicts_go_with_the_rpki_container():
+    """Deleting the RPKI container takes every ASPA verdict away: no cache
+    is left, the stored routes are evaluated again. Created again, the
+    verdicts come back once the cache is synced."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+
+    step("delete the RPKI container of r2: no route keeps an ASPA verdict")
+    edit_ok(r2, "delete", RPKI)
+    _expect_locprefs(
+        {
+            PREFIX_VALID: LOCPRF_NO_VERDICT,
+            PREFIX_INVALID: LOCPRF_NO_VERDICT,
+            PREFIX_UNKNOWN: LOCPRF_NO_VERDICT,
+        },
+        "after the RPKI container was deleted",
+    )
+
+    step("create it again: every route gets its verdict back")
+    edit_ok(r2, "merge", RPKI, RPKI_CONFIG)
+    _expect_locprefs(
+        {
+            PREFIX_VALID: LOCPRF_VALID,
+            PREFIX_INVALID: LOCPRF_INVALID,
+            PREFIX_UNKNOWN: LOCPRF_UNKNOWN,
+        },
+        "after the RPKI container was created again",
     )
 
 

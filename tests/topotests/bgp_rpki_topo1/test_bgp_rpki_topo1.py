@@ -1116,6 +1116,131 @@ interface r2-eth0
     )
 
 
+# the route-map that keeps every route but the RPKI invalid ones
+DENY_INVALID = {
+    "frr-route-map:lib": {
+        "route-map": [
+            {
+                "name": "DENY-INVALID",
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "deny",
+                        "match-condition": [
+                            {
+                                "condition": "frr-bgp-route-map:rpki",
+                                "rmap-match-condition": {
+                                    "frr-bgp-route-map:rpki": "invalid"
+                                },
+                            }
+                        ],
+                    },
+                    {"sequence": 20, "action": "permit"},
+                ],
+            }
+        ]
+    }
+}
+
+
+def _route_present(router, neighbor, prefix, vrf=None):
+    """True when the BGP table of vrf holds a path of neighbor for prefix;
+    an empty show fails."""
+    cmd = "show bgp{} ipv4 unicast json".format(" vrf " + vrf if vrf else "")
+    output = json.loads(router.vtysh_cmd(cmd))
+    if "routes" not in output:
+        return "no BGP table"
+    paths = output["routes"].get(prefix, [])
+    return any(path.get("peerId") == neighbor for path in paths)
+
+
+def _route_kept(router, neighbor, prefix, vrf=None):
+    "True when the routes kept of neighbor before the policy hold prefix."
+    cmd = "show bgp{} ipv4 unicast neighbors {} received-routes json".format(
+        " vrf " + vrf if vrf else "", neighbor
+    )
+    output = json.loads(router.vtysh_cmd(cmd))
+    if "receivedRoutes" not in output:
+        return "no received routes: {}".format(output)
+    return prefix in output["receivedRoutes"]
+
+
+def _keep_pre_policy_routes(router, neighbor, base, keep):
+    "keep-pre-policy-routes of neighbor in IPv4 unicast: set, or deleted."
+    if keep:
+        neighbor_merge(
+            router,
+            neighbor,
+            {"address-family": {"ipv4-unicast": {"keep-pre-policy-routes": True}}},
+            base,
+        )
+        return
+    edit_ok(
+        router,
+        "delete",
+        base
+        + "/neighbor[address='%s']/address-family/ipv4-unicast/keep-pre-policy-routes"
+        % neighbor,
+    )
+
+
+def _verdict_goes_with_the_rpki(base, neighbor, host, vrf=None):
+    """The invalid route 10.0.0.0/24 of neighbor, denied by its import
+    route-map: the RPKI container of base deleted, no cache is left and the
+    stored route is evaluated again without a verdict, so it is accepted.
+    The container created again, the route is denied once the cache is
+    synced."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    for rname in ["r1", "r3"]:
+        if rtrd_process[rname].poll() is not None:
+            pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    rpki = base + "/frr-bgp-rpki:rpki"
+
+    step("Deny the RPKI invalid routes of {}, keeping its routes".format(neighbor))
+    edit_ok(r2, "merge", "/frr-route-map:lib", DENY_INVALID)
+    _keep_pre_policy_routes(r2, neighbor, base, True)
+    import_route_map(r2, neighbor, "DENY-INVALID", base)
+    test_func = functools.partial(_route_present, r2, neighbor, "10.0.0.0/24", vrf)
+    _, result = topotest.run_and_expect(test_func, False, count=60, wait=0.5)
+    assert result is False, "10.0.0.0/24 is not denied as invalid: {}".format(result)
+    kept = functools.partial(_route_kept, r2, neighbor, "10.0.0.0/24", vrf)
+    _, result = topotest.run_and_expect(kept, True, count=60, wait=0.5)
+    assert result is True, "10.0.0.0/24 is not kept before the policy: {}".format(
+        result
+    )
+
+    step("Delete the RPKI container: the route has no verdict and is accepted")
+    edit_ok(r2, "delete", rpki)
+    _, result = topotest.run_and_expect(test_func, True, count=60, wait=0.5)
+    assert (
+        result is True
+    ), "10.0.0.0/24 keeps its invalid verdict with no RPKI left: {}".format(result)
+
+    step("Create the RPKI container again: the route is denied once synced")
+    edit_ok(
+        r2,
+        "merge",
+        rpki,
+        {RPKI_MODULE: {"retry-interval": 5, "cache": [rpki_cache(host)]}},
+    )
+    _, result = topotest.run_and_expect(test_func, False, count=60, wait=0.5)
+    assert result is False, "10.0.0.0/24 is not denied again: {}".format(result)
+
+    import_route_map(r2, neighbor, None, base)
+    _keep_pre_policy_routes(r2, neighbor, base, False)
+
+
+def test_rpki_deleted_takes_the_verdicts():
+    _verdict_goes_with_the_rpki(BASE, "192.0.2.1", "192.0.2.1")
+
+
+def test_rpki_of_a_vrf_deleted_takes_the_verdicts():
+    _verdict_goes_with_the_rpki(VRF10, "192.0.2.3", "192.0.2.3", "vrf10")
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))
