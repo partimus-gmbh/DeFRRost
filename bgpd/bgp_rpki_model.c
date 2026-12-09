@@ -9,9 +9,9 @@
  * connection, and a bgpd started with the tree gets what the same tree
  * committed live gives. A change of a timer is stored for the next start
  * of the connection, as the classic commands store it. A cache whose
- * settings change is deleted and added again. A VRF whose l3vpn has no rpki, or no
- * BGP, or that no l3vpn names, gets no rpki. Every node below rpki is
- * applied here (bgp_model_rpki_leaves).
+ * settings change is deleted and added again. The RPKI of a VRF whose
+ * l3vpn has no rpki, or no BGP, or that no l3vpn names, is freed with its
+ * sockets. Every node below rpki is applied here (bgp_model_rpki_leaves).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -126,12 +126,14 @@ static void caches_apply(struct rpki_vrf *rpki_vrf, const struct lyd_node *rpki)
 static int rpki_model_apply(const struct lyd_node *tree)
 {
 	const struct lyd_node *l3vpn, *rpki;
-	struct rpki_vrf *rpki_vrf;
+	struct rpki_vrf *rpki_vrf, *next;
 
-	/* what no l3vpn holds ends */
-	for (rpki_vrf = rpki_vrf_next(NULL); rpki_vrf; rpki_vrf = rpki_vrf_next(rpki_vrf))
+	/* what no l3vpn holds is freed */
+	for (rpki_vrf = rpki_vrf_next(NULL); rpki_vrf; rpki_vrf = next) {
+		next = rpki_vrf_next(rpki_vrf);
 		if (!rpki_of_vrf(tree, rpki_vrf_name(rpki_vrf)))
-			rpki_vrf_unset(rpki_vrf);
+			rpki_vrf_delete(rpki_vrf);
+	}
 	for (l3vpn = bgp_model_tenant_next_bgp(tree, NULL); l3vpn;
 	     l3vpn = bgp_model_tenant_next_bgp(tree, l3vpn)) {
 		rpki = bgp_model_rpki_of(bgp_model_tenant_bgp(l3vpn));
