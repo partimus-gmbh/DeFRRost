@@ -1336,6 +1336,18 @@ int command_config_read_one_line(struct vty *vty,
 	return ret;
 }
 
+/* Whether line is word, with white space around it. */
+static bool config_file_line_is(const char *line, const char *word)
+{
+	size_t len = strlen(word);
+
+	line += strspn(line, " \t");
+	if (strncmp(line, word, len))
+		return false;
+	line += len;
+	return line[strspn(line, " \t\r\n")] == '\0';
+}
+
 /* Configuration make from file. */
 int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num)
 {
@@ -1357,6 +1369,21 @@ int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, boo
 
 		if (yang_config_section_is_divider(vty->buf, replace)) {
 			*section = true;
+			break;
+		}
+
+		/*
+		 * The configuration mode is the file's until its end: an "end"
+		 * line ("show running-config" has one before the section) would
+		 * close it, with its candidate, before the rest of the file and
+		 * its section, as vtysh skips it. An "exit" from the
+		 * configuration node ends the file, its section with it.
+		 */
+		if (config_file_line_is(vty->buf, "end"))
+			continue;
+		if (vty->node == CONFIG_NODE && config_file_line_is(vty->buf, "exit")) {
+			zlog_warn("Configuration file: early exit at line %u, the rest is ignored",
+				  *line_num);
 			break;
 		}
 
