@@ -41,11 +41,11 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
-    classic,
     commit,
     established,
     loads_ok,
     neighbor,
+    peer,
     remove,
     session,
     stays_up,
@@ -68,18 +68,17 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def r2_classic(remote_as):
+def announcing(prefix):
+    "The leaves of an instance that announces prefix."
+    return {
+        "network-requires-rib-route": False,
+        "address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}},
+    }
+
+
+def r2_peer(r2, remote_as):
     "r2's instance toward r1 with remote_as, announcing 10.2.0.0/24."
-    return (
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " neighbor %s remote-as %s\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 unicast\n"
-        "  network 10.2.0.0/24\n"
-        " exit-address-family\n" % (R1, remote_as, R1)
-    )
+    peer(r2, 65002, remote_as=remote_as, tree=announcing("10.2.0.0/24"))
 
 
 def opened_with(r2, asn):
@@ -127,18 +126,8 @@ def test_without_local_as(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    classic(r2, r2_classic("auto"))
-    classic(
-        r3,
-        "router bgp 65003\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 unicast\n"
-        "  network 10.3.0.0/24\n"
-        " exit-address-family\n" % (R1, R1),
-    )
+    r2_peer(r2, "auto")
+    peer(r3, 65003, tree=announcing("10.3.0.0/24"))
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["group"] = [{"name": "G", "remote-as": 65002}]
@@ -232,7 +221,8 @@ def test_without_dual_as_r2_refuses_the_local_as(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(r2, "no router bgp 65002\n" + r2_classic("65001"))
+    remove(r2, "")
+    r2_peer(r2, 65001)
     wait_for(opened_with(r2, 65001), "r2 expecting 65001 never reached r1")
     commit(r1, {"neighbor": [{"address": R2, "local-as": {"as-number": 65100}}]})
     wait_for(refused_by(r2, R1, BAD_PEER_AS), "r2 took r1's local AS")

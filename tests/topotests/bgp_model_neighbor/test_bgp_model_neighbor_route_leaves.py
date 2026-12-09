@@ -8,8 +8,8 @@ The plain rows that change the routes r1 sends to r2, each
 through every state at the group G and at its member r2
 (layers_lib.steps()).
 
-r3 (classic, AS 65003) sends r1 203.0.113.0/24 and 198.51.100.0/24, the
-latter with r2's AS 65002 in its AS_PATH. r2 (classic, AS 65002) sends r1
+r3 (AS 65003) sends r1 203.0.113.0/24 and 198.51.100.0/24, the
+latter with r2's AS 65002 in its AS_PATH. r2 (AS 65002) sends r1
 its own 198.18.0.0/24.
 
 - graceful-shutdown: r2 receives 203.0.113.0/24 with the GRACEFUL_SHUTDOWN
@@ -42,11 +42,11 @@ from neighbor_lib import (
     R3,
     backend,
     bgp_set,
-    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
+    peer,
     policy,
     session,
     start,
@@ -60,7 +60,7 @@ LOOPED = "198.51.100.0/24"
 OWN = "198.18.0.0/24"
 # r2 is passive: r1's connection is the only one, so no collision Cease
 # from r1 adds to the NOTIFICATIONs r2 counts (peer_xfer_stats(), bgp_fsm.c).
-PASSIVE = " neighbor %s passive\n" % R1
+PASSIVE = {"transport": {"passive-mode": True}}
 
 
 @pytest.fixture(scope="module")
@@ -126,13 +126,14 @@ def test_the_routes_come(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    classic_peer(
+    peer(
         r2,
         65002,
-        PASSIVE + " no bgp network import-check\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n"
-        " exit-address-family\n" % OWN,
+        PASSIVE,
+        tree={
+            "network-requires-rib-route": False,
+            "address-family": {"ipv4-unicast": {"network": [{"prefix": OWN}]}},
+        },
     )
     loop = {"sequence": 5, "action": "permit", "ipv4-prefix": LOOPED}
     prepend = {
@@ -151,15 +152,16 @@ def test_the_routes_come(tgen):
         [{"name": "OUT", "entry": [prepend, {"sequence": 20, "action": "permit"}]}],
         [{"type": "ipv4", "name": "LOOP", "entry": [loop]}],
     )
-    classic_peer(
+    peer(
         r3,
         65003,
-        " no bgp network import-check\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n"
-        "  network %s\n"
-        "  neighbor %s route-map OUT out\n"
-        " exit-address-family\n" % (LOOPED, PLAIN, R1),
+        {"address-family": {"ipv4-unicast": {"export-route-map": "OUT"}}},
+        tree={
+            "network-requires-rib-route": False,
+            "address-family": {
+                "ipv4-unicast": {"network": [{"prefix": LOOPED}, {"prefix": PLAIN}]}
+            },
+        },
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}

@@ -4,7 +4,7 @@
 #
 """
 What the modules of the interface neighbor tests share, on top of
-neighbor_lib: r1 (bgpd --model) and r2 (classic bgpd) with two links, each
+neighbor_lib: r1 and r2 (bgpd --model) with two links, each
 router on frr-two-links.conf:
 
 - r1-eth0 to r2-eth0 without an IPv4 address: an interface neighbor there
@@ -40,10 +40,10 @@ ADMIN_SHUTDOWN = "Cease/Administrative Shutdown"
 HELD = "Derived address held by another neighbor"
 
 
-def start_two_links(request, others=(), r2_bgpd="bgpd"):
-    """r1 with bgpd --model and r2 with a classic bgpd, two links, each on
-    frr-two-links.conf. others: more daemons of both ("bfdd"); r2_bgpd: r2's
-    bgpd with its arguments, ("bgpd", "-p 1179") say."""
+def start_two_links(request, others=(), r2_bgpd=("bgpd", "--model")):
+    """r1 and r2 with bgpd --model, two links, each on frr-two-links.conf.
+    others: more daemons of both ("bfdd"); r2_bgpd: r2's bgpd with its
+    arguments, ("bgpd", "--model -p 1179") say, "bgpd" for a classic one."""
     tgen = Topogen({"s1": ("r1", "r2"), "s2": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(

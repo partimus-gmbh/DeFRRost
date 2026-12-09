@@ -7,7 +7,7 @@
 The neighbors of a view in a model bgpd, seen at the other
 router. r1 (bgpd --model) runs the base instance (AS 65001) with the
 neighbor r3 and the view v1 (AS 65010) with the neighbor r2; r2 and r3
-(classic) peer with r1 by remote-as external, so the AS each sees tells
+peer with r1 by remote-as external, so the AS each sees tells
 which of r1's instances talks to it. r2 announces 10.2.0.0/24, r3
 10.3.0.0/24.
 
@@ -52,7 +52,6 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
-    classic,
     commit,
     loads_ok,
     log_length,
@@ -72,14 +71,14 @@ from view_lib import (
     NET3,
     VIEW,
     VIEW_AS,
-    classic_external,
+    external,
     has_route,
     not_in_rib,
     notifications_sent,
+    remove_view,
     route_via,
     talks_to,
     view,
-    remove_view,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -140,8 +139,8 @@ def test_a_view_neighbor_is_made(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    classic_external(r2, 65002, NET2)
-    classic_external(r3, 65003, NET3)
+    external(r2, 65002, NET2)
+    external(r3, 65003, NET3)
     tree = dict(INSTANCE)
     tree["view"] = [view(neighbor=[{"address": R2, "remote-as": 65002}])]
     commit(r1, tree)
@@ -177,11 +176,17 @@ def test_the_view_hands_its_routes_on(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    classic(
+    commit(
         r3,
-        "router bgp 65003\n"
-        " neighbor %s remote-as external\n"
-        " neighbor %s timers connect 1\n" % (R1_V6, R1_V6),
+        {
+            "neighbor": [
+                {
+                    "address": R1_V6,
+                    "remote-as": "external",
+                    "timers": {"connect-retry": 1},
+                }
+            ]
+        },
     )
     before3 = session(r3, R1)
     commit_view(r1, neighbor=[{"address": R3_V6, "remote-as": 65003}])
@@ -340,9 +345,11 @@ def test_the_view_removed_with_its_neighbors(tgen):
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     before2 = session(r2, R1)
-    classic(r2, "router bgp 65002\n neighbor %s graceful-restart-disable\n" % R1)
+    commit(r2, {"neighbor": [{"address": R1, "graceful-restart": {"mode": "disable"}}]})
     wait_for(back_up(r2, R1, before2), "r2 did not come back", count=90)
-    classic(r3, "router bgp 65003\n neighbor %s graceful-restart-disable\n" % R1_V6)
+    commit(
+        r3, {"neighbor": [{"address": R1_V6, "graceful-restart": {"mode": "disable"}}]}
+    )
     commit_view(r1, neighbor=[{"address": R3_V6, "remote-as": 65003}])
     wait_for(talks_to(r3, R1_V6, VIEW_AS), "r3 does not talk to the view", count=90)
     before2, before3 = session(r2, R1), session(r3, R1)

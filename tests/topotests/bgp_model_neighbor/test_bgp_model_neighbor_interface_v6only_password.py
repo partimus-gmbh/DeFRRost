@@ -6,7 +6,7 @@
 """
 The TCP MD5 key of an interface neighbor follows its derived address,
 also from one family to the other. r1 (bgpd --model) has the passive
-interface neighbor r1-eth1 on a /31 link with a password; r2 (classic) has
+interface neighbor r1-eth1 on a /31 link with a password; r2 has
 two address neighbors for r1 there, its IPv4 address 10.0.0.0 and its
 IPv6 link-local address, both with the same key. r1 is passive: only the
 key on r1's listening socket at r2's address lets r2 in.
@@ -40,10 +40,11 @@ from interface_lib import (
 from neighbor_lib import (
     INSTANCE,
     backend,
-    classic,
     commit,
     loads_ok,
     not_established,
+    peer_tree,
+    remove,
     session,
     wait_for,
 )
@@ -109,18 +110,23 @@ def test_unset_r2_comes_in_over_ipv4_with_the_key(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     lla = r1_link_local(r1)
-    classic(
+    commit(
         r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n"
-        " neighbor %s password %s\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s interface r2-eth1\n"
-        " neighbor %s timers connect 1\n"
-        " neighbor %s password %s\n"
-        % (R1_V4, R1_V4, R1_V4, KEY, lla, lla, lla, lla, KEY),
+        peer_tree(
+            65002,
+            {"address": R1_V4, "tcp-md5-password": KEY},
+            tree={
+                "neighbor": [
+                    {
+                        "address": lla,
+                        "remote-as": 65001,
+                        "transport": {"bind-interface": "r2-eth1"},
+                        "timers": {"connect-retry": 1},
+                        "tcp-md5-password": KEY,
+                    }
+                ]
+            },
+        ),
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
@@ -153,7 +159,7 @@ def test_the_key_is_gone_from_the_ipv4_address(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(r2, "router bgp 65002\n no neighbor %s password\n" % R1_V4)
+    remove(r2, "/neighbor[address='%s']/tcp-md5-password" % R1_V4)
     since = passive_opens(r1)
     wait_for(
         passive_opens_grow(r1, since),

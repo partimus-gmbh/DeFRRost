@@ -7,7 +7,7 @@
 A -l address of the default VRF that is absent when a view asks for the
 listener of that VRF, in a model bgpd. r1's bgpd (--model) listens on
 -l 192.0.2.1 -l 198.51.100.1. r1-eth0 has 192.0.2.1 from its frr.conf,
-198.51.100.1 comes later. r2 (classic, AS 65002) reaches r1 at
+198.51.100.1 comes later. r2 (AS 65002) reaches r1 at
 198.51.100.1 from 198.51.100.2, and r1's view has r2 as a passive neighbor:
 the session comes up only through a listener of 198.51.100.1.
 
@@ -38,11 +38,12 @@ from neighbor_lib import (
     R1,
     TOP,
     backend,
-    classic,
     commit,
     established,
     loads_ok,
     neighbor,
+    peer_tree,
+    remove,
     wait_for,
 )
 from view_lib import remove_view, view, view_neighbor
@@ -62,12 +63,12 @@ NEIGHBOR = {
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    """r1 with bgpd --model on the two -l addresses, r2 with a classic bgpd
+    """r1 with bgpd --model on the two -l addresses, r2 with bgpd --model
     and 198.51.100.2 beside its address of frr.conf."""
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", LISTEN)])
-    tgen.gears["r2"].load_frr_config(extra_daemons=["bgpd"])
+    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     tgen.gears["r2"].cmd_raises("ip addr add %s/24 dev r2-eth0" % R2_LATE)
     yield tgen
@@ -127,13 +128,7 @@ def test_a_view_alone_listens_nowhere(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(
-        r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n" % (LATE, LATE),
-    )
+    commit(r2, peer_tree(65002, {"address": LATE}))
     commit(r1, {"view": [view(VIEW, 65001)]})
     wait_for(view_runs(r1), "the view did not come")
     wait_for(listens(r1, []), "a view alone has a listener")
@@ -170,7 +165,7 @@ def test_restored(tgen):
     wait_for(listens(r1, []), "the view's last neighbor did not close the listener")
     remove_view(r1, name=VIEW)
     r1.cmd_raises("ip addr del %s/24 dev r1-eth0" % LATE)
-    classic(r2, "no router bgp 65002\n")
+    remove(r2, "")
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
 
 

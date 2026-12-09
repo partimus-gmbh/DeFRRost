@@ -7,7 +7,7 @@
 An accepted connection gets the socket settings of the instance that owns
 its neighbor, as an outgoing one does. r1 (bgpd --model) runs the base
 instance (AS 65001) and the view v1 (AS 65010) with the passive neighbor
-r2; r2 (classic) connects. The base instance and the view share r1's
+r2; r2 connects. The base instance and the view share r1's
 listening socket. Whether the kernel runs TCP keepalive on r1's socket of
 the session shows in its timer (ss -o).
 
@@ -41,7 +41,7 @@ from neighbor_lib import (
 from view_lib import (
     NET2,
     VIEW_AS,
-    classic_external,
+    external,
     keepalive_runs,
     talks_to,
     view,
@@ -77,7 +77,7 @@ def test_the_view_s_keepalive_on_an_accepted_connection(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic_external(r2, 65002, NET2)
+    external(r2, 65002, NET2)
     data = dict(INSTANCE)
     data["view"] = [view(neighbor=[R2_PASSIVE], **{"tcp-keepalive": KEEPALIVE})]
     commit(r1, data)
