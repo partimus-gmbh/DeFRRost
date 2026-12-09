@@ -3,10 +3,9 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 """
 The policy helpers of the topotest library against the converter: the
-classic lines create_prefix_lists() and create_route_maps() wrote
-(helper_lines.py) and bgp_community_list_lines() writes for a classic
-bgpd (tests/topotests/lib/common_config.py) for an input in build mode,
-read by the converter's policy reader, must be the model data
+classic lines create_prefix_lists(), create_route_maps() and
+create_bgp_community_lists() wrote (helper_lines.py) for an input in
+build mode, read by the converter's policy reader, must be the model data
 lib/policy_model.py builds for the same input. Every document it builds
 validates with yanglint against yang/. No FRR, no daemon.
 
@@ -42,7 +41,7 @@ from lib import common_config, policy_model  # noqa: E402
 # calls them.
 HELPERS = [
     ("prefix_lists", helper_lines.create_prefix_lists),
-    ("bgp_community_lists", common_config.bgp_community_list_lines),
+    ("bgp_community_lists", helper_lines.create_bgp_community_lists),
     ("route_maps", helper_lines.create_route_maps),
 ]
 

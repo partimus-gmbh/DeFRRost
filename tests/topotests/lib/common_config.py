@@ -310,7 +310,6 @@ def create_common_configurations(
             "prefix_list": "! Prefix List Config\n",
             "bgp_community_list": "! Community List Config\n",
             "route_maps": "! Route Maps Config\n",
-            "bgp": "! BGP Config\n",
             "vrf": "! VRF Config\n",
             "ospf": "! OSPF Config\n",
             "ospf6": "! OSPF Config\n",
@@ -2733,9 +2732,7 @@ def create_bgp_community_lists(tgen, input_dict, build=False):
     * `tgen` : Topogen object
     * `input_dict` : Input dict data, required when configuring from testcase
     * `build` : Only for initial setup phase this is set as True.
-    A router that runs a classic bgpd (runs_classic_bgpd()) gets the lists
-    as its text, any other router as model data of mgmtd
-    (lib/policy_model.py).
+    The lists become model data of mgmtd (lib/policy_model.py).
     Usage
     -----
     input_dict_1 = {
@@ -2757,85 +2754,7 @@ def create_bgp_community_lists(tgen, input_dict, build=False):
 
     from lib import policy_model
 
-    classic = {r: d for r, d in input_dict.items() if runs_classic_bgpd(tgen, r)}
-    model = {r: d for r, d in input_dict.items() if r not in classic}
-    result = True
-    if model:
-        result = policy_model.configure(tgen, "bgp_community_lists", model, build)
-    if result is True and classic:
-        result = bgp_community_list_lines(tgen, classic, build)
-    return result
-
-
-def runs_classic_bgpd(tgen, rname):
-    """True when router rname runs a bgpd without --model, as start_topology()
-    starts it without bgp_model: that bgpd takes its BGP lists as text."""
-    router = tgen.net[rname]
-    options = (router.daemons_options.get("bgpd") or "").split()
-    return router.daemons.get("bgpd") == 1 and "--model" not in options
-
-
-def bgp_community_list_lines(tgen, input_dict, build=False):
-    """The community and large community lists of input_dict (as for
-    create_bgp_community_lists()) as the text of a classic bgpd."""
-
-    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-    result = False
-    input_dict = deepcopy(input_dict)
-    try:
-        config_data_dict = {}
-
-        for router in input_dict.keys():
-            if "bgp_community_lists" not in input_dict[router]:
-                errormsg = "bgp_community_lists not present in input_dict"
-                logger.debug(errormsg)
-                continue
-
-            config_data = []
-
-            community_list = input_dict[router]["bgp_community_lists"]
-            for community_dict in community_list:
-                del_action = community_dict.setdefault("delete", False)
-                community_type = community_dict.setdefault("community_type", None)
-                action = community_dict.setdefault("action", None)
-                value = community_dict.setdefault("value", "")
-                large = community_dict.setdefault("large", None)
-                name = community_dict.setdefault("name", None)
-                if large:
-                    cmd = "bgp large-community-list"
-                else:
-                    cmd = "bgp community-list"
-
-                if not large and not (community_type and action and value):
-                    errormsg = (
-                        "community_type, action and value are "
-                        "required in bgp_community_list"
-                    )
-                    logger.error(errormsg)
-                    return False
-
-                cmd = "{} {} {} {} {}".format(cmd, community_type, name, action, value)
-
-                if del_action:
-                    cmd = "no {}".format(cmd)
-
-                config_data.append(cmd)
-
-            if config_data:
-                config_data_dict[router] = config_data
-
-        result = create_common_configurations(
-            tgen, config_data_dict, "bgp_community_list", build=build
-        )
-
-    except InvalidCLIError:
-        # Traceback
-        errormsg = traceback.format_exc()
-        logger.error(errormsg)
-        return errormsg
-
-    logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
-    return result
+    return policy_model.configure(tgen, "bgp_community_lists", input_dict, build)
 
 
 def shutdown_bringup_interface(tgen, dut, intf_name, ifaceaction=False):
