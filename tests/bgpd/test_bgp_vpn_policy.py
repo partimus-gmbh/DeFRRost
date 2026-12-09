@@ -11,7 +11,6 @@ class TestBgpVpnPolicy(frrtest.TestMultiOut):
 
 # The cases, in the order the program prints them.
 for case in [
-    "the same value again, the label mode, while RED leaks",
     "the same value again, the import route-targets, while RED imports",
     "the same value again, the RD, while RED imports",
     "the same value again, the export route-targets and the label, while RED leaks",

@@ -5,23 +5,13 @@
 
 /*
  * The make and the end of a BGP instance in a PROGRAM that owns every
- * instance it has, in two parts that each run in a process of their own.
- *
- * The model part: a model bgpd (test_bgp_model_process.h) whose
+ * instance it has: a model bgpd (test_bgp_model_process.h) whose
  * instances are made and ended by commits of the tree, as the backend of
  * mgmtd runs them: the default instance (l3vpn default with BGP), the
  * instances of VRFs (the other l3vpns) and the views. Each case function
  * starts without any instance, and what it leaves is ended by the commit
  * of the empty tree and, for what no commit ends, by bgp_delete() itself
  * (wipe()).
- *
- * The classic part: the cases of what only the classic commands reach,
- * `router bgp` and `no router bgp` run by cmd_execute_command() in a
- * session of a terminal that starts in the configuration node: the form
- * without a number (bgp_global_sole_instance_set()) and the hidden default
- * instance, which `import vrf` makes and the end of a default instance
- * that a VRF imports through leaves. The model makes neither: it writes
- * the leaks of every instance before an instance ends.
  *
  * Five functions the setters call have a stand-in (linker option --wrap,
  * see tests/bgpd/subdir.am). Each records its call into ONE log, in the
@@ -31,9 +21,7 @@
  * - bgp_vpn_leak_export() and bgp_delete(): the instance,
  * - vpn_leak_postchange_all(): nothing of its own, the leaks
  *   that waited for a default instance that appears.
- * Every record also holds, in the classic part, what the command had
- * printed at the call, and in both the number of instances of the
- * process, its EVPN instance and, of the instance of the call, the
+ * Every record also holds the number of instances of the process, its EVPN instance and, of the instance of the call, the
  * number, the number as it was given, the name, the notation, the
  * configured marks, the flags, the flags of the VRF and the local number
  * of its first peer as they were at the call. A text that does not fit
@@ -49,8 +37,7 @@
  * QOBJ node, taken while the instance is there. The stand-in of
  * bgp_delete() records that number before the function runs. The
  * instances that are due to stay are compared by it in the list of the
- * process behind every line or commit (run() and commit() say exactly what
- * that covers). When it does not hold, the case is printed and the program
+ * process behind every commit (commit() says exactly what that covers). When it does not hold, the case is printed and the program
  * ends with it: every pointer of the cases behind it may be of an instance
  * that ended.
  *
@@ -67,9 +54,6 @@
 
 #include <zebra.h>
 
-#include <sys/wait.h>
-
-#include "buffer.h"
 #include "command.h"
 #include "defaults.h"
 #include "linklist.h"
@@ -87,7 +71,6 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
-#include "tests/bgpd/test_bgp_cli_process.h"
 #include "tests/bgpd/test_bgp_instance_cli_lifecycle.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -176,35 +159,10 @@ static void text_due(const char *what, const char *got, const char *want)
 	bad("\n");
 }
 
-/* The session of the command under test while it runs, and what it left. */
+/* The stand-ins record only while the commit under test runs. */
 static bool armed;
-static struct vty *life_vty;
-static char answer[2048];
-static int node_after;
-static struct bgp *context_after;
 
-/*
- * What the session has printed so far. The session is one of a terminal:
- * it puts a carriage return in front of every line feed a command gives.
- * Exactly that one is taken out again.
- */
-static void answer_now(char *to, size_t size)
-{
-	char *all = buffer_getstr(life_vty->obuf);
-	char *from, *at;
-
-	for (from = at = all; *from; from++) {
-		if (from[0] == '\r' && from[1] == '\n')
-			continue;
-		*at++ = *from;
-	}
-	*at = '\0';
-	if (strlcpy(to, all, size) >= size)
-		due("a text that does not fit its record", true, false);
-	XFREE(MTYPE_TMP, all);
-}
-
-/* The log of the calls of all five stand-ins during the last command. */
+/* The log of the calls of all five stand-ins during the last commit. */
 enum callee { CALL_LOOKUP, CALL_SOCKET, CALL_EXPORT, CALL_DELETE, CALL_POSTCHANGE };
 
 struct life_call {
@@ -240,7 +198,6 @@ struct life_call {
 	/* the process at the call */
 	unsigned int instances;
 	struct bgp *evpn;
-	char printed[512];
 };
 
 #define CALLS_KEPT 16
@@ -292,9 +249,6 @@ static struct life_call *note(enum callee callee, struct bgp *bgp)
 	}
 	call->instances = listcount(bm->bgp);
 	call->evpn = bm->bgp_evpn;
-	/* a commit has no session: nothing printed */
-	if (life_vty)
-		answer_now(call->printed, sizeof(call->printed));
 	return call;
 }
 
@@ -370,7 +324,7 @@ static void stop(void)
 }
 
 /*
- * The instances that are due to be there behind the next command, in the
+ * The instances that are due to be there behind the next commit, in the
  * order of the list, by their identities. They are taken now, while every
  * one of them is there.
  */
@@ -379,7 +333,7 @@ static struct {
 	uint64_t id[ROSTER_MAX];
 } kept;
 
-/* The case named them for the next lines it gives: exactly these are due behind them. */
+/* The case named them for its next commit: exactly these are due behind it. */
 static bool kept_named;
 
 static void keep_list(int n, struct bgp *const *stay)
@@ -395,7 +349,7 @@ static void keep_list(int n, struct bgp *const *stay)
 
 /*
  * No case named them: every instance that is there now is due to be there
- * behind the next lines. A command that makes one is fine, one that ends
+ * behind the next commit. A commit that makes one is fine, one that ends
  * one is not.
  */
 static void keep_all(void)
@@ -411,8 +365,8 @@ static void keep_all(void)
 }
 
 /*
- * Behind a line: every instance that is due to stay (the ones the case
- * named, or every instance from before the lines) is in the list, in its
+ * Behind a commit: every instance that is due to stay (the ones the case
+ * named, or every instance from before the commit) is in the list, in its
  * order, among whatever else is there. Read from the members of the list
  * only. Else the program ends with this case.
  */
@@ -430,7 +384,7 @@ static void survivors_or_stop(void)
 			continue;
 		}
 		snprintfrr(what, sizeof(what),
-			   "behind the lines, instance %d from before them being gone", i);
+			   "behind the commit, instance %d from before it being gone", i);
 		due(what, true, false);
 		stop();
 	}
@@ -451,7 +405,7 @@ static void keep(int n, ...)
 }
 
 /*
- * Behind a command that can end an instance: the instances of the process
+ * Behind a commit that can end an instance: the instances of the process
  * are the kept ones. The identities are read from the members of the list,
  * which are there, and from nothing else. Where they are others the
  * program ends with this case (stop()), so what follows a call of this
@@ -479,133 +433,6 @@ static void kept_or_stop(const char *when)
 	}
 	if (!same)
 		stop();
-}
-
-/*
- * The lines one after the other in ONE new session that starts in the
- * configuration node. record: the lines are under test, the stand-ins
- * record and the answer, the node and the instance of the session are
- * kept. The result of the last line.
- *
- * Behind EVERY line, also inside a session of several, before anything
- * else is read: no instance that is due to stay is gone. Those are the ones
- * on the list the case handed over (with keep() or through setup_ends(),
- * and the list can be empty), or, when it handed over none,
- * every instance from before the FIRST line. Behind the last line, before
- * the session ends, the instances are exactly the ones on a list that was
- * handed over, an empty one included. Else the program ends with the case.
- *
- * What this guard does not see, said once: an instance that a line of a
- * session makes and a later line of the same session ends (it was in no
- * list from before), on which line an instance that was due to end went
- * (only that the ones due to stay are there behind each line), and the
- * peers and the records of an instance. Covered, for ONE call of this
- * function: the instances of the list the case handed over
- * (which can be an empty list: no instance is due to stay), or, when the
- * case handed over no list, every instance from before the first line. An
- * instance that was there and is not on a list that was handed over is
- * not covered (it may go on an earlier line than the case means), nor is
- * one that a command makes and the case looks up behind it: it is read as
- * it is found.
- */
-static int run(const char *const *lines, int n, int *results, bool record)
-{
-	struct vty *vty = vty_new();
-	int ret = CMD_SUCCESS;
-	int i;
-
-	bool named = kept_named;
-
-	kept_named = false;
-	if (!named)
-		keep_all();
-	vty->type = VTY_TERM;
-	vty->node = CONFIG_NODE;
-	if (record) {
-		ncalls = 0;
-		life_vty = vty;
-		armed = true;
-	}
-	for (i = 0; i < n; i++) {
-		vector vline = cmd_make_strvec(lines[i]);
-
-		ret = cmd_execute_command(vline, vty, NULL, 0);
-		cmd_free_strvec(vline);
-		if (results)
-			results[i] = ret;
-		/*
-		 * behind every line, also inside a session of several: no
-		 * instance that is due to stay is gone (the instances that
-		 * the case named are all that is left only behind the last
-		 * line)
-		 */
-		survivors_or_stop();
-		/* behind the last line: exactly the named ones, before the session ends */
-		if (named && i == n - 1)
-			kept_or_stop("behind the lines");
-	}
-	if (record) {
-		armed = false;
-		answer_now(answer, sizeof(answer));
-		node_after = vty->node;
-		context_after = vty->node == BGP_NODE ? QOBJ_GET_TYPESAFE(vty->qobj_index, bgp)
-						      : NULL;
-		life_vty = NULL;
-	}
-	vty_close(vty);
-	return ret;
-}
-
-/* One line under test in a session of its own. */
-static int command(const char *line)
-{
-	return run(&line, 1, NULL, true);
-}
-
-/* What a case needs before its command: every line has to succeed. */
-static void setup_lines(const char *const *lines, int n)
-{
-	int results[8];
-	char line[256];
-	int i;
-
-	assert(n <= (int)array_size(results));
-	run(lines, n, results, false);
-	for (i = 0; i < n; i++) {
-		if (results[i] == CMD_SUCCESS)
-			continue;
-		/*
-		 * a line of the case that runs, or of the case of what is
-		 * found between two cases: not of the case that ended last
-		 */
-		snprintfrr(line, sizeof(line), "  a line of the setup, %s: no success (%d)\n",
-			   lines[i], results[i]);
-		bad(line);
-		stop();
-	}
-}
-
-static void setup(const char *line)
-{
-	setup_lines(&line, 1);
-}
-
-/* A setup line that ends this one instance and no other. */
-static void setup_ends(const char *line, const struct bgp *ends)
-{
-	struct bgp *stay[ROSTER_MAX];
-	struct listnode *node;
-	struct bgp *bgp;
-	int n = 0;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		if (bgp == ends)
-			continue;
-		assert(n < ROSTER_MAX);
-		stay[n++] = bgp;
-	}
-	keep_list(n, stay);
-	setup(line);
 }
 
 static struct bgp *instance(const char *name)
@@ -653,7 +480,7 @@ static void wipe(void)
 
 /*
  * The instances of the process are these n, in this order: for a moment
- * at which every one of them is there (before a command, or behind one
+ * at which every one of them is there (before a commit, or behind one
  * that ends none). Only the pointers are compared. Whether they are.
  */
 static bool roster_is(const char *when, int n, struct bgp *const *want)
@@ -745,26 +572,10 @@ static void shot_due(const char *who, const struct bgp *bgp, const struct shot *
 }
 
 /*
- * What a command left: its result, every byte it printed, the number of
- * calls of all stand-ins, the node of its session and the instance the
- * session is in (NULL outside an instance).
+ * Call i of the log: it is there and it is of callee. NULL when it is not
+ * there or is of another function.
  */
-static void outcome(int ret, int want_ret, const char *want_answer, int want_calls, int want_node,
-		    const struct bgp *want_context)
-{
-	due("the result", ret, want_ret);
-	text_due("what the command printed", answer, want_answer);
-	due("the number of calls of all stand-ins", ncalls, want_calls);
-	due("the node of the session", node_after, want_node);
-	due("the instance of the session being another", context_after != want_context, false);
-}
-
-/*
- * Call i of the log: it is there, it is of callee, and the command had
- * printed `printed` when it was made. NULL when it is not there or is of
- * another function.
- */
-static const struct life_call *call_there(int i, enum callee callee, const char *printed)
+static const struct life_call *call_there(int i, enum callee callee)
 {
 	char what[64];
 
@@ -777,16 +588,13 @@ static const struct life_call *call_there(int i, enum callee callee, const char 
 	/* a record of another function is not read as one of this function */
 	if (calls[i].callee != callee)
 		return NULL;
-	snprintfrr(what, sizeof(what), "what was printed at call %d", i);
-	text_due(what, calls[i].printed, printed);
 	return &calls[i];
 }
 
 /* Call i is of callee for bgp, an instance that is there behind the command. */
-static const struct life_call *call_due(int i, enum callee callee, const struct bgp *bgp,
-					const char *printed)
+static const struct life_call *call_due(int i, enum callee callee, const struct bgp *bgp)
 {
-	const struct life_call *call = call_there(i, callee, printed);
+	const struct life_call *call = call_there(i, callee);
 	char what[64];
 
 	if (!call)
@@ -801,9 +609,9 @@ static const struct life_call *call_due(int i, enum callee callee, const struct 
  * before the command. The pointer of the record is not compared: its
  * instance may be gone.
  */
-static const struct life_call *delete_due(int i, uint64_t id, const char *printed)
+static const struct life_call *delete_due(int i, uint64_t id)
 {
-	const struct life_call *call = call_there(i, CALL_DELETE, printed);
+	const struct life_call *call = call_there(i, CALL_DELETE);
 	char what[64];
 
 	if (!call)
@@ -816,9 +624,9 @@ static const struct life_call *delete_due(int i, uint64_t id, const char *printe
 /* Call i is the lookup with these arguments (NULL: no such argument). */
 static const struct life_call *lookup_due(int i, as_t as, const char *as_text,
 					  enum asnotation_mode asnotation, const char *name,
-					  enum bgp_instance_type inst_type, const char *printed)
+					  enum bgp_instance_type inst_type)
 {
-	const struct life_call *call = call_due(i, CALL_LOOKUP, NULL, printed);
+	const struct life_call *call = call_due(i, CALL_LOOKUP, NULL);
 	char what[64];
 
 	if (!call)
@@ -843,7 +651,7 @@ static const struct life_call *lookup_due(int i, as_t as, const char *as_text,
  */
 static const struct life_call *socket_due(int i, const struct bgp *bgp, const struct vrf *vrf)
 {
-	const struct life_call *call = call_due(i, CALL_SOCKET, bgp, "");
+	const struct life_call *call = call_due(i, CALL_SOCKET, bgp);
 	char what[64];
 
 	if (!call)
@@ -859,31 +667,6 @@ static const struct life_call *socket_due(int i, const struct bgp *bgp, const st
 
 #define HIDDEN_FLAGS (BGP_FLAG_INSTANCE_HIDDEN | BGP_FLAG_DELETE_IN_PROGRESS)
 
-/*
- * By hand: the mark of an instance that EVPN made and the flags of a
- * hidden instance. The form without a number takes the mark away and
- * leaves the flags: it enters a hidden instance and leaves it hidden.
- */
-static void sole_cases(void)
-{
-	struct bgp *bgp;
-	struct shot want;
-
-	begin("router bgp, the default instance alone, marked and hidden by hand");
-	setup("router bgp 65001");
-	bgp = instance(NULL);
-	SET_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
-	SET_FLAG(bgp->flags, HIDDEN_FLAGS);
-	want = shot_of(bgp);
-	UNSET_FLAG(want.vrf_flags, BGP_VRF_AUTO);
-	outcome(command("router bgp"), CMD_SUCCESS, "", 0, BGP_NODE, bgp);
-	shot_due("the default instance", bgp, &want);
-	UNSET_FLAG(bgp->flags, HIDDEN_FLAGS);
-	end();
-
-	wipe();
-}
-
 /* By hand: a node in the IPv4 VPN table of bgp, which holds no route. */
 static void vpn_node(struct bgp *bgp)
 {
@@ -896,132 +679,6 @@ static void vpn_node(struct bgp *bgp)
 	assert(str2prefix("10.9.9.0/24", &p));
 	dest = bgp_afi_node_get(bgp->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP, SAFI_MPLS_VPN, &p, &prd);
 	bgp_dest_unlock_node(dest);
-}
-
-/*
- * The hidden default instance and its ways in. It comes about in two
- * ways. A VRF that imports from another VRF while there is no default
- * instance makes one without a number, and a number takes it over. The
- * deletion of a default instance while an instance of a VRF imports from
- * another VRF through its VPN tables leaves it in the list (what the other
- * instances hold, not what its VPN table holds): the same number takes it
- * back, and behind a second such deletion another number takes it back.
- * Every way back runs the leaks that waited for the instance. The removal
- * of a default instance that is alone and still hidden is in no case.
- */
-static void hidden_cases(void)
-{
-	static const char *const import[] = { "router bgp 65001 vrf BLUE",
-					      "address-family ipv4 unicast", "import vrf GREEN" };
-	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
-	struct bgp *bgp, *blue;
-	const struct life_call *call;
-	uint64_t id;
-
-	begin("the setup of a default instance without a number");
-	setup_lines(import, 3);
-	blue = instance("BLUE");
-	bgp = instance(NULL);
-	due("the number of the default instance", bgp->as, BGP_AS_ZERO);
-	due("its flag of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS),
-	    BGP_FLAG_INSTANCE_HIDDEN);
-	roster_due("after the setup", 2, blue, bgp);
-	end();
-
-	/*
-	 * the lookup itself takes the instance back: the flags are clear at
-	 * the socket. It appears: its leaks run behind the setter.
-	 */
-	begin("router bgp 65001, a hidden default instance without a number");
-	outcome(command("router bgp 65001"), CMD_SUCCESS, "", 4, BGP_NODE, bgp);
-	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
-	call = socket_due(1, bgp, vrf);
-	if (call) {
-		due("the flags of a hidden instance at the socket",
-		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
-		due("the number at the socket", call->as, 65001);
-	}
-	call_due(2, CALL_EXPORT, bgp, "");
-	call_due(3, CALL_POSTCHANGE, NULL, "");
-	due("the number", bgp->as, 65001);
-	text_due("the number as it was given", bgp->as_pretty, "65001");
-	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), 0);
-	roster_due("after it", 2, blue, bgp);
-	end();
-
-	/* BLUE imports from GREEN through the VPN tables of the default instance */
-	begin("no router bgp 65001, the instance of a VRF imports from another VRF");
-	id = ident(bgp);
-	keep(2, blue, bgp);
-	outcome(command("no router bgp 65001"), CMD_SUCCESS, "", 1, CONFIG_NODE, NULL);
-	call = delete_due(0, id, "");
-	if (call)
-		due("the flags of a hidden instance at the deletion",
-		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
-	/* the instance stays in the list, with the identity it had */
-	kept_or_stop("after it");
-	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
-	due("the EVPN instance of the process being there", bm->bgp_evpn != NULL, false);
-	end();
-
-	/*
-	 * the setter takes the instance back before the attempt at the
-	 * socket: the flags are clear there, so that the instance it takes
-	 * back needs the listener (bgp_check_main_socket()). They are clear at
-	 * the export too, which runs behind the setter.
-	 */
-	begin("router bgp 65001, the hidden default instance has that number");
-	setup_ends("no router bgp 65001 vrf BLUE", blue);
-	outcome(command("router bgp 65001"), CMD_SUCCESS, "", 4, BGP_NODE, bgp);
-	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
-	call = socket_due(1, bgp, vrf);
-	if (call) {
-		due("the flags of a hidden instance at the socket",
-		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
-		due("the number at the socket", call->as, 65001);
-	}
-	call = call_due(2, CALL_EXPORT, bgp, "");
-	if (call)
-		due("the flags of a hidden instance at the export",
-		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
-	call_due(3, CALL_POSTCHANGE, NULL, "");
-	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), 0);
-	due("the number", bgp->as, 65001);
-	due("the EVPN instance of the process being another", bm->bgp_evpn != bgp, false);
-	roster_due("after it", 1, bgp);
-	end();
-
-	begin("the setup of a default instance hidden a second time");
-	setup_ends("no router bgp 65001", bgp);
-	setup("router bgp 65001");
-	setup_lines(import, 3);
-	/* every instance stays: the default one hidden */
-	setup("no router bgp 65001");
-	bgp = instance(NULL);
-	blue = instance("BLUE");
-	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
-	setup_ends("no router bgp 65001 vrf BLUE", blue);
-	roster_due("after the setup", 1, bgp);
-	end();
-
-	begin("router bgp 65002, the hidden default instance has another number");
-	outcome(command("router bgp 65002"), CMD_SUCCESS, "", 4, BGP_NODE, bgp);
-	lookup_due(0, 65002, "65002", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
-	call = socket_due(1, bgp, vrf);
-	if (call) {
-		due("the flags of a hidden instance at the socket",
-		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
-		due("the number at the socket", call->as, 65002);
-	}
-	call_due(2, CALL_EXPORT, bgp, "");
-	call_due(3, CALL_POSTCHANGE, NULL, "");
-	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), 0);
-	due("the number", bgp->as, 65002);
-	text_due("the number as it was given", bgp->as_pretty, "65002");
-	roster_due("after it", 1, bgp);
-	end();
-
-	wipe();
 }
 
 /*
@@ -1065,7 +722,7 @@ static const char *tree(const char *l3vpns, const char *views)
 /*
  * Commit the tree of l3vpns and views. record: the commit is under test,
  * the stand-ins record. Behind it the instances due to stay are there
- * (run() says which), else the program ends with the case. Whether the
+ * (keep_all() and keep() say which), else the program ends with the case. Whether the
  * commit was taken.
  */
 static bool commit(const char *l3vpns, const char *views, bool record)
@@ -1233,8 +890,7 @@ static void model_made_cases(void)
 	roster_due("after it", 1, bgp);
 	makes_due(1);
 	calls_due(CALL_SOCKET, 1);
-	call = lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT,
-			  "");
+	call = lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT);
 	if (call) {
 		due("the number of instances at the lookup", call->instances, 0);
 		due("the EVPN instance of the process being there at the lookup",
@@ -1277,7 +933,7 @@ static void model_made_cases(void)
 			 made[i].asnotation, made[i].configured);
 		makes_due(1);
 		call = lookup_due(0, made[i].as, made[i].as_text, made[i].asked, made[i].name,
-				  made[i].inst_type, "");
+				  made[i].inst_type);
 		if (call)
 			due("the number of instances at the lookup", call->instances, i + 1);
 		/* behind the instances that were there, in the order of their making */
@@ -1327,7 +983,7 @@ static void model_marked_cases(void)
 					       NOTATION("dot") NEIGHBOR("192.0.2.9", "65002")),
 	       NULL, true);
 	makes_due(1);
-	call = lookup_due(0, 65077, "65077", ASNOTATION_DOT, "GREEN", BGP_INSTANCE_TYPE_VRF, "");
+	call = lookup_due(0, 65077, "65077", ASNOTATION_DOT, "GREEN", BGP_INSTANCE_TYPE_VRF);
 	if (call)
 		due("the number of instances at the lookup", call->instances, 2);
 	due("the number", green->as, 65077);
@@ -1366,7 +1022,7 @@ static void model_end_cases(void)
 	keep(2, bgp, blue);
 	commit(DEFAULT_BGP("65001") "," TENANT("BLUE", "65001", ""), NULL, true);
 	ends_due(1);
-	call = delete_due(0, id, "");
+	call = delete_due(0, id);
 	if (call)
 		due("the number of instances at the deletion", call->instances, 3);
 	end();
@@ -1376,7 +1032,7 @@ static void model_end_cases(void)
 	keep(1, bgp);
 	commit(DEFAULT_BGP("65001"), NULL, true);
 	ends_due(1);
-	call = delete_due(0, id, "");
+	call = delete_due(0, id);
 	if (call)
 		due("the number of instances at the deletion", call->instances, 2);
 	end();
@@ -1404,17 +1060,17 @@ static void model_end_cases(void)
 	keep(1, plain);
 	commit(TENANT("B1", "65020", ""), NULL, true);
 	ends_due(3);
-	call = delete_due(0, id, "");
+	call = delete_due(0, id);
 	if (call) {
 		due("the number of instances at the first deletion", call->instances, 4);
 		text_due("the name of the instance at the first deletion", call->name, "A1");
 		due("its mark at the deletion", CHECK_FLAG(call->vrf_flags, BGP_VRF_AUTO),
 		    BGP_VRF_AUTO);
 	}
-	call = delete_due(1, id_second, "");
+	call = delete_due(1, id_second);
 	if (call)
 		due("the number of instances at the second deletion", call->instances, 3);
-	call = delete_due(2, id_default, "");
+	call = delete_due(2, id_default);
 	if (call)
 		due("the number of instances at the third deletion", call->instances, 2);
 	shot_due("the plain VRF", plain, &want);
@@ -1428,7 +1084,7 @@ static void model_end_cases(void)
 	keep(0);
 	commit(NULL, NULL, true);
 	ends_due(1);
-	call = delete_due(0, id, "");
+	call = delete_due(0, id);
 	if (call)
 		due("the number of instances at the deletion", call->instances, 1);
 	roster_due("after it", 0);
@@ -1443,7 +1099,7 @@ static void model_end_cases(void)
 	keep(0);
 	commit(NULL, NULL, true);
 	ends_due(1);
-	call = delete_due(0, id, "");
+	call = delete_due(0, id);
 	if (call)
 		due("the number of instances at the deletion", call->instances, 1);
 	roster_due("after it", 0);
@@ -1452,40 +1108,8 @@ static void model_end_cases(void)
 	model_wipe();
 }
 
-/*
- * The classic part runs in a process of its own, before the model one:
- * each starts bgpd once.
- */
-static int classic_part(void)
-{
-	cli_process_startup();
-	/* the defaults of the release, as the start of a daemon applies them */
-	frr_defaults_apply();
-
-	sole_cases();
-	hidden_cases();
-	/* what was found behind the last case */
-	if (between && case_bad[0])
-		end();
-
-	cli_process_shutdown();
-	return failed;
-}
-
 int main(void)
 {
-	int status;
-	pid_t pid;
-
-	fflush(stdout);
-	pid = fork();
-	assert(pid >= 0);
-	if (pid == 0)
-		exit(classic_part());
-	assert(waitpid(pid, &status, 0) == pid);
-	if (!WIFEXITED(status) || WEXITSTATUS(status))
-		failed = 1;
-
 	model_process_startup();
 	frr_defaults_apply();
 

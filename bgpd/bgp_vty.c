@@ -58,7 +58,6 @@
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_instance_cfg.h"
-#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_af_cfg.h"
@@ -83,19 +82,6 @@
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_unreach.h"
 #include "bgpd/bgp_ls.h"
-
-/*
- * A classic command that configures BGP: installed only where this bgpd is
- * configured by classic commands (bgp_model_mode()). Everything below
- * `router bgp` is reached through that command, so the commands of the
- * configuration node are the ones that need it. A macro: install_element()
- * records its arguments at build time.
- */
-#define bgp_install_classic(node, cmd)                                                            \
-	do {                                                                                      \
-		if (!bgp_model_mode())                                                            \
-			install_element(node, cmd);                                               \
-	} while (0)
 
 extern struct host host;
 
@@ -197,69 +183,6 @@ enum show_type {
 	show_ipv6_peer
 };
 
-static enum node_type bgp_node_type(afi_t afi, safi_t safi)
-{
-	switch (afi) {
-	case AFI_IP:
-		switch (safi) {
-		case SAFI_UNICAST:
-			return BGP_IPV4_NODE;
-		case SAFI_MULTICAST:
-			return BGP_IPV4M_NODE;
-		case SAFI_LABELED_UNICAST:
-			return BGP_IPV4L_NODE;
-		case SAFI_MPLS_VPN:
-			return BGP_VPNV4_NODE;
-		case SAFI_FLOWSPEC:
-			return BGP_FLOWSPECV4_NODE;
-		case SAFI_UNREACH:
-			return BGP_IPV4U_NODE;
-		case SAFI_BGP_LS:
-		case SAFI_UNSPEC:
-		case SAFI_ENCAP:
-		case SAFI_EVPN:
-		case SAFI_MAX:
-			/* not expected */
-			return BGP_IPV4_NODE;
-		}
-		break;
-	case AFI_IP6:
-		switch (safi) {
-		case SAFI_UNICAST:
-			return BGP_IPV6_NODE;
-		case SAFI_MULTICAST:
-			return BGP_IPV6M_NODE;
-		case SAFI_LABELED_UNICAST:
-			return BGP_IPV6L_NODE;
-		case SAFI_MPLS_VPN:
-			return BGP_VPNV6_NODE;
-		case SAFI_FLOWSPEC:
-			return BGP_FLOWSPECV6_NODE;
-		case SAFI_UNREACH:
-			return BGP_IPV6U_NODE;
-		case SAFI_BGP_LS:
-		case SAFI_UNSPEC:
-		case SAFI_ENCAP:
-		case SAFI_EVPN:
-		case SAFI_MAX:
-			/* not expected and the return value seems wrong */
-			return BGP_IPV4_NODE;
-		}
-		break;
-	case AFI_L2VPN:
-		return BGP_EVPN_NODE;
-	case AFI_BGP_LS:
-		return BGP_LS_NODE;
-	case AFI_UNSPEC:
-	case AFI_MAX:
-		// We should never be here but to clarify the switch statement..
-		return BGP_IPV4_NODE;
-	}
-
-	// Impossible to happen
-	return BGP_IPV4_NODE;
-}
-
 static const char *get_afi_safi_vty_str(afi_t afi, safi_t safi)
 {
 	if (afi == AFI_IP) {
@@ -350,146 +273,6 @@ static const char *get_afi_safi_json_str(afi_t afi, safi_t safi)
 	}
 
 	return "Unknown";
-}
-
-static void bgp_srv6_sids_unset(struct bgp *bgp)
-{
-	struct listnode *node, *nnode;
-	struct srv6_locator_chunk *chunk;
-	struct bgp_srv6_function *func;
-	struct bgp *bgp_vrf;
-	struct srv6_sid_ctx ctx = {};
-
-	/* withdraw srv6 unicast and refresh srv6 unicast sid locator */
-	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-		if (is_srv6_unicast_enabled(bgp, AFI_IP)) {
-			bgp_srv6_unicast_withdraw(bgp, AFI_IP);
-			bgp_srv6_unicast_sid_withdraw(bgp, AFI_IP);
-			/* locator deleted after this call, free the sid */
-			XFREE(MTYPE_BGP_SRV6_SID, bgp->srv6_unicast[AFI_IP].sid);
-			srv6_locator_free(bgp->srv6_unicast[AFI_IP].sid_locator);
-			bgp->srv6_unicast[AFI_IP].sid_locator = NULL;
-		}
-		if (is_srv6_unicast_enabled(bgp, AFI_IP6)) {
-			bgp_srv6_unicast_withdraw(bgp, AFI_IP6);
-			bgp_srv6_unicast_sid_withdraw(bgp, AFI_IP6);
-			/* locator deleted after this call, free the sid */
-			XFREE(MTYPE_BGP_SRV6_SID, bgp->srv6_unicast[AFI_IP6].sid);
-			srv6_locator_free(bgp->srv6_unicast[AFI_IP6].sid_locator);
-			bgp->srv6_unicast[AFI_IP6].sid_locator = NULL;
-		}
-	}
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
-		if (bgp_vrf->inst_type != BGP_INSTANCE_TYPE_VRF)
-			continue;
-
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF && bgp_vrf != bgp)
-			continue;
-
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT && bgp != bgp_vrf &&
-		    bgp_vrf->srv6_locator)
-			/* bgp_vrf has an active locator, we have to keep it */
-			continue;
-
-		if (bgp_vrf->vpn_policy[AFI_IP].tovpn_sid || bgp_vrf->tovpn_sid)
-			vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, bgp_get_default(),
-					   bgp_vrf);
-		if (bgp_vrf->vpn_policy[AFI_IP6].tovpn_sid || bgp_vrf->tovpn_sid)
-			vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP6, bgp_get_default(),
-					   bgp_vrf);
-	}
-
-	/* refresh chunks */
-	for (ALL_LIST_ELEMENTS(bgp->srv6_locator_chunks, node, nnode, chunk)) {
-		listnode_delete(bgp->srv6_locator_chunks, chunk);
-		srv6_locator_chunk_free(&chunk);
-	}
-
-	/* refresh functions */
-	for (ALL_LIST_ELEMENTS(bgp->srv6_functions, node, nnode, func)) {
-		listnode_delete(bgp->srv6_functions, func);
-		srv6_function_free(func);
-	}
-
-	/* refresh tovpn_sid */
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF && bgp_vrf != bgp)
-			continue;
-
-		if (bgp_vrf->inst_type != BGP_INSTANCE_TYPE_VRF)
-			/* TODO: accept SRv6 entries on default VRF */
-			continue;
-
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT && bgp != bgp_vrf &&
-		    bgp_vrf->srv6_locator)
-			/* bgp_vrf has an active locator, we have to keep it */
-			continue;
-
-		ctx.vrf_id = bgp_vrf->vrf_id;
-
-		if (bgp_vrf->vpn_policy[AFI_IP].tovpn_sid) {
-			/* release vpnv4 tovpn_sid */
-			ctx.behavior = ZEBRA_SEG6_LOCAL_ACTION_END_DT4;
-			bgp_zebra_release_srv6_sid(&ctx, bgp_vrf->vpn_policy[AFI_IP]
-								 .tovpn_sid_locator->name);
-			/* refresh vpnv4 tovpn_sid */
-			XFREE(MTYPE_BGP_SRV6_SID, bgp_vrf->vpn_policy[AFI_IP].tovpn_sid);
-			UNSET_FLAG(bgp_vrf->vpn_policy[AFI_IP].flags,
-				   BGP_VPN_POLICY_TOVPN_SID_FUNC_WIDE);
-		}
-
-		if (bgp_vrf->vpn_policy[AFI_IP6].tovpn_sid) {
-			/* release vpnv6 tovpn_sid */
-			ctx.behavior = ZEBRA_SEG6_LOCAL_ACTION_END_DT6;
-			bgp_zebra_release_srv6_sid(&ctx, bgp_vrf->vpn_policy[AFI_IP6]
-								 .tovpn_sid_locator->name);
-			/* refresh vpnv6 tovpn_sid */
-			XFREE(MTYPE_BGP_SRV6_SID, bgp_vrf->vpn_policy[AFI_IP6].tovpn_sid);
-			UNSET_FLAG(bgp_vrf->vpn_policy[AFI_IP6].flags,
-				   BGP_VPN_POLICY_TOVPN_SID_FUNC_WIDE);
-		}
-
-		if (bgp_vrf->tovpn_sid) {
-			/* release vpnvx tovpn_sid */
-			ctx.behavior = ZEBRA_SEG6_LOCAL_ACTION_END_DT46;
-			bgp_zebra_release_srv6_sid(&ctx, bgp_vrf->tovpn_sid_locator->name);
-			/* refresh per-vrf tovpn_sid */
-			XFREE(MTYPE_BGP_SRV6_SID, bgp_vrf->tovpn_sid);
-			UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_TOVPN_SID_FUNC_WIDE);
-		}
-
-		/* refresh vpnv4 tovpn_sid_locator */
-		srv6_locator_free(bgp_vrf->vpn_policy[AFI_IP].tovpn_sid_locator);
-		bgp_vrf->vpn_policy[AFI_IP].tovpn_sid_locator = NULL;
-
-		/* refresh vpnv6 tovpn_sid_locator */
-		srv6_locator_free(
-			bgp_vrf->vpn_policy[AFI_IP6].tovpn_sid_locator);
-		bgp_vrf->vpn_policy[AFI_IP6].tovpn_sid_locator = NULL;
-
-		/* refresh per-vrf tovpn_sid_locator */
-		srv6_locator_free(bgp_vrf->tovpn_sid_locator);
-		bgp_vrf->tovpn_sid_locator = NULL;
-	}
-}
-
-/* unset srv6 locator */
-static int bgp_srv6_locator_unset(struct bgp *bgp)
-{
-	/* clear function, sids */
-	bgp_srv6_sids_unset(bgp);
-
-	/* clear locator name */
-	memset(bgp->srv6_locator_name, 0, sizeof(bgp->srv6_locator_name));
-
-	/* clear SRv6 locator */
-	if (bgp->srv6_locator) {
-		srv6_locator_free(bgp->srv6_locator);
-		bgp->srv6_locator = NULL;
-	}
-	vpn_leak_postchange_all();
-	return 0;
 }
 
 /* Utility function to get address family from current node.  */
@@ -988,48 +771,6 @@ int bgp_vty_find_and_parse_afi_safi_bgp(struct vty *vty,
 }
 
 /* Utility function for looking up peer from VTY.  */
-/* This is used only for configuration, so disallow if attempted on
- * a dynamic neighbor.
- */
-static struct peer *peer_lookup_vty(struct vty *vty, const char *ip_str)
-{
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-	int ret;
-	union sockunion su;
-	struct peer *peer;
-
-	if (!bgp) {
-		return NULL;
-	}
-
-	ret = str2sockunion(ip_str, &su);
-	if (ret < 0) {
-		peer = peer_lookup_by_conf_if(bgp, ip_str);
-		if (!peer) {
-			if ((peer = peer_lookup_by_hostname(bgp, ip_str))
-			    == NULL) {
-				vty_out(vty,
-					"%% Malformed address or name: %s\n",
-					ip_str);
-				return NULL;
-			}
-		}
-	} else {
-		/* never the neighbor on an interface that derived the address */
-		peer = peer_lookup_address(bgp, &su);
-		if (!peer) {
-			vty_out(vty,
-				"%% Specify remote-as or peer-group commands first\n");
-			return NULL;
-		}
-		if (peer_dynamic_neighbor(peer)) {
-			vty_out(vty,
-				"%% Operation not allowed on a dynamic neighbor\n");
-			return NULL;
-		}
-	}
-	return peer;
-}
 
 /* Utility function for looking up peer or peer group.  */
 /* This is used only for configuration, so disallow if attempted on
@@ -1578,41 +1319,6 @@ void bgp_clear_group_soft_in(struct bgp *bgp, const char *name, struct bgp_cfg_o
 			      BGP_CLEAR_SOFT_IN, name);
 }
 
-static int peer_flag_modify_vty(struct vty *vty, const char *ip_str,
-				uint64_t flag, int set)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (set) {
-		ret = bgp_neighbor_flag_set_check(peer, flag, ip_str, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_flag_set(peer, flag, &out);
-	} else {
-		ret = bgp_neighbor_flag_unset_check(peer, flag, ip_str, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_flag_unset(peer, flag, &out);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-static int peer_flag_set_vty(struct vty *vty, const char *ip_str, uint64_t flag)
-{
-	return peer_flag_modify_vty(vty, ip_str, flag, 1);
-}
-
-static int peer_flag_unset_vty(struct vty *vty, const char *ip_str,
-			       uint64_t flag)
-{
-	return peer_flag_modify_vty(vty, ip_str, flag, 0);
-}
-
 #include "bgpd/bgp_vty_clippy.c"
 
 DEFUN_HIDDEN (bgp_local_mac,
@@ -1680,543 +1386,9 @@ DEFUN_HIDDEN (no_bgp_local_mac,
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
-/* "router bgp" commands. */
-DEFUN_NOSH (router_bgp,
-       router_bgp_cmd,
-       "router bgp [ASNUM$instasn [<view|vrf> VIEWVRFNAME] [as-notation <dot|dot+|plain>]]",
-       ROUTER_STR
-       BGP_STR
-       AS_STR
-       BGP_INSTANCE_HELP_STR
-       "Force the AS notation output\n"
-       "use 'AA.BB' format for AS 4 byte values\n"
-       "use 'AA.BB' format for all AS values\n"
-       "use plain format for all AS values\n")
-{
-	int idx_asn = 2;
-	int idx_view_vrf = 3;
-	int idx_vrf = 4;
-	int idx_asnotation = 3;
-	int idx_asnotation_kind = 4;
-	enum asnotation_mode asnotation = ASNOTATION_UNDEFINED;
-	enum bgp_cfg_result ret;
-	as_t as = 0;
-	struct bgp *bgp = NULL;
-	const char *name = NULL;
-	enum bgp_instance_type inst_type;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	/* the instance appears with this command */
-	bool appears;
-
-	// "router bgp" without an ASN
-	if (argc == 2) {
-		// Pending: Make VRF option available for ASN less config
-		bgp = bgp_get_default();
-
-		ret = bgp_global_sole_instance_set_check(bgp, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_global_sole_instance_set(bgp);
-	}
-
-	// "router bgp X"
-	else {
-		if (!asn_str2asn(argv[idx_asn]->arg, &as)) {
-			vty_out(vty, "%% BGP: No such AS %s\n",
-				argv[idx_asn]->arg);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		inst_type = BGP_INSTANCE_TYPE_DEFAULT;
-
-		if (argv_find(argv, argc, "VIEWVRFNAME", &idx_vrf)) {
-			idx_view_vrf = idx_vrf - 1;
-			if (argv[idx_view_vrf]->text) {
-				name = argv[idx_vrf]->arg;
-
-				if (!strcmp(argv[idx_view_vrf]->text, "vrf")) {
-					if (strmatch(name, VRF_DEFAULT_NAME))
-						name = NULL;
-					else
-						inst_type =
-							BGP_INSTANCE_TYPE_VRF;
-				} else if (!strcmp(argv[idx_view_vrf]->text,
-						   "view"))
-					inst_type = BGP_INSTANCE_TYPE_VIEW;
-			}
-		}
-		if (argv_find(argv, argc, "as-notation", &idx_asnotation)) {
-			idx_asnotation_kind = idx_asnotation + 1;
-			if (strmatch(argv[idx_asnotation_kind]->text, "dot+"))
-				asnotation = ASNOTATION_DOTPLUS;
-			else if (strmatch(argv[idx_asnotation_kind]->text,
-					  "dot"))
-				asnotation = ASNOTATION_DOT;
-			else if (strmatch(argv[idx_asnotation_kind]->text,
-					  "plain"))
-				asnotation = ASNOTATION_PLAIN;
-		}
-
-		appears = bgp_global_instance_appears(name);
-		ret = bgp_global_instance_set(as, argv[idx_asn]->arg, name, inst_type, asnotation,
-					      &bgp, &out);
-		if (ret == BGP_CFG_OK)
-			bgp_global_instance_leak(bgp, inst_type, appears);
-	}
-
-	if (ret == BGP_CFG_OK)
-		VTY_PUSH_CONTEXT(BGP_NODE, bgp);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* "no router bgp" commands. */
-DEFUN (no_router_bgp,
-       no_router_bgp_cmd,
-       "no router bgp [ASNUM$instasn [<view|vrf> VIEWVRFNAME] [as-notation <dot|dot+|plain>]]",
-       NO_STR
-       ROUTER_STR
-       BGP_STR
-       AS_STR
-       BGP_INSTANCE_HELP_STR
-       "Force the AS notation output\n"
-       "use 'AA.BB' format for AS 4 byte values\n"
-       "use 'AA.BB' format for all AS values\n"
-       "use plain format for all AS values\n")
-{
-	int idx_asn = 3;
-	int idx_vrf = 5;
-	as_t as = 0;
-	struct bgp *bgp = NULL;
-	const char *name = NULL;
-	enum bgp_cfg_result ret;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	// "no router bgp" without an ASN
-	if (argc == 3) {
-		// Pending: Make VRF option available for ASN less config
-		bgp = bgp_get_default();
-
-		ret = bgp_global_sole_instance_unset_check(bgp, &out);
-	} else {
-		if (!asn_str2asn(argv[idx_asn]->arg, &as)) {
-			vty_out(vty, "%% BGP: No such AS %s\n",
-				argv[idx_asn]->arg);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		if (argc > 4 && (strmatch(argv[4]->arg, "vrf") || strmatch(argv[4]->arg, "view"))) {
-			name = argv[idx_vrf]->arg;
-			if (strmatch(argv[idx_vrf - 1]->text, "vrf")
-			    && strmatch(name, VRF_DEFAULT_NAME))
-				name = NULL;
-		}
-
-		/* Lookup bgp structure. */
-		bgp = bgp_lookup(as, name);
-
-		ret = bgp_global_instance_unset_check(bgp, &out);
-	}
-
-	if (ret == BGP_CFG_OK)
-		ret = bgp_global_instance_unset(bgp, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
 /* bgp session-dscp */
 
-DEFPY (bgp_session_dscp,
-       bgp_session_dscp_cmd,
-       "bgp session-dscp (0-63)$dscp",
-       BGP_STR
-       "Override default (CS6) DSCP for BGP connections\n"
-       "Manually configured DSCP value\n")
-{
-	bm->ip_tos = dscp << 2;
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_bgp_session_dscp,
-       no_bgp_session_dscp_cmd,
-       "no bgp session-dscp [(0-63)]",
-       NO_STR
-       BGP_STR
-       "Override default (CS6) DSCP for BGP connections\n"
-       "Manually configured DSCP value\n")
-{
-	bm->ip_tos = IPTOS_PREC_INTERNETCONTROL;
-
-	return CMD_SUCCESS;
-}
-
 /* BGP router-id.  */
-
-DEFPY (bgp_router_id,
-       bgp_router_id_cmd,
-       "bgp router-id A.B.C.D",
-       BGP_STR
-       "Override configured router identifier\n"
-       "Manually configured router identifier\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	bgp_router_id_static_set(bgp, router_id);
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_bgp_router_id,
-       no_bgp_router_id_cmd,
-       "no bgp router-id [A.B.C.D]",
-       NO_STR
-       BGP_STR
-       "Override configured router identifier\n"
-       "Manually configured router identifier\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	ret = bgp_instance_router_id_unset_check(bgp, router_id_str ? &router_id : NULL, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_instance_router_id_unset(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(bgp_community_alias, bgp_community_alias_cmd,
-      "[no$no] bgp community alias WORD$community ALIAS_NAME$alias_name",
-      NO_STR BGP_STR
-      "Add community specific parameters\n"
-      "Create an alias for a community\n"
-      "Community (AA:BB or AA:BB:CC)\n"
-      "Alias name\n")
-{
-	enum bgp_cfg_result ret;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	ret = bgp_global_community_alias_check(community, &out);
-	if (ret == BGP_CFG_OK) {
-		if (no)
-			ret = bgp_global_community_alias_unset(community, alias_name);
-		else
-			ret = bgp_global_community_alias_set(community, alias_name, &out);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY (bgp_global_suppress_fib_pending,
-       bgp_global_suppress_fib_pending_cmd,
-       "[no] bgp suppress-fib-pending [(0-10000)$delay]",
-       NO_STR
-       BGP_STR
-       "Advertise only routes that are programmed in kernel to peers globally\n"
-       "Advertisement delay in milliseconds after FIB installation (default 1000)\n")
-{
-	uint16_t adv_delay = BGP_DEFAULT_SUPPRESS_FIB_ADV_DELAY;
-
-	if (!no && delay_str)
-		adv_delay = delay;
-
-	bm_wait_for_fib_set(!no, adv_delay);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (bgp_suppress_fib_pending,
-       bgp_suppress_fib_pending_cmd,
-       "[no] bgp suppress-fib-pending [(0-10000)$delay]",
-       NO_STR
-       BGP_STR
-       "Advertise only routes that are programmed in kernel to peers\n"
-       "Advertisement delay in milliseconds after FIB installation (default 1000)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	uint16_t adv_delay = BGP_DEFAULT_SUPPRESS_FIB_ADV_DELAY;
-
-	if (!no && delay_str)
-		adv_delay = delay;
-
-	bgp_suppress_fib_pending_set(bgp, !no, adv_delay);
-	return CMD_SUCCESS;
-}
-
-/* BGP Cluster ID.  */
-DEFUN (bgp_cluster_id,
-       bgp_cluster_id_cmd,
-       "bgp cluster-id <A.B.C.D|(1-4294967295)>",
-       BGP_STR
-       "Configure Route-Reflector Cluster-id\n"
-       "Route-Reflector Cluster-id in IP address format\n"
-       "Route-Reflector Cluster-id as 32 bit quantity\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_ipv4 = 2;
-	int ret;
-	struct in_addr cluster;
-
-	ret = inet_aton(argv[idx_ipv4]->arg, &cluster);
-	if (!ret) {
-		vty_out(vty, "%% Malformed bgp cluster identifier\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return bgp_cfg_vty_result(vty, bgp_instance_cluster_id_set(bgp, cluster, &out), &out);
-}
-
-DEFUN (no_bgp_cluster_id,
-       no_bgp_cluster_id_cmd,
-       "no bgp cluster-id [<A.B.C.D|(1-4294967295)>]",
-       NO_STR
-       BGP_STR
-       "Configure Route-Reflector Cluster-id\n"
-       "Route-Reflector Cluster-id in IP address format\n"
-       "Route-Reflector Cluster-id as 32 bit quantity\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_cluster_id_unset(bgp, &out), &out);
-}
-
-DEFPY (bgp_norib,
-       bgp_norib_cmd,
-       "bgp no-rib",
-       BGP_STR
-       "Disable BGP route installation to RIB (Zebra)\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_global_no_rib_set(&out), &out);
-}
-
-DEFPY (no_bgp_norib,
-       no_bgp_norib_cmd,
-       "no bgp no-rib",
-       NO_STR
-       BGP_STR
-       "Disable BGP route installation to RIB (Zebra)\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_global_no_rib_unset(&out), &out);
-}
-
-DEFPY (no_bgp_send_extra_data,
-       no_bgp_send_extra_data_cmd,
-       "[no] bgp send-extra-data zebra",
-       NO_STR
-       BGP_STR
-       "Extra data to Zebra for display/use\n"
-       "To zebra\n")
-{
-	if (no)
-		UNSET_FLAG(bm->flags, BM_FLAG_SEND_EXTRA_DATA_TO_ZEBRA);
-	else
-		SET_FLAG(bm->flags, BM_FLAG_SEND_EXTRA_DATA_TO_ZEBRA);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (bgp_confederation_identifier,
-       bgp_confederation_identifier_cmd,
-       "bgp confederation identifier ASNUM",
-       BGP_STR
-       "AS confederation parameters\n"
-       "Set routing domain confederation AS\n"
-       AS_STR)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_number = 3;
-	as_t as = 0;
-
-	if (!asn_str2asn(argv[idx_number]->arg, &as)) {
-		vty_out(vty, "%% BGP: No such AS %s\n", argv[idx_number]->arg);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_instance_confederation_id_set(bgp, as, argv[idx_number]->arg),
-				  NULL);
-}
-
-DEFUN (no_bgp_confederation_identifier,
-       no_bgp_confederation_identifier_cmd,
-       "no bgp confederation identifier [ASNUM]",
-       NO_STR
-       BGP_STR
-       "AS confederation parameters\n"
-       "Set routing domain confederation AS\n"
-       AS_STR)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	bgp_confederation_id_unset(bgp);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (bgp_confederation_peers,
-       bgp_confederation_peers_cmd,
-       "bgp confederation peers ASNUM...",
-       BGP_STR
-       "AS confederation parameters\n"
-       "Peer ASs in BGP confederation\n"
-       AS_STR)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_asn = 3;
-	as_t as = 0;
-	int i;
-
-	for (i = idx_asn; i < argc; i++) {
-		if (!asn_str2asn(argv[i]->arg, &as)) {
-			vty_out(vty, "%% Invalid confed peer AS value: %s\n",
-				argv[i]->arg);
-			continue;
-		}
-
-		bgp_instance_confederation_peer_set(bgp, as, argv[i]->arg);
-	}
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_bgp_confederation_peers,
-       no_bgp_confederation_peers_cmd,
-       "no bgp confederation peers ASNUM...",
-       NO_STR
-       BGP_STR
-       "AS confederation parameters\n"
-       "Peer ASs in BGP confederation\n"
-       AS_STR)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_asn = 4;
-	as_t as = 0;
-	int i;
-
-	for (i = idx_asn; i < argc; i++) {
-		if (!asn_str2asn(argv[i]->arg, &as)) {
-			vty_out(vty, "%% Invalid confed peer AS value: %s\n",
-				argv[i]->arg);
-			continue;
-		}
-		bgp_instance_confederation_peer_unset(bgp, as);
-	}
-	return CMD_SUCCESS;
-}
-
-/**
- * Central routine for maximum-paths configuration.
- * @peer_type: BGP_PEER_EBGP or BGP_PEER_IBGP
- * @set: 1 for setting values, 0 for removing the max-paths config.
- */
-static int bgp_maxpaths_config_vty(struct vty *vty, enum bgp_peer_sort peer_type,
-				   const char *mpaths, uint16_t options, int set)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	uint16_t maxpaths;
-	afi_t afi;
-	safi_t safi;
-
-	afi = bgp_node_afi(vty);
-	safi = bgp_node_safi(vty);
-
-	if (set) {
-		maxpaths = strtol(mpaths, NULL, 10);
-		ret = bgp_af_maximum_paths_set_check(safi, maxpaths, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_af_maximum_paths_set(bgp, afi, safi, peer_type, maxpaths,
-						       options, &out);
-	} else {
-		ret = bgp_af_maximum_paths_unset_check(safi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_af_maximum_paths_unset(bgp, afi, safi, peer_type, &out);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (bgp_maxmed_admin,
-       bgp_maxmed_admin_cmd,
-       "bgp max-med administrative ",
-       BGP_STR
-       "Advertise routes with max-med\n"
-       "Administratively applied, for an indefinite period\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_set(bgp, BGP_MAXMED_VALUE_DEFAULT),
-				  NULL);
-}
-
-DEFUN (bgp_maxmed_admin_medv,
-       bgp_maxmed_admin_medv_cmd,
-       "bgp max-med administrative (0-4294967295)",
-       BGP_STR
-       "Advertise routes with max-med\n"
-       "Administratively applied, for an indefinite period\n"
-       "Max MED value to be used\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_number = 3;
-	uint32_t value = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_set(bgp, value), NULL);
-}
-
-DEFUN (no_bgp_maxmed_admin,
-       no_bgp_maxmed_admin_cmd,
-       "no bgp max-med administrative [(0-4294967295)]",
-       NO_STR
-       BGP_STR
-       "Advertise routes with max-med\n"
-       "Administratively applied, for an indefinite period\n"
-       "Max MED value to be used\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_unset(bgp), NULL);
-}
-
-DEFUN (bgp_maxmed_onstartup,
-       bgp_maxmed_onstartup_cmd,
-       "bgp max-med on-startup (5-86400) [(0-4294967295)]",
-       BGP_STR
-       "Advertise routes with max-med\n"
-       "Effective on a startup\n"
-       "Time (seconds) period for max-med\n"
-       "Max MED value to be used\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx = 0;
-	/* the period stays as it is where none is given, which no form allows */
-	uint32_t period = bgp->v_maxmed_onstartup;
-	uint32_t value = BGP_MAXMED_VALUE_DEFAULT;
-
-	if (argv_find(argv, argc, "(5-86400)", &idx))
-		period = strtoul(argv[idx]->arg, NULL, 10);
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		value = strtoul(argv[idx]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_onstartup_set(bgp, period, value), NULL);
-}
-
-DEFUN (no_bgp_maxmed_onstartup,
-       no_bgp_maxmed_onstartup_cmd,
-       "no bgp max-med on-startup [(5-86400) [(0-4294967295)]]",
-       NO_STR
-       BGP_STR
-       "Advertise routes with max-med\n"
-       "Effective on a startup\n"
-       "Time (seconds) period for max-med\n"
-       "Max MED value to be used\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_onstartup_unset(bgp), NULL);
-}
 
 void bgp_config_write_update_delay(struct vty *vty, struct bgp *bgp)
 {
@@ -2236,180 +1408,20 @@ void bgp_config_write_advertisement_delay(struct vty *vty, struct bgp *bgp)
 		vty_out(vty, " advertisement-delay %d\n", bgp->v_advertisement_delay);
 }
 
-/* Global update-delay configuration */
-DEFPY (bgp_global_update_delay,
-       bgp_global_update_delay_cmd,
-       "bgp update-delay (0-3600)$delay [(1-3600)$wait]",
-       BGP_STR
-       "Force initial delay for best-path and updates for all bgp instances\n"
-       "Max delay in seconds\n"
-       "Establish wait in seconds\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	/* without an establish wait the update delay is the wait too */
-	uint16_t establish_wait = wait ? wait : delay;
-	enum bgp_cfg_result ret;
-
-	ret = bgp_global_update_delay_set_check(delay, establish_wait, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_global_update_delay_set(delay, establish_wait);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* Global update-delay deconfiguration */
-DEFPY (no_bgp_global_update_delay,
-       no_bgp_global_update_delay_cmd,
-       "no bgp update-delay [(0-3600) [(1-3600)]]",
-       NO_STR
-       BGP_STR
-       "Force initial delay for best-path and updates\n"
-       "Max delay in seconds\n"
-       "Establish wait in seconds\n")
-{
-	return bgp_cfg_vty_result(vty, bgp_global_update_delay_unset(), NULL);
-}
-
 /* Update-delay configuration */
-
-DEFPY (bgp_update_delay,
-       bgp_update_delay_cmd,
-       "update-delay (0-3600)$delay [(1-3600)$wait]",
-       "Force initial delay for best-path and updates\n"
-       "Max delay in seconds\n"
-       "Establish wait in seconds\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	/* without an establish wait the update delay is the wait too */
-	uint16_t establish_wait = wait ? wait : delay;
-	enum bgp_cfg_result ret;
-
-	ret = bgp_instance_update_delay_set_check(delay, establish_wait, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_instance_update_delay_set(bgp, delay, establish_wait);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* Update-delay deconfiguration */
-DEFPY (no_bgp_update_delay,
-       no_bgp_update_delay_cmd,
-       "no update-delay [(0-3600) [(1-3600)]]",
-       NO_STR
-       "Force initial delay for best-path and updates\n"
-       "Max delay in seconds\n"
-       "Establish wait in seconds\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	ret = bgp_instance_update_delay_unset_check(&out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_instance_update_delay_unset(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* Global advertisement-delay configuration */
-DEFPY(bgp_global_advertisement_delay, bgp_global_advertisement_delay_cmd,
-      "bgp advertisement-delay (1-3600)$delay",
-      BGP_STR
-      "Hold route advertisements to peers for configured seconds after first peer establishes\n"
-      "Delay in seconds\n")
-{
-	return bgp_cfg_vty_result(vty, bgp_global_advertisement_delay_set(delay), NULL);
-}
-
-/* Global advertisement-delay deconfiguration */
-DEFPY(no_bgp_global_advertisement_delay, no_bgp_global_advertisement_delay_cmd,
-      "no bgp advertisement-delay [(1-3600)]",
-      NO_STR BGP_STR
-      "Hold route advertisements to peers for configured seconds after first peer establishes\n"
-      "Delay in seconds\n")
-{
-	return bgp_cfg_vty_result(vty, bgp_global_advertisement_delay_unset(), NULL);
-}
-
-/* Per-instance advertisement-delay configuration */
-DEFPY(bgp_advertisement_delay, bgp_advertisement_delay_cmd, "advertisement-delay (1-3600)$delay",
-      "Hold route advertisements to peers for configured seconds after first peer establishes\n"
-      "Delay in seconds\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_advertisement_delay_set(bgp, delay), NULL);
-}
-
-/* Per-instance advertisement-delay deconfiguration */
-DEFPY(no_bgp_advertisement_delay, no_bgp_advertisement_delay_cmd,
-      "no advertisement-delay [(1-3600)]",
-      NO_STR
-      "Hold route advertisements to peers for configured seconds after first peer establishes\n"
-      "Delay in seconds\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_advertisement_delay_unset(bgp), NULL);
-}
 
 void bgp_config_write_wpkt_quanta(struct vty *vty, struct bgp *bgp)
 {
-	uint32_t quanta =
-		atomic_load_explicit(&bgp->wpkt_quanta, memory_order_relaxed);
+	uint32_t quanta = atomic_load_explicit(&bgp->wpkt_quanta, memory_order_relaxed);
 	if (quanta != BGP_WRITE_PACKET_MAX)
 		vty_out(vty, " write-quanta %d\n", quanta);
 }
 
 void bgp_config_write_rpkt_quanta(struct vty *vty, struct bgp *bgp)
 {
-	uint32_t quanta =
-		atomic_load_explicit(&bgp->rpkt_quanta, memory_order_relaxed);
+	uint32_t quanta = atomic_load_explicit(&bgp->rpkt_quanta, memory_order_relaxed);
 	if (quanta != BGP_READ_PACKET_MAX)
 		vty_out(vty, " read-quanta %d\n", quanta);
-}
-
-/* Packet quanta configuration
- *
- * XXX: The value set here controls the size of a stack buffer in the IO
- * thread. When changing these limits be careful to prevent stack overflow.
- *
- * Furthermore, the maximums used here should correspond to
- * BGP_WRITE_PACKET_MAX and BGP_READ_PACKET_MAX.
- */
-DEFPY (bgp_wpkt_quanta,
-       bgp_wpkt_quanta_cmd,
-       "[no] write-quanta (1-64)$quanta",
-       NO_STR
-       "How many packets to write to peer socket per run\n"
-       "Number of packets\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_write_quanta_unset(bgp);
-	else
-		ret = bgp_instance_write_quanta_set(bgp, quanta);
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY (bgp_rpkt_quanta,
-       bgp_rpkt_quanta_cmd,
-       "[no] read-quanta (1-10)$quanta",
-       NO_STR
-       "How many packets to read from peer socket per I/O cycle\n"
-       "Number of packets\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_read_quanta_unset(bgp);
-	else
-		ret = bgp_instance_read_quanta_set(bgp, quanta);
-	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 void bgp_config_write_coalesce_time(struct vty *vty, struct bgp *bgp)
@@ -2422,153 +1434,12 @@ void bgp_config_write_coalesce_time(struct vty *vty, struct bgp *bgp)
 static void bgp_config_tcp_keepalive(struct vty *vty, struct bgp *bgp)
 {
 	if (bgp->tcp_keepalive_idle) {
-		vty_out(vty, " bgp tcp-keepalive %u %u %u\n",
-			bgp->tcp_keepalive_idle, bgp->tcp_keepalive_intvl,
-			bgp->tcp_keepalive_probes);
+		vty_out(vty, " bgp tcp-keepalive %u %u %u\n", bgp->tcp_keepalive_idle,
+			bgp->tcp_keepalive_intvl, bgp->tcp_keepalive_probes);
 	}
 }
 
-DEFUN (bgp_coalesce_time,
-       bgp_coalesce_time_cmd,
-       "coalesce-time (0-4294967295)",
-       "Subgroup coalesce timer\n"
-       "Subgroup coalesce timer value (in ms)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	int idx = 0;
-	/* the grammar gives the number: without one the time in place would stay */
-	uint32_t coalesce_time = bgp->coalesce_time;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		coalesce_time = strtoul(argv[idx]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_coalesce_time_set(bgp, coalesce_time), NULL);
-}
-
-DEFUN (no_bgp_coalesce_time,
-       no_bgp_coalesce_time_cmd,
-       "no coalesce-time (0-4294967295)",
-       NO_STR
-       "Subgroup coalesce timer\n"
-       "Subgroup coalesce timer value (in ms)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_coalesce_time_unset(bgp), NULL);
-}
-
-DEFPY (bgp_use_underlying_nexthop_weight,
-       bgp_use_underlying_nexthop_weight_cmd,
-       "[no] use-underlays-nexthop-weight",
-       NO_STR
-       "Tell Zebra when resolving a route to use the underlays nexthop weight for when nexthops are resolved\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_use_underlays_nexthop_weight_unset(bgp);
-	else
-		ret = bgp_instance_use_underlays_nexthop_weight_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-/* Maximum-paths configuration */
-DEFUN (bgp_maxpaths,
-       bgp_maxpaths_cmd,
-       "maximum-paths " CMD_RANGE_STR(1, MULTIPATH_NUM),
-       "Forward packets over multiple paths\n"
-       "Number of paths\n")
-{
-	int idx_number = 1;
-	return bgp_maxpaths_config_vty(vty, BGP_PEER_EBGP,
-				       argv[idx_number]->arg, 0, 1);
-}
-
-ALIAS_HIDDEN(bgp_maxpaths, bgp_maxpaths_hidden_cmd,
-	     "maximum-paths " CMD_RANGE_STR(1, MULTIPATH_NUM),
-	     "Forward packets over multiple paths\n"
-	     "Number of paths\n")
-
-DEFUN (bgp_maxpaths_ibgp,
-       bgp_maxpaths_ibgp_cmd,
-       "maximum-paths ibgp " CMD_RANGE_STR(1, MULTIPATH_NUM),
-       "Forward packets over multiple paths\n"
-       "iBGP-multipath\n"
-       "Number of paths\n")
-{
-	int idx_number = 2;
-	return bgp_maxpaths_config_vty(vty, BGP_PEER_IBGP,
-				       argv[idx_number]->arg, 0, 1);
-}
-
-ALIAS_HIDDEN(bgp_maxpaths_ibgp, bgp_maxpaths_ibgp_hidden_cmd,
-	     "maximum-paths ibgp " CMD_RANGE_STR(1, MULTIPATH_NUM),
-	     "Forward packets over multiple paths\n"
-	     "iBGP-multipath\n"
-	     "Number of paths\n")
-
-DEFUN (bgp_maxpaths_ibgp_cluster,
-       bgp_maxpaths_ibgp_cluster_cmd,
-       "maximum-paths ibgp " CMD_RANGE_STR(1, MULTIPATH_NUM) " equal-cluster-length",
-       "Forward packets over multiple paths\n"
-       "iBGP-multipath\n"
-       "Number of paths\n"
-       "Match the cluster length\n")
-{
-	int idx_number = 2;
-	return bgp_maxpaths_config_vty(vty, BGP_PEER_IBGP,
-				       argv[idx_number]->arg, true, 1);
-}
-
-ALIAS_HIDDEN(bgp_maxpaths_ibgp_cluster, bgp_maxpaths_ibgp_cluster_hidden_cmd,
-	     "maximum-paths ibgp " CMD_RANGE_STR(
-		     1, MULTIPATH_NUM) " equal-cluster-length",
-	     "Forward packets over multiple paths\n"
-	     "iBGP-multipath\n"
-	     "Number of paths\n"
-	     "Match the cluster length\n")
-
-DEFUN (no_bgp_maxpaths,
-       no_bgp_maxpaths_cmd,
-       "no maximum-paths [" CMD_RANGE_STR(1, MULTIPATH_NUM) "]",
-       NO_STR
-       "Forward packets over multiple paths\n"
-       "Number of paths\n")
-{
-	return bgp_maxpaths_config_vty(vty, BGP_PEER_EBGP, NULL, 0, 0);
-}
-
-ALIAS_HIDDEN(no_bgp_maxpaths, no_bgp_maxpaths_hidden_cmd,
-	     "no maximum-paths [" CMD_RANGE_STR(1, MULTIPATH_NUM) "]", NO_STR
-	     "Forward packets over multiple paths\n"
-	     "Number of paths\n")
-
-DEFUN (no_bgp_maxpaths_ibgp,
-       no_bgp_maxpaths_ibgp_cmd,
-       "no maximum-paths ibgp [" CMD_RANGE_STR(1, MULTIPATH_NUM) " [equal-cluster-length]]",
-       NO_STR
-       "Forward packets over multiple paths\n"
-       "iBGP-multipath\n"
-       "Number of paths\n"
-       "Match the cluster length\n")
-{
-	return bgp_maxpaths_config_vty(vty, BGP_PEER_IBGP, NULL, 0, 0);
-}
-
-ALIAS_HIDDEN(no_bgp_maxpaths_ibgp, no_bgp_maxpaths_ibgp_hidden_cmd,
-	     "no maximum-paths ibgp [" CMD_RANGE_STR(
-		     1, MULTIPATH_NUM) " [equal-cluster-length]]",
-	     NO_STR
-	     "Forward packets over multiple paths\n"
-	     "iBGP-multipath\n"
-	     "Number of paths\n"
-	     "Match the cluster length\n")
-
-static void bgp_config_write_maxpaths(struct vty *vty, struct bgp *bgp,
-				      afi_t afi, safi_t safi)
+static void bgp_config_write_maxpaths(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	/*
 	 * SAFI_UNREACH pins maxpaths to 1 in bgp_create() since multipath is
@@ -2581,1694 +1452,25 @@ static void bgp_config_write_maxpaths(struct vty *vty, struct bgp *bgp,
 		return;
 
 	if (bgp->maxpaths[afi][safi].maxpaths_ebgp != multipath_num) {
-		vty_out(vty, "  maximum-paths %d\n",
-			bgp->maxpaths[afi][safi].maxpaths_ebgp);
+		vty_out(vty, "  maximum-paths %d\n", bgp->maxpaths[afi][safi].maxpaths_ebgp);
 	}
 
 	if (bgp->maxpaths[afi][safi].maxpaths_ibgp != multipath_num ||
 	    bgp->maxpaths[afi][safi].same_clusterlen) {
-		vty_out(vty, "  maximum-paths ibgp %d",
-			bgp->maxpaths[afi][safi].maxpaths_ibgp);
+		vty_out(vty, "  maximum-paths ibgp %d", bgp->maxpaths[afi][safi].maxpaths_ibgp);
 		if (bgp->maxpaths[afi][safi].same_clusterlen)
 			vty_out(vty, " equal-cluster-length");
 		vty_out(vty, "\n");
 	}
 }
 
-/*
- * nexthop prefer-global configuration command handler.
- * Enables or disables preferring global IPv6 addresses over link-local
- * addresses when both are available as nexthops.
- */
-DEFPY (bgp_af_nexthop_prefer_global,
-       bgp_af_nexthop_prefer_global_cmd,
-       "[no] nexthop prefer-global",
-       NO_STR
-       "Nexthop\n"
-       "Prefer global over link-local if both exist\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	if (no) {
-		ret = bgp_af_nexthop_prefer_global_unset_check(bgp, afi, safi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_af_nexthop_prefer_global_unset(bgp, afi, safi);
-	} else {
-		ret = bgp_af_nexthop_prefer_global_set_check(bgp, afi, safi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_af_nexthop_prefer_global_set(bgp, afi, safi);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
 /* BGP timers.  */
 
-DEFUN (bgp_timers,
-       bgp_timers_cmd,
-       "timers bgp (0-65535) (0-65535)",
-       "Adjust routing timers\n"
-       "BGP timers\n"
-       "Keepalive interval\n"
-       "Holdtime\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_number = 2;
-	int idx_number_2 = 3;
-	unsigned long keepalive = 0;
-	unsigned long holdtime = 0;
-	enum bgp_cfg_result ret;
-
-	keepalive = strtoul(argv[idx_number]->arg, NULL, 10);
-	holdtime = strtoul(argv[idx_number_2]->arg, NULL, 10);
-
-	ret = bgp_timers_set_rule(holdtime, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_instance_timers_set(bgp, keepalive, holdtime, DFLT_BGP_CONNECT_RETRY,
-					      &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (no_bgp_timers,
-       no_bgp_timers_cmd,
-       "no timers bgp [(0-65535) (0-65535)]",
-       NO_STR
-       "Adjust routing timers\n"
-       "BGP timers\n"
-       "Keepalive interval\n"
-       "Holdtime\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	ret = bgp_instance_timers_unset(bgp, DFLT_BGP_KEEPALIVE, DFLT_BGP_HOLDTIME,
-					DFLT_BGP_CONNECT_RETRY, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
 /* BGP minimum holdtime.  */
-
-DEFUN(bgp_minimum_holdtime, bgp_minimum_holdtime_cmd,
-      "bgp minimum-holdtime (1-65535)",
-      "BGP specific commands\n"
-      "BGP minimum holdtime\n"
-      "Seconds\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_number = 2;
-	unsigned long min_holdtime;
-
-	min_holdtime = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_minimum_holdtime_set(bgp, min_holdtime), NULL);
-}
-
-DEFUN(no_bgp_minimum_holdtime, no_bgp_minimum_holdtime_cmd,
-      "no bgp minimum-holdtime [(1-65535)]",
-      NO_STR
-      "BGP specific commands\n"
-      "BGP minimum holdtime\n"
-      "Seconds\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_minimum_holdtime_unset(bgp), NULL);
-}
-
-DEFPY(bgp_tcp_keepalive, bgp_tcp_keepalive_cmd,
-      "bgp tcp-keepalive (1-65535)$idle (1-65535)$intvl (1-30)$probes",
-      BGP_STR
-      "TCP keepalive parameters\n"
-      "TCP keepalive idle time (seconds)\n"
-      "TCP keepalive interval (seconds)\n"
-      "TCP keepalive maximum probes\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	bgp_tcp_keepalive_set(bgp, (uint16_t)idle, (uint16_t)intvl,
-			      (uint16_t)probes);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY(no_bgp_tcp_keepalive, no_bgp_tcp_keepalive_cmd,
-      "no bgp tcp-keepalive [(1-65535) (1-65535) (1-30)]",
-      NO_STR
-      BGP_STR
-      "TCP keepalive parameters\n"
-      "TCP keepalive idle time (seconds)\n"
-      "TCP keepalive interval (seconds)\n"
-      "TCP keepalive maximum probes\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	bgp_tcp_keepalive_unset(bgp);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (bgp_client_to_client_reflection,
-       bgp_client_to_client_reflection_cmd,
-       "bgp client-to-client reflection",
-       BGP_STR
-       "Configure client to client route reflection\n"
-       "reflection of routes allowed\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_client_to_client_reflection_set(bgp, &out),
-				  &out);
-}
-
-DEFUN (no_bgp_client_to_client_reflection,
-       no_bgp_client_to_client_reflection_cmd,
-       "no bgp client-to-client reflection",
-       NO_STR
-       BGP_STR
-       "Configure client to client route reflection\n"
-       "reflection of routes allowed\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_client_to_client_reflection_unset(bgp, &out),
-				  &out);
-}
-
-/* "bgp always-compare-med" configuration. */
-DEFUN (bgp_always_compare_med,
-       bgp_always_compare_med_cmd,
-       "bgp always-compare-med",
-       BGP_STR
-       "Allow comparing MED from different neighbors\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_always_compare_med_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_always_compare_med,
-       no_bgp_always_compare_med_cmd,
-       "no bgp always-compare-med",
-       NO_STR
-       BGP_STR
-       "Allow comparing MED from different neighbors\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_always_compare_med_unset(bgp), NULL);
-}
-
-
-DEFUN(bgp_ebgp_requires_policy, bgp_ebgp_requires_policy_cmd,
-      "bgp ebgp-requires-policy",
-      BGP_STR
-      "Require in and out policy for eBGP peers (RFC8212)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_ebgp_requires_policy_set(bgp), NULL);
-}
-
-DEFUN(no_bgp_ebgp_requires_policy, no_bgp_ebgp_requires_policy_cmd,
-      "no bgp ebgp-requires-policy",
-      NO_STR
-      BGP_STR
-      "Require in and out policy for eBGP peers (RFC8212)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_ebgp_requires_policy_unset(bgp), NULL);
-}
-
-DEFPY(bgp_enforce_first_as,
-      bgp_enforce_first_as_cmd,
-      "[no] bgp enforce-first-as",
-      NO_STR
-      BGP_STR
-      "Enforce the first AS for EBGP routes\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_enforce_first_as_unset(bgp);
-	else
-		ret = bgp_instance_enforce_first_as_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY(bgp_lu_uses_explicit_null, bgp_lu_uses_explicit_null_cmd,
-      "[no] bgp labeled-unicast <explicit-null|ipv4-explicit-null|ipv6-explicit-null>$value",
-      NO_STR BGP_STR
-      "BGP Labeled-unicast options\n"
-      "Use explicit-null label values for all local prefixes\n"
-      "Use the IPv4 explicit-null label value for IPv4 local prefixes\n"
-      "Use the IPv6 explicit-null label value for IPv6 local prefixes\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-	bool ipv4, ipv6;
-
-	if (strmatch(value, "ipv4-explicit-null")) {
-		ipv4 = true;
-		ipv6 = false;
-	} else if (strmatch(value, "ipv6-explicit-null")) {
-		ipv4 = false;
-		ipv6 = true;
-	} else {
-		ipv4 = true;
-		ipv6 = true;
-	}
-	if (no)
-		ret = bgp_instance_lu_explicit_null_unset(bgp, ipv4, ipv6);
-	else
-		ret = bgp_instance_lu_explicit_null_set(bgp, ipv4, ipv6);
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFUN(bgp_suppress_duplicates, bgp_suppress_duplicates_cmd,
-      "bgp suppress-duplicates",
-      BGP_STR
-      "Suppress duplicate updates if the route actually not changed\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_suppress_duplicates_set(bgp), NULL);
-}
-
-DEFUN(no_bgp_suppress_duplicates, no_bgp_suppress_duplicates_cmd,
-      "no bgp suppress-duplicates",
-      NO_STR
-      BGP_STR
-      "Suppress duplicate updates if the route actually not changed\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_suppress_duplicates_unset(bgp), NULL);
-}
-
-DEFUN(bgp_reject_as_sets, bgp_reject_as_sets_cmd,
-      "bgp reject-as-sets",
-      BGP_STR
-      "Reject routes with AS_SET or AS_CONFED_SET flag\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_reject_as_sets_set(bgp), NULL);
-}
-
-DEFUN(no_bgp_reject_as_sets, no_bgp_reject_as_sets_cmd,
-      "no bgp reject-as-sets",
-      NO_STR
-      BGP_STR
-      "Reject routes with AS_SET or AS_CONFED_SET flag\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_reject_as_sets_unset(bgp), NULL);
-}
-
-/* "bgp deterministic-med" configuration. */
-DEFUN (bgp_deterministic_med,
-       bgp_deterministic_med_cmd,
-       "bgp deterministic-med",
-       BGP_STR
-       "Pick the best-MED path among paths advertised from the neighboring AS\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_deterministic_med_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_deterministic_med,
-       no_bgp_deterministic_med_cmd,
-       "no bgp deterministic-med",
-       NO_STR
-       BGP_STR
-       "Pick the best-MED path among paths advertised from the neighboring AS\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	ret = bgp_instance_deterministic_med_unset_check(bgp, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_instance_deterministic_med_unset(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
 
 #if CONFDATE > 20271101
 CPP_NOTICE("Flip default and deprecate `bgp default-originate set-only-unconditional` knob")
 #endif
-/* "bgp default-originate set-only-unconditional" configuration. */
-DEFPY (bgp_default_originate_setonly_empty_table,
-       bgp_default_originate_setonly_empty_table_cmd,
-       "[no$no] bgp default-originate set-only-unconditional",
-       NO_STR
-       BGP_STR
-       "Control default-originate behavior\n"
-       "Permit set-only route-maps to originate default even with empty table\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_default_originate_setonly_unconditional_unset(bgp);
-	else
-		ret = bgp_instance_default_originate_setonly_unconditional_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-/* "bgp graceful-restart mode" configuration. */
-DEFUN (bgp_graceful_restart,
-	bgp_graceful_restart_cmd,
-	"bgp graceful-restart",
-	BGP_STR
-	GR_CMD
-      )
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	if (vty->node == CONFIG_NODE) {
-		ret = bgp_global_gr_restarter_set_check(&out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_global_gr_restarter_set(&out);
-		return bgp_cfg_vty_result(vty, ret, &out);
-	}
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_restarter_set(bgp, &out), &out);
-}
-
-DEFUN (no_bgp_graceful_restart,
-	no_bgp_graceful_restart_cmd,
-	"no bgp graceful-restart",
-	NO_STR
-	BGP_STR
-	NO_GR_CMD
-      )
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_restarter_unset(&out), &out);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_restarter_unset(bgp, &out), &out);
-}
-
-DEFUN (bgp_graceful_restart_stalepath_time,
-	bgp_graceful_restart_stalepath_time_cmd,
-	"bgp graceful-restart stalepath-time (1-4095)",
-	BGP_STR
-	"Graceful restart capability parameters\n"
-	"Set the max time to hold onto restarting peer's stale paths\n"
-	"Delay value (seconds)\n")
-{
-	int idx_number = 3;
-	uint32_t stalepath;
-
-	stalepath = strtoul(argv[idx_number]->arg, NULL, 10);
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_stalepath_time_set(stalepath), NULL);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_stalepath_time_set(bgp, stalepath), NULL);
-}
-
-DEFUN (bgp_graceful_restart_restart_time,
-	bgp_graceful_restart_restart_time_cmd,
-	"bgp graceful-restart restart-time (0-4095)",
-	BGP_STR
-	"Graceful restart capability parameters\n"
-	"Set the time to wait to delete stale routes before a BGP open message is received\n"
-	"Delay value (seconds)\n")
-{
-	int idx_number = 3;
-	uint32_t restart;
-
-	restart = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_restart_time_set(restart), NULL);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_restart_time_set(bgp, restart), NULL);
-}
-
-DEFUN (bgp_graceful_restart_select_defer_time,
-       bgp_graceful_restart_select_defer_time_cmd,
-       "bgp graceful-restart select-defer-time (0-3600)",
-       BGP_STR
-       "Graceful restart capability parameters\n"
-       "Set the time to defer the BGP route selection after restart\n"
-       "Delay value (seconds, 0 - disable)\n")
-{
-	int idx_number = 3;
-	uint32_t defer_time;
-
-	defer_time = strtoul(argv[idx_number]->arg, NULL, 10);
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_select_defer_time_set(defer_time),
-					  NULL);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_select_defer_time_set(bgp, defer_time),
-				  NULL);
-}
-
-DEFUN (no_bgp_graceful_restart_stalepath_time,
-	no_bgp_graceful_restart_stalepath_time_cmd,
-	"no bgp graceful-restart stalepath-time [(1-4095)]",
-	NO_STR
-	BGP_STR
-	"Graceful restart capability parameters\n"
-	"Set the max time to hold onto restarting peer's stale paths\n"
-	"Delay value (seconds)\n")
-{
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_stalepath_time_unset(), NULL);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_stalepath_time_unset(bgp), NULL);
-}
-
-DEFUN (no_bgp_graceful_restart_restart_time,
-	no_bgp_graceful_restart_restart_time_cmd,
-	"no bgp graceful-restart restart-time [(0-4095)]",
-	NO_STR
-	BGP_STR
-	"Graceful restart capability parameters\n"
-	"Set the time to wait to delete stale routes before a BGP open message is received\n"
-	"Delay value (seconds)\n")
-{
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_restart_time_unset(), NULL);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_restart_time_unset(bgp), NULL);
-}
-
-DEFUN (no_bgp_graceful_restart_select_defer_time,
-       no_bgp_graceful_restart_select_defer_time_cmd,
-       "no bgp graceful-restart select-defer-time [(0-3600)]",
-       NO_STR
-       BGP_STR
-       "Graceful restart capability parameters\n"
-       "Set the time to defer the BGP route selection after restart\n"
-       "Delay value (seconds)\n")
-{
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_select_defer_time_unset(), NULL);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_select_defer_time_unset(bgp), NULL);
-}
-
-DEFUN (bgp_graceful_restart_preserve_fw,
-	bgp_graceful_restart_preserve_fw_cmd,
-	"bgp graceful-restart preserve-fw-state",
-	BGP_STR
-	"Graceful restart capability parameters\n"
-	"Sets F-bit indication that fib is preserved while doing Graceful Restart\n")
-{
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_preserve_fw_set(), NULL);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_preserve_fw_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_graceful_restart_preserve_fw,
-	no_bgp_graceful_restart_preserve_fw_cmd,
-	"no bgp graceful-restart preserve-fw-state",
-	NO_STR
-	BGP_STR
-	"Graceful restart capability parameters\n"
-	"Unsets F-bit indication that fib is preserved while doing Graceful Restart\n")
-{
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_preserve_fw_unset(), NULL);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_preserve_fw_unset(bgp), NULL);
-}
-
-DEFPY (bgp_graceful_restart_notification,
-	bgp_graceful_restart_notification_cmd,
-	"[no$no] bgp graceful-restart notification",
-	NO_STR
-	BGP_STR
-	"Graceful restart capability parameters\n"
-	"Indicate Graceful Restart support for BGP NOTIFICATION messages\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_gr_notification_unset(bgp);
-	else
-		ret = bgp_instance_gr_notification_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY (bgp_administrative_reset,
-	bgp_administrative_reset_cmd,
-	"[no$no] bgp hard-administrative-reset",
-	NO_STR
-	BGP_STR
-	"Send Hard Reset CEASE Notification for 'Administrative Reset'\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_hard_admin_reset_unset(bgp);
-	else
-		ret = bgp_instance_hard_admin_reset_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFUN (bgp_graceful_restart_disable,
-	bgp_graceful_restart_disable_cmd,
-	"bgp graceful-restart-disable",
-	BGP_STR
-	GR_DISABLE)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	if (vty->node == CONFIG_NODE) {
-		ret = bgp_global_gr_disabled_set_check(&out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_global_gr_disabled_set(&out);
-		return bgp_cfg_vty_result(vty, ret, &out);
-	}
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_disabled_set(bgp, &out), &out);
-}
-
-DEFUN (no_bgp_graceful_restart_disable,
-	no_bgp_graceful_restart_disable_cmd,
-	"no bgp graceful-restart-disable",
-	NO_STR
-	BGP_STR
-	NO_GR_DISABLE
-      )
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_gr_disabled_unset(&out), &out);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_disabled_unset(bgp, &out), &out);
-}
-
-DEFUN (bgp_neighbor_graceful_restart_set,
-	bgp_neighbor_graceful_restart_set_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart",
-	NEIGHBOR_STR
-	NEIGHBOR_ADDR_STR2
-	GR_NEIGHBOR_CMD
-      )
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 1;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_restarter_set(peer, &out), &out);
-}
-
-DEFUN (no_bgp_neighbor_graceful_restart,
-	no_bgp_neighbor_graceful_restart_set_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart",
-	NO_STR
-	NEIGHBOR_STR
-	NEIGHBOR_ADDR_STR2
-	NO_GR_NEIGHBOR_CMD
-      )
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 2;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_restarter_unset(peer, &out), &out);
-}
-
-DEFUN (bgp_neighbor_graceful_restart_helper_set,
-	bgp_neighbor_graceful_restart_helper_set_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart-helper",
-	NEIGHBOR_STR
-	NEIGHBOR_ADDR_STR2
-	GR_NEIGHBOR_HELPER_CMD
-      )
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 1;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_helper_set(peer, &out), &out);
-}
-
-DEFUN (no_bgp_neighbor_graceful_restart_helper,
-	no_bgp_neighbor_graceful_restart_helper_set_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart-helper",
-	NO_STR
-	NEIGHBOR_STR
-	NEIGHBOR_ADDR_STR2
-	NO_GR_NEIGHBOR_HELPER_CMD
-      )
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 2;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_helper_unset(peer, &out), &out);
-}
-
-DEFUN (bgp_neighbor_graceful_restart_disable_set,
-	bgp_neighbor_graceful_restart_disable_set_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart-disable",
-	NEIGHBOR_STR
-	NEIGHBOR_ADDR_STR2
-	GR_NEIGHBOR_DISABLE_CMD
-      )
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 1;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_disabled_set(peer, &out), &out);
-}
-
-DEFUN (no_bgp_neighbor_graceful_restart_disable,
-	no_bgp_neighbor_graceful_restart_disable_set_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart-disable",
-	NO_STR
-	NEIGHBOR_STR
-	NEIGHBOR_ADDR_STR2
-	NO_GR_NEIGHBOR_DISABLE_CMD
-      )
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 2;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_disabled_unset(peer, &out), &out);
-}
-
-DEFPY (neighbor_graceful_shutdown,
-       neighbor_graceful_shutdown_cmd,
-       "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor_str graceful-shutdown",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Graceful shutdown\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer = NULL;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no) {
-		ret = bgp_neighbor_flag_unset_check(peer, PEER_FLAG_GRACEFUL_SHUTDOWN,
-						    neighbor_str, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_graceful_shutdown_unset(peer, neighbor_str, &out);
-	} else {
-		ret = bgp_neighbor_flag_set_check(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, neighbor_str,
-						  &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_graceful_shutdown_set(peer, neighbor_str, &out);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN_HIDDEN (bgp_graceful_restart_disable_eor,
-              bgp_graceful_restart_disable_eor_cmd,
-              "bgp graceful-restart disable-eor",
-              BGP_STR
-              "Graceful restart configuration parameters\n"
-              "Disable EOR Check\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_disable_eor_set(bgp), NULL);
-}
-
-DEFUN_HIDDEN (no_bgp_graceful_restart_disable_eor,
-              no_bgp_graceful_restart_disable_eor_cmd,
-              "no bgp graceful-restart disable-eor",
-              NO_STR
-              BGP_STR
-              "Graceful restart configuration parameters\n"
-              "Disable EOR Check\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_disable_eor_unset(bgp), NULL);
-}
-
-DEFUN (bgp_graceful_restart_rib_stale_time,
-       bgp_graceful_restart_rib_stale_time_cmd,
-       "bgp graceful-restart rib-stale-time (1-3600)",
-       BGP_STR
-       "Graceful restart configuration parameters\n"
-       "Specify the stale route removal timer in rib\n"
-       "Delay value (seconds)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_number = 3;
-	uint32_t stale_time;
-
-	stale_time = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_rib_stale_time_set(bgp, stale_time), NULL);
-}
-
-DEFUN (no_bgp_graceful_restart_rib_stale_time,
-       no_bgp_graceful_restart_rib_stale_time_cmd,
-       "no bgp graceful-restart rib-stale-time [(1-3600)]",
-       NO_STR
-       BGP_STR
-       "Graceful restart configuration parameters\n"
-       "Specify the stale route removal timer in rib\n"
-       "Delay value (seconds)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_gr_rib_stale_time_unset(bgp), NULL);
-}
-
-DEFUN(bgp_llgr_stalepath_time, bgp_llgr_stalepath_time_cmd,
-      "bgp long-lived-graceful-restart stale-time (1-16777215)",
-      BGP_STR
-      "Enable Long-lived Graceful Restart\n"
-      "Specifies maximum time to wait before purging long-lived stale routes\n"
-      "Stale time value (seconds)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	uint32_t llgr_stale_time;
-
-	llgr_stale_time = strtoul(argv[3]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_llgr_stale_time_set(bgp, llgr_stale_time),
-				  NULL);
-}
-
-DEFUN(no_bgp_llgr_stalepath_time, no_bgp_llgr_stalepath_time_cmd,
-      "no bgp long-lived-graceful-restart stale-time [(1-16777215)]",
-      NO_STR BGP_STR
-      "Enable Long-lived Graceful Restart\n"
-      "Specifies maximum time to wait before purging long-lived stale routes\n"
-      "Stale time value (seconds)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_llgr_stale_time_unset(bgp), NULL);
-}
-
-/* "bgp graceful-shutdown" configuration */
-DEFUN (bgp_graceful_shutdown,
-       bgp_graceful_shutdown_cmd,
-       "bgp graceful-shutdown",
-       BGP_STR
-       "Graceful shutdown parameters\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	if (vty->node == CONFIG_NODE) {
-		ret = bgp_global_graceful_shutdown_set_check(&out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_global_graceful_shutdown_set(&out);
-		return bgp_cfg_vty_result(vty, ret, &out);
-	}
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	ret = bgp_instance_graceful_shutdown_set_check(&out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_instance_graceful_shutdown_set(bgp, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (no_bgp_graceful_shutdown,
-       no_bgp_graceful_shutdown_cmd,
-       "no bgp graceful-shutdown",
-       NO_STR
-       BGP_STR
-       "Graceful shutdown parameters\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_global_graceful_shutdown_unset(&out), &out);
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	ret = bgp_instance_graceful_shutdown_unset_check(&out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_instance_graceful_shutdown_unset(bgp, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* "bgp fast-external-failover" configuration. */
-DEFUN (bgp_fast_external_failover,
-       bgp_fast_external_failover_cmd,
-       "bgp fast-external-failover",
-       BGP_STR
-       "Immediately reset session if a link to a directly connected external peer goes down\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_fast_external_failover_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_fast_external_failover,
-       no_bgp_fast_external_failover_cmd,
-       "no bgp fast-external-failover",
-       NO_STR
-       BGP_STR
-       "Immediately reset session if a link to a directly connected external peer goes down\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_fast_external_failover_unset(bgp), NULL);
-}
-
-DEFPY (bgp_bestpath_aigp,
-       bgp_bestpath_aigp_cmd,
-       "[no$no] bgp bestpath aigp",
-       NO_STR
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "Evaluate the AIGP attribute during the best path selection process\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_bestpath_aigp_unset(bgp);
-	else
-		ret = bgp_instance_bestpath_aigp_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-/* "bgp bestpath compare-routerid" configuration.  */
-DEFUN (bgp_bestpath_compare_router_id,
-       bgp_bestpath_compare_router_id_cmd,
-       "bgp bestpath compare-routerid",
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "Compare router-id for identical EBGP paths\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_compare_router_id_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_bestpath_compare_router_id,
-       no_bgp_bestpath_compare_router_id_cmd,
-       "no bgp bestpath compare-routerid",
-       NO_STR
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "Compare router-id for identical EBGP paths\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_compare_router_id_unset(bgp), NULL);
-}
-
-/* "bgp bestpath as-path ignore" configuration.  */
-DEFUN (bgp_bestpath_aspath_ignore,
-       bgp_bestpath_aspath_ignore_cmd,
-       "bgp bestpath as-path ignore",
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "AS-path attribute\n"
-       "Ignore as-path length in selecting a route\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_ignore_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_bestpath_aspath_ignore,
-       no_bgp_bestpath_aspath_ignore_cmd,
-       "no bgp bestpath as-path ignore",
-       NO_STR
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "AS-path attribute\n"
-       "Ignore as-path length in selecting a route\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_ignore_unset(bgp), NULL);
-}
-
-/* "bgp bestpath use-imported-attributes" configuration. */
-DEFPY (bgp_bestpath_use_imported_attrs,
-       bgp_bestpath_use_imported_attrs_cmd,
-       "[no$no] bgp bestpath use-imported-attributes",
-       NO_STR
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "Use imported path's attributes for bestpath comparison\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_bestpath_use_imported_attrs_unset(bgp);
-	else
-		ret = bgp_instance_bestpath_use_imported_attrs_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY (bgp_bestpath_prefer_mpls_over_srv6,
-       bgp_bestpath_prefer_mpls_over_srv6_cmd,
-       "[no$no] bgp bestpath prefer-mpls-over-srv6",
-       NO_STR
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "Prefer the MPLS path over the SRv6 path\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_bestpath_prefer_mpls_over_srv6_unset(bgp);
-	else
-		ret = bgp_instance_bestpath_prefer_mpls_over_srv6_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-/* "bgp bestpath as-path confed" configuration.  */
-DEFUN (bgp_bestpath_aspath_confed,
-       bgp_bestpath_aspath_confed_cmd,
-       "bgp bestpath as-path confed",
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "AS-path attribute\n"
-       "Compare path lengths including confederation sets & sequences in selecting a route\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_confed_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_bestpath_aspath_confed,
-       no_bgp_bestpath_aspath_confed_cmd,
-       "no bgp bestpath as-path confed",
-       NO_STR
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "AS-path attribute\n"
-       "Compare path lengths including confederation sets & sequences in selecting a route\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_confed_unset(bgp), NULL);
-}
-
-/* "bgp bestpath as-path multipath-relax" configuration.  */
-DEFUN (bgp_bestpath_aspath_multipath_relax,
-       bgp_bestpath_aspath_multipath_relax_cmd,
-       "bgp bestpath as-path multipath-relax [<as-set|no-as-set>]",
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "AS-path attribute\n"
-       "Allow load sharing across routes that have different AS paths (but same length)\n"
-       "Generate an AS_SET\n"
-       "Do not generate an AS_SET\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx = 0;
-	bool as_set = argv_find(argv, argc, "as-set", &idx);
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_instance_bestpath_aspath_multipath_relax_set(bgp, as_set),
-				  NULL);
-}
-
-DEFUN (no_bgp_bestpath_aspath_multipath_relax,
-       no_bgp_bestpath_aspath_multipath_relax_cmd,
-       "no bgp bestpath as-path multipath-relax [<as-set|no-as-set>]",
-       NO_STR
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "AS-path attribute\n"
-       "Allow load sharing across routes that have different AS paths (but same length)\n"
-       "Generate an AS_SET\n"
-       "Do not generate an AS_SET\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_multipath_relax_unset(bgp),
-				  NULL);
-}
-
-/* "bgp bestpath peer-type multipath-relax" configuration. */
-DEFUN(bgp_bestpath_peer_type_multipath_relax,
-      bgp_bestpath_peer_type_multipath_relax_cmd,
-      "bgp bestpath peer-type multipath-relax",
-      BGP_STR
-      "Change the default bestpath selection\n"
-      "Peer type\n"
-      "Allow load sharing across routes learned from different peer types\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_peer_type_multipath_relax_set(bgp),
-				  NULL);
-}
-
-DEFUN(no_bgp_bestpath_peer_type_multipath_relax,
-      no_bgp_bestpath_peer_type_multipath_relax_cmd,
-      "no bgp bestpath peer-type multipath-relax",
-      NO_STR BGP_STR
-      "Change the default bestpath selection\n"
-      "Peer type\n"
-      "Allow load sharing across routes learned from different peer types\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_peer_type_multipath_relax_unset(bgp),
-				  NULL);
-}
-
-/* "bgp log-neighbor-changes" configuration.  */
-DEFUN (bgp_log_neighbor_changes,
-       bgp_log_neighbor_changes_cmd,
-       "bgp log-neighbor-changes",
-       BGP_STR
-       "Log neighbor up/down and reset reason\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_log_neighbor_changes_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_log_neighbor_changes,
-       no_bgp_log_neighbor_changes_cmd,
-       "no bgp log-neighbor-changes",
-       NO_STR
-       BGP_STR
-       "Log neighbor up/down and reset reason\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_log_neighbor_changes_unset(bgp), NULL);
-}
-
-/* "bgp bestpath med" configuration. */
-DEFUN (bgp_bestpath_med,
-       bgp_bestpath_med_cmd,
-       "bgp bestpath med <confed [missing-as-worst]|missing-as-worst [confed]>",
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "MED attribute\n"
-       "Compare MED among confederation paths\n"
-       "Treat missing MED as the least preferred one\n"
-       "Treat missing MED as the least preferred one\n"
-       "Compare MED among confederation paths\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	int idx = 0;
-	bool confed = argv_find(argv, argc, "confed", &idx);
-	bool missing_as_worst;
-
-	idx = 0;
-	missing_as_worst = argv_find(argv, argc, "missing-as-worst", &idx);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_med_set(bgp, confed, missing_as_worst),
-				  NULL);
-}
-
-DEFUN (no_bgp_bestpath_med,
-       no_bgp_bestpath_med_cmd,
-       "no bgp bestpath med <confed [missing-as-worst]|missing-as-worst [confed]>",
-       NO_STR
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "MED attribute\n"
-       "Compare MED among confederation paths\n"
-       "Treat missing MED as the least preferred one\n"
-       "Treat missing MED as the least preferred one\n"
-       "Compare MED among confederation paths\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	int idx = 0;
-	bool confed = argv_find(argv, argc, "confed", &idx);
-	bool missing_as_worst;
-
-	idx = 0;
-	missing_as_worst = argv_find(argv, argc, "missing-as-worst", &idx);
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_instance_bestpath_med_unset(bgp, confed, missing_as_worst),
-				  NULL);
-}
-
-/* "bgp bestpath bandwidth" configuration. */
-DEFPY (bgp_bestpath_bw,
-       bgp_bestpath_bw_cmd,
-       "bgp bestpath bandwidth <ignore|skip-missing|default-weight-for-missing>$bw_cfg",
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "Link Bandwidth attribute\n"
-       "Ignore link bandwidth (i.e., do regular ECMP, not weighted)\n"
-       "Ignore paths without link bandwidth for ECMP (if other paths have it)\n"
-       "Assign a low default weight (value 1) to paths not having link bandwidth\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_link_bw_handling handling;
-
-	if (!bw_cfg) {
-		vty_out(vty, "%% Bandwidth configuration must be specified\n");
-		return CMD_ERR_INCOMPLETE;
-	}
-	if (!strcmp(bw_cfg, "ignore"))
-		handling = BGP_LINK_BW_IGNORE_BW;
-	else if (!strcmp(bw_cfg, "skip-missing"))
-		handling = BGP_LINK_BW_SKIP_MISSING;
-	else if (!strcmp(bw_cfg, "default-weight-for-missing"))
-		handling = BGP_LINK_BW_DEFWT_4_MISSING;
-	else
-		return CMD_ERR_NO_MATCH;
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_bandwidth_set(bgp, handling), NULL);
-}
-
-DEFPY (no_bgp_bestpath_bw,
-       no_bgp_bestpath_bw_cmd,
-       "no bgp bestpath bandwidth [<ignore|skip-missing|default-weight-for-missing>$bw_cfg]",
-       NO_STR
-       BGP_STR
-       "Change the default bestpath selection\n"
-       "Link Bandwidth attribute\n"
-       "Ignore link bandwidth (i.e., do regular ECMP, not weighted)\n"
-       "Ignore paths without link bandwidth for ECMP (if other paths have it)\n"
-       "Assign a low default weight (value 1) to paths not having link bandwidth\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_bandwidth_unset(bgp), NULL);
-}
-
-DEFPY(bgp_default_afi_safi, bgp_default_afi_safi_cmd,
-      "[no] bgp default <ipv4-unicast|"
-      "ipv4-multicast|"
-      "ipv4-vpn|"
-      "ipv4-labeled-unicast|"
-      "ipv4-flowspec|"
-      "ipv6-unicast|"
-      "ipv6-multicast|"
-      "ipv6-vpn|"
-      "ipv6-labeled-unicast|"
-      "ipv6-flowspec|"
-      "l2vpn-evpn>$afi_safi",
-      NO_STR
-      BGP_STR
-      "Configure BGP defaults\n"
-      "Activate ipv4-unicast for a peer by default\n"
-      "Activate ipv4-multicast for a peer by default\n"
-      "Activate ipv4-vpn for a peer by default\n"
-      "Activate ipv4-labeled-unicast for a peer by default\n"
-      "Activate ipv4-flowspec for a peer by default\n"
-      "Activate ipv6-unicast for a peer by default\n"
-      "Activate ipv6-multicast for a peer by default\n"
-      "Activate ipv6-vpn for a peer by default\n"
-      "Activate ipv6-labeled-unicast for a peer by default\n"
-      "Activate ipv6-flowspec for a peer by default\n"
-      "Activate l2vpn-evpn for a peer by default\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	char afi_safi_str[strlen(afi_safi) + 1];
-	char *afi_safi_str_tok;
-
-	strlcpy(afi_safi_str, afi_safi, sizeof(afi_safi_str));
-	char *afi_str = strtok_r(afi_safi_str, "-", &afi_safi_str_tok);
-	char *safi_str = strtok_r(NULL, "-", &afi_safi_str_tok);
-	afi_t afi = bgp_vty_afi_from_str(afi_str);
-	safi_t safi;
-
-	/*
-	 * Impossible situation but making coverity happy
-	 */
-	assert(afi != AFI_MAX);
-
-	if (strmatch(safi_str, "labeled"))
-		safi = bgp_vty_safi_from_str("labeled-unicast");
-	else
-		safi = bgp_vty_safi_from_str(safi_str);
-
-	assert(safi != SAFI_MAX);
-	if (no)
-		ret = bgp_instance_default_afi_safi_unset(bgp, afi, safi);
-	else
-		ret = bgp_instance_default_afi_safi_set(bgp, afi, safi, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* Display hostname in certain command outputs */
-DEFUN (bgp_default_show_hostname,
-       bgp_default_show_hostname_cmd,
-       "bgp default show-hostname",
-       BGP_STR
-       "Configure BGP defaults\n"
-       "Show hostname in certain command outputs\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_show_hostname_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_default_show_hostname,
-       no_bgp_default_show_hostname_cmd,
-       "no bgp default show-hostname",
-       NO_STR
-       BGP_STR
-       "Configure BGP defaults\n"
-       "Show hostname in certain command outputs\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_show_hostname_unset(bgp), NULL);
-}
-
-/* Display hostname in certain command outputs */
-DEFUN (bgp_default_show_nexthop_hostname,
-       bgp_default_show_nexthop_hostname_cmd,
-       "bgp default show-nexthop-hostname",
-       BGP_STR
-       "Configure BGP defaults\n"
-       "Show hostname for nexthop in certain command outputs\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_show_nexthop_hostname_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_default_show_nexthop_hostname,
-       no_bgp_default_show_nexthop_hostname_cmd,
-       "no bgp default show-nexthop-hostname",
-       NO_STR
-       BGP_STR
-       "Configure BGP defaults\n"
-       "Show hostname for nexthop in certain command outputs\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_show_nexthop_hostname_unset(bgp), NULL);
-}
-
-DEFPY (bgp_default_software_version_capability,
-       bgp_default_software_version_capability_cmd,
-       "[no] bgp default software-version-capability [latest-encoding$latest_encoding]",
-       NO_STR
-       BGP_STR
-       "Configure BGP defaults\n"
-       "Advertise software version capability for all neighbors\n"
-       "Use the latest-encoding defined in draft-abraitis-bgp-version-capability-15\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_software_version_capability_unset(bgp, !!latest_encoding);
-	else
-		ret = bgp_instance_software_version_capability_set(bgp, !!latest_encoding);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY (bgp_default_link_local_capability,
-       bgp_default_link_local_capability_cmd,
-       "[no] bgp default link-local-capability",
-       NO_STR
-       BGP_STR
-       "Configure BGP defaults\n"
-       "Advertise Link-Local Next Hop capability for all neighbors\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_link_local_capability_unset(bgp);
-	else
-		ret = bgp_instance_link_local_capability_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY (bgp_default_dynamic_capability,
-       bgp_default_dynamic_capability_cmd,
-       "[no] bgp default dynamic-capability",
-       NO_STR
-       BGP_STR
-       "Configure BGP defaults\n"
-       "Advertise dynamic capability for all neighbors\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_dynamic_capability_unset(bgp);
-	else
-		ret = bgp_instance_dynamic_capability_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-/* "bgp network import-check" configuration.  */
-DEFUN (bgp_network_import_check,
-       bgp_network_import_check_cmd,
-       "bgp network import-check",
-       BGP_STR
-       "BGP network command\n"
-       "Check BGP network route exists in IGP\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_network_import_check_set(bgp), NULL);
-}
-
-DEFUN (no_bgp_network_import_check,
-       no_bgp_network_import_check_cmd,
-       "no bgp network import-check",
-       NO_STR
-       BGP_STR
-       "BGP network command\n"
-       "Check BGP network route exists in IGP\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_network_import_check_unset(bgp), NULL);
-}
-
-DEFUN (bgp_default_local_preference,
-       bgp_default_local_preference_cmd,
-       "bgp default local-preference (0-4294967295)",
-       BGP_STR
-       "Configure BGP defaults\n"
-       "local preference (higher=more preferred)\n"
-       "Configure default local preference value\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_number = 3;
-	uint32_t local_pref;
-
-	local_pref = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_instance_default_local_preference_set(bgp, local_pref, &out),
-				  &out);
-}
-
-DEFUN (no_bgp_default_local_preference,
-       no_bgp_default_local_preference_cmd,
-       "no bgp default local-preference [(0-4294967295)]",
-       NO_STR
-       BGP_STR
-       "Configure BGP defaults\n"
-       "local preference (higher=more preferred)\n"
-       "Configure default local preference value\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_default_local_preference_unset(bgp, &out),
-				  &out);
-}
-
-
-DEFUN (bgp_default_subgroup_pkt_queue_max,
-       bgp_default_subgroup_pkt_queue_max_cmd,
-       "bgp default subgroup-pkt-queue-max (20-100)",
-       BGP_STR
-       "Configure BGP defaults\n"
-       "subgroup-pkt-queue-max\n"
-       "Configure subgroup packet queue max\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_number = 3;
-	uint32_t max_size;
-
-	max_size = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	bgp_default_subgroup_pkt_queue_max_set(bgp, max_size);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_bgp_default_subgroup_pkt_queue_max,
-       no_bgp_default_subgroup_pkt_queue_max_cmd,
-       "no bgp default subgroup-pkt-queue-max [(20-100)]",
-       NO_STR
-       BGP_STR
-       "Configure BGP defaults\n"
-       "subgroup-pkt-queue-max\n"
-       "Configure subgroup packet queue max\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	bgp_default_subgroup_pkt_queue_max_unset(bgp);
-	return CMD_SUCCESS;
-}
-
-
-DEFUN (bgp_rr_allow_outbound_policy,
-       bgp_rr_allow_outbound_policy_cmd,
-       "bgp route-reflector allow-outbound-policy",
-       BGP_STR
-       "Allow modifications made by out route-map\n"
-       "on ibgp neighbors\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_rr_allow_outbound_policy_set(bgp, &out), &out);
-}
-
-DEFUN (no_bgp_rr_allow_outbound_policy,
-       no_bgp_rr_allow_outbound_policy_cmd,
-       "no bgp route-reflector allow-outbound-policy",
-       NO_STR
-       BGP_STR
-       "Allow modifications made by out route-map\n"
-       "on ibgp neighbors\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_rr_allow_outbound_policy_unset(bgp, &out),
-				  &out);
-}
-
-DEFUN (bgp_listen_limit,
-       bgp_listen_limit_cmd,
-       "bgp listen limit (1-65535)",
-       BGP_STR
-       "BGP Dynamic Neighbors listen commands\n"
-       "Maximum number of BGP Dynamic Neighbors that can be created\n"
-       "Configure Dynamic Neighbors listen limit value\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_number = 3;
-	int listen_limit;
-
-	listen_limit = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	bgp_listen_limit_set(bgp, listen_limit);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_bgp_listen_limit,
-       no_bgp_listen_limit_cmd,
-       "no bgp listen limit [(1-65535)]",
-       NO_STR
-       BGP_STR
-       "BGP Dynamic Neighbors listen commands\n"
-       "Maximum number of BGP Dynamic Neighbors that can be created\n"
-       "Configure Dynamic Neighbors listen limit value\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	bgp_listen_limit_unset(bgp);
-	return CMD_SUCCESS;
-}
-
-
-DEFUN (bgp_listen_range,
-       bgp_listen_range_cmd,
-       "bgp listen range <A.B.C.D/M|X:X::X:X/M> peer-group PGNAME",
-       BGP_STR
-       "Configure BGP dynamic neighbors listen range\n"
-       "Configure BGP dynamic neighbors listen range\n"
-       NEIGHBOR_ADDR_STR
-       "Member of the peer-group\n"
-       "Peer-group name\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result result;
-	struct prefix range;
-	afi_t afi;
-	int ret;
-	int idx = 0;
-
-	argv_find(argv, argc, "A.B.C.D/M", &idx);
-	argv_find(argv, argc, "X:X::X:X/M", &idx);
-	char *prefix = argv[idx]->arg;
-	argv_find(argv, argc, "PGNAME", &idx);
-	char *peergroup = argv[idx]->arg;
-
-	/* Convert IP prefix string to struct prefix. */
-	ret = str2prefix(prefix, &range);
-	if (!ret) {
-		vty_out(vty, "%% Malformed listen range\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	afi = family2afi(range.family);
-
-	if (afi == AFI_IP6 && IN6_IS_ADDR_LINKLOCAL(&range.u.prefix6)) {
-		vty_out(vty,
-			"%% Malformed listen range (link-local address)\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	apply_mask(&range);
-
-	result = bgp_listen_range_set_check(bgp, range, peergroup, &out);
-	if (result == BGP_CFG_OK)
-		result = bgp_listen_range_set(bgp, range, peergroup, &out);
-
-	return bgp_cfg_vty_result(vty, result, &out);
-}
-
-DEFUN (no_bgp_listen_range,
-       no_bgp_listen_range_cmd,
-       "no bgp listen range <A.B.C.D/M|X:X::X:X/M> peer-group PGNAME",
-       NO_STR
-       BGP_STR
-       "Unconfigure BGP dynamic neighbors listen range\n"
-       "Unconfigure BGP dynamic neighbors listen range\n"
-       NEIGHBOR_ADDR_STR
-       "Member of the peer-group\n"
-       "Peer-group name\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result result;
-	struct prefix range;
-	afi_t afi;
-	int ret;
-	int idx = 0;
-
-	argv_find(argv, argc, "A.B.C.D/M", &idx);
-	argv_find(argv, argc, "X:X::X:X/M", &idx);
-	char *prefix = argv[idx]->arg;
-	argv_find(argv, argc, "PGNAME", &idx);
-	char *peergroup = argv[idx]->arg;
-
-	/* Convert IP prefix string to struct prefix. */
-	ret = str2prefix(prefix, &range);
-	if (!ret) {
-		vty_out(vty, "%% Malformed listen range\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	afi = family2afi(range.family);
-
-	if (afi == AFI_IP6 && IN6_IS_ADDR_LINKLOCAL(&range.u.prefix6)) {
-		vty_out(vty,
-			"%% Malformed listen range (link-local address)\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	apply_mask(&range);
-
-	result = bgp_listen_range_unset_check(bgp, peergroup, &out);
-	if (result == BGP_CFG_OK)
-		result = bgp_listen_range_unset(bgp, range, peergroup, &out);
-
-	return bgp_cfg_vty_result(vty, result, &out);
-}
 
 void bgp_config_write_listen(struct vty *vty, struct bgp *bgp)
 {
@@ -4276,8 +1478,7 @@ void bgp_config_write_listen(struct vty *vty, struct bgp *bgp)
 	struct bgp_listen_range *range;
 
 	if (bgp->dynamic_neighbors_limit != BGP_DYNAMIC_NEIGHBORS_LIMIT_DEFAULT)
-		vty_out(vty, " bgp listen limit %d\n",
-			bgp->dynamic_neighbors_limit);
+		vty_out(vty, " bgp listen limit %d\n", bgp->dynamic_neighbors_limit);
 
 	for (BGP_LISTEN_RANGES(bgp, node, range))
 		vty_out(vty, " bgp listen range %pFX peer-group %s\n", &range->prefix,
@@ -4285,4814 +1486,10 @@ void bgp_config_write_listen(struct vty *vty, struct bgp *bgp)
 }
 
 
-DEFUN (bgp_disable_connected_route_check,
-       bgp_disable_connected_route_check_cmd,
-       "bgp disable-ebgp-connected-route-check",
-       BGP_STR
-       "Disable checking if nexthop is connected on ebgp sessions\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_disable_connected_route_check_set(bgp, &out),
-				  &out);
-}
-
-DEFUN (no_bgp_disable_connected_route_check,
-       no_bgp_disable_connected_route_check_cmd,
-       "no bgp disable-ebgp-connected-route-check",
-       NO_STR
-       BGP_STR
-       "Disable checking if nexthop is connected on ebgp sessions\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_disable_connected_route_check_unset(bgp, &out),
-				  &out);
-}
-
-
-static int peer_remote_as_vty(struct vty *vty, const char *peer_str,
-			      const char *as_str)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	as_t as = 0;
-	enum peer_asn_type as_type = AS_SPECIFIED;
-	union sockunion su;
-
-	if (as_str[0] == 'i') {
-		as = 0;
-		as_type = AS_INTERNAL;
-	} else if (as_str[0] == 'e') {
-		as = 0;
-		as_type = AS_EXTERNAL;
-	} else if (as_str[0] == 'a') {
-		as = 0;
-		as_type = AS_AUTO;
-	} else if (!asn_str2asn(as_str, &as))
-		as_type = AS_UNSPECIFIED;
-
-	if (as_type == AS_UNSPECIFIED) {
-		vty_out(vty, "%% Invalid peer AS: %s\n", as_str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	/* If peer is peer group or interface peer, call proper function. */
-	if (str2sockunion(peer_str, &su) < 0) {
-		ret = bgp_neighbor_remote_as_name_set_check(bgp, peer_str, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_remote_as_name_set(bgp, peer_str, as, as_type, as_str,
-							      &out);
-	} else {
-		ret = bgp_neighbor_remote_as_set_check(bgp, su, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_remote_as_set(bgp, su, as, as_type, as_str, &out);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (bgp_default_shutdown,
-       bgp_default_shutdown_cmd,
-       "[no] bgp default shutdown",
-       NO_STR
-       BGP_STR
-       "Configure BGP defaults\n"
-       "Apply administrative shutdown to newly configured peers\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (strmatch(argv[0]->text, "no"))
-		ret = bgp_instance_default_shutdown_unset(bgp);
-	else
-		ret = bgp_instance_default_shutdown_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY(bgp_shutdown_msg, bgp_shutdown_msg_cmd, "bgp shutdown message MSG...",
-      BGP_STR
-      "Administrative shutdown of the BGP instance\n"
-      "Add a shutdown message (RFC 8203)\n"
-      "Shutdown message\n")
-{
-	char *msgstr = NULL;
-	enum bgp_cfg_result ret;
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	if (argc > 3)
-		msgstr = argv_concat(argv, argc, 3);
-
-	ret = bgp_instance_shutdown_message_set_check(msgstr, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_instance_shutdown_message_set(bgp, msgstr);
-	XFREE(MTYPE_TMP, msgstr);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(bgp_shutdown, bgp_shutdown_cmd, "bgp shutdown",
-      BGP_STR "Administrative shutdown of the BGP instance\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	bgp_shutdown_enable(bgp, NULL, true);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY(bgp_shutdown_no_notify, bgp_shutdown_no_notify_cmd, "bgp shutdown no-notify",
-      BGP_STR
-      "Administrative shutdown of the BGP instance\n"
-      "Do not send BGP notification (for HA standby transition)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	bgp_shutdown_enable(bgp, NULL, false);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY(no_bgp_shutdown, no_bgp_shutdown_cmd, "no bgp shutdown",
-      NO_STR BGP_STR "Administrative shutdown of the BGP instance\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	bgp_shutdown_disable(bgp);
-
-	return CMD_SUCCESS;
-}
-
-ALIAS(no_bgp_shutdown, no_bgp_shutdown_msg_cmd,
-      "no bgp shutdown message MSG...", NO_STR BGP_STR
-      "Administrative shutdown of the BGP instance\n"
-      "Add a shutdown message (RFC 8203)\n" "Shutdown message\n")
-
-ALIAS(no_bgp_shutdown, no_bgp_shutdown_no_notify_cmd,
-      "no bgp shutdown no-notify", NO_STR BGP_STR
-      "Administrative shutdown of the BGP instance\n"
-      "Do not send BGP notification (for HA standby transition)\n")
-
-DEFUN (neighbor_remote_as,
-       neighbor_remote_as_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> remote-as <ASNUM|internal|external|auto>",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Specify a BGP neighbor\n"
-       AS_STR
-       "Internal BGP peer\n"
-       "External BGP peer\n"
-       "Automatically detect remote ASN\n")
-{
-	int idx_peer = 1;
-	int idx_remote_as = 3;
-	return peer_remote_as_vty(vty, argv[idx_peer]->arg,
-				  argv[idx_remote_as]->arg);
-}
-
-DEFPY (bgp_allow_martian,
-       bgp_allow_martian_cmd,
-       "[no]$no bgp allow-martian-nexthop",
-       NO_STR
-       BGP_STR
-       "Allow Martian nexthops to be received in the NLRI from a peer\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_allow_martian_nexthop_unset(bgp);
-	else
-		ret = bgp_instance_allow_martian_nexthop_set(bgp);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-/* Enable fast convergence of bgp sessions. If this is enabled, bgp
- * sessions do not wait for hold timer expiry to bring down the sessions
- * when nexthop becomes unreachable
- */
-DEFUN(bgp_fast_convergence, bgp_fast_convergence_cmd, "bgp fast-convergence",
-      BGP_STR "Fast convergence for bgp sessions\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_fast_convergence_set(bgp), NULL);
-}
-
-DEFUN(no_bgp_fast_convergence, no_bgp_fast_convergence_cmd,
-      "no bgp fast-convergence",
-      NO_STR BGP_STR "Fast convergence for bgp sessions\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	return bgp_cfg_vty_result(vty, bgp_instance_fast_convergence_unset(bgp), NULL);
-}
-
-DEFPY (bgp_ipv6_auto_ra,
-       bgp_ipv6_auto_ra_cmd,
-       "[no] bgp ipv6-auto-ra",
-       NO_STR
-       BGP_STR
-       "Allow enabling IPv6 ND RA sending\n")
-{
-	enum bgp_cfg_result ret;
-
-	if (vty->node == CONFIG_NODE) {
-		if (no)
-			ret = bgp_global_ipv6_auto_ra_unset();
-		else
-			ret = bgp_global_ipv6_auto_ra_set();
-	} else {
-		VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-		if (no)
-			ret = bgp_instance_ipv6_auto_ra_unset(bgp);
-		else
-			ret = bgp_instance_ipv6_auto_ra_set(bgp);
-	}
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-static int peer_conf_interface_get(struct vty *vty, const char *conf_if,
-				   int v6only,
-				   const char *peer_group_name,
-				   const char *as_str)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	as_t as = 0;
-	enum peer_asn_type as_type = AS_UNSPECIFIED;
-	enum bgp_cfg_result ret;
-
-	ret = bgp_neighbor_interface_set_check(bgp, conf_if, &out);
-	if (ret != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, ret, &out);
-
-	if (as_str) {
-		if (as_str[0] == 'i') {
-			as_type = AS_INTERNAL;
-		} else if (as_str[0] == 'e') {
-			as_type = AS_EXTERNAL;
-		} else if (as_str[0] == 'a') {
-			as_type = AS_AUTO;
-		} else {
-			/* Get AS number.  */
-			if (asn_str2asn(as_str, &as))
-				as_type = AS_SPECIFIED;
-		}
-	}
-
-	ret = bgp_neighbor_interface_set(bgp, conf_if, v6only, peer_group_name, as, as_type,
-					 as_str, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (neighbor_interface_config,
-       neighbor_interface_config_cmd,
-       "neighbor WORD interface [peer-group PGNAME]",
-       NEIGHBOR_STR
-       "Interface name or neighbor tag\n"
-       "Enable BGP on interface\n"
-       "Member of the peer-group\n"
-       "Peer-group name\n")
-{
-	int idx_word = 1;
-	int idx_peer_group_word = 4;
-
-	if (argc > idx_peer_group_word)
-		return peer_conf_interface_get(
-			vty, argv[idx_word]->arg, 0,
-			argv[idx_peer_group_word]->arg, NULL);
-	else
-		return peer_conf_interface_get(vty, argv[idx_word]->arg, 0,
-					       NULL, NULL);
-}
-
-DEFUN (neighbor_interface_config_v6only,
-       neighbor_interface_config_v6only_cmd,
-       "neighbor WORD interface v6only [peer-group PGNAME]",
-       NEIGHBOR_STR
-       "Interface name or neighbor tag\n"
-       "Enable BGP on interface\n"
-       "Enable BGP with v6 link-local only\n"
-       "Member of the peer-group\n"
-       "Peer-group name\n")
-{
-	int idx_word = 1;
-	int idx_peer_group_word = 5;
-
-	if (argc > idx_peer_group_word)
-		return peer_conf_interface_get(
-			vty, argv[idx_word]->arg, 1,
-			argv[idx_peer_group_word]->arg, NULL);
-
-	return peer_conf_interface_get(vty, argv[idx_word]->arg, 1, NULL, NULL);
-}
-
-
-DEFUN (neighbor_interface_config_remote_as,
-       neighbor_interface_config_remote_as_cmd,
-       "neighbor WORD interface remote-as <ASNUM|internal|external|auto>",
-       NEIGHBOR_STR
-       "Interface name or neighbor tag\n"
-       "Enable BGP on interface\n"
-       "Specify a BGP neighbor\n"
-       AS_STR
-       "Internal BGP peer\n"
-       "External BGP peer\n"
-       "Automatically detect remote ASN\n")
-{
-	int idx_word = 1;
-	int idx_remote_as = 4;
-	return peer_conf_interface_get(vty, argv[idx_word]->arg, 0, NULL,
-				       argv[idx_remote_as]->arg);
-}
-
-DEFUN (neighbor_interface_v6only_config_remote_as,
-       neighbor_interface_v6only_config_remote_as_cmd,
-       "neighbor WORD interface v6only remote-as <ASNUM|internal|external|auto>",
-       NEIGHBOR_STR
-       "Interface name or neighbor tag\n"
-       "Enable BGP with v6 link-local only\n"
-       "Enable BGP on interface\n"
-       "Specify a BGP neighbor\n"
-       AS_STR
-       "Internal BGP peer\n"
-       "External BGP peer\n"
-       "Automatically detect remote ASN\n")
-{
-	int idx_word = 1;
-	int idx_remote_as = 5;
-	return peer_conf_interface_get(vty, argv[idx_word]->arg, 1, NULL,
-				       argv[idx_remote_as]->arg);
-}
-
-DEFUN (neighbor_peer_group,
-       neighbor_peer_group_cmd,
-       "neighbor WORD peer-group",
-       NEIGHBOR_STR
-       "Interface name or neighbor tag\n"
-       "Configure peer-group\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_word = 1;
-	enum bgp_cfg_result ret;
-
-	ret = bgp_neighbor_group_set_check(bgp, argv[idx_word]->arg, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_group_set(bgp, argv[idx_word]->arg, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (no_neighbor,
-       no_neighbor_cmd,
-       "no neighbor <WORD|<A.B.C.D|X:X::X:X> [remote-as <ASNUM|internal|external|auto>]>",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Specify a BGP neighbor\n"
-       AS_STR
-       "Internal BGP peer\n"
-       "External BGP peer\n"
-       "Automatically detect remote ASN\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 2;
-	enum bgp_cfg_result ret;
-	union sockunion su;
-
-	if (str2sockunion(argv[idx_peer]->arg, &su) < 0) {
-		ret = bgp_neighbor_name_unset_check(bgp, argv[idx_peer]->arg, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_name_unset(bgp, argv[idx_peer]->arg, &out);
-	} else {
-		ret = bgp_neighbor_address_unset_check(bgp, su, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_address_unset(bgp, su, &out);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (no_neighbor_interface_config,
-       no_neighbor_interface_config_cmd,
-       "no neighbor WORD interface [v6only] [peer-group PGNAME] [remote-as <ASNUM|internal|external|auto>]",
-       NO_STR
-       NEIGHBOR_STR
-       "Interface name\n"
-       "Configure BGP on interface\n"
-       "Enable BGP with v6 link-local only\n"
-       "Member of the peer-group\n"
-       "Peer-group name\n"
-       "Specify a BGP neighbor\n"
-       AS_STR
-       "Internal BGP peer\n"
-       "External BGP peer\n"
-       "Automatically detect remote ASN\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_word = 2;
-	enum bgp_cfg_result ret;
-
-	ret = bgp_neighbor_interface_unset_check(bgp, argv[idx_word]->arg, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_interface_unset(bgp, argv[idx_word]->arg, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (no_neighbor_peer_group,
-       no_neighbor_peer_group_cmd,
-       "no neighbor WORD peer-group",
-       NO_STR
-       NEIGHBOR_STR
-       "Neighbor tag\n"
-       "Configure peer-group\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_word = 2;
-	enum bgp_cfg_result ret;
-
-	ret = bgp_neighbor_group_unset_check(bgp, argv[idx_word]->arg, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_group_unset(bgp, argv[idx_word]->arg, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (no_neighbor_interface_peer_group_remote_as,
-       no_neighbor_interface_peer_group_remote_as_cmd,
-       "no neighbor WORD remote-as <ASNUM|internal|external|auto>",
-       NO_STR
-       NEIGHBOR_STR
-       "Interface name or neighbor tag\n"
-       "Specify a BGP neighbor\n"
-       AS_STR
-       "Internal BGP peer\n"
-       "External BGP peer\n"
-       "Automatically detect remote ASN\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_word = 2;
-	enum bgp_cfg_result ret;
-
-	ret = bgp_neighbor_remote_as_name_unset_check(bgp, argv[idx_word]->arg, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_remote_as_name_unset(bgp, argv[idx_word]->arg, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (neighbor_local_as,
-       neighbor_local_as_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> local-as ASNUM",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Specify a local-as number\n"
-       "AS number expressed in dotted or plain format used as local AS\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	as_t as = 0;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!asn_str2asn(argv[idx_number]->arg, &as)) {
-		vty_out(vty, "%% Invalid neighbor local-as value: %s\n",
-			argv[idx_number]->arg);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* no check first: peer_local_as_set() refreshes the cached sort before it refuses */
-	ret = bgp_neighbor_local_as_set(peer, as, false, false, false, argv[idx_number]->arg, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (neighbor_local_as_no_prepend,
-       neighbor_local_as_no_prepend_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> local-as ASNUM no-prepend",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Specify a local-as number\n"
-       "AS number expressed in dotted or plain format used as local AS\n"
-       "Do not prepend local-as to updates from ebgp peers\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	as_t as = 0;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!asn_str2asn(argv[idx_number]->arg, &as)) {
-		vty_out(vty, "%% Invalid neighbor local-as value: %s\n",
-			argv[idx_number]->arg);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* no check first: peer_local_as_set() refreshes the cached sort before it refuses */
-	ret = bgp_neighbor_local_as_set(peer, as, true, false, false, argv[idx_number]->arg, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY (neighbor_local_as_no_prepend_replace_as,
-       neighbor_local_as_no_prepend_replace_as_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> local-as ASNUM no-prepend replace-as [dual-as$dual_as]",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Specify a local-as number\n"
-       "AS number expressed in dotted or plain format used as local AS\n"
-       "Do not prepend local-as to updates from ebgp peers\n"
-       "Do not prepend local-as to updates from ibgp peers\n"
-       "Allow peering with a global AS number or local-as number\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	as_t as = 0;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!asn_str2asn(argv[idx_number]->arg, &as)) {
-		vty_out(vty, "%% Invalid neighbor local-as value: %s\n",
-			argv[idx_number]->arg);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* no check first: peer_local_as_set() refreshes the cached sort before it refuses */
-	ret = bgp_neighbor_local_as_set(peer, as, true, true, dual_as != NULL,
-					argv[idx_number]->arg, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (no_neighbor_local_as,
-       no_neighbor_local_as_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> local-as [ASNUM [no-prepend [replace-as] [dual-as]]]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Specify a local-as number\n"
-       "AS number expressed in dotted or plain format used as local AS\n"
-       "Do not prepend local-as to updates from ebgp peers\n"
-       "Do not prepend local-as to updates from ibgp peers\n"
-       "Allow peering with a global AS number or local-as number\n")
-{
-	int idx_peer = 2;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_local_as_unset(peer), NULL);
-}
-
-
-DEFUN (neighbor_solo,
-       neighbor_solo_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> solo",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Solo peer - part of its own update group\n")
-{
-	int idx_peer = 1;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_solo_set(peer), NULL);
-}
-
-DEFUN (no_neighbor_solo,
-       no_neighbor_solo_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> solo",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Solo peer - part of its own update group\n")
-{
-	int idx_peer = 2;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_solo_unset(peer), NULL);
-}
-
-DEFUN (neighbor_password,
-       neighbor_password_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> password LINE",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Set a password\n"
-       "The password\n")
-{
-	int idx_peer = 1;
-	int idx_line = 3;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ret = bgp_neighbor_password_set_check(argv[idx_line]->arg, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_password_set(peer, argv[idx_line]->arg, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (no_neighbor_password,
-       no_neighbor_password_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> password [LINE]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Set a password\n"
-       "The password\n")
-{
-	int idx_peer = 2;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_password_unset(peer, &out), &out);
-}
-
-DEFUN (neighbor_activate,
-       neighbor_activate_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> activate",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Enable the Address Family for this Neighbor\n")
-{
-	int idx_peer = 1;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ret = bgp_neighbor_af_activate_set_check(peer, afi, safi, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_af_activate_set(peer, afi, safi, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(neighbor_activate, neighbor_activate_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> activate",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Enable the Address Family for this Neighbor\n")
-
-DEFUN (no_neighbor_activate,
-       no_neighbor_activate_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> activate",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Enable the Address Family for this Neighbor\n")
-{
-	int idx_peer = 2;
-	struct peer *peer;
-
-	/* Lookup peer. */
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_neighbor_af_activate_unset(peer, bgp_node_afi(vty),
-								 bgp_node_safi(vty)),
-				  NULL);
-}
-
-ALIAS_HIDDEN(no_neighbor_activate, no_neighbor_activate_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> activate",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Enable the Address Family for this Neighbor\n")
-
-DEFUN (neighbor_set_peer_group,
-       neighbor_set_peer_group_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> peer-group PGNAME",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Member of the peer-group\n"
-       "Peer-group name\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 1;
-	int idx_word = 3;
-	enum bgp_cfg_result ret;
-	union sockunion su;
-
-	if (str2sockunion(argv[idx_peer]->arg, &su) < 0) {
-		ret = bgp_neighbor_interface_member_set_check(bgp, argv[idx_peer]->arg,
-							      argv[idx_word]->arg, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_interface_member_set(bgp, argv[idx_peer]->arg,
-								argv[idx_word]->arg, &out);
-	} else {
-		ret = bgp_neighbor_member_set_check(bgp, su, argv[idx_word]->arg, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_member_set(bgp, su, argv[idx_word]->arg, &out);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(neighbor_set_peer_group, neighbor_set_peer_group_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> peer-group PGNAME",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Member of the peer-group\n"
-	     "Peer-group name\n")
-
-DEFUN (no_neighbor_set_peer_group,
-       no_neighbor_set_peer_group_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> peer-group PGNAME",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Member of the peer-group\n"
-       "Peer-group name\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 2;
-	int idx_word = 4;
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ret = bgp_neighbor_member_unset_check(bgp, argv[idx_word]->arg, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_member_unset(bgp, peer, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(no_neighbor_set_peer_group, no_neighbor_set_peer_group_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> peer-group PGNAME",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Member of the peer-group\n"
-	     "Peer-group name\n")
-
-/* neighbor passive. */
-DEFUN (neighbor_passive,
-       neighbor_passive_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> passive",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Don't send open messages to this neighbor\n")
-{
-	int idx_peer = 1;
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg, PEER_FLAG_PASSIVE);
-}
-
-DEFUN (no_neighbor_passive,
-       no_neighbor_passive_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> passive",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Don't send open messages to this neighbor\n")
-{
-	int idx_peer = 2;
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg, PEER_FLAG_PASSIVE);
-}
-
-/* neighbor upa - enable UPA (send routes to, and honor the D-bit received
- * from, this peer)
- */
-DEFPY(neighbor_upa, neighbor_upa_cmd,
-      "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor upa",
-      NO_STR
-      NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "Enable UPA (Unreachable Prefix Announcement) with this neighbor (send and honor D-bit)\n")
-{
-	struct peer *peer = peer_and_group_lookup_vty(vty, neighbor);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		ret = bgp_neighbor_af_flag_unset(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-						 PEER_FLAG_UPA, &out);
-	else
-		ret = bgp_neighbor_af_flag_set(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-					       PEER_FLAG_UPA, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(neighbor_upa, neighbor_upa_hidden_cmd,
-	     "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor upa",
-	     NO_STR
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Enable UPA (Unreachable Prefix Announcement) with this neighbor (send and honor D-bit)\n")
-
-/* neighbor shutdown. */
-DEFUN (neighbor_shutdown_msg,
-       neighbor_shutdown_msg_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> shutdown message MSG...",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Administratively shut down this neighbor\n"
-       "Add a shutdown message (RFC 8203)\n"
-       "Shutdown message\n")
-{
-	int idx_peer = 1;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	char *message = NULL;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (argc >= 5)
-		message = argv_concat(argv, argc, 4);
-	ret = bgp_neighbor_shutdown_set(peer, message, &out);
-	XFREE(MTYPE_TMP, message);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS(neighbor_shutdown_msg, neighbor_shutdown_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD> shutdown",
-      NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "Administratively shut down this neighbor\n")
-
-DEFUN (no_neighbor_shutdown_msg,
-       no_neighbor_shutdown_msg_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> shutdown message MSG...",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Administratively shut down this neighbor\n"
-       "Remove a shutdown message (RFC 8203)\n"
-       "Shutdown message\n")
-{
-	int idx_peer = 2;
-
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_SHUTDOWN);
-}
-
-ALIAS(no_neighbor_shutdown_msg, no_neighbor_shutdown_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD> shutdown",
-      NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "Administratively shut down this neighbor\n")
-
-DEFUN(neighbor_shutdown_rtt,
-      neighbor_shutdown_rtt_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD> shutdown rtt (1-65535) [count (1-255)]",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Administratively shut down this neighbor\n"
-      "Shutdown if round-trip-time is higher than expected\n"
-      "Round-trip-time in milliseconds\n"
-      "Specify the number of keepalives before shutdown\n"
-      "The number of keepalives with higher RTT to shutdown\n")
-{
-	int idx_peer = 1;
-	int idx_rtt = 4;
-	int idx_count = 0;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-	int rtt;
-	uint8_t count = 0;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	rtt = strtol(argv[idx_rtt]->arg, NULL, 10);
-
-	if (argv_find(argv, argc, "count", &idx_count))
-		count = strtol(argv[idx_count + 1]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_shutdown_rtt_set(peer, rtt, count, &out), &out);
-}
-
-DEFUN(no_neighbor_shutdown_rtt,
-      no_neighbor_shutdown_rtt_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD> shutdown rtt [(1-65535) [count (1-255)]]",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Administratively shut down this neighbor\n"
-      "Shutdown if round-trip-time is higher than expected\n"
-      "Round-trip-time in milliseconds\n"
-      "Specify the number of keepalives before shutdown\n"
-      "The number of keepalives with higher RTT to shutdown\n")
-{
-	int idx_peer = 2;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_shutdown_rtt_unset(peer, &out), &out);
-}
-
-/* neighbor capability dynamic. */
-DEFUN (neighbor_capability_dynamic,
-       neighbor_capability_dynamic_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> capability dynamic",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Advertise capability to the peer\n"
-       "Advertise dynamic capability to this neighbor\n")
-{
-	int idx_peer = 1;
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg,
-				 PEER_FLAG_DYNAMIC_CAPABILITY);
-}
-
-DEFUN (no_neighbor_capability_dynamic,
-       no_neighbor_capability_dynamic_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> capability dynamic",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Advertise capability to the peer\n"
-       "Advertise dynamic capability to this neighbor\n")
-{
-	int idx_peer = 2;
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_DYNAMIC_CAPABILITY);
-}
-
-/* neighbor dont-capability-negotiate */
-DEFUN (neighbor_dont_capability_negotiate,
-       neighbor_dont_capability_negotiate_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> dont-capability-negotiate",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Do not perform capability negotiation\n")
-{
-	int idx_peer = 1;
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg,
-				 PEER_FLAG_DONT_CAPABILITY);
-}
-
-DEFUN (no_neighbor_dont_capability_negotiate,
-       no_neighbor_dont_capability_negotiate_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> dont-capability-negotiate",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Do not perform capability negotiation\n")
-{
-	int idx_peer = 2;
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_DONT_CAPABILITY);
-}
-
-/* neighbor capability fqdn */
-DEFPY (neighbor_capability_fqdn,
-       neighbor_capability_fqdn_cmd,
-       "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor capability fqdn",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Advertise capability to the peer\n"
-       "Advertise fqdn capability to the peer\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		ret = bgp_neighbor_capability_fqdn_unset(peer, &out);
-	else
-		ret = bgp_neighbor_capability_fqdn_set(peer, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* neighbor capability extended next hop encoding */
-DEFUN (neighbor_capability_enhe,
-       neighbor_capability_enhe_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> capability extended-nexthop",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Advertise capability to the peer\n"
-       "Advertise extended next-hop capability to the peer\n")
-{
-	int idx_peer = 1;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_capability_enhe_set(peer, &out), &out);
-}
-
-DEFUN (no_neighbor_capability_enhe,
-       no_neighbor_capability_enhe_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> capability extended-nexthop",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Advertise capability to the peer\n"
-       "Advertise extended next-hop capability to the peer\n")
-{
-	int idx_peer = 2;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ret = bgp_neighbor_capability_enhe_unset_check(peer, argv[idx_peer]->arg, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_capability_enhe_unset(peer, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* neighbor capability software-version */
-DEFPY(neighbor_capability_software_version,
-      neighbor_capability_software_version_cmd,
-      "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor capability software-version [latest-encoding$latest_encoding]",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Advertise capability to the peer\n"
-      "Advertise Software Version capability to the peer\n"
-      "Use the latest-encoding defined in draft-abraitis-bgp-version-capability-15\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		ret = bgp_neighbor_capability_software_version_unset(peer, !!latest_encoding, &out);
-	else
-		ret = bgp_neighbor_capability_software_version_set(peer, !!latest_encoding, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* neighbor capability link-local */
-DEFPY(neighbor_capability_link_local,
-      neighbor_capability_link_local_cmd,
-      "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor capability link-local",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Advertise capability to the peer\n"
-      "Advertise Link-Local Next Hop capability to the peer\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		ret = bgp_neighbor_capability_link_local_unset(peer, &out);
-	else
-		ret = bgp_neighbor_capability_link_local_set(peer, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* RPKI strict mode */
-DEFPY(neighbor_rpki_strict,
-      neighbor_rpki_strict_cmd,
-      "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor rpki strict",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "RPKI configuration\n"
-      "Strict mode\n")
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		return bgp_cfg_vty_result(vty, bgp_neighbor_rpki_strict_unset(peer), NULL);
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_rpki_strict_set(peer), NULL);
-}
-
-static int peer_af_flag_modify_vty(struct vty *vty, const char *peer_str,
-				   afi_t afi, safi_t safi, uint64_t flag,
-				   int set)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (set)
-		ret = bgp_neighbor_af_flag_set(peer, afi, safi, flag, &out);
-	else
-		ret = bgp_neighbor_af_flag_unset(peer, afi, safi, flag, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-static int peer_af_flag_set_vty(struct vty *vty, const char *peer_str,
-				afi_t afi, safi_t safi, uint64_t flag)
-{
-	return peer_af_flag_modify_vty(vty, peer_str, afi, safi, flag, 1);
-}
-
-static int peer_af_flag_unset_vty(struct vty *vty, const char *peer_str,
-				  afi_t afi, safi_t safi, uint64_t flag)
-{
-	return peer_af_flag_modify_vty(vty, peer_str, afi, safi, flag, 0);
-}
-
-/* neighbor capability orf prefix-list. */
-DEFUN (neighbor_capability_orf_prefix,
-       neighbor_capability_orf_prefix_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> capability orf prefix-list <both|send|receive>",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Advertise capability to the peer\n"
-       "Advertise ORF capability to the peer\n"
-       "Advertise prefixlist ORF capability to this neighbor\n"
-       "Capability to SEND and RECEIVE the ORF to/from this neighbor\n"
-       "Capability to RECEIVE the ORF from this neighbor\n"
-       "Capability to SEND the ORF to this neighbor\n")
-{
-	int idx_send_recv = 5;
-	char *peer_str = argv[1]->arg;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	enum bgp_cfg_result ret;
-	bool both;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	both = strmatch(argv[idx_send_recv]->text, "both");
-	if (both || strmatch(argv[idx_send_recv]->text, "send"))
-		ret = bgp_neighbor_af_orf_prefix_set(peer, afi, safi, true, both, &out);
-	else if (strmatch(argv[idx_send_recv]->text, "receive"))
-		ret = bgp_neighbor_af_orf_prefix_set(peer, afi, safi, false, true, &out);
-	else
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(
-	neighbor_capability_orf_prefix,
-	neighbor_capability_orf_prefix_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> capability orf prefix-list <both|send|receive>",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Advertise capability to the peer\n"
-	"Advertise ORF capability to the peer\n"
-	"Advertise prefixlist ORF capability to this neighbor\n"
-	"Capability to SEND and RECEIVE the ORF to/from this neighbor\n"
-	"Capability to RECEIVE the ORF from this neighbor\n"
-	"Capability to SEND the ORF to this neighbor\n")
-
-DEFUN (no_neighbor_capability_orf_prefix,
-       no_neighbor_capability_orf_prefix_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> capability orf prefix-list <both|send|receive>",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Advertise capability to the peer\n"
-       "Advertise ORF capability to the peer\n"
-       "Advertise prefixlist ORF capability to this neighbor\n"
-       "Capability to SEND and RECEIVE the ORF to/from this neighbor\n"
-       "Capability to RECEIVE the ORF from this neighbor\n"
-       "Capability to SEND the ORF to this neighbor\n")
-{
-	int idx_send_recv = 6;
-	char *peer_str = argv[2]->arg;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	enum bgp_cfg_result ret;
-	bool both;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	both = strmatch(argv[idx_send_recv]->text, "both");
-	if (both || strmatch(argv[idx_send_recv]->text, "send"))
-		ret = bgp_neighbor_af_orf_prefix_unset(peer, afi, safi, true, both, &out);
-	else if (strmatch(argv[idx_send_recv]->text, "receive"))
-		ret = bgp_neighbor_af_orf_prefix_unset(peer, afi, safi, false, true, &out);
-	else
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(
-	no_neighbor_capability_orf_prefix,
-	no_neighbor_capability_orf_prefix_hidden_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> capability orf prefix-list <both|send|receive>",
-	NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Advertise capability to the peer\n"
-	"Advertise ORF capability to the peer\n"
-	"Advertise prefixlist ORF capability to this neighbor\n"
-	"Capability to SEND and RECEIVE the ORF to/from this neighbor\n"
-	"Capability to RECEIVE the ORF from this neighbor\n"
-	"Capability to SEND the ORF to this neighbor\n")
-
-/* neighbor next-hop-self. */
-DEFUN (neighbor_nexthop_self,
-       neighbor_nexthop_self_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Disable the next hop calculation for this neighbor\n")
-{
-	int idx_peer = 1;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty), PEER_FLAG_NEXTHOP_SELF);
-}
-
-ALIAS_HIDDEN(neighbor_nexthop_self, neighbor_nexthop_self_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Disable the next hop calculation for this neighbor\n")
-
-/* neighbor next-hop-self. */
-DEFUN (neighbor_nexthop_self_force,
-       neighbor_nexthop_self_force_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self force",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Disable the next hop calculation for this neighbor\n"
-       "Set the next hop to self for reflected routes\n")
-{
-	int idx_peer = 1;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_FORCE_NEXTHOP_SELF);
-}
-
-ALIAS_HIDDEN(neighbor_nexthop_self_force,
-	     neighbor_nexthop_self_force_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self force",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Disable the next hop calculation for this neighbor\n"
-	     "Set the next hop to self for reflected routes\n")
-
-ALIAS_HIDDEN(neighbor_nexthop_self_force,
-	     neighbor_nexthop_self_all_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self all",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Disable the next hop calculation for this neighbor\n"
-	     "Set the next hop to self for reflected routes\n")
-
-DEFUN (no_neighbor_nexthop_self,
-       no_neighbor_nexthop_self_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Disable the next hop calculation for this neighbor\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_NEXTHOP_SELF);
-}
-
-ALIAS_HIDDEN(no_neighbor_nexthop_self, no_neighbor_nexthop_self_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Disable the next hop calculation for this neighbor\n")
-
-DEFUN (no_neighbor_nexthop_self_force,
-       no_neighbor_nexthop_self_force_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self force",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Disable the next hop calculation for this neighbor\n"
-       "Set the next hop to self for reflected routes\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_FORCE_NEXTHOP_SELF);
-}
-
-ALIAS_HIDDEN(no_neighbor_nexthop_self_force,
-	     no_neighbor_nexthop_self_force_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self force",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Disable the next hop calculation for this neighbor\n"
-	     "Set the next hop to self for reflected routes\n")
-
-ALIAS_HIDDEN(no_neighbor_nexthop_self_force,
-	     no_neighbor_nexthop_self_all_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self all",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Disable the next hop calculation for this neighbor\n"
-	     "Set the next hop to self for reflected routes\n")
-
-/* neighbor as-override */
-DEFUN (neighbor_as_override,
-       neighbor_as_override_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> as-override",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Override ASNs in outbound updates if aspath equals remote-as\n")
-{
-	int idx_peer = 1;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty), PEER_FLAG_AS_OVERRIDE);
-}
-
-ALIAS_HIDDEN(neighbor_as_override, neighbor_as_override_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> as-override",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Override ASNs in outbound updates if aspath equals remote-as\n")
-
-DEFUN (no_neighbor_as_override,
-       no_neighbor_as_override_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> as-override",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Override ASNs in outbound updates if aspath equals remote-as\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_AS_OVERRIDE);
-}
-
-ALIAS_HIDDEN(no_neighbor_as_override, no_neighbor_as_override_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> as-override",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Override ASNs in outbound updates if aspath equals remote-as\n")
-
-/* neighbor remove-private-AS. */
-DEFUN (neighbor_remove_private_as,
-       neighbor_remove_private_as_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Remove private ASNs in outbound updates\n")
-{
-	int idx_peer = 1;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_REMOVE_PRIVATE_AS);
-}
-
-ALIAS_HIDDEN(neighbor_remove_private_as, neighbor_remove_private_as_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Remove private ASNs in outbound updates\n")
-
-DEFUN (neighbor_remove_private_as_all,
-       neighbor_remove_private_as_all_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Remove private ASNs in outbound updates\n"
-       "Apply to all AS numbers\n")
-{
-	int idx_peer = 1;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_REMOVE_PRIVATE_AS_ALL);
-}
-
-ALIAS_HIDDEN(neighbor_remove_private_as_all,
-	     neighbor_remove_private_as_all_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Remove private ASNs in outbound updates\n"
-	     "Apply to all AS numbers\n")
-
-DEFUN (neighbor_remove_private_as_replace_as,
-       neighbor_remove_private_as_replace_as_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS replace-AS",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Remove private ASNs in outbound updates\n"
-       "Replace private ASNs with our ASN in outbound updates\n")
-{
-	int idx_peer = 1;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE);
-}
-
-ALIAS_HIDDEN(neighbor_remove_private_as_replace_as,
-	     neighbor_remove_private_as_replace_as_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS replace-AS",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Remove private ASNs in outbound updates\n"
-	     "Replace private ASNs with our ASN in outbound updates\n")
-
-DEFUN (neighbor_remove_private_as_all_replace_as,
-       neighbor_remove_private_as_all_replace_as_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all replace-AS",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Remove private ASNs in outbound updates\n"
-       "Apply to all AS numbers\n"
-       "Replace private ASNs with our ASN in outbound updates\n")
-{
-	int idx_peer = 1;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE);
-}
-
-ALIAS_HIDDEN(
-	neighbor_remove_private_as_all_replace_as,
-	neighbor_remove_private_as_all_replace_as_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all replace-AS",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Remove private ASNs in outbound updates\n"
-	"Apply to all AS numbers\n"
-	"Replace private ASNs with our ASN in outbound updates\n")
-
-DEFUN (no_neighbor_remove_private_as,
-       no_neighbor_remove_private_as_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Remove private ASNs in outbound updates\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_REMOVE_PRIVATE_AS);
-}
-
-ALIAS_HIDDEN(no_neighbor_remove_private_as,
-	     no_neighbor_remove_private_as_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Remove private ASNs in outbound updates\n")
-
-DEFUN (no_neighbor_remove_private_as_all,
-       no_neighbor_remove_private_as_all_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Remove private ASNs in outbound updates\n"
-       "Apply to all AS numbers\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_REMOVE_PRIVATE_AS_ALL);
-}
-
-ALIAS_HIDDEN(no_neighbor_remove_private_as_all,
-	     no_neighbor_remove_private_as_all_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Remove private ASNs in outbound updates\n"
-	     "Apply to all AS numbers\n")
-
-DEFUN (no_neighbor_remove_private_as_replace_as,
-       no_neighbor_remove_private_as_replace_as_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS replace-AS",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Remove private ASNs in outbound updates\n"
-       "Replace private ASNs with our ASN in outbound updates\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE);
-}
-
-ALIAS_HIDDEN(no_neighbor_remove_private_as_replace_as,
-	     no_neighbor_remove_private_as_replace_as_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS replace-AS",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Remove private ASNs in outbound updates\n"
-	     "Replace private ASNs with our ASN in outbound updates\n")
-
-DEFUN (no_neighbor_remove_private_as_all_replace_as,
-       no_neighbor_remove_private_as_all_replace_as_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all replace-AS",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Remove private ASNs in outbound updates\n"
-       "Apply to all AS numbers\n"
-       "Replace private ASNs with our ASN in outbound updates\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE);
-}
-
-ALIAS_HIDDEN(
-	no_neighbor_remove_private_as_all_replace_as,
-	no_neighbor_remove_private_as_all_replace_as_hidden_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all replace-AS",
-	NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Remove private ASNs in outbound updates\n"
-	"Apply to all AS numbers\n"
-	"Replace private ASNs with our ASN in outbound updates\n")
-
-
-/* neighbor send-community. */
-DEFUN (neighbor_send_community,
-       neighbor_send_community_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> send-community",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Send Community attribute to this neighbor\n")
-{
-	int idx_peer = 1;
-
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_SEND_COMMUNITY);
-}
-
-ALIAS_HIDDEN(neighbor_send_community, neighbor_send_community_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> send-community",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Send Community attribute to this neighbor\n")
-
-DEFUN (no_neighbor_send_community,
-       no_neighbor_send_community_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> send-community",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Send Community attribute to this neighbor\n")
-{
-	int idx_peer = 2;
-
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_SEND_COMMUNITY);
-}
-
-ALIAS_HIDDEN(no_neighbor_send_community, no_neighbor_send_community_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> send-community",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Send Community attribute to this neighbor\n")
-
-/* neighbor send-community extended. */
-DEFUN (neighbor_send_community_type,
-       neighbor_send_community_type_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> send-community <both|all|extended|standard|large>",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Send Community attribute to this neighbor\n"
-       "Send Standard and Extended Community attributes\n"
-       "Send Standard, Large and Extended Community attributes\n"
-       "Send Extended Community attributes\n"
-       "Send Standard Community attributes\n"
-       "Send Large Community attributes\n")
-{
-	const char *type = argv[argc - 1]->text;
-	char *peer_str = argv[1]->arg;
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (strmatch(type, "standard"))
-		return peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					    PEER_FLAG_SEND_COMMUNITY);
-
-	if (strmatch(type, "extended"))
-		return peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					    PEER_FLAG_SEND_EXT_COMMUNITY);
-
-	if (strmatch(type, "large"))
-		return peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					    PEER_FLAG_SEND_LARGE_COMMUNITY);
-
-	if (strmatch(type, "both")) {
-		return peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					    PEER_FLAG_SEND_COMMUNITY)
-		       | peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					      PEER_FLAG_SEND_EXT_COMMUNITY);
-	}
-	return peer_af_flag_set_vty(vty, peer_str, afi, safi,
-				    PEER_FLAG_SEND_COMMUNITY)
-	       | peer_af_flag_set_vty(vty, peer_str, afi, safi,
-				      PEER_FLAG_SEND_EXT_COMMUNITY)
-	       | peer_af_flag_set_vty(vty, peer_str, afi, safi,
-				      PEER_FLAG_SEND_LARGE_COMMUNITY);
-}
-
-ALIAS_HIDDEN(
-	neighbor_send_community_type, neighbor_send_community_type_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> send-community <both|all|extended|standard|large>",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Send Community attribute to this neighbor\n"
-	"Send Standard and Extended Community attributes\n"
-	"Send Standard, Large and Extended Community attributes\n"
-	"Send Extended Community attributes\n"
-	"Send Standard Community attributes\n"
-	"Send Large Community attributes\n")
-
-DEFUN (no_neighbor_send_community_type,
-       no_neighbor_send_community_type_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> send-community <both|all|extended|standard|large>",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Send Community attribute to this neighbor\n"
-       "Send Standard and Extended Community attributes\n"
-       "Send Standard, Large and Extended Community attributes\n"
-       "Send Extended Community attributes\n"
-       "Send Standard Community attributes\n"
-       "Send Large Community attributes\n")
-{
-	const char *type = argv[argc - 1]->text;
-	char *peer_str = argv[2]->arg;
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (strmatch(type, "standard"))
-		return peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					      PEER_FLAG_SEND_COMMUNITY);
-
-	if (strmatch(type, "extended"))
-		return peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					      PEER_FLAG_SEND_EXT_COMMUNITY);
-
-	if (strmatch(type, "large"))
-		return peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					      PEER_FLAG_SEND_LARGE_COMMUNITY);
-
-	if (strmatch(type, "both")) {
-
-		return peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					      PEER_FLAG_SEND_COMMUNITY)
-		       | peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-						PEER_FLAG_SEND_EXT_COMMUNITY);
-	}
-
-	return peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-				      PEER_FLAG_SEND_COMMUNITY)
-	       | peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					PEER_FLAG_SEND_EXT_COMMUNITY)
-	       | peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					PEER_FLAG_SEND_LARGE_COMMUNITY);
-}
-
-ALIAS_HIDDEN(
-	no_neighbor_send_community_type,
-	no_neighbor_send_community_type_hidden_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> send-community <both|all|extended|standard|large>",
-	NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Send Community attribute to this neighbor\n"
-	"Send Standard and Extended Community attributes\n"
-	"Send Standard, Large and Extended Community attributes\n"
-	"Send Extended Community attributes\n"
-	"Send Standard Community attributes\n"
-	"Send Large Community attributes\n")
-
-DEFPY (neighbor_ecommunity_rpki,
-       neighbor_ecommunity_rpki_cmd,
-       "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor send-community extended rpki",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Send Community attribute to this neighbor\n"
-       "Send Extended Community attributes\n"
-       "Send RPKI Extended Community attributes\n")
-{
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		return peer_af_flag_unset_vty(vty, neighbor, afi, safi,
-					      PEER_FLAG_SEND_EXT_COMMUNITY_RPKI);
-	else
-		return peer_af_flag_set_vty(vty, neighbor, afi, safi,
-					    PEER_FLAG_SEND_EXT_COMMUNITY_RPKI);
-}
-
-/* neighbor soft-reconfig. */
-DEFUN (neighbor_soft_reconfiguration,
-       neighbor_soft_reconfiguration_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> soft-reconfiguration inbound",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Per neighbor soft reconfiguration\n"
-       "Allow inbound soft reconfiguration for this neighbor\n")
-{
-	int idx_peer = 1;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_SOFT_RECONFIG);
-}
-
-ALIAS_HIDDEN(neighbor_soft_reconfiguration,
-	     neighbor_soft_reconfiguration_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> soft-reconfiguration inbound",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Per neighbor soft reconfiguration\n"
-	     "Allow inbound soft reconfiguration for this neighbor\n")
-
-DEFUN (no_neighbor_soft_reconfiguration,
-       no_neighbor_soft_reconfiguration_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> soft-reconfiguration inbound",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Per neighbor soft reconfiguration\n"
-       "Allow inbound soft reconfiguration for this neighbor\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_SOFT_RECONFIG);
-}
-
-ALIAS_HIDDEN(no_neighbor_soft_reconfiguration,
-	     no_neighbor_soft_reconfiguration_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> soft-reconfiguration inbound",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Per neighbor soft reconfiguration\n"
-	     "Allow inbound soft reconfiguration for this neighbor\n")
-
-DEFUN (neighbor_route_reflector_client,
-       neighbor_route_reflector_client_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> route-reflector-client",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Configure a neighbor as Route Reflector client\n")
-{
-	int idx_peer = 1;
-	struct peer *peer;
-
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_REFLECTOR_CLIENT);
-}
-
-ALIAS_HIDDEN(neighbor_route_reflector_client,
-	     neighbor_route_reflector_client_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> route-reflector-client",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Configure a neighbor as Route Reflector client\n")
-
-DEFUN (no_neighbor_route_reflector_client,
-       no_neighbor_route_reflector_client_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> route-reflector-client",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Configure a neighbor as Route Reflector client\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_REFLECTOR_CLIENT);
-}
-
-ALIAS_HIDDEN(no_neighbor_route_reflector_client,
-	     no_neighbor_route_reflector_client_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> route-reflector-client",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Configure a neighbor as Route Reflector client\n")
-
-/* neighbor route-server-client. */
-DEFUN (neighbor_route_server_client,
-       neighbor_route_server_client_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> route-server-client",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Configure a neighbor as Route Server client\n")
-{
-	int idx_peer = 1;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_RSERVER_CLIENT);
-}
-
-ALIAS_HIDDEN(neighbor_route_server_client,
-	     neighbor_route_server_client_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> route-server-client",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Configure a neighbor as Route Server client\n")
-
-DEFUN (no_neighbor_route_server_client,
-       no_neighbor_route_server_client_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> route-server-client",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Configure a neighbor as Route Server client\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_RSERVER_CLIENT);
-}
-
-ALIAS_HIDDEN(no_neighbor_route_server_client,
-	     no_neighbor_route_server_client_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> route-server-client",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Configure a neighbor as Route Server client\n")
-
-DEFUN (neighbor_nexthop_local_unchanged,
-       neighbor_nexthop_local_unchanged_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> nexthop-local unchanged",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Configure treatment of outgoing link-local nexthop attribute\n"
-       "Leave link-local nexthop unchanged for this peer\n")
-{
-	int idx_peer = 1;
-	return peer_af_flag_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				    bgp_node_safi(vty),
-				    PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED);
-}
-
-DEFUN (no_neighbor_nexthop_local_unchanged,
-       no_neighbor_nexthop_local_unchanged_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> nexthop-local unchanged",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Configure treatment of outgoing link-local-nexthop attribute\n"
-       "Leave link-local nexthop unchanged for this peer\n")
-{
-	int idx_peer = 2;
-	return peer_af_flag_unset_vty(vty, argv[idx_peer]->arg,
-				      bgp_node_afi(vty), bgp_node_safi(vty),
-				      PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED);
-}
-
-DEFUN (neighbor_attr_unchanged,
-       neighbor_attr_unchanged_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> attribute-unchanged [{as-path|next-hop|med}]",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP attribute is propagated unchanged to this neighbor\n"
-       "As-path attribute\n"
-       "Nexthop attribute\n"
-       "Med attribute\n")
-{
-	int idx = 0;
-	char *peer_str = argv[1]->arg;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-	bool aspath = false;
-	bool nexthop = false;
-	bool med = false;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	enum bgp_cfg_result ret;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (argv_find(argv, argc, "as-path", &idx))
-		aspath = true;
-
-	idx = 0;
-	if (argv_find(argv, argc, "next-hop", &idx))
-		nexthop = true;
-
-	idx = 0;
-	if (argv_find(argv, argc, "med", &idx))
-		med = true;
-
-	ret = bgp_neighbor_af_attr_unchanged_set(peer, afi, safi, aspath, nexthop, med, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(
-	neighbor_attr_unchanged, neighbor_attr_unchanged_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> attribute-unchanged [{as-path|next-hop|med}]",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"BGP attribute is propagated unchanged to this neighbor\n"
-	"As-path attribute\n"
-	"Nexthop attribute\n"
-	"Med attribute\n")
-
-DEFUN (no_neighbor_attr_unchanged,
-       no_neighbor_attr_unchanged_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> attribute-unchanged [{as-path|next-hop|med}]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP attribute is propagated unchanged to this neighbor\n"
-       "As-path attribute\n"
-       "Nexthop attribute\n"
-       "Med attribute\n")
-{
-	int idx = 0;
-	char *peer_str = argv[2]->arg;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-	bool aspath = false;
-	bool nexthop = false;
-	bool med = false;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	enum bgp_cfg_result ret;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (argv_find(argv, argc, "as-path", &idx))
-		aspath = true;
-
-	idx = 0;
-	if (argv_find(argv, argc, "next-hop", &idx))
-		nexthop = true;
-
-	idx = 0;
-	if (argv_find(argv, argc, "med", &idx))
-		med = true;
-
-	ret = bgp_neighbor_af_attr_unchanged_unset(peer, afi, safi, aspath, nexthop, med, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(
-	no_neighbor_attr_unchanged, no_neighbor_attr_unchanged_hidden_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> attribute-unchanged [{as-path|next-hop|med}]",
-	NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"BGP attribute is propagated unchanged to this neighbor\n"
-	"As-path attribute\n"
-	"Nexthop attribute\n"
-	"Med attribute\n")
-
-/* EBGP multihop configuration. */
-static int peer_ebgp_multihop_set_vty(struct vty *vty, const char *ip_str,
-				      const char *ttl_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	unsigned int ttl;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!ttl_str)
-		ttl = MAXTTL;
-	else
-		ttl = strtoul(ttl_str, NULL, 10);
-
-	/*
-	 * ebgp-multihop and ttl-security are mutually exclusive. The check
-	 * asks it for the whole peer/group/member set, because
-	 * peer_ebgp_multihop_set() skips the GTSM check on its no-op paths
-	 * (bare/MAXTTL form, or an iBGP-sorted group with eBGP members) - which
-	 * would otherwise let us record cfg_ttl while a member still has
-	 * ttl-security.
-	 */
-	ret = bgp_neighbor_ebgp_multihop_set_check(peer, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_ebgp_multihop_set(peer, ttl, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-static int peer_ebgp_multihop_unset_vty(struct vty *vty, const char *ip_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_ebgp_multihop_unset(peer, &out), &out);
-}
-
-/* neighbor ebgp-multihop. */
-DEFUN (neighbor_ebgp_multihop,
-       neighbor_ebgp_multihop_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> ebgp-multihop",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Allow EBGP neighbors not on directly connected networks\n")
-{
-	int idx_peer = 1;
-	return peer_ebgp_multihop_set_vty(vty, argv[idx_peer]->arg, NULL);
-}
-
-DEFUN (neighbor_ebgp_multihop_ttl,
-       neighbor_ebgp_multihop_ttl_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> ebgp-multihop (1-255)",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Allow EBGP neighbors not on directly connected networks\n"
-       "maximum hop count\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	return peer_ebgp_multihop_set_vty(vty, argv[idx_peer]->arg,
-					  argv[idx_number]->arg);
-}
-
-DEFUN (no_neighbor_ebgp_multihop,
-       no_neighbor_ebgp_multihop_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> ebgp-multihop [(1-255)]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Allow EBGP neighbors not on directly connected networks\n"
-       "maximum hop count\n")
-{
-	int idx_peer = 2;
-	return peer_ebgp_multihop_unset_vty(vty, argv[idx_peer]->arg);
-}
-
-DEFPY (neighbor_aigp,
-       neighbor_aigp_cmd,
-       "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor aigp",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Enable send and receive of the AIGP attribute per neighbor\n")
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		return peer_flag_unset_vty(vty, neighbor, PEER_FLAG_AIGP);
-	else
-		return peer_flag_set_vty(vty, neighbor, PEER_FLAG_AIGP);
-}
-
-static bool get_role_by_name(const char *role_str, uint8_t *role)
-{
-	if (strncmp(role_str, "peer", 2) == 0)
-		*role = ROLE_PEER;
-	else if (strncmp(role_str, "provider", 2) == 0)
-		*role = ROLE_PROVIDER;
-	else if (strncmp(role_str, "customer", 2) == 0)
-		*role = ROLE_CUSTOMER;
-	else if (strncmp(role_str, "rs-server", 4) == 0)
-		*role = ROLE_RS_SERVER;
-	else if (strncmp(role_str, "rs-client", 4) == 0)
-		*role = ROLE_RS_CLIENT;
-	else
-		return false;
-
-	return true;
-}
-
-DEFPY(neighbor_role,
-      neighbor_role_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor local-role <provider|rs-server|rs-client|customer|peer>$role",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Set session role\n"
-      ROLE_STR)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	uint8_t local_role;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!get_role_by_name(role, &local_role))
-		return bgp_vty_return(vty, BGP_ERR_INVALID_ROLE_NAME);
-
-	ret = bgp_neighbor_role_set_check(peer, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_role_set(peer, local_role, false, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(neighbor_role_strict,
-      neighbor_role_strict_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor local-role <provider|rs-server|rs-client|customer|peer>$role strict-mode",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Set session role\n"
-      ROLE_STR
-      "Use additional restriction on peer\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	uint8_t local_role;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!get_role_by_name(role, &local_role))
-		return bgp_vty_return(vty, BGP_ERR_INVALID_ROLE_NAME);
-
-	ret = bgp_neighbor_role_set_check(peer, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_role_set(peer, local_role, true, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(no_neighbor_role,
-      no_neighbor_role_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor local-role <provider|rs-server|rs-client|customer|peer> [strict-mode]",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Set session role\n"
-      ROLE_STR
-      "Use additional restriction on peer\n")
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_role_unset(peer), NULL);
-}
-
-DEFPY (neighbor_oad,
-       neighbor_oad_cmd,
-       "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor oad",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Set peering session type to EBGP-OAD\n")
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		return bgp_cfg_vty_result(vty, bgp_neighbor_oad_unset(peer), NULL);
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_oad_set(peer), NULL);
-}
-
-/* disable-connected-check */
-DEFUN (neighbor_disable_connected_check,
-       neighbor_disable_connected_check_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> <disable-connected-check|enforce-multihop>",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "one-hop away EBGP peer using loopback address\n"
-       "Enforce EBGP neighbors perform multihop\n")
-{
-	int idx_peer = 1;
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg,
-				 PEER_FLAG_DISABLE_CONNECTED_CHECK);
-}
-
-DEFUN (no_neighbor_disable_connected_check,
-       no_neighbor_disable_connected_check_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> <disable-connected-check|enforce-multihop>",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "one-hop away EBGP peer using loopback address\n"
-       "Enforce EBGP neighbors perform multihop\n")
-{
-	int idx_peer = 2;
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_DISABLE_CONNECTED_CHECK);
-}
-
-DEFPY(neighbor_extended_link_bw,
-      neighbor_extended_link_bw_cmd,
-      "[no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor extended-link-bandwidth",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Send Extended (64-bit) version of encoding for Link-Bandwidth\n")
-{
-	int ret;
-
-	if (no)
-		ret = peer_flag_unset_vty(vty, neighbor,
-					  PEER_FLAG_EXTENDED_LINK_BANDWIDTH);
-	else
-		ret = peer_flag_set_vty(vty, neighbor,
-					PEER_FLAG_EXTENDED_LINK_BANDWIDTH);
-
-	return ret;
-}
-
-DEFPY(neighbor_nhc_attribute,
-      neighbor_nhc_attribute_cmd,
-      "[no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor send-nexthop-characteristics",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Send BGP Next Hop Dependent Characteristics Attribute\n")
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		return peer_flag_unset_vty(vty, neighbor, PEER_FLAG_SEND_NHC_ATTRIBUTE);
-
-	return peer_flag_set_vty(vty, neighbor, PEER_FLAG_SEND_NHC_ATTRIBUTE);
-}
-
-/* disable-link-bw-encoding-ieee */
-DEFUN(neighbor_disable_link_bw_encoding_ieee,
-      neighbor_disable_link_bw_encoding_ieee_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD> disable-link-bw-encoding-ieee",
-      NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "Disable IEEE floating-point encoding for extended community bandwidth\n")
-{
-	int idx_peer = 1;
-
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg,
-				 PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE);
-}
-
-DEFUN(no_neighbor_disable_link_bw_encoding_ieee,
-      no_neighbor_disable_link_bw_encoding_ieee_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD> disable-link-bw-encoding-ieee",
-      NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "Disable IEEE floating-point encoding for extended community bandwidth\n")
-{
-	int idx_peer = 2;
-
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE);
-}
-
-/* extended-optional-parameters */
-DEFUN(neighbor_extended_optional_parameters,
-      neighbor_extended_optional_parameters_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD> extended-optional-parameters",
-      NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "Force the extended optional parameters format for OPEN messages\n")
-{
-	int idx_peer = 1;
-
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg,
-				 PEER_FLAG_EXTENDED_OPT_PARAMS);
-}
-
-DEFUN(no_neighbor_extended_optional_parameters,
-      no_neighbor_extended_optional_parameters_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD> extended-optional-parameters",
-      NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "Force the extended optional parameters format for OPEN messages\n")
-{
-	int idx_peer = 2;
-
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_EXTENDED_OPT_PARAMS);
-}
-
-/* enforce-first-as */
-DEFUN (neighbor_enforce_first_as,
-       neighbor_enforce_first_as_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> enforce-first-as",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Enforce the first AS for EBGP routes\n")
-{
-	int idx_peer = 1;
-
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg,
-				 PEER_FLAG_ENFORCE_FIRST_AS);
-}
-
-DEFUN (no_neighbor_enforce_first_as,
-       no_neighbor_enforce_first_as_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> enforce-first-as",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Enforce the first AS for EBGP routes\n")
-{
-	int idx_peer = 2;
-
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_ENFORCE_FIRST_AS);
-}
-
-
-DEFUN (neighbor_description,
-       neighbor_description_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> description LINE...",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Neighbor specific description\n"
-       "Up to 80 characters describing this neighbor\n")
-{
-	int idx_peer = 1;
-	int idx_line = 3;
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	char *str;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	str = argv_concat(argv, argc, idx_line);
-
-	ret = bgp_neighbor_description_set(peer, str);
-
-	XFREE(MTYPE_TMP, str);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFUN (no_neighbor_description,
-       no_neighbor_description_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> description",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Neighbor specific description\n")
-{
-	int idx_peer = 2;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_description_unset(peer), NULL);
-}
-
-ALIAS(no_neighbor_description, no_neighbor_description_comment_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD> description LINE...",
-      NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "Neighbor specific description\n"
-      "Up to 80 characters describing this neighbor\n")
-
-/* Neighbor update-source. */
-static int peer_update_source_vty(struct vty *vty, const char *peer_str,
-				  const char *source_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	struct prefix p;
-	union sockunion su;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!source_str) {
-		ret = bgp_neighbor_update_source_unset_check(peer, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_update_source_unset(peer);
-		return bgp_cfg_vty_result(vty, ret, &out);
-	}
-
-	ret = bgp_neighbor_update_source_set_check(peer, &out);
-	if (ret != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, ret, &out);
-
-	if (str2sockunion(source_str, &su) == 0)
-		ret = bgp_neighbor_update_source_addr_set(peer, su);
-	else if (str2prefix(source_str, &p)) {
-		vty_out(vty, "%% Invalid update-source, remove prefix length \n");
-		ret = BGP_CFG_REFUSED;
-	} else
-		ret = bgp_neighbor_update_source_if_set(peer, source_str);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-#define BGP_UPDATE_SOURCE_HELP_STR                                             \
-	"IPv4 address\n"                                                       \
-	"IPv6 address\n"                                                       \
+#define BGP_UPDATE_SOURCE_HELP_STR                                                                \
+	"IPv4 address\n"                                                                          \
+	"IPv6 address\n"                                                                          \
 	"Interface name (requires zebra to be running)\n"
-
-DEFUN (neighbor_update_source,
-       neighbor_update_source_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> update-source <A.B.C.D|X:X::X:X|WORD>",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Source of routing updates\n"
-       BGP_UPDATE_SOURCE_HELP_STR)
-{
-	int idx_peer = 1;
-	int idx_peer_2 = 3;
-	return peer_update_source_vty(vty, argv[idx_peer]->arg,
-				      argv[idx_peer_2]->arg);
-}
-
-DEFUN (no_neighbor_update_source,
-       no_neighbor_update_source_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> update-source [<A.B.C.D|X:X::X:X|WORD>]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Source of routing updates\n"
-       BGP_UPDATE_SOURCE_HELP_STR)
-{
-	int idx_peer = 2;
-	return peer_update_source_vty(vty, argv[idx_peer]->arg, NULL);
-}
-
-static int peer_default_originate_set_vty(struct vty *vty, const char *peer_str,
-					  afi_t afi, safi_t safi,
-					  const char *rmap, int set)
-{
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	struct route_map *route_map = NULL;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (set) {
-		if (rmap)
-			route_map = route_map_lookup_warn_noexist(vty, rmap);
-		ret = bgp_neighbor_af_default_originate_set(peer, afi, safi, rmap, route_map);
-	} else
-		ret = bgp_neighbor_af_default_originate_unset(peer, afi, safi);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-/* neighbor default-originate. */
-DEFUN (neighbor_default_originate,
-       neighbor_default_originate_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> default-originate",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Originate default route to this neighbor\n")
-{
-	int idx_peer = 1;
-	return peer_default_originate_set_vty(vty, argv[idx_peer]->arg,
-					      bgp_node_afi(vty),
-					      bgp_node_safi(vty), NULL, 1);
-}
-
-ALIAS_HIDDEN(neighbor_default_originate, neighbor_default_originate_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> default-originate",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Originate default route to this neighbor\n")
-
-DEFUN (neighbor_default_originate_rmap,
-       neighbor_default_originate_rmap_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> default-originate route-map RMAP_NAME",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Originate default route to this neighbor\n"
-       "Route-map to specify criteria to originate default\n"
-       "route-map name\n")
-{
-	int idx_peer = 1;
-	int idx_word = 4;
-	return peer_default_originate_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_word]->arg, 1);
-}
-
-ALIAS_HIDDEN(
-	neighbor_default_originate_rmap,
-	neighbor_default_originate_rmap_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> default-originate route-map RMAP_NAME",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Originate default route to this neighbor\n"
-	"Route-map to specify criteria to originate default\n"
-	"route-map name\n")
-
-DEFUN (no_neighbor_default_originate,
-       no_neighbor_default_originate_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> default-originate [route-map RMAP_NAME]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Originate default route to this neighbor\n"
-       "Route-map to specify criteria to originate default\n"
-       "route-map name\n")
-{
-	int idx_peer = 2;
-	return peer_default_originate_set_vty(vty, argv[idx_peer]->arg,
-					      bgp_node_afi(vty),
-					      bgp_node_safi(vty), NULL, 0);
-}
-
-ALIAS_HIDDEN(
-	no_neighbor_default_originate, no_neighbor_default_originate_hidden_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> default-originate [route-map RMAP_NAME]",
-	NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Originate default route to this neighbor\n"
-	"Route-map to specify criteria to originate default\n"
-	"route-map name\n")
-
-
-/* Set neighbor's BGP port.  */
-static int peer_port_vty(struct vty *vty, const char *ip_str, int afi,
-			 const char *port_str)
-{
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!port_str)
-		ret = bgp_neighbor_port_unset(peer);
-	else
-		ret = bgp_neighbor_port_set(peer, strtoul(port_str, NULL, 10));
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-/* Set specified peer's BGP port.  */
-DEFUN (neighbor_port,
-       neighbor_port_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> port (0-65535)",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Neighbor's BGP port\n"
-       "TCP port number\n")
-{
-	int idx_ip = 1;
-	int idx_number = 3;
-	return peer_port_vty(vty, argv[idx_ip]->arg, AFI_IP,
-			     argv[idx_number]->arg);
-}
-
-DEFUN (no_neighbor_port,
-       no_neighbor_port_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> port [(0-65535)]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Neighbor's BGP port\n"
-       "TCP port number\n")
-{
-	int idx_ip = 2;
-	return peer_port_vty(vty, argv[idx_ip]->arg, AFI_IP, NULL);
-}
-
-
-/* neighbor weight. */
-static int peer_weight_set_vty(struct vty *vty, const char *ip_str, afi_t afi,
-			       safi_t safi, const char *weight_str)
-{
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	unsigned long weight;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	weight = strtoul(weight_str, NULL, 10);
-
-	ret = bgp_neighbor_af_weight_set(peer, afi, safi, weight);
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-static int peer_weight_unset_vty(struct vty *vty, const char *ip_str, afi_t afi,
-				 safi_t safi)
-{
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ret = bgp_neighbor_af_weight_unset(peer, afi, safi);
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFUN (neighbor_weight,
-       neighbor_weight_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> weight (0-65535)",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Set default weight for routes from this neighbor\n"
-       "default weight\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	return peer_weight_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				   bgp_node_safi(vty), argv[idx_number]->arg);
-}
-
-ALIAS_HIDDEN(neighbor_weight, neighbor_weight_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> weight (0-65535)",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Set default weight for routes from this neighbor\n"
-	     "default weight\n")
-
-DEFUN (no_neighbor_weight,
-       no_neighbor_weight_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> weight [(0-65535)]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Set default weight for routes from this neighbor\n"
-       "default weight\n")
-{
-	int idx_peer = 2;
-	return peer_weight_unset_vty(vty, argv[idx_peer]->arg,
-				     bgp_node_afi(vty), bgp_node_safi(vty));
-}
-
-ALIAS_HIDDEN(no_neighbor_weight, no_neighbor_weight_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> weight [(0-65535)]",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Set default weight for routes from this neighbor\n"
-	     "default weight\n")
-
-
-/* Override capability negotiation. */
-DEFUN (neighbor_override_capability,
-       neighbor_override_capability_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> override-capability",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Override capability negotiation result\n")
-{
-	int idx_peer = 1;
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg,
-				 PEER_FLAG_OVERRIDE_CAPABILITY);
-}
-
-DEFUN (no_neighbor_override_capability,
-       no_neighbor_override_capability_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> override-capability",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Override capability negotiation result\n")
-{
-	int idx_peer = 2;
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_OVERRIDE_CAPABILITY);
-}
-
-DEFUN (neighbor_strict_capability,
-       neighbor_strict_capability_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> strict-capability-match",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Strict capability negotiation match\n")
-{
-	int idx_peer = 1;
-
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg,
-				 PEER_FLAG_STRICT_CAP_MATCH);
-}
-
-DEFUN (no_neighbor_strict_capability,
-       no_neighbor_strict_capability_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> strict-capability-match",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Strict capability negotiation match\n")
-{
-	int idx_peer = 2;
-
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_STRICT_CAP_MATCH);
-}
-
-static int peer_timers_set_vty(struct vty *vty, const char *ip_str,
-			       const char *keep_str, const char *hold_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	uint32_t keepalive;
-	uint32_t holdtime;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	keepalive = strtoul(keep_str, NULL, 10);
-	holdtime = strtoul(hold_str, NULL, 10);
-
-	ret = bgp_neighbor_timers_set_rule(keepalive, holdtime, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_timers_set(peer, keepalive, holdtime, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-static int peer_timers_unset_vty(struct vty *vty, const char *ip_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_unset(peer, &out), &out);
-}
-
-DEFUN (neighbor_timers,
-       neighbor_timers_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> timers (0-65535) (0-65535)",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP per neighbor timers\n"
-       "Keepalive interval\n"
-       "Holdtime\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	int idx_number_2 = 4;
-	return peer_timers_set_vty(vty, argv[idx_peer]->arg,
-				   argv[idx_number]->arg,
-				   argv[idx_number_2]->arg);
-}
-
-DEFUN (no_neighbor_timers,
-       no_neighbor_timers_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> timers [(0-65535) (0-65535)]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP per neighbor timers\n"
-       "Keepalive interval\n"
-       "Holdtime\n")
-{
-	int idx_peer = 2;
-	return peer_timers_unset_vty(vty, argv[idx_peer]->arg);
-}
-
-
-static int peer_timers_connect_set_vty(struct vty *vty, const char *ip_str,
-				       const char *time_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-	uint32_t connect;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	connect = strtoul(time_str, NULL, 10);
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_connect_set(peer, connect, &out), &out);
-}
-
-static int peer_timers_connect_unset_vty(struct vty *vty, const char *ip_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_connect_unset(peer, &out), &out);
-}
-
-DEFUN (neighbor_timers_connect,
-       neighbor_timers_connect_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> timers connect (1-65535)",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP per neighbor timers\n"
-       "BGP connect timer\n"
-       "Connect timer\n")
-{
-	int idx_peer = 1;
-	int idx_number = 4;
-	return peer_timers_connect_set_vty(vty, argv[idx_peer]->arg,
-					   argv[idx_number]->arg);
-}
-
-DEFUN (no_neighbor_timers_connect,
-       no_neighbor_timers_connect_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> timers connect [(1-65535)]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP per neighbor timers\n"
-       "BGP connect timer\n"
-       "Connect timer\n")
-{
-	int idx_peer = 2;
-	return peer_timers_connect_unset_vty(vty, argv[idx_peer]->arg);
-}
-
-DEFPY (neighbor_timers_delayopen,
-       neighbor_timers_delayopen_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor timers delayopen (1-240)$interval",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP per neighbor timers\n"
-       "RFC 4271 DelayOpenTimer\n"
-       "DelayOpenTime timer interval\n")
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	/* the token (1-240) never gives 0: the branch for 0 is gone */
-	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_delayopen_set(peer, interval), NULL);
-}
-
-DEFPY (no_neighbor_timers_delayopen,
-       no_neighbor_timers_delayopen_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor timers delayopen [(0-65535)]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP per neighbor timers\n"
-       "RFC 4271 DelayOpenTimer\n"
-       "DelayOpenTime timer interval\n")
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_delayopen_unset(peer), NULL);
-}
-
-static int peer_advertise_interval_vty(struct vty *vty, const char *ip_str,
-				       const char *time_str, int set)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	uint32_t routeadv = 0;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (time_str)
-		routeadv = strtoul(time_str, NULL, 10);
-
-	if (set)
-		ret = bgp_neighbor_advertise_interval_set(peer, routeadv, &out);
-	else
-		ret = bgp_neighbor_advertise_interval_unset(peer, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (neighbor_advertise_interval,
-       neighbor_advertise_interval_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> advertisement-interval (0-600)",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Minimum interval between sending BGP routing updates\n"
-       "time in seconds\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	return peer_advertise_interval_vty(vty, argv[idx_peer]->arg,
-					   argv[idx_number]->arg, 1);
-}
-
-DEFUN (no_neighbor_advertise_interval,
-       no_neighbor_advertise_interval_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> advertisement-interval [(0-600)]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Minimum interval between sending BGP routing updates\n"
-       "time in seconds\n")
-{
-	int idx_peer = 2;
-	return peer_advertise_interval_vty(vty, argv[idx_peer]->arg, NULL, 0);
-}
-
-
-/* Time to wait before processing route-map updates */
-DEFUN (bgp_set_route_map_delay_timer,
-       bgp_set_route_map_delay_timer_cmd,
-       "bgp route-map delay-timer (0-600)",
-       SET_STR
-       "BGP route-map delay timer\n"
-       "Time in secs to wait before processing route-map changes\n"
-       "0 disables the timer, no route updates happen when route-maps change\n")
-{
-	int idx_number = 3;
-	uint32_t rmap_delay_timer;
-
-	if (argv[idx_number]->arg) {
-		rmap_delay_timer = strtoul(argv[idx_number]->arg, NULL, 10);
-		bm->rmap_update_timer = rmap_delay_timer;
-
-		/* if the dynamic update handling is being disabled, and a timer
-		 * is
-		 * running, stop the timer and act as if the timer has already
-		 * fired.
-		 */
-		if (!rmap_delay_timer && event_is_scheduled(bm->t_rmap_update)) {
-			event_cancel(&bm->t_rmap_update);
-			event_execute(bm->master, bgp_route_map_update_timer,
-				      NULL, 0, NULL);
-		}
-		return CMD_SUCCESS;
-	} else {
-		vty_out(vty, "%% BGP invalid route-map delay-timer\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-}
-
-DEFUN (no_bgp_set_route_map_delay_timer,
-       no_bgp_set_route_map_delay_timer_cmd,
-       "no bgp route-map delay-timer [(0-600)]",
-       NO_STR
-       BGP_STR
-       "Default BGP route-map delay timer\n"
-       "Reset to default time to wait for processing route-map changes\n"
-       "0 disables the timer, no route updates happen when route-maps change\n")
-{
-
-	bm->rmap_update_timer = RMAP_DEFAULT_UPDATE_TIMER;
-
-	return CMD_SUCCESS;
-}
-
-/* neighbor interface */
-static int peer_interface_vty(struct vty *vty, const char *ip_str,
-			      const char *str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_lookup_vty(vty, ip_str);
-	if (!peer) {
-		/* kept: behind the text of the lookup */
-		vty_out(vty, "%% BGP invalid peer %s\n", ip_str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (str) {
-		ret = bgp_neighbor_ifname_set_check(peer, ip_str, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_ifname_set(peer, str);
-	} else {
-		ret = bgp_neighbor_ifname_unset_check(peer, ip_str, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_ifname_unset(peer);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (neighbor_interface,
-       neighbor_interface_cmd,
-       "neighbor <A.B.C.D|X:X::X:X> interface WORD",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR
-       "Interface\n"
-       "Interface name\n")
-{
-	int idx_ip = 1;
-	int idx_word = 3;
-
-	return peer_interface_vty(vty, argv[idx_ip]->arg, argv[idx_word]->arg);
-}
-
-DEFUN (no_neighbor_interface,
-       no_neighbor_interface_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X> interface WORD",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR
-       "Interface\n"
-       "Interface name\n")
-{
-	int idx_peer = 2;
-
-	return peer_interface_vty(vty, argv[idx_peer]->arg, NULL);
-}
-
-DEFUN (neighbor_distribute_list,
-       neighbor_distribute_list_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> distribute-list ACCESSLIST_NAME <in|out>",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Filter updates to/from this neighbor\n"
-       "IP Access-list name\n"
-       "Filter incoming updates\n"
-       "Filter outgoing updates\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 1;
-	int idx_acl = 3;
-	int direct;
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	afi_t afi;
-	safi_t safi;
-
-	const char *pstr = argv[idx_peer]->arg;
-	const char *acl = argv[idx_acl]->arg;
-	const char *inout = argv[argc - 1]->text;
-
-	peer = peer_and_group_lookup_vty(vty, pstr);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	/* Check filter direction. */
-	direct = strmatch(inout, "in") ? FILTER_IN : FILTER_OUT;
-	afi = bgp_node_afi(vty);
-	safi = bgp_node_safi(vty);
-	ret = bgp_neighbor_af_distribute_list_set_check(peer, afi, safi, direct, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_af_distribute_list_set(peer, afi, safi, direct, acl, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(
-	neighbor_distribute_list, neighbor_distribute_list_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> distribute-list ACCESSLIST_NAME <in|out>",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Filter updates to/from this neighbor\n"
-	"IP Access-list name\n"
-	"Filter incoming updates\n"
-	"Filter outgoing updates\n")
-
-DEFUN (no_neighbor_distribute_list,
-       no_neighbor_distribute_list_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> distribute-list ACCESSLIST_NAME <in|out>",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Filter updates to/from this neighbor\n"
-       "IP Access-list name\n"
-       "Filter incoming updates\n"
-       "Filter outgoing updates\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	int idx_peer = 2;
-	int direct;
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	const char *pstr = argv[idx_peer]->arg;
-	const char *inout = argv[argc - 1]->text;
-
-	peer = peer_and_group_lookup_vty(vty, pstr);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	/* Check filter direction. */
-	direct = strmatch(inout, "in") ? FILTER_IN : FILTER_OUT;
-	ret = bgp_neighbor_af_distribute_list_unset(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-						    direct, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(
-	no_neighbor_distribute_list, no_neighbor_distribute_list_hidden_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> distribute-list ACCESSLIST_NAME <in|out>",
-	NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Filter updates to/from this neighbor\n"
-	"IP Access-list name\n"
-	"Filter incoming updates\n"
-	"Filter outgoing updates\n")
-
-/* Set prefix list to the peer. */
-static int peer_prefix_list_set_vty(struct vty *vty, const char *ip_str,
-				    afi_t afi, safi_t safi,
-				    const char *name_str,
-				    const char *direct_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	int direct = FILTER_IN;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	/* Check filter direction. */
-	if (strncmp(direct_str, "i", 1) == 0)
-		direct = FILTER_IN;
-	else if (strncmp(direct_str, "o", 1) == 0)
-		direct = FILTER_OUT;
-
-	ret = bgp_neighbor_af_prefix_list_set_check(peer, afi, safi, direct, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_af_prefix_list_set(peer, afi, safi, direct, name_str, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-static int peer_prefix_list_unset_vty(struct vty *vty, const char *ip_str,
-				      afi_t afi, safi_t safi,
-				      const char *direct_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	int direct = FILTER_IN;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	/* Check filter direction. */
-	if (strncmp(direct_str, "i", 1) == 0)
-		direct = FILTER_IN;
-	else if (strncmp(direct_str, "o", 1) == 0)
-		direct = FILTER_OUT;
-
-	ret = bgp_neighbor_af_prefix_list_unset(peer, afi, safi, direct, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (neighbor_prefix_list,
-       neighbor_prefix_list_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> prefix-list WORD <in|out>",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Filter updates to/from this neighbor\n"
-       "Name of a prefix list\n"
-       "Filter incoming updates\n"
-       "Filter outgoing updates\n")
-{
-	int idx_peer = 1;
-	int idx_word = 3;
-	int idx_in_out = 4;
-	return peer_prefix_list_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_word]->arg, argv[idx_in_out]->arg);
-}
-
-ALIAS_HIDDEN(neighbor_prefix_list, neighbor_prefix_list_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> prefix-list WORD <in|out>",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Filter updates to/from this neighbor\n"
-	     "Name of a prefix list\n"
-	     "Filter incoming updates\n"
-	     "Filter outgoing updates\n")
-
-DEFUN (no_neighbor_prefix_list,
-       no_neighbor_prefix_list_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> prefix-list WORD <in|out>",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Filter updates to/from this neighbor\n"
-       "Name of a prefix list\n"
-       "Filter incoming updates\n"
-       "Filter outgoing updates\n")
-{
-	int idx_peer = 2;
-	int idx_in_out = 5;
-	return peer_prefix_list_unset_vty(vty, argv[idx_peer]->arg,
-					  bgp_node_afi(vty), bgp_node_safi(vty),
-					  argv[idx_in_out]->arg);
-}
-
-ALIAS_HIDDEN(no_neighbor_prefix_list, no_neighbor_prefix_list_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> prefix-list WORD <in|out>",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Filter updates to/from this neighbor\n"
-	     "Name of a prefix list\n"
-	     "Filter incoming updates\n"
-	     "Filter outgoing updates\n")
-
-static int peer_aslist_set_vty(struct vty *vty, const char *ip_str, afi_t afi,
-			       safi_t safi, const char *name_str,
-			       const char *direct_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	int direct = FILTER_IN;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	/* Check filter direction. */
-	if (strncmp(direct_str, "i", 1) == 0)
-		direct = FILTER_IN;
-	else if (strncmp(direct_str, "o", 1) == 0)
-		direct = FILTER_OUT;
-
-	ret = bgp_neighbor_af_filter_list_set(peer, afi, safi, direct, name_str, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-static int peer_aslist_unset_vty(struct vty *vty, const char *ip_str, afi_t afi,
-				 safi_t safi, const char *direct_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	int direct = FILTER_IN;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	/* Check filter direction. */
-	if (strncmp(direct_str, "i", 1) == 0)
-		direct = FILTER_IN;
-	else if (strncmp(direct_str, "o", 1) == 0)
-		direct = FILTER_OUT;
-
-	ret = bgp_neighbor_af_filter_list_unset(peer, afi, safi, direct, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (neighbor_filter_list,
-       neighbor_filter_list_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> filter-list AS_PATH_FILTER_NAME <in|out>",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Establish BGP filters\n"
-       "AS path access-list name\n"
-       "Filter incoming routes\n"
-       "Filter outgoing routes\n")
-{
-	int idx_peer = 1;
-	int idx_word = 3;
-	int idx_in_out = 4;
-	return peer_aslist_set_vty(vty, argv[idx_peer]->arg, bgp_node_afi(vty),
-				   bgp_node_safi(vty), argv[idx_word]->arg,
-				   argv[idx_in_out]->arg);
-}
-
-ALIAS_HIDDEN(neighbor_filter_list, neighbor_filter_list_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> filter-list AS_PATH_FILTER_NAME <in|out>",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Establish BGP filters\n"
-	     "AS path access-list name\n"
-	     "Filter incoming routes\n"
-	     "Filter outgoing routes\n")
-
-DEFUN (no_neighbor_filter_list,
-       no_neighbor_filter_list_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> filter-list AS_PATH_FILTER_NAME <in|out>",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Establish BGP filters\n"
-       "AS path access-list name\n"
-       "Filter incoming routes\n"
-       "Filter outgoing routes\n")
-{
-	int idx_peer = 2;
-	int idx_in_out = 5;
-	return peer_aslist_unset_vty(vty, argv[idx_peer]->arg,
-				     bgp_node_afi(vty), bgp_node_safi(vty),
-				     argv[idx_in_out]->arg);
-}
-
-ALIAS_HIDDEN(no_neighbor_filter_list, no_neighbor_filter_list_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> filter-list AS_PATH_FILTER_NAME <in|out>",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Establish BGP filters\n"
-	     "AS path access-list name\n"
-	     "Filter incoming routes\n"
-	     "Filter outgoing routes\n")
-
-/* Set advertise-map to the peer. */
-static int peer_advertise_map_set_vty(struct vty *vty, const char *ip_str,
-				      afi_t afi, safi_t safi,
-				      const char *advertise_str,
-				      const char *condition_str, bool condition,
-				      bool set)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	struct route_map *advertise_map;
-	struct route_map *condition_map;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	condition_map = route_map_lookup_warn_noexist(vty, condition_str);
-	advertise_map = route_map_lookup_warn_noexist(vty, advertise_str);
-
-	if (set)
-		ret = bgp_neighbor_af_advertise_map_set(peer, afi, safi, advertise_str,
-							advertise_map, condition_str,
-							condition_map, condition, &out);
-	else
-		ret = bgp_neighbor_af_advertise_map_unset(peer, afi, safi, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY (bgp_condadv_period,
-       bgp_condadv_period_cmd,
-       "[no$no] bgp conditional-advertisement timer (5-240)$period",
-       NO_STR
-       BGP_STR
-       "Conditional advertisement settings\n"
-       "Set period to rescan BGP table to check if condition is met\n"
-       "Period between BGP table scans, in seconds; default 60\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_condadv_timer_unset(bgp);
-	else
-		ret = bgp_instance_condadv_timer_set(bgp, period);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY (bgp_def_originate_eval,
-       bgp_def_originate_eval_cmd,
-       "[no$no] bgp default-originate timer (0-65535)$timer",
-       NO_STR
-       BGP_STR
-       "Control default-originate\n"
-       "Set period to rescan BGP table to check if default-originate condition is met\n"
-       "Period between BGP table scans, in seconds; default 5\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum bgp_cfg_result ret;
-
-	if (no)
-		ret = bgp_instance_default_originate_timer_unset(bgp);
-	else
-		ret = bgp_instance_default_originate_timer_set(bgp, timer);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY (neighbor_advertise_map,
-       neighbor_advertise_map_cmd,
-       "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor advertise-map RMAP_NAME$advertise_str <exist-map|non-exist-map>$exist RMAP_NAME$condition_str",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Route-map to conditionally advertise routes\n"
-       "Name of advertise map\n"
-       "Advertise routes only if prefixes in exist-map are installed in BGP table\n"
-       "Advertise routes only if prefixes in non-exist-map are not installed in BGP table\n"
-       "Name of the exist or non exist map\n")
-{
-	bool condition = CONDITION_EXIST;
-
-	if (!strcmp(exist, "non-exist-map"))
-		condition = CONDITION_NON_EXIST;
-
-	return peer_advertise_map_set_vty(vty, neighbor, bgp_node_afi(vty),
-					  bgp_node_safi(vty), advertise_str,
-					  condition_str, condition, !no);
-}
-
-ALIAS_HIDDEN(neighbor_advertise_map, neighbor_advertise_map_hidden_cmd,
-	     "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor advertise-map RMAP_NAME$advertise_str <exist-map|non-exist-map>$exist RMAP_NAME$condition_str",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Route-map to conditionally advertise routes\n"
-	     "Name of advertise map\n"
-	     "Advertise routes only if prefixes in exist-map are installed in BGP table\n"
-	     "Advertise routes only if prefixes in non-exist-map are not installed in BGP table\n"
-	     "Name of the exist or non exist map\n")
-
-/* Set route-map to the peer. */
-static int peer_route_map_set_vty(struct vty *vty, const char *ip_str,
-				  afi_t afi, safi_t safi, const char *name_str,
-				  const char *direct_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	int direct = RMAP_IN;
-	struct route_map *route_map;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	/* Check filter direction. */
-	if (strncmp(direct_str, "in", 2) == 0)
-		direct = RMAP_IN;
-	else if (strncmp(direct_str, "o", 1) == 0)
-		direct = RMAP_OUT;
-
-	route_map = route_map_lookup_warn_noexist(vty, name_str);
-	ret = bgp_neighbor_af_route_map_set(peer, afi, safi, direct, name_str, route_map, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-static int peer_route_map_unset_vty(struct vty *vty, const char *ip_str,
-				    afi_t afi, safi_t safi,
-				    const char *direct_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	int direct = RMAP_IN;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	/* Check filter direction. */
-	if (strncmp(direct_str, "in", 2) == 0)
-		direct = RMAP_IN;
-	else if (strncmp(direct_str, "o", 1) == 0)
-		direct = RMAP_OUT;
-
-	ret = bgp_neighbor_af_route_map_unset(peer, afi, safi, direct, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (neighbor_route_map,
-       neighbor_route_map_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Apply route map to neighbor\n"
-       "Name of route map\n"
-       "Apply map to incoming routes\n"
-       "Apply map to outbound routes\n")
-{
-	int idx_peer = 1;
-	int idx_word = 3;
-	int idx_in_out = 4;
-	return peer_route_map_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_word]->arg, argv[idx_in_out]->arg);
-}
-
-ALIAS_HIDDEN(neighbor_route_map, neighbor_route_map_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Apply route map to neighbor\n"
-	     "Name of route map\n"
-	     "Apply map to incoming routes\n"
-	     "Apply map to outbound routes\n")
-
-DEFUN (no_neighbor_route_map,
-       no_neighbor_route_map_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Apply route map to neighbor\n"
-       "Name of route map\n"
-       "Apply map to incoming routes\n"
-       "Apply map to outbound routes\n")
-{
-	int idx_peer = 2;
-	int idx_in_out = 5;
-	return peer_route_map_unset_vty(vty, argv[idx_peer]->arg,
-					bgp_node_afi(vty), bgp_node_safi(vty),
-					argv[idx_in_out]->arg);
-}
-
-ALIAS_HIDDEN(no_neighbor_route_map, no_neighbor_route_map_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Apply route map to neighbor\n"
-	     "Name of route map\n"
-	     "Apply map to incoming routes\n"
-	     "Apply map to outbound routes\n")
-
-/* Set unsuppress-map to the peer. */
-static int peer_unsuppress_map_set_vty(struct vty *vty, const char *ip_str,
-				       afi_t afi, safi_t safi,
-				       const char *name_str)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	struct route_map *route_map;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	route_map = route_map_lookup_warn_noexist(vty, name_str);
-	ret = bgp_neighbor_af_unsuppress_map_set(peer, afi, safi, name_str, route_map, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* Unset route-map from the peer. */
-static int peer_unsuppress_map_unset_vty(struct vty *vty, const char *ip_str,
-					 afi_t afi, safi_t safi)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ret = bgp_neighbor_af_unsuppress_map_unset(peer, afi, safi, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (neighbor_unsuppress_map,
-       neighbor_unsuppress_map_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> unsuppress-map WORD",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Route-map to selectively unsuppress suppressed routes\n"
-       "Name of route map\n")
-{
-	int idx_peer = 1;
-	int idx_word = 3;
-	return peer_unsuppress_map_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_word]->arg);
-}
-
-ALIAS_HIDDEN(neighbor_unsuppress_map, neighbor_unsuppress_map_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> unsuppress-map WORD",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Route-map to selectively unsuppress suppressed routes\n"
-	     "Name of route map\n")
-
-DEFUN (no_neighbor_unsuppress_map,
-       no_neighbor_unsuppress_map_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> unsuppress-map WORD",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Route-map to selectively unsuppress suppressed routes\n"
-       "Name of route map\n")
-{
-	int idx_peer = 2;
-	return peer_unsuppress_map_unset_vty(vty, argv[idx_peer]->arg,
-					     bgp_node_afi(vty),
-					     bgp_node_safi(vty));
-}
-
-ALIAS_HIDDEN(no_neighbor_unsuppress_map, no_neighbor_unsuppress_map_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> unsuppress-map WORD",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Route-map to selectively unsuppress suppressed routes\n"
-	     "Name of route map\n")
-
-static int peer_maximum_prefix_set_vty(struct vty *vty, const char *ip_str,
-				       afi_t afi, safi_t safi,
-				       const char *num_str,
-				       const char *threshold_str, int warning,
-				       const char *restart_str,
-				       const char *force_str)
-{
-	struct peer *peer;
-	uint32_t max;
-	uint8_t threshold;
-	uint16_t restart;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	max = strtoul(num_str, NULL, 10);
-	if (threshold_str)
-		threshold = atoi(threshold_str);
-	else
-		threshold = MAXIMUM_PREFIX_THRESHOLD_DEFAULT;
-
-	if (restart_str)
-		restart = atoi(restart_str);
-	else
-		restart = 0;
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_neighbor_af_maximum_prefix_set(peer, afi, safi, max,
-								     threshold, warning, restart,
-								     force_str ? true : false),
-				  NULL);
-}
-
-static int peer_maximum_prefix_unset_vty(struct vty *vty, const char *ip_str,
-					 afi_t afi, safi_t safi)
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, ip_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_af_maximum_prefix_unset(peer, afi, safi), NULL);
-}
-
-/* Maximum number of prefix to be sent to the neighbor. */
-DEFUN(neighbor_maximum_prefix_out,
-      neighbor_maximum_prefix_out_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix-out (1-4294967295)",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Maximum number of prefixes to be sent to this peer\n"
-      "Maximum no. of prefix limit\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	struct peer *peer;
-	uint32_t max;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	max = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_af_maximum_prefix_out_set(peer, afi, safi, max),
-				  NULL);
-}
-
-DEFUN(no_neighbor_maximum_prefix_out,
-      no_neighbor_maximum_prefix_out_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix-out [(1-4294967295)]",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Maximum number of prefixes to be sent to this peer\n"
-      "Maximum no. of prefix limit\n")
-{
-	int idx_peer = 2;
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_af_maximum_prefix_out_unset(peer, afi, safi),
-				  NULL);
-}
-
-/* Maximum number of prefix configuration. Prefix count is different
-   for each peer configuration. So this configuration can be set for
-   each peer configuration. */
-DEFUN (neighbor_maximum_prefix,
-       neighbor_maximum_prefix_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) [force]",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Maximum number of prefix accept from this peer\n"
-       "maximum no. of prefix limit\n"
-       "Force checking all received routes not only accepted\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	int idx_force = 0;
-	char *force = NULL;
-
-	if (argv_find(argv, argc, "force", &idx_force))
-		force = argv[idx_force]->arg;
-
-	return peer_maximum_prefix_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_number]->arg, NULL, 0, NULL, force);
-}
-
-ALIAS_HIDDEN(neighbor_maximum_prefix, neighbor_maximum_prefix_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) [force]",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Maximum number of prefix accept from this peer\n"
-	     "maximum no. of prefix limit\n"
-	     "Force checking all received routes not only accepted\n")
-
-DEFUN (neighbor_maximum_prefix_threshold,
-       neighbor_maximum_prefix_threshold_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) (1-100) [force]",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Maximum number of prefix accept from this peer\n"
-       "maximum no. of prefix limit\n"
-       "Threshold value (%) at which to generate a warning msg\n"
-       "Force checking all received routes not only accepted\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	int idx_number_2 = 4;
-	int idx_force = 0;
-	char *force = NULL;
-
-	if (argv_find(argv, argc, "force", &idx_force))
-		force = argv[idx_force]->arg;
-
-	return peer_maximum_prefix_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_number]->arg, argv[idx_number_2]->arg, 0, NULL, force);
-}
-
-ALIAS_HIDDEN(
-	neighbor_maximum_prefix_threshold,
-	neighbor_maximum_prefix_threshold_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) (1-100) [force]",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Maximum number of prefix accept from this peer\n"
-	"maximum no. of prefix limit\n"
-	"Threshold value (%) at which to generate a warning msg\n"
-	"Force checking all received routes not only accepted\n")
-
-DEFUN (neighbor_maximum_prefix_warning,
-       neighbor_maximum_prefix_warning_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) warning-only [force]",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Maximum number of prefix accept from this peer\n"
-       "maximum no. of prefix limit\n"
-       "Only give warning message when limit is exceeded\n"
-       "Force checking all received routes not only accepted\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	int idx_force = 0;
-	char *force = NULL;
-
-	if (argv_find(argv, argc, "force", &idx_force))
-		force = argv[idx_force]->arg;
-
-	return peer_maximum_prefix_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_number]->arg, NULL, 1, NULL, force);
-}
-
-ALIAS_HIDDEN(
-	neighbor_maximum_prefix_warning,
-	neighbor_maximum_prefix_warning_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) warning-only [force]",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Maximum number of prefix accept from this peer\n"
-	"maximum no. of prefix limit\n"
-	"Only give warning message when limit is exceeded\n"
-	"Force checking all received routes not only accepted\n")
-
-DEFUN (neighbor_maximum_prefix_threshold_warning,
-       neighbor_maximum_prefix_threshold_warning_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) (1-100) warning-only [force]",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Maximum number of prefix accept from this peer\n"
-       "maximum no. of prefix limit\n"
-       "Threshold value (%) at which to generate a warning msg\n"
-       "Only give warning message when limit is exceeded\n"
-       "Force checking all received routes not only accepted\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	int idx_number_2 = 4;
-	int idx_force = 0;
-	char *force = NULL;
-
-	if (argv_find(argv, argc, "force", &idx_force))
-		force = argv[idx_force]->arg;
-
-	return peer_maximum_prefix_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_number]->arg, argv[idx_number_2]->arg, 1, NULL, force);
-}
-
-ALIAS_HIDDEN(
-	neighbor_maximum_prefix_threshold_warning,
-	neighbor_maximum_prefix_threshold_warning_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) (1-100) warning-only [force]",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Maximum number of prefix accept from this peer\n"
-	"maximum no. of prefix limit\n"
-	"Threshold value (%) at which to generate a warning msg\n"
-	"Only give warning message when limit is exceeded\n"
-	"Force checking all received routes not only accepted\n")
-
-DEFUN (neighbor_maximum_prefix_restart,
-       neighbor_maximum_prefix_restart_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) restart (1-65535) [force]",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Maximum number of prefix accept from this peer\n"
-       "maximum no. of prefix limit\n"
-       "Restart bgp connection after limit is exceeded\n"
-       "Restart interval in minutes\n"
-       "Force checking all received routes not only accepted\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	int idx_number_2 = 5;
-	int idx_force = 0;
-	char *force = NULL;
-
-	if (argv_find(argv, argc, "force", &idx_force))
-		force = argv[idx_force]->arg;
-
-	return peer_maximum_prefix_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_number]->arg, NULL, 0, argv[idx_number_2]->arg, force);
-}
-
-ALIAS_HIDDEN(
-	neighbor_maximum_prefix_restart,
-	neighbor_maximum_prefix_restart_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) restart (1-65535) [force]",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Maximum number of prefix accept from this peer\n"
-	"maximum no. of prefix limit\n"
-	"Restart bgp connection after limit is exceeded\n"
-	"Restart interval in minutes\n"
-	"Force checking all received routes not only accepted\n")
-
-DEFUN (neighbor_maximum_prefix_threshold_restart,
-       neighbor_maximum_prefix_threshold_restart_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) (1-100) restart (1-65535) [force]",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Maximum number of prefixes to accept from this peer\n"
-       "maximum no. of prefix limit\n"
-       "Threshold value (%) at which to generate a warning msg\n"
-       "Restart bgp connection after limit is exceeded\n"
-       "Restart interval in minutes\n"
-       "Force checking all received routes not only accepted\n")
-{
-	int idx_peer = 1;
-	int idx_number = 3;
-	int idx_number_2 = 4;
-	int idx_number_3 = 6;
-	int idx_force = 0;
-	char *force = NULL;
-
-	if (argv_find(argv, argc, "force", &idx_force))
-		force = argv[idx_force]->arg;
-
-	return peer_maximum_prefix_set_vty(
-		vty, argv[idx_peer]->arg, bgp_node_afi(vty), bgp_node_safi(vty),
-		argv[idx_number]->arg, argv[idx_number_2]->arg, 0,
-		argv[idx_number_3]->arg, force);
-}
-
-ALIAS_HIDDEN(
-	neighbor_maximum_prefix_threshold_restart,
-	neighbor_maximum_prefix_threshold_restart_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) (1-100) restart (1-65535) [force]",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Maximum number of prefixes to accept from this peer\n"
-	"maximum no. of prefix limit\n"
-	"Threshold value (%) at which to generate a warning msg\n"
-	"Restart bgp connection after limit is exceeded\n"
-	"Restart interval in minutes\n"
-	"Force checking all received routes not only accepted\n")
-
-DEFUN (no_neighbor_maximum_prefix,
-       no_neighbor_maximum_prefix_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix [(1-4294967295) [(1-100)] [restart (1-65535)] [warning-only] [force]]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Maximum number of prefixes to accept from this peer\n"
-       "maximum no. of prefix limit\n"
-       "Threshold value (%) at which to generate a warning msg\n"
-       "Restart bgp connection after limit is exceeded\n"
-       "Restart interval in minutes\n"
-       "Only give warning message when limit is exceeded\n"
-       "Force checking all received routes not only accepted\n")
-{
-	int idx_peer = 2;
-	return peer_maximum_prefix_unset_vty(vty, argv[idx_peer]->arg,
-					     bgp_node_afi(vty),
-					     bgp_node_safi(vty));
-}
-
-ALIAS_HIDDEN(
-	no_neighbor_maximum_prefix, no_neighbor_maximum_prefix_hidden_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix [(1-4294967295) [(1-100)] [restart (1-65535)] [warning-only] [force]]",
-	NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Maximum number of prefixes to accept from this peer\n"
-	"maximum no. of prefix limit\n"
-	"Threshold value (%) at which to generate a warning msg\n"
-	"Restart bgp connection after limit is exceeded\n"
-	"Restart interval in minutes\n"
-	"Only give warning message when limit is exceeded\n"
-	"Force checking all received routes not only accepted\n")
-
-/* "neighbor accept-own" */
-DEFPY (neighbor_accept_own,
-       neighbor_accept_own_cmd,
-       "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor accept-own",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Enable handling of self-originated VPN routes containing ACCEPT_OWN community\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	enum bgp_cfg_result ret;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no)
-		ret = bgp_neighbor_af_flag_unset(peer, afi, safi, PEER_FLAG_ACCEPT_OWN, &out);
-	else
-		ret = bgp_neighbor_af_flag_set(peer, afi, safi, PEER_FLAG_ACCEPT_OWN, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-/* "neighbor soo" */
-DEFPY (neighbor_soo,
-       neighbor_soo_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor soo ASN:NN_OR_IP-ADDRESS:NN$soo",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Set the Site-of-Origin (SoO) extended community\n"
-       "VPN extended community\n")
-{
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	struct ecommunity *ecomm_soo;
-	enum bgp_cfg_result ret;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ecomm_soo = ecommunity_str2com(soo, ECOMMUNITY_SITE_ORIGIN, 0);
-	if (!ecomm_soo) {
-		vty_out(vty, "%% Malformed SoO extended community\n");
-		return CMD_WARNING;
-	}
-	ecommunity_str(ecomm_soo);
-
-	ret = bgp_neighbor_af_soo_set(peer, afi, safi, ecomm_soo);
-	ecommunity_free(&ecomm_soo);
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFPY (no_neighbor_soo,
-       no_neighbor_soo_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor soo [ASN:NN_OR_IP-ADDRESS:NN$soo]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Set the Site-of-Origin (SoO) extended community\n"
-       "VPN extended community\n")
-{
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_af_soo_unset(peer, afi, safi), NULL);
-}
-
-/* "neighbor allowas-in" */
-DEFPY (neighbor_allowas_in,
-       neighbor_allowas_in_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map RMAP_NAME$rmap_name] [<(1-10)$allow_num|origin$origin_kw>]",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Accept as-path with my AS present in it\n"
-       "Filter routes using route-map\n"
-       "Name of route-map\n"
-       "Number of occurrences of AS number\n"
-       "Only accept my AS in the as-path if the route was originated in my AS\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	int allow_num_val;
-	bool origin = !!origin_kw;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (origin)
-		allow_num_val = 0;
-	else if (allow_num)
-		allow_num_val = (int)allow_num;
-	else
-		allow_num_val = BGP_ALLOWAS_IN_DEFAULT;
-
-	ret = bgp_neighbor_af_allowas_in_set(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-					     allow_num_val, origin, rmap_name, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(
-	neighbor_allowas_in, neighbor_allowas_in_hidden_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map RMAP_NAME$rmap_name] [<(1-10)$allow_num|origin$origin_kw>]",
-	NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"Accept as-path with my AS present in it\n"
-	"Filter routes using route-map\n"
-	"Name of route-map\n"
-	"Number of occurrences of AS number\n"
-	"Only accept my AS in the as-path if the route was originated in my AS\n")
-
-DEFPY (no_neighbor_allowas_in,
-       no_neighbor_allowas_in_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map [RMAP_NAME]] [<(1-10)|origin>]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "allow local ASN appears in aspath attribute\n"
-       "Filter routes using route-map\n"
-       "Name of route-map\n"
-       "Number of occurrences of AS number\n"
-       "Only accept my AS in the as-path if the route was originated in my AS\n")
-{
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ret = bgp_neighbor_af_allowas_in_unset(peer, bgp_node_afi(vty), bgp_node_safi(vty));
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-ALIAS_HIDDEN(
-	no_neighbor_allowas_in, no_neighbor_allowas_in_hidden_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map [RMAP_NAME]] [<(1-10)|origin>]",
-	NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	"allow local ASN appears in aspath attribute\n"
-	"Filter routes using route-map\n"
-	"Name of route-map\n"
-	"Number of occurrences of AS number\n"
-	"Only accept my AS in the as-path if the route was originated in my AS\n")
-
-DEFUN (neighbor_ttl_security,
-       neighbor_ttl_security_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> ttl-security hops (1-254)",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP ttl-security parameters\n"
-       "Specify the maximum number of hops to the BGP peer\n"
-       "Number of hops to BGP peer\n")
-{
-	int idx_peer = 1;
-	int idx_number = 4;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	int gtsm_hops;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	gtsm_hops = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	ret = bgp_neighbor_ttl_security_set_check(peer, gtsm_hops, argv[idx_peer]->arg, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_ttl_security_set(peer, gtsm_hops, &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (no_neighbor_ttl_security,
-       no_neighbor_ttl_security_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> ttl-security hops (1-254)",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "BGP ttl-security parameters\n"
-       "Specify the maximum number of hops to the BGP peer\n"
-       "Number of hops to BGP peer\n")
-{
-	int idx_peer = 2;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_ttl_security_unset(peer, &out), &out);
-}
-
-/* "neighbor encapsulation-srv6|encapsulation-mpls" */
-DEFPY (neighbor_encapsulation_srv6_or_mpls,
-       neighbor_encapsulation_srv6_or_mpls_cmd,
-       "[no] neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str <encapsulation-srv6$srv6|encapsulation-mpls$mpls>",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Distribute L3VPN updates with SRv6 prefix SID\n"
-       "Distribute L3VPN updates with MPLS prefix SID\n")
-{
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	int ret;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (srv6) {
-		if (no)
-			ret = peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-						     PEER_FLAG_CONFIG_ENCAPSULATION_SRV6);
-		else
-			ret = peer_af_flag_set_vty(vty, peer_str, afi, safi,
-						   PEER_FLAG_CONFIG_ENCAPSULATION_SRV6);
-		return ret;
-	}
-	if (mpls) {
-		if (no)
-			ret = peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-						     PEER_FLAG_CONFIG_ENCAPSULATION_MPLS);
-		else
-			ret = peer_af_flag_set_vty(vty, peer_str, afi, safi,
-						   PEER_FLAG_CONFIG_ENCAPSULATION_MPLS);
-		return ret;
-	}
-	return CMD_WARNING_CONFIG_FAILED;
-}
-
-/* disable-addpath-rx */
-DEFUN(neighbor_disable_addpath_rx,
-      neighbor_disable_addpath_rx_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD> disable-addpath-rx",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Do not accept additional paths\n")
-{
-	char *peer_str = argv[1]->arg;
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return peer_af_flag_set_vty(vty, peer_str, afi, safi, PEER_FLAG_DISABLE_ADDPATH_RX);
-}
-
-DEFUN(no_neighbor_disable_addpath_rx,
-      no_neighbor_disable_addpath_rx_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD> disable-addpath-rx",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Do not accept additional paths\n")
-{
-	char *peer_str = argv[2]->arg;
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return peer_af_flag_unset_vty(vty, peer_str, afi, safi, PEER_FLAG_DISABLE_ADDPATH_RX);
-}
-
-DEFUN (neighbor_addpath_tx_all_paths,
-       neighbor_addpath_tx_all_paths_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-all-paths",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Use addpath to advertise all paths to a neighbor\n")
-{
-	int idx_peer = 1;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_neighbor_af_addpath_tx_all_paths_set(peer, bgp_node_afi(vty),
-									   bgp_node_safi(vty)),
-				  NULL);
-}
-
-ALIAS_HIDDEN(neighbor_addpath_tx_all_paths,
-	     neighbor_addpath_tx_all_paths_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-all-paths",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Use addpath to advertise all paths to a neighbor\n")
-
-DEFUN (no_neighbor_addpath_tx_all_paths,
-       no_neighbor_addpath_tx_all_paths_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-all-paths",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Use addpath to advertise all paths to a neighbor\n")
-{
-	int idx_peer = 2;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ret = bgp_neighbor_af_addpath_tx_all_paths_unset_check(peer, afi, safi, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_af_addpath_tx_all_paths_unset(peer, afi, safi);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(no_neighbor_addpath_tx_all_paths,
-	     no_neighbor_addpath_tx_all_paths_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-all-paths",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Use addpath to advertise all paths to a neighbor\n")
-
-DEFPY (neighbor_addpath_tx_best_selected_paths,
-       neighbor_addpath_tx_best_selected_paths_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-tx-best-selected (1-6)$paths",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Use addpath to advertise best selected paths to a neighbor\n"
-       "The number of best paths\n")
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_neighbor_af_addpath_tx_best_selected_set(peer,
-									       bgp_node_afi(vty),
-									       bgp_node_safi(vty),
-									       paths),
-				  NULL);
-}
-
-DEFPY (no_neighbor_addpath_tx_best_selected_paths,
-       no_neighbor_addpath_tx_best_selected_paths_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-tx-best-selected [(1-6)]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Use addpath to advertise best selected paths to a neighbor\n"
-       "The number of best paths\n")
-{
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_neighbor_af_addpath_tx_best_selected_unset(peer,
-										 bgp_node_afi(vty),
-										 bgp_node_safi(vty)),
-				  NULL);
-}
-
-DEFUN (neighbor_addpath_tx_bestpath_per_as,
-       neighbor_addpath_tx_bestpath_per_as_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-bestpath-per-AS",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Use addpath to advertise the bestpath per each neighboring AS\n")
-{
-	int idx_peer = 1;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_neighbor_af_addpath_tx_bestpath_per_as_set(peer,
-										 bgp_node_afi(vty),
-										 bgp_node_safi(vty)),
-				  NULL);
-}
-
-ALIAS_HIDDEN(neighbor_addpath_tx_bestpath_per_as,
-	     neighbor_addpath_tx_bestpath_per_as_hidden_cmd,
-	     "neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-bestpath-per-AS",
-	     NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Use addpath to advertise the bestpath per each neighboring AS\n")
-
-DEFUN (no_neighbor_addpath_tx_bestpath_per_as,
-       no_neighbor_addpath_tx_bestpath_per_as_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-bestpath-per-AS",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Use addpath to advertise the bestpath per each neighboring AS\n")
-{
-	int idx_peer = 2;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	ret = bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_check(peer, afi, safi, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_af_addpath_tx_bestpath_per_as_unset(peer, afi, safi);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(no_neighbor_addpath_tx_bestpath_per_as,
-	     no_neighbor_addpath_tx_bestpath_per_as_hidden_cmd,
-	     "no neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-bestpath-per-AS",
-	     NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-	     "Use addpath to advertise the bestpath per each neighboring AS\n")
-
-DEFPY(
-	neighbor_aspath_loop_detection, neighbor_aspath_loop_detection_cmd,
-	"neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor sender-as-path-loop-detection",
-	NEIGHBOR_STR
-	NEIGHBOR_ADDR_STR2
-	"Detect AS loops before sending to neighbor\n")
-{
-	return peer_flag_set_vty(vty, neighbor, PEER_FLAG_AS_LOOP_DETECTION);
-}
-
-DEFPY (neighbor_addpath_paths_limit,
-       neighbor_addpath_paths_limit_cmd,
-       "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-rx-paths-limit (1-65535)$paths_limit",
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Paths Limit for Addpath to receive from the peer\n"
-       "Maximum number of paths\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_neighbor_af_paths_limit_set(peer, afi, safi, paths_limit,
-								  &out),
-				  &out);
-}
-
-DEFPY (no_neighbor_addpath_paths_limit,
-       no_neighbor_addpath_paths_limit_cmd,
-       "no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-rx-paths-limit [(1-65535)]",
-       NO_STR
-       NEIGHBOR_STR
-       NEIGHBOR_ADDR_STR2
-       "Paths Limit for Addpath to receive from the peer\n"
-       "Maximum number of paths\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	struct peer *peer;
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_af_paths_limit_unset(peer, afi, safi, &out),
-				  &out);
-}
-
-DEFPY(
-	no_neighbor_aspath_loop_detection,
-	no_neighbor_aspath_loop_detection_cmd,
-	"no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor sender-as-path-loop-detection",
-	NO_STR
-	NEIGHBOR_STR
-	NEIGHBOR_ADDR_STR2
-	"Detect AS loops before sending to neighbor\n")
-{
-	return peer_flag_unset_vty(vty, neighbor, PEER_FLAG_AS_LOOP_DETECTION);
-}
-
-/*
- * The attribute numbers of a path-attribute command, from its first
- * (1-255) token to its last, as numbers in their order (MTYPE_TMP, the
- * caller frees it). NULL and *count 0 when the command named none. The
- * token matcher let only numbers from 1 to 255 through.
- */
-static uint8_t *bgp_neighbor_path_attribute_numbers(int argc, struct cmd_token **argv, int *count)
-{
-	int idx = 0;
-	int i;
-	uint8_t *attrs;
-
-	*count = 0;
-	argv_find(argv, argc, "(1-255)", &idx);
-	if (!idx)
-		return NULL;
-
-	*count = argc - idx;
-	attrs = XCALLOC(MTYPE_TMP, *count);
-	for (i = 0; i < *count; i++)
-		attrs[i] = strtoul(argv[idx + i]->arg, NULL, 10);
-
-	return attrs;
-}
-
-DEFPY(neighbor_path_attribute_discard,
-      neighbor_path_attribute_discard_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor path-attribute discard (1-255)...",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Manipulate path attributes from incoming UPDATE messages\n"
-      "Drop specified attributes from incoming UPDATE messages\n"
-      "Attribute number\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	uint8_t *attrs;
-	int count;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	attrs = bgp_neighbor_path_attribute_numbers(argc, argv, &count);
-	ret = bgp_neighbor_path_attribute_discard_set(peer, attrs, count, &out);
-	XFREE(MTYPE_TMP, attrs);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(no_neighbor_path_attribute_discard,
-      no_neighbor_path_attribute_discard_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor path-attribute discard [(1-255)]",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Manipulate path attributes from incoming UPDATE messages\n"
-      "Drop specified attributes from incoming UPDATE messages\n"
-      "Attribute number\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	uint8_t *attrs;
-	int count;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	attrs = bgp_neighbor_path_attribute_numbers(argc, argv, &count);
-	ret = bgp_neighbor_path_attribute_discard_unset(peer, attrs, count, &out);
-	XFREE(MTYPE_TMP, attrs);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(neighbor_path_attribute_treat_as_withdraw,
-      neighbor_path_attribute_treat_as_withdraw_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor path-attribute treat-as-withdraw (1-255)...",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Manipulate path attributes from incoming UPDATE messages\n"
-      "Treat-as-withdraw any incoming BGP UPDATE messages that contain the specified attribute\n"
-      "Attribute number\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	uint8_t *attrs;
-	int count;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	attrs = bgp_neighbor_path_attribute_numbers(argc, argv, &count);
-	ret = bgp_neighbor_path_attribute_treat_as_withdraw_set(peer, attrs, count, &out);
-	XFREE(MTYPE_TMP, attrs);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(no_neighbor_path_attribute_treat_as_withdraw,
-      no_neighbor_path_attribute_treat_as_withdraw_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor path-attribute treat-as-withdraw (1-255)...",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Manipulate path attributes from incoming UPDATE messages\n"
-      "Treat-as-withdraw any incoming BGP UPDATE messages that contain the specified attribute\n"
-      "Attribute number\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	uint8_t *attrs;
-	int count;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	attrs = bgp_neighbor_path_attribute_numbers(argc, argv, &count);
-	ret = bgp_neighbor_path_attribute_treat_as_withdraw_unset(peer, attrs, count, &out);
-	XFREE(MTYPE_TMP, attrs);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(neighbor_encap_srv6,
-      neighbor_encap_srv6_cmd,
-      "[no] neighbor <X:X::X:X|WORD>$neighbor <encapsulation-srv6|encapsulation-srv6-relax>$encap",
-      NO_STR
-      NEIGHBOR_STR
-      "Neighbor IPv6 address\n"
-      "Neighbor tag\n"
-      "Advertise routes with SRv6 prefix SID to the neighbor\n"
-      "Advertise routes with and without SRv6 prefix SID the neighbor\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	afi_t afi;
-	bool relax;
-	struct peer *peer;
-	safi_t safi = SAFI_UNICAST;
-
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	afi = bgp_node_afi(vty);
-	relax = !strncmp(encap, "encapsulation-srv6-relax", 25);
-
-	if (no) {
-		ret = bgp_neighbor_af_encap_srv6_unset_check(peer, afi, safi, relax, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_af_encap_srv6_unset(peer, afi, safi, relax, &out);
-	} else {
-		ret = bgp_neighbor_af_encap_srv6_set_check(peer, afi, safi, relax, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_af_encap_srv6_set(peer, afi, safi, relax, &out);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(sid_export,
-      sid_export_cmd,
-      "[no] sid export <(1-1048575)$sid_idx|auto$sid_auto|explicit$sid_explicit X:X::X:X$sid_value> [behavior dt46$behavior_dt46] [route-map RMAP$rmap_str]",
-      NO_STR
-      "Sid value for VRF\n"
-      "Encapsulation SRv6 over default vrf\n"
-      "Sid allocation index\n"
-      "Automatically assign a label\n"
-      "Explicitly assign a sid value\n"
-      "Sid value\n"
-      "Specify SRv6 SID behavior\n"
-      "Allocate a DT46 SID\n"
-      "Specify route-map name\n"
-      "Name of route-map\n")
-{
-	afi_t afi = bgp_node_afi(vty);
-	struct bgp_sid_alloc sid = {
-		.mode = sid_auto ? BGP_SID_ALLOC_AUTO
-				 : (sid_explicit ? BGP_SID_ALLOC_EXPLICIT : BGP_SID_ALLOC_INDEX),
-		.index = sid_idx,
-		.addr = sid_value,
-	};
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	if (no) {
-		ret = bgp_srv6_unicast_sid_export_unset_check(bgp, afi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_srv6_unicast_sid_export_unset(bgp, afi);
-	} else {
-		ret = bgp_srv6_unicast_sid_export_set_check(bgp, afi, &sid, !!behavior_dt46, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_srv6_unicast_sid_export_set(bgp, afi, &sid, !!behavior_dt46,
-							      rmap_str);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(neighbor_damp,
-      neighbor_damp_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor dampening [(1-45)$half [(1-20000)$reuse (1-20000)$suppress (1-255)$max]]",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Enable neighbor route-flap dampening\n"
-      "Half-life time for the penalty\n"
-      "Value to start reusing a route\n"
-      "Value to start suppressing a route\n"
-      "Maximum duration to suppress a stable route\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer = peer_and_group_lookup_vty(vty, neighbor);
-
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-	if (!half)
-		half = DEFAULT_HALF_LIFE;
-	if (!reuse) {
-		reuse = DEFAULT_REUSE;
-		suppress = DEFAULT_SUPPRESS;
-		max = half * 4;
-	}
-	ret = bgp_neighbor_af_damp_set_rule(reuse, suppress, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_af_damp_set(peer, bgp_node_afi(vty), bgp_node_safi(vty), half,
-					       reuse, suppress, max);
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(no_neighbor_damp,
-      no_neighbor_damp_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor dampening [HALF [REUSE SUPPRESS MAX]]",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Enable neighbor route-flap dampening\n"
-      "Half-life time for the penalty\n"
-      "Value to start reusing a route\n"
-      "Value to start suppressing a route\n"
-      "Maximum duration to suppress a stable route\n")
-{
-	struct peer *peer = peer_and_group_lookup_vty(vty, neighbor);
-
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-	return bgp_cfg_vty_result(vty,
-				  bgp_neighbor_af_damp_unset(peer, bgp_node_afi(vty),
-							     bgp_node_safi(vty)),
-				  NULL);
-}
 
 DEFPY (show_ip_bgp_neighbor_damp_param,
        show_ip_bgp_neighbor_damp_param_cmd,
@@ -9137,13 +1534,9 @@ int set_ecom_list(struct vty *vty, int argc, struct cmd_token **argv, struct eco
 
 	for (; argc; --argc, ++argv) {
 		if (is_rt6)
-			ecomadd = ecommunity_str2com_ipv6(argv[0]->arg,
-						ECOMMUNITY_ROUTE_TARGET,
-						0);
+			ecomadd = ecommunity_str2com_ipv6(argv[0]->arg, ECOMMUNITY_ROUTE_TARGET, 0);
 		else
-			ecomadd = ecommunity_str2com(argv[0]->arg,
-						ECOMMUNITY_ROUTE_TARGET,
-						0);
+			ecomadd = ecommunity_str2com(argv[0]->arg, ECOMMUNITY_ROUTE_TARGET, 0);
 		if (!ecomadd) {
 			vty_out(vty, "Malformed community-list value\n");
 			if (ecom)
@@ -9242,1017 +1635,6 @@ int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_
 	return CMD_WARNING_CONFIG_FAILED;
 }
 
-/* The address family of the node of a leak command, AFI_MAX for another node. */
-static afi_t bgp_vty_vpn_afi(struct vty *vty)
-{
-	switch (vty->node) {
-	case BGP_IPV4_NODE:
-		return AFI_IP;
-	case BGP_IPV6_NODE:
-		return AFI_IP6;
-	default:
-		vty_out(vty,
-			"%% context error: valid only in address-family <ipv4|ipv6> unicast block\n");
-		return AFI_MAX;
-	}
-}
-
-/*
- * The body of `[no] rd vpn export RD` and of `no rd vpn export`: the form
- * without a value is not an ALIAS of the DEFPY, whose check of the RD its
- * grammar requires would refuse it ("Internal CLI error").
- */
-static int af_rd_vpn_export_run(struct vty *vty, bool yes, const char *rd_str)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct prefix_rd prd;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	afi_t afi;
-
-	if (yes && !str2prefix_rd(rd_str, &prd)) {
-		vty_out(vty, "%% Malformed rd\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (yes) {
-		ret = bgp_vpn_rd_export_set_check(bgp, afi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_rd_export_set(bgp, afi, rd_str, &prd);
-	} else {
-		ret = bgp_vpn_rd_export_unset_check(bgp, afi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_rd_export_unset(bgp, afi);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY (af_rd_vpn_export,
-       af_rd_vpn_export_cmd,
-       "[no] rd vpn export ASN:NN_OR_IP-ADDRESS:NN$rd_str",
-       NO_STR
-       "Specify route distinguisher\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from current address-family to vpn\n"
-       "Route Distinguisher (<as-number>:<number> | <ip-address>:<number>)\n")
-{
-	int idx = 0;
-
-	return af_rd_vpn_export_run(vty, !argv_find(argv, argc, "no", &idx), rd_str);
-}
-
-DEFPY (af_no_rd_vpn_export,
-       af_no_rd_vpn_export_cmd,
-       "no rd vpn export",
-       NO_STR
-       "Specify route distinguisher\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from current address-family to vpn\n")
-{
-	return af_rd_vpn_export_run(vty, false, NULL);
-}
-
-DEFPY(af_label_vpn_export_allocation_mode,
-      af_label_vpn_export_allocation_mode_cmd,
-      "[no$no] label vpn export allocation-mode <per-vrf$label_per_vrf|per-nexthop$label_per_nh>",
-      NO_STR
-      "label value for VRF\n"
-      "Between current address-family and vpn\n"
-      "For routes leaked from current address-family to vpn\n"
-      "Label allocation mode\n"
-      "Allocate one label for all BGP updates of the VRF\n"
-      "Allocate a label per connected next-hop in the VRF\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	afi_t afi;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no) {
-		ret = bgp_vpn_label_export_mode_unset_check(bgp, afi, !!label_per_nh, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_label_export_mode_unset(bgp, afi);
-	} else {
-		ret = bgp_vpn_label_export_mode_set_check(bgp, afi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_label_export_mode_set(bgp, afi, !!label_per_nh);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY (af_label_vpn_export,
-       af_label_vpn_export_cmd,
-       "[no] label vpn export <(0-1048575)$label_val|auto$label_auto>",
-       NO_STR
-       "label value for VRF\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from current address-family to vpn\n"
-       "Label Value <0-1048575>\n"
-       "Automatically assign a label\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	mpls_label_t label = (mpls_label_t)label_val;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	afi_t afi;
-	int idx = 0;
-	bool yes = true;
-
-	if (argv_find(argv, argc, "no", &idx))
-		yes = false;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (yes) {
-		ret = bgp_vpn_label_export_set_check(bgp, afi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_label_export_set(bgp, afi, !!label_auto, label);
-	} else {
-		ret = bgp_vpn_label_export_unset_check(bgp, afi, !!label_auto, label, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_label_export_unset(bgp, afi);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY (af_sid_vpn_export,
-       af_sid_vpn_export_cmd,
-       "[no] sid vpn export <(1-4294967295)$sid_idx|auto$sid_auto|explicit$sid_explicit X:X::X:X$sid_value>",
-       NO_STR
-       "sid value for VRF\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from current address-family to vpn\n"
-       "Sid allocation index\n"
-       "Automatically assign a label\n"
-       "Explicitly assign a sid value\n"
-       "Sid value\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_sid_alloc sid = {
-		.mode = sid_auto ? BGP_SID_ALLOC_AUTO
-				 : (sid_explicit ? BGP_SID_ALLOC_EXPLICIT : BGP_SID_ALLOC_INDEX),
-		.index = sid_idx,
-		.addr = sid_value,
-	};
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	afi_t afi;
-	int idx = 0;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (argv_find(argv, argc, "no", &idx)) {
-		ret = bgp_vpn_sid_export_unset_check(bgp, afi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_sid_export_unset(bgp, afi);
-	} else {
-		ret = bgp_vpn_sid_export_set_check(bgp, afi, &sid, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_sid_export_set(bgp, afi, &sid);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY (bgp_sid_vpn_export,
-       bgp_sid_vpn_export_cmd,
-       "[no] sid vpn per-vrf export <(1-4294967295)$sid_idx|auto$sid_auto|explicit$sid_explicit X:X::X:X$sid_value>",
-       NO_STR
-       "sid value for VRF\n"
-       "Between current vrf and vpn\n"
-       "sid per-VRF (both IPv4 and IPv6 address families)\n"
-       "For routes leaked from current vrf to vpn\n"
-       "Sid allocation index\n"
-       "Automatically assign a label\n"
-       "Explicitly assign a sid value\n"
-       "Sid value\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_sid_alloc sid = {
-		.mode = sid_auto ? BGP_SID_ALLOC_AUTO
-				 : (sid_explicit ? BGP_SID_ALLOC_EXPLICIT : BGP_SID_ALLOC_INDEX),
-		.index = sid_idx,
-		.addr = sid_value,
-	};
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	if (no) {
-		ret = bgp_vpn_sid_per_vrf_export_unset(bgp, &out);
-	} else {
-		ret = bgp_vpn_sid_per_vrf_export_set_check(bgp, &sid, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_sid_per_vrf_export_set(bgp, &sid);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS (af_label_vpn_export,
-       af_no_label_vpn_export_cmd,
-       "no label vpn export",
-       NO_STR
-       "label value for VRF\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from current address-family to vpn\n")
-
-ALIAS (bgp_sid_vpn_export,
-       no_bgp_sid_vpn_export_cmd,
-       "no$no sid vpn per-vrf export",
-       NO_STR
-       "sid value for VRF\n"
-       "Between current vrf and vpn\n"
-       "sid per-VRF (both IPv4 and IPv6 address families)\n"
-       "For routes leaked from current vrf to vpn\n")
-
-DEFPY (af_nexthop_vpn_export,
-       af_nexthop_vpn_export_cmd,
-       "[no] nexthop vpn export [<A.B.C.D|X:X::X:X>$nexthop_su]",
-       NO_STR
-       "Specify next hop to use for VRF advertised prefixes\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from current address-family to vpn\n"
-       "IPv4 prefix\n"
-       "IPv6 prefix\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	afi_t afi;
-	struct prefix p;
-
-	if (!no) {
-		if (!nexthop_su) {
-			vty_out(vty, "%% Nexthop required\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		if (!sockunion2hostprefix(nexthop_su, &p))
-			return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (!no) {
-		ret = bgp_vpn_nexthop_export_set_check(bgp, afi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_nexthop_export_set(bgp, afi, &p);
-	} else {
-		ret = bgp_vpn_nexthop_export_unset_check(bgp, afi, &out);
-		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_nexthop_export_unset(bgp, afi);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-static int vpn_policy_getdirs(struct vty *vty, const char *dstr, int *dodir)
-{
-	if (!strcmp(dstr, "import")) {
-		dodir[BGP_VPN_POLICY_DIR_FROMVPN] = 1;
-	} else if (!strcmp(dstr, "export")) {
-		dodir[BGP_VPN_POLICY_DIR_TOVPN] = 1;
-	} else if (!strcmp(dstr, "both")) {
-		dodir[BGP_VPN_POLICY_DIR_FROMVPN] = 1;
-		dodir[BGP_VPN_POLICY_DIR_TOVPN] = 1;
-	} else {
-		vty_out(vty, "%% direction parse error\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	return CMD_SUCCESS;
-}
-
-/*
- * The body of `[no] rt vpn DIR RTLIST...` and of `no rt vpn DIR` (as an
- * ALIAS, the form without a list would be refused as "Internal CLI error
- * [rtlist]").
- */
-static int af_rt_vpn_imexport_run(struct vty *vty, int argc, struct cmd_token *argv[],
-				  const char *direction_str)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result result;
-	int ret;
-	struct ecommunity *ecom = NULL;
-	int dodir[BGP_VPN_POLICY_DIR_MAX] = {0};
-	enum vpn_policy_direction dir;
-	afi_t afi;
-	int idx = 0;
-	bool yes = true;
-
-	if (argv_find(argv, argc, "no", &idx))
-		yes = false;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (yes)
-		result = bgp_vpn_rt_set_check(bgp, afi, &out);
-	else
-		result = bgp_vpn_rt_unset_check(bgp, afi, &out);
-	if (result != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, result, &out);
-
-	ret = vpn_policy_getdirs(vty, direction_str, dodir);
-	if (ret != CMD_SUCCESS)
-		return ret;
-
-	if (yes) {
-		if (!argv_find(argv, argc, "RTLIST", &idx)) {
-			vty_out(vty, "%% Missing RTLIST\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		ret = set_ecom_list(vty, argc - idx, argv + idx, &ecom, false);
-		if (ret != CMD_SUCCESS) {
-			return ret;
-		}
-	}
-
-	/* both: import, then export, one transition */
-	vpn_leak_hold_take();
-	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; ++dir) {
-		if (!dodir[dir])
-			continue;
-
-		if (yes)
-			result = bgp_vpn_rt_set(bgp, afi, dir, ecom);
-		else
-			result = bgp_vpn_rt_unset(bgp, afi, dir);
-	}
-	vpn_leak_hold_release();
-
-	if (ecom)
-		ecommunity_free(&ecom);
-
-	return bgp_cfg_vty_result(vty, result, &out);
-}
-
-DEFPY (af_rt_vpn_imexport,
-       af_rt_vpn_imexport_cmd,
-       "[no] <rt|route-target> vpn <import|export|both>$direction_str RTLIST...",
-       NO_STR
-       "Specify route target list\n"
-       "Specify route target list\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from vpn to current address-family: match any\n"
-       "For routes leaked from current address-family to vpn: set\n"
-       "both import: match any and export: set\n"
-       "Space separated route target list (A.B.C.D:MN|EF:OPQR|GHJK:MN)\n")
-{
-	return af_rt_vpn_imexport_run(vty, argc, argv, direction_str);
-}
-
-DEFPY (af_no_rt_vpn_imexport,
-       af_no_rt_vpn_imexport_cmd,
-       "no <rt|route-target> vpn <import|export|both>$direction_str",
-       NO_STR
-       "Specify route target list\n"
-       "Specify route target list\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from vpn to current address-family\n"
-       "For routes leaked from current address-family to vpn\n"
-       "both import and export\n")
-{
-	return af_rt_vpn_imexport_run(vty, argc, argv, direction_str);
-}
-
-/*
- * The body of `[no] route-map vpn DIR RMAP` and of `no route-map vpn DIR`
- * (as an ALIAS, the form without a name would be refused as "Internal CLI
- * error [rmap_str]").
- */
-static int af_route_map_vpn_imexport_run(struct vty *vty, int argc, struct cmd_token *argv[],
-					 const char *direction_str, const char *rmap_str)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result result;
-	int ret;
-	int dodir[BGP_VPN_POLICY_DIR_MAX] = {0};
-	enum vpn_policy_direction dir;
-	afi_t afi;
-	int idx = 0;
-	bool yes = true;
-
-	if (argv_find(argv, argc, "no", &idx))
-		yes = false;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (yes)
-		result = bgp_vpn_route_map_set_check(bgp, afi, &out);
-	else
-		result = bgp_vpn_route_map_unset_check(bgp, afi, &out);
-	if (result != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, result, &out);
-
-	ret = vpn_policy_getdirs(vty, direction_str, dodir);
-	if (ret != CMD_SUCCESS)
-		return ret;
-
-	/* one direction: the grammar has no "both" here */
-	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; ++dir) {
-		if (!dodir[dir])
-			continue;
-
-		if (yes)
-			result = bgp_vpn_route_map_set(bgp, afi, dir, rmap_str,
-						       vty_is_shell_serv(vty), &out);
-		else
-			result = bgp_vpn_route_map_unset(bgp, afi, dir);
-	}
-
-	return bgp_cfg_vty_result(vty, result, &out);
-}
-
-DEFPY (af_route_map_vpn_imexport,
-       af_route_map_vpn_imexport_cmd,
-/* future: "route-map <vpn|evpn|vrf NAME> <import|export> RMAP" */
-       "[no] route-map vpn <import|export>$direction_str RMAP$rmap_str",
-       NO_STR
-       "Specify route map\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from vpn to current address-family\n"
-       "For routes leaked from current address-family to vpn\n"
-       "name of route-map\n")
-{
-	return af_route_map_vpn_imexport_run(vty, argc, argv, direction_str, rmap_str);
-}
-
-DEFPY (af_no_route_map_vpn_imexport,
-       af_no_route_map_vpn_imexport_cmd,
-       "no route-map vpn <import|export>$direction_str",
-       NO_STR
-       "Specify route map\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from vpn to current address-family\n"
-       "For routes leaked from current address-family to vpn\n")
-{
-	return af_route_map_vpn_imexport_run(vty, argc, argv, direction_str, NULL);
-}
-
-DEFPY(af_import_vrf_route_map, af_import_vrf_route_map_cmd,
-      "import vrf route-map RMAP$rmap_str",
-      "Import routes from another VRF\n"
-      "Vrf routes being filtered\n"
-      "Specify route map\n"
-      "name of route-map\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result result;
-	afi_t afi;
-	struct bgp *bgp_default;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	result = bgp_vrf_import_route_map_set_check(bgp, afi, &out);
-	if (result != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, result, &out);
-
-	bgp_default = bgp_get_default();
-	if (!bgp_default) {
-		int32_t ret;
-		as_t as = BGP_AS_ZERO;
-
-		/* Auto-create with an unspecified ASN, to be filled in later. */
-		ret = bgp_get_vty(&bgp_default, &as, NULL,
-				  BGP_INSTANCE_TYPE_DEFAULT, NULL,
-				  ASNOTATION_UNDEFINED);
-
-		if (ret) {
-			vty_out(vty,
-				"VRF default is not configured as a bgp instance\n");
-			return CMD_WARNING;
-		}
-
-		SET_FLAG(bgp_default->flags, BGP_FLAG_INSTANCE_HIDDEN);
-	}
-
-	result = bgp_vrf_import_route_map_set(bgp, afi, rmap_str, vty_is_shell_serv(vty), &out);
-
-	return bgp_cfg_vty_result(vty, result, &out);
-}
-
-DEFPY(af_no_import_vrf_route_map, af_no_import_vrf_route_map_cmd,
-      "no import vrf route-map [RMAP$rmap_str]",
-      NO_STR
-      "Import routes from another VRF\n"
-      "Vrf routes being filtered\n"
-      "Specify route map\n"
-      "name of route-map\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result result;
-	afi_t afi;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	result = bgp_vrf_import_route_map_unset_check(bgp, afi, &out);
-	if (result == BGP_CFG_OK)
-		result = bgp_vrf_import_route_map_unset(bgp, afi);
-
-	return bgp_cfg_vty_result(vty, result, &out);
-}
-
-DEFPY(bgp_imexport_vrf, bgp_imexport_vrf_cmd,
-      "[no] import vrf VIEWVRFNAME$import_name",
-      NO_STR
-      "Import routes from another VRF\n"
-      "VRF to import from\n"
-      "The name of the VRF\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result result;
-	struct bgp *bgp_default;
-	int32_t ret = 0;
-	as_t as = bgp->as;
-	bool remove = false;
-	int32_t idx = 0;
-	afi_t afi;
-
-	if (import_name == NULL) {
-		vty_out(vty, "%% Missing import name\n");
-		return CMD_WARNING;
-	}
-
-	if (strcmp(import_name, "route-map") == 0) {
-		vty_out(vty, "%% Must include route-map name\n");
-		return CMD_WARNING;
-	}
-
-	if (argv_find(argv, argc, "no", &idx))
-		remove = true;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (remove)
-		result = bgp_vrf_import_unset_check(bgp, afi, import_name, &out);
-	else
-		result = bgp_vrf_import_set_check(bgp, afi, import_name, &out);
-	if (result != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, result, &out);
-
-	bgp_default = bgp_get_default();
-	if (!bgp_default) {
-		as = BGP_AS_ZERO;
-
-		/* Auto-create with an unspecified ASN, to be filled in later. */
-		ret = bgp_get_vty(&bgp_default, &as, NULL,
-				  BGP_INSTANCE_TYPE_DEFAULT, NULL,
-				  ASNOTATION_UNDEFINED);
-
-		if (ret) {
-			vty_out(vty,
-				"VRF default is not configured as a bgp instance\n");
-			return CMD_WARNING;
-		}
-
-		SET_FLAG(bgp_default->flags, BGP_FLAG_INSTANCE_HIDDEN);
-	}
-
-	/* one transition */
-	vpn_leak_hold_take();
-	if (remove)
-		result = bgp_vrf_import_unset(bgp, afi, import_name);
-	else
-		result = bgp_vrf_import_set(bgp, afi, import_name);
-	vpn_leak_hold_release();
-
-	return bgp_cfg_vty_result(vty, result, &out);
-}
-
-/* This command is valid only in a bgp vrf instance or the default instance */
-DEFPY (bgp_imexport_vpn,
-       bgp_imexport_vpn_cmd,
-       "[no] <import|export>$direction_str vpn",
-       NO_STR
-       "Import routes to this address-family\n"
-       "Export routes from this address-family\n"
-       "to/from default instance VPN RIB\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result result;
-	afi_t afi;
-	safi_t safi;
-	int idx = 0;
-	bool yes = true;
-	bool import;
-
-	if (argv_find(argv, argc, "no", &idx))
-		yes = false;
-
-	if (yes) {
-		afi = bgp_vty_vpn_afi(vty);
-		if (afi == AFI_MAX)
-			return CMD_WARNING_CONFIG_FAILED;
-		result = bgp_vpn_imexport_set_check(bgp, afi, &out);
-	} else {
-		result = bgp_vpn_imexport_unset_check(bgp, &out);
-	}
-	if (result != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, result, &out);
-
-	afi = bgp_node_afi(vty);
-	safi = bgp_node_safi(vty);
-	if ((SAFI_UNICAST != safi) || ((AFI_IP != afi) && (AFI_IP6 != afi))) {
-		vty_out(vty, "%% import|export vpn valid only for unicast ipv4|ipv6\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (!strcmp(direction_str, "import")) {
-		import = true;
-	} else if (!strcmp(direction_str, "export")) {
-		import = false;
-	} else {
-		vty_out(vty, "%% unknown direction %s\n", direction_str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (import)
-		result = yes ? bgp_vpn_import_set(bgp, afi) : bgp_vpn_import_unset(bgp, afi);
-	else
-		result = yes ? bgp_vpn_export_set(bgp, afi) : bgp_vpn_export_unset(bgp, afi);
-
-	return bgp_cfg_vty_result(vty, result, &out);
-}
-
-DEFPY (af_routetarget_import,
-       af_routetarget_import_cmd,
-       "[no] <rt|route-target|route-target6|rt6> redirect import RTLIST...",
-       NO_STR
-       "Specify route target list\n"
-       "Specify route target list\n"
-       "Specify route target list\n"
-       "Specify route target list\n"
-       "Flow-spec redirect type route target\n"
-       "Import routes to this address-family\n"
-       "Space separated route target list (A.B.C.D:MN|EF:OPQR|GHJK:MN|IPV6:MN)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result result;
-	int ret;
-	struct ecommunity *ecom = NULL;
-	afi_t afi;
-	int idx = 0, idx_unused = 0;
-	bool yes = true;
-	bool rt6 = false;
-
-	if (argv_find(argv, argc, "no", &idx))
-		yes = false;
-
-	if (argv_find(argv, argc, "rt6", &idx_unused) ||
-	    argv_find(argv, argc, "route-target6", &idx_unused))
-		rt6 = true;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (yes)
-		result = bgp_vpn_redirect_rt_set_check(bgp, afi, &out);
-	else
-		result = bgp_vpn_redirect_rt_unset_check(bgp, afi, &out);
-	if (result != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, result, &out);
-
-	if (rt6 && afi != AFI_IP6)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (yes) {
-		if (!argv_find(argv, argc, "RTLIST", &idx)) {
-			vty_out(vty, "%% Missing RTLIST\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		ret = set_ecom_list(vty, argc - idx, argv + idx, &ecom, rt6);
-		if (ret != CMD_SUCCESS)
-			return ret;
-	}
-
-	if (yes)
-		result = bgp_vpn_redirect_rt_set(bgp, afi, ecom);
-	else
-		result = bgp_vpn_redirect_rt_unset(bgp, afi);
-
-	if (ecom)
-		ecommunity_free(&ecom);
-
-	return bgp_cfg_vty_result(vty, result, &out);
-}
-
-DEFUN_NOSH(address_family_ipv4_safi, address_family_ipv4_safi_cmd,
-	   "address-family ipv4 [<unicast|multicast|vpn|labeled-unicast|flowspec|unreachability>]",
-	   "Enter Address Family command mode\n" BGP_AF_STR BGP_SAFI_WITH_LABEL_HELP_STR)
-{
-
-	if (argc == 3) {
-		VTY_DECLVAR_CONTEXT(bgp, bgp);
-		safi_t safi = bgp_vty_safi_from_str(argv[2]->text);
-		if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT
-		    && safi != SAFI_UNICAST && safi != SAFI_MULTICAST
-		    && safi != SAFI_EVPN) {
-			vty_out(vty,
-				"Only Unicast/Multicast/EVPN SAFIs supported in non-core instances.\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		vty->node = bgp_node_type(AFI_IP, safi);
-	} else
-		vty->node = BGP_IPV4_NODE;
-
-	return CMD_SUCCESS;
-}
-
-DEFUN_NOSH(address_family_ipv6_safi, address_family_ipv6_safi_cmd,
-	   "address-family ipv6 [<unicast|multicast|vpn|labeled-unicast|flowspec|unreachability>]",
-	   "Enter Address Family command mode\n" BGP_AF_STR BGP_SAFI_WITH_LABEL_HELP_STR)
-{
-	if (argc == 3) {
-		VTY_DECLVAR_CONTEXT(bgp, bgp);
-		safi_t safi = bgp_vty_safi_from_str(argv[2]->text);
-		if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT
-		    && safi != SAFI_UNICAST && safi != SAFI_MULTICAST
-		    && safi != SAFI_EVPN) {
-			vty_out(vty,
-				"Only Unicast/Multicast/EVPN SAFIs supported in non-core instances.\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		vty->node = bgp_node_type(AFI_IP6, safi);
-	} else
-		vty->node = BGP_IPV6_NODE;
-
-	return CMD_SUCCESS;
-}
-
-#ifdef KEEP_OLD_VPN_COMMANDS
-DEFUN_NOSH (address_family_vpnv4,
-       address_family_vpnv4_cmd,
-       "address-family vpnv4 [unicast]",
-       "Enter Address Family command mode\n"
-       BGP_AF_STR
-       BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV4_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUN_NOSH (address_family_vpnv6,
-       address_family_vpnv6_cmd,
-       "address-family vpnv6 [unicast]",
-       "Enter Address Family command mode\n"
-       BGP_AF_STR
-       BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV6_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* KEEP_OLD_VPN_COMMANDS */
-
-DEFUN_NOSH (address_family_evpn,
-       address_family_evpn_cmd,
-       "address-family l2vpn evpn",
-       "Enter Address Family command mode\n"
-       BGP_AF_STR
-       BGP_AF_MODIFIER_STR)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	vty->node = BGP_EVPN_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUN_NOSH(address_family_link_state,
-	address_family_link_state_cmd,
-	"address-family link-state [link-state]",
-	"Enter Address Family command mode\n"
-	"Link-State Address Family\n"
-	"Link-State Subsequent Address Family\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	vty->node = BGP_LS_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUN_NOSH (bgp_segment_routing_srv6,
-            bgp_segment_routing_srv6_cmd,
-            "segment-routing srv6",
-            "Segment-Routing configuration\n"
-            "Segment-Routing SRv6 configuration\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	vty->node = BGP_SRV6_NODE;
-	return CMD_SUCCESS;
-}
-
-static void bgp_segment_routing_srv6_hencaps_refresh(struct bgp *bgp)
-{
-	struct bgp *bgp_inst;
-	struct listnode *node;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_inst)) {
-		bgp_zebra_update_srv6_encap_routes(bgp_inst, AFI_IP, bgp, false);
-		bgp_zebra_update_srv6_encap_routes(bgp_inst, AFI_IP6, bgp, false);
-
-		bgp_zebra_update_srv6_encap_routes(bgp_inst, AFI_IP, bgp, true);
-		bgp_zebra_update_srv6_encap_routes(bgp_inst, AFI_IP6, bgp, true);
-	}
-}
-
-static void bgp_srv6_only_change(struct bgp *bgp, bool enable)
-{
-	struct bgp *bgp_inst;
-	struct listnode *node;
-
-	/* pre-change */
-	if (bgp == bgp_get_default()) {
-		/* srv6-only changed on default BGP instance, refresh importation to vrf */
-		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_inst)) {
-			if (bgp_inst->inst_type == BGP_INSTANCE_TYPE_VIEW)
-				continue;
-			vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, bgp_get_default(),
-					   bgp_inst);
-			vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP6, bgp_get_default(),
-					   bgp_inst);
-		}
-	}
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, bgp_get_default(), bgp);
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP6, bgp_get_default(), bgp);
-
-	bgp->srv6_only = enable;
-
-	/* post-change */
-	if (bgp_get_default() == bgp) {
-		/* srv6-only changed on default BGP instance, refresh importation to vrf */
-		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_inst)) {
-			if (bgp_inst->inst_type == BGP_INSTANCE_TYPE_VIEW)
-				continue;
-			vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, bgp_get_default(),
-					    bgp_inst);
-			vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP6, bgp_get_default(),
-					    bgp_inst);
-		}
-	}
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, bgp_get_default(), bgp);
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP6, bgp_get_default(), bgp);
-}
-
-DEFUN (no_bgp_segment_routing_srv6,
-       no_bgp_segment_routing_srv6_cmd,
-       "no segment-routing srv6",
-       NO_STR
-       "Segment-Routing configuration\n"
-       "Segment-Routing SRv6 configuration\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	if (strlen(bgp->srv6_locator_name) > 0)
-		if (bgp_srv6_locator_unset(bgp) < 0)
-			return CMD_WARNING_CONFIG_FAILED;
-
-	if (bgp->srv6_encap_behavior != SRV6_HEADEND_BEHAVIOR_H_ENCAPS) {
-		bgp->srv6_encap_behavior = SRV6_HEADEND_BEHAVIOR_H_ENCAPS;
-		bgp_segment_routing_srv6_hencaps_refresh(bgp);
-	}
-
-	if (!bgp->srv6_only)
-		bgp_srv6_only_change(bgp, true);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (bgp_srv6_encap_behavior,
-       bgp_srv6_encap_behavior_cmd,
-       "[no$no] encap-behavior <H_Encaps|H_Encaps_Red>$encap_behavior",
-       NO_STR
-       "Configure SRv6 encap mode\n"
-       "H.Encaps\n"
-       "H.Encaps.Red\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum srv6_headend_behavior srv6_encap_behavior;
-
-	bgp = bgp_get_default();
-	if (!bgp)
-		return CMD_SUCCESS;
-
-	if (strmatch(encap_behavior, "H_Encaps_Red"))
-		srv6_encap_behavior = SRV6_HEADEND_BEHAVIOR_H_ENCAPS_RED;
-	else
-		srv6_encap_behavior = SRV6_HEADEND_BEHAVIOR_H_ENCAPS;
-
-	if (no && ((srv6_encap_behavior != bgp->srv6_encap_behavior) ||
-		   (srv6_encap_behavior == SRV6_HEADEND_BEHAVIOR_H_ENCAPS)))
-		return CMD_SUCCESS;
-	else if (no == NULL && srv6_encap_behavior == bgp->srv6_encap_behavior)
-		return CMD_SUCCESS;
-
-	if (no)
-		bgp->srv6_encap_behavior = SRV6_HEADEND_BEHAVIOR_H_ENCAPS;
-	else
-		bgp->srv6_encap_behavior = srv6_encap_behavior;
-
-	bgp_segment_routing_srv6_hencaps_refresh(bgp);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (bgp_srv6_locator,
-       bgp_srv6_locator_cmd,
-       "locator NAME$name",
-       "Specify SRv6 locator\n"
-       "Specify SRv6 locator\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int ret;
-
-	if (strlen(bgp->srv6_locator_name) > 0) {
-		if (strcmp(name, bgp->srv6_locator_name) == 0)
-			return CMD_SUCCESS;
-
-		vty_out(vty, "srv6 locator is already configured\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	bgp_srv6_sids_unset(bgp);
-
-	snprintf(bgp->srv6_locator_name,
-		 sizeof(bgp->srv6_locator_name), "%s", name);
-
-	ret = bgp_zebra_srv6_manager_get_locator(name);
-	if (ret < 0)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (bgp_srv6_only,
-       bgp_srv6_only_cmd,
-       "[no] srv6-only",
-       NO_STR
-       "Only allow SRv6 and disallow MPLS routes\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	if ((!no && bgp->srv6_only) || (no && !bgp->srv6_only))
-		return CMD_SUCCESS;
-	bgp_srv6_only_change(bgp, !no);
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_bgp_srv6_locator,
-       no_bgp_srv6_locator_cmd,
-       "no locator NAME$name",
-       NO_STR
-       "Specify SRv6 locator\n"
-       "Specify SRv6 locator\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	/* when locator isn't configured, do nothing */
-	if (strlen(bgp->srv6_locator_name) < 1)
-		return CMD_SUCCESS;
-
-	/* name validation */
-	if (strcmp(name, bgp->srv6_locator_name) != 0) {
-		vty_out(vty, "%% No srv6 locator is configured\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* unset locator */
-	if (bgp_srv6_locator_unset(bgp) < 0)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return CMD_SUCCESS;
-}
-
 DEFPY (show_bgp_srv6,
        show_bgp_srv6_cmd,
        "show bgp segment-routing srv6",
@@ -10273,22 +1655,17 @@ DEFPY (show_bgp_srv6,
 	vty_out(vty, "locator_name: %s\n", bgp->srv6_locator_name);
 	if (bgp->srv6_locator) {
 		vty_out(vty, "  prefix: %pFX\n", &bgp->srv6_locator->prefix);
-		vty_out(vty, "  block-length: %d\n",
-			bgp->srv6_locator->block_bits_length);
-		vty_out(vty, "  node-length: %d\n",
-			bgp->srv6_locator->node_bits_length);
-		vty_out(vty, "  func-length: %d\n",
-			bgp->srv6_locator->function_bits_length);
-		vty_out(vty, "  arg-length: %d\n",
-			bgp->srv6_locator->argument_bits_length);
+		vty_out(vty, "  block-length: %d\n", bgp->srv6_locator->block_bits_length);
+		vty_out(vty, "  node-length: %d\n", bgp->srv6_locator->node_bits_length);
+		vty_out(vty, "  func-length: %d\n", bgp->srv6_locator->function_bits_length);
+		vty_out(vty, "  arg-length: %d\n", bgp->srv6_locator->argument_bits_length);
 	}
 	vty_out(vty, "locator_chunks:\n");
 	for (ALL_LIST_ELEMENTS_RO(bgp->srv6_locator_chunks, node, chunk)) {
 		vty_out(vty, "- %pFX\n", &chunk->prefix);
 		vty_out(vty, "  block-length: %d\n", chunk->block_bits_length);
 		vty_out(vty, "  node-length: %d\n", chunk->node_bits_length);
-		vty_out(vty, "  func-length: %d\n",
-			chunk->function_bits_length);
+		vty_out(vty, "  func-length: %d\n", chunk->function_bits_length);
 		vty_out(vty, "  arg-length: %d\n", chunk->argument_bits_length);
 	}
 
@@ -10300,8 +1677,7 @@ DEFPY (show_bgp_srv6,
 
 	vty_out(vty, "bgps:\n");
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		vty_out(vty, "- name: %s\n",
-			bgp->name ? bgp->name : "default");
+		vty_out(vty, "- name: %s\n", bgp->name ? bgp->name : "default");
 
 		vty_out(vty, "  vpn_policy[AFI_IP].tovpn_sid: %pI6\n",
 			bgp->vpn_policy[AFI_IP].tovpn_sid);
@@ -10315,29 +1691,9 @@ DEFPY (show_bgp_srv6,
 	return CMD_SUCCESS;
 }
 
-DEFUN_YANG_NOSH (exit_address_family,
-       exit_address_family_cmd,
-       "exit-address-family",
-       "Exit from Address Family configuration mode\n")
-{
-	if (vty->node == BGP_IPV4_NODE || vty->node == BGP_IPV4M_NODE
-	    || vty->node == BGP_IPV4L_NODE || vty->node == BGP_VPNV4_NODE
-	    || vty->node == BGP_IPV6_NODE || vty->node == BGP_IPV6M_NODE
-	    || vty->node == BGP_IPV6L_NODE || vty->node == BGP_VPNV6_NODE
-	    || vty->node == BGP_EVPN_NODE
-	    || vty->node == BGP_FLOWSPECV4_NODE
-	    || vty->node == BGP_FLOWSPECV6_NODE
-	    || vty->node == BGP_LS_NODE
-	    || vty->node == BGP_IPV4U_NODE
-	    || vty->node == BGP_IPV6U_NODE)
-		vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
 /* Recalculate bestpath and re-advertise a prefix */
-static int bgp_clear_prefix(struct vty *vty, const char *view_name,
-			    const char *ip_str, afi_t afi, safi_t safi,
-			    struct prefix_rd *prd)
+static int bgp_clear_prefix(struct vty *vty, const char *view_name, const char *ip_str, afi_t afi,
+			    safi_t safi, struct prefix_rd *prd)
 {
 	int ret;
 	struct prefix match;
@@ -10351,8 +1707,7 @@ static int bgp_clear_prefix(struct vty *vty, const char *view_name,
 	if (view_name) {
 		bgp = bgp_lookup_by_name(view_name);
 		if (bgp == NULL) {
-			vty_out(vty, "%% Can't find BGP instance %s\n",
-				view_name);
+			vty_out(vty, "%% Can't find BGP instance %s\n", view_name);
 			return CMD_WARNING;
 		}
 	} else {
@@ -10373,8 +1728,7 @@ static int bgp_clear_prefix(struct vty *vty, const char *view_name,
 	rib = bgp->rib[afi][safi];
 
 	if (safi == SAFI_MPLS_VPN) {
-		for (dest = bgp_table_top(rib); dest;
-		     dest = bgp_route_next(dest)) {
+		for (dest = bgp_table_top(rib); dest; dest = bgp_route_next(dest)) {
 			const struct prefix *dest_p = bgp_dest_get_prefix(dest);
 
 			if (prd && memcmp(dest_p->u.val, prd->val, 8) != 0)
@@ -10386,16 +1740,12 @@ static int bgp_clear_prefix(struct vty *vty, const char *view_name,
 
 			rm = bgp_node_match(table, &match);
 			if (rm != NULL) {
-				const struct prefix *rm_p =
-					bgp_dest_get_prefix(rm);
+				const struct prefix *rm_p = bgp_dest_get_prefix(rm);
 
 				if (rm_p->prefixlen == match.prefixlen) {
-					SET_FLAG(rm->flags,
-						 BGP_NODE_USER_CLEAR);
-					bgp_process(bgp, rm,
-						    bgp_dest_get_bgp_path_info(
-							    rm),
-						    afi, safi);
+					SET_FLAG(rm->flags, BGP_NODE_USER_CLEAR);
+					bgp_process(bgp, rm, bgp_dest_get_bgp_path_info(rm), afi,
+						    safi);
 				}
 				bgp_dest_unlock_node(rm);
 			}
@@ -10407,9 +1757,7 @@ static int bgp_clear_prefix(struct vty *vty, const char *view_name,
 
 			if (dest_p->prefixlen == match.prefixlen) {
 				SET_FLAG(dest->flags, BGP_NODE_USER_CLEAR);
-				bgp_process(bgp, dest,
-					    bgp_dest_get_bgp_path_info(dest),
-					    afi, safi);
+				bgp_process(bgp, dest, bgp_dest_get_bgp_path_info(dest), afi, safi);
 			}
 			bgp_dest_unlock_node(dest);
 		}
@@ -10563,11 +1911,9 @@ DEFUN(clear_ip_bgp_all, clear_ip_bgp_all_cmd,
 
 	/* [<soft [<in|out>]|in [prefix-filter]|out|message-stats|capabilities>] */
 	if (argv_find(argv, argc, "soft", &idx)) {
-		if (argv_find(argv, argc, "in", &idx)
-		    || argv_find(argv, argc, "out", &idx))
-			clr_type = strmatch(argv[idx]->text, "in")
-					   ? BGP_CLEAR_SOFT_IN
-					   : BGP_CLEAR_SOFT_OUT;
+		if (argv_find(argv, argc, "in", &idx) || argv_find(argv, argc, "out", &idx))
+			clr_type = strmatch(argv[idx]->text, "in") ? BGP_CLEAR_SOFT_IN
+								   : BGP_CLEAR_SOFT_OUT;
 		else
 			clr_type = BGP_CLEAR_SOFT_BOTH;
 	} else if (argv_find(argv, argc, "in", &idx)) {
@@ -10632,13 +1978,12 @@ DEFUN (clear_bgp_ipv6_safi_prefix,
 	int idx_safi = 0;
 	int idx_ipv6_prefix = 0;
 	safi_t safi = SAFI_UNICAST;
-	char *prefix = argv_find(argv, argc, "X:X::X:X/M", &idx_ipv6_prefix) ?
-		argv[idx_ipv6_prefix]->arg : NULL;
+	char *prefix = argv_find(argv, argc, "X:X::X:X/M", &idx_ipv6_prefix)
+			       ? argv[idx_ipv6_prefix]->arg
+			       : NULL;
 
 	argv_find_and_parse_safi(argv, argc, &idx_safi, &safi);
-	return bgp_clear_prefix(
-		vty, NULL, prefix, AFI_IP6,
-		safi, NULL);
+	return bgp_clear_prefix(vty, NULL, prefix, AFI_IP6, safi, NULL);
 }
 
 DEFUN (clear_bgp_instance_ipv6_safi_prefix,
@@ -10657,8 +2002,9 @@ DEFUN (clear_bgp_instance_ipv6_safi_prefix,
 	int idx_vrfview = 0;
 	int idx_ipv6_prefix = 0;
 	safi_t safi = SAFI_UNICAST;
-	char *prefix = argv_find(argv, argc, "X:X::X:X/M", &idx_ipv6_prefix) ?
-		argv[idx_ipv6_prefix]->arg : NULL;
+	char *prefix = argv_find(argv, argc, "X:X::X:X/M", &idx_ipv6_prefix)
+			       ? argv[idx_ipv6_prefix]->arg
+			       : NULL;
 	char *vrfview = NULL;
 
 	/* [<view|vrf> VIEWVRFNAME] */
@@ -10672,9 +2018,7 @@ DEFUN (clear_bgp_instance_ipv6_safi_prefix,
 	}
 	argv_find_and_parse_safi(argv, argc, &idx_safi, &safi);
 
-	return bgp_clear_prefix(
-		vty, vrfview, prefix,
-		AFI_IP6, safi, NULL);
+	return bgp_clear_prefix(vty, vrfview, prefix, AFI_IP6, safi, NULL);
 }
 
 DEFUN (show_bgp_views,
@@ -10694,15 +2038,13 @@ DEFUN (show_bgp_views,
 		/* Skip VRFs. */
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 			continue;
-		vty_out(vty, "\t%s (AS%s)\n", bgp->name ? bgp->name : "(null)",
-			bgp->as_pretty);
+		vty_out(vty, "\t%s (AS%s)\n", bgp->name ? bgp->name : "(null)", bgp->as_pretty);
 	}
 
 	return CMD_SUCCESS;
 }
 
-static inline void calc_peers_cfgd_estbd(struct bgp *bgp, int *peers_cfgd,
-					 int *peers_estbd)
+static inline void calc_peers_cfgd_estbd(struct bgp *bgp, int *peers_cfgd, int *peers_estbd)
 {
 	struct peer *peer;
 	struct listnode *node;
@@ -10717,8 +2059,7 @@ static inline void calc_peers_cfgd_estbd(struct bgp *bgp, int *peers_cfgd,
 	}
 }
 
-static void print_bgp_vrfs_listen_range(struct vty *vty, struct bgp *bgp,
-				      json_object *json)
+static void print_bgp_vrfs_listen_range(struct vty *vty, struct bgp *bgp, json_object *json)
 {
 	struct bgp_listen_range *range;
 	struct listnode *node;
@@ -10749,8 +2090,7 @@ static void print_bgp_vrfs_listen_range(struct vty *vty, struct bgp *bgp,
 	}
 }
 
-static void print_bgp_vrfs_confederation(struct vty *vty, struct bgp *bgp,
-					 json_object *json)
+static void print_bgp_vrfs_confederation(struct vty *vty, struct bgp *bgp, json_object *json)
 {
 	if (json) {
 		if (CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION))
@@ -10790,8 +2130,7 @@ static void print_bgp_vrfs_timers(struct vty *vty, struct bgp *bgp, json_object 
 			json_object_int_add(json, "keepaliveTimer", bgp->default_keepalive);
 			json_object_int_add(json, "holdTimer", bgp->default_holdtime);
 			/* SendQ stall teardown threshold (bgp_packet.c): 2 * holdtime */
-			json_object_int_add(json, "sendHoldTimer",
-					    bgp->default_holdtime * 2);
+			json_object_int_add(json, "sendHoldTimer", bgp->default_holdtime * 2);
 		}
 		if (bgp->condition_check_period != DEFAULT_CONDITIONAL_ROUTES_POLL_TIME)
 			json_object_int_add(json, "condAdvertismentTimer",
@@ -10936,8 +2275,7 @@ static void print_bgp_vrfs_route_targets(struct vty *vty, struct bgp *bgp, json_
 	}
 }
 
-static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json,
-			   const char *type)
+static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json, const char *type)
 {
 	int peers_cfg, peers_estb;
 	afi_t afi;
@@ -10947,22 +2285,18 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json,
 	enum global_mode gr_mode = bgp_global_gr_mode_get(bgp);
 
 	if (json) {
-		int64_t vrf_id_ui = (bgp->vrf_id == VRF_UNKNOWN)
-					    ? -1
-					    : (int64_t)bgp->vrf_id;
+		int64_t vrf_id_ui = (bgp->vrf_id == VRF_UNKNOWN) ? -1 : (int64_t)bgp->vrf_id;
 
 		json_object_string_add(json, "type", type);
 		json_object_int_add(json, "vrfId", vrf_id_ui);
-		json_object_string_addf(json, "routerId", "%pI4",
-					&bgp->router_id);
+		json_object_string_addf(json, "routerId", "%pI4", &bgp->router_id);
 		json_object_int_add(json, "as", bgp->as);
 		json_object_int_add(json, "numConfiguredPeers", peers_cfg);
 		json_object_int_add(json, "numEstablishedPeers", peers_estb);
 		json_object_int_add(json, "l3vni", bgp->l3vni);
 		json_object_string_addf(json, "rmac", "%pEA", &bgp->rmac);
-		json_object_string_add(
-			json, "interface",
-			ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id));
+		json_object_string_add(json, "interface",
+				       ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id));
 
 		if (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART)) {
 			struct graceful_restart_info *gr_info;
@@ -11080,8 +2414,8 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json,
 
 			/* Network configuration (walk static_routes; RIB holds paths, not bgp_static). */
 			if (bgp->static_routes[afi][safi]) {
-				for (dest = bgp_table_top(bgp->static_routes[afi][safi]);
-				     dest; dest = bgp_route_next(dest)) {
+				for (dest = bgp_table_top(bgp->static_routes[afi][safi]); dest;
+				     dest = bgp_route_next(dest)) {
 					if (!bgp_dest_has_bgp_path_info_data(dest))
 						continue;
 
@@ -11096,8 +2430,8 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json,
 						json_object_string_add(json_static, "routeMap",
 								       bgp_static->rmap.name);
 
-					json_object_object_addf(json_network, json_static,
-								"%pFX", p);
+					json_object_object_addf(json_network, json_static, "%pFX",
+								p);
 				}
 			}
 			json_object_object_add(json_addr, "network", json_network);
@@ -11106,8 +2440,7 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json,
 			if (bgp->aggregate[afi][safi]) {
 				for (dest = bgp_table_top(bgp->aggregate[afi][safi]); dest;
 				     dest = bgp_route_next(dest)) {
-					bgp_aggregate =
-						bgp_dest_get_bgp_aggregate_info(dest);
+					bgp_aggregate = bgp_dest_get_bgp_aggregate_info(dest);
 					if (bgp_aggregate == NULL)
 						continue;
 
@@ -11124,12 +2457,11 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json,
 						json_object_string_add(json_agg, "routeMap",
 								       bgp_aggregate->rmap.name);
 
-					json_object_object_addf(json_aggregate, json_agg,
-								"%pFX", p);
+					json_object_object_addf(json_aggregate, json_agg, "%pFX",
+								p);
 				}
 			}
-			json_object_object_add(json_addr, "aggregateAddress",
-					       json_aggregate);
+			json_object_object_add(json_addr, "aggregateAddress", json_aggregate);
 
 			json_object_object_add(json_af, get_afi_safi_str(afi, safi, true),
 					       json_addr);
@@ -11139,8 +2471,8 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json,
 }
 
 /* Static network / aggregate lines for `show bgp vrfs <name>` (plain text). */
-static void print_bgp_vrfs_detail_network_lines(struct vty *vty, struct bgp *bgp,
-						afi_t afi, safi_t safi)
+static void print_bgp_vrfs_detail_network_lines(struct vty *vty, struct bgp *bgp, afi_t afi,
+						safi_t safi)
 {
 	struct bgp_dest *dest;
 	struct bgp_static *bgp_static;
@@ -11166,8 +2498,8 @@ static void print_bgp_vrfs_detail_network_lines(struct vty *vty, struct bgp *bgp
 	}
 }
 
-static void print_bgp_vrfs_detail_aggregate_lines(struct vty *vty, struct bgp *bgp,
-						  afi_t afi, safi_t safi)
+static void print_bgp_vrfs_detail_aggregate_lines(struct vty *vty, struct bgp *bgp, afi_t afi,
+						  safi_t safi)
 {
 	struct bgp_dest *dest;
 	struct bgp_aggregate *bgp_aggregate;
@@ -11176,8 +2508,7 @@ static void print_bgp_vrfs_detail_aggregate_lines(struct vty *vty, struct bgp *b
 	if (!bgp->aggregate[afi][safi])
 		return;
 
-	for (dest = bgp_table_top(bgp->aggregate[afi][safi]); dest;
-	     dest = bgp_route_next(dest)) {
+	for (dest = bgp_table_top(bgp->aggregate[afi][safi]); dest; dest = bgp_route_next(dest)) {
 		bgp_aggregate = bgp_dest_get_bgp_aggregate_info(dest);
 		if (!bgp_aggregate)
 			continue;
@@ -11194,9 +2525,8 @@ static void print_bgp_vrfs_detail_aggregate_lines(struct vty *vty, struct bgp *b
 	}
 }
 
-static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
-				       json_object *json, const char *name,
-				       const char *type, bool use_vrf)
+static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_object *json,
+				       const char *name, const char *type, bool use_vrf)
 {
 	int peers_cfg, peers_estb;
 	afi_t afi;
@@ -11214,17 +2544,14 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id);
 			vty_out(vty, "Router Id %pI4\n", &bgp->router_id);
 			vty_out(vty, "AS number %u\n", bgp->as);
-			vty_out(vty,
-				"Num Configured Peers %d, Established %d\n",
-				peers_cfg, peers_estb);
+			vty_out(vty, "Num Configured Peers %d, Established %d\n", peers_cfg,
+				peers_estb);
 			vty_out(vty, "Global graceful restart mode is %s\n",
 				bgp_global_gr_mode_str[gr_mode]);
 			if (bgp->l3vni) {
-				vty_out(vty,
-					"L3VNI %u, L3VNI-SVI %s, Router MAC %pEA\n",
+				vty_out(vty, "L3VNI %u, L3VNI-SVI %s, Router MAC %pEA\n",
 					bgp->l3vni,
-					ifindex2ifname(bgp->l3vni_svi_ifindex,
-						       bgp->vrf_id),
+					ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id),
 					&bgp->rmac);
 			}
 			if (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART)) {
@@ -11341,15 +2668,11 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 		if (json) {
 			print_bgp_vrfs(bgp, vty, json, type);
 		} else {
-			vty_out(vty, "%4s  %-5d  %-16pI4  %-9u  %-10u  %-37s\n",
-				type,
-				bgp->vrf_id == VRF_UNKNOWN ? -1
-							   : (int)bgp->vrf_id,
+			vty_out(vty, "%4s  %-5d  %-16pI4  %-9u  %-10u  %-37s\n", type,
+				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id,
 				&bgp->router_id, peers_cfg, peers_estb, name);
-			vty_out(vty, "%11s  %-16u  %-21pEA  %-20s\n", " ",
-				bgp->l3vni, &bgp->rmac,
-				ifindex2ifname(bgp->l3vni_svi_ifindex,
-					       bgp->vrf_id));
+			vty_out(vty, "%11s  %-16u  %-21pEA  %-20s\n", " ", bgp->l3vni, &bgp->rmac,
+				ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id));
 		}
 	}
 
@@ -11392,8 +2715,7 @@ DEFPY (show_bgp_vrfs,
 			if (uj)
 				vty_json(vty, json);
 			else
-				vty_out(vty,
-					"%% Specified BGP instance not found\n");
+				vty_out(vty, "%% Specified BGP instance not found\n");
 
 			return CMD_WARNING;
 		}
@@ -11403,8 +2725,7 @@ DEFPY (show_bgp_vrfs,
 		if (uj)
 			json_vrf = json_object_new_object();
 
-		show_bgp_vrfs_detail_common(vty, bgp, json_vrf, name, type,
-					    true);
+		show_bgp_vrfs_detail_common(vty, bgp, json_vrf, name, type, true);
 
 		if (uj) {
 			json_object_object_add(json, name, json_vrf);
@@ -11430,12 +2751,10 @@ DEFPY (show_bgp_vrfs,
 
 		count++;
 		if (!uj && count == 1) {
-			vty_out(vty,
-				"%4s  %-5s  %-16s  %9s  %10s  %-37s\n",
-				"Type", "Id", "routerId", "#PeersCfg",
-				"#PeersEstb", "Name");
-			vty_out(vty, "%11s  %-16s  %-21s  %-6s\n", " ",
-				"L3-VNI", "RouterMAC", "Interface");
+			vty_out(vty, "%4s  %-5s  %-16s  %9s  %10s  %-37s\n", "Type", "Id",
+				"routerId", "#PeersCfg", "#PeersEstb", "Name");
+			vty_out(vty, "%11s  %-16s  %-21s  %-6s\n", " ", "L3-VNI", "RouterMAC",
+				"Interface");
 		}
 		if (uj)
 			json_vrf = json_object_new_object();
@@ -11448,8 +2767,7 @@ DEFPY (show_bgp_vrfs,
 			type = "VRF";
 		}
 
-		show_bgp_vrfs_detail_common(vty, bgp, json_vrf, bname, type,
-					    false);
+		show_bgp_vrfs_detail_common(vty, bgp, json_vrf, bname, type, false);
 
 		if (uj)
 			json_object_object_add(json_vrfs, bname, json_vrf);
@@ -11461,9 +2779,7 @@ DEFPY (show_bgp_vrfs,
 		vty_json(vty, json);
 	} else {
 		if (count)
-			vty_out(vty,
-				"\nTotal number of VRFs (including default): %d\n",
-				count);
+			vty_out(vty, "\nTotal number of VRFs (including default): %d\n", count);
 	}
 
 	return CMD_SUCCESS;
@@ -11626,10 +2942,10 @@ static void bgp_show_bestpath(struct vty *vty, struct bgp *bgp, json_object *jso
 					CHECK_FLAG(bgp->flags, BGP_FLAG_ASPATH_CONFED));
 
 		json_object_boolean_add(bestpath, "asPathMultiPathRelax",
-			CHECK_FLAG(bgp->flags, BGP_FLAG_ASPATH_MULTIPATH_RELAX));
+					CHECK_FLAG(bgp->flags, BGP_FLAG_ASPATH_MULTIPATH_RELAX));
 
 		json_object_boolean_add(bestpath, "asPathMultiPathRelaxAsSet",
-			CHECK_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET));
+					CHECK_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET));
 
 		json_object_boolean_add(bestpath, "peerTypeRelax",
 					CHECK_FLAG(bgp->flags, BGP_FLAG_PEERTYPE_MULTIPATH_RELAX));
@@ -11728,9 +3044,8 @@ DEFPY(show_bgp_vrf_bestpath, show_bgp_vrf_bestpath_cmd,
 
 	/* Handle specific VRF/VIEW case */
 	if (name && !show_all_vrfs && !show_all_views) {
-		bgp = strmatch(name, VRF_DEFAULT_NAME)
-			      ? bgp_get_default()
-			      : bgp_lookup_by_name(name);
+		bgp = strmatch(name, VRF_DEFAULT_NAME) ? bgp_get_default()
+						       : bgp_lookup_by_name(name);
 
 		if (!bgp) {
 			if (uj)
@@ -11756,7 +3071,6 @@ DEFPY(show_bgp_vrf_bestpath, show_bgp_vrf_bestpath_cmd,
 
 	/* Handle all VRFs and/or VIEWs case */
 	for (ALL_LIST_ELEMENTS_RO(inst, node, bgp)) {
-
 		switch (bgp->inst_type) {
 		case BGP_INSTANCE_TYPE_DEFAULT:
 			inst_name = VRF_DEFAULT_NAME;
@@ -11826,9 +3140,7 @@ static void bgp_show_martian_nexthops(struct vty *vty, struct bgp *bgp)
 	bgp_nexthop_show_address_hash(vty, bgp);
 
 	vty_out(vty, "Tunnel-ip database:\n");
-	hash_iterate(bgp->tip_hash,
-		     (void (*)(struct hash_bucket *, void *))show_tip_entry,
-		     vty);
+	hash_iterate(bgp->tip_hash, (void (*)(struct hash_bucket *, void *))show_tip_entry, vty);
 }
 
 DEFUN(show_bgp_martian_nexthop_db, show_bgp_martian_nexthop_db_cmd,
@@ -12174,40 +3486,31 @@ DEFUN (show_bgp_memory,
 	/* RIB related usage stats */
 	count = mtype_stats_alloc(MTYPE_BGP_NODE);
 	vty_out(vty, "%ld RIB nodes, using %s of memory\n", count,
-		mtype_memstr(memstrbuf, sizeof(memstrbuf),
-			     count * sizeof(struct bgp_dest)));
+		mtype_memstr(memstrbuf, sizeof(memstrbuf), count * sizeof(struct bgp_dest)));
 
 	count = mtype_stats_alloc(MTYPE_BGP_ROUTE);
 	vty_out(vty, "%ld BGP routes, using %s of memory\n", count,
-		mtype_memstr(memstrbuf, sizeof(memstrbuf),
-			     count * sizeof(struct bgp_path_info)));
+		mtype_memstr(memstrbuf, sizeof(memstrbuf), count * sizeof(struct bgp_path_info)));
 	if ((count = mtype_stats_alloc(MTYPE_BGP_ROUTE_EXTRA)))
-		vty_out(vty, "%ld BGP route ancillaries, using %s of memory\n",
-			count,
-			mtype_memstr(
-				memstrbuf, sizeof(memstrbuf),
-				count * sizeof(struct bgp_path_info_extra)));
+		vty_out(vty, "%ld BGP route ancillaries, using %s of memory\n", count,
+			mtype_memstr(memstrbuf, sizeof(memstrbuf),
+				     count * sizeof(struct bgp_path_info_extra)));
 
 	count = mtype_stats_alloc(MTYPE_BGP_ROUTE_EXTRA_EVPN);
 	if (count)
-		vty_out(vty, "%ld BGP extra info for EVPN, using %s of memory\n",
-			count,
+		vty_out(vty, "%ld BGP extra info for EVPN, using %s of memory\n", count,
 			mtype_memstr(memstrbuf, sizeof(memstrbuf),
 				     count * sizeof(struct bgp_path_info_extra_evpn)));
 
 	count = mtype_stats_alloc(MTYPE_BGP_ROUTE_EXTRA_FS);
 	if (count)
-		vty_out(vty,
-			"%ld BGP extra info for flowspec, using %s of memory\n",
-			count,
+		vty_out(vty, "%ld BGP extra info for flowspec, using %s of memory\n", count,
 			mtype_memstr(memstrbuf, sizeof(memstrbuf),
 				     count * sizeof(struct bgp_path_info_extra_fs)));
 
 	count = mtype_stats_alloc(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK);
 	if (count)
-		vty_out(vty,
-			"%ld BGP extra info for vrf leaking, using %s of memory\n",
-			count,
+		vty_out(vty, "%ld BGP extra info for vrf leaking, using %s of memory\n", count,
 			mtype_memstr(memstrbuf, sizeof(memstrbuf),
 				     count * sizeof(struct bgp_path_info_extra_vrfleak)));
 
@@ -12218,8 +3521,7 @@ DEFUN (show_bgp_memory,
 
 	if ((count = mtype_stats_alloc(MTYPE_BGP_PACKET)))
 		vty_out(vty, "%ld Packets, using %s of memory\n", count,
-			mtype_memstr(memstrbuf, sizeof(memstrbuf),
-				     count * sizeof(struct bpacket)));
+			mtype_memstr(memstrbuf, sizeof(memstrbuf), count * sizeof(struct bpacket)));
 
 	/* Adj-In/Out */
 	if ((count = mtype_stats_alloc(MTYPE_BGP_ADJ_IN)))
@@ -12232,22 +3534,19 @@ DEFUN (show_bgp_memory,
 				     count * sizeof(struct bgp_adj_out)));
 
 	if ((count = mtype_stats_alloc(MTYPE_BGP_NEXTHOP_CACHE)))
-		vty_out(vty, "%ld Nexthop cache entries, using %s of memory\n",
-			count,
+		vty_out(vty, "%ld Nexthop cache entries, using %s of memory\n", count,
 			mtype_memstr(memstrbuf, sizeof(memstrbuf),
 				     count * sizeof(struct bgp_nexthop_cache)));
 
 	if ((count = mtype_stats_alloc(MTYPE_BGP_DAMP_INFO)))
-		vty_out(vty, "%ld Dampening entries, using %s of memory\n",
-			count,
+		vty_out(vty, "%ld Dampening entries, using %s of memory\n", count,
 			mtype_memstr(memstrbuf, sizeof(memstrbuf),
 				     count * sizeof(struct bgp_damp_info)));
 
 	/* Attributes */
 	count = attr_count();
 	vty_out(vty, "%ld BGP attributes, using %s of memory\n", count,
-		mtype_memstr(memstrbuf, sizeof(memstrbuf),
-			     count * sizeof(struct attr)));
+		mtype_memstr(memstrbuf, sizeof(memstrbuf), count * sizeof(struct attr)));
 
 	if ((count = attr_unknown_count()))
 		vty_out(vty, "%ld unknown attributes\n", count);
@@ -12255,30 +3554,25 @@ DEFUN (show_bgp_memory,
 	/* AS_PATH attributes */
 	count = aspath_count();
 	vty_out(vty, "%ld BGP AS-PATH entries, using %s of memory\n", count,
-		mtype_memstr(memstrbuf, sizeof(memstrbuf),
-			     count * sizeof(struct aspath)));
+		mtype_memstr(memstrbuf, sizeof(memstrbuf), count * sizeof(struct aspath)));
 
 	count = mtype_stats_alloc(MTYPE_AS_SEG);
 	vty_out(vty, "%ld BGP AS-PATH segments, using %s of memory\n", count,
-		mtype_memstr(memstrbuf, sizeof(memstrbuf),
-			     count * sizeof(struct assegment)));
+		mtype_memstr(memstrbuf, sizeof(memstrbuf), count * sizeof(struct assegment)));
 
 	/* Other attributes */
 	if ((count = community_count()))
-		vty_out(vty, "%ld BGP community entries, using %s of memory\n",
-			count, mtype_memstr(memstrbuf, sizeof(memstrbuf),
-					    count * sizeof(struct community)));
+		vty_out(vty, "%ld BGP community entries, using %s of memory\n", count,
+			mtype_memstr(memstrbuf, sizeof(memstrbuf),
+				     count * sizeof(struct community)));
 	if ((count = mtype_stats_alloc(MTYPE_ECOMMUNITY)))
-		vty_out(vty,
-			"%ld BGP ext-community entries, using %s of memory\n",
-			count,
+		vty_out(vty, "%ld BGP ext-community entries, using %s of memory\n", count,
 			mtype_memstr(memstrbuf, sizeof(memstrbuf),
 				     count * sizeof(struct ecommunity)));
 	if ((count = mtype_stats_alloc(MTYPE_LCOMMUNITY)))
-		vty_out(vty,
-			"%ld BGP large-community entries, using %s of memory\n",
-			count, mtype_memstr(memstrbuf, sizeof(memstrbuf),
-					    count * sizeof(struct lcommunity)));
+		vty_out(vty, "%ld BGP large-community entries, using %s of memory\n", count,
+			mtype_memstr(memstrbuf, sizeof(memstrbuf),
+				     count * sizeof(struct lcommunity)));
 
 	if ((count = mtype_stats_alloc(MTYPE_CLUSTER)))
 		vty_out(vty, "%ld Cluster lists, using %s of memory\n", count,
@@ -12288,8 +3582,7 @@ DEFUN (show_bgp_memory,
 	/* Peer related usage */
 	count = mtype_stats_alloc(MTYPE_BGP_PEER);
 	vty_out(vty, "%ld peers, using %s of memory\n", count,
-		mtype_memstr(memstrbuf, sizeof(memstrbuf),
-			     count * sizeof(struct peer)));
+		mtype_memstr(memstrbuf, sizeof(memstrbuf), count * sizeof(struct peer)));
 
 	if ((count = mtype_stats_alloc(MTYPE_PEER_GROUP)))
 		vty_out(vty, "%ld peer groups, using %s of memory\n", count,
@@ -12315,11 +3608,9 @@ static void bgp_show_bestpath_json(struct bgp *bgp, json_object *json)
 
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_ASPATH_MULTIPATH_RELAX)) {
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET))
-			json_object_string_add(bestpath, "multiPathRelax",
-					       "as-set");
+			json_object_string_add(bestpath, "multiPathRelax", "as-set");
 		else
-			json_object_string_add(bestpath, "multiPathRelax",
-					       "true");
+			json_object_string_add(bestpath, "multiPathRelax", "true");
 	} else
 		json_object_string_add(bestpath, "multiPathRelax", "false");
 
@@ -12328,13 +3619,12 @@ static void bgp_show_bestpath_json(struct bgp *bgp, json_object *json)
 
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID))
 		json_object_string_add(bestpath, "compareRouterId", "true");
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_MED_CONFED)
-	    || CHECK_FLAG(bgp->flags, BGP_FLAG_MED_MISSING_AS_WORST)) {
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_MED_CONFED) ||
+	    CHECK_FLAG(bgp->flags, BGP_FLAG_MED_MISSING_AS_WORST)) {
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_MED_CONFED))
 			json_object_string_add(bestpath, "med", "confed");
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_MED_MISSING_AS_WORST))
-			json_object_string_add(bestpath, "med",
-					       "missing-as-worst");
+			json_object_string_add(bestpath, "med", "missing-as-worst");
 		else
 			json_object_string_add(bestpath, "med", "true");
 	}
@@ -12343,61 +3633,49 @@ static void bgp_show_bestpath_json(struct bgp *bgp, json_object *json)
 }
 
 /* Print the error code/subcode for why the peer is down */
-static void bgp_show_peer_reset(struct vty * vty, struct peer *peer,
-				json_object *json_peer, bool use_json)
+static void bgp_show_peer_reset(struct vty *vty, struct peer *peer, json_object *json_peer,
+				bool use_json)
 {
 	const char *code_str;
 	const char *subcode_str;
 
 	if (use_json) {
-		if (peer->last_reset == PEER_DOWN_NOTIFY_SEND
-		    || peer->last_reset == PEER_DOWN_NOTIFY_RECEIVED) {
+		if (peer->last_reset == PEER_DOWN_NOTIFY_SEND ||
+		    peer->last_reset == PEER_DOWN_NOTIFY_RECEIVED) {
 			char errorcodesubcode_hexstr[5];
 			char errorcodesubcode_str[256];
 
 			code_str = bgp_notify_code_str(peer->notify.code);
-			subcode_str = bgp_notify_subcode_str(
-					 peer->notify.code,
-					 peer->notify.subcode);
+			subcode_str = bgp_notify_subcode_str(peer->notify.code,
+							     peer->notify.subcode);
 
-			snprintf(errorcodesubcode_hexstr,
-				 sizeof(errorcodesubcode_hexstr), "%02X%02X",
-				 peer->notify.code, peer->notify.subcode);
-			json_object_string_add(json_peer,
-					       "lastErrorCodeSubcode",
+			snprintf(errorcodesubcode_hexstr, sizeof(errorcodesubcode_hexstr),
+				 "%02X%02X", peer->notify.code, peer->notify.subcode);
+			json_object_string_add(json_peer, "lastErrorCodeSubcode",
 					       errorcodesubcode_hexstr);
-			snprintf(errorcodesubcode_str, 255, "%s%s",
-				 code_str, subcode_str);
-			json_object_string_add(json_peer,
-					       "lastNotificationReason",
+			snprintf(errorcodesubcode_str, 255, "%s%s", code_str, subcode_str);
+			json_object_string_add(json_peer, "lastNotificationReason",
 					       errorcodesubcode_str);
-			json_object_boolean_add(json_peer,
-						"lastNotificationHardReset",
+			json_object_boolean_add(json_peer, "lastNotificationHardReset",
 						peer->notify.hard_reset);
-			if (peer->last_reset == PEER_DOWN_NOTIFY_RECEIVED
-			    && peer->notify.code == BGP_NOTIFY_CEASE
-			    && (peer->notify.subcode
-				== BGP_NOTIFY_CEASE_ADMIN_SHUTDOWN
-				|| peer->notify.subcode
-				== BGP_NOTIFY_CEASE_ADMIN_RESET)
-			    && peer->notify.length) {
+			if (peer->last_reset == PEER_DOWN_NOTIFY_RECEIVED &&
+			    peer->notify.code == BGP_NOTIFY_CEASE &&
+			    (peer->notify.subcode == BGP_NOTIFY_CEASE_ADMIN_SHUTDOWN ||
+			     peer->notify.subcode == BGP_NOTIFY_CEASE_ADMIN_RESET) &&
+			    peer->notify.length) {
 				char msgbuf[1024];
 				const char *msg_str;
 
-				msg_str = bgp_notify_admin_message(
-					     msgbuf, sizeof(msgbuf),
-					     (uint8_t *)peer->notify.data,
-					     peer->notify.length);
-				json_object_string_add(json_peer,
-				   "lastShutdownDescription",
-				   msg_str);
+				msg_str = bgp_notify_admin_message(msgbuf, sizeof(msgbuf),
+								   (uint8_t *)peer->notify.data,
+								   peer->notify.length);
+				json_object_string_add(json_peer, "lastShutdownDescription",
+						       msg_str);
 			}
-
 		}
 		json_object_string_add(json_peer, "lastResetDueTo",
 				       peer_down_str[(int)peer->last_reset]);
-		json_object_int_add(json_peer, "lastResetCode",
-				    peer->last_reset);
+		json_object_int_add(json_peer, "lastResetCode", peer->last_reset);
 		if (peer->down_last_reset != PEER_DOWN_NONE) {
 			json_object_string_add(json_peer, "downLastResetDueTo",
 					       peer_down_str[peer->down_last_reset]);
@@ -12406,28 +3684,22 @@ static void bgp_show_peer_reset(struct vty * vty, struct peer *peer,
 					    monotime(NULL) - peer->down_resettime);
 		}
 		json_object_string_add(json_peer, "softwareVersion",
-				       peer->soft_version ? peer->soft_version
-							  : "n/a");
+				       peer->soft_version ? peer->soft_version : "n/a");
 	} else {
-		if (peer->last_reset == PEER_DOWN_NOTIFY_SEND
-		    || peer->last_reset == PEER_DOWN_NOTIFY_RECEIVED) {
+		if (peer->last_reset == PEER_DOWN_NOTIFY_SEND ||
+		    peer->last_reset == PEER_DOWN_NOTIFY_RECEIVED) {
 			code_str = bgp_notify_code_str(peer->notify.code);
-			subcode_str =
-				bgp_notify_subcode_str(peer->notify.code,
-						       peer->notify.subcode);
+			subcode_str = bgp_notify_subcode_str(peer->notify.code,
+							     peer->notify.subcode);
 			vty_out(vty, " Notification %s (%s%s%s)\n",
-				peer->last_reset == PEER_DOWN_NOTIFY_SEND
-					? "sent"
-					: "received",
+				peer->last_reset == PEER_DOWN_NOTIFY_SEND ? "sent" : "received",
 				code_str, subcode_str,
 				peer->notify.hard_reset
-					? bgp_notify_subcode_str(
-						  BGP_NOTIFY_CEASE,
-						  BGP_NOTIFY_CEASE_HARD_RESET)
+					? bgp_notify_subcode_str(BGP_NOTIFY_CEASE,
+								 BGP_NOTIFY_CEASE_HARD_RESET)
 					: "");
 		} else {
-			vty_out(vty, " %s (%s)\n",
-				peer_down_str[(int)peer->last_reset],
+			vty_out(vty, " %s (%s)\n", peer_down_str[(int)peer->last_reset],
 				peer->soft_version ? peer->soft_version : "n/a");
 			if (peer->down_last_reset != PEER_DOWN_NONE)
 				vty_out(vty, "  Down last reset: %s, %u seconds ago\n",
@@ -12437,56 +3709,42 @@ static void bgp_show_peer_reset(struct vty * vty, struct peer *peer,
 	}
 }
 
-static inline bool bgp_has_peer_failed(struct peer *peer, afi_t afi,
-				       safi_t safi)
+static inline bool bgp_has_peer_failed(struct peer *peer, afi_t afi, safi_t safi)
 {
-	return ((!peer_established(peer->connection)) ||
-		!peer->afc_recv[afi][safi]);
+	return ((!peer_established(peer->connection)) || !peer->afc_recv[afi][safi]);
 }
 
-static void bgp_show_failed_summary(struct vty *vty, struct bgp *bgp,
-				    struct peer *peer, json_object *json_peer,
-				    int max_neighbor_width, bool use_json)
+static void bgp_show_failed_summary(struct vty *vty, struct bgp *bgp, struct peer *peer,
+				    json_object *json_peer, int max_neighbor_width, bool use_json)
 {
 	char timebuf[BGP_UPTIME_LEN], dn_flag[2];
 	int len;
 
 	if (use_json) {
 		if (peer_dynamic_neighbor(peer))
-			json_object_boolean_true_add(json_peer,
-						     "dynamicPeer");
+			json_object_boolean_true_add(json_peer, "dynamicPeer");
 		if (peer->hostname)
-			json_object_string_add(json_peer, "hostname",
-					       peer->hostname);
+			json_object_string_add(json_peer, "hostname", peer->hostname);
 
 		if (peer->domainname)
-			json_object_string_add(json_peer, "domainname",
-					       peer->domainname);
-		json_object_int_add(json_peer, "connectionsEstablished",
-				    peer->established);
-		json_object_int_add(json_peer, "connectionsDropped",
-				    peer->dropped);
-		peer_uptime(peer->uptime, timebuf, BGP_UPTIME_LEN,
-			    use_json, json_peer);
+			json_object_string_add(json_peer, "domainname", peer->domainname);
+		json_object_int_add(json_peer, "connectionsEstablished", peer->established);
+		json_object_int_add(json_peer, "connectionsDropped", peer->dropped);
+		peer_uptime(peer->uptime, timebuf, BGP_UPTIME_LEN, use_json, json_peer);
 		bgp_show_peer_reset(NULL, peer, json_peer, true);
 	} else {
 		dn_flag[1] = '\0';
 		dn_flag[0] = peer_dynamic_neighbor(peer) ? '*' : '\0';
-		if (peer->hostname
-		    && CHECK_FLAG(bgp->flags, BGP_FLAG_SHOW_HOSTNAME))
-			len = vty_out(vty, "%s%s(%s)", dn_flag,
-				      peer->hostname, peer->host);
+		if (peer->hostname && CHECK_FLAG(bgp->flags, BGP_FLAG_SHOW_HOSTNAME))
+			len = vty_out(vty, "%s%s(%s)", dn_flag, peer->hostname, peer->host);
 		else
 			len = vty_out(vty, "%s%s", dn_flag, peer->host);
 
 		/* pad the neighbor column with spaces */
 		if (len < max_neighbor_width)
-			vty_out(vty, "%*s", max_neighbor_width - len,
-				" ");
-		vty_out(vty, "%7d %7d %9s", peer->established,
-			peer->dropped,
-			peer_uptime(peer->uptime, timebuf,
-				    BGP_UPTIME_LEN, 0, NULL));
+			vty_out(vty, "%*s", max_neighbor_width - len, " ");
+		vty_out(vty, "%7d %7d %9s", peer->established, peer->dropped,
+			peer_uptime(peer->uptime, timebuf, BGP_UPTIME_LEN, 0, NULL));
 		bgp_show_peer_reset(vty, peer, NULL, false);
 	}
 }
@@ -12515,12 +3773,9 @@ static char *bgp_peer_description_stripped(char *desc, uint32_t size)
 }
 
 /* Determine whether var peer should be filtered out of the summary. */
-static bool bgp_show_summary_is_peer_filtered(struct peer *peer,
-					      struct peer *fpeer,
-					      enum peer_asn_type as_type,
-					      as_t as)
+static bool bgp_show_summary_is_peer_filtered(struct peer *peer, struct peer *fpeer,
+					      enum peer_asn_type as_type, as_t as)
 {
-
 	/* filter neighbor XXXX */
 	if (fpeer && fpeer != peer)
 		return true;
@@ -12550,99 +3805,76 @@ static bool bgp_show_summary_is_peer_filtered(struct peer *peer,
  * sure `Desc` is the latest column to show because it can contain
  * whitespaces and the whole output will be tricky.
  */
-static void bgp_show_summary_update_delay(struct vty *vty, struct bgp *bgp,
-					  json_object *json, bool use_json)
+static void bgp_show_summary_update_delay(struct vty *vty, struct bgp *bgp, json_object *json,
+					  bool use_json)
 {
 	if (!bgp_update_delay_configured(bgp))
 		return;
 
 	if (use_json) {
-		json_object_int_add(json, "updateDelayLimit",
-				    bgp->v_update_delay);
+		json_object_int_add(json, "updateDelayLimit", bgp->v_update_delay);
 		if (bgp->v_update_delay != bgp->v_establish_wait)
 			json_object_int_add(json, "updateDelayEstablishWait",
 					    bgp->v_establish_wait);
 		if (bgp_update_delay_active(bgp)) {
-			json_object_string_add(json,
-					       "updateDelayFirstNeighbor",
+			json_object_string_add(json, "updateDelayFirstNeighbor",
 					       bgp->update_delay_begin_time);
-			json_object_boolean_true_add(json,
-						     "updateDelayInProgress");
+			json_object_boolean_true_add(json, "updateDelayInProgress");
 		} else if (bgp->update_delay_over) {
-			json_object_string_add(json,
-					       "updateDelayFirstNeighbor",
+			json_object_string_add(json, "updateDelayFirstNeighbor",
 					       bgp->update_delay_begin_time);
-			json_object_string_add(json,
-					       "updateDelayBestpathResumed",
+			json_object_string_add(json, "updateDelayBestpathResumed",
 					       bgp->update_delay_end_time);
-			json_object_string_add(
-				json, "updateDelayZebraUpdateResume",
-				bgp->update_delay_zebra_resume_time);
+			json_object_string_add(json, "updateDelayZebraUpdateResume",
+					       bgp->update_delay_zebra_resume_time);
 			if (bgp->update_delay_peers_resume_time[0] != '\0')
-				json_object_string_add(
-					json, "updateDelayPeerUpdateResume",
-					bgp->update_delay_peers_resume_time);
+				json_object_string_add(json, "updateDelayPeerUpdateResume",
+						       bgp->update_delay_peers_resume_time);
 		}
 	} else {
-		vty_out(vty,
-			"Read-only mode update-delay limit: %d seconds\n",
+		vty_out(vty, "Read-only mode update-delay limit: %d seconds\n",
 			bgp->v_update_delay);
 		if (bgp->v_update_delay != bgp->v_establish_wait)
-			vty_out(vty,
-				"                   Establish wait: %d seconds\n",
+			vty_out(vty, "                   Establish wait: %d seconds\n",
 				bgp->v_establish_wait);
 		if (bgp_update_delay_active(bgp)) {
-			vty_out(vty,
-				"  First neighbor established: %s\n",
+			vty_out(vty, "  First neighbor established: %s\n",
 				bgp->update_delay_begin_time);
 			vty_out(vty, "  Delay in progress\n");
 		} else if (bgp->update_delay_over) {
-			vty_out(vty,
-				"  First neighbor established: %s\n",
+			vty_out(vty, "  First neighbor established: %s\n",
 				bgp->update_delay_begin_time);
-			vty_out(vty,
-				"          Best-paths resumed: %s\n",
+			vty_out(vty, "          Best-paths resumed: %s\n",
 				bgp->update_delay_end_time);
-			vty_out(vty,
-				"        zebra update resumed: %s\n",
+			vty_out(vty, "        zebra update resumed: %s\n",
 				bgp->update_delay_zebra_resume_time);
 			if (bgp->update_delay_peers_resume_time[0] != '\0')
-				vty_out(vty,
-					"        peers update resumed: %s\n",
+				vty_out(vty, "        peers update resumed: %s\n",
 					bgp->update_delay_peers_resume_time);
 		}
 	}
 }
 
-static void bgp_show_summary_advertisement_delay(struct vty *vty,
-						  struct bgp *bgp,
-						  json_object *json,
-						  bool use_json)
+static void bgp_show_summary_advertisement_delay(struct vty *vty, struct bgp *bgp,
+						 json_object *json, bool use_json)
 {
 	if (!bgp_advertisement_delay_configured(bgp))
 		return;
 
 	if (use_json) {
-		json_object_int_add(json, "advertisementDelay",
-				    bgp->v_advertisement_delay);
+		json_object_int_add(json, "advertisementDelay", bgp->v_advertisement_delay);
 		if (bgp_advertisement_delay_active(bgp)) {
-			json_object_boolean_true_add(
-				json, "advertisementDelayInProgress");
-			json_object_int_add(
-				json, "advertisementDelayRemainingSeconds",
-				event_timer_remain_second(
-					bgp->t_advertisement_delay));
+			json_object_boolean_true_add(json, "advertisementDelayInProgress");
+			json_object_int_add(json, "advertisementDelayRemainingSeconds",
+					    event_timer_remain_second(bgp->t_advertisement_delay));
 		} else if (bgp->advertisement_delay_resume_time[0] != '\0')
-			json_object_string_add(
-				json, "advertisementDelayResumeTime",
-				bgp->advertisement_delay_resume_time);
+			json_object_string_add(json, "advertisementDelayResumeTime",
+					       bgp->advertisement_delay_resume_time);
 	} else {
-		vty_out(vty, "Advertisement delay: %d seconds\n",
-			bgp->v_advertisement_delay);
+		vty_out(vty, "Advertisement delay: %d seconds\n", bgp->v_advertisement_delay);
 		if (bgp_advertisement_delay_active(bgp))
 			vty_out(vty, "  %lu seconds remaining\n",
-				event_timer_remain_second(
-					bgp->t_advertisement_delay));
+				event_timer_remain_second(bgp->t_advertisement_delay));
 		else if (bgp->advertisement_delay_resume_time[0] != '\0')
 			vty_out(vty, "  advertisements resumed: %s\n",
 				bgp->advertisement_delay_resume_time);
@@ -12705,9 +3937,8 @@ static size_t bgp_peer_group_memory(const struct bgp *bgp)
 	       listcount(bgp->memberships) * sizeof(struct bgp_membership);
 }
 
-static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
-			    struct peer *fpeer, enum peer_asn_type as_type,
-			    as_t as, uint16_t show_flags)
+static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi, struct peer *fpeer,
+			    enum peer_asn_type as_type, as_t as, uint16_t show_flags)
 {
 	struct peer *peer;
 	struct listnode *node, *nnode;
@@ -12726,8 +3957,7 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 	struct bgp_filter *filter;
 	bool use_json = CHECK_FLAG(show_flags, BGP_SHOW_OPT_JSON);
 	bool show_failed = CHECK_FLAG(show_flags, BGP_SHOW_OPT_FAILED);
-	bool show_established =
-		CHECK_FLAG(show_flags, BGP_SHOW_OPT_ESTABLISHED);
+	bool show_established = CHECK_FLAG(show_flags, BGP_SHOW_OPT_ESTABLISHED);
 	bool show_wide = CHECK_FLAG(show_flags, BGP_SHOW_OPT_WIDE);
 	bool show_terse = CHECK_FLAG(show_flags, BGP_SHOW_OPT_TERSE);
 
@@ -12738,8 +3968,7 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 		json = json_object_new_object();
 		json_peers = json_object_new_object();
 		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			if (bgp_show_summary_is_peer_filtered(peer, fpeer,
-							      as_type, as)) {
+			if (bgp_show_summary_is_peer_filtered(peer, fpeer, as_type, as)) {
 				filtered_count++;
 				count++;
 				continue;
@@ -12764,8 +3993,7 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 		 * characters are needed for the Neighbor column
 		 */
 		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			if (bgp_show_summary_is_peer_filtered(peer, fpeer,
-							      as_type, as)) {
+			if (bgp_show_summary_is_peer_filtered(peer, fpeer, as_type, as)) {
 				filtered_count++;
 				count++;
 				continue;
@@ -12779,16 +4007,12 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 				if (peer_dynamic_neighbor(peer))
 					dn_flag[0] = '*';
 
-				if (peer->hostname
-				    && CHECK_FLAG(bgp->flags,
-						  BGP_FLAG_SHOW_HOSTNAME))
-					snprintf(neighbor_buf,
-						 sizeof(neighbor_buf),
-						 "%s%s(%s) ", dn_flag,
-						 peer->hostname, peer->host);
+				if (peer->hostname &&
+				    CHECK_FLAG(bgp->flags, BGP_FLAG_SHOW_HOSTNAME))
+					snprintf(neighbor_buf, sizeof(neighbor_buf), "%s%s(%s) ",
+						 dn_flag, peer->hostname, peer->host);
 				else
-					snprintf(neighbor_buf,
-						 sizeof(neighbor_buf), "%s%s ",
+					snprintf(neighbor_buf, sizeof(neighbor_buf), "%s%s ",
 						 dn_flag, peer->host);
 
 				len = strlen(neighbor_buf);
@@ -12825,7 +4049,7 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 		return CMD_SUCCESS;
 	}
 
-	count = 0;		/* Reset the value as its used again */
+	count = 0; /* Reset the value as its used again */
 	filtered_count = 0;
 	dn_count = 0;
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
@@ -12842,86 +4066,57 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 			/* Usage summary and header */
 			bgp_show_summary_instance_header(vty, bgp, json, use_json);
 
-			bgp_show_summary_update_delay(vty, bgp, json,
-						     use_json);
+			bgp_show_summary_update_delay(vty, bgp, json, use_json);
 
 			bgp_show_summary_advertisement_delay(vty, bgp, json, use_json);
 
 			if (use_json) {
-				if (bgp_maxmed_onstartup_configured(bgp)
-				    && bgp->maxmed_active)
-					json_object_boolean_true_add(
-						json, "maxMedOnStartup");
+				if (bgp_maxmed_onstartup_configured(bgp) && bgp->maxmed_active)
+					json_object_boolean_true_add(json, "maxMedOnStartup");
 				if (bgp->v_maxmed_admin)
-					json_object_boolean_true_add(
-						json, "maxMedAdministrative");
+					json_object_boolean_true_add(json, "maxMedAdministrative");
 
-				json_object_int_add(
-					json, "tableVersion",
-					bgp_table_version(bgp->rib[afi][safi]));
+				json_object_int_add(json, "tableVersion",
+						    bgp_table_version(bgp->rib[afi][safi]));
 
 				ents = bgp_show_summary_rib_count(bgp, afi, safi);
 				json_object_int_add(json, "ribCount", ents);
-				json_object_int_add(
-					json, "ribMemory",
-					ents * sizeof(struct bgp_dest));
+				json_object_int_add(json, "ribMemory",
+						    ents * sizeof(struct bgp_dest));
 
 				ents = bgp->af_peer_count[afi][safi];
 				json_object_int_add(json, "peerCount", ents);
-				json_object_int_add(json, "peerMemory",
-						    ents * sizeof(struct peer));
+				json_object_int_add(json, "peerMemory", ents * sizeof(struct peer));
 
 				if ((ents = bgp_peer_group_count(bgp))) {
-					json_object_int_add(
-						json, "peerGroupCount", ents);
+					json_object_int_add(json, "peerGroupCount", ents);
 					json_object_int_add(json, "peerGroupMemory",
 							    bgp_peer_group_memory(bgp));
 				}
 
-				if (CHECK_FLAG(bgp->af_flags[afi][safi],
-					       BGP_CONFIG_DAMPENING))
-					json_object_boolean_true_add(
-						json, "dampeningEnabled");
+				if (CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_DAMPENING))
+					json_object_boolean_true_add(json, "dampeningEnabled");
 			} else {
 				if (!show_terse) {
-					if (bgp_maxmed_onstartup_configured(bgp)
-					    && bgp->maxmed_active)
-						vty_out(vty,
-							"Max-med on-startup active\n");
+					if (bgp_maxmed_onstartup_configured(bgp) &&
+					    bgp->maxmed_active)
+						vty_out(vty, "Max-med on-startup active\n");
 					if (bgp->v_maxmed_admin)
-						vty_out(vty,
-							"Max-med administrative active\n");
+						vty_out(vty, "Max-med administrative active\n");
 
-					vty_out(vty,
-						"BGP table version %" PRIu64
-						"\n",
-						bgp_table_version(
-							bgp->rib[afi][safi]));
+					vty_out(vty, "BGP table version %" PRIu64 "\n",
+						bgp_table_version(bgp->rib[afi][safi]));
 
 					ents = bgp_show_summary_rib_count(bgp, afi, safi);
-					vty_out(vty,
-						"RIB entries %ld, using %s of memory\n",
-						ents,
-						mtype_memstr(
-							memstrbuf,
-							sizeof(memstrbuf),
-							ents
-								* sizeof(
-									struct
-									bgp_dest)));
+					vty_out(vty, "RIB entries %ld, using %s of memory\n", ents,
+						mtype_memstr(memstrbuf, sizeof(memstrbuf),
+							     ents * sizeof(struct bgp_dest)));
 
 					/* Peer related usage */
 					ents = bgp->af_peer_count[afi][safi];
-					vty_out(vty,
-						"Peers %ld, using %s of memory\n",
-						ents,
-						mtype_memstr(
-							memstrbuf,
-							sizeof(memstrbuf),
-							ents
-								* sizeof(
-									struct
-									peer)));
+					vty_out(vty, "Peers %ld, using %s of memory\n", ents,
+						mtype_memstr(memstrbuf, sizeof(memstrbuf),
+							     ents * sizeof(struct peer)));
 
 					if ((ents = bgp_peer_group_count(bgp)))
 						vty_out(vty,
@@ -12932,8 +4127,7 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 
 					if (CHECK_FLAG(bgp->af_flags[afi][safi],
 						       BGP_CONFIG_DAMPENING))
-						vty_out(vty,
-							"Dampening enabled.\n");
+						vty_out(vty, "Dampening enabled.\n");
 				}
 				if (show_failed) {
 					vty_out(vty, "\n");
@@ -12941,10 +4135,8 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 					/* Subtract 8 here because 'Neighbor' is
 					 * 8 characters */
 					vty_out(vty, "Neighbor");
-					vty_out(vty, "%*s",
-						max_neighbor_width - 8, " ");
-					vty_out(vty,
-						BGP_SHOW_SUMMARY_HEADER_FAILED);
+					vty_out(vty, "%*s", max_neighbor_width - 8, " ");
+					vty_out(vty, BGP_SHOW_SUMMARY_HEADER_FAILED);
 				}
 			}
 		}
@@ -12959,27 +4151,22 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 
 		if (use_json) {
 			json_peer = NULL;
-			if (bgp_show_summary_is_peer_filtered(peer, fpeer,
-							      as_type, as)) {
+			if (bgp_show_summary_is_peer_filtered(peer, fpeer, as_type, as)) {
 				filtered_count++;
 				continue;
 			}
-			if (show_failed &&
-			    bgp_has_peer_failed(peer, afi, safi)) {
+			if (show_failed && bgp_has_peer_failed(peer, afi, safi)) {
 				json_peer = json_object_new_object();
-				bgp_show_failed_summary(vty, bgp, peer,
-							json_peer, 0, use_json);
+				bgp_show_failed_summary(vty, bgp, peer, json_peer, 0, use_json);
 			} else if (!show_failed) {
-				if (show_established
-				    && bgp_has_peer_failed(peer, afi, safi)) {
+				if (show_established && bgp_has_peer_failed(peer, afi, safi)) {
 					filtered_count++;
 					continue;
 				}
 
 				json_peer = json_object_new_object();
 				if (peer_dynamic_neighbor(peer)) {
-					json_object_boolean_true_add(json_peer,
-								     "dynamicPeer");
+					json_object_boolean_true_add(json_peer, "dynamicPeer");
 				}
 
 				if (peer->hostname)
@@ -12990,144 +4177,95 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 					json_object_string_add(json_peer, "domainname",
 							       peer->domainname);
 
-				json_object_string_add(json_peer,
-						       "softwareVersion",
-						       peer->soft_version
-							       ? peer->soft_version
-							       : "n/a");
+				json_object_string_add(json_peer, "softwareVersion",
+						       peer->soft_version ? peer->soft_version
+									  : "n/a");
 
-				asn_asn2json(json_peer, "remoteAs", peer->as,
-					     bgp->asnotation);
+				asn_asn2json(json_peer, "remoteAs", peer->as, bgp->asnotation);
 				asn_asn2json(json_peer, "localAs",
-					     peer->change_local_as
-						     ? peer->change_local_as
-						     : peer->local_as,
+					     peer->change_local_as ? peer->change_local_as
+								   : peer->local_as,
 					     bgp->asnotation);
 				json_object_int_add(json_peer, "version", 4);
-				json_object_int_add(json_peer, "msgRcvd",
-						    PEER_TOTAL_RX(peer));
-				json_object_int_add(json_peer, "msgSent",
-						    PEER_TOTAL_TX(peer));
+				json_object_int_add(json_peer, "msgRcvd", PEER_TOTAL_RX(peer));
+				json_object_int_add(json_peer, "msgSent", PEER_TOTAL_TX(peer));
 
 				atomic_size_t outq_count, inq_count;
-				outq_count =
-					atomic_load_explicit(&peer->connection
-								      ->obuf
-								      ->count,
-							     memory_order_relaxed);
-				inq_count =
-					atomic_load_explicit(&peer->connection
-								      ->ibuf
-								      ->count,
-							     memory_order_relaxed);
+				outq_count = atomic_load_explicit(&peer->connection->obuf->count,
+								  memory_order_relaxed);
+				inq_count = atomic_load_explicit(&peer->connection->ibuf->count,
+								 memory_order_relaxed);
 
-				json_object_int_add(
-					json_peer, "tableVersion",
-					(paf && PAF_SUBGRP(paf))
-						? paf->subgroup->version
-						: 0);
-				json_object_int_add(json_peer, "outq",
-						    outq_count);
-				json_object_int_add(json_peer, "inq",
-						    inq_count);
-				peer_uptime(peer->uptime, timebuf, BGP_UPTIME_LEN,
-					    use_json, json_peer);
+				json_object_int_add(json_peer, "tableVersion",
+						    (paf && PAF_SUBGRP(paf))
+							    ? paf->subgroup->version
+							    : 0);
+				json_object_int_add(json_peer, "outq", outq_count);
+				json_object_int_add(json_peer, "inq", inq_count);
+				peer_uptime(peer->uptime, timebuf, BGP_UPTIME_LEN, use_json,
+					    json_peer);
 
 				json_object_int_add(json_peer, "pfxRcd",
 						    peer->pcount[afi][pfx_rcd_safi]);
 
 				if (paf && PAF_SUBGRP(paf))
-					json_object_int_add(
-						json_peer, "pfxSnt",
-						(PAF_SUBGRP(paf))->scount);
-				else
 					json_object_int_add(json_peer, "pfxSnt",
-							    0);
+							    (PAF_SUBGRP(paf))->scount);
+				else
+					json_object_int_add(json_peer, "pfxSnt", 0);
 
 				/* BGP FSM state */
-				if (CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN)
-				    || CHECK_FLAG(peer->bgp->flags,
-						  BGP_FLAG_SHUTDOWN))
-					json_object_string_add(json_peer,
-							       "state",
-							       "Idle (Admin)");
+				if (CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) ||
+				    CHECK_FLAG(peer->bgp->flags, BGP_FLAG_SHUTDOWN))
+					json_object_string_add(json_peer, "state", "Idle (Admin)");
 				else if (peer->afc_recv[afi][safi])
-					json_object_string_add(
-						json_peer, "state",
-						lookup_msg(bgp_status_msg,
-							   peer->connection->status,
-							   NULL));
-				else if (CHECK_FLAG(
-						 peer->sflags,
-						 PEER_STATUS_PREFIX_OVERFLOW))
-					json_object_string_add(json_peer,
-							       "state",
-							       "Idle (PfxCt)");
+					json_object_string_add(json_peer, "state",
+							       lookup_msg(bgp_status_msg,
+									  peer->connection->status,
+									  NULL));
+				else if (CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW))
+					json_object_string_add(json_peer, "state", "Idle (PfxCt)");
 				else
-					json_object_string_add(
-						json_peer, "state",
-						lookup_msg(bgp_status_msg,
-							   peer->connection->status,
-							   NULL));
+					json_object_string_add(json_peer, "state",
+							       lookup_msg(bgp_status_msg,
+									  peer->connection->status,
+									  NULL));
 
 				/* BGP peer state */
-				if (CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN)
-				    || CHECK_FLAG(peer->bgp->flags,
-						  BGP_FLAG_SHUTDOWN))
-					json_object_string_add(json_peer,
-							       "peerState",
-							       "Admin");
-				else if (CHECK_FLAG(
-						 peer->sflags,
-						 PEER_STATUS_PREFIX_OVERFLOW))
-					json_object_string_add(json_peer,
-							       "peerState",
-							       "PfxCt");
-				else if (CHECK_FLAG(peer->flags,
-						    PEER_FLAG_PASSIVE))
-					json_object_string_add(json_peer,
-							       "peerState",
-							       "Passive");
-				else if (CHECK_FLAG(peer->sflags,
-						    PEER_STATUS_NSF_WAIT))
-					json_object_string_add(json_peer,
-							       "peerState",
+				if (CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) ||
+				    CHECK_FLAG(peer->bgp->flags, BGP_FLAG_SHUTDOWN))
+					json_object_string_add(json_peer, "peerState", "Admin");
+				else if (CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW))
+					json_object_string_add(json_peer, "peerState", "PfxCt");
+				else if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE))
+					json_object_string_add(json_peer, "peerState", "Passive");
+				else if (CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT))
+					json_object_string_add(json_peer, "peerState",
 							       "NSF passive");
-				else if (CHECK_FLAG(
-						 peer->bgp->flags,
-						 BGP_FLAG_EBGP_REQUIRES_POLICY)
-					 && (!bgp_inbound_policy_exists(peer,
-									filter)
-					     || !bgp_outbound_policy_exists(
-						     peer, filter)))
-					json_object_string_add(json_peer,
-							       "peerState",
-							       "Policy");
+				else if (CHECK_FLAG(peer->bgp->flags,
+						    BGP_FLAG_EBGP_REQUIRES_POLICY) &&
+					 (!bgp_inbound_policy_exists(peer, filter) ||
+					  !bgp_outbound_policy_exists(peer, filter)))
+					json_object_string_add(json_peer, "peerState", "Policy");
 				else
-					json_object_string_add(
-						json_peer, "peerState", "OK");
+					json_object_string_add(json_peer, "peerState", "OK");
 
 				json_object_int_add(json_peer, "connectionsEstablished",
 						    peer->established);
-				json_object_int_add(json_peer, "connectionsDropped",
-						    peer->dropped);
+				json_object_int_add(json_peer, "connectionsDropped", peer->dropped);
 				if (peer->desc)
-					json_object_string_add(
-						json_peer, "desc", peer->desc);
+					json_object_string_add(json_peer, "desc", peer->desc);
 			}
 			/* Avoid creating empty peer dicts in JSON */
 			if (json_peer == NULL)
 				continue;
 
 			if (peer->conf_if)
-				json_object_string_add(json_peer, "idType",
-						       "interface");
+				json_object_string_add(json_peer, "idType", "interface");
 			else if (peer->connection->su.sa.sa_family == AF_INET)
-				json_object_string_add(json_peer, "idType",
-						       "ipv4");
+				json_object_string_add(json_peer, "idType", "ipv4");
 			else if (peer->connection->su.sa.sa_family == AF_INET6) {
-				json_object_string_add(json_peer, "idType",
-						       "ipv6");
+				json_object_string_add(json_peer, "idType", "ipv6");
 				if (IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr)) {
 					ifindex_t scope_id =
 						peer->connection->su.sin6.sin6_scope_id;
@@ -13138,22 +4276,17 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 									      bgp->vrf_id));
 				}
 			}
-			json_object_object_add(json_peers, peer->host,
-					       json_peer);
+			json_object_object_add(json_peers, peer->host, json_peer);
 		} else {
-			if (bgp_show_summary_is_peer_filtered(peer, fpeer,
-							      as_type, as)) {
+			if (bgp_show_summary_is_peer_filtered(peer, fpeer, as_type, as)) {
 				filtered_count++;
 				continue;
 			}
-			if (show_failed &&
-			    bgp_has_peer_failed(peer, afi, safi)) {
-				bgp_show_failed_summary(vty, bgp, peer, NULL,
-							max_neighbor_width,
+			if (show_failed && bgp_has_peer_failed(peer, afi, safi)) {
+				bgp_show_failed_summary(vty, bgp, peer, NULL, max_neighbor_width,
 							use_json);
 			} else if (!show_failed) {
-				if (show_established
-				    && bgp_has_peer_failed(peer, afi, safi)) {
+				if (show_established && bgp_has_peer_failed(peer, afi, safi)) {
 					filtered_count++;
 					continue;
 				}
@@ -13166,12 +4299,9 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 					/* Subtract 8 here because 'Neighbor' is
 					 * 8 characters */
 					vty_out(vty, "Neighbor");
-					vty_out(vty, "%*s",
-						max_neighbor_width - 8, " ");
-					vty_out(vty,
-						show_wide
-							? BGP_SHOW_SUMMARY_HEADER_ALL_WIDE
-							: BGP_SHOW_SUMMARY_HEADER_ALL);
+					vty_out(vty, "%*s", max_neighbor_width - 8, " ");
+					vty_out(vty, show_wide ? BGP_SHOW_SUMMARY_HEADER_ALL_WIDE
+							       : BGP_SHOW_SUMMARY_HEADER_ALL);
 				}
 
 				memset(dn_flag, '\0', sizeof(dn_flag));
@@ -13179,105 +4309,71 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 					dn_flag[0] = '*';
 				}
 
-				if (peer->hostname
-				    && CHECK_FLAG(bgp->flags,
-						  BGP_FLAG_SHOW_HOSTNAME))
-					len = vty_out(vty, "%s%s(%s)", dn_flag,
-						      peer->hostname,
+				if (peer->hostname &&
+				    CHECK_FLAG(bgp->flags, BGP_FLAG_SHOW_HOSTNAME))
+					len = vty_out(vty, "%s%s(%s)", dn_flag, peer->hostname,
 						      peer->host);
 				else
 					len = vty_out(vty, "%s%s", dn_flag, peer->host);
 
 				/* pad the neighbor column with spaces */
 				if (len < max_neighbor_width)
-					vty_out(vty, "%*s", max_neighbor_width - len,
-						" ");
+					vty_out(vty, "%*s", max_neighbor_width - len, " ");
 
 				atomic_size_t outq_count, inq_count;
-				outq_count =
-					atomic_load_explicit(&peer->connection
-								      ->obuf
-								      ->count,
-							     memory_order_relaxed);
-				inq_count =
-					atomic_load_explicit(&peer->connection
-								      ->ibuf
-								      ->count,
-							     memory_order_relaxed);
+				outq_count = atomic_load_explicit(&peer->connection->obuf->count,
+								  memory_order_relaxed);
+				inq_count = atomic_load_explicit(&peer->connection->ibuf->count,
+								 memory_order_relaxed);
 
 				vty_out(vty, "4");
-				vty_out(vty, ASN_FORMAT_SPACE(bgp->asnotation),
-					&peer->as);
+				vty_out(vty, ASN_FORMAT_SPACE(bgp->asnotation), &peer->as);
 				if (show_wide)
-					vty_out(vty,
-						ASN_FORMAT_SPACE(
-							bgp->asnotation),
-						peer->change_local_as
-							? &peer->change_local_as
-							: &peer->local_as);
-				vty_out(vty,
-					" %9u %9u %8" PRIu64 " %4zu %4zu %8s",
-					PEER_TOTAL_RX(peer),
-					PEER_TOTAL_TX(peer),
-					(paf && PAF_SUBGRP(paf))
-						? paf->subgroup->version
-						: 0,
+					vty_out(vty, ASN_FORMAT_SPACE(bgp->asnotation),
+						peer->change_local_as ? &peer->change_local_as
+								      : &peer->local_as);
+				vty_out(vty, " %9u %9u %8" PRIu64 " %4zu %4zu %8s",
+					PEER_TOTAL_RX(peer), PEER_TOTAL_TX(peer),
+					(paf && PAF_SUBGRP(paf)) ? paf->subgroup->version : 0,
 					inq_count, outq_count,
-					peer_uptime(peer->uptime, timebuf,
-						    BGP_UPTIME_LEN, 0, NULL));
+					peer_uptime(peer->uptime, timebuf, BGP_UPTIME_LEN, 0,
+						    NULL));
 
 				if (peer_established(peer->connection)) {
 					if (peer->afc_recv[afi][safi]) {
-						if (CHECK_FLAG(
-							    bgp->flags,
-							    BGP_FLAG_EBGP_REQUIRES_POLICY)
-						    && !bgp_inbound_policy_exists(
-							    peer, filter))
-							vty_out(vty, " %12s",
-								"(Policy)");
+						if (CHECK_FLAG(bgp->flags,
+							       BGP_FLAG_EBGP_REQUIRES_POLICY) &&
+						    !bgp_inbound_policy_exists(peer, filter))
+							vty_out(vty, " %12s", "(Policy)");
 						else
-							vty_out(vty,
-								" %12u",
-								peer->pcount
-									[afi]
-									[pfx_rcd_safi]);
+							vty_out(vty, " %12u",
+								peer->pcount[afi][pfx_rcd_safi]);
 					} else {
 						vty_out(vty, "        NoNeg");
 					}
 
 					if (paf && PAF_SUBGRP(paf)) {
-						if (CHECK_FLAG(
-							    bgp->flags,
-							    BGP_FLAG_EBGP_REQUIRES_POLICY)
-						    && !bgp_outbound_policy_exists(
-							    peer, filter))
-							vty_out(vty, " %8s",
-								"(Policy)");
+						if (CHECK_FLAG(bgp->flags,
+							       BGP_FLAG_EBGP_REQUIRES_POLICY) &&
+						    !bgp_outbound_policy_exists(peer, filter))
+							vty_out(vty, " %8s", "(Policy)");
 						else
-							vty_out(vty,
-								" %8u",
-								(PAF_SUBGRP(
-									 paf))
-									->scount);
+							vty_out(vty, " %8u",
+								(PAF_SUBGRP(paf))->scount);
 					} else {
 						vty_out(vty, "    NoNeg");
 					}
 				} else {
-					if (CHECK_FLAG(peer->flags,
-						       PEER_FLAG_SHUTDOWN)
-					    || CHECK_FLAG(peer->bgp->flags,
-							  BGP_FLAG_SHUTDOWN))
+					if (CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) ||
+					    CHECK_FLAG(peer->bgp->flags, BGP_FLAG_SHUTDOWN))
 						vty_out(vty, " Idle (Admin)");
-					else if (CHECK_FLAG(
-							    peer->sflags,
+					else if (CHECK_FLAG(peer->sflags,
 							    PEER_STATUS_PREFIX_OVERFLOW))
 						vty_out(vty, " Idle (PfxCt)");
 					else
 						vty_out(vty, " %12s",
 							lookup_msg(bgp_status_msg,
-								   peer->connection
-									   ->status,
-								   NULL));
+								   peer->connection->status, NULL));
 
 					vty_out(vty, " %8u", 0);
 				}
@@ -13289,20 +4385,17 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 				 */
 				if (peer->desc)
 					vty_out(vty, " %s",
-						bgp_peer_description_stripped(
-							peer->desc,
-							show_wide ? 64 : 20));
+						bgp_peer_description_stripped(peer->desc,
+									      show_wide ? 64 : 20));
 				else if (peer->soft_version) {
 					vty_out(vty, " %s",
-						bgp_peer_description_stripped(
-							peer->soft_version,
-							show_wide ? 64 : 20));
+						bgp_peer_description_stripped(peer->soft_version,
+									      show_wide ? 64 : 20));
 				} else {
 					vty_out(vty, " N/A");
 				}
 				vty_out(vty, "\n");
 			}
-
 		}
 	}
 
@@ -13320,8 +4413,7 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 	if (use_json) {
 		json_object_object_add(json, "peers", json_peers);
 		json_object_int_add(json, "failedPeers", failed_count);
-		json_object_int_add(json, "displayedPeers",
-				    count - filtered_count);
+		json_object_int_add(json, "displayedPeers", count - filtered_count);
 		json_object_int_add(json, "totalPeers", count);
 		json_object_int_add(json, "dynamicPeers", dn_count);
 
@@ -13335,15 +4427,13 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 				vty_out(vty, "\n%% No matching neighbor\n");
 			else {
 				if (show_failed)
-					vty_out(vty, "\nDisplayed neighbors %d",
-						failed_count);
-				else if (as_type != AS_UNSPECIFIED || as
-					 || fpeer || show_established)
+					vty_out(vty, "\nDisplayed neighbors %d", failed_count);
+				else if (as_type != AS_UNSPECIFIED || as || fpeer ||
+					 show_established)
 					vty_out(vty, "\nDisplayed neighbors %d",
 						count - filtered_count);
 
-				vty_out(vty, "\nTotal number of neighbors %d\n",
-					count);
+				vty_out(vty, "\nTotal number of neighbors %d\n", count);
 			}
 		} else {
 			vty_out(vty, "No %s neighbor is configured\n",
@@ -13352,8 +4442,8 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 
 		if (dn_count) {
 			vty_out(vty, "* - dynamic neighbor\n");
-			vty_out(vty, "%d dynamic neighbor(s), limit %d\n",
-				dn_count, bgp->dynamic_neighbors_limit);
+			vty_out(vty, "%d dynamic neighbor(s), limit %d\n", dn_count,
+				bgp->dynamic_neighbors_limit);
 		}
 	}
 
@@ -13390,9 +4480,8 @@ static uint32_t bgp_instance_peer_count(struct bgp *bgp)
 	return count;
 }
 
-static void bgp_show_summary_afi_safi(struct vty *vty, struct bgp *bgp, int afi,
-				      int safi, struct peer *fpeer, int as_type,
-				      as_t as, uint16_t show_flags)
+static void bgp_show_summary_afi_safi(struct vty *vty, struct bgp *bgp, int afi, int safi,
+				      struct peer *fpeer, int as_type, as_t as, uint16_t show_flags)
 {
 	int is_first = 1;
 	int afi_wildcard = (afi == AFI_MAX);
@@ -13432,18 +4521,14 @@ static void bgp_show_summary_afi_safi(struct vty *vty, struct bgp *bgp, int afi,
 							is_first = 0;
 
 						vty_out(vty, "\"%s\":",
-							get_afi_safi_str(afi,
-									 safi,
-									 true));
+							get_afi_safi_str(afi, safi, true));
 					} else {
 						vty_out(vty, "\n%s Summary:\n",
-							get_afi_safi_str(afi,
-									 safi,
-									 false));
+							get_afi_safi_str(afi, safi, false));
 					}
 				}
-				bgp_show_summary(vty, bgp, afi, safi, fpeer,
-						 as_type, as, show_flags);
+				bgp_show_summary(vty, bgp, afi, safi, fpeer, as_type, as,
+						 show_flags);
 			}
 			safi++;
 			if (!safi_wildcard)
@@ -13460,14 +4545,12 @@ static void bgp_show_summary_afi_safi(struct vty *vty, struct bgp *bgp, int afi,
 		if (use_json)
 			vty_out(vty, "{}\n");
 		else
-			vty_out(vty, "%% No BGP neighbors found in %s\n",
-				bgp->name_pretty);
+			vty_out(vty, "%% No BGP neighbors found in %s\n", bgp->name_pretty);
 	}
 }
 
-static void bgp_show_all_instances_summary_vty(struct vty *vty, afi_t afi,
-					       safi_t safi, const char *neighbor,
-					       enum peer_asn_type as_type,
+static void bgp_show_all_instances_summary_vty(struct vty *vty, afi_t afi, safi_t safi,
+					       const char *neighbor, enum peer_asn_type as_type,
 					       as_t as, uint16_t show_flags)
 {
 	struct listnode *node, *nnode;
@@ -13499,13 +4582,11 @@ static void bgp_show_all_instances_summary_vty(struct vty *vty, afi_t afi,
 									      : bgp->name);
 		}
 		if (neighbor) {
-			fpeer = peer_lookup_in_view(vty, bgp, neighbor,
-						    use_json);
+			fpeer = peer_lookup_in_view(vty, bgp, neighbor, use_json);
 			if (!fpeer)
 				continue;
 		}
-		bgp_show_summary_afi_safi(vty, bgp, afi, safi, fpeer, as_type,
-					  as, show_flags);
+		bgp_show_summary_afi_safi(vty, bgp, afi, safi, fpeer, as_type, as, show_flags);
 	}
 
 	if (use_json)
@@ -13514,9 +4595,8 @@ static void bgp_show_all_instances_summary_vty(struct vty *vty, afi_t afi,
 		vty_out(vty, "%% BGP instance not found\n");
 }
 
-int bgp_show_summary_vty(struct vty *vty, const char *name, afi_t afi,
-			 safi_t safi, const char *neighbor,
-			 enum peer_asn_type as_type, as_t as,
+int bgp_show_summary_vty(struct vty *vty, const char *name, afi_t afi, safi_t safi,
+			 const char *neighbor, enum peer_asn_type as_type, as_t as,
 			 uint16_t show_flags)
 {
 	struct bgp *bgp;
@@ -13525,9 +4605,8 @@ int bgp_show_summary_vty(struct vty *vty, const char *name, afi_t afi,
 
 	if (name) {
 		if (strmatch(name, "all")) {
-			bgp_show_all_instances_summary_vty(vty, afi, safi,
-							   neighbor, as_type,
-							   as, show_flags);
+			bgp_show_all_instances_summary_vty(vty, afi, safi, neighbor, as_type, as,
+							   show_flags);
 			return CMD_SUCCESS;
 		} else {
 			bgp = bgp_lookup_by_name(name);
@@ -13536,19 +4615,17 @@ int bgp_show_summary_vty(struct vty *vty, const char *name, afi_t afi,
 				if (use_json)
 					vty_out(vty, "{}\n");
 				else
-					vty_out(vty,
-						"%% BGP instance not found\n");
+					vty_out(vty, "%% BGP instance not found\n");
 				return CMD_WARNING;
 			}
 
 			if (neighbor) {
-				fpeer = peer_lookup_in_view(vty, bgp, neighbor,
-							    use_json);
+				fpeer = peer_lookup_in_view(vty, bgp, neighbor, use_json);
 				if (!fpeer)
 					return CMD_WARNING;
 			}
-			bgp_show_summary_afi_safi(vty, bgp, afi, safi, fpeer,
-						  as_type, as, show_flags);
+			bgp_show_summary_afi_safi(vty, bgp, afi, safi, fpeer, as_type, as,
+						  show_flags);
 			return CMD_SUCCESS;
 		}
 	}
@@ -13557,13 +4634,11 @@ int bgp_show_summary_vty(struct vty *vty, const char *name, afi_t afi,
 
 	if (bgp) {
 		if (neighbor) {
-			fpeer = peer_lookup_in_view(vty, bgp, neighbor,
-						    use_json);
+			fpeer = peer_lookup_in_view(vty, bgp, neighbor, use_json);
 			if (!fpeer)
 				return CMD_WARNING;
 		}
-		bgp_show_summary_afi_safi(vty, bgp, afi, safi, fpeer, as_type,
-					  as, show_flags);
+		bgp_show_summary_afi_safi(vty, bgp, afi, safi, fpeer, as_type, as, show_flags);
 	} else {
 		if (use_json)
 			vty_out(vty, "{}\n");
@@ -13635,8 +4710,7 @@ DEFPY(show_ip_bgp_summary, show_ip_bgp_summary_cmd,
 		else if (argv[idx + 1]->arg[0] == 'a')
 			as_type = AS_AUTO;
 		else if (!asn_str2asn(argv[idx + 1]->arg, &as)) {
-			vty_out(vty,
-				"%% Invalid neighbor remote-as value: %s\n",
+			vty_out(vty, "%% Invalid neighbor remote-as value: %s\n",
 				argv[idx + 1]->arg);
 			return CMD_SUCCESS;
 		}
@@ -13651,8 +4725,7 @@ DEFPY(show_ip_bgp_summary, show_ip_bgp_summary_cmd,
 	if (argv_find(argv, argc, "json", &idx))
 		SET_FLAG(show_flags, BGP_SHOW_OPT_JSON);
 
-	return bgp_show_summary_vty(vty, vrf, afi, safi, neighbor, as_type, as,
-				    show_flags);
+	return bgp_show_summary_vty(vty, vrf, afi, safi, neighbor, as_type, as, show_flags);
 }
 
 const char *get_afi_safi_str(afi_t afi, safi_t safi, bool for_json)
@@ -13664,79 +4737,65 @@ const char *get_afi_safi_str(afi_t afi, safi_t safi, bool for_json)
 }
 
 
-static void bgp_show_peer_afi_orf_cap(struct vty *vty, struct peer *p,
-				      afi_t afi, safi_t safi,
-				      uint16_t adv_smcap, uint16_t adv_rmcap,
-				      uint16_t rcv_smcap, uint16_t rcv_rmcap,
-				      bool use_json, json_object *json_pref)
+static void bgp_show_peer_afi_orf_cap(struct vty *vty, struct peer *p, afi_t afi, safi_t safi,
+				      uint16_t adv_smcap, uint16_t adv_rmcap, uint16_t rcv_smcap,
+				      uint16_t rcv_rmcap, bool use_json, json_object *json_pref)
 {
 	/* Send-Mode */
-	if (CHECK_FLAG(p->af_cap[afi][safi], adv_smcap)
-	    || CHECK_FLAG(p->af_cap[afi][safi], rcv_smcap)) {
+	if (CHECK_FLAG(p->af_cap[afi][safi], adv_smcap) ||
+	    CHECK_FLAG(p->af_cap[afi][safi], rcv_smcap)) {
 		if (use_json) {
-			if (CHECK_FLAG(p->af_cap[afi][safi], adv_smcap)
-			    && CHECK_FLAG(p->af_cap[afi][safi], rcv_smcap))
+			if (CHECK_FLAG(p->af_cap[afi][safi], adv_smcap) &&
+			    CHECK_FLAG(p->af_cap[afi][safi], rcv_smcap))
 				json_object_string_add(json_pref, "sendMode",
 						       "advertisedAndReceived");
 			else if (CHECK_FLAG(p->af_cap[afi][safi], adv_smcap))
-				json_object_string_add(json_pref, "sendMode",
-						       "advertised");
+				json_object_string_add(json_pref, "sendMode", "advertised");
 			else if (CHECK_FLAG(p->af_cap[afi][safi], rcv_smcap))
-				json_object_string_add(json_pref, "sendMode",
-						       "received");
+				json_object_string_add(json_pref, "sendMode", "received");
 		} else {
 			vty_out(vty, "      Send-mode: ");
 			if (CHECK_FLAG(p->af_cap[afi][safi], adv_smcap))
 				vty_out(vty, "advertised");
 			if (CHECK_FLAG(p->af_cap[afi][safi], rcv_smcap))
 				vty_out(vty, "%sreceived",
-					CHECK_FLAG(p->af_cap[afi][safi],
-						   adv_smcap)
-						? ", "
-						: "");
+					CHECK_FLAG(p->af_cap[afi][safi], adv_smcap) ? ", " : "");
 			vty_out(vty, "\n");
 		}
 	}
 
 	/* Receive-Mode */
-	if (CHECK_FLAG(p->af_cap[afi][safi], adv_rmcap)
-	    || CHECK_FLAG(p->af_cap[afi][safi], rcv_rmcap)) {
+	if (CHECK_FLAG(p->af_cap[afi][safi], adv_rmcap) ||
+	    CHECK_FLAG(p->af_cap[afi][safi], rcv_rmcap)) {
 		if (use_json) {
-			if (CHECK_FLAG(p->af_cap[afi][safi], adv_rmcap)
-			    && CHECK_FLAG(p->af_cap[afi][safi], rcv_rmcap))
+			if (CHECK_FLAG(p->af_cap[afi][safi], adv_rmcap) &&
+			    CHECK_FLAG(p->af_cap[afi][safi], rcv_rmcap))
 				json_object_string_add(json_pref, "recvMode",
 						       "advertisedAndReceived");
 			else if (CHECK_FLAG(p->af_cap[afi][safi], adv_rmcap))
-				json_object_string_add(json_pref, "recvMode",
-						       "advertised");
+				json_object_string_add(json_pref, "recvMode", "advertised");
 			else if (CHECK_FLAG(p->af_cap[afi][safi], rcv_rmcap))
-				json_object_string_add(json_pref, "recvMode",
-						       "received");
+				json_object_string_add(json_pref, "recvMode", "received");
 		} else {
 			vty_out(vty, "      Receive-mode: ");
 			if (CHECK_FLAG(p->af_cap[afi][safi], adv_rmcap))
 				vty_out(vty, "advertised");
 			if (CHECK_FLAG(p->af_cap[afi][safi], rcv_rmcap))
 				vty_out(vty, "%sreceived",
-					CHECK_FLAG(p->af_cap[afi][safi],
-						   adv_rmcap)
-						? ", "
-						: "");
+					CHECK_FLAG(p->af_cap[afi][safi], adv_rmcap) ? ", " : "");
 			vty_out(vty, "\n");
 		}
 	}
 }
 
-static void bgp_show_neighnor_graceful_restart_flags(struct vty *vty,
-						     struct peer *p,
+static void bgp_show_neighnor_graceful_restart_flags(struct vty *vty, struct peer *p,
 						     json_object *json)
 {
 	bool rbit = false;
 	bool nbit = false;
 
 	if (CHECK_FLAG(p->cap, PEER_CAP_RESTART_ADV) &&
-	    (CHECK_FLAG(p->cap, PEER_CAP_RESTART_RCV)) &&
-	    (peer_established(p->connection))) {
+	    (CHECK_FLAG(p->cap, PEER_CAP_RESTART_RCV)) && (peer_established(p->connection))) {
 		rbit = CHECK_FLAG(p->cap, PEER_CAP_GRACEFUL_RESTART_R_BIT_RCV);
 		nbit = CHECK_FLAG(p->cap, PEER_CAP_GRACEFUL_RESTART_N_BIT_RCV);
 	}
@@ -13750,27 +4809,19 @@ static void bgp_show_neighnor_graceful_restart_flags(struct vty *vty,
 	}
 }
 
-static void bgp_show_neighbor_graceful_restart_remote_mode(struct vty *vty,
-							   struct peer *peer,
+static void bgp_show_neighbor_graceful_restart_remote_mode(struct vty *vty, struct peer *peer,
 							   json_object *json)
 {
 	const char *mode = "NotApplicable";
 
-	if (CHECK_FLAG(peer->cap, PEER_CAP_RESTART_ADV) &&
-	    (peer_established(peer->connection))) {
-		if ((peer->nsf_af_count == 0)
-		    && !CHECK_FLAG(peer->cap, PEER_CAP_RESTART_RCV)) {
-
+	if (CHECK_FLAG(peer->cap, PEER_CAP_RESTART_ADV) && (peer_established(peer->connection))) {
+		if ((peer->nsf_af_count == 0) && !CHECK_FLAG(peer->cap, PEER_CAP_RESTART_RCV)) {
 			mode = "Disable";
 
-		} else if (peer->nsf_af_count == 0
-			   && CHECK_FLAG(peer->cap, PEER_CAP_RESTART_RCV)) {
-
+		} else if (peer->nsf_af_count == 0 && CHECK_FLAG(peer->cap, PEER_CAP_RESTART_RCV)) {
 			mode = "Helper";
 
-		} else if (peer->nsf_af_count != 0
-			   && CHECK_FLAG(peer->cap, PEER_CAP_RESTART_RCV)) {
-
+		} else if (peer->nsf_af_count != 0 && CHECK_FLAG(peer->cap, PEER_CAP_RESTART_RCV)) {
 			mode = "Restart";
 		}
 	}
@@ -13781,8 +4832,7 @@ static void bgp_show_neighbor_graceful_restart_remote_mode(struct vty *vty,
 		vty_out(vty, "    Remote GR Mode: %s\n", mode);
 }
 
-static void bgp_show_neighbor_graceful_restart_local_mode(struct vty *vty,
-							  struct peer *p,
+static void bgp_show_neighbor_graceful_restart_local_mode(struct vty *vty, struct peer *p,
 							  json_object *json)
 {
 	const char *mode = "Invalid";
@@ -13840,25 +4890,20 @@ static void bgp_show_peer_gr_info_afi_safi(struct vty *vty, struct peer *peer, b
 			eor_flag = false;
 
 		if (!json) {
-			vty_out(vty, "    %s:\n",
-				get_afi_safi_str(afi, safi, false));
+			vty_out(vty, "    %s:\n", get_afi_safi_str(afi, safi, false));
 
 			vty_out(vty, "      F bit: ");
 		}
 
 		if (peer->nsf[afi][safi] &&
-		    CHECK_FLAG(peer->af_cap[afi][safi],
-			       PEER_CAP_RESTART_AF_PRESERVE_RCV)) {
-
+		    CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_RESTART_AF_PRESERVE_RCV)) {
 			if (json) {
-				json_object_boolean_true_add(json_afi_safi,
-							     "fBit");
+				json_object_boolean_true_add(json_afi_safi, "fBit");
 			} else
 				vty_out(vty, "True\n");
 		} else {
 			if (json)
-				json_object_boolean_false_add(json_afi_safi,
-							      "fBit");
+				json_object_boolean_false_add(json_afi_safi, "fBit");
 			else
 				vty_out(vty, "False\n");
 		}
@@ -13866,31 +4911,25 @@ static void bgp_show_peer_gr_info_afi_safi(struct vty *vty, struct peer *peer, b
 		if (!json)
 			vty_out(vty, "      End-of-RIB sent: ");
 
-		if (CHECK_FLAG(peer->af_sflags[afi][safi],
-			       PEER_STATUS_EOR_SEND)) {
+		if (CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_SEND)) {
 			if (json) {
-				json_object_boolean_true_add(
-					json_endofrib_status, "endOfRibSend");
+				json_object_boolean_true_add(json_endofrib_status, "endOfRibSend");
 
 				PRINT_EOR_JSON(eor_flag);
 			} else {
 				vty_out(vty, "Yes\n");
-				vty_out(vty,
-					"      End-of-RIB sent after update: ");
+				vty_out(vty, "      End-of-RIB sent after update: ");
 
 				PRINT_EOR(eor_flag);
 			}
 		} else {
 			if (json) {
-				json_object_boolean_false_add(
-					json_endofrib_status, "endOfRibSend");
-				json_object_boolean_false_add(
-					json_endofrib_status,
-					"endOfRibSentAfterUpdate");
+				json_object_boolean_false_add(json_endofrib_status, "endOfRibSend");
+				json_object_boolean_false_add(json_endofrib_status,
+							      "endOfRibSentAfterUpdate");
 			} else {
 				vty_out(vty, "No\n");
-				vty_out(vty,
-					"      End-of-RIB sent after update: ");
+				vty_out(vty, "      End-of-RIB sent after update: ");
 				vty_out(vty, "No\n");
 			}
 		}
@@ -13898,17 +4937,14 @@ static void bgp_show_peer_gr_info_afi_safi(struct vty *vty, struct peer *peer, b
 		if (!json)
 			vty_out(vty, "      End-of-RIB received: ");
 
-		if (CHECK_FLAG(peer->af_sflags[afi][safi],
-			       PEER_STATUS_EOR_RECEIVED)) {
+		if (CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_RECEIVED)) {
 			if (json)
-				json_object_boolean_true_add(
-					json_endofrib_status, "endOfRibRecv");
+				json_object_boolean_true_add(json_endofrib_status, "endOfRibRecv");
 			else
 				vty_out(vty, "Yes\n");
 		} else {
 			if (json)
-				json_object_boolean_false_add(
-					json_endofrib_status, "endOfRibRecv");
+				json_object_boolean_false_add(json_endofrib_status, "endOfRibRecv");
 			else
 				vty_out(vty, "No\n");
 		}
@@ -13920,32 +4956,25 @@ static void bgp_show_peer_gr_info_afi_safi(struct vty *vty, struct peer *peer, b
 					    peer->llgr[afi][safi].stale_time);
 
 			if (event_is_scheduled(peer->connection->t_gr_stale)) {
-				json_object_int_add(json_timer,
-						    "stalePathTimerRemaining",
+				json_object_int_add(json_timer, "stalePathTimerRemaining",
 						    event_timer_remain_second(
-							    peer->connection
-								    ->t_gr_stale));
+							    peer->connection->t_gr_stale));
 			}
 
 			/* Display Configured Selection
 			 * Deferral only when when
 			 * Gr mode is enabled.
 			 */
-			if (CHECK_FLAG(peer->flags,
-				       PEER_FLAG_GRACEFUL_RESTART)) {
+			if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART)) {
 				json_object_int_add(json_timer, "selectionDeferralTimer",
 						    peer->bgp->select_defer_time);
 			}
 
-			if (peer->bgp->gr_info[afi][safi].t_select_deferral !=
-			    NULL) {
-
-				json_object_int_add(
-					json_timer,
-					"selectionDeferralTimerRemaining",
-					event_timer_remain_second(
-						peer->bgp->gr_info[afi][safi]
-							.t_select_deferral));
+			if (peer->bgp->gr_info[afi][safi].t_select_deferral != NULL) {
+				json_object_int_add(json_timer, "selectionDeferralTimerRemaining",
+						    event_timer_remain_second(
+							    peer->bgp->gr_info[afi][safi]
+								    .t_select_deferral));
 			}
 
 			if (peer->bgp->gr_multihop_peer_exists) {
@@ -13963,15 +4992,12 @@ static void bgp_show_peer_gr_info_afi_safi(struct vty *vty, struct peer *peer, b
 			}
 		} else {
 			vty_out(vty, "      Timers:\n");
-			vty_out(vty,
-				"        Configured Stale Path Time(sec): %u\n",
+			vty_out(vty, "        Configured Stale Path Time(sec): %u\n",
 				peer->bgp->stalepath_time);
 
 			if (event_is_scheduled(peer->connection->t_gr_stale))
-				vty_out(vty,
-					"      Stale Path Remaining(sec): %ld\n",
-					event_timer_remain_second(
-						peer->connection->t_gr_stale));
+				vty_out(vty, "      Stale Path Remaining(sec): %ld\n",
+					event_timer_remain_second(peer->connection->t_gr_stale));
 			/* Display Configured Selection
 			 * Deferral only when when
 			 * Gr mode is enabled.
@@ -13984,13 +5010,11 @@ static void bgp_show_peer_gr_info_afi_safi(struct vty *vty, struct peer *peer, b
 			vty_out(vty, "        LLGR Stale Path Time(sec): %u\n",
 				peer->llgr[afi][safi].stale_time);
 
-			if (peer->bgp->gr_info[afi][safi].t_select_deferral !=
-			    NULL)
+			if (peer->bgp->gr_info[afi][safi].t_select_deferral != NULL)
 				vty_out(vty,
 					"        Selection Deferral Time Remaining(sec): %ld\n",
 					event_timer_remain_second(
-						peer->bgp->gr_info[afi][safi]
-							.t_select_deferral));
+						peer->bgp->gr_info[afi][safi].t_select_deferral));
 			if (peer->bgp->gr_multihop_peer_exists) {
 				vty_out(vty, "        Multihop GR peer exists\n");
 				if (peer->bgp->gr_info[afi][safi].t_select_deferral_tier2 != NULL)
@@ -14004,17 +5028,14 @@ static void bgp_show_peer_gr_info_afi_safi(struct vty *vty, struct peer *peer, b
 		if (json) {
 			json_object_object_add(json_afi_safi, "endOfRibStatus",
 					       json_endofrib_status);
-			json_object_object_add(json_afi_safi, "timers",
-					       json_timer);
-			json_object_object_add(
-				json, get_afi_safi_str(afi, safi, true),
-				json_afi_safi);
+			json_object_object_add(json_afi_safi, "timers", json_timer);
+			json_object_object_add(json, get_afi_safi_str(afi, safi, true),
+					       json_afi_safi);
 		}
 	}
 }
 
-static void bgp_show_neighbor_graceful_restart_time(struct vty *vty,
-						    struct peer *p,
+static void bgp_show_neighbor_graceful_restart_time(struct vty *vty, struct peer *p,
 						    json_object *json)
 {
 	if (json) {
@@ -14022,43 +5043,34 @@ static void bgp_show_neighbor_graceful_restart_time(struct vty *vty,
 
 		json_timer = json_object_new_object();
 
-		json_object_int_add(json_timer, "configuredRestartTimer",
-				    p->bgp->restart_time);
-		json_object_int_add(json_timer, "configuredLlgrStaleTime",
-				    p->bgp->llgr_stale_time);
+		json_object_int_add(json_timer, "configuredRestartTimer", p->bgp->restart_time);
+		json_object_int_add(json_timer, "configuredLlgrStaleTime", p->bgp->llgr_stale_time);
 
-		json_object_int_add(json_timer, "receivedRestartTimer",
-				    p->v_gr_restart);
+		json_object_int_add(json_timer, "receivedRestartTimer", p->v_gr_restart);
 
 		if (event_is_scheduled(p->connection->t_gr_restart))
 			json_object_int_add(json_timer, "restartTimerRemaining",
-					    event_timer_remain_second(
-						    p->connection->t_gr_restart));
+					    event_timer_remain_second(p->connection->t_gr_restart));
 		if (event_is_scheduled(p->connection->t_gr_stale))
 			json_object_int_add(json_timer, "gracefulStalepathTimerSec",
 					    event_timer_remain_second(p->connection->t_gr_stale));
 
 		json_object_object_add(json, "timers", json_timer);
 	} else {
-
 		vty_out(vty, "    Timers:\n");
-		vty_out(vty, "      Configured Restart Time(sec): %u\n",
-			p->bgp->restart_time);
+		vty_out(vty, "      Configured Restart Time(sec): %u\n", p->bgp->restart_time);
 
-		vty_out(vty, "      Received Restart Time(sec): %u\n",
-			p->v_gr_restart);
+		vty_out(vty, "      Received Restart Time(sec): %u\n", p->v_gr_restart);
 		vty_out(vty, "      Configured LLGR Stale Path Time(sec): %u\n",
 			p->bgp->llgr_stale_time);
 		if (event_is_scheduled(p->connection->t_gr_restart))
 			vty_out(vty, "      Restart Time Remaining(sec): %ld\n",
-				event_timer_remain_second(
-					p->connection->t_gr_restart));
+				event_timer_remain_second(p->connection->t_gr_restart));
 	}
 }
 
-static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
-			      safi_t safi, bool use_json,
-			      json_object *json_neigh)
+static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi, safi_t safi,
+			      bool use_json, json_object *json_neigh)
 {
 	int pfx_rcd_safi;
 	struct bgp_filter *filter;
@@ -14083,10 +5095,8 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 
 		paf = peer_af_find(p, afi, safi);
 		if (paf && PAF_SUBGRP(paf)) {
-			json_object_int_add(json_addr, "updateGroupId",
-					    PAF_UPDGRP(paf)->id);
-			json_object_int_add(json_addr, "subGroupId",
-					    PAF_SUBGRP(paf)->id);
+			json_object_int_add(json_addr, "updateGroupId", PAF_UPDGRP(paf)->id);
+			json_object_int_add(json_addr, "subGroupId", PAF_SUBGRP(paf)->id);
 			json_object_int_add(json_addr, "packetQueueLength",
 					    bpacket_queue_virtual_length(paf));
 		}
@@ -14095,97 +5105,64 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 		if (peergroup_af_flag_check(p, afi, safi, PEER_FLAG_WEIGHT))
 			json_object_int_add(json_addr, "weight", p->weight[afi][safi]);
 
-		if (CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_ADV)
-		    || CHECK_FLAG(p->af_cap[afi][safi],
-				  PEER_CAP_ORF_PREFIX_SM_RCV)
-		    || CHECK_FLAG(p->af_cap[afi][safi],
-				  PEER_CAP_ORF_PREFIX_RM_ADV)
-		    || CHECK_FLAG(p->af_cap[afi][safi],
-				  PEER_CAP_ORF_PREFIX_RM_RCV)) {
-			json_object_int_add(json_af, "orfType",
-					    ORF_TYPE_PREFIX);
+		if (CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_ADV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_RCV)) {
+			json_object_int_add(json_af, "orfType", ORF_TYPE_PREFIX);
 			json_prefA = json_object_new_object();
-			bgp_show_peer_afi_orf_cap(vty, p, afi, safi,
-						  PEER_CAP_ORF_PREFIX_SM_ADV,
+			bgp_show_peer_afi_orf_cap(vty, p, afi, safi, PEER_CAP_ORF_PREFIX_SM_ADV,
 						  PEER_CAP_ORF_PREFIX_RM_ADV,
 						  PEER_CAP_ORF_PREFIX_SM_RCV,
-						  PEER_CAP_ORF_PREFIX_RM_RCV,
-						  use_json, json_prefA);
-			json_object_object_add(json_af, "orfPrefixList",
-					       json_prefA);
+						  PEER_CAP_ORF_PREFIX_RM_RCV, use_json, json_prefA);
+			json_object_object_add(json_af, "orfPrefixList", json_prefA);
 		}
 
-		if (CHECK_FLAG(p->af_cap[afi][safi],
-			       PEER_CAP_ORF_PREFIX_SM_ADV) ||
-		    CHECK_FLAG(p->af_cap[afi][safi],
-			       PEER_CAP_ORF_PREFIX_SM_RCV) ||
-		    CHECK_FLAG(p->af_cap[afi][safi],
-			       PEER_CAP_ORF_PREFIX_RM_ADV) ||
+		if (CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_ADV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV) ||
 		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_RCV))
-			json_object_object_add(json_addr, "afDependentCap",
-					       json_af);
+			json_object_object_add(json_addr, "afDependentCap", json_af);
 		else
 			json_object_free(json_af);
 
 		peer_orf_plist_name(p, afi, safi, orf_pfx_name, sizeof(orf_pfx_name));
-		orf_pfx_count = prefix_bgp_show_prefix_list(
-			NULL, afi, orf_pfx_name, use_json);
+		orf_pfx_count = prefix_bgp_show_prefix_list(NULL, afi, orf_pfx_name, use_json);
 
-		if (CHECK_FLAG(p->af_sflags[afi][safi],
-			       PEER_STATUS_ORF_PREFIX_SEND)
-		    || orf_pfx_count) {
-			if (CHECK_FLAG(p->af_sflags[afi][safi],
-				       PEER_STATUS_ORF_PREFIX_SEND))
-				json_object_boolean_true_add(json_neigh,
-							     "orfSent");
+		if (CHECK_FLAG(p->af_sflags[afi][safi], PEER_STATUS_ORF_PREFIX_SEND) ||
+		    orf_pfx_count) {
+			if (CHECK_FLAG(p->af_sflags[afi][safi], PEER_STATUS_ORF_PREFIX_SEND))
+				json_object_boolean_true_add(json_neigh, "orfSent");
 			if (orf_pfx_count)
-				json_object_int_add(json_addr, "orfRecvCounter",
-						    orf_pfx_count);
+				json_object_int_add(json_addr, "orfRecvCounter", orf_pfx_count);
 		}
-		if (CHECK_FLAG(p->af_sflags[afi][safi],
-			       PEER_STATUS_ORF_WAIT_REFRESH))
-			json_object_string_add(
-				json_addr, "orfFirstUpdate",
-				"deferredUntilORFOrRouteRefreshRecvd");
+		if (CHECK_FLAG(p->af_sflags[afi][safi], PEER_STATUS_ORF_WAIT_REFRESH))
+			json_object_string_add(json_addr, "orfFirstUpdate",
+					       "deferredUntilORFOrRouteRefreshRecvd");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_REFLECTOR_CLIENT))
-			json_object_boolean_true_add(json_addr,
-						     "routeReflectorClient");
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_RSERVER_CLIENT))
-			json_object_boolean_true_add(json_addr,
-						     "routeServerClient");
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REFLECTOR_CLIENT))
+			json_object_boolean_true_add(json_addr, "routeReflectorClient");
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_RSERVER_CLIENT))
+			json_object_boolean_true_add(json_addr, "routeServerClient");
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG))
-			json_object_boolean_true_add(json_addr,
-						     "inboundSoftConfigPermit");
+			json_object_boolean_true_add(json_addr, "inboundSoftConfigPermit");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE))
-			json_object_boolean_true_add(
-				json_addr,
-				"privateAsNumsAllReplacedInUpdatesToNbr");
-		else if (CHECK_FLAG(p->af_flags[afi][safi],
-				    PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE))
-			json_object_boolean_true_add(
-				json_addr,
-				"privateAsNumsReplacedInUpdatesToNbr");
-		else if (CHECK_FLAG(p->af_flags[afi][safi],
-				    PEER_FLAG_REMOVE_PRIVATE_AS_ALL))
-			json_object_boolean_true_add(
-				json_addr,
-				"privateAsNumsAllRemovedInUpdatesToNbr");
-		else if (CHECK_FLAG(p->af_flags[afi][safi],
-				    PEER_FLAG_REMOVE_PRIVATE_AS))
-			json_object_boolean_true_add(
-				json_addr,
-				"privateAsNumsRemovedInUpdatesToNbr");
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE))
+			json_object_boolean_true_add(json_addr,
+						     "privateAsNumsAllReplacedInUpdatesToNbr");
+		else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE))
+			json_object_boolean_true_add(json_addr,
+						     "privateAsNumsReplacedInUpdatesToNbr");
+		else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS_ALL))
+			json_object_boolean_true_add(json_addr,
+						     "privateAsNumsAllRemovedInUpdatesToNbr");
+		else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS))
+			json_object_boolean_true_add(json_addr,
+						     "privateAsNumsRemovedInUpdatesToNbr");
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN)) {
-			if (CHECK_FLAG(p->af_flags[afi][safi],
-				       PEER_FLAG_ALLOWAS_IN_ORIGIN))
-				json_object_boolean_true_add(json_addr,
-							     "allowAsInOrigin");
+			if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN_ORIGIN))
+				json_object_boolean_true_add(json_addr, "allowAsInOrigin");
 			else
 				json_object_int_add(json_addr, "allowAsInCount",
 						    p->allowas_in[afi][safi]);
@@ -14196,36 +5173,29 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 		}
 
 		if (p->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
-			json_object_boolean_true_add(
-				json_addr,
-				bgp_addpath_names(p->addpath_type[afi][safi])
-					->type_json_name);
+			json_object_boolean_true_add(json_addr,
+						     bgp_addpath_names(p->addpath_type[afi][safi])
+							     ->type_json_name);
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_AS_OVERRIDE))
-			json_object_string_add(json_addr,
-					       "overrideASNsInOutboundUpdates",
+			json_object_string_add(json_addr, "overrideASNsInOutboundUpdates",
 					       "ifAspathEqualRemoteAs");
 
 		json_object_boolean_add(json_addr, "routerAlwaysNextHop",
-			CHECK_FLAG(p->af_flags[afi][safi],
-				PEER_FLAG_NEXTHOP_SELF) ||
-			CHECK_FLAG(p->af_flags[afi][safi],
-					PEER_FLAG_FORCE_NEXTHOP_SELF));
+					CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_NEXTHOP_SELF) ||
+						CHECK_FLAG(p->af_flags[afi][safi],
+							   PEER_FLAG_FORCE_NEXTHOP_SELF));
 
 		json_object_boolean_add(json_addr, "forceRouterAlwaysNextHop",
-			CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_FORCE_NEXTHOP_SELF));
+					CHECK_FLAG(p->af_flags[afi][safi],
+						   PEER_FLAG_FORCE_NEXTHOP_SELF));
 
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_AS_PATH_UNCHANGED))
-			json_object_boolean_true_add(
-				json_addr, "unchangedAsPathPropogatedToNbr");
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_NEXTHOP_UNCHANGED))
-			json_object_boolean_true_add(
-				json_addr, "unchangedNextHopPropogatedToNbr");
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_AS_PATH_UNCHANGED))
+			json_object_boolean_true_add(json_addr, "unchangedAsPathPropogatedToNbr");
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_NEXTHOP_UNCHANGED))
+			json_object_boolean_true_add(json_addr, "unchangedNextHopPropogatedToNbr");
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_MED_UNCHANGED))
-			json_object_boolean_true_add(
-				json_addr, "unchangedMedPropogatedToNbr");
+			json_object_boolean_true_add(json_addr, "unchangedMedPropogatedToNbr");
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_COMMUNITY) ||
 		    CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_LARGE_COMMUNITY) ||
 		    CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_EXT_COMMUNITY)) {
@@ -14257,119 +5227,91 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 			json_object_string_add(json_addr, "commAttriSentToNbr",
 					       comm_attri_sent_to_nbr);
 		}
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_DEFAULT_ORIGINATE)) {
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE)) {
 			if (p->default_rmap[afi][safi].name)
-				json_object_string_add(
-					json_addr, "defaultRouteMap",
-					p->default_rmap[afi][safi].name);
+				json_object_string_add(json_addr, "defaultRouteMap",
+						       p->default_rmap[afi][safi].name);
 
 			if (paf && PAF_SUBGRP(paf) && PAF_SUBGRP(paf)->default_originate_attr)
-				json_object_boolean_true_add(json_addr,
-							     "defaultSent");
+				json_object_boolean_true_add(json_addr, "defaultSent");
 			else
-				json_object_boolean_true_add(json_addr,
-							     "defaultNotSent");
+				json_object_boolean_true_add(json_addr, "defaultNotSent");
 		}
 
 		if (afi == AFI_L2VPN && safi == SAFI_EVPN) {
 			if (is_evpn_enabled())
-				json_object_boolean_true_add(
-					json_addr, "advertiseAllVnis");
+				json_object_boolean_true_add(json_addr, "advertiseAllVnis");
 		}
 
-		if (filter->plist[FILTER_IN].name
-		    || filter->dlist[FILTER_IN].name
-		    || filter->aslist[FILTER_IN].name
-		    || filter->map[RMAP_IN].name)
-			json_object_boolean_true_add(json_addr,
-						     "inboundPathPolicyConfig");
-		if (filter->plist[FILTER_OUT].name
-		    || filter->dlist[FILTER_OUT].name
-		    || filter->aslist[FILTER_OUT].name
-		    || filter->map[RMAP_OUT].name || filter->usmap.name)
-			json_object_boolean_true_add(
-				json_addr, "outboundPathPolicyConfig");
+		if (filter->plist[FILTER_IN].name || filter->dlist[FILTER_IN].name ||
+		    filter->aslist[FILTER_IN].name || filter->map[RMAP_IN].name)
+			json_object_boolean_true_add(json_addr, "inboundPathPolicyConfig");
+		if (filter->plist[FILTER_OUT].name || filter->dlist[FILTER_OUT].name ||
+		    filter->aslist[FILTER_OUT].name || filter->map[RMAP_OUT].name ||
+		    filter->usmap.name)
+			json_object_boolean_true_add(json_addr, "outboundPathPolicyConfig");
 
 		/* prefix-list */
 		if (filter->plist[FILTER_IN].name)
-			json_object_string_add(json_addr,
-					       "incomingUpdatePrefixFilterList",
+			json_object_string_add(json_addr, "incomingUpdatePrefixFilterList",
 					       filter->plist[FILTER_IN].name);
 		if (filter->plist[FILTER_OUT].name)
-			json_object_string_add(json_addr,
-					       "outgoingUpdatePrefixFilterList",
+			json_object_string_add(json_addr, "outgoingUpdatePrefixFilterList",
 					       filter->plist[FILTER_OUT].name);
 
 		/* distribute-list */
 		if (filter->dlist[FILTER_IN].name)
-			json_object_string_add(
-				json_addr, "incomingUpdateNetworkFilterList",
-				filter->dlist[FILTER_IN].name);
+			json_object_string_add(json_addr, "incomingUpdateNetworkFilterList",
+					       filter->dlist[FILTER_IN].name);
 		if (filter->dlist[FILTER_OUT].name)
-			json_object_string_add(
-				json_addr, "outgoingUpdateNetworkFilterList",
-				filter->dlist[FILTER_OUT].name);
+			json_object_string_add(json_addr, "outgoingUpdateNetworkFilterList",
+					       filter->dlist[FILTER_OUT].name);
 
 		/* filter-list. */
 		if (filter->aslist[FILTER_IN].name)
-			json_object_string_add(json_addr,
-					       "incomingUpdateAsPathFilterList",
+			json_object_string_add(json_addr, "incomingUpdateAsPathFilterList",
 					       filter->aslist[FILTER_IN].name);
 		if (filter->aslist[FILTER_OUT].name)
-			json_object_string_add(json_addr,
-					       "outgoingUpdateAsPathFilterList",
+			json_object_string_add(json_addr, "outgoingUpdateAsPathFilterList",
 					       filter->aslist[FILTER_OUT].name);
 
 		/* route-map. */
 		if (filter->map[RMAP_IN].name)
-			json_object_string_add(
-				json_addr, "routeMapForIncomingAdvertisements",
-				filter->map[RMAP_IN].name);
+			json_object_string_add(json_addr, "routeMapForIncomingAdvertisements",
+					       filter->map[RMAP_IN].name);
 		if (filter->map[RMAP_OUT].name)
-			json_object_string_add(
-				json_addr, "routeMapForOutgoingAdvertisements",
-				filter->map[RMAP_OUT].name);
+			json_object_string_add(json_addr, "routeMapForOutgoingAdvertisements",
+					       filter->map[RMAP_OUT].name);
 
 		/* ebgp-requires-policy (inbound) */
-		if (CHECK_FLAG(p->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY)
-		    && !bgp_inbound_policy_exists(p, filter))
-			json_object_string_add(
-				json_addr, "inboundEbgpRequiresPolicy",
-				"Inbound updates discarded due to missing policy");
+		if (CHECK_FLAG(p->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY) &&
+		    !bgp_inbound_policy_exists(p, filter))
+			json_object_string_add(json_addr, "inboundEbgpRequiresPolicy",
+					       "Inbound updates discarded due to missing policy");
 
 		/* ebgp-requires-policy (outbound) */
-		if (CHECK_FLAG(p->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY)
-		    && (!bgp_outbound_policy_exists(p, filter)))
-			json_object_string_add(
-				json_addr, "outboundEbgpRequiresPolicy",
-				"Outbound updates discarded due to missing policy");
+		if (CHECK_FLAG(p->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY) &&
+		    (!bgp_outbound_policy_exists(p, filter)))
+			json_object_string_add(json_addr, "outboundEbgpRequiresPolicy",
+					       "Outbound updates discarded due to missing policy");
 
 		/* unsuppress-map */
 		if (filter->usmap.name)
-			json_object_string_add(json_addr,
-					       "selectiveUnsuppressRouteMap",
+			json_object_string_add(json_addr, "selectiveUnsuppressRouteMap",
 					       filter->usmap.name);
 
 		/* advertise-map */
 		if (filter->advmap.aname) {
 			json_advmap = json_object_new_object();
 			json_object_string_add(json_advmap, "condition",
-					       filter->advmap.condition
-						       ? "EXIST"
-						       : "NON_EXIST");
-			json_object_string_add(json_advmap, "conditionMap",
-					       filter->advmap.cname);
-			json_object_string_add(json_advmap, "advertiseMap",
-					       filter->advmap.aname);
-			json_object_string_add(
-				json_advmap, "advertiseStatus",
-				filter->advmap.update_type ==
-						UPDATE_TYPE_ADVERTISE
-					? "Advertise"
-					: "Withdraw");
-			json_object_object_add(json_addr, "advertiseMap",
-					       json_advmap);
+					       filter->advmap.condition ? "EXIST" : "NON_EXIST");
+			json_object_string_add(json_advmap, "conditionMap", filter->advmap.cname);
+			json_object_string_add(json_advmap, "advertiseMap", filter->advmap.aname);
+			json_object_string_add(json_advmap, "advertiseStatus",
+					       filter->advmap.update_type == UPDATE_TYPE_ADVERTISE
+						       ? "Advertise"
+						       : "Withdraw");
+			json_object_object_add(json_addr, "advertiseMap", json_advmap);
 		}
 
 		/* Receive prefix count */
@@ -14377,7 +5319,7 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 				    p->pcount[afi][pfx_rcd_safi]);
 		if (paf && PAF_SUBGRP(paf))
 			json_object_int_add(json_addr, "sentPrefixCounter",
-						(PAF_SUBGRP(paf))->scount);
+					    (PAF_SUBGRP(paf))->scount);
 
 		json_object_int_add(json_addr, "receivedPrefixDup",
 				    p->pcount_dup[afi][pfx_rcd_safi]);
@@ -14402,37 +5344,28 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 
 		/* Maximum prefix */
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX)) {
-			json_object_int_add(json_addr, "prefixAllowedMax",
-					    p->pmax[afi][safi]);
-			if (CHECK_FLAG(p->af_flags[afi][safi],
-				       PEER_FLAG_MAX_PREFIX_WARNING))
-				json_object_boolean_true_add(
-					json_addr, "prefixAllowedMaxWarning");
-			json_object_int_add(json_addr,
-					    "prefixAllowedWarningThresh",
+			json_object_int_add(json_addr, "prefixAllowedMax", p->pmax[afi][safi]);
+			if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_WARNING))
+				json_object_boolean_true_add(json_addr, "prefixAllowedMaxWarning");
+			json_object_int_add(json_addr, "prefixAllowedWarningThresh",
 					    p->pmax_threshold[afi][safi]);
 			if (p->pmax_restart[afi][safi])
-				json_object_int_add(
-					json_addr,
-					"prefixAllowedRestartIntervalMsecs",
-					p->pmax_restart[afi][safi] * 60000);
+				json_object_int_add(json_addr, "prefixAllowedRestartIntervalMsecs",
+						    p->pmax_restart[afi][safi] * 60000);
 		}
-		json_object_object_add(json_neigh,
-				       get_afi_safi_str(afi, safi, true),
-				       json_addr);
+		json_object_object_add(json_neigh, get_afi_safi_str(afi, safi, true), json_addr);
 
 	} else {
 		filter = &p->filter[afi][safi];
 
-		vty_out(vty, " For address family: %s\n",
-			get_afi_safi_str(afi, safi, false));
+		vty_out(vty, " For address family: %s\n", get_afi_safi_str(afi, safi, false));
 
 		if (peer_group_name(p))
 			vty_out(vty, "  %s peer-group member\n", peer_group_name(p));
 
 		paf = peer_af_find(p, afi, safi);
 		if (paf && PAF_SUBGRP(paf)) {
-			vty_out(vty, "  Update group %" PRIu64", subgroup %" PRIu64 "\n",
+			vty_out(vty, "  Update group %" PRIu64 ", subgroup %" PRIu64 "\n",
 				PAF_UPDGRP(paf)->id, PAF_SUBGRP(paf)->id);
 			vty_out(vty, "  Packet Queue length %d\n",
 				bpacket_queue_virtual_length(paf));
@@ -14442,85 +5375,61 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 		if (peergroup_af_flag_check(p, afi, safi, PEER_FLAG_WEIGHT))
 			vty_out(vty, "  Weight %lu\n", p->weight[afi][safi]);
 
-		if (CHECK_FLAG(p->af_cap[afi][safi],
-			       PEER_CAP_ORF_PREFIX_SM_ADV) ||
-		    CHECK_FLAG(p->af_cap[afi][safi],
-			       PEER_CAP_ORF_PREFIX_SM_RCV) ||
-		    CHECK_FLAG(p->af_cap[afi][safi],
-			       PEER_CAP_ORF_PREFIX_RM_ADV) ||
+		if (CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_ADV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV) ||
 		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_RCV))
 			vty_out(vty, "  AF-dependant capabilities:\n");
 
-		if (CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_ADV)
-		    || CHECK_FLAG(p->af_cap[afi][safi],
-				  PEER_CAP_ORF_PREFIX_SM_RCV)
-		    || CHECK_FLAG(p->af_cap[afi][safi],
-				  PEER_CAP_ORF_PREFIX_RM_ADV)
-		    || CHECK_FLAG(p->af_cap[afi][safi],
-				  PEER_CAP_ORF_PREFIX_RM_RCV)) {
-			vty_out(vty,
-				"    Outbound Route Filter (ORF) type (%d) Prefix-list:\n",
+		if (CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_ADV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_SM_RCV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_ADV) ||
+		    CHECK_FLAG(p->af_cap[afi][safi], PEER_CAP_ORF_PREFIX_RM_RCV)) {
+			vty_out(vty, "    Outbound Route Filter (ORF) type (%d) Prefix-list:\n",
 				ORF_TYPE_PREFIX);
-			bgp_show_peer_afi_orf_cap(
-				vty, p, afi, safi, PEER_CAP_ORF_PREFIX_SM_ADV,
-				PEER_CAP_ORF_PREFIX_RM_ADV,
-				PEER_CAP_ORF_PREFIX_SM_RCV,
-				PEER_CAP_ORF_PREFIX_RM_RCV, use_json, NULL);
+			bgp_show_peer_afi_orf_cap(vty, p, afi, safi, PEER_CAP_ORF_PREFIX_SM_ADV,
+						  PEER_CAP_ORF_PREFIX_RM_ADV,
+						  PEER_CAP_ORF_PREFIX_SM_RCV,
+						  PEER_CAP_ORF_PREFIX_RM_RCV, use_json, NULL);
 		}
 
 		peer_orf_plist_name(p, afi, safi, orf_pfx_name, sizeof(orf_pfx_name));
-		orf_pfx_count = prefix_bgp_show_prefix_list(
-			NULL, afi, orf_pfx_name, use_json);
+		orf_pfx_count = prefix_bgp_show_prefix_list(NULL, afi, orf_pfx_name, use_json);
 
-		if (CHECK_FLAG(p->af_sflags[afi][safi],
-			       PEER_STATUS_ORF_PREFIX_SEND)
-		    || orf_pfx_count) {
+		if (CHECK_FLAG(p->af_sflags[afi][safi], PEER_STATUS_ORF_PREFIX_SEND) ||
+		    orf_pfx_count) {
 			vty_out(vty, "  Outbound Route Filter (ORF):");
-			if (CHECK_FLAG(p->af_sflags[afi][safi],
-				       PEER_STATUS_ORF_PREFIX_SEND))
+			if (CHECK_FLAG(p->af_sflags[afi][safi], PEER_STATUS_ORF_PREFIX_SEND))
 				vty_out(vty, " sent;");
 			if (orf_pfx_count)
-				vty_out(vty, " received (%d entries)",
-					orf_pfx_count);
+				vty_out(vty, " received (%d entries)", orf_pfx_count);
 			vty_out(vty, "\n");
 		}
-		if (CHECK_FLAG(p->af_sflags[afi][safi],
-			       PEER_STATUS_ORF_WAIT_REFRESH))
+		if (CHECK_FLAG(p->af_sflags[afi][safi], PEER_STATUS_ORF_WAIT_REFRESH))
 			vty_out(vty,
 				"  First update is deferred until ORF or ROUTE-REFRESH is received\n");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_REFLECTOR_CLIENT))
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REFLECTOR_CLIENT))
 			vty_out(vty, "  Route-Reflector Client\n");
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_RSERVER_CLIENT))
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_RSERVER_CLIENT))
 			vty_out(vty, "  Route-Server Client\n");
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG))
-			vty_out(vty,
-				"  Inbound soft reconfiguration allowed\n");
+			vty_out(vty, "  Inbound soft reconfiguration allowed\n");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE))
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE))
 			vty_out(vty,
 				"  Private AS numbers (all) replaced in updates to this neighbor\n");
-		else if (CHECK_FLAG(p->af_flags[afi][safi],
-				    PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE))
-			vty_out(vty,
-				"  Private AS numbers replaced in updates to this neighbor\n");
-		else if (CHECK_FLAG(p->af_flags[afi][safi],
-				    PEER_FLAG_REMOVE_PRIVATE_AS_ALL))
+		else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE))
+			vty_out(vty, "  Private AS numbers replaced in updates to this neighbor\n");
+		else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS_ALL))
 			vty_out(vty,
 				"  Private AS numbers (all) removed in updates to this neighbor\n");
-		else if (CHECK_FLAG(p->af_flags[afi][safi],
-				    PEER_FLAG_REMOVE_PRIVATE_AS))
-			vty_out(vty,
-				"  Private AS numbers removed in updates to this neighbor\n");
+		else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_REMOVE_PRIVATE_AS))
+			vty_out(vty, "  Private AS numbers removed in updates to this neighbor\n");
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN)) {
-			if (CHECK_FLAG(p->af_flags[afi][safi],
-				       PEER_FLAG_ALLOWAS_IN_ORIGIN))
-				vty_out(vty,
-					"  Local AS allowed as path origin\n");
+			if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_ALLOWAS_IN_ORIGIN))
+				vty_out(vty, "  Local AS allowed as path origin\n");
 			else
 				vty_out(vty, "  Local AS allowed in path, %d occurrences\n",
 					p->allowas_in[afi][safi]);
@@ -14532,63 +5441,46 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 
 		if (p->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
 			vty_out(vty, "  %s\n",
-				bgp_addpath_names(p->addpath_type[afi][safi])
-					->human_description);
+				bgp_addpath_names(p->addpath_type[afi][safi])->human_description);
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_AS_OVERRIDE))
 			vty_out(vty,
 				"  Override ASNs in outbound updates if aspath equals remote-as\n");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_NEXTHOP_SELF)
-			|| CHECK_FLAG(p->af_flags[afi][safi],
-			      PEER_FLAG_FORCE_NEXTHOP_SELF))
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_NEXTHOP_SELF) ||
+		    CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_FORCE_NEXTHOP_SELF))
 			vty_out(vty, "  NEXT_HOP is always this router\n");
 
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_FORCE_NEXTHOP_SELF))
 			vty_out(vty, "  NEXT_HOP is always this router (force)\n");
 
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_AS_PATH_UNCHANGED))
-			vty_out(vty,
-				"  AS_PATH is propagated unchanged to this neighbor\n");
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_NEXTHOP_UNCHANGED))
-			vty_out(vty,
-				"  NEXT_HOP is propagated unchanged to this neighbor\n");
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_AS_PATH_UNCHANGED))
+			vty_out(vty, "  AS_PATH is propagated unchanged to this neighbor\n");
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_NEXTHOP_UNCHANGED))
+			vty_out(vty, "  NEXT_HOP is propagated unchanged to this neighbor\n");
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_MED_UNCHANGED))
-			vty_out(vty,
-				"  MED is propagated unchanged to this neighbor\n");
-		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_COMMUNITY)
-		    || CHECK_FLAG(p->af_flags[afi][safi],
-				  PEER_FLAG_SEND_EXT_COMMUNITY)
-		    || CHECK_FLAG(p->af_flags[afi][safi],
-				  PEER_FLAG_SEND_LARGE_COMMUNITY)) {
-			vty_out(vty,
-				"  Community attribute sent to this neighbor");
-			if (CHECK_FLAG(p->af_flags[afi][safi],
-				       PEER_FLAG_SEND_COMMUNITY)
-			    && CHECK_FLAG(p->af_flags[afi][safi],
-					  PEER_FLAG_SEND_EXT_COMMUNITY)
-			    && CHECK_FLAG(p->af_flags[afi][safi],
-					  PEER_FLAG_SEND_LARGE_COMMUNITY))
+			vty_out(vty, "  MED is propagated unchanged to this neighbor\n");
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_COMMUNITY) ||
+		    CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_EXT_COMMUNITY) ||
+		    CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_LARGE_COMMUNITY)) {
+			vty_out(vty, "  Community attribute sent to this neighbor");
+			if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_COMMUNITY) &&
+			    CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_EXT_COMMUNITY) &&
+			    CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_LARGE_COMMUNITY))
 				vty_out(vty, "(all)\n");
-			else if (CHECK_FLAG(p->af_flags[afi][safi],
-					    PEER_FLAG_SEND_LARGE_COMMUNITY))
+			else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_LARGE_COMMUNITY))
 				vty_out(vty, "(large)\n");
-			else if (CHECK_FLAG(p->af_flags[afi][safi],
-					    PEER_FLAG_SEND_EXT_COMMUNITY))
+			else if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_SEND_EXT_COMMUNITY))
 				vty_out(vty, "(extended)\n");
 			else
 				vty_out(vty, "(standard)\n");
 		}
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_DEFAULT_ORIGINATE)) {
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE)) {
 			vty_out(vty, "  Default information originate,");
 
 			if (p->default_rmap[afi][safi].name)
 				vty_out(vty, " default route-map %s%s,",
-					p->default_rmap[afi][safi].map ? "*"
-								       : "",
+					p->default_rmap[afi][safi].map ? "*" : "",
 					p->default_rmap[afi][safi].name);
 			if (paf && PAF_SUBGRP(paf) && PAF_SUBGRP(paf)->default_originate_attr)
 				vty_out(vty, " default sent\n");
@@ -14602,98 +5494,76 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 				vty_out(vty, "  advertise-all-vni\n");
 		}
 
-		if (filter->plist[FILTER_IN].name
-		    || filter->dlist[FILTER_IN].name
-		    || filter->aslist[FILTER_IN].name
-		    || filter->map[RMAP_IN].name)
+		if (filter->plist[FILTER_IN].name || filter->dlist[FILTER_IN].name ||
+		    filter->aslist[FILTER_IN].name || filter->map[RMAP_IN].name)
 			vty_out(vty, "  Inbound path policy configured\n");
-		if (filter->plist[FILTER_OUT].name
-		    || filter->dlist[FILTER_OUT].name
-		    || filter->aslist[FILTER_OUT].name
-		    || filter->map[RMAP_OUT].name || filter->usmap.name)
+		if (filter->plist[FILTER_OUT].name || filter->dlist[FILTER_OUT].name ||
+		    filter->aslist[FILTER_OUT].name || filter->map[RMAP_OUT].name ||
+		    filter->usmap.name)
 			vty_out(vty, "  Outbound path policy configured\n");
 
 		/* prefix-list */
 		if (filter->plist[FILTER_IN].name)
-			vty_out(vty,
-				"  Incoming update prefix filter list is %s%s\n",
+			vty_out(vty, "  Incoming update prefix filter list is %s%s\n",
 				filter->plist[FILTER_IN].plist ? "*" : "",
 				filter->plist[FILTER_IN].name);
 		if (filter->plist[FILTER_OUT].name)
-			vty_out(vty,
-				"  Outgoing update prefix filter list is %s%s\n",
+			vty_out(vty, "  Outgoing update prefix filter list is %s%s\n",
 				filter->plist[FILTER_OUT].plist ? "*" : "",
 				filter->plist[FILTER_OUT].name);
 
 		/* distribute-list */
 		if (filter->dlist[FILTER_IN].name)
-			vty_out(vty,
-				"  Incoming update network filter list is %s%s\n",
+			vty_out(vty, "  Incoming update network filter list is %s%s\n",
 				filter->dlist[FILTER_IN].alist ? "*" : "",
 				filter->dlist[FILTER_IN].name);
 		if (filter->dlist[FILTER_OUT].name)
-			vty_out(vty,
-				"  Outgoing update network filter list is %s%s\n",
+			vty_out(vty, "  Outgoing update network filter list is %s%s\n",
 				filter->dlist[FILTER_OUT].alist ? "*" : "",
 				filter->dlist[FILTER_OUT].name);
 
 		/* filter-list. */
 		if (filter->aslist[FILTER_IN].name)
-			vty_out(vty,
-				"  Incoming update AS path filter list is %s%s\n",
+			vty_out(vty, "  Incoming update AS path filter list is %s%s\n",
 				filter->aslist[FILTER_IN].aslist ? "*" : "",
 				filter->aslist[FILTER_IN].name);
 		if (filter->aslist[FILTER_OUT].name)
-			vty_out(vty,
-				"  Outgoing update AS path filter list is %s%s\n",
+			vty_out(vty, "  Outgoing update AS path filter list is %s%s\n",
 				filter->aslist[FILTER_OUT].aslist ? "*" : "",
 				filter->aslist[FILTER_OUT].name);
 
 		/* route-map. */
 		if (filter->map[RMAP_IN].name)
-			vty_out(vty,
-				"  Route map for incoming advertisements is %s%s\n",
-				filter->map[RMAP_IN].map ? "*" : "",
-				filter->map[RMAP_IN].name);
+			vty_out(vty, "  Route map for incoming advertisements is %s%s\n",
+				filter->map[RMAP_IN].map ? "*" : "", filter->map[RMAP_IN].name);
 		if (filter->map[RMAP_OUT].name)
-			vty_out(vty,
-				"  Route map for outgoing advertisements is %s%s\n",
-				filter->map[RMAP_OUT].map ? "*" : "",
-				filter->map[RMAP_OUT].name);
+			vty_out(vty, "  Route map for outgoing advertisements is %s%s\n",
+				filter->map[RMAP_OUT].map ? "*" : "", filter->map[RMAP_OUT].name);
 
 		/* ebgp-requires-policy (inbound) */
-		if (CHECK_FLAG(p->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY)
-		    && !bgp_inbound_policy_exists(p, filter))
-			vty_out(vty,
-				"  Inbound updates discarded due to missing policy\n");
+		if (CHECK_FLAG(p->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY) &&
+		    !bgp_inbound_policy_exists(p, filter))
+			vty_out(vty, "  Inbound updates discarded due to missing policy\n");
 
 		/* ebgp-requires-policy (outbound) */
-		if (CHECK_FLAG(p->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY)
-		    && !bgp_outbound_policy_exists(p, filter))
-			vty_out(vty,
-				"  Outbound updates discarded due to missing policy\n");
+		if (CHECK_FLAG(p->bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY) &&
+		    !bgp_outbound_policy_exists(p, filter))
+			vty_out(vty, "  Outbound updates discarded due to missing policy\n");
 
 		/* unsuppress-map */
 		if (filter->usmap.name)
-			vty_out(vty,
-				"  Route map for selective unsuppress is %s%s\n",
-				filter->usmap.map ? "*" : "",
-				filter->usmap.name);
+			vty_out(vty, "  Route map for selective unsuppress is %s%s\n",
+				filter->usmap.map ? "*" : "", filter->usmap.name);
 
 		/* advertise-map */
 		if (filter->advmap.aname && filter->advmap.cname)
 			vty_out(vty,
 				"  Condition %s, Condition-map %s%s, Advertise-map %s%s, status: %s\n",
-				filter->advmap.condition ? "EXIST"
-							 : "NON_EXIST",
-				filter->advmap.cmap ? "*" : "",
-				filter->advmap.cname,
-				filter->advmap.amap ? "*" : "",
-				filter->advmap.aname,
-				filter->advmap.update_type ==
-						UPDATE_TYPE_ADVERTISE
-					? "Advertise"
-					: "Withdraw");
+				filter->advmap.condition ? "EXIST" : "NON_EXIST",
+				filter->advmap.cmap ? "*" : "", filter->advmap.cname,
+				filter->advmap.amap ? "*" : "", filter->advmap.aname,
+				filter->advmap.update_type == UPDATE_TYPE_ADVERTISE ? "Advertise"
+										    : "Withdraw");
 
 		/* Receive and sent prefix count, if available */
 		paf = peer_af_find(p, afi, safi);
@@ -14712,19 +5582,14 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 				p->af_rx_disabled[afi][safi]->reason);
 
 		/* maximum-prefix-out */
-		if (CHECK_FLAG(p->af_flags[afi][safi],
-			       PEER_FLAG_MAX_PREFIX_OUT))
-			vty_out(vty,
-				"  Maximum allowed prefixes sent %u\n",
+		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT))
+			vty_out(vty, "  Maximum allowed prefixes sent %u\n",
 				p->pmax_out[afi][safi]);
 
 		/* Maximum prefix */
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX)) {
-			vty_out(vty,
-				"  Maximum prefixes allowed %u%s\n",
-				p->pmax[afi][safi],
-				CHECK_FLAG(p->af_flags[afi][safi],
-					   PEER_FLAG_MAX_PREFIX_WARNING)
+			vty_out(vty, "  Maximum prefixes allowed %u%s\n", p->pmax[afi][safi],
+				CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_WARNING)
 					? " (warning-only)"
 					: "");
 			vty_out(vty, "  Threshold for warning message %d%%",
@@ -15171,15 +6036,15 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 		/* passive */
 		json_object_boolean_add(json_neigh, "passive",
-			peergroup_flag_check(p, PEER_FLAG_PASSIVE));
+					peergroup_flag_check(p, PEER_FLAG_PASSIVE));
 
 		/* disable-connected-check */
 		json_object_boolean_add(json_neigh, "disableConnectedCheck",
-			peergroup_flag_check(p, PEER_FLAG_DISABLE_CONNECTED_CHECK));
+					peergroup_flag_check(p, PEER_FLAG_DISABLE_CONNECTED_CHECK));
 
 		/* graceful-shutdown */
 		json_object_boolean_add(json_neigh, "gracefulShutdown",
-			peergroup_flag_check(p, PEER_FLAG_GRACEFUL_SHUTDOWN));
+					peergroup_flag_check(p, PEER_FLAG_GRACEFUL_SHUTDOWN));
 
 		/* enforce-first-as */
 		json_object_boolean_add(json_neigh, "enforceFirstAs", enforce_first_as);
@@ -15199,11 +6064,9 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		}
 	} else {
 		if (p->conf_if) /* Configured interface name. */
-			vty_out(vty, "BGP neighbor on %s: %pSU, ", p->conf_if,
-				&p->connection->su);
+			vty_out(vty, "BGP neighbor on %s: %pSU, ", p->conf_if, &p->connection->su);
 		else /* Configured IP address. */
-			vty_out(vty, "BGP neighbor is %s%s, ", dn_flag,
-				p->host);
+			vty_out(vty, "BGP neighbor is %s%s, ", dn_flag, p->host);
 
 		/* passive */
 		if (peergroup_flag_check(p, PEER_FLAG_PASSIVE))
@@ -15228,37 +6091,29 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 	if (use_json) {
 		if (p->conf_if && BGP_CONNECTION_SU_UNSPEC(p->connection))
-			json_object_string_add(json_neigh, "bgpNeighborAddr",
-					       "none");
+			json_object_string_add(json_neigh, "bgpNeighborAddr", "none");
 		else if (p->conf_if && !BGP_CONNECTION_SU_UNSPEC(p->connection))
-			json_object_string_addf(json_neigh, "bgpNeighborAddr",
-						"%pSU", &p->connection->su);
+			json_object_string_addf(json_neigh, "bgpNeighborAddr", "%pSU",
+						&p->connection->su);
 
 		asn_asn2json(json_neigh, "remoteAs", p->as, bgp->asnotation);
 
 		if (p->change_local_as)
-			asn_asn2json(json_neigh, "localAs", p->change_local_as,
-				     bgp->asnotation);
+			asn_asn2json(json_neigh, "localAs", p->change_local_as, bgp->asnotation);
 		else
-			asn_asn2json(json_neigh, "localAs", p->local_as,
-				     bgp->asnotation);
+			asn_asn2json(json_neigh, "localAs", p->local_as, bgp->asnotation);
 
 		if (CHECK_FLAG(p->flags, PEER_FLAG_LOCAL_AS_NO_PREPEND))
-			json_object_boolean_true_add(json_neigh,
-						     "localAsNoPrepend");
+			json_object_boolean_true_add(json_neigh, "localAsNoPrepend");
 
 		if (CHECK_FLAG(p->flags, PEER_FLAG_LOCAL_AS_REPLACE_AS))
-			json_object_boolean_true_add(json_neigh,
-						     "localAsReplaceAs");
+			json_object_boolean_true_add(json_neigh, "localAsReplaceAs");
 
 		json_object_boolean_add(json_neigh, "localAsReplaceAsDualAs",
-					!!CHECK_FLAG(p->flags,
-						     PEER_FLAG_DUAL_AS));
+					!!CHECK_FLAG(p->flags, PEER_FLAG_DUAL_AS));
 	} else {
-		if (p->as_type == AS_SPECIFIED ||
-		    CHECK_FLAG(p->as_type, AS_AUTO) ||
-		    CHECK_FLAG(p->as_type, AS_EXTERNAL) ||
-		    CHECK_FLAG(p->as_type, AS_INTERNAL)) {
+		if (p->as_type == AS_SPECIFIED || CHECK_FLAG(p->as_type, AS_AUTO) ||
+		    CHECK_FLAG(p->as_type, AS_EXTERNAL) || CHECK_FLAG(p->as_type, AS_INTERNAL)) {
 			vty_out(vty, "remote AS ");
 			vty_out(vty, ASN_FORMAT(bgp->asnotation), &p->as);
 			vty_out(vty, ", ");
@@ -15266,43 +6121,33 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			vty_out(vty, "remote AS Unspecified, ");
 		vty_out(vty, "local AS ");
 		vty_out(vty, ASN_FORMAT(bgp->asnotation),
-			p->change_local_as ? &p->change_local_as
-					   : &p->local_as);
+			p->change_local_as ? &p->change_local_as : &p->local_as);
 		vty_out(vty, "%s%s%s, ",
-			CHECK_FLAG(p->flags, PEER_FLAG_LOCAL_AS_NO_PREPEND)
-				? " no-prepend"
-				: "",
-			CHECK_FLAG(p->flags, PEER_FLAG_LOCAL_AS_REPLACE_AS)
-				? " replace-as"
-				: "",
-			CHECK_FLAG(p->flags, PEER_FLAG_DUAL_AS) ? " dual-as"
-								: "");
+			CHECK_FLAG(p->flags, PEER_FLAG_LOCAL_AS_NO_PREPEND) ? " no-prepend" : "",
+			CHECK_FLAG(p->flags, PEER_FLAG_LOCAL_AS_REPLACE_AS) ? " replace-as" : "",
+			CHECK_FLAG(p->flags, PEER_FLAG_DUAL_AS) ? " dual-as" : "");
 	}
 	/* peer type internal or confed-internal */
 	if (p->as == p->local_as || (p->change_local_as && p->as == p->change_local_as) ||
 	    CHECK_FLAG(p->as_type, AS_INTERNAL)) {
 		if (use_json) {
 			if (CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION))
-				json_object_boolean_true_add(
-					json_neigh, "nbrConfedInternalLink");
+				json_object_boolean_true_add(json_neigh, "nbrConfedInternalLink");
 			else
-				json_object_boolean_true_add(json_neigh,
-							     "nbrInternalLink");
+				json_object_boolean_true_add(json_neigh, "nbrInternalLink");
 		} else {
 			if (CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION))
 				vty_out(vty, "confed-internal link\n");
 			else
 				vty_out(vty, "internal link\n");
 		}
-	/* peer type external or confed-external */
+		/* peer type external or confed-external */
 	} else if (p->as || CHECK_FLAG(p->as_type, AS_EXTERNAL)) {
 		if (use_json) {
 			if (CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION))
-				json_object_boolean_true_add(
-					json_neigh, "nbrConfedExternalLink");
+				json_object_boolean_true_add(json_neigh, "nbrConfedExternalLink");
 			else
-				json_object_boolean_true_add(json_neigh,
-							     "nbrExternalLink");
+				json_object_boolean_true_add(json_neigh, "nbrExternalLink");
 		} else {
 			if (bgp_confederation_peers_check(bgp, p->as))
 				vty_out(vty, "confed-external link\n");
@@ -15311,8 +6156,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		}
 	} else {
 		if (use_json)
-			json_object_boolean_true_add(json_neigh,
-						     "nbrUnspecifiedLink");
+			json_object_boolean_true_add(json_neigh, "nbrUnspecifiedLink");
 		else
 			vty_out(vty, "unspecified link\n");
 	}
@@ -15352,23 +6196,19 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 	if (p->hostname) {
 		if (use_json) {
-			json_object_string_add(json_neigh, "hostname",
-					       p->hostname);
+			json_object_string_add(json_neigh, "hostname", p->hostname);
 
 			if (p->domainname)
-				json_object_string_add(json_neigh, "domainname",
-						       p->domainname);
+				json_object_string_add(json_neigh, "domainname", p->domainname);
 		} else {
 			if (p->domainname && (p->domainname[0] != '\0'))
-				vty_out(vty, "Hostname: %s.%s\n", p->hostname,
-					p->domainname);
+				vty_out(vty, "Hostname: %s.%s\n", p->hostname, p->domainname);
 			else
 				vty_out(vty, "Hostname: %s\n", p->hostname);
 		}
 	} else {
 		if (use_json)
-			json_object_string_add(json_neigh, "hostname",
-					       "Unknown");
+			json_object_string_add(json_neigh, "hostname", "Unknown");
 	}
 
 	/* Peer-group, of a bgpd peer-group or a logical one */
@@ -15401,23 +6241,19 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 	if (use_json) {
 		/* Administrative shutdown. */
-		if (CHECK_FLAG(p->flags, PEER_FLAG_SHUTDOWN)
-		    || CHECK_FLAG(p->bgp->flags, BGP_FLAG_SHUTDOWN))
-			json_object_boolean_true_add(json_neigh,
-						     "adminShutDown");
+		if (CHECK_FLAG(p->flags, PEER_FLAG_SHUTDOWN) ||
+		    CHECK_FLAG(p->bgp->flags, BGP_FLAG_SHUTDOWN))
+			json_object_boolean_true_add(json_neigh, "adminShutDown");
 
 		/* BGP Version. */
 		json_object_int_add(json_neigh, "bgpVersion", 4);
-		json_object_string_addf(json_neigh, "remoteRouterId", "%pI4",
-					&p->remote_id);
-		json_object_string_addf(json_neigh, "localRouterId", "%pI4",
-					&bgp->router_id);
+		json_object_string_addf(json_neigh, "remoteRouterId", "%pI4", &p->remote_id);
+		json_object_string_addf(json_neigh, "localRouterId", "%pI4", &bgp->router_id);
 
 		/* Confederation */
-		if (CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION)
-		    && bgp_confederation_peers_check(bgp, p->as))
-			json_object_boolean_true_add(json_neigh,
-						     "nbrCommonAdmin");
+		if (CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION) &&
+		    bgp_confederation_peers_check(bgp, p->as))
+			json_object_boolean_true_add(json_neigh, "nbrCommonAdmin");
 
 		/* Status. */
 		bgp_show_peer_status(vty, p, use_json, json_neigh);
@@ -15428,14 +6264,12 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		uptime = monotime(NULL);
 		uptime -= p->readtime;
 
-		json_object_int_add(json_neigh, "bgpTimerLastRead",
-				    (int64_t)uptime * 1000);
+		json_object_int_add(json_neigh, "bgpTimerLastRead", (int64_t)uptime * 1000);
 
 		uptime = monotime(NULL);
 		uptime -= p->last_write;
 
-		json_object_int_add(json_neigh, "bgpTimerLastWrite",
-				    (int64_t)uptime * 1000);
+		json_object_int_add(json_neigh, "bgpTimerLastWrite", (int64_t)uptime * 1000);
 
 		uptime = monotime(NULL);
 		uptime -= p->update_time;
@@ -15448,46 +6282,37 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 				    peer_cfg_holdtime(p) * 1000);
 		json_object_int_add(json_neigh, "bgpTimerConfiguredKeepAliveIntervalMsecs",
 				    peer_cfg_keepalive(p) * 1000);
-		json_object_int_add(json_neigh, "bgpTimerHoldTimeMsecs",
-				    p->v_holdtime * 1000);
-		json_object_int_add(json_neigh,
-				    "bgpTimerKeepAliveIntervalMsecs",
+		json_object_int_add(json_neigh, "bgpTimerHoldTimeMsecs", p->v_holdtime * 1000);
+		json_object_int_add(json_neigh, "bgpTimerKeepAliveIntervalMsecs",
 				    p->v_keepalive * 1000);
 		if (CHECK_FLAG(p->flags, PEER_FLAG_TIMER_DELAYOPEN)) {
-			json_object_int_add(json_neigh,
-					    "bgpTimerDelayOpenTimeMsecs",
+			json_object_int_add(json_neigh, "bgpTimerDelayOpenTimeMsecs",
 					    p->v_delayopen * 1000);
 		}
 
 		/* Configured and Synced tcp-mss value for peer */
 		sync_tcp_mss = sockopt_tcp_mss_get(p->connection->fd);
-		json_object_int_add(json_neigh, "bgpTcpMssConfigured",
-				    p->tcp_mss);
+		json_object_int_add(json_neigh, "bgpTcpMssConfigured", p->tcp_mss);
 		json_object_int_add(json_neigh, "bgpTcpMssSynced", sync_tcp_mss);
 
 		/* Extended Optional Parameters Length for BGP OPEN Message */
 		if (BGP_OPEN_EXT_OPT_PARAMS_CAPABLE(p))
-			json_object_boolean_true_add(
-				json_neigh, "extendedOptionalParametersLength");
+			json_object_boolean_true_add(json_neigh,
+						     "extendedOptionalParametersLength");
 		else
-			json_object_boolean_false_add(
-				json_neigh, "extendedOptionalParametersLength");
+			json_object_boolean_false_add(json_neigh,
+						      "extendedOptionalParametersLength");
 
 		/* Conditional advertisements */
-		json_object_int_add(
-			json_neigh,
-			"bgpTimerConfiguredConditionalAdvertisementsSec",
-			bgp->condition_check_period);
+		json_object_int_add(json_neigh, "bgpTimerConfiguredConditionalAdvertisementsSec",
+				    bgp->condition_check_period);
 		if (event_is_scheduled(bgp->t_condition_check))
-			json_object_int_add(
-				json_neigh,
-				"bgpTimerUntilConditionalAdvertisementsSec",
-				event_timer_remain_second(
-					bgp->t_condition_check));
+			json_object_int_add(json_neigh, "bgpTimerUntilConditionalAdvertisementsSec",
+					    event_timer_remain_second(bgp->t_condition_check));
 	} else {
 		/* Administrative shutdown. */
-		if (CHECK_FLAG(p->flags, PEER_FLAG_SHUTDOWN)
-		    || CHECK_FLAG(p->bgp->flags, BGP_FLAG_SHUTDOWN))
+		if (CHECK_FLAG(p->flags, PEER_FLAG_SHUTDOWN) ||
+		    CHECK_FLAG(p->bgp->flags, BGP_FLAG_SHUTDOWN))
 			vty_out(vty, " Administratively shut down\n");
 
 		/* BGP Version. */
@@ -15496,32 +6321,26 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		vty_out(vty, ", local router ID %pI4\n", &bgp->router_id);
 
 		/* Confederation */
-		if (CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION)
-		    && bgp_confederation_peers_check(bgp, p->as))
-			vty_out(vty,
-				"  Neighbor under common administration\n");
+		if (CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION) &&
+		    bgp_confederation_peers_check(bgp, p->as))
+			vty_out(vty, "  Neighbor under common administration\n");
 
 		/* Status. */
 		bgp_show_peer_status(vty, p, use_json, json_neigh);
 
 		/* read timer */
 		vty_out(vty, "  Last read %s",
-			peer_uptime(p->readtime, timebuf, BGP_UPTIME_LEN, 0,
-				    NULL));
+			peer_uptime(p->readtime, timebuf, BGP_UPTIME_LEN, 0, NULL));
 		vty_out(vty, ", Last write %s\n",
-			peer_uptime(p->last_write, timebuf, BGP_UPTIME_LEN, 0,
-				    NULL));
+			peer_uptime(p->last_write, timebuf, BGP_UPTIME_LEN, 0, NULL));
 
 		/* Configured timer values. */
-		vty_out(vty,
-			"  Hold time is %d seconds, keepalive interval is %d seconds\n",
+		vty_out(vty, "  Hold time is %d seconds, keepalive interval is %d seconds\n",
 			p->v_holdtime, p->v_keepalive);
 		vty_out(vty, "  Configured hold time is %d seconds", peer_cfg_holdtime(p));
 		vty_out(vty, ", keepalive interval is %d seconds\n", peer_cfg_keepalive(p));
 		if (CHECK_FLAG(p->flags, PEER_FLAG_TIMER_DELAYOPEN))
-			vty_out(vty,
-				"  Configured DelayOpenTime is %d seconds\n",
-				p->delayopen);
+			vty_out(vty, "  Configured DelayOpenTime is %d seconds\n", p->delayopen);
 
 		/* Configured and synced tcp-mss value for peer */
 		sync_tcp_mss = sockopt_tcp_mss_get(p->connection->fd);
@@ -15530,18 +6349,15 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 		/* Extended Optional Parameters Length for BGP OPEN Message */
 		if (BGP_OPEN_EXT_OPT_PARAMS_CAPABLE(p))
-			vty_out(vty,
-				"  Extended Optional Parameters Length is enabled\n");
+			vty_out(vty, "  Extended Optional Parameters Length is enabled\n");
 
 		/* Conditional advertisements */
-		vty_out(vty,
-			"  Configured conditional advertisements interval is %d seconds\n",
+		vty_out(vty, "  Configured conditional advertisements interval is %d seconds\n",
 			bgp->condition_check_period);
 		if (event_is_scheduled(bgp->t_condition_check))
 			vty_out(vty,
 				"  Time until conditional advertisements begin is %lu seconds\n",
-				event_timer_remain_second(
-					bgp->t_condition_check));
+				event_timer_remain_second(bgp->t_condition_check));
 	}
 	/* Capability. */
 	if (peer_established(p->connection) &&
@@ -15556,35 +6372,23 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			    CHECK_FLAG(p->cap, PEER_CAP_AS4_ADV)) {
 				if (CHECK_FLAG(p->cap, PEER_CAP_AS4_ADV) &&
 				    CHECK_FLAG(p->cap, PEER_CAP_AS4_RCV))
-					json_object_string_add(
-						json_cap, "4byteAs",
-						"advertisedAndReceived");
+					json_object_string_add(json_cap, "4byteAs",
+							       "advertisedAndReceived");
 				else if (CHECK_FLAG(p->cap, PEER_CAP_AS4_ADV))
-					json_object_string_add(json_cap,
-							       "4byteAs",
-							       "advertised");
+					json_object_string_add(json_cap, "4byteAs", "advertised");
 				else if (CHECK_FLAG(p->cap, PEER_CAP_AS4_RCV))
-					json_object_string_add(json_cap,
-							       "4byteAs",
-							       "received");
+					json_object_string_add(json_cap, "4byteAs", "received");
 			}
 
 			/* Extended Message Support */
 			if (CHECK_FLAG(p->cap, PEER_CAP_EXTENDED_MESSAGE_ADV) &&
 			    CHECK_FLAG(p->cap, PEER_CAP_EXTENDED_MESSAGE_RCV))
-				json_object_string_add(json_cap,
-						       "extendedMessage",
+				json_object_string_add(json_cap, "extendedMessage",
 						       "advertisedAndReceived");
-			else if (CHECK_FLAG(p->cap,
-					    PEER_CAP_EXTENDED_MESSAGE_ADV))
-				json_object_string_add(json_cap,
-						       "extendedMessage",
-						       "advertised");
-			else if (CHECK_FLAG(p->cap,
-					    PEER_CAP_EXTENDED_MESSAGE_RCV))
-				json_object_string_add(json_cap,
-						       "extendedMessage",
-						       "received");
+			else if (CHECK_FLAG(p->cap, PEER_CAP_EXTENDED_MESSAGE_ADV))
+				json_object_string_add(json_cap, "extendedMessage", "advertised");
+			else if (CHECK_FLAG(p->cap, PEER_CAP_EXTENDED_MESSAGE_RCV))
+				json_object_string_add(json_cap, "extendedMessage", "received");
 
 			/* AddPath */
 			if (CHECK_FLAG(p->cap, PEER_CAP_ADDPATH_RCV) ||
@@ -15598,90 +6402,67 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 					json_object *json_sub = NULL;
 
 					json_sub = json_object_new_object();
-					print_store = get_afi_safi_str(
-						afi, safi, true);
+					print_store = get_afi_safi_str(afi, safi, true);
 
-					if (CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_TX_ADV) ||
-					    CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_TX_RCV)) {
+					if (CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_TX_ADV) ||
+					    CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_TX_RCV)) {
 						json_object_boolean_add(
-							json_sub,
-							"txAdvertisedAndReceived",
-							CHECK_FLAG(p->af_cap[afi]
-									    [safi],
+							json_sub, "txAdvertisedAndReceived",
+							CHECK_FLAG(p->af_cap[afi][safi],
 								   PEER_CAP_ADDPATH_AF_TX_ADV) &&
-								CHECK_FLAG(
-									p->af_cap[afi]
-										 [safi],
-									PEER_CAP_ADDPATH_AF_TX_RCV));
+								CHECK_FLAG(p->af_cap[afi][safi],
+									   PEER_CAP_ADDPATH_AF_TX_RCV));
 
 						json_object_boolean_add(
 							json_sub, "txAdvertised",
-							CHECK_FLAG(p->af_cap[afi]
-									    [safi],
+							CHECK_FLAG(p->af_cap[afi][safi],
 								   PEER_CAP_ADDPATH_AF_TX_ADV));
 
 						json_object_boolean_add(
 							json_sub, "txReceived",
-							CHECK_FLAG(p->af_cap[afi]
-									    [safi],
+							CHECK_FLAG(p->af_cap[afi][safi],
 								   PEER_CAP_ADDPATH_AF_TX_RCV));
 					}
 
-					if (CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_RX_ADV) ||
-					    CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_RX_RCV)) {
+					if (CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_RX_ADV) ||
+					    CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_RX_RCV)) {
 						json_object_boolean_add(
-							json_sub,
-							"rxAdvertisedAndReceived",
-							CHECK_FLAG(p->af_cap[afi]
-									    [safi],
+							json_sub, "rxAdvertisedAndReceived",
+							CHECK_FLAG(p->af_cap[afi][safi],
 								   PEER_CAP_ADDPATH_AF_RX_ADV) &&
-								CHECK_FLAG(
-									p->af_cap[afi]
-										 [safi],
-									PEER_CAP_ADDPATH_AF_RX_RCV));
+								CHECK_FLAG(p->af_cap[afi][safi],
+									   PEER_CAP_ADDPATH_AF_RX_RCV));
 
 						json_object_boolean_add(
 							json_sub, "rxAdvertised",
-							CHECK_FLAG(p->af_cap[afi]
-									    [safi],
+							CHECK_FLAG(p->af_cap[afi][safi],
 								   PEER_CAP_ADDPATH_AF_RX_ADV));
 
 						json_object_boolean_add(
 							json_sub, "rxReceived",
-							CHECK_FLAG(p->af_cap[afi]
-									    [safi],
+							CHECK_FLAG(p->af_cap[afi][safi],
 								   PEER_CAP_ADDPATH_AF_RX_RCV));
 					}
 
-					if (CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_TX_ADV) ||
-					    CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_TX_RCV) ||
-					    CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_RX_ADV) ||
-					    CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_RX_RCV))
-						json_object_object_add(
-							json_add, print_store,
-							json_sub);
+					if (CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_TX_ADV) ||
+					    CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_TX_RCV) ||
+					    CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_RX_ADV) ||
+					    CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_RX_RCV))
+						json_object_object_add(json_add, print_store,
+								       json_sub);
 					else
 						json_object_free(json_sub);
 				}
 
-				json_object_object_add(json_cap, "addPath",
-						       json_add);
+				json_object_object_add(json_cap, "addPath", json_add);
 			}
 
 			/* Paths-Limit */
@@ -15696,8 +6477,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 					json_object *json_sub = NULL;
 
 					json_sub = json_object_new_object();
-					print_store = get_afi_safi_str(afi, safi,
-								       true);
+					print_store = get_afi_safi_str(afi, safi, true);
 
 					if (CHECK_FLAG(p->af_cap[afi][safi],
 						       PEER_CAP_PATHS_LIMIT_AF_ADV) ||
@@ -15707,45 +6487,36 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 							       PEER_CAP_PATHS_LIMIT_AF_ADV) &&
 						    CHECK_FLAG(p->af_cap[afi][safi],
 							       PEER_CAP_PATHS_LIMIT_AF_RCV)) {
-							json_object_boolean_true_add(
-								json_sub,
-								"advertisedAndReceived");
-							json_object_int_add(
-								json_sub,
-								"advertisedPathsLimit",
-								p->addpath_paths_limit
-									[afi][safi]
-										.send);
-							json_object_int_add(
-								json_sub,
-								"receivedPathsLimit",
-								p->addpath_paths_limit
-									[afi][safi]
-										.receive);
-						} else if (CHECK_FLAG(p->af_cap[afi]
-									       [safi],
+							json_object_boolean_true_add(json_sub,
+										     "advertisedAndReceived");
+							json_object_int_add(json_sub,
+									    "advertisedPathsLimit",
+									    p->addpath_paths_limit
+										    [afi][safi]
+											    .send);
+							json_object_int_add(json_sub,
+									    "receivedPathsLimit",
+									    p->addpath_paths_limit
+										    [afi][safi]
+											    .receive);
+						} else if (CHECK_FLAG(p->af_cap[afi][safi],
 								      PEER_CAP_PATHS_LIMIT_AF_ADV)) {
-							json_object_boolean_true_add(
-								json_sub,
-								"advertised");
-							json_object_int_add(
-								json_sub,
-								"advertisedPathsLimit",
-								p->addpath_paths_limit
-									[afi][safi]
-										.send);
-						} else if (CHECK_FLAG(p->af_cap[afi]
-									       [safi],
+							json_object_boolean_true_add(json_sub,
+										     "advertised");
+							json_object_int_add(json_sub,
+									    "advertisedPathsLimit",
+									    p->addpath_paths_limit
+										    [afi][safi]
+											    .send);
+						} else if (CHECK_FLAG(p->af_cap[afi][safi],
 								      PEER_CAP_PATHS_LIMIT_AF_RCV)) {
-							json_object_boolean_true_add(
-								json_sub,
-								"received");
-							json_object_int_add(
-								json_sub,
-								"receivedPathsLimit",
-								p->addpath_paths_limit
-									[afi][safi]
-										.receive);
+							json_object_boolean_true_add(json_sub,
+										     "received");
+							json_object_int_add(json_sub,
+									    "receivedPathsLimit",
+									    p->addpath_paths_limit
+										    [afi][safi]
+											    .receive);
 						}
 					}
 
@@ -15753,15 +6524,13 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 						       PEER_CAP_PATHS_LIMIT_AF_ADV) ||
 					    CHECK_FLAG(p->af_cap[afi][safi],
 						       PEER_CAP_PATHS_LIMIT_AF_RCV))
-						json_object_object_add(json_add,
-								       print_store,
+						json_object_object_add(json_add, print_store,
 								       json_sub);
 					else
 						json_object_free(json_sub);
 				}
 
-				json_object_object_add(json_cap, "pathsLimit",
-						       json_add);
+				json_object_object_add(json_cap, "pathsLimit", json_add);
 			}
 
 			/* Dynamic */
@@ -15769,19 +6538,12 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			    CHECK_FLAG(p->cap, PEER_CAP_DYNAMIC_ADV)) {
 				if (CHECK_FLAG(p->cap, PEER_CAP_DYNAMIC_ADV) &&
 				    CHECK_FLAG(p->cap, PEER_CAP_DYNAMIC_RCV))
-					json_object_string_add(
-						json_cap, "dynamic",
-						"advertisedAndReceived");
-				else if (CHECK_FLAG(p->cap,
-						    PEER_CAP_DYNAMIC_ADV))
-					json_object_string_add(json_cap,
-							       "dynamic",
-							       "advertised");
-				else if (CHECK_FLAG(p->cap,
-						    PEER_CAP_DYNAMIC_RCV))
-					json_object_string_add(json_cap,
-							       "dynamic",
-							       "received");
+					json_object_string_add(json_cap, "dynamic",
+							       "advertisedAndReceived");
+				else if (CHECK_FLAG(p->cap, PEER_CAP_DYNAMIC_ADV))
+					json_object_string_add(json_cap, "dynamic", "advertised");
+				else if (CHECK_FLAG(p->cap, PEER_CAP_DYNAMIC_RCV))
+					json_object_string_add(json_cap, "dynamic", "received");
 			}
 
 			/* Role */
@@ -15789,15 +6551,12 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			    CHECK_FLAG(p->cap, PEER_CAP_ROLE_ADV)) {
 				if (CHECK_FLAG(p->cap, PEER_CAP_ROLE_ADV) &&
 				    CHECK_FLAG(p->cap, PEER_CAP_ROLE_RCV))
-					json_object_string_add(
-						json_cap, "role",
-						"advertisedAndReceived");
+					json_object_string_add(json_cap, "role",
+							       "advertisedAndReceived");
 				else if (CHECK_FLAG(p->cap, PEER_CAP_ROLE_ADV))
-					json_object_string_add(json_cap, "role",
-							       "advertised");
+					json_object_string_add(json_cap, "role", "advertised");
 				else if (CHECK_FLAG(p->cap, PEER_CAP_ROLE_RCV))
-					json_object_string_add(json_cap, "role",
-							       "received");
+					json_object_string_add(json_cap, "role", "received");
 			}
 
 			/* Extended nexthop */
@@ -15809,42 +6568,31 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 				if (CHECK_FLAG(p->cap, PEER_CAP_ENHE_ADV) &&
 				    CHECK_FLAG(p->cap, PEER_CAP_ENHE_RCV))
-					json_object_string_add(
-						json_cap, "extendedNexthop",
-						"advertisedAndReceived");
+					json_object_string_add(json_cap, "extendedNexthop",
+							       "advertisedAndReceived");
 				else if (CHECK_FLAG(p->cap, PEER_CAP_ENHE_ADV))
-					json_object_string_add(
-						json_cap, "extendedNexthop",
-						"advertised");
+					json_object_string_add(json_cap, "extendedNexthop",
+							       "advertised");
 				else if (CHECK_FLAG(p->cap, PEER_CAP_ENHE_RCV))
-					json_object_string_add(
-						json_cap, "extendedNexthop",
-						"received");
+					json_object_string_add(json_cap, "extendedNexthop",
+							       "received");
 
 				if (CHECK_FLAG(p->cap, PEER_CAP_ENHE_RCV)) {
 					json_nxt = json_object_new_object();
 
-					for (safi = SAFI_UNICAST;
-					     safi < SAFI_MAX; safi++) {
-						if (CHECK_FLAG(
-							    p->af_cap[AFI_IP]
-								     [safi],
-							    PEER_CAP_ENHE_AF_RCV)) {
-							print_store =
-								get_afi_safi_str(
-									AFI_IP,
-									safi,
-									true);
-							json_object_string_add(
-								json_nxt,
-								print_store,
-								"recieved"); /* misspelled for compatibility */
+					for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
+						if (CHECK_FLAG(p->af_cap[AFI_IP][safi],
+							       PEER_CAP_ENHE_AF_RCV)) {
+							print_store = get_afi_safi_str(AFI_IP,
+										       safi, true);
+							json_object_string_add(json_nxt,
+									       print_store,
+									       "recieved"); /* misspelled for compatibility */
 						}
 					}
-					json_object_object_add(
-						json_cap,
-						"extendedNexthopFamililesByPeer",
-						json_nxt);
+					json_object_object_add(json_cap,
+							       "extendedNexthopFamililesByPeer",
+							       json_nxt);
 				}
 			}
 
@@ -15856,44 +6604,31 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 				if (CHECK_FLAG(p->cap, PEER_CAP_LLGR_ADV) &&
 				    CHECK_FLAG(p->cap, PEER_CAP_LLGR_RCV))
-					json_object_string_add(
-						json_cap,
-						"longLivedGracefulRestart",
-						"advertisedAndReceived");
+					json_object_string_add(json_cap, "longLivedGracefulRestart",
+							       "advertisedAndReceived");
 				else if (CHECK_FLAG(p->cap, PEER_CAP_LLGR_ADV))
-					json_object_string_add(
-						json_cap,
-						"longLivedGracefulRestart",
-						"advertised");
+					json_object_string_add(json_cap, "longLivedGracefulRestart",
+							       "advertised");
 				else if (CHECK_FLAG(p->cap, PEER_CAP_LLGR_RCV))
-					json_object_string_add(
-						json_cap,
-						"longLivedGracefulRestart",
-						"received");
+					json_object_string_add(json_cap, "longLivedGracefulRestart",
+							       "received");
 
 				if (CHECK_FLAG(p->cap, PEER_CAP_LLGR_RCV)) {
 					json_llgr = json_object_new_object();
 
 					FOREACH_AFI_SAFI (afi, safi) {
-						if (CHECK_FLAG(
-							    p->af_cap[afi]
-								     [safi],
-							    PEER_CAP_ENHE_AF_RCV)) {
-							afi_safi_str =
-								get_afi_safi_str(
-									afi,
-									safi,
-									true);
-							json_object_string_add(
-								json_llgr,
-								afi_safi_str,
-								"received");
+						if (CHECK_FLAG(p->af_cap[afi][safi],
+							       PEER_CAP_ENHE_AF_RCV)) {
+							afi_safi_str = get_afi_safi_str(afi, safi,
+											true);
+							json_object_string_add(json_llgr,
+									       afi_safi_str,
+									       "received");
 						}
 					}
-					json_object_object_add(
-						json_cap,
-						"longLivedGracefulRestartByPeer",
-						json_llgr);
+					json_object_object_add(json_cap,
+							       "longLivedGracefulRestartByPeer",
+							       json_llgr);
 				}
 			}
 
@@ -15902,44 +6637,29 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			    CHECK_FLAG(p->cap, PEER_CAP_REFRESH_RCV)) {
 				if (CHECK_FLAG(p->cap, PEER_CAP_REFRESH_ADV) &&
 				    CHECK_FLAG(p->cap, PEER_CAP_REFRESH_RCV))
-					json_object_string_add(json_cap,
-							       "routeRefresh",
+					json_object_string_add(json_cap, "routeRefresh",
 							       "advertisedAndReceived");
-				else if (CHECK_FLAG(p->cap,
-						    PEER_CAP_REFRESH_ADV))
-					json_object_string_add(json_cap,
-							       "routeRefresh",
+				else if (CHECK_FLAG(p->cap, PEER_CAP_REFRESH_ADV))
+					json_object_string_add(json_cap, "routeRefresh",
 							       "advertised");
-				else if (CHECK_FLAG(p->cap,
-						    PEER_CAP_REFRESH_RCV))
-					json_object_string_add(json_cap,
-							       "routeRefresh",
+				else if (CHECK_FLAG(p->cap, PEER_CAP_REFRESH_RCV))
+					json_object_string_add(json_cap, "routeRefresh",
 							       "received");
 			}
 
 			/* Enhanced Route Refresh */
 			if (CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_ADV) ||
 			    CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_RCV)) {
-				if (CHECK_FLAG(p->cap,
-					       PEER_CAP_ENHANCED_RR_ADV) &&
-				    CHECK_FLAG(p->cap,
-					       PEER_CAP_ENHANCED_RR_RCV))
-					json_object_string_add(
-						json_cap,
-						"enhancedRouteRefresh",
-						"advertisedAndReceived");
-				else if (CHECK_FLAG(p->cap,
-						    PEER_CAP_ENHANCED_RR_ADV))
-					json_object_string_add(
-						json_cap,
-						"enhancedRouteRefresh",
-						"advertised");
-				else if (CHECK_FLAG(p->cap,
-						    PEER_CAP_ENHANCED_RR_RCV))
-					json_object_string_add(
-						json_cap,
-						"enhancedRouteRefresh",
-						"received");
+				if (CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_ADV) &&
+				    CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_RCV))
+					json_object_string_add(json_cap, "enhancedRouteRefresh",
+							       "advertisedAndReceived");
+				else if (CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_ADV))
+					json_object_string_add(json_cap, "enhancedRouteRefresh",
+							       "advertised");
+				else if (CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_RCV))
+					json_object_string_add(json_cap, "enhancedRouteRefresh",
+							       "received");
 			}
 
 			/* Multiprotocol Extensions */
@@ -15948,34 +6668,26 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			json_multi = json_object_new_object();
 
 			FOREACH_AFI_SAFI (afi, safi) {
-				if (p->afc_adv[afi][safi] ||
-				    p->afc_recv[afi][safi]) {
+				if (p->afc_adv[afi][safi] || p->afc_recv[afi][safi]) {
 					json_object *json_exten = NULL;
 					json_exten = json_object_new_object();
 
-					if (p->afc_adv[afi][safi] &&
-					    p->afc_recv[afi][safi])
-						json_object_boolean_true_add(
-							json_exten,
-							"advertisedAndReceived");
+					if (p->afc_adv[afi][safi] && p->afc_recv[afi][safi])
+						json_object_boolean_true_add(json_exten,
+									     "advertisedAndReceived");
 					else if (p->afc_adv[afi][safi])
-						json_object_boolean_true_add(
-							json_exten,
-							"advertised");
+						json_object_boolean_true_add(json_exten,
+									     "advertised");
 					else if (p->afc_recv[afi][safi])
-						json_object_boolean_true_add(
-							json_exten, "received");
+						json_object_boolean_true_add(json_exten,
+									     "received");
 
-					json_object_object_add(
-						json_multi,
-						get_afi_safi_str(afi, safi,
-								 true),
-						json_exten);
+					json_object_object_add(json_multi,
+							       get_afi_safi_str(afi, safi, true),
+							       json_exten);
 				}
 			}
-			json_object_object_add(json_cap,
-					       "multiprotocolExtensions",
-					       json_multi);
+			json_object_object_add(json_cap, "multiprotocolExtensions", json_multi);
 
 			/* Hostname capabilities */
 			json_object *json_hname = NULL;
@@ -15983,30 +6695,25 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			json_hname = json_object_new_object();
 
 			if (CHECK_FLAG(p->cap, PEER_CAP_HOSTNAME_ADV)) {
-				json_object_string_add(
-					json_hname, "advHostName",
-					bgp->peer_self->hostname
-						? bgp->peer_self->hostname
-						: "n/a");
-				json_object_string_add(
-					json_hname, "advDomainName",
-					bgp->peer_self->domainname
-						? bgp->peer_self->domainname
-						: "n/a");
+				json_object_string_add(json_hname, "advHostName",
+						       bgp->peer_self->hostname
+							       ? bgp->peer_self->hostname
+							       : "n/a");
+				json_object_string_add(json_hname, "advDomainName",
+						       bgp->peer_self->domainname
+							       ? bgp->peer_self->domainname
+							       : "n/a");
 			}
 
 
 			if (CHECK_FLAG(p->cap, PEER_CAP_HOSTNAME_RCV)) {
-				json_object_string_add(
-					json_hname, "rcvHostName",
-					p->hostname ? p->hostname : "n/a");
-				json_object_string_add(
-					json_hname, "rcvDomainName",
-					p->domainname ? p->domainname : "n/a");
+				json_object_string_add(json_hname, "rcvHostName",
+						       p->hostname ? p->hostname : "n/a");
+				json_object_string_add(json_hname, "rcvDomainName",
+						       p->domainname ? p->domainname : "n/a");
 			}
 
-			json_object_object_add(json_cap, "hostName",
-					       json_hname);
+			json_object_object_add(json_cap, "hostName", json_hname);
 
 			/* Software Version capability */
 			json_object *json_soft_version = NULL;
@@ -16014,20 +6721,15 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			json_soft_version = json_object_new_object();
 
 			if (CHECK_FLAG(p->cap, PEER_CAP_SOFT_VERSION_ADV))
-				json_object_string_add(
-					json_soft_version,
-					"advertisedSoftwareVersion",
-					cmd_software_version_get());
+				json_object_string_add(json_soft_version,
+						       "advertisedSoftwareVersion",
+						       cmd_software_version_get());
 
 			if (CHECK_FLAG(p->cap, PEER_CAP_SOFT_VERSION_RCV))
-				json_object_string_add(
-					json_soft_version,
-					"receivedSoftwareVersion",
-					p->soft_version ? p->soft_version
-							: "n/a");
+				json_object_string_add(json_soft_version, "receivedSoftwareVersion",
+						       p->soft_version ? p->soft_version : "n/a");
 
-			json_object_object_add(json_cap, "softwareVersion",
-					       json_soft_version);
+			json_object_object_add(json_cap, "softwareVersion", json_soft_version);
 
 			/* Link-Local Next Hop capability */
 			json_object *json_link_local = NULL;
@@ -16041,8 +6743,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 			/* Graceful Restart */
 			bgp_show_peer_gr_capability(vty, p, use_json, json_cap);
-			json_object_object_add(
-				json_neigh, "neighborCapabilities", json_cap);
+			json_object_object_add(json_neigh, "neighborCapabilities", json_cap);
 		} else {
 			vty_out(vty, "  Neighbor capabilities:\n");
 
@@ -16054,10 +6755,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 					vty_out(vty, " advertised");
 				if (CHECK_FLAG(p->cap, PEER_CAP_AS4_RCV))
 					vty_out(vty, " %sreceived",
-						CHECK_FLAG(p->cap,
-							   PEER_CAP_AS4_ADV)
-							? "and "
-							: "");
+						CHECK_FLAG(p->cap, PEER_CAP_AS4_ADV) ? "and " : "");
 				vty_out(vty, "\n");
 			}
 
@@ -16065,15 +6763,11 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			if (CHECK_FLAG(p->cap, PEER_CAP_EXTENDED_MESSAGE_RCV) ||
 			    CHECK_FLAG(p->cap, PEER_CAP_EXTENDED_MESSAGE_ADV)) {
 				vty_out(vty, "    Extended Message:");
-				if (CHECK_FLAG(p->cap,
-					       PEER_CAP_EXTENDED_MESSAGE_ADV))
+				if (CHECK_FLAG(p->cap, PEER_CAP_EXTENDED_MESSAGE_ADV))
 					vty_out(vty, " advertised");
-				if (CHECK_FLAG(p->cap,
-					       PEER_CAP_EXTENDED_MESSAGE_RCV))
+				if (CHECK_FLAG(p->cap, PEER_CAP_EXTENDED_MESSAGE_RCV))
 					vty_out(vty, " %sreceived",
-						CHECK_FLAG(
-							p->cap,
-							PEER_CAP_EXTENDED_MESSAGE_ADV)
+						CHECK_FLAG(p->cap, PEER_CAP_EXTENDED_MESSAGE_ADV)
 							? "and "
 							: "");
 				vty_out(vty, "\n");
@@ -16085,70 +6779,44 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 				vty_out(vty, "    AddPath:\n");
 
 				FOREACH_AFI_SAFI (afi, safi) {
-					if (CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_TX_ADV) ||
-					    CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_TX_RCV)) {
+					if (CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_TX_ADV) ||
+					    CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_TX_RCV)) {
 						vty_out(vty, "      %s: TX ",
-							get_afi_safi_str(
-								afi, safi,
-								false));
+							get_afi_safi_str(afi, safi, false));
 
-						if (CHECK_FLAG(
-							    p->af_cap[afi]
-								     [safi],
-							    PEER_CAP_ADDPATH_AF_TX_ADV))
-							vty_out(vty,
-								"advertised");
+						if (CHECK_FLAG(p->af_cap[afi][safi],
+							       PEER_CAP_ADDPATH_AF_TX_ADV))
+							vty_out(vty, "advertised");
 
-						if (CHECK_FLAG(
-							    p->af_cap[afi]
-								     [safi],
-							    PEER_CAP_ADDPATH_AF_TX_RCV))
-							vty_out(vty,
-								"%sreceived",
-								CHECK_FLAG(
-									p->af_cap
-										[afi]
-										[safi],
-									PEER_CAP_ADDPATH_AF_TX_ADV)
+						if (CHECK_FLAG(p->af_cap[afi][safi],
+							       PEER_CAP_ADDPATH_AF_TX_RCV))
+							vty_out(vty, "%sreceived",
+								CHECK_FLAG(p->af_cap[afi][safi],
+									   PEER_CAP_ADDPATH_AF_TX_ADV)
 									? " and "
 									: "");
 
 						vty_out(vty, "\n");
 					}
 
-					if (CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_RX_ADV) ||
-					    CHECK_FLAG(
-						    p->af_cap[afi][safi],
-						    PEER_CAP_ADDPATH_AF_RX_RCV)) {
+					if (CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_RX_ADV) ||
+					    CHECK_FLAG(p->af_cap[afi][safi],
+						       PEER_CAP_ADDPATH_AF_RX_RCV)) {
 						vty_out(vty, "      %s: RX ",
-							get_afi_safi_str(
-								afi, safi,
-								false));
+							get_afi_safi_str(afi, safi, false));
 
-						if (CHECK_FLAG(
-							    p->af_cap[afi]
-								     [safi],
-							    PEER_CAP_ADDPATH_AF_RX_ADV))
-							vty_out(vty,
-								"advertised");
+						if (CHECK_FLAG(p->af_cap[afi][safi],
+							       PEER_CAP_ADDPATH_AF_RX_ADV))
+							vty_out(vty, "advertised");
 
-						if (CHECK_FLAG(
-							    p->af_cap[afi]
-								     [safi],
-							    PEER_CAP_ADDPATH_AF_RX_RCV))
-							vty_out(vty,
-								"%sreceived",
-								CHECK_FLAG(
-									p->af_cap
-										[afi]
-										[safi],
-									PEER_CAP_ADDPATH_AF_RX_ADV)
+						if (CHECK_FLAG(p->af_cap[afi][safi],
+							       PEER_CAP_ADDPATH_AF_RX_RCV))
+							vty_out(vty, "%sreceived",
+								CHECK_FLAG(p->af_cap[afi][safi],
+									   PEER_CAP_ADDPATH_AF_RX_ADV)
 									? " and "
 									: "");
 
@@ -16168,30 +6836,23 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 					    CHECK_FLAG(p->af_cap[afi][safi],
 						       PEER_CAP_PATHS_LIMIT_AF_RCV)) {
 						vty_out(vty, "      %s: ",
-							get_afi_safi_str(afi,
-									 safi,
-									 false));
+							get_afi_safi_str(afi, safi, false));
 
 						if (CHECK_FLAG(p->af_cap[afi][safi],
 							       PEER_CAP_PATHS_LIMIT_AF_ADV))
-							vty_out(vty,
-								"advertised (%u)",
-								p->addpath_paths_limit
-									[afi][safi]
-										.send);
+							vty_out(vty, "advertised (%u)",
+								p->addpath_paths_limit[afi][safi]
+									.send);
 
 						if (CHECK_FLAG(p->af_cap[afi][safi],
 							       PEER_CAP_PATHS_LIMIT_AF_RCV))
-							vty_out(vty,
-								"%sreceived (%u)",
-								CHECK_FLAG(p->af_cap[afi]
-										    [safi],
+							vty_out(vty, "%sreceived (%u)",
+								CHECK_FLAG(p->af_cap[afi][safi],
 									   PEER_CAP_PATHS_LIMIT_AF_ADV)
 									? " and "
 									: "",
-								p->addpath_paths_limit
-									[afi][safi]
-										.receive);
+								p->addpath_paths_limit[afi][safi]
+									.receive);
 
 						vty_out(vty, "\n");
 					}
@@ -16206,10 +6867,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 					vty_out(vty, " advertised");
 				if (CHECK_FLAG(p->cap, PEER_CAP_DYNAMIC_RCV))
 					vty_out(vty, " %sreceived",
-						CHECK_FLAG(p->cap,
-							   PEER_CAP_DYNAMIC_ADV)
-							? "and "
-							: "");
+						CHECK_FLAG(p->cap, PEER_CAP_DYNAMIC_ADV) ? "and "
+											 : "");
 				vty_out(vty, "\n");
 			}
 
@@ -16221,10 +6880,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 					vty_out(vty, " advertised");
 				if (CHECK_FLAG(p->cap, PEER_CAP_ROLE_RCV))
 					vty_out(vty, " %sreceived",
-						CHECK_FLAG(p->cap,
-							   PEER_CAP_ROLE_ADV)
-							? "and "
-							: "");
+						CHECK_FLAG(p->cap, PEER_CAP_ROLE_ADV) ? "and "
+										      : "");
 				vty_out(vty, "\n");
 			}
 
@@ -16236,59 +6893,40 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 					vty_out(vty, " advertised");
 				if (CHECK_FLAG(p->cap, PEER_CAP_ENHE_RCV))
 					vty_out(vty, " %sreceived",
-						CHECK_FLAG(p->cap,
-							   PEER_CAP_ENHE_ADV)
-							? "and "
-							: "");
+						CHECK_FLAG(p->cap, PEER_CAP_ENHE_ADV) ? "and "
+										      : "");
 				vty_out(vty, "\n");
 
 				if (CHECK_FLAG(p->cap, PEER_CAP_ENHE_RCV)) {
-					vty_out(vty,
-						"      Address families by peer:\n        ");
-					for (safi = SAFI_UNICAST;
-					     safi < SAFI_MAX; safi++)
-						if (CHECK_FLAG(
-							    p->af_cap[AFI_IP]
-								     [safi],
-							    PEER_CAP_ENHE_AF_RCV))
-							vty_out(vty,
-								"           %s\n",
-								get_afi_safi_str(
-									AFI_IP,
-									safi,
-									false));
+					vty_out(vty, "      Address families by peer:\n        ");
+					for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++)
+						if (CHECK_FLAG(p->af_cap[AFI_IP][safi],
+							       PEER_CAP_ENHE_AF_RCV))
+							vty_out(vty, "           %s\n",
+								get_afi_safi_str(AFI_IP, safi,
+										 false));
 				}
 			}
 
 			/* Long-lived Graceful Restart */
 			if (CHECK_FLAG(p->cap, PEER_CAP_LLGR_RCV) ||
 			    CHECK_FLAG(p->cap, PEER_CAP_LLGR_ADV)) {
-				vty_out(vty,
-					"    Long-lived Graceful Restart:");
+				vty_out(vty, "    Long-lived Graceful Restart:");
 				if (CHECK_FLAG(p->cap, PEER_CAP_LLGR_ADV))
 					vty_out(vty, " advertised");
 				if (CHECK_FLAG(p->cap, PEER_CAP_LLGR_RCV))
 					vty_out(vty, " %sreceived",
-						CHECK_FLAG(p->cap,
-							   PEER_CAP_LLGR_ADV)
-							? "and "
-							: "");
+						CHECK_FLAG(p->cap, PEER_CAP_LLGR_ADV) ? "and "
+										      : "");
 				vty_out(vty, "\n");
 
 				if (CHECK_FLAG(p->cap, PEER_CAP_LLGR_RCV)) {
-					vty_out(vty,
-						"      Address families by peer:\n");
+					vty_out(vty, "      Address families by peer:\n");
 					FOREACH_AFI_SAFI (afi, safi)
-						if (CHECK_FLAG(
-							    p->af_cap[afi]
-								     [safi],
-							    PEER_CAP_LLGR_AF_RCV))
-							vty_out(vty,
-								"           %s\n",
-								get_afi_safi_str(
-									afi,
-									safi,
-									false));
+						if (CHECK_FLAG(p->af_cap[afi][safi],
+							       PEER_CAP_LLGR_AF_RCV))
+							vty_out(vty, "           %s\n",
+								get_afi_safi_str(afi, safi, false));
 				}
 			}
 
@@ -16300,10 +6938,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 					vty_out(vty, " advertised");
 				if (CHECK_FLAG(p->cap, PEER_CAP_REFRESH_RCV))
 					vty_out(vty, " %sreceived",
-						CHECK_FLAG(p->cap,
-							   PEER_CAP_REFRESH_ADV)
-							? "and "
-							: "");
+						CHECK_FLAG(p->cap, PEER_CAP_REFRESH_ADV) ? "and "
+											 : "");
 				vty_out(vty, "\n");
 			}
 
@@ -16311,33 +6947,25 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			if (CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_ADV) ||
 			    CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_RCV)) {
 				vty_out(vty, "    Enhanced Route Refresh:");
-				if (CHECK_FLAG(p->cap,
-					       PEER_CAP_ENHANCED_RR_ADV))
+				if (CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_ADV))
 					vty_out(vty, " advertised");
-				if (CHECK_FLAG(p->cap,
-					       PEER_CAP_ENHANCED_RR_RCV))
+				if (CHECK_FLAG(p->cap, PEER_CAP_ENHANCED_RR_RCV))
 					vty_out(vty, " %sreceived",
-						CHECK_FLAG(p->cap,
-							   PEER_CAP_REFRESH_ADV)
-							? "and "
-							: "");
+						CHECK_FLAG(p->cap, PEER_CAP_REFRESH_ADV) ? "and "
+											 : "");
 				vty_out(vty, "\n");
 			}
 
 			/* Multiprotocol Extensions */
 			FOREACH_AFI_SAFI (afi, safi)
-				if (p->afc_adv[afi][safi] ||
-				    p->afc_recv[afi][safi]) {
+				if (p->afc_adv[afi][safi] || p->afc_recv[afi][safi]) {
 					vty_out(vty, "    Address Family %s:",
-						get_afi_safi_str(afi, safi,
-								 false));
+						get_afi_safi_str(afi, safi, false));
 					if (p->afc_adv[afi][safi])
 						vty_out(vty, " advertised");
 					if (p->afc_recv[afi][safi])
 						vty_out(vty, " %sreceived",
-							p->afc_adv[afi][safi]
-								? "and "
-								: "");
+							p->afc_adv[afi][safi] ? "and " : "");
 					vty_out(vty, "\n");
 				}
 
@@ -16345,21 +6973,16 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			vty_out(vty, "    Hostname Capability:");
 
 			if (CHECK_FLAG(p->cap, PEER_CAP_HOSTNAME_ADV)) {
-				vty_out(vty,
-					" advertised (name: %s,domain name: %s)",
-					bgp->peer_self->hostname
-						? bgp->peer_self->hostname
-						: "n/a",
-					bgp->peer_self->domainname
-						? bgp->peer_self->domainname
-						: "n/a");
+				vty_out(vty, " advertised (name: %s,domain name: %s)",
+					bgp->peer_self->hostname ? bgp->peer_self->hostname : "n/a",
+					bgp->peer_self->domainname ? bgp->peer_self->domainname
+								   : "n/a");
 			} else {
 				vty_out(vty, " not advertised");
 			}
 
 			if (CHECK_FLAG(p->cap, PEER_CAP_HOSTNAME_RCV)) {
-				vty_out(vty,
-					" received (name: %s,domain name: %s)",
+				vty_out(vty, " received (name: %s,domain name: %s)",
 					p->hostname ? p->hostname : "n/a",
 					p->domainname ? p->domainname : "n/a");
 			} else {
@@ -16372,16 +6995,14 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			vty_out(vty, "    Version Capability:");
 
 			if (CHECK_FLAG(p->cap, PEER_CAP_SOFT_VERSION_ADV)) {
-				vty_out(vty,
-					" advertised software version (%s)",
+				vty_out(vty, " advertised software version (%s)",
 					cmd_software_version_get());
 			} else
 				vty_out(vty, " not advertised");
 
 			if (CHECK_FLAG(p->cap, PEER_CAP_SOFT_VERSION_RCV)) {
 				vty_out(vty, " received software version (%s)",
-					p->soft_version ? p->soft_version
-							: "n/a");
+					p->soft_version ? p->soft_version : "n/a");
 			} else
 				vty_out(vty, " not received");
 
@@ -16405,24 +7026,19 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			/* Graceful Restart */
 			if (CHECK_FLAG(p->cap, PEER_CAP_RESTART_RCV) ||
 			    CHECK_FLAG(p->cap, PEER_CAP_RESTART_ADV)) {
-				vty_out(vty,
-					"    Graceful Restart Capability:");
+				vty_out(vty, "    Graceful Restart Capability:");
 				if (CHECK_FLAG(p->cap, PEER_CAP_RESTART_ADV))
 					vty_out(vty, " advertised");
 				if (CHECK_FLAG(p->cap, PEER_CAP_RESTART_RCV))
 					vty_out(vty, " %sreceived",
-						CHECK_FLAG(p->cap,
-							   PEER_CAP_RESTART_ADV)
-							? "and "
-							: "");
+						CHECK_FLAG(p->cap, PEER_CAP_RESTART_ADV) ? "and "
+											 : "");
 				vty_out(vty, "\n");
 
 				if (CHECK_FLAG(p->cap, PEER_CAP_RESTART_RCV)) {
-					vty_out(vty,
-						"      Remote Restart timer is %d seconds\n",
+					vty_out(vty, "      Remote Restart timer is %d seconds\n",
 						p->v_gr_restart);
-					vty_out(vty,
-						"      Address families by peer:\n        ");
+					vty_out(vty, "      Address families by peer:\n        ");
 
 					/* Graceful Restart */
 					bgp_show_peer_gr_capability(vty, p, use_json, NULL);
@@ -16444,49 +7060,35 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		atomic_size_t outq_count, inq_count;
 		outq_count = atomic_load_explicit(&p->connection->obuf->count,
 						  memory_order_relaxed);
-		inq_count = atomic_load_explicit(&p->connection->ibuf->count,
-						 memory_order_relaxed);
+		inq_count = atomic_load_explicit(&p->connection->ibuf->count, memory_order_relaxed);
 
-		json_object_int_add(json_stat, "depthInq",
-				    (unsigned long)inq_count);
-		json_object_int_add(json_stat, "depthOutq",
-				    (unsigned long)outq_count);
+		json_object_int_add(json_stat, "depthInq", (unsigned long)inq_count);
+		json_object_int_add(json_stat, "depthOutq", (unsigned long)outq_count);
 		json_object_int_add(json_stat, "opensSent",
-				    atomic_load_explicit(&p->open_out,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->open_out, memory_order_relaxed));
 		json_object_int_add(json_stat, "opensRecv",
-				    atomic_load_explicit(&p->open_in,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->open_in, memory_order_relaxed));
 		json_object_int_add(json_stat, "notificationsSent",
-				    atomic_load_explicit(&p->notify_out,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->notify_out, memory_order_relaxed));
 		json_object_int_add(json_stat, "notificationsRecv",
-				    atomic_load_explicit(&p->notify_in,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->notify_in, memory_order_relaxed));
 		json_object_int_add(json_stat, "updatesSent",
-				    atomic_load_explicit(&p->update_out,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->update_out, memory_order_relaxed));
 		json_object_int_add(json_stat, "updatesRecv",
-				    atomic_load_explicit(&p->update_in,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->update_in, memory_order_relaxed));
 		json_object_int_add(json_stat, "keepalivesSent",
-				    atomic_load_explicit(&p->keepalive_out,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->keepalive_out, memory_order_relaxed));
 		json_object_int_add(json_stat, "keepalivesRecv",
-				    atomic_load_explicit(&p->keepalive_in,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->keepalive_in, memory_order_relaxed));
 		json_object_int_add(json_stat, "routeRefreshSent",
-				    atomic_load_explicit(&p->refresh_out,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->refresh_out, memory_order_relaxed));
 		json_object_int_add(json_stat, "routeRefreshRecv",
-				    atomic_load_explicit(&p->refresh_in,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->refresh_in, memory_order_relaxed));
 		json_object_int_add(json_stat, "capabilitySent",
 				    atomic_load_explicit(&p->dynamic_cap_out,
 							 memory_order_relaxed));
 		json_object_int_add(json_stat, "capabilityRecv",
-				    atomic_load_explicit(&p->dynamic_cap_in,
-							 memory_order_relaxed));
+				    atomic_load_explicit(&p->dynamic_cap_in, memory_order_relaxed));
 		json_object_int_add(json_stat, "totalSent", PEER_TOTAL_TX(p));
 		json_object_int_add(json_stat, "totalRecv", PEER_TOTAL_RX(p));
 		json_object_object_add(json_neigh, "messageStats", json_stat);
@@ -16501,56 +7103,36 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		json_object_int_add(json_pfx_stat, "attributesDiscarded", p->stat_pfx_discard);
 		json_object_object_add(json_neigh, "prefixStats", json_pfx_stat);
 	} else {
-		atomic_size_t outq_count, inq_count, open_out, open_in,
-			notify_out, notify_in, update_out, update_in,
-			keepalive_out, keepalive_in, refresh_out, refresh_in,
-			dynamic_cap_out, dynamic_cap_in;
+		atomic_size_t outq_count, inq_count, open_out, open_in, notify_out, notify_in,
+			update_out, update_in, keepalive_out, keepalive_in, refresh_out,
+			refresh_in, dynamic_cap_out, dynamic_cap_in;
 		outq_count = atomic_load_explicit(&p->connection->obuf->count,
 						  memory_order_relaxed);
-		inq_count = atomic_load_explicit(&p->connection->ibuf->count,
-						 memory_order_relaxed);
-		open_out = atomic_load_explicit(&p->open_out,
-						memory_order_relaxed);
-		open_in =
-			atomic_load_explicit(&p->open_in, memory_order_relaxed);
-		notify_out = atomic_load_explicit(&p->notify_out,
-						  memory_order_relaxed);
-		notify_in = atomic_load_explicit(&p->notify_in,
-						 memory_order_relaxed);
-		update_out = atomic_load_explicit(&p->update_out,
-						  memory_order_relaxed);
-		update_in = atomic_load_explicit(&p->update_in,
-						 memory_order_relaxed);
-		keepalive_out = atomic_load_explicit(&p->keepalive_out,
-						     memory_order_relaxed);
-		keepalive_in = atomic_load_explicit(&p->keepalive_in,
-						    memory_order_relaxed);
-		refresh_out = atomic_load_explicit(&p->refresh_out,
-						   memory_order_relaxed);
-		refresh_in = atomic_load_explicit(&p->refresh_in,
-						  memory_order_relaxed);
-		dynamic_cap_out = atomic_load_explicit(&p->dynamic_cap_out,
-						       memory_order_relaxed);
-		dynamic_cap_in = atomic_load_explicit(&p->dynamic_cap_in,
-						      memory_order_relaxed);
+		inq_count = atomic_load_explicit(&p->connection->ibuf->count, memory_order_relaxed);
+		open_out = atomic_load_explicit(&p->open_out, memory_order_relaxed);
+		open_in = atomic_load_explicit(&p->open_in, memory_order_relaxed);
+		notify_out = atomic_load_explicit(&p->notify_out, memory_order_relaxed);
+		notify_in = atomic_load_explicit(&p->notify_in, memory_order_relaxed);
+		update_out = atomic_load_explicit(&p->update_out, memory_order_relaxed);
+		update_in = atomic_load_explicit(&p->update_in, memory_order_relaxed);
+		keepalive_out = atomic_load_explicit(&p->keepalive_out, memory_order_relaxed);
+		keepalive_in = atomic_load_explicit(&p->keepalive_in, memory_order_relaxed);
+		refresh_out = atomic_load_explicit(&p->refresh_out, memory_order_relaxed);
+		refresh_in = atomic_load_explicit(&p->refresh_in, memory_order_relaxed);
+		dynamic_cap_out = atomic_load_explicit(&p->dynamic_cap_out, memory_order_relaxed);
+		dynamic_cap_in = atomic_load_explicit(&p->dynamic_cap_in, memory_order_relaxed);
 
 		/* Packet counts. */
 		vty_out(vty, "  Message statistics:\n");
 		vty_out(vty, "    Inq depth is %zu\n", inq_count);
 		vty_out(vty, "    Outq depth is %zu\n", outq_count);
 		vty_out(vty, "                         Sent       Rcvd\n");
-		vty_out(vty, "    Opens:         %10zu %10zu\n", open_out,
-			open_in);
-		vty_out(vty, "    Notifications: %10zu %10zu\n", notify_out,
-			notify_in);
-		vty_out(vty, "    Updates:       %10zu %10zu\n", update_out,
-			update_in);
-		vty_out(vty, "    Keepalives:    %10zu %10zu\n", keepalive_out,
-			keepalive_in);
-		vty_out(vty, "    Route Refresh: %10zu %10zu\n", refresh_out,
-			refresh_in);
-		vty_out(vty, "    Capability:    %10zu %10zu\n",
-			dynamic_cap_out, dynamic_cap_in);
+		vty_out(vty, "    Opens:         %10zu %10zu\n", open_out, open_in);
+		vty_out(vty, "    Notifications: %10zu %10zu\n", notify_out, notify_in);
+		vty_out(vty, "    Updates:       %10zu %10zu\n", update_out, update_in);
+		vty_out(vty, "    Keepalives:    %10zu %10zu\n", keepalive_out, keepalive_in);
+		vty_out(vty, "    Route Refresh: %10zu %10zu\n", refresh_out, refresh_in);
+		vty_out(vty, "    Capability:    %10zu %10zu\n", dynamic_cap_out, dynamic_cap_in);
 		vty_out(vty, "    Total:         %10u %10u\n\n", (uint32_t)PEER_TOTAL_TX(p),
 			(uint32_t)PEER_TOTAL_RX(p));
 
@@ -16567,19 +7149,15 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 	if (use_json) {
 		/* advertisement-interval */
-		json_object_int_add(json_neigh,
-				    "minBtwnAdvertisementRunsTimerMsecs",
+		json_object_int_add(json_neigh, "minBtwnAdvertisementRunsTimerMsecs",
 				    p->v_routeadv * 1000);
 
 		/* Update-source. */
 		if (p->update_if || p->update_source) {
 			if (p->update_if)
-				json_object_string_add(json_neigh,
-						       "updateSource",
-						       p->update_if);
+				json_object_string_add(json_neigh, "updateSource", p->update_if);
 			else if (p->update_source)
-				json_object_string_addf(json_neigh,
-							"updateSource", "%pSU",
+				json_object_string_addf(json_neigh, "updateSource", "%pSU",
 							p->update_source);
 		}
 		bgp_show_peer_interfaces_away(vty, p, json_neigh);
@@ -16591,8 +7169,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 				    event_timer_remain_second(bgp->t_update_delay) * 1000);
 	} else {
 		/* advertisement-interval */
-		vty_out(vty,
-			"  Minimum time between advertisement runs is %d seconds\n",
+		vty_out(vty, "  Minimum time between advertisement runs is %d seconds\n",
 			p->v_routeadv);
 
 		/* update delay timer */
@@ -16621,19 +7198,15 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 	FOREACH_AFI_SAFI (afi, safi)
 		if (p->afc[afi][safi])
-			bgp_show_peer_afi(vty, p, afi, safi, use_json,
-					  json_hold);
+			bgp_show_peer_afi(vty, p, afi, safi, use_json, json_hold);
 
 	if (use_json) {
-		json_object_object_add(json_neigh, "addressFamilyInfo",
-				       json_hold);
-		json_object_int_add(json_neigh, "connectionsEstablished",
-				    p->established);
-		json_object_int_add(json_neigh, "connectionsDropped",
-				    p->dropped);
+		json_object_object_add(json_neigh, "addressFamilyInfo", json_hold);
+		json_object_int_add(json_neigh, "connectionsEstablished", p->established);
+		json_object_int_add(json_neigh, "connectionsDropped", p->dropped);
 	} else
-		vty_out(vty, "  Connections established %d; dropped %d\n",
-			p->established, p->dropped);
+		vty_out(vty, "  Connections established %d; dropped %d\n", p->established,
+			p->dropped);
 
 	if (p->last_reset == PEER_DOWN_NONE) {
 		if (use_json)
@@ -16653,16 +7226,14 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			bgp_show_peer_reset(NULL, p, json_neigh, true);
 		} else {
 			vty_out(vty, "  Last reset %s, ",
-				peer_uptime(p->resettime, timebuf,
-					    BGP_UPTIME_LEN, 0, NULL));
+				peer_uptime(p->resettime, timebuf, BGP_UPTIME_LEN, 0, NULL));
 
 			bgp_show_peer_reset(vty, p, NULL, false);
 			if (p->last_reset_cause) {
 				msg = p->last_reset_cause->data;
 				vty_out(vty,
 					"  Message received that caused BGP to send a NOTIFICATION:\n    ");
-				for (i = 1; i <= p->last_reset_cause->size;
-				     i++) {
+				for (i = 1; i <= p->last_reset_cause->size; i++) {
 					vty_out(vty, "%02X", *msg++);
 
 					if (i != p->last_reset_cause->size) {
@@ -16680,33 +7251,26 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 	if (CHECK_FLAG(p->sflags, PEER_STATUS_PREFIX_OVERFLOW)) {
 		if (use_json)
-			json_object_boolean_true_add(json_neigh,
-						     "prefixesConfigExceedMax");
+			json_object_boolean_true_add(json_neigh, "prefixesConfigExceedMax");
 		else
-			vty_out(vty,
-				"  Peer had exceeded the max. no. of prefixes configured.\n");
+			vty_out(vty, "  Peer had exceeded the max. no. of prefixes configured.\n");
 
 		if (event_is_scheduled(p->connection->t_pmax_restart)) {
 			if (use_json) {
-				json_object_boolean_true_add(
-					json_neigh, "reducePrefixNumFrom");
-				json_object_int_add(json_neigh,
-						    "restartInTimerMsec",
+				json_object_boolean_true_add(json_neigh, "reducePrefixNumFrom");
+				json_object_int_add(json_neigh, "restartInTimerMsec",
 						    event_timer_remain_second(
-							    p->connection
-								    ->t_pmax_restart) *
+							    p->connection->t_pmax_restart) *
 							    1000);
 			} else
 				vty_out(vty,
 					"  Reduce the no. of prefix from %s, will restart in %ld seconds\n",
 					p->host,
-					event_timer_remain_second(
-						p->connection->t_pmax_restart));
+					event_timer_remain_second(p->connection->t_pmax_restart));
 		} else {
 			if (use_json)
-				json_object_boolean_true_add(
-					json_neigh,
-					"reducePrefixNumAndClearIpBgp");
+				json_object_boolean_true_add(json_neigh,
+							     "reducePrefixNumAndClearIpBgp");
 			else
 				vty_out(vty,
 					"  Reduce the no. of prefix and clear ip bgp %s to restore peering\n",
@@ -16718,41 +7282,33 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 	if (p->sort != BGP_PEER_IBGP) {
 		if (use_json) {
 			if (p->gtsm_hops > BGP_GTSM_HOPS_DISABLED)
-				json_object_int_add(json_neigh,
-						    "externalBgpNbrMaxHopsAway",
+				json_object_int_add(json_neigh, "externalBgpNbrMaxHopsAway",
 						    p->gtsm_hops);
 			else
-				json_object_int_add(json_neigh,
-						    "externalBgpNbrMaxHopsAway",
+				json_object_int_add(json_neigh, "externalBgpNbrMaxHopsAway",
 						    p->ttl);
 		} else {
 			if (p->gtsm_hops > BGP_GTSM_HOPS_DISABLED)
-				vty_out(vty,
-					"  External BGP neighbor may be up to %d hops away.\n",
+				vty_out(vty, "  External BGP neighbor may be up to %d hops away.\n",
 					p->gtsm_hops);
 			else
-				vty_out(vty,
-					"  External BGP neighbor may be up to %d hops away.\n",
+				vty_out(vty, "  External BGP neighbor may be up to %d hops away.\n",
 					p->ttl);
 		}
 	} else {
 		if (use_json) {
 			if (p->gtsm_hops > BGP_GTSM_HOPS_DISABLED)
-				json_object_int_add(json_neigh,
-						    "internalBgpNbrMaxHopsAway",
+				json_object_int_add(json_neigh, "internalBgpNbrMaxHopsAway",
 						    p->gtsm_hops);
 			else
-				json_object_int_add(json_neigh,
-						    "internalBgpNbrMaxHopsAway",
+				json_object_int_add(json_neigh, "internalBgpNbrMaxHopsAway",
 						    p->ttl);
 		} else {
 			if (p->gtsm_hops > BGP_GTSM_HOPS_DISABLED)
-				vty_out(vty,
-					"  Internal BGP neighbor may be up to %d hops away.\n",
+				vty_out(vty, "  Internal BGP neighbor may be up to %d hops away.\n",
 					p->gtsm_hops);
 			else
-				vty_out(vty,
-					"  Internal BGP neighbor may be up to %d hops away.\n",
+				vty_out(vty, "  Internal BGP neighbor may be up to %d hops away.\n",
 					p->ttl);
 		}
 	}
@@ -16769,8 +7325,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 				ntohs(p->connection->su_local->sin.sin_port));
 	} else {
 		if (use_json) {
-			json_object_string_add(json_neigh, "hostLocal",
-					       "Unknown");
+			json_object_string_add(json_neigh, "hostLocal", "Unknown");
 			json_object_int_add(json_neigh, "portLocal", -1);
 		}
 	}
@@ -16788,8 +7343,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 				ntohs(p->connection->su_remote->sin.sin_port));
 	} else {
 		if (use_json) {
-			json_object_string_add(json_neigh, "hostForeign",
-					       "Unknown");
+			json_object_string_add(json_neigh, "hostForeign", "Unknown");
 			json_object_int_add(json_neigh, "portForeign", -1);
 		}
 	}
@@ -16797,56 +7351,42 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 	/* Nexthop display. */
 	if (p->connection->su_local) {
 		if (use_json) {
-			json_object_string_addf(json_neigh, "nexthop", "%pI4",
-						&p->nexthop.v4);
-			json_object_string_addf(json_neigh, "nexthopGlobal",
-						"%pI6", &p->nexthop.v6_global);
-			json_object_string_addf(json_neigh, "nexthopLocal",
-						"%pI6", &p->nexthop.v6_local);
+			json_object_string_addf(json_neigh, "nexthop", "%pI4", &p->nexthop.v4);
+			json_object_string_addf(json_neigh, "nexthopGlobal", "%pI6",
+						&p->nexthop.v6_global);
+			json_object_string_addf(json_neigh, "nexthopLocal", "%pI6",
+						&p->nexthop.v6_local);
 			if (p->shared_network)
-				json_object_string_add(json_neigh,
-						       "bgpConnection",
+				json_object_string_add(json_neigh, "bgpConnection",
 						       "sharedNetwork");
 			else
-				json_object_string_add(json_neigh,
-						       "bgpConnection",
+				json_object_string_add(json_neigh, "bgpConnection",
 						       "nonSharedNetwork");
 		} else {
 			vty_out(vty, "Nexthop: %pI4\n", &p->nexthop.v4);
-			vty_out(vty, "Nexthop global: %pI6\n",
-				&p->nexthop.v6_global);
-			vty_out(vty, "Nexthop local: %pI6\n",
-				&p->nexthop.v6_local);
+			vty_out(vty, "Nexthop global: %pI6\n", &p->nexthop.v6_global);
+			vty_out(vty, "Nexthop local: %pI6\n", &p->nexthop.v6_local);
 			vty_out(vty, "BGP connection: %s\n",
-				p->shared_network ? "shared network"
-						  : "non shared network");
+				p->shared_network ? "shared network" : "non shared network");
 		}
 	} else {
 		if (use_json) {
-			json_object_string_add(json_neigh, "nexthop",
-					       "Unknown");
-			json_object_string_add(json_neigh, "nexthopGlobal",
-					       "Unknown");
-			json_object_string_add(json_neigh, "nexthopLocal",
-					       "Unknown");
-			json_object_string_add(json_neigh, "bgpConnection",
-					       "Unknown");
+			json_object_string_add(json_neigh, "nexthop", "Unknown");
+			json_object_string_add(json_neigh, "nexthopGlobal", "Unknown");
+			json_object_string_add(json_neigh, "nexthopLocal", "Unknown");
+			json_object_string_add(json_neigh, "bgpConnection", "Unknown");
 		}
 	}
 
 	/* Timer information. */
 	if (use_json) {
-		json_object_int_add(json_neigh, "connectRetryTimer",
-				    p->v_connect);
+		json_object_int_add(json_neigh, "connectRetryTimer", p->v_connect);
 		if (peer_established(p->connection)) {
-			json_object_int_add(json_neigh, "estimatedRttInMsecs",
-					    p->rtt);
+			json_object_int_add(json_neigh, "estimatedRttInMsecs", p->rtt);
 			if (CHECK_FLAG(p->flags, PEER_FLAG_RTT_SHUTDOWN)) {
-				json_object_int_add(json_neigh,
-						    "shutdownRttInMsecs",
+				json_object_int_add(json_neigh, "shutdownRttInMsecs",
 						    p->rtt_expected);
-				json_object_int_add(json_neigh,
-						    "shutdownRttAfterCount",
+				json_object_int_add(json_neigh, "shutdownRttAfterCount",
 						    p->rtt_keepalive_rcv);
 			}
 		}
@@ -16862,65 +7402,49 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 							     PEER_STATUS_BFD_STRICT_HOLD));
 		}
 		if (event_is_scheduled(p->connection->t_start))
-			json_object_int_add(json_neigh,
-					    "nextStartTimerDueInMsecs",
-					    event_timer_remain_second(
-						    p->connection->t_start) *
+			json_object_int_add(json_neigh, "nextStartTimerDueInMsecs",
+					    event_timer_remain_second(p->connection->t_start) *
 						    1000);
 		if (event_is_scheduled(p->connection->t_connect))
-			json_object_int_add(json_neigh,
-					    "nextConnectTimerDueInMsecs",
-					    event_timer_remain_second(
-						    p->connection->t_connect) *
+			json_object_int_add(json_neigh, "nextConnectTimerDueInMsecs",
+					    event_timer_remain_second(p->connection->t_connect) *
 						    1000);
 		if (event_is_scheduled(p->connection->t_routeadv)) {
-			json_object_int_add(json_neigh, "mraiInterval",
-					    p->v_routeadv);
+			json_object_int_add(json_neigh, "mraiInterval", p->v_routeadv);
 			json_object_int_add(json_neigh, "mraiTimerExpireInMsecs",
-					    event_timer_remain_second(
-						    p->connection->t_routeadv) *
+					    event_timer_remain_second(p->connection->t_routeadv) *
 						    1000);
 		}
 		if (p->password)
-			json_object_int_add(json_neigh, "authenticationEnabled",
-					    1);
+			json_object_int_add(json_neigh, "authenticationEnabled", 1);
 
 		if (event_is_scheduled(p->connection->t_read))
 			json_object_string_add(json_neigh, "readThread", "on");
 		else
 			json_object_string_add(json_neigh, "readThread", "off");
 
-		if (CHECK_FLAG(p->connection->thread_flags,
-			       PEER_THREAD_WRITES_ON))
+		if (CHECK_FLAG(p->connection->thread_flags, PEER_THREAD_WRITES_ON))
 			json_object_string_add(json_neigh, "writeThread", "on");
 		else
-			json_object_string_add(json_neigh, "writeThread",
-					       "off");
+			json_object_string_add(json_neigh, "writeThread", "off");
 	} else {
-		vty_out(vty, "BGP Connect Retry Timer in Seconds: %d\n",
-			p->v_connect);
+		vty_out(vty, "BGP Connect Retry Timer in Seconds: %d\n", p->v_connect);
 		if (peer_established(p->connection)) {
-			vty_out(vty, "Estimated round trip time: %d ms\n",
-				p->rtt);
+			vty_out(vty, "Estimated round trip time: %d ms\n", p->rtt);
 			if (CHECK_FLAG(p->flags, PEER_FLAG_RTT_SHUTDOWN))
-				vty_out(vty,
-					"Shutdown when RTT > %dms, count > %u\n",
+				vty_out(vty, "Shutdown when RTT > %dms, count > %u\n",
 					p->rtt_expected, p->rtt_keepalive_rcv);
 		}
 		if (event_is_scheduled(p->connection->t_start))
 			vty_out(vty, "Next start timer due in %ld seconds\n",
-				event_timer_remain_second(
-					p->connection->t_start));
+				event_timer_remain_second(p->connection->t_start));
 		if (event_is_scheduled(p->connection->t_connect))
 			vty_out(vty, "Next connect timer due in %ld seconds\n",
-				event_timer_remain_second(
-					p->connection->t_connect));
+				event_timer_remain_second(p->connection->t_connect));
 		if (event_is_scheduled(p->connection->t_routeadv))
-			vty_out(vty,
-				"MRAI (interval %u) timer expires in %ld seconds\n",
+			vty_out(vty, "MRAI (interval %u) timer expires in %ld seconds\n",
 				p->v_routeadv,
-				event_timer_remain_second(
-					p->connection->t_routeadv));
+				event_timer_remain_second(p->connection->t_routeadv));
 
 		if (p->bfd_config)
 			vty_out(vty, "BFD Hold Time (interval %u) timer expires in %ld seconds\n",
@@ -16936,15 +7460,13 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 
 		vty_out(vty, "Read thread: %s  Write thread: %s  FD used: %d\n",
 			p->connection->t_read ? "on" : "off",
-			CHECK_FLAG(p->connection->thread_flags,
-				   PEER_THREAD_WRITES_ON)
-				? "on"
-				: "off",
+			CHECK_FLAG(p->connection->thread_flags, PEER_THREAD_WRITES_ON) ? "on"
+										       : "off",
 			p->connection->fd);
 	}
 
-	if (p->notify.code == BGP_NOTIFY_OPEN_ERR
-	    && p->notify.subcode == BGP_NOTIFY_OPEN_UNSUP_CAPBL)
+	if (p->notify.code == BGP_NOTIFY_OPEN_ERR &&
+	    p->notify.subcode == BGP_NOTIFY_OPEN_UNSUP_CAPBL)
 		bgp_capability_vty_out(vty, p, use_json, json_neigh);
 
 	if (!use_json)
@@ -17084,8 +7606,7 @@ static int bgp_show_neighbor(struct vty *vty, struct bgp *bgp, enum show_type ty
 		}
 	}
 
-	if ((type == show_peer || type == show_ipv4_peer ||
-	     type == show_ipv6_peer) && !find) {
+	if ((type == show_peer || type == show_ipv4_peer || type == show_ipv6_peer) && !find) {
 		if (peer_wrong_state) {
 			if (use_json)
 				json_object_boolean_true_add(json,
@@ -17100,13 +7621,12 @@ static int bgp_show_neighbor(struct vty *vty, struct bgp *bgp, enum show_type ty
 		}
 	}
 
-	if (type != show_peer && type != show_ipv4_peer &&
-	    type != show_ipv6_peer && !nbr_output && !use_json)
+	if (type != show_peer && type != show_ipv4_peer && type != show_ipv6_peer && !nbr_output &&
+	    !use_json)
 		vty_out(vty, "%% No BGP neighbors found\n");
 
 	if (use_json) {
-		vty_out(vty, "%s\n", json_object_to_json_string_ext(
-					     json, JSON_C_TO_STRING_PRETTY));
+		vty_out(vty, "%s\n", json_object_to_json_string_ext(json, JSON_C_TO_STRING_PRETTY));
 	} else {
 		vty_out(vty, "\n");
 	}
@@ -17138,23 +7658,20 @@ static void bgp_show_all_instances_neighbors_vty(struct vty *vty, enum show_type
 		nbr_output = true;
 		if (use_json) {
 			if (!(json = json_object_new_object())) {
-				flog_err(
-					EC_BGP_JSON_MEM_ERROR,
-					"Unable to allocate memory for JSON object");
+				flog_err(EC_BGP_JSON_MEM_ERROR,
+					 "Unable to allocate memory for JSON object");
 				vty_out(vty,
 					"{\"error\": {\"message:\": \"Unable to allocate memory for JSON object\"}}}\n");
 				return;
 			}
 
 			json_object_int_add(json, "vrfId",
-					    (bgp->vrf_id == VRF_UNKNOWN)
-						    ? -1
-						    : (int64_t)bgp->vrf_id);
-			json_object_string_add(
-				json, "vrfName",
-				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-					? VRF_DEFAULT_NAME
-					: bgp->name);
+					    (bgp->vrf_id == VRF_UNKNOWN) ? -1
+									 : (int64_t)bgp->vrf_id);
+			json_object_string_add(json, "vrfName",
+					       (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+						       ? VRF_DEFAULT_NAME
+						       : bgp->name);
 
 			if (!is_first)
 				vty_out(vty, ",\n");
@@ -17177,8 +7694,7 @@ static void bgp_show_all_instances_neighbors_vty(struct vty *vty, enum show_type
 				vty_out(vty, "\n%s", SHOW_GR_HEADER);
 		}
 
-		if (type == show_peer || type == show_ipv4_peer ||
-		    type == show_ipv6_peer) {
+		if (type == show_peer || type == show_ipv4_peer || type == show_ipv6_peer) {
 			ret = str2sockunion(ip_str, &su);
 			if (ret < 0)
 				bgp_show_neighbor(vty, bgp, type, NULL, ip_str, sh_flags, use_json,
@@ -17218,8 +7734,7 @@ static int bgp_show_neighbor_vty(struct vty *vty, const char *name, enum show_ty
 					json = json_object_new_object();
 					vty_json(vty, json);
 				} else
-					vty_out(vty,
-						"%% BGP instance not found\n");
+					vty_out(vty, "%% BGP instance not found\n");
 
 				return CMD_WARNING;
 			}
@@ -17313,9 +7828,8 @@ DEFPY(show_ip_bgp_neighbors, show_ip_bgp_neighbors_cmd,
 		}
 	}
 
-	if (argv_find(argv, argc, "A.B.C.D", &idx)
-	    || argv_find(argv, argc, "X:X::X:X", &idx)
-	    || argv_find(argv, argc, "WORD", &idx)) {
+	if (argv_find(argv, argc, "A.B.C.D", &idx) || argv_find(argv, argc, "X:X::X:X", &idx) ||
+	    argv_find(argv, argc, "WORD", &idx)) {
 		sh_type = show_peer;
 		sh_arg = argv[idx]->arg;
 	}
@@ -17405,8 +7919,7 @@ DEFUN (show_ip_bgp_paths,
 
 #include "hash.h"
 
-static void community_show_all_iterator(struct hash_bucket *bucket,
-					struct vty *vty)
+static void community_show_all_iterator(struct hash_bucket *bucket, struct vty *vty)
 {
 	struct community *com;
 
@@ -17426,15 +7939,12 @@ DEFUN (show_ip_bgp_community_info,
 	vty_out(vty, "Address Refcnt Community\n");
 
 	hash_iterate(community_hash(),
-		     (void (*)(struct hash_bucket *,
-			       void *))community_show_all_iterator,
-		     vty);
+		     (void (*)(struct hash_bucket *, void *))community_show_all_iterator, vty);
 
 	return CMD_SUCCESS;
 }
 
-static void lcommunity_show_all_iterator(struct hash_bucket *bucket,
-					 struct vty *vty)
+static void lcommunity_show_all_iterator(struct hash_bucket *bucket, struct vty *vty)
 {
 	struct lcommunity *lcom;
 
@@ -17454,9 +7964,7 @@ DEFUN (show_ip_bgp_lcommunity_info,
 	vty_out(vty, "Address Refcnt Large-community\n");
 
 	hash_iterate(lcommunity_hash(),
-		     (void (*)(struct hash_bucket *,
-			       void *))lcommunity_show_all_iterator,
-		     vty);
+		     (void (*)(struct hash_bucket *, void *))lcommunity_show_all_iterator, vty);
 
 	return CMD_SUCCESS;
 }
@@ -17474,8 +7982,7 @@ DEFPY (show_ip_bgp_attr_info,
 	return CMD_SUCCESS;
 }
 
-static int bgp_show_route_leak_vty(struct vty *vty, const char *name,
-				   afi_t afi, safi_t safi,
+static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi, safi_t safi,
 				   bool use_json, json_object *json)
 {
 	struct bgp *bgp;
@@ -17498,67 +8005,51 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name,
 
 		/* Provide context for the block */
 		json_object_string_add(json, "vrf", name ? name : "default");
-		json_object_string_add(json, "afiSafi",
-				       get_afi_safi_str(afi, safi, true));
+		json_object_string_add(json, "afiSafi", get_afi_safi_str(afi, safi, true));
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi],
-				BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
+		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
 			json_object_string_add(json, "importFromVrfs", "none");
 			json_object_string_add(json, "importRts", "none");
 		} else {
 			json_import_vrfs = json_object_new_array();
 
-			for (ALL_LIST_ELEMENTS_RO(
-						bgp->vpn_policy[afi].import_vrf,
-						node, vname))
+			for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].import_vrf, node, vname))
 				json_object_array_add(json_import_vrfs,
-						json_object_new_string(vname));
+						      json_object_new_string(vname));
 
-			json_object_object_add(json, "importFromVrfs",
-						       json_import_vrfs);
+			json_object_object_add(json, "importFromVrfs", json_import_vrfs);
 			dir = BGP_VPN_POLICY_DIR_FROMVPN;
 			if (bgp->vpn_policy[afi].rtlist[dir]) {
-				ecom_str = ecommunity_ecom2str(
-					bgp->vpn_policy[afi].rtlist[dir],
-					ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
-				json_object_string_add(json, "importRts",
-						       ecom_str);
+				ecom_str = ecommunity_ecom2str(bgp->vpn_policy[afi].rtlist[dir],
+							       ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+				json_object_string_add(json, "importRts", ecom_str);
 				XFREE(MTYPE_ECOMMUNITY_STR, ecom_str);
 			} else
-				json_object_string_add(json, "importRts",
-						       "none");
+				json_object_string_add(json, "importRts", "none");
 		}
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi],
-				BGP_CONFIG_VRF_TO_VRF_EXPORT)) {
+		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_EXPORT)) {
 			json_object_string_add(json, "exportToVrfs", "none");
-			json_object_string_add(json, "routeDistinguisher",
-					       "none");
+			json_object_string_add(json, "routeDistinguisher", "none");
 			json_object_string_add(json, "exportRts", "none");
 		} else {
 			json_export_vrfs = json_object_new_array();
 
-			for (ALL_LIST_ELEMENTS_RO(
-						bgp->vpn_policy[afi].export_vrf,
-						node, vname))
+			for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].export_vrf, node, vname))
 				json_object_array_add(json_export_vrfs,
-						json_object_new_string(vname));
-			json_object_object_add(json, "exportToVrfs",
-					       json_export_vrfs);
+						      json_object_new_string(vname));
+			json_object_object_add(json, "exportToVrfs", json_export_vrfs);
 			json_object_string_addf(json, "routeDistinguisher",
 						BGP_RD_AS_FORMAT(bgp->asnotation),
 						&bgp->vpn_policy[afi].tovpn_rd);
 			dir = BGP_VPN_POLICY_DIR_TOVPN;
 			if (bgp->vpn_policy[afi].rtlist[dir]) {
-				ecom_str = ecommunity_ecom2str(
-					       bgp->vpn_policy[afi].rtlist[dir],
-					       ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
-				json_object_string_add(json, "exportRts",
-						       ecom_str);
+				ecom_str = ecommunity_ecom2str(bgp->vpn_policy[afi].rtlist[dir],
+							       ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+				json_object_string_add(json, "exportRts", ecom_str);
 				XFREE(MTYPE_ECOMMUNITY_STR, ecom_str);
 			} else
-				json_object_string_add(json, "exportRts",
-						       "none");
+				json_object_string_add(json, "exportRts", "none");
 		}
 
 		/* the export label and what the export waits for */
@@ -17576,27 +8067,21 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name,
 			return CMD_WARNING;
 		}
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi],
-				BGP_CONFIG_VRF_TO_VRF_IMPORT))
-			vty_out(vty,
-		     "This VRF is not importing %s routes from any other VRF\n",
-		      get_afi_safi_str(afi, safi, false));
+		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT))
+			vty_out(vty, "This VRF is not importing %s routes from any other VRF\n",
+				get_afi_safi_str(afi, safi, false));
 		else {
-			vty_out(vty,
-		   "This VRF is importing %s routes from the following VRFs:\n",
-		    get_afi_safi_str(afi, safi, false));
+			vty_out(vty, "This VRF is importing %s routes from the following VRFs:\n",
+				get_afi_safi_str(afi, safi, false));
 
-			for (ALL_LIST_ELEMENTS_RO(
-						bgp->vpn_policy[afi].import_vrf,
-						node, vname))
+			for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].import_vrf, node, vname))
 				vty_out(vty, "  %s\n", vname);
 
 			dir = BGP_VPN_POLICY_DIR_FROMVPN;
 			ecom_str = NULL;
 			if (bgp->vpn_policy[afi].rtlist[dir]) {
-				ecom_str = ecommunity_ecom2str(
-					       bgp->vpn_policy[afi].rtlist[dir],
-					       ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+				ecom_str = ecommunity_ecom2str(bgp->vpn_policy[afi].rtlist[dir],
+							       ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
 				vty_out(vty, "Import RT(s): %s\n", ecom_str);
 
 				XFREE(MTYPE_ECOMMUNITY_STR, ecom_str);
@@ -17604,19 +8089,14 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name,
 				vty_out(vty, "Import RT(s):\n");
 		}
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi],
-				BGP_CONFIG_VRF_TO_VRF_EXPORT))
-			vty_out(vty,
-		       "This VRF is not exporting %s routes to any other VRF\n",
-			get_afi_safi_str(afi, safi, false));
+		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_EXPORT))
+			vty_out(vty, "This VRF is not exporting %s routes to any other VRF\n",
+				get_afi_safi_str(afi, safi, false));
 		else {
-			vty_out(vty,
-		       "This VRF is exporting %s routes to the following VRFs:\n",
-			get_afi_safi_str(afi, safi, false));
+			vty_out(vty, "This VRF is exporting %s routes to the following VRFs:\n",
+				get_afi_safi_str(afi, safi, false));
 
-			for (ALL_LIST_ELEMENTS_RO(
-						bgp->vpn_policy[afi].export_vrf,
-						node, vname))
+			for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].export_vrf, node, vname))
 				vty_out(vty, "  %s\n", vname);
 
 			vty_out(vty, "RD: ");
@@ -17626,9 +8106,8 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name,
 
 			dir = BGP_VPN_POLICY_DIR_TOVPN;
 			if (bgp->vpn_policy[afi].rtlist[dir]) {
-				ecom_str = ecommunity_ecom2str(
-					bgp->vpn_policy[afi].rtlist[dir],
-					ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+				ecom_str = ecommunity_ecom2str(bgp->vpn_policy[afi].rtlist[dir],
+							       ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
 				vty_out(vty, "Export RT: %s\n", ecom_str);
 				XFREE(MTYPE_ECOMMUNITY_STR, ecom_str);
 			} else
@@ -17639,8 +8118,8 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name,
 	return CMD_SUCCESS;
 }
 
-static int bgp_show_all_instance_route_leak_vty(struct vty *vty, afi_t afi,
-						safi_t safi, bool use_json)
+static int bgp_show_all_instance_route_leak_vty(struct vty *vty, afi_t afi, safi_t safi,
+						bool use_json)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -17655,7 +8134,6 @@ static int bgp_show_all_instance_route_leak_vty(struct vty *vty, afi_t afi,
 	}
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-
 		if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT)
 			vrf_name = bgp->name;
 
@@ -17666,17 +8144,15 @@ static int bgp_show_all_instance_route_leak_vty(struct vty *vty, afi_t afi,
 			json_vrf = json_object_new_object();
 		} else {
 			vty_out(vty, "\nInstance %s:\n",
-				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-				? VRF_DEFAULT_NAME : bgp->name);
+				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) ? VRF_DEFAULT_NAME
+									      : bgp->name);
 		}
 		bgp_show_route_leak_vty(vty, vrf_name, afi, safi, 0, json_vrf);
 		if (use_json) {
 			if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-				json_object_object_add(json_vrfs,
-						VRF_DEFAULT_NAME, json_vrf);
+				json_object_object_add(json_vrfs, VRF_DEFAULT_NAME, json_vrf);
 			else
-				json_object_object_add(json_vrfs, vrf_name,
-						       json_vrf);
+				json_object_object_add(json_vrfs, vrf_name, json_vrf);
 		}
 	}
 
@@ -17716,8 +8192,7 @@ DEFUN (show_ip_bgp_route_leak,
 	}
 	/* [vrf VIEWVRFNAME] */
 	if (argv_find(argv, argc, "view", &idx)) {
-		vty_out(vty,
-			"%% This command is not applicable to BGP views\n");
+		vty_out(vty, "%% This command is not applicable to BGP views\n");
 		return CMD_WARNING;
 	}
 
@@ -17731,8 +8206,7 @@ DEFUN (show_ip_bgp_route_leak,
 		argv_find_and_parse_safi(argv, argc, &idx, &safi);
 
 	if (!((afi == AFI_IP || afi == AFI_IP6) && safi == SAFI_UNICAST)) {
-		vty_out(vty,
-			"%% This command is applicable only for unicast ipv4|ipv6\n");
+		vty_out(vty, "%% This command is applicable only for unicast ipv4|ipv6\n");
 		return CMD_WARNING;
 	}
 
@@ -17745,8 +8219,7 @@ DEFUN (show_ip_bgp_route_leak,
 	return bgp_show_route_leak_vty(vty, vrf, afi, safi, uj, json);
 }
 
-static void bgp_show_all_instances_updgrps_vty(struct vty *vty, afi_t afi,
-					       safi_t safi, bool uj)
+static void bgp_show_all_instances_updgrps_vty(struct vty *vty, afi_t afi, safi_t safi, bool uj)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -17760,16 +8233,15 @@ static void bgp_show_all_instances_updgrps_vty(struct vty *vty, afi_t afi,
 
 		if (!uj)
 			vty_out(vty, "\nInstance %s:\n",
-				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-					? VRF_DEFAULT_NAME
-					: bgp->name);
+				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) ? VRF_DEFAULT_NAME
+									      : bgp->name);
 
 		update_group_show(bgp, afi, safi, vty, 0, uj);
 	}
 }
 
-static int bgp_show_update_groups(struct vty *vty, const char *name, int afi,
-				  int safi, uint64_t subgrp_id, bool uj)
+static int bgp_show_update_groups(struct vty *vty, const char *name, int afi, int safi,
+				  uint64_t subgrp_id, bool uj)
 {
 	struct bgp *bgp;
 
@@ -17909,9 +8381,8 @@ DEFUN (show_bgp_instance_updgrps_stats,
 	return CMD_SUCCESS;
 }
 
-static void show_bgp_updgrps_adj_info_aux(struct vty *vty, const char *name,
-					  afi_t afi, safi_t safi,
-					  const char *what, uint64_t subgrp_id)
+static void show_bgp_updgrps_adj_info_aux(struct vty *vty, const char *name, afi_t afi,
+					  safi_t safi, const char *what, uint64_t subgrp_id)
 {
 	struct bgp *bgp;
 
@@ -17922,14 +8393,11 @@ static void show_bgp_updgrps_adj_info_aux(struct vty *vty, const char *name,
 
 	if (bgp) {
 		if (!strcmp(what, "advertise-queue"))
-			update_group_show_adj_queue(bgp, afi, safi, vty,
-						    subgrp_id);
+			update_group_show_adj_queue(bgp, afi, safi, vty, subgrp_id);
 		else if (!strcmp(what, "advertised-routes"))
-			update_group_show_advertised(bgp, afi, safi, vty,
-						     subgrp_id);
+			update_group_show_advertised(bgp, afi, safi, vty, subgrp_id);
 		else if (!strcmp(what, "packet-queue"))
-			update_group_show_packet_queue(bgp, afi, safi, vty,
-						       subgrp_id);
+			update_group_show_packet_queue(bgp, afi, safi, vty, subgrp_id);
 	}
 }
 
@@ -17959,8 +8427,7 @@ DEFPY(show_ip_bgp_instance_updgrps_adj_s,
 	if (ip && afi) {
 		afiz = bgp_vty_afi_from_str(afi);
 		if (afiz != AFI_IP)
-			vty_out(vty,
-				"%% Cannot specify both 'ip' and 'ipv6'\n");
+			vty_out(vty, "%% Cannot specify both 'ip' and 'ipv6'\n");
 		return CMD_WARNING;
 	}
 
@@ -18074,8 +8541,7 @@ static void bgp_show_group_ranges(struct vty *vty, const struct bgp *bgp, const 
 		json_object_object_add(json_peer_group, "dynamicRanges", json_dynamic);
 }
 
-static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
-				   json_object *json)
+static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group, json_object *json)
 {
 	struct peer *conf;
 	afi_t afi;
@@ -18096,10 +8562,8 @@ static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
 			asn_asn2json(json_peer_group, "remoteAs", conf->as,
 				     bgp_get_asnotation(conf->bgp));
 		else {
-			vty_out(vty, "\nBGP peer-group %s, remote AS ",
-				group->name);
-			vty_out(vty, ASN_FORMAT(bgp_get_asnotation(conf->bgp)),
-				&conf->as);
+			vty_out(vty, "\nBGP peer-group %s, remote AS ", group->name);
+			vty_out(vty, ASN_FORMAT(bgp_get_asnotation(conf->bgp)), &conf->as);
 			vty_out(vty, "\n");
 		}
 	} else if (CHECK_FLAG(conf->as_type, AS_INTERNAL)) {
@@ -18107,8 +8571,8 @@ static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
 			asn_asn2json(json_peer_group, "remoteAs", group->bgp->as,
 				     group->bgp->asnotation);
 		else
-			vty_out(vty, "\nBGP peer-group %s, remote AS %s\n",
-				group->name, group->bgp->as_pretty);
+			vty_out(vty, "\nBGP peer-group %s, remote AS %s\n", group->name,
+				group->bgp->as_pretty);
 	} else {
 		if (!json)
 			vty_out(vty, "\nBGP peer-group %s\n", group->name);
@@ -18119,17 +8583,14 @@ static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
 			json_object_string_add(json_peer_group, "type", "auto");
 		else
 			vty_out(vty, "  Peer-group type is auto\n");
-	} else if ((group->bgp->as == conf->as) ||
-		   CHECK_FLAG(conf->as_type, AS_INTERNAL)) {
+	} else if ((group->bgp->as == conf->as) || CHECK_FLAG(conf->as_type, AS_INTERNAL)) {
 		if (json)
-			json_object_string_add(json_peer_group, "type",
-					       "internal");
+			json_object_string_add(json_peer_group, "type", "internal");
 		else
 			vty_out(vty, "  Peer-group type is internal\n");
 	} else {
 		if (json)
-			json_object_string_add(json_peer_group, "type",
-					       "external");
+			json_object_string_add(json_peer_group, "type", "external");
 		else
 			vty_out(vty, "  Peer-group type is external\n");
 	}
@@ -18142,19 +8603,16 @@ static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
 		if (conf->afc[afi][safi]) {
 			af_cfgd = true;
 			if (json)
-				json_object_array_add(
-					json_peer_group_afc,
-					json_object_new_string(get_afi_safi_str(
-						afi, safi, false)));
+				json_object_array_add(json_peer_group_afc,
+						      json_object_new_string(
+							      get_afi_safi_str(afi, safi, false)));
 			else
-				vty_out(vty, " %s;",
-					get_afi_safi_str(afi, safi, false));
+				vty_out(vty, " %s;", get_afi_safi_str(afi, safi, false));
 		}
 	}
 
 	if (json) {
-		json_object_object_add(json_peer_group,
-				       "addressFamiliesConfigured",
+		json_object_object_add(json_peer_group, "addressFamiliesConfigured",
 				       json_peer_group_afc);
 	} else {
 		if (!af_cfgd)
@@ -18196,8 +8654,8 @@ static void bgp_show_one_membership(struct vty *vty, const struct bgp_membership
 		json_object_object_add(json, membership->name, json_peer_group);
 }
 
-static int bgp_show_peer_group_vty(struct vty *vty, const char *name,
-				   const char *group_name, bool uj)
+static int bgp_show_peer_group_vty(struct vty *vty, const char *name, const char *group_name,
+				   bool uj)
 {
 	struct bgp *bgp;
 	struct listnode *node, *nnode;
@@ -18262,8 +8720,7 @@ DEFUN(show_ip_bgp_peer_groups, show_ip_bgp_peer_groups_cmd,
 	int idx = 0;
 	bool uj = use_json(argc, argv);
 
-	vrf = argv_find(argv, argc, "VIEWVRFNAME", &idx) ? argv[idx]->arg
-							 : NULL;
+	vrf = argv_find(argv, argc, "VIEWVRFNAME", &idx) ? argv[idx]->arg : NULL;
 	pg = argv_find(argv, argc, "PGNAME", &idx) ? argv[idx]->arg : NULL;
 
 	return bgp_show_peer_group_vty(vty, vrf, pg, uj);
@@ -18271,1070 +8728,6 @@ DEFUN(show_ip_bgp_peer_groups, show_ip_bgp_peer_groups_cmd,
 
 
 /* Redistribute VTY commands.  */
-
-DEFUN (bgp_redistribute_ipv4,
-       bgp_redistribute_ipv4_cmd,
-       "redistribute " FRR_IP_REDIST_STR_BGPD,
-       "Redistribute information from another routing protocol\n"
-       FRR_IP_REDIST_HELP_STR_BGPD)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	uint8_t type;
-
-	type = proto_redistnum(AFI_IP, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
-							  BGP_AF_REDISTRIBUTE_REMOVE, NULL, NULL,
-							  BGP_AF_REDISTRIBUTE_REMOVE, 0, false),
-				  NULL);
-}
-
-ALIAS_HIDDEN(
-	bgp_redistribute_ipv4, bgp_redistribute_ipv4_hidden_cmd,
-	"redistribute " FRR_IP_REDIST_STR_BGPD,
-	"Redistribute information from another routing protocol\n" FRR_IP_REDIST_HELP_STR_BGPD)
-
-DEFUN (bgp_redistribute_ipv4_rmap,
-       bgp_redistribute_ipv4_rmap_cmd,
-       "redistribute " FRR_IP_REDIST_STR_BGPD " route-map RMAP_NAME",
-       "Redistribute information from another routing protocol\n"
-       FRR_IP_REDIST_HELP_STR_BGPD
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	int idx_word = 3;
-	uint8_t type;
-	struct route_map *route_map = route_map_lookup_warn_noexist(
-		vty, argv[idx_word]->arg);
-
-	type = proto_redistnum(AFI_IP, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
-							  BGP_AF_REDISTRIBUTE_GIVE,
-							  argv[idx_word]->arg, route_map,
-							  BGP_AF_REDISTRIBUTE_REMOVE, 0, true),
-				  NULL);
-}
-
-ALIAS_HIDDEN(
-	bgp_redistribute_ipv4_rmap, bgp_redistribute_ipv4_rmap_hidden_cmd,
-	"redistribute " FRR_IP_REDIST_STR_BGPD " route-map RMAP_NAME",
-	"Redistribute information from another routing protocol\n" FRR_IP_REDIST_HELP_STR_BGPD
-	"Route map reference\n"
-	"Pointer to route-map entries\n")
-
-DEFUN (bgp_redistribute_ipv4_metric,
-       bgp_redistribute_ipv4_metric_cmd,
-       "redistribute " FRR_IP_REDIST_STR_BGPD " metric (0-4294967295)",
-       "Redistribute information from another routing protocol\n"
-       FRR_IP_REDIST_HELP_STR_BGPD
-       "Metric for redistributed routes\n"
-       "Default metric\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	int idx_number = 3;
-	uint8_t type;
-	uint32_t metric;
-
-	type = proto_redistnum(AFI_IP, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	metric = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
-							  BGP_AF_REDISTRIBUTE_REMOVE, NULL, NULL,
-							  BGP_AF_REDISTRIBUTE_GIVE, metric, false),
-				  NULL);
-}
-
-ALIAS_HIDDEN(
-	bgp_redistribute_ipv4_metric, bgp_redistribute_ipv4_metric_hidden_cmd,
-	"redistribute " FRR_IP_REDIST_STR_BGPD " metric (0-4294967295)",
-	"Redistribute information from another routing protocol\n" FRR_IP_REDIST_HELP_STR_BGPD
-	"Metric for redistributed routes\n"
-	"Default metric\n")
-
-DEFUN (bgp_redistribute_ipv4_rmap_metric,
-       bgp_redistribute_ipv4_rmap_metric_cmd,
-       "redistribute " FRR_IP_REDIST_STR_BGPD " route-map RMAP_NAME metric (0-4294967295)",
-       "Redistribute information from another routing protocol\n"
-       FRR_IP_REDIST_HELP_STR_BGPD
-       "Route map reference\n"
-       "Pointer to route-map entries\n"
-       "Metric for redistributed routes\n"
-       "Default metric\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	int idx_word = 3;
-	int idx_number = 5;
-	uint8_t type;
-	uint32_t metric;
-	struct route_map *route_map =
-		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
-
-	type = proto_redistnum(AFI_IP, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	metric = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
-							  BGP_AF_REDISTRIBUTE_GIVE,
-							  argv[idx_word]->arg, route_map,
-							  BGP_AF_REDISTRIBUTE_GIVE, metric, false),
-				  NULL);
-}
-
-ALIAS_HIDDEN(
-	bgp_redistribute_ipv4_rmap_metric,
-	bgp_redistribute_ipv4_rmap_metric_hidden_cmd,
-	"redistribute " FRR_IP_REDIST_STR_BGPD
-	" route-map RMAP_NAME metric (0-4294967295)",
-	"Redistribute information from another routing protocol\n" FRR_IP_REDIST_HELP_STR_BGPD
-	"Route map reference\n"
-	"Pointer to route-map entries\n"
-	"Metric for redistributed routes\n"
-	"Default metric\n")
-
-DEFUN (bgp_redistribute_ipv4_metric_rmap,
-       bgp_redistribute_ipv4_metric_rmap_cmd,
-       "redistribute " FRR_IP_REDIST_STR_BGPD " metric (0-4294967295) route-map RMAP_NAME",
-       "Redistribute information from another routing protocol\n"
-       FRR_IP_REDIST_HELP_STR_BGPD
-       "Metric for redistributed routes\n"
-       "Default metric\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	int idx_number = 3;
-	int idx_word = 5;
-	uint8_t type;
-	uint32_t metric;
-	struct route_map *route_map =
-		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
-
-	type = proto_redistnum(AFI_IP, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	metric = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
-							  BGP_AF_REDISTRIBUTE_GIVE,
-							  argv[idx_word]->arg, route_map,
-							  BGP_AF_REDISTRIBUTE_GIVE, metric, true),
-				  NULL);
-}
-
-ALIAS_HIDDEN(
-	bgp_redistribute_ipv4_metric_rmap,
-	bgp_redistribute_ipv4_metric_rmap_hidden_cmd,
-	"redistribute " FRR_IP_REDIST_STR_BGPD
-	" metric (0-4294967295) route-map RMAP_NAME",
-	"Redistribute information from another routing protocol\n" FRR_IP_REDIST_HELP_STR_BGPD
-	"Metric for redistributed routes\n"
-	"Default metric\n"
-	"Route map reference\n"
-	"Pointer to route-map entries\n")
-
-DEFUN (bgp_redistribute_ipv4_ospf,
-       bgp_redistribute_ipv4_ospf_cmd,
-       "redistribute <ospf|table|table-direct> (1-65535)",
-       "Redistribute information from another routing protocol\n"
-       "Open Shortest Path First (OSPFv2)\n"
-       "Non-main Kernel Routing Table\n"
-       "Non-main Kernel Routing Table - Direct\n"
-       "Instance ID/Table ID\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_ospf_table = 1;
-	int idx_number = 2;
-	unsigned short instance;
-	unsigned short protocol;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	instance = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	if (strncmp(argv[idx_ospf_table]->arg, "o", 1) == 0)
-		protocol = ZEBRA_ROUTE_OSPF;
-	else {
-		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
-			    strlen("table-direct")) == 0) {
-			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
-			if (ret != BGP_CFG_OK)
-				return bgp_cfg_vty_result(vty, ret, &out);
-		} else
-			protocol = ZEBRA_ROUTE_TABLE;
-	}
-
-	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_REMOVE,
-				      NULL, NULL, BGP_AF_REDISTRIBUTE_REMOVE, 0, false);
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(bgp_redistribute_ipv4_ospf, bgp_redistribute_ipv4_ospf_hidden_cmd,
-	     "redistribute <ospf|table|table-direct> (1-65535)",
-	     "Redistribute information from another routing protocol\n"
-	     "Open Shortest Path First (OSPFv2)\n"
-	     "Non-main Kernel Routing Table\n"
-	     "Non-main Kernel Routing Table - Direct\n"
-	     "Instance ID/Table ID\n")
-
-DEFUN (bgp_redistribute_ipv4_ospf_rmap,
-       bgp_redistribute_ipv4_ospf_rmap_cmd,
-       "redistribute <ospf|table|table-direct> (1-65535) route-map RMAP_NAME",
-       "Redistribute information from another routing protocol\n"
-       "Open Shortest Path First (OSPFv2)\n"
-       "Non-main Kernel Routing Table\n"
-       "Non-main Kernel Routing Table - Direct\n"
-       "Instance ID/Table ID\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_ospf_table = 1;
-	int idx_number = 2;
-	int idx_word = 4;
-	unsigned short instance;
-	int protocol;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct route_map *route_map =
-		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
-
-	instance = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	if (strncmp(argv[idx_ospf_table]->arg, "o", 1) == 0)
-		protocol = ZEBRA_ROUTE_OSPF;
-	else {
-		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
-			    strlen("table-direct")) == 0) {
-			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
-			if (ret != BGP_CFG_OK)
-				return bgp_cfg_vty_result(vty, ret, &out);
-		} else
-			protocol = ZEBRA_ROUTE_TABLE;
-	}
-
-	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_GIVE,
-				      argv[idx_word]->arg, route_map, BGP_AF_REDISTRIBUTE_REMOVE,
-				      0, true);
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(bgp_redistribute_ipv4_ospf_rmap,
-	     bgp_redistribute_ipv4_ospf_rmap_hidden_cmd,
-	     "redistribute <ospf|table|table-direct> (1-65535) route-map RMAP_NAME",
-	     "Redistribute information from another routing protocol\n"
-	     "Open Shortest Path First (OSPFv2)\n"
-	     "Non-main Kernel Routing Table\n"
-	     "Non-main Kernel Routing Table - Direct\n"
-	     "Instance ID/Table ID\n"
-	     "Route map reference\n"
-	     "Pointer to route-map entries\n")
-
-DEFUN (bgp_redistribute_ipv4_ospf_metric,
-       bgp_redistribute_ipv4_ospf_metric_cmd,
-       "redistribute <ospf|table|table-direct> (1-65535) metric (0-4294967295)",
-       "Redistribute information from another routing protocol\n"
-       "Open Shortest Path First (OSPFv2)\n"
-       "Non-main Kernel Routing Table\n"
-       "Non-main Kernel Routing Table - Direct\n"
-       "Instance ID/Table ID\n"
-       "Metric for redistributed routes\n"
-       "Default metric\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_ospf_table = 1;
-	int idx_number = 2;
-	int idx_number_2 = 4;
-	uint32_t metric;
-	unsigned short instance;
-	int protocol;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	instance = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	if (strncmp(argv[idx_ospf_table]->arg, "o", 1) == 0)
-		protocol = ZEBRA_ROUTE_OSPF;
-	else {
-		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
-			    strlen("table-direct")) == 0) {
-			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
-			if (ret != BGP_CFG_OK)
-				return bgp_cfg_vty_result(vty, ret, &out);
-		} else
-			protocol = ZEBRA_ROUTE_TABLE;
-	}
-
-	metric = strtoul(argv[idx_number_2]->arg, NULL, 10);
-
-	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_REMOVE,
-				      NULL, NULL, BGP_AF_REDISTRIBUTE_GIVE, metric, false);
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(bgp_redistribute_ipv4_ospf_metric,
-	     bgp_redistribute_ipv4_ospf_metric_hidden_cmd,
-	     "redistribute <ospf|table|table-direct> (1-65535) metric (0-4294967295)",
-	     "Redistribute information from another routing protocol\n"
-	     "Open Shortest Path First (OSPFv2)\n"
-	     "Non-main Kernel Routing Table\n"
-	     "Non-main Kernel Routing Table - Direct\n"
-	     "Instance ID/Table ID\n"
-	     "Metric for redistributed routes\n"
-	     "Default metric\n")
-
-DEFUN (bgp_redistribute_ipv4_ospf_rmap_metric,
-       bgp_redistribute_ipv4_ospf_rmap_metric_cmd,
-       "redistribute <ospf|table|table-direct> (1-65535) route-map RMAP_NAME metric (0-4294967295)",
-       "Redistribute information from another routing protocol\n"
-       "Open Shortest Path First (OSPFv2)\n"
-       "Non-main Kernel Routing Table\n"
-       "Non-main Kernel Routing Table - Direct\n"
-       "Instance ID/Table ID\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n"
-       "Metric for redistributed routes\n"
-       "Default metric\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_ospf_table = 1;
-	int idx_number = 2;
-	int idx_word = 4;
-	int idx_number_2 = 6;
-	uint32_t metric;
-	unsigned short instance;
-	int protocol;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct route_map *route_map =
-		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
-
-	instance = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	if (strncmp(argv[idx_ospf_table]->arg, "o", 1) == 0)
-		protocol = ZEBRA_ROUTE_OSPF;
-	else {
-		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
-			    strlen("table-direct")) == 0) {
-			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
-			if (ret != BGP_CFG_OK)
-				return bgp_cfg_vty_result(vty, ret, &out);
-		} else
-			protocol = ZEBRA_ROUTE_TABLE;
-	}
-
-	metric = strtoul(argv[idx_number_2]->arg, NULL, 10);
-
-	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_GIVE,
-				      argv[idx_word]->arg, route_map, BGP_AF_REDISTRIBUTE_GIVE,
-				      metric, false);
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(
-	bgp_redistribute_ipv4_ospf_rmap_metric,
-	bgp_redistribute_ipv4_ospf_rmap_metric_hidden_cmd,
-	"redistribute <ospf|table|table-direct> (1-65535) route-map RMAP_NAME metric (0-4294967295)",
-	"Redistribute information from another routing protocol\n"
-	"Open Shortest Path First (OSPFv2)\n"
-	"Non-main Kernel Routing Table\n"
-        "Non-main Kernel Routing Table - Direct\n"
-	"Instance ID/Table ID\n"
-	"Route map reference\n"
-	"Pointer to route-map entries\n"
-	"Metric for redistributed routes\n"
-	"Default metric\n")
-
-DEFUN (bgp_redistribute_ipv4_ospf_metric_rmap,
-       bgp_redistribute_ipv4_ospf_metric_rmap_cmd,
-       "redistribute <ospf|table|table-direct> (1-65535) metric (0-4294967295) route-map RMAP_NAME",
-       "Redistribute information from another routing protocol\n"
-       "Open Shortest Path First (OSPFv2)\n"
-       "Non-main Kernel Routing Table\n"
-       "Non-main Kernel Routing Table - Direct\n"
-       "Instance ID/Table ID\n"
-       "Metric for redistributed routes\n"
-       "Default metric\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_ospf_table = 1;
-	int idx_number = 2;
-	int idx_number_2 = 4;
-	int idx_word = 6;
-	uint32_t metric;
-	unsigned short instance;
-	int protocol;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct route_map *route_map =
-		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
-
-	instance = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	if (strncmp(argv[idx_ospf_table]->arg, "o", 1) == 0)
-		protocol = ZEBRA_ROUTE_OSPF;
-	else {
-		if (strncmp(argv[idx_ospf_table]->arg, "table-direct", strlen("table-direct")) == 0) {
-			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
-			if (ret != BGP_CFG_OK)
-				return bgp_cfg_vty_result(vty, ret, &out);
-		} else
-			protocol = ZEBRA_ROUTE_TABLE;
-	}
-
-	instance = strtoul(argv[idx_number]->arg, NULL, 10);
-	metric = strtoul(argv[idx_number_2]->arg, NULL, 10);
-
-	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_GIVE,
-				      argv[idx_word]->arg, route_map, BGP_AF_REDISTRIBUTE_GIVE,
-				      metric, true);
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-ALIAS_HIDDEN(
-	bgp_redistribute_ipv4_ospf_metric_rmap,
-	bgp_redistribute_ipv4_ospf_metric_rmap_hidden_cmd,
-	"redistribute <ospf|table|table-direct> (1-65535) metric (0-4294967295) route-map RMAP_NAME",
-	"Redistribute information from another routing protocol\n"
-	"Open Shortest Path First (OSPFv2)\n"
-	"Non-main Kernel Routing Table\n"
-        "Non-main Kernel Routing Table - Direct\n"
-	"Instance ID/Table ID\n"
-	"Metric for redistributed routes\n"
-	"Default metric\n"
-	"Route map reference\n"
-	"Pointer to route-map entries\n")
-
-DEFUN (no_bgp_redistribute_ipv4_ospf,
-       no_bgp_redistribute_ipv4_ospf_cmd,
-       "no redistribute <ospf|table|table-direct> (1-65535) [{metric (0-4294967295)|route-map RMAP_NAME}]",
-       NO_STR
-       "Redistribute information from another routing protocol\n"
-       "Open Shortest Path First (OSPFv2)\n"
-       "Non-main Kernel Routing Table\n"
-       "Non-main Kernel Routing Table - Direct\n"
-       "Instance ID/Table ID\n"
-       "Metric for redistributed routes\n"
-       "Default metric\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_ospf_table = 2;
-	int idx_number = 3;
-	unsigned short instance;
-	int protocol;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	instance = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	if (strncmp(argv[idx_ospf_table]->arg, "o", 1) == 0)
-		protocol = ZEBRA_ROUTE_OSPF;
-	else {
-		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
-			    strlen("table-direct")) == 0) {
-			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
-			if (ret != BGP_CFG_OK)
-				return bgp_cfg_vty_result(vty, ret, &out);
-		} else
-			protocol = ZEBRA_ROUTE_TABLE;
-	}
-
-	return bgp_cfg_vty_result(vty, bgp_af_redistribute_unset(bgp, AFI_IP, protocol, instance),
-				  &out);
-}
-
-ALIAS_HIDDEN(
-	no_bgp_redistribute_ipv4_ospf, no_bgp_redistribute_ipv4_ospf_hidden_cmd,
-	"no redistribute <ospf|table|table-direct> (1-65535) [{metric (0-4294967295)|route-map RMAP_NAME}]",
-	NO_STR
-	"Redistribute information from another routing protocol\n"
-	"Open Shortest Path First (OSPFv2)\n"
-	"Non-main Kernel Routing Table\n"
-	"Non-main Kernel Routing Table - Direct\n"
-	"Instance ID/Table ID\n"
-	"Metric for redistributed routes\n"
-	"Default metric\n"
-	"Route map reference\n"
-	"Pointer to route-map entries\n")
-
-DEFUN (no_bgp_redistribute_ipv4,
-       no_bgp_redistribute_ipv4_cmd,
-       "no redistribute " FRR_IP_REDIST_STR_BGPD " [{metric (0-4294967295)|route-map RMAP_NAME}]",
-       NO_STR
-       "Redistribute information from another routing protocol\n"
-       FRR_IP_REDIST_HELP_STR_BGPD
-       "Metric for redistributed routes\n"
-       "Default metric\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 2;
-	uint8_t type;
-
-	type = proto_redistnum(AFI_IP, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	return bgp_cfg_vty_result(vty, bgp_af_redistribute_unset(bgp, AFI_IP, type, 0), NULL);
-}
-
-ALIAS_HIDDEN(
-	no_bgp_redistribute_ipv4, no_bgp_redistribute_ipv4_hidden_cmd,
-	"no redistribute " FRR_IP_REDIST_STR_BGPD
-	" [{metric (0-4294967295)|route-map RMAP_NAME}]",
-	NO_STR
-	"Redistribute information from another routing protocol\n" FRR_IP_REDIST_HELP_STR_BGPD
-	"Metric for redistributed routes\n"
-	"Default metric\n"
-	"Route map reference\n"
-	"Pointer to route-map entries\n")
-
-DEFUN (bgp_redistribute_ipv6,
-       bgp_redistribute_ipv6_cmd,
-       "redistribute " FRR_IP6_REDIST_STR_BGPD,
-       "Redistribute information from another routing protocol\n"
-       FRR_IP6_REDIST_HELP_STR_BGPD)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	uint8_t type;
-
-	type = proto_redistnum(AFI_IP6, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
-							  BGP_AF_REDISTRIBUTE_REMOVE, NULL, NULL,
-							  BGP_AF_REDISTRIBUTE_REMOVE, 0, false),
-				  NULL);
-}
-
-DEFUN (bgp_redistribute_ipv6_rmap,
-       bgp_redistribute_ipv6_rmap_cmd,
-       "redistribute " FRR_IP6_REDIST_STR_BGPD " route-map RMAP_NAME",
-       "Redistribute information from another routing protocol\n"
-       FRR_IP6_REDIST_HELP_STR_BGPD
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	int idx_word = 3;
-	uint8_t type;
-	struct route_map *route_map =
-		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
-
-	type = proto_redistnum(AFI_IP6, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
-							  BGP_AF_REDISTRIBUTE_GIVE,
-							  argv[idx_word]->arg, route_map,
-							  BGP_AF_REDISTRIBUTE_REMOVE, 0, true),
-				  NULL);
-}
-
-DEFUN (bgp_redistribute_ipv6_metric,
-       bgp_redistribute_ipv6_metric_cmd,
-       "redistribute " FRR_IP6_REDIST_STR_BGPD " metric (0-4294967295)",
-       "Redistribute information from another routing protocol\n"
-       FRR_IP6_REDIST_HELP_STR_BGPD
-       "Metric for redistributed routes\n"
-       "Default metric\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	int idx_number = 3;
-	uint8_t type;
-	uint32_t metric;
-
-	type = proto_redistnum(AFI_IP6, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	metric = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
-							  BGP_AF_REDISTRIBUTE_REMOVE, NULL, NULL,
-							  BGP_AF_REDISTRIBUTE_GIVE, metric, false),
-				  NULL);
-}
-
-DEFUN (bgp_redistribute_ipv6_rmap_metric,
-       bgp_redistribute_ipv6_rmap_metric_cmd,
-       "redistribute " FRR_IP6_REDIST_STR_BGPD " route-map RMAP_NAME metric (0-4294967295)",
-       "Redistribute information from another routing protocol\n"
-       FRR_IP6_REDIST_HELP_STR_BGPD
-       "Route map reference\n"
-       "Pointer to route-map entries\n"
-       "Metric for redistributed routes\n"
-       "Default metric\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	int idx_word = 3;
-	int idx_number = 5;
-	uint8_t type;
-	uint32_t metric;
-	struct route_map *route_map =
-		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
-
-	type = proto_redistnum(AFI_IP6, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	metric = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
-							  BGP_AF_REDISTRIBUTE_GIVE,
-							  argv[idx_word]->arg, route_map,
-							  BGP_AF_REDISTRIBUTE_GIVE, metric, false),
-				  NULL);
-}
-
-DEFPY(bgp_redistribute_ipv6_table, bgp_redistribute_ipv6_table_cmd,
-      "redistribute table-direct (1-65535)$table_id [{metric$metric (0-4294967295)$metric_val|route-map WORD$rmap}]",
-      "Redistribute information from another routing protocol\n"
-      "Non-main Kernel Routing Table - Direct\n"
-      "Table ID\n"
-      "Metric for redistributed routes\n"
-      "Default metric\n"
-      "Route map reference\n"
-      "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct route_map *route_map = NULL;
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	if (rmap)
-		route_map = route_map_lookup_warn_noexist(vty, rmap);
-
-	ret = bgp_af_redistribute_ipv6_table_direct_set_check(bgp, table_id, &out);
-	if (ret != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, ret, &out);
-
-	ret = bgp_af_redistribute_set(bgp, AFI_IP6, ZEBRA_ROUTE_TABLE_DIRECT, table_id,
-				      rmap ? BGP_AF_REDISTRIBUTE_GIVE : BGP_AF_REDISTRIBUTE_KEEP,
-				      rmap, route_map,
-				      metric ? BGP_AF_REDISTRIBUTE_GIVE : BGP_AF_REDISTRIBUTE_KEEP,
-				      metric_val, false);
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(no_bgp_redistribute_ipv6_table, no_bgp_redistribute_ipv6_table_cmd,
-      "no redistribute table-direct (1-65535)$table_id [{metric (0-4294967295)|route-map WORD}]",
-      NO_STR
-      "Redistribute information from another routing protocol\n"
-      "Non-main Kernel Routing Table - Direct\n"
-      "Table ID\n"
-      "Metric for redistributed routes\n"
-      "Default metric\n"
-      "Route map reference\n"
-      "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	ret = bgp_af_redistribute_ipv6_table_direct_unset_check(bgp, table_id, &out);
-	if (ret != BGP_CFG_OK)
-		return bgp_cfg_vty_result(vty, ret, &out);
-
-	ret = bgp_af_redistribute_unset(bgp, AFI_IP6, ZEBRA_ROUTE_TABLE_DIRECT, table_id);
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFUN (bgp_redistribute_ipv6_metric_rmap,
-       bgp_redistribute_ipv6_metric_rmap_cmd,
-       "redistribute " FRR_IP6_REDIST_STR_BGPD " metric (0-4294967295) route-map RMAP_NAME",
-       "Redistribute information from another routing protocol\n"
-       FRR_IP6_REDIST_HELP_STR_BGPD
-       "Metric for redistributed routes\n"
-       "Default metric\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 1;
-	int idx_number = 3;
-	int idx_word = 5;
-	uint8_t type;
-	uint32_t metric;
-	struct route_map *route_map =
-		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
-
-	type = proto_redistnum(AFI_IP6, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	metric = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	return bgp_cfg_vty_result(vty,
-				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
-							  BGP_AF_REDISTRIBUTE_GIVE,
-							  argv[idx_word]->arg, route_map,
-							  BGP_AF_REDISTRIBUTE_GIVE, metric, true),
-				  NULL);
-}
-
-DEFUN (no_bgp_redistribute_ipv6,
-       no_bgp_redistribute_ipv6_cmd,
-       "no redistribute " FRR_IP6_REDIST_STR_BGPD " [{metric (0-4294967295)|route-map RMAP_NAME}]",
-       NO_STR
-       "Redistribute information from another routing protocol\n"
-       FRR_IP6_REDIST_HELP_STR_BGPD
-       "Metric for redistributed routes\n"
-       "Default metric\n"
-       "Route map reference\n"
-       "Pointer to route-map entries\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int idx_protocol = 2;
-	uint8_t type;
-
-	type = proto_redistnum(AFI_IP6, argv[idx_protocol]->text);
-	if (type == ZEBRA_ROUTE_ERROR) {
-		vty_out(vty, "%% Invalid route type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return bgp_cfg_vty_result(vty, bgp_af_redistribute_unset(bgp, AFI_IP6, type, 0), NULL);
-}
-
-/* Neighbor update tcp-mss. */
-static int peer_tcp_mss_vty(struct vty *vty, const char *peer_str,
-			    const char *tcp_mss_str)
-{
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-	uint32_t tcp_mss_val = 0;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (tcp_mss_str) {
-		tcp_mss_val = strtoul(tcp_mss_str, NULL, 10);
-		ret = bgp_neighbor_tcp_mss_set(peer, tcp_mss_val);
-	} else {
-		ret = bgp_neighbor_tcp_mss_unset(peer);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, NULL);
-}
-
-DEFUN(neighbor_tcp_mss, neighbor_tcp_mss_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD> tcp-mss (1-65535)",
-      NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "TCP max segment size\n"
-      "TCP MSS value\n")
-{
-	int peer_index = 1;
-	int mss_index = 3;
-
-	vty_out(vty,
-		" Warning: Reset BGP session for tcp-mss value to take effect\n");
-	return peer_tcp_mss_vty(vty, argv[peer_index]->arg,
-				argv[mss_index]->arg);
-}
-
-DEFUN(no_neighbor_tcp_mss, no_neighbor_tcp_mss_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD> tcp-mss [(1-65535)]",
-      NO_STR NEIGHBOR_STR NEIGHBOR_ADDR_STR2
-      "TCP max segment size\n"
-      "TCP MSS value\n")
-{
-	int peer_index = 2;
-
-	vty_out(vty,
-		" Warning: Reset BGP session for tcp-mss value to take effect\n");
-	return peer_tcp_mss_vty(vty, argv[peer_index]->arg, NULL);
-}
-
-DEFPY(neighbor_ip_transparent,
-      neighbor_ip_transparent_cmd,
-      "[no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor ip-transparent",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Enable IP_TRANSPARENT on the BGP TCP socket\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, neighbor);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (no) {
-		ret = bgp_neighbor_ip_transparent_unset(peer, &out);
-	} else {
-		ret = bgp_neighbor_ip_transparent_set_check(peer, &out);
-		if (ret != BGP_CFG_OK)
-			return bgp_cfg_vty_result(vty, ret, &out);
-		ret = bgp_neighbor_ip_transparent_set(peer, &out);
-	}
-
-	/*
-	 * Kept: the classic handler handed the code of the command to
-	 * bgp_vty_return(), which knows no such code and answers success. A
-	 * refusal of the setter prints its text and answers success.
-	 */
-	return bgp_vty_return(vty, bgp_cfg_vty_result(vty, ret, &out));
-}
-
-DEFPY(bgp_retain_route_target, bgp_retain_route_target_cmd,
-      "[no$no] bgp retain route-target all",
-      NO_STR BGP_STR
-      "Retain BGP updates\n"
-      "Retain BGP updates based on route-target values\n"
-      "Retain all BGP updates\n")
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-
-	if (!bgp)
-		return CMD_WARNING;
-
-	/* installed in the VPN nodes only: the family is the node's VPN one */
-	if (!no)
-		ret = bgp_vpn_retain_rt_all_set(bgp, bgp_node_afi(vty), &out);
-	else
-		ret = bgp_vpn_retain_rt_all_unset(bgp, bgp_node_afi(vty), &out);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(bgp_ls_distribute_bgp_fabric,
-      bgp_ls_distribute_bgp_fabric_cmd,
-      "distribute bgp-fabric-link-state [instance-id WORD$instance_id_str]",
-      "Distribute BGP link-state topology information\n"
-      "Enable BGP fabric link-state topology distribution\n"
-      "BGP-LS instance identifier\n"
-      "Instance ID value\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	uint64_t instance_id = 0;
-	char *endp = NULL;
-
-	if (!bgp->ls_info) {
-		vty_out(vty, "%% BGP-LS not initialized\n");
-		return CMD_WARNING;
-	}
-
-	if (instance_id_str) {
-		errno = 0;
-		instance_id = strtoull(instance_id_str, &endp, 10);
-		if (errno == ERANGE || endp == instance_id_str || *endp != '\0') {
-			vty_out(vty, "%% Invalid instance-id\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-	}
-
-	if (bgp->ls_info->enable_distribution && bgp->ls_info->instance_id == instance_id)
-		return CMD_SUCCESS;
-
-	/*
-	 * If already enabled with a different instance-id, withdraw all
-	 * existing NLRIs before re-exporting with the new instance-id.
-	 */
-	if (bgp->ls_info->enable_distribution && bgp->ls_info->instance_id != instance_id)
-		bgp_ls_withdraw_all(bgp);
-
-	bgp->ls_info->instance_id = instance_id;
-	bgp->ls_info->enable_distribution = true;
-
-	bgp_redist_add(bgp, AFI_IP6, ZEBRA_ROUTE_ALL, 0);
-	if (bgp_redistribute_set(bgp, AFI_IP6, ZEBRA_ROUTE_ALL, 0, false) != CMD_SUCCESS)
-		zlog_warn("%s: failed to subscribe to IPv6 ZEBRA_ROUTE_ALL redistribution",
-			  __func__);
-
-	if (bgp_zclient && bgp_zclient->sock >= 0)
-		bgp_zebra_srv6_manager_get_locator(NULL);
-
-	if (bgp_ls_export_bgp_topology(bgp) != 0) {
-		vty_out(vty, "%% Failed to export BGP topology\n");
-		return CMD_WARNING;
-	}
-
-	if (BGP_DEBUG(linkstate, LINKSTATE))
-		vty_out(vty,
-			"BGP-LS: BGP fabric topology export enabled (instance-id %" PRIu64 ")\n",
-			instance_id);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY(no_bgp_ls_distribute_bgp_fabric,
-      no_bgp_ls_distribute_bgp_fabric_cmd,
-      "no distribute bgp-fabric-link-state [instance-id WORD$instance_id_str]",
-      NO_STR
-      "Distribute BGP link-state topology information\n"
-      "Disable BGP fabric link-state topology distribution\n"
-      "BGP-LS instance identifier\n"
-      "Instance ID value\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	char *endp = NULL;
-
-	if (instance_id_str) {
-		errno = 0;
-		strtoull(instance_id_str, &endp, 10);
-		if (errno == ERANGE || endp == instance_id_str || *endp != '\0') {
-			vty_out(vty, "%% Invalid instance-id\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-	}
-
-	if (bgp->ls_info) {
-		if (!bgp->ls_info->enable_distribution)
-			return CMD_SUCCESS;
-
-		bgp_redistribute_unset(bgp, AFI_IP6, ZEBRA_ROUTE_ALL, 0);
-
-		bgp->ls_info->enable_distribution = false;
-		bgp->ls_info->instance_id = 0;
-		bgp_ls_withdraw_all(bgp);
-	}
-
-	if (BGP_DEBUG(linkstate, LINKSTATE))
-		vty_out(vty, "BGP-LS: BGP fabric topology export disabled\n");
-
-	return CMD_SUCCESS;
-}
-
-DEFPY(neighbor_ls_local_link_id,
-      neighbor_ls_local_link_id_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str local-link-id (1-4294967295)$link_id",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Configure local link ID for BGP-LS topology\n"
-      "Link identifier value\n")
-{
-	/* its answer when the instance of the node is gone; the setter uses peer->bgp */
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_ls_local_link_id_set(peer, link_id), NULL);
-}
-
-DEFPY(no_neighbor_ls_local_link_id,
-      no_neighbor_ls_local_link_id_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str local-link-id [(1-4294967295)$link_id]",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Configure local link ID for BGP-LS topology\n"
-      "Link identifier value\n")
-{
-	/* its answer when the instance of the node is gone; the setter uses peer->bgp */
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_ls_local_link_id_unset(peer), NULL);
-}
-
-DEFPY(neighbor_ls_remote_link_id,
-      neighbor_ls_remote_link_id_cmd,
-      "neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str remote-link-id (1-4294967295)$link_id",
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Configure remote link ID for BGP-LS topology\n"
-      "Link identifier value\n")
-{
-	/* its answer when the instance of the node is gone; the setter uses peer->bgp */
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_ls_remote_link_id_set(peer, link_id), NULL);
-}
-
-DEFPY(no_neighbor_ls_remote_link_id,
-      no_neighbor_ls_remote_link_id_cmd,
-      "no neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str remote-link-id [(1-4294967295)$link_id]",
-      NO_STR
-      NEIGHBOR_STR
-      NEIGHBOR_ADDR_STR2
-      "Configure remote link ID for BGP-LS topology\n"
-      "Link identifier value\n")
-{
-	/* its answer when the instance of the node is gone; the setter uses peer->bgp */
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct peer *peer;
-
-	peer = peer_and_group_lookup_vty(vty, peer_str);
-	if (!peer)
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return bgp_cfg_vty_result(vty, bgp_neighbor_ls_remote_link_id_unset(peer), NULL);
-}
 
 static void bgp_config_write_redistribute(struct vty *vty, struct bgp *bgp,
 					  afi_t afi, safi_t safi)
@@ -20542,20 +9935,10 @@ static int community_lists_text(struct vty *vty);
 /* the BGP flags of the interfaces */
 static int config_write_interface_one(struct vty *vty, struct vrf *vrf);
 
-int bgp_config_write(struct vty *vty)
-{
-	/* the model holds the configuration of BGP, bgpd writes no text of it */
-	if (bgp_model_mode())
-		return 0;
-	return bgp_state_text_write(vty);
-}
-
 /*
- * The state of BGP as the text of the classic commands. In model mode it is
- * no configuration (nothing reads it back), it shows what bgpd runs with.
- * It prints what the running configuration prints, the passwords of peers
- * included: installed in model mode only, and at enable privilege only. A
- * classic bgpd has `show running-config` for it.
+ * The state of BGP as the text of the classic commands. It is no
+ * configuration (nothing reads it back), it shows what bgpd runs with,
+ * the passwords of peers included: installed at enable privilege only.
  */
 DEFUN_HIDDEN (show_bgp_state_text,
 	      show_bgp_state_text_cmd,
@@ -21224,7 +10607,6 @@ static struct cmd_node bgp_node = {
 	.node = BGP_NODE,
 	.parent_node = CONFIG_NODE,
 	.prompt = "%s(config-router)# ",
-	.config_write = bgp_config_write,
 };
 
 static struct cmd_node bgp_ipv4_unicast_node = {
@@ -21518,226 +10900,25 @@ static int config_write_interface_one(struct vty *vty, struct vrf *vrf)
 	return write;
 }
 
-/* Configuration write function for bgpd. */
+/*
+ * The model holds the BGP settings of interfaces, bgpd writes no text of
+ * them. if_cmd_init() needs a writer: lib's default would print the
+ * interface lines.
+ */
 static int config_write_interface(struct vty *vty)
 {
-	int write = 0;
-	struct vrf *vrf = NULL;
-
-	/* the model holds the BGP settings of interfaces in a model mode */
-	if (bgp_model_mode())
-		return 0;
-
-	/* Display all VRF aware OSPF interface configuration */
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		write += config_write_interface_one(vty, vrf);
-	}
-
-	return write;
+	return 0;
 }
-
-DEFPY(mpls_bgp_forwarding, mpls_bgp_forwarding_cmd,
-      "[no$no] mpls bgp forwarding",
-      NO_STR MPLS_STR BGP_STR
-      "Enable MPLS forwarding for eBGP directly connected peers\n")
-{
-	enum bgp_cfg_result ret;
-
-	VTY_DECLVAR_CONTEXT(interface, ifp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	ret = bgp_interface_bgp_data_check(ifp, &out);
-	if (ret == BGP_CFG_OK) {
-		if (no)
-			ret = bgp_interface_mpls_bgp_forwarding_unset(ifp);
-		else
-			ret = bgp_interface_mpls_bgp_forwarding_set(ifp);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(mpls_bgp_l3vpn_multi_domain_switching,
-      mpls_bgp_l3vpn_multi_domain_switching_cmd,
-      "[no$no] mpls bgp l3vpn-multi-domain-switching",
-      NO_STR MPLS_STR BGP_STR
-      "Bind a local MPLS label to incoming L3VPN updates\n")
-{
-	enum bgp_cfg_result ret;
-
-	VTY_DECLVAR_CONTEXT(interface, ifp);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-
-	ret = bgp_interface_bgp_data_check(ifp, &out);
-	if (ret == BGP_CFG_OK) {
-		if (no)
-			ret = bgp_interface_l3vpn_multi_domain_switching_unset(ifp);
-		else
-			ret = bgp_interface_l3vpn_multi_domain_switching_set(ifp);
-	}
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY (bgp_inq_limit,
-       bgp_inq_limit_cmd,
-       "bgp input-queue-limit (1-4294967295)$limit",
-       BGP_STR
-       "Set the BGP Input Queue limit for all peers when message parsing\n"
-       "Input-Queue limit\n")
-{
-	bm->inq_limit = limit;
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_bgp_inq_limit,
-       no_bgp_inq_limit_cmd,
-       "no bgp input-queue-limit [(1-4294967295)$limit]",
-       NO_STR
-       BGP_STR
-       "Set the BGP Input Queue limit for all peers when message parsing\n"
-       "Input-Queue limit\n")
-{
-	bm->inq_limit = BM_DEFAULT_Q_LIMIT;
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (bgp_outq_limit,
-       bgp_outq_limit_cmd,
-       "bgp output-queue-limit (1-4294967295)$limit",
-       BGP_STR
-       "Set the BGP Output Queue limit for all peers when message parsing\n"
-       "Output-Queue limit\n")
-{
-	bm->outq_limit = limit;
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_bgp_outq_limit,
-       no_bgp_outq_limit_cmd,
-       "no bgp output-queue-limit [(1-4294967295)$limit]",
-       NO_STR
-       BGP_STR
-       "Set the BGP Output Queue limit for all peers when message parsing\n"
-       "Output-Queue limit\n")
-{
-	bm->outq_limit = BM_DEFAULT_Q_LIMIT;
-
-	return CMD_SUCCESS;
-}
-
 
 /* Initialization of BGP interface. */
 static void bgp_vty_if_init(void)
 {
 	/* Install interface node. */
 	if_cmd_init(config_write_interface);
-
-	/* "mpls bgp forwarding" commands. */
-	bgp_install_classic(INTERFACE_NODE, &mpls_bgp_forwarding_cmd);
-	bgp_install_classic(INTERFACE_NODE, &mpls_bgp_l3vpn_multi_domain_switching_cmd);
 }
 
 /* Forward declaration for show_bgp_neighbor_upa_cmd defined after bgp_vty_init */
 static const struct cmd_element show_bgp_neighbor_upa_cmd;
-
-DEFPY(upa_originate_all,
-      upa_originate_all_cmd,
-      "upa originate-all",
-      "Unreachable Prefix Announcement\n"
-      "Originate UPA routes for ALL unreachable prefixes (not just under aggregates)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	ret = bgp_af_upa_originate_all_set_check(safi, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_af_upa_originate_all_set(bgp, afi, safi);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(no_upa_originate_all,
-      no_upa_originate_all_cmd,
-      "no upa originate-all",
-      NO_STR
-      "Unreachable Prefix Announcement\n"
-      "Originate UPA routes for ALL unreachable prefixes (not just under aggregates)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-
-	ret = bgp_af_upa_originate_all_unset_check(bgp, afi, safi, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_af_upa_originate_all_unset(bgp, afi, safi);
-
-	return bgp_cfg_vty_result(vty, ret, &out);
-}
-
-DEFPY(upa_max_routes_global,
-      upa_max_routes_global_cmd,
-      "upa max-routes (1-4294967295)$max",
-      "Unreachable Prefix Announcement\n"
-      "Maximum number of simultaneous global UPA routes\n"
-      "Maximum count\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_af_upa_max_routes_set(bgp, afi, safi, max), NULL);
-}
-
-DEFPY(no_upa_max_routes_global,
-      no_upa_max_routes_global_cmd,
-      "no upa max-routes [(1-4294967295)]",
-      NO_STR
-      "Unreachable Prefix Announcement\n"
-      "Maximum number of simultaneous global UPA routes\n"
-      "Maximum count\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_af_upa_max_routes_unset(bgp, afi, safi), NULL);
-}
-
-DEFPY(upa_drop_global,
-      upa_drop_global_cmd,
-      "upa drop",
-      "Unreachable Prefix Announcement\n"
-      "Set D-bit in global UPA Extended Community (receivers install drop/blackhole entry)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_af_upa_drop_set(bgp, afi, safi), NULL);
-}
-
-DEFPY(no_upa_drop_global,
-      no_upa_drop_global_cmd,
-      "no upa drop",
-      NO_STR
-      "Unreachable Prefix Announcement\n"
-      "Set D-bit in global UPA Extended Community (receivers install drop/blackhole entry)\n")
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	afi_t afi = bgp_node_afi(vty);
-	safi_t safi = bgp_node_safi(vty);
-
-	return bgp_cfg_vty_result(vty, bgp_af_upa_drop_unset(bgp, afi, safi), NULL);
-}
 
 void bgp_vty_init(void)
 {
@@ -21784,1549 +10965,17 @@ void bgp_vty_init(void)
 	install_default(BGP_SRV6_NODE);
 	install_default(BGP_LS_NODE);
 
-	/* "global bgp inq-limit command */
-	bgp_install_classic(CONFIG_NODE, &bgp_inq_limit_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_inq_limit_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_outq_limit_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_outq_limit_cmd);
-
-	/* "bgp local-mac" hidden commands. */
-	bgp_install_classic(CONFIG_NODE, &bgp_local_mac_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_local_mac_cmd);
 	/*
-	 * An action that stores nothing
-	 * (bgp_global_cfg.h), so a model bgpd has it too, as the same hidden
-	 * commands in the enable node: no configuration node is the place of
-	 * an action.
+	 * "bgp local-mac" hidden commands: an action that stores nothing
+	 * (bgp_global_cfg.h), so they sit in the enable node.
 	 */
-	if (bgp_model_mode()) {
-		install_element(ENABLE_NODE, &bgp_local_mac_cmd);
-		install_element(ENABLE_NODE, &no_bgp_local_mac_cmd);
-	}
-
-	/* "bgp suppress-fib-pending" global */
-	bgp_install_classic(CONFIG_NODE, &bgp_global_suppress_fib_pending_cmd);
-
-	/* bgp route-map delay-timer commands. */
-	bgp_install_classic(CONFIG_NODE, &bgp_set_route_map_delay_timer_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_set_route_map_delay_timer_cmd);
-
-	install_element(BGP_NODE, &bgp_allow_martian_cmd);
-
-	/* bgp fast-convergence command */
-	install_element(BGP_NODE, &bgp_fast_convergence_cmd);
-	install_element(BGP_NODE, &no_bgp_fast_convergence_cmd);
-
-	/* global bgp ipv6-auto-ra command */
-	bgp_install_classic(CONFIG_NODE, &bgp_ipv6_auto_ra_cmd);
-
-	/* bgp ipv6-auto-ra command */
-	install_element(BGP_NODE, &bgp_ipv6_auto_ra_cmd);
-
-	/* global bgp update-delay command */
-	bgp_install_classic(CONFIG_NODE, &bgp_global_update_delay_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_global_update_delay_cmd);
-
-	/* global bgp advertisement-delay command */
-	bgp_install_classic(CONFIG_NODE, &bgp_global_advertisement_delay_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_global_advertisement_delay_cmd);
-
-	/* global bgp graceful-shutdown command */
-	bgp_install_classic(CONFIG_NODE, &bgp_graceful_shutdown_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_shutdown_cmd);
-
-	/* BGP-wide graceful-restart commands. */
-	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_disable_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_disable_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_stalepath_time_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_stalepath_time_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_restart_time_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_restart_time_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_select_defer_time_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_select_defer_time_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_preserve_fw_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_preserve_fw_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_rib_stale_time_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_rib_stale_time_cmd);
-
-	/* "router bgp" commands. */
-	bgp_install_classic(CONFIG_NODE, &router_bgp_cmd);
-
-	/* "no router bgp" commands. */
-	bgp_install_classic(CONFIG_NODE, &no_router_bgp_cmd);
-
-	/* "bgp session-dscp command */
-	bgp_install_classic(CONFIG_NODE, &bgp_session_dscp_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_session_dscp_cmd);
-
-	/* "bgp router-id" commands. */
-	install_element(BGP_NODE, &bgp_router_id_cmd);
-	install_element(BGP_NODE, &no_bgp_router_id_cmd);
-
-	/* "bgp suppress-fib-pending" command */
-	install_element(BGP_NODE, &bgp_suppress_fib_pending_cmd);
-
-	/* "bgp cluster-id" commands. */
-	install_element(BGP_NODE, &bgp_cluster_id_cmd);
-	install_element(BGP_NODE, &no_bgp_cluster_id_cmd);
-
-	/* "bgp no-rib" commands. */
-	bgp_install_classic(CONFIG_NODE, &bgp_norib_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_norib_cmd);
-
-	bgp_install_classic(CONFIG_NODE, &no_bgp_send_extra_data_cmd);
-
-	/* "bgp confederation" commands. */
-	install_element(BGP_NODE, &bgp_confederation_identifier_cmd);
-	install_element(BGP_NODE, &no_bgp_confederation_identifier_cmd);
-
-	/* "bgp confederation peers" commands. */
-	install_element(BGP_NODE, &bgp_confederation_peers_cmd);
-	install_element(BGP_NODE, &no_bgp_confederation_peers_cmd);
-
-	/* bgp max-med command */
-	install_element(BGP_NODE, &bgp_maxmed_admin_cmd);
-	install_element(BGP_NODE, &no_bgp_maxmed_admin_cmd);
-	install_element(BGP_NODE, &bgp_maxmed_admin_medv_cmd);
-	install_element(BGP_NODE, &bgp_maxmed_onstartup_cmd);
-	install_element(BGP_NODE, &no_bgp_maxmed_onstartup_cmd);
-
-	/* "neighbor role" commands. */
-	install_element(BGP_NODE, &neighbor_role_cmd);
-	install_element(BGP_NODE, &neighbor_role_strict_cmd);
-	install_element(BGP_NODE, &no_neighbor_role_cmd);
-
-	/* "neighbor oad" commands. */
-	install_element(BGP_NODE, &neighbor_oad_cmd);
-
-	/* "neighbor aigp" commands. */
-	install_element(BGP_NODE, &neighbor_aigp_cmd);
-
-	/* "neighbor graceful-shutdown" command */
-	install_element(BGP_NODE, &neighbor_graceful_shutdown_cmd);
-
-	/* bgp disable-ebgp-connected-nh-check */
-	install_element(BGP_NODE, &bgp_disable_connected_route_check_cmd);
-	install_element(BGP_NODE, &no_bgp_disable_connected_route_check_cmd);
-
-	/* bgp update-delay command */
-	install_element(BGP_NODE, &bgp_update_delay_cmd);
-	install_element(BGP_NODE, &no_bgp_update_delay_cmd);
-
-	/* bgp advertisement-delay command */
-	install_element(BGP_NODE, &bgp_advertisement_delay_cmd);
-	install_element(BGP_NODE, &no_bgp_advertisement_delay_cmd);
-
-	install_element(BGP_NODE, &bgp_wpkt_quanta_cmd);
-	install_element(BGP_NODE, &bgp_rpkt_quanta_cmd);
-
-	install_element(BGP_NODE, &bgp_coalesce_time_cmd);
-	install_element(BGP_NODE, &no_bgp_coalesce_time_cmd);
-
-	install_element(BGP_NODE, &bgp_use_underlying_nexthop_weight_cmd);
-
-	/* "nexthop prefer-global" commands */
-	install_element(BGP_IPV6_NODE, &bgp_af_nexthop_prefer_global_cmd);
-	install_element(BGP_IPV6M_NODE, &bgp_af_nexthop_prefer_global_cmd);
-	install_element(BGP_IPV6L_NODE, &bgp_af_nexthop_prefer_global_cmd);
-
-	/* "maximum-paths" commands. */
-	install_element(BGP_NODE, &bgp_maxpaths_hidden_cmd);
-	install_element(BGP_NODE, &no_bgp_maxpaths_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_maxpaths_cmd);
-	install_element(BGP_IPV4_NODE, &no_bgp_maxpaths_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_maxpaths_cmd);
-	install_element(BGP_IPV6_NODE, &no_bgp_maxpaths_cmd);
-	install_element(BGP_NODE, &bgp_maxpaths_ibgp_hidden_cmd);
-	install_element(BGP_NODE, &bgp_maxpaths_ibgp_cluster_hidden_cmd);
-	install_element(BGP_NODE, &no_bgp_maxpaths_ibgp_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_maxpaths_ibgp_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_maxpaths_ibgp_cluster_cmd);
-	install_element(BGP_IPV4_NODE, &no_bgp_maxpaths_ibgp_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_maxpaths_ibgp_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_maxpaths_ibgp_cluster_cmd);
-	install_element(BGP_IPV6_NODE, &no_bgp_maxpaths_ibgp_cmd);
-
-	install_element(BGP_IPV4L_NODE, &bgp_maxpaths_cmd);
-	install_element(BGP_IPV4L_NODE, &no_bgp_maxpaths_cmd);
-	install_element(BGP_IPV4L_NODE, &bgp_maxpaths_ibgp_cmd);
-	install_element(BGP_IPV4L_NODE, &bgp_maxpaths_ibgp_cluster_cmd);
-	install_element(BGP_IPV4L_NODE, &no_bgp_maxpaths_ibgp_cmd);
-	install_element(BGP_IPV6L_NODE, &bgp_maxpaths_cmd);
-	install_element(BGP_IPV6L_NODE, &no_bgp_maxpaths_cmd);
-	install_element(BGP_IPV6L_NODE, &bgp_maxpaths_ibgp_cmd);
-	install_element(BGP_IPV6L_NODE, &bgp_maxpaths_ibgp_cluster_cmd);
-	install_element(BGP_IPV6L_NODE, &no_bgp_maxpaths_ibgp_cmd);
-
-	/* "timers bgp" commands. */
-	install_element(BGP_NODE, &bgp_timers_cmd);
-	install_element(BGP_NODE, &no_bgp_timers_cmd);
-
-	/* "minimum-holdtime" commands. */
-	install_element(BGP_NODE, &bgp_minimum_holdtime_cmd);
-	install_element(BGP_NODE, &no_bgp_minimum_holdtime_cmd);
-
-	/* route-map delay-timer commands - per instance for backwards compat.
-	 */
-	install_element(BGP_NODE, &bgp_set_route_map_delay_timer_cmd);
-	install_element(BGP_NODE, &no_bgp_set_route_map_delay_timer_cmd);
-
-	/* "bgp client-to-client reflection" commands */
-	install_element(BGP_NODE, &no_bgp_client_to_client_reflection_cmd);
-	install_element(BGP_NODE, &bgp_client_to_client_reflection_cmd);
-
-	/* "bgp always-compare-med" commands */
-	install_element(BGP_NODE, &bgp_always_compare_med_cmd);
-	install_element(BGP_NODE, &no_bgp_always_compare_med_cmd);
-
-	/* bgp ebgp-requires-policy */
-	install_element(BGP_NODE, &bgp_ebgp_requires_policy_cmd);
-	install_element(BGP_NODE, &no_bgp_ebgp_requires_policy_cmd);
-
-	/* bgp enforce-first-as */
-	install_element(BGP_NODE, &bgp_enforce_first_as_cmd);
-
-	/* bgp labeled-unicast explicit-null */
-	install_element(BGP_NODE, &bgp_lu_uses_explicit_null_cmd);
-
-	/* bgp suppress-duplicates */
-	install_element(BGP_NODE, &bgp_suppress_duplicates_cmd);
-	install_element(BGP_NODE, &no_bgp_suppress_duplicates_cmd);
-
-	/* bgp reject-as-sets */
-	install_element(BGP_NODE, &bgp_reject_as_sets_cmd);
-	install_element(BGP_NODE, &no_bgp_reject_as_sets_cmd);
-
-	/* "bgp deterministic-med" commands */
-	install_element(BGP_NODE, &bgp_deterministic_med_cmd);
-	install_element(BGP_NODE, &no_bgp_deterministic_med_cmd);
-
-	/* "bgp default-originate set-only-unconditional" command */
-	install_element(BGP_NODE, &bgp_default_originate_setonly_empty_table_cmd);
-
-	/* "bgp graceful-restart" command */
-	install_element(BGP_NODE, &bgp_graceful_restart_cmd);
-	install_element(BGP_NODE, &no_bgp_graceful_restart_cmd);
-
-	/* "bgp graceful-restart-disable" command */
-	install_element(BGP_NODE, &bgp_graceful_restart_disable_cmd);
-	install_element(BGP_NODE, &no_bgp_graceful_restart_disable_cmd);
-
-	/* "neighbor a:b:c:d graceful-restart" command */
-	install_element(BGP_NODE, &bgp_neighbor_graceful_restart_set_cmd);
-	install_element(BGP_NODE, &no_bgp_neighbor_graceful_restart_set_cmd);
-
-	/* "neighbor a:b:c:d graceful-restart-disable" command */
-	install_element(BGP_NODE,
-			&bgp_neighbor_graceful_restart_disable_set_cmd);
-	install_element(BGP_NODE,
-			&no_bgp_neighbor_graceful_restart_disable_set_cmd);
-
-	/* "neighbor a:b:c:d graceful-restart-helper" command */
-	install_element(BGP_NODE,
-			&bgp_neighbor_graceful_restart_helper_set_cmd);
-	install_element(BGP_NODE,
-			&no_bgp_neighbor_graceful_restart_helper_set_cmd);
-
-	install_element(BGP_NODE, &bgp_graceful_restart_stalepath_time_cmd);
-	install_element(BGP_NODE, &no_bgp_graceful_restart_stalepath_time_cmd);
-	install_element(BGP_NODE, &bgp_graceful_restart_restart_time_cmd);
-	install_element(BGP_NODE, &no_bgp_graceful_restart_restart_time_cmd);
-	install_element(BGP_NODE, &bgp_graceful_restart_select_defer_time_cmd);
-	install_element(BGP_NODE,
-			&no_bgp_graceful_restart_select_defer_time_cmd);
-	install_element(BGP_NODE, &bgp_graceful_restart_preserve_fw_cmd);
-	install_element(BGP_NODE, &no_bgp_graceful_restart_preserve_fw_cmd);
-	install_element(BGP_NODE, &bgp_graceful_restart_notification_cmd);
-
-	install_element(BGP_NODE, &bgp_graceful_restart_disable_eor_cmd);
-	install_element(BGP_NODE, &no_bgp_graceful_restart_disable_eor_cmd);
-	install_element(BGP_NODE, &bgp_graceful_restart_rib_stale_time_cmd);
-	install_element(BGP_NODE, &no_bgp_graceful_restart_rib_stale_time_cmd);
-
-	/* "bgp graceful-shutdown" commands */
-	install_element(BGP_NODE, &bgp_graceful_shutdown_cmd);
-	install_element(BGP_NODE, &no_bgp_graceful_shutdown_cmd);
-
-	/* "bgp hard-administrative-reset" commands */
-	install_element(BGP_NODE, &bgp_administrative_reset_cmd);
-
-	/* "bgp long-lived-graceful-restart" commands */
-	install_element(BGP_NODE, &bgp_llgr_stalepath_time_cmd);
-	install_element(BGP_NODE, &no_bgp_llgr_stalepath_time_cmd);
-
-	/* "bgp fast-external-failover" commands */
-	install_element(BGP_NODE, &bgp_fast_external_failover_cmd);
-	install_element(BGP_NODE, &no_bgp_fast_external_failover_cmd);
-
-	/* "bgp bestpath aigp" commands */
-	install_element(BGP_NODE, &bgp_bestpath_aigp_cmd);
-
-	/* "bgp bestpath compare-routerid" commands */
-	install_element(BGP_NODE, &bgp_bestpath_compare_router_id_cmd);
-	install_element(BGP_NODE, &no_bgp_bestpath_compare_router_id_cmd);
-
-	/* "bgp bestpath as-path ignore" commands */
-	install_element(BGP_NODE, &bgp_bestpath_aspath_ignore_cmd);
-	install_element(BGP_NODE, &no_bgp_bestpath_aspath_ignore_cmd);
-
-	/* "bgp bestpath use-imported-attributes" commands */
-	install_element(BGP_NODE, &bgp_bestpath_use_imported_attrs_cmd);
-
-	install_element(BGP_NODE, &bgp_bestpath_prefer_mpls_over_srv6_cmd);
-
-	/* "bgp bestpath as-path confed" commands */
-	install_element(BGP_NODE, &bgp_bestpath_aspath_confed_cmd);
-	install_element(BGP_NODE, &no_bgp_bestpath_aspath_confed_cmd);
-
-	/* "bgp bestpath as-path multipath-relax" commands */
-	install_element(BGP_NODE, &bgp_bestpath_aspath_multipath_relax_cmd);
-	install_element(BGP_NODE, &no_bgp_bestpath_aspath_multipath_relax_cmd);
-
-	/* "bgp bestpath peer-type multipath-relax" commands */
-	install_element(BGP_NODE, &bgp_bestpath_peer_type_multipath_relax_cmd);
-	install_element(BGP_NODE,
-			&no_bgp_bestpath_peer_type_multipath_relax_cmd);
-
-	/* "bgp log-neighbor-changes" commands */
-	install_element(BGP_NODE, &bgp_log_neighbor_changes_cmd);
-	install_element(BGP_NODE, &no_bgp_log_neighbor_changes_cmd);
-
-	/* "bgp bestpath med" commands */
-	install_element(BGP_NODE, &bgp_bestpath_med_cmd);
-	install_element(BGP_NODE, &no_bgp_bestpath_med_cmd);
-
-	/* "bgp bestpath bandwidth" commands */
-	install_element(BGP_NODE, &bgp_bestpath_bw_cmd);
-	install_element(BGP_NODE, &no_bgp_bestpath_bw_cmd);
-
-	/* "no bgp default <afi>-<safi>" commands. */
-	install_element(BGP_NODE, &bgp_default_afi_safi_cmd);
-
-	/* "bgp network import-check" commands. */
-	install_element(BGP_NODE, &bgp_network_import_check_cmd);
-	install_element(BGP_NODE, &no_bgp_network_import_check_cmd);
-
-	/* "bgp default local-preference" commands. */
-	install_element(BGP_NODE, &bgp_default_local_preference_cmd);
-	install_element(BGP_NODE, &no_bgp_default_local_preference_cmd);
-
-	/* bgp default show-hostname */
-	install_element(BGP_NODE, &bgp_default_show_hostname_cmd);
-	install_element(BGP_NODE, &no_bgp_default_show_hostname_cmd);
-
-	/* bgp default show-nexthop-hostname */
-	install_element(BGP_NODE, &bgp_default_show_nexthop_hostname_cmd);
-	install_element(BGP_NODE, &no_bgp_default_show_nexthop_hostname_cmd);
-
-	/* bgp default software-version-capability */
-	install_element(BGP_NODE, &bgp_default_software_version_capability_cmd);
-
-	/* bgp default link-local-capability */
-	install_element(BGP_NODE, &bgp_default_link_local_capability_cmd);
-
-	/* bgp default dynamic-capability */
-	install_element(BGP_NODE, &bgp_default_dynamic_capability_cmd);
-
-	/* "bgp default subgroup-pkt-queue-max" commands. */
-	install_element(BGP_NODE, &bgp_default_subgroup_pkt_queue_max_cmd);
-	install_element(BGP_NODE, &no_bgp_default_subgroup_pkt_queue_max_cmd);
-
-	/* bgp ibgp-allow-policy-mods command */
-	install_element(BGP_NODE, &bgp_rr_allow_outbound_policy_cmd);
-	install_element(BGP_NODE, &no_bgp_rr_allow_outbound_policy_cmd);
-
-	/* "bgp listen limit" commands. */
-	install_element(BGP_NODE, &bgp_listen_limit_cmd);
-	install_element(BGP_NODE, &no_bgp_listen_limit_cmd);
-
-	/* "bgp listen range" commands. */
-	install_element(BGP_NODE, &bgp_listen_range_cmd);
-	install_element(BGP_NODE, &no_bgp_listen_range_cmd);
-
-	/* "bgp default shutdown" command */
-	install_element(BGP_NODE, &bgp_default_shutdown_cmd);
-
-	/* "bgp shutdown" commands */
-	install_element(BGP_NODE, &bgp_shutdown_cmd);
-	install_element(BGP_NODE, &bgp_shutdown_msg_cmd);
-	install_element(BGP_NODE, &bgp_shutdown_no_notify_cmd);
-	install_element(BGP_NODE, &no_bgp_shutdown_cmd);
-	install_element(BGP_NODE, &no_bgp_shutdown_msg_cmd);
-	install_element(BGP_NODE, &no_bgp_shutdown_no_notify_cmd);
-
-	/* "neighbor remote-as" commands. */
-	install_element(BGP_NODE, &neighbor_remote_as_cmd);
-	install_element(BGP_NODE, &neighbor_interface_config_cmd);
-	install_element(BGP_NODE, &neighbor_interface_config_v6only_cmd);
-	install_element(BGP_NODE, &neighbor_interface_config_remote_as_cmd);
-	install_element(BGP_NODE,
-			&neighbor_interface_v6only_config_remote_as_cmd);
-	install_element(BGP_NODE, &no_neighbor_cmd);
-	install_element(BGP_NODE, &no_neighbor_interface_config_cmd);
-
-	/* "neighbor peer-group" commands. */
-	install_element(BGP_NODE, &neighbor_peer_group_cmd);
-	install_element(BGP_NODE, &no_neighbor_peer_group_cmd);
-	install_element(BGP_NODE,
-			&no_neighbor_interface_peer_group_remote_as_cmd);
-
-	/* "neighbor local-as" commands. */
-	install_element(BGP_NODE, &neighbor_local_as_cmd);
-	install_element(BGP_NODE, &neighbor_local_as_no_prepend_cmd);
-	install_element(BGP_NODE, &neighbor_local_as_no_prepend_replace_as_cmd);
-	install_element(BGP_NODE, &no_neighbor_local_as_cmd);
-
-	/* "neighbor solo" commands. */
-	install_element(BGP_NODE, &neighbor_solo_cmd);
-	install_element(BGP_NODE, &no_neighbor_solo_cmd);
-
-	/* "neighbor password" commands. */
-	install_element(BGP_NODE, &neighbor_password_cmd);
-	install_element(BGP_NODE, &no_neighbor_password_cmd);
-
-	/* "neighbor activate" commands. */
-	install_element(BGP_NODE, &neighbor_activate_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_activate_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_activate_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_activate_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_activate_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_activate_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_activate_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_activate_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_activate_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &neighbor_activate_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &neighbor_activate_cmd);
-	install_element(BGP_IPV4U_NODE, &neighbor_activate_cmd);
-	install_element(BGP_IPV6U_NODE, &neighbor_activate_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_activate_cmd);
-	install_element(BGP_LS_NODE, &neighbor_activate_cmd);
-
-	/* "no neighbor activate" commands. */
-	install_element(BGP_NODE, &no_neighbor_activate_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_IPV4U_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_IPV6U_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_activate_cmd);
-	install_element(BGP_LS_NODE, &no_neighbor_activate_cmd);
-
-	/* "neighbor peer-group" set commands. */
-	install_element(BGP_NODE, &neighbor_set_peer_group_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_FLOWSPECV4_NODE,
-			&neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_FLOWSPECV6_NODE,
-			&neighbor_set_peer_group_hidden_cmd);
-
-	/* "no neighbor peer-group unset" commands. */
-	install_element(BGP_NODE, &no_neighbor_set_peer_group_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_FLOWSPECV4_NODE,
-			&no_neighbor_set_peer_group_hidden_cmd);
-	install_element(BGP_FLOWSPECV6_NODE,
-			&no_neighbor_set_peer_group_hidden_cmd);
-
-	/* "neighbor softreconfiguration inbound" commands.*/
-	install_element(BGP_NODE, &neighbor_soft_reconfiguration_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_soft_reconfiguration_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_FLOWSPECV4_NODE,
-			&neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_FLOWSPECV4_NODE,
-			&no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_FLOWSPECV6_NODE,
-			&neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_FLOWSPECV6_NODE,
-			&no_neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_soft_reconfiguration_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_soft_reconfiguration_cmd);
-
-	/* "neighbor attribute-unchanged" commands.  */
-	install_element(BGP_NODE, &neighbor_attr_unchanged_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_attr_unchanged_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_attr_unchanged_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_attr_unchanged_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_attr_unchanged_cmd);
-
-	install_element(BGP_EVPN_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_attr_unchanged_cmd);
-
-	install_element(BGP_FLOWSPECV4_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &no_neighbor_attr_unchanged_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &neighbor_attr_unchanged_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &no_neighbor_attr_unchanged_cmd);
-
-	/* "nexthop-local unchanged" commands */
-	install_element(BGP_IPV6_NODE, &neighbor_nexthop_local_unchanged_cmd);
-	install_element(BGP_IPV6_NODE,
-			&no_neighbor_nexthop_local_unchanged_cmd);
-
-	/* "neighbor next-hop-self" commands. */
-	install_element(BGP_NODE, &neighbor_nexthop_self_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_nexthop_self_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_nexthop_self_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_nexthop_self_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_nexthop_self_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_nexthop_self_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_nexthop_self_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_nexthop_self_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_nexthop_self_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_nexthop_self_cmd);
-
-	/* "neighbor next-hop-self force" commands. */
-	install_element(BGP_NODE, &neighbor_nexthop_self_force_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_nexthop_self_force_hidden_cmd);
-	install_element(BGP_NODE, &neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV4_NODE,
-			&no_neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&no_neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&no_neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV6_NODE,
-			&no_neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&no_neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_nexthop_self_force_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&no_neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_nexthop_self_force_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_nexthop_self_force_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&no_neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_nexthop_self_force_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_nexthop_self_force_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&no_neighbor_nexthop_self_all_hidden_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_nexthop_self_force_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_nexthop_self_force_cmd);
-
-	/* "neighbor as-override" commands. */
-	install_element(BGP_NODE, &neighbor_as_override_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_as_override_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_as_override_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_as_override_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_as_override_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_as_override_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_as_override_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_as_override_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_as_override_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_as_override_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_as_override_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_as_override_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_as_override_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_as_override_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_as_override_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_as_override_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_as_override_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_as_override_cmd);
-
-	/* "neighbor remove-private-AS" commands. */
-	install_element(BGP_NODE, &neighbor_remove_private_as_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_remove_private_as_hidden_cmd);
-	install_element(BGP_NODE, &neighbor_remove_private_as_all_hidden_cmd);
-	install_element(BGP_NODE,
-			&no_neighbor_remove_private_as_all_hidden_cmd);
-	install_element(BGP_NODE,
-			&neighbor_remove_private_as_replace_as_hidden_cmd);
-	install_element(BGP_NODE,
-			&no_neighbor_remove_private_as_replace_as_hidden_cmd);
-	install_element(BGP_NODE,
-			&neighbor_remove_private_as_all_replace_as_hidden_cmd);
-	install_element(
-		BGP_NODE,
-		&no_neighbor_remove_private_as_all_replace_as_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV4_NODE,
-			&neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV4_NODE,
-			&no_neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV4_NODE,
-			&neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV4_NODE,
-			&no_neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&no_neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&no_neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&no_neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&no_neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV6_NODE,
-			&neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV6_NODE,
-			&no_neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV6_NODE,
-			&neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV6_NODE,
-			&no_neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&no_neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&no_neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_remove_private_as_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_remove_private_as_all_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&no_neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&no_neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_remove_private_as_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_remove_private_as_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_remove_private_as_all_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_remove_private_as_all_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&no_neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&no_neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_remove_private_as_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_remove_private_as_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_remove_private_as_all_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_remove_private_as_all_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&no_neighbor_remove_private_as_replace_as_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&neighbor_remove_private_as_all_replace_as_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&no_neighbor_remove_private_as_all_replace_as_cmd);
-
-	/* "neighbor send-community" commands.*/
-	install_element(BGP_NODE, &neighbor_send_community_hidden_cmd);
-	install_element(BGP_NODE, &neighbor_send_community_type_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_send_community_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_send_community_type_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_send_community_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_send_community_type_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_send_community_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_send_community_type_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_send_community_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_send_community_type_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_send_community_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_send_community_type_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_send_community_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_send_community_type_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_send_community_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_send_community_type_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_send_community_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_send_community_type_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_send_community_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_send_community_type_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_send_community_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_send_community_type_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_send_community_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_send_community_type_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_send_community_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_send_community_type_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_send_community_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_send_community_type_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_send_community_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_send_community_type_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_send_community_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_send_community_type_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_send_community_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_send_community_type_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_send_community_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_send_community_type_cmd);
-	install_element(BGP_NODE, &neighbor_ecommunity_rpki_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_ecommunity_rpki_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_ecommunity_rpki_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_ecommunity_rpki_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_ecommunity_rpki_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_ecommunity_rpki_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_ecommunity_rpki_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_ecommunity_rpki_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_ecommunity_rpki_cmd);
-
-	/* "neighbor route-reflector" commands.*/
-	install_element(BGP_NODE, &neighbor_route_reflector_client_hidden_cmd);
-	install_element(BGP_NODE,
-			&no_neighbor_route_reflector_client_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_route_reflector_client_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_route_reflector_client_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_route_reflector_client_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_FLOWSPECV4_NODE,
-			&neighbor_route_reflector_client_cmd);
-	install_element(BGP_FLOWSPECV4_NODE,
-			&no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_FLOWSPECV6_NODE,
-			&neighbor_route_reflector_client_cmd);
-	install_element(BGP_FLOWSPECV6_NODE,
-			&no_neighbor_route_reflector_client_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_route_reflector_client_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_route_reflector_client_cmd);
-
-	/* "neighbor route-server" commands.*/
-	install_element(BGP_NODE, &neighbor_route_server_client_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_route_server_client_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_route_server_client_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_route_server_client_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_route_server_client_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_route_server_client_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_route_server_client_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_route_server_client_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_route_server_client_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_route_server_client_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_route_server_client_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_FLOWSPECV4_NODE,
-			&no_neighbor_route_server_client_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &neighbor_route_server_client_cmd);
-	install_element(BGP_FLOWSPECV6_NODE,
-			&no_neighbor_route_server_client_cmd);
-
-	/* "neighbor disable-addpath-rx" commands. */
-	install_element(BGP_IPV4_NODE, &neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_disable_addpath_rx_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_disable_addpath_rx_cmd);
-
-	/* "neighbor addpath-tx-all-paths" commands.*/
-	install_element(BGP_NODE, &neighbor_addpath_tx_all_paths_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_addpath_tx_all_paths_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_addpath_tx_all_paths_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_addpath_tx_all_paths_cmd);
-
-	/* "neighbor addpath-tx-best-selected" commands.*/
-	install_element(BGP_IPV4_NODE,
-			&neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV4_NODE,
-			&no_neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&no_neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&no_neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV6_NODE,
-			&neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV6_NODE,
-			&no_neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&no_neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&no_neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&no_neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&no_neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_addpath_tx_best_selected_paths_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_addpath_tx_best_selected_paths_cmd);
-
-	/* "neighbor addpath-tx-bestpath-per-AS" commands.*/
-	install_element(BGP_NODE,
-			&neighbor_addpath_tx_bestpath_per_as_hidden_cmd);
-	install_element(BGP_NODE,
-			&no_neighbor_addpath_tx_bestpath_per_as_hidden_cmd);
-	install_element(BGP_IPV4_NODE,
-			&neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV4_NODE,
-			&no_neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&no_neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&no_neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV6_NODE,
-			&neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV6_NODE,
-			&no_neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&no_neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&no_neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&no_neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&no_neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_addpath_tx_bestpath_per_as_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_addpath_tx_bestpath_per_as_cmd);
-
-	/* "neighbor addpath-rx-paths-limit" commands.*/
-	install_element(BGP_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_NODE, &no_neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_addpath_paths_limit_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_addpath_paths_limit_cmd);
-
-	/* "neighbor sender-as-path-loop-detection" commands. */
-	install_element(BGP_NODE, &neighbor_aspath_loop_detection_cmd);
-	install_element(BGP_NODE, &no_neighbor_aspath_loop_detection_cmd);
-
-	/* "neighbor path-attribute discard" commands. */
-	install_element(BGP_NODE, &neighbor_path_attribute_discard_cmd);
-	install_element(BGP_NODE, &no_neighbor_path_attribute_discard_cmd);
-
-	/* "neighbor path-attribute treat-as-withdraw" commands. */
-	install_element(BGP_NODE,
-			&neighbor_path_attribute_treat_as_withdraw_cmd);
-	install_element(BGP_NODE,
-			&no_neighbor_path_attribute_treat_as_withdraw_cmd);
-
-	/* "neighbor passive" commands. */
-	install_element(BGP_NODE, &neighbor_passive_cmd);
-	install_element(BGP_NODE, &no_neighbor_passive_cmd);
-
-	/* "neighbor upa" commands. */
-	install_element(BGP_IPV4_NODE, &neighbor_upa_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_upa_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_upa_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_upa_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_upa_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_upa_cmd);
-	install_element(BGP_NODE, &neighbor_upa_hidden_cmd);
+	install_element(ENABLE_NODE, &bgp_local_mac_cmd);
+	install_element(ENABLE_NODE, &no_bgp_local_mac_cmd);
 
 	install_element(VIEW_NODE, &show_bgp_neighbor_upa_cmd);
 
-	/* "neighbor shutdown" commands. */
-	install_element(BGP_NODE, &neighbor_shutdown_cmd);
-	install_element(BGP_NODE, &no_neighbor_shutdown_cmd);
-	install_element(BGP_NODE, &neighbor_shutdown_msg_cmd);
-	install_element(BGP_NODE, &no_neighbor_shutdown_msg_cmd);
-	install_element(BGP_NODE, &neighbor_shutdown_rtt_cmd);
-	install_element(BGP_NODE, &no_neighbor_shutdown_rtt_cmd);
-
-	/* "neighbor capability extended-nexthop" commands.*/
-	install_element(BGP_NODE, &neighbor_capability_enhe_cmd);
-	install_element(BGP_NODE, &no_neighbor_capability_enhe_cmd);
-
-	/* "neighbor capability software-version" commands.*/
-	install_element(BGP_NODE, &neighbor_capability_software_version_cmd);
-
-	/* "neighbor capability link-local" commands.*/
-	install_element(BGP_NODE, &neighbor_capability_link_local_cmd);
-
-	/* neighbor rpki ... commands. */
-	install_element(BGP_NODE, &neighbor_rpki_strict_cmd);
-
-	/* "neighbor capability orf prefix-list" commands.*/
-	install_element(BGP_NODE, &neighbor_capability_orf_prefix_hidden_cmd);
-	install_element(BGP_NODE,
-			&no_neighbor_capability_orf_prefix_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_capability_orf_prefix_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_capability_orf_prefix_cmd);
-
-	/* "neighbor capability dynamic" commands.*/
-	install_element(BGP_NODE, &neighbor_capability_dynamic_cmd);
-	install_element(BGP_NODE, &no_neighbor_capability_dynamic_cmd);
-
-	/* "neighbor dont-capability-negotiate" commands. */
-	install_element(BGP_NODE, &neighbor_dont_capability_negotiate_cmd);
-	install_element(BGP_NODE, &no_neighbor_dont_capability_negotiate_cmd);
-
-	/* "neighbor capability fqdn" command. */
-	install_element(BGP_NODE, &neighbor_capability_fqdn_cmd);
-
-	/* "neighbor ebgp-multihop" commands. */
-	install_element(BGP_NODE, &neighbor_ebgp_multihop_cmd);
-	install_element(BGP_NODE, &neighbor_ebgp_multihop_ttl_cmd);
-	install_element(BGP_NODE, &no_neighbor_ebgp_multihop_cmd);
-
-	/* "neighbor disable-connected-check" commands.  */
-	install_element(BGP_NODE, &neighbor_disable_connected_check_cmd);
-	install_element(BGP_NODE, &no_neighbor_disable_connected_check_cmd);
-
-	/* "neighbor disable-link-bw-encoding-ieee" commands.  */
-	install_element(BGP_NODE, &neighbor_disable_link_bw_encoding_ieee_cmd);
-	install_element(BGP_NODE,
-			&no_neighbor_disable_link_bw_encoding_ieee_cmd);
-
-
-	install_element(BGP_NODE, &neighbor_extended_link_bw_cmd);
-
-	install_element(BGP_NODE, &neighbor_nhc_attribute_cmd);
-
-	/* "neighbor extended-optional-parameters" commands.  */
-	install_element(BGP_NODE, &neighbor_extended_optional_parameters_cmd);
-	install_element(BGP_NODE,
-			&no_neighbor_extended_optional_parameters_cmd);
-
-	/* "neighbor enforce-first-as" commands. */
-	install_element(BGP_NODE, &neighbor_enforce_first_as_cmd);
-	install_element(BGP_NODE, &no_neighbor_enforce_first_as_cmd);
-
-	/* "neighbor description" commands. */
-	install_element(BGP_NODE, &neighbor_description_cmd);
-	install_element(BGP_NODE, &no_neighbor_description_cmd);
-	install_element(BGP_NODE, &no_neighbor_description_comment_cmd);
-
-	/* "neighbor update-source" commands. "*/
-	install_element(BGP_NODE, &neighbor_update_source_cmd);
-	install_element(BGP_NODE, &no_neighbor_update_source_cmd);
-
-	/* "neighbor default-originate" commands. */
-	install_element(BGP_NODE, &neighbor_default_originate_hidden_cmd);
-	install_element(BGP_NODE, &neighbor_default_originate_rmap_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_default_originate_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_default_originate_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_default_originate_rmap_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_default_originate_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_default_originate_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_default_originate_rmap_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_default_originate_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_default_originate_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_default_originate_rmap_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_default_originate_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_default_originate_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_default_originate_rmap_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_default_originate_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_default_originate_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_default_originate_rmap_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_default_originate_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_default_originate_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_default_originate_rmap_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_default_originate_cmd);
-
-	/* "neighbor port" commands. */
-	install_element(BGP_NODE, &neighbor_port_cmd);
-	install_element(BGP_NODE, &no_neighbor_port_cmd);
-
-	/* "neighbor weight" commands. */
-	install_element(BGP_NODE, &neighbor_weight_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_weight_hidden_cmd);
-
-	install_element(BGP_IPV4_NODE, &neighbor_weight_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_weight_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_weight_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_weight_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_weight_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_weight_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_weight_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_weight_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_weight_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_weight_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_weight_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_weight_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_weight_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_weight_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_weight_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_weight_cmd);
-
-	/* "neighbor encapsulation-srv6|encapsulation-mpls" commands. */
-	install_element(BGP_VPNV4_NODE, &neighbor_encapsulation_srv6_or_mpls_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_encapsulation_srv6_or_mpls_cmd);
-
-	/* "neighbor override-capability" commands. */
-	install_element(BGP_NODE, &neighbor_override_capability_cmd);
-	install_element(BGP_NODE, &no_neighbor_override_capability_cmd);
-
-	/* "neighbor strict-capability-match" commands. */
-	install_element(BGP_NODE, &neighbor_strict_capability_cmd);
-	install_element(BGP_NODE, &no_neighbor_strict_capability_cmd);
-
-	/* "neighbor timers" commands. */
-	install_element(BGP_NODE, &neighbor_timers_cmd);
-	install_element(BGP_NODE, &no_neighbor_timers_cmd);
-
-	/* "neighbor timers connect" commands. */
-	install_element(BGP_NODE, &neighbor_timers_connect_cmd);
-	install_element(BGP_NODE, &no_neighbor_timers_connect_cmd);
-
-	/* "neighbor timers delayopen" commands. */
-	install_element(BGP_NODE, &neighbor_timers_delayopen_cmd);
-	install_element(BGP_NODE, &no_neighbor_timers_delayopen_cmd);
-
-	/* "neighbor advertisement-interval" commands. */
-	install_element(BGP_NODE, &neighbor_advertise_interval_cmd);
-	install_element(BGP_NODE, &no_neighbor_advertise_interval_cmd);
-
-	/* "neighbor interface" commands. */
-	install_element(BGP_NODE, &neighbor_interface_cmd);
-	install_element(BGP_NODE, &no_neighbor_interface_cmd);
-
-	/* "neighbor distribute" commands. */
-	install_element(BGP_NODE, &neighbor_distribute_list_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_distribute_list_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_distribute_list_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_distribute_list_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_distribute_list_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_distribute_list_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_distribute_list_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_distribute_list_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_distribute_list_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_distribute_list_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_distribute_list_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_distribute_list_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_distribute_list_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_distribute_list_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_distribute_list_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_distribute_list_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_distribute_list_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_distribute_list_cmd);
-
-	/* "neighbor prefix-list" commands. */
-	install_element(BGP_NODE, &neighbor_prefix_list_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_prefix_list_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_prefix_list_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_prefix_list_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_prefix_list_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_prefix_list_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_prefix_list_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_prefix_list_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_prefix_list_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_prefix_list_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &no_neighbor_prefix_list_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &neighbor_prefix_list_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &no_neighbor_prefix_list_cmd);
-
-	/* "neighbor filter-list" commands. */
-	install_element(BGP_NODE, &neighbor_filter_list_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_filter_list_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_filter_list_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_filter_list_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_filter_list_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_filter_list_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_filter_list_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_filter_list_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_filter_list_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_filter_list_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &no_neighbor_filter_list_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &neighbor_filter_list_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &no_neighbor_filter_list_cmd);
-
-	/* "neighbor route-map" commands. */
-	install_element(BGP_NODE, &neighbor_route_map_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_route_map_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_IPV4U_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_IPV4U_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_IPV6U_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_IPV6U_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_route_map_cmd);
-	install_element(BGP_LS_NODE, &neighbor_route_map_cmd);
-	install_element(BGP_LS_NODE, &no_neighbor_route_map_cmd);
-
-	/* "neighbor unsuppress-map" commands. */
-	install_element(BGP_NODE, &neighbor_unsuppress_map_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_unsuppress_map_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_unsuppress_map_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_unsuppress_map_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_unsuppress_map_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_unsuppress_map_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_unsuppress_map_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_unsuppress_map_cmd);
-
-	/* "neighbor advertise-map" commands. */
-	install_element(BGP_NODE, &bgp_condadv_period_cmd);
-	install_element(BGP_NODE, &neighbor_advertise_map_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_advertise_map_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_advertise_map_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_advertise_map_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_advertise_map_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_advertise_map_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_advertise_map_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_advertise_map_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_advertise_map_cmd);
-
-	/* bgp default-originate timer */
-	install_element(BGP_NODE, &bgp_def_originate_eval_cmd);
-
-	/* neighbor maximum-prefix-out commands. */
-	install_element(BGP_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV4U_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV4U_NODE, &no_neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV6U_NODE, &neighbor_maximum_prefix_out_cmd);
-	install_element(BGP_IPV6U_NODE, &no_neighbor_maximum_prefix_out_cmd);
-
-	/* "neighbor maximum-prefix" commands. */
-	install_element(BGP_NODE, &neighbor_maximum_prefix_hidden_cmd);
-	install_element(BGP_NODE,
-			&neighbor_maximum_prefix_threshold_hidden_cmd);
-	install_element(BGP_NODE, &neighbor_maximum_prefix_warning_hidden_cmd);
-	install_element(BGP_NODE,
-			&neighbor_maximum_prefix_threshold_warning_hidden_cmd);
-	install_element(BGP_NODE, &neighbor_maximum_prefix_restart_hidden_cmd);
-	install_element(BGP_NODE,
-			&neighbor_maximum_prefix_threshold_restart_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_maximum_prefix_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_IPV4_NODE,
-			&neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_IPV4_NODE,
-			&neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_IPV4M_NODE,
-			&neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_IPV4L_NODE,
-			&neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_IPV6_NODE,
-			&neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_IPV6_NODE,
-			&neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_IPV6M_NODE,
-			&neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_IPV6L_NODE,
-			&neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_maximum_prefix_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_VPNV4_NODE,
-			&neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_maximum_prefix_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_VPNV6_NODE,
-			&neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_maximum_prefix_cmd);
-
-	install_element(BGP_IPV4U_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV4U_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_IPV4U_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_IPV4U_NODE, &neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_IPV4U_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_IPV4U_NODE, &neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_IPV4U_NODE, &no_neighbor_maximum_prefix_cmd);
-
-	install_element(BGP_IPV6U_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_IPV6U_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_IPV6U_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_IPV6U_NODE, &neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_IPV6U_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_IPV6U_NODE, &neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_IPV6U_NODE, &no_neighbor_maximum_prefix_cmd);
-
-	install_element(BGP_EVPN_NODE, &neighbor_maximum_prefix_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_maximum_prefix_threshold_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_maximum_prefix_warning_cmd);
-	install_element(BGP_EVPN_NODE,
-			&neighbor_maximum_prefix_threshold_warning_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_maximum_prefix_restart_cmd);
-	install_element(BGP_EVPN_NODE,
-			&neighbor_maximum_prefix_threshold_restart_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_maximum_prefix_cmd);
-
-	/* "neighbor allowas-in" */
-	install_element(BGP_NODE, &neighbor_allowas_in_hidden_cmd);
-	install_element(BGP_NODE, &no_neighbor_allowas_in_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_IPV4U_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_IPV4U_NODE, &no_neighbor_allowas_in_cmd);
-	install_element(BGP_IPV6U_NODE, &neighbor_allowas_in_cmd);
-	install_element(BGP_IPV6U_NODE, &no_neighbor_allowas_in_cmd);
-
-	/* neighbor accept-own */
-	install_element(BGP_VPNV4_NODE, &neighbor_accept_own_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_accept_own_cmd);
-
-	/* "neighbor soo" */
-	install_element(BGP_IPV4_NODE, &neighbor_soo_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_soo_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_soo_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_soo_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_soo_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_soo_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_soo_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_soo_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_soo_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_soo_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_soo_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_soo_cmd);
-	install_element(BGP_VPNV4_NODE, &neighbor_soo_cmd);
-	install_element(BGP_VPNV4_NODE, &no_neighbor_soo_cmd);
-	install_element(BGP_VPNV6_NODE, &neighbor_soo_cmd);
-	install_element(BGP_VPNV6_NODE, &no_neighbor_soo_cmd);
-	install_element(BGP_EVPN_NODE, &neighbor_soo_cmd);
-	install_element(BGP_EVPN_NODE, &no_neighbor_soo_cmd);
-
 	/* "neighbor dampening" commands. */
-	install_element(BGP_NODE, &neighbor_damp_cmd);
-	install_element(BGP_NODE, &no_neighbor_damp_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_damp_cmd);
-	install_element(BGP_IPV4_NODE, &no_neighbor_damp_cmd);
-	install_element(BGP_IPV4M_NODE, &neighbor_damp_cmd);
-	install_element(BGP_IPV4M_NODE, &no_neighbor_damp_cmd);
-	install_element(BGP_IPV4L_NODE, &neighbor_damp_cmd);
-	install_element(BGP_IPV4L_NODE, &no_neighbor_damp_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_damp_cmd);
-	install_element(BGP_IPV6_NODE, &no_neighbor_damp_cmd);
-	install_element(BGP_IPV6M_NODE, &neighbor_damp_cmd);
-	install_element(BGP_IPV6M_NODE, &no_neighbor_damp_cmd);
-	install_element(BGP_IPV6L_NODE, &neighbor_damp_cmd);
-	install_element(BGP_IPV6L_NODE, &no_neighbor_damp_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_neighbor_damp_param_cmd);
-
-	/* address-family commands. */
-	install_element(BGP_NODE, &address_family_ipv4_safi_cmd);
-	install_element(BGP_NODE, &address_family_ipv6_safi_cmd);
-#ifdef KEEP_OLD_VPN_COMMANDS
-	install_element(BGP_NODE, &address_family_vpnv4_cmd);
-	install_element(BGP_NODE, &address_family_vpnv6_cmd);
-#endif /* KEEP_OLD_VPN_COMMANDS */
-
-	install_element(BGP_NODE, &address_family_evpn_cmd);
-	install_element(BGP_NODE, &address_family_link_state_cmd);
-
-	/* "exit-address-family" command. */
-	install_element(BGP_IPV4_NODE, &exit_address_family_cmd);
-	install_element(BGP_IPV4M_NODE, &exit_address_family_cmd);
-	install_element(BGP_IPV4L_NODE, &exit_address_family_cmd);
-	install_element(BGP_IPV6_NODE, &exit_address_family_cmd);
-	install_element(BGP_IPV6M_NODE, &exit_address_family_cmd);
-	install_element(BGP_IPV6L_NODE, &exit_address_family_cmd);
-	install_element(BGP_VPNV4_NODE, &exit_address_family_cmd);
-	install_element(BGP_VPNV6_NODE, &exit_address_family_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &exit_address_family_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &exit_address_family_cmd);
-	install_element(BGP_IPV4U_NODE, &exit_address_family_cmd);
-	install_element(BGP_IPV6U_NODE, &exit_address_family_cmd);
-	install_element(BGP_EVPN_NODE, &exit_address_family_cmd);
-	install_element(BGP_LS_NODE, &exit_address_family_cmd);
-
-	/* BGP retain all route-target */
-	install_element(BGP_VPNV4_NODE, &bgp_retain_route_target_cmd);
-	install_element(BGP_VPNV6_NODE, &bgp_retain_route_target_cmd);
 
 #ifdef DEV_BUILD
 	/* "bgp test" commands */
@@ -23374,64 +11023,8 @@ void bgp_vty_init(void)
 	/* "show bgp aggregate-address" command */
 	install_element(VIEW_NODE, &show_bgp_aggregate_cmd);
 
-	/* "redistribute" commands.  */
-	install_element(BGP_NODE, &bgp_redistribute_ipv4_hidden_cmd);
-	install_element(BGP_NODE, &no_bgp_redistribute_ipv4_hidden_cmd);
-	install_element(BGP_NODE, &bgp_redistribute_ipv4_rmap_hidden_cmd);
-	install_element(BGP_NODE, &bgp_redistribute_ipv4_metric_hidden_cmd);
-	install_element(BGP_NODE,
-			&bgp_redistribute_ipv4_rmap_metric_hidden_cmd);
-	install_element(BGP_NODE,
-			&bgp_redistribute_ipv4_metric_rmap_hidden_cmd);
-	install_element(BGP_NODE, &bgp_redistribute_ipv4_ospf_hidden_cmd);
-	install_element(BGP_NODE, &no_bgp_redistribute_ipv4_ospf_hidden_cmd);
-	install_element(BGP_NODE, &bgp_redistribute_ipv4_ospf_rmap_hidden_cmd);
-	install_element(BGP_NODE,
-			&bgp_redistribute_ipv4_ospf_metric_hidden_cmd);
-	install_element(BGP_NODE,
-			&bgp_redistribute_ipv4_ospf_rmap_metric_hidden_cmd);
-	install_element(BGP_NODE,
-			&bgp_redistribute_ipv4_ospf_metric_rmap_hidden_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_redistribute_ipv4_cmd);
-	install_element(BGP_IPV4_NODE, &no_bgp_redistribute_ipv4_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_redistribute_ipv4_rmap_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_redistribute_ipv4_metric_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_redistribute_ipv4_rmap_metric_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_redistribute_ipv4_metric_rmap_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_redistribute_ipv4_ospf_cmd);
-	install_element(BGP_IPV4_NODE, &no_bgp_redistribute_ipv4_ospf_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_redistribute_ipv4_ospf_rmap_cmd);
-	install_element(BGP_IPV4_NODE, &bgp_redistribute_ipv4_ospf_metric_cmd);
-	install_element(BGP_IPV4_NODE,
-			&bgp_redistribute_ipv4_ospf_rmap_metric_cmd);
-	install_element(BGP_IPV4_NODE,
-			&bgp_redistribute_ipv4_ospf_metric_rmap_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_redistribute_ipv6_cmd);
-	install_element(BGP_IPV6_NODE, &no_bgp_redistribute_ipv6_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_redistribute_ipv6_rmap_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_redistribute_ipv6_metric_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_redistribute_ipv6_rmap_metric_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_redistribute_ipv6_metric_rmap_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_redistribute_ipv6_table_cmd);
-	install_element(BGP_IPV6_NODE, &no_bgp_redistribute_ipv6_table_cmd);
-
 	/* redistribute show commands */
 	install_element(VIEW_NODE, &show_bgp_redistribute_cmd);
-
-	/* import|export vpn [route-map RMAP_NAME] */
-	install_element(BGP_IPV4_NODE, &bgp_imexport_vpn_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_imexport_vpn_cmd);
-
-	install_element(BGP_IPV4_NODE, &bgp_imexport_vrf_cmd);
-	install_element(BGP_IPV6_NODE, &bgp_imexport_vrf_cmd);
-
-	/* ttl_security commands */
-	install_element(BGP_NODE, &neighbor_ttl_security_cmd);
-	install_element(BGP_NODE, &no_neighbor_ttl_security_cmd);
-
-	/* "bgp tcp-keepalive" commands */
-	install_element(BGP_NODE, &bgp_tcp_keepalive_cmd);
-	install_element(BGP_NODE, &no_bgp_tcp_keepalive_cmd);
 
 	/* "show [ip] bgp memory" commands. */
 	install_element(VIEW_NODE, &show_bgp_memory_cmd);
@@ -23447,9 +11040,8 @@ void bgp_vty_init(void)
 	/* "show [ip] bgp vrfs" commands. */
 	install_element(VIEW_NODE, &show_bgp_vrfs_cmd);
 
-	/* it prints the passwords of peers: model mode, enable privilege */
-	if (bgp_model_mode())
-		install_element(ENABLE_NODE, &show_bgp_state_text_cmd);
+	/* it prints the passwords of peers: enable privilege */
+	install_element(ENABLE_NODE, &show_bgp_state_text_cmd);
 
 	/* Some overall BGP information */
 	install_element(VIEW_NODE, &show_bgp_router_cmd);
@@ -23462,82 +11054,8 @@ void bgp_vty_init(void)
 
 	community_alias_vty();
 
-	/* vpn-policy commands */
-	install_element(BGP_IPV4_NODE, &af_rd_vpn_export_cmd);
-	install_element(BGP_IPV6_NODE, &af_rd_vpn_export_cmd);
-	install_element(BGP_IPV4_NODE, &af_label_vpn_export_cmd);
-	install_element(BGP_IPV6_NODE, &af_label_vpn_export_cmd);
-	install_element(BGP_IPV4_NODE,
-			&af_label_vpn_export_allocation_mode_cmd);
-	install_element(BGP_IPV6_NODE,
-			&af_label_vpn_export_allocation_mode_cmd);
-	install_element(BGP_IPV4_NODE, &af_nexthop_vpn_export_cmd);
-	install_element(BGP_IPV6_NODE, &af_nexthop_vpn_export_cmd);
-	install_element(BGP_IPV4_NODE, &af_rt_vpn_imexport_cmd);
-	install_element(BGP_IPV6_NODE, &af_rt_vpn_imexport_cmd);
-	install_element(BGP_IPV4_NODE, &af_route_map_vpn_imexport_cmd);
-	install_element(BGP_IPV6_NODE, &af_route_map_vpn_imexport_cmd);
-	install_element(BGP_IPV4_NODE, &af_import_vrf_route_map_cmd);
-	install_element(BGP_IPV6_NODE, &af_import_vrf_route_map_cmd);
-
-	install_element(BGP_IPV4_NODE, &af_routetarget_import_cmd);
-	install_element(BGP_IPV6_NODE, &af_routetarget_import_cmd);
-
-	install_element(BGP_IPV4_NODE, &af_no_rd_vpn_export_cmd);
-	install_element(BGP_IPV6_NODE, &af_no_rd_vpn_export_cmd);
-	install_element(BGP_IPV4_NODE, &af_no_label_vpn_export_cmd);
-	install_element(BGP_IPV6_NODE, &af_no_label_vpn_export_cmd);
-	install_element(BGP_IPV4_NODE, &af_no_rt_vpn_imexport_cmd);
-	install_element(BGP_IPV6_NODE, &af_no_rt_vpn_imexport_cmd);
-	install_element(BGP_IPV4_NODE, &af_no_route_map_vpn_imexport_cmd);
-	install_element(BGP_IPV6_NODE, &af_no_route_map_vpn_imexport_cmd);
-	install_element(BGP_IPV4_NODE, &af_no_import_vrf_route_map_cmd);
-	install_element(BGP_IPV6_NODE, &af_no_import_vrf_route_map_cmd);
-
-	/* tcp-mss command */
-	install_element(BGP_NODE, &neighbor_tcp_mss_cmd);
-	install_element(BGP_NODE, &no_neighbor_tcp_mss_cmd);
-
-	install_element(BGP_NODE, &neighbor_ip_transparent_cmd);
-
 	/* srv6 commands */
 	install_element(VIEW_NODE, &show_bgp_srv6_cmd);
-	install_element(BGP_NODE, &bgp_segment_routing_srv6_cmd);
-	install_element(BGP_NODE, &no_bgp_segment_routing_srv6_cmd);
-	install_element(BGP_SRV6_NODE, &bgp_srv6_locator_cmd);
-	install_element(BGP_SRV6_NODE, &no_bgp_srv6_locator_cmd);
-	install_element(BGP_SRV6_NODE, &bgp_srv6_only_cmd);
-	install_element(BGP_SRV6_NODE, &bgp_srv6_encap_behavior_cmd);
-	install_element(BGP_IPV4_NODE, &af_sid_vpn_export_cmd);
-	install_element(BGP_IPV6_NODE, &af_sid_vpn_export_cmd);
-	install_element(BGP_NODE, &bgp_sid_vpn_export_cmd);
-	install_element(BGP_IPV4_NODE, &sid_export_cmd);
-	install_element(BGP_IPV6_NODE, &sid_export_cmd);
-	install_element(BGP_IPV6_NODE, &neighbor_encap_srv6_cmd);
-	install_element(BGP_IPV4_NODE, &neighbor_encap_srv6_cmd);
-	install_element(BGP_NODE, &no_bgp_sid_vpn_export_cmd);
-
-	/* BGP-LS commands */
-	install_element(BGP_LS_NODE, &bgp_ls_distribute_bgp_fabric_cmd);
-	install_element(BGP_LS_NODE, &no_bgp_ls_distribute_bgp_fabric_cmd);
-	install_element(BGP_NODE, &neighbor_ls_local_link_id_cmd);
-	install_element(BGP_NODE, &no_neighbor_ls_local_link_id_cmd);
-	install_element(BGP_NODE, &neighbor_ls_remote_link_id_cmd);
-	install_element(BGP_NODE, &no_neighbor_ls_remote_link_id_cmd);
-
-	/* UPA global origination commands - for all prefixes, not just aggregates */
-	install_element(BGP_IPV4_NODE, &upa_originate_all_cmd);
-	install_element(BGP_IPV4_NODE, &no_upa_originate_all_cmd);
-	install_element(BGP_IPV4_NODE, &upa_max_routes_global_cmd);
-	install_element(BGP_IPV4_NODE, &no_upa_max_routes_global_cmd);
-	install_element(BGP_IPV4_NODE, &upa_drop_global_cmd);
-	install_element(BGP_IPV4_NODE, &no_upa_drop_global_cmd);
-	install_element(BGP_IPV6_NODE, &upa_originate_all_cmd);
-	install_element(BGP_IPV6_NODE, &no_upa_originate_all_cmd);
-	install_element(BGP_IPV6_NODE, &upa_max_routes_global_cmd);
-	install_element(BGP_IPV6_NODE, &no_upa_max_routes_global_cmd);
-	install_element(BGP_IPV6_NODE, &upa_drop_global_cmd);
-	install_element(BGP_IPV6_NODE, &no_upa_drop_global_cmd);
 
 	bgp_vty_if_init();
 
@@ -23611,233 +11129,8 @@ static const char *community_direct_str(int direct)
 	}
 }
 
-/* Display error string.  */
-static void community_list_perror(struct vty *vty, int ret)
-{
-	const char *text = community_list_error_text(ret);
-
-	if (text)
-		vty_out(vty, "%s", text);
-}
-
 /* "community-list" keyword help string.  */
 #define COMMUNITY_LIST_STR "Add a community list entry\n"
-
-/*community-list standard */
-DEFUN (community_list_standard,
-       bgp_community_list_standard_cmd,
-       "bgp community-list <(1-99)|standard COMMUNITY_LIST_NAME> [seq (0-4294967295)] <deny|permit> AA:NN...",
-       BGP_STR
-       COMMUNITY_LIST_STR
-       "Community list number (standard)\n"
-       "Add an standard community-list entry\n"
-       "Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify community to reject\n"
-       "Specify community to accept\n"
-       COMMUNITY_VAL_STR)
-{
-	char *cl_name_or_number = NULL;
-	char *seq = NULL;
-	int direct = 0;
-	int style = COMMUNITY_LIST_STANDARD;
-	int idx = 0;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	idx = 0;
-	argv_find(argv, argc, "(1-99)", &idx);
-	argv_find(argv, argc, "COMMUNITY_LIST_NAME", &idx);
-	cl_name_or_number = argv[idx]->arg;
-	direct = argv_find(argv, argc, "permit", &idx) ? COMMUNITY_PERMIT
-						       : COMMUNITY_DENY;
-	argv_find(argv, argc, "AA:NN", &idx);
-	char *str = argv_concat(argv, argc, idx);
-
-	assert(str);
-	int ret = community_list_set(bgp_clist, cl_name_or_number, str, seq,
-				     direct, style);
-
-	XFREE(MTYPE_TMP, str);
-
-	if (ret < 0) {
-		/* Display error string.  */
-		community_list_perror(vty, ret);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_community_list_standard_all,
-       no_bgp_community_list_standard_all_cmd,
-       "no bgp community-list <(1-99)|standard COMMUNITY_LIST_NAME> [seq (0-4294967295)] <deny|permit> AA:NN...",
-       NO_STR
-       BGP_STR
-       COMMUNITY_LIST_STR
-       "Community list number (standard)\n"
-       "Add an standard community-list entry\n"
-       "Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify community to reject\n"
-       "Specify community to accept\n"
-       COMMUNITY_VAL_STR)
-{
-	char *cl_name_or_number = NULL;
-	char *str = NULL;
-	int direct = 0;
-	int style = COMMUNITY_LIST_STANDARD;
-	char *seq = NULL;
-	int idx = 0;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	idx = 0;
-	argv_find(argv, argc, "permit", &idx);
-	argv_find(argv, argc, "deny", &idx);
-
-	if (idx) {
-		direct = argv_find(argv, argc, "permit", &idx)
-				 ? COMMUNITY_PERMIT
-				 : COMMUNITY_DENY;
-
-		idx = 0;
-		argv_find(argv, argc, "AA:NN", &idx);
-		str = argv_concat(argv, argc, idx);
-	}
-
-	idx = 0;
-	argv_find(argv, argc, "(1-99)", &idx);
-	argv_find(argv, argc, "COMMUNITY_LIST_NAME", &idx);
-	cl_name_or_number = argv[idx]->arg;
-
-	community_list_unset(bgp_clist, cl_name_or_number, str, seq, direct,
-			     style);
-
-	XFREE(MTYPE_TMP, str);
-
-	return CMD_SUCCESS;
-}
-
-ALIAS(no_community_list_standard_all, no_bgp_community_list_standard_all_list_cmd,
-      "no bgp community-list <(1-99)|standard COMMUNITY_LIST_NAME>",
-      NO_STR BGP_STR COMMUNITY_LIST_STR
-      "Community list number (standard)\n"
-      "Add an standard community-list entry\n"
-      "Community list name\n")
-
-/*community-list expanded */
-DEFUN (community_list_expanded_all,
-       bgp_community_list_expanded_all_cmd,
-       "bgp community-list <(100-500)|expanded COMMUNITY_LIST_NAME> [seq (0-4294967295)] <deny|permit> LINE...",
-       BGP_STR
-       COMMUNITY_LIST_STR
-       "Community list number (expanded)\n"
-       "Add an expanded community-list entry\n"
-       "Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify community to reject\n"
-       "Specify community to accept\n"
-       "An ordered list as a regular-expression\n")
-{
-	char *cl_name_or_number = NULL;
-	char *seq = NULL;
-	int direct = 0;
-	int style = COMMUNITY_LIST_EXPANDED;
-	int idx = 0;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	idx = 0;
-
-	argv_find(argv, argc, "(100-500)", &idx);
-	argv_find(argv, argc, "COMMUNITY_LIST_NAME", &idx);
-	cl_name_or_number = argv[idx]->arg;
-	direct = argv_find(argv, argc, "permit", &idx) ? COMMUNITY_PERMIT
-						       : COMMUNITY_DENY;
-	argv_find(argv, argc, "LINE", &idx);
-	char *str = argv_concat(argv, argc, idx);
-
-	assert(str);
-	int ret = community_list_set(bgp_clist, cl_name_or_number, str, seq,
-				     direct, style);
-
-	XFREE(MTYPE_TMP, str);
-
-	if (ret < 0) {
-		/* Display error string.  */
-		community_list_perror(vty, ret);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_community_list_expanded_all,
-       no_bgp_community_list_expanded_all_cmd,
-       "no bgp community-list <(100-500)|expanded COMMUNITY_LIST_NAME> [seq (0-4294967295)] <deny|permit> LINE...",
-       NO_STR
-       BGP_STR
-       COMMUNITY_LIST_STR
-       "Community list number (expanded)\n"
-       "Add an expanded community-list entry\n"
-       "Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify community to reject\n"
-       "Specify community to accept\n"
-       "An ordered list as a regular-expression\n")
-{
-	char *cl_name_or_number = NULL;
-	char *seq = NULL;
-	char *str = NULL;
-	int direct = 0;
-	int style = COMMUNITY_LIST_EXPANDED;
-	int idx = 0;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	idx = 0;
-	argv_find(argv, argc, "permit", &idx);
-	argv_find(argv, argc, "deny", &idx);
-
-	if (idx) {
-		direct = argv_find(argv, argc, "permit", &idx)
-				 ? COMMUNITY_PERMIT
-				 : COMMUNITY_DENY;
-
-		idx = 0;
-		argv_find(argv, argc, "LINE", &idx);
-		str = argv_concat(argv, argc, idx);
-	}
-
-	idx = 0;
-	argv_find(argv, argc, "(100-500)", &idx);
-	argv_find(argv, argc, "COMMUNITY_LIST_NAME", &idx);
-	cl_name_or_number = argv[idx]->arg;
-
-	community_list_unset(bgp_clist, cl_name_or_number, str, seq, direct,
-			     style);
-
-	XFREE(MTYPE_TMP, str);
-
-	return CMD_SUCCESS;
-}
-
-ALIAS(no_community_list_expanded_all,
-      no_bgp_community_list_expanded_all_list_cmd,
-      "no bgp community-list <(100-500)|expanded COMMUNITY_LIST_NAME>",
-      NO_STR BGP_STR COMMUNITY_LIST_STR
-      "Community list number (expanded)\n"
-      "Add an expanded community-list entry\n"
-      "Community list name\n")
 
 /* Return configuration string of community-list entry.  */
 static const char *community_list_config_str(struct community_entry *entry)
@@ -23926,284 +11219,9 @@ DEFUN (show_community_list_arg,
 	return CMD_SUCCESS;
 }
 
-/*
- * Large Community code.
- */
-static int lcommunity_list_set_vty(struct vty *vty, int argc,
-				   struct cmd_token **argv, int style,
-				   int reject_all_digit_name)
-{
-	int ret;
-	int direct;
-	char *str;
-	int idx = 0;
-	char *cl_name;
-	char *seq = NULL;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	idx = 0;
-	direct = argv_find(argv, argc, "permit", &idx) ? COMMUNITY_PERMIT
-						       : COMMUNITY_DENY;
-
-	/* All digit name check.  */
-	idx = 0;
-	argv_find(argv, argc, "LCOMMUNITY_LIST_NAME", &idx);
-	argv_find(argv, argc, "(1-99)", &idx);
-	argv_find(argv, argc, "(100-500)", &idx);
-	cl_name = argv[idx]->arg;
-	if (reject_all_digit_name && all_digit(cl_name)) {
-		vty_out(vty, "%% Community name cannot have all digits\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	idx = 0;
-	argv_find(argv, argc, "AA:BB:CC", &idx);
-	argv_find(argv, argc, "LINE", &idx);
-	/* Concat community string argument. */
-	if (idx)
-		str = argv_concat(argv, argc, idx);
-	else
-		str = NULL;
-
-	ret = lcommunity_list_set(bgp_clist, cl_name, str, seq, direct, style);
-
-	/* Free temporary community list string allocated by
-	   argv_concat().  */
-	XFREE(MTYPE_TMP, str);
-
-	if (ret < 0) {
-		community_list_perror(vty, ret);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	return CMD_SUCCESS;
-}
-
-static int lcommunity_list_unset_vty(struct vty *vty, int argc,
-				     struct cmd_token **argv, int style)
-{
-	int direct = 0;
-	char *str = NULL;
-	int idx = 0;
-	char *seq = NULL;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	idx = 0;
-	argv_find(argv, argc, "permit", &idx);
-	argv_find(argv, argc, "deny", &idx);
-
-	if (idx) {
-		/* Check the list direct. */
-		if (strncmp(argv[idx]->arg, "p", 1) == 0)
-			direct = COMMUNITY_PERMIT;
-		else
-			direct = COMMUNITY_DENY;
-
-		idx = 0;
-		argv_find(argv, argc, "LINE", &idx);
-		argv_find(argv, argc, "AA:AA:NN", &idx);
-		/* Concat community string argument.  */
-		str = argv_concat(argv, argc, idx);
-	}
-
-	idx = 0;
-	argv_find(argv, argc, "(1-99)", &idx);
-	argv_find(argv, argc, "(100-500)", &idx);
-	argv_find(argv, argc, "LCOMMUNITY_LIST_NAME", &idx);
-
-	/* Unset community list.  */
-	lcommunity_list_unset(bgp_clist, argv[idx]->arg, str, seq, direct,
-			      style);
-
-	/* Free temporary community list string allocated by
-	   argv_concat().  */
-	XFREE(MTYPE_TMP, str);
-
-	return CMD_SUCCESS;
-}
-
 /* "large-community-list" keyword help string.  */
 #define LCOMMUNITY_LIST_STR "Add a large community list entry\n"
 #define LCOMMUNITY_VAL_STR  "large community in 'aa:bb:cc' format\n"
-
-DEFUN (lcommunity_list_standard,
-       bgp_lcommunity_list_standard_cmd,
-       "bgp large-community-list (1-99) [seq (0-4294967295)] <deny|permit> AA:BB:CC...",
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Large Community list number (standard)\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify large community to reject\n"
-       "Specify large community to accept\n"
-       LCOMMUNITY_VAL_STR)
-{
-	return lcommunity_list_set_vty(vty, argc, argv,
-				       LARGE_COMMUNITY_LIST_STANDARD, 0);
-}
-
-DEFUN (lcommunity_list_expanded,
-       bgp_lcommunity_list_expanded_cmd,
-       "bgp large-community-list (100-500) [seq (0-4294967295)] <deny|permit> LINE...",
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Large Community list number (expanded)\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify large community to reject\n"
-       "Specify large community to accept\n"
-       "An ordered list as a regular-expression\n")
-{
-	return lcommunity_list_set_vty(vty, argc, argv,
-				       LARGE_COMMUNITY_LIST_EXPANDED, 0);
-}
-
-DEFUN (lcommunity_list_name_standard,
-       bgp_lcommunity_list_name_standard_cmd,
-       "bgp large-community-list standard LCOMMUNITY_LIST_NAME [seq (0-4294967295)] <deny|permit> AA:BB:CC...",
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Specify standard large-community-list\n"
-       "Large Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify large community to reject\n"
-       "Specify large community to accept\n"
-       LCOMMUNITY_VAL_STR)
-{
-	return lcommunity_list_set_vty(vty, argc, argv,
-				       LARGE_COMMUNITY_LIST_STANDARD, 1);
-}
-
-DEFUN (lcommunity_list_name_expanded,
-       bgp_lcommunity_list_name_expanded_cmd,
-       "bgp large-community-list expanded LCOMMUNITY_LIST_NAME [seq (0-4294967295)] <deny|permit> LINE...",
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Specify expanded large-community-list\n"
-       "Large Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify large community to reject\n"
-       "Specify large community to accept\n"
-       "An ordered list as a regular-expression\n")
-{
-	return lcommunity_list_set_vty(vty, argc, argv,
-				       LARGE_COMMUNITY_LIST_EXPANDED, 1);
-}
-
-DEFUN (no_lcommunity_list_all,
-       no_bgp_lcommunity_list_all_cmd,
-       "no bgp large-community-list <(1-99)|(100-500)|LCOMMUNITY_LIST_NAME>",
-       NO_STR
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Large Community list number (standard)\n"
-       "Large Community list number (expanded)\n"
-       "Large Community list name\n")
-{
-	return lcommunity_list_unset_vty(vty, argc, argv,
-					 LARGE_COMMUNITY_LIST_STANDARD);
-}
-
-DEFUN (no_lcommunity_list_name_standard_all,
-       no_bgp_lcommunity_list_name_standard_all_cmd,
-       "no bgp large-community-list standard LCOMMUNITY_LIST_NAME",
-       NO_STR
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Specify standard large-community-list\n"
-       "Large Community list name\n")
-{
-	return lcommunity_list_unset_vty(vty, argc, argv,
-					 LARGE_COMMUNITY_LIST_STANDARD);
-}
-
-DEFUN (no_lcommunity_list_name_expanded_all,
-       no_bgp_lcommunity_list_name_expanded_all_cmd,
-       "no bgp large-community-list expanded LCOMMUNITY_LIST_NAME",
-       NO_STR
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Specify expanded large-community-list\n"
-       "Large Community list name\n")
-{
-	return lcommunity_list_unset_vty(vty, argc, argv,
-					 LARGE_COMMUNITY_LIST_EXPANDED);
-}
-
-DEFUN (no_lcommunity_list_standard,
-       no_bgp_lcommunity_list_standard_cmd,
-       "no bgp large-community-list (1-99) [seq (0-4294967295)] <deny|permit> AA:AA:NN...",
-       NO_STR
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Large Community list number (standard)\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify large community to reject\n"
-       "Specify large community to accept\n"
-       LCOMMUNITY_VAL_STR)
-{
-	return lcommunity_list_unset_vty(vty, argc, argv,
-					 LARGE_COMMUNITY_LIST_STANDARD);
-}
-
-DEFUN (no_lcommunity_list_expanded,
-       no_bgp_lcommunity_list_expanded_cmd,
-       "no bgp large-community-list (100-500) [seq (0-4294967295)] <deny|permit> LINE...",
-       NO_STR
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Large Community list number (expanded)\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify large community to reject\n"
-       "Specify large community to accept\n"
-       "An ordered list as a regular-expression\n")
-{
-	return lcommunity_list_unset_vty(vty, argc, argv,
-					 LARGE_COMMUNITY_LIST_EXPANDED);
-}
-
-DEFUN (no_lcommunity_list_name_standard,
-       no_bgp_lcommunity_list_name_standard_cmd,
-       "no bgp large-community-list standard LCOMMUNITY_LIST_NAME [seq (0-4294967295)] <deny|permit> AA:AA:NN...",
-       NO_STR
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Specify standard large-community-list\n"
-       "Large Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify large community to reject\n"
-       "Specify large community to accept\n"
-       LCOMMUNITY_VAL_STR)
-{
-	return lcommunity_list_unset_vty(vty, argc, argv,
-					 LARGE_COMMUNITY_LIST_STANDARD);
-}
-
-DEFUN (no_lcommunity_list_name_expanded,
-       no_bgp_lcommunity_list_name_expanded_cmd,
-       "no bgp large-community-list expanded LCOMMUNITY_LIST_NAME [seq (0-4294967295)] <deny|permit> LINE...",
-       NO_STR
-       BGP_STR
-       LCOMMUNITY_LIST_STR
-       "Specify expanded large-community-list\n"
-       "Large community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify large community to reject\n"
-       "Specify large community to accept\n"
-       "An ordered list as a regular-expression\n")
-{
-	return lcommunity_list_unset_vty(vty, argc, argv,
-					 LARGE_COMMUNITY_LIST_EXPANDED);
-}
 
 static void lcommunity_list_show(struct vty *vty, struct community_list *list)
 {
@@ -24284,216 +11302,6 @@ DEFUN (show_lcommunity_list_arg,
 #define EXTCOMMUNITY_LIST_STR "Add a extended community list entry\n"
 #define EXTCOMMUNITY_VAL_STR                                                                      \
 	"Extended community: 'rt|soo ASN:NN', 'rt|soo A.B.C.D:NN', 'nt A.B.C.D:0' or 'color CO:NN'\n"
-
-DEFUN (extcommunity_list_standard,
-       bgp_extcommunity_list_standard_cmd,
-       "bgp extcommunity-list <(1-99)|standard EXTCOMMUNITY_LIST_NAME> [seq (0-4294967295)] <deny|permit> AA:NN...",
-       BGP_STR
-       EXTCOMMUNITY_LIST_STR
-       "Extended Community list number (standard)\n"
-       "Specify standard extcommunity-list\n"
-       "Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify community to reject\n"
-       "Specify community to accept\n"
-       EXTCOMMUNITY_VAL_STR)
-{
-	int style = EXTCOMMUNITY_LIST_STANDARD;
-	int direct = 0;
-	char *cl_number_or_name = NULL;
-	char *seq = NULL;
-
-	int idx = 0;
-
-	argv_find(argv, argc, "(1-99)", &idx);
-	argv_find(argv, argc, "EXTCOMMUNITY_LIST_NAME", &idx);
-	cl_number_or_name = argv[idx]->arg;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	direct = argv_find(argv, argc, "permit", &idx) ? COMMUNITY_PERMIT
-						       : COMMUNITY_DENY;
-	argv_find(argv, argc, "AA:NN", &idx);
-	char *str = argv_concat(argv, argc, idx);
-
-	int ret = extcommunity_list_set(bgp_clist, cl_number_or_name, str, seq,
-					direct, style);
-
-	XFREE(MTYPE_TMP, str);
-
-	if (ret < 0) {
-		community_list_perror(vty, ret);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (extcommunity_list_name_expanded,
-       bgp_extcommunity_list_name_expanded_cmd,
-       "bgp extcommunity-list <(100-500)|expanded EXTCOMMUNITY_LIST_NAME> [seq (0-4294967295)] <deny|permit> LINE...",
-       BGP_STR
-       EXTCOMMUNITY_LIST_STR
-       "Extended Community list number (expanded)\n"
-       "Specify expanded extcommunity-list\n"
-       "Extended Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify community to reject\n"
-       "Specify community to accept\n"
-       "An ordered list as a regular-expression\n")
-{
-	int style = EXTCOMMUNITY_LIST_EXPANDED;
-	int direct = 0;
-	char *cl_number_or_name = NULL;
-	char *seq = NULL;
-	int idx = 0;
-
-	argv_find(argv, argc, "(100-500)", &idx);
-	argv_find(argv, argc, "EXTCOMMUNITY_LIST_NAME", &idx);
-	cl_number_or_name = argv[idx]->arg;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	direct = argv_find(argv, argc, "permit", &idx) ? COMMUNITY_PERMIT
-						       : COMMUNITY_DENY;
-	argv_find(argv, argc, "LINE", &idx);
-	char *str = argv_concat(argv, argc, idx);
-
-	int ret = extcommunity_list_set(bgp_clist, cl_number_or_name, str, seq,
-					direct, style);
-
-	XFREE(MTYPE_TMP, str);
-
-	if (ret < 0) {
-		community_list_perror(vty, ret);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_extcommunity_list_standard_all,
-       no_bgp_extcommunity_list_standard_all_cmd,
-       "no bgp extcommunity-list <(1-99)|standard EXTCOMMUNITY_LIST_NAME> [seq (0-4294967295)] <deny|permit> AA:NN...",
-       NO_STR
-       BGP_STR
-       EXTCOMMUNITY_LIST_STR
-       "Extended Community list number (standard)\n"
-       "Specify standard extcommunity-list\n"
-       "Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify community to reject\n"
-       "Specify community to accept\n"
-       EXTCOMMUNITY_VAL_STR)
-{
-	int style = EXTCOMMUNITY_LIST_STANDARD;
-	int direct = 0;
-	char *cl_number_or_name = NULL;
-	char *str = NULL;
-	char *seq = NULL;
-	int idx = 0;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	idx = 0;
-	argv_find(argv, argc, "permit", &idx);
-	argv_find(argv, argc, "deny", &idx);
-	if (idx) {
-		direct = argv_find(argv, argc, "permit", &idx)
-				 ? COMMUNITY_PERMIT
-				 : COMMUNITY_DENY;
-
-		idx = 0;
-		argv_find(argv, argc, "AA:NN", &idx);
-		str = argv_concat(argv, argc, idx);
-	}
-
-	idx = 0;
-	argv_find(argv, argc, "(1-99)", &idx);
-	argv_find(argv, argc, "EXTCOMMUNITY_LIST_NAME", &idx);
-	cl_number_or_name = argv[idx]->arg;
-
-	extcommunity_list_unset(bgp_clist, cl_number_or_name, str, seq, direct,
-				style);
-
-	XFREE(MTYPE_TMP, str);
-
-	return CMD_SUCCESS;
-}
-
-ALIAS(no_extcommunity_list_standard_all,
-      no_bgp_extcommunity_list_standard_all_list_cmd,
-      "no bgp extcommunity-list <(1-99)|standard EXTCOMMUNITY_LIST_NAME>",
-      NO_STR BGP_STR EXTCOMMUNITY_LIST_STR
-      "Extended Community list number (standard)\n"
-      "Specify standard extcommunity-list\n"
-      "Community list name\n")
-
-DEFUN (no_extcommunity_list_expanded_all,
-       no_bgp_extcommunity_list_expanded_all_cmd,
-       "no bgp extcommunity-list <(100-500)|expanded EXTCOMMUNITY_LIST_NAME> [seq (0-4294967295)] <deny|permit> LINE...",
-       NO_STR
-       BGP_STR
-       EXTCOMMUNITY_LIST_STR
-       "Extended Community list number (expanded)\n"
-       "Specify expanded extcommunity-list\n"
-       "Extended Community list name\n"
-       "Sequence number of an entry\n"
-       "Sequence number\n"
-       "Specify community to reject\n"
-       "Specify community to accept\n"
-       "An ordered list as a regular-expression\n")
-{
-	int style = EXTCOMMUNITY_LIST_EXPANDED;
-	int direct = 0;
-	char *cl_number_or_name = NULL;
-	char *str = NULL;
-	char *seq = NULL;
-	int idx = 0;
-
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seq = argv[idx]->arg;
-
-	idx = 0;
-	argv_find(argv, argc, "permit", &idx);
-	argv_find(argv, argc, "deny", &idx);
-
-	if (idx) {
-		direct = argv_find(argv, argc, "permit", &idx)
-				 ? COMMUNITY_PERMIT
-				 : COMMUNITY_DENY;
-
-		idx = 0;
-		argv_find(argv, argc, "LINE", &idx);
-		str = argv_concat(argv, argc, idx);
-	}
-
-	idx = 0;
-	argv_find(argv, argc, "(100-500)", &idx);
-	argv_find(argv, argc, "EXTCOMMUNITY_LIST_NAME", &idx);
-	cl_number_or_name = argv[idx]->arg;
-
-	extcommunity_list_unset(bgp_clist, cl_number_or_name, str, seq, direct,
-				style);
-
-	XFREE(MTYPE_TMP, str);
-
-	return CMD_SUCCESS;
-}
-
-ALIAS(no_extcommunity_list_expanded_all,
-      no_bgp_extcommunity_list_expanded_all_list_cmd,
-      "no bgp extcommunity-list <(100-500)|expanded EXTCOMMUNITY_LIST_NAME>",
-      NO_STR BGP_STR EXTCOMMUNITY_LIST_STR
-      "Extended Community list number (expanded)\n"
-      "Specify expanded extcommunity-list\n"
-      "Extended Community list name\n")
 
 static void extcommunity_list_show(struct vty *vty, struct community_list *list)
 {
@@ -24656,83 +11464,24 @@ static int community_lists_text(struct vty *vty)
 	return write;
 }
 
-/* the model holds the lists in a model mode, bgpd writes no text of them */
-static int community_list_config_write(struct vty *vty)
-{
-	if (bgp_model_mode())
-		return 0;
-	return community_lists_text(vty);
-}
-
-static int community_alias_config_write(struct vty *vty)
-{
-	if (bgp_model_mode())
-		return 0;
-	return bgp_community_alias_write(vty);
-}
-
-static struct cmd_node community_list_node = {
-	.name = "community list",
-	.node = COMMUNITY_LIST_NODE,
-	.prompt = "",
-	.config_write = community_list_config_write,
-};
-
 static void community_list_vty(void)
 {
-	install_node(&community_list_node);
-
 	/* Community-list.  */
-	bgp_install_classic(CONFIG_NODE, &bgp_community_list_standard_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_community_list_expanded_all_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_community_list_standard_all_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_community_list_standard_all_list_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_community_list_expanded_all_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_community_list_expanded_all_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_community_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_community_list_arg_cmd);
 
 	/* Extcommunity-list.  */
-	bgp_install_classic(CONFIG_NODE, &bgp_extcommunity_list_standard_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_extcommunity_list_name_expanded_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_extcommunity_list_standard_all_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_extcommunity_list_standard_all_list_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_extcommunity_list_expanded_all_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_extcommunity_list_expanded_all_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_extcommunity_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_extcommunity_list_arg_cmd);
 
 	/* Large Community List */
-	bgp_install_classic(CONFIG_NODE, &bgp_lcommunity_list_standard_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_lcommunity_list_expanded_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_lcommunity_list_name_standard_cmd);
-	bgp_install_classic(CONFIG_NODE, &bgp_lcommunity_list_name_expanded_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_all_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_name_standard_all_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_name_expanded_all_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_standard_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_expanded_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_name_standard_cmd);
-	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_name_expanded_cmd);
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_arg_cmd);
 
 	bgp_community_list_command_completion_setup();
 }
 
-static struct cmd_node community_alias_node = {
-	.name = "community alias",
-	.node = COMMUNITY_ALIAS_NODE,
-	.prompt = "",
-	.config_write = community_alias_config_write,
-};
-
 void community_alias_vty(void)
 {
-	install_node(&community_alias_node);
-
-	/* Community-list.  */
-	bgp_install_classic(CONFIG_NODE, &bgp_community_alias_cmd);
-
 	bgp_community_alias_command_completion_setup();
 }

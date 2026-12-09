@@ -17,8 +17,6 @@
  *   (bgp_vpn_label_reserve_all()), also after zebra went and came back.
  * - An automatic label set to its own number by hand ends as a manual
  *   label with its range, the pool holding nothing of the policy.
- * - A per-next-hop policy gives its fallback per-VRF label back to the
- *   pool when the label changes, also while its request is in flight.
  * - A label granted while the VRF device of the instance went and came
  *   back with another ID reaches the instance.
  *
@@ -27,21 +25,15 @@
  * stand-ins of test_bgp_vpn_label.h, a chunk of the pool is given by hand
  * (bgp_lp_event_chunk()), the queued callbacks run by hand. Nothing is
  * exported, so a label that arrives leaks nothing; the VRFs are made by
- * hand with an ID. The label per next hop, which only the classic
- * commands set, runs in a classic process of its own before.
+ * hand with an ID.
  */
 
 #include <zebra.h>
 
-#include <sys/wait.h>
-
-#include "command.h"
 #include "mpls.h"
 #include "printfrr.h"
 #include "skiplist.h"
-#include "vector.h"
 #include "vrf.h"
-#include "vty.h"
 #include "workqueue.h"
 
 #include "bgpd/bgpd.h"
@@ -49,15 +41,12 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_vpn_label.h"
 
-#include "tests/bgpd/test_bgp_cli_process.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 #include "tests/bgpd/test_bgp_vpn_label.h"
 
 #define RED_ID	    42
 #define RED_ID_NEXT 43
 #define BLUE_ID	    44
-#define INST_RED    "router bgp 65001 vrf RED"
-#define AF4	    "address-family ipv4 unicast"
 
 static int failed;
 static const char *case_name;
@@ -113,35 +102,6 @@ static void counts_zero(void)
 {
 	requests = releases = 0;
 	last_request = last_release = MPLS_LABEL_NONE;
-}
-
-/* The lines one after the other in one session from the configuration node. */
-static int lines(const char *const *line, int n)
-{
-	struct vty *vty = vty_new();
-	int ret = CMD_SUCCESS;
-	int i;
-
-	vty->type = VTY_TERM;
-	vty->node = CONFIG_NODE;
-	for (i = 0; i < n && ret == CMD_SUCCESS; i++) {
-		vector vline = cmd_make_strvec(line[i]);
-
-		ret = cmd_execute_command(vline, vty, NULL, 0);
-		cmd_free_strvec(vline);
-	}
-	vty_close(vty);
-	return ret;
-}
-
-/* One command in a family of an instance; due to succeed. */
-static void af_line(const char *instance, const char *family, const char *line)
-{
-	const char *const seq[] = { instance, family, line };
-	char what[160];
-
-	snprintfrr(what, sizeof(what), "\"%s\" succeeding", line);
-	due(what, lines(seq, 3) == CMD_SUCCESS);
 }
 
 /*
@@ -215,11 +175,6 @@ static bool in_ledger(const void *labelid)
 static unsigned int labels_in_use(void)
 {
 	return skiplist_count(bm->labelpool.inuse);
-}
-
-static size_t waiting(void)
-{
-	return bm->labelpool.requests.sh.count;
 }
 
 /*
@@ -382,39 +337,6 @@ static void auto_to_number_case(void)
 	end();
 }
 
-static void fallback_case(void)
-{
-	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
-
-	begin("a per-next-hop policy gives its fallback per-VRF label back");
-	counts_zero();
-	af_line(INST_RED, AF4, "label vpn export allocation-mode per-nexthop");
-	af_line(INST_RED, AF4, "label vpn export auto");
-	/* the request of a route that falls back to the per-VRF label */
-	chunk_given();
-	bgp_lp_get(LP_TYPE_VRF, policy, vpn_leak_label_callback);
-	run_callbacks();
-	due("the fallback label held", in_ledger(policy) && labels_in_use() == 1);
-
-	af_line(INST_RED, AF4, "label vpn export 300");
-	due("the fallback label back in the pool", !in_ledger(policy) && labels_in_use() == 0);
-	due("the manual label", policy->tovpn_label == 300 && reserved(red, AFI_IP));
-	af_line(INST_RED, AF4, "no label vpn export");
-	end();
-
-	begin("a per-next-hop policy cancels its fallback request in flight");
-	af_line(INST_RED, AF4, "label vpn export auto");
-	/* no chunk: the request waits */
-	bgp_lp_get(LP_TYPE_VRF, policy, vpn_leak_label_callback);
-	due("the request waiting", waiting() == 1 && in_ledger(policy));
-
-	af_line(INST_RED, AF4, "no label vpn export");
-	due("no request waiting", waiting() == 0);
-	due("no ledger entry of the policy", !in_ledger(policy));
-	af_line(INST_RED, AF4, "no label vpn export allocation-mode per-nexthop");
-	end();
-}
-
 static void vrf_device_case(void)
 {
 	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
@@ -446,43 +368,8 @@ static void vrf_device_case(void)
 	end();
 }
 
-/*
- * The classic part: the label per next hop, which only the classic
- * commands set (the model refuses it), in a process of its own.
- */
-static int classic_part(void)
-{
-	static const char *const make[] = { INST_RED };
-
-	cli_process_startup();
-	vrf_get(RED_ID, "RED");
-	if (lines(make, 1) != CMD_SUCCESS) {
-		printf("the instance could not be made\n");
-		return 2;
-	}
-	red = bgp_lookup_by_name("RED");
-	assert(red && red->vrf_id == RED_ID);
-
-	fallback_case();
-
-	cli_process_shutdown();
-	return failed;
-}
-
 int main(void)
 {
-	int status;
-	pid_t pid;
-
-	fflush(stdout);
-	pid = fork();
-	assert(pid >= 0);
-	if (pid == 0)
-		exit(classic_part());
-	assert(waitpid(pid, &status, 0) == pid);
-	if (!WIFEXITED(status) || WEXITSTATUS(status))
-		failed = 1;
-
 	model_process_startup();
 	vrf_get(RED_ID, "RED");
 	vrf_get(BLUE_ID, "BLUE");

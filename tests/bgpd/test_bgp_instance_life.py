@@ -22,13 +22,6 @@ MADE = [
 
 CASES = (
     [
-        "router bgp, the default instance alone, marked and hidden by hand",
-        "the setup of a default instance without a number",
-        "router bgp 65001, a hidden default instance without a number",
-        "no router bgp 65001, the instance of a VRF imports from another VRF",
-        "router bgp 65001, the hidden default instance has that number",
-        "the setup of a default instance hidden a second time",
-        "router bgp 65002, the hidden default instance has another number",
         "a commit makes the default instance, no instance",
     ]
     + ["a commit makes %s beside the default instance" % what for what in MADE]

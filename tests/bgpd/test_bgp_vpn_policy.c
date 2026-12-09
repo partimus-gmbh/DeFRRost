@@ -23,14 +23,10 @@
  * l3vpn's IPv4 unicast as the case last set it.
  *
  * Each case says what is due independently of the code: the calls in
- * their order, or none, and the values after the commit. The label mode
- * per next hop, which only the classic commands set (the model refuses
- * it), runs in a classic process of its own before.
+ * their order, or none, and the values after the commit.
  */
 
 #include <zebra.h>
-
-#include <sys/wait.h>
 
 #include "command.h"
 #include "linklist.h"
@@ -51,13 +47,9 @@
 #include "bgpd/bgp_vpn_cfg.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
-#include "tests/bgpd/test_bgp_cli_process.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 #include "tests/bgpd/test_bgp_vpn_policy.h"
 
-#define INST_DEF    "router bgp 65001"
-#define INST_RED    "router bgp 65001 vrf RED"
-#define AF4	    "address-family ipv4 unicast"
 #define FAKE_VRF_ID 4242
 
 static struct bgp *def, *red, *blue, *green;
@@ -722,71 +714,6 @@ static void hold_generation_case(void)
 	probe_end_case("the leak hold", "an instance made at the address of one that ended");
 }
 
-/*
- * The classic part: the label mode per next hop, which only the classic
- * commands set (the model refuses it), in a process of its own.
- */
-
-static void configure(const char *instance, const char *line)
-{
-	struct vty *vty = vty_new();
-	int ret;
-
-	vty->type = VTY_TERM;
-	vty->node = CONFIG_NODE;
-	ret = probe_execute(vty, instance);
-	if (ret == CMD_SUCCESS && line) {
-		ret = probe_execute(vty, AF4);
-		if (ret == CMD_SUCCESS)
-			ret = probe_execute(vty, line);
-	}
-	vty_close(vty);
-	if (ret == CMD_SUCCESS)
-		return;
-	printf("%s, %s: no success\n", instance, line ? line : "-");
-	exit(2);
-}
-
-static void vrf_known(void *arg)
-{
-	struct bgp *bgp = arg;
-
-	bgp->vrf_id = FAKE_VRF_ID;
-}
-
-static int classic_part(void)
-{
-	static const char *const red_on[] = {
-		"rd vpn export 65001:7", "rt vpn import 65001:9", "import vpn", "export vpn",
-		"rt vpn export 65001:1",
-	};
-	static const char *const mode = "label vpn export allocation-mode per-nexthop";
-	const char *lines[2] = { AF4, mode };
-	int results[2] = { CMD_SUCCESS, CMD_SUCCESS };
-	size_t i;
-
-	cli_process_startup();
-	configure(INST_DEF, NULL);
-	for (i = 0; i < array_size(red_on); i++)
-		configure(INST_RED, red_on[i]);
-	red = bgp_lookup_by_name("RED");
-	assert(red);
-
-	configure(INST_RED, mode);
-	probe_call(mode);
-	probe_after_enter(vrf_known, red);
-	probe_session(INST_RED, lines, 2, results);
-	red->vrf_id = VRF_UNKNOWN;
-	probe_due("the entry", "the result", results[0], CMD_SUCCESS);
-	probe_due("after it", "the result", results[1], CMD_SUCCESS);
-	probe_due("after it", "what the command printed", probe_answer()[0], '\0');
-	calls_due("after it", NULL, 0);
-	probe_end_case("the same value again", "the label mode, while RED leaks");
-
-	cli_process_shutdown();
-	return probe_failed();
-}
-
 static struct peer *lookup(struct bgp *bgp, const char *address)
 {
 	union sockunion su;
@@ -797,18 +724,6 @@ static struct peer *lookup(struct bgp *bgp, const char *address)
 
 int main(void)
 {
-	int status, failed = 0;
-	pid_t pid;
-
-	fflush(stdout);
-	pid = fork();
-	assert(pid >= 0);
-	if (pid == 0)
-		exit(classic_part());
-	assert(waitpid(pid, &status, 0) == pid);
-	if (!WIFEXITED(status) || WEXITSTATUS(status))
-		failed = 1;
-
 	model_process_startup();
 	assert(route_map_index_get(route_map_get("RM1"), RMAP_PERMIT, 10));
 	tree_setup();
@@ -835,5 +750,5 @@ int main(void)
 	hold_generation_case();
 
 	model_process_shutdown();
-	return failed || probe_failed();
+	return probe_failed();
 }
