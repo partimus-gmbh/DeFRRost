@@ -1595,6 +1595,16 @@ expanded
    is matched against each extended community on the route individually (for
    example against strings such as ``RT:65001:100`` or ``SoO:10.0.0.1:1``).
 
+In the model an extended community list is an ``extended-community-list`` of
+``frr-bgp-policy``. An entry of a standard list holds typed values: route
+targets in ``route-target``, route origins in ``route-origin`` and colors in
+the list ``color``, whose keys are ``co-bits`` (the Color-Only bits, 0 to 3)
+and ``value`` (the color). The classic ``color 01:100`` is ``co-bits`` 1 and
+``value`` 100, ``color 100`` without its bits is read with the bits 01. A
+color with other bits is another value: an entry that holds ``co-bits`` 0
+does not match a route whose color carries the bits 01. An entry of an expanded
+list holds its ``regex`` and no values.
+
 .. clicmd:: show bgp extcommunity-list [NAME detail]
 
    This command displays current extcommunity-list information. When ``NAME`` is
