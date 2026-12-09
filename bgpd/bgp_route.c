@@ -2673,8 +2673,8 @@ static int bgp_announce_nexthop_family(struct peer *peer, afi_t afi, safi_t safi
 }
 
 bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
-			     struct update_subgroup *subgrp,
-			     const struct prefix *p, struct attr *attr)
+			     struct update_subgroup *subgrp, const struct prefix *p,
+			     struct attr *attr)
 {
 	struct bgp_filter *filter;
 	struct peer *from;
@@ -3036,9 +3036,9 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 
 	nh_family = bgp_announce_nexthop_family(peer, afi, safi, p);
 
-#define NEXTHOP_IS_V6                                                                              \
-	((safi != SAFI_ENCAP && safi != SAFI_MPLS_VPN && nh_family == AF_INET6) ||                 \
-	 ((safi == SAFI_ENCAP || safi == SAFI_MPLS_VPN) &&                                         \
+#define NEXTHOP_IS_V6                                                                             \
+	((safi != SAFI_ENCAP && safi != SAFI_MPLS_VPN && nh_family == AF_INET6) ||                \
+	 ((safi == SAFI_ENCAP || safi == SAFI_MPLS_VPN) &&                                        \
 	  attr->mp_nexthop_len >= IPV6_MAX_BYTELEN))
 
 	/* IPv6/MP starts with 1 nexthop. The link-local address is passed only
@@ -3127,8 +3127,8 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			bgp_attr_flush(&amap_attr);
 			return false;
 		}
-		if (in_amap && !(ibgp_to_ibgp && !CHECK_FLAG(bgp->flags,
-							     BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY))) {
+		if (in_amap && !(ibgp_to_ibgp &&
+				 !CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY))) {
 			/* attr holds only interned parts of piattr here */
 			bgp_attr_extra_discard(attr);
 			*attr = amap_attr;
@@ -3330,9 +3330,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 				  PEER_FLAG_FORCE_NEXTHOP_SELF)) {
 			if (!ibgp_to_ibgp ||
 			    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_FORCE_NEXTHOP_SELF)) {
-				subgroup_announce_reset_nhop(
-					nh_family,
-					attr);
+				subgroup_announce_reset_nhop(nh_family, attr);
 				nh_reset = true;
 			}
 		} else if (peer->sort == BGP_PEER_EBGP) {
@@ -3346,9 +3344,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 				(!bgp_subgrp_multiaccess_check_v4(
 					piattr->nexthop,
 					subgrp, from))) {
-				subgroup_announce_reset_nhop(
-					nh_family,
-						attr);
+				subgroup_announce_reset_nhop(nh_family, attr);
 				nh_reset = true;
 			}
 
@@ -3356,9 +3352,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 				(!bgp_subgrp_multiaccess_check_v6(
 					piattr->mp_nexthop_global,
 					subgrp, from))) {
-				subgroup_announce_reset_nhop(
-					nh_family,
-						attr);
+				subgroup_announce_reset_nhop(nh_family, attr);
 				nh_reset = true;
 			}
 
@@ -3369,9 +3363,8 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			 * This flag is used for leaked vpn-vrf routes
 			 */
 			if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
-				zlog_debug(
-					"%s: %pFX BGP_PATH_ANNC_NH_SELF, family=%s",
-					__func__, p, family2str(nh_family));
+				zlog_debug("%s: %pFX BGP_PATH_ANNC_NH_SELF, family=%s", __func__,
+					   p, family2str(nh_family));
 
 			frrtrace(1, frr_bgp, upd_announce_nh_self, family2str(nh_family));
 

@@ -70,7 +70,7 @@ static bool bgp_conditional_adv_table(struct bgp_table *table, safi_t rib_safi, 
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
 	const struct prefix *dest_p;
-	struct attr attr = {0};
+	struct attr attr = { 0 };
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		dest_p = bgp_dest_get_prefix(dest);

@@ -409,17 +409,17 @@ static void table_cases(void)
  * with the gateway gw as its overlay index
  */
 #define EVPN_LEAVES_TAG(tag, gw)                                                                  \
-	",\"ethernet-tag\":" tag ",\"label\":10,\"gateway-ip\":\"" gw "\","                        \
+	",\"ethernet-tag\":" tag ",\"label\":10,\"gateway-ip\":\"" gw "\","                       \
 	"\"router-mac\":\"00:11:22:33:44:55\""
 #define EVPN_LEAVES(gw) EVPN_LEAVES_TAG("0", gw)
-#define ESI "\"esi\":\"00:11:22:33:44:55:66:77:88:99\""
+#define ESI		"\"esi\":\"00:11:22:33:44:55:66:77:88:99\""
 /* an entry of the rd list name of EVPN with the ESI as its overlay index */
 #define EVPN_ENTRY_ESI(name, admin, p)                                                            \
 	"\"network\":{\"" name "\":[{\"administrator\":" admin ",\"assigned-number\":7," p        \
 	",\"ethernet-tag\":0,\"label\":10," ESI ",\"router-mac\":\"00:11:22:33:44:55\"}]}"
 /* the head of the entry of the rd-as2 list of EVPN of 65000:7 and the prefix p */
-#define EVPN_AS2(p)                                                                               \
-	"\"l2vpn-evpn\":{\"network\":{\"rd-as2\":[{\"administrator\":65000,\"assigned-number\":7,"     \
+#define EVPN_AS2(p)                                                                                \
+	"\"l2vpn-evpn\":{\"network\":{\"rd-as2\":[{\"administrator\":65000,\"assigned-number\":7," \
 	"\"ethernet-tag\":0," p
 #define GW4 "192.0.2.1"
 #define GW6 "2001:db8::1"
@@ -483,8 +483,7 @@ static const struct {
 	  "ipv4-vpn/network/rd-as4[", true },
 	{ "rd-as2 of EVPN", "\"l2vpn-evpn\":{" EVPN_ENTRY("rd-as2", "65000", P4, GW4) "}",
 	  "l2vpn-evpn/network/rd-as2[", true },
-	{ "rd-ipv4 of EVPN",
-	  "\"l2vpn-evpn\":{" EVPN_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6, GW6) "}",
+	{ "rd-ipv4 of EVPN", "\"l2vpn-evpn\":{" EVPN_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6, GW6) "}",
 	  "l2vpn-evpn/network/rd-ipv4[", true },
 	{ "rd-as4 of EVPN", "\"l2vpn-evpn\":{" EVPN_ENTRY("rd-as4", "65000", P4, GW4) "}",
 	  "l2vpn-evpn/network/rd-as4[", true },
@@ -801,30 +800,28 @@ static const struct {
 	  ENTRY6("distance-by-source", ",\"distance\":100"), "distance-by-source" },
 	{ "distance-by-source/distance", ENTRY4("distance-by-source", ",\"distance\":100"),
 	  ENTRY6("distance-by-source", ",\"distance\":100"), "distance-by-source" },
-	{ "network/rd-as2", RD_ENTRY("rd-as2", "65000", P4), RD_ENTRY("rd-as2", "65000", P6),
-	  NULL,
+	{ "network/rd-as2", RD_ENTRY("rd-as2", "65000", P4), RD_ENTRY("rd-as2", "65000", P6), NULL,
 	  EVPN_ENTRY("rd-as2", "65000", P4, GW4) },
 	{ "network/rd-as2/label", RD_ENTRY("rd-as2", "65000", P4), RD_ENTRY("rd-as2", "65000", P6),
-	  NULL,
-	  EVPN_ENTRY("rd-as2", "65000", P4, GW4) },
+	  NULL, EVPN_ENTRY("rd-as2", "65000", P4, GW4) },
 	{ "network/rd-ipv4", RD_ENTRY("rd-ipv4", "\"192.0.2.1\"", P4),
 	  RD_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6), NULL,
 	  EVPN_ENTRY("rd-ipv4", "\"192.0.2.1\"", P4, GW4) },
 	{ "network/rd-ipv4/label", RD_ENTRY("rd-ipv4", "\"192.0.2.1\"", P4),
 	  RD_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6), NULL,
 	  EVPN_ENTRY("rd-ipv4", "\"192.0.2.1\"", P4, GW4) },
-	{ "network/rd-as4", RD_ENTRY("rd-as4", "65000", P4), RD_ENTRY("rd-as4", "65000", P6),
-	  NULL,
+	{ "network/rd-as4", RD_ENTRY("rd-as4", "65000", P4), RD_ENTRY("rd-as4", "65000", P6), NULL,
 	  EVPN_ENTRY("rd-as4", "65000", P4, GW4) },
 	{ "network/rd-as4/label", RD_ENTRY("rd-as4", "65000", P4), RD_ENTRY("rd-as4", "65000", P6),
-	  NULL,
-	  EVPN_ENTRY("rd-as4", "65000", P4, GW4) },
+	  NULL, EVPN_ENTRY("rd-as4", "65000", P4, GW4) },
 	{ "network/rd-as2/esi", NULL, NULL, NULL, EVPN_ENTRY_ESI("rd-as2", "65000", P6) },
 	{ "network/rd-as2/gateway-ip", NULL, NULL, NULL, EVPN_ENTRY("rd-as2", "65000", P6, GW6) },
 	{ "network/rd-as2/router-mac", NULL, NULL, NULL, EVPN_ENTRY("rd-as2", "65000", P6, GW6) },
 	{ "network/rd-ipv4/esi", NULL, NULL, NULL, EVPN_ENTRY_ESI("rd-ipv4", "\"192.0.2.1\"", P6) },
-	{ "network/rd-ipv4/gateway-ip", NULL, NULL, NULL, EVPN_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6, GW6) },
-	{ "network/rd-ipv4/router-mac", NULL, NULL, NULL, EVPN_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6, GW6) },
+	{ "network/rd-ipv4/gateway-ip", NULL, NULL, NULL,
+	  EVPN_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6, GW6) },
+	{ "network/rd-ipv4/router-mac", NULL, NULL, NULL,
+	  EVPN_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6, GW6) },
 	{ "network/rd-as4/esi", NULL, NULL, NULL, EVPN_ENTRY_ESI("rd-as4", "65000", P6) },
 	{ "network/rd-as4/gateway-ip", NULL, NULL, NULL, EVPN_ENTRY("rd-as4", "65000", P6, GW6) },
 	{ "network/rd-as4/router-mac", NULL, NULL, NULL, EVPN_ENTRY("rd-as4", "65000", P6, GW6) },
@@ -1115,13 +1112,16 @@ static void list_rule_cases(void)
 		   BASE_AF "ipv6-vpn/network/rd-as2[", BGP_MODEL_PREFIX_LINK_LOCAL);
 	accepted("rule: an IPv4 and an IPv6 prefix in the rd lists of EVPN, each with a gateway of its family",
 		 BGP(AF("\"l2vpn-evpn\":{\"network\":{\"rd-as2\":["
-			"{\"administrator\":65000,\"assigned-number\":7," P4 EVPN_LEAVES(GW4) "},"
-			"{\"administrator\":65000,\"assigned-number\":7," P6 EVPN_LEAVES(GW6) "}]}}")));
+			"{\"administrator\":65000,\"assigned-number\":7," P4 EVPN_LEAVES(
+				GW4) "},"
+				     "{\"administrator\":65000,\"assigned-number\":7," P6
+					     EVPN_LEAVES(GW6) "}]}}")));
 	accepted("rule: one prefix under one RD in two Ethernet tags of EVPN",
 		 BGP(AF("\"l2vpn-evpn\":{\"network\":{\"rd-as2\":["
-			"{\"administrator\":65000,\"assigned-number\":7," P4 EVPN_LEAVES(GW4) "},"
-			"{\"administrator\":65000,\"assigned-number\":7," P4
-			EVPN_LEAVES_TAG("5", GW4) "}]}}")));
+			"{\"administrator\":65000,\"assigned-number\":7," P4 EVPN_LEAVES(
+				GW4) "},"
+				     "{\"administrator\":65000,\"assigned-number\":7," P4
+					     EVPN_LEAVES_TAG("5", GW4) "}]}}")));
 	refused_as("rule: an IPv4 gateway of an IPv6 prefix of EVPN",
 		   BGP(AF("\"l2vpn-evpn\":{" EVPN_ENTRY("rd-as2", "65000", P6, GW4) "}")),
 		   BASE_AF "l2vpn-evpn/network/rd-as2[", BGP_MODEL_GATEWAY_NOT_OF_PREFIX);
@@ -1136,7 +1136,8 @@ static void list_rule_cases(void)
 		     BGP(AF(EVPN_AS2(P4) ",\"label\":10,\"gateway-ip\":\"" GW4 "\"," ESI "}]}}")),
 		     "both cases");
 	yang_refused("rule: an ESI of EVPN that is not 10 octets",
-		     BGP(AF(EVPN_AS2(P4) ",\"label\":10,\"esi\":\"00:11:22:33:44:55:66:77:88\"}]}}")),
+		     BGP(AF(EVPN_AS2(
+			     P4) ",\"label\":10,\"esi\":\"00:11:22:33:44:55:66:77:88\"}]}}")),
 		     "length");
 	accepted("rule: an entry of EVPN with a label alone",
 		 BGP(AF(EVPN_AS2(P4) ",\"label\":10}]}}")));
@@ -1147,11 +1148,11 @@ static void list_rule_cases(void)
 	accepted("rule: an entry of EVPN with label 0 and a gateway-ip alone",
 		 BGP(AF(EVPN_AS2(P6) ",\"label\":0,\"gateway-ip\":\"" GW6 "\"}]}}")));
 	refused_as("rule: an entry of EVPN with label 0 alone",
-		   BGP(AF(EVPN_AS2(P4) ",\"label\":0}]}}")),
-		   BASE_AF "l2vpn-evpn/network/rd-as2[", BGP_MODEL_EVPN_ROUTE_EMPTY);
+		   BGP(AF(EVPN_AS2(P4) ",\"label\":0}]}}")), BASE_AF "l2vpn-evpn/network/rd-as2[",
+		   BGP_MODEL_EVPN_ROUTE_EMPTY);
 	refused_as("rule: an entry of EVPN with label 0 and zero values",
 		   BGP(AF(EVPN_AS2(P4) ",\"label\":0,\"gateway-ip\":\"0.0.0.0\","
-			  "\"router-mac\":\"00:00:00:00:00:00\"}]}}")),
+				       "\"router-mac\":\"00:00:00:00:00:00\"}]}}")),
 		   BASE_AF "l2vpn-evpn/network/rd-as2[", BGP_MODEL_EVPN_ROUTE_EMPTY);
 	refused_as("rule: a multicast router-mac of EVPN",
 		   BGP(AF(EVPN_AS2(P4) ",\"label\":10,\"router-mac\":\"01:00:5e:00:00:01\"}]}}")),

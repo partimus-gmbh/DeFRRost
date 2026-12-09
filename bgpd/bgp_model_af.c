@@ -592,8 +592,7 @@ static void rd_of_entry(const struct lyd_node *entry, int type, struct prefix_rd
  * prefix in VPN, the EVPN IP prefix route of the Ethernet tag and the
  * prefix in EVPN, built as bgpd builds the ones it receives.
  */
-static void rd_entry_prefix(const struct af_at *at, const struct lyd_node *entry,
-			    struct prefix *p)
+static void rd_entry_prefix(const struct af_at *at, const struct lyd_node *entry, struct prefix *p)
 {
 	struct prefix ip;
 
@@ -817,9 +816,10 @@ static void rd_networks_install(struct af_at *at)
 			applied(at, what,
 				bgp_af_network_set(at->bgp, at->afi, at->safi, &p, &prd, rd, label,
 						   route_map_want(entry), 0,
-						   BGP_INVALID_LABEL_INDEX, is_evpn ? evpn.esi : NULL,
-						   is_evpn ? evpn.mac : NULL, is_evpn ? evpn.gw : NULL,
-						   &out),
+						   BGP_INVALID_LABEL_INDEX,
+						   is_evpn ? evpn.esi : NULL,
+						   is_evpn ? evpn.mac : NULL,
+						   is_evpn ? evpn.gw : NULL, &out),
 				&out);
 		}
 	}

@@ -793,7 +793,7 @@ static int mrt_dump_validate(const struct lyd_node *all, char *errmsg, size_t er
 				continue;
 			snprintfrr(errmsg, errmsg_len,
 				   "all-instances/mrt-dump/%s: %s without a path: the dump needs a path",
-				 kinds[k], leaves[l]);
+				   kinds[k], leaves[l]);
 			return NB_ERR_VALIDATION;
 		}
 	}
@@ -4547,8 +4547,7 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_n
  * that l3vpn and l3vpn default that declares one is refused: neither
  * runs an IP-VRF beside the underlay VRF.
  */
-static int evpn_underlay_validate(const struct lyd_node *services, char *errmsg,
-				  size_t errmsg_len)
+static int evpn_underlay_validate(const struct lyd_node *services, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *underlay = bgp_model_underlay(services);
 	const struct lyd_node *l3vpn, *entry;

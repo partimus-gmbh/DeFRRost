@@ -3760,7 +3760,7 @@ static inline int peer_cap_enhe(struct peer *peer, afi_t afi, safi_t safi)
 static inline afi_t bgp_ls_nexthop_afi(const struct peer *peer)
 {
 	return CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6) ? AFI_IP6
-											: AFI_IP;
+											  : AFI_IP;
 }
 
 /*
