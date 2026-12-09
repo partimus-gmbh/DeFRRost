@@ -798,8 +798,8 @@ const struct routemap_process routemap_processes[] = {
 	/* reads no map, unloads frr-route-map; its access-class never filters */
 	{ "sharpd", 0, P_FILTER | P_FINFO | P_RINFO, "sharpd/sharp_main.c" },
 	{ "pbrd", 0, P_FILTER | P_LISTS | P_FINFO, "pbrd/pbr_main.c" },
-	{ "staticd", 0, P_FILTER, "staticd/static_main.c" },
-	{ "bfdd", 0, P_FILTER, "bfdd/bfdd.c" },
+	{ "staticd", 0, P_FILTER | P_LISTS | P_FINFO, "staticd/static_main.c" },
+	{ "bfdd", 0, P_FILTER | P_LISTS | P_FINFO, "bfdd/bfdd.c" },
 	{ "vrrpd", 0, P_FILTER | P_LISTS | P_FINFO, "vrrpd/vrrp_main.c" },
 	{ "pathd", 0, P_FILTER | P_LISTS | P_FINFO, "pathd/path_main.c" },
 	/* its own access-class, applied by its local transaction */
