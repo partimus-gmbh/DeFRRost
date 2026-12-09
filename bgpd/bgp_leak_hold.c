@@ -20,6 +20,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_vpn_label.h"
 
 /* What the release does for one (instance, family). */
@@ -41,6 +42,9 @@ struct vpn_leak_hold_rec {
 	 * installed whole: a one-route edit records its route, not the family.
 	 */
 	struct list *routes;
+	/* what the SNMP statistics follow (vpn_leak_hold_note_snmp()) */
+	bool snmp_switched;
+	bool snmp_label;
 };
 
 /* A path of the VPN table whose import into the VRFs was held. */
@@ -280,6 +284,18 @@ void vpn_leak_hold_note(struct bgp *bgp, afi_t afi, enum vpn_policy_direction di
 		vpn_leak_interest_shrinks(afi);
 }
 
+bool vpn_leak_hold_note_snmp(struct bgp *bgp, afi_t afi, bool switched, bool label)
+{
+	struct vpn_leak_hold_rec *rec;
+
+	if (!vpn_leak_held() || afi >= AFI_MAX)
+		return false;
+	rec = vpn_leak_hold_rec_get(bgp, afi);
+	rec->snmp_switched |= switched;
+	rec->snmp_label |= label;
+	return true;
+}
+
 void vpn_leak_hold_note_route(struct bgp *bgp, afi_t afi, const struct prefix *p)
 {
 	struct vpn_leak_hold_rec *rec;
@@ -503,6 +519,30 @@ static void vpn_leak_hold_install(struct list *recs, enum vpn_policy_direction d
 		}
 }
 
+/* The SNMP statistics follow the final policy of each instance, once. */
+static void vpn_leak_hold_snmp_follow(struct list *recs)
+{
+	struct vpn_leak_hold_rec *rec, *other;
+	struct listnode *node, *onode;
+	bool switched, label;
+
+	for (ALL_LIST_ELEMENTS_RO(recs, node, rec)) {
+		switched = rec->snmp_switched;
+		label = rec->snmp_label;
+		if ((!switched && !label) || !vpn_leak_hold_rec_alive(rec))
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(recs, onode, other)) {
+			if (other == rec || other->bgp != rec->bgp ||
+			    other->generation != rec->generation)
+				continue;
+			switched |= other->snmp_switched;
+			label |= other->snmp_label;
+			other->snmp_switched = other->snmp_label = false;
+		}
+		bgp_vpn_snmp_follow(rec->bgp, switched, label);
+	}
+}
+
 void vpn_leak_hold_release(void)
 {
 	struct list *recs = vpn_leak_hold_recs;
@@ -586,6 +626,9 @@ void vpn_leak_hold_release(void)
 			    CHECK_FLAG(peer->af_flags[afi][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN))
 				bgp_peer_in_replay(peer, afi, SAFI_MPLS_VPN, false);
 	}
+
+	/* 4. the SNMP statistics of every instance follow its final policy */
+	vpn_leak_hold_snmp_follow(recs);
 
 	for (ALL_LIST_ELEMENTS_RO(recs, node, rec)) {
 		vpn_leak_hold_routes_free(&rec->routes);

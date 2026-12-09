@@ -22,6 +22,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_label.h"
+#include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_srv6.h"
@@ -565,17 +566,21 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 	}
 }
 
-/*
- * The SNMP statistics of a VRF exist while it leaks to or from the VPN
- * (is_bgp_vrf_mplsvpn()): made and freed when the flags change. A new label
- * or label mode is a change of the VRF's configuration.
- */
-static void bgp_vpn_snmp_follow(struct bgp *bgp, bool flags_changed, bool label_changed)
+void bgp_vpn_snmp_follow(struct bgp *bgp, bool flags_changed, bool label_changed)
 {
 	if (flags_changed)
 		bgp_snmp_init_stats_call(bgp);
 	else if (label_changed)
 		bgp_snmp_update_last_changed_call(bgp);
+}
+
+/* What changed of afi: the statistics follow now, or at the release of the caller's hold. */
+static void bgp_vpn_snmp_note(struct bgp *bgp, afi_t afi, bool flags_changed, bool label_changed)
+{
+	if (!flags_changed && !label_changed)
+		return;
+	if (!vpn_leak_hold_note_snmp(bgp, afi, flags_changed, label_changed))
+		bgp_vpn_snmp_follow(bgp, flags_changed, label_changed);
 }
 
 unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
@@ -644,7 +649,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 			bgp_vpn_policy_write(bgp, afi, &cur, want, note_missing, out);
 		else if (!bgp_vpn_str_same(cur.rd_pretty, want->rd_pretty))
 			bgp_vpn_rd_spelling_write(&bgp->vpn_policy[afi], want->rd_pretty);
-		bgp_vpn_snmp_follow(bgp, flags_changed, label_changed);
+		bgp_vpn_snmp_note(bgp, afi, flags_changed, label_changed);
 		return dirs;
 	}
 
@@ -683,7 +688,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	 * prune is the release's
 	 */
 	vpn_leak_hold_release();
-	bgp_vpn_snmp_follow(bgp, flags_changed, label_changed);
+	bgp_vpn_snmp_note(bgp, afi, flags_changed, label_changed);
 	return dirs;
 }
 
