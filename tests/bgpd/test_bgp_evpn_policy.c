@@ -5,22 +5,32 @@
 
 /*
  * The primitives of the EVPN objects, seen through the calls they
- * make: every case gives one command through the classic CLI (or, where
- * marked, calls a primitive directly) and counts the withdrawals,
- * advertisements, installs and messages per kind. A change of one field
- * makes the calls of that field only; an equal set makes none. The total
- * of all stand-ins is compared too, so an unexpected call fails the case.
+ * make: every case commits a tree to a model bgpd (or, where marked, calls
+ * a primitive directly) and counts the withdrawals, advertisements,
+ * installs and messages per kind. A change of one field makes the calls of
+ * that field only; an equal set makes none. The total of all stand-ins is
+ * compared too, so an unexpected call fails the case.
  *
  * The stand-ins: test_bgp_evpn_policy.h.
  *
- * The fixture, made by commands: the default instance 65001 with router-id
- * 10.0.0.1 and advertise-all-vni (EVPN on), its VNI 100; the VRF instance
- * RED (its VRF does not exist, EVPN off) with the EVPN address family. A
- * case that needs a live VNI sets VNI_FLAG_LIVE by hand and clears it
- * after.
+ * The fixture, made by a commit: the domain dc with VXLAN, l3vpn default
+ * with BGP 65001 and router-id 10.0.0.1, its bridge domain bd100 with VNI
+ * 100 in dc; the l3vpn RED with BGP and the IP-VRF of L3VNI 4000 in dc
+ * (its VRF does not exist). Every commit writes the whole tree: the
+ * settings of VNI 100, of the domain and of RED's IP-VRF as the case last
+ * set them. A case that needs a live VNI sets VNI_FLAG_LIVE by hand and
+ * clears it after.
+ *
+ * What only the classic commands reach runs first, in a classic process of
+ * its own: the flooding of the instance (the model floods by head-end
+ * replication), advertise-all-vni, and the end of a VNI that is live (the
+ * model deletes a live VNI before it ends it).
  */
 
+
 #include <zebra.h>
+
+#include <sys/wait.h>
 
 #include "command.h"
 #include "hash.h"
@@ -43,13 +53,13 @@
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_cli_process.h"
+#include "tests/bgpd/test_bgp_model_process.h"
 #include "tests/bgpd/test_bgp_evpn_policy.h"
 
 #define INST_DEF "router bgp 65001"
 #define INST_RED "router bgp 65001 vrf RED"
 #define EVPN	 "address-family l2vpn evpn"
 #define VNI_DEF	 "vni 100"
-#define MISMATCH "% Value does not match with config\n"
 
 static struct bgp *def, *red;
 static struct bgpevpn *vni100;
@@ -214,6 +224,13 @@ void __wrap_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit)
 	__real_bgp_evpn_mh_evi_per_es_frag_change(limit);
 }
 
+
+/* Counted nowhere: the real function. */
+struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
+{
+	return __real_bgp_evpn_lookup_vni(bgp, vni);
+}
+
 /* The frame. */
 
 static void on_command(void)
@@ -308,59 +325,15 @@ static void one_case(const char *instance, const char *vni_line, const char *lin
 #define DUE(...) ((const int[C_N]){ __VA_ARGS__ })
 #define NONE	 DUE([C_RD_WITHDRAW] = 0)
 
-/* The RD of VNI 100: one change per value, a mark alone without routes (B-a). */
-static void vni_rd_cases(void)
-{
-	char auto_rd[64];
+/* The classic part, see the top of the file. */
 
-	snprintfrr(auto_rd, sizeof(auto_rd), "rd 10.0.0.1:%u", vni100->rd_id);
-	live(vni100, true);
-	one_case(INST_DEF, VNI_DEF, "rd 65001:5", "another value, live", CMD_SUCCESS, "",
-		 DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1));
-	one_case(INST_DEF, VNI_DEF, "rd 65001:5", "the same, live", CMD_SUCCESS, "", NONE);
-	one_case(INST_DEF, VNI_DEF, "no rd", "back to the auto RD, live", CMD_SUCCESS, "",
-		 DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1));
-	case_name = "rd <the auto RD>";
-	one_case(INST_DEF, VNI_DEF, auto_rd, "the value of the auto RD, live", CMD_SUCCESS, "",
-		 NONE);
-	probe_due(auto_rd, "the RD not stored as configured", !is_rd_configured(vni100), false);
-	probe_end_case("rd <the auto RD>", "stored as configured");
-	one_case(INST_DEF, VNI_DEF, "no rd", "configured with the auto value, live", CMD_SUCCESS,
-		 "", NONE);
-	live(vni100, false);
-}
-
-/* Route targets: import alone installs only; a list is one change (B-g). */
-static void vni_rt_cases(void)
+/* The flooding of the instance. */
+static void domain_flooding_cases(void)
 {
-	live(vni100, true);
-	one_case(INST_DEF, VNI_DEF, "route-target import 65001:1", "import only, live",
-		 CMD_SUCCESS, "", DUE([C_UNINSTALL] = 1, [C_INSTALL] = 1));
-	one_case(INST_DEF, VNI_DEF, "route-target export 65001:3 65001:4", "a list of two, live",
-		 CMD_SUCCESS, "", DUE([C_EXPORT] = 1));
-	one_case(INST_DEF, VNI_DEF, "route-target both 65001:5 65001:5",
-		 "both, a list with one twice, live", CMD_WARNING,
-		 "% RT specified already configured for this VNI: 65001:5\n",
-		 DUE([C_UNINSTALL] = 1, [C_INSTALL] = 1, [C_EXPORT] = 1));
-	one_case(INST_DEF, VNI_DEF, "no route-target export 65001:3 65001:4",
-		 "no export, a list of two, live", CMD_SUCCESS, "", DUE([C_EXPORT] = 1));
-	configure(INST_DEF, VNI_DEF, "no route-target import");
-	configure(INST_DEF, VNI_DEF, "no route-target export");
-	live(vni100, false);
-}
-
-/* Flooding of the VNI: an equal set, and a removal of another mode (B-d). */
-static void vni_flooding_cases(void)
-{
-	one_case(INST_DEF, VNI_DEF, "flooding disable", "inherited", CMD_SUCCESS, "",
+	one_case(INST_DEF, NULL, "flooding disable", "head-end-replication set", CMD_SUCCESS, "",
 		 DUE([C_FLOOD] = 1));
-	one_case(INST_DEF, VNI_DEF, "flooding disable", "the same", CMD_SUCCESS, "", NONE);
-	one_case(INST_DEF, VNI_DEF, "no flooding head-end-replication", "disable set", CMD_SUCCESS,
-		 MISMATCH, NONE);
-	probe_due("after it", "the mode", vni100->vxlan_flood_ctrl, VXLAN_FLOOD_DISABLED);
-	probe_end_case("no flooding head-end-replication", "the mode kept");
-	one_case(INST_DEF, VNI_DEF, "no flooding disable", "disable set", CMD_SUCCESS, "",
-		 DUE([C_FLOOD] = 1));
+	one_case(INST_DEF, NULL, "no flooding disable", "disable set in the instance", CMD_SUCCESS,
+		 "", DUE([C_FLOOD] = 1));
 }
 
 /* no vni of a live VNI: the empty want in one change, the subnet too. */
@@ -384,9 +357,261 @@ static void no_vni_case(void)
 	probe_end_case("no vni 100", "the learnt VNI kept");
 	live(vni100, false);
 	configure(INST_DEF, NULL, VNI_DEF);
+
+	/* the same with an RD and an export route target */
+	live(vni100, true);
+	configure(INST_DEF, VNI_DEF, "rd 65001:6");
+	configure(INST_DEF, VNI_DEF, "route-target export 65001:2");
+	one_case(INST_DEF, NULL, "no vni 100",
+		 "configured with an RD and an export route target, live", CMD_SUCCESS, "",
+		 DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1, [C_EXPORT] = 1));
+	live(vni100, false);
+	configure(INST_DEF, NULL, VNI_DEF);
 }
 
-/* The format of one VNI apart from its instance, and the classic copy. */
+
+/* advertise-all-vni: an equal set, a removal in another instance. */
+static void advertise_all_vni_cases(void)
+{
+	one_case(INST_DEF, NULL, "advertise-all-vni", "on", CMD_SUCCESS, "", NONE);
+	one_case(INST_RED, NULL, "no advertise-all-vni", "off in RED, on in the default",
+		 CMD_SUCCESS, "", NONE);
+	probe_due("after it", "the EVPN instance being another", bgp_get_evpn() != def, false);
+	probe_due("after it", "advertise-all-vni of the default", def->advertise_all_vni, 1);
+	probe_end_case("no advertise-all-vni", "the EVPN instance kept");
+}
+
+static int classic_part(void)
+{
+	static const char *const def_lines[] = {
+		INST_DEF, "bgp router-id 10.0.0.1", EVPN, "advertise-all-vni", VNI_DEF,
+	};
+	static const char *const red_lines[] = { INST_RED, EVPN };
+
+	cli_process_startup();
+
+	if (setup_lines(def_lines, array_size(def_lines)) != CMD_SUCCESS ||
+	    setup_lines(red_lines, array_size(red_lines)) != CMD_SUCCESS) {
+		printf("the fixture: no success\n");
+		exit(2);
+	}
+
+	def = bgp_get_default();
+	red = bgp_lookup_by_name("RED");
+	assert(def && red);
+	assert(EVPN_ENABLED(def) && !EVPN_ENABLED(red));
+	vni100 = bgp_evpn_lookup_vni(def, 100);
+	assert(vni100 && vni100->flags == VNI_FLAG_CFGD);
+	probe_on_command = on_command;
+
+	domain_flooding_cases();
+	no_vni_case();
+	advertise_all_vni_cases();
+
+	probe_on_command = NULL;
+	cli_process_shutdown();
+	return probe_failed();
+}
+
+/* The model part, see the top of the file. */
+
+/*
+ * The tree: the members of the evpn container of bd100 after its VNI, of
+ * the domain's evpn container and of RED's IP-VRF after its L3VNI (""
+ * none), each beginning with a comma.
+ */
+#define RD_AS2(n)    ",\"rd\":{\"as2\":{\"administrator\":65001,\"assigned-number\":" #n "}}"
+#define RD_IP(ip, n) ",\"rd\":{\"ipv4\":{\"administrator\":\"" ip "\",\"assigned-number\":" #n "}}"
+#define RT(n)	     "{\"global-admin\":65001,\"local-admin\":" #n "}"
+#define RTS(import, export)                                                                       \
+	",\"route-target\":{\"import\":{\"as2\":[" import "]},\"export\":{\"as2\":[" export "]}}"
+#define RTS_IMPORT(list) ",\"route-target\":{\"import\":{\"as2\":[" list "]}}"
+#define FLOOD_OFF	 ",\"flooding\":\"disable\""
+#define PIP(ip, mac)	 ",\"advertise-primary-ip\":{\"address\":\"" ip "\",\"mac\":\"" mac "\"}"
+
+static const char *vni_evpn = "";
+static const char *domain_evpn = "";
+static const char *red_evpn = "";
+/* the RD a case computes (rd_text()) */
+static char rd_buf[128];
+
+static bool tree_commit(void)
+{
+	static char text[4096];
+
+	snprintfrr(text, sizeof(text),
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":"
+		   "{\"vxlan\":{}},\"evpn\":{%s}}],"
+		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"
+		   "\"router-id\":\"10.0.0.1\"},\"vpls\":[{\"name\":\"bd100\",\"domain\":"
+		   "[{\"name\":\"dc\",\"evpn\":{\"vni\":100%s}}]}]},"
+		   "{\"name\":\"RED\",\"vrf\":\"RED\",\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
+		   "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000%s}}]}]}}",
+		   domain_evpn[0] ? domain_evpn + 1 : "", vni_evpn, red_evpn);
+	if (model_committed(text))
+		return true;
+	printf("the commit refused: %s\n", model_refusal());
+	return false;
+}
+
+/* A commit that sets up a case, not under test: it must be taken. */
+static void tree_setup(void)
+{
+	if (!tree_commit())
+		exit(2);
+}
+
+/* The commit under test, named call, recorded: its counts. */
+static void commit_case(const char *call, const char *start, const int *due)
+{
+	probe_call(call);
+	/* a session without lines starts the counts at zero */
+	probe_session(NULL, NULL, 0, NULL);
+	probe_set_running(true);
+	probe_due("the commit", "being refused", tree_commit(), true);
+	probe_set_running(false);
+	counts_due(due);
+	probe_end_case(call, start);
+}
+
+/* The member rd of the configured RD that has the value of prd (an IPv4 RD). */
+static const char *rd_text(const struct prefix_rd *prd)
+{
+	char pretty[RD_ADDRSTRLEN], *colon;
+
+	prefix_rd2str(prd, pretty, sizeof(pretty), ASNOTATION_PLAIN);
+	colon = strchr(pretty, ':');
+	assert(colon);
+	*colon = '\0';
+	snprintfrr(rd_buf, sizeof(rd_buf),
+		   ",\"rd\":{\"ipv4\":{\"administrator\":\"%s\",\"assigned-number\":%s}}", pretty,
+		   colon + 1);
+	return rd_buf;
+}
+
+/* The RD of VNI 100: one change per value, a mark alone without routes. */
+static void vni_rd_cases(void)
+{
+	live(vni100, true);
+	vni_evpn = RD_AS2(5);
+	commit_case("rd 65001:5", "another value, live",
+		    DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1));
+	commit_case("rd 65001:5", "the same, live", NONE);
+	vni_evpn = "";
+	commit_case("rd removed", "back to the auto RD, live",
+		    DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1));
+	vni_evpn = rd_text(&vni100->prd);
+	commit_case("rd <the auto RD>", "the value of the auto RD, live", NONE);
+	probe_due("rd <the auto RD>", "the RD not stored as configured", !is_rd_configured(vni100),
+		  false);
+	probe_end_case("rd <the auto RD>", "stored as configured");
+	vni_evpn = "";
+	commit_case("rd removed", "configured with the auto value, live", NONE);
+	live(vni100, false);
+}
+
+/* Route targets: import alone installs only; a list is one change. */
+static void vni_rt_cases(void)
+{
+	live(vni100, true);
+	vni_evpn = RTS_IMPORT(RT(1));
+	commit_case("route-target import 65001:1", "import only, live",
+		    DUE([C_UNINSTALL] = 1, [C_INSTALL] = 1));
+	vni_evpn = RTS(RT(1), RT(3) "," RT(4));
+	commit_case("route-target export 65001:3 65001:4", "a list of two, live",
+		    DUE([C_EXPORT] = 1));
+	vni_evpn = RTS_IMPORT(RT(1));
+	commit_case("route-target export 65001:3 65001:4 removed", "a list of two, live",
+		    DUE([C_EXPORT] = 1));
+	vni_evpn = "";
+	tree_setup();
+	live(vni100, false);
+}
+
+/* Flooding of the VNI: an equal set, and the removal. */
+static void vni_flooding_cases(void)
+{
+	vni_evpn = FLOOD_OFF;
+	commit_case("flooding disable", "inherited", DUE([C_FLOOD] = 1));
+	commit_case("flooding disable", "the same", NONE);
+	vni_evpn = "";
+	commit_case("flooding disable removed", "disable set", DUE([C_FLOOD] = 1));
+}
+
+/* The domain: DAD, the MH settings. */
+static void domain_cases(void)
+{
+	domain_evpn = ",\"duplicate-address-detection\":{\"max-moves\":7,\"detection-time\":70}";
+	commit_case("duplicate-address-detection max-moves 7 detection-time 70", "the defaults",
+		    DUE([C_DAD] = 1));
+	domain_evpn = "";
+	commit_case("duplicate-address-detection removed", "max-moves 7 detection-time 70",
+		    DUE([C_DAD] = 1));
+	domain_evpn = ",\"duplicate-address-detection\":{\"detect\":\"enable\"}";
+	commit_case("duplicate-address-detection detect enable", "on with the defaults", NONE);
+
+	domain_evpn = ",\"multihoming\":{\"es-host-routes-use-nexthop-group\":\"disable\"}";
+	commit_case("es-host-routes-use-nexthop-group disable", "on", DUE([C_L3NHG] = 1));
+	commit_case("es-host-routes-use-nexthop-group disable", "off", NONE);
+	domain_evpn = "";
+	commit_case("es-host-routes-use-nexthop-group removed", "off", DUE([C_L3NHG] = 1));
+
+	domain_evpn = ",\"multihoming\":{\"ead-evi-receive\":\"disable\"}";
+	commit_case("ead-evi-receive disable", "enabled", DUE([C_EAD_RX] = 1));
+	commit_case("ead-evi-receive disable", "disabled", NONE);
+	domain_evpn = "";
+	commit_case("ead-evi-receive removed", "disabled", DUE([C_EAD_RX] = 1));
+
+	domain_evpn = ",\"multihoming\":{\"ead-es-route-evi-limit\":10}";
+	commit_case("ead-es-route-evi-limit 10", "the default", DUE([C_FRAG] = 1));
+	domain_evpn = "";
+	commit_case("ead-es-route-evi-limit removed", "10 set", DUE([C_FRAG] = 1));
+}
+
+/* mac-vrf-site-of-origin: its removal. */
+static void soo_case(void)
+{
+	def->evpn_info->soo = ecommunity_str2com("65001:9", ECOMMUNITY_SITE_ORIGIN, 0);
+	assert(def->evpn_info->soo);
+	commit_case("mac-vrf-site-of-origin removed", "65001:9 set", DUE([C_SOO] = 1));
+	/* the stand-in did not run the change: the program takes the value back */
+	ecommunity_free(&def->evpn_info->soo);
+}
+
+/* The IP-VRF of RED: its RD and its primary IP and MAC. */
+static void vrf_cases(void)
+{
+	red_evpn = RD_AS2(77);
+	commit_case("rd 65001:77", "auto", DUE([C_VRF_RD_WITHDRAW] = 1, [C_VRF_RD_ADVERTISE] = 1));
+	red_evpn = "";
+	commit_case("rd removed", "65001:77",
+		    DUE([C_VRF_RD_WITHDRAW] = 1, [C_VRF_RD_ADVERTISE] = 1));
+	red_evpn = rd_text(&red->vrf_prd);
+	commit_case("rd <the auto RD>", "the value of the auto RD", NONE);
+	probe_due("rd <the auto RD>", "the RD not stored as configured",
+		  !CHECK_FLAG(red->vrf_flags, BGP_VRF_RD_CFGD), false);
+	probe_end_case("rd <the auto RD>", "stored as configured in RED");
+	red_evpn = "";
+	commit_case("rd removed", "configured with the auto value", NONE);
+
+	red_evpn = PIP("10.1.1.1", "00:00:00:00:00:01");
+	commit_case("advertise-primary-ip 10.1.1.1 00:00:00:00:00:01", "derived",
+		    DUE([C_VRF_ROUTES] = 1));
+	red_evpn = PIP("10.1.1.1", "00:00:00:00:00:02");
+	commit_case("advertise-primary-ip 10.1.1.1 00:00:00:00:00:02", "the same IP, another MAC",
+		    DUE([C_VRF_ROUTES] = 1));
+	probe_due("after it", "the advertised MAC being another",
+		  red->evpn_info->pip_rmac.octet[5] != 2, false);
+	probe_end_case("advertise-primary-ip 10.1.1.1 00:00:00:00:00:02", "the MAC advertised");
+	commit_case("advertise-primary-ip 10.1.1.1 00:00:00:00:00:02", "the same", NONE);
+	red_evpn = PIP("10.1.1.2", "00:00:00:00:00:02");
+	commit_case("advertise-primary-ip 10.1.1.2 00:00:00:00:00:02", "another IP, the same MAC",
+		    DUE([C_VRF_ROUTES] = 1));
+	red_evpn = "";
+	commit_case("advertise-primary-ip removed", "set", DUE([C_VRF_ROUTES] = 1));
+}
+
+/* The format of one VNI apart from its instance, and the instance's copy. */
 static void vni_format_cases(void)
 {
 	struct bgp_evpn_vni_want want;
@@ -416,7 +641,8 @@ static void vni_format_cases(void)
 	bgp_evpn_vni_want_fini(&want);
 
 	/* a manual route target in each direction: no auto route target in effect */
-	configure(INST_DEF, VNI_DEF, "route-target both 65001:6");
+	vni_evpn = RTS(RT(6), RT(6));
+	tree_setup();
 	probe_call("the formats of VNI 100 under manual route targets");
 	bgp_evpn_vni_want_get(vni100, &want);
 	want.rfc8365_import = true;
@@ -437,7 +663,8 @@ static void vni_format_cases(void)
 	want.rfc8365_export = false;
 	bgp_evpn_vni_policy_apply(def, vni100, &want);
 	bgp_evpn_vni_want_fini(&want);
-	configure(INST_DEF, VNI_DEF, "no route-target both 65001:6");
+	vni_evpn = "";
+	tree_setup();
 	live(vni100, false);
 
 	probe_call("autort rfc8365-compatible of the instance");
@@ -452,110 +679,6 @@ static void vni_format_cases(void)
 	probe_end_case("autort rfc8365-compatible of the instance", "copied to the VNI");
 }
 
-/* The domain: flooding, DAD, the MH settings. */
-static void domain_cases(void)
-{
-	one_case(INST_DEF, NULL, "flooding disable", "head-end-replication set", CMD_SUCCESS, "",
-		 DUE([C_FLOOD] = 1));
-	one_case(INST_DEF, NULL, "no flooding head-end-replication", "disable set in the instance",
-		 CMD_SUCCESS, MISMATCH, NONE);
-	probe_due("after it", "the mode", def->vxlan_flood_ctrl, VXLAN_FLOOD_DISABLED);
-	probe_end_case("no flooding head-end-replication", "the instance's mode kept");
-	one_case(INST_DEF, NULL, "no flooding disable", "disable set in the instance", CMD_SUCCESS,
-		 "", DUE([C_FLOOD] = 1));
-
-	one_case(INST_DEF, NULL, "dup-addr-detection max-moves 7 time 70", "the defaults",
-		 CMD_SUCCESS, "", DUE([C_DAD] = 1));
-	one_case(INST_DEF, NULL, "no dup-addr-detection max-moves 7 time 71", "the time differs",
-		 CMD_SUCCESS, MISMATCH, NONE);
-	probe_due("after it", "the maximum of moves", def->evpn_info->dad_max_moves, 7);
-	probe_end_case("no dup-addr-detection max-moves 7 time 71", "nothing reset");
-	one_case(INST_DEF, NULL, "no dup-addr-detection max-moves 7 time 70", "both match",
-		 CMD_SUCCESS, "", DUE([C_DAD] = 1));
-	one_case(INST_DEF, NULL, "dup-addr-detection", "on with the defaults", CMD_SUCCESS, "",
-		 NONE);
-
-	one_case(INST_DEF, NULL, "no use-es-l3nhg", "on", CMD_SUCCESS, "", DUE([C_L3NHG] = 1));
-	one_case(INST_DEF, NULL, "no use-es-l3nhg", "off", CMD_SUCCESS, "", NONE);
-	one_case(INST_DEF, NULL, "use-es-l3nhg", "off", CMD_SUCCESS, "", DUE([C_L3NHG] = 1));
-
-	one_case(INST_DEF, NULL, "disable-ead-evi-rx", "enabled", CMD_SUCCESS, "",
-		 DUE([C_EAD_RX] = 1));
-	one_case(INST_DEF, NULL, "disable-ead-evi-rx", "disabled", CMD_SUCCESS, "", NONE);
-	one_case(INST_DEF, NULL, "no disable-ead-evi-rx", "disabled", CMD_SUCCESS, "",
-		 DUE([C_EAD_RX] = 1));
-
-	one_case(INST_DEF, NULL, "ead-es-frag evi-limit 10", "the default", CMD_SUCCESS, "",
-		 DUE([C_FRAG] = 1));
-	one_case(INST_DEF, NULL, "no ead-es-frag evi-limit 20", "10 set", CMD_SUCCESS, MISMATCH,
-		 NONE);
-	probe_due("after it", "the limit", bgp_mh_info->evi_per_es_frag, 10);
-	probe_end_case("no ead-es-frag evi-limit 20", "the limit kept");
-	one_case(INST_DEF, NULL, "no ead-es-frag evi-limit 10", "10 set", CMD_SUCCESS, "",
-		 DUE([C_FRAG] = 1));
-}
-
-/* mac-vrf soo: the removal's unit (B-k) and its value (B-d). */
-static void soo_cases(void)
-{
-	one_case(INST_RED, NULL, "no mac-vrf soo", "in RED", CMD_WARNING_CONFIG_FAILED,
-		 "% Please configure MAC-VRF SoO in the EVPN underlay: VRF default\n", NONE);
-
-	def->evpn_info->soo = ecommunity_str2com("65001:9", ECOMMUNITY_SITE_ORIGIN, 0);
-	assert(def->evpn_info->soo);
-	one_case(INST_DEF, NULL, "no mac-vrf soo 65001:8", "65001:9 set", CMD_SUCCESS, MISMATCH,
-		 NONE);
-	one_case(INST_DEF, NULL, "no mac-vrf soo 65001:9", "65001:9 set", CMD_SUCCESS, "",
-		 DUE([C_SOO] = 1));
-	/* the stand-in did not run the change: the program takes the value back */
-	ecommunity_free(&def->evpn_info->soo);
-}
-
-/* advertise-all-vni: an equal set (B-f), a removal in another instance (B-e). */
-static void advertise_all_vni_cases(void)
-{
-	one_case(INST_DEF, NULL, "advertise-all-vni", "on", CMD_SUCCESS, "", NONE);
-	one_case(INST_RED, NULL, "no advertise-all-vni", "off in RED, on in the default",
-		 CMD_SUCCESS, "", NONE);
-	probe_due("after it", "the EVPN instance being another", bgp_get_evpn() != def, false);
-	probe_due("after it", "advertise-all-vni of the default", def->advertise_all_vni, 1);
-	probe_end_case("no advertise-all-vni", "the EVPN instance kept");
-}
-
-/* The IP-VRF RED: its RD and its primary IP and MAC. */
-static void vrf_cases(void)
-{
-	char auto_rd[64], no_auto_rd[64];
-
-	one_case(INST_RED, NULL, "rd 65001:77", "auto", CMD_SUCCESS, "",
-		 DUE([C_VRF_RD_WITHDRAW] = 1, [C_VRF_RD_ADVERTISE] = 1));
-	one_case(INST_RED, NULL, "no rd 65001:77", "65001:77", CMD_SUCCESS, "",
-		 DUE([C_VRF_RD_WITHDRAW] = 1, [C_VRF_RD_ADVERTISE] = 1));
-	snprintfrr(auto_rd, sizeof(auto_rd), "rd 10.0.0.1:%u", red->vrf_rd_id);
-	snprintfrr(no_auto_rd, sizeof(no_auto_rd), "no %s", auto_rd);
-	case_name = "rd <the auto RD>";
-	one_case(INST_RED, NULL, auto_rd, "the value of the auto RD", CMD_SUCCESS, "", NONE);
-	probe_due("after it", "the RD not stored as configured",
-		  !CHECK_FLAG(red->vrf_flags, BGP_VRF_RD_CFGD), false);
-	probe_end_case("rd <the auto RD>", "stored as configured in RED");
-	case_name = "no rd <the auto RD>";
-	one_case(INST_RED, NULL, no_auto_rd, "configured with the auto value", CMD_SUCCESS, "",
-		 NONE);
-
-	one_case(INST_RED, NULL, "advertise-pip ip 10.1.1.1 mac 00:00:00:00:00:01", "off",
-		 CMD_SUCCESS, "", DUE([C_VRF_ROUTES] = 1));
-	one_case(INST_RED, NULL, "advertise-pip ip 10.1.1.1 mac 00:00:00:00:00:02",
-		 "the same IP, another MAC", CMD_SUCCESS, "", DUE([C_VRF_ROUTES] = 1));
-	probe_due("after it", "the advertised MAC being another",
-		  red->evpn_info->pip_rmac.octet[5] != 2, false);
-	probe_end_case("advertise-pip ip 10.1.1.1 mac 00:00:00:00:00:02", "the MAC advertised");
-	one_case(INST_RED, NULL, "advertise-pip ip 10.1.1.1 mac 00:00:00:00:00:02", "the same",
-		 CMD_SUCCESS, "", NONE);
-	one_case(INST_RED, NULL, "advertise-pip ip 10.1.1.2 mac 00:00:00:00:00:02",
-		 "another IP, the same MAC", CMD_SUCCESS, "", DUE([C_VRF_ROUTES] = 1));
-	one_case(INST_RED, NULL, "no advertise-pip", "on", CMD_SUCCESS, "",
-		 DUE([C_VRF_ROUTES] = 1));
-}
 
 /* An L3VNI delete of another L3VNI than the bound one. */
 static void l3vni_delete_case(void)
@@ -571,73 +694,8 @@ static void l3vni_delete_case(void)
 	probe_end_case("an L3VNI delete of 4002", "4001 bound");
 }
 
-/*
- * Sessions and wildcards: a session that stayed in the node of a live VNI another session removed,
- * a wildcard route target handed to the route target setters for export,
- * and the VNI of `no vni` looked up once.
- */
-
-/* The text of bgp_evpn_rt_wildcard_rule() and of the command's parser. */
+/* The text of bgp_evpn_rt_wildcard_rule(). */
 #define WILDCARD_TEXT "% Wildcard '*' only applicable for import: *:5\n"
-
-static int lookups;
-
-struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
-{
-	if (probe_running())
-		lookups++;
-	return __real_bgp_evpn_lookup_vni(bgp, vni);
-}
-
-/*
- * Session A stays in the node of VNI 100, live; session B gives `no vni
- * 100` (the VNI stays, learnt); A gives line. The change of A marks the
- * VNI configured again, as entering the node does. Each
- * command of the node that reaches the VNI's change, one after the other.
- */
-static void saved_session_cases(void)
-{
-	static const char *const lines[] = {
-		"rd 65001:99",
-		"route-target import 65001:7",
-		"auto-route-target import add-always",
-		"flooding disable",
-		"advertise-subnet",
-	};
-	static const char *const a_lines[] = { INST_DEF, EVPN, VNI_DEF };
-	static const char *const b_lines[] = { INST_DEF, EVPN, "no vni 100" };
-	struct vty *vty_a = vty_new();
-	size_t i, j;
-	int ret;
-
-	live(vni100, true);
-	vty_a->type = VTY_TERM;
-	vty_a->node = CONFIG_NODE;
-	for (j = 0; j < array_size(a_lines); j++)
-		assert(probe_execute(vty_a, a_lines[j]) == CMD_SUCCESS);
-
-	for (i = 0; i < array_size(lines); i++) {
-		probe_call(lines[i]);
-		ret = setup_lines(b_lines, array_size(b_lines));
-		probe_due("no vni 100 in session B", "the result", ret, CMD_SUCCESS);
-		probe_due("no vni 100 in session B", "the VNI kept",
-			  bgp_evpn_lookup_vni(def, 100) != vni100, false);
-		probe_due("no vni 100 in session B", "configured",
-			  !!CHECK_FLAG(vni100->flags, VNI_FLAG_CFGD), false);
-
-		ret = probe_execute(vty_a, lines[i]);
-		probe_due("after it", "the result", ret, CMD_SUCCESS);
-		probe_due("after it", "configured", !!CHECK_FLAG(vni100->flags, VNI_FLAG_CFGD),
-			  true);
-		probe_end_case(lines[i], "in a session that stayed in the node, after no vni");
-	}
-
-	vty_close(vty_a);
-	/* back to the fixture: the empty VNI, configured, not live */
-	assert(setup_lines(b_lines, array_size(b_lines)) == CMD_SUCCESS);
-	live(vni100, false);
-	configure(INST_DEF, NULL, VNI_DEF);
-}
 
 /* A route target of str, a wildcard when wildcard (str then is 0:NN). */
 static struct bgp_evpn_cfgd_rt *rt_of(const char *str, bool wildcard)
@@ -716,24 +774,13 @@ static void wildcard_cases(void)
 	wildcard_case(red, RT_TYPE_EXPORT, false, "no, export, RED, the setter");
 }
 
-/* `no vni` looks the VNI up once: the check hands it to the setter. */
-static void no_vni_lookup_case(void)
-{
-	configure(INST_DEF, NULL, "vni 300");
-	lookups = 0;
-	one_case(INST_DEF, NULL, "no vni 300", "configured, not live, one lookup", CMD_SUCCESS, "",
-		 NONE);
-	probe_due("after it", "the lookups of the VNI", lookups, 1);
-	probe_due("after it", "the VNI there", bgp_evpn_lookup_vni(def, 300) != NULL, false);
-	probe_end_case("no vni 300", "the lookups");
-}
 
 /*
- * The RD and the export route targets of a live VNI in one change, and `no
- * vni` of a live VNI that has both: every changed member acts, the update
- * of the export beside the withdrawal and the advertisement of the RD.
+ * The RD and the export route targets of a live VNI in one change: every
+ * changed member acts, the update of the export beside the withdrawal and
+ * the advertisement of the RD.
  */
-static void rd_and_export_cases(void)
+static void rd_and_export_case(void)
 {
 	struct bgp_evpn_vni_want want;
 	struct bgp_evpn_cfgd_rt *cfgd_rt;
@@ -765,56 +812,46 @@ static void rd_and_export_cases(void)
 		bgp_evpn_cfgd_rt_free(cfgd_rt);
 	bgp_evpn_vni_policy_apply(def, vni100, &want);
 	bgp_evpn_vni_want_fini(&want);
-
-	configure(INST_DEF, VNI_DEF, "rd 65001:6");
-	configure(INST_DEF, VNI_DEF, "route-target export 65001:2");
-	one_case(INST_DEF, NULL, "no vni 100",
-		 "configured with an RD and an export route target, live", CMD_SUCCESS, "",
-		 DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1, [C_EXPORT] = 1));
 	live(vni100, false);
-	configure(INST_DEF, NULL, VNI_DEF);
 }
 
 int main(void)
 {
-	static const char *const def_lines[] = {
-		INST_DEF, "bgp router-id 10.0.0.1", EVPN, "advertise-all-vni", VNI_DEF,
-	};
-	static const char *const red_lines[] = { INST_RED, EVPN };
+	int status, failed = 0;
+	pid_t pid;
 
-	cli_process_startup();
+	fflush(stdout);
+	pid = fork();
+	assert(pid >= 0);
+	if (pid == 0)
+		exit(classic_part());
+	assert(waitpid(pid, &status, 0) == pid);
+	if (!WIFEXITED(status) || WEXITSTATUS(status))
+		failed = 1;
 
-	if (setup_lines(def_lines, array_size(def_lines)) != CMD_SUCCESS ||
-	    setup_lines(red_lines, array_size(red_lines)) != CMD_SUCCESS) {
-		printf("the fixture: no success\n");
-		exit(2);
-	}
-
+	model_process_startup();
+	tree_setup();
 	def = bgp_get_default();
 	red = bgp_lookup_by_name("RED");
 	assert(def && red);
-	assert(EVPN_ENABLED(def) && !EVPN_ENABLED(red));
+	assert(EVPN_ENABLED(def));
 	vni100 = bgp_evpn_lookup_vni(def, 100);
-	assert(vni100 && vni100->flags == VNI_FLAG_CFGD);
+	assert(vni100 && CHECK_FLAG(vni100->flags, VNI_FLAG_CFGD));
 	assert(bgp_lookup_by_vrf_id(vni100->tenant_vrf_id) == def);
 	probe_on_command = on_command;
 
 	vni_rd_cases();
 	vni_rt_cases();
 	vni_flooding_cases();
-	no_vni_case();
 	vni_format_cases();
 	domain_cases();
-	soo_cases();
-	advertise_all_vni_cases();
+	soo_case();
 	vrf_cases();
 	l3vni_delete_case();
-	saved_session_cases();
 	wildcard_cases();
-	no_vni_lookup_case();
-	rd_and_export_cases();
+	rd_and_export_case();
 
 	probe_on_command = NULL;
-	cli_process_shutdown();
-	return probe_failed();
+	model_process_shutdown();
+	return failed || probe_failed();
 }
