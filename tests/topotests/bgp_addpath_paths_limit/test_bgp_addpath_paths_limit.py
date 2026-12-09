@@ -337,29 +337,40 @@ def test_bgp_addpath_paths_limit_best_selected():
         result
     )
 
-    edit_ok(
+    edits_ok(
         r2,
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.7.7",
-                                    "address-family": {
-                                        "ipv4-unicast": {"addpath": {"send": "all"}}
-                                    },
-                                }
-                            ]
-                        },
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.7.7']/address-family/ipv4-unicast/addpath/best-selected-count",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "neighbor": [
+                                        {
+                                            "address": "192.168.7.7",
+                                            "address-family": {
+                                                "ipv4-unicast": {
+                                                    "addpath": {"send": "all"}
+                                                }
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
                     }
-                ]
-            }
-        },
+                },
+            ),
+        ],
     )
 
     test_func = functools.partial(
@@ -454,6 +465,11 @@ def test_bgp_addpath_paths_limit_best_selected_filtered():
                 None,
             ),
             ("delete", "/frr-bgp-policy:bgp-policy/as-path-list[name='r1-out']", None),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/best-selected-count",
+                None,
+            ),
             (
                 "merge",
                 "/frr-services:services",
