@@ -49,7 +49,6 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -65,7 +64,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
+        router.load_frr_config()
 
     tgen.start_router()
 
@@ -119,11 +118,11 @@ def test_bgp_advertisement_delay_show_router_json():
 
     r2 = tgen.gears["r2"]
 
-    edit_ok(
-        r2,
-        "merge",
-        "/frr-bgp:bgp",
-        {"frr-bgp:bgp": {"all-instances": {"advertisement-delay": 15}}},
+    r2.vtysh_cmd(
+        """
+          configure terminal
+            bgp advertisement-delay 15
+        """
     )
 
     def _check_router_json():
@@ -270,26 +269,18 @@ def test_bgp_update_delay_with_advertisement_delay():
 
     r2 = tgen.gears["r2"]
 
-    edit_ok(
-        r2,
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"update-delay": {"maximum-delay": 10}},
-                    }
-                ]
-            }
-        },
+    r2.vtysh_cmd(
+        """
+          configure terminal
+            router bgp 65002
+              update-delay 10
+        """
     )
-    edit_ok(
-        r2,
-        "merge",
-        "/frr-bgp:bgp",
-        {"frr-bgp:bgp": {"all-instances": {"advertisement-delay": 20}}},
+    r2.vtysh_cmd(
+        """
+          configure terminal
+            bgp advertisement-delay 20
+        """
     )
 
     r2.vtysh_cmd("clear ip bgp *")
@@ -400,16 +391,13 @@ def test_bgp_no_advertisement_delay():
     test_func = functools.partial(_wait_delay_done)
     topotest.run_and_expect(test_func, None, count=40, wait=1)
 
-    edits_ok(
-        r2,
-        [
-            ("delete", "/frr-bgp:bgp/all-instances", None),
-            (
-                "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/update-delay",
-                None,
-            ),
-        ],
+    r2.vtysh_cmd(
+        """
+          configure terminal
+            no bgp advertisement-delay
+            router bgp 65002
+              no update-delay
+        """
     )
 
     r2.vtysh_cmd("clear ip bgp *")
@@ -449,23 +437,12 @@ def test_bgp_advertisement_delay_vrf_without_peers():
     r2.run("ip link add vrf-quiet type vrf table 1010")
     shutdown_bringup_interface_in_kernel(r2.tgen, r2.name, "vrf-quiet", True)
 
-    edit_ok(
-        r2,
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf-quiet",
-                        "frr-bgp:bgp": {
-                            "autonomous-system": 65002,
-                            "advertisement-delay": 20,
-                        },
-                    }
-                ]
-            }
-        },
+    r2.vtysh_cmd(
+        """
+          configure terminal
+            router bgp 65002 vrf vrf-quiet
+              advertisement-delay 20
+        """
     )
 
     # vrf-quiet has no peers, so only a peer in the default VRF can start it.
