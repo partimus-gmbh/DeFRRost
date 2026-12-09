@@ -20,9 +20,12 @@ r1 has twelve neighbors, each another router that observes r1's OPEN:
 
 Each case configures r1 anew with the instance's default on or off, for
 the dynamic capability, the link-local next hop and the software version
-in its earlier encoding together, then for the latest encoding of the
-software version. Every observer sees what its row holds, and after a
-restart of r1's bgpd again.
+together, then for the latest encoding of the software version. The
+encoding only chooses how the capability is sent: in that pass the
+instance sends the software version to every neighbor, and each
+observer reads the encoding its row holds from the capability's length.
+Every observer sees what its row holds, and after a restart of r1's
+bgpd again.
 """
 
 import os
@@ -105,7 +108,8 @@ def soft_version_received(router):
     return "receivedSoftwareVersion" in received(router).get("softwareVersion", {})
 
 
-# each pass: (the leaf of capability, how an observer sees it)
+# each pass: (the leaf of capability, how an observer sees it); the
+# latest encoding is seen in the length of the capability
 PASSES = {
     "earlier": [
         ("dynamic", dynamic_received),
@@ -113,9 +117,12 @@ PASSES = {
         ("software-version", soft_version_received),
     ],
     "latest": [
-        ("software-version-latest-encoding", soft_version_received),
+        ("software-version-latest-encoding", None),
     ],
 }
+
+# what the instance sets for every neighbor in each pass besides the table
+BASE = {"earlier": {}, "latest": {"software-version": True}}
 
 # the length byte of the earlier encoding (bgp_open_capability(), bgpd/bgp_open.c)
 LENGTH_BYTE = {"earlier": 1, "latest": 0}
@@ -144,8 +151,8 @@ def capability(value, items):
     return {"capability": {leaf: value for leaf, _ in items}}
 
 
-def r1_bgp(default, items):
-    "r1's instance of a case."
+def r1_bgp(default, items, base=None):
+    "r1's instance of a case, base set for every neighbor besides the table."
     groups = []
     for name, value in GROUPS.items():
         group = {"name": name, "remote-as": "external", "timers": {"connect-retry": 1}}
@@ -171,7 +178,9 @@ def r1_bgp(default, items):
     return {
         "autonomous-system": 65001,
         "ebgp-requires-policy": False,
-        "neighbor-defaults": capability(default, items),
+        "neighbor-defaults": {
+            "capability": dict(base or {}, **capability(default, items)["capability"])
+        },
         "group": groups,
         "dynamic-neighbors": {"range": ranges},
         "neighbor": neighbors,
@@ -234,23 +243,34 @@ def soft_version_lengths(router, at):
 
 
 def observed(tgen, default, items, encoding, marks):
-    "Every observer sees what its row holds, a software version in its encoding."
-    soft = any(seen is soft_version_received for _, seen in items)
+    """Every observer sees what its row holds, a software version in its
+    encoding: in the latest pass every observer receives one, in the
+    latest encoding where its row holds it, else in the earlier one."""
     for name in OBSERVERS:
         router = tgen.gears[name]
         want = held(default, name)
+        if encoding == "latest":
+            soft, form = True, "latest" if want else "earlier"
+        else:
+            soft, form = (
+                want and soft_version_received in [s for _, s in items],
+                encoding,
+            )
         for leaf, seen in items:
-            assert seen(router) == want, "%s %s: %s holds %s, received %s" % (
+            got = seen(router) if seen else soft_version_received(router)
+            assert got == (
+                want if seen else True
+            ), "%s %s: %s holds %s, received %s" % (
                 leaf,
                 "default on" if default else "default off",
                 name,
                 want,
                 received(router),
             )
-        if not want or not soft:
+        if not soft:
             continue
         version = received(router)["softwareVersion"]["receivedSoftwareVersion"]
-        length = min(len(version), SOFT_VERSION_MAX) + LENGTH_BYTE[encoding]
+        length = min(len(version), SOFT_VERSION_MAX) + LENGTH_BYTE[form]
         got = soft_version_lengths(router, marks[name])
         assert got and set(got) == {length}, "%s: lengths %s, not %s" % (
             name,
@@ -293,7 +313,7 @@ def test_the_table(tgen, encoding, default):
     items = PASSES[encoding]
     before = connections(tgen)
     marks = {name: log_length(tgen.gears[name]) for name in OBSERVERS}
-    r1_anew(r1, r1_bgp(default, items))
+    r1_anew(r1, r1_bgp(default, items, BASE[encoding]))
     wait_for(new_sessions(tgen, before), "the observers found no new session")
     observed(tgen, default, items, encoding, marks)
 
@@ -309,10 +329,11 @@ def test_the_table(tgen, encoding, default):
 
 
 def test_a_member_s_encoding_is_what_it_holds(tgen):
-    """r4's group sends the software version in the earlier encoding, r4
-    itself sets the latest: r4 holds both, and the earlier one decides
-    the encoding (bgp_open_capability()). An encoding that asks for r4's own setting
-    of the earlier one, which it has not, would be wrong."""
+    """r4's group turns the software version on, r4 itself sets the latest
+    encoding: each leaf resolves alone, so r4 holds the capability from
+    its group and the encoding from itself, and r1 sends the latest
+    encoding. An encoding that asks for r4's own setting of the
+    capability, which it has not, would send none."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r4 = tgen.gears["r1"], tgen.gears["r4"]
@@ -342,6 +363,6 @@ def test_a_member_s_encoding_is_what_it_holds(tgen):
     )
     wait_for(new_session(r4, before), "r4 found no new session")
     version = received(r4)["softwareVersion"]["receivedSoftwareVersion"]
-    want = min(len(version), SOFT_VERSION_MAX) + LENGTH_BYTE["earlier"]
+    want = min(len(version), SOFT_VERSION_MAX) + LENGTH_BYTE["latest"]
     got = soft_version_lengths(r4, at)
     assert got and set(got) == {want}, "lengths %s, not %s" % (got, want)
