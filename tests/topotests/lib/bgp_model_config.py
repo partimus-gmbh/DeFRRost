@@ -204,7 +204,9 @@ class _Peer:
     """A neighbor, interface neighbor or peer-group of one input. made:
     the input creates it (remote-as or group), else it only names one the
     router has. active: its families after the input, explicit: the
-    admin-state leaves the input sets on a peer it did not make."""
+    admin-state leaves the input sets by name (activate, deactivate), which
+    are written also where they equal what the peer inherits: the router
+    may hold another value from an earlier input."""
 
     def __init__(self, kind, key, made):
         self.kind = kind
@@ -251,6 +253,7 @@ class _Instance:
             fresh = _Peer(kind, key, True)
             if peer is not None:
                 fresh.leaves, fresh.af = peer.leaves, peer.af
+                fresh.explicit = peer.explicit
             peer = fresh
             self.peers[key] = peer
         if group is not None:
@@ -281,7 +284,7 @@ class _Instance:
                 target.active.add(family)
             else:
                 target.active.discard(family)
-            if not target.made:
+            if target is peer or not target.made:
                 target.explicit[family] = "enable" if on else "disable"
 
     # ------------------------------------------------------------ leaves
@@ -365,11 +368,13 @@ class _Instance:
         inherited = DEFAULT_ACTIVE
         if peer.kind != "peer-group" and peer.group in self.groups:
             inherited = self.groups[peer.group].active
-        return {
+        admin = {
             f: ("enable" if f in peer.active else "disable")
             for f in peer.active | inherited
             if (f in peer.active) != (f in inherited)
         }
+        admin.update(peer.explicit)
+        return admin
 
     def _peer_tree(self, peer):
         entry = {_key_name(peer.kind): peer.key}
