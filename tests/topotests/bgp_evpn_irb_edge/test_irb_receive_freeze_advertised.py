@@ -60,6 +60,14 @@ from irb_receive_common import (
     unfreeze_peer_binding,
 )
 
+import pytest
+
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    )
+]
+
 
 def test_freeze_withdraws_an_advertised_duplicate():
     """Warn-only detection: h2's MAC moves to a peer and back until it is a

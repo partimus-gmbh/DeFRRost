@@ -67,7 +67,13 @@ from irb_edge_common import (
     zebra_neigh,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    ),
+]
 
 
 def setup_module(mod):

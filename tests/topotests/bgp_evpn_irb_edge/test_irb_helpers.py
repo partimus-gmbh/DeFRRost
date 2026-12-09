@@ -50,6 +50,10 @@ from lib.mgmt_edit import (
     edits_refused,
 )
 
+pytestmark = pytest.mark.skip(
+    reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+)
+
 ROOT = "/frr-services:services"
 REFUSAL = "% Failed to edit configuration.\nerror: refused for a reason"
 

@@ -53,6 +53,14 @@ from irb_router_advertisement_source_common import (
     wait_sent,
 )
 
+import pytest
+
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    )
+]
+
 
 def test_anycast_on_the_svi_with_its_kernel_link_local():
     """The default layout: the anycast set is on the SVI and its

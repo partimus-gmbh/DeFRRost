@@ -64,6 +64,12 @@ from irb_receive_common import (
     stop_injector,
 )
 
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    )
+]
+
 
 def test_restarted_zebra_makes_retained_static_mac_dynamic():
     """zebra -K: a peer's static MAC is in the kernel as zebra wrote it

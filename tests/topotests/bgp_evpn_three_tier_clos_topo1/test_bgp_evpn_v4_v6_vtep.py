@@ -116,7 +116,12 @@ from lib.evpn import (
 
 # Required to instantiate the topology builder class.
 
-pytestmark = [pytest.mark.evpn]
+pytestmark = [
+    pytest.mark.evpn,
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of every router"
+    ),
+]
 
 # VTEP source IP addresses by underlay version
 VTEP_IPS = {

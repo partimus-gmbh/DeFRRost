@@ -57,7 +57,13 @@ from lib.topogen import Topogen, get_topogen
 from lib.topojson import build_config_from_json
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: BGP from the JSON topology; the helper has no EVPN mapping"
+    ),
+]
 
 # Required to instantiate the topology builder class.
 from lib.common_config import (

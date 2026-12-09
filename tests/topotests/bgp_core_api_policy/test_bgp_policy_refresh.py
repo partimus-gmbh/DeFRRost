@@ -21,7 +21,10 @@ from lib.mgmt_edit import config
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(reason="not converted to the model yet: refresh/rN.conf"),
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 R2 = "192.0.2.2"

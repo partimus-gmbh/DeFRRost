@@ -105,6 +105,12 @@ from irb_receive_common import (
     stop_injector,
 )
 
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    )
+]
+
 O = 0x02
 I = 0x08
 

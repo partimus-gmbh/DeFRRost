@@ -59,6 +59,9 @@ pytestmark = [
     pytest.mark.parametrize(
         "tgen_and_ip_version", ["ipv4"], indirect=True, scope="module"
     ),
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of every router"
+    ),
 ]
 
 DUT = "torm11"

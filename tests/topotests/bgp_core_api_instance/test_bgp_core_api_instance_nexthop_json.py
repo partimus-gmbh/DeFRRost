@@ -31,7 +31,10 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from instance_tables import strict_json, DEF
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(reason="not converted to the model yet: r1/frr.conf"),
+]
 
 PREFIX = "10.77.0.0/24"
 

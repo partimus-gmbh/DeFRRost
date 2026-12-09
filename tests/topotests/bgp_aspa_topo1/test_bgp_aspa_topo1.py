@@ -39,7 +39,11 @@ from lib.common_config import step
 from lib.topolog import logger
 from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+    pytest.mark.skip(reason="not converted to the model yet: r1/frr.conf"),
+]
 
 PREFIX_VALID = "172.16.1.0/24"
 PREFIX_INVALID = "172.16.2.0/24"

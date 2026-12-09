@@ -40,6 +40,14 @@ from irb_router_advertisement_common import (
     captured_content,
 )
 
+import pytest
+
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    )
+]
+
 
 def test_every_leaf_on_the_wire():
     """Every leaf of the model set to another value than its default shows

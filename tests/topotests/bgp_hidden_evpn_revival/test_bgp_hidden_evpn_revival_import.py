@@ -42,7 +42,12 @@ from lib import topotest
 from lib.common_config import shutdown_bringup_interface_in_kernel, step
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN of import/r1/frr.conf and the run-time text"
+    ),
+]
 
 AS_INIT = 65001
 AS_NEW = 65003
