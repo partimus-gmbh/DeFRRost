@@ -258,3 +258,20 @@ def test_a_vrf_vni_without_bgpd_is_zebras(tmp_path):
     text, built = _vrf_build(tmp_path, bgpd=False)
     assert "vni 75100" in text and "no vni 75200" in text, text
     assert built == {}
+
+
+def test_deleting_a_vrf_instance_takes_its_evpn_settings():
+    """The tenant's IP prefix routes, RD and route targets were settings of
+    the VRF's BGP instance: they go with it. The L3VNI is zebra's."""
+    bgp = {"local_as": "100", "vrf": "RED", "delete": True}
+    _, removes = bgp_model_config.edits(TOPO, {"bgp": bgp}, "r1", state={})
+    tenant = "/frr-services:services/l3vpn[name='RED']"
+    evpn = "%s/domain[name='%s']/evpn" % (tenant, DOMAIN)
+    assert sorted(bgp_model_config.xpath(r) for r in removes) == sorted(
+        [
+            tenant + "/frr-bgp:bgp",
+            evpn + "/ip-prefix-routes",
+            evpn + "/rd",
+            evpn + "/route-target",
+        ]
+    )
