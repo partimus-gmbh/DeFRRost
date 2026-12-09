@@ -8,7 +8,7 @@
 With a model bgpd (r1: zebra, mgmtd, bgpd
 --model): the domain and the L2VNIs of the bridge domains from the tree.
 
-r2 is a classic VTEP with advertise-all-vni and every VNI, the observer:
+r2 is a VTEP with every VNI, the observer:
 r1's routes are read in r2's EVPN table (by RD) and r1 as a remote VTEP of
 a VNI in r2's zebra. r1 has the tenant RED (VRF RED) with the bridge
 domains bd100, bd200 and bd300 (VNIs 100, 200, 300; br100 to br300 in VRF
@@ -147,7 +147,10 @@ def tgen(request):
         os.path.join(CWD, "bridge_domains/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "bridge_domains/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "bridge_domains/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -854,40 +857,6 @@ def test_local_mac_override_removed_while_not_live(tgen):
     finally:
         r1.cmd("ip link set br200 master RED")
         r1.cmd("ip link del dummy200")
-
-
-def test_classic_bgpd_ignores_a_declared_rd(tgen):
-    """r2 runs a classic bgpd: a bridge domain's rd in its tree is taken by
-    mgmtd and not applied by mode; r2's zebra says so: the log line
-    and servicesEvpnIgnored name the RD."""
-    r2 = tgen.gears["r2"]
-    at = len(r2.run("cat %s/zebra.log" % r2.gearlogdir))
-    tree = services((100,))
-    tree[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["rd"] = {
-        "as2": {"administrator": 65000, "assigned-number": 77}
-    }
-    # a domain setting only bgpd applies needs the AS of l3vpn default: its
-    # BGP with its AS in mgmtd's tree, which a classic bgpd ignores
-    edits_ok(
-        r2,
-        [
-            ("merge", BGP, {"frr-bgp:bgp": {"autonomous-system": 65000}}),
-            ("merge", ROOT, tree),
-        ],
-    )
-
-    def ignored():
-        out = r2.vtysh_cmd("show evpn json", isjson=True)
-        path = out.get("servicesEvpnIgnored", "")
-        if not path.endswith("/evpn/rd/as2/administrator"):
-            return "servicesEvpnIgnored %r" % path
-        log = r2.run("cat %s/zebra.log" % r2.gearlogdir)[at:]
-        if "frr-services: EVPN mode classic, %s" % path not in log:
-            return "no log line of %s" % path
-        return None
-
-    expect(ignored, "the classic zebra does not say the RD is ignored")
-    edit_ok(r2, "remove", ROOT)
 
 
 def test_memory_leaks(tgen):

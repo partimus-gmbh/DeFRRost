@@ -6,7 +6,7 @@
 
 """
 The life of the object of a bridge domain at a model bgpd (r1: zebra,
-mgmtd, bgpd --model) against what zebra sends, seen at the classic VTEP r2:
+mgmtd, bgpd --model) against what zebra sends, seen at the VTEP r2:
 
 - the base instance removed and made again twice while zebra's full
   replay of the first making has sent its VNI adds and waits for its kernel
@@ -166,7 +166,10 @@ def tgen(request):
         os.path.join(CWD, "object_life/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "object_life/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "object_life/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

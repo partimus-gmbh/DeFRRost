@@ -7,7 +7,7 @@
 """
 The EAD per ES routes of a local Ethernet segment of a model bgpd (r1:
 zebra, mgmtd, bgpd --model) in several bridge domains, seen at the
-classic peer r2: ead-es-route-evi-limit below the number of the
+peer r2: ead-es-route-evi-limit below the number of the
 segment's bridge domains, equal to it, above it and unset. r2 holds as
 many EAD per ES routes of r1 as the limit splits the bridge domains
 into, each under an RD of its own, carrying at most the limit of route
@@ -141,7 +141,10 @@ def tgen(request):
         os.path.join(CWD, "mh_local_es/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "mh_local_es/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "mh_local_es/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
