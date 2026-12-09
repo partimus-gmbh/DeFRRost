@@ -294,13 +294,6 @@ NOT_BUILT = [
     (BGP, {"srv6": {"encapsulation-behavior": "h-encaps-red"}}),
     (BGP, {"srv6": {"vpn-sid": "auto"}}),
     (BGP, {"best-path": {"prefer-mpls-over-srv6": False}}),
-    (TOP, {"all-instances": {"snmp": {"agentx": True}}}),
-    (TOP, {"all-instances": {"snmp": {"traps": {"rfc4273": True}}}}),
-    (
-        TOP,
-        {"all-instances": {"mrt-dump": {"routing-table": {"path": "/tmp/r1-table"}}}},
-    ),
-    (TOP, {"all-instances": {"mrt-dump": {"updates": {"extended-timestamp": True}}}}),
     # all-instances/interface is built but its label swap
     # (bgp_model_vpn/test_bgp_model_interface_flags.py); false is taken
     (
@@ -331,6 +324,33 @@ def test_a_setting_that_is_not_built_is_refused(tgen, path, data):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     edit_refused(r1, "merge", path, {MODULE: data}, "is not built yet", path)
+
+
+# Built settings of all instances that are refused: r1's bgpd runs without
+# the snmp module, a dump needs a path. The JSON below all-instances, the
+# text of the refusal.
+REFUSED_BUILT = [
+    (
+        {"snmp": {"agentx": True}},
+        "bgpd was started without the snmp module (-M snmp): "
+        "all-instances/snmp/agentx cannot be true",
+    ),
+    (
+        {"mrt-dump": {"updates": {"extended-timestamp": True}}},
+        "all-instances/mrt-dump/updates: extended-timestamp without a path: "
+        "the dump needs a path",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "data,message", REFUSED_BUILT, ids=["snmp-agentx", "mrt-dump-no-path"]
+)
+def test_a_built_setting_of_all_instances_is_refused(tgen, data, message):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_refused(r1, "merge", TOP, {MODULE: {"all-instances": data}}, message, TOP)
 
 
 def test_no_kernel_stays_after_commits(tgen):

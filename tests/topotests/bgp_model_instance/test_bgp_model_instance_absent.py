@@ -153,7 +153,11 @@ REFUSED = [
         WAIT,
     ),
     (edits({"srv6": {"locator": "loc1"}}), NOT_BUILT),
-    (edits(top={"all-instances": {"snmp": {"agentx": True}}}), NOT_BUILT),
+    (
+        edits(top={"all-instances": {"mrt-dump": {"updates": {"interval": 60}}}}),
+        "all-instances/mrt-dump/updates: interval without a path: "
+        "the dump needs a path",
+    ),
     (edits(top={"view": view(**{"router-id": "0.0.0.0"})}), "view v1: " + ROUTER_ID),
     (
         edits(top={"view": view(**{"shutdown-message": TOO_LONG})}),
@@ -185,7 +189,7 @@ IDS = [
     "shutdown-message-too-long",
     "update-delay-pair",
     "srv6-not-built",
-    "snmp-not-built",
+    "mrt-dump-no-path",
     "view-router-id-zero",
     "view-shutdown-message-too-long",
     "view-update-delay-pair",
