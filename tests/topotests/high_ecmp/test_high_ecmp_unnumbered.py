@@ -30,12 +30,7 @@ from lib.common_config import (
     start_router_daemons,
 )
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the BGP files loaded at run time; test_bgp_route_cleanup fails on a classic bgpd too"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -90,7 +85,7 @@ def setup_module(module):
         router.load_frr_config(
             daemons=[
                 ("zebra", "-s 180000000"),
-                ("bgpd", "--model"),
+                "bgpd",
                 "sharpd",
             ],
         )
