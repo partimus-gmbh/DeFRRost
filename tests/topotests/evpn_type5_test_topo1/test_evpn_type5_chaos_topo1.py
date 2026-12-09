@@ -553,7 +553,17 @@ def test_RT_verification_auto_p0(request):
             else:
                 temp[dut]["bgp"].append({"local_as": as_num, "delete": True})
 
-    result = create_router_bgp(tgen, topo, input_dict_2)
+    # the VRF instances first: the tenants keep their L3VNI until
+    # their IP-VRF is gone, the base instance gives an L3VNI its AS
+    vrf_deletes = {
+        r: {"bgp": [b for b in d["bgp"] if "vrf" in b]}
+        for r, d in input_dict_2.items()
+    }
+    base_deletes = {
+        r: {"bgp": [b for b in d["bgp"] if "vrf" not in b]}
+        for r, d in input_dict_2.items()
+    }
+    result = create_router_bgp(tgen, topo, vrf_deletes)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     input_dict_vni = {
@@ -566,6 +576,17 @@ def test_RT_verification_auto_p0(request):
         }
     }
     result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
+    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+
+    result = create_router_bgp(tgen, topo, base_deletes)
+    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+
+    # the base instance gives the L3VNIs their AS again
+    base_local = {
+        r: {"bgp": [b for b in topo_local["routers"][r]["bgp"] if "vrf" not in b]}
+        for r in input_dict_2
+    }
+    result = create_router_bgp(tgen, topo, base_local)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     input_dict_vni = {
