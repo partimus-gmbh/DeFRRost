@@ -1319,13 +1319,6 @@ static char **new_completion(const char *text, int start, int end)
 }
 
 /* Vty node structures. */
-static struct cmd_node bgp_node = {
-	.name = "bgp",
-	.node = BGP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
 static struct cmd_node rip_node = {
 	.name = "rip",
 	.node = RIP_NODE,
@@ -1532,138 +1525,6 @@ static struct cmd_node zebra_node = {
 	.node = ZEBRA_NODE,
 	.parent_node = CONFIG_NODE,
 	.prompt = "%s(config-router)# ",
-};
-
-static struct cmd_node bgp_vpnv4_node = {
-	.name = "bgp vpnv4",
-	.node = BGP_VPNV4_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_vpnv6_node = {
-	.name = "bgp vpnv6",
-	.node = BGP_VPNV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_flowspecv4_node = {
-	.name = "bgp ipv4 flowspec",
-	.node = BGP_FLOWSPECV4_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_flowspecv6_node = {
-	.name = "bgp ipv6 flowspec",
-	.node = BGP_FLOWSPECV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4_unreachability_node = {
-	.name = "bgp ipv4 unreachability",
-	.node = BGP_IPV4U_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6_unreachability_node = {
-	.name = "bgp ipv6 unreachability",
-	.node = BGP_IPV6U_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4_node = {
-	.name = "bgp ipv4 unicast",
-	.node = BGP_IPV4_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4m_node = {
-	.name = "bgp ipv4 multicast",
-	.node = BGP_IPV4M_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4l_node = {
-	.name = "bgp ipv4 labeled unicast",
-	.node = BGP_IPV4L_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6_node = {
-	.name = "bgp ipv6",
-	.node = BGP_IPV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6m_node = {
-	.name = "bgp ipv6 multicast",
-	.node = BGP_IPV6M_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_evpn_node = {
-	.name = "bgp evpn",
-	.node = BGP_EVPN_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_evpn_vni_node = {
-	.name = "bgp evpn vni",
-	.node = BGP_EVPN_VNI_NODE,
-	.parent_node = BGP_EVPN_NODE,
-	.prompt = "%s(config-router-af-vni)# ",
-};
-
-static struct cmd_node bgp_ipv6l_node = {
-	.name = "bgp ipv6 labeled unicast",
-	.node = BGP_IPV6L_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bmp_node = {
-	.name = "bmp",
-	.node = BMP_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-bgp-bmp)# "
-};
-
-static struct cmd_node bgp_srv6_node = {
-	.name = "bgp srv6",
-	.node = BGP_SRV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-srv6)# ",
-};
-
-static struct cmd_node bgp_ls_node = {
-	.name = "bgp link-state",
-	.node = BGP_LS_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
 };
 
 static struct cmd_node ospf_node = {
@@ -1930,160 +1791,6 @@ DEFUNSH(VTYSH_ZEBRA, srv6_sid_format_f4024_uncompressed, srv6_sid_format_f4024_u
 }
 
 #ifdef HAVE_BGPD
-DEFUNSH(VTYSH_BGPD, router_bgp, router_bgp_cmd,
-	"router bgp [ASNUM [<view|vrf> VIEWVRFNAME] [as-notation <dot|dot+|plain>]]",
-	ROUTER_STR BGP_STR AS_STR
-	"BGP view\nBGP VRF\n"
-	"View/VRF name\n"
-	"Force the AS notation output\n"
-	"use 'AA.BB' format for AS 4 byte values\n"
-	"use 'AA.BB' format for all AS values\n"
-	"use plain format for all AS values\n")
-{
-	vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
-#ifdef KEEP_OLD_VPN_COMMANDS
-DEFUNSH(VTYSH_BGPD, address_family_vpnv4, address_family_vpnv4_cmd,
-	"address-family vpnv4 [unicast]",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV4_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_vpnv6, address_family_vpnv6_cmd,
-	"address-family vpnv6 [unicast]",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV6_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* KEEP_OLD_VPN_COMMANDS */
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4, address_family_ipv4_cmd,
-	"address-family ipv4 [unicast]",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV4_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_flowspecv4, address_family_flowspecv4_cmd,
-	"address-family ipv4 flowspec",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_FLOWSPECV4_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_flowspecv6, address_family_flowspecv6_cmd,
-	"address-family ipv6 flowspec",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_FLOWSPECV6_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4_unreachability, address_family_ipv4_unreachability_cmd,
-	"address-family ipv4 unreachability",
-	"Enter Address Family command mode\n" BGP_AF_STR BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV4U_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6_unreachability, address_family_ipv6_unreachability_cmd,
-	"address-family ipv6 unreachability",
-	"Enter Address Family command mode\n" BGP_AF_STR BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV6U_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4_multicast,
-	address_family_ipv4_multicast_cmd, "address-family ipv4 multicast",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV4M_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4_vpn, address_family_ipv4_vpn_cmd,
-	"address-family ipv4 vpn",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV4_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv4_labeled_unicast,
-	address_family_ipv4_labeled_unicast_cmd,
-	"address-family ipv4 labeled-unicast",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV4L_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6, address_family_ipv6_cmd,
-	"address-family ipv6 [unicast]",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV6_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6_multicast,
-	address_family_ipv6_multicast_cmd, "address-family ipv6 multicast",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV6M_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6_vpn, address_family_ipv6_vpn_cmd,
-	"address-family ipv6 vpn",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_VPNV6_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_ipv6_labeled_unicast,
-	address_family_ipv6_labeled_unicast_cmd,
-	"address-family ipv6 labeled-unicast",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_IPV6L_NODE;
-	return CMD_SUCCESS;
-}
-
 DEFUNSH(VTYSH_BGPD,
 	rpki,
 	rpki_cmd,
@@ -2096,80 +1803,6 @@ DEFUNSH(VTYSH_BGPD,
 		vty->node = RPKI_VRF_NODE;
 	return CMD_SUCCESS;
 }
-
-DEFUNSH(VTYSH_BGPD,
-	bmp_targets,
-	bmp_targets_cmd,
-	"bmp targets BMPTARGETS",
-	"BGP Monitoring Protocol\n"
-	"Create BMP target group\n"
-	"Name of the BMP target group\n")
-{
-	vty->node = BMP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD,
-        bgp_srv6,
-        bgp_srv6_cmd,
-        "segment-routing srv6",
-        "Segment-Routing configuration\n"
-        "Segment-Routing SRv6 configuration\n")
-{
-	vty->node = BGP_SRV6_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD,
-        exit_bgp_srv6,
-        exit_bgp_srv6_cmd,
-        "exit",
-        "exit Segment-Routing SRv6 configuration\n")
-{
-	if (vty->node == BGP_SRV6_NODE)
-		vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD,
-        quit_bgp_srv6,
-        quit_bgp_srv6_cmd,
-        "quit",
-        "quit Segment-Routing SRv6 configuration\n")
-{
-	if (vty->node == BGP_SRV6_NODE)
-		vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_evpn, address_family_evpn_cmd,
-	"address-family <l2vpn evpn>",
-	"Enter Address Family command mode\n"
-	BGP_AF_STR
-	BGP_AF_MODIFIER_STR)
-{
-	vty->node = BGP_EVPN_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, bgp_evpn_vni, bgp_evpn_vni_cmd, "vni " CMD_VNI_RANGE,
-	"VXLAN Network Identifier\n"
-	"VNI number\n")
-{
-	vty->node = BGP_EVPN_VNI_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, address_family_link_state, address_family_link_state_cmd,
-	"address-family link-state [link-state]",
-	"Enter Address Family command mode\n"
-	"Link-State Address Family\n"
-	"Link-State Subsequent Address Family\n")
-{
-	vty->node = BGP_LS_NODE;
-	return CMD_SUCCESS;
-}
-
 #endif /* HAVE_BGPD */
 
 DEFUNSH(VTYSH_KEYS, key_chain, key_chain_cmd, "key chain WORD",
@@ -2701,30 +2334,6 @@ DEFUNSH(VTYSH_REALLYALL, vtysh_quit_all, vtysh_quit_all_cmd, "quit",
 }
 
 #ifdef HAVE_BGPD
-DEFUNSH(VTYSH_BGPD, exit_address_family, exit_address_family_cmd,
-	"exit-address-family", "Exit from Address Family configuration mode\n")
-{
-	if (vty->node == BGP_IPV4_NODE || vty->node == BGP_IPV4M_NODE
-	    || vty->node == BGP_IPV4L_NODE || vty->node == BGP_VPNV4_NODE
-	    || vty->node == BGP_VPNV6_NODE || vty->node == BGP_IPV6_NODE
-	    || vty->node == BGP_IPV6L_NODE || vty->node == BGP_IPV6M_NODE
-	    || vty->node == BGP_EVPN_NODE
-	    || vty->node == BGP_FLOWSPECV4_NODE
-	    || vty->node == BGP_FLOWSPECV6_NODE
-	    || vty->node == BGP_LS_NODE
-	    || vty->node == BGP_IPV4U_NODE
-	    || vty->node == BGP_IPV6U_NODE)
-		vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, exit_vni, exit_vni_cmd, "exit-vni", "Exit from VNI mode\n")
-{
-	if (vty->node == BGP_EVPN_VNI_NODE)
-		vty->node = BGP_EVPN_NODE;
-	return CMD_SUCCESS;
-}
-
 DEFUNSH(VTYSH_BGPD, rpki_exit, rpki_exit_cmd, "exit",
 	"Exit current mode and down to previous mode\n")
 {
@@ -2736,19 +2345,6 @@ DEFUNSH(VTYSH_BGPD, rpki_quit, rpki_quit_cmd, "quit",
 	"Exit current mode and down to previous mode\n")
 {
 	return rpki_exit(self, vty, argc, argv);
-}
-
-DEFUNSH(VTYSH_BGPD, bmp_exit, bmp_exit_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	vtysh_exit(vty);
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, bmp_quit, bmp_quit_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return bmp_exit(self, vty, argc, argv);
 }
 #endif /* HAVE_BGPD */
 
@@ -2859,20 +2455,6 @@ DEFUNSH(VTYSH_PBRD, vtysh_quit_pbr_map, vtysh_quit_pbr_map_cmd, "quit",
 	return vtysh_exit_pbr_map(self, vty, argc, argv);
 }
 #endif /* HAVE_PBRD */
-
-#ifdef HAVE_BGPD
-DEFUNSH(VTYSH_BGPD, vtysh_exit_bgpd, vtysh_exit_bgpd_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_BGPD, vtysh_quit_bgpd, vtysh_quit_bgpd_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit_bgpd(self, vty, argc, argv);
-}
-#endif /* HAVE_BGPD */
 
 #ifdef HAVE_OSPFD
 DEFUNSH(VTYSH_OSPFD, vtysh_exit_ospfd, vtysh_exit_ospfd_cmd, "exit",
@@ -5459,24 +5041,8 @@ void vtysh_init_vty(void)
 	cmd_init(0);
 	cmd_variable_handler_register(vtysh_var_handler);
 
-	install_node(&bgp_node);
 	install_node(&babel_node);
-	install_node(&bgp_vpnv4_node);
-	install_node(&bgp_vpnv6_node);
-	install_node(&bgp_flowspecv4_node);
-	install_node(&bgp_flowspecv6_node);
-	install_node(&bgp_ipv4_node);
-	install_node(&bgp_ipv4m_node);
-	install_node(&bgp_ipv4l_node);
-	install_node(&bgp_ipv6_node);
-	install_node(&bgp_ipv6m_node);
-	install_node(&bgp_ipv6l_node);
-	install_node(&bgp_evpn_node);
-	install_node(&bgp_evpn_vni_node);
 	install_node(&rpki_node);
-	install_node(&bmp_node);
-	install_node(&bgp_srv6_node);
-	install_node(&bgp_ls_node);
 	install_node(&rip_node);
 	install_node(&ripng_node);
 	install_node(&ospf_node);
@@ -5528,128 +5094,15 @@ void vtysh_init_vty(void)
 	install_node(&srv6_sid_format_usid_f3216_node);
 	install_node(&srv6_sid_format_usid_f4816_node);
 	install_node(&srv6_sid_format_uncompressed_f4024_node);
-	install_node(&bgp_ipv4_unreachability_node);
-	install_node(&bgp_ipv6_unreachability_node);
 
 	vtysh_init_cmd();
 
 	/* bgpd */
 #ifdef HAVE_BGPD
-	install_element(CONFIG_NODE, &router_bgp_cmd);
-	install_element(BGP_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_NODE, &vtysh_end_all_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_vpn_cmd);
-#ifdef KEEP_OLD_VPN_COMMANDS
-	install_element(BGP_NODE, &address_family_vpnv4_cmd);
-#endif /* KEEP_OLD_VPN_COMMANDS */
-	install_element(BGP_VPNV4_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_VPNV4_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_VPNV4_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_VPNV4_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_vpn_cmd);
-#ifdef KEEP_OLD_VPN_COMMANDS
-	install_element(BGP_NODE, &address_family_vpnv6_cmd);
-#endif /* KEEP_OLD_VPN_COMMANDS */
-	install_element(BGP_VPNV6_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_VPNV6_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_VPNV6_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_VPNV6_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_flowspecv4_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_FLOWSPECV4_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_flowspecv6_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_FLOWSPECV6_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_unreachability_cmd);
-	install_element(BGP_IPV4U_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV4U_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV4U_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV4U_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_unreachability_cmd);
-	install_element(BGP_IPV6U_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV6U_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV6U_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV6U_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_cmd);
-	install_element(BGP_IPV4_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV4_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV4_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV4_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_multicast_cmd);
-	install_element(BGP_IPV4M_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV4M_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV4M_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV4M_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv4_labeled_unicast_cmd);
-	install_element(BGP_IPV4L_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV4L_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV4L_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV4L_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_cmd);
-	install_element(BGP_IPV6_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV6_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV6_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV6_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_multicast_cmd);
-	install_element(BGP_IPV6M_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV6M_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV6M_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV6M_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_ipv6_labeled_unicast_cmd);
-	install_element(BGP_IPV6L_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_IPV6L_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_IPV6L_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_IPV6L_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_NODE, &address_family_evpn_cmd);
-	install_element(BGP_EVPN_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_EVPN_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_EVPN_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_EVPN_NODE, &exit_address_family_cmd);
-
-	install_element(BGP_EVPN_NODE, &bgp_evpn_vni_cmd);
-	install_element(BGP_EVPN_VNI_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_EVPN_VNI_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_EVPN_VNI_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_EVPN_VNI_NODE, &exit_vni_cmd);
-
 	install_element(CONFIG_NODE, &rpki_cmd);
 	install_element(RPKI_NODE, &rpki_exit_cmd);
 	install_element(RPKI_NODE, &rpki_quit_cmd);
 	install_element(RPKI_NODE, &vtysh_end_all_cmd);
-
-	install_element(BGP_NODE, &bmp_targets_cmd);
-	install_element(BMP_NODE, &bmp_exit_cmd);
-	install_element(BMP_NODE, &bmp_quit_cmd);
-	install_element(BMP_NODE, &vtysh_end_all_cmd);
-
-	install_element(BGP_NODE, &bgp_srv6_cmd);
-	install_element(BGP_SRV6_NODE, &exit_bgp_srv6_cmd);
-	install_element(BGP_SRV6_NODE, &quit_bgp_srv6_cmd);
-	install_element(BGP_SRV6_NODE, &vtysh_end_all_cmd);
-
-	install_element(BGP_NODE, &address_family_link_state_cmd);
-	install_element(BGP_LS_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_LS_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_LS_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_LS_NODE, &exit_address_family_cmd);
 #endif /* HAVE_BGPD */
 
 	/* ripd */
