@@ -31,15 +31,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import vtysh_json, wait_for
+from af_settings_lib import bgp_merge, bgp_xpath, vtysh_json, wait_for
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.isisd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.isisd, pytest.mark.mgmtd]
 
 
 @pytest.fixture(scope="module")
@@ -90,9 +85,7 @@ def test_last_neighbor_deleted(tgen):
     "The only neighbor of link-state deleted: the routes are withdrawn."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\nno neighbor 10.0.8.2\n"
-    )
+    edit_ok(tgen.gears["r1"], "remove", bgp_xpath() + "/neighbor[address='10.0.8.2']")
     wait_for(has_routes(tgen, False), "the routes after the neighbor's deletion")
 
 
@@ -100,8 +93,10 @@ def test_neighbor_activated_again(tgen):
     "The neighbor made and activated again: the routes come back."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\nneighbor 10.0.8.2 remote-as 65002\n"
-        "address-family link-state\nneighbor 10.0.8.2 activate\n"
-    )
+    neighbor = {
+        "address": "10.0.8.2",
+        "remote-as": 65002,
+        "address-family": {"link-state": {"admin-state": "enable"}},
+    }
+    bgp_merge(tgen.gears["r1"], {"neighbor": [neighbor]})
     wait_for(has_routes(tgen, True), "the TED after the activation", count=120)

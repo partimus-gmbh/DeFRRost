@@ -6,11 +6,11 @@
 
 """
 The deletion of an instance takes back every redistribution it has, the
-numbered ones included (redistribute ospf (1-65535)).
+numbered ones included (redistribute-ospf-instance).
 
 r1 runs OSPF instance 5 with r2, which announces its loopback 10.90.0.1/32.
 r1's bgpd is started without configuration; each test makes the default
-instance with "redistribute ospf 5" and checks that the OSPF route is in
+instance with redistribution of OSPF instance 5 and checks that the OSPF route is in
 BGP. A registration that stayed behind from a deleted instance makes the
 next one's registration a no-op: zebra is not asked again and sends the
 route nobody.
@@ -31,21 +31,19 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import config_block, vtysh_json, wait_for
+from af_settings_lib import bgp_merge, bgp_xpath, vtysh_json, wait_for
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.ospfd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd, pytest.mark.mgmtd]
 
 PREFIX = "10.90.0.1/32"
-INSTANCE = (
-    "configure terminal\nrouter bgp 65001\nbgp router-id 10.0.2.1\n"
-    "address-family ipv4 unicast\nredistribute ospf 5\n"
-)
+INSTANCE = {
+    "autonomous-system": 65001,
+    "router-id": "10.0.2.1",
+    "address-family": {
+        "ipv4-unicast": {"redistribute-ospf-instance": [{"instance": 5}]}
+    },
+}
 
 
 @pytest.fixture(scope="module")
@@ -88,10 +86,9 @@ def route_in_bgp(tgen):
 def make_and_delete(tgen):
     "The instance with its redistribution, its route in BGP, then deleted."
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(INSTANCE)
+    bgp_merge(r1, INSTANCE)
     wait_for(route_in_bgp(tgen), "the OSPF route redistributed")
-    r1.vtysh_cmd("configure terminal\nno router bgp 65001\n")
-    assert config_block(r1, "router bgp 65001") is None, "the instance stays"
+    edit_ok(r1, "remove", bgp_xpath())
 
 
 def test_ospf_converged(tgen):
@@ -106,9 +103,9 @@ def test_instance_made_again(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     make_and_delete(tgen)
-    tgen.gears["r1"].vtysh_cmd(INSTANCE)
+    bgp_merge(tgen.gears["r1"], INSTANCE)
     wait_for(route_in_bgp(tgen), "the OSPF route after the instance was made again")
-    tgen.gears["r1"].vtysh_cmd("configure terminal\nno router bgp 65001\n")
+    edit_ok(tgen.gears["r1"], "remove", bgp_xpath())
 
 
 def test_instance_made_again_after_zebra_restart(tgen):
@@ -131,5 +128,5 @@ def test_instance_made_again_after_zebra_restart(tgen):
 
     wait_for(bgpd_connected, "bgpd's connection to the new zebra")
 
-    r1.vtysh_cmd(INSTANCE)
+    bgp_merge(r1, INSTANCE)
     wait_for(route_in_bgp(tgen), "the OSPF route after zebra's restart")
