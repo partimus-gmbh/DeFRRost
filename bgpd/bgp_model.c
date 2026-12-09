@@ -38,6 +38,7 @@
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_conditional_adv.h"
+#include "bgpd/bgp_dump.h"
 /* the malformed route handling of the process */
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
@@ -1313,6 +1314,39 @@ static void bgp_model_malformed_handling_apply(const struct lyd_node *all)
 }
 
 /*
+ * The MRT dumps of the process (all-instances/mrt-dump): each kind runs
+ * where its path is set, with its interval and, for the message dumps,
+ * its timestamp resolution. The setter leaves a dump the tree describes
+ * as before alone, so a commit that does not change it keeps its file.
+ */
+static void bgp_model_mrt_dump_apply(const struct lyd_node *all)
+{
+	static const struct {
+		const char *kind;
+		enum bgp_dump_type type, type_et;
+	} kinds[] = {
+		{ "mrt-dump/all-messages", BGP_DUMP_ALL, BGP_DUMP_ALL_ET },
+		{ "mrt-dump/updates", BGP_DUMP_UPDATES, BGP_DUMP_UPDATES_ET },
+		{ "mrt-dump/routing-table", BGP_DUMP_ROUTES, BGP_DUMP_ROUTES },
+	};
+	char path[64];
+	const char *file;
+	bool et;
+	uint32_t interval;
+	size_t i;
+
+	for (i = 0; i < array_size(kinds); i++) {
+		snprintfrr(path, sizeof(path), "%s/path", kinds[i].kind);
+		file = written(all, path) ? yang_dnode_get_string(all, "%s", path) : NULL;
+		snprintfrr(path, sizeof(path), "%s/interval", kinds[i].kind);
+		interval = number(all, path, 0);
+		snprintfrr(path, sizeof(path), "%s/extended-timestamp", kinds[i].kind);
+		et = onoff(all, path, false);
+		bgp_dump_set(et ? kinds[i].type_et : kinds[i].type, file, interval);
+	}
+}
+
+/*
  * The settings of the process that no instance has a value of: all is the
  * node of the settings of all instances, NULL where the tree has none, and
  * then each has its default. A start option that keeps routes out of the
@@ -1337,6 +1371,7 @@ static void bgp_model_process_apply(const struct lyd_node *all)
 	bm->outq_limit = number(all, "output-queue-limit", BM_DEFAULT_Q_LIMIT);
 	/* what a malformed EVPN route does */
 	bgp_model_malformed_handling_apply(all);
+	bgp_model_mrt_dump_apply(all);
 }
 
 /* bgp_model_next_view(), in bgpd/bgp_model_rules.c. */

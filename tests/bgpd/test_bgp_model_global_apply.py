@@ -28,6 +28,23 @@ CASES = [
     "resend: each entry sent holds the action once more",
     "resend: the list removed sends the entries for every interface",
     "resend: a list of IPv6 sends the entry of IPv6 alone",
+    "mrt: a tree without dumps is taken",
+    "mrt: no dump of any kind",
+    "mrt: a dump of all messages is taken",
+    "mrt: the dump of all messages runs",
+    "mrt: its file is open",
+    "mrt: another setting leaves the dump",
+    "mrt: and does not open its file again",
+    "mrt: extended timestamps",
+    "mrt: the changed dump opens its file again",
+    "mrt: an interval, the updates and the table",
+    "mrt: the files of the updates and the table are open",
+    "mrt: the dump of all messages removed, the others changed",
+    "mrt: the empty tree ends every dump",
+    "mrt: a cold start equals the live change",
+    "mrt: an interval without a path is refused",
+    "mrt: extended timestamps without a path are refused",
+    "mrt: a refused tree leaves the dumps",
 ]
 
 for case in CASES:

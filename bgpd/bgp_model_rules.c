@@ -620,7 +620,6 @@ static const char *const not_built_instance[] = {
 /* all-instances/interface is built but its label swap (interfaces_validate()) */
 static const char *const not_built[] = {
 	"all-instances/snmp",
-	"all-instances/mrt-dump",
 };
 
 /* The first leaf at or below node that the tree writes itself and that is no list key. */
@@ -786,6 +785,35 @@ static int top_not_built_validate(const struct lyd_node *top, char *errmsg, size
 
 	leaf = not_built_written(top, not_built, array_size(not_built), false);
 	return leaf ? not_built_refused(leaf, errmsg, errmsg_len) : NB_OK;
+}
+
+/*
+ * The MRT dumps of all (all-instances, NULL: none): a kind that writes an
+ * interval or a timestamp resolution without a path would be a commit
+ * that dumps nothing, so it is refused.
+ */
+static int mrt_dump_validate(const struct lyd_node *all, char *errmsg, size_t errmsg_len)
+{
+	static const char *const kinds[] = { "all-messages", "updates", "routing-table" };
+	static const char *const leaves[] = { "interval", "extended-timestamp" };
+	char path[64];
+	size_t k, l;
+
+	for (k = 0; k < array_size(kinds); k++) {
+		snprintfrr(path, sizeof(path), "mrt-dump/%s/path", kinds[k]);
+		if (bgp_model_written(all, path))
+			continue;
+		for (l = 0; l < array_size(leaves); l++) {
+			snprintfrr(path, sizeof(path), "mrt-dump/%s/%s", kinds[k], leaves[l]);
+			if (!bgp_model_written_itself(all, path))
+				continue;
+			snprintfrr(errmsg, errmsg_len,
+				   "all-instances/mrt-dump/%s: %s without a path: the dump needs a path",
+				   kinds[k], leaves[l]);
+			return NB_ERR_VALIDATION;
+		}
+	}
+	return NB_OK;
 }
 
 /*
@@ -4635,6 +4663,8 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 		return ret;
 	if (top) {
 		ret = top_not_built_validate(top, errmsg, errmsg_len);
+		if (ret == NB_OK)
+			ret = mrt_dump_validate(all, errmsg, errmsg_len);
 		if (ret == NB_OK)
 			ret = interfaces_validate(all, errmsg, errmsg_len);
 		for (view = bgp_model_next_view(top, NULL); ret == NB_OK && view;
