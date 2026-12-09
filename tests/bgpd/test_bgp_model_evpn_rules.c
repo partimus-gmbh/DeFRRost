@@ -536,6 +536,10 @@ static void primary_ip_cases(void)
 	",\"neighbor\":[{\"address\":\"10.0.0.2\",\"remote-as\":\"internal\","                     \
 	"\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]"
 #define NB_DOMAIN ",\"neighbor\":[{\"address\":\"10.0.0.2\",\"remote-as\":\"internal\",\"domain\":[\"dc\"]}]"
+/* the neighbor with both */
+#define NB_EVPN_DOMAIN                                                                             \
+	",\"neighbor\":[{\"address\":\"10.0.0.2\",\"remote-as\":\"internal\",\"domain\":[\"dc\"]," \
+	"\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]"
 #define ND_EVPN   ",\"neighbor-defaults\":{\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}"
 /* the l3vpn u in the VRF underlay with its BGP body (no AS: l3vpn default's) */
 #define U(body)	  "{\"name\":\"u\",\"vrf\":\"underlay\",\"frr-bgp:bgp\":{\"router-id\":\"10.0.0.1\"" body "}}"
@@ -568,8 +572,8 @@ static void underlay_cases(void)
 		    TREE(SVC_NOU(BASE("") "," U(""))), "default", true);
 	underlay_is("underlay: unset without l3vpn default is none",
 		    TREE(SVC_NOU(U(""))), NULL, false);
-	underlay_is("underlay: no domain is l3vpn default", TREE(BT1(BASE(""), "")), "default",
-		    true);
+	underlay_is("underlay: no domain is l3vpn default",
+		    TREE("\"frr-services:services\":{\"l3vpn\":[" BASE("") "]}"), "default", true);
 	underlay_is("underlay: default named", TREE(SVC_U("default", BASE("") "," U(""))),
 		    "default", true);
 	underlay_is("underlay: a non-default l3vpn named", TREE(SVC_U("u", BASE("") "," U(""))),
@@ -581,12 +585,12 @@ static void underlay_cases(void)
 
 	/* the EVPN family and the session's domain follow the underlay */
 	accepted("underlay: unset, EVPN neighbor in l3vpn default",
-		 TREE(SVC_NOU(BASE(NB_EVPN ND_EVPN NB_DOMAIN) "," U(""))));
+		 TREE(SVC_NOU(BASE(NB_EVPN_DOMAIN ND_EVPN) "," U(""))));
 	refused("underlay: unset, EVPN neighbor in a tenant",
 		TREE(SVC_NOU(BASE("") "," U(NB_EVPN))),
 		X_U_BGP X_NB_EVPN ": " BGP_MODEL_NOT_OF_FAMILY);
 	accepted("underlay: default named, EVPN neighbor in l3vpn default",
-		 TREE(SVC_U("default", BASE(NB_EVPN NB_DOMAIN) "," U(""))));
+		 TREE(SVC_U("default", BASE(NB_EVPN_DOMAIN) "," U(""))));
 	refused("underlay: default named, EVPN neighbor in a tenant",
 		TREE(SVC_U("default", BASE("") "," U(NB_EVPN))),
 		X_U_BGP X_NB_EVPN ": " BGP_MODEL_NOT_OF_FAMILY);
