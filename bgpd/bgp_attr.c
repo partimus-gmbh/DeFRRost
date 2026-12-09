@@ -5462,8 +5462,8 @@ size_t bgp_packet_mpattr_start(struct stream *s, struct peer *peer, afi_t afi,
 	return sizep;
 }
 
-static void bgp_packet_nhc(struct stream *s, struct peer *peer, afi_t afi, safi_t safi,
-			   struct attr *attr, struct bgp_path_info *bpi)
+static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr, struct peer *peer,
+			   afi_t afi, safi_t safi, struct attr *attr, struct bgp_path_info *bpi)
 {
 	size_t sizep;
 	iana_afi_t pkt_afi = IANA_AFI_IPV4;
@@ -5499,6 +5499,8 @@ static void bgp_packet_nhc(struct stream *s, struct peer *peer, afi_t afi, safi_
 
 	nh_afi = bgp_packet_nexthop_afi(peer, afi, safi, attr);
 
+	/* the per-peer formatting writes the next hop it sends here too */
+	bpacket_attr_vec_arr_set_vec(vecarr, BGP_ATTR_VEC_NHC, s, NULL);
 	if (nh_afi == AFI_IP) {
 		stream_putc(s, IPV4_MAX_BYTELEN);
 		stream_put_ipv4(s, attr->nexthop.s_addr);
@@ -6455,7 +6457,7 @@ bgp_size_t bgp_packet_attribute(struct bgp *bgp, struct peer *peer, struct strea
 
 	/* draft-ietf-idr-entropy-label */
 	if (peergroup_flag_check(peer, PEER_FLAG_SEND_NHC_ATTRIBUTE))
-		bgp_packet_nhc(s, peer, afi, safi, attr, bpi);
+		bgp_packet_nhc(s, vecarr, peer, afi, safi, attr, bpi);
 
 	/* Unknown transit attribute. */
 	struct transit *transit = bgp_attr_get_transit(attr);

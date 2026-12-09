@@ -347,6 +347,37 @@ static bool bpacket_peer_keeps_policy_nh(struct peer *peer, struct bgp_filter *f
 	return ROUTE_MAP_OUT(filter) || UNSUPPRESS_MAP(filter) || filter->advmap.amap;
 }
 
+/*
+ * The NHC attribute's next hop of the UPDATE s set to the next hop s sends,
+ * the nh_len bytes at nh_pos.
+ */
+static void bpacket_reformat_nhc(struct stream *s, const bpacket_attr_vec *nhc, size_t nh_pos,
+				 uint8_t nh_len, struct peer *peer)
+{
+	struct in6_addr v6nh;
+	struct in_addr v4nh;
+	uint8_t nhc_len;
+
+	if (!CHECK_FLAG(nhc->flags, BPKT_ATTRVEC_FLAGS_UPDATED) || !nh_len)
+		return;
+
+	nhc_len = stream_getc_from(s, nhc->offset);
+	if (nhc_len != nh_len) {
+		flog_warn(EC_BGP_INVALID_NEXTHOP_LENGTH,
+			  "%s: %s: NHC next hop length %u, the next hop sent has %u", __func__,
+			  peer->host, nhc_len, nh_len);
+		return;
+	}
+
+	if (nh_len == IPV4_MAX_BYTELEN) {
+		stream_get_from(&v4nh, s, nh_pos, IPV4_MAX_BYTELEN);
+		stream_put_in_addr_at(s, nhc->offset + 1, &v4nh);
+	} else {
+		stream_get_from(&v6nh, s, nh_pos, IPV6_MAX_BYTELEN);
+		stream_put_in6_addr_at(s, nhc->offset + 1, &v6nh);
+	}
+}
+
 struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 					 struct peer_af *paf)
 {
@@ -354,6 +385,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 	bpacket_attr_vec *vec;
 	struct peer *peer;
 	struct bgp_filter *filter;
+	size_t nh_pos = 0;
+	uint8_t nh_len = 0;
 
 	s = stream_dup(pkt->buffer);
 	peer = PAF_PEER(paf);
@@ -443,6 +476,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 
 		if (nh_modified) /* allow for VPN RD */
 			stream_put_in_addr_at(s, offset_nh, mod_v4nh);
+		nh_pos = offset_nh;
+		nh_len = IPV4_MAX_BYTELEN;
 
 		if (bgp_debug_update(peer, NULL, NULL, 0))
 			zlog_debug("u%" PRIu64 ":s%" PRIu64
@@ -562,6 +597,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 			if (lnh_modified)
 				stream_put_in6_addr_at(s, offset_nhlocal, mod_v6nhl);
 		}
+		nh_pos = offset_nhglobal;
+		nh_len = IPV6_MAX_BYTELEN;
 
 		if (bgp_debug_update(peer, NULL, NULL, 0)) {
 			if (nhlen == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL ||
@@ -606,6 +643,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 
 		if (nh_modified)
 			stream_put_in_addr_at(s, vec->offset + 1, mod_v4nh);
+		nh_pos = vec->offset + 1;
+		nh_len = IPV4_MAX_BYTELEN;
 
 		if (bgp_debug_update(peer, NULL, NULL, 0))
 			zlog_debug("u%" PRIu64 ":s%" PRIu64
@@ -614,23 +653,35 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 				   PAF_SUBGRP(paf)->id, peer->host, mod_v4nh);
 	}
 
+	bpacket_reformat_nhc(s, &pkt->arr.entries[BGP_ATTR_VEC_NHC], nh_pos, nh_len, peer);
+
 	return s;
 }
 
 /*
- * Update the vecarr offsets to go beyond 'pos' bytes, i.e. add 'pos'
- * to each offset.
+ * The offsets of vecarr, recorded in the attributes, and of mp_vecarr,
+ * recorded in the MP_REACH_NLRI attribute of mp_len bytes, as they are once
+ * the MP_REACH_NLRI attribute is inserted at mpattr_pos of the attributes:
+ * the places in the attributes behind it move by mp_len, those in it by
+ * mpattr_pos.
  */
-static void bpacket_attr_vec_arr_update(struct bpacket_attr_vec_arr *vecarr,
-					size_t pos)
+static void bpacket_attr_vec_arr_insert_mp(struct bpacket_attr_vec_arr *vecarr,
+					   const struct bpacket_attr_vec_arr *mp_vecarr,
+					   size_t mpattr_pos, size_t mp_len)
 {
 	int i;
 
-	if (!vecarr)
-		return;
+	for (i = 0; i < BGP_ATTR_VEC_MAX; i++) {
+		bpacket_attr_vec *vec = &vecarr->entries[i];
+		const bpacket_attr_vec *mp = &mp_vecarr->entries[i];
 
-	for (i = 0; i < BGP_ATTR_VEC_MAX; i++)
-		vecarr->entries[i].offset += pos;
+		if (CHECK_FLAG(mp->flags, BPKT_ATTRVEC_FLAGS_UPDATED))
+			vec->offset = mp->offset + mpattr_pos;
+		else if (CHECK_FLAG(vec->flags, BPKT_ATTRVEC_FLAGS_UPDATED) &&
+			 vec->offset >= mpattr_pos)
+			vec->offset += mp_len;
+		SET_FLAG(vec->flags, mp->flags);
+	}
 }
 
 /*
@@ -658,6 +709,7 @@ bool subgroup_packets_to_build(struct update_subgroup *subgrp)
 struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 {
 	struct bpacket_attr_vec_arr vecarr;
+	struct bpacket_attr_vec_arr mp_vecarr;
 	struct bpacket *pkt;
 	struct peer *peer;
 	struct stream *s;
@@ -705,6 +757,7 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 	stream_reset(snlri);
 
 	bpacket_attr_vec_arr_reset(&vecarr);
+	bpacket_attr_vec_arr_reset(&mp_vecarr);
 
 	addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
 	addpath_overhead = addpath_capable ? BGP_ADDPATH_ID_LEN : 0;
@@ -890,9 +943,8 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 			}
 
 			if (stream_empty(snlri))
-				mpattrlen_pos = bgp_packet_mpattr_start(
-					snlri, peer, afi, safi, &vecarr,
-					adv->baa->attr);
+				mpattrlen_pos = bgp_packet_mpattr_start(snlri, peer, afi, safi,
+									&mp_vecarr, adv->baa->attr);
 
 			bgp_packet_mpattr_prefix(snlri, afi, safi, dest_p, prd, label_pnt,
 						 num_labels, addpath_capable, addpath_tx_id,
@@ -968,7 +1020,8 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 
 		if (!stream_empty(snlri)) {
 			packet = stream_dupcat(s, snlri, mpattr_pos);
-			bpacket_attr_vec_arr_update(&vecarr, mpattr_pos);
+			bpacket_attr_vec_arr_insert_mp(&vecarr, &mp_vecarr, mpattr_pos,
+						       stream_get_endp(snlri));
 		} else
 			packet = stream_dup(s);
 		bgp_packet_set_size(packet);

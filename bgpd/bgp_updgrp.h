@@ -67,7 +67,12 @@
 	(PEER_CAP_ADDPATH_AF_TX_ADV | PEER_CAP_ADDPATH_AF_RX_RCV               \
 	 | PEER_CAP_ENHE_AF_NEGO)
 
-enum bpacket_attr_vec_type { BGP_ATTR_VEC_NH = 0, BGP_ATTR_VEC_MAX };
+/*
+ * The places of an UPDATE that bpacket_reformat_for_peer() fills in per
+ * peer: the next hop (NEXT_HOP or MP_REACH_NLRI) and the copy of it in the
+ * Next Hop Dependent Characteristics attribute, which must agree with it.
+ */
+enum bpacket_attr_vec_type { BGP_ATTR_VEC_NH = 0, BGP_ATTR_VEC_NHC, BGP_ATTR_VEC_MAX };
 
 typedef struct {
 	uint32_t flags;
