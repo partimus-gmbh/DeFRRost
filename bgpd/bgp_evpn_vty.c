@@ -3285,6 +3285,11 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 			json_object_string_add(json, "advertiseAllVnis",
 					       is_evpn_enabled() ? "Enabled"
 								 : "Disabled");
+			/* the instance with the EVPN role, by its VRF */
+			json_object_string_add(json, "evpnInstance",
+					       bgp_evpn->inst_type == BGP_INSTANCE_TYPE_DEFAULT
+						       ? VRF_DEFAULT_NAME
+						       : bgp_evpn->name);
 			json_object_string_add(
 				json, "flooding",
 				bgp_evpn->vxlan_flood_ctrl ==
