@@ -307,16 +307,17 @@ def linux_intf_config_from_json(tgen, topo=None):
                 )
 
 
-def build_config_from_json(tgen, topo=None, save_bkup=True, bgp_model=False):
+def build_config_from_json(tgen, topo=None, save_bkup=True, bgp_model=None):
     """
     Reads initial configuraiton from JSON for each router, builds
     configuration and loads its to router.
 
     * `tgen`: Topogen object
     * `topo`: json file data, or use tgen.json_topo if None
-    * `bgp_model`: the routers run bgpd --model (start_topology() with
-      bgp_model=True): BGP is model data, committed after the rest of
-      the start configuration
+    * `bgp_model`: True when the routers run bgpd --model (start_topology()
+      with bgp_model=True): BGP is model data, committed after the rest of
+      the start configuration. None (the default) takes each router as
+      its bgpd was started.
     """
 
     func_dict = OrderedDict(
@@ -352,7 +353,7 @@ def build_config_from_json(tgen, topo=None, save_bkup=True, bgp_model=False):
     if not result:
         logger.info("build_config_from_json: failed to configure topology")
         assert False
-    if bgp_model:
+    if bgp_model is not False:
         bgp_model_config.load_start(tgen, routers)
 
     logger.info(
