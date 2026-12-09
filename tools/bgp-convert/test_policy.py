@@ -21,8 +21,10 @@ import conffile  # noqa: E402
 import policy  # noqa: E402
 import suite  # noqa: E402
 
-TOPOTESTS = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "topotests")
-ALL_PROTOCOL = os.path.join(TOPOTESTS, "all_protocol_startup")
+# all_protocol_startup as it was in classic text, before its conversion
+ALL_PROTOCOL = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "testdata", "all_protocol_startup"
+)
 
 LIES = "route-map LIES deny 10\n  match interface notpresent\n!\n"
 PROGRAM = (
