@@ -47,6 +47,10 @@ BGP_KINDS = (
 )
 
 NO_RULE = "a policy no form the converter does not map"
+EMPTY_WITH_REMARK = (
+    "the last entry of a list with a remark removed: classic keeps the empty"
+    " list, the model has no list without an entry"
+)
 
 # The key leaves of the lists of the policy modules.
 KEYS = {
@@ -329,7 +333,22 @@ class State:
         entries = obj.get("entry", [])
         if not rest:
             del self.objects[(kind, key)]
-        elif rest[0] == remark:
+            return
+        self._no_list_part(obj, entries, rest, remark, text, notes)
+        if entries or remark == rest[0]:
+            return
+        # classic deletes the list its last entry leaves (as_list_entry_delete(),
+        # community_list_entry_delete(), prefix_list_entry_delete(),
+        # access_list_delete() of lib/filter.c), the model has no list
+        # without an entry
+        if obj.get("remark") is not None:
+            raise snippet.Refused(text, EMPTY_WITH_REMARK)
+        del self.objects[(kind, key)]
+
+    def _no_list_part(self, obj, entries, rest, remark, text, notes):
+        """The remark or the entry the no form of a list names, taken out
+        of obj."""
+        if rest[0] == remark:
             if obj.pop("remark", None) is None:
                 notes.append("%s: nothing to remove" % text)
         elif rest[0] == "seq" and len(rest) >= 2 and rest[1].isdigit():
