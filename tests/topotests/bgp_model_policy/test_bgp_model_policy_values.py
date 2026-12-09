@@ -15,13 +15,15 @@ r1 runs bgpd in model mode (bgpd --model). What bgpd holds is read from
   of both is the same ("rt 65000:7"), so two entries that bgpd keeps both
   show that bgpd holds two different values: bgpd leaves out an entry
   whose value one in front of it has.
+- A color keeps its Color-Only bits: the same color with other bits is
+  another value.
 - The sequence number: numbers above 2147483647 are kept, for the three
   kinds. On a 64-bit long a plain reading of the text keeps them too, so
   this part can fail only where long has 32 bits.
 """
 
 import pytest
-from lib.mgmt_edit import edit_ok, edit_refused
+from lib.mgmt_edit import edit_ok, edit_refused, edits_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -121,6 +123,112 @@ def test_the_kind_of_an_extended_community_is_kept(tgen):
         POLICY,
         unchanged=state_is(r1, start, kept),
     )
+    edit_ok(r1, "delete", here)
+    assert lines(r1, start) == []
+
+
+def color(co_bits, value):
+    return {"co-bits": co_bits, "value": value}
+
+
+def test_a_color_is_kept_with_its_color_only_bits(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert wait_backend(r1) is None
+    start = "bgp extcommunity-list standard EC"
+    here = POLICY + "/extended-community-list[name='EC']"
+    edit_ok(
+        r1,
+        "merge",
+        POLICY,
+        ext_list(
+            "EC",
+            [
+                entry(5, "permit", color=[color(0, 100)]),
+                entry(10, "permit", color=[color(1, 100)]),
+                entry(
+                    15,
+                    "deny",
+                    route_target={"as2": [community(65000, 7)]},
+                    color=[color(3, 4294967295)],
+                ),
+            ],
+        ),
+    )
+    kept = [
+        start + " seq 5 permit color 00:100",
+        start + " seq 10 permit color 01:100",
+        start + " seq 15 deny rt 65000:7 color 11:4294967295",
+    ]
+    assert lines(r1, start) == kept
+    # the same color with the same bits repeats an entry in front of it
+    edit_refused(
+        r1,
+        "merge",
+        POLICY,
+        ext_list("EC", [entry(20, "permit", color=[color(1, 100)])]),
+        "entry 20: it repeats an entry in front of it",
+        POLICY,
+        unchanged=state_is(r1, start, kept),
+    )
+    # an expanded list holds no color
+    edit_refused(
+        r1,
+        "merge",
+        POLICY,
+        {
+            MODULE: {
+                "extended-community-list": [
+                    {
+                        "name": "EX",
+                        "type": "expanded",
+                        "entry": [
+                            entry(5, "permit", regex="^Color", color=[color(0, 1)])
+                        ],
+                    }
+                ]
+            }
+        },
+        "An expanded entry holds a regex and no values.",
+        POLICY,
+        unchanged=state_is(r1, "bgp extcommunity-list expanded EX", []),
+    )
+    # an entry keeps a value: its only color does not go alone
+    edit_refused(
+        r1,
+        "delete",
+        here + "/entry[sequence='5']/color[co-bits='0'][value='100']",
+        None,
+        "A standard entry holds at least one value and no regex.",
+        POLICY,
+        unchanged=state_is(r1, start, kept),
+    )
+    # a changed color replaces the old one, a removed one leaves the others
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                POLICY,
+                ext_list("EC", [entry(5, "permit", color=[color(2, 200)])]),
+            ),
+            (
+                "delete",
+                here + "/entry[sequence='5']/color[co-bits='0'][value='100']",
+                None,
+            ),
+        ],
+    )
+    kept[0] = start + " seq 5 permit color 10:200"
+    assert lines(r1, start) == kept
+    edit_ok(
+        r1,
+        "delete",
+        here + "/entry[sequence='15']/color[co-bits='3'][value='4294967295']",
+    )
+    kept[2] = start + " seq 15 deny rt 65000:7"
+    assert lines(r1, start) == kept
     edit_ok(r1, "delete", here)
     assert lines(r1, start) == []
 
