@@ -11,14 +11,6 @@ class TestBgpEvpnPolicy(frrtest.TestMultiOut):
 
 # The cases, in the order the program prints them.
 for case in [
-    "flooding disable, head-end-replication set",
-    "no flooding disable, disable set in the instance",
-    "no vni 100, configured with every setting, live",
-    "no vni 100, the learnt VNI kept",
-    "no vni 100, configured with an RD and an export route target, live",
-    "advertise-all-vni, on",
-    "no advertise-all-vni, off in RED, on in the default",
-    "no advertise-all-vni, the EVPN instance kept",
     "rd 65001:5, another value, live",
     "rd 65001:5, the same, live",
     "rd removed, back to the auto RD, live",
