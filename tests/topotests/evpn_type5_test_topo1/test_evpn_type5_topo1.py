@@ -2040,20 +2040,6 @@ def test_bgp_attributes_for_evpn_address_family_p1(request, attribute):
     step("Delete BGP config for vrf RED.")
 
     if attribute == "locPrf":
-        input_dict_vni = {
-            "d1": {
-                "vrfs": [
-                    {"name": "RED", "no_vni": VNI_1},
-                    {"name": "BLUE", "no_vni": VNI_2},
-                    {"name": "GREEN", "no_vni": VNI_3},
-                ]
-            }
-        }
-        result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-        assert result is True, "Testcase {} :Failed \n Error: {}".format(
-            tc_name, result
-        )
-
         input_dict_2 = {}
         for dut in ["d1"]:
             temp = {dut: {"bgp": []}}
@@ -2074,6 +2060,34 @@ def test_bgp_attributes_for_evpn_address_family_p1(request, attribute):
 
         result = create_router_bgp(tgen, topo, input_dict_2)
         assert result is True, "Testcase {} on d1 :Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+        input_dict_vni = {
+            "d1": {
+                "vrfs": [
+                    {"name": "RED", "no_vni": VNI_1},
+                    {"name": "BLUE", "no_vni": VNI_2},
+                    {"name": "GREEN", "no_vni": VNI_3},
+                ]
+            }
+        }
+        result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
+        assert result is True, "Testcase {} :Failed \n Error: {}".format(
+            tc_name, result
+        )
+
+        input_dict_vni = {
+            "d1": {
+                "vrfs": [
+                    {"name": "RED", "vni": VNI_1},
+                    {"name": "BLUE", "vni": VNI_2},
+                    {"name": "GREEN", "vni": VNI_3},
+                ]
+            }
+        }
+        result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
+        assert result is True, "Testcase {} :Failed \n Error: {}".format(
             tc_name, result
         )
 
