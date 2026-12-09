@@ -122,6 +122,13 @@ def prefix_routes(family, data):
 
 ASYMMETRIC = {"rt2-irb-model": {"send": "asymmetric-only"}}
 
+RMAP = "/frr-route-map:lib"
+RM1 = {
+    "frr-route-map:lib": {
+        "route-map": [{"name": "rm1", "entry": [{"sequence": 10, "action": "permit"}]}]
+    }
+}
+
 # Of each row that is not built: an id, the merge that writes it, the path
 # the refusal names.
 NOT_BUILT_CASES = [
@@ -430,6 +437,8 @@ def test_the_configuration_loads(tgen):
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backends(r1), "zebra or bgpd is no backend of mgmtd")
+    # the map an export-route-map case names: the leaf is a reference
+    edit_ok(r1, "merge", RMAP, RM1)
 
 
 def test_the_built_leaves_are_taken(tgen):
