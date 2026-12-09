@@ -365,6 +365,8 @@ _ENTRY_BINDINGS = {
     ("network", "route-map"): "bgp-network",
     ("aggregate", "route-map"): "bgp-aggregate",
     ("aggregate", "suppress-route-map"): "bgp-suppress",
+    ("conditional-advertisement", "advertise-route-map"): "bgp-advertise",
+    ("conditional-advertisement", "condition-route-map"): "bgp-condition",
 }
 
 

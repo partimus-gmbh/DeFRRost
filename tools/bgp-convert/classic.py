@@ -169,6 +169,8 @@ BGP_WORDS = {
     "listen",
     "local-install",
     "distribute",
+    "advertisement-delay",
+    "use-underlays-nexthop-weight",
 }
 
 # First words of lines of the configuration node and of the other daemons'
@@ -264,6 +266,43 @@ NEIGHBOR_BINDINGS = {
     "distribute-list": ("%s-access-list", "access-list", None),
     "filter-list": ("%s-as-path-list", "as-path-list", None),
 }
+# The families in which bgpd builds each binding of a neighbor (name_rows[]
+# and the conditional advertisement in bgpd/bgp_model_neighbor_af.c); EVPN,
+# which has them too, is not converted.
+_TABLES = ROUTES | {"ipv4-vpn", "ipv6-vpn"}
+_FLOWSPEC = {"ipv4-flowspec", "ipv6-flowspec"}
+NEIGHBOR_BINDING_FAMILIES = {
+    "route-map": _TABLES | _FLOWSPEC,
+    "prefix-list": _TABLES,
+    "distribute-list": _TABLES,
+    "filter-list": _TABLES | _FLOWSPEC,
+    "unsuppress-map": _TABLES,
+    "advertise-map": _TABLES,
+    "default-originate": ROUTES,
+}
+
+
+# Keywords written short: vtysh takes the start of a keyword that no other
+# keyword at its place starts with. (the words before it, the short word,
+# the keyword)
+SHORT_KEYWORDS = [
+    (["bgp"], "long-lived", "long-lived-graceful-restart"),
+    (["neighbor", None], "shut", "shutdown"),
+]
+
+
+def full_keywords(words):
+    """words with the keywords of SHORT_KEYWORDS written out."""
+    words = list(words)
+    for before, short, keyword in SHORT_KEYWORDS:
+        at = len(before)
+        if (
+            len(words) > at
+            and words[at] == short
+            and all(b is None or b == w for b, w in zip(before, words))
+        ):
+            words[at] = keyword
+    return words
 
 
 class Refused(Exception):
@@ -498,6 +537,14 @@ def _rtt(m):
 
 SESSION = [
     (r"description (.+)", lambda m: [("description", m.group(1))]),
+    (
+        r"disable-link-bw-encoding-ieee",
+        lambda m: [("link-bandwidth-encoding", "uint32")],
+    ),
+    (
+        r"local-link-id %s" % _N,
+        lambda m: [("link-state-local-link-id", parse_int(m.group(1), 1, 4294967295))],
+    ),
     (r"password (\S+)", lambda m: [("tcp-md5-password", m.group(1))]),
     (r"shutdown(?: message (.+))?", _shutdown),
     (r"shutdown rtt %s(?: count %s)?" % (_N, _N), _rtt),
@@ -718,6 +765,11 @@ PEER_AF = [
     (r"allowas-in(?: (\S+))?", _allowas),
     (r"send-community(?: (standard|extended|large|both|all))?", _send_community),
     (
+        r"send-community extended rpki",
+        lambda m: [("send-community/extended-rpki", True)],
+    ),
+    (r"soo (\S+)", lambda m: [("site-of-origin", dict([_rt(m.group(1))]))]),
+    (
         r"maximum-prefix %s(?: (\d+))?((?: (?:warning-only|force|restart \d+))*)" % _N,
         _max_prefix,
     ),
@@ -759,6 +811,7 @@ PEER_AF_FAMILIES = {
     "remove-private-as": ROUTES | _VPN,
     "as-override": ROUTES | _VPN,
     "send-community": ROUTES | _VPN,
+    "site-of-origin": ROUTES | _VPN | _EVPN,
     "weight": ROUTES | _VPN,
     "advertised-prefix-limit": ROUTES | _VPN | _UNR,
     "default-originate": ROUTES,
@@ -859,6 +912,13 @@ INSTANCE_BOOL = [
     ("bgp graceful-restart", "graceful-restart/mode", "restarter", None),
     ("bgp graceful-restart-disable", "graceful-restart/mode", "disable", None),
     ("bgp shutdown", "admin-state", "disable", None),
+    ("use-underlays-nexthop-weight", "use-underlay-next-hop-weight", True, False),
+    (
+        "bgp default-originate set-only-unconditional",
+        "default-originate/set-only-route-map",
+        "unconditional",
+        "require-route",
+    ),
 ]
 INSTANCE_BOOL = {form: (leaf, yes, no) for form, leaf, yes, no in INSTANCE_BOOL}
 
@@ -907,6 +967,25 @@ def _max_med(m):
 
 
 INSTANCE = [
+    (
+        r"advertisement-delay %s" % _N,
+        lambda m: [("advertisement-delay", int(m.group(1)))],
+    ),
+    (
+        r"bgp suppress-fib-pending %s" % _N,
+        lambda m: [
+            ("advertise-after-fib-install", True),
+            ("advertise-after-fib-install-delay", int(m.group(1))),
+        ],
+    ),
+    (
+        r"bgp shutdown message (.+)",
+        lambda m: [("admin-state", "disable"), ("shutdown-message", m.group(1))],
+    ),
+    (
+        r"bgp shutdown no-notify",
+        lambda m: [("admin-state", "disable"), ("shutdown-sends-notification", False)],
+    ),
     (
         r"bgp router-id (\S+)",
         lambda m: [("router-id", str(ipaddress.IPv4Address(m.group(1))))],
@@ -1070,7 +1149,10 @@ GLOBAL = [
     (r"bgp session-dscp %s" % _N, lambda m: [("session-dscp", int(m.group(1)))]),
     (
         r"bgp suppress-fib-pending %s" % _N,
-        lambda m: [("advertise-after-fib-install-delay", int(m.group(1)))],
+        lambda m: [
+            ("advertise-after-fib-install", True),
+            ("advertise-after-fib-install-delay", int(m.group(1))),
+        ],
     ),
     (r"bgp update-delay %s(?: %s)?" % (_N, _N), lambda m: _update_delay(m)),
     (
@@ -1396,6 +1478,7 @@ class Reader:
         neg = words[0] == "no"
         if neg:
             words = words[1:]
+        words = full_keywords(words)
         text = " ".join(words)
         first = words[0]
         if first == "address-family":
@@ -1426,6 +1509,12 @@ class Reader:
                 raise Refused("no form of %s" % text)
             self._at_creation(leaf)
             put(self.inst.leaves, leaf, value)
+            return
+        if text == "bgp retain route-target all":
+            family = self._cur_family()
+            if family not in ("ipv4-vpn", "ipv6-vpn"):
+                raise Refused("%s in family %s" % (text, family))
+            self._af_leaves([("retain-all-vpn-routes", not neg)])
             return
         m = re.fullmatch(r"bgp default (\S+)", text)
         if m and m.group(1) in DEFAULT_WORDS:
@@ -1539,10 +1628,15 @@ class Reader:
             raise Refused(DELAY_TIMER_REASON)
         if (
             first not in ("network", "aggregate-address", "redistribute", "table-map")
-            and not text.startswith("route-map vpn ")
+            and not text.startswith(("route-map vpn ", "import vrf route-map "))
             and re.search(r"\broute-map\b|\bsuppress-map\b", text)
         ) or (first == "distance" and len(words) == 4 and words[1] != "bgp"):
             raise Refused(POLICY_REASON)
+        if text == "nexthop prefer-global":
+            if family not in ("ipv6-unicast", "ipv6-multicast"):
+                raise Refused("%s in family %s" % (text, family))
+            self._af_leaves([("prefer-global-next-hop", True)])
+            return
         if first == "table-map":
             if len(words) != 2 or family not in RIB_MAP_FAMILIES:
                 raise Refused(POLICY_REASON)
@@ -1722,6 +1816,12 @@ class Reader:
         if text in ("import vpn", "export vpn"):
             tree["import-from-vpn" if words[0] == "import" else "export-to-vpn"] = True
             self.leaks.append(self.line + (self.inst, family, words[0]))
+            return
+        m = re.fullmatch(r"import vrf route-map (\S+)", text)
+        if m:
+            # classic keeps one map for this and route-map vpn import
+            tree["import-route-map"] = m[1]
+            self._ref("route-map", m[1], "bgp-leak")
             return
         m = re.fullmatch(r"import vrf (\S+)", text)
         if m:
@@ -1908,8 +2008,11 @@ class Reader:
         """A binding of a neighbor's family that a model bgpd builds: set
         it, True. False for any other setting."""
         family = self._cur_family()
-        if family not in ROUTES:
+        word = setting.split()[0]
+        if word not in NEIGHBOR_BINDING_FAMILIES or not PEER_AF_POLICY.match(setting):
             return False
+        if family not in NEIGHBOR_BINDING_FAMILIES[word]:
+            raise Refused(POLICY_REASON)
         af = "ipv6" if family.startswith("ipv6") else "ipv4"
         tree = peer.af.setdefault(family, {})
         m = re.fullmatch(
@@ -1941,6 +2044,14 @@ class Reader:
             put(tree, "default-originate/enabled", True)
             put(tree, "default-originate/route-map", m[1])
             self._ref("route-map", m[1], "bgp-default-originate")
+            return True
+        m = re.fullmatch(r"advertise-map (\S+) (exist|non-exist)-map (\S+)", setting)
+        if m:
+            put(tree, "conditional-advertisement/advertise-route-map", m[1])
+            put(tree, "conditional-advertisement/condition", m[2])
+            put(tree, "conditional-advertisement/condition-route-map", m[3])
+            self._ref("route-map", m[1], "bgp-advertise")
+            self._ref("route-map", m[3], "bgp-condition")
             return True
         return False
 
