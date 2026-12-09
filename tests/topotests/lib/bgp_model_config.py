@@ -910,6 +910,7 @@ class _Reader:
                             "local-as/prepend-instance-as-on-send",
                             not local_asn.get("replace_as"),
                         )
+                        _put(p.leaves, "local-as/dual-as", False)
                 if addr_type == "ipv6":
                     inst.family = "ipv6-unicast"
                     inst.activate(p, "ipv6-unicast", True)
