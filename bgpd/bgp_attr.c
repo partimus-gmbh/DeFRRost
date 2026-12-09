@@ -5473,6 +5473,7 @@ static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr
 	uint16_t total;
 	struct bgp_nhc *nhc = bgp_attr_get_nhc(attr);
 	const struct prefix *prefix = NULL;
+	bool forwarded;
 
 	if (!bpi)
 		return;
@@ -5480,13 +5481,25 @@ static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr
 	if (bgp_path_info_mpath_count(bpi->net) < 2 && !nhc)
 		return;
 
+	/*
+	 * An NHC is forwarded or made here. Forwarded: the TLVs received from
+	 * the previous hop, with the next hop they were received for, which
+	 * the receiver no longer matches once this router puts itself as next
+	 * hop: this router does not vouch for them. Made here: only the TLVs
+	 * this router generates (the next-next-hop nodes of its multipath
+	 * list, the BGPID of a route it originates), with the next hop each
+	 * peer is sent.
+	 */
+	forwarded = nhc && bpi->peer != peer->bgp->peer_self &&
+		    bgp_path_info_mpath_count(bpi->net) < 2;
+
 	prefix = bgp_dest_get_prefix(bpi->net);
 
 	total = bgp_path_info_mpath_count(bpi->net) * IPV4_MAX_BYTELEN;
 	total += IPV4_MAX_BYTELEN; /* Next-hop BGP ID */
 
 	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS | BGP_ATTR_FLAG_EXTLEN |
-			       bgp_attr_partial(attr, BGP_ATTR_NHC));
+			       (forwarded ? bgp_attr_partial(attr, BGP_ATTR_NHC) : 0));
 	stream_putc(s, BGP_ATTR_NHC);
 	sizep = stream_get_endp(s);
 	stream_putw(s, 0);
@@ -5499,12 +5512,19 @@ static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr
 
 	nh_afi = bgp_packet_nexthop_afi(peer, afi, safi, attr);
 
-	/* the per-peer formatting writes the next hop it sends here too */
-	bpacket_attr_vec_arr_set_vec(vecarr, BGP_ATTR_VEC_NHC, s, NULL);
-	if (nh_afi == AFI_IP) {
+	if (forwarded) {
+		stream_putc(s, nhc->nh_length);
+		if (nhc->nh_length == IPV4_MAX_BYTELEN)
+			stream_put_in_addr(s, &nhc->nh_ipv4);
+		else
+			stream_put(s, &nhc->nh_ipv6, IPV6_MAX_BYTELEN);
+	} else if (nh_afi == AFI_IP) {
+		/* the per-peer formatting writes the next hop it sends here */
+		bpacket_attr_vec_arr_set_vec(vecarr, BGP_ATTR_VEC_NHC, s, NULL);
 		stream_putc(s, IPV4_MAX_BYTELEN);
 		stream_put_ipv4(s, attr->nexthop.s_addr);
 	} else {
+		bpacket_attr_vec_arr_set_vec(vecarr, BGP_ATTR_VEC_NHC, s, NULL);
 		stream_putc(s, IPV6_MAX_BYTELEN);
 		stream_put(s, &attr->mp_nexthop_global, IPV6_MAX_BYTELEN);
 	}
@@ -5536,8 +5556,8 @@ static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr
 	}
 	/* End NNHN TLV */
 
-	/* Other TLVs */
-	if (nhc) {
+	/* Other TLVs: received ones only forwarded, never beside the NNHN */
+	if (nhc && (forwarded || bpi->peer == peer->bgp->peer_self)) {
 		struct bgp_nhc_tlv *tlv = NULL;
 
 		for (tlv = nhc->tlvs; tlv; tlv = tlv->next) {
