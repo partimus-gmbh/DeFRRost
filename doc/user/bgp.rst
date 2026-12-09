@@ -1213,7 +1213,7 @@ complex, non-full-mesh, iBGP topologies may be avoided either by:
   across values set by different neighbour ASes, which may not produce
   coherent desirable results, of itself.
 - Effectively ignoring MED by setting MED to the same value (e.g.: 0) using
-  :clicmd:`set metric METRIC` on all received routes, in combination with
+  the ``set-metric`` action on all received routes, in combination with
   setting :clicmd:`bgp always-compare-med` on all speakers. This is the simplest
   and most performant way to avoid MED oscillation issues, where an AS is happy
   not to allow neighbours to inject this problematic metric.
@@ -1258,10 +1258,10 @@ from eBGP peers, :ref:`bgp-route-selection`.
    oscillations.
 
    If using this option, it may also be desirable to use
-   :clicmd:`set metric METRIC` to set MED to 0 on routes received from external
+   the ``set-metric`` action to set MED to 0 on routes received from external
    neighbours.
 
-   This option can be used, together with :clicmd:`set metric METRIC` to use
+   This option can be used, together with the ``set-metric`` action to use
    MED as an intra-AS metric to steer equal-length AS_PATH routes to, e.g.,
    desired exit points.
 
@@ -3257,7 +3257,7 @@ Capability Negotiation
 
    This command does not add the AIGP attribute to the advertised routes: only
    the routes that already carry it are sent with it. A route gets the AIGP
-   attribute from :clicmd:`set aigp-metric \<igp-metric|[+](0-4294967295)\>`,
+   attribute from the route-map set action ``frr-bgp-route-map:aigp-metric``,
    or from a neighbor with AIGP enabled. When the nexthop is changed to the
    local address, the AIGP metric is increased by the IGP metric to the
    previous nexthop.
