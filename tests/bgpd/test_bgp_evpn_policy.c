@@ -353,6 +353,20 @@ static void vni_flooding_cases(void)
 /* The domain: DAD, the MH settings. */
 static void domain_cases(void)
 {
+	domain_evpn = ",\"duplicate-address-detection\":{\"max-moves\":7,\"detection-time\":70}";
+	commit_case("duplicate-address-detection max-moves 7 detection-time 70", "the defaults",
+		    NONE);
+	probe_due("after it", "max-moves 7 and detection-time 70 not in the EVPN instance",
+		  def->evpn_info->dad_max_moves != 7 || def->evpn_info->dad_time != 70, false);
+	probe_end_case("duplicate-address-detection max-moves 7 detection-time 70", "stored");
+	domain_evpn = "";
+	commit_case("duplicate-address-detection removed", "max-moves 7 detection-time 70", NONE);
+	probe_due("after it", "the default max-moves and detection-time not back",
+		  def->evpn_info->dad_max_moves != EVPN_DAD_DEFAULT_MAX_MOVES ||
+			  def->evpn_info->dad_time != EVPN_DAD_DEFAULT_TIME,
+		  false);
+	probe_end_case("duplicate-address-detection removed", "the defaults stored");
+
 	domain_evpn = ",\"duplicate-address-detection\":{\"detect\":\"enable\"}";
 	commit_case("duplicate-address-detection detect enable", "on with the defaults", NONE);
 
