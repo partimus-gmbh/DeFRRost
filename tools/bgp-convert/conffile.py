@@ -6,6 +6,8 @@
 A configuration file before and after: the lines of the other daemons
 stay as they are, the BGP lines leave the text and come back as the YANG
 section at the end of the file (lib/model_driven.h, "yang-config json").
+A file whose section holds route-maps and lists already gets one section
+with those and its BGP, as if both had been converted together.
 """
 
 import json
@@ -14,7 +16,8 @@ import classic
 import model
 import policy
 
-DIVIDER = "yang-config json"
+DIVIDER = classic.DIVIDER
+SECTION_NOT_POLICY = "the YANG section of the file holds more than route-maps and lists"
 SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
 POLICY_NOTE = "!\n! Route-maps and lists are the tree below.\n!\n"
 
@@ -33,19 +36,23 @@ class FileResult:
         # what the file's model data has that its text does not say
         self.notes = []
         self.kept_text = text
-        lines = text.splitlines()
-        if any(classic_divider(line) for line in lines):
-            self.result = None
-            self.refusals.append(
-                (0, DIVIDER, "the file has a YANG section already", False)
-            )
-            return
         self.result = classic.read(text)
         self.refusals = list(self.result.refusals)
         self.policy = policy.read(text, path)
         if self.result.bgp_lines:
+            head, section = split_section(text)
+            if set(section or {}) - policy.MODULES:
+                self.refusals.append(
+                    (len(head.splitlines()) + 1, DIVIDER, SECTION_NOT_POLICY, False)
+                )
             self.doc, _, self.notes = model.document_rds(self.result)
-            kept = [k for k in self.result.kept if k[0] not in self.policy.lines]
+            # the note before a section goes with it
+            last = len(head.splitlines())
+            kept = [
+                k
+                for k in self.result.kept
+                if k[0] <= last and k[0] not in self.policy.lines
+            ]
             self.refusals += [r + (False,) for r in self.policy.refusals]
             if not per_daemon:
                 self.refusals += [
@@ -62,11 +69,6 @@ class FileResult:
     @property
     def ok(self):
         return not self.refusals
-
-
-def classic_divider(line):
-    words = line.split()
-    return words[:2] == ["yang-config", "json"]
 
 
 def _kept_text(kept):
@@ -95,12 +97,18 @@ def with_section(text, doc):
 
 
 def split_section(text):
-    """(the text before the divider, the section's document), or (text,
-    None) for a file without a section."""
+    """(the text before the section and its note, the section's document),
+    or (text, None) for a file without a section. with_section() of the
+    two gives the file again."""
     lines = text.splitlines(True)
     for i, line in enumerate(lines):
-        if classic_divider(line):
-            return "".join(lines[:i]), json.loads("".join(lines[i + 1 :]))
+        if classic.is_divider(line):
+            head = "".join(lines[:i])
+            for note in (SECTION_NOTE, POLICY_NOTE):
+                if head.endswith(note[2:]):
+                    head = head[: -len(note[2:])]
+                    break
+            return head, json.loads("".join(lines[i + 1 :]))
     return text, None
 
 

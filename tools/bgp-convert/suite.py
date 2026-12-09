@@ -19,7 +19,6 @@ import re
 
 import conffile
 import classic
-import model
 import policy
 import runtime
 import sites
@@ -31,7 +30,6 @@ NO_ZEBRA_CONF = "a per-daemon router with policy and no zebra.conf for the secti
 UNPAIRED_POLICY = (
     "policy in a per-daemon file whose pairing with mgmtd's file is not known"
 )
-SECTION_POLICY = "the section of the file holds route-maps or lists already"
 POLICY_START = "router %s has policy in two files: its start policy is not known"
 PROGRAM_PARSE = "the test program does not parse"
 MIXED_MODES = (
@@ -371,19 +369,12 @@ def _policy_router(res, section, files, texts, bgp_lists):
     if section not in texts:
         res.refuse(sorted(new)[0], 0, "", NO_ZEBRA_CONF)
         return
+    # the objects hold those of the section already
     head, doc = conffile.split_section(new.get(section, texts[section]))
-    if doc is None:
-        text = conffile.with_section(head, policy.modules(objects))
-    elif set(doc) & policy.MODULES:
-        res.refuse(section, 0, "", SECTION_POLICY)
-        return
-    else:
-        doc.update(policy.modules(objects))
-        if head and not head.endswith("\n"):
-            head += "\n"
-        text = head + conffile.DIVIDER + "\n" + model.dumps(doc) + "\n"
+    doc = {k: v for k, v in (doc or {}).items() if k not in policy.MODULES}
+    doc.update(policy.modules(objects))
     res.outputs.update(new)
-    res.outputs[section] = text
+    res.outputs[section] = conffile.with_section(head, doc)
 
 
 def _convert_model(suite_dir, classic_texts):
@@ -397,8 +388,6 @@ def _convert_model(suite_dir, classic_texts):
             rel, text, per_daemon=os.path.basename(rel) == "bgpd.conf"
         )
         if not fres.has_bgp and fres.ok:
-            continue
-        if fres.result is None and "router bgp" not in text:
             continue
         sres.files.append(rel)
         for lineno, line, reason, follows in fres.refusals:
@@ -436,16 +425,19 @@ def _convert_model(suite_dir, classic_texts):
             continue
         with open(zpath, errors="replace") as f:
             ztext = f.read()
-        if any(conffile.classic_divider(line) for line in ztext.splitlines()):
-            sres.refuse(zrel, 0, "", "zebra.conf has a YANG section already")
+        _, zdoc = conffile.split_section(ztext)
+        if set(zdoc or {}) - policy.MODULES:
+            sres.refuse(zrel, 0, "", conffile.SECTION_NOT_POLICY)
             continue
+        # the objects hold those of the section of zebra.conf already
         doc, texts, objects = _router_policy(sres, rel, fres, classic_texts)
         _start_policy(sres, zrel, objects)
         sres.outputs[rel] = (
             fres.kept_text or "! BGP: the YANG section of zebra.conf (bgpd --model)\n"
         )
         sres.outputs.update(texts)
-        sres.outputs[zrel] = conffile.with_section(texts.get(zrel, ztext), doc)
+        zhead, _ = conffile.split_section(texts.get(zrel, ztext))
+        sres.outputs[zrel] = conffile.with_section(zhead, doc)
     if not sres.has_bgp:
         return sres
     # the routers without BGP: their policy alone

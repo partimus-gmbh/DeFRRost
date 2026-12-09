@@ -15,6 +15,7 @@ takes route-maps and lists from mgmtd: its file loses their text.
 
 import functools
 import ipaddress
+import json
 import os
 import re
 
@@ -38,6 +39,7 @@ UNDEFINED = (
     "names %s %s that the router does not define "
     "(classic denies the routes, the model refuses the reference)"
 )
+SECTION_PARSE = "the YANG section does not parse"
 NOT_APPLIED = "route-map %s entry %d: %s is not applied by a %s binding"
 ORDER = (
     "%s: route-map %s entry %d: the model runs this set before %s, classic "
@@ -781,16 +783,18 @@ def _daemon(path):
 
 
 def read(text, path, bgp_lists=True, zebra_maps=()):
-    """The policy objects of one file's text. Without bgp_lists the lists
-    of BGP are not read: their lines stay for a classic bgpd. zebra_maps:
+    """The policy objects of one file: those of its classic text and those
+    its YANG section holds already. Without bgp_lists the lists of BGP in
+    the text are not read: their lines stay for a classic bgpd. zebra_maps:
     the route-maps zebra binds beside those the text binds."""
     res = Read(path, bgp_lists, zebra_maps)
-    for raw in text.splitlines():
+    lines = classic.text_lines(text)
+    for raw in lines:
         m = ZEBRA_BINDING.fullmatch(" ".join(raw.split()))
         if m:
             res.zebra_maps.add(m[1] or m[2])
     entry = None  # the route-map entry whose lines follow
-    for lineno, raw in enumerate(text.splitlines(), 1):
+    for lineno, raw in enumerate(lines, 1):
         # vtysh reads the words, whatever the space between them
         line = " ".join(raw.split())
         indented = raw[:1].isspace()
@@ -814,7 +818,30 @@ def read(text, path, bgp_lists=True, zebra_maps=()):
             res.lines.add(lineno)
             entry = None
     _order(res)
+    _section(res, text, len(lines) + 1)
     return res
+
+
+def _section(res, text, lineno):
+    """The objects of the section of a file's text, whose divider is the
+    line lineno, to res: one object of a name defined in the text and the
+    section alike."""
+    rest = text.splitlines()[lineno:]
+    if lineno > len(text.splitlines()) or not "".join(rest).strip():
+        return
+    try:
+        doc = json.loads("\n".join(rest))
+    except ValueError as err:
+        res.refusals.append((lineno, classic.DIVIDER, "%s: %s" % (SECTION_PARSE, err)))
+        return
+    for key, obj in objects_of_modules(doc).items():
+        obj.path, obj.lineno = res.path, lineno
+        known = res.objects.setdefault(key, obj)
+        if known is not obj and _data(known) != _data(obj):
+            name = obj.key if isinstance(obj.key, str) else " ".join(obj.key)
+            res.refusals.append(
+                (lineno, "", DIFFERS % (obj.kind, name, res.path, res.path))
+            )
 
 
 def _order(res):
@@ -1190,7 +1217,7 @@ def collect(reads):
     for res in reads:
         for key, obj in res.objects.items():
             first = objects.setdefault(key, obj)
-            if first is not obj and first.data != obj.data:
+            if first is not obj and _data(first) != _data(obj):
                 name = obj.key if isinstance(obj.key, str) else " ".join(obj.key)
                 refusals.append(
                     (
@@ -1362,13 +1389,19 @@ def objects_of_modules(doc):
     return out
 
 
+def _data(obj):
+    """The data of an object as its module holds it: entries by sequence."""
+    data = dict(obj.data)
+    if "entry" in data:
+        data["entry"] = sorted(data["entry"], key=lambda e: e["sequence"])
+    return data
+
+
 def modules(objects):
     """The objects as the data of their modules."""
     doc = {}
     for (kind, _), obj in sorted(objects.items(), key=lambda i: str(i[0])):
-        data = dict(obj.data)
-        if "entry" in data:
-            data["entry"] = sorted(data["entry"], key=lambda e: e["sequence"])
+        data = _data(obj)
         if kind == "route-map":
             doc.setdefault(RMAP, {}).setdefault("route-map", []).append(data)
         elif kind in ("prefix-list", "access-list"):
