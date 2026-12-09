@@ -224,6 +224,51 @@ def test_bgp_dynamic_capability_orf():
         result is None
     ), "Only 10.10.10.20/32 SHOULD be advertised due to ORF filtering"
 
+    step("r1 stops receiving the ORF and keeps sending it, without a reset")
+    r1.vtysh_cmd("clear bgp 192.168.1.2 message-stats")
+    edit_ok(
+        r1,
+        "delete",
+        SERVICES
+        + "/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']"
+        + "/address-family/ipv4-unicast/orf-prefix-list/receive",
+    )
+
+    def _bgp_check_send_mode_only():
+        output = json.loads(r2.vtysh_cmd("show bgp neighbor 192.168.1.1 json"))
+        nb = output.get("192.168.1.1", {})
+        orf = (
+            nb.get("addressFamilyInfo", {})
+            .get("ipv4Unicast", {})
+            .get("afDependentCap", {})
+            .get("orfPrefixList", {})
+        )
+        stats = (
+            json.loads(r1.vtysh_cmd("show bgp neighbor 192.168.1.2 json"))
+            .get("192.168.1.2", {})
+            .get("messageStats", {})
+        )
+        got = (
+            nb.get("bgpState"),
+            stats.get("notificationsRecv"),
+            stats.get("notificationsSent"),
+            orf.get("sendMode"),
+            orf.get("recvMode"),
+        )
+        want = (
+            "Established",
+            0,
+            0,
+            "advertisedAndReceived",
+            "advertised",
+        )
+        return None if got == want else "r2 sees %s, not %s" % (got, want)
+
+    _, result = topotest.run_and_expect(
+        _bgp_check_send_mode_only, None, count=30, wait=1
+    )
+    assert result is None, result
+
     # Clear message stats to check if we receive a notification or not after we
     # disable ORF capability.
     r1.vtysh_cmd("clear bgp 192.168.1.2 message-stats")
