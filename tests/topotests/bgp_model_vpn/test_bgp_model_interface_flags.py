@@ -13,10 +13,10 @@ not exist yet gets them when it appears, one that goes and comes back has
 them again, one that moves to another VRF keeps them (lib holds one
 interface per name in all VRFs, and the list is keyed by the name alone).
 
-Topology ifflags/: r1 runs bgpd --model (AS 65001), r2 (AS 65002, on
-r1-eth0) and r3 (AS 65003, on r1-eth1) run a classic bgpd with IPv4 VPN
-sessions to r1. r3 announces the VPN route 10.3.1.0/24, RD 65003:1, label
-3333. r1 sends it on to r2 with a next hop of its own (eBGP).
+Topology ifflags/: r1 (AS 65001), r2 (AS 65002, on r1-eth0) and r3 (AS
+65003, on r1-eth1) run bgpd --model, r2 and r3 with IPv4 VPN sessions to
+r1. r3 announces the VPN route 10.3.1.0/24, RD 65003:1, label 3333, from
+its l3vpn origin1. r1 sends it on to r2 with a next hop of its own (eBGP).
 
 What shows where:
 - bgpd's flags of an interface: the lines of the classic commands in
@@ -29,9 +29,8 @@ What shows where:
   test_bgp_vpn_interface_switching_classic.py.
 - mpls-forwarding: bgpd's state only. It makes a labeled route of a
   directly connected eBGP peer usable in a VRF that imports it.
-- the classic bgpd (r2): its flags live on the interface the `interface`
-  command configured, which lib keeps through the deletion of the device:
-  pinned here as the reason the store by name is the model's only.
+- the classic bgpd, whose flags live on the interface the `interface`
+  command configured, is in test_bgp_vpn_interface_switching_classic.py.
 """
 
 import os
@@ -45,7 +44,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
@@ -54,6 +53,7 @@ from tenant_lib import (
     delete_vrf,
     established,
     make_vrf,
+    origin_vrfs,
     restart_bgpd,
     wait_for,
     write_file,
@@ -89,15 +89,13 @@ LATE = "r1-late"
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 with bgpd --model, r2 and r3 with a classic bgpd, from ifflags/."
+    "r1, r2 and r3 with bgpd --model, from ifflags/."
     tgen = Topogen({"s1": ("r1", "r2"), "s2": ("r1", "r3")}, request.module.__name__)
     tgen.start_topology()
+    origin_vrfs(tgen.gears["r3"], "origin1")
     for name, router in tgen.routers().items():
         conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
-        if name == "r1":
-            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(conf, extra_daemons=["bgpd"])
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -425,55 +423,6 @@ def test_the_flags_of_an_interface_that_comes_and_goes(tgen):
     wait_for(flags_are(r1, LATE, []), "r1-late made after its entry went")
     assert bgpd_flags(r1) == {}, bgpd_flags(r1)
     delete_late(r1)
-
-
-def test_the_classic_bgpd_keeps_the_flags_of_a_configured_interface(tgen):
-    """r2's classic bgpd: flags given to an interface before its device
-    exists stay through the device's creation, deletion and creation
-    again (lib keeps a configured interface)."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r2 = tgen.gears["r2"]
-    late = "r2-late"
-
-    def classic_flags_are(want):
-        def check():
-            got = interface_flags(r2.vtysh_cmd("show running-config bgpd")).get(
-                late, []
-            )
-            if got == sorted(want):
-                return None
-            return "r2's bgpd has %s with %s, not %s" % (late, got, want)
-
-        return check
-
-    config(
-        r2,
-        "configure terminal\n"
-        "interface %s\n"
-        " mpls bgp forwarding\n"
-        " mpls bgp l3vpn-multi-domain-switching\n" % late,
-    )
-    wait_for(
-        classic_flags_are(sorted(LINES.values())),
-        "r2-late configured before its device",
-    )
-    r2.cmd_raises("ip link add %s type dummy" % late)
-    r2.cmd_raises("ip link set %s up" % late)
-    wait_for(classic_flags_are(sorted(LINES.values())), "r2-late made")
-    r2.cmd_raises("ip link del %s" % late)
-    wait_for(classic_flags_are(sorted(LINES.values())), "r2-late deleted")
-    r2.cmd_raises("ip link add %s type dummy" % late)
-    wait_for(classic_flags_are(sorted(LINES.values())), "r2-late made again")
-    r2.cmd_raises("ip link del %s" % late)
-    config(
-        r2,
-        "configure terminal\n"
-        "interface %s\n"
-        " no mpls bgp forwarding\n"
-        " no mpls bgp l3vpn-multi-domain-switching\n" % late,
-    )
-    wait_for(classic_flags_are([]), "r2-late without flags")
 
 
 def test_a_name_that_names_no_interface_is_refused(tgen):
