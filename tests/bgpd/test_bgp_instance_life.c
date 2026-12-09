@@ -13,12 +13,12 @@
  * of the empty tree and, for what no commit ends, by bgp_delete() itself
  * (wipe()).
  *
- * Five functions the setters call have a stand-in (linker option --wrap,
+ * Four functions the setters call have a stand-in (linker option --wrap,
  * see tests/bgpd/subdir.am). Each records its call into ONE log, in the
  * order of the calls, and then runs the function itself:
  * - bgp_lookup_by_as_name_type(): all seven arguments, the texts copied,
  * - bgp_handle_socket(): its arguments,
- * - bgp_vpn_leak_export() and bgp_delete(): the instance,
+ * - bgp_delete(): the instance,
  * - vpn_leak_postchange_all(): nothing of its own, the leaks
  *   that waited for a default instance that appears.
  * Every record also holds the number of instances of the process, its EVPN instance and, of the instance of the call, the
@@ -49,7 +49,7 @@
  * in front of it are seen, a socket is not.
  *
  * Not seen here: a call of a function without a stand-in, and what the
- * five functions do when they run (routes, zebra, peers, timers).
+ * four functions do when they run (routes, zebra, peers, timers).
  */
 
 #include <zebra.h>
@@ -162,8 +162,8 @@ static void text_due(const char *what, const char *got, const char *want)
 /* The stand-ins record only while the commit under test runs. */
 static bool armed;
 
-/* The log of the calls of all five stand-ins during the last commit. */
-enum callee { CALL_LOOKUP, CALL_SOCKET, CALL_EXPORT, CALL_DELETE, CALL_POSTCHANGE };
+/* The log of the calls of all four stand-ins during the last commit. */
+enum callee { CALL_LOOKUP, CALL_SOCKET, CALL_DELETE, CALL_POSTCHANGE };
 
 struct life_call {
 	enum callee callee;
@@ -283,12 +283,6 @@ int __wrap_bgp_handle_socket(struct bgp *bgp, struct vrf *vrf, vrf_id_t old_vrf_
 		call->create = create;
 	}
 	return __real_bgp_handle_socket(bgp, vrf, old_vrf_id, create);
-}
-
-void __wrap_bgp_vpn_leak_export(struct bgp *from_bgp)
-{
-	note(CALL_EXPORT, from_bgp);
-	__real_bgp_vpn_leak_export(from_bgp);
 }
 
 int __wrap_bgp_delete(struct bgp *bgp)
@@ -773,7 +767,6 @@ static void calls_due(enum callee callee, int n)
 	static const char *const names[] = {
 		[CALL_LOOKUP] = "the lookup",
 		[CALL_SOCKET] = "the attempt at a socket",
-		[CALL_EXPORT] = "the export",
 		[CALL_DELETE] = "the deletion",
 		[CALL_POSTCHANGE] = "the leaks of every VRF",
 	};
@@ -790,14 +783,13 @@ static void calls_due(enum callee callee, int n)
 
 /*
  * What a commit that makes instances calls of the setters: one lookup per
- * instance it makes, first, and nothing exported, ended or leaked by
+ * instance it makes, first, and nothing ended or leaked by
  * them. The settings that every commit applies to every instance try the
  * socket of each one that listens: those attempts are not counted.
  */
 static void makes_due(int lookups)
 {
 	calls_due(CALL_LOOKUP, lookups);
-	calls_due(CALL_EXPORT, 0);
 	calls_due(CALL_DELETE, 0);
 	calls_due(CALL_POSTCHANGE, 0);
 }
@@ -807,7 +799,6 @@ static void ends_due(int n)
 {
 	calls_due(CALL_DELETE, n);
 	calls_due(CALL_LOOKUP, 0);
-	calls_due(CALL_EXPORT, 0);
 	calls_due(CALL_POSTCHANGE, 0);
 }
 

@@ -20,11 +20,8 @@
 
 #include "tests/bgpd/test_bgp_cfg_rules.h"
 
-extern void instance_cfg_rules_cases_identity(void);
 extern void instance_cfg_rules_cases_restart_notes(void);
 extern void instance_cfg_rules_cases_soft_clear(void);
-extern void instance_cfg_rules_cases_graceful(void);
-extern void instance_cfg_rules_cases_timers(void);
 extern void instance_cfg_rules_cases_process(void);
 extern void instance_cfg_rules_cases_lifecycle(void);
 

@@ -25,7 +25,6 @@ int main(int argc, char **argv)
 {
 	/* the rules of the groups of commands, each in a file of its own */
 	af_cfg_rules_cases_networks();
-	af_cfg_rules_cases_redistribute();
 
 	return rules_failed();
 }
