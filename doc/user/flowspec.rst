@@ -105,45 +105,13 @@ the ``iptable`` will tell to drop all packets matching the ``ipset`` entry.
 Configuration Guide
 -------------------
 
-In order to configure an IPv4 Flowspec engine, use the following configuration.
 As of today, it is only possible to configure Flowspec on the default VRF.
-
-.. code-block:: frr
-
-   router bgp <AS>
-     neighbor <A.B.C.D> remote-as <remoteAS>
-     neighbor <A:B::C:D> remote-as <remoteAS2>
-     address-family ipv4 flowspec
-      neighbor <A.B.C.D> activate
-     exit
-     address-family ipv6 flowspec
-      neighbor <A:B::C:D> activate
-     exit
-   exit
 
 You can see Flowspec entries, by using one of the following show commands:
 
 .. clicmd:: show bgp ipv4 flowspec [detail | A.B.C.D]
 
 .. clicmd:: show bgp ipv6 flowspec [detail | A:B::C:D]
-
-Per-interface configuration
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-One nice feature to use is the ability to apply Flowspec to a specific
-interface, instead of applying it to the whole machine. Despite the following
-IETF draft [Draft-IETF-IDR-Flowspec-Interface-Set]_ is not implemented, it is
-possible to manually limit Flowspec application to some incoming interfaces.
-Actually, not using it can result to some unexpected behaviour like accounting
-twice the traffic, or slow down the traffic (filtering costs). To limit
-Flowspec to one specific interface, use the following command, under
-`flowspec address-family` node.
-
-.. clicmd:: local-install <IFNAME | any>
-
-By default, Flowspec is activated on all interfaces. Installing it to a named
-interface will result in allowing only this interface. Conversely, enabling any
-interface will flush all previously configured interfaces.
 
 VRF redirection
 ^^^^^^^^^^^^^^^
@@ -163,53 +131,17 @@ following:
   ``A.B.C.D:U16``, or ``U16:U32``, ``U32:U16``.
 
 - The first VRF with the matching Route Target will be selected to route traffic
-  to. Use the following command under ipv4 unicast address-family node
-
-.. clicmd:: rt redirect import RTLIST...
+  to.
 
 In order to illustrate, if the Route Target configured in the Flowspec entry is
 ``E.F.G.H:II``, then a BGP VRF instance with the same Route Target will be set
-set.  That VRF will then be selected. The below full configuration example
-depicts how Route Targets are configured and how VRFs and cross VRF
-configuration is done.  Note that the VRF are mapped on Linux Network
-Namespaces. For data traffic to cross VRF boundaries, virtual ethernet
-interfaces are created with private IP addressing scheme.
-
-.. code-block:: frr
-
-   router bgp <ASx>
-    neighbor <A.B.C.D> remote-as <ASz>
-    address-family ipv4 flowspec
-     neighbor A.B.C.D activate
-    exit
-   exit
-   router bgp <ASy> vrf vrf2
-    address-family ipv4 unicast
-     rt redirect import <E.F.G.H:II>
-    exit
-   exit
+set.  That VRF will then be selected.
 
 Similarly, it is possible to do the same for IPv6 flowspec rules, by using
 an IPv6 extended community. The format is defined on :rfc:`5701`, and that
 community contains an IPv6 address encoded in the attribute, and matches the
 locally configured imported route target IPv6 defined under the appropriate
-BGP VRF instance. Below example defines an IPv6 extended community containing
-`E:F::G:H` address followed by 2 bytes chosen by admin ( here `JJ`).
-
-.. code-block:: frr
-
-   router bgp <ASx>
-    neighbor <A:B::C:D> remote-as <ASz>
-    address-family ipv6 flowspec
-     neighbor A:B::C:D activate
-    exit
-   exit
-   router bgp <ASy> vrf vrf2
-    address-family ipv6 unicast
-     rt6 redirect import <E:F::G:H:JJ>
-    exit
-   exit
-
+BGP VRF instance.
 
 Flowspec monitoring & troubleshooting
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -335,27 +267,7 @@ Router Configuration
 ^^^^^^^^^^^^^^^^^^^^
 
 The FRR router must peer with an external controller that originates FlowSpec
-NLRI. Below is a minimal ``bgpd.conf`` that enables both IPv4 and IPv6
-FlowSpec address families and restricts rule installation to the
-Internet-facing interface.
-
-.. code-block:: frr
-
-   router bgp 65001
-    bgp router-id 192.0.2.1
-    neighbor 192.0.2.100 remote-as 65100
-    neighbor 192.0.2.100 description FlowSpec-Controller
-    !
-    address-family ipv4 flowspec
-     neighbor 192.0.2.100 activate
-     local-install eth0
-    exit-address-family
-    !
-    address-family ipv6 flowspec
-     neighbor 192.0.2.100 activate
-     local-install eth0
-    exit-address-family
-   !
+NLRI.
 
 Once the session is established, any FlowSpec NLRI advertised by the
 controller is received, validated, and installed into Netfilter automatically.
@@ -501,10 +413,6 @@ Operational Notes
   ``ipset`` or ``iptables`` utilities, rule installation will fail silently.
   Use :clicmd:`debug bgp pbr error` to diagnose.
 
-- Use :clicmd:`local-install <IFNAME | any>` to restrict FlowSpec rules to
-  specific interfaces. Applying rules globally may cause traffic to be
-  filtered or accounted for twice on multi-interface routers.
-
 - If FRR terminates unexpectedly, stale ``ipset``, ``iptables``, and
   ``ip rule`` entries may remain. These must be cleaned up manually or by
   restarting the Netfilter subsystem.
@@ -566,6 +474,5 @@ inside FRRouting.
 [Presentation]_
 
 .. [Draft-IETF-IDR-Flowspec-redirect-IP] <https://tools.ietf.org/id/draft-ietf-idr-flowspec-redirect-ip-02.txt>
-.. [Draft-IETF-IDR-Flowspec-Interface-Set] <https://tools.ietf.org/id/draft-ietf-idr-flowspec-interfaceset-03.txt>
 .. [Draft-IETF-IDR-Flow-Spec-V6] <https://tools.ietf.org/id/draft-ietf-idr-flow-spec-v6-10.txt>
 .. [Presentation] <https://docs.google.com/presentation/d/1ekQygUAG5yvQ3wWUyrw4Wcag0LgmbW1kV02IWcU4iUg/edit#slide=id.g378f0e1b5e_1_44>
