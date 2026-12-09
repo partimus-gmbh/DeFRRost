@@ -226,8 +226,8 @@ NOT_BUILT_CASES += [
 # for that; a bridge domain's subnet routes need the tenant's L3VNI. The path
 # is the same.
 NO_BASE = (
-    "bgpd applies this EVPN setting in the EVPN of l3vpn default: "
-    "write its BGP with its autonomous-system"
+    "bgpd applies this EVPN setting in the EVPN of the domain's underlay-l3vpn "
+    "(unset: l3vpn default): write its BGP with an autonomous-system"
 )
 SUBNET_NO_L3VNI = (
     "subnet routes are IP prefix routes of the tenant's IP-VRF: "

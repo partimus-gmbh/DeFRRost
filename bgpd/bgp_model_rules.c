@@ -686,22 +686,19 @@ static const struct lyd_node *first_set_below(const struct lyd_node *node)
 }
 
 /*
- * The families of the neighbors of inst that its kind has not (labeled
- * unicast in a view or tenant, the families of l3vpn default only in a
- * tenant, bgp_model_fam_of_kind()): the first node that a neighbor,
- * interface neighbor, group or the neighbor-defaults of inst sets in
- * such a family is refused as not of the family. The families of the
- * instance itself are its tables' (bgp_model_af_validate()). The default
- * instance has every family: nothing to refuse.
+ * The families of the neighbors of inst that it has not (labeled unicast
+ * in a view or tenant, the families of l3vpn default only in a tenant,
+ * EVPN outside the underlay's BGP, bgp_model_fam_of_instance()): the
+ * first node that a neighbor, interface neighbor, group or the
+ * neighbor-defaults of inst sets in such a family is refused as not of
+ * the family. The families of the instance itself are its tables'
+ * (bgp_model_af_validate()).
  */
 static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
-	unsigned int kind = bgp_model_instance_kind(inst);
 	const struct lyd_node *entry, *families, *family, *node;
 	char xpath[XPATH_MAXLEN];
 
-	if (kind == BGP_MODEL_AF_IN_BASE)
-		return NB_OK;
 	LY_LIST_FOR (lyd_child(inst), entry) {
 		if (!is_named(entry, "neighbor") && !is_named(entry, "group") &&
 		    !is_named(entry, "neighbor-defaults") &&
@@ -712,8 +709,8 @@ static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, 
 			continue;
 		LY_LIST_FOR (lyd_child(families), family) {
 			/* the family table's answer */
-			if (bgp_model_fam_of_kind(bgp_model_fam_by_name(family->schema->name),
-						  kind))
+			if (bgp_model_fam_of_instance(bgp_model_fam_by_name(family->schema->name),
+						      inst))
 				continue;
 			node = first_set_below(family);
 			if (!node)
@@ -728,16 +725,17 @@ static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, 
 
 /*
  * The service domain of a session in an instance that exchanges no EVPN
- * routes of a domain (a view, the BGP of an l3vpn other than default): the
- * first neighbor, interface neighbor or group of inst that writes it is
- * refused by the path of the leaf. l3vpn default has EVPN: nothing to refuse.
+ * routes of a domain (a view, the BGP of an l3vpn other than the
+ * underlay, bgp_model_is_underlay()): the first neighbor, interface
+ * neighbor or group of inst that writes it is refused by the path of the
+ * leaf.
  */
 static int neighbor_domain_of_kind(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *entry, *item;
 	char xpath[XPATH_MAXLEN];
 
-	if (bgp_model_instance_kind(inst) == BGP_MODEL_AF_IN_BASE)
+	if (bgp_model_is_underlay(inst))
 		return NB_OK;
 	LY_LIST_FOR (lyd_child(inst), entry) {
 		if (!is_named(entry, "neighbor") && !is_named(entry, "group") &&
@@ -2030,8 +2028,7 @@ bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family
 	const struct lysc_node *families, *node;
 
 	/* a family of l3vpn default only, in the schema of every l3vpn */
-	if (!bgp_model_fam_of_kind(bgp_model_fam_by_name(family),
-				   bgp_model_instance_kind(lyd_parent(entry))))
+	if (!bgp_model_fam_of_instance(bgp_model_fam_by_name(family), lyd_parent(entry)))
 		return false;
 	LY_LIST_FOR (lysc_node_child(entry->schema), families)
 		if (!strcmp(families->name, "address-family"))
@@ -3095,6 +3092,41 @@ unsigned int bgp_model_instance_kind(const struct lyd_node *inst)
 	return is_l3vpn_default(l3vpn) ? BGP_MODEL_AF_IN_BASE : BGP_MODEL_AF_IN_TENANT;
 }
 
+const struct lyd_node *bgp_model_underlay(const struct lyd_node *node)
+{
+	const struct lyd_node *domain;
+	const char *name = BGP_MODEL_L3VPN_DEFAULT;
+
+	if (!node)
+		return NULL;
+	domain = yang_dnode_get(node, BGP_MODEL_SERVICES "/domain");
+	if (domain && yang_dnode_exists(domain, "underlay-l3vpn"))
+		name = yang_dnode_get_string(domain, "underlay-l3vpn");
+	/* a name-type has no quote */
+	return yang_dnode_getf(node, BGP_MODEL_SERVICES "/l3vpn[name='%s']", name);
+}
+
+const struct lyd_node *bgp_model_underlay_bgp(const struct lyd_node *node)
+{
+	const struct lyd_node *l3vpn = bgp_model_underlay(node);
+
+	return l3vpn ? bgp_model_tenant_bgp(l3vpn) : NULL;
+}
+
+bool bgp_model_is_underlay(const struct lyd_node *inst)
+{
+	if (!strcmp(inst->schema->name, "view"))
+		return false;
+	return lyd_parent(inst) == bgp_model_underlay(inst);
+}
+
+bool bgp_model_fam_of_instance(enum bgp_model_fam fam, const struct lyd_node *inst)
+{
+	if (bgp_model_fam(fam)->underlay_only)
+		return bgp_model_is_underlay(inst);
+	return bgp_model_fam_of_kind(fam, bgp_model_instance_kind(inst));
+}
+
 /*
  * The quote a key predicate holds value in: the one value has not. 0 where
  * it has both, an XPath literal cannot hold that.
@@ -4075,9 +4107,9 @@ static int evpn_refused_at(const struct lyd_node *node, const char *text, char *
 }
 
 /*
- * A leaf that only bgpd applies, written itself, needs the BGP of l3vpn
- * default with its AS (base: bgp_model_base(), NULL where the tree has
- * none): bgpd's EVPN is the one of the default instance. Not refused: a row zebra owns
+ * A leaf that only bgpd applies, written itself, needs the BGP of the
+ * underlay l3vpn with an AS (base: bgp_model_underlay_bgp(), NULL where
+ * the tree has none): bgpd's EVPN is the one of that instance. Not refused: a row zebra owns
  * too (a domain, the VNI of a bridge domain, flooding), which zebra
  * applies without bgpd, and a default. Nothing is said about the mode of
  * a bgpd that runs (a classic bgpd ignores the model's EVPN settings and
@@ -4088,7 +4120,7 @@ static int evpn_base_validate(const struct lyd_node *services, const struct lyd_
 {
 	const struct lyd_node *node;
 
-	if (base && yang_dnode_exists(base, "autonomous-system"))
+	if (base && bgp_model_instance_as(base))
 		return NB_OK;
 	node = evpn_first_bgpd_only_of(services);
 	if (!node)
@@ -4396,7 +4428,7 @@ static bool evpn_rd_taken(const struct vpn_user *rds, const struct vpn_user *ind
  * - two configured RDs equal, compared by their typed parts;
  * - two automatic indexes equal (rd/auto-index or the VNI): with one
  *   router-id they are one RD;
- * - with a router-id l3vpn default writes itself (base), an automatic
+ * - with a router-id the EVPN instance writes itself (base), an automatic
  *   RD equal to a configured ipv4 RD (router-id:index). With the router-id
  *   that zebra gives, the conflict is bgpd's at runtime, no rule: the
  *   configured RD's instance is in RD conflict while the automatic one
@@ -4481,30 +4513,59 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_n
 }
 
 /*
- * The EVPN rules of frr-services on the final tree (tree: the candidate,
- * base: the BGP of its l3vpn default, NULL where it has none): the leaves
- * only bgpd applies, then the IP-VRFs, then the RDs where l3vpn default
- * has its AS. That an l3vpn with BGP has an AS is checked with the l3vpns
- * (l3vpns_validate()), which count an l3vpn with an l3vni as one with BGP.
+ * With an underlay l3vpn other than default, the l3vni of the first of
+ * that l3vpn and l3vpn default that declares one is refused: neither
+ * runs an IP-VRF beside the underlay VRF.
  */
-static int bgp_model_evpn_rules(const struct lyd_node *tree, const struct lyd_node *base,
-				char *errmsg, size_t errmsg_len)
+static int evpn_underlay_validate(const struct lyd_node *services, char *errmsg,
+				  size_t errmsg_len)
+{
+	const struct lyd_node *underlay = bgp_model_underlay(services);
+	const struct lyd_node *l3vpn, *entry;
+
+	if (!underlay || is_l3vpn_default(underlay))
+		return NB_OK;
+	LY_LIST_FOR (lyd_child(services), l3vpn) {
+		if (!is_named(l3vpn, "l3vpn") || (l3vpn != underlay && !is_l3vpn_default(l3vpn)))
+			continue;
+		LY_LIST_FOR (lyd_child(l3vpn), entry)
+			if (is_named(entry, "domain") && yang_dnode_exists(entry, "evpn/l3vni"))
+				return evpn_refused_at(yang_dnode_get(entry, "evpn/l3vni"),
+						       BGP_MODEL_EVPN_UNDERLAY_L3VNI, errmsg,
+						       errmsg_len);
+	}
+	return NB_OK;
+}
+
+/*
+ * The EVPN rules of frr-services on the final tree (tree: the candidate):
+ * the underlay's IP-VRFs, the leaves only bgpd applies, then the IP-VRFs,
+ * then the RDs where the BGP of the underlay l3vpn (the EVPN instance,
+ * bgp_model_underlay_bgp()) has an AS. That an l3vpn with BGP has an AS
+ * is checked with the l3vpns (l3vpns_validate()), which count an l3vpn
+ * with an l3vni as one with BGP.
+ */
+static int bgp_model_evpn_rules(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *services = tree ? yang_dnode_get(tree, BGP_MODEL_SERVICES) : NULL;
+	const struct lyd_node *evpn_inst;
 	int ret;
 
 	if (!services)
 		return NB_OK;
-	ret = evpn_base_validate(services, base, errmsg, errmsg_len);
+	evpn_inst = bgp_model_underlay_bgp(services);
+	ret = evpn_underlay_validate(services, errmsg, errmsg_len);
+	if (ret == NB_OK)
+		ret = evpn_base_validate(services, evpn_inst, errmsg, errmsg_len);
 	if (ret == NB_OK)
 		ret = evpn_ipvrfs_validate(services, errmsg, errmsg_len);
 	/*
-	 * The RDs only where bgpd's EVPN exists on the tree (l3vpn default with
-	 * its AS): without it bgpd derives no RD, and a bridge domain zebra
+	 * The RDs only where bgpd's EVPN exists on the tree (the EVPN instance
+	 * with an AS): without it bgpd derives no RD, and a bridge domain zebra
 	 * runs for a classic bgpd (VNI 100100, say) is no conflict.
 	 */
-	if (ret == NB_OK && base && yang_dnode_exists(base, "autonomous-system"))
-		ret = evpn_rds_validate(services, base, errmsg, errmsg_len);
+	if (ret == NB_OK && evpn_inst && bgp_model_instance_as(evpn_inst))
+		ret = evpn_rds_validate(services, evpn_inst, errmsg, errmsg_len);
 	return ret;
 }
 
@@ -4590,7 +4651,7 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 		ret = vpn_import_validate(tree, errmsg, errmsg_len);
 	/* the EVPN settings of frr-services, after the instances */
 	if (ret == NB_OK)
-		ret = bgp_model_evpn_rules(tree, base, errmsg, errmsg_len);
+		ret = bgp_model_evpn_rules(tree, errmsg, errmsg_len);
 	return ret;
 }
 

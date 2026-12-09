@@ -518,6 +518,119 @@ static void primary_ip_cases(void)
 		X_IPVRF "/evpn/advertise-primary-ip/address: " BGP_MODEL_EVPN_NO_L3VNI);
 }
 
+/* frr-services with the domain dc whose underlay is the l3vpn u, and the l3vpn entries l3vpns */
+#define SVC_U(u, l3vpns)                                                                          \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-l3vpn\":\"" u      \
+	"\",\"transport\":{\"vxlan\":{}}}],\"l3vpn\":[" l3vpns "]}"
+/* the same with a setting only bgpd applies in the domain's evpn */
+#define SVC_UE(u, l3vpns)                                                                         \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-l3vpn\":\"" u      \
+	"\",\"transport\":{\"vxlan\":{}},\"evpn\":{\"auto-route-target-format\":\"rfc8365\"}}]," \
+	"\"l3vpn\":[" l3vpns "]}"
+/* the same without an underlay-l3vpn */
+#define SVC_NOU(l3vpns)                                                                           \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}]," \
+	"\"l3vpn\":[" l3vpns "]}"
+/* a neighbor of an instance with the EVPN family enabled, and with the session's domain */
+#define NB_EVPN                                                                                   \
+	",\"neighbor\":[{\"address\":\"10.0.0.2\",\"remote-as\":\"internal\","                     \
+	"\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]"
+#define NB_DOMAIN ",\"neighbor\":[{\"address\":\"10.0.0.2\",\"remote-as\":\"internal\",\"domain\":[\"dc\"]}]"
+#define ND_EVPN   ",\"neighbor-defaults\":{\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}"
+/* the l3vpn u in the VRF underlay with its BGP body (no AS: l3vpn default's) */
+#define U(body)	  "{\"name\":\"u\",\"vrf\":\"underlay\",\"frr-bgp:bgp\":{\"router-id\":\"10.0.0.1\"" body "}}"
+#define U_AS(body) U(",\"autonomous-system\":65002" body)
+#define X_DEF_BGP  X_SVC "/l3vpn[name='default']/frr-bgp:bgp"
+#define X_U_BGP	   X_SVC "/l3vpn[name='u']/frr-bgp:bgp"
+#define X_NB	   "/neighbor[address='10.0.0.2']"
+#define X_NB_EVPN  X_NB "/address-family/l2vpn-evpn/admin-state"
+#define X_ND_EVPN  "/neighbor-defaults/address-family/l2vpn-evpn/admin-state"
+
+/* The l3vpn name of bgp_model_underlay() and of bgp_model_underlay_bgp()'s parent on json. */
+static void underlay_is(const char *name, const char *json, const char *want, bool with_bgp)
+{
+	struct lyd_node *dnode = parsed(json);
+	const struct lyd_node *l3vpn = dnode ? bgp_model_underlay(dnode) : NULL;
+	const struct lyd_node *bgp = dnode ? bgp_model_underlay_bgp(dnode) : NULL;
+	bool ok;
+
+	ok = want ? l3vpn && !strcmp(yang_dnode_get_string(l3vpn, "name"), want) : !l3vpn;
+	ok = ok && (with_bgp ? bgp && lyd_parent(bgp) == l3vpn && bgp_model_is_underlay(bgp)
+			     : !bgp);
+	check(name, ok);
+	lyd_free_all(dnode);
+}
+
+static void underlay_cases(void)
+{
+	/* the underlay the rules and bgpd read */
+	underlay_is("underlay: unset is l3vpn default",
+		    TREE(SVC_NOU(BASE("") "," U(""))), "default", true);
+	underlay_is("underlay: unset without l3vpn default is none",
+		    TREE(SVC_NOU(U(""))), NULL, false);
+	underlay_is("underlay: no domain is l3vpn default", TREE(BT1(BASE(""), "")), "default",
+		    true);
+	underlay_is("underlay: default named", TREE(SVC_U("default", BASE("") "," U(""))),
+		    "default", true);
+	underlay_is("underlay: a non-default l3vpn named", TREE(SVC_U("u", BASE("") "," U(""))),
+		    "u", true);
+	underlay_is("underlay: a non-default l3vpn without BGP",
+		    TREE(SVC_U("u", BASE("") ",{\"name\":\"u\"}")), "u", false);
+	check("underlay: a missing l3vpn is refused by its reference",
+	      !parsed(TREE(SVC_U("v", BASE("") "," U("")))));
+
+	/* the EVPN family and the session's domain follow the underlay */
+	accepted("underlay: unset, EVPN neighbor in l3vpn default",
+		 TREE(SVC_NOU(BASE(NB_EVPN ND_EVPN NB_DOMAIN) "," U(""))));
+	refused("underlay: unset, EVPN neighbor in a tenant",
+		TREE(SVC_NOU(BASE("") "," U(NB_EVPN))),
+		X_U_BGP X_NB_EVPN ": " BGP_MODEL_NOT_OF_FAMILY);
+	accepted("underlay: default named, EVPN neighbor in l3vpn default",
+		 TREE(SVC_U("default", BASE(NB_EVPN NB_DOMAIN) "," U(""))));
+	refused("underlay: default named, EVPN neighbor in a tenant",
+		TREE(SVC_U("default", BASE("") "," U(NB_EVPN))),
+		X_U_BGP X_NB_EVPN ": " BGP_MODEL_NOT_OF_FAMILY);
+	accepted("underlay: u named, EVPN neighbor, its defaults and its domain in u",
+		 TREE(SVC_U("u", BASE("") "," U(NB_EVPN ND_EVPN))));
+	accepted("underlay: u named, the session's domain in u",
+		 TREE(SVC_U("u", BASE("") "," U(NB_DOMAIN))));
+	refused("underlay: u named, EVPN neighbor in l3vpn default",
+		TREE(SVC_U("u", BASE(NB_EVPN) "," U(""))),
+		X_DEF_BGP X_NB_EVPN ": " BGP_MODEL_NOT_OF_FAMILY);
+	refused("underlay: u named, EVPN neighbor-defaults in l3vpn default",
+		TREE(SVC_U("u", BASE(ND_EVPN) "," U(""))),
+		X_DEF_BGP X_ND_EVPN ": " BGP_MODEL_NOT_OF_FAMILY);
+	refused("underlay: u named, the session's domain in l3vpn default",
+		TREE(SVC_U("u", BASE(NB_DOMAIN) "," U(""))),
+		X_DEF_BGP X_NB "/domain[.='dc']: " BGP_MODEL_DOMAIN_BASE_ONLY);
+
+	/* the EVPN instance of the settings only bgpd applies */
+	accepted("underlay: u named, a setting only bgpd applies with u's AS of its own",
+		 TREE(SVC_UE("u", U_AS(""))));
+	accepted("underlay: u named, the same with l3vpn default's AS",
+		 TREE(SVC_UE("u", BASE("") "," U(""))));
+	refused("underlay: u named without BGP, a setting only bgpd applies",
+		TREE(SVC_UE("u", BASE("") ",{\"name\":\"u\"}")),
+		X_DOM "/evpn/auto-route-target-format: " BGP_MODEL_EVPN_NO_BASE);
+
+	/* no IP-VRF beside a non-default underlay */
+	refused("underlay: u named, an l3vni of u",
+		TREE(SVC_U("u", BASE("") ",{\"name\":\"u\",\"vrf\":\"underlay\","
+					  "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":500}}]}")),
+		X_SVC "/l3vpn[name='u']/domain[name='dc']/evpn/l3vni: " BGP_MODEL_EVPN_UNDERLAY_L3VNI);
+	refused("underlay: u named, an l3vni of l3vpn default",
+		TREE(SVC_U("u", "{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
+				"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":500}}]}," U(""))),
+		X_SVC "/l3vpn[name='default']/domain[name='dc']/evpn/l3vni: "
+		      BGP_MODEL_EVPN_UNDERLAY_L3VNI);
+	accepted("underlay: u named, an l3vni of a tenant",
+		 TREE(SVC_U("u", BASE("") "," U("") ",{\"name\":\"t1\""
+				 IPVRF("\"l3vni\":500") "}")));
+	accepted("underlay: default named, an l3vni of l3vpn default",
+		 TREE(SVC_U("default", "{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":"
+				       "65001},\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":500}}]}")));
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -535,6 +648,7 @@ int main(int argc, char **argv)
 	rd_cases();
 	rd_walk_cases();
 	primary_ip_cases();
+	underlay_cases();
 
 	printf("end.\n");
 

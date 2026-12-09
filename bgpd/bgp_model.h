@@ -454,7 +454,7 @@ extern bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, co
 
 /* The refusal of a session's service domain outside l3vpn default. */
 #define BGP_MODEL_DOMAIN_BASE_ONLY                                                                \
-	"only l3vpn default exchanges the EVPN routes of a service domain, remove it from the configuration"
+	"only the BGP of the domain's underlay-l3vpn (unset: l3vpn default) exchanges the EVPN routes of a service domain, remove it from the configuration"
 
 /*
  * The address families of an instance (address-family below the default
@@ -498,6 +498,19 @@ extern const char *bgp_model_af_name(enum bgp_model_af af);
  * bgp_model_instance_xpath() is its inverse.
  */
 extern unsigned int bgp_model_instance_kind(const struct lyd_node *inst);
+
+/*
+ * The underlay of the EVPN domain: the l3vpn its underlay-l3vpn names,
+ * l3vpn default where it names none or the tree has no domain (one
+ * domain, one underlay). bgp_model_underlay(): that l3vpn entry in the
+ * tree of node, NULL where the tree has none. bgp_model_underlay_bgp():
+ * its BGP (bgp_model_tenant_bgp()), the EVPN instance. The l2vpn-evpn
+ * family and the session setting domain are taken in that instance only.
+ */
+extern const struct lyd_node *bgp_model_underlay(const struct lyd_node *node);
+extern const struct lyd_node *bgp_model_underlay_bgp(const struct lyd_node *node);
+/* Whether inst (as bgp_model_instance_kind()) is the BGP of the underlay l3vpn. */
+extern bool bgp_model_is_underlay(const struct lyd_node *inst);
 
 /*
  * The node of an instance of kind (BGP_MODEL_AF_IN_*) as an xpath in
@@ -596,10 +609,16 @@ struct bgp_model_fam_row {
 	 * it in other kinds too (the rules refuse it there): labeled unicast,
 	 * in every kind (classic enters its node in the default instance only,
 	 * address_family_ipv4_safi() in bgpd/bgp_vty.c), and the VPN,
-	 * flowspec, EVPN, unreachability and link-state families, in the BGP
-	 * of every l3vpn
+	 * flowspec, unreachability and link-state families, in the BGP of
+	 * every l3vpn
 	 */
 	bool base_only;
+	/*
+	 * bgpd takes it in the BGP of the domain's underlay l3vpn only
+	 * (bgp_model_is_underlay()): EVPN. bgp_model_fam_of_kind() answers for
+	 * l3vpn default, bgp_model_fam_of_instance() for the tree.
+	 */
+	bool underlay_only;
 	/* neighbor-defaults/address-family/<name>/admin-state enables it where unset */
 	bool defaults_enable;
 	/* BGP_MODEL_FAM_LEAVES_*: the leaves it has below a neighbor */
@@ -674,6 +693,12 @@ extern bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind);
  * default only in a tenant; true for BGP_MODEL_FAM_COUNT, the YANG decides.
  */
 extern bool bgp_model_fam_of_kind(enum bgp_model_fam fam, unsigned int kind);
+/*
+ * Whether inst (as bgp_model_instance_kind()) has the family fam of the
+ * table: bgp_model_fam_of_kind() of its kind, and for EVPN (underlay_only)
+ * whether inst is the BGP of the underlay l3vpn.
+ */
+extern bool bgp_model_fam_of_instance(enum bgp_model_fam fam, const struct lyd_node *inst);
 
 /*
  * The l3vpns (/frr-services:services/l3vpn[name]): the service key is the
@@ -823,7 +848,14 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
  * domain) and a default need nothing of bgpd.
  */
 #define BGP_MODEL_EVPN_NO_BASE                                                                    \
-	"bgpd applies this EVPN setting in the EVPN of l3vpn default: write its BGP with its autonomous-system"
+	"bgpd applies this EVPN setting in the EVPN of the domain's underlay-l3vpn (unset: l3vpn default): write its BGP with an autonomous-system"
+/*
+ * An l3vni of the underlay l3vpn or of l3vpn default while the domain's
+ * underlay-l3vpn names another l3vpn than default: an IP-VRF beside an
+ * underlay VRF is not built.
+ */
+#define BGP_MODEL_EVPN_UNDERLAY_L3VNI                                                             \
+	"an IP-VRF in the underlay l3vpn or in l3vpn default is not built while underlay-l3vpn names another l3vpn than default"
 /* a setting of an IP-VRF (l3vpn/domain/evpn) without the l3vni of the entry */
 #define BGP_MODEL_EVPN_NO_L3VNI                                                                   \
 	"an IP-VRF exists only with an L3VNI: write l3vni in the same domain entry"

@@ -1239,23 +1239,18 @@ static void bgp_model_gr_mode_apply(struct bgp *bgp, const struct lyd_node *inst
  * its own: the families of neighbor-defaults in the table of the families
  * (bgp_model.h). The model refuses unicast together with labeled unicast
  * of one address family (a must), so a commit that moves from one to the
- * other needs the removals first. A family the instance's kind has not
- * (bgp_model_fam_of_kind(): the families of l3vpn default only, which a
- * view's schema lacks and the rules refuse in a tenant) is left as bgpd
- * makes it there.
+ * other needs the removals first. A family the instance has not
+ * (bgp_model_fam_of_instance(): the families of l3vpn default only, which a
+ * view's schema lacks and the rules refuse in a tenant, and EVPN outside
+ * the underlay) is left as bgpd makes it there.
  */
-static bool default_af_of(const struct bgp *bgp, enum bgp_model_fam fam)
+static bool default_af_of(const struct lyd_node *inst, enum bgp_model_fam fam)
 {
 	const struct bgp_model_fam_row *row = bgp_model_fam(fam);
-	unsigned int kind = BGP_MODEL_AF_IN_BASE;
 
-	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
-		kind = BGP_MODEL_AF_IN_VIEW;
-	else if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
-		kind = BGP_MODEL_AF_IN_TENANT;
-
-	return CHECK_FLAG(row->lists, BGP_MODEL_FAM_IN_DEFAULTS) && CHECK_FLAG(row->kinds, kind) &&
-	       bgp_model_fam_of_kind(fam, kind);
+	return CHECK_FLAG(row->lists, BGP_MODEL_FAM_IN_DEFAULTS) &&
+	       CHECK_FLAG(row->kinds, bgp_model_instance_kind(inst)) &&
+	       bgp_model_fam_of_instance(fam, inst);
 }
 
 static bool default_af_want(const struct lyd_node *inst, enum bgp_model_fam fam)
@@ -1279,14 +1274,16 @@ static void bgp_model_default_afs_apply(struct bgp *bgp, const struct lyd_node *
 	for (fam = 0; fam < BGP_MODEL_FAM_COUNT; fam++) {
 		afi = bgp_model_fam(fam)->afi;
 		safi = bgp_model_fam(fam)->safi;
-		if (default_af_of(bgp, fam) && !default_af_want(inst, fam) &&
+		/* EVPN stops where the underlay moves away */
+		if ((default_af_of(inst, fam) ? !default_af_want(inst, fam)
+					      : bgp_model_fam(fam)->underlay_only) &&
 		    bgp->default_af[afi][safi])
 			bgp_instance_default_afi_safi_unset(bgp, afi, safi);
 	}
 	for (fam = 0; fam < BGP_MODEL_FAM_COUNT; fam++) {
 		afi = bgp_model_fam(fam)->afi;
 		safi = bgp_model_fam(fam)->safi;
-		if (default_af_of(bgp, fam) && default_af_want(inst, fam) &&
+		if (default_af_of(inst, fam) && default_af_want(inst, fam) &&
 		    !bgp->default_af[afi][safi])
 			bgp_instance_default_afi_safi_set(bgp, afi, safi, &out);
 	}

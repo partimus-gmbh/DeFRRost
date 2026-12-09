@@ -921,7 +921,7 @@ def test_neighbor_evpn_domain(tgen):
         "merge",
         TOP,
         {"frr-bgp:bgp": {"view": [view]}},
-        "only l3vpn default exchanges the EVPN routes of a service domain",
+        "exchanges the EVPN routes of a service domain",
         TOP,
         unchanged,
     )
