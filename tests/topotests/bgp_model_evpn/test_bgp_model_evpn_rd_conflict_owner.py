@@ -8,7 +8,7 @@
 Two objects of a model bgpd (r1: zebra, mgmtd, bgpd --model) with one RD
 value: the one that holds the RD's index publishes under it, the other is
 in RD conflict, stays live and publishes nothing. Whatever the blocked one
-does, it withdraws nothing of the holder's: seen at the classic peer r2.
+does, it withdraws nothing of the holder's: seen at the peer r2.
 
 The base instance writes no router-id: bgpd runs with zebra's, 10.0.0.1
 (r1's loopback), so the commit rules accept a configured RD that is
@@ -175,7 +175,10 @@ def tgen(request):
         os.path.join(CWD, "rd_conflict_owner/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "rd_conflict_owner/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "rd_conflict_owner/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

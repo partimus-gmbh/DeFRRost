@@ -10,7 +10,7 @@ domain that change together in one commit act together, each changed one
 in full, and what the commit's release originates does not depend on the
 order of its acts.
 
-r2 is a classic VTEP with advertise-all-vni, the observer: r1's routes are
+r2 is a VTEP, the observer: r1's routes are
 read in r2's EVPN table by RD. r1 has the tenant RED (VRF RED) with the
 bridge domains bd100 and bd200 (VNIs 100 and 200, br100 and br200 in VRF
 RED). A host behind br100 never sends: its MAC is a static entry of r1's
@@ -125,7 +125,10 @@ def tgen(request):
         os.path.join(CWD, "policy_apply/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "policy_apply/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "policy_apply/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

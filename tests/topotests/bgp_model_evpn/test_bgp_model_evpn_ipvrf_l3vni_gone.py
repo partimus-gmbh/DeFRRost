@@ -28,7 +28,7 @@ r1 has the VRFs RED (L3VNI 4001: vxlan4001 in br4001, the anycast MAC
 00:00:5e:00:01:01 on the macvlan br4001-v0, the subnet 10.10.1.0/24 on
 red1, the bridge domain bd100 with br100 and h1 behind hostbond1) and MARK (L3VNI 4009), the marker: its default route
 announced, seen at r2, withdrawn and seen gone, so everything r1 sent
-before is at r2 (one session, in order). r2 is a classic VTEP with RED
+before is at r2 (one session, in order). r2 is a VTEP with RED
 (L3VNI 4001), which redistributes its connected subnet 10.20.1.0/24 (red2)
 into EVPN, and logs every EVPN NLRI it receives from r1.
 
@@ -228,7 +228,10 @@ def tgen(request):
         os.path.join(CWD, "ipvrf_l3vni_gone/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    r2.load_frr_config(os.path.join(CWD, "ipvrf_l3vni_gone/r2/frr.conf"))
+    r2.load_frr_config(
+        os.path.join(CWD, "ipvrf_l3vni_gone/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
