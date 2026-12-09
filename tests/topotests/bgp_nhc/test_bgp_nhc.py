@@ -200,6 +200,47 @@ def test_bgp_nhc():
     assert result is None, "Can't see weighted ECMP with NNHN as expected"
 
 
+def test_bgp_nhc_next_hop_is_route_next_hop():
+    """
+    r2 and r6 send r1 routes learned over another subnet, so each fills in
+    its own address as next hop for r1. The NHC attribute of the same
+    UPDATE must carry that next hop, not the one of the update group.
+    """
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    want = {
+        "10.0.0.1/32": {"10.255.0.2", "10.255.16.6"},
+        "10.0.0.2/32": {"10.255.0.2"},
+        "10.0.0.3/32": {"10.255.0.2"},
+    }
+
+    def _nhc_next_hops():
+        output = json.loads(r1.vtysh_cmd("show bgp ipv4 json detail"))
+        routes = output.get("routes")
+        if not routes:
+            return "no routes in the show"
+        for prefix, next_hops in want.items():
+            seen = set()
+            for path in routes.get(prefix, {}).get("paths", []):
+                route_nh = path.get("nexthops", [{}])[0].get("ip")
+                nhc_nh = path.get("characteristicsNextHop")
+                if nhc_nh != route_nh:
+                    return "{}: NHC next hop {} but route next hop {}".format(
+                        prefix, nhc_nh, route_nh
+                    )
+                seen.add(route_nh)
+            if seen != next_hops:
+                return "{}: next hops {}, want {}".format(prefix, seen, next_hops)
+        return None
+
+    _, result = topotest.run_and_expect(_nhc_next_hops, None, count=30, wait=1)
+    assert result is None, result
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))

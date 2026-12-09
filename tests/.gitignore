@@ -58,6 +58,7 @@ frr_northbound*
 /bgpd/test_packet
 /bgpd/test_rmap_set_words
 /bgpd/test_unencodable_withdraw
+/bgpd/test_bgp_nhc_nexthop
 /isisd/test_fuzz_isis_tlv
 /isisd/test_fuzz_isis_tlv_tests.h
 /isisd/test_isis_crypto_auth
