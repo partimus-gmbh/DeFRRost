@@ -22,7 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, datastore
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 
 SERVICES = "/frr-services:services"
 # the BGP of l3vpn default, the instance of the default VRF
@@ -142,6 +142,25 @@ def origin_vrfs(router, *names):
     network of its own. Made before the peer's daemons start."""
     for number, name in enumerate(names, 1):
         make_vrf(router, name, 900 + number, "10.254.0.%d" % number)
+
+
+# the l3vpns of r2 in leak/ and ibgp_pe/, by the number of their RD
+ORIGINS = ("origin1", "origin2", "origin9")
+
+
+def origin_network(router, name, prefix, present):
+    """The network prefix of the l3vpn name, from which router exports a VPN
+    route, configured or removed (the route sent or withdrawn)."""
+    if present:
+        tree = {"address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}}}
+        edit_ok(router, "merge", SERVICES, l3vpn(name, bgp=tree))
+    else:
+        edit_ok(
+            router,
+            "remove",
+            "%s/l3vpn[name='%s']/frr-bgp:bgp/address-family/ipv4-unicast"
+            "/network[prefix='%s']" % (SERVICES, name, prefix),
+        )
 
 
 def instance_is(router, vrf, want):

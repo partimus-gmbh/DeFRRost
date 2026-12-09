@@ -8,7 +8,7 @@ The VPN leaking from the tree,
 each case observed where it shows: r2's VPN table (RD, route target, label,
 next hop), the CEs, r1's tables and zebra's forwarding state.
 
-Topology ibgp_pe/: r1 runs bgpd --model, base AS 65001 with r2 (classic PE, AS
+Topology ibgp_pe/: r1 runs bgpd --model, base AS 65001 with r2 (PE, AS
 65001, iBGP: it keeps the next hop r1 announces) as its VPN neighbor on
 r1-eth0. The tenants RED (VRF red, r1-eth1) and BLUE (VRF blue, r1-eth2)
 with their CEs r3 (NET3) and r4 (NET4). r2 originates 10.2.2.0/24 (route
@@ -51,7 +51,16 @@ sys.path.append(CWD)
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
-from tenant_lib import BGP, SERVICES, backend, established, keeping_default, wait_for
+from tenant_lib import (
+    BGP,
+    SERVICES,
+    backend,
+    established,
+    keeping_default,
+    wait_for,
+    ORIGINS,
+    origin_vrfs,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -164,12 +173,10 @@ def tgen(request):
         request.module.__name__,
     )
     tgen.start_topology()
+    origin_vrfs(tgen.gears["r2"], *ORIGINS)
     for name, router in tgen.routers().items():
         conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
-        if name == "r1":
-            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(conf, extra_daemons=["bgpd"])
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     r1 = tgen.gears["r1"]
     for vrf, table, device, address in (

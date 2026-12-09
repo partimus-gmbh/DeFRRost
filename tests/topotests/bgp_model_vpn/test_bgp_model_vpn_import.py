@@ -11,7 +11,7 @@ both directions, through the setters of `import vrf` and the leak hold,
 inside the one apply of a commit.
 
 Topology leak/ (as test_bgp_model_vpn_leaking.py): r1 runs bgpd --model,
-base instance AS 65001 with r2 (classic PE, AS 65002, eBGP) as its IPv4
+base instance AS 65001 with r2 (PE, AS 65002, eBGP) as its IPv4
 and IPv6 VPN neighbor on r1-eth0. The tenants RED (VRF red, r1-eth1, CE r3
 with NET3) and BLUE (VRF blue, r1-eth2, CE r4 with NET4) have no AS of
 their own. GREEN (VRF green, a dummy green0 with NET7) exports to the VPN
@@ -57,9 +57,11 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, edits_ok
 from lib.topogen import Topogen
 from tenant_lib import (
+    ORIGINS,
+    origin_vrfs,
     BASE,
     BGP,
     SERVICES,
@@ -276,7 +278,7 @@ def commit_both(r1, vpn, **leaks):
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    """r1 with bgpd --model, r2, r3 and r4 with a classic bgpd, from leak/.
+    """r1 with bgpd --model, r2, r3 and r4 with bgpd --model, from leak/.
     The VRFs of r1 are made after the start (a start flushes the addresses
     the test gives)."""
     tgen = Topogen(
@@ -284,12 +286,10 @@ def tgen(request):
         request.module.__name__,
     )
     tgen.start_topology()
+    origin_vrfs(tgen.gears["r2"], *ORIGINS)
     for name, router in tgen.routers().items():
         conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
-        if name == "r1":
-            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(conf, extra_daemons=["bgpd"])
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     r1 = tgen.gears["r1"]
     for vrf, table, device, address in (
@@ -539,16 +539,47 @@ def r2_unicast(r2, present):
     """r2's IPv4 unicast with r1 and its network NET_R2 (a blackhole route),
     configured or removed."""
     no = "" if present else "no "
-    lines = [
-        "configure terminal",
-        "%sip route %s blackhole" % (no, NET_R2),
-        "router bgp 65002",
-        "address-family ipv4 unicast",
-        "%snetwork %s" % (no, NET_R2),
-        "%sneighbor %s activate" % (no, R1),
-    ]
-    out = r2.vtysh_cmd("\n".join(lines))
-    assert "% " not in out, "r2 refused its IPv4 unicast: %s" % out
+    out = r2.vtysh_cmd("configure terminal\n%sip route %s blackhole" % (no, NET_R2))
+    assert "% " not in out, "r2 refused its route %s: %s" % (NET_R2, out)
+    if present:
+        edit_ok(
+            r2,
+            "merge",
+            BGP,
+            {
+                "frr-bgp:bgp": {
+                    "address-family": {
+                        "ipv4-unicast": {"network": [{"prefix": NET_R2}]}
+                    },
+                    "neighbor": [
+                        {
+                            "address": R1,
+                            "address-family": {
+                                "ipv4-unicast": {"admin-state": "enable"}
+                            },
+                        }
+                    ],
+                }
+            },
+        )
+    else:
+        edits_ok(
+            r2,
+            [
+                (
+                    "remove",
+                    BGP + "/address-family/ipv4-unicast/network[prefix='%s']" % NET_R2,
+                    None,
+                ),
+                (
+                    "remove",
+                    BGP
+                    + "/neighbor[address='%s']/address-family/ipv4-unicast/admin-state"
+                    % R1,
+                    None,
+                ),
+            ],
+        )
 
 
 def path_valid(router, prefix, vrf):

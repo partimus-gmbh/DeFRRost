@@ -8,7 +8,7 @@ The base instance imports from the VPN what the tree says, and nothing
 else, in its BGP table and in zebra's default table.
 
 Topology leak/ (as test_bgp_model_vpn_leaking.py): r1 runs bgpd --model,
-base AS 65001, with r2 (classic PE, AS 65002, eBGP) as its VPN neighbor on
+base AS 65001, with r2 (PE, AS 65002, eBGP) as its VPN neighbor on
 r1-eth0, mpls-forwarding on r1-eth0. r2 originates 10.2.2.0/24 (route
 target 65001:100), 10.2.4.0/24 (65001:200) and 10.2.9.0/24 (65001:999).
 
@@ -38,7 +38,16 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib.mgmt_edit import config_loads_ok, edits_ok
 from lib.topogen import Topogen
-from tenant_lib import BGP, TOP, backend, established, wait_for
+from tenant_lib import (
+    BGP,
+    TOP,
+    backend,
+    established,
+    wait_for,
+    ORIGINS,
+    origin_network,
+    origin_vrfs,
+)
 from tenant_neighbor_lib import has_route, in_rib
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -98,12 +107,10 @@ def tgen(request):
         request.module.__name__,
     )
     tgen.start_topology()
+    origin_vrfs(tgen.gears["r2"], *ORIGINS)
     for name, router in tgen.routers().items():
         conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
-        if name == "r1":
-            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(conf, extra_daemons=["bgpd"])
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -142,17 +149,10 @@ def base_has(r1, prefix, present=True):
     )
 
 
-def r2_network(r2, prefix, rd_text, label, rmap, present):
-    """r2's VPN network prefix: configured, or removed (a withdrawal at r1).
-    The `no` form takes no route-map (bgp_mplsvpn.c); r2 must accept it."""
-    line = "network %s rd %s label %d" % (prefix, rd_text, label)
-    line = line + " route-map %s" % rmap if present else "no " + line
-    out = r2.vtysh_cmd(
-        "\n".join(
-            ["configure terminal", "router bgp 65002", "address-family ipv4 vpn", line]
-        )
-    )
-    assert "% " not in out, "r2 refused %r: %s" % (line, out)
+def r2_network(r2, prefix, present):
+    """r2's VPN route prefix under BLUE's RD: the network in the l3vpn that
+    exports it, configured, or removed (a withdrawal at r1)."""
+    origin_network(r2, "origin2", prefix, present)
 
 
 def test_configuration_loads(tgen):
@@ -183,19 +183,19 @@ def test_import(tgen):
     wait_for(base_has(r1, R2_BLUE[1]), "the base imports 65001:200")
     wait_for(base_has(r1, R2_RED[1], False), "the base kept 65001:100's route")
 
-    r2_network(r2, R2_BLUE[1], R2_BLUE[0], 2224, "rt-blue", False)
+    r2_network(r2, R2_BLUE[1], False)
     wait_for(base_has(r1, R2_BLUE[1], False), "r2's withdrawal left in the base")
-    r2_network(r2, R2_BLUE[1], R2_BLUE[0], 2224, "rt-blue", True)
+    r2_network(r2, R2_BLUE[1], True)
     wait_for(base_has(r1, R2_BLUE[1]), "r2's route again in the base")
 
     base_replace(r1)
     wait_for(base_has(r1, R2_BLUE[1], False), "the leaking of the base removed")
-    r2_network(r2, R2_BLUE[1], R2_BLUE[0], 2224, "rt-blue", False)
+    r2_network(r2, R2_BLUE[1], False)
     wait_for(
         lambda: None if not vpn_paths(r1, *R2_BLUE) else "r1 holds r2's route",
         "r2's withdrawal at r1",
     )
-    r2_network(r2, R2_BLUE[1], R2_BLUE[0], 2224, "rt-blue", True)
+    r2_network(r2, R2_BLUE[1], True)
     wait_for(lambda: None if vpn_paths(r1, *R2_BLUE) else "r1 lacks it", "r2 again")
     assert base_has(r1, R2_BLUE[1], False)() is None, "the base took it again"
     assert base_has(r1, R2_RED[1], False)() is None, "the base has 65001:100's route"

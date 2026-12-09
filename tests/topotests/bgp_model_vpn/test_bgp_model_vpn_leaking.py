@@ -11,7 +11,7 @@ next hop) and retain-all-vpn-routes of the base instance, through the
 transition the classic commands use, inside the one apply of a commit.
 
 Topology leak/: r1 runs bgpd --model, base instance AS 65001 with r2
-(classic PE, AS 65002, eBGP) as its IPv4 and IPv6 VPN neighbor on
+(PE, AS 65002, eBGP) as its IPv4 and IPv6 VPN neighbor on
 r1-eth0. The tenants RED (VRF red, r1-eth1) and BLUE (VRF blue, r1-eth2)
 have no AS of their own; r3 (AS 65003, NET3) is RED's CE, r4 (AS 65004,
 NET4) BLUE's. r2 originates 10.2.2.0/24 with RED's import route target
@@ -69,6 +69,8 @@ from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen, get_topogen
 from tenant_lib import (
+    ORIGINS,
+    origin_vrfs,
     BASE,
     BGP,
     SERVICES,
@@ -223,7 +225,7 @@ def retain(r1, value):
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    """r1 with bgpd --model, r2, r3 and r4 with a classic bgpd, from leak/.
+    """r1 with bgpd --model, r2, r3 and r4 with bgpd --model, from leak/.
     The VRFs of r1 are made after the start (a start flushes the addresses
     the test gives)."""
     tgen = Topogen(
@@ -231,12 +233,10 @@ def tgen(request):
         request.module.__name__,
     )
     tgen.start_topology()
+    origin_vrfs(tgen.gears["r2"], *ORIGINS)
     for name, router in tgen.routers().items():
         conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
-        if name == "r1":
-            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(conf, extra_daemons=["bgpd"])
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     r1 = tgen.gears["r1"]
     for vrf, table, device, address in (

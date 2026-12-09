@@ -7,7 +7,7 @@
 Three live edits of the VPN leaking from the tree, each with the result
 of a cold start with the same tree. Topology leak/ (see
 test_bgp_model_vpn_leaking.py): r1 runs bgpd --model, base AS 65001 with
-r2 (classic PE, eBGP) as its VPN neighbor; the tenants RED and BLUE with
+r2 (PE, eBGP) as its VPN neighbor; the tenants RED and BLUE with
 their CEs r3 and r4. r2 originates 10.2.2.0/24 (route target 65001:100)
 and 10.2.4.0/24 (65001:200).
 
@@ -39,6 +39,8 @@ sys.path.append(CWD)
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen
 from tenant_lib import (
+    ORIGINS,
+    origin_vrfs,
     BGP,
     SERVICES,
     backend,
@@ -143,12 +145,10 @@ def tgen(request):
         request.module.__name__,
     )
     tgen.start_topology()
+    origin_vrfs(tgen.gears["r2"], *ORIGINS)
     for name, router in tgen.routers().items():
         conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
-        if name == "r1":
-            router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(conf, extra_daemons=["bgpd"])
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     r1 = tgen.gears["r1"]
     for vrf, table, device, address in (
