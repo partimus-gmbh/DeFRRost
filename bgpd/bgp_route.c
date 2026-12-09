@@ -4407,38 +4407,8 @@ static void bgp_process_evpn_route_injection(struct bgp *bgp, afi_t afi,
 	    is_route_injectable_into_evpn_non_supp(bgp, afi, safi, old_select))
 		bgp_evpn_withdraw_type5_route(bgp, old_select, p, afi, safi);
 
-	if (new_select && is_route_injectable_into_evpn(bgp, afi, safi, new_select)) {
-		/* apply the route-map */
-		if (bgp->adv_cmd_rmap[afi][safi].map) {
-			route_map_result_t ret;
-			struct bgp_path_info rmap_path;
-			struct bgp_path_info_extra rmap_path_extra;
-			struct attr dummy_attr;
-
-			bgp_attr_dup_into(&dummy_attr, new_select->attr);
-
-			/* Fill temp path_info */
-			prep_for_rmap_apply(&rmap_path, &rmap_path_extra, dest, new_select,
-					    new_select->peer, NULL, &dummy_attr);
-
-			RESET_FLAG(dummy_attr.rmap_change_flags);
-
-			ret = route_map_apply(bgp->adv_cmd_rmap[afi][safi].map,
-					      p, &rmap_path);
-
-			if (ret == RMAP_DENYMATCH) {
-				bgp_attr_flush(&dummy_attr);
-				/* A different old_select was already withdrawn above */
-				bgp_evpn_withdraw_type5_route(bgp, new_select, p, afi, safi);
-			} else
-				bgp_evpn_advertise_type5_route(bgp, new_select, p, &dummy_attr,
-							       afi, safi, 0);
-			bgp_attr_extra_discard(&dummy_attr);
-		} else {
-			bgp_evpn_advertise_type5_route(bgp, new_select, p, new_select->attr, afi,
-						       safi, 0);
-		}
-	}
+	if (new_select && is_route_injectable_into_evpn(bgp, afi, safi, new_select))
+		bgp_evpn_export_type5_path(bgp, dest, new_select, afi, safi, 0);
 }
 
 /*

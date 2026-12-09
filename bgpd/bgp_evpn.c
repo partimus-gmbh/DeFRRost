@@ -1330,15 +1330,12 @@ static void build_evpn_type5_route_extcomm(struct bgp *bgp_vrf, struct attr *att
 	struct ecommunity *ecom;
 
 	/* Build the extended community locally, starting from the attribute's
-	 * existing one (if any); the encap community is the first addition.
+	 * existing one (if any), the source's: it stays the source's, the
+	 * new one replaces it in attr. The encap community is the first
+	 * addition.
 	 */
-	if (bgp_attr_get_ecommunity(attr)) {
-		old_ecom = bgp_attr_get_ecommunity(attr);
-		ecom = ecommunity_dup(old_ecom);
-		if (!old_ecom->refcnt)
-			ecommunity_free(&old_ecom);
-	} else
-		ecom = ecommunity_new();
+	old_ecom = bgp_attr_get_ecommunity(attr);
+	ecom = old_ecom ? ecommunity_dup(old_ecom) : ecommunity_new();
 
 	/* Encap */
 	if (tnl_type == BGP_ENCAP_TYPE_VXLAN) {
@@ -2099,14 +2096,24 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 	struct bgp_path_info *pi = NULL;
 	struct bgp_path_info *local_pi = NULL;
 	struct bgp_path_info *tmp_pi = NULL;
-	struct aspath *new_aspath;
-	struct attr static_attr = { 0 };
+	struct attr static_attr;
 
 	*route_changed = 0;
 
 	local_pi = bgp_evpn_type5_local_path(bgp_evpn, dest, bgp_vrf, originator);
 
-	bgp_attr_dup_into(&static_attr, attr);
+	/*
+	 * The route's own reference to its attribute (attr, interned, is the
+	 * caller's): attr with the AS of the source VRF where it is not the
+	 * EVPN instance's.
+	 */
+	if (bgp_vrf->as != bgp_evpn->as) {
+		bgp_attr_dup_into(&static_attr, attr);
+		static_attr.aspath = aspath_add_seq(aspath_dup(attr->aspath), bgp_vrf->as);
+		attr_new = bgp_attr_intern(&static_attr);
+	} else {
+		attr_new = bgp_attr_intern(attr);
+	}
 
 	/*
 	 * create a new route entry if one doesn't exist.
@@ -2116,20 +2123,6 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 
 		/* route has changed as this is the first entry */
 		*route_changed = 1;
-
-		/*
-		 * if the asn values are different, copy the as of
-		 * source vrf to the target entry
-		 */
-		if (bgp_vrf->as != bgp_evpn->as) {
-			new_aspath = aspath_dup(static_attr.aspath);
-			new_aspath = aspath_add_seq(new_aspath, bgp_vrf->as);
-			static_attr.aspath = new_aspath;
-		}
-
-		/* Add (or update) attribute to hash. */
-		attr_new = bgp_attr_intern(&static_attr);
-		bgp_attr_flush(&static_attr);
 
 		/* create the route info from attribute */
 		pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0,
@@ -2153,7 +2146,7 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 		bool attr_changed, labels_changed, removed;
 
 		tmp_pi = local_pi;
-		attr_changed = !attrhash_cmp(tmp_pi->attr, attr);
+		attr_changed = tmp_pi->attr != attr_new;
 		/* the label follows its source as the attributes do */
 		labels_changed = !bgp_path_info_labels_same(tmp_pi, labels->label,
 							    labels->num_labels);
@@ -2179,21 +2172,11 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 			tmp_pi->addpath_rx_id = addpath_id;
 		}
 		if (attr_changed) {
-			/* if the asn values are different, copy the asn of
-			 * source vrf to the target (evpn) vrf entry.
-			 */
-			if (bgp_vrf->as != bgp_evpn->as) {
-				new_aspath = aspath_dup(static_attr.aspath);
-				new_aspath = aspath_add_seq(new_aspath, bgp_vrf->as);
-				static_attr.aspath = new_aspath;
-			}
-			/* Add (or update) attribute to hash. */
-			attr_new = bgp_attr_intern(&static_attr);
-			bgp_attr_flush(&static_attr);
-
 			/* Unintern existing, set to new. */
 			bgp_attr_unintern(&tmp_pi->attr);
 			tmp_pi->attr = attr_new;
+		} else {
+			bgp_attr_unintern(&attr_new);
 		}
 		if (labels_changed) {
 			bgp_labels_unintern(&tmp_pi->extra->labels);
@@ -2201,18 +2184,18 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 		}
 		*entry = local_pi;
 	}
-	bgp_attr_extra_discard(&static_attr);
 	return 0;
 }
 
 /* update evpn type-5 route entry, labels from bgp_evpn_type5_label() */
 static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
-				   struct prefix_evpn *evp, struct attr *src_attr, afi_t src_afi,
-				   safi_t src_safi, struct bgp_labels *labels, uint32_t addpath_id)
+				   struct prefix_evpn *evp, const struct attr *src_attr,
+				   afi_t src_afi, safi_t src_safi, struct bgp_labels *labels,
+				   uint32_t addpath_id)
 {
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
-	struct attr attr;
+	struct attr attr, *attr_new;
 	struct bgp_dest *dest = NULL;
 	struct bgp *bgp_evpn = NULL;
 	int route_changed = 0;
@@ -2290,13 +2273,17 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 	/* Setup RT and encap extended community */
 	build_evpn_type5_route_extcomm(bgp_vrf, &attr, tnl_type);
 
+	/* the members built here go to the interned attribute */
+	attr_new = bgp_attr_intern(&attr);
+
 	/* get the route node in global table */
 	dest = bgp_evpn_global_node_get(bgp_evpn->rib[afi][safi], afi, safi, evp, prd, NULL);
 	assert(dest);
 
 	/* create or update the route entry within the route node */
-	update_evpn_type5_route_entry(bgp_evpn, bgp_vrf, afi, safi, dest, originator, &attr,
+	update_evpn_type5_route_entry(bgp_evpn, bgp_vrf, afi, safi, dest, originator, attr_new,
 				      labels, &route_changed, &pi, addpath_id);
+	bgp_attr_unintern(&attr_new);
 
 	/*
 	 * schedule a changed route for processing; the lock of the node get
@@ -2310,7 +2297,6 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 	/* uninten temporary */
 	if (!src_attr)
 		aspath_unintern(&attr.aspath);
-	bgp_attr_extra_discard(&attr);
 
 	return 0;
 }
@@ -6883,10 +6869,12 @@ void bgp_evpn_install_uninstall_default_route(struct bgp *bgp_vrf, afi_t afi, sa
  * Advertise IP prefix as type-5 route. The afi/safi and src_attr passed
  * to this function correspond to those of the source IP prefix (best
  * path in the case of the attr. In the case of a local prefix (when we
- * are advertising local subnets), the src_attr will be NULL.
+ * are advertising local subnets), the src_attr will be NULL. src_attr is
+ * an interned attribute, the caller's: nothing here frees, interns or
+ * unsets its members.
  */
 void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
-				    const struct prefix *p, struct attr *src_attr, afi_t afi,
+				    const struct prefix *p, const struct attr *src_attr, afi_t afi,
 				    safi_t safi, uint32_t addpath_id)
 {
 	int ret = 0;
@@ -8472,13 +8460,6 @@ int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi,
 void bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
 				 afi_t afi, safi_t safi)
 {
-	const struct prefix *prefix = bgp_dest_get_prefix(dest);
-	route_map_result_t ret;
-	struct bgp_path_info tmp_pi;
-	struct bgp_path_info_extra tmp_pie;
-	struct attr tmp_attr;
-	uint32_t addpath_id;
-
 	/* For addpath we need to have valid TX addpath IDs when exporting to
 	 * EVPN (well, at least the ID for ALL strategy). Those will be used as
 	 * the RX ID in the EVPN paths, helping identifying them for withdraws.
@@ -8487,7 +8468,29 @@ void bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest, struct 
 	 */
 	bgp_addpath_update_ids(bgp, dest, afi, safi);
 
-	addpath_id = safi == SAFI_MPLS_VPN ? 0 : bgp_evpn_addpath_id_for_path(bgp, pi, afi);
+	bgp_evpn_export_type5_path(bgp, dest, pi, afi, safi,
+				   safi == SAFI_MPLS_VPN
+					   ? 0
+					   : bgp_evpn_addpath_id_for_path(bgp, pi, afi));
+}
+
+/*
+ * Export pi of dest as an IP prefix route through bgp's export map of the
+ * family: every producer passes here. The map's set clauses make members
+ * of its copy of the attribute that no one else holds: interned, they
+ * belong to the interned attribute, which goes with the call, so none
+ * outlives an exit (a hold, an L3VNI that is not live, an unchanged
+ * route), and none is freed under the advertisement.
+ */
+void bgp_evpn_export_type5_path(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+				afi_t afi, safi_t safi, uint32_t addpath_id)
+{
+	const struct prefix *prefix = bgp_dest_get_prefix(dest);
+	route_map_result_t ret;
+	struct bgp_path_info tmp_pi;
+	struct bgp_path_info_extra tmp_pie;
+	struct attr tmp_attr, *attr_new;
+
 	if (!bgp->adv_cmd_rmap[afi][safi].map) {
 		bgp_evpn_advertise_type5_route(bgp, pi, prefix, pi->attr, afi, safi, addpath_id);
 		return;
@@ -8514,8 +8517,9 @@ void bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest, struct 
 		bgp_evpn_withdraw_type5_route(bgp, pi, prefix, afi, safi);
 		return;
 	}
-	bgp_evpn_advertise_type5_route(bgp, pi, prefix, &tmp_attr, afi, safi, addpath_id);
-	bgp_attr_extra_discard(&tmp_attr);
+	attr_new = bgp_attr_intern(&tmp_attr);
+	bgp_evpn_advertise_type5_route(bgp, pi, prefix, attr_new, afi, safi, addpath_id);
+	bgp_attr_unintern(&attr_new);
 }
 
 /*
