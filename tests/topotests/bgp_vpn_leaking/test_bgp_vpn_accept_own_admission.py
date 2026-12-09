@@ -7,7 +7,7 @@
 A route reflected back with ACCEPT_OWN whose admission an edit
 gives or takes.
 
-r1 is a classic PE, r2 its route reflector. RED exports 10.10.1.0/24 with
+r1 is a PE, r2 its route reflector. RED exports 10.10.1.0/24 with
 RD 65001:1 and route-target 65001:101; r2 sends it back to r1 with
 ACCEPT_OWN and the route-targets 65001:9 and 65001:201. BLUE imports
 65001:201. No VRF exports 65001:9 at the start: S has the RD 65001:9 and no
@@ -36,14 +36,14 @@ import pytest
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: accept_own_admission_frr.conf and the run-time text"
-    ),
-]
-
 CWD = os.path.dirname(os.path.realpath(__file__))
+os.sys.path.append(CWD)
+
+# pylint: disable=C0413
+from leaking_lib import leaking, retain_all
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
 
 RED_RD = "65001:1"
 RED_NET = "10.10.1.0/24"
@@ -163,23 +163,6 @@ def refused(r1):
     return check
 
 
-def configure(r1, instance, family, *lines):
-    return r1.vtysh_cmd(
-        "\n".join(
-            ["configure terminal", instance, "address-family {}".format(family)]
-            + list(lines)
-        )
-    )
-
-
-def vrf(r1, name, *lines):
-    return configure(r1, "router bgp 65001 vrf {}".format(name), "ipv4 unicast", *lines)
-
-
-def vpn(r1, *lines):
-    return configure(r1, "router bgp 65001", "ipv4 vpn", *lines)
-
-
 def neighbor(r1):
     "bgpd's answer about r2, {} where the show failed or did not show r2."
     return (r1.vtysh_json("show bgp neighbors {} json".format(R2)) or {}).get(R2, {})
@@ -225,7 +208,7 @@ def test_first_import_gives_admission():
     a fresh session gives the same.
     """
     r1, _ = routers()
-    vrf(r1, "IMPV", "import vrf S")
+    leaking(r1, "IMPV", {"import-from-instance": [{"instance": "S"}]})
 
     def s_exports_9():
         leak = r1.vtysh_json("show bgp vrf S ipv4 unicast route-leak json") or {}
@@ -246,17 +229,17 @@ def test_prune_takes_accept_own():
     BLUE's import back: admitted again.
     """
     r1, _ = routers()
-    vpn(r1, "no bgp retain route-target all")
+    retain_all(r1, False)
     expect(admitted(r1), "the reflected route without retain-all")
 
-    vrf(r1, "BLUE", "no import vpn")
+    leaking(r1, "BLUE", {"import-from-vpn": False})
     expect(refused(r1), "the reflected route after BLUE's import went")
     fresh_session(r1)
     expect(refused(r1), "the reflected route after a fresh session")
 
-    vrf(r1, "BLUE", "import vpn")
+    leaking(r1, "BLUE", {"import-from-vpn": True})
     expect(admitted(r1), "the reflected route with BLUE's import back")
-    vpn(r1, "bgp retain route-target all")
+    retain_all(r1, True)
 
 
 if __name__ == "__main__":

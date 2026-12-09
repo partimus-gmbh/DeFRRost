@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+Edits of the BGP instances of the bgp_vpn_leaking modules in mgmtd's
+model: data merged into an instance, a node of an instance removed.
+"""
+
+from lib.mgmt_edit import edit_ok
+
+SERVICES = "/frr-services:services"
+
+
+def bgp_xpath(l3vpn="default"):
+    "The xpath of the BGP instance of l3vpn."
+    return "%s/l3vpn[name='%s']/frr-bgp:bgp" % (SERVICES, l3vpn)
+
+
+def bgp_merge(router, l3vpn, bgp):
+    "Merge bgp, data of l3vpn's BGP instance, into router's model."
+    edit_ok(
+        router,
+        "merge",
+        SERVICES,
+        {"frr-services:services": {"l3vpn": [{"name": l3vpn, "frr-bgp:bgp": bgp}]}},
+    )
+
+
+def bgp_remove(router, l3vpn, path=""):
+    "Remove path below l3vpn's BGP instance (the instance itself without path)."
+    edit_ok(router, "remove", bgp_xpath(l3vpn) + path)
+
+
+def leaking(router, l3vpn, data, family="ipv4-unicast"):
+    "Merge data into the vpn-leaking container of family of l3vpn."
+    bgp_merge(router, l3vpn, {"address-family": {family: {"vpn-leaking": data}}})
+
+
+def leaking_remove(router, l3vpn, path, family="ipv4-unicast"):
+    "Remove path below the vpn-leaking container of family of l3vpn."
+    bgp_remove(router, l3vpn, "/address-family/%s/vpn-leaking/%s" % (family, path))
+
+
+def retain_all(router, on):
+    "The default instance keeps every received IPv4 VPN route (on) or not."
+    bgp_merge(
+        router,
+        "default",
+        {"address-family": {"ipv4-vpn": {"retain-all-vpn-routes": on}}},
+    )
