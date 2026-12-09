@@ -5571,6 +5571,19 @@ static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr
 	}
 	/* Other TLVs */
 
+	/*
+	 * Towards peers that take a link-local next hop only (an update group
+	 * holds no other), an NHC made here carries this router's link-local
+	 * address, which a receiver accepts only beside a BGPID TLV.
+	 */
+	if (!forwarded && nh_afi == AFI_IP6 && PEER_HAS_LINK_LOCAL_CAPABILITY(peer) &&
+	    !(nhc && bpi->peer == peer->bgp->peer_self &&
+	      bgp_nhc_tlv_find(nhc, BGP_ATTR_NHC_TLV_BGPID))) {
+		stream_putw(s, BGP_ATTR_NHC_TLV_BGPID);
+		stream_putw(s, IPV4_MAX_BYTELEN);
+		stream_put_in_addr(s, &peer->bgp->router_id);
+	}
+
 	stream_putw_at(s, sizep, (stream_get_endp(s) - sizep) - 2);
 }
 
