@@ -56,6 +56,7 @@ def test_route_map_check_unused():
                     "invoked": 0,
                     "disabledOptimization": False,
                     "processedChange": False,
+                    "useCount": 0,
                     "rules": [
                         {
                             "sequenceNumber": 10,
@@ -79,6 +80,7 @@ def test_route_map_check_unused():
                     "invoked": 0,
                     "disabledOptimization": False,
                     "processedChange": False,
+                    "useCount": 0,
                     "rules": [
                         {
                             "sequenceNumber": 10,
@@ -102,6 +104,7 @@ def test_route_map_check_unused():
                     "invoked": 0,
                     "disabledOptimization": False,
                     "processedChange": False,
+                    "useCount": 0,
                     "rules": [
                         {
                             "sequenceNumber": 10,
@@ -125,6 +128,7 @@ def test_route_map_check_unused():
                     "invoked": 0,
                     "disabledOptimization": False,
                     "processedChange": False,
+                    "useCount": 0,
                     "rules": [
                         {
                             "sequenceNumber": 10,
