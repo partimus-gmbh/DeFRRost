@@ -72,6 +72,7 @@ KEYS = {
     "as2": ("global-admin", "local-admin"),
     "as4": ("global-admin", "local-admin"),
     "ipv4": ("global-admin", "local-admin"),
+    "color": ("co-bits", "value"),
 }
 
 

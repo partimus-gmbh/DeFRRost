@@ -1167,19 +1167,38 @@ def _bgp_list(res, lineno, which, type_, name, seq, action, rest):
     _entries(obj).append(item)
 
 
+def _color(value):
+    """A color of the classic text: '<CO bits>:<color>' with the bits in
+    binary (00, 01, 10, 11), or the color alone, which bgpd reads with the
+    bits 01 (and 0 with the bits 00)."""
+    if ":" in value:
+        bits, color = value.split(":", 1)
+        if not bits or set(bits) - set("01") or int(bits, 2) > 3:
+            raise ValueError("a color whose Color-Only bits are not 00 to 11")
+    else:
+        bits, color = None, value
+    if not color.isdigit() or int(color) > 0xFFFFFFFF:
+        raise ValueError("a color that is no 32-bit number")
+    co_bits = int(bits, 2) if bits is not None else (1 if int(color) else 0)
+    return {"co-bits": co_bits, "value": int(color)}
+
+
 def _ext_values(words):
-    """The values of a standard extcommunity-list line: rt and soo, each
-    before its value, as the model's route-target and route-origin
-    sets."""
+    """The values of a standard extcommunity-list line: rt, soo and color,
+    each before its value, as the model's route-target and route-origin
+    sets and its colors."""
     out = {}
     if not words or len(words) % 2:
         raise ValueError("an extcommunity value without its type")
     for i in range(0, len(words), 2):
         which, value = words[i], words[i + 1]
+        if which == "color":
+            out.setdefault("color", []).append(_color(value))
+            continue
         if which not in ("rt", "soo"):
             raise ValueError(
-                "an extcommunity of type %s: the schema holds route targets "
-                "and route origins only" % which
+                "an extcommunity of type %s: the schema holds route targets, "
+                "route origins and colors only" % which
             )
         try:
             case, admin, num = classic.parse_admin(value)
