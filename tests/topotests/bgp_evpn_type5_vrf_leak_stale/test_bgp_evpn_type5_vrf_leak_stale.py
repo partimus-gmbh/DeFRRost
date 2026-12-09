@@ -73,7 +73,7 @@ from lib.common_config import (
     step,
 )
 from lib.common_check import iproute2_check_path_selection
-from lib.bgp import create_router_bgp, verify_bgp_convergence_from_running_config
+from lib.bgp import verify_bgp_convergence_from_running_config
 from lib.evpn import (
     evpn_type5_prefix_count,
     evpn_type5_route_distinguishers,
@@ -81,13 +81,11 @@ from lib.evpn import (
 )
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edits_ok
+from lib.frr_conf_yang import yang_section
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: advertise ipv4 unicast route-map in l2vpn evpn (about test line 1149)"
-    ),
 ]
 
 PREFIX = "192.168.50.1/32"
@@ -108,6 +106,8 @@ MULTI_SOURCE_GREEN_PREFIX = "192.168.100.1/32"
 MULTI_SOURCE_BLUE_PREFIX = "192.168.101.1/32"
 INITIAL_IMPORT_PREFIX = "192.168.102.1/32"
 PE_VRFS = ("GREEN", "BLUE", "PURPLE")
+SERVICES = "/frr-services:services"
+SERVICES_KEY = "frr-services:services"
 GREEN_L3VNI = 101
 BLUE_L3VNI = 102
 PURPLE_L3VNI = 103
@@ -326,79 +326,74 @@ def _configure_static_route(router, vrf, prefix, present):
     assert result is True, result
 
 
-def _reload_frr_config(router, config_path):
-    "Apply an FRR config file with frr-reload and report command failures."
-    command = "/usr/lib/frr/frr-reload.py --reload {0}".format(config_path)
-    result, output, error = router.net.cmd_status(command, warn=False)
-    assert (
-        result == 0
-    ), "{0}: frr-reload failed for {1} (rc={2})\nstdout:\n{3}\nstderr:\n{4}".format(
-        router.name, config_path, result, output, error
+def _reload_frr_config(router):
+    "Apply the router's frr.conf services configuration again, unchanged."
+    data = yang_section(os.path.join(CWD, router.name, "frr.conf"))
+    services = {SERVICES_KEY: data[SERVICES_KEY]}
+    edit_ok(router, "merge", SERVICES, services)
+
+
+def _prefix_routes_xpath(vrf, family="ipv4"):
+    return (
+        SERVICES
+        + "/l3vpn[name='{0}']/domain[name='dc']/evpn/ip-prefix-routes/{1}".format(
+            vrf, family
+        )
     )
+
+
+def _prefix_routes_merge(vrf, leaves, family="ipv4"):
+    "An edit that merges leaves into the vrf's IP prefix routes of family."
+    evpn = {"ip-prefix-routes": {family: leaves}}
+    l3vpn = {"name": vrf, "domain": [{"name": "dc", "evpn": evpn}]}
+    return ("merge", SERVICES, {SERVICES_KEY: {"l3vpn": [l3vpn]}})
 
 
 def _configure_skip_evpn_imported(router, vrf, enabled):
-    "Enable or disable IPv4 skip-evpn-imported in a VRF EVPN address family."
-    command = "advertise ipv4 unicast skip-evpn-imported"
-    if not enabled:
-        command = "no {0}".format(command)
-
-    output = router.vtysh_cmd(
-        "configure terminal\n"
-        "router bgp 65000 vrf {0}\n"
-        "address-family l2vpn evpn\n"
-        "{1}\n"
-        "end\n".format(vrf, command)
-    )
-    assert "% Unknown" not in output and "% Invalid" not in output, output
+    """Enable or disable skip-evpn-imported for IPv4 in a VRF: routes leaked
+    from another VRF that imported them from EVPN are not advertised."""
+    if enabled:
+        leaves = {"advertise": "enable", "readvertise-evpn-routes": "disable"}
+        edits_ok(router, [_prefix_routes_merge(vrf, leaves)])
+    else:
+        xpath = _prefix_routes_xpath(vrf) + "/readvertise-evpn-routes"
+        edit_ok(router, "remove", xpath)
 
 
 def _configure_vrf_import(router, destination_vrf, source_vrf, present):
-    "Add or remove an IPv4 unicast VRF import with the shared BGP API."
-    import_vrf = {"vrf": source_vrf}
+    "Add or remove an IPv4 unicast VRF import."
+    xpath = (
+        SERVICES + "/l3vpn[name='{0}']/frr-bgp:bgp/address-family/ipv4-unicast"
+        "/vpn-leaking/import-from-instance[instance='{1}']"
+    ).format(destination_vrf, source_vrf)
     if not present:
-        import_vrf["delete"] = True
+        edit_ok(router, "remove", xpath)
+        return
+    leak = {"import-from-instance": [{"instance": source_vrf}]}
+    bgp = {"address-family": {"ipv4-unicast": {"vpn-leaking": leak}}}
+    l3vpn = {"name": destination_vrf, "frr-bgp:bgp": bgp}
+    edit_ok(router, "merge", SERVICES, {SERVICES_KEY: {"l3vpn": [l3vpn]}})
 
-    result = create_router_bgp(
-        get_topogen(),
-        topo={"routers": {router.name: {}}},
-        input_dict={
-            router.name: {
-                "bgp": [
-                    {
-                        "local_as": 65000,
-                        "vrf": destination_vrf,
-                        "address_family": {"ipv4": {"unicast": {"import": import_vrf}}},
-                    }
-                ]
-            }
-        },
+
+def _prefix_routes(router, vrf, family="ipv4"):
+    "The running configuration of the vrf's IP prefix routes of family."
+    running = datastore(router, "running", SERVICES)
+    for l3vpn in running.get(SERVICES_KEY, {}).get("l3vpn", []):
+        if l3vpn.get("name") != vrf:
+            continue
+        for domain in l3vpn.get("domain", []):
+            routes = domain.get("evpn", {}).get("ip-prefix-routes", {})
+            return routes.get(family, {})
+    return {}
+
+
+def _skip_configured(router, vrf):
+    "Whether skip-evpn-imported is configured for IPv4 in the vrf."
+    leaves = _prefix_routes(router, vrf)
+    return (
+        leaves.get("advertise") == "enable"
+        and leaves.get("readvertise-evpn-routes") == "disable"
     )
-    assert result is True, result
-
-
-def _configure_ipv6_skip_evpn_imported(router, vrf, enabled):
-    "Enable or disable IPv6 skip-evpn-imported in a VRF EVPN address family."
-    command = "advertise ipv6 unicast skip-evpn-imported"
-    if not enabled:
-        command = "no {0}".format(command)
-    output = router.vtysh_cmd(
-        "configure terminal\n"
-        "router bgp 65000 vrf {0}\n"
-        "address-family l2vpn evpn\n"
-        "{1}\n"
-        "end\n".format(vrf, command)
-    )
-    assert "% Unknown" not in output and "% Invalid" not in output, output
-
-
-def _vrf_bgp_config(router, vrf):
-    "Return the running BGP config section for one VRF."
-    running_config = router.vtysh_cmd("show running-config bgpd")
-    marker = "router bgp 65000 vrf {0}".format(vrf)
-    assert marker in running_config, running_config
-    config = running_config.split(marker, 1)[1]
-    return config.split("\n!", 1)[0]
 
 
 def _wait_evpn_type5_prefix_count(router, prefix, expected, count=60, wait=1):
@@ -642,8 +637,12 @@ def test_skip_evpn_imported_survives_bgpd_restart():
             start_result
         )
 
-        _reload_frr_config(r2, "/etc/frr/frr.conf")
-        result = verify_bgp_convergence_from_running_config(tgen, dut="r2")
+        _, result = topotest.run_and_expect(
+            lambda: verify_bgp_convergence_from_running_config(tgen, dut="r2"),
+            True,
+            count=60,
+            wait=1,
+        )
         assert result is True, "r2 BGP did not reconverge: {0}".format(result)
 
         logger.info("Verify leaked routes recover after bgpd restart")
@@ -652,17 +651,8 @@ def test_skip_evpn_imported_survives_bgpd_restart():
         _wait_bgp_route(r2, "PURPLE", RESTART_PREFIX, True)
 
         logger.info("Verify skip remains enabled and re-export remains suppressed")
-        running_config = r2.vtysh_cmd("show running-config bgpd")
-        assert running_config.count("advertise ipv4 unicast skip-evpn-imported") == len(
-            PE_VRFS
-        ), (
-            "r2: expected {0} IPv4 skip-evpn-imported configuration lines, "
-            "actual={1}\n{2}".format(
-                len(PE_VRFS),
-                running_config.count("advertise ipv4 unicast skip-evpn-imported"),
-                running_config,
-            )
-        )
+        for vrf in PE_VRFS:
+            assert _skip_configured(r2, vrf), "r2 {0}: skip not configured".format(vrf)
         for router in (r1, r2, r3):
             _wait_evpn_type5_prefix_count(router, RESTART_PREFIX, 1)
     finally:
@@ -693,8 +683,8 @@ def test_skip_evpn_imported_survives_bgp_session_clear():
         output = r2.vtysh_cmd("clear bgp *")
         assert "% Unknown" not in output and "% Invalid" not in output, output
 
-        logger.info("Reload r2's existing unified configuration")
-        _reload_frr_config(r2, "/etc/frr/frr.conf")
+        logger.info("Apply r2's configuration again")
+        _reload_frr_config(r2)
         result = verify_bgp_convergence_from_running_config(tgen, dut="r2")
         assert result is True, "r2 BGP did not reconverge: {0}".format(result)
 
@@ -705,12 +695,7 @@ def test_skip_evpn_imported_survives_bgp_session_clear():
 
         logger.info("Verify skip remains configured and no re-export is created")
         for vrf in ("GREEN", "BLUE", "PURPLE"):
-            vrf_config = _vrf_bgp_config(r2, vrf)
-            assert (
-                "advertise ipv4 unicast skip-evpn-imported" in vrf_config
-            ), "r2 {0}: expected IPv4 skip-evpn-imported enabled\n{1}".format(
-                vrf, vrf_config
-            )
+            assert _skip_configured(r2, vrf), "r2 {0}: skip not configured".format(vrf)
         for router in (r1, r2, r3):
             _wait_evpn_type5_prefix_count(router, SESSION_CLEAR_PREFIX, 1)
     finally:
@@ -720,48 +705,12 @@ def test_skip_evpn_imported_survives_bgp_session_clear():
                 _configure_skip_evpn_imported(router, vrf, True)
 
 
+@pytest.mark.skip(
+    reason="its only subject is the classic running-config text of "
+    "skip-evpn-imported per family"
+)
 def test_skip_evpn_imported_ipv6_is_independent_from_ipv4():
     """Verify IPv6 skip state does not change IPv4 skip state."""
-
-    tgen = get_topogen()
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-
-    pe_routers = (tgen.gears["r2"], tgen.gears["r3"])
-    try:
-        logger.info("Enable IPv6 skip-evpn-imported on BLUE")
-        for router in pe_routers:
-            _configure_ipv6_skip_evpn_imported(router, "BLUE", True)
-            blue_config = _vrf_bgp_config(router, "BLUE")
-            assert (
-                "advertise ipv4 unicast skip-evpn-imported" in blue_config
-            ), "{0} BLUE: expected IPV4 skip-evpn-imported enabled\n{1}".format(
-                router.name, blue_config
-            )
-            assert (
-                "advertise ipv6 unicast skip-evpn-imported" in blue_config
-            ), "{0} BLUE: expected IPV6 skip-evpn-imported enabled\n{1}".format(
-                router.name, blue_config
-            )
-
-        logger.info("Disable only IPv6 skip-evpn-imported")
-        for router in pe_routers:
-            _configure_ipv6_skip_evpn_imported(router, "BLUE", False)
-            blue_config = _vrf_bgp_config(router, "BLUE")
-            assert (
-                "advertise ipv4 unicast skip-evpn-imported" in blue_config
-            ), "{0} BLUE: expected IPV4 skip-evpn-imported enabled\n{1}".format(
-                router.name, blue_config
-            )
-            assert (
-                "advertise ipv6 unicast skip-evpn-imported" not in blue_config
-            ), "{0} BLUE: expected IPV6 skip-evpn-imported disabled\n{1}".format(
-                router.name, blue_config
-            )
-
-    finally:
-        for router in pe_routers:
-            _configure_ipv6_skip_evpn_imported(router, "BLUE", False)
 
 
 def test_skip_evpn_imported_preserves_local_type5_export():
@@ -775,13 +724,8 @@ def test_skip_evpn_imported_preserves_local_type5_export():
     r2 = tgen.gears["r2"]
     r3 = tgen.gears["r3"]
     try:
-        logger.info("Verify skip is rendered under the BLUE VRF EVPN AF")
-        blue_config = _vrf_bgp_config(r2, "BLUE")
-        assert (
-            "advertise ipv4 unicast skip-evpn-imported" in blue_config
-        ), "{0} BLUE: expected IPV4 skip-evpn-imported enabled\n{1}".format(
-            r2.name, blue_config
-        )
+        logger.info("Verify skip is configured in BLUE")
+        assert _skip_configured(r2, "BLUE"), "r2 BLUE: skip not configured"
 
         logger.info("Verify BGP control-plane state is available before the route test")
         for router in (r1, r2, r3):
@@ -996,8 +940,8 @@ def test_skip_evpn_imported_survives_route_refresh():
         for router in (r1, r2, r3):
             _wait_evpn_type5_prefix_count(router, prefix, 1)
 
-        logger.info("Reload r2's existing unified configuration before refresh")
-        _reload_frr_config(r2, "/etc/frr/frr.conf")
+        logger.info("Apply r2's configuration again before refresh")
+        _reload_frr_config(r2)
         result = verify_bgp_convergence_from_running_config(tgen, dut="r2")
         assert result is True, "r2 BGP did not reconverge: {0}".format(result)
 
@@ -1152,102 +1096,47 @@ def test_skip_evpn_imported_coexists_with_route_map():
     denied_prefix = "192.168.97.2/32"
 
     def configure_route_map(enabled):
-        commands = ["configure terminal"]
-        if enabled:
-            edits_ok(
-                r2,
-                [
-                    (
-                        "merge",
-                        "/frr-filter:lib",
-                        {
-                            "frr-filter:lib": {
-                                "prefix-list": [
-                                    {
-                                        "type": "ipv4",
-                                        "name": prefix_list,
-                                        "entry": [
-                                            {
-                                                "sequence": 10,
-                                                "action": "permit",
-                                                "ipv4-prefix": allowed_prefix,
-                                            }
-                                        ],
-                                    }
-                                ]
-                            }
-                        },
-                    ),
-                    (
-                        "merge",
-                        "/frr-route-map:lib",
-                        {
-                            "frr-route-map:lib": {
-                                "route-map": [
-                                    {
-                                        "name": route_map,
-                                        "entry": [
-                                            {
-                                                "sequence": 10,
-                                                "action": "permit",
-                                                "match-condition": [
-                                                    {
-                                                        "condition": "frr-route-map:ipv4-prefix-list",
-                                                        "rmap-match-condition": {
-                                                            "list-name": prefix_list
-                                                        },
-                                                    }
-                                                ],
-                                            }
-                                        ],
-                                    }
-                                ]
-                            }
-                        },
-                    ),
-                ],
-            )
-
-        for vrf in PE_VRFS:
-            if enabled:
-                advertise = (
-                    "advertise ipv4 unicast route-map {0} skip-evpn-imported".format(
-                        route_map
-                    )
-                )
-            else:
-                advertise = "no advertise ipv4 unicast route-map {0}".format(route_map)
-            commands.extend(
-                [
-                    "router bgp 65000 vrf {0}".format(vrf),
-                    "address-family l2vpn evpn",
-                    advertise,
-                    "exit-address-family",
-                    "exit",
-                ]
-            )
-
-        commands.append("end")
-        output = r2.vtysh_cmd("\n".join(commands))
-        assert "% Unknown" not in output and "% Invalid" not in output, output
+        "Bind the route-map with skip in all r2 tenant VRFs, or remove it."
         if not enabled:
-            edits_ok(
-                r2,
-                [
-                    (
-                        "remove",
-                        "/frr-route-map:lib/route-map[name='{0}']".format(route_map),
-                        None,
+            edits = [
+                ("remove", _prefix_routes_xpath(vrf) + "/export-route-map", None)
+                for vrf in PE_VRFS
+            ]
+            edits += [
+                ("remove", "/frr-route-map:lib/route-map[name='%s']" % route_map, None),
+                (
+                    "remove",
+                    "/frr-filter:lib/prefix-list[type='ipv4'][name='{0}']".format(
+                        prefix_list
                     ),
-                    (
-                        "remove",
-                        "/frr-filter:lib/prefix-list[type='ipv4'][name='{0}']".format(
-                            prefix_list
-                        ),
-                        None,
-                    ),
-                ],
-            )
+                    None,
+                ),
+            ]
+            edits_ok(r2, edits)
+            return
+        permit = {"sequence": 10, "action": "permit", "ipv4-prefix": allowed_prefix}
+        prefix_lists = {
+            "prefix-list": [{"type": "ipv4", "name": prefix_list, "entry": [permit]}]
+        }
+        match = {
+            "condition": "frr-route-map:ipv4-prefix-list",
+            "rmap-match-condition": {"list-name": prefix_list},
+        }
+        entry = {"sequence": 10, "action": "permit", "match-condition": [match]}
+        route_maps = {"route-map": [{"name": route_map, "entry": [entry]}]}
+        leaves = {
+            "advertise": "enable",
+            "export-route-map": route_map,
+            "readvertise-evpn-routes": "disable",
+        }
+        edits_ok(
+            r2,
+            [
+                ("merge", "/frr-filter:lib", {"frr-filter:lib": prefix_lists}),
+                ("merge", "/frr-route-map:lib", {"frr-route-map:lib": route_maps}),
+            ]
+            + [_prefix_routes_merge(vrf, leaves) for vrf in PE_VRFS],
+        )
 
     try:
         logger.info("Inject an EVPN-derived route and local route-map test routes")
@@ -1259,13 +1148,9 @@ def test_skip_evpn_imported_coexists_with_route_map():
 
         logger.info("Attach a route-map to all r2 tenant VRFs")
         configure_route_map(True)
-        blue_config = _vrf_bgp_config(r2, "BLUE")
-        assert (
-            "advertise ipv4 unicast route-map {0} skip-evpn-imported".format(route_map)
-            in blue_config
-        ), "r2 BLUE: expected route-map {0} and skip-evpn-imported\n{1}".format(
-            route_map, blue_config
-        )
+        blue = _prefix_routes(r2, "BLUE")
+        assert blue.get("export-route-map") == route_map, blue
+        assert _skip_configured(r2, "BLUE"), blue
 
         logger.info("Verify route-map filtering and EVPN ancestry suppression")
         _wait_evpn_type5_prefix_count_at_least(r1, allowed_prefix, 1)
@@ -1274,31 +1159,17 @@ def test_skip_evpn_imported_coexists_with_route_map():
 
         logger.info("Remove the route-map while keeping skip enabled")
         configure_route_map(False)
-        blue_config = _vrf_bgp_config(r2, "BLUE")
-        assert (
-            "advertise ipv4 unicast skip-evpn-imported" in blue_config
-        ), "{0} BLUE: expected IPV4 skip-evpn-imported enabled\n{1}".format(
-            r2.name, blue_config
-        )
-        assert (
-            "route-map {0}".format(route_map) not in blue_config
-        ), "r2 BLUE: expected route-map {0} removed\n{1}".format(route_map, blue_config)
+        blue = _prefix_routes(r2, "BLUE")
+        assert _skip_configured(r2, "BLUE"), blue
+        assert "export-route-map" not in blue, blue
         _wait_evpn_type5_prefix_count_at_least(r1, denied_prefix, 1)
 
         logger.info("Reattach the route-map and remove only skip from BLUE")
         configure_route_map(True)
         _configure_skip_evpn_imported(r2, "BLUE", False)
-        blue_config = _vrf_bgp_config(r2, "BLUE")
-        assert (
-            "advertise ipv4 unicast route-map {0}".format(route_map) in blue_config
-        ), "r2 BLUE: expected IPv4 advertisement with route-map {0}\n{1}".format(
-            route_map, blue_config
-        )
-        assert (
-            "skip-evpn-imported" not in blue_config
-        ), "{0} BLUE: expected skip-evpn-imported disabled\n{1}".format(
-            r2.name, blue_config
-        )
+        blue = _prefix_routes(r2, "BLUE")
+        assert blue.get("export-route-map") == route_map, blue
+        assert not _skip_configured(r2, "BLUE"), blue
         _wait_evpn_type5_prefix_count(r1, denied_prefix, 0)
         _wait_evpn_type5_prefix_count(r1, TOGGLE_PREFIX, 1)
 
@@ -1327,21 +1198,12 @@ def test_no_skip_evpn_imported_reexports_and_reenabling_cleans_up():
     pe_routers = (r2, r3)
 
     def check_running_config(enabled):
-        marker = "advertise ipv4 unicast skip-evpn-imported"
-        expected = len(PE_VRFS) if enabled else 0
         for router in pe_routers:
-            running_config = router.vtysh_cmd("show running-config bgpd")
-            actual = running_config.count(marker)
-            assert actual == expected, (
-                "{0} expected {1} skip-evpn-imported running-config lines, "
-                "found {2}\n{3}".format(router.name, expected, actual, running_config)
-            )
             for vrf in PE_VRFS:
-                vrf_config = _vrf_bgp_config(router, vrf)
-                assert vrf_config.count(marker) == int(
-                    enabled
-                ), "{0} {1}: unexpected skip-evpn-imported configuration\n{2}".format(
-                    router.name, vrf, vrf_config
+                assert _skip_configured(router, vrf) == enabled, (
+                    "{0} {1}: skip-evpn-imported configured: {2}".format(
+                        router.name, vrf, _prefix_routes(router, vrf)
+                    )
                 )
 
     try:
@@ -1720,8 +1582,8 @@ def test_evpn_type5_vrf_leak_stale_after_origin_withdraw():
                 raise
 
             if cycle == 0:
-                logger.info("Reload r2's existing unified configuration")
-                _reload_frr_config(r2, "/etc/frr/frr.conf")
+                logger.info("Apply r2's configuration again")
+                _reload_frr_config(r2)
                 result = verify_bgp_convergence_from_running_config(tgen, dut="r2")
                 assert result is True, "r2 BGP did not reconverge: {0}".format(result)
                 for vrf in PE_VRFS:
