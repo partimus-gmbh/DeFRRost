@@ -11,14 +11,12 @@
  * access_list_init_new() in a backend) and keeps its own text
  * configuration in its vty.
  *
- * The client asks for the full configuration first and lets it replace
- * what it holds at the two roots on every connection
- * (mgmt_be_client_cbs.config_first, replace_xpaths): a daemon that
- * outlives mgmtd drops what mgmtd deleted meanwhile, also the last object.
- * The roots are the policy client's alone: zebra, ripd, ripngd and staticd
- * subscribe to their own xpaths, these roots among them for zebra, ripd
- * and ripngd, without replace_xpaths, and merge mgmtd's configuration on a
- * reconnect as before.
+ * The client asks for the full configuration first. mgmtd alone owns the
+ * two roots: every client of mgmtd that subscribes to one of them, the
+ * policy client as well as zebra, ripd and ripngd with their own clients,
+ * lets mgmtd's configuration replace what it holds there on every
+ * connection (mgmt_be_policy_replace_roots()), so a daemon that outlives
+ * mgmtd drops what mgmtd deleted meanwhile, also the last object.
  *
  * Until the first configuration is applied, the daemon's own
  * configuration file is not read (frr_config_fork()), bounded by
@@ -47,6 +45,14 @@ extern void mgmt_be_policy_client_create(struct event_loop *loop, const char *da
 					 unsigned short instance);
 /* Destroy it, if there is one (frr_fini()). */
 extern void mgmt_be_policy_client_destroy(void);
+
+/*
+ * The subtrees mgmtd's configuration replaces in a client that subscribes
+ * to xpaths: each policy root at or above one of xpaths, whose module the
+ * process loaded, and each of xpaths below a policy root. A darr of
+ * pointers into xpaths and into a static table, NULL when there is none.
+ */
+extern const char **mgmt_be_policy_replace_roots(const char *const *xpaths, uint nxpaths);
 
 #ifdef __cplusplus
 }

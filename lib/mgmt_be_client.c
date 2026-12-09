@@ -12,6 +12,7 @@
 #include "libfrr.h"
 #include "lib_errors.h"
 #include "mgmt_be_client.h"
+#include "mgmt_be_policy.h"
 #include "mgmt_msg.h"
 #include "mgmt_msg_native.h"
 #include "network.h"
@@ -87,6 +88,9 @@ struct mgmt_be_client {
 	 */
 	bool snapshot_pending;
 	bool snapshot_replaced;
+
+	/* the policy roots among cbs.config_xpaths (darr) */
+	const char **replace_xpaths;
 
 	struct mgmt_be_client_cbs cbs;
 	uintptr_t user_data;
@@ -450,8 +454,10 @@ static bool be_client_subtree_drop(struct lyd_node **tree, const char *xpath)
 /* Take what config holds at the client's replace roots out of it. False on a failure. */
 static bool be_client_subtrees_drop(struct mgmt_be_client *client, struct nb_config *config)
 {
-	for (uint i = 0; i < client->cbs.nreplace_xpaths; i++)
-		if (!be_client_subtree_drop(&config->dnode, client->cbs.replace_xpaths[i]))
+	const char **xpath;
+
+	darr_foreach_p (client->replace_xpaths, xpath)
+		if (!be_client_subtree_drop(&config->dnode, *xpath))
 			return false;
 	return true;
 }
@@ -518,7 +524,7 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	}
 
 	/* mgmtd's snapshot replaces what the client holds at its replace roots */
-	if (client_ctx->snapshot_pending && client_ctx->cbs.nreplace_xpaths &&
+	if (client_ctx->snapshot_pending && darr_len(client_ctx->replace_xpaths) &&
 	    !be_client_subtrees_drop(client_ctx, txn->candidate_config)) {
 		log_err_be_client("client %s: txn-id %" PRIu64
 				  ": its subtrees could not be taken out of the candidate",
@@ -1279,7 +1285,7 @@ static void be_client_handle_native_msg(struct mgmt_be_client *client,
 		break;
 	case MGMT_MSG_CODE_CFG_INIT_DONE:
 		debug_be_client("initial config of client %s complete", client->name);
-		if (client->snapshot_pending && client->cbs.nreplace_xpaths &&
+		if (client->snapshot_pending && darr_len(client->replace_xpaths) &&
 		    !client->snapshot_replaced && !be_client_snapshot_empty(client)) {
 			/* not replaced: this connection does not count as having it */
 			msg_conn_disconnect(&client->client.conn, true);
@@ -1388,12 +1394,14 @@ static int mgmt_be_send_subscribe(struct mgmt_be_client *client)
 	}
 
 	/*
-	 * Only a client that asked for it, and only while it holds nothing,
-	 * unless mgmtd's configuration replaces what it holds: then on every
-	 * connection, so mgmtd leaves it out of a commit until that
-	 * configuration is applied (mgmtd/mgmt_be_adapter.h, cfg_pending).
+	 * A client that asked for it while it holds nothing, and a client
+	 * with policy roots on every connection: mgmtd's configuration
+	 * replaces what it holds there, so mgmtd leaves it out of a commit
+	 * until that configuration is applied (mgmtd/mgmt_be_adapter.h,
+	 * cfg_pending).
 	 */
-	msg->fresh = cbs->config_first && (!client->holds_config || cbs->nreplace_xpaths);
+	msg->fresh = (cbs->config_first && !client->holds_config) ||
+		     darr_len(client->replace_xpaths);
 	client->snapshot_pending = msg->fresh;
 	client->snapshot_replaced = false;
 
@@ -1776,6 +1784,8 @@ struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 	// client->candidate_config = vty_shared_candidate_config;
 	if (cbs)
 		client->cbs = *cbs;
+	client->replace_xpaths = mgmt_be_policy_replace_roots(client->cbs.config_xpaths,
+							      client->cbs.nconfig_xpaths);
 
 	snprintf(server_path, sizeof(server_path), MGMTD_BE_SOCK_NAME);
 
@@ -1817,6 +1827,7 @@ void mgmt_be_client_destroy(struct mgmt_be_client *client)
 	msg_client_cleanup(&client->client);
 	mgmt_be_cleanup_all_txns(client);
 
+	darr_free(client->replace_xpaths);
 	XFREE(MTYPE_MGMTD_BE_CLIENT_NAME, client->name);
 	XFREE(MTYPE_MGMTD_BE_CLIENT, client);
 
