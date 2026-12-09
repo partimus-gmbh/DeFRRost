@@ -48,12 +48,7 @@ from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the second deferral opened by a vtysh -f load of classic text (test line 253)"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PREFIX = "102.0.20.1/32"
 R2_NEIGHBOR = "192.168.12.2"
@@ -255,12 +250,19 @@ def test_second_deferral_selects_bestpath_on_eor():
     pending_before = _zebra_log_count(tgen, ZEBRA_PENDING)
     complete_before = _zebra_log_count(tgen, ZEBRA_COMPLETE)
 
+    # a file of the YANG section alone, giving the select-defer-time it has
+    section = {
+        "frr-services:services": {
+            "l3vpn": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"graceful-restart": {"select-defer-time": 3600}},
+                }
+            ]
+        }
+    }
     r1.vtysh_multicmd(
-        """
-        router bgp 65001
-         bgp graceful-restart select-defer-time 3600
-        """,
-        pretty_output=False,
+        "yang-config json\n" + json.dumps(section) + "\n", pretty_output=False
     )
 
     def _second_timer_running():
