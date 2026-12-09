@@ -47,11 +47,11 @@ from neighbor_lib import (
     R3,
     backend,
     bgp_set,
-    classic,
     commit,
     established,
     loads_ok,
     neighbor,
+    peer,
     policy,
     remove,
     session,
@@ -97,14 +97,7 @@ def test_sessions_come_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    classic(
-        r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n"
-        " neighbor %s oad\n" % (R1, R1, R1),
-    )
+    peer(r2, 65002, {"one-administrative-domain": True})
     local_pref = [bgp_set("set-local-preference", "local-pref", "200")]
     policy(
         r3,
@@ -117,16 +110,23 @@ def test_sessions_come_up(tgen):
             }
         ],
     )
-    classic(
+    commit(
         r3,
-        "router bgp 65001\n"
-        " no bgp network import-check\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 unicast\n"
-        "  network 10.3.0.0/24\n"
-        "  neighbor %s route-map LP out\n"
-        " exit-address-family\n" % (R1, R1, R1),
+        {
+            "autonomous-system": 65001,
+            "network-requires-rib-route": False,
+            "neighbor": [
+                {
+                    "address": R1,
+                    "remote-as": 65001,
+                    "timers": {"connect-retry": 1},
+                    "address-family": {"ipv4-unicast": {"export-route-map": "LP"}},
+                }
+            ],
+            "address-family": {
+                "ipv4-unicast": {"network": [{"prefix": "10.3.0.0/24"}]}
+            },
+        },
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}

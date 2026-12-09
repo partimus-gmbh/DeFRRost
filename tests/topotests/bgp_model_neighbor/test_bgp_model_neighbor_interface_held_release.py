@@ -9,7 +9,7 @@ goes, to another interface neighbor that waits for it.
 
 r1 (bgpd --model) has 10.0.0.0/31 on r1-eth1 and, added here, on r1-eth0
 too: an interface neighbor on either derives 10.0.0.1. The interface
-neighbor r1-eth1 comes first and talks to r2 (classic, neighbor 10.0.0.0
+neighbor r1-eth1 comes first and talks to r2 (neighbor 10.0.0.0
 by remote-as external). The interface neighbor r1-eth0 then derives the
 address the first holds and waits without one.
 
@@ -35,11 +35,11 @@ from interface_lib import R1_V4, R2_V4, start_two_links, waits_held
 from neighbor_lib import (
     INSTANCE,
     backend,
-    classic,
     commit,
     established,
     loads_ok,
     neighbor,
+    peer_tree,
     remove,
     wait_for,
 )
@@ -93,13 +93,7 @@ def test_the_second_interface_neighbor_waits(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     r1.cmd_raises("ip address add %s/31 dev %s" % (R1_V4, WAITER))
-    classic(
-        r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as external\n"
-        " neighbor %s timers connect 1\n" % (R1_V4, R1_V4),
-    )
+    commit(r2, peer_tree(65002, {"address": R1_V4}, remote_as="external"))
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["interface-neighbor"] = [interface_neighbor(HOLDER)]

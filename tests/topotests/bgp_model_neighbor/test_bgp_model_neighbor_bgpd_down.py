@@ -31,11 +31,11 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
-    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
+    peer,
     session,
     start,
     stays_up,
@@ -68,7 +68,7 @@ def test_the_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic_peer(r2, 65002)
+    peer(r2, 65002)
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["neighbor"] = [{"address": R2, "remote-as": 65002}]

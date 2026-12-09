@@ -5,7 +5,7 @@
 #
 """
 Graceful restart of a dynamic neighbor of the model. r1 (model, the
-helper) knows r2 only through a range; r2 (classic, frr-gr.conf) restarts
+helper) knows r2 only through a range; r2 (bgpd --model, frr-gr.conf) restarts
 gracefully with a restart time of 300 s and announces 172.16.2.2/32.
 
 When r2's bgpd is killed, r1 keeps the dynamic neighbor in its restart wait
@@ -34,7 +34,6 @@ from dynamic_lib import (
     R1,
     R2,
     backend,
-    classic,
     commit,
     group,
     loads_ok,
@@ -60,7 +59,7 @@ def tgen(request):
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.gears["r2"].load_frr_config(
-        os.path.join(CWD, "r2/frr-gr.conf"), extra_daemons=["bgpd"]
+        os.path.join(CWD, "r2/frr-gr.conf"), extra_daemons=[("bgpd", "--model")]
     )
     tgen.start_router()
     yield tgen
@@ -125,14 +124,12 @@ def test_a_restarting_dynamic_neighbor_comes_back_into_its_wait(tgen):
     wait_for(dynamic_peer(r1, "Established", 1), "r2 as a dynamic neighbor")
     wait_for(route(r1, False), "r2's route at r1")
 
-    r2.vtysh_cmd("write memory")
     r2.signal_locked_pidfile("/var/run/frr/bgpd.pid", signal.SIGKILL)
     r2.run("rm -f /var/run/frr/bgpd.pid /var/run/frr/bgpd.vty")
     wait_for(dynamic_peer(r1, None, 1), "r1 keeps the waiting dynamic neighbor")
     wait_for(route(r1, True), "r1 keeps r2's route as stale")
 
     start_router_daemons(tgen, "r2", ["bgpd"])
-    r2.run("vtysh -b -f /etc/frr/frr.conf >/dev/null 2>&1 || true")
     wait_for(
         dynamic_peer(r1, "Established", 2),
         "r1 takes the reconnect into the waiting neighbor",
@@ -172,15 +169,13 @@ def test_a_range_removed_during_the_reconnect_takes_it(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     commit(r1, {"group": [{"name": "G", "timers": {"delay-open": 20}}]})
-    classic(r2, "router bgp 65002\n neighbor %s timers delayopen 20\n" % R1)
+    commit(r2, {"neighbor": [{"address": R1, "timers": {"delay-open": 20}}]})
     wait_for(dynamic_state(r1, True), "r2 as a dynamic neighbor", count=90)
 
-    r2.vtysh_cmd("write memory")
     r2.signal_locked_pidfile("/var/run/frr/bgpd.pid", signal.SIGKILL)
     r2.run("rm -f /var/run/frr/bgpd.pid /var/run/frr/bgpd.vty")
     wait_for(dynamic_state(r1, False), "r1 keeps the waiting dynamic neighbor")
     start_router_daemons(tgen, "r2", ["bgpd"])
-    r2.run("vtysh -b -f /etc/frr/frr.conf >/dev/null 2>&1 || true")
     wait_for(tcp_from_r2(r1), "r1 takes r2's reconnect")
 
     replace_ranges(r1)

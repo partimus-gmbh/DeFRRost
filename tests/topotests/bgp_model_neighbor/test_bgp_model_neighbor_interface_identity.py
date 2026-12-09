@@ -5,7 +5,7 @@
 #
 """
 The identity and capability leaves on an interface neighbor of
-the model, seen at r2 (classic). r1 (AS 65001, bgpd --model) has
+the model, seen at r2. r1 (AS 65001, bgpd --model) has
 the interface neighbor r1-eth0 in group G (remote-as external); r2
 (AS 65002) has the interface neighbor r2-eth0. The link has no IPv4
 addresses: the session runs over the IPv6 link-local addresses and r2
@@ -49,7 +49,6 @@ from layers_lib import state_line
 from neighbor_lib import (
     INSTANCE,
     backend,
-    classic,
     commit,
     loads_ok,
     neighbor,
@@ -158,12 +157,19 @@ def test_the_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(
+    commit(
         r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s interface remote-as external\n"
-        " neighbor %s timers connect 1\n" % (R2_IF, R2_IF),
+        {
+            "autonomous-system": 65002,
+            "ebgp-requires-policy": False,
+            "interface-neighbor": [
+                {
+                    "interface": R2_IF,
+                    "remote-as": "external",
+                    "timers": {"connect-retry": 1},
+                }
+            ],
+        },
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
@@ -237,7 +243,7 @@ def test_without_dual_as_r2_refuses_the_local_as(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(r2, "router bgp 65002\n neighbor %s remote-as 65001\n" % R2_IF)
+    commit(r2, {"interface-neighbor": [{"interface": R2_IF, "remote-as": 65001}]})
     wait_for(opened_with(r2, 65001), "r2 expecting 65001 never reached r1", count=90)
     commit(
         r1,
@@ -283,7 +289,7 @@ def test_local_as_gone_r2_external_again(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     remove(r1, IFACE + "/local-as")
-    classic(r2, "router bgp 65002\n neighbor %s remote-as external\n" % R2_IF)
+    commit(r2, {"interface-neighbor": [{"interface": R2_IF, "remote-as": "external"}]})
     wait_for(opened_with(r2, 65001), "r2 did not come back", count=90)
     wait_for(state_line(r1, LOCAL_AS % "65100 dual-as", False), "dual-as stayed")
     enhe_kept(r2)

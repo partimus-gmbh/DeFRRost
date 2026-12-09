@@ -62,7 +62,7 @@ R2_IF = "r2-eth1"
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = start_two_links(request)
+    tgen = start_two_links(request, r2_bgpd="bgpd")
     yield tgen
     tgen.stop_topology()
 
