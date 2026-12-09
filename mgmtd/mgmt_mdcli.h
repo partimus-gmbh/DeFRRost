@@ -126,6 +126,13 @@ extern void mdcli_add_value(char *out, size_t size, const char *value, bool alwa
  */
 extern LY_ERR mdcli_find(const struct lyd_node *tree, const char *xpath, struct lyd_node **node);
 extern void mdcli_add_predicate(char *xpath, size_t size, const char *key, const char *value);
+/*
+ * A vty whose output goes nowhere: the messages of a walk that is no
+ * command (completion), a rendering that is only counted. Its output is
+ * dropped, never written: close it with mdcli_vty_discard_close().
+ */
+extern struct vty *mdcli_vty_discard_new(void);
+extern void mdcli_vty_discard_close(struct vty *vty);
 /* The name of snode in region: module:name where a sibling carries its
  * name, else the bare name. Uses buf for the qualified form.
  */

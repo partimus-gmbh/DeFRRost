@@ -526,12 +526,10 @@ int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n)
 
 	if (summary) {
 		/* count without printing: render into a vty that drops it */
-		struct vty *quiet = vty_new();
+		struct vty *quiet = mdcli_vty_discard_new();
 
-		quiet->type = VTY_FILE;
-		quiet->wfd = -1;
 		render_diff(quiet, start, fmt, 0, prefix, &cnt);
-		vty_close(quiet);
+		mdcli_vty_discard_close(quiet);
 		vty_out(s->vty, "Added %u, deleted %u, modified %u\n", cnt.added, cnt.deleted,
 			cnt.modified);
 	} else if (start) {
