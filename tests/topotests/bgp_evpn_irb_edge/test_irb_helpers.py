@@ -300,6 +300,9 @@ def sessions_sent(node):
     sessions = []
     for cmd in node.sent:
         words = shlex.split(cmd)
+        # the client runs within a time limit: timeout -k N LIMIT vtysh ...
+        if words[0] == "timeout":
+            words = words[words.index("vtysh") :]
         assert words[0] == "vtysh", cmd
         assert words[1::2] == ["-c"] * (len(words) // 2), cmd
         sessions.append(words[2::2])
