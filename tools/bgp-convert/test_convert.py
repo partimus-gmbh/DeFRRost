@@ -113,10 +113,32 @@ def test_a_file_without_bgp_is_not_changed():
     assert new is None and fres.refusals == [] and not fres.has_bgp
 
 
-def test_a_file_with_a_section_is_refused():
-    assert refusals("router bgp 1\n!\nyang-config json\n{}\n")[0][2] == (
-        "the file has a YANG section already"
+def test_a_file_with_a_section_of_more_than_policy_is_refused():
+    text = conffile.with_section(
+        "router bgp 1\n", {"frr-services:services": {"l3vpn": [{"name": "a"}]}}
     )
+    assert refusals(text)[0][2] == conffile.SECTION_NOT_POLICY
+
+
+def test_bgp_joins_the_route_maps_and_lists_of_the_section():
+    rmap = {"frr-route-map:lib": {"route-map": [{"name": "M"}]}}
+    head = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n neighbor 10.0.0.2 route-map M in\n"
+    new, fres = conffile.convert_text(conffile.with_section(head, rmap))
+    assert fres.refusals == []
+    assert new.count("yang-config json") == 1
+    assert new.count("! BGP is the tree below") == 1
+    assert "Route-maps and lists" not in new
+    doc = json.loads(new.split("\nyang-config json\n")[1])
+    assert doc["frr-route-map:lib"] == rmap["frr-route-map:lib"]
+    assert "frr-services:services" in doc
+
+
+def test_a_section_and_its_note_split_off_the_text_they_were_added_to():
+    rmap = {"frr-route-map:lib": {"route-map": [{"name": "M"}]}}
+    for text in ("hostname r1\n", "hostname r1\n!\n", ""):
+        head, doc = conffile.split_section(conffile.with_section(text, rmap))
+        assert doc == rmap
+        assert conffile.with_section(head, rmap) == conffile.with_section(text, rmap)
 
 
 # ------------------------------------------------------------ instances
