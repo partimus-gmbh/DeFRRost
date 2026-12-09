@@ -60,6 +60,30 @@ NOTES = (
 )
 
 
+# How long a client of mgmtd (vtysh, fe_client.py) may take: one that
+# waits on a mgmtd that is gone fails the test instead of hanging it.
+CLIENT_LIMIT = 120
+CLIENT_TIMED_OUT = 124
+
+
+def _client(node, cmd):
+    """Run cmd, a client of node's mgmtd, within CLIENT_LIMIT: its exit
+    status and output."""
+    status, out, err = node.net.cmd_status(
+        "timeout -k 10 %d %s" % (CLIENT_LIMIT, cmd), warn=False
+    )
+    assert status not in (
+        CLIENT_TIMED_OUT,
+        128 + 9,
+    ), "%s: no answer from mgmtd within %d s: %s\n%s" % (
+        node.name,
+        CLIENT_LIMIT,
+        cmd,
+        out + err,
+    )
+    return status, out + err
+
+
 def rejections(out):
     """The lines of vtysh output that reject a command ('% Unknown
     command', '% Failed to edit configuration', ...): every '% ...' line
@@ -108,10 +132,10 @@ def config(node, text):
     on. It must succeed, see vtysh_ok()."""
     fname = topotest.get_file(text)
     try:
-        status, out, err = node.net.cmd_status("vtysh < %s" % fname, warn=False)
+        status, out = _client(node, "vtysh < %s" % fname)
     finally:
         os.unlink(fname)
-    vtysh_ok(node, "configuration", status, out + err)
+    vtysh_ok(node, "configuration", status, out)
     return out
 
 
@@ -151,10 +175,10 @@ def config_refused(node, steps, message):
     caller to check."""
     fname = topotest.get_file("".join(command + "\n" for _, command in steps))
     try:
-        status, out, err = node.net.cmd_status("vtysh < %s" % fname, warn=False)
+        status, out = _client(node, "vtysh < %s" % fname)
     finally:
         os.unlink(fname)
-    lines = [line.rstrip() for line in (out + err).splitlines() if line.strip()]
+    lines = [line.rstrip() for line in out.splitlines() if line.strip()]
     banner = banner_length(lines)
     want = ["%s%s# %s" % (node.name, mode, command) for mode, command in steps]
     want += [message, "%s%s#" % (node.name, steps[-1][0])]
@@ -165,7 +189,7 @@ def config_refused(node, steps, message):
         status,
         banner,
         "\n".join(want),
-        out + err,
+        out,
     )
     return out
 
@@ -175,8 +199,7 @@ def vtysh_lines(node, lines):
     line that fails worse than with a warning (a refused commit, an unknown
     command)."""
     args = " ".join("-c '%s'" % line.replace("'", "'\\''") for line in lines)
-    status, out, err = node.net.cmd_status("vtysh " + args, warn=False)
-    return status, out + err
+    return _client(node, "vtysh " + args)
 
 
 def _edit_status(node, op, xpath, data=None):
@@ -338,8 +361,7 @@ def _native_edit(node, op, xpath, data):
         with open(path, "w", encoding="utf-8") as out:
             json.dump(data, out)
         cmd += " --data %s" % path
-    status, out, err = node.net.cmd_status(cmd, warn=False)
-    return status, out + err
+    return _client(node, cmd)
 
 
 def native_edit_ok(node, op, xpath, data=None):
