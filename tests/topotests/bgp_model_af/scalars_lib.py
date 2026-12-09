@@ -8,8 +8,8 @@ the topology of scalars/, its instance of r1, the readers of what bgpd
 runs with and of r1's zebra, and same_tree().
 
 All routers on one switch. r1 runs mgmtd and bgpd in model mode (AS 65001,
-router ID 10.255.0.1); the others run a classic bgpd from scalars/NAME/
-frr.conf:
+router ID 10.255.0.1); the others run bgpd --model with their BGP in the
+YANG section of scalars/NAME/frr.conf:
 - r2, AS 65002, 192.0.2.2 and 2001:db8:1::2: announces 10.0.1.0/24 over
   IPv4 and 2001:db8:99::/64 over its IPv6 session with r1;
 - r3, AS 65003, 192.0.2.3: announces 10.0.1.0/24 (with r2's an eBGP
@@ -25,7 +25,7 @@ routes r1 sends) or, where neither shows it, in what r1's bgpd runs with
 import json
 import os
 
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
 from lib.topogen import Topogen
 
 from af_lib import BGP, MODULE, backend, established, state_text, wait_for, write_file
@@ -54,24 +54,34 @@ PEERS = {
 
 
 def start(request, names, topology="scalars", r1_daemons=()):
-    """r1 with bgpd --model (and the daemons r1_daemons), the classic
-    routers of names, each with TOPOLOGY/NAME/frr.conf."""
+    """r1 with bgpd --model (and the daemons r1_daemons), the other routers
+    of names with bgpd --model, each with TOPOLOGY/NAME/frr.conf."""
     tgen = Topogen({"s1": tuple(names)}, request.module.__name__)
     tgen.start_topology()
     for name in names:
         conf = os.path.join(CWD, topology, name, "frr.conf")
-        if name == "r1":
-            tgen.gears[name].load_frr_config(
-                conf, extra_daemons=[("bgpd", "--model")] + list(r1_daemons)
-            )
-        else:
-            tgen.gears[name].load_frr_config(conf, extra_daemons=["bgpd"])
+        more = list(r1_daemons) if name == "r1" else []
+        tgen.gears[name].load_frr_config(
+            conf, extra_daemons=[("bgpd", "--model")] + more
+        )
     tgen.start_router()
     return tgen
 
 
+def announce_prefixes(router, prefixes, present=True):
+    """router announces prefixes in IPv4 unicast (present) or withdraws
+    them, in one commit."""
+    if present:
+        networks = [{"prefix": prefix} for prefix in prefixes]
+        family = {"address-family": {"ipv4-unicast": {"network": networks}}}
+        edits_ok(router, [("merge", BGP, {MODULE: family})])
+    else:
+        path = BGP + "/address-family/ipv4-unicast/network[prefix='%s']"
+        edits_ok(router, [("remove", path % prefix, None) for prefix in prefixes])
+
+
 def instance(names):
-    """r1's base instance with a neighbor for each classic router of names
+    """r1's base instance with a neighbor for each other router of names
     (r2 also over IPv6, IPv6 unicast only), multipath across neighbor ASes,
     and a router ID (the UPA carries it)."""
     neighbors = []
@@ -102,7 +112,7 @@ def instance(names):
 
 
 def up(tgen, names):
-    "Every classic router of names has its session with r1 Established."
+    "Every other router of names has its session with r1 Established."
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
@@ -269,7 +279,7 @@ ANY = object()
 
 
 def expected_sessions(names, topology):
-    """The sessions the topology gives: per classic router of names (the
+    """The sessions the topology gives: per other router of names (the
     routers the module starts, every one but r1), "ROUTER ADDRESS" for each
     neighbor of its frr.conf in topology/ROUTER/ (a line " neighbor ADDRESS
     remote-as AS"). The routers come from the module's definition, never
@@ -296,7 +306,7 @@ def expected_sessions(names, topology):
 
 
 def peer_sessions(tgen):
-    """The sessions of the classic routers (their only neighbor is r1): per
+    """The sessions of the other routers (their only neighbor is r1): per
     "ROUTER ADDRESS" its state and its count of established sessions. A
     router whose reply is no JSON shows as "ROUTER" with the state
     UNREADABLE, never as a router without sessions."""
@@ -320,7 +330,7 @@ def peer_sessions(tgen):
 
 def settled(tgen, observe, expected, want=ANY, newer_than=None, when="live"):
     """A check for wait_for(), and the dict it fills: observe() gave the same
-    answer SETTLE reads in a row while the sessions of the classic routers
+    answer SETTLE reads in a row while the sessions of the other routers
     were exactly expected (expected_sessions()), each Established and the
     same one (a session that flaps between two reads empties r2 for a
     moment); where want is given (None included), that answer is want; where newer_than
