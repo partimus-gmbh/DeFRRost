@@ -38,7 +38,6 @@ activity.
 import functools
 import json
 import os
-import re
 import sys
 
 import pytest
@@ -49,6 +48,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import step
+from lib.mgmt_edit import datastore
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
@@ -100,7 +100,9 @@ def setup_module(mod):
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, f"{rname}/zebra.conf")
         )
-        router.load_config(TopoRouter.RD_BGP, os.path.join(CWD, f"{rname}/bgpd.conf"))
+        router.load_config(
+            TopoRouter.RD_BGP, os.path.join(CWD, f"{rname}/bgpd.conf"), "--model"
+        )
 
     tgen.start_router()
 
@@ -726,26 +728,30 @@ def test_no_fib_install():
 
 
 def test_running_config_roundtrip():
-    """show running-config has both unreachability address-family blocks on r1."""
+    """mgmtd's running configuration has both unreachability families
+    activated on r1's neighbors."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    cfg = r1.vtysh_cmd("show running-config")
-
-    assert re.search(r"address-family\s+ipv4\s+unreachability", cfg), (
-        f"r1: 'address-family ipv4 unreachability' block missing from running-config:\n"
-        f"{cfg}"
-    )
-    assert re.search(r"address-family\s+ipv6\s+unreachability", cfg), (
-        f"r1: 'address-family ipv6 unreachability' block missing from running-config:\n"
-        f"{cfg}"
-    )
-    # The neighbor activate lines must be inside.
-    assert re.search(
-        r"neighbor\s+192\.168\.12\.2\s+activate", cfg
-    ), "r1: 'neighbor 192.168.12.2 activate' missing from running-config"
+    cfg = datastore(r1, "running", "/frr-services:services")
+    bgp = [
+        l3vpn.get("frr-bgp:bgp", {})
+        for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", [])
+        if l3vpn.get("name") == "default"
+    ]
+    assert bgp, f"r1: no BGP of the default l3vpn in the running configuration:\n{cfg}"
+    neighbors = {n["address"]: n for n in bgp[0].get("neighbor", [])}
+    for address, family in (
+        ("192.168.12.2", "ipv4-unreachability"),
+        ("2001:db8:12::2", "ipv6-unreachability"),
+    ):
+        afs = neighbors.get(address, {}).get("address-family", {})
+        assert afs.get(family, {}).get("admin-state") == "enable", (
+            f"r1: neighbor {address} not activated in {family} in the running "
+            f"configuration:\n{cfg}"
+        )
 
 
 def test_show_neighbor_filter():
