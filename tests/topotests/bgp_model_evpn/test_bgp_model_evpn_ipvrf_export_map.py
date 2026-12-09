@@ -15,7 +15,7 @@ connected subnets 10.10.1.0/24, 10.10.3.0/24, 2001:db8:1::/64 and
 
 Each state of the leaf: unset, a map that denies a prefix, another map,
 the map removed, an edit of the bound map's list and of its entry, a set
-clause, both families, with and without gateway-ip, and the refusals (a
+clause, one that makes a community kept across exports again, both families, with and without gateway-ip, and the refusals (a
 map that does not exist, the delete of a bound map, the leaf without
 advertise).
 
@@ -132,6 +132,14 @@ LOCAL_PREF_200 = [
     }
 ]
 
+COMMUNITY = "65000:7"
+SET_COMMUNITY = [
+    {
+        "action": "frr-bgp-route-map:set-community",
+        "rmap-set-action": {"frr-bgp-route-map:community-string": COMMUNITY},
+    }
+]
+
 POLICY = {
     "frr-filter:lib": {
         "prefix-list": [
@@ -146,6 +154,7 @@ POLICY = {
             deny_map("DENY1", "P1"),
             deny_map("DENY6", "P6", "ipv6"),
             deny_map("PREF", "P3", sets=LOCAL_PREF_200),
+            deny_map("COMM", "P3", sets=SET_COMMUNITY),
         ]
     },
 }
@@ -260,6 +269,24 @@ def local_pref_at_r2(tgen, net, want, present=True):
         if len(got) == 1 and (got[0] == want) == present:
             return None
         return "RT-5 of %s: local preference %s" % (net, got)
+
+    return check
+
+
+def community_at_r2(tgen, net, want):
+    "A check: r1's RT-5 of net at r2 carries the communities want, a string."
+
+    def check():
+        out = tgen.gears["r2"].vtysh_cmd(
+            "show bgp l2vpn evpn route rd %s json" % RD, isjson=True
+        )
+        route = out.get(RD, {}).get("[5]:[0]:[24]:[%s]" % net, {})
+        got = [
+            path.get("community", {}).get("string")
+            for paths in route.get("paths", [])
+            for path in (paths if isinstance(paths, list) else [paths])
+        ]
+        return None if got == [want] else "RT-5 of %s: communities %s" % (net, got)
 
     return check
 
@@ -386,6 +413,23 @@ def test_set_clause(tgen):
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "PREF")
     expect(local_pref_at_r2(tgen, NET1, 200), "set local-preference")
     expect(local_pref_at_r2(tgen, NET6_1, 200, False), "the other family has no map")
+
+
+def test_set_clause_kept_across_exports(tgen):
+    """A set clause that makes an attribute member, the community: the
+    route carries it, and the exports again with the same result (an
+    entry added to the bound map and removed) keep it."""
+    r1 = tgen.gears["r1"]
+    put(r1, red(family(v4={"export-route-map": "COMM"}, v6={})))
+    expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM")
+    expect(community_at_r2(tgen, NET1, COMMUNITY), "set community")
+    entry = {"name": "COMM", "entry": [{"sequence": 30, "action": "permit"}]}
+    native_edit_ok(r1, "merge", "/", {"frr-route-map:lib": {"route-map": [entry]}})
+    expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM with entry 30")
+    expect(community_at_r2(tgen, NET1, COMMUNITY), "community with entry 30")
+    native_edit_ok(r1, "remove", map_xpath("COMM") + "/entry[sequence='30']")
+    expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM without entry 30")
+    expect(community_at_r2(tgen, NET1, COMMUNITY), "community without entry 30")
 
 
 def test_both_families(tgen):
