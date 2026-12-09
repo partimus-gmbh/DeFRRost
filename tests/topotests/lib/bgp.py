@@ -24,6 +24,7 @@ from lib.common_config import (
     get_frr_ipv6_linklocal,
     retry,
     run_frr_cmd,
+    runs_classic_bgpd,
     validate_ip_address,
 )
 from lib.topogen import get_topogen
@@ -34,7 +35,7 @@ from lib import bgp_model_config, topotest
 
 
 def create_router_bgp(
-    tgen, topo=None, input_dict=None, build=False, load_config=True, model=False
+    tgen, topo=None, input_dict=None, build=False, load_config=True, model=None
 ):
     """
     API to configure bgp on router
@@ -45,11 +46,13 @@ def create_router_bgp(
     * `topo` : json file data
     * `input_dict` : Input dict data, required when configuring from testcase
     * `build` : Only for initial setup phase this is set as True.
-    * `model` : the routers run bgpd --model: the input becomes model data
-                (lib/bgp_model_config.py), committed through mgmtd in one
-                commit per router, or with build kept for
+    * `model` : True when the routers run bgpd --model: the input becomes
+                model data (lib/bgp_model_config.py), committed through
+                mgmtd in one commit per router, or with build kept for
                 build_config_from_json() to commit. mgmtd keeps the data
                 for a bgpd that is down, so load_config=False commits too.
+                False for classic lines. None (the default) takes each
+                router as its bgpd was started (start_topology()).
 
     Usage
     -----
@@ -148,7 +151,16 @@ def create_router_bgp(
         topo = topo["routers"]
         input_dict = deepcopy(input_dict)
 
-    if model:
+    if model is None:
+        modeled = {
+            r: d for r, d in input_dict.items() if not runs_classic_bgpd(tgen, r)
+        }
+        input_dict = {r: d for r, d in input_dict.items() if r not in modeled}
+        if modeled:
+            result = __create_bgp_model(tgen, topo, modeled, build)
+            if result is not True or not input_dict:
+                return result
+    elif model:
         return __create_bgp_model(tgen, topo, input_dict, build)
 
     config_data_dict = {}
@@ -1696,7 +1708,7 @@ def verify_bgp_community(
     return True
 
 
-def modify_as_number(tgen, topo, input_dict, model=False):
+def modify_as_number(tgen, topo, input_dict, model=None):
     """
     API reads local_as and remote_as from user defined input_dict and
     modify router"s ASNs accordingly. Router"s config is modified and
