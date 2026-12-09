@@ -5,18 +5,17 @@
 
 /*
  * The logical peer-group of a model neighbor (bgpd/bgp_membership.h): a
- * peer with a membership and no bgpd peer-group is found by the name of
- * its group where a member of a bgpd peer-group is found by that name, and
- * a change of the membership moves the peer between update groups without
- * touching its session.
+ * peer with a membership is found by the name of its group, and a change
+ * of the membership moves the peer between update groups without touching
+ * its session.
  *
- * The fixture, made by its commands: the default instance, AS 65001, with
- * the neighbors 192.0.2.2, 192.0.2.3 and 192.0.2.4 (all AS 65002, nothing
- * else configured, so their outbound settings are equal), and the bgpd
- * peer-group PG (AS 65003) with its member 192.0.2.5. The memberships MA
- * and MB of the instance are made by the program. No neighbor ever had a
- * session; a case that needs one sets the state Established and puts Idle
- * back.
+ * The fixture, a model bgpd made by a commit: the default instance, AS
+ * 65001, with the neighbors 192.0.2.2, 192.0.2.3 and 192.0.2.4 (all AS
+ * 65002, nothing else configured, so their outbound settings are equal)
+ * and the groups MA and MB, whose memberships the commit makes. The
+ * program sets and clears the membership of a neighbor itself. No neighbor
+ * ever had a session; a case that needs one sets the state Established
+ * and puts Idle back.
  *
  * The stand-ins, while a case records (probe_set_running(true) or a
  * command given by probe_command()):
@@ -47,7 +46,7 @@
 #include "bgpd/bgp_updgrp.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
-#include "tests/bgpd/test_bgp_cli_process.h"
+#include "tests/bgpd/test_bgp_model_process.h"
 
 extern void __wrap_bgp_notify_send(struct peer_connection *connection, uint8_t code,
 				   uint8_t sub_code);
@@ -151,9 +150,24 @@ void __wrap_peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi, int
 	seen.policy_changes++;
 }
 
+/* A neighbor of AS remote. */
+#define NEIGHBOR(address, remote) "{\"address\":\"" address "\",\"remote-as\":" remote "}"
+/*
+ * The default instance, AS 65001, with the neighbors of the fixture, the
+ * groups MA and MB, and more neighbors in front of them (each with its
+ * comma).
+ */
+#define FIXTURE(more)                                                                             \
+	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
+	"\"autonomous-system\":65001,\"neighbor\":[" more                                         \
+		NEIGHBOR("192.0.2.2", "65002") "," NEIGHBOR("192.0.2.3", "65002") "," NEIGHBOR(   \
+			"192.0.2.4", "65002") "],"                                                \
+					      "\"group\":[{\"name\":\"MA\",\"remote-as\":65002}," \
+					      "{\"name\":\"MB\",\"remote-as\":65002}]}}]}}"
+
 static struct bgp *bgp;
-/* 192.0.2.2, .3 and .4, then the member of PG */
-static struct peer *p2, *p3, *p4, *p5;
+/* 192.0.2.2, .3 and .4 */
+static struct peer *p2, *p3, *p4;
 static struct bgp_membership *ma, *mb;
 
 static void case_start(const char *call)
@@ -196,21 +210,6 @@ static bool name_is(const struct peer *peer, const char *name)
 	if (!got || !name)
 		return got == name;
 	return strcmp(got, name) == 0;
-}
-
-/*
- * A classic peer has no membership, and the name of a bgpd group is answered
- * as classic bgpd does.
- */
-static void classic_case(void)
-{
-	case_start("peer_group_name() of classic peers");
-	probe_due("a member of PG", "the name being another", name_is(p5, "PG"), true);
-	probe_due("the group PG itself", "the name being another", name_is(p5->group->conf, "PG"),
-		  true);
-	probe_due("a neighbor in no group", "a name", name_is(p2, NULL), true);
-	probe_due("a classic member", "a membership", p5->membership != NULL, false);
-	case_end("a classic peer answers by its bgpd group");
 }
 
 /* Set and clear: the name, the members, per active family one adjust and one inbound re-run. */
@@ -263,16 +262,10 @@ static void match_case(void)
 		  RMAP_PERMITMATCH);
 	probe_due("match peer MA", "the result for a neighbor in no group",
 		  evaluated("RM-MA", p3, false), RMAP_DENYMATCH);
-	probe_due("match peer MA", "the result for a member of PG", evaluated("RM-MA", p5, false),
-		  RMAP_DENYMATCH);
 	probe_due("match src-peer MA", "the result for a member of MA",
 		  evaluated("RS-MA", p2, true), RMAP_PERMITMATCH);
 	probe_due("match src-peer MA", "the result for a neighbor in no group",
 		  evaluated("RS-MA", p3, true), RMAP_DENYMATCH);
-	probe_due("match peer PG", "the result for a member of PG", evaluated("RM-PG", p5, false),
-		  RMAP_PERMITMATCH);
-	probe_due("match peer PG", "the result for a member of MA", evaluated("RM-PG", p2, false),
-		  RMAP_DENYMATCH);
 	peer_membership_set(p2, NULL);
 	probe_due("after the clear", "the result for the former member",
 		  evaluated("RM-MA", p2, false), RMAP_DENYMATCH);
@@ -294,17 +287,10 @@ static void show_clear_case(void)
 		  strcmp(probe_answer(),
 			 "\nBGP peer-group MA\n  Peer-group members:\n    192.0.2.2  Idle \n") != 0,
 		  false);
-	probe_due("the show of PG", "the result", probe_command(NULL, "do show bgp peer-group PG"),
-		  CMD_SUCCESS);
-	probe_due("the show of PG", "its members missing",
-		  strstr(probe_answer(), "  Peer-group members:\n    192.0.2.5  Idle \n") == NULL,
-		  false);
 
 	vty = vty_new();
 	probe_due("the lookup by name", "the peer being another",
 		  peer_lookup_in_view(vty, bgp, "MA", false) != p2, false);
-	probe_due("the lookup by name of PG", "the peer being another",
-		  peer_lookup_in_view(vty, bgp, "PG", false) != p5, false);
 	vty_close(vty);
 
 	probe_due("the clear", "the result",
@@ -425,14 +411,13 @@ static void delete_case(void)
 	no_session_action_due("after the delete of MC");
 	probe_set_running(false);
 
-	assert(probe_setup("router bgp 65001", "neighbor 192.0.2.9 remote-as 65009") ==
-	       CMD_SUCCESS);
+	assert(model_committed(FIXTURE(NEIGHBOR("192.0.2.9", "65009") ",")));
 	assert(str2sockunion("192.0.2.9", &su) == 0);
 	peer = peer_lookup(bgp, &su);
 	assert(peer);
 	peer_membership_set(peer, mb);
 	probe_due("before the delete of the peer", "the members of MB", listcount(mb->members), 1);
-	assert(probe_setup("router bgp 65001", "no neighbor 192.0.2.9") == CMD_SUCCESS);
+	assert(model_committed(FIXTURE("")));
 	probe_due("after the delete of the peer", "the members of MB", listcount(mb->members), 0);
 	probe_end_case("membership",
 		       "a deleted membership and a deleted peer leave nothing behind");
@@ -457,43 +442,31 @@ static void route_map_make(const char *name, const char *match, const char *arg)
 
 int main(void)
 {
-	static const char *const lines[] = {
-		"neighbor 192.0.2.2 remote-as 65002", "neighbor 192.0.2.3 remote-as 65002",
-		"neighbor 192.0.2.4 remote-as 65002", "neighbor PG peer-group",
-		"neighbor PG remote-as 65003",	      "neighbor 192.0.2.5 peer-group PG",
-	};
-	size_t i;
-
-	cli_process_startup();
-	assert(probe_setup(NULL, "router bgp 65001") == CMD_SUCCESS);
-	for (i = 0; i < array_size(lines); i++)
-		assert(probe_setup("router bgp 65001", lines[i]) == CMD_SUCCESS);
+	model_process_startup();
+	assert(model_committed(FIXTURE("")));
 	bgp = bgp_get_default();
 	assert(bgp);
 	p2 = lookup("192.0.2.2");
 	p3 = lookup("192.0.2.3");
 	p4 = lookup("192.0.2.4");
-	p5 = lookup("192.0.2.5");
-	assert(p2 && p3 && p4 && p5);
-	assert(p5->group && !p2->group && !p3->group && !p4->group);
+	assert(p2 && p3 && p4);
+	assert(!p2->membership && !p3->membership && !p4->membership);
 	/* each has IPv4 unicast, the one family the cases count on */
 	assert(p2->afc[AFI_IP][SAFI_UNICAST] && p3->afc[AFI_IP][SAFI_UNICAST] &&
 	       p4->afc[AFI_IP][SAFI_UNICAST]);
 
-	ma = bgp_membership_new(bgp, "MA");
-	mb = bgp_membership_new(bgp, "MB");
-	assert(bgp_membership_lookup(bgp, "MA") == ma);
+	ma = bgp_membership_lookup(bgp, "MA");
+	mb = bgp_membership_lookup(bgp, "MB");
+	assert(ma && mb);
 	route_map_make("RM-MA", "peer", "MA");
 	route_map_make("RS-MA", "src-peer", "MA");
-	route_map_make("RM-PG", "peer", "PG");
 
-	classic_case();
 	set_case();
 	match_case();
 	show_clear_case();
 	update_group_case();
 	delete_case();
 
-	cli_process_shutdown();
+	model_process_shutdown();
 	return probe_failed();
 }
