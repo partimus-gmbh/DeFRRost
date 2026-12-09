@@ -299,6 +299,26 @@ def _matches(match_data):
         )
     if large_list:
         matches.append(_comm_list("match-large-community", large_list))
+    ext = match_data.get("extcommunity")
+    if ext:
+        matches.append(
+            _comm_list(
+                "match-extcommunity", ext if isinstance(ext, dict) else {"id": ext}
+            )
+        )
+    evpn = match_data.get("evpn") or {}
+    if evpn.get("route-type"):
+        rtype = str(evpn["route-type"])
+        matches.append(
+            _cond(
+                BGP + "evpn-route-type",
+                {BGP + "evpn-route-type": EVPN_ROUTE_TYPES.get(rtype, rtype)},
+            )
+        )
+    if evpn.get("vni"):
+        matches.append(
+            _cond(BGP + "evpn-vni", {BGP + "evpn-vni": _uint(evpn["vni"], "evpn vni")})
+        )
     if match_data.get("source-vrf"):
         matches.append(
             _cond(BGP + "source-vrf", {BGP + "source-vrf": match_data["source-vrf"]})
@@ -352,6 +372,36 @@ def route_map_changes(router, section):
             for action in unsets:
                 changes.append(("rmap-unset", name, entry["sequence"], action))
     return changes
+
+
+# `match evpn route-type`: the numbers bgpd takes for the names.
+EVPN_ROUTE_TYPES = {"1": "ead", "2": "macip", "3": "multicast", "5": "prefix"}
+
+# The values of a standard extcommunity-list: the kind before each value
+# and its set in the entry.
+EXT_KINDS = {"rt": "route-target", "soo": "route-origin"}
+
+
+def _ext_values(value):
+    """The sets of a standard extcommunity-list entry's value, for
+    example "rt 1:1 soo 2:2"."""
+    from lib.bgp_model_config import tool_classic
+
+    words = str(value).split()
+    if len(words) % 2:
+        raise Refused("extcommunity value %r: %s" % (value, NOT_BUILT))
+    sets = {}
+    for kind, word in zip(words[::2], words[1::2]):
+        if kind not in EXT_KINDS:
+            raise Refused("extcommunity kind %r: %s" % (kind, NOT_BUILT))
+        try:
+            case, item = tool_classic._rt(word)
+        except tool_classic.Refused as err:
+            raise Refused(err.reason)
+        items = sets.setdefault(EXT_KINDS[kind], {}).setdefault(case, [])
+        if item not in items:
+            items.append(item)
+    return sets
 
 
 # The well-known communities of a standard community-list by the names
@@ -408,6 +458,8 @@ def community_list_changes(section):
         entry = {"action": action}
         if ctype == "expanded":
             entry["regex"] = _words(value)
+        elif item.get("extended"):
+            entry.update(_ext_values(value))
         else:
             communities, known = _community_values(value, large)
             if communities:
@@ -415,6 +467,8 @@ def community_list_changes(section):
             if known:
                 entry["well-known"] = known
         kind = "large-community-list" if large else "community-list"
+        if item.get("extended"):
+            kind = "extended-community-list"
         op = "clist-del" if item.get("delete") else "clist-put"
         changes.append((op, kind, item.get("name"), ctype, entry))
     return changes
@@ -468,6 +522,8 @@ def _community_set(entry):
         sorted(json.dumps(c, sort_keys=True) for c in entry.get("community", [])),
         sorted(json.dumps(c, sort_keys=True) for c in entry.get("large-community", [])),
         sorted(entry.get("well-known", [])),
+        json.dumps(entry.get("route-target"), sort_keys=True),
+        json.dumps(entry.get("route-origin"), sort_keys=True),
         entry.get("regex"),
         entry["action"],
     )

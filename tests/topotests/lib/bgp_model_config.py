@@ -119,7 +119,12 @@ EVPN_OFF_REASON = (
     " domain, which the tenants' EVPN settings name"
 )
 EVPN_VRF_REASON = "advertise-all-vni of a VRF instance: classic refuses it too"
-EVPN_NEIGHBOR_REASON = "l2vpn evpn neighbor %s: only activate and deactivate are built"
+EVPN_NEIGHBOR_REASON = (
+    "l2vpn evpn neighbor %s: activate, deactivate, next_hop_self and"
+    " route_maps are built"
+)
+# The keys of an l2vpn evpn neighbor the classic helper reads.
+EVPN_PEER_KEYS = {"next_hop_self", "route_maps"}
 RD_RT_REASON = "%s: %s"
 
 # The EVPN domain the helper declares where the router has none: a node
@@ -566,10 +571,17 @@ class _Reader:
         for name, links in (evpn.get("neighbor") or {}).items():
             for addr_type, actions in links.items():
                 for link, action in (actions or {}).items():
-                    if action not in ("activate", "deactivate"):
-                        raise NotBuilt("neighbor", EVPN_NEIGHBOR_REASON % action)
                     key = self.topo[name]["links"][link][addr_type].split("/")[0]
-                    inst.activate(inst.peer(key), "l2vpn-evpn", action == "activate")
+                    if action in ("activate", "deactivate"):
+                        inst.activate(
+                            inst.peer(key), "l2vpn-evpn", action == "activate"
+                        )
+                        continue
+                    if not isinstance(action, dict) or set(action) - EVPN_PEER_KEYS:
+                        raise NotBuilt("neighbor", EVPN_NEIGHBOR_REASON % action)
+                    inst.family = "l2vpn-evpn"
+                    self.peer_family(inst, inst.peer(key), action, addr_type)
+                    inst.family = None
         if evpn.get("rd"):
             _put(inst.evpn, "rd", _rd(evpn["rd"]))
         if evpn.get("no rd"):
