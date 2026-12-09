@@ -17,9 +17,9 @@ addresses in the default VRF, h1 behind it) and bd200 (br200 without an
 address: pure L2). The tenant RED (VRF RED) has bd300 on a VLAN-aware
 bridge without a VLAN device: a bridge domain without an SVI.
 
-r2 is a classic VTEP, the observer: the default VRF with `vni 4000`,
-advertise-all-vni, VNIs 200 and 300, and the RT-5 10.20.9.0/24 from its
-default instance. r1's routes are read in r2's EVPN table and its default tables
+r2 is a model VTEP too, the observer: l3vpn default with the IP-VRF of
+the L3VNI 4000, the bridge domains of VNIs 200 and 300, and the RT-5
+10.20.9.0/24 from its default instance. r1's routes are read in r2's EVPN table and its default tables
 (BGP and zebra), r1's imports in r1's.
 
 The tests run in order and each starts from the state the one before left.
@@ -38,13 +38,7 @@ from lib.topogen import Topogen
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: advertise ipv4 unicast gateway-ip route-map in l2vpn evpn"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
@@ -262,7 +256,10 @@ def tgen(request):
         os.path.join(CWD, "default_vrf/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    r2.load_frr_config(os.path.join(CWD, "default_vrf/r2/frr.conf"))
+    r2.load_frr_config(
+        os.path.join(CWD, "default_vrf/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -915,8 +912,7 @@ def plist_match(name):
 
 
 def gateway_ip_policy():
-    """The edits of r2's prefix-lists and route-maps of r2_gateway_ip(): its
-    classic bgpd takes them from mgmtd."""
+    "The edits of r2's prefix-lists and route-maps of r2_gateway_ip()."
     gw_nets = [
         {"sequence": 5, "action": "permit", "ipv4-prefix": GWIP_NET},
         {"sequence": 10, "action": "permit", "ipv4-prefix": VIA_GW_NET},
@@ -975,39 +971,54 @@ def r2_gateway_ip(r2, on):
     default instance, advertises its IP prefix routes with the gateway IP
     except VIA_GW_NET, and sends r1 VIA_GW_NET over IPv4 unicast with the
     next hop GW_IP; or none of it."""
+    r2_bgp = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+    r2_ipv4 = (
+        ROOT + "/l3vpn[name='default']/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
+    )
     if on:
-        edits_ok(r2, gateway_ip_policy())
-        config(
+        bgp = {
+            "frr-bgp:bgp": {
+                "address-family": {
+                    "ipv4-unicast": {
+                        "redistribute": [{"protocol": "static", "route-map": "GW_NETS"}]
+                    }
+                },
+                "neighbor": [
+                    {
+                        "address": "192.168.1.1",
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "admin-state": "enable",
+                                "export-route-map": "VIA_GW",
+                            }
+                        },
+                    }
+                ],
+            }
+        }
+        ipv4 = {"ipv4": {"gateway-ip": "enable", "export-route-map": "NO_VIA_GW"}}
+        edits_ok(
             r2,
-            "configure terminal\n"
-            "router bgp 65000\n"
-            " address-family ipv4 unicast\n"
-            "  redistribute static route-map GW_NETS\n"
-            "  neighbor 192.168.1.1 activate\n"
-            "  neighbor 192.168.1.1 route-map VIA_GW out\n"
-            " exit-address-family\n"
-            " address-family l2vpn evpn\n"
-            "  advertise ipv4 unicast gateway-ip route-map NO_VIA_GW\n"
-            " exit-address-family\n",
+            gateway_ip_policy() + [("merge", r2_bgp, bgp), ("merge", r2_ipv4, ipv4)],
         )
         return
-    config(
-        r2,
-        "configure terminal\n"
-        "router bgp 65000\n"
-        " address-family l2vpn evpn\n"
-        "  no advertise ipv4 unicast route-map NO_VIA_GW\n"
-        "  no advertise ipv4 unicast gateway-ip\n"
-        " exit-address-family\n"
-        " address-family ipv4 unicast\n"
-        "  no neighbor 192.168.1.1 route-map VIA_GW out\n"
-        "  no neighbor 192.168.1.1 activate\n"
-        "  no redistribute static route-map GW_NETS\n"
-        " exit-address-family\n",
+    neighbor_af = (
+        r2_bgp + "/neighbor[address='192.168.1.1']/address-family/ipv4-unicast"
     )
     edits_ok(
         r2,
         [
+            ("delete", r2_ipv4 + "/export-route-map", None),
+            ("delete", r2_ipv4 + "/gateway-ip", None),
+            ("delete", neighbor_af + "/export-route-map", None),
+            ("delete", neighbor_af + "/admin-state", None),
+            (
+                "delete",
+                r2_bgp + "/address-family/ipv4-unicast/redistribute[protocol='static']",
+                None,
+            ),
+        ]
+        + [
             ("delete", "/frr-route-map:lib/route-map[name='%s']" % name, None)
             for name in ("VIA_GW", "NO_VIA_GW", "GW_NETS")
         ]
