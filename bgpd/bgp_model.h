@@ -30,6 +30,21 @@ extern void bgp_model_init(struct event_loop *master, void (*end)(void));
 /* At exit: end the connection to mgmtd, before the instances go. */
 extern void bgp_model_terminate(void);
 
+/*
+ * The settings of all instances (all-instances) that show bgp router reports
+ * for the daemon, as the running configuration writes them, each its default
+ * where it does not. bgpd keeps them in each instance only, resolved against
+ * the instance's own value.
+ */
+struct bgp_model_all_instances_shown {
+	bool graceful_shutdown;
+	bool advertise_after_fib_install;
+	uint16_t update_delay;
+	uint16_t establish_wait;
+	uint16_t advertisement_delay;
+};
+extern void bgp_model_all_instances_shown(struct bgp_model_all_instances_shown *shown);
+
 extern const struct frr_yang_module_info frr_bgp_info;
 /* The l3vpn entries of frr-services, the tenants, as bgpd's objects (bgp_model.c). */
 extern const struct frr_yang_module_info frr_services_bgpd_info;
