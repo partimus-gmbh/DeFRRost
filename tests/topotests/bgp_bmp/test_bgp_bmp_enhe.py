@@ -77,7 +77,7 @@ def setup_module(mod):
 
     tgen.gears["r1enhe"].load_frr_config(daemons=["zebra", BGPD_MODEL])
     for rname in ("r2enhe", "r3enhe"):
-        tgen.gears[rname].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
+        tgen.gears[rname].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
     config_loads_ok(tgen.gears["r1enhe"])
