@@ -22,7 +22,8 @@ connections it takes, from and to which address, and the queries).
   created, changed and deleted: the cache sees the connection come from
   that address, then from the interface's again; a second cache
   is added beside a running one and takes over when the first goes; an
-  ssh cache is created, changed and deleted; the last cache deleted ends
+  ssh cache is created, changed (its known-hosts-file deleted too: the
+  show forms leave it out) and deleted; the last cache deleted ends
   the connection, the rpki of a VRF deleted ends it too.
 - Refused, running and candidate unchanged: expire shorter than polling,
   an ssh cache by host name, a source-address of the other family.
@@ -486,6 +487,15 @@ def test_an_ssh_cache(tgen):
     assert (
         got["username"] == "rtr" and got["serverHostkeyPath"] == "/etc/frr/known2"
     ), got
+    # known-hosts-file is optional: without it no key in json, none in text
+    edit_ok(r2, "delete", RPKI + "/cache[preference='3']/ssh/known-hosts-file")
+    got = servers(r2)[3]
+    assert got["username"] == "rtr" and "serverHostkeyPath" not in got, got
+    text = r2.vtysh_cmd("show rpki cache-server")
+    line = [line for line in text.splitlines() if "protocol: ssh" in line]
+    assert len(line) == 1, text
+    assert "username: rtr" in line[0], text
+    assert "server_hostkey_path" not in line[0] and "null" not in line[0], text
     edit_ok(r2, "delete", RPKI + "/cache[preference='3']")
     assert sorted(servers(r2)) == [1]
     wait_for(synced(r2, "192.0.2.1", 15432), "the tcp cache beside the ssh one")
