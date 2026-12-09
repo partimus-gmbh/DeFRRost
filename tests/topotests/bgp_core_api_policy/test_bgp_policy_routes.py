@@ -4,8 +4,8 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-What the match lists and the community aliases do to a route, in classic
-bgpd (routes/r1.conf, routes/r2.conf).
+What the match lists and the community aliases do to a route
+(routes/r1.conf, routes/r2.conf).
 
 r2 (AS 65001) sends 10.1.0.0/24 with the AS path 65001 65002 (it prepends
 65002), the communities 65001:100 no-export and the large community
@@ -22,14 +22,11 @@ import json
 import os
 
 import pytest
-from lib.mgmt_edit import config
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(reason="not converted to the model yet: routes/rN.conf"),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 PREFIX = "10.1.0.0/24"
@@ -46,6 +43,28 @@ def tgen(request):
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
+
+
+POLICY = "/frr-bgp-policy:bgp-policy"
+
+
+def a_entry(router, regex):
+    "AS path list A's entry 5 permits regex."
+    edit_ok(
+        router,
+        "merge",
+        POLICY,
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "A",
+                        "entry": [{"sequence": 5, "action": "permit", "regex": regex}],
+                    }
+                ]
+            }
+        },
+    )
 
 
 def route(router):
@@ -121,13 +140,25 @@ def test_route_json_shows_the_current_alias(tgen):
     r1 = tgen.gears["r1"]
     assert wait_as_path(r1, "65002") is None
     assert wait_lists(r1, ["OLD", "CUSTOM"], ["BIG"]) is None
-    config(
+    edit_ok(
         r1,
-        "configure terminal\n"
-        "no bgp community alias 65001:100 OLD\n"
-        "bgp community alias 65001:100 NEW\n"
-        "no bgp community alias 65001:1:1 BIG\n"
-        "bgp community alias 65001:1:1 LARGE\n",
+        "merge",
+        POLICY,
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "community-alias": [
+                    {"global-admin": 65001, "local-admin": 100, "alias": "NEW"}
+                ],
+                "large-community-alias": [
+                    {
+                        "global-admin": 65001,
+                        "local-data-1": 1,
+                        "local-data-2": 1,
+                        "alias": "LARGE",
+                    }
+                ],
+            }
+        },
     )
     assert wait_lists(r1, ["NEW", "CUSTOM"], ["LARGE"]) is None
     # the route itself did not change
@@ -135,14 +166,15 @@ def test_route_json_shows_the_current_alias(tgen):
 
 
 def test_a_change_of_the_list_re_evaluates_the_exclusion(tgen):
-    """The route-map names list A only in a set clause. A goes: the route is
-    evaluated anew and keeps its whole path. A comes back: the clause takes
-    the new list and 65001 goes again. No clear in between."""
+    """The route-map names list A only in a set clause. A's entry stops
+    matching 65001: the route is evaluated anew and keeps its whole path.
+    The entry matches it again: 65001 goes again. No clear in between. (A
+    list a route-map names is not removed: the model refuses that.)"""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_as_path(r1, "65002") is None
-    config(r1, "configure terminal\nno bgp as-path access-list A\n")
+    a_entry(r1, "^65009$")
     assert wait_as_path(r1, "65001 65002") is None
-    config(r1, "configure terminal\nbgp as-path access-list A seq 5 permit ^65001$\n")
+    a_entry(r1, "^65001$")
     assert wait_as_path(r1, "65002") is None
