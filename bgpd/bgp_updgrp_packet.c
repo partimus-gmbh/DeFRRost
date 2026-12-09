@@ -331,6 +331,22 @@ void bpacket_queue_show_vty(struct bpacket_queue *q, struct vty *vty)
 	return;
 }
 
+/*
+ * Whether peer gets the next hop a route-map set on the way out (the flags
+ * BPKT_ATTRVEC_FLAGS_RMAP_*_NH_CHANGED) as set. An iBGP or confederation
+ * peer does. An eBGP peer does if a route-map that applies its set clauses
+ * to the routes announced to it is configured for it: the export
+ * route-map, the unsuppress-map, the advertise-map. The default-originate
+ * route-map is not one: subgroup_default_originate() resets the next hop
+ * it sets.
+ */
+static bool bpacket_peer_keeps_policy_nh(struct peer *peer, struct bgp_filter *filter)
+{
+	if (peer->sort != BGP_PEER_EBGP)
+		return true;
+	return ROUTE_MAP_OUT(filter) || UNSUPPRESS_MAP(filter) || filter->advmap.amap;
+}
+
 struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 					 struct peer_af *paf)
 {
@@ -400,17 +416,11 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		 * some other scenarios - see subgroup_announce_check().
 		 * In all other cases, use the nexthop carried in the
 		 * attribute unless it is EBGP non-multiaccess and there
-		 * is no next-hop-unchanged setting or the peer is EBGP
-		 * and the route-map that changed the next-hop value
-		 * was applied inbound rather than outbound. Updates to
-		 * an EBGP peer should only modify the next-hop if it
-		 * was set in an outbound route-map to that peer.
+		 * is no next-hop-unchanged setting.
 		 * Note: It is assumed route-map cannot set the nexthop
 		 * to an invalid value.
 		 */
-		if (route_map_sets_nh
-		    && ((peer->sort != BGP_PEER_EBGP)
-			|| ROUTE_MAP_OUT(filter))) {
+		if (route_map_sets_nh && bpacket_peer_keeps_policy_nh(peer, filter)) {
 			if (CHECK_FLAG(
 				    vec->flags,
 				    BPKT_ATTRVEC_FLAGS_RMAP_NH_PEER_ADDRESS)) {
@@ -420,13 +430,11 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		} else if (v4nh.s_addr == INADDR_ANY) {
 			mod_v4nh = &peer->nexthop.v4;
 			nh_modified = 1;
-		} else if (peer->sort == BGP_PEER_EBGP
-			   && (bgp_multiaccess_check_v4(v4nh, peer) == 0)
-			   && !CHECK_FLAG(vec->flags,
-					  BPKT_ATTRVEC_FLAGS_RMAP_NH_UNCHANGED)
-			   && !peer_af_flag_check(
-				   peer, paf->afi, paf->safi,
-				   PEER_FLAG_NEXTHOP_UNCHANGED)) {
+		} else if (peer->sort == BGP_PEER_EBGP &&
+			   (bgp_multiaccess_check_v4(v4nh, peer) == 0) &&
+			   !CHECK_FLAG(vec->flags, BPKT_ATTRVEC_FLAGS_RMAP_NH_UNCHANGED) &&
+			   !peer_af_flag_check(peer, paf->afi, paf->safi,
+					       PEER_FLAG_NEXTHOP_UNCHANGED)) {
 			/* NOTE: not handling case where NH has new AFI
 			 */
 			mod_v4nh = &peer->nexthop.v4;
@@ -497,14 +505,7 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		stream_get_from(&v6nhglobal, s, offset_nhglobal,
 				IPV6_MAX_BYTELEN);
 
-		/*
-		 * Updates to an EBGP peer should only modify the
-		 * next-hop if it was set in an outbound route-map
-		 * to that peer.
-		 */
-		if (route_map_sets_nh
-		    && ((peer->sort != BGP_PEER_EBGP)
-			|| ROUTE_MAP_OUT(filter))) {
+		if (route_map_sets_nh && bpacket_peer_keeps_policy_nh(peer, filter)) {
 			if (CHECK_FLAG(
 				    vec->flags,
 				    BPKT_ATTRVEC_FLAGS_RMAP_NH_PEER_ADDRESS)) {
@@ -514,13 +515,11 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		} else if (IN6_IS_ADDR_UNSPECIFIED(&v6nhglobal)) {
 			mod_v6nhg = &peer->nexthop.v6_global;
 			gnh_modified = 1;
-		} else if ((peer->sort == BGP_PEER_EBGP)
-			   && (!bgp_multiaccess_check_v6(v6nhglobal, peer))
-			   && !CHECK_FLAG(vec->flags,
-					  BPKT_ATTRVEC_FLAGS_RMAP_NH_UNCHANGED)
-			   && !peer_af_flag_check(
-				   peer, paf->afi, paf->safi,
-				   PEER_FLAG_NEXTHOP_UNCHANGED)) {
+		} else if ((peer->sort == BGP_PEER_EBGP) &&
+			   (!bgp_multiaccess_check_v6(v6nhglobal, peer)) &&
+			   !CHECK_FLAG(vec->flags, BPKT_ATTRVEC_FLAGS_RMAP_NH_UNCHANGED) &&
+			   !peer_af_flag_check(peer, paf->afi, paf->safi,
+					       PEER_FLAG_NEXTHOP_UNCHANGED)) {
 			/* NOTE: not handling case where NH has new AFI
 			 */
 			mod_v6nhg = &peer->nexthop.v6_global;
