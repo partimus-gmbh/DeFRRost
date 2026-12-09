@@ -52,6 +52,10 @@ pytestmark = pytestmark + [
 ]
 
 
+# runs on a classic bgpd, with the files under classic/
+CLASSIC_BGPD = True
+
+
 def test_the_device_decides():
     """The node sends while the device of the source set has the set's
     link-local and is up, and says why it does not: device-down for a

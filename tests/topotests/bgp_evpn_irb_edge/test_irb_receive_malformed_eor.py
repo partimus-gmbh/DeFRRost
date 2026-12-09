@@ -105,6 +105,10 @@ HOWS = {"treat-as-withdraw": "treat-as-withdraw", "discard": "discard", "valid":
 ORDERS = ["front", "behind"]
 
 
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
+
+
 def tgen_of_module():
     """The topology, also behind a failed test: each test here starts
     from a new session of the injector and sets what it needs itself, so

@@ -47,6 +47,7 @@ from irb_edge_common import (
     base_dataplane,
     check_vteps,
     edit_ok,
+    keep_bgp,
     edit_refused,
     expect,
     host_ports,
@@ -125,7 +126,12 @@ def irb(leaf, ra=None, router_flag="enable", unique_ll=None):
 def apply(leaf, ra, **kwargs):
     """Make ra the IRB's whole router-advertisement container (None: none)
     in one commit: leaves that ra lacks are unset after it."""
-    edit_ok(leaf, "replace", ROOT, services(vpls(100, irb(leaf.name, ra, **kwargs))))
+    edit_ok(
+        leaf,
+        "replace",
+        ROOT,
+        keep_bgp(leaf, services(vpls(100, irb(leaf.name, ra, **kwargs)))),
+    )
 
 
 def refused(leaf, ra, message, **kwargs):
@@ -134,7 +140,7 @@ def refused(leaf, ra, message, **kwargs):
         leaf,
         "replace",
         ROOT,
-        services(vpls(100, irb(leaf.name, ra, **kwargs))),
+        keep_bgp(leaf, services(vpls(100, irb(leaf.name, ra, **kwargs)))),
         message,
         ROOT,
     )

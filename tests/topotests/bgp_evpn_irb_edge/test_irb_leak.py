@@ -30,6 +30,7 @@ from lib.topogen import get_topogen
 
 from irb_edge_common import (
     MEM_IRB,
+    MODULE,
     ROOT,
     VMAC4,
     VPLS,
@@ -42,6 +43,7 @@ from irb_edge_common import (
     check_type2,
     check_vteps,
     edit_ok,
+    keep_bgp,
     expect,
     set_leaf,
     std_dataplane,
@@ -64,6 +66,10 @@ pytestmark = [
 SVC_MTYPES = ("frr-services domain", "frr-services l3vpn", "frr-services vpls")
 # leaf1: unique and anycast of VNI 100, anycast of VNI 200
 ENTRIES = 3
+
+
+# runs on a classic bgpd, with the files under classic/
+CLASSIC_BGPD = True
 
 
 def setup_module(mod):
@@ -94,7 +100,7 @@ def teardown_and_check(tgen):
     """Remove all frr-services configuration: no IRB route of leaf1 is
     left, zebra holds no IRB MAC, and every counter is back at 0."""
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
-    edit_ok(leaf1, "remove", ROOT)
+    edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, {MODULE: {}}))
     for vni in (100, 200):
         expect(check_type2, spine, leaf1, vni, (), exact=True)
     expect(check_mem, leaf1, MEM_IRB, 0)
@@ -141,7 +147,12 @@ def test_cycles():
     tgen = _tgen()
     for _ in range(5):
         configure(tgen)
-        edit_ok(tgen.gears["leaf1"], "remove", ROOT)
+        edit_ok(
+            tgen.gears["leaf1"],
+            "replace",
+            ROOT,
+            keep_bgp(tgen.gears["leaf1"], {MODULE: {}}),
+        )
     teardown_and_check(tgen)
 
 
@@ -168,7 +179,7 @@ def test_teardown_with_devices_down():
     configure(tgen)
     leaf1.cmd_raises("ip link set vlan100 down")
     leaf1.cmd_raises("ip link set vxlan0 down")
-    edit_ok(leaf1, "remove", ROOT)
+    edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, {MODULE: {}}))
     leaf1.cmd_raises("ip link set vxlan0 up")
     leaf1.cmd_raises("ip link set vlan100 up")
     expect(check_vteps, tgen, count=60)

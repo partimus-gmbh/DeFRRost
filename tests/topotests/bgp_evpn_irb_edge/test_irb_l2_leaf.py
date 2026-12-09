@@ -97,6 +97,10 @@ PHANTOM = "10.0.99.99"
 H2_VLAN100 = "10.0.100.20"
 
 
+# runs on a classic bgpd, with the files under classic/
+CLASSIC_BGPD = True
+
+
 def gateways(vni):
     "(address, MAC) of leaf1's IRB routes of vni."
     if vni == 100:

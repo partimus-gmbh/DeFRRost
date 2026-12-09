@@ -73,6 +73,10 @@ UIP = unique_ip(L1, VNI)
 END = [(UMAC, UIP), (VMAC4, vip(VNI))]
 
 
+# runs on a classic bgpd, with the files under classic/
+CLASSIC_BGPD = True
+
+
 def dataplane(leaf):
     """leaf1 starts without the VLAN to VNI mapping, see
     test_vni_after_config."""

@@ -85,6 +85,10 @@ pytestmark = pytestmark + [
 ]
 
 
+# runs on a classic bgpd, with the files under classic/
+CLASSIC_BGPD = True
+
+
 def test_default_gateway_community_knob():
     """In every state of the node and domain defaults and the bridge domain
     override, a route with the default gateway community and without the

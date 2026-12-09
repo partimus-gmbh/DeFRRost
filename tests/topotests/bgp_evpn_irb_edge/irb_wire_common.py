@@ -20,6 +20,8 @@ from lib.topogen import get_topogen
 from lib.topolog import logger
 
 from irb_edge_common import (
+    bgp_merge,
+    classic_bgpd,
     LEAF_LO,
     LEAVES,
     ROOT,
@@ -32,6 +34,7 @@ from irb_edge_common import (
     base_dataplane,
     config,
     edit_ok,
+    keep_bgp,
     eui64_ll,
     expect,
     local_fdb,
@@ -127,9 +130,12 @@ def apply(router_flag=None, unique=None, anycast=None):
             tgen.gears[leaf],
             "replace",
             ROOT,
-            services(
-                vpls(100, irb100(leaf, router_flag, unique, anycast)),
-                vpls(200, irb200(router_flag, anycast)),
+            keep_bgp(
+                tgen.gears[leaf],
+                services(
+                    vpls(100, irb100(leaf, router_flag, unique, anycast)),
+                    vpls(200, irb200(router_flag, anycast)),
+                ),
             ),
         )
 
@@ -159,6 +165,19 @@ def start_exabgp():
     wait until both sessions are up."""
     tgen = get_topogen()
     for leaf in LEAVES:
+        if not classic_bgpd():
+            neighbor = {
+                "address": EXA_IP,
+                "remote-as": ASN,
+                "transport": {"passive-mode": True},
+                "timers": {
+                    "keepalive": exabgp6_peer.KEEPALIVE,
+                    "holdtime": exabgp6_peer.HOLD,
+                },
+                "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+            }
+            bgp_merge(tgen.gears[leaf], {"neighbor": [neighbor]})
+            continue
         config(
             tgen.gears[leaf],
             "\n".join(

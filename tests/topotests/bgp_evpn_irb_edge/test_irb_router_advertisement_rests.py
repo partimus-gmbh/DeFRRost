@@ -59,6 +59,10 @@ pytestmark = pytestmark + [
 ]
 
 
+# runs on a classic bgpd, with the files under classic/
+CLASSIC_BGPD = True
+
+
 def test_interface_configuration_rests():
     """'ipv6 nd' settings on the device that sends for the IRB are not
     sent while the IRB has it, also not the final advertisement when they

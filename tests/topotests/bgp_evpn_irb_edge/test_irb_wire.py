@@ -92,6 +92,10 @@ pytestmark = [
 ]
 
 
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
+
+
 def setup_module(mod):
     setup_wire(mod, dataplane)
 

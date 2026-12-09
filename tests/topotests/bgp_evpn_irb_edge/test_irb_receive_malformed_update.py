@@ -98,6 +98,10 @@ BAD = type2_nlri(MAC_B, mac_len=40)
 GOOD = type2_nlri(MAC_B)
 
 
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
+
+
 def test_evpn_convergence():
     "Both leaves see each other as remote VTEP and take the standard sets."
     tgen = _tgen()

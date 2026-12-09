@@ -31,6 +31,7 @@ from irb_edge_common import (
     check_type2,
     config,
     edit_ok,
+    keep_bgp,
     expect,
     holds,
     irb_mode2,
@@ -70,6 +71,10 @@ pytestmark = pytestmark + [
         reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
     )
 ]
+
+
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
 
 
 def test_refused_mac_follows_bgp_selection():
@@ -269,7 +274,7 @@ def test_peer_list_follows_more_than_909_held_addresses():
         expect(claim_reported, count=60)
     finally:
         stop_injector()
-        edit_ok(leaf2, "replace", ROOT, std_services("leaf2"))
+        edit_ok(leaf2, "replace", ROOT, keep_bgp(leaf2, std_services("leaf2")))
         leaf2.run("ip link del gw100v6")
         leaf2.run("ip addr del %s/64 dev vlan100" % unique_ip6("leaf2", 100))
         expect(check_std, tgen, "leaf2", only_irb=True, count=60)

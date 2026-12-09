@@ -76,6 +76,10 @@ pytestmark = [
 ]
 
 
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
+
+
 def setup_module(mod):
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")

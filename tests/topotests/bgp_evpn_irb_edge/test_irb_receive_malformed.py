@@ -101,6 +101,10 @@ RT = struct.pack("!BBHI", 0x00, 0x02, 65000, VNI)
 ENCAP = struct.pack("!BBIH", 0x03, 0x0C, 0, 8)
 
 
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
+
+
 def setup_module(mod):
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")

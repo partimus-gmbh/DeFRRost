@@ -25,6 +25,7 @@ from irb_edge_common import (
     ROOT,
     check_vteps,
     edit_ok,
+    keep_bgp,
     expect,
     services,
     unique_ip6,
@@ -165,7 +166,7 @@ def test_a_router_that_stops_names_nothing_new():
             vpls(200, irb200(None)),
         )
         cfg[MODULE]["l3vpn"][0]["vrf"] = vrf
-        edit_ok(leaf1, "replace", ROOT, cfg)
+        edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, cfg))
 
     tenant(old, "t10")
     expect(check_onlink, h1, H1DEV, old_prefix)

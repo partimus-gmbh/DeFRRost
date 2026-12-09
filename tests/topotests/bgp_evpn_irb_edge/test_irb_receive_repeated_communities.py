@@ -107,6 +107,10 @@ RECORDER_IP = "10.20.1.8"
 RR_VTEP = "10.20.1.10"
 
 
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
+
+
 def setup_module(mod):
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")

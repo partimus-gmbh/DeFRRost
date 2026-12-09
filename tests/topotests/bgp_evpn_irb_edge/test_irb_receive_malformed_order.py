@@ -103,6 +103,10 @@ ORDERS = ["front", "behind"]
 FIELDS = ["reach", "unreach"]
 
 
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
+
+
 def tgen_of_module():
     """The topology, also behind a failed test: each test here starts
     from a new session of the injector and sets what it needs itself, so

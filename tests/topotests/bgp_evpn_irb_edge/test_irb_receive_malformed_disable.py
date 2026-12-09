@@ -88,6 +88,10 @@ pytestmark = [
 VALUE = "disable-safi"
 
 
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
+
+
 def test_evpn_convergence():
     """Both leaves see each other as remote VTEP and take the standard
     sets, leaf2 has the setting."""

@@ -27,6 +27,7 @@ from irb_edge_common import (
     ROOT,
     config,
     edit_ok,
+    keep_bgp,
     expect,
     services,
     vpls,
@@ -60,6 +61,10 @@ pytestmark = pytestmark + [
         reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
     )
 ]
+
+
+# its run-time configuration is classic BGP text
+CLASSIC_BGPD = True
 
 
 def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
@@ -105,9 +110,12 @@ def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
         leaf2,
         "replace",
         ROOT,
-        services(
-            vpls(100, irb100("leaf2", dict(slower))),
-            vpls(200, irb200(dict(slower, prefix=[{"prefix": PREFIX200}]))),
+        keep_bgp(
+            leaf2,
+            services(
+                vpls(100, irb100("leaf2", dict(slower))),
+                vpls(200, irb200(dict(slower, prefix=[{"prefix": PREFIX200}]))),
+            ),
         ),
     )
     settled.last = -1
@@ -165,6 +173,7 @@ def test_a_device_change_the_binding_does_not_read_looks_at_no_device():
     settled.last = -1
     expect(settled)
     assert walks() == before, (before, walks())
+
 
 def test_binding_changes_without_evpn():
     """With EVPN switched off in BGP on leaf1 the router advertisements go
