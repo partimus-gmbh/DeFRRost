@@ -133,9 +133,6 @@ from lib.mgmt_edit import edit_ok
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: an advertise-map with a set clause (test line 947)"
-    ),
 ]
 
 BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"

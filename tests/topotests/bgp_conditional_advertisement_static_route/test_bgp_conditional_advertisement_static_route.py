@@ -18,9 +18,6 @@ import functools
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: an advertise-map with a set clause (r2/frr.conf:22)"
-    ),
 ]
 
 CWD = os.path.dirname(os.path.realpath(__file__))

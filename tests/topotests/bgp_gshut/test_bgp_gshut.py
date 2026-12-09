@@ -62,9 +62,6 @@ from lib.mgmt_edit import edit_ok
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="tests a classic BGP command that is gone: the refusal of a global graceful-shutdown beside a VRF's own (test line 287)"
-    ),
 ]
 
 
