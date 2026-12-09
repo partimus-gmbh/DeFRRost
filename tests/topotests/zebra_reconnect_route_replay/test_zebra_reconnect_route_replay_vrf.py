@@ -111,7 +111,10 @@ def setup_module(module):
                 router.net.attach_iface_to_l3vrf(rname + "-eth{}".format(i), VRF)
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 

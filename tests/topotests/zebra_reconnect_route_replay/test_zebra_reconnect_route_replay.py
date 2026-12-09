@@ -86,7 +86,11 @@ def setup_module(module):
     ]
     for rname, router in tgen.routers().items():
         for daemon, fname in daemons:
-            router.load_config(daemon, os.path.join(CWD, "{}/{}".format(rname, fname)))
+            router.load_config(
+                daemon,
+                os.path.join(CWD, "{}/{}".format(rname, fname)),
+                "--model" if daemon == TopoRouter.RD_BGP else None,
+            )
 
     tgen.start_router()
 
