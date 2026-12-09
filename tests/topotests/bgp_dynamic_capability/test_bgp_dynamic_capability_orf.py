@@ -225,6 +225,36 @@ def test_bgp_dynamic_capability_orf():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Failed to disable ORF capability"
 
+    step("Check that r2 advertises again what the removed ORF filtered")
+
+    def _bgp_check_if_we_send_all_prefixes():
+        output = json.loads(
+            r2.vtysh_cmd(
+                "show bgp ipv4 unicast neighbors 192.168.1.1 advertised-routes json"
+            )
+        )
+        expected = {
+            "advertisedRoutes": {
+                "10.10.10.10/32": {
+                    "valid": True,
+                },
+                "10.10.10.20/32": {
+                    "valid": True,
+                },
+                "192.168.1.0/24": {
+                    "valid": True,
+                },
+            },
+            "totalPrefixCounter": 3,
+        }
+        return topotest.json_cmp(output, expected)
+
+    test_func = functools.partial(
+        _bgp_check_if_we_send_all_prefixes,
+    )
+    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+    assert result is None, "All prefixes SHOULD be advertised again once ORF is removed"
+
 
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
