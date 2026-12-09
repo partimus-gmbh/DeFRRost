@@ -5161,6 +5161,13 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 	if (!bgp_evpn_type5_route_is_vpn(evp, pi))
 		return 0;
 
+	/*
+	 * The VPN table is the default instance's, which a node whose EVPN
+	 * runs in another VRF may not have: then there is none to fill.
+	 */
+	if (!bgp_vpn)
+		return 0;
+
 	if (bgp_evpn_is_path_local(bgp, pi))
 		return 0;
 
