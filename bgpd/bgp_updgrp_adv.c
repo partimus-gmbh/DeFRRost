@@ -1359,7 +1359,9 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 				if (new_ret == RMAP_PERMITMATCH) {
 					if (new_pref < pref) {
 						pref = new_pref;
-						bgp_attr_flush(new_attr);
+						/* the provisional result, shared once interned */
+						if (new_attr != &attr)
+							bgp_attr_unintern(&new_attr);
 						/* Clear reflection attributes - default-originate
 						 * is self-originated, not reflected.
 						 */
@@ -1415,6 +1417,8 @@ rmap_done:;
 						       &attr_copy) == RMAP_DENYMATCH) {
 				/* Route-map denied - withdraw default if previously sent. */
 				bgp_attr_flush(&attr_copy);
+				if (new_attr != &attr)
+					bgp_attr_unintern(&new_attr);
 				aspath_unintern(&aspath);
 				if (subgrp->default_originate_attr) {
 					if (do_debug)
@@ -1493,6 +1497,9 @@ rmap_done:;
 		bgp_attr_flush(&attr_copy);
 	}
 
+	/* attr_copy took the content, new_interned its references */
+	if (new_attr != &attr)
+		bgp_attr_unintern(&new_attr);
 	aspath_unintern(&aspath);
 }
 
