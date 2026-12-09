@@ -88,6 +88,12 @@ struct zevpn_full_done {
 	/* false: EVPN is off, the request is parked */
 	bool ready;
 	uint32_t id;
+	/*
+	 * The EVPN VRF the answer is about, sent as the message's VRF: the
+	 * VRF the read that answers it read, else the EVPN VRF when zebra
+	 * answered. The requester ignores an answer of an underlay it left.
+	 */
+	vrf_id_t vrf_id;
 	/* the session that asked: the only one it goes to */
 	const void *client;
 };
@@ -113,6 +119,8 @@ struct zevpn_full_book {
 	struct zevpn_full_sync *syncs;
 	/* the session the running read sent its adds to; NULL: none, or gone since */
 	const void *client;
+	/* the EVPN VRF of the running or the last read */
+	vrf_id_t vrf_id;
 	/* a read runs: it sent its adds and waits for its kernel reads */
 	bool running;
 	/* the number of the last read that began: the stamp of a request */
@@ -144,9 +152,10 @@ extern bool zevpn_book_request(struct zevpn_full_book *book, uint32_t id, const 
 
 /*
  * A request of client while EVPN is off: kept for the next read, and its
- * DONE "not ready" queued.
+ * DONE "not ready" for the EVPN VRF vrf_id queued.
  */
-extern void zevpn_book_park(struct zevpn_full_book *book, uint32_t id, const void *client);
+extern void zevpn_book_park(struct zevpn_full_book *book, uint32_t id, const void *client,
+			    vrf_id_t vrf_id);
 
 /* A request that came before zebra read its configuration: kept with its session. */
 extern void zevpn_book_hold(struct zevpn_full_book *book, const struct zevpn_full_req *req);
@@ -179,8 +188,11 @@ extern void zevpn_book_sync(struct zevpn_full_book *book, const void *client, ui
  */
 extern bool zevpn_book_take_sync(struct zevpn_full_book *book, const void *live, uint32_t *id);
 
-/* A read for client starts: its adds are sent from now, it has a new number. */
-extern void zevpn_book_begin(struct zevpn_full_book *book, const void *client);
+/*
+ * A read for client in the EVPN VRF vrf_id starts: its adds are sent from
+ * now, it has a new number, its DONEs name vrf_id.
+ */
+extern void zevpn_book_begin(struct zevpn_full_book *book, const void *client, vrf_id_t vrf_id);
 
 /* The number a kernel read of the running read carries, 0 while none runs. */
 extern uint32_t zevpn_book_read_id(const struct zevpn_full_book *book);
@@ -215,7 +227,7 @@ extern bool zevpn_book_end(struct zevpn_full_book *book);
 
 /*
  * EVPN went off: the read stops, its waiting requests are parked and their
- * DONEs "not ready" queued, the SYNCs are not echoed. The kernel reads of
+ * DONEs "not ready" for the read's VRF queued, the SYNCs are not echoed. The kernel reads of
  * the stopped read end unseen.
  */
 extern void zevpn_book_abort(struct zevpn_full_book *book);

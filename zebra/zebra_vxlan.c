@@ -6286,7 +6286,9 @@ stream_failure:
 /*
  * EVPN_REPLAY_DONE, body: uint8 complete, uint8 scope, uint32 vni (0 for scope all), uint8
  * ready (0: EVPN is off for the client, the request is kept and read when
- * it goes on), uint32 the request's id (0: a replay nobody asked for). A
+ * it goes on), uint32 the request's id (0: a replay nobody asked for). The
+ * message's VRF is the EVPN VRF the answer is about (struct
+ * zevpn_full_done): that of the read, not the one EVPN runs in now. A
  * DONE waits for the advertisement engine (the IRB routes and holds the
  * replay queued) to be idle: it follows that work. It goes only to the
  * session that asked (zevpn_book_take_dones()).
@@ -6294,26 +6296,22 @@ stream_failure:
 static void zevpn_dones_flush(void)
 {
 	struct zserv *client;
-	struct zebra_vrf *zvrf;
 	struct zevpn_full_done *dones, *done;
 	struct stream *s;
 
 	if (!darr_len(zevpn_full.dones) || !zebra_evpn_adv_idle())
 		return;
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	zvrf = zebra_vrf_get_evpn();
 	dones = zevpn_book_take_dones(&zevpn_full, client);
 	darr_foreach_p (dones, done) {
-		if (!zvrf)
-			break;
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("Send EVPN_REPLAY_DONE scope %s VNI %u%s%s id %u to %s",
+			zlog_debug("Send EVPN_REPLAY_DONE scope %s VNI %u%s%s vrf %u id %u to %s",
 				   zevpn_scope2str(done->scope), done->vni,
 				   done->complete ? "" : " (incomplete)",
-				   done->ready ? "" : " (not ready)", done->id,
+				   done->ready ? "" : " (not ready)", done->vrf_id, done->id,
 				   zebra_route_string(client->proto));
 		s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-		zclient_create_header(s, ZEBRA_EVPN_REPLAY_DONE, zvrf_id(zvrf));
+		zclient_create_header(s, ZEBRA_EVPN_REPLAY_DONE, done->vrf_id);
 		stream_putc(s, done->complete);
 		stream_putc(s, done->scope);
 		stream_putl(s, done->vni);
@@ -6325,9 +6323,12 @@ static void zevpn_dones_flush(void)
 	darr_free(dones);
 }
 
-/* The DONE of a request of client, sent behind the IRB work queued before it. */
+/*
+ * The DONE of a request of client, answered from the EVPN VRF zvrf, sent
+ * behind the IRB work queued before it.
+ */
 static void zevpn_replay_done_send(const void *client, bool complete, uint8_t scope, vni_t vni,
-				   bool ready, uint32_t id)
+				   bool ready, uint32_t id, struct zebra_vrf *zvrf)
 {
 	zevpn_book_done(&zevpn_full, &(struct zevpn_full_done){
 					     .complete = complete,
@@ -6335,6 +6336,7 @@ static void zevpn_replay_done_send(const void *client, bool complete, uint8_t sc
 					     .vni = vni,
 					     .ready = ready,
 					     .id = id,
+					     .vrf_id = zvrf_id(zvrf),
 					     .client = client,
 				     });
 	zevpn_dones_flush();
@@ -6624,7 +6626,7 @@ static void zevpn_subnets_resend_one(struct hash_bucket *bucket, void *arg)
 static void zevpn_full_run(struct zebra_vrf *zvrf)
 {
 	/* the VNI and ES adds of this read go out from here */
-	zevpn_book_begin(&zevpn_full, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+	zevpn_book_begin(&zevpn_full, zserv_find_client(ZEBRA_ROUTE_BGP, 0), zvrf_id(zvrf));
 
 	/* Build EVPN hash table and inform BGP. */
 	zevpn_build_hash_table(true /* replay */);
@@ -6725,7 +6727,7 @@ static void zevpn_replay_answer(const struct zevpn_full_req *req)
 		if (!zebra_evpn_on()) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug("EVPN replay: EVPN is off, kept until it goes on");
-			zevpn_book_park(&zevpn_full, req->id, req->client);
+			zevpn_book_park(&zevpn_full, req->id, req->client, zvrf_id(zvrf));
 			zevpn_dones_flush();
 			return;
 		}
@@ -6749,7 +6751,8 @@ static void zevpn_replay_answer(const struct zevpn_full_req *req)
 		zevpn_replay_ipvrf(req);
 		break;
 	}
-	zevpn_replay_done_send(req->client, true, req->scope, req->vni, zebra_evpn_on(), req->id);
+	zevpn_replay_done_send(req->client, true, req->scope, req->vni, zebra_evpn_on(), req->id,
+			       zvrf);
 }
 
 /*

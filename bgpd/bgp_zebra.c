@@ -3631,7 +3631,7 @@ static int bgp_zebra_process_evpn_replay_done(ZAPI_CALLBACK_ARGS)
 	 * request, it replays when EVPN goes on; nothing came, nothing is
 	 * swept. bgpd learns whether its request was answered.
 	 */
-	if (!bgp_model_evpn_replay_all_done(ready, complete, id))
+	if (!bgp_model_evpn_replay_all_done(vrf_id, ready, complete, id))
 		return 0;
 	if (bgp && bgp == bgp_get_evpn())
 		bgp_evpn_zebra_replay_done(bgp, complete);

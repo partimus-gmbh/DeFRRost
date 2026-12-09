@@ -189,9 +189,12 @@ extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, 
  * a read nobody asked for (id 0) while a request is out (that request's
  * DONE follows). A full replay taken ends the wait of the IP-VRFs without
  * a request of their own: one it brought no L3VNI of is not asked again
- * until zebra sends the L3VNI's add.
+ * until zebra sends the L3VNI's add. vrf_id is the DONE's: false for the
+ * answer of an underlay EVPN left, the request stays out and the next
+ * full read of the underlay (id 0) answers it.
  */
-extern bool bgp_model_evpn_replay_all_done(uint8_t ready, bool complete, uint32_t id);
+extern bool bgp_model_evpn_replay_all_done(vrf_id_t vrf_id, uint8_t ready, bool complete,
+					   uint32_t id);
 
 /* bgpd connected to zebra, the full replay if EVPN is on */
 extern void bgp_model_evpn_zebra_connected(void);

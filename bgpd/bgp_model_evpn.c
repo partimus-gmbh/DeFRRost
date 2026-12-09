@@ -271,6 +271,12 @@ static struct {
 	 * answers a request it replaced.
 	 */
 	uint32_t replay_all;
+	/*
+	 * zebra answered replay_all for an underlay bgpd left: the next full
+	 * read of the underlay began after the request, its DONE (id 0)
+	 * answers it.
+	 */
+	bool replay_all_moved;
 	/* the retry of blocked objects after one got the index it waited for */
 	struct event *t_retry;
 	/*
@@ -421,6 +427,7 @@ static void mevpn_request_all(void)
 	if (mevpn_base())
 		bgp_evpn_zebra_sync_forget(mevpn_base());
 	mevpn.replay_all = mevpn_next_id();
+	mevpn.replay_all_moved = false;
 	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, 0, NULL, mevpn.replay_all);
 }
 
@@ -2286,8 +2293,23 @@ static void mevpn_replay_again(struct event *event)
 	mevpn_request_all();
 }
 
-bool bgp_model_evpn_replay_all_done(uint8_t ready, bool complete, uint32_t id)
+bool bgp_model_evpn_replay_all_done(vrf_id_t vrf_id, uint8_t ready, bool complete, uint32_t id)
 {
+	struct bgp *base = mevpn.inited && mevpn.on ? mevpn_base() : NULL;
+
+	/*
+	 * The answer of a read of an underlay bgpd left (zebra moved after
+	 * bgpd): what it brought is not the underlay's, the request stays out
+	 * for the read zebra makes in the underlay when it moves.
+	 */
+	if (base && vrf_id != base->vrf_id) {
+		if (BGP_DEBUG(zebra, ZEBRA))
+			zlog_debug("EVPN full replay %u done for VRF %u, the underlay is VRF %u: ignored",
+				   id, vrf_id, base->vrf_id);
+		if (ready && id && id == mevpn.replay_all)
+			mevpn.replay_all_moved = true;
+		return false;
+	}
 	if (!ready) {
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("EVPN full replay %u: zebra has EVPN off, it keeps the request",
@@ -2301,13 +2323,14 @@ bool bgp_model_evpn_replay_all_done(uint8_t ready, bool complete, uint32_t id)
 	 * whose adds bgpd may have dropped. Its own DONE follows, after a
 	 * read that began after it: the sweep waits for that one.
 	 */
-	if (id != mevpn.replay_all) {
+	if (id != mevpn.replay_all && (id || !mevpn.replay_all_moved)) {
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("EVPN full replay %u done, the replay %u asked since follows",
 				   id, mevpn.replay_all);
 		return false;
 	}
 	mevpn.replay_all = 0;
+	mevpn.replay_all_moved = false;
 	mevpn_ipvrfs_absent_mark(id);
 	/*
 	 * Its kernel reads failed: the local MACs and neighbors it did not
@@ -2338,6 +2361,7 @@ void bgp_model_evpn_zebra_connected(void)
 	mevpn_init();
 	/* the requests of a zebra that went away went with it */
 	mevpn.replay_all = 0;
+	mevpn.replay_all_moved = false;
 	mevpn.replay_again_ms = 0;
 	/*
 	 * A binding is the word of the zebra that gave it: what the new zebra

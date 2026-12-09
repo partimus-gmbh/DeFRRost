@@ -278,7 +278,8 @@ enum zapi_evpn_mode {
  * ZEBRA_EVPN_REPLAY and ZEBRA_EVPN_REPLAY_DONE (body: uint8 complete,
  * uint8 scope, uint32 vni, then uint8 ready, 0 when EVPN is off and zebra
  * keeps the request until it goes on, and uint32 the request id, 0 for a
- * replay nobody asked for).
+ * replay nobody asked for). The DONE's VRF is the EVPN VRF it answers for:
+ * that of zebra's read, which may be an underlay EVPN has left since.
  */
 enum zapi_evpn_replay_scope {
 	ZAPI_EVPN_REPLAY_ALL = 0,

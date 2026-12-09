@@ -82,7 +82,7 @@ void zevpn_book_done(struct zevpn_full_book *book, const struct zevpn_full_done 
 	*darr_append(book->dones) = *done;
 }
 
-void zevpn_book_park(struct zevpn_full_book *book, uint32_t id, const void *client)
+void zevpn_book_park(struct zevpn_full_book *book, uint32_t id, const void *client, vrf_id_t vrf_id)
 {
 	*darr_append(book->parked) = (struct zevpn_full_waiter){
 		.id = id,
@@ -92,6 +92,7 @@ void zevpn_book_park(struct zevpn_full_book *book, uint32_t id, const void *clie
 				      .scope = ZAPI_EVPN_REPLAY_ALL,
 				      .ready = false,
 				      .id = id,
+				      .vrf_id = vrf_id,
 				      .client = client,
 			      });
 }
@@ -153,10 +154,11 @@ bool zevpn_book_take_sync(struct zevpn_full_book *book, const void *live, uint32
 	return found;
 }
 
-void zevpn_book_begin(struct zevpn_full_book *book, const void *client)
+void zevpn_book_begin(struct zevpn_full_book *book, const void *client, vrf_id_t vrf_id)
 {
 	book->running = true;
 	book->client = client;
+	book->vrf_id = vrf_id;
 	book->sent++;
 	book->inflight = 0;
 	book->retries = ZEVPN_BOOK_READ_RETRIES;
@@ -208,6 +210,7 @@ bool zevpn_book_end(struct zevpn_full_book *book)
 						      .scope = ZAPI_EVPN_REPLAY_ALL,
 						      .ready = true,
 						      .id = w->id,
+						      .vrf_id = book->vrf_id,
 						      .client = w->client,
 					      });
 		else
@@ -225,7 +228,7 @@ void zevpn_book_abort(struct zevpn_full_book *book)
 
 	book->waiters = NULL;
 	darr_foreach_p (waiters, w)
-		zevpn_book_park(book, w->id, w->client);
+		zevpn_book_park(book, w->id, w->client, book->vrf_id);
 	darr_free(waiters);
 	darr_reset(book->syncs);
 	book->running = false;
