@@ -422,4 +422,28 @@ extern enum bgp_cfg_result bgp_af_upa_max_routes_unset(struct bgp *bgp, afi_t af
 extern enum bgp_cfg_result bgp_af_upa_drop_set(struct bgp *bgp, afi_t afi, safi_t safi);
 extern enum bgp_cfg_result bgp_af_upa_drop_unset(struct bgp *bgp, afi_t afi, safi_t safi);
 
+/*
+ * The BGP-only fabric topology of BGP-LS (bgp->ls_info->enable_distribution
+ * and instance_id): the sessions as links, the routers as nodes and the
+ * unicast routes as prefixes, advertised in the link-state family of the
+ * default instance.
+ *
+ * CLI: distribute bgp-fabric-link-state [instance-id WORD]
+ * CLI: no distribute bgp-fabric-link-state [instance-id WORD]
+ *
+ * The set does nothing where the distribution runs with instance_id
+ * already. Where it runs with another, it withdraws every route it made
+ * (bgp_ls_withdraw_all()) before the new identifier is written. Then it
+ * subscribes to every IPv6 route of zebra (the redistribution of
+ * ZEBRA_ROUTE_ALL, which feeds static SRv6 SIDs to BGP-LS), asks zebra
+ * for the SRv6 locators and exports the topology
+ * (bgp_ls_export_bgp_topology()). The removal, where the distribution
+ * runs, ends the subscription, clears both values and withdraws every
+ * route it made. BGP_CFG_OK; BGP_CFG_REFUSED where bgp has no BGP-LS
+ * (a hidden instance).
+ */
+extern enum bgp_cfg_result bgp_af_ls_distribute_set(struct bgp *bgp, uint64_t instance_id,
+						    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_af_ls_distribute_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_AF_CFG_H */

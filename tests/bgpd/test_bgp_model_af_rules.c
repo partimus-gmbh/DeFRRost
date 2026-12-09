@@ -473,8 +473,6 @@ static const struct {
 	  "ipv6-unicast/vpn-leaking/export-srv6-sid" },
 	{ "\"ipv6-unicast\":{\"srv6-sid-export\":{\"sid\":\"auto\"}}",
 	  "ipv6-unicast/srv6-sid-export/sid" },
-	{ "\"link-state\":{\"distribute-fabric-topology\":{\"enabled\":true}}",
-	  "link-state/distribute-fabric-topology/enabled" },
 };
 
 static void walk_cases(void)
@@ -810,6 +808,10 @@ static const struct {
 	{ "vpn-leaking/import-route-map", "\"vpn-leaking\":{\"import-route-map\":\"RM\"}" },
 	{ "retain-all-vpn-routes", "\"retain-all-vpn-routes\":false" },
 	{ "install-interface", "\"install-interface\":[\"eth0\",\"eth1\"]" },
+	{ "distribute-fabric-topology/enabled",
+	  "\"distribute-fabric-topology\":{\"enabled\":true}" },
+	{ "distribute-fabric-topology/instance-id",
+	  "\"distribute-fabric-topology\":{\"enabled\":true,\"instance-id\":\"100\"}" },
 	/* no data, import_from_instance_taken() */
 	{ "vpn-leaking/import-from-instance", NULL },
 };

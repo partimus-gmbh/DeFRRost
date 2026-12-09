@@ -146,11 +146,6 @@ SCALARS = [
         "vpn-leaking/export-srv6-sid",
     ),
     ("ipv6-flowspec", {"install-interface": ["r1-eth0"]}, "install-interface["),
-    (
-        "link-state",
-        {"distribute-fabric-topology": {"enabled": True}},
-        "distribute-fabric-topology/enabled",
-    ),
     # a value equal to the default, written itself
     (
         "ipv4-unicast",

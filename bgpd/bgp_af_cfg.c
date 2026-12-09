@@ -31,6 +31,7 @@
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_route.h"
@@ -823,6 +824,60 @@ enum bgp_cfg_result bgp_af_upa_drop_set(struct bgp *bgp, afi_t afi, safi_t safi)
 enum bgp_cfg_result bgp_af_upa_drop_unset(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	bgp_af_upa_drop_write(bgp, afi, safi, false);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's bgp_ls_distribute_bgp_fabric (bgp_vty.c). */
+enum bgp_cfg_result bgp_af_ls_distribute_set(struct bgp *bgp, uint64_t instance_id,
+					     struct bgp_cfg_out *out)
+{
+	if (!bgp->ls_info) {
+		bgp_cfg_out_add(out, "%% BGP-LS not initialized\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	if (bgp->ls_info->enable_distribution && bgp->ls_info->instance_id == instance_id)
+		return BGP_CFG_OK;
+
+	/* the routes carry the identifier in their key: the old ones go first */
+	if (bgp->ls_info->enable_distribution)
+		bgp_ls_withdraw_all(bgp);
+
+	bgp->ls_info->instance_id = instance_id;
+	bgp->ls_info->enable_distribution = true;
+
+	bgp_redist_add(bgp, AFI_IP6, ZEBRA_ROUTE_ALL, 0);
+	if (bgp_redistribute_set(bgp, AFI_IP6, ZEBRA_ROUTE_ALL, 0, false) != CMD_SUCCESS)
+		zlog_warn("%s: failed to subscribe to IPv6 ZEBRA_ROUTE_ALL redistribution",
+			  __func__);
+
+	if (bgp_zclient && bgp_zclient->sock >= 0)
+		bgp_zebra_srv6_manager_get_locator(NULL);
+
+	bgp_ls_export_bgp_topology(bgp);
+
+	if (BGP_DEBUG(linkstate, LINKSTATE))
+		zlog_debug("BGP-LS: BGP fabric topology export enabled (instance-id %" PRIu64 ")",
+			   instance_id);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_bgp_ls_distribute_bgp_fabric (bgp_vty.c). */
+enum bgp_cfg_result bgp_af_ls_distribute_unset(struct bgp *bgp)
+{
+	if (!bgp->ls_info || !bgp->ls_info->enable_distribution)
+		return BGP_CFG_OK;
+
+	bgp_redistribute_unset(bgp, AFI_IP6, ZEBRA_ROUTE_ALL, 0);
+
+	bgp->ls_info->enable_distribution = false;
+	bgp->ls_info->instance_id = 0;
+	bgp_ls_withdraw_all(bgp);
+
+	if (BGP_DEBUG(linkstate, LINKSTATE))
+		zlog_debug("BGP-LS: BGP fabric topology export disabled");
 
 	return BGP_CFG_OK;
 }
