@@ -76,10 +76,6 @@ LIST_KEYS = {
 # Unbuilt keys and why.
 EVPN_REASON = "l2vpn evpn: EVPN lives in frr-services, the converter does not take it"
 ALLOWAS_MAP_REASON = "a route-map of allowas-in: not built in a model bgpd"
-SUMMARY_REASON = (
-    "aggregate-address summary: the helper abbreviates summary-only, the"
-    " converter's reader does not take the abbreviation"
-)
 CONNECTED_REASON = (
     "disable_connected_check: the helper sends 'True disable-connected-check',"
     " which classic refuses too"
@@ -460,6 +456,9 @@ class _Reader:
         if bgp_data.get("delete"):
             inst.removed = True
             return
+        if "." in str(bgp_data.get("local_as", "")):
+            # classic takes the notation of an AS written as asdot
+            inst.leaves["as-notation"] = "dot"
         self.globals(inst, bgp_data)
         afs = bgp_data.get("address_family") or {}
         for family in ("l2vpn",):
@@ -582,6 +581,15 @@ class _Reader:
         if not imp:
             return
         name = imp["vrf"]
+        words = name.split()
+        if len(words) == 2 and words[0] == "route-map":
+            # `import vrf route-map NAME`: the policy of every import
+            leaf = "vpn-leaking/import-route-map"
+            if imp.get("delete", False):
+                inst.af_remove_leaf(family, leaf)
+            else:
+                _put(inst.af_tree(family), leaf, words[1])
+            return
         if imp.get("delete", False):
             inst.removes.append(
                 (
@@ -620,9 +628,9 @@ class _Reader:
             if agg.get("delete", False):
                 inst.af_remove(family, "aggregate", prefix)
                 continue
-            if agg.get("summary", False):
-                raise NotBuilt("summary", SUMMARY_REASON)
             entry = {"prefix": prefix}
+            if agg.get("summary", False):
+                entry["summary-only"] = True
             if agg.get("as_set", False):
                 entry["as-set"] = True
             _add(inst.af_tree(family), "aggregate", entry)
@@ -1016,6 +1024,7 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
     if state is None and tgen is not None:
         state = _state(tgen, router, build)
     source_rds(doc, removes, state or {})
+    leak_base(doc, removes, state or {})
     return doc, removes
 
 
@@ -1103,6 +1112,30 @@ def source_rds(doc, removes, state):
             merge(doc, {"frr-services:services": {"l3vpn": [entry]}})
     for name, family in sorted(set(now) - set(want)):
         removes.append(_rd_path(name, family))
+
+
+def leak_base(doc, removes, state):
+    """Add to the edits (doc, removes) on state the base instance when an
+    instance of a VRF leaks and l3vpn default has no BGP: leaking goes
+    through the base instance's VPN table, which classic makes by itself
+    (hidden, with the AS of the leaking instance) and the model needs
+    written."""
+    after = copy.deepcopy(state)
+    for path in removes:
+        _removed(after, path)
+    merge(after, doc)
+    asn = None
+    for entry in after.get("frr-services:services", {}).get("l3vpn", []):
+        bgp = entry.get("frr-bgp:bgp")
+        if not bgp:
+            continue
+        if entry["name"] == tool_model.DEFAULT_L3VPN:
+            return
+        afs = bgp.get("address-family", {})
+        if asn is None and any(t.get("vpn-leaking") for t in afs.values()):
+            asn = bgp.get("autonomous-system")
+    if asn is not None:
+        tool_model.place_instance(doc, "base", None, {"autonomous-system": asn})
 
 
 def xpath(path):
@@ -1199,12 +1232,30 @@ def merge(into, doc):
 # ----------------------------------------------------------- the routers
 
 
+def commit(tgen, router, doc, removes):
+    """Commit one router's edits in one commit: True, or the refusal as
+    text, as the classic helper answers a line the daemon refuses with
+    False. A mgmtd that does not answer fails the test."""
+    from lib.mgmt_edit import _session, rejections, vtysh_lines
+
+    if not doc and not removes:
+        return True
+    status, out = vtysh_lines(tgen.gears[router], _session(edit_list(doc, removes)))
+    bad = rejections(out)
+    if status == 0 and not bad and "error" not in out.lower():
+        return True
+    return "%s: commit refused, vtysh exit %s, rejected %s\n%s" % (
+        router,
+        status,
+        bad,
+        out,
+    )
+
+
 def load(tgen, router, doc, removes):
     """Commit one router's edits in one commit: it must succeed."""
-    from lib.mgmt_edit import edits_ok
-
-    if doc or removes:
-        edits_ok(tgen.gears[router], edit_list(doc, removes))
+    result = commit(tgen, router, doc, removes)
+    assert result is True, result
     return True
 
 
