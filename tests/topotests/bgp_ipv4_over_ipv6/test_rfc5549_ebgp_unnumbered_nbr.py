@@ -41,6 +41,7 @@ from lib.common_config import (
 from lib.topolog import logger
 from lib.bgp import create_router_bgp, verify_bgp_convergence, verify_bgp_rib
 
+from lib.mgmt_edit import edit_ok
 from lib.topojson import build_config_from_json
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
@@ -120,7 +121,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -696,10 +697,23 @@ def test_configure_gua_on_unnumbered_intf(request):
         interface r1-r2-eth5
         ipv6 address 5001:dead:beef::1/126
         !
-        router bgp
-        ! Disable link-local capability to test if we can send GUA addresses also
-        no neighbor r1-r2-eth5 capability link-local
         """
+    )
+    # Disable link-local capability to test if we can send GUA addresses also
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp",
+        {
+            "frr-bgp:bgp": {
+                "interface-neighbor": [
+                    {
+                        "interface": "r1-r2-eth5",
+                        "capability": {"link-local-next-hop": False},
+                    }
+                ]
+            }
+        },
     )
 
     # verify that r2 has received prefix with GUA as nexthop
