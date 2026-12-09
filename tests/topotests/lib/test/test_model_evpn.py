@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
 The model edits of a JSON topology's l2vpn evpn input: the domain, a
-tenant's IP prefix routes, RD and route targets, the L3VNI of a VRF and
-the neighbors of the l2vpn-evpn family.
+tenant's IP prefix routes, RD and route targets and the neighbors of the
+l2vpn-evpn family; and of the VNI of a VRF, its L3VNI.
 """
 
 import os
@@ -23,7 +23,6 @@ SERVICES = ("frr-services:services", None)
 TOPO = {
     "r1": {
         "links": {"r2": {"ipv4": "10.0.0.1/24", "interface": "r1-r2-eth0"}},
-        "vrfs": [{"name": "RED", "id": "1", "vni": 75100}],
         "bgp": {"local_as": "100"},
     },
     "r2": {
@@ -106,11 +105,32 @@ def test_advertise_with_a_route_map_and_its_removal():
     ]
 
 
-def test_vrf_takes_its_l3vni_from_the_topology_at_a_build():
-    doc, _ = _edits({"advertise": {"ipv4": {"unicast": {}}}}, vrf="RED", build=True)
-    tenant = _tenant(doc, "RED")
-    assert tenant["l3vni"] == 75100
-    assert tenant["ip-prefix-routes"] == {"ipv4": {"advertise": "enable"}}
+def test_a_vrf_vni_is_the_tenants_l3vni():
+    doc, removes = bgp_model_config.vni_edits(
+        [{"name": "RED", "vni": 75100}, {"name": "BLUE", "no_vni": 75200}], {}
+    )
+    assert doc == {
+        "frr-services:services": {
+            "l3vpn": [
+                {"name": "RED", "domain": [{"name": DOMAIN, "evpn": {"l3vni": 75100}}]}
+            ],
+            "domain": [{"name": DOMAIN, "transport": {"vxlan": {}}}],
+        }
+    }
+    assert [bgp_model_config.xpath(r) for r in removes] == [
+        "/frr-services:services/l3vpn[name='BLUE']/domain[name='%s']/evpn/l3vni"
+        % DOMAIN
+    ]
+
+
+def test_a_vrf_vni_takes_the_domain_of_the_state():
+    state = {"frr-services:services": {"domain": [{"name": "dc"}]}}
+    doc, _ = bgp_model_config.vni_edits([{"name": "RED", "vni": 1}], state)
+    assert doc == {
+        "frr-services:services": {
+            "l3vpn": [{"name": "RED", "domain": [{"name": "dc", "evpn": {"l3vni": 1}}]}]
+        }
+    }
 
 
 def test_rd_and_its_removal():
