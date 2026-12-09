@@ -5,7 +5,7 @@
 #
 """
 How often a change of an AS path list asks the peers that filter by it for
-their routes, in classic bgpd (refresh/r1.conf .. r3.conf).
+their routes (refresh/r1.conf .. r3.conf).
 
 r1 (AS 65000) has the peer group PG with `filter-list A in`. r2 (AS 65001)
 is a member that inherits A, r3 (AS 65003) a member that overrides it with
@@ -17,14 +17,11 @@ import json
 import os
 
 import pytest
-from lib.mgmt_edit import config
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(reason="not converted to the model yet: refresh/rN.conf"),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 R2 = "192.0.2.2"
@@ -93,7 +90,23 @@ def test_a_list_change_asks_each_member_once(tgen):
     assert wait_routes(r1) is None
     before = {peer: stats(r1, peer)["routeRefreshSent"] for peer in (R2, R3)}
 
-    config(r1, "configure terminal\nbgp as-path access-list A seq 10 permit ^65009$\n")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "A",
+                        "entry": [
+                            {"sequence": 10, "action": "permit", "regex": "^65009$"}
+                        ],
+                    }
+                ]
+            }
+        },
+    )
 
     assert wait_sent(r1, R2, before[R2] + 1) is None
     sent = {peer: stats(r1, peer)["routeRefreshSent"] for peer in (R2, R3)}
