@@ -264,6 +264,76 @@ def test_instance_settings():
     }
 
 
+def test_the_instance_settings_a_model_bgpd_builds():
+    b = bgp(
+        "router bgp 1\n"
+        " advertisement-delay 20\n"
+        " use-underlays-nexthop-weight\n"
+        " bgp suppress-fib-pending 50\n"
+        " bgp default-originate set-only-unconditional\n"
+        " bgp long-lived-graceful-restart stale-time 10\n"
+        " address-family ipv6 unicast\n"
+        "  nexthop prefer-global\n"
+    )
+    assert b["advertisement-delay"] == 20
+    assert b["use-underlay-next-hop-weight"] is True
+    assert b["advertise-after-fib-install"] is True
+    assert b["advertise-after-fib-install-delay"] == 50
+    assert b["default-originate"] == {"set-only-route-map": "unconditional"}
+    assert b["graceful-restart"] == {"long-lived-stale-time": 10}
+    assert b["address-family"]["ipv6-unicast"] == {"prefer-global-next-hop": True}
+    assert refusals(
+        "router bgp 1\n address-family ipv4 unicast\n  nexthop prefer-global\n"
+    ) == [(3, "nexthop prefer-global", "nexthop prefer-global in family ipv4-unicast")]
+
+
+def test_the_retention_of_vpn_routes():
+    for line, value in (
+        ("bgp retain route-target all", True),
+        ("no bgp retain route-target all", False),
+    ):
+        b = bgp("router bgp 1\n address-family ipv6 vpn\n  %s\n" % line)
+        assert b["address-family"]["ipv6-vpn"] == {"retain-all-vpn-routes": value}
+    assert refusals(
+        "router bgp 1\n address-family ipv4 unicast\n  bgp retain route-target all\n"
+    ) == [
+        (
+            3,
+            "bgp retain route-target all",
+            "bgp retain route-target all in family ipv4-unicast",
+        )
+    ]
+
+
+def test_the_shutdown_of_an_instance():
+    b = bgp("router bgp 1\n bgp shutdown message going down now\n")
+    assert b["admin-state"] == "disable"
+    assert b["shutdown-message"] == "going down now"
+    b = bgp("router bgp 1\n bgp shutdown no-notify\n")
+    assert b["admin-state"] == "disable"
+    assert b["shutdown-sends-notification"] is False
+
+
+def test_a_keyword_written_short_is_the_keyword():
+    # vtysh takes the start of a keyword that no other keyword starts with
+    b = bgp(
+        "router bgp 1\n"
+        " bgp long-lived stale-time 10\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " neighbor 10.0.0.2 shut\n"
+    )
+    assert b["graceful-restart"] == {"long-lived-stale-time": 10}
+    assert b["neighbor"][0]["admin-state"] == "disable"
+
+
+def test_suppress_fib_pending_with_a_delay_for_all_instances_turns_it_on():
+    b = top("bgp suppress-fib-pending 50\nrouter bgp 1\n")
+    assert b["all-instances"] == {
+        "advertise-after-fib-install": True,
+        "advertise-after-fib-install-delay": 50,
+    }
+
+
 def test_top_level_bgpd_lines_are_all_instances():
     b = top(
         "bgp send-extra-data zebra\n"
@@ -419,6 +489,36 @@ def test_session_settings():
     }
     assert n["description"] == "to r2"
     assert n["capability"] == {"hostname": False}
+
+
+def test_the_neighbor_settings_a_model_bgpd_builds():
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " neighbor 10.0.0.2 disable-link-bw-encoding-ieee\n"
+        " neighbor 10.0.0.2 local-link-id 101\n"
+        " address-family ipv4 unicast\n"
+        "  neighbor 10.0.0.2 soo 65000:1\n"
+        "  neighbor 10.0.0.2 send-community extended rpki\n"
+        " address-family ipv6 vpn\n"
+        "  neighbor 10.0.0.2 soo 192.0.2.1:7\n"
+    )
+    n = b["neighbor"][0]
+    assert n["link-bandwidth-encoding"] == "uint32"
+    assert n["link-state-local-link-id"] == 101
+    assert n["address-family"]["ipv4-unicast"] == {
+        "site-of-origin": {"as2": {"global-admin": 65000, "local-admin": 1}},
+        "send-community": {"extended-rpki": True},
+    }
+    assert n["address-family"]["ipv6-vpn"]["site-of-origin"] == {
+        "ipv4": {"global-admin": "192.0.2.1", "local-admin": 7}
+    }
+    assert refusals(
+        "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+        " address-family ipv4 flowspec\n  neighbor 10.0.0.2 soo 65000:1\n"
+    ) == [
+        (4, "neighbor 10.0.0.2 soo 65000:1", "site-of-origin in family ipv4-flowspec")
+    ]
 
 
 def test_families_without_neighbor_defaults_are_written():
