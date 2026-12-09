@@ -31,6 +31,7 @@ pytestmark = [pytest.mark.bgpd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
+
 def build_topo(tgen):
     for routern in range(1, 4):
         tgen.add_router("r{}".format(routern))
@@ -42,6 +43,7 @@ def build_topo(tgen):
     s2 = tgen.add_switch("s2")
     s2.add_link(tgen.gears["r2"])  # r2-eth1
     s2.add_link(tgen.gears["r3"])  # r3-eth0
+
 
 def setup_module(mod):
     """Set up the pytest environment."""
@@ -64,6 +66,7 @@ def setup_module(mod):
 
     # Initialize all routers
     tgen.start_router()
+
 
 def teardown_module(mod):
     tgen = get_topogen()
@@ -108,7 +111,8 @@ def test_bgp_gr_multihop():
         # These routes are 10.1.1.2/32, 10.1.1.3/32, and 10.1.1.4/32
         stale_routes = ["10.1.1.2", "10.1.1.3", "10.1.1.4"]
         expected_routes = [
-            {"dst": route, "gateway": "10.0.2.1", "metric": 20} for route in stale_routes
+            {"dst": route, "gateway": "10.0.2.1", "metric": 20}
+            for route in stale_routes
         ]
         # Collect all routes from kernel for these prefixes
         output = []
@@ -120,6 +124,7 @@ def test_bgp_gr_multihop():
             except Exception:
                 entries = []
             output.extend(entries)
+
         # Now check all expected routes are present
         def compare_kept_routes(output, expected):
             # All expected routes must be present in output
@@ -136,8 +141,9 @@ def test_bgp_gr_multihop():
                 if not found:
                     return {"missing": exp}
             return None
+
         return compare_kept_routes(output, expected_routes)
-        
+
     def _r2_direct_ebgp_up():
         out1 = json.loads(r2.vtysh_cmd("show bgp ipv4 neighbors 10.0.1.2 json"))
         out2 = json.loads(r2.vtysh_cmd("show bgp ipv4 neighbors 10.0.2.2 json"))
@@ -213,7 +219,6 @@ def test_bgp_gr_multihop():
     step("Verify r3 keeps FIB route during GR")
     assert _r3_kernel_kept_route() is None, "Kernel did not retain BGP route on r3"
 
-
     # Get config file path and router object
     source_config = os.path.join(CWD, "r1/frr.conf")
     router_r1 = tgen.gears["r1"]
@@ -249,7 +254,7 @@ def test_bgp_gr_multihop():
     test_func = functools.partial(_r3_has_no_stale_prefixes)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, result
-            
+
 
 def test_r1_kernel_retains_routes_on_bgpd_kill():
     tgen = get_topogen()
@@ -273,21 +278,17 @@ def test_r1_kernel_retains_routes_on_bgpd_kill():
         return None
 
     def _r1_kernel_has_routes():
-        # List of prefixes from r3 
+        # List of prefixes from r3
         loopbacks = ["10.3.3.4", "10.3.3.5", "10.3.3.6"]
         for lo in loopbacks:
-            out = json.loads(
-                r1.cmd(f"ip -j route show {lo}/32 proto bgp dev r1-eth0")
-            )
+            out = json.loads(r1.cmd(f"ip -j route show {lo}/32 proto bgp dev r1-eth0"))
             exp = [{"dst": lo, "gateway": "10.0.1.1", "metric": 20}]
             cmp = topotest.json_cmp(out, exp)
             if cmp:
                 return cmp
 
         # Route to r3 LAN via r2 (advertised by r3, possibly best via multihop)
-        out2 = json.loads(
-            r1.cmd("ip -j route show 10.0.2.0/24 proto bgp dev r1-eth0")
-        )
+        out2 = json.loads(r1.cmd("ip -j route show 10.0.2.0/24 proto bgp dev r1-eth0"))
         exp2 = [{"dst": "10.0.2.0/24", "gateway": "10.0.1.1", "metric": 20}]
         cmp2 = topotest.json_cmp(out2, exp2)
 
@@ -332,8 +333,7 @@ def test_r1_kernel_retains_routes_on_bgpd_kill():
     _, result = topotest.run_and_expect(_r1_neighbors_up, None, count=60, wait=0.5)
     assert result is None, "r1 neighbors not Established after bgpd restart"
 
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))
-
-
