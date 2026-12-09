@@ -37,6 +37,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import datastore
 from lib.common_config import (
     start_topology,
     write_test_header,
@@ -265,6 +266,15 @@ def check_bgp_neighbors_established(router):
         return False
 
 
+def running_default_bgp(router):
+    "The BGP of the default l3vpn in mgmtd's running configuration."
+    cfg = datastore(router, "running", "/frr-services:services")
+    for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", []):
+        if l3vpn.get("name") == "default":
+            return l3vpn.get("frr-bgp:bgp", {})
+    return {}
+
+
 def build_topo(tgen):
     """Build the topology for BGP Graceful Restart FIB Suppress test."""
 
@@ -306,7 +316,7 @@ def setup_module(mod):
     # Load FRR configuration for each router
     for rname, router in router_list.items():
         logger.info(f"Loading config to router {rname}")
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers
     tgen.start_router()
@@ -420,11 +430,12 @@ def test_bgp_graceful_restart():
     # Check graceful restart configuration on R2
     def check_gr_config(router):
         try:
-            # Check the running configuration for graceful restart and FIB suppression
-            config_output = router.vtysh_cmd("show running-config")
-            has_gr = "bgp graceful-restart" in config_output
-            has_preserve = "bgp graceful-restart preserve-fw-state" in config_output
-            has_fib_suppress = "bgp suppress-fib-pending" in config_output
+            # Check mgmtd's running configuration for graceful restart and FIB suppression
+            bgp = running_default_bgp(router)
+            gr = bgp.get("graceful-restart", {})
+            has_gr = gr.get("mode") == "restarter"
+            has_preserve = gr.get("preserve-forwarding-state") is True
+            has_fib_suppress = bgp.get("advertise-after-fib-install") is True
 
             logger.info(f"Graceful restart in config: {has_gr}")
             logger.info(f"Preserve fw-state in config: {has_preserve}")
@@ -617,21 +628,14 @@ def test_bgp_graceful_restart():
     step("Restart BGP daemon on R2")
     logger.info("Starting BGP daemon on R2...")
 
-    # Get config file path and router object
-    source_config = os.path.join(CWD, "r2/frr.conf")
+    # Get the router object
     router_r2 = tgen.gears["r2"]
 
-    # Restart BGP daemon and load configuration using load_config
+    # Restart BGP daemon: a model bgpd takes its configuration from mgmtd
     logger.info("Starting BGP daemon...")
     try:
         start_router_daemons(tgen, "r2", ["bgpd"])
         logger.info("BGP daemon start command completed")
-
-        # Apply BGP configuration using vtysh -f
-        logger.info(f"Applying BGP config from: {source_config}")
-        config_result = router_r2.cmd(f"vtysh -f {source_config}")
-        logger.info("BGP configuration applied successfully")
-
     except Exception as e:
         logger.error(f"Failed to start daemon or load BGP config: {e}")
         raise
@@ -666,12 +670,10 @@ def test_bgp_graceful_restart():
 
                     # Try to check running config directly
                     try:
-                        running_config = router_r2.vtysh_cmd("show running-config")
-                        has_bgp_running = "router bgp" in running_config
-                        logger.info(f"Running config has BGP: {has_bgp_running}")
-                        if not has_bgp_running:
-                            logger.info("Running config preview:")
-                            logger.info(running_config[:300] + "..." if len(running_config) > 300 else running_config)
+                        running_config = datastore(
+                            router_r2, "running", "/frr-services:services"
+                        )
+                        logger.info(f"Running config of mgmtd: {running_config}")
                     except Exception as e:
                         logger.info(f"Could not check running config: {e}")
 
