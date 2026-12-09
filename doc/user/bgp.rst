@@ -2314,7 +2314,9 @@ table. Its set clauses then have the limits an export route-map has:
   beside ``next-hop-self``, as from an export route-map.
 
 The export route-map is not applied to those routes. While the condition
-is not met, the routes the advertise-map permits are not sent.
+is not met, the routes the advertise-map permits are not sent. Until the
+condition was evaluated for the neighbor for the first time, the
+advertise-map does not act and the export route-map applies.
 
 The conditional advertisement process is triggered by the BGP scanner process,
 which runs every 60 by default. This means that the maximum time for the

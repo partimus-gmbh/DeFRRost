@@ -5627,12 +5627,10 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 					       filter->advmap.cname);
 			json_object_string_add(json_advmap, "advertiseMap",
 					       filter->advmap.aname);
-			json_object_string_add(
-				json_advmap, "advertiseStatus",
-				filter->advmap.update_type ==
-						UPDATE_TYPE_ADVERTISE
-					? "Advertise"
-					: "Withdraw");
+			json_object_string_add(json_advmap, "advertiseStatus",
+					       filter->advmap.update_type == UPDATE_TYPE_WITHDRAW
+						       ? "Withdraw"
+						       : "Advertise");
 			json_object_object_add(json_addr, "advertiseMap",
 					       json_advmap);
 		}
@@ -5949,16 +5947,11 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 		if (filter->advmap.aname && filter->advmap.cname)
 			vty_out(vty,
 				"  Condition %s, Condition-map %s%s, Advertise-map %s%s, status: %s\n",
-				filter->advmap.condition ? "EXIST"
-							 : "NON_EXIST",
-				filter->advmap.cmap ? "*" : "",
-				filter->advmap.cname,
-				filter->advmap.amap ? "*" : "",
-				filter->advmap.aname,
-				filter->advmap.update_type ==
-						UPDATE_TYPE_ADVERTISE
-					? "Advertise"
-					: "Withdraw");
+				filter->advmap.condition ? "EXIST" : "NON_EXIST",
+				filter->advmap.cmap ? "*" : "", filter->advmap.cname,
+				filter->advmap.amap ? "*" : "", filter->advmap.aname,
+				filter->advmap.update_type == UPDATE_TYPE_WITHDRAW ? "Withdraw"
+										   : "Advertise");
 
 		/* Receive and sent prefix count, if available */
 		paf = peer_af_find(p, afi, safi);
