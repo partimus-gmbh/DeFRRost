@@ -483,8 +483,8 @@ Settings affected by the profile
 
 The following settings take a different default depending only on the
 selected profile.  They are applied when the relevant object is created,
-i.e. when the ``router bgp``, ``router ospf`` or ``router ospf6`` instance is
-created, or when zebra learns about a VRF.
+i.e. when the BGP instance, the ``router ospf`` or ``router ospf6`` instance
+is created, or when zebra learns about a VRF.
 
 +--------+---------------------------------------------+-----------------+----------------+
 | Daemon | Setting                                     | ``traditional`` | ``datacenter`` |
