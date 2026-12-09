@@ -161,6 +161,7 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.lists = BGP_MODEL_FAM_IN_NEIGHBOR | BGP_MODEL_FAM_IN_DEFAULTS,
 		.kinds = IN_L3VPN,
 		.base_only = true,
+		.underlay_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_EVPN,
 	},
 	/* of the neighbors only */

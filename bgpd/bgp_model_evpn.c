@@ -254,7 +254,12 @@ static struct {
 	 */
 	bool applying;
 	struct mevpn_tree_rd *tree_rds;
-	/* EVPN on in bgpd: the default instance's evpn_model_domain */
+	/*
+	 * The VRF of the tree's underlay l3vpn at the last apply (empty: the
+	 * default VRF, as before the first): its instance is the EVPN instance.
+	 */
+	char underlay_vrf[VRF_NAMSIZ];
+	/* EVPN on in bgpd: the EVPN instance's evpn_model_domain */
 	bool on;
 	/* the apply of this commit turned it on: the full replay follows */
 	bool went_on;
@@ -280,12 +285,60 @@ static struct {
 #define MEVPN_REPLAY_AGAIN_FIRST_MS 1000
 #define MEVPN_REPLAY_AGAIN_MAX_MS   30000
 
-/* The EVPN instance of a model bgpd is the default instance. */
+/*
+ * The instance of the VRF vrf that the model makes: the default instance
+ * for the default VRF (l3vpn default), else the tenant's; NULL while none
+ * runs.
+ */
+static struct bgp *mevpn_instance_of_vrf(const char *vrf)
+{
+	struct bgp *bgp;
+
+	if (!strcmp(vrf, VRF_DEFAULT_NAME)) {
+		bgp = bgp_get_default();
+		return bgp && !IS_BGP_INSTANCE_HIDDEN(bgp) ? bgp : NULL;
+	}
+	bgp = bgp_lookup_vrf_instance(vrf, true);
+	return bgp && !CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) ? bgp : NULL;
+}
+
+/* The VRF of the underlay at the last apply. */
+static const char *mevpn_underlay_vrf(void)
+{
+	return mevpn.underlay_vrf[0] ? mevpn.underlay_vrf : VRF_DEFAULT_NAME;
+}
+
+/* The VRF of the underlay l3vpn of new (bgp_model_underlay()), the default VRF without one. */
+static const char *mevpn_tree_underlay_vrf(const struct lyd_node *new)
+{
+	const struct lyd_node *l3vpn = new ? bgp_model_underlay(new) : NULL;
+
+	return l3vpn ? bgp_model_tenant_vrf(l3vpn) : VRF_DEFAULT_NAME;
+}
+
+/* The BGP of the l3vpn of the VRF vrf in new (bgp_model_tenant_bgp()), NULL where it has none. */
+static const struct lyd_node *mevpn_tree_instance_of_vrf(const struct lyd_node *new,
+							 const char *vrf)
+{
+	const struct lyd_node *l3vpn;
+
+	if (!new)
+		return NULL;
+	if (!strcmp(vrf, VRF_DEFAULT_NAME))
+		return bgp_model_base(new);
+	l3vpn = bgp_model_tenant_of_vrf(new, vrf);
+	return l3vpn ? bgp_model_tenant_bgp(l3vpn) : NULL;
+}
+
+/*
+ * The EVPN instance of a model bgpd: the instance of the underlay's VRF,
+ * while it holds the EVPN role (bgp_get_evpn(), which the apply gives it).
+ */
 static struct bgp *mevpn_base(void)
 {
-	struct bgp *bgp = bgp_get_evpn();
+	struct bgp *bgp = mevpn_instance_of_vrf(mevpn_underlay_vrf());
 
-	return bgp && bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ? bgp : NULL;
+	return bgp && bgp == bgp_get_evpn() ? bgp : NULL;
 }
 
 static struct mevpn_bd *mevpn_find(vni_t vni)
@@ -297,7 +350,7 @@ static struct mevpn_bd *mevpn_find(vni_t vni)
 	return mevpn_bds_find(&mevpn.bds, &key);
 }
 
-/* The VNI of the default instance that bd's object publishes through, NULL if none. */
+/* The VNI of the EVPN instance that bd's object publishes through, NULL if none. */
 static struct bgpevpn *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
 {
 	struct bgp *bgp = mevpn_base();
@@ -813,14 +866,7 @@ static struct mevpn_ipvrf *mevpn_ipvrf_of_request(vni_t l3vni, uint32_t id)
  */
 static struct bgp *mevpn_ipvrf_instance(const struct mevpn_ipvrf *ip)
 {
-	struct bgp *bgp;
-
-	if (!strcmp(ip->vrf, VRF_DEFAULT_NAME)) {
-		bgp = bgp_get_default();
-		return bgp && !IS_BGP_INSTANCE_HIDDEN(bgp) ? bgp : NULL;
-	}
-	bgp = bgp_lookup_vrf_instance(ip->vrf, true);
-	return bgp && !CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) ? bgp : NULL;
+	return mevpn_instance_of_vrf(ip->vrf);
 }
 
 /*
@@ -1129,16 +1175,20 @@ static const struct lyd_node *mevpn_domain(const struct lyd_node *new)
 
 /*
  * EVPN is on in new: a domain whose VXLAN transport is not shut down
- * (transport/vxlan/admin-state, enable where unset), and the default instance with its
- * AS. bgpd reads the admin state from the tree itself, as zebra does: with
- * zebra away no delete of zebra withdraws what a disabled domain holds.
+ * (transport/vxlan/admin-state, enable where unset), and the BGP of its
+ * underlay l3vpn (bgp_model_underlay_bgp()) with an AS. bgpd reads the
+ * admin state from the tree itself, as zebra does: with zebra away no
+ * delete of zebra withdraws what a disabled domain holds.
  */
 static bool mevpn_tree_on(const struct lyd_node *new)
 {
 	const struct lyd_node *domain = mevpn_domain(new);
+	const struct lyd_node *inst;
 
-	return domain && !bgp_model_value_is(domain, "transport/vxlan/admin-state", "disable") &&
-	       bgp_model_written(bgp_model_base(new), "autonomous-system");
+	if (!domain || bgp_model_value_is(domain, "transport/vxlan/admin-state", "disable"))
+		return false;
+	inst = bgp_model_underlay_bgp(new);
+	return inst && bgp_model_instance_as(inst);
 }
 
 /* The bridge domains new declares (darr), in the order of the tree. */
@@ -1790,14 +1840,14 @@ static void mevpn_tree_rd_add(const struct lyd_node *entry, vni_t vni,
 }
 
 /*
- * The router-id the apply of new ends with: the one the tree writes; else
- * zebra's where the tree drops a written one (the default instance's rows
- * set it so), the base's own where it keeps none, zebra's for a base the
- * apply makes.
+ * The router-id the apply of new ends with of the EVPN instance: the one
+ * the tree writes; else zebra's where the tree drops a written one (the
+ * instance's rows set it so), the base's own where it keeps none, zebra's
+ * for a base the apply makes.
  */
 static struct in_addr mevpn_final_router_id(const struct lyd_node *new, const struct bgp *base)
 {
-	const struct lyd_node *base_node = bgp_model_base(new);
+	const struct lyd_node *base_node = bgp_model_underlay_bgp(new);
 	struct in_addr router_id = {};
 
 	if (base_node && bgp_model_written_itself(base_node, "router-id"))
@@ -1813,7 +1863,8 @@ static struct in_addr mevpn_final_router_id(const struct lyd_node *new, const st
 
 void bgp_model_evpn_reserve(const struct lyd_node *new)
 {
-	struct bgp *base = mevpn_base();
+	/* the instance of the final tree's underlay, the RDs' router-id */
+	struct bgp *base = mevpn_instance_of_vrf(mevpn_tree_underlay_vrf(new));
 	enum asnotation_mode asnotation = base ? base->asnotation : ASNOTATION_PLAIN;
 	struct mevpn_ipdecl *ipdecls, *ipd;
 	struct mevpn_decl *decls, *d;
@@ -1857,7 +1908,10 @@ static void mevpn_retire(struct mevpn_bd *bd)
 void bgp_model_evpn_release(const struct lyd_node *new)
 {
 	struct bgp *base = mevpn_base();
-	bool on = mevpn_tree_on(new);
+	/* a new underlay: EVPN ends in the old one, the apply starts it in the new */
+	bool moved = strcmp(mevpn_tree_underlay_vrf(new), mevpn_underlay_vrf()) != 0;
+	bool on = !moved && mevpn_tree_on(new);
+	const struct lyd_node *stays;
 	struct mevpn_decl *decls = on ? mevpn_decls(new) : NULL;
 	const struct mevpn_decl *d;
 	struct mevpn_bd *bd;
@@ -1882,20 +1936,21 @@ void bgp_model_evpn_release(const struct lyd_node *new)
 	mevpn_ipvrfs_release(new, on);
 	if (on)
 		return;
-	/* EVPN off: the domain or the default instance goes */
+	/* EVPN off: the domain, the EVPN instance or the underlay goes */
 	mevpn.on = false;
 	mevpn.went_on = false;
 	if (!base || !base->evpn_model_domain)
 		return;
 	base->evpn_model_domain = false;
 	/* the base stays: the domain's settings back to their defaults */
-	if (bgp_model_written(bgp_model_base(new), "autonomous-system"))
+	stays = mevpn_tree_instance_of_vrf(new, mevpn_underlay_vrf());
+	if (stays && bgp_model_instance_as(stays))
 		mevpn_domain_apply(base, NULL);
 }
 
 void bgp_model_evpn_apply(const struct lyd_node *new)
 {
-	struct bgp *base = mevpn_base();
+	struct bgp *base;
 	const struct lyd_node *domain = mevpn_domain(new);
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct bgp_evpn_vni_want want;
@@ -1908,12 +1963,17 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	struct mevpn_bd *bd;
 	bool made;
 
+	/* the underlay of the final tree, its instance made by now */
+	strlcpy(mevpn.underlay_vrf, mevpn_tree_underlay_vrf(new), sizeof(mevpn.underlay_vrf));
+	base = mevpn_instance_of_vrf(mevpn.underlay_vrf);
 	mevpn_init();
 	if (!base || !mevpn_tree_on(new)) {
 		mevpn.on = false;
 		mevpn_apply_end();
 		return;
 	}
+	/* the instance of the underlay takes the role, its MH settings start from the defaults */
+	bgp_set_evpn(base);
 	if (!base->evpn_model_domain) {
 		base->evpn_model_domain = true;
 		mevpn.went_on = true;
