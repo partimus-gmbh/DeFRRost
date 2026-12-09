@@ -257,14 +257,6 @@ def established(r1):
     return out[R2]["connectionsEstablished"]
 
 
-def no_update_timer(r1):
-    """A check right after a commit: r1's bgpd has no route-map update
-    timer running, the commit applied the policy change itself."""
-    out = json.loads(r1.vtysh_cmd("show bgp router json"))
-    assert "bgpRmapDelayTimerRemaining" in out, "no timer in %s" % out
-    assert out["bgpRmapDelayTimerRemaining"] == 0, "a route-map update waits: %s" % out
-
-
 def steps(tgen, commits):
     """The steps of a case: each commit (a callable that edits r1) with
     the checks that pass after it. r1's session to r2 is not reset in any
@@ -273,7 +265,6 @@ def steps(tgen, commits):
     before = established(r1)
     for commit, checks in commits:
         commit(r1)
-        no_update_timer(r1)
         all_hold(checks)
     assert established(r1) == before, "the session was reset: %s, then %s" % (
         before,

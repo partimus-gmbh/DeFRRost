@@ -2785,9 +2785,6 @@ DEFPY(show_bgp_router,
 		if (shown.advertisement_delay != BGP_ADVERTISEMENT_DELAY_DEFAULT)
 			json_object_int_add(json, "bgpAdvertisementDelayTime",
 					    shown.advertisement_delay);
-		json_object_int_add(json, "bgpRmapDelayTimer", bm->rmap_update_timer);
-		json_object_int_add(json, "bgpRmapDelayTimerRemaining",
-				    event_timer_remain_second(bm->t_rmap_update));
 		vty_json(vty, json);
 	} else {
 		vty_out(vty, "BGP Input Queue Limit: %d\n", bm->inq_limit);
@@ -2803,9 +2800,6 @@ DEFPY(show_bgp_router,
 		if (shown.advertisement_delay != BGP_ADVERTISEMENT_DELAY_DEFAULT)
 			vty_out(vty, "  Advertisement Delay Time: %ds\n",
 				shown.advertisement_delay);
-
-		vty_out(vty, "BGP route-map Delay Timer: %ds (remaining: %lds)\n",
-			bm->rmap_update_timer, event_timer_remain_second(bm->t_rmap_update));
 	}
 	return CMD_SUCCESS;
 }

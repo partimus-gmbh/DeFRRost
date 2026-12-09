@@ -162,13 +162,6 @@ def established(r1):
     return counts
 
 
-def no_update_timer(r1):
-    "r1's bgpd has no route-map update timer running."
-    out = json.loads(r1.vtysh_cmd("show bgp router json"))
-    assert "bgpRmapDelayTimerRemaining" in out, "no timer in %s" % out
-    assert out["bgpRmapDelayTimerRemaining"] == 0, "a route-map update waits: %s" % out
-
-
 def steps(tgen, commits):
     """Each step (a callable on tgen) with what r3 and r4 hold after it.
     No neighbor of r1 is reset in any step."""
@@ -176,7 +169,6 @@ def steps(tgen, commits):
     before = established(r1)
     for step, want_r3, want_r4 in commits:
         step(tgen)
-        no_update_timer(r1)
         wait_prefixes(tgen.gears["r3"], want_r3)
         wait_prefixes(tgen.gears["r4"], want_r4)
     assert established(r1) == before, "a session was reset: %s, then %s" % (

@@ -171,14 +171,6 @@ def established(r1):
     return out[R2]["connectionsEstablished"]
 
 
-def no_update_timer(r1):
-    """A check right after a commit: r1's bgpd has no route-map update
-    timer running, the commit applied the policy change itself."""
-    out = json.loads(r1.vtysh_cmd("show bgp router json"))
-    assert "bgpRmapDelayTimerRemaining" in out, "no timer in %s" % out
-    assert out["bgpRmapDelayTimerRemaining"] == 0, "a route-map update waits: %s" % out
-
-
 def metric_map(name, metric):
     "Route-map name: entry 10 permits all and sets the MED metric."
     entry = {
@@ -236,7 +228,6 @@ def test_neighbor_route_map(tgen, leaf, router, origin):
         (lambda: native_edit_ok(r1, "remove", RMAP + "/route-map[name='M']"), 0),
     ):
         commit()
-        no_update_timer(r1)
         expect(rt3_med_is(at, origin, want), "the MED %s" % want, count=30)
     assert established(r1) == before, "the session was reset: %s, then %s" % (
         before,

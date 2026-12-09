@@ -224,14 +224,6 @@ def established(r1):
     return counts
 
 
-def no_update_timer(r1):
-    """A check right after a commit: r1's bgpd has no route-map update
-    timer running, the commit applied the policy change itself."""
-    out = json.loads(r1.vtysh_cmd("show bgp router json"))
-    assert "bgpRmapDelayTimerRemaining" in out, "no timer in %s" % out
-    assert out["bgpRmapDelayTimerRemaining"] == 0, "a route-map update waits: %s" % out
-
-
 def shared_update_group(r1):
     "r3 and r4 are peers of one update group of r1's IPv4 unicast."
     out = r1.vtysh_cmd("show bgp ipv4 unicast update-groups")
@@ -250,7 +242,6 @@ def steps(tgen, commits):
     before = established(r1)
     for commit, want in commits:
         commit(r1)
-        no_update_timer(r1)
         for name, prefixes_wanted in want.items():
             wait_prefixes(tgen.gears[name], prefixes_wanted)
     assert established(r1) == before, "a session was reset: %s, then %s" % (

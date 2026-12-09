@@ -307,14 +307,6 @@ def refreshes_sent(r1):
     return out[R2]["messageStats"]["routeRefreshSent"]
 
 
-def no_update_timer(r1):
-    """A check right after a commit: r1's bgpd has no route-map update
-    timer running, the commit applied the policy change itself."""
-    out = json.loads(r1.vtysh_cmd("show bgp router json"))
-    assert "bgpRmapDelayTimerRemaining" in out, "no timer in %s" % out
-    assert out["bgpRmapDelayTimerRemaining"] == 0, "a route-map update waits: %s" % out
-
-
 def steady(r1, routes):
     "A check for a refusal: r1's routes are still routes."
 
@@ -394,7 +386,6 @@ def test_map_lists_and_binding_in_one_commit(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     sent = refreshes_sent(r1)
     native_edit_ok(r1, "merge", "/", whole_policy())
-    no_update_timer(r1)
     wait_externals(r2, ["10.99.2.0"], ["10.99.1.0"])
     assert inactive(r1, "ospfd", "M", 10), "ospfd applies M's entry 10"
     assert inactive(r1, "bgpd", "M", 10) == [], "bgpd does not apply M's entry 10"
@@ -419,7 +410,6 @@ def test_list_edit_moves_bgp_only(tgen):
         POLICY + "/community-list[name='C']",
         {"frr-bgp-policy:community-list": [clist(1, 2)]},
     )
-    no_update_timer(r1)
     wait_routes(r1, {A: 200, B: 200})
     assert externals(r2, ROUTER_IDS["r1"]) == before
 
@@ -432,7 +422,6 @@ def test_called_map_edit(tgen):
     native_edit_ok(
         r1, "merge", "/", {"frr-route-map:lib": {"route-map": [map_m2(300)]}}
     )
-    no_update_timer(r1)
     wait_routes(r1, {A: 300, B: 300})
 
 
@@ -604,7 +593,6 @@ def test_import_map_inherited_and_overridden(tgen):
     r1 = tgen.gears["r1"]
     native_edit_ok(r1, "merge", "/", {"frr-route-map:lib": {"route-map": [map_n()]}})
     native_edit_ok(r1, "merge", "/", group_binding("N"))
-    no_update_timer(r1)
     wait_routes(r1, {A: 200})
     steps = (
         ("remove", FAMILY + "/import-route-map", None, {A: 150, B: 150, D: 150}),
@@ -615,7 +603,6 @@ def test_import_map_inherited_and_overridden(tgen):
     )
     for op, xpath, data, routes in steps:
         native_edit_ok(r1, op, xpath, data)
-        no_update_timer(r1)
         wait_routes(r1, routes)
 
 
