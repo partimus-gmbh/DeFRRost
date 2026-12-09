@@ -36,15 +36,75 @@ from lib.common_config import (
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
+
+SERVICES = "/frr-services:services"
+
+
+def l3vpn(name, entry):
+    "The services data of one l3vpn entry."
+    return {"frr-services:services": {"l3vpn": [dict(entry, name=name)]}}
+
+
+def bgp_xpath(name):
+    return SERVICES + "/l3vpn[name='%s']/frr-bgp:bgp" % name
+
+
+def bgp_merge(node, name, bgp):
+    "Merge bgp into the BGP instance of l3vpn name."
+    edit_ok(node, "merge", SERVICES, l3vpn(name, {"frr-bgp:bgp": bgp}))
+
+
+def prefix_routes_xpath(name, family):
+    return SERVICES + "/l3vpn[name='%s']/domain[name='dc']/evpn/ip-prefix-routes/%s" % (
+        name,
+        family,
+    )
+
+
+def remove_export_maps(node, name):
+    "Remove the export route-map of both families' IP prefix routes."
+    edits_ok(
+        node,
+        [
+            ("remove", prefix_routes_xpath(name, fam) + "/export-route-map", None)
+            for fam in ("ipv4", "ipv6")
+        ],
+    )
+
+
+def set_networks(node, name, family, prefixes, present=True):
+    "Add or delete the network statements prefixes of l3vpn name."
+    af = "%s-unicast" % family
+    if present:
+        nets = [{"prefix": p} for p in prefixes]
+        bgp_merge(node, name, {"address-family": {af: {"network": nets}}})
+        return
+    xpath = bgp_xpath(name) + "/address-family/%s/network[prefix='%%s']" % af
+    edits_ok(node, [("delete", xpath % p, None) for p in prefixes])
+
+
+def evpn_peer(address, source, import_map=None, reflect=False):
+    "An iBGP EVPN peer of AS 65000 sourced from address source."
+    evpn = {"admin-state": "enable"}
+    if import_map:
+        evpn["import-route-map"] = import_map
+    if reflect:
+        evpn["route-reflector-client"] = True
+    return {
+        "address": address,
+        "remote-as": 65000,
+        "capability": {"extended-next-hop": True},
+        "transport": {"source-address": source},
+        "address-family": {"l2vpn-evpn": evpn},
+    }
+
 
 # Required to instantiate the topology builder class.
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.evpn,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: advertise ipv4/ipv6 unicast route-map in l2vpn evpn (r2/frr-v6-vtep.conf:45-46)"
-    ),
 ]
 
 
@@ -339,15 +399,7 @@ def test_evpn_disable_routemap():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r2"].vtysh_cmd(
-        """
-        configure terminal\n
-        router bgp 65000 vrf r2-vrf-101\n
-        address-family l2vpn evpn\n
-        no advertise ipv4 unicast route-map rmap4\n
-        no advertise ipv6 unicast route-map rmap6\n
-        """
-    )
+    remove_export_maps(tgen.gears["r2"], "r2-vrf-101")
     router = tgen.gears["r1"]
     json_file = "{}/{}/bgp_l2vpn_evpn_routes_all_v6_vtep.json".format(CWD, router.name)
     if not os.path.isfile(json_file):
@@ -373,22 +425,9 @@ def test_evpn_remove_ip():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    config_no_ipv6 = {
-        "r2": {
-            "raw_config": [
-                "router bgp 65000 vrf r2-vrf-101",
-                "address-family ipv6 unicast",
-                "no network fd00::3/128",
-                "no network fd00::2/128",
-            ]
-        }
-    }
-
     logger.info("==== Remove IPv6 network on R2")
-    result = apply_raw_config(tgen, config_no_ipv6)
-    assert result is True, "Failed to remove IPv6 network on R2, Error: {} ".format(
-        result
-    )
+    nets = ["fd00::3/128", "fd00::2/128"]
+    set_networks(tgen.gears["r2"], "r2-vrf-101", "ipv6", nets, False)
     ipv6_routes = {
         "r1": {
             "static_routes": [
@@ -484,31 +523,8 @@ def test_evpn_multipath():
         pytest.skip(tgen.errors)
 
     evpn_multipath = {
-        "r1": {
-            "raw_config": [
-                "interface r1-eth0",
-                "ipv6 address 192:168:99::21/96",
-                "router bgp 65000",
-                "neighbor 192:168:99::41 remote-as 65000",
-                "neighbor 192:168:99::41 capability extended-nexthop",
-                "neighbor 192:168:99::41 update-source 192:168:99::21",
-                "address-family l2vpn evpn",
-                "neighbor 192:168:99::41 activate",
-                "neighbor 192:168:99::41 route-map rmap_r1 in",
-            ]
-        },
-        "r2": {
-            "raw_config": [
-                "interface r2-eth0",
-                "ipv6 address 192:168:99::41/96",
-                "router bgp 65000",
-                "neighbor 192:168:99::21 remote-as 65000",
-                "neighbor 192:168:99::21 capability extended-nexthop",
-                "neighbor 192:168:99::21 update-source 192:168:99::41",
-                "address-family l2vpn evpn",
-                "neighbor 192:168:99::21 activate",
-            ]
-        },
+        "r1": {"raw_config": ["interface r1-eth0", "ipv6 address 192:168:99::21/96"]},
+        "r2": {"raw_config": ["interface r2-eth0", "ipv6 address 192:168:99::41/96"]},
     }
 
     logger.info("==== Configure second path between R1 and R2")
@@ -516,6 +532,10 @@ def test_evpn_multipath():
     assert (
         result is True
     ), "Failed to configure second path between R1 and R2, Error: {} ".format(result)
+    peer = evpn_peer("192:168:99::41", "192:168:99::21", import_map="rmap_r1")
+    bgp_merge(tgen.gears["r1"], "default", {"neighbor": [peer]})
+    peer = evpn_peer("192:168:99::21", "192:168:99::41")
+    bgp_merge(tgen.gears["r2"], "default", {"neighbor": [peer]})
 
     dut = tgen.gears["r2"]
     dut_peer = tgen.gears["r1"]
