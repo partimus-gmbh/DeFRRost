@@ -60,7 +60,7 @@ from lib.common_config import (
     required_linux_kernel_version,
     shutdown_bringup_interface_in_kernel,
 )
-from lib.mgmt_edit import edit_ok, edit_refused, edits_ok
+from lib.mgmt_edit import edit_ok, edit_refused, edits_ok, edits_refused
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -689,6 +689,120 @@ def test_underlay_named_again():
     for name in PE_CONFIG:
         _set_underlay(tgen.gears[name], UNDERLAY_VRF)
     _expect_underlay_works(tgen)
+
+
+STATIC_RD = "65007:7"
+STATIC_PREFIX = "10.71.1.0/24"
+STATIC_KEY = "[5]:[0]:[24]:[10.71.1.0]"
+STATIC_LABEL = 10
+STATIC_ROUTE = {
+    "frr-bgp:bgp": {
+        "address-family": {
+            "l2vpn-evpn": {
+                "network": {
+                    "rd-as2": [
+                        {
+                            "administrator": 65007,
+                            "assigned-number": 7,
+                            "ethernet-tag": 0,
+                            "prefix": STATIC_PREFIX,
+                            "label": STATIC_LABEL,
+                        }
+                    ]
+                }
+            }
+        }
+    }
+}
+STATIC_PATH = (
+    "/address-family/l2vpn-evpn/network/rd-as2[administrator='65007']"
+    "[assigned-number='7'][ethernet-tag='0'][prefix='%s']" % STATIC_PREFIX
+)
+
+
+def _static_route_vni(router):
+    """The VNI field of router's first path of the static route in its EVPN
+    instance, None where it has no such route. The show must answer."""
+    out = router.vtysh_cmd(f"show bgp l2vpn evpn route rd {STATIC_RD} json")
+    routes = json.loads(out)
+    for path in routes.get(STATIC_RD, {}).get(STATIC_KEY, {}).get("paths", []):
+        if isinstance(path, list) and path:
+            path = path[0]
+        if isinstance(path, dict):
+            return path.get("vni")
+    return None
+
+
+def _expect_static_route(router, present, count=60):
+    # the label in the 3 octets the EVPN show reads as a VNI, bottom of stack set
+    want = str(STATIC_LABEL << 4 | 1) if present else None
+    _, got = topotest.run_and_expect(
+        lambda: _static_route_vni(router), want, count=count, wait=1
+    )
+    assert got == want, f"{router.name}: static EVPN route VNI {got}, wanted {want}"
+
+
+def test_static_evpn_route_of_the_underlay_arrives():
+    """A static EVPN IP prefix route of the underlay's BGP: pe2 receives it
+    over the EVPN session of the underlay VRF."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    _expect_static_route(pe2, False, count=1)
+    edit_ok(pe1, "merge", UNDERLAY_BGP, STATIC_ROUTE)
+    _expect_static_route(pe1, True)
+    _expect_static_route(pe2, True)
+
+
+def test_static_evpn_route_refused_outside_the_underlay():
+    """The same route in the default instance, which has no EVPN session
+    while the domain names the l3vpn underlay, is refused."""
+    tgen = _routers_have_failure()
+
+    pe1 = tgen.gears["pe1"]
+    edit_refused(
+        pe1,
+        "merge",
+        DEFAULT_BGP,
+        STATIC_ROUTE,
+        DEFAULT_BGP + STATIC_PATH + ": " + NOT_OF_FAMILY,
+        SVC,
+    )
+    _expect_static_route(tgen.gears["pe2"], True, count=5)
+
+
+def test_underlay_move_refused_while_static_route_stays():
+    """A move of the underlay to default that leaves the static route in the
+    l3vpn underlay is refused, as one that leaves its EVPN session there.
+    The route removed: pe2 loses it."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    session = UNDERLAY_BGP + "/neighbor[address='{}']/address-family/l2vpn-evpn".format(
+        PE_CONFIG["pe1"]["peer_ip"]
+    )
+    edits_refused(
+        pe1,
+        [
+            ("delete", session, None),
+            (
+                "merge",
+                SVC,
+                {
+                    "frr-services:services": {
+                        "domain": [{"name": "dc", "underlay-l3vpn": "default"}]
+                    }
+                },
+            ),
+        ],
+        UNDERLAY_BGP + STATIC_PATH + ": " + NOT_OF_FAMILY,
+        [SVC],
+    )
+    _expect_evpn(pe1, _evpn_in(UNDERLAY_VRF), count=5)
+    _expect_static_route(pe2, True, count=5)
+    edit_ok(pe1, "delete", UNDERLAY_BGP + STATIC_PATH)
+    _expect_static_route(pe1, False)
+    _expect_static_route(pe2, False)
 
 
 def test_underlay_l3vpn_cannot_go():

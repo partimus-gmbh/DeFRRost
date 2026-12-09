@@ -571,6 +571,13 @@ static void primary_ip_cases(void)
 #define X_NB	   "/neighbor[address='10.0.0.2']"
 #define X_NB_EVPN  X_NB "/address-family/l2vpn-evpn/admin-state"
 #define X_ND_EVPN  "/neighbor-defaults/address-family/l2vpn-evpn/admin-state"
+/* a static EVPN IP prefix route of an instance, and its path below the instance */
+#define AF_EVPN_ROUTE                                                                             \
+	",\"address-family\":{\"l2vpn-evpn\":{\"network\":{\"rd-as2\":[{\"administrator\":65000," \
+	"\"assigned-number\":7,\"ethernet-tag\":0,\"prefix\":\"192.0.2.0/24\",\"label\":10}]}}}"
+#define X_EVPN_ROUTE                                                                              \
+	"/address-family/l2vpn-evpn/network/rd-as2[administrator='65000'][assigned-number='7']"   \
+	"[ethernet-tag='0'][prefix='192.0.2.0/24']"
 
 /* The l3vpn name of bgp_model_underlay() and of bgp_model_underlay_bgp()'s parent on json. */
 static void underlay_is(const char *name, const char *json, const char *want, bool with_bgp)
@@ -629,6 +636,27 @@ static void underlay_cases(void)
 	refused("underlay: u named, the session's domain in l3vpn default",
 		TREE(SVC_U("u", BASE(NB_DOMAIN) "," U(""))),
 		X_DEF_BGP X_NB "/domain[.='dc']: " BGP_MODEL_DOMAIN_BASE_ONLY);
+
+	/* the static EVPN IP prefix routes follow the underlay as its sessions do */
+	accepted("underlay: unset, a static EVPN route in l3vpn default",
+		 TREE(SVC_NOU(BASE(AF_EVPN_ROUTE) "," U(""))));
+	refused("underlay: unset, a static EVPN route in a tenant",
+		TREE(SVC_NOU(BASE("") "," U(AF_EVPN_ROUTE))),
+		X_U_BGP X_EVPN_ROUTE ": " BGP_MODEL_NOT_OF_FAMILY);
+	accepted("underlay: default named, a static EVPN route in l3vpn default",
+		 TREE(SVC_U("default", BASE(AF_EVPN_ROUTE) "," U(""))));
+	accepted("underlay: u named, a static EVPN route in u",
+		 TREE(SVC_U("u", BASE("") "," U(NB_EVPN AF_EVPN_ROUTE))));
+	accepted("underlay: u named, a static EVPN route in u with an AS of its own",
+		 TREE(SVC_U("u", U_AS(AF_EVPN_ROUTE))));
+	refused("underlay: u named, a static EVPN route in l3vpn default",
+		TREE(SVC_U("u", BASE(AF_EVPN_ROUTE) "," U(""))),
+		X_DEF_BGP X_EVPN_ROUTE ": " BGP_MODEL_NOT_OF_FAMILY);
+	refused("underlay: u named, a static EVPN route in another tenant",
+		TREE(SVC_U("u",
+			   BASE("") "," U("") ",{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+					      "\"autonomous-system\":65001" AF_EVPN_ROUTE "}}")),
+		X_SVC "/l3vpn[name='t1']/frr-bgp:bgp" X_EVPN_ROUTE ": " BGP_MODEL_NOT_OF_FAMILY);
 
 	/* the EVPN instance of the settings only bgpd applies */
 	accepted("underlay: u named, a setting only bgpd applies with u's AS of its own",
