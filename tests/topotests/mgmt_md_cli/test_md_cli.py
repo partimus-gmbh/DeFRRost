@@ -8,10 +8,11 @@
 The MD-CLI: the model-driven CLI of vtysh, in the workflow of SR OS's
 MD-CLI, generated from the YANG schema of the model-driven modules.
 
-r1 runs zebra, staticd and bgpd with a text configuration. frr-services
-is model-driven and configured here through the MD-CLI only: the modes
-(exclusive, global, read-only, private refused), the explicit workflow
-(edit-config) and the implicit one (configure), one-line paths, leaf-lists,
+r1 runs zebra and staticd with a text configuration and a model bgpd
+without BGP of its own. frr-services is model-driven and configured here
+through the MD-CLI only: the modes (exclusive, global, read-only, private
+refused), the explicit workflow (edit-config) and the implicit one
+(configure), one-line paths, leaf-lists,
 compare, validate, a refused and a good commit, discard, delete, info in
 every format and of each datastore, /state, /show as a context, the engine
 switches in both directions, the prompt, help and completion on a
@@ -106,7 +107,8 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     dataplane(r1)
     r1.load_frr_config(
-        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd", "bgpd"]
+        os.path.join(CWD, "r1/frr.conf"),
+        daemons=["zebra", "staticd", ("bgpd", "--model")],
     )
     tgen.start_router()
     yield tgen

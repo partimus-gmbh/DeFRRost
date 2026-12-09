@@ -130,7 +130,8 @@ def tgen(request):
     tgen.start_topology()
     r1 = tgen.gears["r1"]
     r1.load_frr_config(
-        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd", "bgpd"]
+        os.path.join(CWD, "r1/frr.conf"),
+        daemons=["zebra", "staticd", ("bgpd", "--model")],
     )
     tgen.start_router()
     yield tgen
