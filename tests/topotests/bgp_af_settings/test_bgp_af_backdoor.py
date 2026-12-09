@@ -5,17 +5,17 @@
 #
 
 """
-A backdoor network (network A.B.C.D/M backdoor) gives the routes of its
-prefix from peers the local distance (200) in zebra, and its removal gives
-the external one (20) back, at once: the command tells zebra the route of
-the prefix again (bgp_af_network_set(), bgp_af_network_unset()). Nothing
+A backdoor network (a network of IPv4 unicast with backdoor true) gives the
+routes of its prefix from peers the local distance (200) in zebra, and its
+removal gives the external one (20) back, at once: the change tells zebra
+the route of the prefix again (bgp_af_network_set(), bgp_af_network_unset()). Nothing
 changes at the peer, so no best path selection would send it.
 
 r1 (AS 65001) has the external neighbor r2 (AS 65002, 10.0.1.2), which
 announces 10.70.1.0/24.
 
-- network 10.70.1.0/24 backdoor at r1: r2's route at distance 200.
-- no network 10.70.1.0/24: r2's route at distance 20 again.
+- the backdoor network 10.70.1.0/24 at r1: r2's route at distance 200.
+- the network removed: r2's route at distance 20 again.
 - made and removed once more: the same.
 """
 
@@ -29,19 +29,13 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import family_block, vtysh_json, wait_for
+from af_settings_lib import bgp_merge, bgp_xpath, vtysh_json, wait_for
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-DEF = "router bgp 65001"
-V4 = "address-family ipv4 unicast"
 PREFIX = "10.70.1.0/24"
-BACKDOOR = "network %s backdoor" % PREFIX
+NETWORK = bgp_xpath() + "/address-family/ipv4-unicast/network[prefix='%s']" % PREFIX
 
 
 @pytest.fixture(scope="module")
@@ -72,19 +66,16 @@ def zebra_distance_is(tgen, prefix, distance):
     return check
 
 
-def r1_networks(tgen):
-    "The network lines of r1's IPv4 unicast block."
-    block = family_block(tgen.gears["r1"], DEF, V4) or []
-    return [line for line in block if line.startswith("network")]
-
-
 def backdoor(tgen, on):
     "r1's network of PREFIX made with backdoor (on) or removed."
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\n%s\n%s\n%s\n"
-        % (DEF, V4, BACKDOOR if on else "no network %s" % PREFIX)
-    )
-    assert r1_networks(tgen) == ([BACKDOOR] if on else []), r1_networks(tgen)
+    if on:
+        network = {"prefix": PREFIX, "backdoor": True}
+        bgp_merge(
+            tgen.gears["r1"],
+            {"address-family": {"ipv4-unicast": {"network": [network]}}},
+        )
+    else:
+        edit_ok(tgen.gears["r1"], "remove", NETWORK)
 
 
 def test_converged(tgen):

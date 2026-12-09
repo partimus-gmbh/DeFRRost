@@ -5,13 +5,40 @@
 #
 
 """
-What the modules of bgp_af_settings share: reading a block of the running
-configuration, and waiting for a condition without a sleep.
+What the modules of bgp_af_settings share: editing a BGP instance of the
+model, reading its running data, and waiting for a condition without a
+sleep.
 """
 
 import json
 
 from lib import topotest
+from lib.mgmt_edit import datastore, edit_ok
+
+
+def bgp_xpath(l3vpn="default"):
+    "The xpath of the BGP instance of l3vpn."
+    return "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % l3vpn
+
+
+def bgp_merge(router, bgp, l3vpn="default"):
+    "Merges bgp, the data of l3vpn's BGP instance, into router's model."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": l3vpn, "frr-bgp:bgp": bgp}]}},
+    )
+
+
+def running_bgp(router, l3vpn="default"):
+    "l3vpn's BGP instance in router's running data ({}: none)."
+    out = datastore(router, "running", bgp_xpath(l3vpn))
+    assert out == {} or "frr-bgp:bgp" in out, "%s: no BGP in running data: %s" % (
+        router.name,
+        out,
+    )
+    return out.get("frr-bgp:bgp", {})
 
 
 def config_block(router, header, daemon=None):
