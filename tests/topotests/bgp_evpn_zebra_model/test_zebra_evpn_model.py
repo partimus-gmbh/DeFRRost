@@ -12,12 +12,13 @@ on bgpd's request (ZEBRA_EVPN_REPLAY).
 
 r1 runs bgpd --model with only l3vpn default's BGP and a neighbor (r2, the
 l2vpn-evpn family on). A model bgpd has the objects of
-the declared bridge domains. r2, a classic VTEP with advertise-all-vni and
-every VNI, has r1 in 300 alone: 200 is not declared, and bd100's SVI br100 is
-in the default VRF, not the tenant's RED (wrong VRF, unpublished). So r2 never
-has r1 in 200, which shows that the classic messages are not what turned EVPN
-on. zebra's state is observed at r1 (show evpn json, show evpn vni json,
-the client counters of show zebra client json, the debug log).
+the declared bridge domains. r2, a VTEP of a model bgpd with a bridge
+domain for every VNI, has r1 in 300 alone: 200 is not declared, and bd100's
+SVI br100 is in the default VRF, not the tenant's RED (wrong VRF,
+unpublished). So r2 never has r1 in 200, which shows that the classic
+messages are not what turned EVPN on. zebra's state is observed at r1
+(show evpn json, show evpn vni json, the client counters of show zebra
+client json, the debug log).
 
 r1 has VXLAN devices for the VNIs 100, 200 and 300 (br300 in VRF RED),
 r2 for 100, 200 and 300. h1 sits behind r1's br100 on the bond hostbond1,
@@ -62,9 +63,6 @@ from evpn_mode_lib import (
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: r2, the classic VTEP of zebra_es/r2/frr.conf"
-    ),
 ]
 
 H1 = "10.10.100.11"
@@ -128,7 +126,9 @@ def tgen(request):
     r1.load_frr_config(
         os.path.join(CWD, "zebra_es/r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "zebra_es/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "zebra_es/r2/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
