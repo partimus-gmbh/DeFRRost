@@ -7,7 +7,7 @@
 allow-own-as of a neighbor that is in IPv4 labeled unicast only (the unicast
 slot).
 
-r2 (classic, AS 65002) exchanges IPv4 labeled unicast only with r1 and
+r2 (AS 65002) exchanges IPv4 labeled unicast only with r1 and
 sends it 203.0.113.0/24 with r1's AS 65001 once in its AS_PATH ("65002
 65001"). bgpd receives a labeled unicast route into unicast and reads
 allow-own-as there (bgp_update()): the owner writes the leaf of
@@ -31,23 +31,24 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_af_lib import (
+    NO_DEFAULT_FAMILY,
     R1,
     R2,
     after_change,
     backend,
     bgp_set,
-    classic,
     established,
     loads_ok,
     neighbor,
     path_from,
+    peer,
     policy,
     put,
     same_tree,
     session,
+    start,
     tree_of,
     wait_for,
-    start,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -115,21 +116,15 @@ def test_the_route_comes(tgen):
             }
         ],
     )
-    classic(
+    # no family of r2's but labeled unicast
+    labeled = {"admin-state": "enable", "export-route-map": "OWN"}
+    peer(
         r2,
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " no bgp default ipv4-unicast\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n"
-        " exit-address-family\n"
-        " address-family ipv4 labeled-unicast\n"
-        "  neighbor %s activate\n"
-        "  neighbor %s route-map OWN out\n"
-        " exit-address-family\n" % (R1, R1, PREFIX, R1, R1),
+        65002,
+        R1,
+        {"address-family": {"ipv4-labeled-unicast": labeled}},
+        networks=[PREFIX],
+        tree=NO_DEFAULT_FAMILY,
     )
     put(r1, tree())
     wait_for(established(r2, R1), "r2 never reached r1")

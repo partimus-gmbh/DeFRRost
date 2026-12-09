@@ -6,7 +6,7 @@
 """
 Deterministic MED and its users, addpath send best-per-neighbor-as.
 
-r2 (classic, AS 65002) is passive toward r1. r1 writes
+r2 (AS 65002) is passive toward r1. r1 writes
 best-path/med/deterministic true and sends r2 the best path per AS in
 IPv4 unicast.
 
@@ -39,17 +39,18 @@ from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused
 from neighbor_af_lib import (
     BGP,
     MODULE,
+    PASSIVE,
     R1,
     R2,
     after_change,
     backend,
-    classic_peer,
     established,
     family_lines,
     loads_ok,
     log_length,
     log_since,
     no_reset_beyond_the_plan,
+    peer,
     put,
     same_tree,
     session,
@@ -148,7 +149,7 @@ def test_the_configuration_loads(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic_peer(r2, 65002, R1, " neighbor %s passive\n" % R1)
+    peer(r2, 65002, R1, PASSIVE)
     both(r1, r2)
 
 

@@ -8,7 +8,7 @@ Routes refused because an external neighbor has no inbound policy
 (ebgp-requires-policy) are routes refused by the import policy: the limit
 that counts rejected routes counts them, and filtered-routes lists them.
 
-r2 (classic, AS 65002) sends r1 two IPv4 routes. r1 keeps r2's routes
+r2 (AS 65002) sends r1 two IPv4 routes. r1 keeps r2's routes
 before its policy (keep-pre-policy-routes) and has no inbound policy.
 
 - ebgp-requires-policy off: both routes are accepted, filtered-routes
@@ -34,12 +34,12 @@ from neighbor_af_lib import (
     R1,
     R2,
     backend,
-    classic_peer,
     established,
     loads_ok,
     log_length,
     log_since,
     neighbor,
+    peer,
     put,
     session,
     start,
@@ -129,13 +129,7 @@ def test_the_routes_come(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    networks = "".join("  network %s\n" % route for route in ROUTES)
-    classic_peer(
-        r2,
-        65002,
-        R1,
-        " address-family ipv4 unicast\n%s exit-address-family\n" % networks,
-    )
+    peer(r2, 65002, R1, networks=ROUTES)
     put(r1, tree(False))
     wait_for(established(r2, R1), "r2 never reached r1")
     wait_for(accepted(r1, 2), "r2's routes at r1")

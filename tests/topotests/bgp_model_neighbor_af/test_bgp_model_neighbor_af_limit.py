@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The prefix limit of a neighbor in a family toward r2 (classic, AS 65002), which
+The prefix limit of a neighbor in a family toward r2 (AS 65002), which
 sends r1 100 IPv4 routes: 95 (10.1.N.0/24) with r1's AS 65001 in their AS_PATH
 ("65002 65001"), 5 (10.2.N.0/24) without. r1 keeps r2's routes before its
 policy and accepts its own AS once (allow-own-as 1): 100 routes.
@@ -37,7 +37,6 @@ from neighbor_af_lib import (
     R2,
     backend,
     bgp_set,
-    classic_peer,
     established,
     family_lines,
     lines_are,
@@ -46,6 +45,7 @@ from neighbor_af_lib import (
     log_since,
     neighbor,
     no_reset_beyond_the_plan,
+    peer,
     policy,
     put,
     same_tree,
@@ -148,16 +148,14 @@ def test_the_routes_come(tgen):
         [{"name": "TO-R1", "entry": [prepend, {"sequence": 20, "action": "permit"}]}],
         [{"type": "ipv4", "name": "OWN", "entry": [own]}],
     )
-    networks = "".join("  network 10.1.%d.0/24\n" % n for n in range(95))
-    networks += "".join("  network 10.2.%d.0/24\n" % n for n in range(5))
-    classic_peer(
+    networks = ["10.1.%d.0/24" % n for n in range(95)]
+    networks += ["10.2.%d.0/24" % n for n in range(5)]
+    peer(
         r2,
         65002,
         R1,
-        " address-family ipv4 unicast\n"
-        "%s"
-        "  neighbor %s route-map TO-R1 out\n"
-        " exit-address-family\n" % (networks, R1),
+        {"address-family": {"ipv4-unicast": {"export-route-map": "TO-R1"}}},
+        networks=networks,
     )
     put(r1, tree({"allow-own-as": 1}))
     wait_for(established(r2, R1), "r2 never reached r1")

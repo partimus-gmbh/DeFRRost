@@ -5,7 +5,7 @@
 #
 """
 Settings of a family the session with r2 did not negotiate (they act at the
-activation). r2 (classic, AS 65002, passive) exchanges IPv4 unicast only with
+activation). r2 (AS 65002, passive) exchanges IPv4 unicast only with
 r1 and sends 203.0.113.0/24.
 
 - IPv6 unicast disabled at r1: its weight, site-of-origin and
@@ -28,16 +28,17 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_af_lib import (
+    PASSIVE,
     R1,
     R2,
     after_change,
     backend,
-    classic,
-    classic_peer,
     established,
     family_lines,
     loads_ok,
+    merge,
     path_from,
+    peer,
     put,
     session,
     start,
@@ -112,11 +113,7 @@ def capabilities(r2, send):
     the flag acts on no session (peer_change_none), so r2 clears its own
     (clear bgp, a Cease from r2). Waits for the new session."""
     before = session(r2, R1)
-    classic(
-        r2,
-        "router bgp 65002\n %sneighbor %s dont-capability-negotiate\n"
-        % ("no " if send else "", R1),
-    )
+    merge(r2, {"neighbor": [{"address": R1, "capability": {"negotiation": send}}]})
     r2.vtysh_cmd("clear bgp %s" % R1)
     wait_for(
         again(r2, before),
@@ -141,15 +138,7 @@ def test_the_session_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic_peer(
-        r2,
-        65002,
-        R1,
-        " neighbor %s passive\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n"
-        " exit-address-family\n" % (R1, PREFIX),
-    )
+    peer(r2, 65002, R1, PASSIVE, networks=[PREFIX])
     put(r1, tree({"admin-state": "disable"}))
     wait_for(established(r2, R1), "r2 never reached r1")
     wait_for(

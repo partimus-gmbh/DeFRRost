@@ -6,7 +6,7 @@
 """
 The plain rows of a neighbor in its families (one leaf, one setting of
 bgpd) and the rows whose owner holds them alone, each through every state
-at the group G and its member r2 (classic, AS 65002, route refresh,
+at the group G and its member r2 (AS 65002, route refresh,
 passive toward r1): what bgpd runs with, as the classic writer prints it
 in the block of the family, and r2's session.
 
@@ -39,16 +39,18 @@ from lib.mgmt_edit import edit_refused
 from neighbor_af_lib import (
     BGP,
     MODULE,
+    PASSIVE,
     R1,
     R2,
     after_change,
     backend,
-    classic,
-    classic_peer,
     entry_of,
     established,
+    families,
     lines_are,
     loads_ok,
+    merge,
+    peer,
     put,
     session,
     set_leaf,
@@ -198,7 +200,7 @@ def test_the_session_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic_peer(r2, 65002, R1, " neighbor %s passive\n" % R1)
+    peer(r2, 65002, R1, PASSIVE)
     put(r1, tree())
     wait_for(established(r2, R1), "r2 never reached r1")
 
@@ -268,16 +270,10 @@ def came_back(r2, before):
 
 
 def r2_vpn(r2, on):
-    """r2 activates (on) or deactivates IPv4 VPN toward r1: classic resets
-    its session for it (no dynamic capability). Waits for the new one."""
+    """r2 activates (on) or deactivates IPv4 VPN toward r1: r2 resets its
+    session for it (no dynamic capability). Waits for the new one."""
     before = session(r2, R1)
-    classic(
-        r2,
-        "router bgp 65002\n"
-        " address-family ipv4 vpn\n"
-        "  %sneighbor %s activate\n"
-        " exit-address-family\n" % ("" if on else "no ", R1),
-    )
+    merge(r2, {"neighbor": [dict(families(ipv4_vpn=on), address=R1)]})
     wait_for(came_back(r2, before), "r2's session after IPv4 VPN %s" % on)
 
 

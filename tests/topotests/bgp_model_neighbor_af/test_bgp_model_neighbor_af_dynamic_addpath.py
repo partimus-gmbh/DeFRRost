@@ -8,7 +8,7 @@ A family enabled or disabled on a session of the dynamic capability resets
 the session once (Cease, configuration change): its families and their
 ADD-PATH are the ones a new OPEN exchange gives (families_plan()).
 
-r2 (classic, AS 65002, passive) has the dynamic capability with r1 and
+r2 (AS 65002, passive) has the dynamic capability with r1 and
 IPv4 and IPv6 unicast. r1 writes capability/dynamic true for r2 and
 enables IPv6 unicast. Read at r2: the families both exchange, the ones
 in which r2 sends paths with IDs (it announced send, r1 receive) and the
@@ -31,16 +31,19 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_af_lib import (
+    DYNAMIC,
     R1,
     R2,
     after_change,
     backend,
-    classic,
-    classic_peer,
     established,
+    families,
     loads_ok,
+    merge,
+    merged,
     neighbor,
     no_reset_beyond_the_plan,
+    peer,
     put,
     same_tree,
     session,
@@ -116,16 +119,7 @@ def test_the_session_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic_peer(
-        r2,
-        65002,
-        R1,
-        " neighbor %s passive\n"
-        " neighbor %s capability dynamic\n"
-        " address-family ipv6 unicast\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n" % (R1, R1, R1),
-    )
+    peer(r2, 65002, R1, merged(DYNAMIC, families(ipv6_unicast=True)))
     put(r1, tree())
     wait_for(established(r2, R1), "r2 never reached r1")
     wait_for(state_is(r2, IPV4_ALONE), "IPv4 alone")
@@ -166,12 +160,16 @@ def test_enable_with_the_peers_send_resets(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(state_is(r2, IPV4_ALONE), "IPv6 disabled")
-    classic(
+    merge(
         r2,
-        "router bgp 65002\n"
-        " address-family ipv6 unicast\n"
-        "  neighbor %s addpath-tx-all-paths\n"
-        " exit-address-family\n" % R1,
+        {
+            "neighbor": [
+                {
+                    "address": R1,
+                    "address-family": {"ipv6-unicast": {"addpath": {"send": "all"}}},
+                }
+            ]
+        },
     )
     # a session whose OPENs have r2's send in IPv6 and no IPv6 of r1
     before = session(r2, R1)

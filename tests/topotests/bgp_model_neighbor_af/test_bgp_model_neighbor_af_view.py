@@ -6,8 +6,8 @@
 """
 The settings in a family of a neighbor of a view: the same owners and passes as
 for the base instance, inside the view. r1 (bgpd --model) runs the base
-instance (AS 65001, no neighbor) and the view v1 (AS 65010) with r2 (classic,
-AS 65002, passive toward r1).
+instance (AS 65001, no neighbor) and the view v1 (AS 65010) with r2
+(AS 65002, passive toward r1).
 
 - weight through every state at the view's group G and its member r2:
   what bgpd runs with in the view's block, r2's session untouched (the
@@ -34,15 +34,16 @@ from lib.mgmt_edit import edit_refused
 from neighbor_af_lib import (
     INSTANCE,
     MODULE,
+    PASSIVE,
     R1,
     R2,
     TOP,
     after_change,
     backend,
-    classic,
     established,
     family_lines,
     loads_ok,
+    peer,
     put,
     session,
     set_leaf,
@@ -119,15 +120,7 @@ def test_the_configuration_loads(tgen):
         pytest.skip(tgen.errors)
     loads_ok(tgen)
     wait_for(backend(tgen.gears["r1"]), "bgpd is no backend of mgmtd")
-    classic(
-        tgen.gears["r2"],
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " neighbor %s remote-as %s\n"
-        " neighbor %s timers connect 1\n"
-        " neighbor %s passive\n" % (R1, VIEW_AS, R1, R1),
-    )
+    peer(tgen.gears["r2"], 65002, R1, dict(PASSIVE, **{"remote-as": VIEW_AS}))
 
 
 def test_weight_steps_in_the_view(tgen):

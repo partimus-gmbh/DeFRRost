@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Inbound settings of a neighbor in its families, toward r2 (classic, AS
+Inbound settings of a neighbor in its families, toward r2 (AS
 65002), which has route refresh and exchanges IPv4 and IPv6 unicast with
 r1; r1 keeps no routes of r2 (no keep-pre-policy-routes). r2 sends r1
 203.0.113.0/24 and is passive toward r1.
@@ -29,21 +29,24 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from neighbor_af_lib import (
+    PASSIVE,
     R1,
     R2,
     after_change,
     backend,
-    classic_peer,
     established,
+    families,
     lines_are,
     loads_ok,
     log_length,
     log_since,
+    merged,
     path_from,
+    peer,
     put,
     session,
-    stays_up,
     start,
+    stays_up,
     tree_of,
     wait_for,
 )
@@ -98,18 +101,7 @@ def test_the_route_comes(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    classic_peer(
-        r2,
-        65002,
-        R1,
-        " neighbor %s passive\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n"
-        " exit-address-family\n"
-        " address-family ipv6 unicast\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n" % (R1, PREFIX, R1),
-    )
+    peer(r2, 65002, R1, merged(PASSIVE, families(ipv6_unicast=True)), networks=[PREFIX])
     put(r1, tree({"weight": 100, "allow-own-as": 2}, {"weight": 100}))
     wait_for(established(r2, R1), "r2 never reached r1")
     wait_for(weight_is(r1, 100), "the first weight")

@@ -7,7 +7,7 @@
 addpath of a neighbor in a family.
 
 r1 runs mgmtd and bgpd in model mode (AS 65001); r2 (AS 65002) on s1, r3
-(AS 65003) and r4 (AS 65004) on s2 run a classic bgpd. r3 and r4 both send
+(AS 65003) and r4 (AS 65004) on s2 run a model bgpd. r3 and r4 both send
 r1 203.0.113.0/24: r1 has two paths of it. r2 is passive toward r1 and
 exchanges IPv4 and IPv6 unicast with it.
 
@@ -27,7 +27,7 @@ exchanges IPv4 and IPv6 unicast with it.
   r1's OPEN labeled unicast with addpath send and no unicast, as after a
   cold start (same_tree()). r2 moves from IPv4 unicast to labeled unicast
   first: it takes addpath of an active family only
-  (bgp_capability_addpath()), and classic bgpd refuses both active.
+  (bgp_capability_addpath()), and bgpd refuses both active.
 """
 
 import os
@@ -41,20 +41,23 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib.topogen import Topogen
 from neighbor_af_lib import (
+    PASSIVE,
     R1,
     R1_S2,
     R2,
     after_change,
     backend,
-    classic,
-    classic_peer,
     entry_of,
     established,
+    families,
     lines_are,
     loads_ok,
+    merge,
+    merged,
     neighbor,
     no_reset_beyond_the_plan,
     paths,
+    peer,
     put,
     same_tree,
     session,
@@ -80,16 +83,13 @@ SOURCES = [
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 with bgpd --model; r2 on s1, r3 and r4 on s2 with r1, classic."
+    "r1 with bgpd --model; r2 on s1, r3 and r4 on s2 with r1, all with bgpd --model."
     tgen = Topogen(
         {"s1": ("r1", "r2"), "s2": ("r1", "r3", "r4")}, request.module.__name__
     )
     tgen.start_topology()
-    for name, router in tgen.routers().items():
-        if name == "r1":
-            router.load_frr_config(extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config(extra_daemons=["bgpd"])
+    for router in tgen.routers().values():
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -175,23 +175,8 @@ def test_the_paths_come(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
     for name, local_as in (("r3", 65003), ("r4", 65004)):
-        classic_peer(
-            tgen.gears[name],
-            local_as,
-            R1_S2,
-            " address-family ipv4 unicast\n"
-            "  network %s\n"
-            " exit-address-family\n" % PREFIX,
-        )
-    classic_peer(
-        r2,
-        65002,
-        R1,
-        " neighbor %s passive\n"
-        " address-family ipv6 unicast\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n" % (R1, R1),
-    )
+        peer(tgen.gears[name], local_as, R1_S2, networks=[PREFIX])
+    peer(r2, 65002, R1, merged(PASSIVE, families(ipv6_unicast=True)))
     put(r1, tree())
     wait_for(established(r2, R1), "r2 never reached r1")
     wait_for(one_path(r2), "the best path alone")
@@ -329,15 +314,16 @@ def test_unicast_to_labeled_unicast(tgen):
     after_change(r2, R1, before, True)
     # r2 in IPv4 labeled unicast instead of unicast: r2 resets the session
     connections = session(r2, R1)["connections"]
-    classic(
+    merge(
         r2,
-        "router bgp 65002\n"
-        " address-family ipv4 unicast\n"
-        "  no neighbor %s activate\n"
-        " exit-address-family\n"
-        " address-family ipv4 labeled-unicast\n"
-        "  neighbor %s activate\n"
-        " exit-address-family\n" % (R1, R1),
+        {
+            "neighbor": [
+                dict(
+                    families(ipv4_unicast=False, ipv4_labeled_unicast=True),
+                    address=R1,
+                )
+            ]
+        },
     )
 
     def r2_back():
