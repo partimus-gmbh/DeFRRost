@@ -673,8 +673,7 @@ def _remove_private(m):
     return [("remove-private-as", value)]
 
 
-def _allowas(m):
-    arg = m.group(1)
+def _allowas(arg):
     if arg is None:
         return [("allow-own-as", 3)]
     if arg == "origin":
@@ -762,7 +761,6 @@ PEER_AF = [
     (r"default-originate", lambda m: [("default-originate/enabled", True)]),
     (r"remove-private-AS( all)?( replace-AS)?", _remove_private),
     (r"as-override", lambda m: [("as-override", True)]),
-    (r"allowas-in(?: (\S+))?", _allowas),
     (r"send-community(?: (standard|extended|large|both|all))?", _send_community),
     (
         r"send-community extended rpki",
@@ -790,8 +788,7 @@ PEER_AF = [
 PEER_AF_POLICY = re.compile(
     r"^((route-map|prefix-list|filter-list|distribute-list) \S+ (in|out)|"
     r"unsuppress-map \S+|advertise-map \S+ (exist-map|non-exist-map) \S+|"
-    r"default-originate route-map \S+|capability orf prefix-list \S+|"
-    r"allowas-in .*route-map.*)$"
+    r"default-originate route-map \S+|capability orf prefix-list \S+)$"
 )
 
 # The families in which bgpd builds each family setting of a neighbor (the
@@ -1973,6 +1970,10 @@ class Reader:
         if setting == "activate":
             self._activate(peer, True)
             return
+        m = re.fullmatch(r"allowas-in(?: route-map (\S+))?(?: (\S+))?", setting)
+        if m:
+            self._allowas_in(peer, m[1], m[2])
+            return
         if self._neighbor_binding(peer, setting):
             return
         if PEER_AF_POLICY.match(setting):
@@ -2054,6 +2055,22 @@ class Reader:
             self._ref("route-map", m[3], "bgp-condition")
             return True
         return False
+
+    def _allowas_in(self, peer, route_map, arg):
+        """allowas-in [route-map NAME] [(1-10)|origin]: a line sets the
+        number and the route-map, a line without a route-map takes the
+        route-map away (bgp_neighbor_af_allowas_in_set())."""
+        family = self._cur_family()
+        if family not in PEER_AF_FAMILIES["allow-own-as"]:
+            raise Refused("allow-own-as in family %s" % family)
+        tree = peer.af.setdefault(family, {})
+        for leaf, value in _allowas(arg):
+            put(tree, leaf, value)
+        if route_map is None:
+            drop(tree, "allow-own-as-route-map")
+            return
+        put(tree, "allow-own-as-route-map", route_map)
+        self._ref("route-map", route_map, "bgp-allow-own-as")
 
     def _neighbor_no(self, key, setting):
         peer = self._peer(key)
