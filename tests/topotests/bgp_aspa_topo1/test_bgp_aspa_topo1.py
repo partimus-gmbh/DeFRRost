@@ -86,11 +86,16 @@ def setup_module(mod):
     tgen.gears["r1"].cmd("chmod u+x {}/rtrd.py".format(rtr_path))
     rtrd_process = tgen.gears["r1"].popen("{}/rtrd.py {}".format(rtr_path, log_file))
 
-    tgen.start_router()
-
     # ASPA is a build-time capability: it exists only when FRR was built
     # against a librtr that provides it.  Without it the rpki module registers
-    # neither "show rpki aspa" nor "match aspa", so there is nothing to test.
+    # neither "show rpki aspa" nor "match aspa": mgmtd then refuses r2's
+    # section, which matches on ASPA, and there is nothing to test.
+    try:
+        tgen.start_router()
+    except AssertionError as error:
+        if 'no match rule "aspa"' not in str(error):
+            raise
+
     probe = tgen.gears["r2"].vtysh_cmd("show rpki aspa")
     if "Unknown command" in probe:
         rtrd_process.kill()
