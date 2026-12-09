@@ -64,11 +64,6 @@ static struct mgmt_be_client *bgp_be_client;
  */
 static const char *no_fib_start;
 
-bool bgp_model_mode(void)
-{
-	return true;
-}
-
 /* The texts of out as one line in buf, and out is ended. */
 static void out_line(struct bgp_cfg_out *out, char *buf, size_t len)
 {

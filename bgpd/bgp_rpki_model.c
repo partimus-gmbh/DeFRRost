@@ -2,16 +2,15 @@
 /*
  * The RPKI model (frr-bgp-rpki) in bgpd's rpki module: the rpki container
  * of the BGP of each l3vpn is applied onto the RPKI of the l3vpn's VRF
- * through the setters the classic commands use (bgp_rpki_cfg.h).
+ * through the setters of bgp_rpki_cfg.h.
  *
  * The apply compares the tree with what the VRF's RPKI holds and calls a
  * setter where they differ, so a commit that leaves RPKI alone touches no
  * connection, and a bgpd started with the tree gets what the same tree
  * committed live gives. A change of a timer is stored for the next start
- * of the connection, as the classic commands store it. A cache whose
- * settings change is deleted and added again. The RPKI of a VRF whose
- * l3vpn has no rpki, or no BGP, or that no l3vpn names, is freed with its
- * sockets. Every node below rpki is applied here (bgp_model_rpki_leaves).
+ * of the connection. A cache whose settings change is deleted and added
+ * again. The RPKI of a VRF whose l3vpn has no rpki, or no BGP, or that no
+ * l3vpn names, is freed with its sockets. Every node below rpki is applied here (bgp_model_rpki_leaves).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
