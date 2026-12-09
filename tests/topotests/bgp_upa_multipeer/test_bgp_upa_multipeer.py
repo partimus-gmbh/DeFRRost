@@ -107,9 +107,71 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+
+
+IPV4_UNICAST = (
+    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+    "/address-family/ipv4-unicast"
+)
+NEIGHBOR_IPV4_UNICAST = (
+    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+    "/neighbor[address='{}']/address-family/ipv4-unicast"
+)
+
+
+def bgp_merge(router, bgp):
+    "Merges bgp into the BGP of router's default instance."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+    )
+
+
+def networks(router, prefixes, present=True):
+    "Gives (present) or removes the IPv4 unicast networks prefixes of router."
+    if present:
+        bgp_merge(
+            router,
+            {
+                "address-family": {
+                    "ipv4-unicast": {
+                        "network": [{"prefix": prefix} for prefix in prefixes]
+                    }
+                }
+            },
+        )
+    else:
+        edits_ok(
+            router,
+            [
+                ("remove", IPV4_UNICAST + "/network[prefix='{}']".format(prefix), None)
+                for prefix in prefixes
+            ],
+        )
+
+
+def neighbor_ipv4(router, address, leaf, value=None):
+    """Sets leaf of the IPv4 unicast family of router's neighbor address to
+    value, or deletes it (value None)."""
+    if value is None:
+        edit_ok(router, "delete", NEIGHBOR_IPV4_UNICAST.format(address) + "/" + leaf)
+    else:
+        bgp_merge(
+            router,
+            {
+                "neighbor": [
+                    {
+                        "address": address,
+                        "address-family": {"ipv4-unicast": {leaf: value}},
+                    }
+                ]
+            },
+        )
 
 
 def build_topo(tgen):
@@ -169,7 +231,10 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for i, (rname, router) in enumerate(router_list.items(), 1):
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -230,9 +295,7 @@ def ensure_baseline_state():
     _, result = topotest.run_and_expect(_verify_baseline, None, count=30, wait=1)
     if result is not None:
         # Try to restore if missing - re-advertise networks on R5
-        r5.vtysh_cmd(
-            "conf t\nrouter bgp 65006\naddress-family ipv4 unicast\nnetwork 10.1.1.0/24\nnetwork 10.1.2.0/24"
-        )
+        networks(r5, ["10.1.1.0/24", "10.1.2.0/24"])
         # Wait for BGP to propagate to R4 and R1 (poll R5's advertised state)
         topotest.run_and_expect(_verify_baseline, None, count=30, wait=1)
 
@@ -392,9 +455,7 @@ def test_extcom_aggregation_multiple_sources():
     )
     r5 = tgen.gears["r5"]
     # Withdraw both constituents so R1 has NO valid paths under aggregate
-    r5.vtysh_cmd(
-        "conf t\nrouter bgp 65006\naddress-family ipv4 unicast\nno network 10.1.1.0/24\nno network 10.1.2.0/24"
-    )
+    networks(r5, ["10.1.1.0/24", "10.1.2.0/24"], present=False)
 
     # Step 3: Check R1 originates UPA (R1 has the aggregate, loses ALL constituents)
     step("Step 2.3: Verify R1 originates UPA for 10.1.1.0/24")
@@ -505,9 +566,7 @@ def test_extcom_aggregation_multiple_sources():
 
     # Step 5: Cleanup - Restore the route
     step("Step 2.5: Cleanup - R5 re-advertises 10.1.1.0/24")
-    r5.vtysh_cmd(
-        "conf t\nrouter bgp 65006\naddress-family ipv4 unicast\nnetwork 10.1.1.0/24"
-    )
+    networks(r5, ["10.1.1.0/24"])
 
     def _r1_route_restored():
         # Check R1's BGP table for route from R4
@@ -565,9 +624,7 @@ def test_upa_filtering_with_capability():
 
     # Withdraw 10.1.2.0/24 on R5 to trigger UPA on R1
     step("Step 3.1: R5 withdraws 10.1.2.0/24 - R1 should originate UPA")
-    r5.vtysh_cmd(
-        "conf t\nrouter bgp 65006\naddress-family ipv4 unicast\nno network 10.1.2.0/24"
-    )
+    networks(r5, ["10.1.2.0/24"], present=False)
 
     # Verify R2 receives UPA
     step("Step 3.2: Verify R2 receives UPA for 10.1.2.0/24")
@@ -594,9 +651,7 @@ def test_upa_filtering_with_capability():
 
     # Cleanup: Restore BGP route on R5 and wait for convergence
     step("Step 3.3: Cleanup - R5 re-advertises 10.1.2.0/24")
-    r5.vtysh_cmd(
-        "conf t\nrouter bgp 65006\naddress-family ipv4 unicast\nnetwork 10.1.2.0/24"
-    )
+    networks(r5, ["10.1.2.0/24"])
     assert result is None, "Cleanup failed: {}".format(result)
 
     step(
@@ -646,9 +701,7 @@ def test_upa_filtering_without_capability():
     # R5 withdraws 10.1.2.0/24 → R4 originates UPA → R1 receives → R3 should filter
     step("Step 4.2: R5 withdraws 10.1.2.0/24 - R4 should originate UPA")
     r5 = tgen.gears["r5"]
-    r5.vtysh_cmd(
-        "conf t\nrouter bgp 65006\naddress-family ipv4 unicast\nno network 10.1.2.0/24"
-    )
+    networks(r5, ["10.1.2.0/24"], present=False)
 
     # Verify R3 does NOT receive UPA (filtered)
     step("Step 4.3: Verify R3 does NOT receive UPA for 10.1.2.0/24")
@@ -671,9 +724,7 @@ def test_upa_filtering_without_capability():
     assert appeared is not True, "R3 received UPA route (should be filtered)"
 
     step("Step 4.4: Cleanup - R5 re-advertises 10.1.2.0/24")
-    r5.vtysh_cmd(
-        "conf t\nrouter bgp 65006\naddress-family ipv4 unicast\nnetwork 10.1.2.0/24"
-    )
+    networks(r5, ["10.1.2.0/24"])
 
     # Verify cleanup - normal route from R4 (which got it from R5) should be back on R1
     def _route_restored():
@@ -851,15 +902,8 @@ def test_upa_only_update_rule():
 
     # Step 1: Add a non-UPA static route on R1
     step("Step 6.1: Configure non-UPA static route 192.168.100.0/24 on R1")
-    r1.vtysh_cmd(
-        """
-    conf t
-    ip route 192.168.100.0/24 Null0
-    router bgp 65001
-     address-family ipv4 unicast
-      network 192.168.100.0/24
-    """
-    )
+    r1.vtysh_cmd("configure terminal\nip route 192.168.100.0/24 Null0")
+    networks(r1, ["192.168.100.0/24"])
 
     # Step 2: Verify R2 receives the static route (baseline check)
     step("Step 6.2: Verify R2 receives static route")
@@ -879,15 +923,7 @@ def test_upa_only_update_rule():
 
     # Step 3: Withdraw constituents to trigger UPA
     step("Step 6.3: Withdraw constituents from R5 to trigger UPA")
-    r5.vtysh_cmd(
-        """
-    conf t
-    router bgp 65006
-     address-family ipv4 unicast
-      no network 10.1.1.0/24
-      no network 10.1.2.0/24
-    """
-    )
+    networks(r5, ["10.1.1.0/24", "10.1.2.0/24"], present=False)
 
     # Step 4: Wait for UPA propagation to R2
     # R2 should receive UPA routes (with ExtCom) for the constituents
@@ -946,26 +982,11 @@ def test_upa_only_update_rule():
     step("Step 6.6: Cleanup - restore original state")
 
     # Remove static route
-    r1.vtysh_cmd(
-        """
-    conf t
-    no ip route 192.168.100.0/24 Null0
-    router bgp 65001
-     address-family ipv4 unicast
-      no network 192.168.100.0/24
-    """
-    )
+    r1.vtysh_cmd("configure terminal\nno ip route 192.168.100.0/24 Null0")
+    networks(r1, ["192.168.100.0/24"], present=False)
 
     # Restore constituents on R5
-    r5.vtysh_cmd(
-        """
-    conf t
-    router bgp 65006
-     address-family ipv4 unicast
-      network 10.1.1.0/24
-      network 10.1.2.0/24
-    """
-    )
+    networks(r5, ["10.1.1.0/24", "10.1.2.0/24"])
 
     # Wait for restoration to propagate: R1 should again see a normal
     # (non-UPA) route for the constituent from R4.
@@ -1028,22 +1049,25 @@ def test_neighbor_upa_dynamic_toggle():
     # Step 1: Verify baseline - R2 has 'neighbor upa'
     step("Step 7.1: Verify baseline - R2 has 'neighbor upa' configured")
 
-    config = r1.vtysh_cmd("show running-config")
+    config = datastore(r1, "running", "/frr-services:services")
+    neighbors = [
+        neighbor
+        for l3vpn in config.get("frr-services:services", {}).get("l3vpn", [])
+        if l3vpn.get("name") == "default"
+        for neighbor in l3vpn.get("frr-bgp:bgp", {}).get("neighbor", [])
+        if neighbor.get("address") == "10.0.2.2"
+    ]
+    assert neighbors, "Baseline failed: no neighbor 10.0.2.2 in running: {}".format(
+        config
+    )
     assert (
-        "neighbor 10.0.2.2 upa" in config
-    ), "Baseline failed: R2 should have 'neighbor upa' in config"
+        neighbors[0].get("address-family", {}).get("ipv4-unicast", {}).get("upa")
+        is True
+    ), "Baseline failed: R2 should have upa in config"
 
     # Step 2: Trigger UPA origination by withdrawing ALL constituents from R5
     step("Step 7.2: Withdraw constituents from R5 to trigger UPA")
-    r5.vtysh_cmd(
-        """
-    conf t
-    router bgp 65006
-     address-family ipv4 unicast
-      no network 10.1.1.0/24
-      no network 10.1.2.0/24
-    """
-    )
+    networks(r5, ["10.1.1.0/24", "10.1.2.0/24"], present=False)
 
     # Step 3: Verify R2 receives UPA routes WITH ExtCom (baseline)
     step("Step 7.3: Verify R2 receives UPA routes (baseline)")
@@ -1101,14 +1125,7 @@ def test_neighbor_upa_dynamic_toggle():
 
     # Step 4: Dynamically DISABLE 'neighbor upa' for R2
     step("Step 7.4b: Dynamically disable 'neighbor 10.0.2.2 upa'")
-    r1.vtysh_cmd(
-        """
-    conf t
-    router bgp 65001
-     address-family ipv4 unicast
-      no neighbor 10.0.2.2 upa
-    """
-    )
+    neighbor_ipv4(r1, "10.0.2.2", "upa")
 
     # Force update group recalculation for all peers
     r1.vtysh_cmd("clear ip bgp * soft out")
@@ -1159,14 +1176,7 @@ def test_neighbor_upa_dynamic_toggle():
 
     # Step 7: Dynamically RE-ENABLE 'neighbor upa' for R2
     step("Step 7.7: Dynamically re-enable 'neighbor 10.0.2.2 upa'")
-    r1.vtysh_cmd(
-        """
-    conf t
-    router bgp 65001
-     address-family ipv4 unicast
-      neighbor 10.0.2.2 upa
-    """
-    )
+    neighbor_ipv4(r1, "10.0.2.2", "upa", True)
 
     # Force update group recalculation for all peers
     r1.vtysh_cmd("clear ip bgp * soft out")
@@ -1209,15 +1219,7 @@ def test_neighbor_upa_dynamic_toggle():
 
     # Step 10: Cleanup - restore routes on R5
     step("Step 7.10: Cleanup - restore routes on R5")
-    r5.vtysh_cmd(
-        """
-    conf t
-    router bgp 65006
-     address-family ipv4 unicast
-      network 10.1.1.0/24
-      network 10.1.2.0/24
-    """
-    )
+    networks(r5, ["10.1.1.0/24", "10.1.2.0/24"])
 
     # Wait for restoration to propagate: R1 should again see a normal
     # (non-UPA) route for the constituent from R4.
@@ -1346,15 +1348,7 @@ def test_gr_stale_routes_trigger_upa():
     # Step 2: Ensure routes are advertised by R5 (clean state after previous tests)
     step("Step 8.2: Ensure routes are advertised by R5")
 
-    r5.vtysh_cmd(
-        """
-    conf t
-    router bgp 65006
-     address-family ipv4 unicast
-      network 10.1.1.0/24
-      network 10.1.2.0/24
-    """
-    )
+    networks(r5, ["10.1.1.0/24", "10.1.2.0/24"])
 
     # Step 3: Verify baseline - routes are present and valid on R1
     step("Step 8.3: Verify baseline - routes from R5 are present on R1")
@@ -1705,15 +1699,7 @@ def test_route_refresh_upa_persistence():
 
     # Step 1: Trigger UPA origination - R5 withdraws routes
     step("Step 9.1: Withdraw routes from R5 to trigger UPA on R1")
-    r5.vtysh_cmd(
-        """
-    conf t
-    router bgp 65006
-     address-family ipv4 unicast
-      no network 10.1.1.0/24
-      no network 10.1.2.0/24
-    """
-    )
+    networks(r5, ["10.1.1.0/24", "10.1.2.0/24"], present=False)
 
     # Step 2: Verify R2 has UPA baseline
     step("Step 9.2: Verify R2 receives UPA (baseline before refresh)")
@@ -1904,14 +1890,7 @@ def test_route_refresh_upa_persistence():
             ),
         ],
     )
-    r1.vtysh_cmd(
-        """
-        conf t
-        router bgp 65001
-        address-family ipv4 unicast
-        neighbor 10.0.2.2 route-map TO_R2 out
-        """
-    )
+    neighbor_ipv4(r1, "10.0.2.2", "export-route-map", "TO_R2")
 
     step("  - Prefix-list matches aggregate 10.1.0.0/16")
     step("  - Route-map clause 10: deny UPA aggregate")
@@ -1952,15 +1931,7 @@ def test_route_refresh_upa_persistence():
     step("Step 9.10: Cleanup - Restore routes first, then remove route-map")
 
     # Restore routes on R5 while route-map still active
-    r5.vtysh_cmd(
-        """
-    conf t
-    router bgp 65006
-     address-family ipv4 unicast
-      network 10.1.1.0/24
-      network 10.1.2.0/24
-    """
-    )
+    networks(r5, ["10.1.1.0/24", "10.1.2.0/24"])
 
     # Wait for routes to propagate and R1 to switch from UPA to normal
     def _r1_switched_to_normal():
@@ -1983,6 +1954,11 @@ def test_route_refresh_upa_persistence():
     edits_ok(
         r1,
         [
+            (
+                "delete",
+                NEIGHBOR_IPV4_UNICAST.format("10.0.2.2") + "/export-route-map",
+                None,
+            ),
             ("delete", "/frr-route-map:lib/route-map[name='TO_R2']", None),
             (
                 "delete",
@@ -1990,14 +1966,6 @@ def test_route_refresh_upa_persistence():
                 None,
             ),
         ],
-    )
-    r1.vtysh_cmd(
-        """
-        conf t
-        router bgp 65001
-        address-family ipv4 unicast
-        no neighbor 10.0.2.2 route-map TO_R2 out
-        """
     )
 
     # Soft refresh to advertise aggregate without filter
