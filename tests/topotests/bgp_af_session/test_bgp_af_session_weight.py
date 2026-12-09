@@ -28,7 +28,17 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from session import configure, established, neighbor, start, stat, vtysh_json, wait_for
+from session import (
+    af_delete,
+    af_merge,
+    configure,
+    established,
+    neighbor,
+    start,
+    stat,
+    vtysh_json,
+    wait_for,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -111,12 +121,7 @@ def test_weight_changed(tgen):
         pytest.skip(tgen.errors)
     before = counts(tgen)
     assert None not in before, "no counts at r2"
-    configure(
-        tgen.gears["r1"],
-        "router bgp 65001",
-        "address-family ipv4 unicast",
-        "neighbor 10.0.4.2 weight 200",
-    )
+    configure(tgen.gears["r1"], af_merge("10.0.4.2", "ipv4-unicast", {"weight": 200}))
     wait_for(one_reset(tgen, *before), "one reset for the new weight")
     wait_for(weight_is(tgen, 200), "the new weight")
 
@@ -126,11 +131,6 @@ def test_weight_removed(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     before = counts(tgen)
-    configure(
-        tgen.gears["r1"],
-        "router bgp 65001",
-        "address-family ipv4 unicast",
-        "no neighbor 10.0.4.2 weight",
-    )
+    configure(tgen.gears["r1"], af_delete("10.0.4.2", "ipv4-unicast", "weight"))
     wait_for(one_reset(tgen, *before), "one reset for the removed weight")
     wait_for(weight_is(tgen, 0), "the weight removed")

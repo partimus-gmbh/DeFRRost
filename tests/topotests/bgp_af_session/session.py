@@ -9,10 +9,12 @@ What the modules of bgp_af_session share: the topology of a module, the
 JSON of a neighbor, and waiting for a condition without a sleep.
 """
 
+import ipaddress
 import json
 import os
 
 from lib import topotest
+from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -24,7 +26,10 @@ def start(request, directory, routers):
     tgen = Topogen({"s1": tuple(routers)}, request.module.__name__)
     tgen.start_topology()
     for name, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, directory, name, "frr.conf"))
+        router.load_frr_config(
+            os.path.join(CWD, directory, name, "frr.conf"),
+            extra_daemons=[("bgpd", "--model")],
+        )
     tgen.start_router()
     return tgen
 
@@ -50,9 +55,39 @@ def stat(router, address, key):
     return peer.get("messageStats", {}).get(key)
 
 
-def configure(router, *lines):
-    "The lines in configuration mode, from the top."
-    router.vtysh_cmd("configure terminal\n" + "\n".join(lines) + "\n")
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+
+
+def _peer(peer):
+    "The list and the key of peer, a neighbor address or a group name."
+    try:
+        ipaddress.ip_address(peer)
+        return "neighbor", "address"
+    except ValueError:
+        return "group", "name"
+
+
+def af_merge(peer, family, leaves):
+    "The edit merging leaves into family of peer in the default instance."
+    lst, key = _peer(peer)
+    bgp = {lst: [{key: peer, "address-family": {family: leaves}}]}
+    return (
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+    )
+
+
+def af_delete(peer, family, leaf):
+    "The edit deleting leaf of family of peer in the default instance."
+    lst, key = _peer(peer)
+    xpath = "%s/%s[%s='%s']/address-family/%s/%s" % (BGP, lst, key, peer, family, leaf)
+    return ("delete", xpath, None)
+
+
+def configure(router, *edits):
+    "The edits (af_merge, af_delete) in one commit."
+    edits_ok(router, list(edits))
 
 
 def established(router, address):

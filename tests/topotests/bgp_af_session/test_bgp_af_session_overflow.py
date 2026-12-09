@@ -26,7 +26,16 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from session import configure, established, neighbor, start, stat, wait_for
+from session import (
+    af_delete,
+    af_merge,
+    configure,
+    established,
+    neighbor,
+    start,
+    stat,
+    wait_for,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -62,22 +71,14 @@ def test_other_family_keeps_overflow(tgen):
     r1 = tgen.gears["r1"]
     before = stat(tgen.gears["r2"], "10.0.5.1", "connectionsEstablished")
     configure(
-        r1,
-        "router bgp 65001",
-        "address-family ipv6 unicast",
-        "neighbor 10.0.5.2 maximum-prefix 100",
+        r1, af_merge("10.0.5.2", "ipv6-unicast", {"prefix-limit": {"maximum": 100}})
     )
     family = (
         neighbor(r1, "10.0.5.2").get("addressFamilyInfo", {}).get("ipv6Unicast", {})
     )
     assert family.get("prefixAllowedMax") == 100, "IPv6's limit: %s" % family
     assert over_limit(tgen), "IPv6's limit ended IPv4's overflow"
-    configure(
-        r1,
-        "router bgp 65001",
-        "address-family ipv6 unicast",
-        "no neighbor 10.0.5.2 maximum-prefix",
-    )
+    configure(r1, af_delete("10.0.5.2", "ipv6-unicast", "prefix-limit"))
     assert over_limit(tgen), "IPv6's removed limit ended IPv4's overflow"
     assert (
         stat(tgen.gears["r2"], "10.0.5.1", "connectionsEstablished") == before
@@ -91,10 +92,7 @@ def test_own_limit_ends_overflow(tgen):
     r1 = tgen.gears["r1"]
     before = stat(tgen.gears["r2"], "10.0.5.1", "connectionsEstablished")
     configure(
-        r1,
-        "router bgp 65001",
-        "address-family ipv4 unicast",
-        "neighbor 10.0.5.2 maximum-prefix 10",
+        r1, af_merge("10.0.5.2", "ipv4-unicast", {"prefix-limit": {"maximum": 10}})
     )
     wait_for(established(r1, "10.0.5.2"), "r1's session")
 

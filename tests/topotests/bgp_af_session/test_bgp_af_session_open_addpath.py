@@ -26,7 +26,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from session import configure, neighbor, start, wait_for
+from session import af_delete, af_merge, configure, neighbor, start, wait_for
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -83,9 +83,7 @@ def test_tx_in_both(tgen):
         pytest.skip(tgen.errors)
     configure(
         tgen.gears["r2"],
-        "router bgp 65002",
-        "address-family ipv6 unicast",
-        "neighbor 10.0.2.1 addpath-tx-all-paths",
+        af_merge("10.0.2.1", "ipv6-unicast", {"addpath": {"send": "all"}}),
     )
     wait_for(
         tx_is(tgen, {"ipv4Unicast": True, "ipv6Unicast": True}),
@@ -97,12 +95,7 @@ def test_tx_removed_in_one(tgen):
     "All paths removed in IPv4: TX in IPv6 only."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    configure(
-        tgen.gears["r2"],
-        "router bgp 65002",
-        "address-family ipv4 unicast",
-        "no neighbor 10.0.2.1 addpath-tx-all-paths",
-    )
+    configure(tgen.gears["r2"], af_delete("10.0.2.1", "ipv4-unicast", "addpath/send"))
     wait_for(
         tx_is(tgen, {"ipv4Unicast": False, "ipv6Unicast": True}),
         "TX with IPv4 all paths removed",
