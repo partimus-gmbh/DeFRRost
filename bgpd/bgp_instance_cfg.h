@@ -122,16 +122,6 @@ extern enum bgp_cfg_result bgp_instance_gr_rib_stale_time_unset(struct bgp *bgp)
 extern enum bgp_cfg_result bgp_instance_deterministic_med_set(struct bgp *bgp);
 
 /* CLI: no bgp deterministic-med */
-/*
- * Rule: deterministic-med stays while a peer of the instance sends the
- * best path per AS (addpath-tx-bestpath-per-AS), which needs it.
- * deterministic_med: it is set. best_per_as_in_use: such a peer exists.
- */
-extern enum bgp_cfg_result bgp_deterministic_med_unset_rule(bool deterministic_med,
-							    bool best_per_as_in_use,
-							    struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_instance_deterministic_med_unset_check(const struct bgp *bgp,
-								      struct bgp_cfg_out *out);
 /* The best path run happens only when the flag was set. */
 extern enum bgp_cfg_result bgp_instance_deterministic_med_unset(struct bgp *bgp);
 
@@ -311,21 +301,6 @@ extern enum bgp_cfg_result bgp_instance_gr_select_defer_time_unset(struct bgp *b
 /* CLI: no bgp graceful-restart preserve-fw-state */
 extern enum bgp_cfg_result bgp_instance_gr_preserve_fw_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_gr_preserve_fw_unset(struct bgp *bgp);
-
-/* CLI: bgp graceful-shutdown */
-/* CLI: no bgp graceful-shutdown */
-/*
- * Rules: an instance takes graceful shutdown of its own, and gives it up,
- * only while the process has none. process_graceful_shutdown: the process
- * has it. Each of the two has a text of its own.
- */
-extern enum bgp_cfg_result bgp_graceful_shutdown_instance_set_rule(bool process_graceful_shutdown,
-								   struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_graceful_shutdown_instance_unset_rule(bool process_graceful_shutdown,
-								     struct bgp_cfg_out *out);
-/* The checks read the flag of the process and look at no instance. */
-extern enum bgp_cfg_result bgp_instance_graceful_shutdown_set_check(struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_instance_graceful_shutdown_unset_check(struct bgp_cfg_out *out);
 
 /*
  * What graceful shutdown and its removal do for one instance once the
@@ -513,17 +488,6 @@ struct in_addr;
 
 /* CLI: no bgp router-id [A.B.C.D] */
 /*
- * Rule: a removal that names a router-id must name the configured one.
- * router_id: the address of the command, NULL when it gives none.
- * configured: the configured router-id, 0.0.0.0 when there is none.
- */
-extern enum bgp_cfg_result bgp_router_id_unset_rule(const struct in_addr *router_id,
-						    const struct in_addr *configured,
-						    struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_instance_router_id_unset_check(const struct bgp *bgp,
-							      const struct in_addr *router_id,
-							      struct bgp_cfg_out *out);
-/*
  * The instance has no configured router-id afterwards and takes the one
  * zebra gave it. That is done also when none was configured.
  */
@@ -534,22 +498,6 @@ extern enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp);
  * graceful restart notes, long-lived stale time, the remaining bestpath
  * knobs, default capabilities, import-check and shutdown.
  */
-
-/* CLI: bgp shutdown message MSG... */
-/*
- * len: the bytes of the message, which is the words of the command joined
- * by one space each. More than BGP_ADMIN_SHUTDOWN_MSG_LEN of them are
- * refused with a text.
- */
-extern enum bgp_cfg_result bgp_shutdown_message_rule(size_t len, struct bgp_cfg_out *out);
-/* msg: the message, NULL: none. The check reads no instance. */
-extern enum bgp_cfg_result bgp_instance_shutdown_message_set_check(const char *msg,
-								   struct bgp_cfg_out *out);
-/*
- * Calls bgp_shutdown_enable() for the instance with the message (NULL:
- * none) and with a notification. The message stays the caller's.
- */
-extern enum bgp_cfg_result bgp_instance_shutdown_message_set(struct bgp *bgp, const char *msg);
 
 /* CLI: [no$no] bgp hard-administrative-reset */
 extern enum bgp_cfg_result bgp_instance_hard_admin_reset_set(struct bgp *bgp);
@@ -613,11 +561,6 @@ extern enum bgp_cfg_result bgp_instance_bestpath_aigp_unset(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_bestpath_use_imported_attrs_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_bestpath_use_imported_attrs_unset(struct bgp *bgp);
 
-/* CLI: [no$no] bgp bestpath prefer-mpls-over-srv6 */
-/* The best path run happens only when the flag changes. */
-extern enum bgp_cfg_result bgp_instance_bestpath_prefer_mpls_over_srv6_set(struct bgp *bgp);
-extern enum bgp_cfg_result bgp_instance_bestpath_prefer_mpls_over_srv6_unset(struct bgp *bgp);
-
 /* CLI: bgp bestpath med <confed [missing-as-worst]|missing-as-worst [confed]> */
 /* CLI: no bgp bestpath med <confed [missing-as-worst]|missing-as-worst [confed]> */
 /*
@@ -667,7 +610,6 @@ extern enum bgp_cfg_result bgp_instance_condadv_timer_unset(struct bgp *bgp);
  */
 extern enum bgp_cfg_result bgp_instance_default_originate_timer_set(struct bgp *bgp,
 								    uint16_t timer);
-extern enum bgp_cfg_result bgp_instance_default_originate_timer_unset(struct bgp *bgp);
 
 /*
  * Update delay, timers, the creation and the removal of an instance and
@@ -700,7 +642,6 @@ extern enum bgp_cfg_result bgp_instance_suppress_duplicates_unset(struct bgp *bg
  * BGP_WRITE_PACKET_MAX. The number of the `no` form is not looked at.
  */
 extern enum bgp_cfg_result bgp_instance_write_quanta_set(struct bgp *bgp, uint32_t quanta);
-extern enum bgp_cfg_result bgp_instance_write_quanta_unset(struct bgp *bgp);
 
 /* CLI: [no] read-quanta (1-10)$quanta */
 /*
@@ -708,7 +649,6 @@ extern enum bgp_cfg_result bgp_instance_write_quanta_unset(struct bgp *bgp);
  * BGP_READ_PACKET_MAX. The number of the `no` form is not looked at.
  */
 extern enum bgp_cfg_result bgp_instance_read_quanta_set(struct bgp *bgp, uint32_t quanta);
-extern enum bgp_cfg_result bgp_instance_read_quanta_unset(struct bgp *bgp);
 
 /* CLI: bgp route-reflector allow-outbound-policy */
 /*
@@ -731,12 +671,6 @@ extern enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_unset(struct bg
 
 /* CLI: timers bgp (0-65535) (0-65535) */
 /*
- * Rule: a holdtime is 0 or at least 3 seconds. The text says "greater
- * than 3", and 3 is taken. The rule asks nothing of the running state, so
- * the classic command asks it without an adapter.
- */
-extern enum bgp_cfg_result bgp_timers_set_rule(uint32_t holdtime, struct bgp_cfg_out *out);
-/*
  * keepalive and holdtime in seconds. connect_retry: the connect retry
  * time the instance gets with them, for the classic command the default
  * of the profile. Calls bgp_timers_set() with these and with
@@ -748,59 +682,16 @@ extern enum bgp_cfg_result bgp_instance_timers_set(struct bgp *bgp, uint32_t kee
 						   uint32_t holdtime, uint32_t connect_retry,
 						   struct bgp_cfg_out *out);
 
-/* CLI: no timers bgp [(0-65535) (0-65535)] */
-/*
- * keepalive, holdtime and connect_retry: the defaults of the profile,
- * which the caller has (bgp_vty.h defines them for each file that includes
- * it, and this file does not). The numbers of the command are not looked
- * at. Calls bgp_timers_set() as the set form does, and no rule is asked.
- */
-extern enum bgp_cfg_result bgp_instance_timers_unset(struct bgp *bgp, uint32_t keepalive,
-						     uint32_t holdtime, uint32_t connect_retry,
-						     struct bgp_cfg_out *out);
-
 /* CLI: update-delay (0-3600)$delay [(1-3600)$wait] */
 /*
- * Everywhere below establish_wait is the wait that is stored: a caller
- * whose command names none passes the update delay itself. The form given
- * outside an instance is in bgp_global_cfg.h.
+ * Stores both values. Nothing is called. establish_wait is the wait that
+ * is stored: a caller whose command names none passes the update delay
+ * itself.
  */
-/*
- * Rule, shared with the form outside an instance: the establish wait is
- * not longer than the update delay.
- */
-extern enum bgp_cfg_result bgp_update_delay_wait_rule(uint16_t update_delay,
-						      uint16_t establish_wait,
-						      struct bgp_cfg_out *out);
-/*
- * Rule: an instance takes no update delay of its own while the process has
- * one, and that is asked before the establish wait.
- * global_update_delay: the update delay of the process, 0 for none.
- */
-extern enum bgp_cfg_result bgp_update_delay_set_rule(uint16_t global_update_delay,
-						     uint16_t update_delay, uint16_t establish_wait,
-						     struct bgp_cfg_out *out);
-/*
- * The check of the classic command. It reads the update delay of the
- * process and nothing of an instance, so it takes none.
- */
-extern enum bgp_cfg_result bgp_instance_update_delay_set_check(uint16_t update_delay,
-							       uint16_t establish_wait,
-							       struct bgp_cfg_out *out);
-/* Stores both values. Nothing is called. */
 extern enum bgp_cfg_result bgp_instance_update_delay_set(struct bgp *bgp, uint16_t update_delay,
 							 uint16_t establish_wait);
 
 /* CLI: no update-delay [(0-3600) [(1-3600)]] */
-/*
- * Rule: an instance gives up no update delay while the process has one,
- * whether the instance has one of its own or not.
- * global_update_delay: the update delay of the process, 0 for none.
- */
-extern enum bgp_cfg_result bgp_update_delay_unset_rule(uint16_t global_update_delay,
-						       struct bgp_cfg_out *out);
-/* The check of the classic command, which reads the process as above. */
-extern enum bgp_cfg_result bgp_instance_update_delay_unset_check(struct bgp_cfg_out *out);
 /*
  * Stores BGP_UPDATE_DELAY_DEFAULT for both values. The numbers of the
  * command are not looked at. Nothing is called.

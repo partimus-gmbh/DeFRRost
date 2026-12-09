@@ -46,8 +46,6 @@ struct bgp_path_info_mpath {
 extern int bgp_maximum_paths_set(struct bgp *bgp, afi_t afi, safi_t safi,
 				 int peertype, uint16_t maxpaths,
 				 bool clusterlen);
-extern int bgp_maximum_paths_unset(struct bgp *bgp, afi_t afi, safi_t safi,
-				   int peertype);
 
 /* Functions used by bgp_best_selection to record current
  * multipath selections

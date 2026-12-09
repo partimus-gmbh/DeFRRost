@@ -27,7 +27,7 @@
  *
  * Overlap: the table refuses the same prefix twice. It does not refuse a
  * range that contains another or lies in another: that is a rule of the
- * configuration, which asks bgp_listen_range_overlap().
+ * configuration.
  *
  * The dynamic neighbors do not belong to the table: removing an entry
  * leaves them, its caller decides what becomes of them.
@@ -87,12 +87,6 @@ bgp_listen_range_lookup_group(const struct bgp *bgp, const char *group, const st
 /* The entry with exactly prefix, of any group, or NULL. */
 extern const struct bgp_listen_range *bgp_listen_range_find(const struct bgp *bgp,
 							    const struct prefix *prefix);
-/*
- * The first entry in the order of the table whose prefix contains prefix or
- * lies in it (the same prefix too), or NULL.
- */
-extern const struct bgp_listen_range *bgp_listen_range_overlap(const struct bgp *bgp,
-							       const struct prefix *prefix);
 /* The number of entries of group (NULL: of every group) in afi (AFI_UNSPEC: all). */
 extern unsigned int bgp_listen_range_count(const struct bgp *bgp, const char *group, afi_t afi);
 

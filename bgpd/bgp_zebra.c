@@ -2758,35 +2758,6 @@ void bgp_zclient_reset(void)
 	zclient_reset(bgp_zclient);
 }
 
-void bgp_zebra_update_srv6_encap_routes(struct bgp *bgp, afi_t afi, struct bgp *from_bgp, bool add)
-{
-	struct bgp_table *table;
-	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
-
-	if (!bgp_install_info_to_zebra(bgp))
-		return;
-
-	table = bgp->rib[afi][SAFI_UNICAST];
-	if (!table)
-		return;
-
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) || pi->type != ZEBRA_ROUTE_BGP)
-				continue;
-
-			struct bgp_attr_srv6_vpn *vpn = bgp_attr_get_srv6_vpn(pi->attr);
-			struct bgp_attr_srv6_service *srv6_l3service =
-				bgp_attr_get_srv6_l3service(pi->attr);
-
-			if ((srv6_l3service && !sid_zero_ipv6(&srv6_l3service->sid)) ||
-			    (vpn && !sid_zero_ipv6(&vpn->sid)))
-				bgp_zebra_route_install(dest, pi, bgp, add, NULL, false);
-		}
-	}
-}
-
 /*
  * Ask zebra for the router ID of the default VRF, which every instance of
  * the default VRF takes (bm->router_id_zebra). bgpd asks as long as it is

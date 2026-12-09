@@ -129,21 +129,6 @@ extern void community_list_terminate(struct community_list_handler *ch);
  */
 extern const char *community_list_error_text(int ret);
 
-extern int community_list_set(struct community_list_handler *ch,
-			      const char *name, const char *str,
-			      const char *seq, int direct, int style);
-extern void community_list_unset(struct community_list_handler *ch,
-				 const char *name, const char *str,
-				 const char *seq, int direct, int style);
-extern int extcommunity_list_set(struct community_list_handler *ch,
-				 const char *name, const char *str,
-				 const char *seq, int direct, int style);
-extern void extcommunity_list_unset(struct community_list_handler *ch,
-				    const char *name, const char *str,
-				    const char *seq, int direct, int style);
-extern int lcommunity_list_set(struct community_list_handler *ch,
-			       const char *name, const char *str,
-			       const char *seq, int direct, int style);
 extern bool lcommunity_list_valid(const char *community, int style);
 
 /* One entry for community_list_replace(). */
@@ -175,9 +160,6 @@ struct community_list_value {
 extern void community_list_replace(struct community_list_handler *ch, int master,
 				   const char *name, int style,
 				   struct community_list_value *values, size_t count);
-extern void lcommunity_list_unset(struct community_list_handler *ch,
-				  const char *name, const char *str,
-				  const char *seq, int direct, int style);
 
 extern struct community_list_master *
 community_list_master_lookup(struct community_list_handler *ch, int master);
