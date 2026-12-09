@@ -17,6 +17,11 @@ import functools
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 
+ROOT = "/frr-services:services"
+BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+# the IP-VRF of the default VRF in the domain dc
+IPVRF = ROOT + "/l3vpn[name='default']/domain[name='dc']"
+
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
@@ -63,7 +68,7 @@ ip link set dev r2-eth1 master br10
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -71,6 +76,12 @@ ip link set dev r2-eth1 master br10
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def neighbor_evpn(router, leaves):
+    "r1's EVPN of the neighbor 192.168.1.2 gets leaves (merged)."
+    neighbor = {"address": "192.168.1.2", "address-family": {"l2vpn-evpn": leaves}}
+    edit_ok(router, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
 
 
 def test_bgp_evpn_route_map_match_route_type5():
@@ -110,9 +121,21 @@ def test_bgp_evpn_route_map_match_route_type5():
 def test_bgp_evpn_route_map_match_route_type2():
     tgen = get_topogen()
 
-    # Change to L2VNI
+    # Change to L2VNI: the IP-VRF of the default VRF with the L3VNI 10 goes,
+    # VNI 10 becomes its bridge domain, at r2 with the RD 10.10.10.2:2
     for machine in [tgen.gears["r1"], tgen.gears["r2"]]:
-        machine.vtysh_cmd("configure terminal\nno vni 10")
+        evpn = {"vni": 10}
+        if machine.name == "r2":
+            evpn["rd"] = {"auto-index": 2}
+        vpls = {"name": "bd10", "domain": [{"name": "dc", "evpn": evpn}]}
+        default = {"name": "default", "vpls": [vpls]}
+        edits_ok(
+            machine,
+            [
+                ("remove", IPVRF, None),
+                ("merge", ROOT, {"frr-services:services": {"l3vpn": [default]}}),
+            ],
+        )
 
     def _check_l2vni():
         for machine in [tgen.gears["r1"], tgen.gears["r2"]]:
@@ -132,6 +155,18 @@ def test_bgp_evpn_route_map_match_route_type2():
         .rstrip()
     )
     rt2 = "/frr-route-map:lib/route-map[name='rt2']/entry[sequence='30']"
+    # the MAC access-list the match of rt2 names: c2's MAC
+    mac_list = {
+        "type": "mac",
+        "name": c2_mac,
+        "entry": [{"sequence": 5, "action": "permit", "mac": c2_mac}],
+    }
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-filter:lib",
+        {"frr-filter:lib": {"access-list": [mac_list]}},
+    )
     edit_ok(
         tgen.gears["r1"],
         "merge",
@@ -160,16 +195,7 @@ def test_bgp_evpn_route_map_match_route_type2():
             }
         },
     )
-    tgen.gears["r1"].vtysh_cmd(
-        "\n".join(
-            [
-                "configure",
-                "router bgp 65001",
-                "address-family l2vpn evpn",
-                "neighbor 192.168.1.2 route-map rt2 in",
-            ]
-        )
-    )
+    neighbor_evpn(tgen.gears["r1"], {"import-route-map": "rt2"})
 
     def _check_filter_mac():
         output = json.loads(
@@ -230,16 +256,7 @@ def test_bgp_evpn_route_map_match_route_type2():
             ),
         ],
     )
-    tgen.gears["r1"].vtysh_cmd(
-        "\n".join(
-            [
-                "configure",
-                "router bgp 65001",
-                "address-family l2vpn evpn",
-                "neighbor 192.168.1.2 route-map rt2 out",
-            ]
-        )
-    )
+    neighbor_evpn(tgen.gears["r1"], {"export-route-map": "rt2"})
 
     def _check_filter_type2():
         output = json.loads(
