@@ -1848,13 +1848,6 @@ void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
 	    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
 		ifindex = peer->connection->su.sin6.sin6_scope_id;
 
-	/*
-	 * The interfaces are those of the neighbor's address in NHT. The
-	 * address is tracked from here, not only from the session's start: a
-	 * neighbor with no family active never starts. Where zebra has not
-	 * resolved it yet, its answer turns the RAs on (bgp_process_nexthop_update()).
-	 */
-	bgp_peer_connection_reg_with_nht(peer->connection);
 	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex, false);
 	if (!bnc)
 		return;
