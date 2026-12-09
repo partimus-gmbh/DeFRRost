@@ -504,14 +504,14 @@ def _bfd_params(m):
 
 
 def _local_as(m):
-    leaves = [("local-as/as-number", parse_asn(m.group(1)))]
-    if m.group(2):
-        leaves.append(("local-as/prepend-on-receive", False))
-    if m.group(3):
-        leaves.append(("local-as/prepend-instance-as-on-send", False))
-    if m.group(4):
-        leaves.append(("local-as/dual-as", True))
-    return leaves
+    """The whole local-as setting: the classic command sets each option,
+    so one it leaves out is off, also when an earlier line set it."""
+    return [
+        ("local-as/as-number", parse_asn(m.group(1))),
+        ("local-as/prepend-on-receive", not m.group(2)),
+        ("local-as/prepend-instance-as-on-send", not m.group(3)),
+        ("local-as/dual-as", bool(m.group(4))),
+    ]
 
 
 def _update_source(m):
