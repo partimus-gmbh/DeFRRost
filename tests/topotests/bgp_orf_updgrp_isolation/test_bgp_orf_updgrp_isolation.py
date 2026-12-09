@@ -55,9 +55,7 @@ from lib.topogen import Topogen, get_topogen
 
 pytestmark = [
     pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: capability orf prefix-list"
-    ),
+    pytest.mark.mgmtd,
 ]
 
 
@@ -90,7 +88,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for rname, router in router_list.items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)), extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
