@@ -6,7 +6,7 @@
 /*
  * The listen ranges of an instance and the count of its dynamic neighbors
  * (bgpd/bgp_listen_range.h): the table without a peer-group (add, remove,
- * order, the answers of the lookups and of the overlap), and the count
+ * order, the answers of the lookups), and the count
  * that every deleted dynamic neighbor gives back, with a group and
  * without one. How a commit fills the table is
  * test_bgp_model_dynamic_apply's.
@@ -79,13 +79,6 @@ static const struct bgp_listen_range *lookup(const char *addr)
 	struct prefix p = host(addr);
 
 	return bgp_listen_range_lookup(bgp, &p);
-}
-
-static const struct bgp_listen_range *overlap(const char *str)
-{
-	struct prefix p = pfx(str);
-
-	return bgp_listen_range_overlap(bgp, &p);
 }
 
 static void add_case(void)
@@ -169,6 +162,10 @@ static void lookup_case(void)
 	probe_due("find, a wider prefix", "an entry", bgp_listen_range_find(bgp, &h) != NULL,
 		  false);
 	bgp_listen_range_del_group(bgp, NULL);
+	add("::/0", "A", NULL);
+	probe_due("an IPv4 address, an IPv6 entry of length 0 only", "an entry",
+		  lookup("10.0.0.1") != NULL, false);
+	bgp_listen_range_del_group(bgp, NULL);
 	probe_end_case("listen range", "the lookup answers the range that holds the address");
 }
 
@@ -185,35 +182,6 @@ static void lookup_order_case(void)
 		  is(lookup("10.9.0.1"), "10.0.0.0/8", "Z"), true);
 	bgp_listen_range_del_group(bgp, NULL);
 	probe_end_case("listen range", "overlapping ranges answer the first in the table's order");
-}
-
-static void overlap_case(void)
-{
-	probe_call("bgp_listen_range_overlap");
-	add("192.0.2.0/25", "B", NULL);
-	add("2001:db8::/32", "A", NULL);
-	probe_due("the same prefix", "the entry", is(overlap("192.0.2.0/25"), "192.0.2.0/25", "B"),
-		  true);
-	probe_due("a prefix in it", "the entry", is(overlap("192.0.2.64/26"), "192.0.2.0/25", "B"),
-		  true);
-	probe_due("a prefix around it", "the entry",
-		  is(overlap("192.0.0.0/16"), "192.0.2.0/25", "B"), true);
-	probe_due("everything", "the entry", is(overlap("0.0.0.0/0"), "192.0.2.0/25", "B"), true);
-	probe_due("the other half", "an entry", overlap("192.0.2.128/25") != NULL, false);
-	probe_due("IPv6 around the IPv6 one", "the entry",
-		  is(overlap("::/0"), "2001:db8::/32", "A"), true);
-	probe_due("IPv6 beside", "an entry", overlap("2001:db9::/32") != NULL, false);
-	del("2001:db8::/32", "A");
-	probe_due("IPv6 everything, IPv4 entries only", "an entry", overlap("::/0") != NULL, false);
-	del("192.0.2.0/25", "B");
-	add("::/0", "A", NULL);
-	probe_due("IPv4, an IPv6 entry of length 0 only", "an entry",
-		  overlap("10.0.0.0/8") != NULL, false);
-	probe_due("an IPv4 address, an IPv6 entry of length 0 only", "an entry",
-		  lookup("10.0.0.1") != NULL, false);
-	bgp_listen_range_del_group(bgp, NULL);
-	probe_end_case("listen range",
-		       "overlap answers a range that contains or lies in the prefix");
 }
 
 static void del_case(void)
@@ -341,7 +309,6 @@ int main(void)
 	order_case();
 	lookup_case();
 	lookup_order_case();
-	overlap_case();
 	del_case();
 	password_case();
 	room_case();

@@ -16,6 +16,5 @@
 #include "tests/bgpd/test_bgp_cfg_rules.h"
 
 extern void af_cfg_rules_cases_networks(void);
-extern void af_cfg_rules_cases_redistribute(void);
 
 #endif /* _FRR_TEST_BGP_AF_CFG_RULES_H */

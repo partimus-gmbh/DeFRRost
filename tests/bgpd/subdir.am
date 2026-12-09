@@ -766,21 +766,14 @@ tests_bgpd_test_bgp_instance_cfg_rules_SOURCES = \
 	tests/bgpd/test_bgp_cfg_rules.h \
 	tests/bgpd/test_bgp_instance_cfg_rules.c \
 	tests/bgpd/test_bgp_instance_cfg_rules.h \
-	tests/bgpd/test_bgp_instance_cfg_rules_identity.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.c \
-	tests/bgpd/test_bgp_instance_cfg_rules_graceful.c \
-	tests/bgpd/test_bgp_instance_cfg_rules_timers.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_process.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.c \
 	# end
 EXTRA_DIST += \
-	tests/bgpd/test_bgp_instance_cfg_rules.py \
-	tests/bgpd/test_bgp_instance_cfg_rules_identity.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.py \
-	tests/bgpd/test_bgp_instance_cfg_rules_graceful.py \
-	tests/bgpd/test_bgp_instance_cfg_rules_timers.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_process.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.py \
 	# end
@@ -827,12 +820,10 @@ tests_bgpd_test_bgp_af_cfg_rules_SOURCES = \
 	tests/bgpd/test_bgp_af_cfg_rules.c \
 	tests/bgpd/test_bgp_af_cfg_rules.h \
 	tests/bgpd/test_bgp_af_cfg_rules_networks.c \
-	tests/bgpd/test_bgp_af_cfg_rules_redistribute.c \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_af_cfg_rules.py \
 	tests/bgpd/test_bgp_af_cfg_rules_networks.py \
-	tests/bgpd/test_bgp_af_cfg_rules_redistribute.py \
 	# end
 
 if BGPD

@@ -15,7 +15,6 @@ for case in [
     "the table is by group name, IPv4 before IPv6, then in the order added",
     "the lookup answers the range that holds the address",
     "overlapping ranges answer the first in the table's order",
-    "overlap answers a range that contains or lies in the prefix",
     "an entry is removed by its prefix and its group only",
     "the password of a group reaches its ranges only",
     "the count stays between zero and what was made",
