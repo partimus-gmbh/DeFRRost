@@ -747,7 +747,9 @@ RUNNING_CONFIG = re.compile(r"\b(show run(ning-config)?|write term(inal)?)\b")
 CONFIG_BGP = re.compile(
     r"^\s*(no\s+)?(router bgp\b|neighbor \S+ \S|address-family \S|bgp [a-z]|"
     r"redistribute \S|network \S|timers bgp |aggregate-address |maximum-paths |"
-    r"(rd|rt|label|import|export|nexthop) vpn\b|import vrf )",
+    r"(rd|rt|label|import|export|nexthop) vpn\b|import vrf |nexthop prefer-global|"
+    r"advertisement-delay |use-underlays-nexthop-weight|coalesce-time |"
+    r"(write|read)-quanta |update-delay |distance bgp )",
     re.M,
 )
 
