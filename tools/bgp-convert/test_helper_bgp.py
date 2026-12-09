@@ -900,10 +900,52 @@ def test_the_helper_follows_each_routers_bgpd():
         for name in topo["routers"]:
             tgen.add_router(name, "-l 0.0.0.0 --model" if name == "r1" else "")
         assert bgp.create_router_bgp(tgen, topo["routers"], build=True) is True
-        start = bgp_model_config.start_of(tgen, "r1")
-        assert start and "frr-services:services" in start, start
+
+        def built(name):
+            path = os.path.join(logdir, name, bgp_model_config.BUILD_FILE)
+            if not os.path.exists(path):
+                return None
+            with open(path) as f:
+                return json.load(f)
+
+        assert "frr-services:services" in (built("r1") or {}), built("r1")
         assert not os.path.exists(os.path.join(logdir, "r1", FRRCFG_FILE))
         for name in set(topo["routers"]) - {"r1"}:
-            assert bgp_model_config.start_of(tgen, name) is None, name
+            assert built(name) is None, name
             with open(os.path.join(logdir, name, FRRCFG_FILE)) as f:
                 assert "router bgp " in f.read(), name
+
+
+def test_a_build_without_backup_leaves_the_start(monkeypatch):
+    """build_config_from_json(save_bkup=False) commits its build but keeps
+    the start that reset_config_on_routers() goes back to, and every build
+    is committed whole, not merged into an earlier one."""
+    topo = topology(CORPUS_TOPO)
+    other = copy.deepcopy(topo)
+    other["routers"]["r1"]["bgp"]["router_id"] = "9.9.9.9"
+    commits = []
+    monkeypatch.setattr(
+        bgp_model_config,
+        "load",
+        lambda tgen, router, doc, removes: commits.append((router, doc)),
+    )
+    with tempfile.TemporaryDirectory() as logdir:
+        tgen = FakeTgen(topo, logdir)
+        for name in topo["routers"]:
+            tgen.add_router(name, "--model")
+
+        def build(t, save):
+            bgp.create_router_bgp(tgen, t["routers"], build=True)
+            del commits[:]
+            bgp_model_config.load_start(tgen, ["r1"], save)
+            assert [r for r, _ in commits] == ["r1"], commits
+            return commits[0][1]
+
+        start = build(topo, True)
+        assert bgp_model_config.start_of(tgen, "r1") == start
+        changed = build(other, False)
+        assert changed != start
+        assert "9.9.9.9" in json.dumps(changed)
+        assert bgp_model_config.start_of(tgen, "r1") == start
+        assert build(topo, True) == start
+        assert bgp_model_config.start_of(tgen, "r1") == start
