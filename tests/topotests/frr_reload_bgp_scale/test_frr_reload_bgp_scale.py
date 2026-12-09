@@ -60,7 +60,9 @@ IGNORED_DELTA = ("log commands", "no log commands", "domainname ", "no domainnam
 TIMES = {}
 
 # The route-maps and the prefix-list of every configuration: model data, in
-# the YANG section that ends each file
+# the YANG section that ends each file, in the form mgmtd prints it back (an
+# identity of the leaf's own module without its prefix), since frr-reload
+# compares the section's JSON as it is written
 POLICY = {
     "frr-filter:lib": {
         "prefix-list": [
@@ -88,7 +90,7 @@ POLICY = {
                         "action": "permit",
                         "match-condition": [
                             {
-                                "condition": "frr-route-map:ipv4-prefix-list",
+                                "condition": "ipv4-prefix-list",
                                 "rmap-match-condition": {"list-name": "PL-IN"},
                             }
                         ],
