@@ -148,10 +148,10 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
-    build_config_from_json(tgen, topo)
+    build_config_from_json(tgen, topo, bgp_model=True)
 
     global BGP_CONVERGENCE
     global ADDR_TYPES
@@ -208,7 +208,7 @@ def test_vrf_with_multiple_links_p1(request):
     )
 
     topo_modify = deepcopy(topo)
-    build_config_from_json(tgen, topo_modify)
+    build_config_from_json(tgen, topo_modify, bgp_model=True)
 
     interfaces = ["link1", "link2", "link3", "link4"]
     for interface in interfaces:
@@ -259,7 +259,7 @@ def test_vrf_with_multiple_links_p1(request):
     create_interfaces_cfg(tgen, topo_modify["routers"])
 
     step("Create bgp config")
-    result = create_router_bgp(tgen, topo_modify["routers"])
+    result = create_router_bgp(tgen, topo_modify["routers"], model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify BGP convergence")
@@ -330,7 +330,7 @@ def test_vrf_with_multiple_links_p1(request):
                 }
             )
 
-    result = create_router_bgp(tgen, topo_modify, input_dict_3)
+    result = create_router_bgp(tgen, topo_modify, input_dict_3, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Verify routes are installed with same nexthop in different" " VRFs")
@@ -624,7 +624,7 @@ def test_vrf_with_multiple_links_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo_modify, input_dict_5)
+    result = create_router_bgp(tgen, topo_modify, input_dict_5, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     result = verify_bgp_convergence(tgen, topo_modify)
@@ -733,7 +733,7 @@ def test_vrf_with_multiple_links_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo_modify, input_dict_7)
+    result = create_router_bgp(tgen, topo_modify, input_dict_7, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("R3 should install prefixes from both next-hops (R2 and R4)")
@@ -996,7 +996,7 @@ def test_vrf_with_multiple_links_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo_modify, input_dict_6)
+    result = create_router_bgp(tgen, topo_modify, input_dict_6, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     result = verify_bgp_convergence(tgen, topo_modify)
@@ -1211,7 +1211,7 @@ def test_shut_noshut_p1(request):
                 }
             )
 
-    result = create_router_bgp(tgen, topo, input_dict_3)
+    result = create_router_bgp(tgen, topo, input_dict_3, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Api call to modify BGP timers")
@@ -1499,7 +1499,7 @@ def test_shut_noshut_p1(request):
         },
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_4)
+    result = create_router_bgp(tgen, topo, input_dict_4, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
@@ -1717,7 +1717,7 @@ def test_vrf_vlan_routing_table_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_3)
+    result = create_router_bgp(tgen, topo, input_dict_3, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -1790,7 +1790,7 @@ def test_vrf_vlan_routing_table_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_4)
+    result = create_router_bgp(tgen, topo, input_dict_4, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
@@ -1949,7 +1949,7 @@ def test_vrf_route_leaking_next_hop_interface_flapping_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_3)
+    result = create_router_bgp(tgen, topo, input_dict_3, model=True)
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     result = verify_bgp_convergence(tgen, topo)
@@ -2143,7 +2143,7 @@ def test_restart_bgpd_daemon_p1(request):
                 }
             )
 
-    result = create_router_bgp(tgen, topo, input_dict_3)
+    result = create_router_bgp(tgen, topo, input_dict_3, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     result = verify_bgp_convergence(tgen, topo)
@@ -2355,7 +2355,7 @@ def test_delete_and_re_add_vrf_p1(request):
                 }
             )
 
-    result = create_router_bgp(tgen, topo, input_dict_3)
+    result = create_router_bgp(tgen, topo, input_dict_3, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Verifying RIB and FIB before deleting VRFs")
@@ -2557,7 +2557,7 @@ def test_delete_and_re_add_vrf_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_4)
+    result = create_router_bgp(tgen, topo, input_dict_4, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
@@ -2800,7 +2800,7 @@ def test_vrf_name_significance_p1(request):
                 }
             )
 
-    result = create_router_bgp(tgen, topo, input_dict_3)
+    result = create_router_bgp(tgen, topo, input_dict_3, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Configure allowas-in on red2 and blue2")
@@ -2944,7 +2944,7 @@ def test_vrf_name_significance_p1(request):
         },
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_4)
+    result = create_router_bgp(tgen, topo, input_dict_4, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Verifying RIB and FIB before deleting VRFs")
@@ -3313,7 +3313,7 @@ def test_vrf_name_significance_p1(request):
         },
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_4)
+    result = create_router_bgp(tgen, topo, input_dict_4, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
@@ -3424,7 +3424,7 @@ def test_vrf_name_significance_p1(request):
     create_interfaces_cfg(tgen, {"r3": topo_modify["routers"]["r3"]})
     assert result is True, "Testcase {} :Failed \n Error {}".format(tc_name, result)
 
-    result = create_router_bgp(tgen, topo_modify["routers"])
+    result = create_router_bgp(tgen, topo_modify["routers"], model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Api call to modify BGP timers")
@@ -3572,7 +3572,7 @@ def test_vrf_name_significance_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo_modify, input_dict_4)
+    result = create_router_bgp(tgen, topo_modify, input_dict_4, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
@@ -3784,7 +3784,7 @@ def test_restart_frr_services_p1(request):
                 }
             )
 
-    result = create_router_bgp(tgen, topo, input_dict_3)
+    result = create_router_bgp(tgen, topo, input_dict_3, model=True)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Restart frr on R1")
