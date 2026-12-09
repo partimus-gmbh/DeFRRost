@@ -311,6 +311,68 @@ def test_condition_without_advertise_map_refused(tgen):
     )
 
 
+def updates_from_r1(r3):
+    "The count of UPDATE messages r3 received from r1."
+    out = json.loads(r3.vtysh_cmd("show bgp neighbors 192.0.2.1 json"))
+    assert "192.0.2.1" in out, "r3 has no neighbor r1: %s" % out
+    return out["192.0.2.1"]["messageStats"]["updatesRecv"]
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_update(r3, since, want):
+    count = updates_from_r1(r3)
+    if count <= since:
+        return "r3 has no UPDATE from r1 since %d" % since
+    got = prefixes(r3)
+    return None if got == want else "r3 holds %s, not %s" % (got, want)
+
+
+def wait_update(r3, since, want):
+    """r3 holds the prefixes want, after an UPDATE from r1 that came after
+    the count since."""
+    result = _wait_update(r3, since, want)
+    assert result is None, result
+
+
+def test_advertised_routes_outlast_announcements(tgen):
+    """r3's export route-map OUT denies B, its advertise-map ADV permits B
+    with the exist condition COND. Not met (COND's list holds a prefix r1
+    has not), r3 has no B. Met by a commit, B goes to r3 as the scan sends
+    it, past OUT, and stays: after the announcement of the commit, and
+    after the full announcement that answers a ROUTE-REFRESH of r3. The
+    scan's period is 240 seconds, longer than a step waits."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    out = route_map("OUT", "PA")
+    out["entry"][0]["action"] = "deny"
+    out["entry"].append({"sequence": 20, "action": "permit"})
+    maps = [out, route_map("ADV", "PA"), route_map("COND", "PC")]
+    data = {"frr-route-map:lib": {"route-map": maps}}
+    data.update(lists(prefix_list("PA", B), prefix_list("PC", ABSENT)))
+    data.update(
+        conditional(
+            {
+                "advertise-route-map": "ADV",
+                "condition": "exist",
+                "condition-route-map": "COND",
+            }
+        )
+    )
+    family = data["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["neighbor"][0]
+    family["address-family"]["ipv4-unicast"]["export-route-map"] = "OUT"
+    native_edit_ok(r1, "merge", "/", data)
+    wait_prefixes(r3, {A, D})
+
+    since = updates_from_r1(r3)
+    native_edit_ok(r1, "merge", "/", lists(prefix_list("PC", A)))
+    wait_update(r3, since, ALL)
+
+    since = updates_from_r1(r3)
+    r3.vtysh_cmd("clear bgp ipv4 unicast 192.0.2.1 soft in")
+    wait_update(r3, since, ALL)
+
+
 if __name__ == "__main__":
     import sys
 
