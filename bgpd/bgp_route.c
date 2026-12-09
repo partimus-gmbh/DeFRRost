@@ -9867,6 +9867,14 @@ static void bgp_purge_af_static_redist_routes(struct bgp *bgp, afi_t afi,
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS)
 	    || (bgp->peer_self == NULL))
 		return;
+	/*
+	 * Network statements, redistribution and aggregates live in the
+	 * one-level RIBs. A two-level RIB holds a table per RD, no paths,
+	 * at its top, and its local routes (EVPN's, an RD's statics) belong
+	 * to the code that originates them.
+	 */
+	if (bgp_safi_two_level(safi))
+		return;
 
 	table = bgp->rib[afi][safi];
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
