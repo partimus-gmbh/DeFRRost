@@ -3116,15 +3116,16 @@ DEFPY (show_rpki_cache_server,
 #if defined(FOUND_SSH)
 		} else if (cache->type == SSH) {
 			if (!json) {
-				vty_out(vty,
-					"host: %s, port: %d, username: %s, server_hostkey_path: %s, client_privkey_path: %s, preference: %hhu, protocol: ssh",
+				vty_out(vty, "host: %s, port: %d, username: %s, ",
 					cache->tr_config.ssh_config->host,
 					cache->tr_config.ssh_config->port,
-					cache->tr_config.ssh_config->username,
-					cache->tr_config.ssh_config
-						->server_hostkey_path,
-					cache->tr_config.ssh_config
-						->client_privkey_path,
+					cache->tr_config.ssh_config->username);
+				if (cache->tr_config.ssh_config->server_hostkey_path)
+					vty_out(vty, "server_hostkey_path: %s, ",
+						cache->tr_config.ssh_config->server_hostkey_path);
+				vty_out(vty,
+					"client_privkey_path: %s, preference: %hhu, protocol: ssh",
+					cache->tr_config.ssh_config->client_privkey_path,
 					cache->preference);
 				if (cache->tr_config.ssh_config->bindaddr)
 					vty_out(vty, ", source: %s\n",
@@ -3145,10 +3146,10 @@ DEFPY (show_rpki_cache_server,
 				json_object_string_add(
 					json_server, "username",
 					cache->tr_config.ssh_config->username);
-				json_object_string_add(
-					json_server, "serverHostkeyPath",
-					cache->tr_config.ssh_config
-						->server_hostkey_path);
+				if (cache->tr_config.ssh_config->server_hostkey_path)
+					json_object_string_add(json_server, "serverHostkeyPath",
+							       cache->tr_config.ssh_config
+								       ->server_hostkey_path);
 				json_object_string_add(
 					json_server, "clientPrivkeyPath",
 					cache->tr_config.ssh_config
