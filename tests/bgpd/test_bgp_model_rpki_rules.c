@@ -124,6 +124,10 @@ static void refused(const char *name, const char *json, const char *want)
 #define DEFAULT_RPKI "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
 #define RED_RPKI     "/frr-services:services/l3vpn[name='red']/frr-bgp:bgp/frr-bgp-rpki:rpki"
 
+/* The refusals of a value the socket cannot use. */
+#define ZONE "an IPv4 address takes no zone, host must be an address without one or a name"
+#define PORT "port 0 cannot be connected to, the port must be 1 to 65535"
+
 /* A cache of preference 1 at host with body. */
 #define CACHE(host, body) "\"cache\":[{\"preference\":1,\"host\":\"" host "\"" body "}]"
 #define TCP		  ",\"tcp\":{\"port\":3323}"
@@ -201,6 +205,26 @@ static void cache_cases(void)
 	cache_case("ssh: an IPv4 source from an IPv6 host",
 		   TREE(CACHE("2001:db8::1", ",\"source-address\":\"192.0.2.2\"" SSH), ""), true,
 		   BGP_MODEL_RPKI_SOURCE_FAMILY);
+
+	/* the socket resolves a host with getaddrinfo(), which takes a zone on IPv6 only */
+	cache_case("zone: an IPv4 host with a zone, tcp", TREE(CACHE("192.0.2.1%1", TCP), ""),
+		   true, DEFAULT_RPKI "/cache[preference='1']: " ZONE);
+	cache_case("zone: an IPv4 host with a zone, ssh", TREE(CACHE("192.0.2.1%1", SSH), ""),
+		   true, DEFAULT_RPKI "/cache[preference='1']: " ZONE);
+	cache_case("zone: an IPv6 host with a zone, tcp", TREE(CACHE("fe80::1%eth0", TCP), ""),
+		   true, NULL);
+	cache_case("zone: an IPv6 host with a zone, ssh", TREE(CACHE("fe80::1%eth0", SSH), ""),
+		   true, NULL);
+	cache_case("port: tcp port 0", TREE(CACHE("192.0.2.1", ",\"tcp\":{\"port\":0}"), ""), true,
+		   DEFAULT_RPKI "/cache[preference='1']: " PORT);
+	cache_case("port: ssh port 0",
+		   TREE(CACHE("192.0.2.1", ",\"ssh\":{\"port\":0,\"user\":\"rpki\","
+					   "\"private-key-file\":\"/etc/frr/id\"}"),
+			""),
+		   true, DEFAULT_RPKI "/cache[preference='1']: " PORT);
+	refused("port: tcp port 0 of a tenant",
+		TREE("", CACHE("192.0.2.1", ",\"tcp\":{\"port\":0}")),
+		RED_RPKI "/cache[preference='1']: " PORT);
 }
 
 static const struct lysc_node *schema_at(const char *path)
