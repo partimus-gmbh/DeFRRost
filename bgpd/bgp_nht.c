@@ -350,6 +350,31 @@ void bgp_unlink_nexthop_by_peer(struct peer *peer)
 }
 
 /*
+ * A numbered peer with extended next hop turns on IPv6 RAs on the
+ * interfaces its address resolves over, so that IPv4 routes over its
+ * IPv6 next hops work. The entry's nexthops are zebra's last answer.
+ */
+static void bgp_nht_peer_radv(struct bgp_nexthop_cache *bnc)
+{
+	struct peer *peer = bnc->nht_info;
+	struct nexthop *nhop;
+	struct interface *ifp;
+
+	if (!peer || peer->ifp || !CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE) ||
+	    CHECK_FLAG(bnc->bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA) || bnc->prefix.family != AF_INET6)
+		return;
+
+	for (nhop = bnc->nexthop; nhop; nhop = nhop->next) {
+		if (nhop->type == NEXTHOP_TYPE_BLACKHOLE)
+			continue;
+		ifp = if_lookup_by_index(nhop->ifindex, nhop->vrf_id);
+		if (ifp)
+			zclient_send_interface_radv_req(bgp_zclient, nhop->vrf_id, ifp, true,
+							BGP_UNNUM_DEFAULT_RA_INTERVAL);
+	}
+}
+
+/*
  * A route and its nexthop might belong to different VRFs. Therefore,
  * we need both the bgp_route and bgp_nexthop pointers.
  */
@@ -578,8 +603,15 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		 * When we come back around we'll fix up this
 		 * data properly in replace_nexthop_by_peer
 		 */
-		if (peer_is_config_node(peer))
+		if (peer_is_config_node(peer)) {
 			bnc->nht_info = (void *)peer; /* NHT peer reference */
+			/*
+			 * Zebra sends no new answer for an entry it has
+			 * answered already: start the RAs its answer starts.
+			 */
+			if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID))
+				bgp_nht_peer_radv(bnc);
+		}
 	}
 
 	/*
@@ -733,8 +765,6 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 				"%s: Import Check does not resolve to the same prefix for %pFX received %pFX or matching route is BGP",
 				__func__, &bnc->prefix, &nhr->prefix);
 	} else if (nhr->nexthop_num) {
-		struct peer *peer = bnc->nht_info;
-
 		prefix_copy(&bnc->resolved_prefix, &nhr->prefix);
 
 		/* notify bgp fsm if nbr ip goes from invalid->valid */
@@ -754,27 +784,6 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 
 			nexthop = nexthop_from_zapi_nexthop(&nhr->nexthops[i]);
 
-			/*
-			 * Turn on RA for the v6 nexthops
-			 * we receive from bgp.  This is to allow us
-			 * to work with v4 routing over v6 nexthops
-			 */
-			if (peer && !peer->ifp &&
-			    CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE) &&
-			    !CHECK_FLAG(bnc->bgp->flags,
-					BGP_FLAG_IPV6_NO_AUTO_RA) &&
-			    nhr->prefix.family == AF_INET6 &&
-			    nexthop->type != NEXTHOP_TYPE_BLACKHOLE) {
-				struct interface *ifp;
-
-				ifp = if_lookup_by_index(nexthop->ifindex,
-							 nexthop->vrf_id);
-				if (ifp)
-					zclient_send_interface_radv_req(
-						bgp_zclient, nexthop->vrf_id, ifp,
-						true,
-						BGP_UNNUM_DEFAULT_RA_INTERVAL);
-			}
 			/* There is at least one label-switched path */
 			if (nexthop->nh_label &&
 				nexthop->nh_label->num_labels) {
@@ -814,6 +823,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 		}
 		bnc_nexthop_free(bnc);
 		bnc->nexthop = nhlist_head;
+		bgp_nht_peer_radv(bnc);
 
 		/*
 		 * Gateway IP nexthop is L3 reachable. Mark it as
@@ -1819,8 +1829,6 @@ void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
 {
 	struct bgp *bgp;
 	struct bgp_nexthop_cache *bnc;
-	struct nexthop *nhop;
-	struct interface *ifp;
 	struct prefix p;
 	ifindex_t ifindex = 0;
 
@@ -1828,9 +1836,6 @@ void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
 		return;
 
 	bgp = peer->bgp;
-
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA))
-		return;
 
 	if (!sockunion2hostprefix(&peer->connection->su, &p)) {
 		zlog_warn("%s: Unable to convert sockunion to prefix for %s",
@@ -1855,17 +1860,7 @@ void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
 	if (peer != bnc->nht_info)
 		return;
 
-	for (nhop = bnc->nexthop; nhop; nhop = nhop->next) {
-		ifp = if_lookup_by_index(nhop->ifindex, nhop->vrf_id);
-
-		if (!ifp)
-			continue;
-
-		zclient_send_interface_radv_req(bgp_zclient,
-						nhop->vrf_id,
-						ifp, true,
-						BGP_UNNUM_DEFAULT_RA_INTERVAL);
-	}
+	bgp_nht_peer_radv(bnc);
 }
 
 void bgp_nht_dereg_enhe_cap_intfs(struct peer *peer)
