@@ -694,7 +694,7 @@ ctx_keywords = {
     "mpls ldp": {"address-family ": {"interface ": {}}},
     "l2vpn ": {"member pseudowire ": {}},
     "key chain ": {"key ": {}},
-    "vrf ": {"rpki": {}},
+    "vrf ": {},
     "interface ": {"link-params": {}},
     "pseudowire ": {},
     "segment-routing": {
@@ -713,7 +713,6 @@ ctx_keywords = {
     "nexthop-group ": {},
     "route-map ": {},
     "pbr-map ": {},
-    "rpki": {},
     "bfd": {"peer ": {}, "profile ": {}},
     "line vty": {},
 }
@@ -1655,22 +1654,16 @@ def compare_context_objects(newconf, running):
 
         if running_ctx_keys not in newconf.contexts:
             # VRF context is in running-config but gone from the new file.
-            # Delete each inner line. A nested context such as
-            # ('vrf NAME', 'rpki') also queues (ctx, None), which renders
-            # as "vrf NAME" / "no rpki" and must run before "no vrf".
-            # A top-level stanza queues "no vrf NAME" separately, after
-            # every other delete. On the vrf-lite backend that command
-            # also destroys "interface NAME", so skip it when the new
-            # file still contains that interface.
+            # Delete each inner line. The stanza queues "no vrf NAME"
+            # separately, after every other delete. On the vrf-lite backend
+            # that command also destroys "interface NAME", so skip it when
+            # the new file still contains that interface.
             if running_ctx_keys[0].startswith("vrf "):
                 for line in running_ctx.lines:
                     lines_to_del.append((running_ctx_keys, line))
-                if len(running_ctx_keys) > 1:
-                    lines_to_del.append((running_ctx_keys, None))
-                else:
-                    vrf_name = running_ctx_keys[0].split(None, 1)[1]
-                    if ("interface %s" % vrf_name,) not in newconf.contexts:
-                        vrf_to_del.append((running_ctx_keys, None))
+                vrf_name = running_ctx_keys[0].split(None, 1)[1]
+                if ("interface %s" % vrf_name,) not in newconf.contexts:
+                    vrf_to_del.append((running_ctx_keys, None))
 
             # We cannot do 'no interface' in FRR, and so deal with it
             # If we try 'no interface' for still active interface, FRR tries to delete it and fails.
@@ -1917,12 +1910,7 @@ VRF_DELETE_SKIP_ERRS = (
 
 
 def is_vrf_context_delete(ctx_keys, line):
-    """True for a top-level VRF stanza delete: emit 'no vrf NAME'.
-
-    Nested contexts such as ('vrf NAME', 'rpki') also have line is None.
-    lines_to_config renders those as 'vrf NAME' / 'no rpki', which recreates
-    the VRF if they run after 'no vrf NAME'.
-    """
+    """True for a top-level VRF stanza delete: emit 'no vrf NAME'."""
     return len(ctx_keys) == 1 and ctx_keys[0].startswith("vrf ") and line is None
 
 
@@ -1956,13 +1944,8 @@ def delete_via_vtysh_file(ctx_keys, line):
     # separately from inner "vrf NAME" / "no vni ..." / "exit" stanzas.
     if is_vrf_context_delete(ctx_keys, line):
         return True
-    # A nested VRF context delete, ('vrf NAME', 'rpki') with line None,
-    # renders as "vrf NAME" / "no rpki". Keep it on the inner vtysh -f
-    # batch so it runs before "no vrf NAME" and does not recreate the VRF.
-    if len(ctx_keys) > 1 and ctx_keys[0].startswith("vrf ") and line is None:
-        return True
-    # Note: Only route-map, top-level VRF, and nested VRF context deletes
-    # are parsed above this check, because those deletes have line=None.
+    # Note: Only route-map and top-level VRF deletes are parsed above this
+    # check, because those deletes have line=None.
     # Every other context with a valid line has to be added after the
     # below line!=None check.
     if not line:
