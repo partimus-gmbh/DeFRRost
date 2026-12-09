@@ -13,11 +13,13 @@ r3 one on port 15432 (the rtrd.py of bgp_rpki_topo1: each logs the
 connections it takes, from and to which address, and the queries).
 
 - Both VRFs connect from the section at the start.
-- A commit that leaves rpki alone touches no connection. A change of a
-  timer restarts the connection of its VRF only: one new connection.
+- A commit that leaves rpki alone touches no connection.
 - polling-period, retry-interval, expire-interval: created, changed and
-  deleted at run time, each with one restart, the value in show rpki
-  configuration; a short polling period brings Serial Queries.
+  deleted at run time, each stored without a new connection, the value in
+  show rpki configuration; the next start of the connection (rpki reset)
+  uses it: a short polling period then brings Serial Queries.
+- One commit that changes a timer and replaces the cache: one new
+  connection, to the new cache.
 - cache: host and tcp/port changed move the connection; source-address
   created, changed and deleted: the cache sees the connection come from
   that address, then from the interface's again; a second cache
@@ -37,6 +39,7 @@ import json
 import os
 import re
 import sys
+import time
 
 import pytest
 
@@ -237,6 +240,34 @@ def restarted(tgen, change, what, name="r1", port=15432, host="192.0.2.1", vrf=N
     )
 
 
+def kept(tgen, change, what, name="r1", port=15432, host="192.0.2.1", vrf=None):
+    """Apply change (a callable): the cache of name on port takes no new
+    connection while the connection stays in sync, watched for longer than
+    a start of the connection takes."""
+    r2 = tgen.gears["r2"]
+    before = connections(tgen, name, port)
+    change()
+    end = time.monotonic() + 6
+    while time.monotonic() < end:
+        assert connections(tgen, name, port) == before, "%s: a new connection" % what
+        time.sleep(0.5)
+    wait_for(synced(r2, host, port, vrf=vrf), what + ": not in sync")
+    assert connections(tgen, name, port) == before, "%s: a new connection" % what
+
+
+def reset(tgen, vrf=None, name="r1", host="192.0.2.1"):
+    "rpki reset: one new connection, the start that takes the stored timers."
+    r2 = tgen.gears["r2"]
+    restarted(
+        tgen,
+        lambda: r2.vtysh_cmd("rpki reset%s" % vrf_arg(vrf)),
+        "rpki reset%s" % vrf_arg(vrf),
+        name=name,
+        host=host,
+        vrf=vrf,
+    )
+
+
 def rpki_merge(router, data, xpath=RPKI):
     edit_ok(router, "merge", xpath, {MODULE: data})
 
@@ -276,81 +307,72 @@ def test_both_vrfs_connect_from_the_section(tgen):
 
 
 def test_a_commit_without_rpki_touches_no_connection(tgen):
-    """A commit of another leaf of the instance, then a change of a timer:
-    one new connection, the timer's."""
+    "A commit of another leaf of the instance: no new connection in either VRF."
     r2 = tgen.gears["r2"]
     red = connections(tgen, "r3", 15432)
-
-    def change():
-        edit_ok(
+    kept(
+        tgen,
+        lambda: edit_ok(
             r2, "merge", BASE, {"frr-bgp:bgp": {"log-neighbor-state-changes": True}}
-        )
-        rpki_merge(r2, {"retry-interval": 6})
-
-    restarted(tgen, change, "the timer after a commit of another leaf")
-    assert configuration(r2)["retryIntervalSeconds"] == 6
-    # red's connection stays as it is
+        ),
+        "a commit of another leaf",
+    )
     assert connections(tgen, "r3", 15432) == red
 
 
 def test_polling_period(tgen):
     r2 = tgen.gears["r2"]
-    restarted(
-        tgen, lambda: rpki_merge(r2, {"polling-period": 2}), "polling-period created"
-    )
+    kept(tgen, lambda: rpki_merge(r2, {"polling-period": 2}), "polling-period created")
     assert configuration(r2)["pollingPeriodSeconds"] == 2
+    # the stored period is used from the next start of the connection on
+    reset(tgen)
 
     def polls():
         count = queries_since_last_connection(tgen, "r1", 15432)
         return None if count >= 2 else "%d Serial Queries" % count
 
     wait_for(polls, "the Serial Queries of a polling period of 2 s")
-    restarted(
-        tgen, lambda: rpki_merge(r2, {"polling-period": 3}), "polling-period changed"
-    )
+    kept(tgen, lambda: rpki_merge(r2, {"polling-period": 3}), "polling-period changed")
     assert configuration(r2)["pollingPeriodSeconds"] == 3
-    restarted(
+    kept(
         tgen,
         lambda: edit_ok(r2, "delete", RPKI + "/polling-period"),
         "polling-period deleted",
     )
     assert configuration(r2)["pollingPeriodSeconds"] == 3600
+    reset(tgen)
 
 
 def test_retry_interval(tgen):
     r2 = tgen.gears["r2"]
-    restarted(
+    kept(
         tgen,
         lambda: edit_ok(r2, "delete", RPKI + "/retry-interval"),
         "retry-interval deleted",
     )
     assert configuration(r2)["retryIntervalSeconds"] == 600
-    restarted(
-        tgen, lambda: rpki_merge(r2, {"retry-interval": 4}), "retry-interval created"
-    )
+    kept(tgen, lambda: rpki_merge(r2, {"retry-interval": 4}), "retry-interval created")
     assert configuration(r2)["retryIntervalSeconds"] == 4
     # back to the value of r2/frr.conf, which a start of bgpd loads again
-    restarted(
-        tgen, lambda: rpki_merge(r2, {"retry-interval": 5}), "retry-interval changed"
-    )
+    kept(tgen, lambda: rpki_merge(r2, {"retry-interval": 5}), "retry-interval changed")
     assert configuration(r2)["retryIntervalSeconds"] == 5
 
 
 def test_expire_interval(tgen):
     r2 = tgen.gears["r2"]
-    restarted(
+    kept(
         tgen,
         lambda: rpki_merge(r2, {"expire-interval": 4000}),
         "expire-interval created",
     )
     assert configuration(r2)["expireIntervalSeconds"] == 4000
-    restarted(
+    kept(
         tgen,
         lambda: rpki_merge(r2, {"expire-interval": 5000}),
         "expire-interval changed",
     )
     assert configuration(r2)["expireIntervalSeconds"] == 5000
-    restarted(
+    kept(
         tgen,
         lambda: edit_ok(r2, "delete", RPKI + "/expire-interval"),
         "expire-interval deleted",
@@ -415,6 +437,28 @@ def test_cache_host_and_port(tgen):
         lambda: rpki_merge(r2, {"cache": [cache()]}),
         "the cache back at its start",
     )
+
+
+def test_a_timer_and_a_cache_in_one_commit(tgen):
+    """One commit changes retry-interval and the host of the cache: one new
+    connection, to the new host, and none to the old one."""
+    r2 = tgen.gears["r2"]
+    before = connections(tgen, "r1", 15432)
+    rpki_merge(r2, {"retry-interval": 7, "cache": [cache(host="192.0.2.11")]})
+    wait_for(
+        one_more_connection(tgen, "r1", 15432, before, want_to="192.0.2.11"),
+        "a timer and the host in one commit",
+    )
+    wait_for(synced(r2, "192.0.2.11", 15432), "the new host: not in sync")
+    assert configuration(r2)["retryIntervalSeconds"] == 7
+    kept(tgen, lambda: None, "after the commit", host="192.0.2.11")
+    assert len(connections(tgen, "r1", 15432)) == len(before) + 1
+    restarted(
+        tgen,
+        lambda: rpki_merge(r2, {"retry-interval": 5, "cache": [cache()]}),
+        "the timer and the cache back",
+    )
+    assert configuration(r2)["retryIntervalSeconds"] == 5
 
 
 def test_source_address(tgen):
@@ -523,9 +567,9 @@ def test_the_last_cache_and_the_rpki_of_a_vrf(tgen):
         host="192.0.3.3",
         vrf="vrf10",
     )
-    # a timer of red restarts red's connection, not the default VRF's
+    # a timer of red is red's only and starts no connection
     before = connections(tgen, "r1", 15432)
-    restarted(
+    kept(
         tgen,
         lambda: rpki_merge(r2, {"polling-period": 1000}, RED_RPKI),
         "red's polling-period",
@@ -535,6 +579,7 @@ def test_the_last_cache_and_the_rpki_of_a_vrf(tgen):
     )
     assert configuration(r2, "vrf10")["pollingPeriodSeconds"] == 1000
     assert configuration(r2)["pollingPeriodSeconds"] == 3600
+    reset(tgen, vrf="vrf10", name="r3", host="192.0.3.3")
     assert connections(tgen, "r1", 15432) == before
 
 
