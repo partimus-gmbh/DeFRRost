@@ -275,71 +275,6 @@ static const char *get_afi_safi_json_str(afi_t afi, safi_t safi)
 	return "Unknown";
 }
 
-/* Utility function to get address family from current node.  */
-afi_t bgp_node_afi(struct vty *vty)
-{
-	afi_t afi;
-	switch (vty->node) {
-	case BGP_IPV6_NODE:
-	case BGP_IPV6M_NODE:
-	case BGP_IPV6L_NODE:
-	case BGP_VPNV6_NODE:
-	case BGP_FLOWSPECV6_NODE:
-	case BGP_IPV6U_NODE:
-		afi = AFI_IP6;
-		break;
-	case BGP_EVPN_NODE:
-		afi = AFI_L2VPN;
-		break;
-	case BGP_LS_NODE:
-		afi = AFI_BGP_LS;
-		break;
-	default:
-		afi = AFI_IP;
-		break;
-	}
-	return afi;
-}
-
-/* Utility function to get subsequent address family from current
-   node.  */
-safi_t bgp_node_safi(struct vty *vty)
-{
-	safi_t safi;
-	switch (vty->node) {
-	case BGP_VPNV4_NODE:
-	case BGP_VPNV6_NODE:
-		safi = SAFI_MPLS_VPN;
-		break;
-	case BGP_IPV4M_NODE:
-	case BGP_IPV6M_NODE:
-		safi = SAFI_MULTICAST;
-		break;
-	case BGP_EVPN_NODE:
-		safi = SAFI_EVPN;
-		break;
-	case BGP_IPV4L_NODE:
-	case BGP_IPV6L_NODE:
-		safi = SAFI_LABELED_UNICAST;
-		break;
-	case BGP_FLOWSPECV4_NODE:
-	case BGP_FLOWSPECV6_NODE:
-		safi = SAFI_FLOWSPEC;
-		break;
-	case BGP_LS_NODE:
-		safi = SAFI_BGP_LS;
-		break;
-	case BGP_IPV4U_NODE:
-	case BGP_IPV6U_NODE:
-		safi = SAFI_UNREACH;
-		break;
-	default:
-		safi = SAFI_UNICAST;
-		break;
-	}
-	return safi;
-}
-
 /**
  * Converts an AFI in string form to afi_t
  *
@@ -821,17 +756,6 @@ struct peer *peer_and_group_lookup_vty(struct vty *vty, const char *peer_str)
 	vty_out(vty, "%% Specify remote-as or peer-group commands first\n");
 
 	return NULL;
-}
-
-int bgp_vty_return(struct vty *vty, enum bgp_create_error_code ret)
-{
-	const char *str = bgp_cfg_error_text(ret);
-
-	if (str) {
-		vty_out(vty, "%% %s\n", str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	return CMD_SUCCESS;
 }
 
 /* BGP clear sort. */
@@ -1530,44 +1454,6 @@ DEFPY (show_ip_bgp_neighbor_damp_param,
 	if (json)
 		use_json = true;
 	bgp_show_peer_dampening_parameters(vty, peer, afi, safi, use_json);
-	return CMD_SUCCESS;
-}
-
-int set_ecom_list(struct vty *vty, int argc, struct cmd_token **argv, struct ecommunity **list,
-		  bool is_rt6)
-{
-	struct ecommunity *ecom = NULL;
-	struct ecommunity *ecomadd;
-
-	for (; argc; --argc, ++argv) {
-		if (is_rt6)
-			ecomadd = ecommunity_str2com_ipv6(argv[0]->arg,
-						ECOMMUNITY_ROUTE_TARGET,
-						0);
-		else
-			ecomadd = ecommunity_str2com(argv[0]->arg,
-						ECOMMUNITY_ROUTE_TARGET,
-						0);
-		if (!ecomadd) {
-			vty_out(vty, "Malformed community-list value\n");
-			if (ecom)
-				ecommunity_free(&ecom);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		if (ecom) {
-			ecommunity_merge(ecom, ecomadd);
-			ecommunity_free(&ecomadd);
-		} else {
-			ecom = ecomadd;
-		}
-	}
-
-	if (*list) {
-		ecommunity_free(&*list);
-	}
-	*list = ecom;
-
 	return CMD_SUCCESS;
 }
 
@@ -11518,140 +11404,6 @@ static int bgp_state_text_write(struct vty *vty)
 }
 
 
-/* BGP node structure. */
-static struct cmd_node bgp_node = {
-	.name = "bgp",
-	.node = BGP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
-static struct cmd_node bgp_ipv4_unicast_node = {
-	.name = "bgp ipv4 unicast",
-	.node = BGP_IPV4_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4_multicast_node = {
-	.name = "bgp ipv4 multicast",
-	.node = BGP_IPV4M_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4_labeled_unicast_node = {
-	.name = "bgp ipv4 labeled unicast",
-	.node = BGP_IPV4L_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6_unicast_node = {
-	.name = "bgp ipv6 unicast",
-	.node = BGP_IPV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6_multicast_node = {
-	.name = "bgp ipv6 multicast",
-	.node = BGP_IPV6M_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6_labeled_unicast_node = {
-	.name = "bgp ipv6 labeled unicast",
-	.node = BGP_IPV6L_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_vpnv4_node = {
-	.name = "bgp vpnv4",
-	.node = BGP_VPNV4_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_vpnv6_node = {
-	.name = "bgp vpnv6",
-	.node = BGP_VPNV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af-vpnv6)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_evpn_node = {
-	.name = "bgp evpn",
-	.node = BGP_EVPN_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-evpn)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_evpn_vni_node = {
-	.name = "bgp evpn vni",
-	.node = BGP_EVPN_VNI_NODE,
-	.parent_node = BGP_EVPN_NODE,
-	.prompt = "%s(config-router-af-vni)# ",
-};
-
-static struct cmd_node bgp_flowspecv4_node = {
-	.name = "bgp ipv4 flowspec",
-	.node = BGP_FLOWSPECV4_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_flowspecv6_node = {
-	.name = "bgp ipv6 flowspec",
-	.node = BGP_FLOWSPECV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af-vpnv6)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv4_unreachability_node = {
-	.name = "bgp ipv4 unreachability",
-	.node = BGP_IPV4U_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_ipv6_unreachability_node = {
-	.name = "bgp ipv6 unreachability",
-	.node = BGP_IPV6U_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
-static struct cmd_node bgp_srv6_node = {
-	.name = "bgp srv6",
-	.node = BGP_SRV6_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-srv6)# ",
-};
-
-static struct cmd_node bgp_ls_node = {
-	.name = "bgp link-state",
-	.node = BGP_LS_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-af)# ",
-	.no_xpath = true,
-};
-
 static void community_list_vty(void);
 
 static void bgp_ac_peergroup(vector comps, struct cmd_token *token)
@@ -11827,13 +11579,6 @@ static int config_write_interface(struct vty *vty)
 	return 0;
 }
 
-/* Initialization of BGP interface. */
-static void bgp_vty_if_init(void)
-{
-	/* Install interface node. */
-	if_cmd_init(config_write_interface);
-}
-
 /* Forward declaration for show_bgp_neighbor_upa_cmd defined after bgp_vty_init */
 static const struct cmd_element show_bgp_neighbor_upa_cmd;
 
@@ -11843,44 +11588,6 @@ void bgp_vty_init(void)
 	cmd_variable_handler_register(bgp_var_peergroup);
 
 	cmd_init_config_callbacks(bgp_config_start, bgp_config_end);
-
-	/* Install bgp top node. */
-	install_node(&bgp_node);
-	install_node(&bgp_ipv4_unicast_node);
-	install_node(&bgp_ipv4_multicast_node);
-	install_node(&bgp_ipv4_labeled_unicast_node);
-	install_node(&bgp_ipv6_unicast_node);
-	install_node(&bgp_ipv6_multicast_node);
-	install_node(&bgp_ipv6_labeled_unicast_node);
-	install_node(&bgp_vpnv4_node);
-	install_node(&bgp_vpnv6_node);
-	install_node(&bgp_evpn_node);
-	install_node(&bgp_evpn_vni_node);
-	install_node(&bgp_flowspecv4_node);
-	install_node(&bgp_flowspecv6_node);
-	install_node(&bgp_ipv4_unreachability_node);
-	install_node(&bgp_ipv6_unreachability_node);
-	install_node(&bgp_srv6_node);
-	install_node(&bgp_ls_node);
-
-	/* Install default VTY commands to new nodes.  */
-	install_default(BGP_NODE);
-	install_default(BGP_IPV4_NODE);
-	install_default(BGP_IPV4M_NODE);
-	install_default(BGP_IPV4L_NODE);
-	install_default(BGP_IPV6_NODE);
-	install_default(BGP_IPV6M_NODE);
-	install_default(BGP_IPV6L_NODE);
-	install_default(BGP_VPNV4_NODE);
-	install_default(BGP_VPNV6_NODE);
-	install_default(BGP_FLOWSPECV4_NODE);
-	install_default(BGP_FLOWSPECV6_NODE);
-	install_default(BGP_IPV4U_NODE);
-	install_default(BGP_IPV6U_NODE);
-	install_default(BGP_EVPN_NODE);
-	install_default(BGP_EVPN_VNI_NODE);
-	install_default(BGP_SRV6_NODE);
-	install_default(BGP_LS_NODE);
 
 	/*
 	 * "bgp local-mac" hidden commands: an action that stores nothing
@@ -11969,12 +11676,12 @@ void bgp_vty_init(void)
 	/* Community-list. */
 	community_list_vty();
 
-	community_alias_vty();
+	bgp_community_alias_command_completion_setup();
 
 	/* srv6 commands */
 	install_element(VIEW_NODE, &show_bgp_srv6_cmd);
 
-	bgp_vty_if_init();
+	if_cmd_init(config_write_interface);
 
 	bgp_unreach_vty_init();
 }
@@ -12396,9 +12103,4 @@ static void community_list_vty(void)
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_arg_cmd);
 
 	bgp_community_list_command_completion_setup();
-}
-
-void community_alias_vty(void)
-{
-	bgp_community_alias_command_completion_setup();
 }
