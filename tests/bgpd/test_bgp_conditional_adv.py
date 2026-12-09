@@ -20,3 +20,5 @@ TestBgpConditionalAdv.okfail("VPN: a path under an RD fails the non-exist condit
 TestBgpConditionalAdv.okfail(
     "another route-map: no family's conditional configuration is changed"
 )
+TestBgpConditionalAdv.okfail("the condition map edited: labeled unicast withdraws")
+TestBgpConditionalAdv.okfail("the condition map edited: the VPN family advertises")

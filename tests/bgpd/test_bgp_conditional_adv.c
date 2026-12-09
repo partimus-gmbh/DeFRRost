@@ -16,7 +16,10 @@
  *   unicast: a labeled-unicast receiver gets it from the RIB of labeled
  *   unicast alone, from the scan as from the full announcement;
  * - a change of a route-map that is neither family's advertise-map nor
- *   condition map marks no family's conditional configuration.
+ *   condition map marks no family's conditional configuration;
+ * - an edit of the condition map both families have, as the event of the
+ *   route-map that a commit's policy hold releases: the next scan of each
+ *   family follows the edited map.
  * The scan runs as its event does, one call of the scanner's function.
  */
 
@@ -237,6 +240,22 @@ int main(int argc, char **argv)
 	check("another route-map: no family's conditional configuration is changed",
 	      !peer->advmap_config_change[AFI_IP][SAFI_MPLS_VPN] &&
 		      !labeled_peer->advmap_config_change[AFI_IP][SAFI_LABELED_UNICAST]);
+
+	/*
+	 * C denies every route from now: the exist condition of labeled
+	 * unicast fails, the non-exist condition of the VPN family is met.
+	 */
+	route_map_index_get(permit, RMAP_DENY, 5);
+	route_map_notify_event("C");
+	scan(bgp);
+	check("the condition map edited: labeled unicast withdraws",
+	      labeled_peer->filter[AFI_IP][SAFI_LABELED_UNICAST].advmap.update_type ==
+			      UPDATE_TYPE_WITHDRAW &&
+		      !has_record(labeled, PAF_SUBGRP(peer_af_find(labeled_peer, AFI_IP,
+								   SAFI_LABELED_UNICAST))));
+	check("the condition map edited: the VPN family advertises",
+	      filter->advmap.update_type == UPDATE_TYPE_ADVERTISE &&
+		      has_record(advertised, subgrp));
 
 	bgp_delete(bgp);
 	bgp_pthreads_finish();
