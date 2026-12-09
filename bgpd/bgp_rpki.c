@@ -721,9 +721,8 @@ static void revalidate_local_routes(struct bgp *bgp, struct bgp_dest *bgp_dest, 
  * the validators answer "not being used" while RPKI is stopped or the cache
  * is not synced yet.
  */
-static void rpki_revalidate_all(struct event *event)
+static void rpki_revalidate_vrf(struct rpki_vrf *rpki_vrf)
 {
-	struct rpki_vrf *rpki_vrf = EVENT_ARG(event);
 	struct listnode *node, *pnode;
 	struct vrf *vrf = NULL;
 	struct peer *peer;
@@ -763,6 +762,11 @@ static void rpki_revalidate_all(struct event *event)
 
 	RPKI_DEBUG("Revalidated all routes (%s)",
 		   rpki_vrf->vrfname ? rpki_vrf->vrfname : VRF_DEFAULT_NAME);
+}
+
+static void rpki_revalidate_all(struct event *event)
+{
+	rpki_revalidate_vrf(EVENT_ARG(event));
 }
 
 static void rpki_schedule_revalidate_all(struct rpki_vrf *rpki_vrf, long msec)
@@ -1155,6 +1159,16 @@ static int bgp_rpki_init(struct event_loop *master)
 static void bgp_rpki_free(struct rpki_vrf *rpki_vrf)
 {
 	stop(rpki_vrf);
+	/*
+	 * The re-evaluation queued (by stop(): the routes lose the verdicts
+	 * of the caches) runs now, while rpki_vrf still names its VRF: no
+	 * event may hold rpki_vrf once it is freed. At shutdown it is dropped.
+	 */
+	if (event_is_scheduled(rpki_vrf->t_revalidate_all)) {
+		event_cancel(&rpki_vrf->t_revalidate_all);
+		if (!bm->terminating)
+			rpki_revalidate_vrf(rpki_vrf);
+	}
 	/* the reads of the sync sockets are not kept in rpki_vrf, they take it as argument */
 	event_cancel_event(bm->master, rpki_vrf);
 	list_delete(&rpki_vrf->cache_list);
