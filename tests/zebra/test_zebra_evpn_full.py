@@ -29,6 +29,8 @@ CASES = [
     "the echo of a SYNC carries the id of its session's last SYNC",
     "a SYNC of a session gone since is echoed to nobody",
     "EVPN off: the SYNC waiting for its echo is dropped",
+    "a DONE names the VRF of the read that answered it",
+    'a "not ready" DONE names the VRF it answers for',
 ]
 
 for case in CASES:

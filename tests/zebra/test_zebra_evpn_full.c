@@ -27,6 +27,10 @@ static const int client_a, client_b;
 #define A (&client_a)
 #define B (&client_b)
 
+/* the VRF ids of two underlays: the one EVPN runs in, the one it moves to */
+#define UNDERLAY     5
+#define NEW_UNDERLAY 9
+
 static int failed;
 
 static void check(const char *name, bool ok)
@@ -81,7 +85,7 @@ static bool end_read(struct zevpn_full_book *book, const void *live, uint32_t **
 static bool run_if(struct zevpn_full_book *book, bool run, const void *client)
 {
 	if (run)
-		zevpn_book_begin(book, client);
+		zevpn_book_begin(book, client, UNDERLAY);
 	return run;
 }
 
@@ -227,8 +231,8 @@ static void parked_join(void)
 	uint32_t *ids = NULL;
 	bool ok;
 
-	zevpn_book_park(&book, 3, A);
-	zevpn_book_park(&book, 4, A);
+	zevpn_book_park(&book, 3, A, UNDERLAY);
+	zevpn_book_park(&book, 4, A, UNDERLAY);
 	dones_of(&book, A, false, &ids);
 	ok = ids_are(&ids, want, 2);
 	ok = ok && run_if(&book, zevpn_book_start(&book, A, zevpn_book_stamp(&book)), A);
@@ -263,7 +267,7 @@ static void client_gone(void)
 	struct zevpn_full_book book = {};
 	bool ok;
 
-	zevpn_book_park(&book, 2, A);
+	zevpn_book_park(&book, 2, A, UNDERLAY);
 	ok = run_if(&book, zevpn_book_request(&book, 5, A, zevpn_book_stamp(&book)), A);
 	ok = ok && !zevpn_book_request(&book, 6, A, zevpn_book_stamp(&book));
 	zevpn_book_client_gone(&book, A);
@@ -311,7 +315,7 @@ static void parked_of_a_gone_client(void)
 	uint32_t *ids = NULL;
 	bool ok;
 
-	zevpn_book_park(&book, 3, A);
+	zevpn_book_park(&book, 3, A, UNDERLAY);
 	zevpn_book_client_gone(&book, A);
 	ok = darr_len(book.parked) == 0 && darr_len(book.dones) == 0;
 	ok = ok && run_if(&book, zevpn_book_start(&book, B, zevpn_book_stamp(&book)), B);
@@ -538,6 +542,65 @@ static void sync_dropped_when_evpn_goes_off(void)
 	zevpn_book_fini(&book);
 }
 
+/*
+ * The DONEs queued for live, taken: true when they are, in order, the
+ * ids want for the VRFs vrfs.
+ */
+static bool dones_are(struct zevpn_full_book *book, const void *live, const uint32_t *want,
+		      const vrf_id_t *vrfs, unsigned int n)
+{
+	struct zevpn_full_done *dones = zevpn_book_take_dones(book, live);
+	bool ok = darr_len(dones) == n;
+
+	for (unsigned int i = 0; ok && i < n; i++)
+		ok = dones[i].id == want[i] && dones[i].vrf_id == vrfs[i];
+	darr_free(dones);
+	return ok;
+}
+
+/*
+ * The underlay moves after a read ended and before its DONE went out (the
+ * advertisement engine was busy): the DONE names the VRF that read took,
+ * not the one EVPN runs in when it is sent. The read of the new underlay
+ * answers for its own VRF.
+ */
+static void done_names_the_vrf_of_its_read(void)
+{
+	struct zevpn_full_book book = {};
+	const uint32_t want[] = { 7, 8 };
+	const vrf_id_t vrfs[] = { UNDERLAY, NEW_UNDERLAY };
+	bool ok;
+
+	ok = run_if(&book, zevpn_book_request(&book, 7, A, zevpn_book_stamp(&book)), A);
+	ok = ok && !zevpn_book_end(&book);
+	ok = ok && zevpn_book_request(&book, 8, A, zevpn_book_stamp(&book));
+	zevpn_book_begin(&book, A, NEW_UNDERLAY);
+	ok = ok && !zevpn_book_end(&book);
+	ok = ok && dones_are(&book, A, want, vrfs, 2);
+	check("a DONE names the VRF of the read that answered it", ok);
+	zevpn_book_fini(&book);
+}
+
+/*
+ * EVPN goes off in the underlay while a read runs there: the "not ready"
+ * DONE of its waiting request names the VRF of that read. A request that
+ * comes while EVPN is off is answered for the VRF given.
+ */
+static void parked_done_names_its_vrf(void)
+{
+	struct zevpn_full_book book = {};
+	const uint32_t want[] = { 5, 6 };
+	const vrf_id_t vrfs[] = { UNDERLAY, NEW_UNDERLAY };
+	bool ok;
+
+	ok = run_if(&book, zevpn_book_request(&book, 5, A, zevpn_book_stamp(&book)), A);
+	zevpn_book_abort(&book);
+	zevpn_book_park(&book, 6, A, NEW_UNDERLAY);
+	ok = ok && dones_are(&book, A, want, vrfs, 2);
+	check("a \"not ready\" DONE names the VRF it answers for", ok);
+	zevpn_book_fini(&book);
+}
+
 int main(int argc, char **argv)
 {
 	request_after_the_adds();
@@ -558,6 +621,8 @@ int main(int argc, char **argv)
 	sync_echo_of_its_session();
 	sync_of_a_gone_client();
 	sync_dropped_when_evpn_goes_off();
+	done_names_the_vrf_of_its_read();
+	parked_done_names_its_vrf();
 
 	printf("end.\n");
 	return failed;
