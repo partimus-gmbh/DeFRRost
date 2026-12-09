@@ -74,7 +74,7 @@ r1 has the VRFs RED and BLUE, vxlan4001 in br4001 (also with the port d4001
 that keeps the bridge up) and the VLAN-aware bridge brv in RED with vxlan110
 on VLAN 10. The second devices (vxlan4001b, vxlan110b, on UDP port 4790: the
 kernel refuses a second device of a VNI on the same port) exist only inside
-the tests that make them. r2 is a classic VTEP, with devices of 4001 only
+the tests that make them. r2 is a VTEP, with devices of 4001 only
 inside the test that makes them.
 
 The tests run in order and each starts from the state the one before left:
@@ -200,7 +200,9 @@ def tgen(request):
     r1.load_frr_config(
         os.path.join(CWD, "ipvrf/r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "ipvrf/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "ipvrf/r2/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -486,13 +488,29 @@ def test_first_device_deleted_second_takes(tgen):
 
 
 R2_NET = "10.20.1.0/24"
-R2_RED = """configure terminal
-router bgp 65000 vrf RED
- address-family ipv4 unicast
-  %sredistribute connected
- exit-address-family
-end
-"""
+
+
+def r2_redistribute(r2, l3vpn, present):
+    "r2's redistribution of its connected routes in IPv4 unicast of l3vpn, or none."
+    if not present:
+        edit_ok(
+            r2,
+            "remove",
+            "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp/address-family"
+            "/ipv4-unicast/redistribute[protocol='connected']" % l3vpn,
+        )
+        return
+    family = {"ipv4-unicast": {"redistribute": [{"protocol": "connected"}]}}
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [{"name": l3vpn, "frr-bgp:bgp": {"address-family": family}}]
+            }
+        },
+    )
 
 
 def kernel_rows(router, cmd):
@@ -552,12 +570,12 @@ def r2_l3vni_up(r2):
     r2.cmd_raises("ip link set red2 master RED")
     r2.cmd_raises("ip addr add 10.20.1.2/24 dev red2")
     r2.cmd_raises("ip link set red2 up")
-    r2.vtysh_cmd(R2_RED % "", raises=True)
+    r2_redistribute(r2, "RED", True)
     return link_mac(r2, "br4001")
 
 
 def r2_l3vni_gone(r2):
-    r2.vtysh_cmd(R2_RED % "no ")
+    r2_redistribute(r2, "RED", False)
     del_link(r2, "red2")
     del_link(r2, "vxlan4001")
     del_link(r2, "br4001")
@@ -1605,14 +1623,6 @@ def test_svi_back_in_its_vrf_takes_the_macvlan(tgen):
     assert result is None, result
 
 
-R2_BLUE = """configure terminal
-router bgp 65000 vrf BLUE
- address-family ipv4 unicast
-  %sredistribute connected
- exit-address-family
-end
-"""
-
 BLUE_L3VNI = {
     MODULE: {
         "l3vpn": [{"name": "BLUE", "domain": [{"name": "dc", "evpn": {"l3vni": 4002}}]}]
@@ -1717,7 +1727,7 @@ def test_ambiguous_l3vni_keeps_the_svd_next_hop_of_another(tgen):
         r2.cmd_raises("ip link set blue2 master BLUE")
         r2.cmd_raises("ip addr add 10.20.3.2/24 dev blue2")
         r2.cmd_raises("ip link set blue2 up")
-        r2.vtysh_cmd(R2_BLUE % "", raises=True)
+        r2_redistribute(r2, "BLUE", True)
 
         def blue_nh():
             out = json.loads(r1.vtysh_cmd("show evpn next-hops vni 4002 json"))
@@ -1734,7 +1744,7 @@ def test_ambiguous_l3vni_keeps_the_svd_next_hop_of_another(tgen):
         result = check_svd(r1, 1, True)
         assert result is None, result
     finally:
-        r2.vtysh_cmd(R2_BLUE % "no ")
+        r2_redistribute(r2, "BLUE", False)
         for dev in ("blue2", "vxlan4002", "br4002"):
             del_link(r2, dev)
         r2_l3vni_gone(r2)
