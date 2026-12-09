@@ -50,9 +50,16 @@ struct nhc_case {
 	 * previous hop with a TLV this router does not generate, or received
 	 * beside a multipath list this router makes its own NHC from.
 	 */
-	enum { NHC_MADE_HERE, NHC_RECEIVED, NHC_RECEIVED_MULTIPATH } nhc_kind;
+	enum {
+		NHC_MADE_HERE,
+		NHC_RECEIVED,
+		NHC_RECEIVED_MULTIPATH,
+		NHC_NONE_MULTIPATH,
+	} nhc_kind;
 	/* the next hop of the NHC sent, if not the next hop sent */
 	const char *nhc_want;
+	/* the peers take a link-local next hop only */
+	bool link_local_only;
 };
 
 /* the code of a TLV this router does not generate */
@@ -73,6 +80,8 @@ static const struct nhc_case cases[] = {
 	  NULL, 0, "203.0.113.9", NHC_RECEIVED, "192.0.2.50" },
 	{ "ipv4-received-beside-multipath", AFI_IP, SAFI_UNICAST, BGP_PEER_EBGP, "0.0.0.0", NULL,
 	  NULL, 0, "203.0.113.9", NHC_RECEIVED_MULTIPATH, NULL },
+	{ "ipv6-multipath-link-local-only", AFI_IP6, SAFI_UNICAST, BGP_PEER_EBGP, NULL, NULL,
+	  "::", BGP_ATTR_NHLEN_IPV6_GLOBAL, "fe80::9", NHC_NONE_MULTIPATH, NULL, true },
 	{ NULL },
 };
 
@@ -151,7 +160,7 @@ static void run_case(const struct nhc_case *c)
 	uint16_t mp_len = 0, nhc_len = 0;
 	uint8_t sent[IPV6_MAX_BYTELEN] = {}, want[IPV6_MAX_BYTELEN] = {};
 	uint8_t nhc_want[IPV6_MAX_BYTELEN] = {};
-	bool foreign = false, nnhn = false, other_tlv = false;
+	bool foreign = false, nnhn = false, bgpid = false, other_tlv = false;
 	size_t nh_len = 0;
 	bool v6_want = strchr(c->want, ':') != NULL;
 	bool ok = true;
@@ -171,6 +180,11 @@ static void run_case(const struct nhc_case *c)
 	SET_FLAG(conf.cap, PEER_CAP_AS4_ADV | PEER_CAP_AS4_RCV);
 	SET_FLAG(conf.flags, PEER_FLAG_SEND_NHC_ATTRIBUTE);
 	SET_FLAG(conf.af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV4);
+	if (c->link_local_only) {
+		SET_FLAG(conf.flags, PEER_FLAG_CAPABILITY_LINK_LOCAL);
+		SET_FLAG(conf.cap, PEER_CAP_LINK_LOCAL_ADV | PEER_CAP_LINK_LOCAL_RCV);
+		inet_pton(AF_INET6, "fe80::9", &conf.nexthop.v6_local);
+	}
 	receiver = conf;
 	receiver.connection = &connection;
 	connection.peer = &receiver;
@@ -220,7 +234,7 @@ static void run_case(const struct nhc_case *c)
 	path.lock = 1;
 	path.peer = c->nhc_kind == NHC_MADE_HERE ? &self : &conf;
 	path.net = dest;
-	if (c->nhc_kind == NHC_RECEIVED_MULTIPATH) {
+	if (c->nhc_kind == NHC_RECEIVED_MULTIPATH || c->nhc_kind == NHC_NONE_MULTIPATH) {
 		other_path.lock = 1;
 		other_path.peer = &other;
 		other_path.net = dest;
@@ -245,9 +259,10 @@ static void run_case(const struct nhc_case *c)
 	if (c->mp_nexthop_global)
 		assert(inet_pton(AF_INET6, c->mp_nexthop_global, &attr.mp_nexthop_global) == 1);
 	attr.mp_nexthop_len = c->mp_nexthop_len;
-	bgp_nhc_add_bgpid_tlv(&bgp, &attr, c->afi, c->safi,
-			      v6_want ? IPV6_MAX_BYTELEN : IPV4_MAX_BYTELEN);
-	if (c->nhc_kind != NHC_MADE_HERE) {
+	if (c->nhc_kind != NHC_NONE_MULTIPATH)
+		bgp_nhc_add_bgpid_tlv(&bgp, &attr, c->afi, c->safi,
+				      v6_want ? IPV6_MAX_BYTELEN : IPV4_MAX_BYTELEN);
+	if (c->nhc_kind == NHC_RECEIVED || c->nhc_kind == NHC_RECEIVED_MULTIPATH) {
 		static const uint8_t value[4] = { 1, 2, 3, 4 };
 		struct bgp_nhc *received = bgp_attr_get_nhc(&attr);
 
@@ -313,6 +328,9 @@ static void run_case(const struct nhc_case *c)
 				foreign = true;
 			else if (code == BGP_ATTR_NHC_TLV_NNHN)
 				nnhn = true;
+			else if (code == BGP_ATTR_NHC_TLV_BGPID && len == IPV4_MAX_BYTELEN &&
+				 !memcmp(nhc + pos + 4, &bgp.router_id, IPV4_MAX_BYTELEN))
+				bgpid = true;
 			else
 				other_tlv = true;
 			pos += 4 + len;
@@ -325,6 +343,11 @@ static void run_case(const struct nhc_case *c)
 			printf("%s: NHC holds the NNHN TLV and no received TLV: %s\n", c->name,
 			       nnhn && !foreign && !other_tlv ? "yes" : "no");
 			ok = ok && nnhn && !foreign && !other_tlv;
+		} else if (c->nhc_kind == NHC_NONE_MULTIPATH) {
+			/* a link-local next hop needs the BGPID TLV to be accepted */
+			printf("%s: NHC holds the NNHN TLV and this router's BGPID: %s\n", c->name,
+			       nnhn && bgpid && !other_tlv ? "yes" : "no");
+			ok = ok && nnhn && bgpid && !other_tlv;
 		}
 	}
 
