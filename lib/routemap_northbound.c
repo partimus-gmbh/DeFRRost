@@ -293,17 +293,11 @@ static int lib_route_map_entry_action_modify(struct nb_cb_modify_args *args)
 static int lib_route_map_entry_call_modify(struct nb_cb_modify_args *args)
 {
 	struct route_map_index *rmi;
-	const char *rm_name, *rmn_name;
+	const char *rmn_name;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		rm_name = yang_dnode_get_string(args->dnode, "../../name");
-		rmn_name = yang_dnode_get_string(args->dnode, NULL);
-		/* Don't allow to jump to the same route map instance. */
-		if (strcmp(rm_name, rmn_name) == 0)
-			return NB_ERR_VALIDATION;
-
-		/* TODO: detect circular route map sequences. */
+		/* rmap_entry_rules() */
 		break;
 	case NB_EV_PREPARE:
 		rmn_name = yang_dnode_get_string(args->dnode, NULL);
@@ -358,28 +352,11 @@ lib_route_map_entry_exit_policy_modify(struct nb_cb_modify_args *args)
 {
 	struct route_map_index *rmi;
 	struct route_map *map;
-	int rm_action;
 	int policy;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		policy = yang_dnode_get_enum(args->dnode, NULL);
-		switch (policy) {
-		case 0: /* permit-or-deny */
-			break;
-		case 1: /* next */
-		case 2: /* goto */
-			rm_action =
-				yang_dnode_get_enum(args->dnode, "../action");
-			if (rm_action == 1 /* deny */) {
-				/*
-				 * On deny it is not possible to 'goto'
-				 * anywhere.
-				 */
-				return NB_ERR_VALIDATION;
-			}
-			break;
-		}
+		/* rmap_entry_rules() */
 		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
@@ -416,18 +393,10 @@ lib_route_map_entry_exit_policy_modify(struct nb_cb_modify_args *args)
 static int lib_route_map_entry_goto_value_modify(struct nb_cb_modify_args *args)
 {
 	struct route_map_index *rmi;
-	uint16_t rmi_index;
-	uint16_t rmi_next;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		rmi_index = yang_dnode_get_uint16(args->dnode, "../sequence");
-		rmi_next = yang_dnode_get_uint16(args->dnode, NULL);
-		if (rmi_next <= rmi_index) {
-			/* Can't jump backwards on a route map. */
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		/* rmap_entry_rules() */
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		/* NOTHING */
@@ -1484,7 +1453,7 @@ lib_route_map_entry_set_action_policy_destroy(struct nb_cb_destroy_args *args)
 }
 
 /* clang-format off */
-/* The first clause of the walk that lacks an operand. */
+/* The first entry or clause of the walk that breaks a rule. */
 struct rmap_operands_walk {
 	bool set;
 	char *errmsg;
@@ -1511,10 +1480,48 @@ static int rmap_operands_clause(const struct lyd_node *clause, void *arg)
 }
 
 /*
+ * The rules of an entry that read other leaves of it or of its map: a deny
+ * entry goes on to no other entry (exit-policy next or goto), the map
+ * does not call itself, a goto jumps forward. Circular calls through
+ * other maps are not detected.
+ */
+static int rmap_entry_rules(const struct lyd_node *entry, void *arg)
+{
+	struct rmap_operands_walk *walk = arg;
+	const char *name = yang_dnode_get_string(entry, "../name");
+	uint16_t seq = yang_dnode_get_uint16(entry, "sequence");
+	int policy = 0;
+
+	if (yang_dnode_exists(entry, "exit-policy"))
+		policy = yang_dnode_get_enum(entry, "exit-policy");
+	if (policy != 0 /* permit-or-deny */ &&
+	    yang_dnode_get_enum(entry, "action") == 1 /* deny */)
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: a deny entry ends the map, it cannot have exit-policy %s",
+			   name, seq, yang_dnode_get_string(entry, "exit-policy"));
+	else if (yang_dnode_exists(entry, "call") &&
+		 !strcmp(yang_dnode_get_string(entry, "call"), name))
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: the map cannot call itself", name, seq);
+	else if (policy == 2 /* goto */ && yang_dnode_exists(entry, "goto-value") &&
+		 yang_dnode_get_uint16(entry, "goto-value") <= seq)
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: goto %u does not jump forward", name, seq,
+			   yang_dnode_get_uint16(entry, "goto-value"));
+	else
+		return YANG_ITER_CONTINUE;
+	walk->found = true;
+	return YANG_ITER_STOP;
+}
+
+/*
  * A clause without its operand installs nothing and would make every
- * process that applies it fail the entry. mgmtd holds the maps without
- * callbacks, so the rule runs on the whole candidate, in mgmtd and in
- * every process, for a new clause and for an operand that goes.
+ * process that applies it fail the entry, and an entry that breaks
+ * rmap_entry_rules() is refused by every process that applies it. mgmtd
+ * holds the maps without callbacks, so the rules run on the whole
+ * candidate, in mgmtd and in every process, whatever leaf the commit
+ * changes: a tree is taken or refused as a fresh process would take or
+ * refuse it.
  */
 static int rmap_validate_candidate(const struct nb_config *candidate,
 				   const struct nb_config_cbs *changes, char *errmsg,
@@ -1525,6 +1532,10 @@ static int rmap_validate_candidate(const struct nb_config *candidate,
 		.errmsg_len = errmsg_len,
 	};
 
+	yang_dnode_iterate(rmap_entry_rules, &walk, candidate->dnode,
+			   "/frr-route-map:lib/route-map/entry");
+	if (walk.found)
+		return NB_ERR_VALIDATION;
 	yang_dnode_iterate(rmap_operands_clause, &walk, candidate->dnode,
 			   "/frr-route-map:lib/route-map/entry/match-condition");
 	if (!walk.found) {
