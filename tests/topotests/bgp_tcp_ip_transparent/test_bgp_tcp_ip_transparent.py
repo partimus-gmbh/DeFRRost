@@ -34,12 +34,14 @@ from lib.common_config import (
     write_test_header,
     write_test_footer,
 )
-#from lib.bgp import (
+
+# from lib.bgp import (
 #    verify_bgp_convergence
-#)
+# )
 
 # pytest, bgp only
 pytestmark = pytest.mark.bgpd
+
 
 def build_topo(tgen):
     """Build function"""
@@ -86,18 +88,20 @@ def setup_module(mod):
     build_config_from_json(tgen, TOPO)
 
     # uncomment the following for debug
-    #r1.vtysh_cmd(f"""
-    #configure terminal
-    #debug bgp neighbor-events
-    #debug bgp nht
-    #""")
-    r1.vtysh_cmd(f"""
+    # r1.vtysh_cmd(f"""
+    # configure terminal
+    # debug bgp neighbor-events
+    # debug bgp nht
+    # """)
+    r1.vtysh_cmd(
+        f"""
     configure terminal
     router bgp 20101
       bgp disable-ebgp-connected-route-check
       neighbor 15.20.100.2 remote-as 20102
       neighbor 15.20.100.2 timers connect 3
-    """)
+    """
+    )
 
     # needed to enforce socket() receive for a transparent IP socket
     # up to the users to use any other method
@@ -106,19 +110,21 @@ def setup_module(mod):
     r2.run("ip rule add fwmark 0x100 lookup 100")
 
     # uncomment the following for debug
-    #r2.vtysh_cmd(f"""
-    #configure terminal
-    #debug bgp neighbor-events
-    #debug bgp nht
-    #""")
-    r2.vtysh_cmd(f"""
+    # r2.vtysh_cmd(f"""
+    # configure terminal
+    # debug bgp neighbor-events
+    # debug bgp nht
+    # """)
+    r2.vtysh_cmd(
+        f"""
     configure terminal
     router bgp 20102
       bgp disable-ebgp-connected-route-check
       neighbor 10.20.100.1 remote-as 20101
       neighbor 10.20.100.1 update-source 15.20.100.2
       neighbor 10.20.100.1 timers connect 3
-    """)
+    """
+    )
 
     logger.info("Running setup_module() done")
 
@@ -143,7 +149,6 @@ def teardown_module(mod):
 
 @retry(retry_timeout=30)
 def verify_bgp_transparent(tgen, topo=None, dut=None):
-
     if topo is None:
         topo = tgen.json_topo
 
@@ -192,6 +197,7 @@ def verify_bgp_transparent(tgen, topo=None, dut=None):
 #
 #####################################################
 
+
 def test_bgp_session_not_established(request):
     """Test that the BGP session is not established."""
 
@@ -206,15 +212,13 @@ def test_bgp_session_not_established(request):
         pytest.skip(tgen.errors)
 
     # Uncomment below to debug
-    #tgen.mininet_cli()
+    # tgen.mininet_cli()
 
     # Api call verify whether BGP is converged
     logger.info("Checking BGP is not connecting\n")
     converged = verify_bgp_transparent(tgen, retry_timeout=9, expected=False)
 
-    assert (
-        converged is False
-    ), "BGP session did not establish as expected"
+    assert converged is False, "BGP session did not establish as expected"
 
     logger.info("BGP TCP did not connect\n")
     write_test_footer(tc_name)
@@ -234,22 +238,24 @@ def test_bgp_session_established(request):
         pytest.skip(tgen.errors)
 
     r2 = tgen.gears["r2"]
-    r2.vtysh_cmd(f"""
+    r2.vtysh_cmd(
+        f"""
     configure terminal
     router bgp 20102
       neighbor 10.20.100.1 ip-transparent
-    """)
+    """
+    )
 
     # Uncomment below to debug
-    #tgen.mininet_cli()
+    # tgen.mininet_cli()
 
     # Api call verify whether BGP is converged
     logger.info("Checking BGP is connecting\n")
     converged = verify_bgp_transparent(tgen, retry_timeout=9, expected=True)
 
-    assert (
-        converged is True
-    ), "test_bgp_convergence failed.. \n" " Error: {}".format(converged)
+    assert converged is True, "test_bgp_convergence failed.. \n" " Error: {}".format(
+        converged
+    )
 
     logger.info("BGP TCP did connect\n")
     write_test_footer(tc_name)
