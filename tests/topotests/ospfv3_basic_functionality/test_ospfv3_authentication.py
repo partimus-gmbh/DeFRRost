@@ -39,6 +39,7 @@ from lib.common_config import (
 from lib.topolog import logger
 from lib.topojson import build_config_from_json
 from lib.ospf import verify_ospf6_neighbor, config_ospf6_interface
+
 topo = None
 # Reading the data from JSON File for topology creation
 jsonFile = "{}/ospfv3_authentication.json".format(CWD)
