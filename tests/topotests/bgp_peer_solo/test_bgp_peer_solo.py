@@ -66,7 +66,9 @@ def test_bgp_peer_solo():
     assert result is None, "Can't converge initial state"
 
     def _bgp_advertised():
-        output = json.loads(r1.vtysh_cmd("show bgp ipv4 neighbors 10.255.0.2 advertised-routes json"))
+        output = json.loads(
+            r1.vtysh_cmd("show bgp ipv4 neighbors 10.255.0.2 advertised-routes json")
+        )
         print("output adv=", output)
         expected = {
             "advertisedRoutes": {
@@ -95,7 +97,9 @@ def test_bgp_peer_solo():
     )
 
     def _bgp_no_advertised():
-        output = json.loads(r1.vtysh_cmd("show bgp ipv4 neighbors 10.255.0.2 advertised-routes json"))
+        output = json.loads(
+            r1.vtysh_cmd("show bgp ipv4 neighbors 10.255.0.2 advertised-routes json")
+        )
         expected = {
             "totalPrefixCounter": 0,
         }
