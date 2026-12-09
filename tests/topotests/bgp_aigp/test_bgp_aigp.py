@@ -119,7 +119,9 @@ def setup_module(mod):
             TopoRouter.RD_OSPF, os.path.join(CWD, "{}/ospfd.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -293,12 +295,20 @@ def test_bgp_aigp():
     assert result is None, "can't converge initially"
 
     # Enable `bgp bestpath aigp`
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-            bgp bestpath aigp
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"best-path": {"compare-aigp": True}},
+                    }
+                ]
+            }
+        },
     )
 
     # r4, 10.0.6.6/32 with aigp-metric 20
@@ -361,6 +371,20 @@ def test_bgp_aigp_ebgp_peer():
     assert result is True, result
 
 
+def running_default_bgp(router):
+    "The BGP of the default l3vpn in mgmtd's running configuration."
+    cfg = datastore(router, "running", "/frr-services:services")
+    bgp = [
+        l3vpn.get("frr-bgp:bgp", {})
+        for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", [])
+        if l3vpn.get("name") == "default"
+    ]
+    assert bgp, "{}, no BGP of the default l3vpn in running: {}".format(
+        router.name, cfg
+    )
+    return bgp[0]
+
+
 def test_bgp_aigp_running_config():
     tgen = get_topogen()
 
@@ -370,13 +394,19 @@ def test_bgp_aigp_running_config():
     r1 = tgen.gears["r1"]
     r7 = tgen.gears["r7"]
 
-    output = r1.vtysh_cmd("show running-config")
-    assert " bgp bestpath aigp\n" in output, "r1, bgp bestpath aigp not displayed"
-
-    output = r7.vtysh_cmd("show running-config")
+    bgp = running_default_bgp(r1)
     assert (
-        " neighbor 192.168.7.101 aigp\n" in output
-    ), "r7, neighbor 192.168.7.101 aigp not displayed"
+        bgp.get("best-path", {}).get("compare-aigp") is True
+    ), "r1, best-path compare-aigp not in running: {}".format(bgp)
+
+    bgp = running_default_bgp(r7)
+    neighbors = {n["address"]: n for n in bgp.get("neighbor", [])}
+    assert (
+        "192.168.7.101" in neighbors and "192.168.7.102" in neighbors
+    ), "r7, neighbors not in running: {}".format(bgp)
+    assert (
+        neighbors["192.168.7.101"].get("aigp") is True
+    ), "r7, neighbor 192.168.7.101 aigp not in running: {}".format(bgp)
 
     running = datastore(r7, "running", "/frr-route-map:lib")
     metrics = {
@@ -392,9 +422,9 @@ def test_bgp_aigp_running_config():
         assert (
             metrics.get(key) == value
         ), "r7, {} set aigp-metric {} not in running: {}".format(key, value, metrics)
-    assert (
-        " neighbor 192.168.7.102 aigp\n" not in output
-    ), "r7, neighbor 192.168.7.102 aigp displayed"
+    assert not neighbors["192.168.7.102"].get(
+        "aigp"
+    ), "r7, neighbor 192.168.7.102 aigp in running: {}".format(bgp)
 
 
 def test_bgp_aigp_metric_zero():
