@@ -25,9 +25,9 @@ reason. The classic helper stays the path for a suite that needs one.
 
 load() commits one router's edits through mgmtd. What build=True builds
 is kept per router in the router's log directory (BUILD_FILE) and
-committed by load_start(), after the rest of the configuration of
-build_config_from_json(). Saved, it becomes the router's start
-(START_FILE), which reset() takes the router's BGP back to.
+committed by load_builds(), after the text of load_config_to_routers().
+The start reset_config_on_routers() goes back to is the router's running
+configuration after that load, model data included.
 """
 
 import copy
@@ -52,7 +52,6 @@ _spec = importlib.util.spec_from_file_location("bgp_convert_model", _TOOL)
 tool_model = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tool_model)
 
-START_FILE = "bgp_model_start.json"
 BUILD_FILE = "bgp_model_build.json"
 
 # The families a neighbor is in when nothing says otherwise: classic's
@@ -1271,7 +1270,7 @@ def _read(path):
 
 
 def keep_start(tgen, router, doc):
-    """Add doc to the build of router that load_start() commits."""
+    """Add doc to the build of router that load_builds() commits."""
     path = _path(tgen, router, BUILD_FILE)
     built = _read(path) or {}
     merge(built, doc)
@@ -1279,15 +1278,9 @@ def keep_start(tgen, router, doc):
         json.dump(built, f, indent=2)
 
 
-def start_of(tgen, router):
-    """The start of router's BGP that reset() goes back to, None if none."""
-    return _read(_path(tgen, router, START_FILE))
-
-
-def load_start(tgen, routers, save=True):
-    """Commit the build of each router that has one, one commit each, and
-    with save make it the router's start, as save_bkup of
-    load_config_to_routers() makes the classic text the backup."""
+def load_builds(tgen, routers):
+    """Commit the build of each router that has one, one commit each. A
+    build is committed whole once: the next build starts empty."""
     for router in routers:
         path = _path(tgen, router, BUILD_FILE)
         built = _read(path)
@@ -1295,45 +1288,43 @@ def load_start(tgen, routers, save=True):
             continue
         if built:
             load(tgen, router, built, [])
-        if save:
-            os.replace(path, _path(tgen, router, START_FILE))
-        else:
-            os.unlink(path)
+        os.unlink(path)
     return True
 
 
-def reset(tgen, router):
-    """Take router's BGP back to its start, False if the router has no
-    start kept. An instance whose AS differs from the start (or that the
-    start lacks) is removed in a commit of its own first, as a bgpd takes
-    no new AS for an instance. Then, in one commit, every instance is
-    removed and the start merged, so that only what differs reaches
-    bgpd."""
-    from lib.mgmt_edit import datastore
+def _instances(data):
+    """The AS of each BGP instance of model data, by the path of the
+    instance."""
+    out = {}
+    for entry in data.get("frr-services:services", {}).get("l3vpn", []):
+        if "frr-bgp:bgp" in entry:
+            path = (
+                ("frr-services:services", None),
+                ("l3vpn", entry["name"]),
+                ("frr-bgp:bgp", None),
+            )
+            out[path] = entry["frr-bgp:bgp"].get("autonomous-system")
+    for entry in data.get("frr-bgp:bgp", {}).get("view", []):
+        path = (("frr-bgp:bgp", None), ("view", entry["name"]))
+        out[path] = entry.get("autonomous-system")
+    return out
 
-    start = start_of(tgen, router)
-    if start is None:
-        return False
-    start_as = {
-        entry["name"]: entry["frr-bgp:bgp"].get("autonomous-system")
-        for entry in start.get("frr-services:services", {}).get("l3vpn", [])
-        if "frr-bgp:bgp" in entry
-    }
-    node = tgen.gears[router]
-    running = datastore(node, "running", "/frr-services:services")
-    removes, stale = [], []
-    for entry in running.get("frr-services:services", {}).get("l3vpn", []):
-        if "frr-bgp:bgp" not in entry:
-            continue
-        path = (
-            ("frr-services:services", None),
-            ("l3vpn", entry["name"]),
-            ("frr-bgp:bgp", None),
-        )
-        removes.append(path)
-        if entry["frr-bgp:bgp"].get("autonomous-system") != start_as.get(entry["name"]):
-            stale.append(path)
-    if stale:
-        load(tgen, router, {}, stale)
-    load(tgen, router, start, removes)
+
+def changed_as(start, running):
+    """The removals of the instances of running model data whose AS
+    differs from the AS of the same instance in start."""
+    want = _instances(start)
+    return [
+        path
+        for path, asn in _instances(running).items()
+        if path in want and want[path] != asn
+    ]
+
+
+def remove_changed_as(tgen, router, start, running):
+    """Remove each instance of router that runs with another AS than its
+    start gives it: bgpd takes no new AS for a running instance."""
+    removes = changed_as(start, running)
+    if removes:
+        load(tgen, router, {}, removes)
     return True

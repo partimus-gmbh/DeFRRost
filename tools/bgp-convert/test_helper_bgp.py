@@ -934,10 +934,9 @@ def test_the_helper_follows_each_routers_bgpd():
                 assert "router bgp " in f.read(), name
 
 
-def test_a_build_without_backup_leaves_the_start(monkeypatch):
-    """build_config_from_json(save_bkup=False) commits its build but keeps
-    the start that reset_config_on_routers() goes back to, and every build
-    is committed whole, not merged into an earlier one."""
+def test_every_build_is_committed_whole(monkeypatch):
+    """load_builds() commits a router's build in one commit and drops it:
+    a later build is committed whole, not merged into an earlier one."""
     topo = topology(CORPUS_TOPO)
     other = copy.deepcopy(topo)
     other["routers"]["r1"]["bgp"]["router_id"] = "9.9.9.9"
@@ -952,21 +951,20 @@ def test_a_build_without_backup_leaves_the_start(monkeypatch):
         for name in topo["routers"]:
             tgen.add_router(name, "--model")
 
-        def build(t, save):
+        def build(t):
             bgp.create_router_bgp(tgen, t["routers"], build=True)
             del commits[:]
-            bgp_model_config.load_start(tgen, ["r1"], save)
+            bgp_model_config.load_builds(tgen, ["r1"])
             assert [r for r, _ in commits] == ["r1"], commits
+            path = os.path.join(logdir, "r1", bgp_model_config.BUILD_FILE)
+            assert not os.path.exists(path)
             return commits[0][1]
 
-        start = build(topo, True)
-        assert bgp_model_config.start_of(tgen, "r1") == start
-        changed = build(other, False)
+        start = build(topo)
+        changed = build(other)
         assert changed != start
         assert "9.9.9.9" in json.dumps(changed)
-        assert bgp_model_config.start_of(tgen, "r1") == start
-        assert build(topo, True) == start
-        assert bgp_model_config.start_of(tgen, "r1") == start
+        assert build(topo) == start
 
 
 def test_a_large_start_is_committed_in_edits_vtysh_takes():

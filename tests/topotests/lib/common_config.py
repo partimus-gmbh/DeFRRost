@@ -7,6 +7,7 @@
 
 import functools
 import ipaddress
+import json
 import os
 import platform
 import socket
@@ -32,6 +33,9 @@ from lib import topotest
 
 FRRCFG_FILE = "frr_json.conf"
 FRRCFG_BKUP_FILE = "frr_json_initial.conf"
+
+# The line of a configuration after which its model data follows as JSON
+YANG_SECTION_DIVIDER = "yang-config json"
 
 ERROR_LIST = ["Malformed", "Failure", "Unknown", "Incomplete"]
 
@@ -469,6 +473,17 @@ def check_router_status(tgen):
     return True
 
 
+def yang_section(text):
+    """The model data of configuration text: the JSON document after its
+    YANG section divider, {} for a text without one."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.split()[:2] == YANG_SECTION_DIVIDER.split():
+            rest = "\n".join(lines[i + 1 :])
+            return json.loads(rest) if rest.strip() else {}
+    return {}
+
+
 def save_initial_config_on_routers(tgen):
     """Save current configuration on routers to FRRCFG_BKUP_FILE.
 
@@ -560,6 +575,22 @@ def reset_config_on_routers(tgen, routerName=None):
                 "vtysh show running error on {}: {}".format(rname, error)
             )
 
+    # The model data of a router goes back to the start with the delta
+    # below, which replaces it with the start's in one commit: mgmtd sends
+    # the daemons only what differs. A BGP instance that runs with another
+    # AS than the start's cannot take it in that commit: it goes first.
+    from lib import bgp_model_config
+
+    for rname in router_list:
+        start_file = target_cfg_fmt.format(rname)
+        if not os.path.exists(start_file):
+            continue
+        with open(start_file, encoding="utf-8") as f:
+            start = yang_section(f.read())
+        with open(run_cfg_fmt.format(rname, gen), encoding="utf-8") as f:
+            running = yang_section(f.read())
+        bgp_model_config.remove_changed_as(tgen, rname, start, running)
+
     #
     # Get all delta's in parallel
     #
@@ -628,13 +659,6 @@ def reset_config_on_routers(tgen, routerName=None):
             # is fixed to handle this (or all the CLI no forms are adjusted) we can't
             # fail tests.
             # raise InvalidCLIError("frr-reload error for {}: {}".format(rname, output))
-
-    # BGP of a bgpd --model is model data, which the text above does not
-    # hold: back to the start build_config_from_json() kept
-    from lib import bgp_model_config
-
-    for rname in router_list:
-        bgp_model_config.reset(tgen, rname)
 
     #
     # Optionally log all new running config if "show_router_config" is defined in
@@ -711,8 +735,10 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
     Loads configuration on routers from the file FRRCFG_FILE.
 
     The model data a build of the policy helpers gathered for a router
-    goes to mgmtd first. The snapshot of such a router is its
-    running configuration after the load, which holds that data.
+    goes to mgmtd first, the BGP a build of create_router_bgp() gathered
+    after the text. The snapshot of a router that holds model data is its
+    running configuration after the whole load, which holds that data:
+    reset_config_on_routers() takes the model data back to it.
 
     Parameters
     ----------
@@ -728,7 +754,7 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
 
     from lib import policy_model
 
-    flushed, model_routers = policy_model.flush(tgen, routers)
+    flushed, _ = policy_model.flush(tgen, routers)
     if flushed is not True:
         logger.error("Model policy load failed: %s", flushed)
         return False
@@ -814,12 +840,16 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
         with open(frr_cfg_file, "r+") as cfg:
             cfg.truncate(0)
 
-    for rname in model_routers:
-        if save_bkup and rname in router_list:
-            with open(frr_cfg_bkup_fmt.format(rname), "w") as bkup:
-                bkup.write(
-                    router_list[rname].vtysh_cmd("show running-config no-header")
-                )
+    from lib import bgp_model_config
+
+    bgp_model_config.load_builds(tgen, router_list)
+
+    if save_bkup:
+        for rname, router in router_list.items():
+            running = router.vtysh_cmd("show running-config no-header")
+            if yang_section(running):
+                with open(frr_cfg_bkup_fmt.format(rname), "w") as bkup:
+                    bkup.write(running)
 
     # Router current configuration to log file or console if
     # "show_router_config" is defined in "pytest.ini"

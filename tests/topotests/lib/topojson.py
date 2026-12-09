@@ -316,8 +316,8 @@ def build_config_from_json(tgen, topo=None, save_bkup=True, bgp_model=None):
     * `topo`: json file data, or use tgen.json_topo if None
     * `bgp_model`: True when the routers run bgpd --model (start_topology()
       with bgp_model=True): BGP is model data, committed after the rest of
-      the start configuration. None (the default) takes each router as
-      its bgpd was started.
+      the start configuration (load_config_to_routers()). None (the
+      default) takes each router as its bgpd was started.
     """
 
     func_dict = OrderedDict(
@@ -353,8 +353,6 @@ def build_config_from_json(tgen, topo=None, save_bkup=True, bgp_model=None):
     if not result:
         logger.info("build_config_from_json: failed to configure topology")
         assert False
-    if bgp_model is not False:
-        bgp_model_config.load_start(tgen, routers, save_bkup)
 
     logger.info(
         "Built config now clearing ospf neighbors as that router-id might not be what is used"
