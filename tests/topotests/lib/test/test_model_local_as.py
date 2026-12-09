@@ -46,13 +46,14 @@ def _local_as(local_asn):
     return peer["local-as"]
 
 
-def test_local_as_alone_turns_both_options_on():
+def test_local_as_alone_turns_the_options_back():
     """A later entry without options takes back the options an earlier
     one set, as the classic command did."""
     assert _local_as({"local_as": "110"}) == {
         "as-number": 110,
         "prepend-on-receive": True,
         "prepend-instance-as-on-send": True,
+        "dual-as": False,
     }
 
 
@@ -61,9 +62,11 @@ def test_local_as_options_are_set_as_given():
         "as-number": 110,
         "prepend-on-receive": False,
         "prepend-instance-as-on-send": True,
+        "dual-as": False,
     }
     assert _local_as({"local_as": "110", "no_prepend": True, "replace_as": True}) == {
         "as-number": 110,
         "prepend-on-receive": False,
         "prepend-instance-as-on-send": False,
+        "dual-as": False,
     }
