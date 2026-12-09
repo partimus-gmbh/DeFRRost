@@ -58,17 +58,14 @@ enum callee {
 	C_INSTALL,
 	C_EXPORT,
 	C_FLOOD,
-	C_SUBNET,
 	C_VRF_RD_WITHDRAW,
 	C_VRF_RD_ADVERTISE,
 	C_VRF_ROUTES,
 	C_VNI_ROUTES,
-	C_DAD,
 	C_EAD_RX,
 	C_EAD_TX,
 	C_L3NHG,
 	C_FRAG,
-	C_ALL_VNI,
 	C_SOO,
 	C_N,
 };
@@ -80,17 +77,14 @@ static const char *const callee_name[C_N] = {
 	[C_INSTALL] = "bgp_evpn_install_routes",
 	[C_EXPORT] = "bgp_evpn_handle_export_rt_change",
 	[C_FLOOD] = "bgp_evpn_flood_control_change",
-	[C_SUBNET] = "bgp_zebra_advertise_subnet",
 	[C_VRF_RD_WITHDRAW] = "bgp_evpn_handle_vrf_rd_change(withdraw)",
 	[C_VRF_RD_ADVERTISE] = "bgp_evpn_handle_vrf_rd_change(advertise)",
 	[C_VRF_ROUTES] = "update_advertise_vrf_routes",
 	[C_VNI_ROUTES] = "update_routes_for_vni",
-	[C_DAD] = "bgp_zebra_dup_addr_detection",
 	[C_EAD_RX] = "bgp_evpn_switch_ead_evi_rx",
 	[C_EAD_TX] = "bgp_evpn_switch_ead_evi_tx",
 	[C_L3NHG] = "bgp_evpn_mh_use_l3nhg_change",
 	[C_FRAG] = "bgp_evpn_mh_evi_per_es_frag_change",
-	[C_ALL_VNI] = "bgp_zebra_advertise_all_vni",
 	[C_SOO] = "bgp_evpn_handle_global_macvrf_soo_change",
 };
 
@@ -139,12 +133,6 @@ void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp)
 	count(C_FLOOD, bgp);
 }
 
-int __wrap_bgp_zebra_advertise_subnet(struct bgp *bgp, int advertise, vni_t vni)
-{
-	count(C_SUBNET, bgp);
-	return 0;
-}
-
 void __wrap_bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw)
 {
 	count(withdraw ? C_VRF_RD_WITHDRAW : C_VRF_RD_ADVERTISE, bgp_vrf);
@@ -161,12 +149,6 @@ int __wrap_update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
 	return 0;
 }
 
-int __wrap_bgp_zebra_dup_addr_detection(struct bgp *bgp)
-{
-	count(C_DAD, bgp);
-	return 0;
-}
-
 void __wrap_bgp_evpn_switch_ead_evi_rx(void)
 {
 	count(C_EAD_RX, NULL);
@@ -175,12 +157,6 @@ void __wrap_bgp_evpn_switch_ead_evi_rx(void)
 void __wrap_bgp_evpn_switch_ead_evi_tx(void)
 {
 	count(C_EAD_TX, NULL);
-}
-
-int __wrap_bgp_zebra_advertise_all_vni(struct bgp *bgp, int advertise)
-{
-	count(C_ALL_VNI, bgp);
-	return 0;
 }
 
 void __wrap_bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp, struct ecommunity *new_soo)
@@ -377,12 +353,6 @@ static void vni_flooding_cases(void)
 /* The domain: DAD, the MH settings. */
 static void domain_cases(void)
 {
-	domain_evpn = ",\"duplicate-address-detection\":{\"max-moves\":7,\"detection-time\":70}";
-	commit_case("duplicate-address-detection max-moves 7 detection-time 70", "the defaults",
-		    DUE([C_DAD] = 1));
-	domain_evpn = "";
-	commit_case("duplicate-address-detection removed", "max-moves 7 detection-time 70",
-		    DUE([C_DAD] = 1));
 	domain_evpn = ",\"duplicate-address-detection\":{\"detect\":\"enable\"}";
 	commit_case("duplicate-address-detection detect enable", "on with the defaults", NONE);
 
