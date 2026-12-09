@@ -57,7 +57,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers.
     tgen.start_router()
