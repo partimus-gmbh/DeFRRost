@@ -130,6 +130,9 @@ RD_RT_REASON = "%s: %s"
 # The EVPN domain the helper declares where the router has none: a node
 # has at most one (frr-services).
 EVPN_DOMAIN = "evpn"
+# What the tenant's EVPN holds of a VRF's BGP instance (its L3VNI is
+# zebra's VNI of the VRF).
+TENANT_EVPN_KEYS = ("ip-prefix-routes", "rd", "route-target")
 CONNECTED_REASON = (
     "disable_connected_check: the helper sends 'True disable-connected-check',"
     " which classic refuses too"
@@ -1175,12 +1178,15 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
     declare = reader.domain
     for inst in reader.instances:
         top = _instance_path(inst)
+        evpn = top[:2] + (("domain", domain or EVPN_DOMAIN), ("evpn", None))
         if inst.removed:
             removes.append(top)
+            if inst.kind != "base":
+                # the tenant's EVPN settings of the classic instance
+                removes += [evpn + ((name, None),) for name in TENANT_EVPN_KEYS]
             continue
         removes += [top + r for r in inst.removes]
         tool_model.place_instance(doc, inst.kind, inst.name, inst.tree())
-        evpn = top[:2] + (("domain", domain or EVPN_DOMAIN), ("evpn", None))
         removes += [evpn + r for r in inst.evpn_removes]
         if inst.evpn:
             _l3vpn(doc, top[1][1])["domain"] = [
