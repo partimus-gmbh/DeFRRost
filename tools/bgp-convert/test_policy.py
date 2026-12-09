@@ -354,7 +354,6 @@ def per_daemon_refusals(text):
 
 def test_the_bindings_the_model_does_not_build_stay_refused():
     for line in (
-        " neighbor 10.0.0.2 capability orf prefix-list both\n",
         " distance 20 10.0.0.0/8 A\n",
         " address-family ipv6 multicast\n  table-map M\n",
         " address-family link-state link-state\n  neighbor 10.0.0.2 route-map M in\n",

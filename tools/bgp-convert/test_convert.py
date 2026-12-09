@@ -641,6 +641,40 @@ def test_allowas_in_with_a_route_map():
     ]
 
 
+def test_the_prefix_orf_of_a_family_adds_up_and_stays_out_of_vpn():
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " neighbor 10.0.0.3 remote-as 2\n"
+        " neighbor 10.0.0.4 remote-as 2\n"
+        " address-family ipv4 unicast\n"
+        "  neighbor 10.0.0.2 capability orf prefix-list both\n"
+        "  neighbor 10.0.0.3 capability orf prefix-list send\n"
+        "  neighbor 10.0.0.4 capability orf prefix-list receive\n"
+        "  neighbor 10.0.0.4 capability orf prefix-list send\n"
+        " address-family ipv6 multicast\n"
+        "  neighbor 10.0.0.3 capability orf prefix-list receive\n"
+    )
+    orf = [
+        {f: af.get("orf-prefix-list") for f, af in n["address-family"].items()}
+        for n in b["neighbor"]
+    ]
+    assert orf == [
+        {"ipv4-unicast": {"send": True, "receive": True}},
+        {"ipv4-unicast": {"send": True}, "ipv6-multicast": {"receive": True}},
+        {"ipv4-unicast": {"send": True, "receive": True}},
+    ]
+    assert [
+        r[2]
+        for r in refusals(
+            "router bgp 1\n"
+            " neighbor 10.0.0.2 remote-as 2\n"
+            " address-family ipv4 vpn\n"
+            "  neighbor 10.0.0.2 capability orf prefix-list both\n"
+        )
+    ] == ["orf-prefix-list/send in family ipv4-vpn"]
+
+
 # ---------------------------------------------------------- instance families
 
 
