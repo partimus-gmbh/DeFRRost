@@ -40,6 +40,8 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.frr_conf_yang import yang_section
+from lib.mgmt_edit import edit_ok, native_edit_ok
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
@@ -83,7 +85,7 @@ def setup_module(module):
         router.load_frr_config(
             daemons=[
                 ("zebra", "-s 180000000"),
-                "bgpd",
+                ("bgpd", "--model"),
                 "sharpd",
             ],
         )
@@ -91,7 +93,18 @@ def setup_module(module):
     tgen.start_router()
 
     for rname, router in router_list.items():
-        router.cmd("vtysh -f {}/{}/frr_unnumbered_bgp.conf".format(CWD, rname))
+        path = "{}/{}/frr_unnumbered_bgp.conf".format(CWD, rname)
+        native_edit_ok(router, "merge", "/", yang_section(path))
+
+
+def bgp_merge(router, bgp):
+    "Merge bgp into the default instance of router."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+    )
 
 
 def teardown_module(_mod):
@@ -323,14 +336,10 @@ def test_bgp_route_cleanup():
 
     # Configure BGP timers on both routers
     for router_name in ["r1", "r2"]:
-        router = net[router_name]
-        timer_config = ["conf", "router bgp", "timers bgp 3 10", "exit", "exit"]
-
-        cmd = "vtysh"
-        for config_line in timer_config:
-            cmd += f' -c "{config_line}"'
-
-        router.cmd(cmd)
+        bgp_merge(
+            get_topogen().gears[router_name],
+            {"neighbor-defaults": {"timers": {"keepalive": 3, "holdtime": 10}}},
+        )
 
     # Clear BGP sessions on r2 to make timer changes effective
     net["r2"].cmd('vtysh -c "clear bgp *"')
@@ -443,13 +452,7 @@ def test_bgp_route_cleanup():
     logger.info("Testing BGP Graceful Restart")
 
     # Enable BGP Graceful Restart on r2
-    gr_config_commands = ["conf", "router bgp", "bgp graceful-restart", "exit", "exit"]
-
-    gr_cmd = "vtysh"
-    for config_line in gr_config_commands:
-        gr_cmd += f' -c "{config_line}"'
-
-    net["r2"].cmd(gr_cmd)
+    bgp_merge(get_topogen().gears["r2"], {"graceful-restart": {"mode": "restarter"}})
     net["r2"].cmd('vtysh -c "clear bgp *"')
 
     # Function to check if GR is enabled
