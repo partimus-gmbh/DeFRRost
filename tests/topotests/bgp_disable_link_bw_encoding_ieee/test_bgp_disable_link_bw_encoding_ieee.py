@@ -94,7 +94,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -127,9 +127,9 @@ def test_bgp_disable_link_bw_encoding_ieee_originator():
 
     test_func = functools.partial(_check_originator_advertised_lb)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, (
-        "originator should retain disable_ieee_floating on outbound route-map attach"
-    )
+    assert (
+        result is None
+    ), "originator should retain disable_ieee_floating on outbound route-map attach"
 
     def _check_receiver_lb():
         output = json.loads(receiver.vtysh_cmd("show bgp ipv4 unicast json detail"))
@@ -163,9 +163,9 @@ def test_bgp_disable_link_bw_encoding_ieee_merge_ec():
 
     test_func = functools.partial(_check_originator_advertised_lb)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, (
-        "merge path should set disable_ieee_floating from outbound peer after dup"
-    )
+    assert (
+        result is None
+    ), "merge path should set disable_ieee_floating from outbound peer after dup"
 
     def _check_receiver_lb():
         output = json.loads(receiver.vtysh_cmd("show bgp ipv4 unicast json detail"))

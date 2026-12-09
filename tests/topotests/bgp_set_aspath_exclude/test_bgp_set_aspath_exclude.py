@@ -52,7 +52,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -157,12 +159,6 @@ def test_bgp_set_aspath_exclude_access_list():
             }
         },
     )
-    r1.vtysh_cmd(
-        """
-        conf
-        bgp as-path access-list FIRST permit ^65
-        """
-    )
     # tgen.mininet_cli()
     r1.vtysh_cmd(
         """
@@ -218,11 +214,10 @@ def test_no_bgp_set_aspath_exclude_access_list():
     rname = "r1"
     r1 = tgen.gears[rname]
 
-    r1.vtysh_cmd(
-        """
-conf
- no bgp as-path access-list SECOND permit 2$
-    """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-bgp-policy:bgp-policy/as-path-list[name='SECOND']/entry[sequence='5']",
     )
 
     r1.vtysh_cmd(
@@ -237,11 +232,20 @@ clear bgp *
     assert result is None, "Failed to removing current accesslist"
 
     # tgen.mininet_cli()
-    r1.vtysh_cmd(
-        """
-conf
- bgp as-path access-list SECOND permit 3$
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "SECOND",
+                        "entry": [{"sequence": 5, "action": "permit", "regex": "3$"}],
+                    }
+                ]
+            }
+        },
     )
     r1.vtysh_cmd(
         """
@@ -372,18 +376,22 @@ def test_no_bgp_aspath_exclude_full_access_list_delete():
             }
         },
     )
-    r1.vtysh_cmd(
-        """
-        conf
-        bgp as-path access-list FULL permit 2$
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {
+            "frr-bgp-policy:bgp-policy": {
+                "as-path-list": [
+                    {
+                        "name": "FULL",
+                        "entry": [{"sequence": 5, "action": "permit", "regex": "2$"}],
+                    }
+                ]
+            }
+        },
     )
-    r1.vtysh_cmd(
-        """
-conf
- no bgp as-path access-list FULL
-    """
-    )
+    edit_ok(r1, "delete", "/frr-bgp-policy:bgp-policy/as-path-list[name='FULL']")
 
     # Trigger route-map evaluation. Without the fix, bgpd dereferences the
     # freed ACL and crashes.
