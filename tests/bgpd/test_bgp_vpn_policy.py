@@ -30,6 +30,7 @@ for case in [
     "the SNMP statistics, import switched on as well",
     "the SNMP statistics, the label mode changed",
     "the SNMP statistics, import and export switched off",
+    "the SNMP statistics, the import moved to IPv6 in one hold",
     "the SNMP statistics, the classic command import vpn",
     "import vrf, refused while RED exports to the VPN",
     "import vrf, refused while RED has a label staged",

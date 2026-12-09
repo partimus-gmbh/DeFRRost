@@ -464,7 +464,7 @@ static void label_predicate_case(void)
  * the transition itself. The handlers here count the calls and note
  * whether RED leaks to or from the VPN at the time of the call.
  */
-static int stats_inits, stats_changes;
+static int stats_inits, stats_changes, stats_unleaked;
 static bool stats_mplsvpn;
 
 static int stats_init_seen(struct bgp *bgp)
@@ -472,6 +472,8 @@ static int stats_init_seen(struct bgp *bgp)
 	if (bgp == red) {
 		stats_inits++;
 		stats_mplsvpn = is_bgp_vrf_mplsvpn(bgp);
+		if (!stats_mplsvpn)
+			stats_unleaked++;
 	}
 	return 0;
 }
@@ -483,19 +485,25 @@ static int stats_change_seen(struct bgp *bgp)
 	return 0;
 }
 
-/* The policy of RED in IPv4 applied as a model bgpd applies it. */
-static void stats_apply(const char *call, bool export_vpn, bool import_vpn, bool per_nexthop)
+/* The policy of RED in afi applied as a model bgpd applies it, the counts kept. */
+static void stats_apply_af(afi_t afi, bool export_vpn, bool import_vpn, bool per_nexthop)
 {
 	struct bgp_vpn_policy_want want;
 
-	probe_call(call);
-	stats_inits = stats_changes = 0;
-	stats_mplsvpn = false;
-	bgp_vpn_policy_get(red, AFI_IP, &want);
+	bgp_vpn_policy_get(red, afi, &want);
 	want.export_vpn = export_vpn;
 	want.import_vpn = import_vpn;
 	want.label_per_nexthop = per_nexthop;
-	bgp_vpn_policy_apply(red, AFI_IP, &want, false, NULL);
+	bgp_vpn_policy_apply(red, afi, &want, false, NULL);
+}
+
+/* The policy of RED in IPv4 applied as a model bgpd applies it. */
+static void stats_apply(const char *call, bool export_vpn, bool import_vpn, bool per_nexthop)
+{
+	probe_call(call);
+	stats_inits = stats_changes = stats_unleaked = 0;
+	stats_mplsvpn = false;
+	stats_apply_af(AFI_IP, export_vpn, import_vpn, per_nexthop);
 }
 
 static void snmp_stats_case(void)
@@ -528,6 +536,25 @@ static void snmp_stats_case(void)
 	probe_due("after it", "the calls of bgp_snmp_init_stats", stats_inits, 1);
 	probe_due("after it", "RED leaking at that call", stats_mplsvpn, false);
 	probe_end_case("the SNMP statistics", "import and export switched off");
+
+	/*
+	 * The import moved from IPv4 to IPv6 inside one hold, as a model
+	 * commit applies the families of an instance: RED leaks before and
+	 * after, its statistics are never freed in between.
+	 */
+	stats_apply("bgp_vpn_policy_apply(), import on in IPv4", false, true, false);
+	probe_call("bgp_vpn_policy_apply() in a hold, import off in IPv4, on in IPv6");
+	stats_inits = stats_changes = stats_unleaked = 0;
+	vpn_leak_hold_take();
+	stats_apply_af(AFI_IP, false, false, false);
+	stats_apply_af(AFI_IP6, false, true, false);
+	vpn_leak_hold_release();
+	probe_due("after it", "the calls of bgp_snmp_init_stats where RED did not leak",
+		  stats_unleaked, 0);
+	probe_due("after it", "the calls of bgp_snmp_init_stats", stats_inits, 1);
+	probe_due("after it", "RED leaking at that call", stats_mplsvpn, true);
+	probe_end_case("the SNMP statistics", "the import moved to IPv6 in one hold");
+	stats_apply_af(AFI_IP6, false, false, false);
 
 	probe_call("import vpn");
 	stats_inits = 0;
