@@ -33,7 +33,16 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.topogen import get_topogen
-from irb_edge_common import ROOT, check_vteps, config, edit_ok, expect, std_services
+from irb_edge_common import (
+    BGP,
+    MODULE,
+    ROOT,
+    check_vteps,
+    edit_ok,
+    edits_ok,
+    expect,
+    std_services,
+)
 from irb_receive_common import (
     INJ_IP,
     _tgen,
@@ -78,10 +87,6 @@ FLAG_IDS = ["labeled", "unicast", "neither", "both"]
 HOWS = ["update-withdrawn", "mp-unreach"]
 
 
-# its run-time configuration is classic BGP text
-CLASSIC_BGPD = True
-
-
 def tgen_of_module():
     """The topology, also behind a failed test: each test here starts
     from a new session of the injector and sets what it needs itself, so
@@ -102,22 +107,19 @@ def labeled_family(leaf2, labeled, unicast):
     in IPv4 unicast (bgpd refuses both for one neighbor). leaf2 keeps
     its Adj-RIB-In for labeled-unicast (labeled) and for unicast
     (unicast), or not."""
-    line = "neighbor %s soft-reconfiguration inbound" % INJ_IP
-    config(
-        leaf2,
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp 65000",
-                "address-family ipv4 labeled-unicast",
-                "neighbor %s activate" % INJ_IP,
-                line if labeled else "no " + line,
-                "exit-address-family",
-                "address-family ipv4 unicast",
-                line if unicast else "no " + line,
-            ]
-        ),
-    )
+    families = {"ipv4-labeled-unicast": labeled, "ipv4-unicast": unicast}
+    af = {"ipv4-labeled-unicast": {"admin-state": "enable"}}
+    edits = []
+    for family, keep in families.items():
+        if keep:
+            af.setdefault(family, {})["keep-pre-policy-routes"] = True
+        else:
+            path = "%s/neighbor[address='%s']/address-family/%s/keep-pre-policy-routes"
+            edits.append(("remove", path % (BGP, INJ_IP, family), None))
+    bgp = {"neighbor": [{"address": INJ_IP, "address-family": af}]}
+    entry = {"name": "default", "frr-bgp:bgp": bgp}
+    edits.append(("merge", ROOT, {MODULE: {"l3vpn": [entry]}}))
+    edits_ok(leaf2, edits)
 
 
 def check_installed(leaf2, prefixes):

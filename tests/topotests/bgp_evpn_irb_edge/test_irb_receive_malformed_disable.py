@@ -31,9 +31,9 @@ sys.path.append(CWD)
 from irb_edge_common import (
     ROOT,
     check_vteps,
-    config,
     edit_ok,
     expect,
+    neighbor_set,
     std_services,
 )
 from irb_receive_common import (
@@ -86,10 +86,6 @@ pytestmark = [
 ]
 
 VALUE = "disable-safi"
-
-
-# its run-time configuration is classic BGP text
-CLASSIC_BGPD = True
 
 
 def test_evpn_convergence():
@@ -156,11 +152,7 @@ def test_only_the_family_until_clear():
     bad = case("type-2 MAC length 40")
     assert bad.name == "type-2 MAC length 40"
     injector_peer(leaf2)
-    config(
-        leaf2,
-        "configure terminal\nrouter bgp 65000\naddress-family ipv4 unicast\n"
-        "neighbor %s activate" % INJ_IP,
-    )
+    neighbor_set(leaf2, INJ_IP, "address-family/ipv4-unicast/admin-state", "enable")
     one = ["192.0.2.0/24"]
     two = one + ["198.51.100.0/24"]
     inject(tgen, base, conf=v4_conf(tgen, one))
@@ -270,10 +262,7 @@ def check_refreshes_sent(leaf2, want):
     return None
 
 
-EVPN_NEIGHBOR = (
-    "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-    "%%sneighbor %s " % INJ_IP
-)
+EVPN_NEIGHBOR = "address-family/l2vpn-evpn/"
 
 
 @pytest.mark.parametrize("stored", [False, True], ids=["refresh", "stored routes"])
@@ -307,7 +296,7 @@ def test_no_refresh_of_a_disabled_family(stored):
     soft = "clear bgp l2vpn evpn %s soft" % INJ_IP
     try:
         if stored:
-            config(leaf2, EVPN_NEIGHBOR % "" + "soft-reconfiguration inbound")
+            neighbor_set(leaf2, INJ_IP, EVPN_NEIGHBOR + "keep-pre-policy-routes", True)
         else:
             mark = refreshes_sent(leaf2)
             leaf2.vtysh_cmd(soft + " in")
@@ -319,13 +308,13 @@ def test_no_refresh_of_a_disabled_family(stored):
         mark = refreshes_sent(leaf2)
         sent = session(leaf2)
         leaf2.vtysh_cmd(soft + " in")
-        config(leaf2, EVPN_NEIGHBOR % "" + "route-map A52-IN in")
+        neighbor_set(leaf2, INJ_IP, EVPN_NEIGHBOR + "import-route-map", "A52-IN")
         leaf2.vtysh_cmd(soft)
         leaf2.vtysh_cmd("clear bgp ipv4 unicast %s soft in" % INJ_IP)
         expect(check_refreshes_sent, leaf2, mark + 1)
         expect(check_sent_more, leaf2, sent)
         expect(check_routes_deleted, leaf2, before)
     finally:
-        config(leaf2, EVPN_NEIGHBOR % "no " + "route-map A52-IN in")
+        neighbor_set(leaf2, INJ_IP, EVPN_NEIGHBOR + "import-route-map", None)
         if stored:
-            config(leaf2, EVPN_NEIGHBOR % "no " + "soft-reconfiguration inbound")
+            neighbor_set(leaf2, INJ_IP, EVPN_NEIGHBOR + "keep-pre-policy-routes", None)

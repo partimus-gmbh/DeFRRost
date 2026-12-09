@@ -5,8 +5,8 @@
 #
 
 """
-A commit of two bridge domains, binding changes without EVPN, and a
-resting interface.
+A commit of two bridge domains and a resting interface. Binding changes
+without EVPN are test_irb_router_advertisement_source_without_evpn.py's.
 
 Topology, fixtures and helpers: irb_router_advertisement_source_common.py.
 """
@@ -25,7 +25,6 @@ from irb_edge_common import (
     LEAVES,
     MODULE,
     ROOT,
-    config,
     edit_ok,
     keep_bgp,
     expect,
@@ -61,10 +60,6 @@ pytestmark = pytestmark + [
         reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
     )
 ]
-
-
-# its run-time configuration is classic BGP text
-CLASSIC_BGPD = True
 
 
 def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
@@ -173,59 +168,6 @@ def test_a_device_change_the_binding_does_not_read_looks_at_no_device():
     settled.last = -1
     expect(settled)
     assert walks() == before, (before, walks())
-
-
-def test_binding_changes_without_evpn():
-    """With EVPN switched off in BGP on leaf1 the router advertisements go
-    on, and they follow what binds the bridge domain to its SVI: the
-    tenant's VRF, and the VLAN the bridge maps the VNI to. Nothing else
-    changes meanwhile, no interface and no address."""
-    tgen = _tgen()
-    leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
-    for name in LEAVES:
-        apply(tgen.gears[name], dict(FAST))
-    expect(check_ra_oper, leaf1, 100, "sending", oper_device="gw100v6")
-    config(
-        leaf1,
-        "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-        "no advertise-all-vni\n",
-    )
-
-    def no_evpn():
-        out = leaf1.vtysh_cmd("show evpn vni json", isjson=True)
-        return None if not out else out
-
-    expect(no_evpn)
-    wait_sent(leaf1, 2)
-
-    def stopped():
-        expect(check_ra_oper, leaf1, 100, "not-bound", oper_device=None)
-        sent = ra_sent(leaf1, 100)
-        wait_sent(leaf2, 2)
-        assert ra_sent(leaf1, 100) == sent
-
-    def back():
-        expect(check_ra_oper, leaf1, 100, "sending", oper_device="gw100v6")
-        wait_sent(leaf1, 2)
-
-    # the tenant moves to another VRF, the SVI stays where it is
-    tenant = {MODULE: {"l3vpn": [{"name": "T10", "vrf": "t20"}]}}
-    edit_ok(leaf1, "merge", ROOT, tenant)
-    stopped()
-    tenant[MODULE]["l3vpn"][0]["vrf"] = "t10"
-    edit_ok(leaf1, "merge", ROOT, tenant)
-    back()
-
-    # the bridge maps the VNI to a VLAN without an SVI, and back
-    leaf1.cmd_raises("bridge vlan add vid 300 dev bridge self")
-    leaf1.cmd_raises("bridge vlan del vid 100 dev vxlan0")
-    leaf1.cmd_raises("bridge vlan add vid 300 dev vxlan0")
-    leaf1.cmd_raises("bridge vlan add vid 300 dev vxlan0 tunnel_info id 100")
-    stopped()
-    leaf1.cmd_raises("bridge vlan del vid 300 dev vxlan0")
-    leaf1.cmd_raises("bridge vlan add vid 100 dev vxlan0")
-    leaf1.cmd_raises("bridge vlan add vid 100 dev vxlan0 tunnel_info id 100")
-    back()
 
 
 def test_a_resting_interface_says_so_and_takes_no_withdrawal():

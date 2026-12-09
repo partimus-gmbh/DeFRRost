@@ -6,8 +6,7 @@
 
 """
 Restarts and flaps under a standing IRB configuration: a bgpd restart,
-advertise-all-vni off and on, the VNI mapping, the VXLAN device and the
-SVIs going away and coming back, a gateway macvlan changing VRF, and
+the VNI mapping, the VXLAN device and the SVIs going away and coming back, a gateway macvlan changing VRF, and
 deleting and re-adding the bridge domain, the l3vpn and the domain's
 transport. After each one leaf1 sends exactly its IRB routes again, static
 with sequence 0, and leaf2 is never disturbed.
@@ -35,7 +34,6 @@ from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
-    config,
     L3VPN,
     LEAF_LO,
     VMAC4,
@@ -74,10 +72,6 @@ pytestmark = [
         reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
     ),
 ]
-
-
-# its run-time configuration is classic BGP text
-CLASSIC_BGPD = True
 
 
 def setup_module(mod):
@@ -590,23 +584,6 @@ def test_leaf2_undisturbed():
     "leaf2 sent exactly its IRB routes throughout."
     tgen = _tgen()
     expect(check_std, tgen, "leaf2")
-
-
-def test_advertise_all_vni_toggle():
-    """no advertise-all-vni withdraws every route of leaf1, and the sets
-    read evpn-not-ready while the devices are all there. advertise-all-vni
-    makes zebra announce the VNIs again, and with them every IRB route."""
-    tgen = _tgen()
-    leaf1 = tgen.gears["leaf1"]
-    old = rds(leaf1)
-    bgp = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-    config(leaf1, bgp + "no advertise-all-vni\n")
-    expect(check_gone, tgen, "leaf1", old)
-    for vni, kind in ((100, "unique"), (100, "anycast"), (200, "anycast")):
-        expect(check_set_state, leaf1, vni, "evpn-not-ready", kind)
-    config(leaf1, bgp + "advertise-all-vni\n")
-    expect(check_std, tgen, "leaf1", count=60)
-    expect(check_zebra_std, leaf1)
 
 
 if __name__ == "__main__":

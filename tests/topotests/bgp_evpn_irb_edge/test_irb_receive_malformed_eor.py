@@ -34,7 +34,14 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.topogen import get_topogen
-from irb_edge_common import ROOT, check_vteps, config, edit_ok, expect, std_services
+from irb_edge_common import (
+    ROOT,
+    check_vteps,
+    edit_ok,
+    expect,
+    neighbor_set,
+    std_services,
+)
 from irb_receive_common import (
     INJ_HOLD,
     INJ_IP,
@@ -105,10 +112,6 @@ HOWS = {"treat-as-withdraw": "treat-as-withdraw", "discard": "discard", "valid":
 ORDERS = ["front", "behind"]
 
 
-# its run-time configuration is classic BGP text
-CLASSIC_BGPD = True
-
-
 def tgen_of_module():
     """The topology, also behind a failed test: each test here starts
     from a new session of the injector and sets what it needs itself, so
@@ -126,10 +129,11 @@ def test_evpn_convergence():
 
 def attribute_policy(leaf2, policy, on):
     "leaf2 applies policy to an ATOMIC_AGGREGATE of the injector, or not."
-    line = "neighbor %s path-attribute %s 6" % (INJ_IP, policy)
-    config(
-        leaf2, "configure terminal\nrouter bgp 65000\n" + (line if on else "no " + line)
-    )
+    path = "%s-attributes" % policy
+    if on:
+        neighbor_set(leaf2, INJ_IP, path, [6])
+    else:
+        neighbor_set(leaf2, INJ_IP, path + "[.='6']", None)
 
 
 def stale_paths(leaf2):
