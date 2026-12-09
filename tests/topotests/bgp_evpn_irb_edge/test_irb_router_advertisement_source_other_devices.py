@@ -56,14 +56,6 @@ from irb_router_advertisement_source_common import (
     wait_sent,
 )
 
-import pytest
-
-pytestmark = pytestmark + [
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    )
-]
-
 
 def test_a_down_vlan_interface_with_the_same_id_changes_nothing():
     """The bridge can carry a second VLAN interface with the same VLAN ID,

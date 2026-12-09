@@ -34,6 +34,12 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 # its subject is a command of a classic bgpd
 CLASSIC_BGPD = True
 
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: malformed-route-handling under address-family l2vpn evpn"
+    )
+]
+
 
 def setup_module(mod):
     if not topotest.platform_has_evpn():

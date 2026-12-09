@@ -51,14 +51,6 @@ from irb_router_advertisement_common import (
     wait_sent,
 )
 
-import pytest
-
-pytestmark = pytestmark + [
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    )
-]
-
 
 def test_an_advertisement_has_a_size_limit():
     """What exactly fills 1240 octets is accepted, both leaves send all of

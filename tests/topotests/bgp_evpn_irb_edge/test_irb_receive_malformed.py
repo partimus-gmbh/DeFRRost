@@ -87,13 +87,7 @@ from irb_receive_malformed_common import (
     type2_nlri,
 )
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # RFC 4360 3.1 Route Target 65000:100 and RFC 9012 4.1 encapsulation
 # VXLAN (8): the two communities of an accepted route of this module

@@ -43,14 +43,6 @@ from irb_router_advertisement_common import (
     wait_sent,
 )
 
-import pytest
-
-pytestmark = pytestmark + [
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    )
-]
-
 
 def test_the_device_decides():
     """The node sends while the device of the source set has the set's

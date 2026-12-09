@@ -105,13 +105,7 @@ from irb_wire_common import (
     teardown_wire,
 )
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 L3VNI = 4000
 # the MAC of vlan4000, the system MAC
@@ -149,6 +143,12 @@ state = {
 
 # its run-time configuration is classic BGP text
 CLASSIC_BGPD = True
+
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="not converted to the model yet: the tenant BGP and L3VNI text of the module"
+    )
+]
 
 
 def route_map_permit(leaf, name, set_action=()):

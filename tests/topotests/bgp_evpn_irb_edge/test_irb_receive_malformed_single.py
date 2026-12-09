@@ -37,13 +37,7 @@ from irb_receive_malformed_common import (
     UNREACH_IDS,
 )
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 VALUE = "withdraw-single-nlri"
 

@@ -56,14 +56,6 @@ from irb_router_advertisement_source_common import (
     wait_sent,
 )
 
-import pytest
-
-pytestmark = pytestmark + [
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    )
-]
-
 
 def test_a_router_stops_with_more_to_drop_than_one_packet_holds():
     """leaf1 advertises 30 prefixes, each on-link and a source of

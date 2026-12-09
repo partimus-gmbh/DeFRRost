@@ -37,14 +37,6 @@ from irb_router_advertisement_common import (
     captured_content,
 )
 
-import pytest
-
-pytestmark = pytestmark + [
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
-    )
-]
-
 
 def test_switches_off_on_the_wire():
     """The switches in their other state: explicit disable equals unset for
