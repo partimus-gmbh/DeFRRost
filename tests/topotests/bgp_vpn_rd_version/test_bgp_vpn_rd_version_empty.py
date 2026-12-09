@@ -33,10 +33,17 @@ import pytest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from rd_origin import (
+    advertised_prefix_limit,
+    make_origin_vrfs,
+    neighbor_up,
+    vpn_network,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -59,8 +66,12 @@ def build_topo(tgen):
 def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
+    make_origin_vrfs(tgen.gears["r1"])
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
     tgen.start_router()
 
 
@@ -71,13 +82,6 @@ def teardown_module(mod):
 def expect(check, what, count=60):
     _, result = topotest.run_and_expect(check, None, count=count, wait=1)
     assert result is None, "{}: {}".format(what, result)
-
-
-def configure(router, text):
-    "Configure text at router; fail where vtysh refuses a line of it."
-    out = router.vtysh_cmd("configure terminal\n" + text)
-    refused = [line for line in out.splitlines() if "%" in line]
-    assert not refused, "{} refused {!r}: {}".format(router.name, text, refused)
 
 
 def show_json(router, cmd):
@@ -210,16 +214,12 @@ def test_fresh_subgroup_without_rd():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
 
-    configure(
-        r1,
-        "router bgp 65000\naddress-family ipv4 vpn\n"
-        "no network {} rd {} label 100".format(BACK, RD),
-    )
+    vpn_network(r1, BACK, RD, False)
     expect(functools.partial(check_routes, r2, []), "r2 keeps the route")
     expect(functools.partial(check_no_rd, r1, RD), "the RD stays at r1")
     expect(functools.partial(check_routes, r1, []), "r1's VPN table is not empty")
 
-    configure(r1, "router bgp 65000\nno neighbor {} shutdown".format(R3))
+    neighbor_up(r1, R3, True)
     expect(functools.partial(check_state, r3, R1, True), "no session r3")
     expect(functools.partial(check_routes, r3, []), "r3 holds a route")
     expect(functools.partial(check_one_subgroup, r1), "r2 and r3 apart")
@@ -233,18 +233,14 @@ def test_max_prefix_out_across_rds():
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     both = [(RD, BACK), (RD2, OTHER)]
 
-    configure(r1, "router bgp 65000\nneighbor {} shutdown".format(R3))
+    neighbor_up(r1, R3, False)
     expect(functools.partial(check_state, r1, R3, False), "r3 stays up")
-    configure(
-        r1,
-        "router bgp 65000\naddress-family ipv4 vpn\n"
-        "neighbor {} maximum-prefix-out 1\n"
-        "network {} rd {} label 100\n"
-        "network {} rd {} label 100".format(R3, BACK, RD, OTHER, RD2),
-    )
+    advertised_prefix_limit(r1, R3, 1)
+    vpn_network(r1, BACK, RD, True)
+    vpn_network(r1, OTHER, RD2, True)
     expect(functools.partial(check_routes, r2, both), "r2 lacks a route")
 
-    configure(r1, "router bgp 65000\nno neighbor {} shutdown".format(R3))
+    neighbor_up(r1, R3, True)
     expect(functools.partial(check_state, r3, R1, True), "no session r3")
 
     def sent_something():

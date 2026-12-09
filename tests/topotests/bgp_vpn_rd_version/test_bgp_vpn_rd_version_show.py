@@ -96,7 +96,7 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(os.path.join(CWD, "classic", rname, "frr.conf"))
     tgen.start_router()
 
 
