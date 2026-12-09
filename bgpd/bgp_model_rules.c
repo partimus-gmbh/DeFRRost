@@ -4450,6 +4450,67 @@ static bool evpn_rd_taken(const struct vpn_user *rds, const struct vpn_user *ind
 	return false;
 }
 
+/* The RD of entry, an entry of a list of l2vpn-evpn/network. */
+static void evpn_network_rd(const struct lyd_node *entry, struct bgp_model_rd *rd)
+{
+	struct in_addr ip;
+
+	rd->number = bgp_model_leaf_number(entry, "assigned-number", 0);
+	if (is_named(entry, "rd-ipv4")) {
+		yang_dnode_get_ipv4(&ip, entry, "administrator");
+		rd->type = BGP_MODEL_RD_IPV4;
+		rd->admin = ip.s_addr;
+		return;
+	}
+	rd->type = is_named(entry, "rd-as2") ? BGP_MODEL_RD_AS2 : BGP_MODEL_RD_AS4;
+	rd->admin = bgp_model_leaf_number(entry, "administrator", 0);
+}
+
+/*
+ * The static EVPN routes of the EVPN instance (base) are of no EVPN
+ * instance (frr-bgp.yang, evpn-static-routes), so none is under an RD
+ * of one: rds holds the configured RDs of the instances, indexes the
+ * indexes of their automatic RDs, which are router_id:index where the
+ * router-id is written (router_id, else NULL). An instance whose RD
+ * bgpd learns at runtime from zebra's router-id keeps its routes apart
+ * by their producer (bgp_static_path()).
+ */
+static int evpn_network_rds_validate(const struct lyd_node *base, const struct vpn_user *rds,
+				     const struct vpn_user *indexes,
+				     const struct in_addr *router_id, char *errmsg,
+				     size_t errmsg_len)
+{
+	const struct lyd_node *network = yang_dnode_get(base, "address-family/l2vpn-evpn/network");
+	const struct lyd_node *entry, *holder;
+	char value[64], label[160], xpath[XPATH_MAXLEN];
+	struct bgp_model_rd rd;
+	size_t i;
+
+	if (!network)
+		return NB_OK;
+	LY_LIST_FOR (lyd_child(network), entry) {
+		evpn_network_rd(entry, &rd);
+		holder = NULL;
+		for (i = 0; !holder && i < darr_len(rds); i++)
+			if (rds[i].rd.type == rd.type && rds[i].rd.admin == rd.admin &&
+			    rds[i].rd.number == rd.number)
+				holder = rds[i].inst;
+		if (router_id && rd.type == BGP_MODEL_RD_IPV4 && rd.admin == router_id->s_addr)
+			for (i = 0; !holder && i < darr_len(indexes); i++)
+				if (indexes[i].label == rd.number)
+					holder = indexes[i].inst;
+		if (!holder)
+			continue;
+		vpn_rd_text(&rd, value, sizeof(value));
+		evpn_instance_label(holder, label, sizeof(label));
+		yang_dnode_get_path(entry, xpath, sizeof(xpath));
+		snprintfrr(errmsg, errmsg_len, "%s: rd %s is the RD of %s: %s", xpath, value,
+			   label, BGP_MODEL_EVPN_NETWORK_RD);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
 /*
  * The RDs of the EVPN instances of the tree (MAC-VRFs and IP-VRFs, of the
  * one domain), in this order:
@@ -4464,7 +4525,9 @@ static bool evpn_rd_taken(const struct vpn_user *rds, const struct vpn_user *ind
  *   configured RD's instance is in RD conflict while the automatic one
  *   wants the index (bgpd/bgp_model_evpn.c, mevpn_claims()). A rule on
  *   zebra's router-id would refuse a tree that ran, at the next start of
- *   bgpd that hears zebra before mgmtd.
+ *   bgpd that hears zebra before mgmtd;
+ * - a static EVPN route of base under one of these RDs
+ *   (evpn_network_rds_validate()).
  * Of several values shared, the lowest is named, with the first two
  * instances in the order of the tree. A swap of indexes between two
  * instances in one commit is no conflict: the final tree counts. The last
@@ -4478,6 +4541,7 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_n
 	const struct lyd_node **insts;
 	struct bgp_model_rd rd = {};
 	struct in_addr router_id = {};
+	bool rid_written;
 	uint32_t *vnis = NULL, rd_index;
 	int ret = NB_OK;
 	size_t i, j;
@@ -4524,8 +4588,10 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_n
 			ret = NB_ERR_VALIDATION;
 		}
 	}
-	if (ret == NB_OK && bgp_model_written_itself(base, "router-id")) {
+	rid_written = bgp_model_written_itself(base, "router-id");
+	if (rid_written)
 		yang_dnode_get_ipv4(&router_id, base, "router-id");
+	if (ret == NB_OK && rid_written) {
 		if (evpn_rd_taken(rds, indexes, router_id, &i, &j)) {
 			vpn_rd_text(&rds[i].rd, value, sizeof(value));
 			evpn_instance_label(rds[i].inst, first, sizeof(first));
@@ -4535,6 +4601,9 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_n
 			ret = NB_ERR_VALIDATION;
 		}
 	}
+	if (ret == NB_OK)
+		ret = evpn_network_rds_validate(base, rds, indexes, rid_written ? &router_id : NULL,
+						errmsg, errmsg_len);
 	darr_free(rds);
 	darr_free(indexes);
 	darr_free(vnis);

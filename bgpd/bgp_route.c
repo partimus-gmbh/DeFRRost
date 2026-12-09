@@ -9498,6 +9498,26 @@ void bgp_static_free(struct bgp_static *bgp_static)
 	XFREE(MTYPE_BGP_STATIC, bgp_static);
 }
 
+/*
+ * The path of a network at dest: this node's static path that no IP-VRF
+ * published. An IP-VRF's IP prefix route is at a network's RD, prefix and
+ * Ethernet tag only where zebra's router-id makes the IP-VRF's RD (the
+ * model refuses every RD it sees, evpn_network_rds_validate()): the path
+ * stays the IP-VRF's (bgp_evpn_type5_local_path()), and a network never
+ * replaces or withdraws it.
+ */
+static struct bgp_path_info *bgp_static_path(struct bgp *bgp, struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
+		    pi->sub_type == BGP_ROUTE_STATIC &&
+		    !(pi->extra && pi->extra->evpn && pi->extra->evpn->publisher))
+			return pi;
+	return NULL;
+}
+
 void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 		       struct bgp_static *bgp_static, afi_t afi, safi_t safi)
 {
@@ -9635,10 +9655,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 		attr_new = bgp_attr_intern(&attr);
 	}
 
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP
-		    && pi->sub_type == BGP_ROUTE_STATIC)
-			break;
+	pi = bgp_static_path(bgp, dest);
 
 	/*
 	 * The label of a vpn, encap or evpn network is part of what the path
@@ -9765,11 +9782,7 @@ void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi,
 	if (dest == NULL)
 		return;
 
-	/* Check selected route and self inserted route. */
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP
-		    && pi->sub_type == BGP_ROUTE_STATIC)
-			break;
+	pi = bgp_static_path(bgp, dest);
 
 	/* Withdraw static BGP route from routing table. */
 	if (pi) {

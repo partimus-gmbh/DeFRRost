@@ -880,6 +880,9 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 /* behind "rd RD is in A and in B: " */
 #define BGP_MODEL_EVPN_SHARED_RD                                                                  \
 	"an RD names the routes of one EVPN instance (RFC 7432 section 7.9), so two cannot use it"
+/* behind "PATH: rd RD is the RD of A: ", PATH a static EVPN route's entry */
+#define BGP_MODEL_EVPN_NETWORK_RD                                                                 \
+	"an RD names the routes of one EVPN instance (RFC 7432 section 7.9) and a static EVPN route is of none: write another RD"
 /* advertise-primary-ip/address that bgp_evpn_primary_ip_usable() refuses */
 #define BGP_MODEL_EVPN_PIP_ADDRESS                                                                \
 	"remote VTEPs encapsulate towards the primary address: write a unicast address that is not unspecified, broadcast, loopback or link-local"
