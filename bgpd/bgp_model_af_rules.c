@@ -450,6 +450,8 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("vpn-leaking/import-from-instance", FAM_VPN_LEAK, IN_NOT_VIEW),
 	/* of the VPN families, which l3vpn default alone takes (base_only) */
 	ROW_IN("retain-all-vpn-routes", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	/* the interfaces of the flowspec rules, of l3vpn default alone */
+	ROW_IN("install-interface", FAM_FS, BGP_MODEL_AF_IN_BASE),
 	ROWS_END,
 };
 
@@ -470,8 +472,6 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/route-map", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
-	/* flowspec-af */
-	ROW("install-interface", FAM_FS),
 	/* link-state */
 	ROW("distribute-fabric-topology/enabled", FAM_LS),
 	ROW("distribute-fabric-topology/instance-id", FAM_LS),

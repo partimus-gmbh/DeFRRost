@@ -50,18 +50,14 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib.mgmt_edit import datastore, edit_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
 
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: flowspec local-install"
-    ),
-]
+pytestmark = [pytest.mark.bgpd]
 
 
 #####################################################
@@ -106,7 +102,7 @@ def setup_module(module):
         TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format("r1"))
     )
     router.load_config(
-        TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format("r1"))
+        TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format("r1")), "--model"
     )
     router.start()
 
@@ -224,6 +220,95 @@ def test_bgp_flowspec():
         assert 0, assertmsg
     else:
         logger.info("Check BGP FS entry for 3::3 with redirect IP OK")
+
+
+FLOWSPEC_XPATH = (
+    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family"
+)
+
+
+def install_interfaces(router):
+    """The install-interface lists of both flowspec families in mgmtd's running data."""
+    running = datastore(router, "running", "/frr-services:services")
+    for l3vpn in running.get("frr-services:services", {}).get("l3vpn", []):
+        if l3vpn["name"] == "default":
+            families = l3vpn["frr-bgp:bgp"].get("address-family", {})
+            return {
+                family: sorted(families.get(family, {}).get("install-interface", []))
+                for family in ("ipv4-flowspec", "ipv6-flowspec")
+            }
+    assert False, "no l3vpn default in running: %s" % running
+
+
+def check_flowspec_entries(router):
+    """The FS entries of both families are held."""
+    for cmd, needle in (
+        ("show bgp ipv4 flowspec 3.3.3.3", "FS:redirect IP"),
+        ("show bgp ipv6 flowspec 3::3", "FS:redirect IP"),
+    ):
+        output = router.vtysh_cmd(cmd, isjson=False, daemon="bgpd")
+        if needle not in output:
+            return output
+    return None
+
+
+def test_bgp_flowspec_install_interfaces():
+    """The interfaces of the installed rules change at run time: one
+    added, the family of IPv4 removed (every interface), the start's lists back. The FS
+    entries stay with each."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    router = tgen.gears["r1"]
+
+    assert install_interfaces(router) == {
+        "ipv4-flowspec": ["r1-eth0"],
+        "ipv6-flowspec": ["r1-eth0"],
+    }
+
+    edit_ok(
+        router,
+        "merge",
+        FLOWSPEC_XPATH,
+        {
+            "frr-bgp:address-family": {
+                "ipv4-flowspec": {"install-interface": ["r1-eth0", "lo"]}
+            }
+        },
+    )
+    assert install_interfaces(router) == {
+        "ipv4-flowspec": ["lo", "r1-eth0"],
+        "ipv6-flowspec": ["r1-eth0"],
+    }
+
+    edit_ok(router, "delete", FLOWSPEC_XPATH + "/ipv4-flowspec")
+    assert install_interfaces(router) == {
+        "ipv4-flowspec": [],
+        "ipv6-flowspec": ["r1-eth0"],
+    }
+    _, result = topotest.run_and_expect(
+        functools.partial(check_flowspec_entries, router), None, count=20, wait=1
+    )
+    assert result is None, result
+
+    edit_ok(
+        router,
+        "merge",
+        FLOWSPEC_XPATH,
+        {
+            "frr-bgp:address-family": {
+                "ipv4-flowspec": {"install-interface": ["r1-eth0"]}
+            }
+        },
+    )
+    assert install_interfaces(router) == {
+        "ipv4-flowspec": ["r1-eth0"],
+        "ipv6-flowspec": ["r1-eth0"],
+    }
+    _, result = topotest.run_and_expect(
+        functools.partial(check_flowspec_entries, router), None, count=20, wait=1
+    )
+    assert result is None, result
 
 
 def test_bgp_flowspec_byte_prefix_routes():

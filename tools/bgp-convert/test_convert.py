@@ -305,6 +305,27 @@ def test_the_retention_of_vpn_routes():
     ]
 
 
+def test_the_install_interfaces_of_flowspec():
+    b = bgp(
+        "router bgp 1\n"
+        " address-family ipv4 flowspec\n"
+        "  local-install eth0\n"
+        "  local-install eth1\n"
+        "  local-install eth0\n"
+        " exit-address-family\n"
+        " address-family ipv6 flowspec\n"
+        "  local-install eth2\n"
+        " exit-address-family\n"
+    )
+    assert b["address-family"]["ipv4-flowspec"] == {
+        "install-interface": ["eth0", "eth1"]
+    }
+    assert b["address-family"]["ipv6-flowspec"] == {"install-interface": ["eth2"]}
+    assert refusals(
+        "router bgp 1\n address-family ipv4 unicast\n  local-install eth0\n"
+    ) == [(3, "local-install eth0", "local-install eth0 in family ipv4-unicast")]
+
+
 def test_the_shutdown_of_an_instance():
     b = bgp("router bgp 1\n bgp shutdown message going down now\n")
     assert b["admin-state"] == "disable"

@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpModelGlobalApply(frrtest.TestMultiOut):
+    program = "./test_bgp_model_global_apply"
+
+
+# the cases of test_bgp_model_global_apply.c, in the order it runs them
+CASES = [
+    "flowspec: a tree without the families is taken",
+    "flowspec: no family, every interface",
+    "flowspec: an interface of IPv4 is taken",
+    "flowspec: the interface of IPv4, IPv6 every interface",
+    "flowspec: two of IPv4 and one of IPv6",
+    "flowspec: one of IPv4 taken out",
+    "flowspec: the one of IPv4 replaced",
+    "flowspec: the list of IPv4 removed, IPv6 kept",
+    "flowspec: the families removed, every interface",
+    "flowspec: the instance ends with the tree",
+    "flowspec: a cold start equals the live change",
+    "resend: the same list sends nothing",
+    "resend: a changed list of IPv4 takes its installed entry down and sends both",
+    "resend: the entry taken down is no longer installed",
+    "resend: each entry sent holds the action once more",
+    "resend: the list removed sends the entries for every interface",
+    "resend: a list of IPv6 sends the entry of IPv6 alone",
+]
+
+for case in CASES:
+    TestBgpModelGlobalApply.okfail(case)

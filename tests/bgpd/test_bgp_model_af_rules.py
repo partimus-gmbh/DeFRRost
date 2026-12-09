@@ -24,8 +24,6 @@ SCALARS = [
     # the leaking and retain-all-vpn-routes are built
     "ipv4-unicast/srv6-sid-export/behavior-dt46",
     "ipv6-unicast/vpn-leaking/export-srv6-sid",
-    "ipv4-flowspec/install-interface",
-    "ipv6-flowspec/install-interface",
     "link-state/distribute-fabric-topology/enabled",
 ]
 # the leaves and lists bgpd builds
@@ -103,6 +101,7 @@ BUILT = [
     "vpn-leaking/export-route-map",
     "vpn-leaking/import-route-map",
     "retain-all-vpn-routes",
+    "install-interface",
     "vpn-leaking/import-from-instance",
 ]
 

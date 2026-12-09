@@ -1647,6 +1647,13 @@ class Reader:
                 raise Refused("%s in family %s" % (text, family))
             self._af_leaves([("prefer-global-next-hop", True)])
             return
+        if first == "local-install":
+            if len(words) != 2 or family not in _FLOWSPEC:
+                raise Refused("%s in family %s" % (text, family))
+            names = self._af_tree().setdefault("install-interface", [])
+            if words[1] not in names:
+                names.append(words[1])
+            return
         if first == "table-map":
             if len(words) != 2 or family not in RIB_MAP_FAMILIES:
                 raise Refused(POLICY_REASON)

@@ -53,6 +53,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_mpath.h"
+#include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -1046,6 +1047,37 @@ static void distance_sources_install(struct af_at *at)
 	}
 }
 
+/*
+ * install-interface of a flowspec family: the interfaces its rules are
+ * installed for, every interface where the list is empty (also where the
+ * family has no container). The rules bgpd holds are sent again with a
+ * changed list (bgp_pbr_interfaces_set()).
+ */
+static void install_interface_apply(const struct af_at *at)
+{
+	const struct lyd_node *child;
+	const char **names = NULL;
+	size_t count = 0, i = 0;
+
+	if (!built(at, "install-interface"))
+		return;
+	if (at->node) {
+		LY_LIST_FOR (lyd_child(at->node), child)
+			if (strmatch(child->schema->name, "install-interface"))
+				count++;
+	}
+	if (count) {
+		names = XCALLOC(MTYPE_TMP, count * sizeof(*names));
+		LY_LIST_FOR (lyd_child(at->node), child)
+			if (strmatch(child->schema->name, "install-interface"))
+				names[i++] = lyd_get_value(child);
+	}
+	if (bgp_pbr_interfaces_set(at->bgp, at->afi, names, count))
+		zlog_info("BGP model: install-interface of %s flowspec: %zu interface(s)",
+			  afi2str(at->afi), count);
+	XFREE(MTYPE_TMP, names);
+}
+
 /* Pass R of one family: the entries that go or are made again, users first. */
 static void lists_remove(struct af_at *at)
 {
@@ -1112,6 +1144,7 @@ void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst)
 		prefer_global_apply(at);
 		upa_apply(at);
 		rib_map_apply(at);
+		install_interface_apply(at);
 	}
 	/* pass I */
 	for (i = 0; i < count; i++)
