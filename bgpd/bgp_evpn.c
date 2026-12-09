@@ -9001,8 +9001,8 @@ static void bgp_evpn_pip_ip_not_applied_log(struct bgp *bgp_vrf)
  * Derive the advertise-pip system IP and MAC of a tenant VRF instance, as one
  * pair. A statically configured system IP takes precedence where it applies
  * (bgp_evpn_pip_ip_not_applied()), otherwise the system IP follows the
- * family of the L3VNI tunnel source: a global IPv6 address of the default VRF
- * loopback for an IPv6 tunnel source, the EVPN instance router-id for an IPv4
+ * family of the L3VNI tunnel source: a global IPv6 address of the loopback of
+ * the VRF the EVPN instance runs in for an IPv6 tunnel source, the EVPN instance router-id for an IPv4
  * one. The system MAC is the static one where the advertisement is on and
  * the static IP applies or none is configured (a static MAC alone is the
  * classic "advertise-pip ip 0.0.0.0 mac M"), else the SVI MAC zebra gave,
@@ -9039,7 +9039,7 @@ bool bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 	if (!ipaddr_is_zero(pip_ip_static) && static_applies) {
 		pip_ip = *pip_ip_static;
 	} else if (IS_IPADDR_V6(&bgp_vrf->originator_ip)) {
-		ifp = if_get_vrf_loopback(VRF_DEFAULT);
+		ifp = bgp_evpn ? if_get_vrf_loopback(bgp_evpn->vrf_id) : NULL;
 		if (ifp && bgp_evpn_get_pip_ipv6(ifp, &bgp_vrf->originator_ip.ipaddr_v6, &addr))
 			ipaddr_set_v6(&pip_ip, &addr);
 	} else if (bgp_evpn) {
@@ -9066,7 +9066,7 @@ bool bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 
 /*
  * The advertise-pip system IP of an L3VNI with an IPv6 tunnel source is taken
- * from the default VRF loopback, which bgpd may well learn about only after
+ * from the loopback of the EVPN instance's VRF, which bgpd may well learn about only after
  * zebra has announced the L3VNI. Re-derive it and re-advertise the routes
  * carrying it whenever the addresses of that loopback change.
  */
@@ -9076,7 +9076,7 @@ void bgp_evpn_handle_pip_ip_change(struct interface *ifp)
 	struct listnode *node;
 	struct bgp *bgp_vrf;
 
-	if (ifp->vrf->vrf_id != VRF_DEFAULT || !if_is_loopback(ifp))
+	if (!bgp_evpn || ifp->vrf->vrf_id != bgp_evpn->vrf_id || !if_is_loopback(ifp))
 		return;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
@@ -9098,9 +9098,6 @@ void bgp_evpn_handle_pip_ip_change(struct interface *ifp)
 		update_advertise_vrf_routes(bgp_vrf);
 
 		/* the IRB identity MAC-IP routes of the L2VNIs carry it as well */
-		if (!bgp_evpn)
-			continue;
-
 		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, vni_node, vpn))
 			update_routes_for_vni(bgp_evpn, vpn);
 	}
@@ -9999,19 +9996,19 @@ void bgp_evpn_init(struct bgp *bgp)
 		bgp->evpn_info->dad_freeze_time = 0;
 
 		/*
-		 * The default of an IP-VRF's primary IP. The default instance
+		 * The default of an IP-VRF's primary IP, the EVPN instance's
+		 * router ID as bgp_evpn_derive_pip() takes it. The default instance
 		 * can be an IP-VRF as a tenant's instance is, and takes the
 		 * same value with and without one, as its IP-VRF leaves it
 		 * when it ends (an unset advertise-primary-ip).
 		 */
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
 		    bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-			struct bgp *bgp_default;
+			struct bgp *bgp_evpn = bgp_get_evpn();
 
 			bgp->evpn_info->advertise_pip = DFLT_BGP_EVPN_ADVERTISE_PIP;
-			bgp_default = bgp_get_default();
-			if (bgp_default)
-				ipaddr_set_v4(&bgp->evpn_info->pip_ip, bgp_default->router_id);
+			if (bgp_evpn)
+				ipaddr_set_v4(&bgp->evpn_info->pip_ip, bgp_evpn->router_id);
 		}
 	}
 
