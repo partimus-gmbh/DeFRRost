@@ -44,7 +44,6 @@ event of packet loss.
 """
 
 import os
-import re
 import sys
 import json
 import pytest
@@ -59,6 +58,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -122,7 +122,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -184,11 +186,11 @@ def test_bgp_gshut():
         "\nTest #1: Enable BGP-wide graceful-shutdown on R2 and check routes on peers"
     )
 
-    r2.vtysh_cmd(
-        """
-          configure terminal
-            bgp graceful-shutdown
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"graceful-shutdown": True}}},
     )
 
     # R1, R3 and R5 should see routes from R2 with GSHUT. In addition,
@@ -220,11 +222,11 @@ def test_bgp_gshut():
         "\nTest #2: Turn off BGP-wide graceful-shutdown on R2 and check routes on peers"
     )
 
-    r2.vtysh_cmd(
-        """
-          configure terminal
-            no bgp graceful-shutdown
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"graceful-shutdown": False}}},
     )
 
     # R1, R3 and R5 should see routes from R2 with their original attributes
@@ -255,12 +257,15 @@ def test_bgp_gshut():
         "\nTest #3: Enable graceful-shutdown on R2 only in VRF1 and check routes on peers"
     )
 
-    r2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 65001 vrf vrf1
-              bgp graceful-shutdown
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [{"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": True}}]
+            }
+        },
     )
 
     # R1 and R3 should see no change to their routes
@@ -285,26 +290,66 @@ def test_bgp_gshut():
 
     logger.info("\nTest #3: Successful, only VRF peers like R5 see routes with GSHUT")
 
-    # "Test #4: Try to enable BGP-wide graceful-shutdown on R2 while it is configured in VRF1"
+    # "Test #4: Enable BGP-wide graceful-shutdown on R2 while it is configured in VRF1"
     logger.info(
-        "\nTest #4: Try to enable BGP-wide graceful-shutdown on R2 while it is configured in VRF1"
+        "\nTest #4: Enable BGP-wide graceful-shutdown on R2 while it is configured in VRF1"
     )
 
-    ret = r2.vtysh_cmd(
-        """
-          configure terminal
-            bgp graceful-shutdown
-        """
+    # Accepted: the default instance takes the value of all instances, VRF1
+    # keeps its own
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"graceful-shutdown": True}}},
     )
 
-    # This should fail
-    assertmsg = "R2: BGP-wide graceful-shutdown config not rejected even though it is enabled in VRF1"
-    assert (
-        re.search("global graceful-shutdown not permitted", ret) is not None
-    ), assertmsg
+    _, result = _run_cmd_and_check(
+        r1, "show ip bgp 13.1.1.1/32 json", "r1/bgp_route_2.json"
+    )
+    assertmsg = "R1: Route 13.1.1.1/32 not present or has unexpected params"
+    assert result is None, assertmsg
+
+    _, result = _run_cmd_and_check(
+        r3, "show ip bgp 11.1.1.1/32 json", "r3/bgp_route_2.json"
+    )
+    assertmsg = "R3: Route 11.1.1.1/32 not present or has unexpected params"
+    assert result is None, assertmsg
+
+    _, result = _run_cmd_and_check(
+        r5, "show ip bgp 14.1.1.1/32 json", "r5/bgp_route_2.json"
+    )
+    assertmsg = "R5: Route 14.1.1.1/32 not present or has unexpected params"
+    assert result is None, assertmsg
+
+    # Turned off for all instances again: VRF1's own value still holds
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"graceful-shutdown": False}}},
+    )
+
+    _, result = _run_cmd_and_check(
+        r1, "show ip bgp 13.1.1.1/32 json", "r1/bgp_route_1.json"
+    )
+    assertmsg = "R1: Route 13.1.1.1/32 not present or has unexpected params"
+    assert result is None, assertmsg
+
+    _, result = _run_cmd_and_check(
+        r3, "show ip bgp 11.1.1.1/32 json", "r3/bgp_route_1.json"
+    )
+    assertmsg = "R3: Route 11.1.1.1/32 not present or has unexpected params"
+    assert result is None, assertmsg
+
+    _, result = _run_cmd_and_check(
+        r5, "show ip bgp 14.1.1.1/32 json", "r5/bgp_route_2.json"
+    )
+    assertmsg = "R5: Route 14.1.1.1/32 not present or has unexpected params"
+    assert result is None, assertmsg
 
     logger.info(
-        "\nTest #4: Successful, BGP-wide graceful-shutdown rejected as it is enabled in VRF"
+        "\nTest #4: Successful, the default instance follows the BGP-wide value, VRF1 keeps its own"
     )
 
     # "Test #5: Turn off graceful-shutdown on R2 in VRF1 and check routes on peers"
@@ -312,12 +357,15 @@ def test_bgp_gshut():
         "\nTest #5: Turn off graceful-shutdown on R2 in VRF1 and check routes on peers"
     )
 
-    r2.vtysh_cmd(
-        """
-          configure terminal
-            router bgp 65001 vrf vrf1
-              no bgp graceful-shutdown
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [{"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": False}}]
+            }
+        },
     )
 
     # R1 and R3 should see no change to their routes
