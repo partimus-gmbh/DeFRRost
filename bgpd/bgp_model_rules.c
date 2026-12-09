@@ -308,8 +308,8 @@ static bool large_community_typed(const struct lyd_node *entry, struct typed_val
 }
 
 /*
- * An extended community: its subtype (set: route-target 1, route-origin 2)
- * and its encoding make its kind, as in its first two octets.
+ * An extended community: its subtype (set: route-target 1, route-origin 2,
+ * a color 3) and its encoding make its kind, as in its first two octets.
  */
 static void ext_community_set_typed(const struct lyd_node *entry, const char *set,
 				    uint32_t sub_type, struct typed_values *values)
@@ -339,8 +339,15 @@ static void ext_community_set_typed(const struct lyd_node *entry, const char *se
 
 static bool ext_community_typed(const struct lyd_node *entry, struct typed_values *values)
 {
+	const struct lyd_node *value;
+
 	ext_community_set_typed(entry, "route-target", 1, values);
 	ext_community_set_typed(entry, "route-origin", 2, values);
+	/* a color: kind 3, its Color-Only bits and its value */
+	LY_LIST_FOR (lyd_child(entry), value)
+		if (is_named(value, "color"))
+			typed_add(values, 3 << 2, yang_dnode_get_uint8(value, "co-bits"),
+				  yang_dnode_get_uint32(value, "value"), 0);
 	return true;
 }
 

@@ -205,12 +205,28 @@ static void ext_community_set_values(const struct lyd_node *entry, const char *s
 	}
 }
 
+/* The colors of an entry (RFC 9256 section 8.8.1) are added to ecom. */
+static void ext_community_colors(const struct lyd_node *entry, struct ecommunity *ecom)
+{
+	const struct lyd_node *value;
+	struct ecommunity_val eval;
+
+	LY_LIST_FOR (lyd_child(entry), value) {
+		if (!is_named(value, "color"))
+			continue;
+		encode_color(yang_dnode_get_uint32(value, "value"),
+			     yang_dnode_get_uint8(value, "co-bits"), &eval);
+		ecommunity_add_val(ecom, &eval, false, false);
+	}
+}
+
 static void *ext_community_build(const struct lyd_node *entry)
 {
 	struct ecommunity *ecom = ecommunity_new();
 
 	ext_community_set_values(entry, "route-target", ECOMMUNITY_ROUTE_TARGET, ecom);
 	ext_community_set_values(entry, "route-origin", ECOMMUNITY_SITE_ORIGIN, ecom);
+	ext_community_colors(entry, ecom);
 	if (!ecom->size)
 		ecommunity_free(&ecom);
 	return ecom;
