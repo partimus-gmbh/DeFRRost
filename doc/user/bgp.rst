@@ -126,9 +126,8 @@ and ``frr-bgp-policy``. bgpd also receives the EVPN and domain nodes of the
 services that its validation reads, so that it checks the same tree as mgmtd.
 The MD-CLI configures them (:ref:`md-cli`), mgmtd holds and saves their
 configuration, and a bgpd that starts again receives all of it from mgmtd.
-Other classic commands of bgpd, such as route maps, prefix lists and the
-logging commands, stay with bgpd: vtysh loads them from the text part of the
-configuration file as for a classic bgpd.
+The logging commands stay with bgpd: vtysh loads them from the text part of
+the configuration file.
 
 Every BGP instance except a view is the ``frr-bgp:bgp`` of an l3vpn of
 ``frr-services``, which the module ``frr-bgp`` augments, and runs in the VRF
@@ -263,7 +262,7 @@ the range's ``group`` that sets nothing itself, so that it takes every
 setting of the group and, where the group sets none, of
 ``neighbor-defaults``, as a configured member would. A change of the group
 or of ``neighbor-defaults`` reaches the dynamic neighbors as it reaches the
-configured members. The classic counterpart is ``bgp listen range``.
+configured members.
 
 - A configured neighbor wins over a range that covers its address: the
   connection from that address is the configured neighbor's. A neighbor
