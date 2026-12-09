@@ -80,14 +80,13 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import datastore, edits_ok
 from lib.common_config import (
     create_address_on_interface,
     required_iproute2_version,
     required_linux_kernel_version,
     shutdown_bringup_interface_in_kernel,
 )
-from lib.bgp import get_bgp_summary_json
 from lib.evpn import (
     evpn_verify_vni_remote_vteps,
     evpn_verify_vni_vtep_src_ip,
@@ -116,12 +115,7 @@ from lib.evpn import (
 
 # Required to instantiate the topology builder class.
 
-pytestmark = [
-    pytest.mark.evpn,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of every router"
-    ),
-]
+pytestmark = [pytest.mark.evpn]
 
 # VTEP source IP addresses by underlay version
 VTEP_IPS = {
@@ -203,7 +197,7 @@ def tgen_and_ip_version(request):
         conf_file = os.path.join(config_dir, rname, "frr.conf")
         if os.path.exists(conf_file):
             logger.info(f"Loading {ip_version} configuration for {rname}")
-            router.load_frr_config(conf_file)
+            router.load_frr_config(conf_file, extra_daemons=[("bgpd", "--model")])
         else:
             logger.warning(f"Config file not found: {conf_file}")
 
@@ -1002,12 +996,14 @@ def _policy_add(router, prefix_lists, route_maps):
     )
 
 
-def _policy_remove(router, route_maps, prefix_lists):
+def _policy_remove(router, route_maps, prefix_lists, unbind=()):
     """Take route_maps (names) and prefix_lists ((afi, name)) away, in one
-    commit."""
+    commit with the edits unbind, which take away the bindings of the
+    maps: a bound map is not deleted alone."""
     edits_ok(
         router,
-        [
+        list(unbind)
+        + [
             ("remove", "/frr-route-map:lib/route-map[name='%s']" % name, None)
             for name in route_maps
         ]
@@ -1020,6 +1016,209 @@ def _policy_remove(router, route_maps, prefix_lists):
             for afi, name in prefix_lists
         ],
     )
+
+
+SERVICES = "/frr-services:services"
+# The EVPN domain of every VTEP of the topology.
+DOMAIN = "dc"
+# The EVPN peers of tor-22 and the peer leaf-12 of bordertor-11 (IPv4
+# underlay).
+TOR22_SPINES = ("10.254.0.125", "10.254.0.141")
+LEAF12 = "10.254.0.6"
+# ext-1's peers in bordertor-11's vrf1 and in the others, and the map of
+# each.
+EXT1_PEER_MAPS = (
+    ("192.0.2.2", "PREPEND-TO-BORDERTOR"),
+    ("192.0.2.6", "BLOCK-TEST-ROUTE"),
+    ("192.0.2.10", "BLOCK-TEST-ROUTE"),
+    ("192.0.2.14", "BLOCK-TEST-ROUTE"),
+)
+# The indexes of the automatic RDs of the EVPN instances the tests make,
+# beside those of the router files (1 and 2 for the L3VNIs of vrf1 and
+# vrf2, 11 and 12 for the L2VNIs): a VNI above 65535 is no index.
+TRANSITION_RD_INDEX = 13
+TENANT_RD_INDEX = 20
+# The RD of bordertor-11's vrf1, the source of every leak between VRFs:
+# a table another instance imports needs one.
+SOURCE_RD = {"ipv4": {"administrator": "192.0.2.2", "assigned-number": 2}}
+
+
+def _l3vpn_xpath(vrf, path=""):
+    "The xpath of l3vpn vrf, or of path below it."
+    return SERVICES + "/l3vpn[name='%s']" % vrf + ("/" + path if path else "")
+
+
+def _bgp_xpath(vrf, path):
+    "The xpath of path below the BGP of l3vpn vrf."
+    return _l3vpn_xpath(vrf, "frr-bgp:bgp/" + path)
+
+
+def _af_xpath(vrf, family, path):
+    "The xpath of path below the unicast family (ipv4, ipv6) of vrf's BGP."
+    return _bgp_xpath(vrf, "address-family/%s-unicast/%s" % (family, path))
+
+
+def _domain_xpath(vrf, path):
+    "The xpath of path below the EVPN of vrf in the domain."
+    return _l3vpn_xpath(vrf, "domain[name='%s']/evpn/%s" % (DOMAIN, path))
+
+
+def _l3vpn_merge(vrf, content):
+    "A merge of content, the children of l3vpn vrf."
+    entry = dict(content, name=vrf)
+    return ("merge", SERVICES, {"frr-services:services": {"l3vpn": [entry]}})
+
+
+def _bgp_merge(vrf, bgp):
+    "A merge of bgp into the BGP of l3vpn vrf."
+    return _l3vpn_merge(vrf, {"frr-bgp:bgp": bgp})
+
+
+def _af_merge(vrf, family, content):
+    "A merge of content into the unicast family of vrf's BGP."
+    return _bgp_merge(vrf, {"address-family": {"%s-unicast" % family: content}})
+
+
+def _domain_merge(vrf, evpn):
+    "A merge of evpn into the EVPN of vrf in the domain."
+    return _l3vpn_merge(vrf, {"domain": [{"name": DOMAIN, "evpn": evpn}]})
+
+
+def _redistribute_static(vrf, family, route_map=None):
+    "A merge of the redistribution of static routes, through route_map."
+    entry = {"protocol": "static"}
+    if route_map:
+        entry["route-map"] = route_map
+    return _af_merge(vrf, family, {"redistribute": [entry]})
+
+
+def _redistribute_static_xpath(vrf, family, leaf=None):
+    "The xpath of the static redistribution of vrf's family, or of its leaf."
+    path = "redistribute[protocol='static']" + ("/" + leaf if leaf else "")
+    return _af_xpath(vrf, family, path)
+
+
+def _neighbor_map(vrf, address, family, leaf, route_map):
+    """A merge of route_map as the neighbor's leaf (import-route-map,
+    export-route-map) in family (ipv4-unicast, l2vpn-evpn)."""
+    neighbor = {"address": address, "address-family": {family: {leaf: route_map}}}
+    return _bgp_merge(vrf, {"neighbor": [neighbor]})
+
+
+def _neighbor_map_xpath(vrf, address, family, leaf):
+    "The xpath of the neighbor's route-map leaf in family."
+    return _bgp_xpath(
+        vrf, "neighbor[address='%s']/address-family/%s/%s" % (address, family, leaf)
+    )
+
+
+def _vrf_import(importer, source, family, route_map=None):
+    """The merges by which importer's family imports source's table
+    (import-from-instance), through route_map. The source gets its RD."""
+    leaking = {"import-from-instance": [{"instance": source}]}
+    if route_map:
+        leaking["import-route-map"] = route_map
+    return [
+        _af_merge(
+            source,
+            family,
+            {"vpn-leaking": {"export-route-distinguisher": SOURCE_RD}},
+        ),
+        _af_merge(importer, family, {"vpn-leaking": leaking}),
+    ]
+
+
+def _vrf_import_xpath(importer, source, family):
+    "The xpath of the import of source's table into importer's family."
+    return _af_xpath(
+        importer, family, "vpn-leaking/import-from-instance[instance='%s']" % source
+    )
+
+
+def _vrf_unimport(importer, source, family, route_map=False):
+    """The removals that end the import of source's table into importer's
+    family, with the source's RD and, with route_map, the import map."""
+    edits = [("remove", _vrf_import_xpath(importer, source, family), None)]
+    if route_map:
+        xpath = _af_xpath(importer, family, "vpn-leaking/import-route-map")
+        edits.append(("remove", xpath, None))
+    edits.append(
+        (
+            "remove",
+            _af_xpath(source, family, "vpn-leaking/export-route-distinguisher"),
+            None,
+        )
+    )
+    return edits
+
+
+def _tenant_origin(vrf, asn, vni, router_id, families):
+    """A merge of tenant vrf with the L3VNI vni, whose BGP redistributes
+    its static routes of families and advertises them as IP prefix
+    routes."""
+    return _l3vpn_merge(
+        vrf,
+        {
+            "domain": [
+                {
+                    "name": DOMAIN,
+                    "evpn": {
+                        "l3vni": vni,
+                        "rd": {"auto-index": TENANT_RD_INDEX},
+                        "ip-prefix-routes": {
+                            family: {"advertise": "enable"} for family in families
+                        },
+                    },
+                }
+            ],
+            "frr-bgp:bgp": {
+                "autonomous-system": asn,
+                "router-id": router_id,
+                "address-family": {
+                    "%s-unicast" % family: {"redistribute": [{"protocol": "static"}]}
+                    for family in families
+                },
+            },
+        },
+    )
+
+
+def _hub_rt_import(vrf, import_rt):
+    """A merge of the import route target '*:<VNI>' import_rt into the
+    EVPN of vrf, with the automatic one kept."""
+    local_admin = int(import_rt.split(":", 1)[1])
+    return _domain_merge(
+        vrf,
+        {
+            "route-target": {
+                "import": {
+                    "any-global-admin": [{"local-admin": local_admin}],
+                    "auto-route-target": "always",
+                }
+            }
+        },
+    )
+
+
+def _edits_quiet(router, edits):
+    "edits_ok() for a cleanup: a refusal is logged, the cleanup goes on."
+    try:
+        edits_ok(router, edits)
+    except AssertionError as exc:
+        logger.warning("%s: cleanup edit failed: %s", router.name, exc)
+
+
+def _running_services(router):
+    "The services tree of mgmtd's running configuration."
+    return datastore(router, "running", SERVICES).get("frr-services:services", {})
+
+
+def _running_l3vpn(router, vrf):
+    "The entry of l3vpn vrf in mgmtd's running configuration, {} if none."
+    for entry in _running_services(router).get("l3vpn", []):
+        if entry.get("name") == vrf:
+            return entry
+    return {}
 
 
 def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_config):
@@ -1088,40 +1287,13 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
             ],
         },
     )
-    if ip_version == "ipv4":
-        tor21.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 650030 vrf vrf1
-             address-family ipv4 unicast
-              redistribute static route-map PREPEND-VRF1
-             exit-address-family
-            exit
-            !
-            router bgp 650030 vrf vrf2
-             address-family ipv4 unicast
-              redistribute static route-map PREPEND-VRF2
-             exit-address-family
-            exit
-            """
-        )
-    else:
-        tor21.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 650030 vrf vrf1
-             address-family ipv6 unicast
-              redistribute static route-map PREPEND-VRF1
-             exit-address-family
-            exit
-            !
-            router bgp 650030 vrf vrf2
-             address-family ipv6 unicast
-              redistribute static route-map PREPEND-VRF2
-             exit-address-family
-            exit
-            """
-        )
+    edits_ok(
+        tor21,
+        [
+            _redistribute_static("vrf1", ip_version, "PREPEND-VRF1"),
+            _redistribute_static("vrf2", ip_version, "PREPEND-VRF2"),
+        ],
+    )
 
     # Wait for BGP to process and advertise routes
     test_route = "203.0.118.0/24" if ip_version == "ipv4" else "2001:db8:99:250::/64"
@@ -1143,17 +1315,17 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
             ]
         },
     )
-    tor22.vtysh_multicmd(
-        """
-        configure terminal
-        router bgp 650031
-         address-family l2vpn evpn
-          neighbor 10.254.0.125 route-map FILTER-OUT out
-          neighbor 10.254.0.141 route-map FILTER-OUT out
-         exit-address-family
-        exit
-        """
-    )
+    # The filter's prefix-list is IPv4: the IPv6 underlay has no such peers.
+    if ip_version == "ipv4":
+        edits_ok(
+            tor22,
+            [
+                _neighbor_map(
+                    "default", peer, "l2vpn-evpn", "export-route-map", "FILTER-OUT"
+                )
+                for peer in TOR22_SPINES
+            ],
+        )
 
     # Filter leaf-12 on bordertor-11
     _policy_add(
@@ -1166,22 +1338,15 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
             ]
         },
     )
-    bordertor11.vtysh_multicmd(
-        """
-        configure terminal
-        router bgp 660000 vrf vrf1
-         address-family l2vpn evpn
-          route-target import 650030:104001
-         exit-address-family
-        exit
-        !
-        router bgp 660000
-         address-family l2vpn evpn
-          neighbor 10.254.0.6 route-map FILTER-LEAF12 in
-         exit-address-family
-            exit
-            """
-    )
+    if ip_version == "ipv4":
+        edits_ok(
+            bordertor11,
+            [
+                _neighbor_map(
+                    "default", LEAF12, "l2vpn-evpn", "import-route-map", "FILTER-LEAF12"
+                )
+            ],
+        )
 
 
 # The ASNs the leak route-maps strip from the AS path.
@@ -1211,38 +1376,8 @@ def configure_import_vrf_test(bordertor11, ip_version):
         },
     )
 
-    # Configure vrf2 route leaking with import vrf route-map
-    if ip_version == "ipv4":
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family l2vpn evpn
-              route-target import 650030:104002
-             exit-address-family
-             address-family ipv4 unicast
-              import vrf route-map LEAK-VRF1-TO-VRF2
-              import vrf vrf1
-             exit-address-family
-            exit
-            """
-        )
-    else:
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family l2vpn evpn
-              route-target import 650030:104002
-             exit-address-family
-             address-family ipv6 unicast
-              import vrf route-map LEAK-VRF1-TO-VRF2
-              import vrf vrf1
-             exit-address-family
-            exit
-            """
-        )
-
+    # vrf2 imports vrf1's table through the map
+    edits_ok(bordertor11, _vrf_import("vrf2", "vrf1", ip_version, "LEAK-VRF1-TO-VRF2"))
     # Wait for route to be leaked into vrf2
     test_func = partial(
         _check_route_in_vrf, bordertor11, "vrf2", test_route, ip_version
@@ -1255,40 +1390,13 @@ def configure_import_vrf_test(bordertor11, ip_version):
 def cleanup_import_vrf_test(bordertor11, ip_version):
     """Remove import vrf config from VRF2"""
     logger.info("Removing 'import vrf route-map' config from VRF2")
-    if ip_version == "ipv4":
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family ipv4 unicast
-              no import vrf vrf1
-              no import vrf route-map LEAK-VRF1-TO-VRF2
-             exit-address-family
-             address-family l2vpn evpn
-              no route-target import 650030:104002
-             exit-address-family
-            exit
-            """
-        )
-        _policy_remove(bordertor11, ["LEAK-VRF1-TO-VRF2"], [("ipv4", "LEAKED-ROUTES")])
-    else:
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family ipv6 unicast
-              no import vrf vrf1
-              no import vrf route-map LEAK-VRF1-TO-VRF2
-             exit-address-family
-             address-family l2vpn evpn
-              no route-target import 650030:104002
-             exit-address-family
-            exit
-            """
-        )
-        _policy_remove(
-            bordertor11, ["LEAK-VRF1-TO-VRF2"], [("ipv6", "LEAKED-ROUTES-v6")]
-        )
+    plist = "LEAKED-ROUTES" if ip_version == "ipv4" else "LEAKED-ROUTES-v6"
+    _policy_remove(
+        bordertor11,
+        ["LEAK-VRF1-TO-VRF2"],
+        [(ip_version, plist)],
+        unbind=_vrf_unimport("vrf2", "vrf1", ip_version, route_map=True),
+    )
 
 
 def configure_export_vrf_test(bordertor11, ip_version):
@@ -1313,53 +1421,19 @@ def configure_export_vrf_test(bordertor11, ip_version):
             ]
         },
     )
-    if ip_version == "ipv4":
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf1
-             address-family ipv4 unicast
-              route-map vpn export VPN-EXPORT-EXCLUDE
-             exit-address-family
-            exit
-            """
-        )
-    else:
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf1
-             address-family ipv6 unicast
-              route-map vpn export VPN-EXPORT-EXCLUDE
-             exit-address-family
-            exit
-            """
-        )
-
-    # Configure import vrf on VRF2 (without route-map - AS path stripping is on export side)
-    if ip_version == "ipv4":
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family ipv4 unicast
-              import vrf vrf1
-             exit-address-family
-            exit
-            """
-        )
-    else:
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family ipv6 unicast
-              import vrf vrf1
-             exit-address-family
-            exit
-            """
-        )
-
+    # vrf1 exports through the map, vrf2 imports vrf1's table without one
+    # (AS path stripping is on the export side)
+    edits_ok(
+        bordertor11,
+        [
+            _af_merge(
+                "vrf1",
+                ip_version,
+                {"vpn-leaking": {"export-route-map": "VPN-EXPORT-EXCLUDE"}},
+            )
+        ]
+        + _vrf_import("vrf2", "vrf1", ip_version),
+    )
     # Wait for route to be leaked into vrf2
     test_func = partial(
         _check_route_in_vrf, bordertor11, "vrf2", test_route, ip_version
@@ -1372,42 +1446,14 @@ def configure_export_vrf_test(bordertor11, ip_version):
 def cleanup_export_vrf_test(bordertor11, ip_version):
     """Remove route-map vpn export config from VRF1"""
     logger.info("Removing 'route-map vpn export' config from VRF1")
-    if ip_version == "ipv4":
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family ipv4 unicast
-              no import vrf vrf1
-             exit-address-family
-            exit
-            router bgp 660000 vrf vrf1
-             address-family ipv4 unicast
-              no route-map vpn export VPN-EXPORT-EXCLUDE
-             exit-address-family
-            exit
-            """
-        )
-        _policy_remove(bordertor11, ["VPN-EXPORT-EXCLUDE"], [("ipv4", "EXPORT-ROUTES")])
-    else:
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family ipv6 unicast
-              no import vrf vrf1
-             exit-address-family
-            exit
-            router bgp 660000 vrf vrf1
-             address-family ipv6 unicast
-              no route-map vpn export VPN-EXPORT-EXCLUDE
-             exit-address-family
-            exit
-            """
-        )
-        _policy_remove(
-            bordertor11, ["VPN-EXPORT-EXCLUDE"], [("ipv6", "EXPORT-ROUTES-v6")]
-        )
+    plist = "EXPORT-ROUTES" if ip_version == "ipv4" else "EXPORT-ROUTES-v6"
+    unbind = _vrf_unimport("vrf2", "vrf1", ip_version)
+    unbind.append(
+        ("remove", _af_xpath("vrf1", ip_version, "vpn-leaking/export-route-map"), None)
+    )
+    _policy_remove(
+        bordertor11, ["VPN-EXPORT-EXCLUDE"], [(ip_version, plist)], unbind=unbind
+    )
 
 
 def get_bestpath_as_length(router, ip_version, test_route):
@@ -1516,14 +1562,8 @@ def verify_bestpath_use_imported_attrs(bordertor11, ip_version, test_route):
 
     # Step 2: Enable 'bgp bestpath use-imported-attributes'
     logger.info("Step 2: Enabling 'bgp bestpath use-imported-attributes'")
-    bordertor11.vtysh_multicmd(
-        """
-        configure terminal
-        router bgp 660000 vrf vrf2
-         bgp bestpath use-imported-attributes
-        exit
-        """
-    )
+    best_path = {"best-path": {"use-imported-attributes": True}}
+    edits_ok(bordertor11, [_bgp_merge("vrf2", best_path)])
 
     # Step 3: With config - VRF-leaked path uses imported AS (short/stripped), so it wins
     logger.info(
@@ -1551,13 +1591,9 @@ def verify_bestpath_use_imported_attrs(bordertor11, ip_version, test_route):
 
     # Step 4: Cleanup - remove the config
     logger.info("Step 4: Removing 'bgp bestpath use-imported-attributes'")
-    bordertor11.vtysh_multicmd(
-        """
-        configure terminal
-        router bgp 660000 vrf vrf2
-         no bgp bestpath use-imported-attributes
-        exit
-        """
+    edits_ok(
+        bordertor11,
+        [("remove", _bgp_xpath("vrf2", "best-path/use-imported-attributes"), None)],
     )
 
     logger.info("'bgp bestpath use-imported-attributes' verification completed")
@@ -1663,86 +1699,41 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
             """
         )
 
-    # Step 2: Restore original static redistribution (without route-map) on tor-21
-    logger.info("Restoring original static redistribution on tor-21")
+    # Step 2: Remove filters from bordertor-11 and tor-22 with their bindings
+    unbind = []
     if ip_version == "ipv4":
-        tor21.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 650030 vrf vrf1
-             address-family ipv4 unicast
-              redistribute static
-             exit-address-family
-            exit
-            !
-            router bgp 650030 vrf vrf2
-             address-family ipv4 unicast
-              redistribute static
-             exit-address-family
-            exit
-            """
-        )
-    else:
-        tor21.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 650030 vrf vrf1
-             address-family ipv6 unicast
-              redistribute static
-             exit-address-family
-            exit
-            !
-            router bgp 650030 vrf vrf2
-             address-family ipv6 unicast
-              redistribute static
-             exit-address-family
-            exit
-            """
-        )
-
-    # Step 3: Remove filters from bordertor-11
-    bordertor11.vtysh_multicmd(
-        """
-        configure terminal
-        router bgp 660000 vrf vrf1
-         address-family l2vpn evpn
-          no route-target import 650030:104001
-         exit-address-family
-        exit
-        !
-        router bgp 660000
-         address-family l2vpn evpn
-          no neighbor 10.254.0.6 route-map FILTER-LEAF12 in
-         exit-address-family
-        exit
-        """
+        xpath = _neighbor_map_xpath("default", LEAF12, "l2vpn-evpn", "import-route-map")
+        unbind = [("remove", xpath, None)]
+    _policy_remove(
+        bordertor11, ["FILTER-LEAF12"], [("ipv4", "BLOCK-TEST-ROUTE")], unbind=unbind
     )
-    _policy_remove(bordertor11, ["FILTER-LEAF12"], [("ipv4", "BLOCK-TEST-ROUTE")])
+    unbind = []
+    if ip_version == "ipv4":
+        unbind = [
+            (
+                "remove",
+                _neighbor_map_xpath("default", peer, "l2vpn-evpn", "export-route-map"),
+                None,
+            )
+            for peer in TOR22_SPINES
+        ]
+    _policy_remove(tor22, ["FILTER-OUT"], [("ipv4", "BLOCK-TEST-ROUTE")], unbind=unbind)
 
-    # Remove tor-22 filter
-    tor22.vtysh_multicmd(
-        """
-        configure terminal
-        router bgp 650031
-         address-family l2vpn evpn
-          no neighbor 10.254.0.125 route-map FILTER-OUT out
-          no neighbor 10.254.0.141 route-map FILTER-OUT out
-         exit-address-family
-        exit
-        """
-    )
-    _policy_remove(tor22, ["FILTER-OUT"], [("ipv4", "BLOCK-TEST-ROUTE")])
-
-    # Step 4: Remove AS path prepending route-maps and prefix-lists from tor-21
+    # Step 3: Restore the static redistribution without route-map on tor-21
+    # and remove the AS path prepending route-maps and prefix-lists
     logger.info("Removing route-maps and prefix-lists from tor-21")
     afi, suffix = ("ipv4", "") if ip_version == "ipv4" else ("ipv6", "-v6")
     _policy_remove(
         tor21,
         ["PREPEND-VRF1", "PREPEND-VRF2"],
         [(afi, "TEST-ROUTE-VRF1" + suffix), (afi, "TEST-ROUTE-VRF2" + suffix)],
+        unbind=[
+            ("remove", _redistribute_static_xpath(vrf, ip_version, "route-map"), None)
+            for vrf in ("vrf1", "vrf2")
+        ],
     )
 
-    # Step 5: Wait for BGP to withdraw routes from bordertor-11 vrf1
+    # Step 4: Wait for BGP to withdraw routes from bordertor-11 vrf1
     logger.info("Waiting for route withdrawal from vrf1")
     test_func = partial(
         check_route_removed, bordertor11, "vrf1", test_route, ip_version
@@ -1754,20 +1745,36 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
     logger.info("Common configuration removed successfully")
 
 
-def _set_ebgp_skip(router, asn, address_family, enabled):
-    command = "advertise {0} unicast skip-evpn-imported".format(address_family)
-    if not enabled:
-        command = "no " + command
-    router.vtysh_multicmd(
-        """
-        configure terminal
-        router bgp {asn} vrf vrf1
-         address-family l2vpn evpn
-          {command}
-         exit-address-family
-        exit
-        """.format(
-            asn=asn, command=command
+def _readvertise_xpath(address_family):
+    "The xpath of vrf1's readvertise-evpn-routes of address_family."
+    return _domain_xpath(
+        "vrf1", "ip-prefix-routes/%s/readvertise-evpn-routes" % address_family
+    )
+
+
+def _set_ebgp_skip(router, address_family, enabled):
+    """vrf1's IP prefix routes of address_family skip the routes leaked
+    from another VRF that imported them from EVPN, or not (the default)."""
+    if enabled:
+        family = {address_family: {"readvertise-evpn-routes": "disable"}}
+        edit = _domain_merge("vrf1", {"ip-prefix-routes": family})
+    else:
+        edit = ("remove", _readvertise_xpath(address_family), None)
+    edits_ok(router, [edit])
+
+
+def _assert_ebgp_skip_running(router, address_family):
+    "mgmtd's running configuration holds vrf1's skip of address_family."
+    l3vpn = _running_l3vpn(router, "vrf1")
+    value = None
+    for domain in l3vpn.get("domain", []):
+        if domain.get("name") == DOMAIN:
+            routes = domain.get("evpn", {}).get("ip-prefix-routes", {})
+            value = routes.get(address_family, {}).get("readvertise-evpn-routes")
+    assert value == "disable", (
+        "{0} vrf1: expected readvertise-evpn-routes disable of {1} in the "
+        "running configuration, found {2}\n{3}".format(
+            router.name, address_family, value, l3vpn
         )
     )
 
@@ -1814,8 +1821,8 @@ def test_skip_evpn_imported_ebgp_runtime_toggle_and_withdrawal(tgen_and_ip_versi
     address = prefix.split("/", 1)[0]
 
     try:
-        _set_ebgp_skip(tor21, 650030, address_family, False)
-        _set_ebgp_skip(tor22, 650031, address_family, False)
+        _set_ebgp_skip(tor21, address_family, False)
+        _set_ebgp_skip(tor22, address_family, False)
         tor21.vtysh_multicmd(
             "configure terminal\nvrf vrf1\n{0}\nexit\n".format(route_command)
         )
@@ -1832,16 +1839,10 @@ def test_skip_evpn_imported_ebgp_runtime_toggle_and_withdrawal(tgen_and_ip_versi
             prefix, tor21.vtysh_cmd("show bgp l2vpn evpn route self-originate")
         )
 
-        _set_ebgp_skip(tor21, 650030, address_family, True)
-        _set_ebgp_skip(tor22, 650031, address_family, True)
-        marker = "advertise {0} unicast skip-evpn-imported".format(address_family)
+        _set_ebgp_skip(tor21, address_family, True)
+        _set_ebgp_skip(tor22, address_family, True)
         for router in (tor21, tor22):
-            running = router.vtysh_cmd("show running-config bgpd")
-            assert (
-                marker in running
-            ), "{0} vrf1: expected {1} in running configuration\n{2}".format(
-                router.name, marker, running
-            )
+            _assert_ebgp_skip_running(router, address_family)
 
         tor21.vtysh_multicmd(
             "configure terminal\nvrf vrf1\nno {0}\nexit\n".format(route_command)
@@ -1862,8 +1863,8 @@ def test_skip_evpn_imported_ebgp_runtime_toggle_and_withdrawal(tgen_and_ip_versi
         tor21.vtysh_multicmd(
             "configure terminal\nvrf vrf1\nno {0}\nexit\n".format(route_command)
         )
-        _set_ebgp_skip(tor21, 650030, address_family, False)
-        _set_ebgp_skip(tor22, 650031, address_family, False)
+        _set_ebgp_skip(tor21, address_family, False)
+        _set_ebgp_skip(tor22, address_family, False)
 
 
 def test_skip_evpn_imported_ebgp_clear_and_uplink_failover(tgen_and_ip_version):
@@ -1888,15 +1889,9 @@ def test_skip_evpn_imported_ebgp_clear_and_uplink_failover(tgen_and_ip_version):
         }
 
     def check_config_and_local_exports():
-        marker = "advertise {0} unicast skip-evpn-imported".format(address_family)
         for name, route in expected_routes.items():
             router = tgen.gears[name]
-            running = router.vtysh_cmd("show running-config bgpd")
-            assert (
-                marker in running
-            ), "{0} vrf1: expected {1} in running configuration\n{2}".format(
-                name, marker, running
-            )
+            _assert_ebgp_skip_running(router, address_family)
 
             def local_export_present(router=router, route=route):
                 return route.split("/", 1)[0] in router.vtysh_cmd(
@@ -1918,8 +1913,8 @@ def test_skip_evpn_imported_ebgp_clear_and_uplink_failover(tgen_and_ip_version):
             )
 
     try:
-        _set_ebgp_skip(tor21, 650030, address_family, True)
-        _set_ebgp_skip(tor22, 650031, address_family, True)
+        _set_ebgp_skip(tor21, address_family, True)
+        _set_ebgp_skip(tor22, address_family, True)
         _wait_ebgp_established(tor21, address_family)
         _wait_ebgp_established(tor22, address_family)
         check_config_and_local_exports()
@@ -1938,8 +1933,8 @@ def test_skip_evpn_imported_ebgp_clear_and_uplink_failover(tgen_and_ip_version):
         check_config_and_local_exports()
     finally:
         tor21.run("ip link set dev swp1 up 2>/dev/null || true")
-        _set_ebgp_skip(tor21, 650030, address_family, False)
-        _set_ebgp_skip(tor22, 650031, address_family, False)
+        _set_ebgp_skip(tor21, address_family, False)
+        _set_ebgp_skip(tor22, address_family, False)
 
 
 def test_bgp_summary_neighbor_state(tgen_and_ip_version):
@@ -2401,38 +2396,26 @@ def _remote_non_rmac_rows(dut, rmacs):
     return rows
 
 
-def _l2vpn_evpn_asn(router):
-    """Local AS from `show bgp l2vpn evpn summary json`."""
-    summary = get_bgp_summary_json(router, "l2vpn", "evpn")
-    asn = summary.get("as")
-    if not asn:
-        raise RuntimeError(f"{router.name}: L2VPN EVPN local AS missing: {summary}")
-    return int(asn)
-
-
 def _reimport_evpn_routes(router):
     """
     Withdraw imported EVPN routes and import them again.
 
     Zebra programs a remote MAC when it is added. A later BGP update with
     the same VTEP and sequence does not install the bridge FDB row again.
-    `no advertise-all-vni` deletes the per-VNI imports and withdraws them
-    from zebra. `advertise-all-vni` imports the global EVPN table again.
+    The domain's VXLAN transport shut down takes EVPN down: the per-VNI
+    imports end and are withdrawn from zebra. Brought up again, the global
+    EVPN table is imported again.
     """
-    asn = _l2vpn_evpn_asn(router)
+    xpath = SERVICES + "/domain[name='%s']/transport/vxlan/admin-state" % DOMAIN
     logger.info(
-        f"{router.name}: no advertise-all-vni / advertise-all-vni "
-        f"to reinstall remote type-2 and type-3 MACs (AS {asn})"
+        f"{router.name}: VXLAN transport down and up "
+        f"to reinstall remote type-2 and type-3 MACs"
     )
-    router.vtysh_cmd(
-        "configure terminal\n"
-        f"router bgp {asn}\n"
-        " address-family l2vpn evpn\n"
-        "  no advertise-all-vni\n"
-        "  advertise-all-vni\n"
-        " exit-address-family\n"
-        "exit\n"
+    domain = {"name": DOMAIN, "transport": {"vxlan": {"admin-state": "disable"}}}
+    edits_ok(
+        router, [("merge", SERVICES, {"frr-services:services": {"domain": [domain]}})]
     )
+    edits_ok(router, [("remove", xpath, None)])
 
 
 def test_l3vni_rmac_reinstall_on_fdb_flush(tgen_and_ip_version):
@@ -2448,7 +2431,7 @@ def test_l3vni_rmac_reinstall_on_fdb_flush(tgen_and_ip_version):
     tor-21 uses one shared VXLAN device. The per-VNI device path is covered
     by bgp_evpn_rt5/test_bgp_evpn.py. The pass condition is that every MAC
     from `show evpn rmac vni <vni>` is programmed in the bridge FDB again.
-    After that check, `no advertise-all-vni` / `advertise-all-vni` reimports
+    After that check, the VXLAN transport taken down and up reimports
     remote type-2 and type-3 routes so their FDB rows are installed again.
     A BGP refresh does not install a remote MAC whose VTEP and sequence are
     unchanged. Requires Linux kernel 6.5 or newer and iproute2 5.19 or
@@ -2558,7 +2541,7 @@ def test_l3vni_rmac_reinstall_on_fdb_flush(tgen_and_ip_version):
             bridge,
             vxlan,
             vlan,
-            f"VNI {vni} after advertise-all-vni reimport",
+            f"VNI {vni} after the EVPN reimport",
         )
     if remote_rows:
 
@@ -2571,7 +2554,7 @@ def test_l3vni_rmac_reinstall_on_fdb_flush(tgen_and_ip_version):
         _, restored = topotest.run_and_expect(_remote_rows_back, True, count=40, wait=1)
         assert restored is True, (
             f"{dut.name}: remote type-2 MACs were not reinstalled after "
-            f"advertise-all-vni"
+            f"the EVPN reimport"
         )
         logger.info(
             f"{dut.name}: {len(remote_rows)} remote non-router MAC FDB rows "
@@ -3224,19 +3207,13 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
                 ],
             },
         )
-        ext1.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 655000
-             address-family ipv4 unicast
-              redistribute static route-map PREPEND-TO-BORDERTOR
-              neighbor 192.0.2.2 route-map PREPEND-TO-BORDERTOR out
-              neighbor 192.0.2.6 route-map BLOCK-TEST-ROUTE out
-              neighbor 192.0.2.10 route-map BLOCK-TEST-ROUTE out
-              neighbor 192.0.2.14 route-map BLOCK-TEST-ROUTE out
-             exit-address-family
-            exit
-            """
+        edits_ok(
+            ext1,
+            [_redistribute_static("default", "ipv4", "PREPEND-TO-BORDERTOR")]
+            + [
+                _neighbor_map("default", peer, "ipv4-unicast", "export-route-map", rmap)
+                for peer, rmap in EXT1_PEER_MAPS
+            ],
         )
 
         # Step 2: Configure route leak with AS path exclude on bordertor-11
@@ -3254,17 +3231,7 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
                 ]
             },
         )
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family ipv4 unicast
-              import vrf route-map LEAK-STRIP-AS
-              import vrf vrf1
-             exit-address-family
-            exit
-            """
-        )
+        edits_ok(bordertor11, _vrf_import("vrf2", "vrf1", "ipv4", "LEAK-STRIP-AS"))
 
         # Step 3: Wait for route to arrive in vrf1 first (source VRF)
         logger.info(
@@ -3392,16 +3359,8 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
         logger.info("Step 4: Remove and re-add 'import vrf vrf1'")
 
         # First remove import vrf
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family ipv4 unicast
-              no import vrf vrf1
-             exit-address-family
-            exit
-            """
-        )
+        xpath = _vrf_import_xpath("vrf2", "vrf1", "ipv4")
+        edits_ok(bordertor11, [("remove", xpath, None)])
 
         # Wait for routes to be withdrawn
         def check_route_withdrawn():
@@ -3419,16 +3378,7 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
         logger.info("Import vrf removed, leaked routes withdrawn")
 
         # Now re-add import vrf
-        bordertor11.vtysh_multicmd(
-            """
-            configure terminal
-            router bgp 660000 vrf vrf2
-             address-family ipv4 unicast
-              import vrf vrf1
-             exit-address-family
-            exit
-            """
-        )
+        edits_ok(bordertor11, _vrf_import("vrf2", "vrf1", "ipv4"))
 
         # Step 5: Verify AS path is STILL stripped after re-import
         logger.info("Step 5: Verify AS path STILL stripped after re-import")
@@ -3453,41 +3403,40 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
         # Cleanup
         logger.info("Cleaning up test configuration")
         try:
-            bordertor11.vtysh_multicmd(
-                """
-                configure terminal
-                router bgp 660000 vrf vrf2
-                 address-family ipv4 unicast
-                  no import vrf vrf1
-                  no import vrf route-map LEAK-STRIP-AS
-                 exit-address-family
-                exit
-                """
+            _policy_remove(
+                bordertor11,
+                ["LEAK-STRIP-AS"],
+                [("ipv4", "EXT1-ROUTES")],
+                unbind=_vrf_unimport("vrf2", "vrf1", "ipv4", route_map=True),
             )
-            _policy_remove(bordertor11, ["LEAK-STRIP-AS"], [("ipv4", "EXT1-ROUTES")])
         except Exception as e:
             logger.warning(f"bordertor-11 cleanup error: {e}")
 
         try:
             ext1.vtysh_multicmd(
-                """
-                configure terminal
-                router bgp 655000
-                 address-family ipv4 unicast
-                  no redistribute static route-map PREPEND-TO-BORDERTOR
-                  no neighbor 192.0.2.2 route-map PREPEND-TO-BORDERTOR out
-                  no neighbor 192.0.2.6 route-map BLOCK-TEST-ROUTE out
-                  no neighbor 192.0.2.10 route-map BLOCK-TEST-ROUTE out
-                  no neighbor 192.0.2.14 route-map BLOCK-TEST-ROUTE out
-                 exit-address-family
-                exit
-                no ip route 203.0.119.0/24 Null0
-                """
+                "configure terminal\nno ip route 203.0.119.0/24 Null0\n"
             )
             _policy_remove(
                 ext1,
                 ["PREPEND-TO-BORDERTOR", "BLOCK-TEST-ROUTE"],
                 [("ipv4", "TEST-PREPEND")],
+                unbind=[
+                    (
+                        "remove",
+                        _redistribute_static_xpath("default", "ipv4", "route-map"),
+                        None,
+                    )
+                ]
+                + [
+                    (
+                        "remove",
+                        _neighbor_map_xpath(
+                            "default", peer, "ipv4-unicast", "export-route-map"
+                        ),
+                        None,
+                    )
+                    for peer, _rmap in EXT1_PEER_MAPS
+                ],
             )
         except Exception as e:
             logger.warning(f"ext-1 cleanup error: {e}")
@@ -3500,12 +3449,12 @@ def test_l3vni_l2vni_transition_restore(tgen_and_ip_version):
     Based on the zebra fix for L3VNI to L2VNI transition, this test performs:
     1. Capture current L3VNI state for VNI 104001 on bordertor-11
        (type, VLAN, bridge, tenant VRF, router MAC, local/remote VTEPs).
-    2. Remove the L3VNI binding from VRF1 (no vni 104001 under vrf vrf1) and
-       verify that:
+    2. Move the VNI from VRF1's L3VNI to a bridge domain of VRF1 and verify
+       that:
        - The VNI still exists in zebra.
        - The VNI type changes to L2.
        - VLAN / bridge / remoteVteps remain populated.
-    3. Re‑add the L3VNI binding (vni 104001 under vrf vrf1) and verify that:
+    3. Move it back to VRF1's L3VNI and verify that:
        - The VNI type returns to L3.
        - tenant VRF, VLAN, bridge, router MAC, local/remote VTEPs match the
          original L3VNI state captured in step 1.
@@ -3564,15 +3513,41 @@ def test_l3vni_l2vni_transition_restore(tgen_and_ip_version):
     )
 
     # Step 2: Remove L3VNI binding from VRF1 (L3VNI -> L2VNI transition).
-    logger.info("Removing L3VNI binding (no vni %s under vrf vrf1)", l3vni)
-    router.vtysh_multicmd(
-        f"""
-        configure terminal
-         vrf vrf1
-          no vni {l3vni}
-         exit
-        exit
-        """
+    # The VNI leaves vrf1 as its L3VNI, with the IP-VRF of vrf1 in the
+    # domain, and stays as the L2VNI of a bridge domain of vrf1, in one
+    # commit.
+    logger.info("Moving VNI %s from vrf1's L3VNI to a bridge domain of vrf1", l3vni)
+    bridge_domain = "bd" + l3vni
+    ip_vrf = [
+        entry
+        for entry in _running_l3vpn(router, "vrf1").get("domain", [])
+        if entry.get("name") == DOMAIN
+    ]
+    assert ip_vrf, "{}: vrf1 has no entry of domain {}".format(router.name, DOMAIN)
+    edits_ok(
+        router,
+        [
+            ("remove", _l3vpn_xpath("vrf1", "domain[name='%s']" % DOMAIN), None),
+            _l3vpn_merge(
+                "vrf1",
+                {
+                    "vpls": [
+                        {
+                            "name": bridge_domain,
+                            "domain": [
+                                {
+                                    "name": DOMAIN,
+                                    "evpn": {
+                                        "vni": int(l3vni),
+                                        "rd": {"auto-index": TRANSITION_RD_INDEX},
+                                    },
+                                }
+                            ],
+                        }
+                    ]
+                },
+            ),
+        ],
     )
 
     def _check_l3vni_to_l2vni():
@@ -3623,15 +3598,13 @@ def test_l3vni_l2vni_transition_restore(tgen_and_ip_version):
     ), f"L3VNI -> L2VNI transition validation failed for VNI {l3vni}: {result}"
 
     # Step 3: Re‑add L3VNI binding and ensure full restoration.
-    logger.info("Re‑adding L3VNI binding (vni %s under vrf vrf1)", l3vni)
-    router.vtysh_multicmd(
-        f"""
-        configure terminal
-         vrf vrf1
-          vni {l3vni}
-         exit
-        exit
-        """
+    logger.info("Moving VNI %s back to vrf1's L3VNI", l3vni)
+    edits_ok(
+        router,
+        [
+            ("remove", _l3vpn_xpath("vrf1", "vpls[name='%s']" % bridge_domain), None),
+            _l3vpn_merge("vrf1", {"domain": ip_vrf}),
+        ],
     )
 
     def _check_l3vni_restored():
@@ -3852,11 +3825,11 @@ def test_ext21_dynamic_neighbor_password(tgen_and_ip_version):
 
     Sequence:
       1. Verify ext-21 dynamic neighbor (10.1.10.3) is Established.
-      2. Apply 'neighbor test password test4' on ext-21 VRF RED.
+      2. Set the TCP MD5 password test4 of group test on ext-21 VRF RED.
       3. Confirm the session is torn down:
          - ext-21: dynamic neighbor deleted (summary returns empty JSON {})
          - leaf-21: static neighbor 10.1.10.2 is NOT Established (e.g. Connect)
-      4. Remove the password with 'no neighbor test password'.
+      4. Remove the password.
       5. Confirm the dynamic neighbor re-establishes to Established state.
 
     Only runs for IPv4 underlay since ext-21 config is IPv4-only.
@@ -3965,15 +3938,10 @@ def test_ext21_dynamic_neighbor_password(tgen_and_ip_version):
     ), f"Pre-condition failed - ext-21 dynamic neighbor not Established: {result}"
 
     # Step 2: Apply password on peer-group
-    logger.info("Step 2: Applying 'neighbor test password test4' on ext-21 VRF RED")
-    ext21.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 651006 vrf RED
-        neighbor test password test4
-        exit
-        exit
-        """
+    logger.info("Step 2: Setting the password test4 of group test on ext-21 VRF RED")
+    edits_ok(
+        ext21,
+        [_bgp_merge("RED", {"group": [{"name": "test", "tcp-md5-password": "test4"}]})],
     )
 
     # Step 3: Verify the session is torn down (check both sides)
@@ -3983,15 +3951,10 @@ def test_ext21_dynamic_neighbor_password(tgen_and_ip_version):
     assert result is None, f"Session was not torn down after password set: {result}"
 
     # Step 4: Remove password from peer-group
-    logger.info("Step 4: Removing password with 'no neighbor test password' on ext-21")
-    ext21.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 651006 vrf RED
-        no neighbor test password
-        exit
-        exit
-        """
+    logger.info("Step 4: Removing the password of group test on ext-21")
+    edits_ok(
+        ext21,
+        [("remove", _bgp_xpath("RED", "group[name='test']/tcp-md5-password"), None)],
     )
 
     # Step 5: Verify the dynamic neighbor re-establishes
@@ -4109,20 +4072,13 @@ def test_import_vrf_preserves_dvni_label(tgen_and_ip_version):
             f"""
             configure terminal
             vrf {tenant_vrf}
-             vni {dvni}
              ip route {dvni_route} blackhole
             exit-vrf
-            !
-            router bgp 650030 vrf {tenant_vrf}
-             bgp router-id 10.0.0.30
-             address-family ipv4 unicast
-              redistribute static
-             exit-address-family
-             address-family l2vpn evpn
-              advertise ipv4 unicast
-             exit-address-family
-            exit
             """
+        )
+        edits_ok(
+            tor21,
+            [_tenant_origin(tenant_vrf, 650030, dvni, "10.0.0.30", ["ipv4"])],
         )
 
     def _setup_hub_import_and_leak():
@@ -4134,23 +4090,12 @@ def test_import_vrf_preserves_dvni_label(tgen_and_ip_version):
             vrf {hub_vrf}
              ip route {local_leak_route} blackhole
             exit-vrf
-            !
-            router bgp 660000 vrf {hub_vrf}
-             address-family ipv4 unicast
-              redistribute static
-             exit-address-family
-             address-family l2vpn evpn
-              auto-route-target import add-always
-              route-target import {import_rt}
-             exit-address-family
-            exit
-            !
-            router bgp 660000 vrf {dest_vrf}
-             address-family ipv4 unicast
-              import vrf {hub_vrf}
-             exit-address-family
-            exit
             """
+        )
+        edits_ok(
+            bordertor11,
+            [_redistribute_static(hub_vrf, "ipv4"), _hub_rt_import(hub_vrf, import_rt)]
+            + _vrf_import(dest_vrf, hub_vrf, "ipv4"),
         )
 
     def _cleanup():
@@ -4173,25 +4118,17 @@ def test_import_vrf_preserves_dvni_label(tgen_and_ip_version):
         """
         logger.info("Cleaning up D-VNI import-vrf test config")
         try:
+            edits_ok(
+                bordertor11,
+                _vrf_unimport(dest_vrf, hub_vrf, "ipv4")
+                + [
+                    ("remove", _domain_xpath(hub_vrf, "route-target"), None),
+                    ("remove", _redistribute_static_xpath(hub_vrf, "ipv4"), None),
+                ],
+            )
             bordertor11.vtysh_multicmd(
                 f"""
                 configure terminal
-                router bgp 660000 vrf {dest_vrf}
-                 address-family ipv4 unicast
-                  no import vrf {hub_vrf}
-                 exit-address-family
-                exit
-                !
-                router bgp 660000 vrf {hub_vrf}
-                 address-family l2vpn evpn
-                  no route-target import {import_rt}
-                  no auto-route-target import add-always
-                 exit-address-family
-                 address-family ipv4 unicast
-                  no redistribute static
-                 exit-address-family
-                exit
-                !
                 vrf {hub_vrf}
                  no ip route {local_leak_route} blackhole
                 exit-vrf
@@ -4201,11 +4138,10 @@ def test_import_vrf_preserves_dvni_label(tgen_and_ip_version):
             logger.warning("bordertor-11 cleanup failed: %s", e)
 
         try:
+            edits_ok(tor21, [("remove", _l3vpn_xpath(tenant_vrf), None)])
             tor21.vtysh_multicmd(
                 f"""
                 configure terminal
-                no router bgp 650030 vrf {tenant_vrf}
-                !
                 no vrf {tenant_vrf}
                 """
             )
@@ -4492,35 +4428,8 @@ def _create_tenant_type5_origin(
     _wait_for_vrf_active(router, vrf)
 
     families, static_lines = _blackhole_static_config(vrf, prefixes)
-    static_lines.insert(1, " vni {}".format(vni))
-    af_lines = []
-    advertise = []
-    for family in families:
-        af_lines.extend(
-            [
-                " address-family {} unicast".format(family),
-                "  redistribute static",
-                " exit-address-family",
-            ]
-        )
-        advertise.append("  advertise {} unicast".format(family))
-    _vtysh_apply(
-        router,
-        "\n".join(
-            [
-                "configure terminal",
-                *static_lines,
-                "!",
-                "router bgp {} vrf {}".format(asn, vrf),
-                " bgp router-id {}".format(router_id),
-                *af_lines,
-                " address-family l2vpn evpn",
-                *advertise,
-                " exit-address-family",
-                "exit",
-            ]
-        ),
-    )
+    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]))
+    edits_ok(router, [_tenant_origin(vrf, asn, vni, router_id, families)])
 
 
 def _zebra_interface_line(router, ifname):
@@ -4640,14 +4549,13 @@ def _delete_frr_vrf_config(router, vrf, vlan=None):
         )
 
 
-def _remove_tenant_type5_origin(router, asn, vrf, vlan, vni, prefixes):
+def _remove_tenant_type5_origin(router, vrf, vlan, vni, prefixes):
     """Remove the tenant origin and its Linux devices.
 
     The statics are removed while ``vrf NAME`` still exists; ``no vrf`` does
-    not delete them. bgpd rejects ``no router bgp`` while the VRF still has
-    an L3VNI, so the VNI binding goes next. The Linux device is shut down
-    and deleted before ``no vrf``, which zebra accepts only for an inactive
-    interface.
+    not delete them. The tenant's L3VNI goes first and is released before
+    its l3vpn goes. The Linux device is shut down and deleted before
+    ``no vrf``, which zebra accepts only for an inactive interface.
     """
     vxlan = "vxlan48"
     bridge = "br_default"
@@ -4660,18 +4568,7 @@ def _remove_tenant_type5_origin(router, asn, vrf, vlan, vni, prefixes):
     )
     _, static_lines = _blackhole_static_config(vrf, prefixes, delete=True)
     _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]), quiet=True)
-    _vtysh_apply(
-        router,
-        "\n".join(
-            [
-                "configure terminal",
-                "vrf {}".format(vrf),
-                " no vni {}".format(vni),
-                "exit-vrf",
-            ]
-        ),
-        quiet=True,
-    )
+    _edits_quiet(router, [("remove", _l3vpn_xpath(vrf, "domain"), None)])
 
     def _l3vni_released():
         if evpn_verify_bgp_vrf_absent(router, vrf) is None:
@@ -4683,16 +4580,7 @@ def _remove_tenant_type5_origin(router, asn, vrf, vlan, vni, prefixes):
         logger.warning(
             "%s: L3VNI %s still recorded on %s: %s", router.name, vni, vrf, result
         )
-    _vtysh_apply(
-        router,
-        "\n".join(
-            [
-                "configure terminal",
-                "no router bgp {} vrf {}".format(asn, vrf),
-            ]
-        ),
-        quiet=True,
-    )
+    _edits_quiet(router, [("remove", _l3vpn_xpath(vrf), None)])
     _delete_frr_vrf_config(router, vrf, vlan)
     router.run(
         "bridge vlan del dev {} vid {} tunnel_info id {} 2>/dev/null || true".format(
@@ -4705,112 +4593,46 @@ def _remove_tenant_type5_origin(router, asn, vrf, vlan, vni, prefixes):
     )
 
 
-def _configure_hub_rt_import(router, asn, vrf, import_rt):
-    """Import the tenant VNI into the hub. ``add-always`` is required for ``*:VNI``."""
-    logger.info("%s: import RT %s into %s", router.name, import_rt, vrf)
-    _vtysh_apply(
-        router,
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp {} vrf {}".format(asn, vrf),
-                " address-family l2vpn evpn",
-                "  auto-route-target import add-always",
-                "  route-target import {}".format(import_rt),
-                " exit-address-family",
-                "exit",
-            ]
-        ),
-    )
+def _configure_hub_rt_import(router, vrf, import_rt):
+    """Import the tenant VNI into the hub. The automatic route target is
+    kept beside ``*:VNI``."""
+    edits_ok(router, [_hub_rt_import(vrf, import_rt)])
 
 
-def _remove_hub_rt_import(router, asn, vrf, import_rt):
+def _remove_hub_rt_import(router, vrf):
     """Drop the temporary RT import and restore the default auto-RT behavior."""
-    logger.info("%s: remove RT %s from %s", router.name, import_rt, vrf)
-    _vtysh_apply(
-        router,
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp {} vrf {}".format(asn, vrf),
-                " address-family l2vpn evpn",
-                "  no route-target import {}".format(import_rt),
-                "  no auto-route-target import add-always",
-                " exit-address-family",
-                "exit",
-            ]
-        ),
-        quiet=True,
-    )
+    _edits_quiet(router, [("remove", _domain_xpath(vrf, "route-target"), None)])
 
 
-def _configure_hub_blackholes(router, asn, vrf, prefixes):
+def _configure_hub_blackholes(router, vrf, prefixes):
     """Add non-EVPN statics. The leak must not give these a VXLAN label."""
-    logger.info("%s: add local statics in %s: %s", router.name, vrf, prefixes)
     families, static_lines = _blackhole_static_config(vrf, prefixes)
-    af_lines = []
-    for family in families:
-        af_lines.extend(
-            [
-                " address-family {} unicast".format(family),
-                "  redistribute static",
-                " exit-address-family",
-            ]
-        )
-    _vtysh_apply(
-        router,
-        "\n".join(
-            [
-                "configure terminal",
-                *static_lines,
-                "!",
-                "router bgp {} vrf {}".format(asn, vrf),
-                *af_lines,
-                "exit",
-            ]
-        ),
-    )
+    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]))
+    edits_ok(router, [_redistribute_static(vrf, family) for family in families])
 
 
-def _remove_hub_blackholes(router, asn, vrf, prefixes):
+def _remove_hub_blackholes(router, vrf, prefixes):
     """Remove the statics and the redistribute static this test added on the hub."""
-    logger.info("%s: remove local statics from %s: %s", router.name, vrf, prefixes)
     families, static_lines = _blackhole_static_config(vrf, prefixes, delete=True)
-    af_lines = []
-    for family in families:
-        af_lines.extend(
-            [
-                " address-family {} unicast".format(family),
-                "  no redistribute static",
-                " exit-address-family",
-            ]
-        )
-    _vtysh_apply(
+    _edits_quiet(
         router,
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp {} vrf {}".format(asn, vrf),
-                *af_lines,
-                "exit",
-                "!",
-                *static_lines,
-            ]
-        ),
-        quiet=True,
+        [
+            ("remove", _redistribute_static_xpath(vrf, family), None)
+            for family in families
+        ],
     )
+    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]), quiet=True)
 
 
 def _create_nol3vni_leak_vrf(
     router, asn, dest_vrf, table, src_vrf, router_id, families
 ):
     """Create the leak VRF for this test. It is not given an L3VNI.
-
     Leaving the tenant VNI unconfigured here is what forces zebra onto the
     source-VRF SVD path. Mapping that VNI locally would take the other path.
     """
     logger.info(
-        "%s: create %s with no L3VNI (table %s) and import vrf %s for %s",
+        "%s: create %s (table %s) importing %s for %s",
         router.name,
         dest_vrf,
         table,
@@ -4821,55 +4643,19 @@ def _create_nol3vni_leak_vrf(
     router.cmd_raises("ip link add {} type vrf table {}".format(dest_vrf, table))
     router.cmd_raises("ip link set dev {} up".format(dest_vrf))
     _wait_for_vrf_active(router, dest_vrf)
-    af_lines = []
+    edits = [_bgp_merge(dest_vrf, {"autonomous-system": asn, "router-id": router_id})]
     for family in families:
-        af_lines.extend(
-            [
-                " address-family {} unicast".format(family),
-                "  import vrf {}".format(src_vrf),
-                " exit-address-family",
-            ]
-        )
-    _vtysh_apply(
-        router,
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp {} vrf {}".format(asn, dest_vrf),
-                " bgp router-id {}".format(router_id),
-                *af_lines,
-                "exit",
-            ]
-        ),
-    )
+        edits += _vrf_import(dest_vrf, src_vrf, family)
+    edits_ok(router, edits)
 
 
-def _remove_nol3vni_leak_vrf(router, asn, dest_vrf, src_vrf, families):
+def _remove_nol3vni_leak_vrf(router, dest_vrf, src_vrf, families):
     """Remove the leak, then the Linux VRF, then the inactive FRR VRF stanza."""
-    logger.info("%s: remove import VRF %s", router.name, dest_vrf)
-    af_lines = []
+    edits = []
     for family in families:
-        af_lines.extend(
-            [
-                " address-family {} unicast".format(family),
-                "  no import vrf {}".format(src_vrf),
-                " exit-address-family",
-            ]
-        )
-    _vtysh_apply(
-        router,
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp {} vrf {}".format(asn, dest_vrf),
-                *af_lines,
-                "exit",
-                "!",
-                "no router bgp {} vrf {}".format(asn, dest_vrf),
-            ]
-        ),
-        quiet=True,
-    )
+        edits += _vrf_unimport(dest_vrf, src_vrf, family)
+    edits.append(("remove", _l3vpn_xpath(dest_vrf), None))
+    _edits_quiet(router, edits)
     _delete_frr_vrf_config(router, dest_vrf)
 
 
@@ -4996,13 +4782,14 @@ def test_import_vrf_leaked_dvni_without_dest_l3vni(tgen_and_ip_version):
     def _cleanup():
         """Drop only the VRF, routes, and VLAN this test created."""
         logger.info("Restoring bordertor-11 and tor-21 after no-L3VNI D-VNI leak")
-        _remove_nol3vni_leak_vrf(bordertor11, hub_asn, dest_vrf, hub_vrf, families)
-        _remove_hub_blackholes(bordertor11, hub_asn, hub_vrf, local_routes)
-        _remove_hub_rt_import(bordertor11, hub_asn, hub_vrf, import_rt)
-        _remove_tenant_type5_origin(
-            tor21, tenant_asn, tenant_vrf, tenant_vlan, dvni, dvni_routes
-        )
+        _remove_nol3vni_leak_vrf(bordertor11, dest_vrf, hub_vrf, families)
+        _remove_hub_blackholes(bordertor11, hub_vrf, local_routes)
+        _remove_hub_rt_import(bordertor11, hub_vrf)
+        _remove_tenant_type5_origin(tor21, tenant_vrf, tenant_vlan, dvni, dvni_routes)
 
+    services_before = {
+        router.name: _running_services(router) for router in (bordertor11, tor21)
+    }
     try:
         _create_tenant_type5_origin(
             tor21,
@@ -5014,8 +4801,8 @@ def test_import_vrf_leaked_dvni_without_dest_l3vni(tgen_and_ip_version):
             "10.0.0.30",
             dvni_routes,
         )
-        _configure_hub_rt_import(bordertor11, hub_asn, hub_vrf, import_rt)
-        _configure_hub_blackholes(bordertor11, hub_asn, hub_vrf, local_routes)
+        _configure_hub_rt_import(bordertor11, hub_vrf, import_rt)
+        _configure_hub_blackholes(bordertor11, hub_vrf, local_routes)
 
         # Stage 1. Hub VRF vrf1 still has L3VNI 104001. Each imported Type-5
         # must keep tenant VNI 900001 on vxlan48, for example:
@@ -5115,13 +4902,10 @@ def test_import_vrf_leaked_dvni_without_dest_l3vni(tgen_and_ip_version):
     restore_needles = [
         (bordertor11, "900001"),
         (bordertor11, "vrf_nol3"),
-        (bordertor11, "import vrf {}".format(hub_vrf)),
         (bordertor11, "203.0.130.0/24"),
         (bordertor11, "203.0.131.0/24"),
         (bordertor11, "2001:db8:130::/64"),
         (bordertor11, "2001:db8:131::/64"),
-        (bordertor11, "auto-route-target import add-always"),
-        (bordertor11, "redistribute static"),
         (tor21, tenant_vrf),
         (tor21, "203.0.130.0/24"),
         (tor21, "2001:db8:130::/64"),
@@ -5132,6 +4916,17 @@ def test_import_vrf_leaked_dvni_without_dest_l3vni(tgen_and_ip_version):
             partial(_running_config_absent, router, needle),
             "{} running-config still has {}".format(router.name, needle),
         )
+    for router in (bordertor11, tor21):
+
+        def _services_restored(router=router):
+            services = _running_services(router)
+            if services == services_before[router.name]:
+                return None
+            return "{}: running services {}, before the test {}".format(
+                router.name, services, services_before[router.name]
+            )
+
+        _expect(_services_restored, "{} services restored".format(router.name))
     _expect(
         partial(evpn_verify_bgp_vrf_absent, bordertor11, dest_vrf),
         "destination BGP VRF still exists",
