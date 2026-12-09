@@ -22,7 +22,9 @@ connections it takes, from and to which address, and the queries).
   connection, to the new cache.
 - cache: host and tcp/port changed move the connection; source-address
   created, changed and deleted: the cache sees the connection come from
-  that address, then from the interface's again; a second cache
+  that address, then from the interface's again; a host name with an
+  IPv6 and an IPv4 address and an IPv4 source-address connects to the IPv4
+  address; a second cache
   is added beside a running one and takes over when the first goes; an
   ssh cache is created, changed (its known-hosts-file deleted too: the
   show forms leave it out) and deleted; the last cache deleted ends
@@ -52,7 +54,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok, edit_refused, edits_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -508,6 +510,41 @@ def test_source_address(tgen):
             assert got.get("source") == source, got
         else:
             assert "source" not in got, got
+
+
+def test_a_host_name_of_both_families(tgen):
+    """cache.example has an IPv6 address, sorted first, and r1's IPv4
+    address. With an IPv4 source-address the connection goes to the IPv4
+    one, from the source."""
+    r2 = tgen.gears["r2"]
+    r2.cmd_raises("ip -6 address add 2001:db8:2::2/64 dev r2-eth0 nodad")
+    r2.cmd_raises(
+        "printf '2001:db8:2::1\\tcache.example\\n192.0.2.1\\tcache.example\\n'"
+        " >> /etc/hosts"
+    )
+    before = connections(tgen, "r1", 15432)
+    rpki_merge(
+        r2,
+        {"cache": [cache(host="cache.example", **{"source-address": "192.0.2.22"})]},
+    )
+    wait_for(
+        one_more_connection(
+            tgen, "r1", 15432, before, want_from="192.0.2.22", want_to="192.0.2.1"
+        ),
+        "a host name of both families",
+    )
+    wait_for(synced(r2, "cache.example", 15432), "the host name: not in sync")
+    restarted(
+        tgen,
+        lambda: edits_ok(
+            r2,
+            [
+                ("delete", RPKI + "/cache[preference='1']/source-address", None),
+                ("merge", RPKI, {MODULE: {"cache": [cache()]}}),
+            ],
+        ),
+        "the cache back at its address",
+    )
 
 
 def test_a_second_cache(tgen):
