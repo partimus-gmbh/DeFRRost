@@ -120,6 +120,8 @@ static void refused(const char *name, const char *json, const char *want)
 	"\"evpn\":{" evpn "}}],\"l3vpn\":[" l3vpns "]}"
 #define SVC_DOM_BASE(evpn) SVC_DOM_L3(evpn, BASE(""))
 #define TREE(a)		   "{" a "}"
+/* the route-map rm1, an empty one */
+#define RM1 "\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"rm1\"}]}"
 /* the l3vpn t1 with body */
 #define T1(body) ",\"l3vpn\":[{\"name\":\"t1\"" body "}]"
 /* the entry base of l3vpn default and the l3vpn t1 with body */
@@ -324,6 +326,26 @@ static void advertise_cases(void)
 				   "\"enable\",\"gateway-ip\":\"enable\"},\"ipv6\":{\"gateway-ip\":"
 				   "\"enable\"}}")))),
 		X_IPVRF "/evpn/ip-prefix-routes/ipv6/gateway-ip: " BGP_MODEL_EVPN_NO_ADVERTISE);
+	refused("advertise: export-route-map without advertise",
+		TREE(RM1
+		     "," SVC(BT1(BASE(""), IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+						 "\"export-route-map\":\"rm1\"}}")))),
+		X_IPVRF
+		"/evpn/ip-prefix-routes/ipv4/export-route-map: " BGP_MODEL_EVPN_NO_ADVERTISE);
+	refused("advertise: export-route-map with advertise disable",
+		TREE(RM1
+		     "," SVC(BT1(BASE(""), IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv6\":{"
+						 "\"advertise\":\"disable\","
+						 "\"export-route-map\":\"rm1\"}}")))),
+		X_IPVRF
+		"/evpn/ip-prefix-routes/ipv6/export-route-map: " BGP_MODEL_EVPN_NO_ADVERTISE);
+	accepted("advertise: export-route-map with advertise enable, with and without gateway-ip",
+		 TREE(RM1 "," SVC(
+			 BT1(BASE(""),
+			     IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+				   "\"advertise\":\"enable\",\"export-route-map\":\"rm1\"},"
+				   "\"ipv6\":{\"advertise\":\"enable\",\"gateway-ip\":\"enable\","
+				   "\"export-route-map\":\"rm1\"}}")))));
 }
 
 /* a bridge domain of t1 with the ipv4 RD admin:7 */

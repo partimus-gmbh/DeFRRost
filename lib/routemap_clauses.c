@@ -675,6 +675,8 @@ const struct routemap_reader routemap_readers[] = {
 	  M_DENY },
 	{ "bgpd", R_MAP, "advertise ipv4|ipv6 unicast route-map to EVPN", "bgpd/bgp_evpn.c",
 	  "bgp_evpn_export_type5_route", M_NONE },
+	{ "bgpd", R_MAP, "advertise ipv4|ipv6 unicast route-map to EVPN, on a best path change",
+	  "bgpd/bgp_route.c", "bgp_process_evpn_route_injection", M_NONE },
 	{ "bgpd", R_ACL, "distance by source access-list", "bgpd/bgp_route.c",
 	  "bgp_distance_apply", M_NONE },
 

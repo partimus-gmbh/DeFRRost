@@ -373,6 +373,36 @@ static void set_cases(void)
 		"route-map N entry 10: frr-bgp-route-map:set-local-preference is never applied in a bgp-condition map");
 }
 
+/*
+ * The export map of the IP prefix routes of t1's IP-VRF in the domain dc
+ * (family ipv4): its references and its sets, in the context of the EVPN
+ * export.
+ */
+#define IPVRF_EXPORT_M                                                                                \
+	",{\"name\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001,"                    \
+	"\"ip-prefix-routes\":{\"ipv4\":{\"advertise\":\"enable\",\"export-route-map\":\"M\"}}}}]}]," \
+	"\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}"
+
+static void evpn_export_cases(void)
+{
+	struct parts parts = {
+		.maps = M_COMM_C,
+		.l3vpns = IPVRF_EXPORT_M,
+	};
+
+	refused("evpn: the community-list an IP-VRF's export map names does not exist", &parts,
+		"route-map M entry 10 names community-list C, which does not exist");
+	parts.policy = CLIST("C");
+	accepted("evpn: the community-list an IP-VRF's export map names exists", &parts,
+		 "export-route-map");
+	parts.policy = NULL;
+	parts.maps = CALLS("M", "M2") AND MAP("M2", ENTRY(10, SETS(LOCAL_PREF AND METRIC_TYPE)));
+	refused("evpn: an OSPF set in a map an IP-VRF's export map calls", &parts,
+		"route-map M2 entry 10: frr-ospf-route-map:metric-type is never applied in a bgp-evpn-export map");
+	parts.maps = MAP("M", ENTRY(10, SETS(LOCAL_PREF)));
+	accepted("evpn: a BGP set in an IP-VRF's export map", &parts, "export-route-map");
+}
+
 /* The kind of the list of row in the texts of the rule: "ipv4 prefix-list". */
 static void kind_text(const struct routemap_clause *row, char *buf, size_t size)
 {
@@ -1179,6 +1209,7 @@ int main(int argc, char **argv)
 	reference_cases();
 	call_cases();
 	set_cases();
+	evpn_export_cases();
 	row_cases();
 	delete_cases();
 	built_cases();

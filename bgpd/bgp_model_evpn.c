@@ -1510,8 +1510,10 @@ static void mevpn_vrf_rt2_apply(struct bgp *bgp_vrf, bool asymmetric)
  * them; a move to or from the gateway IP overlay index derives each route
  * again in the new form (one UPDATE replaces a route whose source has a
  * next hop, a route without one stays as it is); readvertise-evpn-routes disable
- * withdraws the routes leaked in from EVPN only, enable advertises them.
- * Inside the hold of the commit every announcement waits for its release,
+ * withdraws the routes leaked in from EVPN only, enable advertises them;
+ * a new, changed or removed export-route-map derives each route again
+ * through the map that holds now (a map's edit reaches the routes through
+ * the update of the map, bgp_route_map_process_update()). Inside the hold of the commit every announcement waits for its release,
  * which derives each route from the final sources: a route the commit adds
  * while it turns the family off is never announced.
  */
@@ -1529,6 +1531,11 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 	bool gw = adv && bgp_model_value_is(fam, "gateway-ip", "enable");
 	bool skip = adv && bgp_model_value_is(fam, "readvertise-evpn-routes", "disable");
 	bool dflt = fam && bgp_model_value_is(fam, "originate-default-route", "enable");
+	/* the rules refuse export-route-map without advertise */
+	const char *rmap = adv && yang_dnode_exists(fam, "export-route-map")
+				   ? yang_dnode_get_string(fam, "export-route-map")
+				   : NULL;
+	const char *held = bgp_vrf->adv_cmd_rmap[afi][SAFI_UNICAST].name;
 	bool has_adv = CHECK_FLAG(flags, oi_none | oi_gw);
 
 	if (!adv) {
@@ -1543,10 +1550,17 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 		if (!skip && CHECK_FLAG(flags, skip_flag))
 			bgp_evpn_advertise_type5_unset(bgp_vrf, afi, SAFI_UNICAST, false, NULL,
 						       true);
+		/* the map removed: its own unset, the routes go out without it */
+		if (!rmap && held)
+			bgp_evpn_advertise_type5_unset(bgp_vrf, afi, SAFI_UNICAST, false, held,
+						       false);
 	}
-	/* on, to the gateway IP, skip-evpn-imported: the setter does nothing where equal */
+	/*
+	 * On, to the gateway IP, skip-evpn-imported, a new or changed map: the
+	 * setter does nothing where equal.
+	 */
 	if (adv)
-		bgp_evpn_advertise_type5_set(bgp_vrf, afi, SAFI_UNICAST, gw, NULL, skip);
+		bgp_evpn_advertise_type5_set(bgp_vrf, afi, SAFI_UNICAST, gw, rmap, skip);
 	if (!dflt && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
 		bgp_evpn_default_originate_unset(bgp_vrf, afi);
 	if (dflt && !evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
