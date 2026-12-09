@@ -310,6 +310,7 @@ def create_common_configurations(
             "prefix_list": "! Prefix List Config\n",
             "bgp_community_list": "! Community List Config\n",
             "route_maps": "! Route Maps Config\n",
+            "bgp": "! BGP Config\n",
             "vrf": "! VRF Config\n",
             "ospf": "! OSPF Config\n",
             "ospf6": "! OSPF Config\n",

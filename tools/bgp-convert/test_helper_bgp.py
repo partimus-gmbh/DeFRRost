@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The model data of create_router_bgp(model=True) (tests/topotests/lib/
+The model data of create_router_bgp() (tests/topotests/lib/
 bgp_model_config.py) against the converter: the classic lines the helper
 makes for an input, read by the converter, must give the model state the
 module gives for the same input.
@@ -42,6 +42,7 @@ TOPOTESTS = os.path.join(HERE, "..", "..", "tests", "topotests")
 YANG = os.path.join(HERE, "..", "..", "yang")
 sys.path.insert(0, TOPOTESTS)
 
+import helper_lines  # noqa: E402
 from lib import bgp, bgp_model_config, topojson  # noqa: E402
 from lib.common_config import FRRCFG_FILE  # noqa: E402
 
@@ -92,7 +93,7 @@ def link_local(tgen, router, intf):
 
 @pytest.fixture(autouse=True)
 def _no_kernel(monkeypatch):
-    monkeypatch.setattr(bgp, "get_frr_ipv6_linklocal", link_local)
+    monkeypatch.setattr(helper_lines, "get_frr_ipv6_linklocal", link_local)
     monkeypatch.setattr(bgp_model_config, "get_frr_ipv6_linklocal", link_local)
     monkeypatch.delenv("ADDRESS_TYPES", raising=False)
 
@@ -113,10 +114,10 @@ def helper_text(topo, input_dict, build):
         for name in topo["routers"]:
             tgen.add_router(name)
         if input_dict is None:
-            bgp.create_router_bgp(tgen, topo["routers"], build=True, model=False)
+            helper_lines.create_router_bgp(tgen, topo["routers"], build=True)
         else:
-            bgp.create_router_bgp(
-                tgen, topo, input_dict, build=build, load_config=build, model=False
+            helper_lines.create_router_bgp(
+                tgen, topo, input_dict, build=build, load_config=build
             )
         out = {}
         for name in topo["routers"]:
@@ -931,14 +932,14 @@ def applied_doc(start, doc, removes):
     return unflatten(applied(start, doc, removes))
 
 
-def test_the_helper_follows_each_routers_bgpd():
-    """Without model given, create_router_bgp() writes model data for a
-    router whose bgpd runs with --model and classic lines for the others."""
+def test_the_helper_writes_model_data_only():
+    """create_router_bgp() writes model data for every router, also for one
+    whose bgpd was started without --model, and no classic lines."""
     topo = topology(CORPUS_TOPO)
     with tempfile.TemporaryDirectory() as logdir:
         tgen = FakeTgen(topo, logdir)
         for name in topo["routers"]:
-            tgen.add_router(name, "-l 0.0.0.0 --model" if name == "r1" else "")
+            tgen.add_router(name, "-l 0.0.0.0" if name == "r1" else "")
         assert bgp.create_router_bgp(tgen, topo["routers"], build=True) is True
 
         def built(name):
@@ -948,12 +949,11 @@ def test_the_helper_follows_each_routers_bgpd():
             with open(path) as f:
                 return json.load(f)
 
-        assert "frr-services:services" in (built("r1") or {}), built("r1")
-        assert not os.path.exists(os.path.join(logdir, "r1", FRRCFG_FILE))
-        for name in set(topo["routers"]) - {"r1"}:
-            assert built(name) is None, name
-            with open(os.path.join(logdir, name, FRRCFG_FILE)) as f:
-                assert "router bgp " in f.read(), name
+        for name in topo["routers"]:
+            if "bgp" not in topo["routers"][name]:
+                continue
+            assert "frr-services:services" in (built(name) or {}), name
+            assert not os.path.exists(os.path.join(logdir, name, FRRCFG_FILE))
 
 
 def test_every_build_is_committed_whole(monkeypatch):
