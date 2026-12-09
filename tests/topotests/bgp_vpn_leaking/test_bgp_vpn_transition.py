@@ -4,9 +4,9 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The leak transition of classic bgpd.
+The leak transition of bgpd.
 
-r1 is a classic PE: RED exports 10.10.1.0/24 with RD 65001:1, route-target
+r1 is a PE: RED exports 10.10.1.0/24 with RD 65001:1, route-target
 65001:101 and an automatic label; GREEN (route-targets 65001:301 65001:302,
 10.30.1.0/24) and ORANGE (65001:302 65001:303, 10.40.1.0/24) export
 nothing to the VPN and are sources for BLUE's import from VRFs; GOLD imports
@@ -28,12 +28,12 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: transition_frr.conf and the run-time text; it checks BGP text in running-config"
-    ),
-]
+os.sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+
+# pylint: disable=C0413
+from leaking_lib import bgp_merge, leaking, leaking_remove, rd
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
@@ -115,9 +115,9 @@ def vpn_lacks(router, rd, prefix):
 def vpn_prefix_nowhere(router, prefix):
     "No RD of router's VPN table holds prefix."
     output = json.loads(router.vtysh_cmd("show bgp ipv4 vpn json"))
-    for rd, routes in output.get("routes", {}).get("routeDistinguishers", {}).items():
+    for each, routes in output.get("routes", {}).get("routeDistinguishers", {}).items():
         if prefix in routes:
-            return "{} under {}".format(prefix, rd)
+            return "{} under {}".format(prefix, each)
     return None
 
 
@@ -140,36 +140,13 @@ def vrf_lacks(router, vrf, prefix):
     return "{} in {}".format(prefix, vrf) if prefix in vrf_routes(router, vrf) else None
 
 
-def red(router, *lines):
-    "lines in RED's IPv4 unicast at router: what vtysh printed."
-    return router.vtysh_cmd(
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp 65001 vrf RED",
-                "address-family ipv4 unicast",
-            ]
-            + list(lines)
-        )
-    )
-
-
-def blue(router, *lines):
-    return router.vtysh_cmd(
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp 65001 vrf BLUE",
-                "address-family ipv4 unicast",
-            ]
-            + list(lines)
-        )
-    )
-
-
 def barrier(r1, r2, prefix):
     "A new network of RED reaches r2: what r1 did before has reached r2."
-    red(r1, "network {}".format(prefix))
+    bgp_merge(
+        r1,
+        "RED",
+        {"address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}}},
+    )
     expect(functools.partial(vpn_has, r2, RD, prefix), "{} at r2".format(prefix))
 
 
@@ -189,25 +166,20 @@ def test_start():
 
 
 def test_same_rd_again():
-    "`rd vpn export` with the RD it has withdraws nothing: r2 keeps RED's route."
+    "RED's RD given again with the value it has withdraws nothing: r2 keeps RED's route."
     r1, r2 = setup_routers()
-    red(r1, "rd vpn export {}".format(RD))
+    leaking(r1, "RED", {"export-route-distinguisher": rd(RD)})
     barrier(r1, r2, "10.10.9.0/24")
     assert vpn_has(r2, RD, RED_NET) is None, "RED's route withdrawn at r2"
 
 
-def test_route_map_missing_then_defined():
+def test_route_map_defined_then_bound_and_removed():
     """
-    A named route-map that does not exist exports nothing: r2 loses RED's
-    route; its definition exports again. The removal without a value
-    (`no route-map vpn export`) works and leaves r2 with the route.
+    A route-map that permits everything bound to RED's export, then its
+    binding removed: r2 keeps RED's route throughout. (A binding of a
+    route-map that does not exist is refused by the model.)
     """
     r1, r2 = setup_routers()
-    red(r1, "route-map vpn export G1LATE")
-    expect(
-        functools.partial(vpn_lacks, r2, RD, RED_NET),
-        "RED's route withdrawn while G1LATE is missing",
-    )
     edit_ok(
         r1,
         "merge",
@@ -220,23 +192,24 @@ def test_route_map_missing_then_defined():
             }
         },
     )
-    expect(
-        functools.partial(vpn_has, r2, RD, RED_NET),
-        "RED's route back once G1LATE exists",
-    )
-
-    output = red(r1, "no route-map vpn export")
-    assert "Internal CLI error" not in output, output
-    running = r1.vtysh_cmd("show running-config bgpd")
-    assert "route-map vpn export" not in running, running
+    leaking(r1, "RED", {"export-route-map": "G1LATE"})
+    barrier(r1, r2, "10.10.9.1/32")
+    assert vpn_has(r2, RD, RED_NET) is None, "RED's route withdrawn with G1LATE"
+    leaking_remove(r1, "RED", "export-route-map")
     barrier(r1, r2, "10.10.8.0/24")
     assert vpn_has(r2, RD, RED_NET) is None
 
 
+@pytest.mark.skip(
+    reason="its subject is the refusal text of the classic import vrf command"
+)
 def test_import_of_an_exporting_vrf_refused():
     "`import vrf RED` in BLUE while RED exports: refused, RED still at r2."
     r1, r2 = setup_routers()
-    output = blue(r1, "import vrf RED")
+    output = r1.vtysh_cmd(
+        "configure terminal\nrouter bgp 65001 vrf BLUE\n"
+        " address-family ipv4 unicast\n  import vrf RED"
+    )
     assert "Please unconfigure vpn commands of vrf RED" in output, output
     running = r1.vtysh_cmd("show running-config bgpd")
     assert "import vrf RED" not in running, running
@@ -263,14 +236,18 @@ def test_unimport_of_one_of_two_sources():
         functools.partial(vrf_has, r1, "GOLD", GREEN_NET),
         "GREEN's route imported into GOLD",
     )
-    blue(r1, "import vrf GREEN", "import vrf ORANGE")
+    leaking(
+        r1,
+        "BLUE",
+        {"import-from-instance": [{"instance": "GREEN"}, {"instance": "ORANGE"}]},
+    )
     for prefix in [GREEN_NET, ORANGE_NET]:
         expect(
             functools.partial(vrf_has, r1, "BLUE", prefix),
             "{} imported into BLUE".format(prefix),
         )
 
-    blue(r1, "no import vrf GREEN")
+    leaking_remove(r1, "BLUE", "import-from-instance[instance='GREEN']")
     expect(
         functools.partial(vrf_lacks, r1, "BLUE", GREEN_NET),
         "GREEN's route gone from BLUE",
@@ -283,7 +260,7 @@ def test_unimport_of_one_of_two_sources():
     assert vrf_has(r1, "GOLD", GREEN_NET) is None, "GREEN's route left GOLD"
     assert vrf_lacks(r1, "BLUE", GREEN_NET) is None, "GREEN's route back in BLUE"
 
-    blue(r1, "no import vrf ORANGE")
+    leaking_remove(r1, "BLUE", "import-from-instance[instance='ORANGE']")
     expect(
         functools.partial(vrf_lacks, r1, "BLUE", ORANGE_NET),
         "ORANGE's route gone from BLUE",
