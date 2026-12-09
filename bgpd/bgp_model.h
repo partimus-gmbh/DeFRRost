@@ -13,12 +13,6 @@
 struct event_loop;
 
 /*
- * bgpd is a backend of mgmtd for frr-bgp: the model holds its BGP
- * configuration. True always, for the callers left.
- */
-extern bool bgp_model_mode(void);
-
-/*
  * The end of a commit of the model: the function bgp_model_init() puts on
  * the hook nb_transaction_applied. Public for a program that applies a
  * tree without the lib's transaction, inside a policy hold of its own.

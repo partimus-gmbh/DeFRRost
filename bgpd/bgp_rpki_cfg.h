@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The configuration of RPKI in bgpd's rpki module: one setter per setting,
- * called by the classic commands and by the model (bgpd/bgp_rpki_model.c).
+ * called by the model (bgpd/bgp_rpki_model.c).
  * The RPKI of a VRF (struct rpki_vrf) is found by the name of its VRF,
  * NULL for the default VRF.
  *
@@ -15,15 +15,13 @@ struct rpki_vrf;
 
 /* The RPKI of the VRF vrfname (NULL: the default VRF), NULL where it has none. */
 extern struct rpki_vrf *rpki_vrf_lookup(const char *vrfname);
-/* The same, made where the VRF has none (the command rpki). */
+/* The same, made where the VRF has none. */
 extern struct rpki_vrf *rpki_vrf_get(const char *vrfname);
 /* Every RPKI of a VRF, the first with at NULL. */
 extern struct rpki_vrf *rpki_vrf_next(struct rpki_vrf *at);
 /* The name of the VRF of rpki_vrf, NULL for the default VRF. */
 extern const char *rpki_vrf_name(const struct rpki_vrf *rpki_vrf);
 
-/* Stop the connection, delete every cache, the timers to their defaults (no rpki). */
-extern void rpki_vrf_unset(struct rpki_vrf *rpki_vrf);
 /* Stop the connection and free rpki_vrf with its caches, sockets and events. */
 extern void rpki_vrf_delete(struct rpki_vrf *rpki_vrf);
 
@@ -49,7 +47,7 @@ extern bool rpki_expire_interval_set(struct rpki_vrf *rpki_vrf, unsigned int sec
 struct rpki_cache_cfg {
 	uint8_t preference;
 	const char *host;
-	/* the TCP port as the command takes it, a number or a service */
+	/* the TCP port, a number or a service */
 	const char *port;
 	/* source address, NULL: chosen by the kernel */
 	const char *source;
