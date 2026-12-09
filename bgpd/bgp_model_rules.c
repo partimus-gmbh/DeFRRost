@@ -973,10 +973,15 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "export-route-map", BGP_MODEL_PLAIN)
 /* unicast, multicast, labeled unicast, VPN and flowspec */
 #define AF_FILTERS(f)                                                                             \
-	AF_LEAF(f, "import-prefix-list", BGP_MODEL_PLAIN),                                        \
-		AF_LEAF(f, "export-prefix-list", BGP_MODEL_PLAIN),                                \
-		AF_LEAF(f, "import-as-path-list", BGP_MODEL_PLAIN),                               \
+	AF_LEAF(f, "import-as-path-list", BGP_MODEL_PLAIN),                                       \
 		AF_LEAF(f, "export-as-path-list", BGP_MODEL_PLAIN)
+/*
+ * unicast, multicast, labeled unicast and VPN: a prefix-list matches the
+ * prefix of a route, which a flowspec route has not (its NLRI is the rule)
+ */
+#define AF_PREFIX_LISTS(f)                                                                        \
+	AF_LEAF(f, "import-prefix-list", BGP_MODEL_PLAIN),                                        \
+		AF_LEAF(f, "export-prefix-list", BGP_MODEL_PLAIN)
 /* every one but flowspec */
 #define AF_ROUTES(f)                                                                              \
 	AF_LEAF(f, "next-hop-self/enabled", BGP_MODEL_NEXT_HOP),                                  \
@@ -1016,8 +1021,10 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 			BGP_MODEL_DAMPENING)
 /* VPN */
 #define AF_VPN(f)	     AF_LEAF(f, "accept-own", BGP_MODEL_PLAIN)
-#define AF_UNICAST_FAMILY(f) AF_EVERY(f), AF_FILTERS(f), AF_ROUTES(f), AF_TABLES(f), AF_UNICAST(f)
-#define AF_VPN_FAMILY(f)     AF_EVERY(f), AF_FILTERS(f), AF_ROUTES(f), AF_TABLES(f), AF_VPN(f)
+#define AF_UNICAST_FAMILY(f)                                                                      \
+	AF_EVERY(f), AF_FILTERS(f), AF_PREFIX_LISTS(f), AF_ROUTES(f), AF_TABLES(f), AF_UNICAST(f)
+#define AF_VPN_FAMILY(f)                                                                          \
+	AF_EVERY(f), AF_FILTERS(f), AF_PREFIX_LISTS(f), AF_ROUTES(f), AF_TABLES(f), AF_VPN(f)
 /*
  * The session side: the families whose node of the classic CLI
  * installs the command. The admin-state of a family neighbor-defaults lacks.
@@ -2037,6 +2044,19 @@ bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family
 	return false;
 }
 
+/*
+ * The settings the node of the classic CLI of a family has that bgpd does
+ * not build in it: refused as not built. A direct prefix-list of flowspec
+ * matches no route, whose prefix is the flowspec rule, not an address.
+ */
+static const char *const neighbor_af_not_built[] = {
+	AF_PREFIX "ipv4-flowspec/import-prefix-list",
+	AF_PREFIX "ipv4-flowspec/export-prefix-list",
+	AF_PREFIX "ipv6-flowspec/import-prefix-list",
+	AF_PREFIX "ipv6-flowspec/export-prefix-list",
+	NULL,
+};
+
 bool bgp_model_neighbor_not_of_family(const char *path)
 {
 	size_t family = family_prefix_len(path);
@@ -2045,7 +2065,7 @@ bool bgp_model_neighbor_not_of_family(const char *path)
 	const char *name;
 	size_t i;
 
-	if (!family)
+	if (!family || path_among(neighbor_af_not_built, path))
 		return false;
 	/* a family of a neighbor in the table of the families */
 	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
