@@ -36,8 +36,8 @@ connections it takes, from and to which address, and the queries).
 - The rpki of a tenant ends with its rpki container, its BGP or the
   tenant: bgpd's open descriptors come back to their count without it.
 - A bgpd started with the tree (cold start) connects as before.
-- r4 runs bgpd --model without the rpki module: a commit with rpki is
-  refused while it runs. Committed while it is stopped, its start takes
+- r4 runs bgpd --model without the rpki module: a commit that changes
+  rpki data is refused while it runs. Committed while it is stopped, its start takes
   the tree, runs BGP and says in its log that rpki is not applied.
 """
 
