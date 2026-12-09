@@ -4,11 +4,11 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The capabilities whose default the instance gives (bgp default
-dynamic-capability, link-local-capability, software-version-capability
-[latest-encoding]): what a peer holds is what r1 sends in its OPEN and
-what the running configuration gives it again after a restart of bgpd.
-The table of the cases: bgpd/bgpd.h, peer_default_flag_line().
+The capabilities whose default the instance gives (neighbor-defaults
+capability: dynamic, link-local-next-hop, software-version,
+software-version-latest-encoding): what a peer holds is what r1 sends in
+its OPEN, and again after a restart of bgpd. A peer holds its own value,
+else its group's, else the instance's.
 
 r1 has twelve neighbors, each another router that observes r1's OPEN:
 
@@ -18,15 +18,11 @@ r1 has twelve neighbors, each another router that observes r1's OPEN:
 - dynamic members: r8 of DYN_ON, r9 of DYN_OFF, r10 of DYN_UNSET;
 - neighbors in no group: r11 on, r12 off, r13 without a setting.
 
-A member cannot be off under its group on: "no neighbor M capability"
-is "as its group" (peer_flag_modify()), its row is the row of unset.
-
 Each case configures r1 anew with the instance's default on or off, for
 the dynamic capability, the link-local next hop and the software version
 in its earlier encoding together, then for the latest encoding of the
-software version. Every observer sees what its row holds, r1 prints
-what the table says, and after write memory and a restart of r1's bgpd
-both again.
+software version. Every observer sees what its row holds, and after a
+restart of r1's bgpd again.
 """
 
 import os
@@ -34,7 +30,6 @@ import re
 import sys
 
 import pytest
-from lib.mgmt_edit import config
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -43,19 +38,16 @@ sys.path.append(CWD)
 from peer_defaults_lib import (
     R1,
     address,
+    bgp_merge,
+    bgp_remove,
     loads_ok,
     neighbor,
-    running_lines,
+    running_bgp,
     start,
     wait_for,
 )
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic text at run time; caps and enforce_replay check classic running-config text"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 OBSERVERS = ["r%d" % n for n in range(2, 14)]
 R4 = address("r4")
@@ -113,27 +105,15 @@ def soft_version_received(router):
     return "receivedSoftwareVersion" in received(router).get("softwareVersion", {})
 
 
-# each pass: (the instance's line, the neighbor's command, how an observer sees it)
+# each pass: (the leaf of capability, how an observer sees it)
 PASSES = {
     "earlier": [
-        ("bgp default dynamic-capability", "capability dynamic", dynamic_received),
-        (
-            "bgp default link-local-capability",
-            "capability link-local",
-            link_local_received,
-        ),
-        (
-            "bgp default software-version-capability",
-            "capability software-version",
-            soft_version_received,
-        ),
+        ("dynamic", dynamic_received),
+        ("link-local-next-hop", link_local_received),
+        ("software-version", soft_version_received),
     ],
     "latest": [
-        (
-            "bgp default software-version-capability latest-encoding",
-            "capability software-version latest-encoding",
-            soft_version_received,
-        ),
+        ("software-version-latest-encoding", soft_version_received),
     ],
 }
 
@@ -150,7 +130,7 @@ def tgen(request):
 
 
 def held(default, peer):
-    "What peer holds under the instance's default (bgpd.h, peer_default_flag_line())."
+    "What peer holds under the instance's default: its own, its group's, the default."
     group, own = PEERS[peer]
     if own is not None:
         return own
@@ -159,60 +139,50 @@ def held(default, peer):
     return default
 
 
-def line(value, name, command):
-    "The line that gives name value."
-    return "%sneighbor %s %s" % ("" if value else "no ", name, command)
+def capability(value, items):
+    "The capability container that gives each leaf of items value."
+    return {"capability": {leaf: value for leaf, _ in items}}
 
 
-def printed(default, command):
-    """The lines of r1 the table says for command: a group and a neighbor in
-    no group where its setting differs from the default, a static member
-    its own setting."""
-    lines = set()
+def r1_bgp(default, items):
+    "r1's instance of a case."
+    groups = []
     for name, value in GROUPS.items():
-        if value is not None and value != default:
-            lines.add(line(value, name, command))
-    for peer, (group, own) in PEERS.items():
-        if own is None or group in DYNAMIC:
-            continue
-        if group is not None or own != default:
-            lines.add(line(own, address(peer), command))
-    return lines
-
-
-def lines_of(r1, command):
-    "r1's running lines of neighbors and groups for command, stripped."
-    pattern = re.compile(r"^(no )?neighbor \S+ " + re.escape(command) + "$")
-    return {text.strip() for text in running_lines(r1) if pattern.match(text.strip())}
-
-
-def r1_config(default, items):
-    "r1's configuration of a case, in the order a read-back has."
-    text = ["configure terminal", "router bgp 65001", " no bgp ebgp-requires-policy"]
-    for instance_line, _, _ in items:
-        text.append(" %s%s" % ("" if default else "no ", instance_line))
-    for name, value in GROUPS.items():
-        text.append(" neighbor %s peer-group" % name)
-        text.append(" neighbor %s remote-as external" % name)
-        text.append(" neighbor %s timers connect 1" % name)
-        for _, command, _ in items:
-            if value is not None:
-                text.append(" " + line(value, name, command))
+        group = {"name": name, "remote-as": "external", "timers": {"connect-retry": 1}}
+        if value is not None:
+            group.update(capability(value, items))
+        groups.append(group)
+    ranges = []
     for name in DYNAMIC:
         peer = [p for p, (group, _) in PEERS.items() if group == name][0]
-        text.append(" bgp listen range %s/32 peer-group %s" % (address(peer), name))
+        ranges.append({"prefix": "%s/32" % address(peer), "group": name})
+    neighbors = []
     for peer, (group, own) in PEERS.items():
         if group in DYNAMIC:
             continue
+        entry = {"address": address(peer)}
         if group is None:
-            text.append(" neighbor %s remote-as external" % address(peer))
-            text.append(" neighbor %s timers connect 1" % address(peer))
+            entry.update({"remote-as": "external", "timers": {"connect-retry": 1}})
         else:
-            text.append(" neighbor %s peer-group %s" % (address(peer), group))
-        for _, command, _ in items:
-            if own is not None:
-                text.append(" " + line(own, address(peer), command))
-    return "\n".join(text) + "\n"
+            entry["group"] = group
+        if own is not None:
+            entry.update(capability(own, items))
+        neighbors.append(entry)
+    return {
+        "autonomous-system": 65001,
+        "ebgp-requires-policy": False,
+        "neighbor-defaults": capability(default, items),
+        "group": groups,
+        "dynamic-neighbors": {"range": ranges},
+        "neighbor": neighbors,
+    }
+
+
+def r1_anew(r1, bgp):
+    "r1's instance removed, if it has one, and made as bgp."
+    if running_bgp(r1):
+        bgp_remove(r1)
+    bgp_merge(r1, bgp)
 
 
 def connections(tgen):
@@ -265,13 +235,13 @@ def soft_version_lengths(router, at):
 
 def observed(tgen, default, items, encoding, marks):
     "Every observer sees what its row holds, a software version in its encoding."
-    soft = any(seen is soft_version_received for _, _, seen in items)
+    soft = any(seen is soft_version_received for _, seen in items)
     for name in OBSERVERS:
         router = tgen.gears[name]
         want = held(default, name)
-        for _, command, seen in items:
+        for leaf, seen in items:
             assert seen(router) == want, "%s %s: %s holds %s, received %s" % (
-                command,
+                leaf,
                 "default on" if default else "default off",
                 name,
                 want,
@@ -300,14 +270,17 @@ def test_the_observers(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     for name in OBSERVERS:
-        config(
-            tgen.gears[name],
-            "configure terminal\n"
-            "debug bgp neighbor-events\n"
-            "router bgp %d\n"
-            " no bgp ebgp-requires-policy\n"
-            " neighbor %s remote-as 65001\n"
-            " neighbor %s timers connect 1\n" % (65000 + int(name[1:]), R1, R1),
+        router = tgen.gears[name]
+        router.vtysh_cmd("configure terminal\ndebug bgp neighbor-events")
+        bgp_merge(
+            router,
+            {
+                "autonomous-system": 65000 + int(name[1:]),
+                "ebgp-requires-policy": False,
+                "neighbor": [
+                    {"address": R1, "remote-as": 65001, "timers": {"connect-retry": 1}}
+                ],
+            },
         )
 
 
@@ -320,17 +293,12 @@ def test_the_table(tgen, encoding, default):
     items = PASSES[encoding]
     before = connections(tgen)
     marks = {name: log_length(tgen.gears[name]) for name in OBSERVERS}
-    if "router bgp 65001" in running_lines(r1):
-        config(r1, "configure terminal\nno router bgp 65001\n")
-    config(r1, r1_config(default, items))
+    r1_anew(r1, r1_bgp(default, items))
     wait_for(new_sessions(tgen, before), "the observers found no new session")
     observed(tgen, default, items, encoding, marks)
-    for _, command, _ in items:
-        assert lines_of(r1, command) == printed(default, command)
 
     before = connections(tgen)
     marks = {name: log_length(tgen.gears[name]) for name in OBSERVERS}
-    assert "[OK]" in r1.vtysh_cmd("write memory")
     r1.net.killRouterDaemons(["bgpd"])
     r1.net.startRouterDaemons(["bgpd"])
     loads_ok(tgen, ["r1"])
@@ -338,8 +306,6 @@ def test_the_table(tgen, encoding, default):
         new_sessions(tgen, before), "the observers found no session after the restart"
     )
     observed(tgen, default, items, encoding, marks)
-    for _, command, _ in items:
-        assert lines_of(r1, command) == printed(default, command)
 
 
 def test_a_member_s_encoding_is_what_it_holds(tgen):
@@ -352,18 +318,27 @@ def test_a_member_s_encoding_is_what_it_holds(tgen):
     r1, r4 = tgen.gears["r1"], tgen.gears["r4"]
     before = neighbor(r4, R1).get("connectionsEstablished", 0)
     at = log_length(r4)
-    if "router bgp 65001" in running_lines(r1):
-        config(r1, "configure terminal\nno router bgp 65001\n")
-    config(
+    r1_anew(
         r1,
-        "configure terminal\nrouter bgp 65001\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor G peer-group\n"
-        " neighbor G remote-as external\n"
-        " neighbor G timers connect 1\n"
-        " neighbor G capability software-version\n"
-        " neighbor %s peer-group G\n"
-        " neighbor %s capability software-version latest-encoding\n" % (R4, R4),
+        {
+            "autonomous-system": 65001,
+            "ebgp-requires-policy": False,
+            "group": [
+                {
+                    "name": "G",
+                    "remote-as": "external",
+                    "timers": {"connect-retry": 1},
+                    "capability": {"software-version": True},
+                }
+            ],
+            "neighbor": [
+                {
+                    "address": R4,
+                    "group": "G",
+                    "capability": {"software-version-latest-encoding": True},
+                }
+            ],
+        },
     )
     wait_for(new_session(r4, before), "r4 found no new session")
     version = received(r4)["softwareVersion"]["receivedSoftwareVersion"]

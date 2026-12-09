@@ -4,10 +4,10 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The trip of `neighbor X shutdown rtt` is a latch of the session, no
+The trip of a neighbor's shutdown-on-high-rtt is a latch of the session, no
 configuration (PEER_STATUS_RTT_SHUTDOWN, peer_rtt_shutdown_trip()): r1
-ends the session with a Cease that carries the reason, the running
-configuration shows no shutdown the operator did not write, a change of
+ends the session with a Cease that carries the reason, the running data
+shows no shutdown the operator did not write, a change of
 another setting leaves the session down, and `clear bgp` starts it again.
 
 The delay is real: netem on r2's interface delays every packet r2 sends,
@@ -19,7 +19,6 @@ import os
 import sys
 
 import pytest
-from lib.mgmt_edit import config
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -28,26 +27,22 @@ sys.path.append(CWD)
 from peer_defaults_lib import (
     R1,
     R2,
+    bgp_merge,
     established,
     loads_ok,
     neighbor,
-    running_lines,
+    running_bgp,
     start,
     wait_for,
 )
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic text at run time; caps and enforce_replay check classic running-config text"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # PEER_DOWN_RTT_SHUTDOWN, bgpd/bgpd.h
 RTT_SHUTDOWN = 35
 # the text of the trip, bgp_keepalive_receive() in bgpd/bgp_packet.c
 REASON = "shutdown due to high round-trip-time"
-RTT_LINE = " neighbor %s shutdown rtt 10 count 1" % R2
+RTT = {"threshold": 10, "count": 1}
 
 
 @pytest.fixture(scope="module")
@@ -58,14 +53,13 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def shutdown_lines(router):
-    "The lines of router's running configuration that shut r2 down."
-    prefix = " neighbor %s shutdown" % R2
-    return [
-        line
-        for line in running_lines(router)
-        if line.startswith(prefix) and line != RTT_LINE
-    ]
+def r2_settings(router):
+    """The settings of r2 in router's running data that shut it down or set
+    its RTT trip: (admin-state, shutdown-on-high-rtt)."""
+    for entry in running_bgp(router).get("neighbor", []):
+        if entry.get("address") == R2:
+            return entry.get("admin-state"), entry.get("shutdown-on-high-rtt")
+    return None
 
 
 def tripped(r1):
@@ -92,25 +86,37 @@ def test_the_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(
+    bgp_merge(
         r2,
-        "configure terminal\nrouter bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers 1 3\n"
-        " neighbor %s timers connect 1\n" % (R1, R1, R1),
+        {
+            "autonomous-system": 65002,
+            "ebgp-requires-policy": False,
+            "neighbor": [
+                {
+                    "address": R1,
+                    "remote-as": 65001,
+                    "timers": {"keepalive": 1, "holdtime": 3, "connect-retry": 1},
+                }
+            ],
+        },
     )
-    config(
+    bgp_merge(
         r1,
-        "configure terminal\nrouter bgp 65001\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65002\n"
-        " neighbor %s timers 1 3\n"
-        " neighbor %s timers connect 1\n"
-        "%s\n" % (R2, R2, R2, RTT_LINE),
+        {
+            "autonomous-system": 65001,
+            "ebgp-requires-policy": False,
+            "neighbor": [
+                {
+                    "address": R2,
+                    "remote-as": 65002,
+                    "timers": {"keepalive": 1, "holdtime": 3, "connect-retry": 1},
+                    "shutdown-on-high-rtt": RTT,
+                }
+            ],
+        },
     )
     wait_for(established(r1, R2), "r1 never reached r2")
-    assert RTT_LINE in running_lines(r1)
+    assert r2_settings(r1) == (None, RTT), r2_settings(r1)
 
 
 def test_the_trip_writes_no_configuration(tgen):
@@ -119,8 +125,7 @@ def test_the_trip_writes_no_configuration(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     r2.cmd_raises("tc qdisc add dev r2-eth0 root netem delay 30ms")
     wait_for(tripped(r1), "r1 never tripped")
-    assert shutdown_lines(r1) == []
-    assert RTT_LINE in running_lines(r1)
+    assert r2_settings(r1) == (None, RTT), r2_settings(r1)
 
     def told():
         got = neighbor(r2, R1).get("lastShutdownDescription", "")
@@ -131,16 +136,13 @@ def test_the_trip_writes_no_configuration(tgen):
 
 def test_another_change_leaves_it_down(tgen):
     """A change that starts the session anew (timers connect stops and
-    starts it) meets the latch: still down, still no shutdown line."""
+    starts it) meets the latch: still down, still no shutdown in the running data."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    config(
-        r1,
-        "configure terminal\nrouter bgp 65001\n" " neighbor %s timers connect 2\n" % R2,
-    )
+    bgp_merge(r1, {"neighbor": [{"address": R2, "timers": {"connect-retry": 2}}]})
     assert tripped(r1)() is None
-    assert shutdown_lines(r1) == []
+    assert r2_settings(r1) == (None, RTT), r2_settings(r1)
 
 
 def test_clear_starts_it_again(tgen):
@@ -150,4 +152,4 @@ def test_clear_starts_it_again(tgen):
     r2.cmd_raises("tc qdisc del dev r2-eth0 root")
     r1.vtysh_cmd("clear bgp %s" % R2)
     wait_for(established(r1, R2), "clear bgp never started the session")
-    assert shutdown_lines(r1) == []
+    assert r2_settings(r1) == (None, RTT), r2_settings(r1)
