@@ -1684,13 +1684,6 @@ static void prefix_list_reset_afi(afi_t afi, int orf)
 	master->recent = NULL;
 }
 
-/* Prefix-list node. */
-static struct cmd_node prefix_node = {
-	.name = "ipv4 prefix list",
-	.node = PREFIX_NODE,
-	.prompt = "",
-};
-
 static void plist_autocomplete_afi(afi_t afi, vector comps,
 				   struct cmd_token *token)
 {
@@ -1736,8 +1729,6 @@ static const struct cmd_variable_handler plist_var_handlers[] = {
 
 static void prefix_list_init_ipv4(void)
 {
-	install_node(&prefix_node);
-
 	install_element(VIEW_NODE, &show_ip_prefix_list_cmd);
 	install_element(VIEW_NODE, &show_ip_prefix_list_prefix_cmd);
 	install_element(VIEW_NODE, &show_ip_prefix_list_summary_cmd);
@@ -1746,17 +1737,8 @@ static void prefix_list_init_ipv4(void)
 	install_element(ENABLE_NODE, &clear_ip_prefix_list_cmd);
 }
 
-/* Prefix-list node. */
-static struct cmd_node prefix_ipv6_node = {
-	.name = "ipv6 prefix list",
-	.node = PREFIX_IPV6_NODE,
-	.prompt = "",
-};
-
 static void prefix_list_init_ipv6(void)
 {
-	install_node(&prefix_ipv6_node);
-
 	install_element(VIEW_NODE, &show_ipv6_prefix_list_cmd);
 	install_element(VIEW_NODE, &show_ipv6_prefix_list_prefix_cmd);
 	install_element(VIEW_NODE, &show_ipv6_prefix_list_summary_cmd);

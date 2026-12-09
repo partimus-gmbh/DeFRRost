@@ -982,12 +982,6 @@ static void config_write_access_zebra(struct vty *vty, struct filter *mfilter,
 	}
 }
 
-static struct cmd_node access_mac_node = {
-	.name = "MAC access list",
-	.node = ACCESS_MAC_NODE,
-	.prompt = "",
-};
-
 static void access_list_reset_mac(void)
 {
 	struct access_list *access;
@@ -1010,18 +1004,9 @@ static void access_list_reset_mac(void)
 /* Install vty related command. */
 static void access_list_init_mac(void)
 {
-	install_node(&access_mac_node);
-
 	install_element(ENABLE_NODE, &show_mac_access_list_cmd);
 	install_element(ENABLE_NODE, &show_mac_access_list_name_cmd);
 }
-
-/* Access-list node. */
-static struct cmd_node access_node = {
-	.name = "ipv4 access list",
-	.node = ACCESS_NODE,
-	.prompt = "",
-};
 
 static void access_list_reset_ipv4(void)
 {
@@ -1045,8 +1030,6 @@ static void access_list_reset_ipv4(void)
 /* Install vty related command. */
 static void access_list_init_ipv4(void)
 {
-	install_node(&access_node);
-
 	install_element(ENABLE_NODE, &show_ip_access_list_cmd);
 	install_element(ENABLE_NODE, &show_ip_access_list_name_cmd);
 }
@@ -1067,12 +1050,6 @@ static void access_list_autocomplete_afi(afi_t afi, vector comps,
 		vector_set(comps, XSTRDUP(MTYPE_COMPLETION, access->name));
 	}
 }
-
-static struct cmd_node access_ipv6_node = {
-	.name = "ipv6 access list",
-	.node = ACCESS_IPV6_NODE,
-	.prompt = "",
-};
 
 static void access_list_autocomplete(vector comps, struct cmd_token *token)
 {
@@ -1128,8 +1105,6 @@ static void access_list_reset_ipv6(void)
 
 static void access_list_init_ipv6(void)
 {
-	install_node(&access_ipv6_node);
-
 	install_element(ENABLE_NODE, &show_ipv6_access_list_cmd);
 	install_element(ENABLE_NODE, &show_ipv6_access_list_name_cmd);
 }
