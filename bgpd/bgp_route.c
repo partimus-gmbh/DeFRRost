@@ -2650,6 +2650,21 @@ bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct bgp_de
 	return permits;
 }
 
+/*
+ * Address family of the next hop announced to peer: the session's for the
+ * link-state family and for IPv4 with extended next hop, else the prefix's.
+ * The encoder chooses the same family for the MP_REACH_NLRI next hop.
+ */
+static int bgp_announce_nexthop_family(struct peer *peer, afi_t afi, safi_t safi,
+				       const struct prefix *p)
+{
+	if (safi == SAFI_BGP_LS)
+		return afi2family(bgp_ls_nexthop_afi(peer));
+	if (peer_cap_enhe(peer, afi, safi))
+		return AF_INET6;
+	return p->family;
+}
+
 bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			     struct update_subgroup *subgrp, const struct prefix *p,
 			     struct attr *attr)
@@ -2666,6 +2681,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	afi_t afi;
 	safi_t safi;
 	int samepeer_safe = 0; /* for synthetic mplsvpns routes */
+	int nh_family;
 	bool nh_reset = false;
 	uint64_t cum_bw;
 	bool global_and_ll = false;
@@ -3011,11 +3027,12 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	 * their nexthop).
 	 */
 
-#define NEXTHOP_IS_V6                                                          \
-	((safi != SAFI_ENCAP && safi != SAFI_MPLS_VPN                          \
-	  && (p->family == AF_INET6 || peer_cap_enhe(peer, afi, safi)))        \
-	 || ((safi == SAFI_ENCAP || safi == SAFI_MPLS_VPN)                     \
-	     && attr->mp_nexthop_len >= IPV6_MAX_BYTELEN))
+	nh_family = bgp_announce_nexthop_family(peer, afi, safi, p);
+
+#define NEXTHOP_IS_V6                                                                             \
+	((safi != SAFI_ENCAP && safi != SAFI_MPLS_VPN && nh_family == AF_INET6) ||                \
+	 ((safi == SAFI_ENCAP || safi == SAFI_MPLS_VPN) &&                                        \
+	  attr->mp_nexthop_len >= IPV6_MAX_BYTELEN))
 
 	/* IPv6/MP starts with 1 nexthop. The link-local address is passed only
 	 * if
@@ -3298,11 +3315,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 				  PEER_FLAG_FORCE_NEXTHOP_SELF)) {
 			if (!ibgp_to_ibgp ||
 			    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_FORCE_NEXTHOP_SELF)) {
-				subgroup_announce_reset_nhop(
-					(peer_cap_enhe(peer, afi, safi)
-						 ? AF_INET6
-						 : p->family),
-					attr);
+				subgroup_announce_reset_nhop(nh_family, attr);
 				nh_reset = true;
 			}
 		} else if (peer->sort == BGP_PEER_EBGP) {
@@ -3316,11 +3329,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 				(!bgp_subgrp_multiaccess_check_v4(
 					piattr->nexthop,
 					subgrp, from))) {
-				subgroup_announce_reset_nhop(
-					(peer_cap_enhe(peer, afi, safi)
-						 ? AF_INET6
-						 : p->family),
-						attr);
+				subgroup_announce_reset_nhop(nh_family, attr);
 				nh_reset = true;
 			}
 
@@ -3328,11 +3337,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 				(!bgp_subgrp_multiaccess_check_v6(
 					piattr->mp_nexthop_global,
 					subgrp, from))) {
-				subgroup_announce_reset_nhop(
-					(peer_cap_enhe(peer, afi, safi)
-						? AF_INET6
-						: p->family),
-						attr);
+				subgroup_announce_reset_nhop(nh_family, attr);
 				nh_reset = true;
 			}
 
@@ -3342,19 +3347,13 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			/*
 			 * This flag is used for leaked vpn-vrf routes
 			 */
-			int family = p->family;
-
-			if (peer_cap_enhe(peer, afi, safi))
-				family = AF_INET6;
-
 			if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
-				zlog_debug(
-					"%s: %pFX BGP_PATH_ANNC_NH_SELF, family=%s",
-					__func__, p, family2str(family));
+				zlog_debug("%s: %pFX BGP_PATH_ANNC_NH_SELF, family=%s", __func__,
+					   p, family2str(nh_family));
 
-			frrtrace(1, frr_bgp, upd_announce_nh_self, family2str(family));
+			frrtrace(1, frr_bgp, upd_announce_nh_self, family2str(nh_family));
 
-			subgroup_announce_reset_nhop(family, attr);
+			subgroup_announce_reset_nhop(nh_family, attr);
 			nh_reset = true;
 		}
 	}
@@ -3367,7 +3366,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	 * on
 	 * the same interface.
 	 */
-	if (p->family == AF_INET6 || peer_cap_enhe(peer, afi, safi)) {
+	if (nh_family == AF_INET6) {
 		if (IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_global)) {
 			subgroup_announce_reset_nhop(AF_INET6, attr);
 				nh_reset = true;
