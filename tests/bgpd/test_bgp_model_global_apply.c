@@ -10,7 +10,11 @@
  *   interfaces of each family in the instance (bgpd/bgp_pbr.h), set,
  *   changed, removed and after a cold start, and the iptable entries
  *   bgpd holds sent again with the new list (bgp_send_pbr_iptable() is
- *   a stand-in that writes down what it is asked to send).
+ *   a stand-in that writes down what it is asked to send);
+ * - mrt-dump of all-instances: the dump of each kind (bgpd/bgp_dump.h),
+ *   its file, its interval and timestamp resolution, set, changed,
+ *   removed and after a cold start, a commit that leaves it alone, and
+ *   the refusal of a kind without a path.
  */
 
 #include <zebra.h>
@@ -19,6 +23,7 @@
 #include "printfrr.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_dump.h"
 #include "bgpd/bgp_pbr.h"
 
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -198,6 +203,136 @@ static void resend_cases(void)
 	model_committed(NULL);
 }
 
+/* /frr-bgp:bgp with all-instances body. */
+#define ALL(body) "{\"frr-bgp:bgp\":{\"all-instances\":{" body "}}}"
+
+static char mrt_dir[] = "/tmp/test_bgp_mrt_XXXXXX";
+static char mrt_json[1024];
+
+/* all-instances with mrt-dump body, every %s of body the directory of the case. */
+static const char *mrt_tree(const char *fmt, const char *more)
+{
+	char body[768];
+
+	snprintfrr(body, sizeof(body), fmt, mrt_dir, mrt_dir, mrt_dir);
+	snprintfrr(mrt_json, sizeof(mrt_json),
+		   "{\"frr-bgp:bgp\":{\"all-instances\":{%s\"mrt-dump\":{%s}}}}", more, body);
+	return mrt_json;
+}
+
+/* The dump of type's kind: "TYPE NAME INTERVAL", NAME without the directory, "-" for none. */
+static const char *dump_of(enum bgp_dump_type type)
+{
+	static char buf[PATH_MAX + 64];
+	enum bgp_dump_type running;
+	unsigned int interval;
+	const char *path = bgp_dump_get(type, &running, &interval);
+	size_t dir = strlen(mrt_dir) + 1;
+
+	if (!path)
+		return "-";
+	snprintfrr(buf, sizeof(buf), "%d %s %u", running,
+		   strlen(path) > dir && !strncmp(path, mrt_dir, dir - 1) ? path + dir : path,
+		   interval);
+	return buf;
+}
+
+static void dumps_due(const char *name, const char *all, const char *updates, const char *table)
+{
+	char got_all[PATH_MAX + 64], got_updates[PATH_MAX + 64];
+	const char *got_table;
+	bool ok;
+
+	strlcpy(got_all, dump_of(BGP_DUMP_ALL), sizeof(got_all));
+	strlcpy(got_updates, dump_of(BGP_DUMP_UPDATES), sizeof(got_updates));
+	got_table = dump_of(BGP_DUMP_ROUTES);
+	ok = strmatch(got_all, all) && strmatch(got_updates, updates) && strmatch(got_table, table);
+	if (!ok)
+		printf("all \"%s\" updates \"%s\" table \"%s\"\n", got_all, got_updates, got_table);
+	check(name, ok);
+}
+
+static bool file_there(const char *name)
+{
+	char path[PATH_MAX];
+
+	snprintfrr(path, sizeof(path), "%s/%s", mrt_dir, name);
+	return access(path, F_OK) == 0;
+}
+
+static void file_gone(const char *name)
+{
+	char path[PATH_MAX];
+
+	snprintfrr(path, sizeof(path), "%s/%s", mrt_dir, name);
+	unlink(path);
+}
+
+#define ALL_MSG(more) "\"all-messages\":{\"path\":\"%s/all\"" more "}"
+#define UPDATES(more) "\"updates\":{\"path\":\"%s/upd\"" more "}"
+#define TABLE(more)   "\"routing-table\":{\"path\":\"%s/rib\"" more "}"
+
+static void mrt_cases(void)
+{
+	char live[3][PATH_MAX + 64];
+
+	assert(mkdtemp(mrt_dir));
+
+	check("mrt: a tree without dumps is taken", model_committed(ALL("")));
+	dumps_due("mrt: no dump of any kind", "-", "-", "-");
+
+	check("mrt: a dump of all messages is taken", model_committed(mrt_tree(ALL_MSG(""), "")));
+	dumps_due("mrt: the dump of all messages runs", "0 all 0", "-", "-");
+	check("mrt: its file is open", file_there("all"));
+
+	file_gone("all");
+	model_committed(mrt_tree(ALL_MSG(""), "\"input-queue-limit\":500,"));
+	dumps_due("mrt: another setting leaves the dump", "0 all 0", "-", "-");
+	check("mrt: and does not open its file again", !file_there("all"));
+
+	model_committed(mrt_tree(ALL_MSG(",\"extended-timestamp\":true"), ""));
+	dumps_due("mrt: extended timestamps", "1 all 0", "-", "-");
+	check("mrt: the changed dump opens its file again", file_there("all"));
+
+	model_committed(
+		mrt_tree(ALL_MSG(",\"extended-timestamp\":true,\"interval\":3600") "," UPDATES(
+				 ",\"interval\":600") "," TABLE(""),
+			 ""));
+	dumps_due("mrt: an interval, the updates and the table", "1 all 3600", "2 upd 600",
+		  "4 rib 0");
+	check("mrt: the files of the updates and the table are open",
+	      file_there("upd") && file_there("rib"));
+
+	model_committed(mrt_tree(UPDATES("") "," TABLE(",\"interval\":60"), ""));
+	dumps_due("mrt: the dump of all messages removed, the others changed", "-", "2 upd 0",
+		  "4 rib 60");
+
+	model_committed(mrt_tree(ALL_MSG(",\"interval\":3600") "," UPDATES("") "," TABLE(""), ""));
+	memcpy(live[0], dump_of(BGP_DUMP_ALL), sizeof(live[0]));
+	memcpy(live[1], dump_of(BGP_DUMP_UPDATES), sizeof(live[1]));
+	memcpy(live[2], dump_of(BGP_DUMP_ROUTES), sizeof(live[2]));
+	model_committed(NULL);
+	dumps_due("mrt: the empty tree ends every dump", "-", "-", "-");
+	model_committed(mrt_tree(ALL_MSG(",\"interval\":3600") "," UPDATES("") "," TABLE(""), ""));
+	dumps_due("mrt: a cold start equals the live change", live[0], live[1], live[2]);
+
+	check("mrt: an interval without a path is refused",
+	      !model_committed(ALL("\"mrt-dump\":{\"updates\":{\"interval\":60}}")) &&
+		      strstr(model_refusal(), "all-instances/mrt-dump/updates: interval"));
+	check("mrt: extended timestamps without a path are refused",
+	      !model_committed(
+		      ALL("\"mrt-dump\":{\"all-messages\":{\"extended-timestamp\":true}}")) &&
+		      strstr(model_refusal(),
+			     "all-instances/mrt-dump/all-messages: extended-timestamp"));
+	dumps_due("mrt: a refused tree leaves the dumps", live[0], live[1], live[2]);
+
+	model_committed(NULL);
+	file_gone("all");
+	file_gone("upd");
+	file_gone("rib");
+	rmdir(mrt_dir);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -205,6 +340,7 @@ int main(void)
 
 	flowspec_cases();
 	resend_cases();
+	mrt_cases();
 
 	printf("end.\n");
 	model_process_shutdown();

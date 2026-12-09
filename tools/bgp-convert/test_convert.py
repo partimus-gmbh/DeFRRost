@@ -326,6 +326,30 @@ def test_the_install_interfaces_of_flowspec():
     ) == [(3, "local-install eth0", "local-install eth0 in family ipv4-unicast")]
 
 
+def test_the_mrt_dumps():
+    t = top(
+        "dump bgp all-et /var/log/all-%H 1h30m\n"
+        "dump bgp updates upd.mrt 600\n"
+        "dump bgp updates-et upd2.mrt\n"
+        "dump bgp routes-mrt rib.mrt\n"
+    )
+    assert t["all-instances"]["mrt-dump"] == {
+        "all-messages": {
+            "path": "/var/log/all-%H",
+            "interval": 5400,
+            "extended-timestamp": True,
+        },
+        "updates": {"path": "upd2.mrt", "extended-timestamp": True},
+        "routing-table": {"path": "rib.mrt"},
+    }
+    assert top("dump bgp all a.mrt 90m\n")["all-instances"]["mrt-dump"] == {
+        "all-messages": {"path": "a.mrt", "interval": 5400}
+    }
+    assert refusals("dump bgp all a.mrt 1x\n") == [
+        (1, "dump bgp all a.mrt 1x", "malformed MRT dump interval 1x")
+    ]
+
+
 def test_the_shutdown_of_an_instance():
     b = bgp("router bgp 1\n bgp shutdown message going down now\n")
     assert b["admin-state"] == "disable"
@@ -766,7 +790,7 @@ def test_every_refused_line_is_reported():
 
 
 def test_not_built_settings_are_refused():
-    assert "not built" in refusals("dump bgp all /tmp/dump\n")[0][2]
+    assert "not built" in refusals("bgp snmp traps bgp4-mibv2\n")[0][2]
 
 
 # ---------------------------------------------------------- dynamic neighbors

@@ -1147,6 +1147,44 @@ GLOBAL_BOOL = {
     ),
 }
 
+# The kinds of `dump bgp KIND PATH [INTERVAL]`: the container of mrt-dump
+# and the extended timestamps.
+MRT_DUMP_KINDS = {
+    "all": ("all-messages", False),
+    "all-et": ("all-messages", True),
+    "updates": ("updates", False),
+    "updates-et": ("updates", True),
+    "routes-mrt": ("routing-table", None),
+}
+
+
+def _mrt_interval(text):
+    """Seconds of a classic dump interval: digits with h and m parts, as
+    bgpd read it (1h30m, 90m, 3600)."""
+    m = re.fullmatch(r"(?:(\d+)[hH])?(?:(\d+)[mM])?(\d*)", text)
+    if not m or not text:
+        raise Refused("malformed MRT dump interval %s" % text)
+    hours, minutes, seconds = (int(g) if g else 0 for g in m.groups())
+    total = hours * 3600 + minutes * 60 + seconds
+    if total == 0:
+        raise Refused("malformed MRT dump interval %s" % text)
+    return total
+
+
+def _mrt_dump(words):
+    """The container of mrt-dump and its leaves of a `dump bgp KIND PATH
+    [INTERVAL]` line."""
+    if len(words) not in (4, 5) or words[2] not in MRT_DUMP_KINDS:
+        raise Refused("dump line the model does not take: %s" % " ".join(words))
+    kind, et = MRT_DUMP_KINDS[words[2]]
+    leaves = [("mrt-dump/%s/path" % kind, words[3])]
+    if len(words) == 5:
+        leaves.append(("mrt-dump/%s/interval" % kind, _mrt_interval(words[4])))
+    if et:
+        leaves.append(("mrt-dump/%s/extended-timestamp" % kind, True))
+    return kind, leaves
+
+
 GLOBAL = [
     (
         r"bgp input-queue-limit %s" % _N,
@@ -1441,7 +1479,12 @@ class Reader:
         if text.startswith("bgp route-map delay-timer "):
             raise Refused(DELAY_TIMER_REASON)
         if text.startswith("dump bgp "):
-            raise Refused("MRT dump: all-instances/mrt-dump is not built in bgpd")
+            kind, leaves = _mrt_dump(words)
+            # a later line of the kind replaces the earlier one, as in bgpd
+            self.res.all_instances.get("mrt-dump", {}).pop(kind, None)
+            for leaf, value in leaves:
+                put(self.res.all_instances, leaf, value)
+            return
         for pattern, func in GLOBAL:
             m = re.fullmatch(pattern, text)
             if m:

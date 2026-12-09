@@ -2404,6 +2404,41 @@ Debugging
    Enable or disable debugging of route aggregation, either for one or more
    aggregate addresses or for all aggregate addresses.
 
+.. _bgp-mrt-dump:
+
+Dumping Messages and Routing Tables
+-----------------------------------
+
+``mrt-dump`` of ``/frr-bgp:bgp/all-instances`` writes BGP messages and the
+routing table to files in MRT format (:rfc:`6396`). Each of its three
+containers is one stream, which runs while its ``path`` is set:
+
+- ``all-messages``: every message sent or received and the state changes of
+  the sessions (BGP4MP).
+- ``updates``: the UPDATE messages only.
+- ``routing-table``: the IPv4 and IPv6 unicast tables of the default instance
+  (TABLE_DUMP_V2).
+
+``path`` is the file name. strftime conversions in it are expanded each time
+the file is opened, a relative name is below the working directory of
+*bgpd*. ``interval`` (seconds) starts a new file that often, aligned to
+midnight where the interval divides a day. Unset, the message dumps write
+one file and the routing table is dumped once, when the dump is configured.
+``extended-timestamp`` true gives the message records microseconds
+(BGP4MP_ET). An ``interval`` or ``extended-timestamp`` without a ``path`` is
+refused.
+
+.. code-block:: json
+
+   {"frr-bgp:bgp": {"all-instances": {"mrt-dump": {
+     "updates": {"path": "/var/log/frr/updates-%Y%m%d%H%M", "interval": 3600},
+     "routing-table": {"path": "/var/log/frr/rib-%Y%m%d%H%M", "interval": 7200}}}}}
+
+A commit that leaves a stream as it was keeps its file open. A change of the
+stream closes it and opens the file anew. These are the classic ``dump bgp
+all|all-et|updates|updates-et|routes-mrt PATH [INTERVAL]`` lines, the
+interval in seconds.
+
 .. _bgp-other-commands:
 
 Other BGP Commands

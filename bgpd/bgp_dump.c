@@ -25,14 +25,6 @@
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_packet.h"
 
-enum bgp_dump_type {
-	BGP_DUMP_ALL,
-	BGP_DUMP_ALL_ET,
-	BGP_DUMP_UPDATES,
-	BGP_DUMP_UPDATES_ET,
-	BGP_DUMP_ROUTES
-};
-
 static const struct bgp_dump_type_map {
 	enum bgp_dump_type type;
 	const char *str;
@@ -67,8 +59,6 @@ struct bgp_dump {
 	FILE *fp;
 
 	unsigned int interval;
-
-	char *interval_str;
 
 	struct event *t_interval;
 };
@@ -626,10 +616,61 @@ static int bgp_dump_unset(struct bgp_dump *bgp_dump)
 
 	bgp_dump->interval = 0;
 
-	/* Removing interval string. */
-	XFREE(MTYPE_BGP_DUMP_STR, bgp_dump->interval_str);
-
 	return CMD_SUCCESS;
+}
+
+/* The stream of type: one per kind (all messages, updates, the table). */
+static struct bgp_dump *bgp_dump_of(enum bgp_dump_type type)
+{
+	switch (type) {
+	case BGP_DUMP_ALL:
+	case BGP_DUMP_ALL_ET:
+		return &bgp_dump_all;
+	case BGP_DUMP_UPDATES:
+	case BGP_DUMP_UPDATES_ET:
+		return &bgp_dump_updates;
+	case BGP_DUMP_ROUTES:
+		break;
+	}
+	return &bgp_dump_routes;
+}
+
+/*
+ * The dump of type's kind writes to path (NULL: no dump of the kind), a
+ * new file each interval seconds (0: one file, for the table one dump
+ * now). The same type, path and interval again leaves the running dump
+ * and its open file alone; any change ends it and starts the new one,
+ * which opens its file anew (strftime conversions expanded, a relative
+ * path below bgpd's working directory).
+ */
+void bgp_dump_set(enum bgp_dump_type type, const char *path, unsigned int interval)
+{
+	struct bgp_dump *bgp_dump = bgp_dump_of(type);
+
+	if (path && bgp_dump->filename && strmatch(path, bgp_dump->filename) &&
+	    type == bgp_dump->type && interval == bgp_dump->interval)
+		return;
+	if (!path && !bgp_dump->filename)
+		return;
+	bgp_dump_unset(bgp_dump);
+	if (!path)
+		return;
+	bgp_dump->type = type;
+	bgp_dump->interval = interval;
+	bgp_dump->filename = XSTRDUP(MTYPE_BGP_DUMP_STR, path);
+	bgp_dump_interval_add(bgp_dump, interval);
+	bgp_dump_open_file(bgp_dump);
+}
+
+/* The path of the dump of type's kind, NULL where it has none; *interval its interval. */
+const char *bgp_dump_get(enum bgp_dump_type type, enum bgp_dump_type *running,
+			 unsigned int *interval)
+{
+	struct bgp_dump *bgp_dump = bgp_dump_of(type);
+
+	*running = bgp_dump->type;
+	*interval = bgp_dump->interval;
+	return bgp_dump->filename;
 }
 
 /* Initialize BGP packet dump functionality. */
