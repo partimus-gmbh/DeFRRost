@@ -32,20 +32,22 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import config_block, wait_for
+from af_settings_lib import bgp_merge, bgp_xpath, vtysh_json, wait_for
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CHUNK = "Table Manager returns range from chunk"
-FLOWSPEC = (
-    "configure terminal\nrouter bgp 65001\nbgp router-id 10.0.7.1\n"
-    "neighbor 10.0.7.2 remote-as 65002\n"
-    "address-family ipv6 flowspec\nneighbor 10.0.7.2 activate\n"
+INSTANCE = {"autonomous-system": 65001, "router-id": "10.0.7.1"}
+FLOWSPEC = dict(
+    INSTANCE,
+    neighbor=[
+        {
+            "address": "10.0.7.2",
+            "remote-as": 65002,
+            "address-family": {"ipv6-flowspec": {"admin-state": "enable"}},
+        }
+    ],
 )
 
 
@@ -91,9 +93,8 @@ def test_freed_instance(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     before = chunks(tgen)
-    r1.vtysh_cmd(FLOWSPEC, daemon="bgpd")
-    r1.vtysh_cmd("configure terminal\nno router bgp 65001\n", daemon="bgpd")
-    assert config_block(r1, "router bgp 65001", daemon="bgpd") is None
+    bgp_merge(r1, FLOWSPEC)
+    edit_ok(r1, "remove", bgp_xpath())
     zebra_back(tgen, before)
 
 
@@ -108,17 +109,25 @@ def test_hidden_instance(tgen):
     r1.startDaemons(["bgpd"])
 
     before = chunks(tgen)
-    r1.vtysh_cmd(FLOWSPEC, daemon="bgpd")
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\naddress-family ipv4 vpn\n"
-        "network 10.80.1.0/24 rd 1:1 label 100\n",
-        daemon="bgpd",
+    bgp_merge(r1, FLOWSPEC)
+    network = {
+        "administrator": 1,
+        "assigned-number": 1,
+        "prefix": "10.80.1.0/24",
+        "label": 100,
+    }
+    bgp_merge(
+        r1, {"address-family": {"ipv4-vpn": {"network": {"rd-as2": [network]}}}}
     )
-    r1.vtysh_cmd("configure terminal\nno router bgp 65001\n", daemon="bgpd")
-    assert config_block(r1, "router bgp 65001", daemon="bgpd") is None
+    edit_ok(r1, "remove", bgp_xpath())
     zebra_back(tgen, before)
 
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\nbgp router-id 10.0.7.1\n", daemon="bgpd"
-    )
-    assert config_block(r1, "router bgp 65001", daemon="bgpd") is not None
+    bgp_merge(r1, INSTANCE)
+
+    def instance_runs():
+        answer = vtysh_json(r1, "show bgp ipv4 unicast json")
+        if answer.get("routerId") != "10.0.7.1":
+            return "no default instance in bgpd: %s" % answer
+        return None
+
+    wait_for(instance_runs, "the default instance made again")
