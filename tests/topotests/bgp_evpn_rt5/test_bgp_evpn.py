@@ -1176,13 +1176,22 @@ def test_evpn_l3vpn_import():
             ),
         ],
     )
+    leaks = []
+    # The model needs the RD of leaked routes written out: classic derived
+    # it from the router ID.
     for vrf, other in (("vrf-101", "vrf-102"), ("vrf-102", "vrf-101")):
+        router_id = "10.0.%s.2" % vrf[4:]
         leak = {
             "import-route-map": "vrf-import-to-%s" % vrf[4:],
             "import-from-instance": [{"instance": other}],
+            "export-route-distinguisher": {
+                "ipv4": {"administrator": router_id, "assigned-number": 1}
+            },
         }
         afs = {af: {"vpn-leaking": leak} for af in ("ipv4-unicast", "ipv6-unicast")}
-        bgp_merge(tgen.gears["r2"], vrf, {"address-family": afs})
+        data = l3vpn(vrf, {"frr-bgp:bgp": {"address-family": afs}})
+        leaks.append(("merge", SERVICES, data))
+    edits_ok(tgen.gears["r2"], leaks)
 
     for vrf in (101, 102):
         _test_bgp_vrf_routes(tgen.gears["r1"], vrf, suffix="import")
