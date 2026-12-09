@@ -2918,7 +2918,10 @@ static int bgp_pbr_iptable_resend_walkcb(struct hash_bucket *bucket, void *arg)
 	return HASHWALK_CONTINUE;
 }
 
-/* Whether head holds exactly the count names. */
+/*
+ * Whether head holds exactly the count names. A name that does not fit an
+ * entry is held by none.
+ */
 static bool bgp_pbr_interfaces_are(struct bgp_pbr_interface_head *head, const char *const *names,
 				   size_t count)
 {
@@ -2931,8 +2934,8 @@ static bool bgp_pbr_interfaces_are(struct bgp_pbr_interface_head *head, const ch
 	if (has != count)
 		return false;
 	for (i = 0; i < count; i++) {
-		strlcpy(key.name, names[i], sizeof(key.name));
-		if (!RB_FIND(bgp_pbr_interface_head, head, &key))
+		if (strlcpy(key.name, names[i], sizeof(key.name)) >= sizeof(key.name) ||
+		    !RB_FIND(bgp_pbr_interface_head, head, &key))
 			return false;
 	}
 	return true;

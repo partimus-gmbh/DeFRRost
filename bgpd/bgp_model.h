@@ -1024,6 +1024,12 @@ extern int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size
 #define BGP_MODEL_AGGREGATE_HOST "an aggregate of a host route aggregates nothing"
 /* redistribute-table-direct, the main and the local table of the kernel */
 #define BGP_MODEL_TABLE_DIRECT_REFUSED "table-direct cannot take routing table %u"
+/*
+ * an interface named by the model: the kernel and lib name an interface
+ * with 1 to IFNAMSIZ - 1 characters, and bgpd keeps some names in
+ * IFNAMSIZ bytes; the argument is IFNAMSIZ - 1
+ */
+#define BGP_MODEL_IFNAME_REFUSED "an interface name has 1 to %d characters"
 /* network: bgpd and the classic command read label index 0 as none */
 #define BGP_MODEL_LABEL_INDEX_ZERO "label-index 0 is no label index in bgpd, give 1 or more"
 
