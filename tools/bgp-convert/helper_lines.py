@@ -2,9 +2,9 @@
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 """
-The classic lines the prefix-list and route-map helpers of the topotest
-library (tests/topotests/lib/common_config.py) wrote for an input, in
-build mode, before they wrote model data only. test_policy_helpers.py
+The classic lines the prefix-list, route-map and community-list helpers
+of the topotest library (tests/topotests/lib/common_config.py) wrote for
+an input, in build mode, before they wrote model data only. test_policy_helpers.py
 reads them with the converter and holds lib/policy_model.py against them.
 """
 
@@ -386,6 +386,68 @@ def create_route_maps(tgen, input_dict, build=False):
 
         result = create_common_configurations(
             tgen, rmap_data_dict, "route_maps", build=build
+        )
+
+    except InvalidCLIError:
+        # Traceback
+        errormsg = traceback.format_exc()
+        logger.error(errormsg)
+        return errormsg
+
+    logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
+    return result
+
+
+def create_bgp_community_lists(tgen, input_dict, build=False):
+    """The classic lines of create_bgp_community_lists() for input_dict."""
+
+    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
+    result = False
+    input_dict = deepcopy(input_dict)
+    try:
+        config_data_dict = {}
+
+        for router in input_dict.keys():
+            if "bgp_community_lists" not in input_dict[router]:
+                errormsg = "bgp_community_lists not present in input_dict"
+                logger.debug(errormsg)
+                continue
+
+            config_data = []
+
+            community_list = input_dict[router]["bgp_community_lists"]
+            for community_dict in community_list:
+                del_action = community_dict.setdefault("delete", False)
+                community_type = community_dict.setdefault("community_type", None)
+                action = community_dict.setdefault("action", None)
+                value = community_dict.setdefault("value", "")
+                large = community_dict.setdefault("large", None)
+                name = community_dict.setdefault("name", None)
+                if large:
+                    cmd = "bgp large-community-list"
+                else:
+                    cmd = "bgp community-list"
+
+                if not large and not (community_type and action and value):
+                    errormsg = (
+                        "community_type, action and value are "
+                        "required in bgp_community_list"
+                    )
+                    logger.error(errormsg)
+                    return False
+
+                cmd = "{} {} {} {} {}".format(cmd, community_type, name, action, value)
+
+                if del_action:
+                    cmd = "no {}".format(cmd)
+
+                config_data.append(cmd)
+
+            if config_data:
+                config_data_dict[router] = config_data
+
+        result = create_common_configurations(
+            tgen, config_data_dict, "bgp_community_list", build=build
         )
 
     except InvalidCLIError:
