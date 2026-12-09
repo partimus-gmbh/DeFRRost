@@ -29,71 +29,12 @@
 #include "bgpd/bgp_snmp_bgp4.h"
 #include "bgpd/bgp_snmp_bgp4v2.h"
 #include "bgpd/bgp_mplsvpn_snmp.h"
-#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_snmp_clippy.c"
-
-
 
 static int bgp_cli_snmp_traps_config_write(struct vty *vty);
 
-DEFPY(bgp_snmp_traps_rfc4273, bgp_snmp_traps_rfc4273_cmd,
-      "[no$no] bgp snmp traps rfc4273",
-      NO_STR BGP_STR
-      "Configure BGP SNMP\n"
-      "Configure SNMP traps for BGP\n"
-      "Configure use of rfc4273 SNMP traps for BGP\n")
-{
-	if (no) {
-		UNSET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273);
-		return CMD_SUCCESS;
-	}
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273);
-	return CMD_SUCCESS;
-}
-
-DEFPY(bgp_snmp_traps_rfc4382, bgp_snmp_traps_rfc4382_cmd,
-      "[no$no] bgp snmp traps rfc4382",
-      NO_STR BGP_STR
-      "Configure BGP SNMP\n"
-      "Configure SNMP traps for BGP\n"
-      "Configure use of rfc4382 SNMP traps for BGP\n")
-{
-	if (no) {
-		UNSET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4382);
-		return CMD_SUCCESS;
-	}
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4382);
-	return CMD_SUCCESS;
-}
-
-DEFPY(bgp_snmp_traps_bgp4_mibv2, bgp_snmp_traps_bgp4_mibv2_cmd,
-      "[no$no] bgp snmp traps bgp4-mibv2",
-      NO_STR BGP_STR
-      "Configure BGP SNMP\n"
-      "Configure SNMP traps for BGP\n"
-      "Configure use of BGP4-MIBv2 SNMP traps for BGP\n")
-{
-	if (no) {
-		UNSET_FLAG(bm->options, BGP_OPT_TRAPS_BGP4MIBV2);
-		return CMD_SUCCESS;
-	}
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_BGP4MIBV2);
-	return CMD_SUCCESS;
-}
-
 static void bgp_snmp_traps_init(void)
 {
-	/*
-	 * Classic BGP configuration: none in a model mode (snmp/traps). The
-	 * writer is the hook bgp_snmp_traps_config_write, part of
-	 * bgp_config_write().
-	 */
-	if (!bgp_model_mode()) {
-		install_element(CONFIG_NODE, &bgp_snmp_traps_rfc4273_cmd);
-		install_element(CONFIG_NODE, &bgp_snmp_traps_bgp4_mibv2_cmd);
-		install_element(CONFIG_NODE, &bgp_snmp_traps_rfc4382_cmd);
-	}
-
 	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273);
 	/* BGP4MIBv2 traps are disabled by default */
 
