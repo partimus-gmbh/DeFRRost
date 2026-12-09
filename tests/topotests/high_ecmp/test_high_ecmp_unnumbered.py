@@ -255,18 +255,18 @@ def test_bgp_route_cleanup():
     net = get_topogen().net
     expected_route_count = 2000
 
-    # First, extract IPv4 and IPv6 loopback addresses from r1
+    # The IPv4 nexthop is r1's loopback address. An IPv6 route whose
+    # gateway is a local address is refused by the kernel ("Gateway can not
+    # be a local address", ip6_validate_gw()): zebra would not install the
+    # routes and bgpd would not redistribute them. The IPv6 nexthop is r2's
+    # address on r1-eth0.
     lo_output = net["r1"].cmd("vtysh -c 'show interface lo'")
-
-    # Extract IPv4 and IPv6 addresses from the output
     ipv4_match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/\d+", lo_output)
-    ipv6_match = re.search(r"inet6 ([0-9a-f:]+)/\d+", lo_output)
-
-    if not ipv4_match or not ipv6_match:
-        assert False, "Could not find IPv4 or IPv6 address on loopback interface"
+    if not ipv4_match:
+        assert False, "Could not find an IPv4 address on the loopback interface"
 
     ipv4_nexthop = ipv4_match.group(1)
-    ipv6_nexthop = ipv6_match.group(1)
+    ipv6_nexthop = "2001:db8:1:1::2"
 
     logger.info(f"Using nexthops: IPv4={ipv4_nexthop}, IPv6={ipv6_nexthop}")
 
