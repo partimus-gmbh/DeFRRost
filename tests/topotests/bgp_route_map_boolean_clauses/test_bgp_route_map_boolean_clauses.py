@@ -9,7 +9,8 @@ false is refused at false: mgmtd refuses the commit, a new clause and a
 change from true alike, and bgpd keeps what it held. True installs the
 clause's rule, and the clause's removal removes it.
 
-r1 runs mgmtd, zebra and bgpd, which gets its route-maps from mgmtd.
+r1 runs mgmtd, zebra and a model bgpd, which gets its route-maps from
+mgmtd.
 """
 
 import json
@@ -49,7 +50,7 @@ def tgen(request):
     tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(
-        os.path.join(CWD, "r1/frr.conf"), extra_daemons=["bgpd"]
+        os.path.join(CWD, "r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
     )
     tgen.start_router()
     yield tgen
