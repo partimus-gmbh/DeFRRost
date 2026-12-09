@@ -2604,14 +2604,24 @@ void bgp_notify_conditional_adv_scanner(struct update_subgroup *subgrp)
 }
 
 
+/*
+ * The next hop of the family of attr unset, for the per-peer formatting to
+ * fill in the sender's address. A next hop a route-map set is gone with it,
+ * so the flags that make the formatting keep a route-map's next hop go too.
+ */
 void subgroup_announce_reset_nhop(uint8_t family, struct attr *attr)
 {
 	if (family == AF_INET) {
 		attr->nexthop.s_addr = INADDR_ANY;
 		attr->mp_nexthop_global_in.s_addr = INADDR_ANY;
+		UNSET_FLAG(attr->rmap_change_flags,
+			   BATTR_RMAP_IPV4_NHOP_CHANGED | BATTR_RMAP_VPNV4_NHOP_CHANGED);
 	}
-	if (family == AF_INET6)
+	if (family == AF_INET6) {
 		memset(&attr->mp_nexthop_global, 0, IPV6_MAX_BYTELEN);
+		UNSET_FLAG(attr->rmap_change_flags, BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED |
+							    BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED);
+	}
 	if (family == AF_EVPN)
 		memset(&attr->mp_nexthop_global_in, 0, BGP_ATTR_NHLEN_IPV4);
 }

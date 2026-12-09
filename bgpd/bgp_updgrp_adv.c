@@ -1240,6 +1240,7 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 	struct prefix p;
 	bool do_withdraw = false;
 	bool do_debug;
+	uint8_t nh_family;
 
 	if (!subgrp)
 		return;
@@ -1247,6 +1248,7 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 	peer = SUBGRP_PEER(subgrp);
 	afi = SUBGRP_AFI(subgrp);
 	safi = SUBGRP_SAFI(subgrp);
+	nh_family = peer_cap_enhe(peer, afi, safi) ? AF_INET6 : AF_INET;
 
 	if (!(afi == AFI_IP || afi == AFI_IP6))
 		return;
@@ -1362,15 +1364,12 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 						 * is self-originated, not reflected.
 						 */
 						bgp_attr_clear_reflection(tmp_pi.attr);
-						new_attr = bgp_attr_intern(
-							tmp_pi.attr);
+						/* before interning: the next hop is in its key */
+						subgroup_announce_reset_nhop(nh_family,
+									     tmp_pi.attr);
+						new_attr = bgp_attr_intern(tmp_pi.attr);
 					}
 					bgp_attr_flush(tmp_pi.attr);
-					subgroup_announce_reset_nhop(
-						(peer_cap_enhe(peer, afi, safi)
-							 ? AF_INET6
-							 : AF_INET),
-						new_attr);
 					ret = new_ret;
 				} else
 					bgp_attr_flush(&tmp_attr);
