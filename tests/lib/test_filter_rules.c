@@ -49,6 +49,8 @@ static void check(const char *name, bool ok)
 
 #define ACL(type, name)	  "/frr-filter:lib/access-list[type='" type "'][name='" name "']"
 #define PLIST(type, name) "/frr-filter:lib/prefix-list[type='" type "'][name='" name "']"
+/* a name with an apostrophe, quoted the other way */
+#define QUOTED_ACL "/frr-filter:lib/access-list[type='ipv4'][name=\"O'Brien\"]"
 
 /* Set the leaf at list/entry[seq]/leaf in config, value NULL for an empty leaf. */
 static void put(struct nb_config *config, const char *list, unsigned int seq, const char *leaf,
@@ -294,6 +296,32 @@ static void callback_cases(void)
 	check("callbacks: an ipv6 cisco-style entry beside the ipv4 list of its name is taken", v6);
 }
 
+static void build_narrower(struct nb_config *config)
+{
+	put(config, ACL("ipv4", "W"), 5, "action", "permit");
+	put(config, ACL("ipv4", "W"), 5, "host", "1.1.1.1");
+	put(config, ACL("ipv4", "W"), 10, "action", "permit");
+	put(config, ACL("ipv4", "W"), 10, "host", "1.1.1.1");
+	put(config, ACL("ipv4", "W"), 10, "destination-host", "2.2.2.2");
+}
+
+static void build_quoted(struct nb_config *config)
+{
+	put(config, QUOTED_ACL, 5, "action", "permit");
+	put(config, QUOTED_ACL, 5, "host", "1.1.1.1");
+}
+
+/* entries that differ in a value only one of them has, a name that needs quoting */
+static void distinct_cases(void)
+{
+	char errmsg[BUFSIZ];
+
+	check("callbacks: two entries that differ in a value one of them has are taken",
+	      validate_built(build_narrower, errmsg, sizeof(errmsg)) == NB_OK);
+	check("callbacks: an access-list whose name needs quoting is taken",
+	      validate_built(build_quoted, errmsg, sizeof(errmsg)) == NB_OK);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -309,6 +337,7 @@ int main(int argc, char **argv)
 	plist_dup_cases();
 	tree_cases();
 	callback_cases();
+	distinct_cases();
 	printf("end.\n");
 
 	cmd_terminate();

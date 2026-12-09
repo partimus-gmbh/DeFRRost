@@ -22,6 +22,8 @@ CASES = [
     "callbacks: bad lengths and a duplicate are refused with their texts, "
     "a good tree taken",
     "callbacks: an ipv6 cisco-style entry beside the ipv4 list of its name is taken",
+    "callbacks: two entries that differ in a value one of them has are taken",
+    "callbacks: an access-list whose name needs quoting is taken",
 ]
 
 for case in CASES:
