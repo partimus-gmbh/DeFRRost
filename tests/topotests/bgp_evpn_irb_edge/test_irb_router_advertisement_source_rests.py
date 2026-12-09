@@ -158,6 +158,7 @@ def test_a_device_change_the_binding_does_not_read_looks_at_no_device():
     expect(settled)
     assert walks() == before, (before, walks())
 
+
 def test_binding_changes_without_evpn():
     """With EVPN switched off in BGP on leaf1 the router advertisements go
     on, and they follow what binds the bridge domain to its SVI: the
