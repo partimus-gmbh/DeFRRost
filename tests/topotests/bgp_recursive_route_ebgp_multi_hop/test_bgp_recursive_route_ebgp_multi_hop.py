@@ -773,7 +773,7 @@ def test_next_hop_with_recursive_lookup_p1(request):
                 rname,
                 addr,
                 {
-                    "remote-as": remote_as,
+                    "remote-as": int(remote_as),
                     "timers": {
                         "keepalive": KEEP_ALIVE_TIMER,
                         "holdtime": HOLD_DOWN_TIMER,
@@ -1511,7 +1511,7 @@ def test_BGP_peering_bw_loopback_and_physical_p1(request):
             "r3",
             Loopabck_IP["Lo_R1"][addr_type].split("/")[0],
             {
-                "remote-as": topo["routers"]["r1"]["bgp"]["local_as"],
+                "remote-as": int(topo["routers"]["r1"]["bgp"]["local_as"]),
                 "ebgp-multihop": 3,
             },
         )
