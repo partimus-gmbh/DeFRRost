@@ -473,6 +473,7 @@ enum bgp_model_af {
 	BGP_MODEL_AF_IPV4_FLOWSPEC,
 	BGP_MODEL_AF_IPV6_FLOWSPEC,
 	BGP_MODEL_AF_LINK_STATE,
+	BGP_MODEL_AF_L2VPN_EVPN,
 	BGP_MODEL_AF_COUNT,
 };
 
@@ -683,8 +684,8 @@ extern bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char 
  * instance, or a neighbor, group or neighbor-defaults of it, writes in
  * that family is refused as not of the family. bgp_model_fam_of_kind() of
  * its family. BGP_MODEL_AF_COUNT: true. The families of the neighbors alone
- * (l2vpn-evpn, the unreachability families) have no af: ask
- * bgp_model_fam_of_kind() for them.
+ * (the unreachability families) have no af: ask bgp_model_fam_of_kind()
+ * for them.
  */
 extern bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind);
 /*
@@ -1004,6 +1005,13 @@ extern int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size
 #define BGP_MODEL_PREFIX_NOT_OF_FAMILY "the prefix is not one of this address family"
 /* network and the rd lists of IPv6 (classic: "% Malformed prefix (link-local address)") */
 #define BGP_MODEL_PREFIX_LINK_LOCAL "a link-local prefix cannot be originated"
+/* the rd lists of EVPN (classic: "% GatewayIp family differs with IP prefix") */
+#define BGP_MODEL_GATEWAY_NOT_OF_PREFIX "the gateway-ip is not of the family of the prefix"
+/* the rd lists of EVPN: what a receiver treats as withdrawn (RFC 9136 section 3.2) */
+#define BGP_MODEL_EVPN_ROUTER_MAC_GROUP                                                           \
+	"a multicast or broadcast router-mac makes its receivers treat the route as withdrawn"
+#define BGP_MODEL_EVPN_ROUTE_EMPTY                                                                \
+	"label 0 with no esi, gateway-ip or router-mac makes its receivers treat the route as withdrawn"
 /* aggregate (classic: "... will not result in any useful aggregation, disallowing") */
 #define BGP_MODEL_AGGREGATE_HOST "an aggregate of a host route aggregates nothing"
 /* redistribute-table-direct, the main and the local table of the kernel */

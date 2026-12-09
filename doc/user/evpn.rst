@@ -548,6 +548,68 @@ instance ends. A commit that removes only the ``bgp`` while the ``l3vni`` of
 ``l3vpn default`` stays is refused: the L3VNI keeps the instance, which then
 has no ``autonomous-system``.
 
+.. _evpn-static-rt5:
+
+Static EVPN IP prefix routes
+----------------------------
+
+The BGP of ``l3vpn default`` originates EVPN IP prefix routes (route type 5,
+RFC 9136) of its own, each under the RD it names and of no IP-VRF or VNI:
+the lists ``rd-as2``, ``rd-ipv4`` and ``rd-as4`` below
+``address-family/l2vpn-evpn/network``, one per type of RD, as the VPN
+families have them. An entry is keyed by the fields of its RD, its
+``ethernet-tag`` and its ``prefix`` (IPv4 or IPv6) and holds:
+
+- ``label`` (mandatory): the MPLS label of the route, sent with the bottom
+  of stack bit in the route's 3-octet label field. A receiver that reads the
+  field as a VNI (VXLAN, as ``show bgp l2vpn evpn`` does) sees label 10 as
+  VNI 161.
+- At most one overlay index (RFC 9136 section 3.2): ``esi`` (10 octets) or
+  ``gateway-ip`` (of the family of the prefix). A route with both is treated
+  as withdrawn by its receivers, so the schema takes one.
+- ``router-mac``: sent in the Router's MAC extended community.
+
+A commit is refused, with the path of the entry in front of the reason, for
+an IPv6 link-local prefix, a gateway IP of the other family, a multicast or
+broadcast ``router-mac``, and label 0 with no ESI, gateway IP or router MAC
+(its receivers treat such a route as withdrawn), and for any entry in the
+BGP of another l3vpn. A view has no such family. A change of any leaf but the keys is sent again in
+place.
+
+For example, the route of 10.40.1.0/24 under the RD 65000:1 with the
+gateway IP 10.40.1.1:
+
+.. code-block:: json
+
+   {
+     "frr-services:services": {
+       "l3vpn": [
+         {
+           "name": "default",
+           "frr-bgp:bgp": {
+             "address-family": {
+               "l2vpn-evpn": {
+                 "network": {
+                   "rd-as2": [
+                     {
+                       "administrator": 65000,
+                       "assigned-number": 1,
+                       "ethernet-tag": 0,
+                       "prefix": "10.40.1.0/24",
+                       "label": 10,
+                       "gateway-ip": "10.40.1.1",
+                       "router-mac": "00:11:22:33:44:55"
+                     }
+                   ]
+                 }
+               }
+             }
+           }
+         }
+       ]
+     }
+   }
+
 .. _evpn-irb-sets:
 
 IRB addresses and anycast gateways

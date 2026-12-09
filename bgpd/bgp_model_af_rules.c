@@ -151,14 +151,13 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.base_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_FLOWSPEC,
 	},
-	/* of the neighbors and neighbor-defaults only */
 	[BGP_MODEL_FAM_L2VPN_EVPN] = {
 		.name = "l2vpn-evpn",
 		.afi = AFI_L2VPN,
 		.safi = SAFI_EVPN,
 		.rib_safi = SAFI_EVPN,
-		.af = BGP_MODEL_AF_COUNT,
-		.lists = BGP_MODEL_FAM_IN_NEIGHBOR | BGP_MODEL_FAM_IN_DEFAULTS,
+		.af = BGP_MODEL_AF_L2VPN_EVPN,
+		.lists = IN_ALL_LISTS,
 		.kinds = IN_L3VPN,
 		.base_only = true,
 		.underlay_only = true,
@@ -293,6 +292,7 @@ static enum bgp_model_af af_of(const char *name)
 #define FAM_VPN (FAM(IPV4_VPN) | FAM(IPV6_VPN))
 #define FAM_FS	(FAM(IPV4_FLOWSPEC) | FAM(IPV6_FLOWSPEC))
 #define FAM_LS	FAM(LINK_STATE)
+#define FAM_EVPN FAM(L2VPN_EVPN)
 
 /* a row in every kind of instance that has the families */
 #define ROW(p, f) { .path = (p), .families = (f), .instances = BGP_MODEL_AF_IN_ALL }
@@ -386,13 +386,22 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, IN_REDIST),
 	ROW_IN("distance-by-source", FAM_DBS, IN_RUNS),
 	ROW_IN("distance-by-source/distance", FAM_DBS, IN_RUNS),
-	/* the VPN families are of the default instance alone */
-	ROW_IN("network/rd-as2", FAM_VPN, BGP_MODEL_AF_IN_BASE),
-	ROW_IN("network/rd-as2/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
-	ROW_IN("network/rd-ipv4", FAM_VPN, BGP_MODEL_AF_IN_BASE),
-	ROW_IN("network/rd-ipv4/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
-	ROW_IN("network/rd-as4", FAM_VPN, BGP_MODEL_AF_IN_BASE),
-	ROW_IN("network/rd-as4/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	/* the VPN and EVPN families are of the default instance alone */
+	ROW_IN("network/rd-as2", FAM_VPN | FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as2/label", FAM_VPN | FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as2/esi", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as2/gateway-ip", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as2/router-mac", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-ipv4", FAM_VPN | FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-ipv4/label", FAM_VPN | FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-ipv4/esi", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-ipv4/gateway-ip", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-ipv4/router-mac", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as4", FAM_VPN | FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as4/label", FAM_VPN | FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as4/esi", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as4/gateway-ip", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as4/router-mac", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as2/route-map", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-ipv4/route-map", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as4/route-map", FAM_VPN, BGP_MODEL_AF_IN_BASE),
@@ -730,6 +739,45 @@ static int prefix_validate(const struct lyd_node *entry, enum bgp_model_af af, b
 }
 
 /*
+ * An entry of an rd list of EVPN: a prefix of either family, no IPv6
+ * link-local prefix and a gateway IP of the family of the prefix, as the
+ * classic network command of EVPN refuses (bgp_static_set()); and no route
+ * its receivers treat as withdrawn (RFC 9136 section 3.2, the parse of
+ * bgpd in process_type5_route()): a group router MAC, or label, ESI,
+ * gateway IP and router MAC all zero.
+ */
+static int evpn_network_validate(const struct lyd_node *entry, char *errmsg, size_t errmsg_len)
+{
+	struct prefix p;
+	struct ipaddr gw = {};
+	struct ethaddr mac = {};
+	static const esi_t no_esi;
+	esi_t esi = {};
+
+	yang_dnode_get_prefix(&p, entry, "prefix");
+	if (p.family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6))
+		return entry_refused(entry, BGP_MODEL_PREFIX_LINK_LOCAL, errmsg, errmsg_len);
+	if (bgp_model_written(entry, "gateway-ip")) {
+		yang_dnode_get_ip(&gw, entry, "gateway-ip");
+		if ((gw.ipa_type == IPADDR_V6) != (p.family == AF_INET6))
+			return entry_refused(entry, BGP_MODEL_GATEWAY_NOT_OF_PREFIX, errmsg,
+					     errmsg_len);
+	}
+	if (bgp_model_written(entry, "router-mac")) {
+		yang_dnode_get_mac(&mac, entry, "router-mac");
+		if (mac.octet[0] & 0x01)
+			return entry_refused(entry, BGP_MODEL_EVPN_ROUTER_MAC_GROUP, errmsg,
+					     errmsg_len);
+	}
+	if (bgp_model_written(entry, "esi"))
+		str_to_esi(yang_dnode_get_string(entry, "esi"), &esi);
+	if (bgp_model_leaf_number(entry, "label", 0) == 0 && is_zero_mac(&mac) &&
+	    !memcmp(&esi, &no_esi, sizeof(esi)) && ipaddr_is_zero(&gw))
+		return entry_refused(entry, BGP_MODEL_EVPN_ROUTE_EMPTY, errmsg, errmsg_len);
+	return NB_OK;
+}
+
+/*
  * The rules on the entries of the lists of a family, on the final tree
  * alone; the walk refused before every entry of a list
  * bgpd does not build there.
@@ -753,10 +801,14 @@ static int af_lists_validate(const struct lyd_node *family, enum bgp_model_af af
 				ret = entry_refused(entry, BGP_MODEL_LABEL_INDEX_ZERO, errmsg,
 						    errmsg_len);
 		} else if (!strcmp(name, "network")) {
-			/* the container of the rd lists of VPN */
+			/* the container of the rd lists of VPN and EVPN */
 			networks = entry;
 			LY_LIST_FOR (lyd_child(networks), rd_entry) {
-				ret = prefix_validate(rd_entry, af, true, errmsg, errmsg_len);
+				if (af == BGP_MODEL_AF_L2VPN_EVPN)
+					ret = evpn_network_validate(rd_entry, errmsg, errmsg_len);
+				else
+					ret = prefix_validate(rd_entry, af, true, errmsg,
+							      errmsg_len);
 				if (ret != NB_OK)
 					return ret;
 			}

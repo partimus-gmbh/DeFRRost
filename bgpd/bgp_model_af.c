@@ -4,7 +4,7 @@
  * model (frr-bgp): maximum-paths, dampening, distance, the global
  * unreachable prefix announcement (UPA) and prefer-global-next-hop, of the
  * default instance and of the views; and the lists: network with the rd
- * lists of VPN, aggregate, the four redistribute lists (not of a view) and
+ * lists of VPN and EVPN, aggregate, the four redistribute lists (not of a view) and
  * distance-by-source; and the BGP-LS fabric topology of link-state. The
  * same in the BGP of a tenant (no VPN family, no
  * labeled unicast there), the instance a parameter: what a tenant's families hold
@@ -50,7 +50,10 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_af_cfg.h"
 #include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_model.h"
@@ -524,7 +527,7 @@ static void networks_install(struct af_at *at)
 }
 
 /*
- * VPN networks. The list of an entry gives the type of its RD, the keys
+ * VPN and EVPN networks. The list of an entry gives the type of its RD, the keys
  * its fields: rd-as2 and rd-as4 of 65000:7 are two RDs, which no text
  * of the RD tells apart (str2prefix_rd() takes the type from the number).
  */
@@ -583,29 +586,73 @@ static void rd_of_entry(const struct lyd_node *entry, int type, struct prefix_rd
 	}
 }
 
-/* The entry of the tree of the VPN network of prd and p, NULL where the tree has none. */
-static const struct lyd_node *vpn_network_entry(const struct af_at *at,
-						const struct prefix_rd *prd, const struct prefix *p)
+/*
+ * The key of an entry of an rd list in the static table of bgpd: the
+ * prefix in VPN, the EVPN IP prefix route of the Ethernet tag and the
+ * prefix in EVPN, built as bgpd builds the ones it receives.
+ */
+static void rd_entry_prefix(const struct af_at *at, const struct lyd_node *entry, struct prefix *p)
+{
+	struct prefix ip;
+
+	if (at->safi != SAFI_EVPN) {
+		entry_prefix(entry, p);
+		return;
+	}
+	entry_prefix(entry, &ip);
+	memset(p, 0, sizeof(*p));
+	build_type5_prefix_from_ip_prefix((struct prefix_evpn *)p, &ip);
+	p->u.prefix_evpn.prefix_addr.eth_tag = bgp_model_leaf_number(entry, "ethernet-tag", 0);
+}
+
+/*
+ * The keys of the entry of p after the RD, as a predicate: of the Ethernet
+ * tag and the prefix in EVPN, of the prefix in VPN.
+ */
+static void rd_entry_keys(const struct af_at *at, const struct prefix *p, char *buf, size_t size)
+{
+	const struct evpn_addr *evpn = &p->u.prefix_evpn;
+	struct prefix ip = {};
+
+	if (at->safi != SAFI_EVPN) {
+		snprintfrr(buf, size, "[prefix='%pFX']", p);
+		return;
+	}
+	if (evpn->prefix_addr.ip.ipa_type == IPADDR_V6) {
+		ip.family = AF_INET6;
+		ip.u.prefix6 = evpn->prefix_addr.ip.ipaddr_v6;
+	} else {
+		ip.family = AF_INET;
+		ip.u.prefix4 = evpn->prefix_addr.ip.ipaddr_v4;
+	}
+	ip.prefixlen = evpn->prefix_addr.ip_prefix_length;
+	snprintfrr(buf, size, "[ethernet-tag='%u'][prefix='%pFX']", evpn->prefix_addr.eth_tag, &ip);
+}
+
+/* The entry of the tree of the network of prd and p, NULL where the tree has none. */
+static const struct lyd_node *rd_network_entry(const struct af_at *at, const struct prefix_rd *prd,
+					       const struct prefix *p)
 {
 	uint16_t type = decode_rd_type(prd->val);
+	char keys[INET6_ADDRSTRLEN + 64];
 	struct rd_as rd_as;
 	struct rd_ip rd_ip;
 
 	if (!at->node || type >= array_size(rd_lists) || !rd_lists[type] || !rd_built(at, type))
 		return NULL;
+	rd_entry_keys(at, p, keys, sizeof(keys));
 	if (type == RD_TYPE_IP) {
 		decode_rd_ip(prd->val + 2, &rd_ip);
 		return yang_dnode_getf(at->node,
-				       "network/%s[administrator='%pI4'][assigned-number='%u'][prefix='%pFX']",
-				       rd_lists[type], &rd_ip.ip, rd_ip.val, p);
+				       "network/%s[administrator='%pI4'][assigned-number='%u']%s",
+				       rd_lists[type], &rd_ip.ip, rd_ip.val, keys);
 	}
 	if (type == RD_TYPE_AS)
 		decode_rd_as(prd->val + 2, &rd_as);
 	else
 		decode_rd_as4(prd->val + 2, &rd_as);
-	return yang_dnode_getf(at->node,
-			       "network/%s[administrator='%u'][assigned-number='%u'][prefix='%pFX']",
-			       rd_lists[type], rd_as.as, rd_as.val, p);
+	return yang_dnode_getf(at->node, "network/%s[administrator='%u'][assigned-number='%u']%s",
+			       rd_lists[type], rd_as.as, rd_as.val, keys);
 }
 
 /*
@@ -621,8 +668,11 @@ static mpls_label_t vpn_label_want(const struct lyd_node *entry)
 	return label;
 }
 
-/* The VPN networks that go: not in the tree. A changed label is set in place in pass I. */
-static void vpn_networks_remove(struct af_at *at)
+/*
+ * The networks of the rd lists that go: not in the tree. A changed label,
+ * route-map, ESI, gateway IP or router MAC is set in place in pass I.
+ */
+static void rd_networks_remove(struct af_at *at)
 {
 	struct bgp_table *rds = at->bgp->static_routes[at->afi][at->safi];
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
@@ -641,7 +691,7 @@ static void vpn_networks_remove(struct af_at *at)
 			continue;
 		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 			has = bgp_dest_get_bgp_static_info(dest);
-			if (!has || vpn_network_entry(at, &has->prd, bgp_dest_get_prefix(dest)))
+			if (!has || rd_network_entry(at, &has->prd, bgp_dest_get_prefix(dest)))
 				continue;
 			gone = gone_add(&gones);
 			prefix_copy(&gone->p, bgp_dest_get_prefix(dest));
@@ -660,8 +710,64 @@ static void vpn_networks_remove(struct af_at *at)
 	XFREE(MTYPE_TMP, gones.at);
 }
 
-/* The VPN networks of the tree, made or with their label or route-map changed in place. */
-static void vpn_networks_install(struct af_at *at)
+/* The EVPN attributes of an entry of an rd list, as the setter takes them (NULL: unset). */
+struct evpn_want {
+	esi_t esi_value;
+	struct ethaddr mac_value;
+	struct prefix gw_value;
+	const esi_t *esi;
+	const struct ethaddr *mac;
+	const struct prefix *gw;
+};
+
+static void evpn_want_of(const struct lyd_node *entry, struct evpn_want *want)
+{
+	struct ipaddr gw;
+
+	memset(want, 0, sizeof(*want));
+	if (bgp_model_written(entry, "esi")) {
+		/* the YANG type holds 10 octets in the text str_to_esi() reads */
+		str_to_esi(yang_dnode_get_string(entry, "esi"), &want->esi_value);
+		want->esi = &want->esi_value;
+	}
+	if (bgp_model_written(entry, "router-mac")) {
+		yang_dnode_get_mac(&want->mac_value, entry, "router-mac");
+		want->mac = &want->mac_value;
+	}
+	if (bgp_model_written(entry, "gateway-ip")) {
+		yang_dnode_get_ip(&gw, entry, "gateway-ip");
+		if (gw.ipa_type == IPADDR_V6) {
+			want->gw_value.family = AF_INET6;
+			want->gw_value.prefixlen = IPV6_MAX_BITLEN;
+			want->gw_value.u.prefix6 = gw.ipaddr_v6;
+		} else {
+			want->gw_value.family = AF_INET;
+			want->gw_value.prefixlen = IPV4_MAX_BITLEN;
+			want->gw_value.u.prefix4 = gw.ipaddr_v4;
+		}
+		want->gw = &want->gw_value;
+	}
+}
+
+/* Whether the network has holds the EVPN attributes of want. */
+static bool evpn_same(const struct bgp_static *has, const struct evpn_want *want)
+{
+	if (!has->eth_s_id != !want->esi ||
+	    (want->esi && memcmp(has->eth_s_id, want->esi, sizeof(*want->esi))))
+		return false;
+	if (!has->router_mac != !want->mac ||
+	    (want->mac && memcmp(has->router_mac, want->mac->octet, ETH_ALEN)))
+		return false;
+	if (want->gw)
+		return prefix_same(&has->gatewayIp, want->gw);
+	return has->gatewayIp.family == AF_UNSPEC;
+}
+
+/*
+ * The networks of the rd lists of the tree, made or with their label,
+ * route-map or EVPN attributes changed in place.
+ */
+static void rd_networks_install(struct af_at *at)
 {
 	const struct lyd_node *networks = at->node ? yang_dnode_get(at->node, "network") : NULL;
 	struct bgp_table *rds = at->bgp->static_routes[at->afi][at->safi];
@@ -672,6 +778,8 @@ static void vpn_networks_install(struct af_at *at)
 	struct bgp_table *table;
 	struct prefix_rd prd;
 	struct prefix p;
+	struct evpn_want evpn = {};
+	bool is_evpn = at->safi == SAFI_EVPN;
 	mpls_label_t label;
 	char rd[RD_ADDRSTRLEN];
 	char what[PREFIX_STRLEN + RD_ADDRSTRLEN + 16];
@@ -683,8 +791,10 @@ static void vpn_networks_install(struct af_at *at)
 		entry = NULL;
 		while ((entry = next_entry(networks, rd_lists[type], entry))) {
 			rd_of_entry(entry, type, &prd);
-			entry_prefix(entry, &p);
+			rd_entry_prefix(at, entry, &p);
 			label = vpn_label_want(entry);
+			if (is_evpn)
+				evpn_want_of(entry, &evpn);
 			has = NULL;
 			rd_dest = bgp_node_lookup(rds, (const struct prefix *)&prd);
 			if (rd_dest) {
@@ -697,14 +807,18 @@ static void vpn_networks_install(struct af_at *at)
 				bgp_dest_unlock_node(rd_dest);
 			}
 			if (has && has->label == label &&
-			    route_map_same(has->rmap.name, route_map_want(entry)))
+			    route_map_same(has->rmap.name, route_map_want(entry)) &&
+			    (!is_evpn || evpn_same(has, &evpn)))
 				continue;
 			prefix_rd2str(&prd, rd, sizeof(rd), at->bgp->asnotation);
 			snprintfrr(what, sizeof(what), "network %pFX rd %s", &p, rd);
 			applied(at, what,
 				bgp_af_network_set(at->bgp, at->afi, at->safi, &p, &prd, rd, label,
 						   route_map_want(entry), 0,
-						   BGP_INVALID_LABEL_INDEX, NULL, NULL, NULL, &out),
+						   BGP_INVALID_LABEL_INDEX,
+						   is_evpn ? evpn.esi : NULL,
+						   is_evpn ? evpn.mac : NULL,
+						   is_evpn ? evpn.gw : NULL, &out),
 				&out);
 		}
 	}
@@ -1119,8 +1233,8 @@ static void install_interface_apply(const struct af_at *at)
 static void lists_remove(struct af_at *at)
 {
 	aggregates_remove(at);
-	if (at->safi == SAFI_MPLS_VPN)
-		vpn_networks_remove(at);
+	if (at->safi == SAFI_MPLS_VPN || at->safi == SAFI_EVPN)
+		rd_networks_remove(at);
 	else
 		networks_remove(at);
 	redistribute_remove(at);
@@ -1130,8 +1244,8 @@ static void lists_remove(struct af_at *at)
 /* Pass I of one family: the entries of the tree, what they cover before the aggregates. */
 static void lists_install(struct af_at *at)
 {
-	if (at->safi == SAFI_MPLS_VPN) {
-		vpn_networks_install(at);
+	if (at->safi == SAFI_MPLS_VPN || at->safi == SAFI_EVPN) {
+		rd_networks_install(at);
 		return;
 	}
 	networks_install(at);
