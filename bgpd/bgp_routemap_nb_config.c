@@ -115,6 +115,70 @@ static int bgp_route_match_delete(struct route_map_index *index,
 }
 
 /*
+ * The rule of a clause whose operand is a boolean: true installs it, false
+ * installs none and removes what an earlier true installed, so an entry
+ * whose leaf changed holds what an entry created with its value holds. The
+ * destroy hook is set only while the rule is installed.
+ */
+static int bgp_rmap_bool_match(struct nb_cb_modify_args *args, const char *rule, const char *arg)
+{
+	struct routemap_hook_context *rhc;
+	int ret;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	rhc = nb_running_get_entry(args->dnode, NULL, true);
+	if (rhc->rhc_mhook) {
+		ret = rhc->rhc_mhook(rhc->rhc_rmi, rhc->rhc_rule, NULL, rhc->rhc_event,
+				     args->errmsg, args->errmsg_len);
+		rhc->rhc_mhook = NULL;
+		if (ret != CMD_SUCCESS)
+			return NB_ERR_INCONSISTENCY;
+	}
+	if (!yang_dnode_get_bool(args->dnode, NULL))
+		return NB_OK;
+
+	ret = bgp_route_match_add(rhc->rhc_rmi, rule, arg, RMAP_EVENT_MATCH_ADDED, args->errmsg,
+				  args->errmsg_len);
+	if (ret != CMD_SUCCESS)
+		return NB_ERR_INCONSISTENCY;
+	rhc->rhc_mhook = bgp_route_match_delete;
+	rhc->rhc_rule = rule;
+	rhc->rhc_event = RMAP_EVENT_MATCH_DELETED;
+	return NB_OK;
+}
+
+/* The set rule of a boolean operand, as bgp_rmap_bool_match(). */
+static int bgp_rmap_bool_set(struct nb_cb_modify_args *args, const char *rule, const char *arg)
+{
+	struct routemap_hook_context *rhc;
+	int ret;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	rhc = nb_running_get_entry(args->dnode, NULL, true);
+	if (rhc->rhc_shook) {
+		ret = rhc->rhc_shook(rhc->rhc_rmi, rhc->rhc_rule, NULL, args->errmsg,
+				     args->errmsg_len);
+		rhc->rhc_shook = NULL;
+		if (ret != CMD_SUCCESS)
+			return NB_ERR_INCONSISTENCY;
+	}
+	if (!yang_dnode_get_bool(args->dnode, NULL))
+		return NB_OK;
+
+	ret = generic_set_add(rhc->rhc_rmi, rule, arg, args->errmsg, args->errmsg_len);
+	if (ret != CMD_SUCCESS)
+		return NB_ERR_INCONSISTENCY;
+	rhc->rhc_shook = generic_set_delete;
+	rhc->rhc_rule = rule;
+	rhc->rhc_event = RMAP_EVENT_SET_DELETED;
+	return NB_OK;
+}
+
+/*
  * XPath:
  * /frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition/frr-bgp-route-map:vpn-dataplane
  */
@@ -933,43 +997,10 @@ lib_route_map_entry_match_condition_rmap_match_condition_peer_ipv6_address_destr
 /*
  * XPath: /frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition/frr-bgp-route-map:peer-local
  */
-int
-lib_route_map_entry_match_condition_rmap_match_condition_peer_local_modify(
+int lib_route_map_entry_match_condition_rmap_match_condition_peer_local_modify(
 	struct nb_cb_modify_args *args)
 {
-	struct routemap_hook_context *rhc;
-	bool value;
-	enum rmap_compile_rets ret;
-
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		/* Add configuration. */
-		rhc = nb_running_get_entry(args->dnode, NULL, true);
-		value = yang_dnode_get_bool(args->dnode, NULL);
-
-		/* Set destroy information. */
-		rhc->rhc_mhook = bgp_route_match_delete;
-		rhc->rhc_rule = "peer";
-		rhc->rhc_event = RMAP_EVENT_MATCH_DELETED;
-
-		if (value) {
-			ret = bgp_route_match_add(rhc->rhc_rmi, "peer",
-						"local",
-						RMAP_EVENT_MATCH_ADDED,
-						args->errmsg, args->errmsg_len);
-
-			if (ret != RMAP_COMPILE_SUCCESS) {
-				rhc->rhc_mhook = NULL;
-				return NB_ERR_INCONSISTENCY;
-			}
-		}
-	}
-
-	return NB_OK;
+	return bgp_rmap_bool_match(args, "peer", "local");
 }
 
 int
@@ -2294,49 +2325,17 @@ int lib_route_map_entry_set_action_rmap_set_action_ipv6_address_destroy(
  * XPath:
  * /frr-route-map:lib/route-map/entry/set-action/rmap-set-action/frr-bgp-route-map:preference
  */
-int lib_route_map_entry_set_action_rmap_set_action_preference_modify(
-	struct nb_cb_modify_args *args)
+int lib_route_map_entry_set_action_rmap_set_action_preference_modify(struct nb_cb_modify_args *args)
 {
-	struct routemap_hook_context *rhc;
-	int rv = CMD_SUCCESS;
-	const char *action = NULL;
-	bool value;
+	const char *action;
 
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		/* Add configuration. */
-		rhc = nb_running_get_entry(args->dnode, NULL, true);
-		value = yang_dnode_get_bool(args->dnode, NULL);
-
-		rhc->rhc_shook = generic_set_delete;
-		rhc->rhc_event = RMAP_EVENT_SET_DELETED;
-
-		action = yang_dnode_get_string(args->dnode,
-				"../../frr-route-map:action");
-
-		if (value) {
-			if (IS_SET_IPV6_PEER_ADDR(action))
-				/* Set destroy information. */
-				rhc->rhc_rule = "ipv6 next-hop peer-address";
-			else
-				rhc->rhc_rule = "ipv6 next-hop prefer-global";
-
-			rv = generic_set_add(rhc->rhc_rmi, rhc->rhc_rule,
-					     NULL,
-					     args->errmsg, args->errmsg_len);
-		}
-
-		if (rv != CMD_SUCCESS) {
-			rhc->rhc_shook = NULL;
-			return NB_ERR_INCONSISTENCY;
-		}
-	}
-
-	return NB_OK;
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+	action = yang_dnode_get_string(args->dnode, "../../frr-route-map:action");
+	return bgp_rmap_bool_set(args,
+				 IS_SET_IPV6_PEER_ADDR(action) ? "ipv6 next-hop peer-address"
+							       : "ipv6 next-hop prefer-global",
+				 NULL);
 }
 
 int lib_route_map_entry_set_action_rmap_set_action_preference_destroy(
@@ -2999,40 +2998,7 @@ int lib_route_map_entry_set_action_rmap_set_action_replace_as_path_destroy(
 int lib_route_map_entry_set_action_rmap_set_action_community_none_modify(
 	struct nb_cb_modify_args *args)
 {
-	struct routemap_hook_context *rhc;
-	bool none = false;
-	int rv;
-
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		/* Add configuration. */
-		rhc = nb_running_get_entry(args->dnode, NULL, true);
-		none = yang_dnode_get_bool(args->dnode, NULL);
-
-		/* Set destroy information. */
-		rhc->rhc_shook = generic_set_delete;
-		rhc->rhc_rule = "community";
-		rhc->rhc_event = RMAP_EVENT_SET_DELETED;
-
-		if (none) {
-			rv = generic_set_add(rhc->rhc_rmi, "community",
-					     "none",
-					     args->errmsg, args->errmsg_len);
-			if (rv != CMD_SUCCESS) {
-				rhc->rhc_shook = NULL;
-				return NB_ERR_INCONSISTENCY;
-			}
-			return NB_OK;
-		}
-
-		return NB_ERR_INCONSISTENCY;
-	}
-
-	return NB_OK;
+	return bgp_rmap_bool_set(args, "community", "none");
 }
 
 int
@@ -3109,45 +3075,10 @@ lib_route_map_entry_set_action_rmap_set_action_community_string_destroy(
  * XPath:
  * /frr-route-map:lib/route-map/entry/set-action/rmap-set-action/frr-bgp-route-map:large-community-none
  */
-int
-lib_route_map_entry_set_action_rmap_set_action_large_community_none_modify(
+int lib_route_map_entry_set_action_rmap_set_action_large_community_none_modify(
 	struct nb_cb_modify_args *args)
 {
-	struct routemap_hook_context *rhc;
-	bool none = false;
-	int rv;
-
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		/* Add configuration. */
-		rhc = nb_running_get_entry(args->dnode, NULL, true);
-		none = yang_dnode_get_bool(args->dnode, NULL);
-
-		/* Set destroy information. */
-		rhc->rhc_shook = generic_set_delete;
-		rhc->rhc_rule = "large-community";
-		rhc->rhc_event = RMAP_EVENT_SET_DELETED;
-
-		if (none) {
-			rv = generic_set_add(rhc->rhc_rmi,
-					     "large-community",
-					     "none",
-					      args->errmsg, args->errmsg_len);
-			if (rv != CMD_SUCCESS) {
-				rhc->rhc_shook = NULL;
-				return NB_ERR_INCONSISTENCY;
-			}
-		return NB_OK;
-		}
-
-		return NB_ERR_INCONSISTENCY;
-	}
-
-	return NB_OK;
+	return bgp_rmap_bool_set(args, "large-community", "none");
 }
 
 int
@@ -3631,40 +3562,7 @@ lib_route_map_entry_set_action_rmap_set_action_extcommunity_lb_two_octet_as_spec
 int lib_route_map_entry_set_action_rmap_set_action_extcommunity_none_modify(
 	struct nb_cb_modify_args *args)
 {
-	struct routemap_hook_context *rhc;
-	bool none = false;
-	int rv;
-
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		/* Add configuration. */
-		rhc = nb_running_get_entry(args->dnode, NULL, true);
-		none = yang_dnode_get_bool(args->dnode, NULL);
-
-		/* Set destroy information. */
-		rhc->rhc_shook = generic_set_delete;
-		rhc->rhc_rule = "extcommunity";
-		rhc->rhc_event = RMAP_EVENT_SET_DELETED;
-
-		if (none) {
-			rv = generic_set_add(rhc->rhc_rmi, "extcommunity",
-					     "none", args->errmsg,
-					     args->errmsg_len);
-			if (rv != CMD_SUCCESS) {
-				rhc->rhc_shook = NULL;
-				return NB_ERR_INCONSISTENCY;
-			}
-			return NB_OK;
-		}
-
-		return NB_ERR_INCONSISTENCY;
-	}
-
-	return NB_OK;
+	return bgp_rmap_bool_set(args, "extcommunity", "none");
 }
 
 int lib_route_map_entry_set_action_rmap_set_action_extcommunity_none_destroy(
