@@ -53,6 +53,7 @@ tool_model = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tool_model)
 
 BUILD_FILE = "bgp_model_build.json"
+BUILD_REMOVES_FILE = "bgp_model_build_removes.json"
 
 # The families a neighbor is in when nothing says otherwise: classic's
 # `bgp default ipv4-unicast`, which the helper never changes, and the
@@ -1004,8 +1005,8 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
     takes away, each a path of (name, key value or None) pairs from the
     top. topo is the routers of the JSON topology, input_dict the
     router's entry ("bgp": a dict or a list of them). build: the input
-    is a start, an instance without local_as is skipped as the classic
-    helper skips it, and there is nothing to remove.
+    is a start or a build over the running configuration, an instance
+    without local_as is skipped as the classic helper skips it.
 
     state is the router's model data the edits apply to: by default with
     tgen the start kept for a build, else mgmtd's running datastore. The
@@ -1024,8 +1025,7 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
         if inst.removed:
             removes.append(top)
             continue
-        if not build:
-            removes += [top + r for r in inst.removes]
+        removes += [top + r for r in inst.removes]
         tool_model.place_instance(doc, inst.kind, inst.name, inst.tree())
     if state is None and tgen is not None:
         state = _state(tgen, router, build)
@@ -1276,13 +1276,24 @@ def _read(path):
         return json.load(f)
 
 
-def keep_start(tgen, router, doc):
-    """Add doc to the build of router that load_builds() commits."""
+def keep_start(tgen, router, doc, removes=()):
+    """Add the edits (doc, removes) to the build of router that
+    load_builds() commits. A removal takes its node out of what the build
+    set so far and goes to the build's removals, which the commit applies
+    before the build's merge."""
     path = _path(tgen, router, BUILD_FILE)
+    rpath = _path(tgen, router, BUILD_REMOVES_FILE)
     built = _read(path) or {}
+    built_removes = _read(rpath) or []
+    for node in removes:
+        _removed(built, node)
+        built_removes.append(node)
     merge(built, doc)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(built, f, indent=2)
+    if built_removes:
+        with open(rpath, "w", encoding="utf-8") as f:
+            json.dump(built_removes, f, indent=2)
 
 
 def load_builds(tgen, routers):
@@ -1290,12 +1301,16 @@ def load_builds(tgen, routers):
     build is committed whole once: the next build starts empty."""
     for router in routers:
         path = _path(tgen, router, BUILD_FILE)
+        rpath = _path(tgen, router, BUILD_REMOVES_FILE)
         built = _read(path)
         if built is None:
             continue
-        if built:
-            load(tgen, router, built, [])
+        removes = [tuple(tuple(step) for step in node) for node in _read(rpath) or []]
+        if built or removes:
+            load(tgen, router, built, removes)
         os.unlink(path)
+        if os.path.exists(rpath):
+            os.unlink(rpath)
     return True
 
 
