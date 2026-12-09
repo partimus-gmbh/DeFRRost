@@ -219,7 +219,9 @@ def tgen(request):
         os.path.join(CWD, "ipvrf_vpn/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "ipvrf_vpn/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "ipvrf_vpn/r2/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

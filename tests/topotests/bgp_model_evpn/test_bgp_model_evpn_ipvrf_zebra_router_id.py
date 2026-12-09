@@ -22,7 +22,7 @@ once after: it takes the whole tree both times, with the same IP-VRF in
 conflict.
 
 r1 has the VRFs RED (L3VNI 4001, the subnet 10.10.1.0/24 on red1) and BLUE
-(L3VNI 4002, 10.10.2.0/24 on blue1). r2 is a classic VTEP with both L3VNIs,
+(L3VNI 4002, 10.10.2.0/24 on blue1). r2 is a VTEP with both L3VNIs,
 the observer.
 
 The tests run in order and each starts from the state the one before left.
@@ -34,7 +34,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import backend_init_held, config, edit_ok, edit_refused
+from lib.mgmt_edit import backend_init_held, edit_ok, edit_refused
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -160,7 +160,8 @@ def tgen(request):
         extra_daemons=[("bgpd", "--model")],
     )
     tgen.gears["r2"].load_frr_config(
-        os.path.join(CWD, "ipvrf_zebra_router_id/r2/frr.conf")
+        os.path.join(CWD, "ipvrf_zebra_router_id/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
     )
     tgen.start_router()
     yield tgen
@@ -345,11 +346,20 @@ def start(r1, names):
 
 def r2_session(r2, up):
     "r2 brings its session to r1 down or up again."
-    config(
-        r2,
-        "configure terminal\nrouter bgp 65000\n%sneighbor 192.168.1.1 shutdown\n"
-        % ("no " if up else ""),
-    )
+    leaf = BGP + "/neighbor[address='192.168.1.1']/admin-state"
+    if up:
+        edit_ok(r2, "remove", leaf)
+    else:
+        edit_ok(
+            r2,
+            "merge",
+            BGP,
+            {
+                "frr-bgp:bgp": {
+                    "neighbor": [{"address": "192.168.1.1", "admin-state": "disable"}]
+                }
+            },
+        )
 
 
 #

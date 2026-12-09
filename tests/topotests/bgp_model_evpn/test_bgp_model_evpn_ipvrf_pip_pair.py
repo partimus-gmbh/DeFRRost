@@ -15,7 +15,7 @@ being one.
 
 r1 has the VRF RED (L3VNI 4001, tunnel source 10.0.0.100, the anycast MAC
 00:00:5e:00:01:01 on br4001-v0, the subnet 10.10.1.0/24 on red1): the
-setting acts where the Router's MAC is an anycast MAC. r2 is a classic
+setting acts where the Router's MAC is an anycast MAC. r2 is an
 EVPN peer, the observer.
 
 The tests run in order and each starts from the state the one before left.
@@ -133,7 +133,10 @@ def tgen(request):
         os.path.join(CWD, "ipvrf_pip_pair/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "ipvrf_pip_pair/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "ipvrf_pip_pair/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
