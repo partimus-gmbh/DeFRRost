@@ -714,7 +714,7 @@ def test_RT_verification_auto_p0(request):
 
     step(
         "Change the VNI number for all 3 VRFs on Edge-1 as:"
-        "RED : 65400, GREEN: 65500, BLUE: 65600"
+        "RED : 65400, GREEN: 65500, BLUE: 65530"
     )
 
     input_dict_vni = {
@@ -722,7 +722,7 @@ def test_RT_verification_auto_p0(request):
             "vrfs": [
                 {"name": "RED", "vni": 65400},
                 {"name": "BLUE", "vni": 65500},
-                {"name": "GREEN", "vni": 65600},
+                {"name": "GREEN", "vni": 65530},
             ]
         }
     }
@@ -750,7 +750,7 @@ def test_RT_verification_auto_p0(request):
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Configured vxlan")
-    VXLAN["vxlan_id"] = [65400, 65500, 65600]
+    VXLAN["vxlan_id"] = [65400, 65500, 65530]
     vxlan_input = {
         dut: {
             "vxlan": [
@@ -794,7 +794,7 @@ def test_RT_verification_auto_p0(request):
             "vrfs": [
                 {"RED": {"vni": 65400}},
                 {"BLUE": {"vni": 65500}},
-                {"GREEN": {"vni": 65600}},
+                {"GREEN": {"vni": 65530}},
             ]
         }
     }
