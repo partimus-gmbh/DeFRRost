@@ -59,6 +59,47 @@ IGNORED_DELTA = ("log commands", "no log commands", "domainname ", "no domainnam
 
 TIMES = {}
 
+# The route-maps and the prefix-list of every configuration: model data, in
+# the YANG section that ends each file
+POLICY = {
+    "frr-filter:lib": {
+        "prefix-list": [
+            {
+                "type": "ipv4",
+                "name": "PL-IN",
+                "entry": [
+                    {
+                        "sequence": 5,
+                        "action": "permit",
+                        "ipv4-prefix": "0.0.0.0/0",
+                        "ipv4-prefix-length-lesser-or-equal": 32,
+                    }
+                ],
+            }
+        ]
+    },
+    "frr-route-map:lib": {
+        "route-map": [
+            {
+                "name": "RM-IN",
+                "entry": [
+                    {
+                        "sequence": 10,
+                        "action": "permit",
+                        "match-condition": [
+                            {
+                                "condition": "frr-route-map:ipv4-prefix-list",
+                                "rmap-match-condition": {"list-name": "PL-IN"},
+                            }
+                        ],
+                    }
+                ],
+            },
+            {"name": "RM-OUT", "entry": [{"sequence": 10, "action": "permit"}]},
+        ]
+    },
+}
+
 
 def neighbor_address(i):
     "Neighbor addresses live in 10.0.0.0/16, on r1-eth0."
@@ -72,15 +113,6 @@ def base_lines():
         "!",
         "interface r1-eth0",
         " ip address 10.0.0.1/16",
-        "exit",
-        "!",
-        "ip prefix-list PL-IN seq 5 permit 0.0.0.0/0 le 32",
-        "!",
-        "route-map RM-IN permit 10",
-        " match ip address prefix-list PL-IN",
-        "exit",
-        "!",
-        "route-map RM-OUT permit 10",
         "exit",
         "!",
         "router bgp 65001",
@@ -121,6 +153,11 @@ def close_base(lines):
     return lines + ["exit"]
 
 
+def with_policy(lines):
+    "The configuration followed by the YANG section that holds POLICY."
+    return lines + ["!", "yang-config json"] + json.dumps(POLICY, indent=2).splitlines()
+
+
 def conf_path(tgen, name):
     path = os.path.join(tgen.logdir, "r1")
     os.makedirs(path, exist_ok=True)
@@ -144,8 +181,8 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    write_conf(conf_path(tgen, "frr-base.conf"), close_base(base_lines()))
-    full = write_conf(conf_path(tgen, "frr-full.conf"), full_lines())
+    write_conf(conf_path(tgen, "frr-base.conf"), with_policy(close_base(base_lines())))
+    full = write_conf(conf_path(tgen, "frr-full.conf"), with_policy(full_lines()))
 
     for router in tgen.routers().values():
         router.load_frr_config(full)
