@@ -11,7 +11,7 @@ VRF device of a tenant away and back, the duplicate address detection
 of the tree beside a local Ethernet segment, rt2-irb-model send at its
 levels, an L3VNI swap with a VRF device absent, bgpd and zebra restarted.
 
-r2 is a classic VTEP with the L3VNIs 4001 (VRF RED) and 4002 (VRF BLUE),
+r2 is a VTEP with the L3VNIs 4001 (VRF RED) and 4002 (VRF BLUE),
 the observer. Its log holds every EVPN NLRI it receives (debug bgp
 updates in): a test counts the announcements and withdrawals of one
 route by RD between two markers. A marker is the default route of the
@@ -250,7 +250,10 @@ def tgen(request):
         os.path.join(CWD, "ipvrf_exact/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "ipvrf_exact/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "ipvrf_exact/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

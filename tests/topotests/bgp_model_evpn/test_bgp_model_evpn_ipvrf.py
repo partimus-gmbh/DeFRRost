@@ -8,7 +8,7 @@
 The IP-VRFs of a model bgpd (r1: zebra, mgmtd, bgpd --model) from the
 tree: the L3VNI of a tenant and its IP prefix routes (RT-5).
 
-r2 is a classic VTEP with the L3VNIs 4001 (VRF RED) and 4002 (VRF BLUE),
+r2 is a VTEP with the L3VNIs 4001 (VRF RED) and 4002 (VRF BLUE),
 the observer: r1's RT-5 routes are read in r2's EVPN table by RD, and in
 r2's VRF tables where r2 imports them. r1 has the VRFs RED (L3VNI device
 vxlan4001, SVI br4001, the connected subnet 10.10.1.0/24 on red1) and BLUE
@@ -166,7 +166,9 @@ def tgen(request):
     r1.load_frr_config(
         os.path.join(CWD, "ipvrf/r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "ipvrf/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "ipvrf/r2/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

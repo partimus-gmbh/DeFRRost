@@ -8,12 +8,12 @@
 A bridge domain of a model bgpd (r1: zebra, mgmtd, bgpd --model) that
 loses its RD to another holder: what it originated is withdrawn under the
 RD it had, its EAD per EVI route included, and it keeps what it imported
-and goes on importing, seen at the classic peer r2 and in r1's zebra.
+and goes on importing, seen at the peer r2 and in r1's zebra.
 
 r1 has the tenant RED with bd100 (VNI 100, br100 in VRF RED) and
 hostbond1 in br100, the Ethernet segment es-id 1: r1 sends an EAD per EVI
 route of the segment for VNI 100 under bd100's RD 10.0.0.1:100. r2 is a
-classic VTEP of VNI 100 whose bridge holds static entries of two hosts
+VTEP of VNI 100 whose bridge holds static entries of two hosts
 (dummy devices in br100): r2's RT-2 routes, which r1 imports into its
 zebra as remote MACs.
 
@@ -148,7 +148,8 @@ def tgen(request):
         extra_daemons=[("bgpd", "--model")],
     )
     tgen.gears["r2"].load_frr_config(
-        os.path.join(CWD, "rd_conflict_transition/r2/frr.conf")
+        os.path.join(CWD, "rd_conflict_transition/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
     )
     tgen.start_router()
     yield tgen

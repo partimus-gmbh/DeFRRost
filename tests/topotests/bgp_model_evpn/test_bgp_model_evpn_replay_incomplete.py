@@ -6,7 +6,7 @@
 
 """
 A full replay of zebra that could not read the kernel's MACs completely,
-at a model bgpd (r1: zebra, mgmtd, bgpd --model), seen at the classic VTEP
+at a model bgpd (r1: zebra, mgmtd, bgpd --model), seen at the VTEP
 r2:
 
 - r1's zebra stopped, the silent host's MAC removed from r1's bridge while
@@ -129,7 +129,10 @@ def tgen(request):
         os.path.join(CWD, "replay_incomplete/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "replay_incomplete/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "replay_incomplete/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

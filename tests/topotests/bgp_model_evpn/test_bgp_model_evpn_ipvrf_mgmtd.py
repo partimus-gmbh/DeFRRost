@@ -18,7 +18,7 @@ held live (r1's routes by RD with their route targets, next hops and
 Router's MACs, and what r2 imports of them), r1's bgpd and zebra hold
 what they held live, and a live edit after the restart applies.
 
-r2 is a classic VTEP with the L3VNIs 4001 (VRF RED) and 4002 (VRF BLUE).
+r2 is a VTEP with the L3VNIs 4001 (VRF RED) and 4002 (VRF BLUE).
 r1 has the VRFs RED (vxlan4001, SVI br4001, br100 with VNI 100 and
 10.10.100.0/24) and BLUE (vxlan4002, br4002, 10.10.2.0/24 on blue1).
 
@@ -191,7 +191,10 @@ def tgen(request):
         os.path.join(CWD, "ipvrf_mgmtd/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "ipvrf_mgmtd/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "ipvrf_mgmtd/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
