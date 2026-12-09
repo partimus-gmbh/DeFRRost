@@ -293,6 +293,20 @@ def test_bgp_text_looked_for_in_the_running_configuration_is_found():
     assert [lineno for lineno, _ in sites.running_config_checks(src)] == [3, 6, 7, 9]
 
 
+def test_every_instance_line_the_tool_converts_is_a_bgp_line_to_look_for():
+    lines = (
+        "nexthop prefer-global",
+        "advertisement-delay 20",
+        "use-underlays-nexthop-weight",
+        "coalesce-time 100",
+        "update-delay 10",
+    )
+    src = 'def test_x():\n    out = r1.vtysh_cmd("show running-config")\n' + "".join(
+        '    assert "%s" in out\n' % line for line in lines
+    )
+    assert [n for n, _ in sites.running_config_checks(src)] == [3, 4, 5, 6, 7]
+
+
 def test_other_text_looked_for_in_the_running_configuration_is_no_check():
     src = (
         "def test_x():\n"
