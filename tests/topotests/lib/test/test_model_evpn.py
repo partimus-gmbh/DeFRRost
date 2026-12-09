@@ -205,3 +205,12 @@ def test_neighbor_activation_in_l2vpn_evpn():
     doc, _ = _edits({"neighbor": {"r2": {"ipv4": {"r1": "deactivate"}}}})
     (peer,) = _l3vpn(doc, "default")["frr-bgp:bgp"]["neighbor"]
     assert peer["address-family"] == {"l2vpn-evpn": {"admin-state": "disable"}}
+
+
+def test_neighbor_route_map_and_next_hop_self_in_l2vpn_evpn():
+    link = {"route_maps": [{"name": "RM", "direction": "out"}], "next_hop_self": True}
+    doc, _ = _edits({"neighbor": {"r2": {"ipv4": {"r1": link}}}})
+    (peer,) = _l3vpn(doc, "default")["frr-bgp:bgp"]["neighbor"]
+    assert peer["address-family"] == {
+        "l2vpn-evpn": {"export-route-map": "RM", "next-hop-self": {"enabled": True}}
+    }
