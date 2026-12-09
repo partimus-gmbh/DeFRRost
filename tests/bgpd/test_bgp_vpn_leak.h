@@ -19,7 +19,8 @@
  *   safi, a3 refill, a4 the sessions held) and answers
  *   BGP_IN_REPLAY_NONE.
  * Outside a case each of the last three runs as it is.
- * bgp_zebra_request_label_range() answers false (no label manager).
+ * bgp_zebra_request_label_range() grants the range: the model exports to
+ * the VPN only with a label.
  */
 
 #ifndef _FRR_TEST_BGP_VPN_LEAK_H
