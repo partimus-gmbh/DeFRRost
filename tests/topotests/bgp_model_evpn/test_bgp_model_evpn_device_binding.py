@@ -976,7 +976,6 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
         add_vxlan110b(r1)
         expect(lambda: l2vni_ambiguous(r1), "VNI 110 ambiguous")
         r1.net.killRouterDaemons(["zebra"])
-        at = log_length(r1)
         r1.cmd_raises("bridge fdb add %s dev vxsvd vlan 20 master static" % MAC_SVD)
         r1.cmd_raises(
             "bridge fdb add %s dev vxsvd dst %s src_vni 110 self dynamic extern_learn"
@@ -992,14 +991,10 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
         r1.net.daemons_options["zebra"] = (options + " -K 60").strip()
         error = r1.net.startRouterDaemons(["zebra"])
         assert error == "", "starting zebra: %s" % error
-        expect(
-            lambda: (
-                None
-                if log_count(r1, "Add HREP %s, VNI 130," % VTEP_ROW, at)
-                else "zebra did not read the flood entry of 130"
-            ),
-            "zebra read the flood entry of 130",
-        )
+        # The removal of the entries of 110 shows that zebra has read the
+        # kernel's FDB, the flood entry of 130 among it. Not its debug
+        # line: bgpd's reconnect can reach zebra before frr.conf turns
+        # the vxlan debugs on.
         expect(lambda: gr_cleanup_done(r1), "the entries of 110 removed")
         # a route zebra installs after the cleanup: the kernel has had
         # every request zebra made before it
