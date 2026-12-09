@@ -59,6 +59,34 @@ BGP-LS Node, Link, and Prefix NLRIs from BGP adjacency and BGP RIB data. The
 BGP-LS identifier in the originated NLRIs is ``0`` unless an instance id is
 set.
 
+The export is the container ``distribute-fabric-topology`` of the link-state
+family of ``l3vpn default`` (``address-family/link-state`` of
+``/frr-services:services/l3vpn[name='default']/frr-bgp:bgp``); another l3vpn
+has no link-state family:
+
+- ``enabled`` (default ``false``): the topology is advertised. Set to
+  ``false`` or deleted, every route of the export is withdrawn.
+- ``instance-id`` (``uint64``, default ``0``): the BGP-LS identifier of the
+  routes (:rfc:`9552` section 5.2). A change while the export runs withdraws
+  the routes with the old identifier and advertises them with the new one.
+  It has no effect while ``enabled`` is ``false``.
+
+While the export runs, bgpd also takes every IPv6 route of zebra, so that the
+static SRv6 SIDs reach BGP-LS. The routes go to the neighbors whose link-state
+family is enabled. A route-map of a neighbor's link-state family is refused.
+
+Example of a speaker that exports its fabric topology with instance id 100 to
+the collector 10.255.1.2:
+
+.. code-block:: json
+
+   {"frr-services:services":{"l3vpn":[{"name":"default",
+     "frr-bgp:bgp":{"autonomous-system":65001,"router-id":"1.1.1.1",
+       "address-family":{"link-state":{
+         "distribute-fabric-topology":{"enabled":true,"instance-id":"100"}}},
+       "neighbor":[{"address":"10.255.1.2","remote-as":65000,
+         "address-family":{"link-state":{"admin-state":"enable"}}}]}}]}}
+
 Per-neighbor Link Identifier Configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
