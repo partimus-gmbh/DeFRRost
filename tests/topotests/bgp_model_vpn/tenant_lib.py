@@ -136,6 +136,14 @@ def delete_vrf(router, name):
     router.cmd_raises("ip link del %s" % name)
 
 
+def origin_vrfs(router, *names):
+    """The Linux VRFs of the l3vpns from which a peer exports its VPN
+    routes, one l3vpn per route distinguisher: a model bgpd has no VPN
+    network of its own. Made before the peer's daemons start."""
+    for number, name in enumerate(names, 1):
+        make_vrf(router, name, 900 + number, "10.254.0.%d" % number)
+
+
 def instance_is(router, vrf, want):
     """A check: bgpd's instance of the VRF vrf has the values of want
     (show bgp vrfs json, "vrfId" UNLINKED for an instance without its VRF;
