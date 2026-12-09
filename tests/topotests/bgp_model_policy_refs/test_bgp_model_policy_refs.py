@@ -9,7 +9,7 @@ commit through mgmtd, for bgpd --model and ospfd.
 
 r1 runs mgmtd, zebra, staticd, ospfd and bgpd --model. Its ospfd
 redistributes the statics 10.99.1.0/24 and 10.99.2.0/24 by route-map M (a
-text binding of ospfd). r2 runs a classic bgpd and ospfd: it sends r1
+text binding of ospfd). r2 runs a model bgpd and ospfd: it sends r1
 203.0.113.0/24 and 203.0.115.0/24 with the community 65002:1 and
 203.0.114.0/24 with 65002:2, and shows which external LSAs r1 originates.
 
@@ -75,11 +75,11 @@ INSTANCE = {
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 with bgpd --model and ospfd, r2 classic, on s1."
+    "r1 with bgpd --model and ospfd, r2 with bgpd --model, on s1."
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
-    tgen.gears["r2"].load_frr_config()
+    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

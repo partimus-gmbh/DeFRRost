@@ -10,7 +10,7 @@ edit of each map alone, the sense of the condition, the condition met and
 not met by a route that comes and goes, and the removal, without a
 session reset.
 
-r1 runs mgmtd, zebra and bgpd --model; r2, r3 and r4 a classic bgpd (the
+r1 runs mgmtd, zebra and bgpd --model; r2, r3 and r4 a model bgpd as well (the
 routers of this directory). r2 sends r1 A, B and D. r3 has the
 conditional advertisement, r4 shows that the others of the update group
 keep what they had.
@@ -65,12 +65,12 @@ INSTANCE = {
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 with bgpd --model, r2 to r4 classic, on s1."
+    "r1 to r4 with bgpd --model, on s1."
     tgen = Topogen({"s1": ("r1", "r2", "r3", "r4")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     for name in ("r2", "r3", "r4"):
-        tgen.gears[name].load_frr_config()
+        tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -201,10 +201,14 @@ def r2_network(prefix, present):
     "A step: r2 originates prefix, or no longer."
 
     def step(tgen):
-        tgen.gears["r2"].vtysh_cmd(
-            "configure terminal\nrouter bgp 65002\naddress-family ipv4 unicast\n"
-            "%snetwork %s" % ("" if present else "no ", prefix)
-        )
+        path = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        if present:
+            family = {"ipv4-unicast": {"network": [{"prefix": prefix}]}}
+            edits = [("merge", path, {"frr-bgp:bgp": {"address-family": family}})]
+        else:
+            network = "/address-family/ipv4-unicast/network[prefix='%s']" % prefix
+            edits = [("remove", path + network, None)]
+        edits_ok(tgen.gears["r2"], edits)
 
     return step
 
