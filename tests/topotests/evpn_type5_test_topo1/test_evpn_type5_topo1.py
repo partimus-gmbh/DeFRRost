@@ -85,25 +85,25 @@ NETWORK2_1 = {"ipv4": "20.1.1.1/32", "ipv6": "20::1/128"}
 NETWORK3_1 = {"ipv4": "30.1.1.1/32", "ipv6": "30::1/128"}
 NETWORK4_1 = {"ipv4": "100.1.1.1/32 ", "ipv6": "100::100/128"}
 NEXT_HOP_IP = {"ipv4": "Null0", "ipv6": "Null0"}
-VNI_1 = 75100
-VNI_2 = 75200
-VNI_3 = 75300
+VNI_1 = 65100
+VNI_2 = 65200
+VNI_3 = 65300
 MAC_1 = "00:80:48:ba:d1:00"
 MAC_2 = "00:80:48:ba:d1:01"
 MAC_3 = "00:80:48:ba:d1:02"
 BRCTL_1 = "br100"
 BRCTL_2 = "br200"
 BRCTL_3 = "br300"
-VXLAN_1 = "vxlan75100"
-VXLAN_2 = "vxlan75200"
-VXLAN_3 = "vxlan75300"
+VXLAN_1 = "vxlan65100"
+VXLAN_2 = "vxlan65200"
+VXLAN_3 = "vxlan65300"
 BRIDGE_INTF1 = "120.0.0.1"
 BRIDGE_INTF2 = "120.0.0.2"
 BRIDGE_INTF3 = "120.0.0.3"
 
 VXLAN = {
     "vxlan_name": [VXLAN_1, VXLAN_2, VXLAN_3],
-    "vxlan_id": [75100, 75200, 75300],
+    "vxlan_id": [65100, 65200, 65300],
     "dstport": 4789,
     "local_addr": {"e1": BRIDGE_INTF1, "d1": BRIDGE_INTF2, "d2": BRIDGE_INTF3},
     "learning": "no",
