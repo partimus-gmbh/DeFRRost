@@ -10,7 +10,7 @@ at the group G and its member r2 (AS 65002, route refresh,
 passive toward r1): what bgpd runs with, as the classic writer prints it
 in the block of the family, and r2's session.
 
-None of them but accept-own resets the session: they act on what r1 sends,
+None of them but accept-own and the prefix ORF resets the session: they act on what r1 sends,
 replay inbound by a ROUTE-REFRESH (r2 has it) or act on nothing. accept-own
 resets each time what r2 resolves to changes (peer_change_reset), where
 the session negotiated IPv4 VPN: the routes r2 sent are checked again only
@@ -26,6 +26,7 @@ Where a setting acts on routes, a module of its own observes the routes
 _reflector.py); the writer's line is what these rows show.
 """
 
+import json
 import os
 import sys
 
@@ -317,6 +318,87 @@ def test_accept_own_resets(tgen):
     accept_own_walk(
         r1, r2, data, [("neighbor", True, True), ("neighbor", None, None)], False
     )
+
+
+def orf_seen(r2, send, receive):
+    """A check: r2's session to r1 is Established and r2 holds the prefix
+    ORF r1 advertised for IPv4 unicast: send, receive, both or none."""
+
+    def check():
+        out = json.loads(r2.vtysh_cmd("show bgp neighbor %s json" % R1))
+        nb = out.get(R1)
+        if not nb or nb.get("bgpState") != "Established":
+            return "r2: no session to r1: %s" % out
+        af = nb.get("addressFamilyInfo", {}).get("ipv4Unicast")
+        if af is None:
+            return "r2: no IPv4 unicast toward r1: %s" % nb
+        orf = af.get("afDependentCap", {}).get("orfPrefixList", {})
+        got = (orf.get("sendMode"), orf.get("recvMode"))
+        want = ("received" if send else None, "received" if receive else None)
+        return None if got == want else "r2 holds ORF %s, not %s" % (got, want)
+
+    return check
+
+
+def orf_line(send, receive):
+    "The writer's line of the prefix ORF r1 runs with toward r2."
+    if not (send or receive):
+        return []
+    mode = "both" if send and receive else ("send" if send else "receive")
+    return [N + "capability orf prefix-list " + mode]
+
+
+@pytest.mark.parametrize("leaf", ["send", "receive"])
+def test_orf_prefix_list_resets(tgen, leaf):
+    """Each leaf of the prefix ORF through every state at G and r2: r2
+    holds what r1 resolves to, and the session (no dynamic capability) is
+    reset once where that changes, else it stays."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    data = tree()
+    on = False
+    for layer, value, resolved in steps(True, False):
+        before = session(r2, R1)
+        set_leaf(
+            entry_of(data, layer),
+            "address-family/ipv4-unicast/orf-prefix-list/%s" % leaf,
+            value,
+        )
+        put(r1, data)
+        now = resolved is True
+        send, receive = (now, False) if leaf == "send" else (False, now)
+        what = "orf %s %s at %s" % (leaf, value, layer)
+        wait_for(lines_are(r1, V4, orf_line(send, receive), N + "capability"), what)
+        after_change(r2, R1, before, now != on)
+        wait_for(orf_seen(r2, send, receive), what)
+        on = now
+
+
+def test_orf_prefix_list_leaves_add_up(tgen):
+    """send from G and receive from r2 make both, one reset per change; a
+    change of the other leaf alone keeps what the first one gives."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    data = tree()
+    path = "address-family/ipv4-unicast/orf-prefix-list/"
+    walk = [
+        ("group", "send", True, (True, False)),
+        ("neighbor", "receive", True, (True, True)),
+        ("group", "send", None, (False, True)),
+        ("neighbor", "send", True, (True, True)),
+        ("neighbor", "receive", None, (True, False)),
+        ("neighbor", "send", None, (False, False)),
+    ]
+    for layer, leaf, value, (send, receive) in walk:
+        before = session(r2, R1)
+        set_leaf(entry_of(data, layer), path + leaf, value)
+        put(r1, data)
+        what = "orf %s %s at %s" % (leaf, value, layer)
+        wait_for(lines_are(r1, V4, orf_line(send, receive), N + "capability"), what)
+        after_change(r2, R1, before, True)
+        wait_for(orf_seen(r2, send, receive), what)
 
 
 NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
