@@ -275,3 +275,30 @@ def test_deleting_a_vrf_instance_takes_its_evpn_settings():
             evpn + "/route-target",
         ]
     )
+
+
+def test_a_base_instance_with_another_as_goes_with_the_tenants_l3vnis():
+    """An L3VNI takes its AS from l3vpn default: the removal of a base
+    instance whose AS differs from the start's takes the L3VNIs and what
+    needs them, and the start brings them back."""
+
+    def data(asn):
+        return {
+            "frr-services:services": {
+                "l3vpn": [
+                    {"name": "default", "frr-bgp:bgp": {"autonomous-system": asn}},
+                    {
+                        "name": "RED",
+                        "domain": [{"name": DOMAIN, "evpn": {"l3vni": 4001}}],
+                    },
+                ]
+            }
+        }
+
+    removes = bgp_model_config.changed_as(data(100), data(200))
+    evpn = "/frr-services:services/l3vpn[name='RED']/domain[name='%s']/evpn" % DOMAIN
+    assert sorted(bgp_model_config.xpath(r) for r in removes) == sorted(
+        ["/frr-services:services/l3vpn[name='default']/frr-bgp:bgp", evpn + "/l3vni"]
+        + [evpn + "/" + key for key in bgp_model_config.TENANT_EVPN_KEYS]
+    )
+    assert bgp_model_config.changed_as(data(100), data(100)) == []
