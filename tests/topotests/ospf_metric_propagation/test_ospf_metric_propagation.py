@@ -179,24 +179,24 @@ def set_link_states(tgen, link1_up, link2_up, link3_up, link4_up):
     link4: r4-eth1 (R4 to Rb in VRF blue)
     """
     if link1_up:
-        shutdown_bringup_interface_in_kernel(tgen, 'r1', "r1-eth1", True)
+        shutdown_bringup_interface_in_kernel(tgen, "r1", "r1-eth1", True)
     else:
-        shutdown_bringup_interface_in_kernel(tgen, 'r1', "r1-eth1", False)
+        shutdown_bringup_interface_in_kernel(tgen, "r1", "r1-eth1", False)
 
     if link2_up:
-        shutdown_bringup_interface_in_kernel(tgen, 'r2', "r2-eth1", True)
+        shutdown_bringup_interface_in_kernel(tgen, "r2", "r2-eth1", True)
     else:
-        shutdown_bringup_interface_in_kernel(tgen, 'r2', "r2-eth1", False)
+        shutdown_bringup_interface_in_kernel(tgen, "r2", "r2-eth1", False)
 
     if link3_up:
-        shutdown_bringup_interface_in_kernel(tgen, 'r3', "r3-eth1", True)
+        shutdown_bringup_interface_in_kernel(tgen, "r3", "r3-eth1", True)
     else:
-        shutdown_bringup_interface_in_kernel(tgen, 'r3', "r3-eth1", False)
+        shutdown_bringup_interface_in_kernel(tgen, "r3", "r3-eth1", False)
 
     if link4_up:
-        shutdown_bringup_interface_in_kernel(tgen, 'r4', "r4-eth1", True)
+        shutdown_bringup_interface_in_kernel(tgen, "r4", "r4-eth1", True)
     else:
-        shutdown_bringup_interface_in_kernel(tgen, 'r4', "r4-eth1", False)
+        shutdown_bringup_interface_in_kernel(tgen, "r4", "r4-eth1", False)
 
 
 def test_all_links_up():
@@ -269,10 +269,10 @@ def test_link_1_2_down():
     # Explicitly set link states: link1 down, link2 down, link3 up, link4 up
     set_link_states(tgen, link1_up=False, link2_up=False, link3_up=True, link4_up=True)
     # Bounce r1-eth0 and r2-eth2 to trigger route recalculation
-    shutdown_bringup_interface_in_kernel(tgen, 'r1', "r1-eth0", False)
-    shutdown_bringup_interface_in_kernel(tgen, 'r2', "r2-eth2", False)
-    shutdown_bringup_interface_in_kernel(tgen, 'r2', "r2-eth2", True)
-    shutdown_bringup_interface_in_kernel(tgen, 'r1', "r1-eth0", True)
+    shutdown_bringup_interface_in_kernel(tgen, "r1", "r1-eth0", False)
+    shutdown_bringup_interface_in_kernel(tgen, "r2", "r2-eth2", False)
+    shutdown_bringup_interface_in_kernel(tgen, "r2", "r2-eth2", True)
+    shutdown_bringup_interface_in_kernel(tgen, "r1", "r1-eth0", True)
     r1 = tgen.gears["r1"]
 
     json_file = "{}/r1/show_ip_route-3.json".format(CWD)
@@ -296,10 +296,10 @@ def test_link_1_2_3_down():
     # Explicitly set link states: link1 down, link2 down, link3 down, link4 up
     set_link_states(tgen, link1_up=False, link2_up=False, link3_up=False, link4_up=True)
     # Bounce r1-eth0 and r3-eth0 to trigger route recalculation
-    shutdown_bringup_interface_in_kernel(tgen, 'r1', "r1-eth0", False)
-    shutdown_bringup_interface_in_kernel(tgen, 'r3', "r3-eth0", False)
-    shutdown_bringup_interface_in_kernel(tgen, 'r3', "r3-eth0", True)
-    shutdown_bringup_interface_in_kernel(tgen, 'r1', "r1-eth0", True)
+    shutdown_bringup_interface_in_kernel(tgen, "r1", "r1-eth0", False)
+    shutdown_bringup_interface_in_kernel(tgen, "r3", "r3-eth0", False)
+    shutdown_bringup_interface_in_kernel(tgen, "r3", "r3-eth0", True)
+    shutdown_bringup_interface_in_kernel(tgen, "r1", "r1-eth0", True)
     r1 = tgen.gears["r1"]
 
     json_file = "{}/r1/show_ip_route-4.json".format(CWD)
