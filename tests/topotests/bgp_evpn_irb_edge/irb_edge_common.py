@@ -56,6 +56,7 @@ MODULE = "frr-services:services"
 L3VPN = ROOT + "/l3vpn[name='T10']"
 VPLS = L3VPN + "/vpls[name='{}']"
 DAD = ROOT + '/domain[name="dc"]/evpn/duplicate-address-detection'
+BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
 
 LEAVES = ("leaf1", "leaf2")
 LEAF_IDX = {"leaf1": 1, "leaf2": 2}
@@ -152,6 +153,20 @@ def bgp_merge(leaf, bgp):
         ROOT,
         {MODULE: {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
     )
+
+
+def neighbor_set(leaf, address, path, value):
+    """Set the leaf (or leaf-list) at path below neighbor address of the
+    BGP instance of leaf's l3vpn default with a merge. value None removes
+    what path names, which may end in a predicate ("leaf-list[.='6']")."""
+    if value is None:
+        edit_ok(leaf, "remove", "%s/neighbor[address='%s']/%s" % (BGP, address, path))
+        return
+    node = value
+    for part in reversed(path.split("/")):
+        node = {part: node}
+    node["address"] = address
+    bgp_merge(leaf, {"neighbor": [node]})
 
 
 def ip_vrf(leaf, l3vni, router_id=None, families=(), l3vpn="T10"):

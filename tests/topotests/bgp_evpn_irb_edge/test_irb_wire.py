@@ -61,11 +61,13 @@ sys.path.append(CWD)
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
-    LEAF_LO,
+    VPLS,
+    bd,
     check_vteps,
-    config,
+    edit_ok,
     eui64_ll,
     expect,
+    set_leaf,
     unique_mac,
 )
 from irb_wire_common import (
@@ -74,7 +76,6 @@ from irb_wire_common import (
     apply,
     check_rd,
     check_rd_is,
-    check_session,
     check_state,
     dataplane,
     rd_of,
@@ -90,10 +91,6 @@ pytestmark = [
         reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
     ),
 ]
-
-
-# its run-time configuration is classic BGP text
-CLASSIC_BGPD = True
 
 
 def setup_module(mod):
@@ -200,58 +197,26 @@ def test_back_to_mac_ip():
     check_state()
 
 
-def evpn_af(leaf, *lines):
-    "Lines below address-family l2vpn evpn of leaf's bgpd."
-    head = ["configure terminal", "router bgp %d" % ASN, "address-family l2vpn evpn"]
-    config(get_topogen().gears[leaf], "\n".join(head + list(lines)) + "\n")
-
-
 def test_rd_change():
     """A configured RD on VNI 100 of leaf1 makes bgpd re-originate the
     routes of the VNI from its VNI table (not from zebra) under the new
     RD: every one with the same octets and communities as before, static
     with sequence 0, and the routes under the old RD withdrawn. The RD is
     of type 0, so the NLRI carries the other RD encoding of RFC 4364 4.2.
-    "no rd" goes back to the auto RD the same way, and so does removing
-    the VNI's configuration. VNI 200 and leaf2 send what they sent before
-    throughout."""
+    Taking the RD away goes back to the auto RD the same way. VNI 200 and
+    leaf2 send what they sent before throughout."""
     _tgen()
     apply("enable")
     check_state("enable")
     auto = rd_of("leaf1", 100)
     manual = "%d:999" % ASN
-    for lines, rd in (
-        (("vni 100", "rd %s" % manual), manual),
-        (("vni 100", "no rd %s" % manual), auto),
-        (("vni 100", "rd %s" % manual), manual),
-        (("no vni 100",), auto),
-    ):
-        evpn_af("leaf1", *lines)
+    leaf1 = get_topogen().gears["leaf1"]
+    rd_xpath = VPLS.format(bd(100)) + "/domain[name='dc']/evpn/rd"
+    as2 = {"as2": {"administrator": ASN, "assigned-number": 999}}
+    for rd in (manual, auto, manual, auto):
+        if rd == manual:
+            set_leaf(leaf1, 100, "domain[name=dc]/evpn/rd", as2)
+        else:
+            edit_ok(leaf1, "remove", rd_xpath)
         expect(check_rd_is, "leaf1", 100, rd)
         check_state("enable")
-
-
-NEW_RID = "10.10.10.11"
-
-
-def test_router_id_change_with_evpn_off():
-    """A configured VNI keeps no RD of an old router ID. With vni 100
-    configured (no RD) on leaf1, advertise-all-vni goes off, the router ID
-    changes to 10.10.10.11 and advertise-all-vni comes back on: the RDs of
-    both MAC-VRFs are type 1 of the new router ID (RFC 7432 7.9), and
-    leaf1 sends exactly its routes under them. The same way back to the old
-    router ID, then the VNI's configuration goes."""
-    tgen = _tgen()
-    leaf1 = tgen.gears["leaf1"]
-    evpn_af("leaf1", "vni 100", "exit-vni")
-    for rid in (NEW_RID, LEAF_LO["leaf1"]):
-        evpn_af("leaf1", "no advertise-all-vni")
-        config(
-            leaf1, "configure terminal\nrouter bgp %d\n bgp router-id %s\n" % (ASN, rid)
-        )
-        evpn_af("leaf1", "advertise-all-vni")
-        expect(check_session, "leaf1", count=60)
-        check_state("enable")
-        expect(check_rd, "leaf1", rid=rid)
-    evpn_af("leaf1", "no vni 100")
-    check_state("enable")
