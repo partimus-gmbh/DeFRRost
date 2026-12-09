@@ -342,11 +342,16 @@ def test_no_rpki_command():
 
     rname = "r2"
 
-    def _show_rpki_no_connection():
-        output = json.loads(
-            tgen.gears[rname].vtysh_cmd("show rpki cache-connection json")
+    def _show_rpki_none():
+        # the VRF has no RPKI left: nothing to show, connection or configuration
+        router = tgen.gears[rname]
+        return all(
+            json.loads(router.vtysh_cmd(cmd)) == {}
+            for cmd in (
+                "show rpki cache-connection json",
+                "show rpki configuration json",
+            )
         )
-        return output == {"error": "No connection to RPKI cache server."}
 
     def _show_rpki_connected():
         output = json.loads(
@@ -357,11 +362,9 @@ def test_no_rpki_command():
     step("Remove the full RPKI configuration")
     edit_ok(tgen.gears[rname], "delete", RPKI)
 
-    step("Verify RPKI cache disconnects after no rpki")
-    _, result = topotest.run_and_expect(
-        _show_rpki_no_connection, True, count=60, wait=0.5
-    )
-    assert result, "RPKI is still connected on {} after no rpki".format(rname)
+    step("Verify the RPKI of the VRF is gone with its configuration")
+    _, result = topotest.run_and_expect(_show_rpki_none, True, count=60, wait=0.5)
+    assert result, "RPKI is still there on {} after its removal".format(rname)
 
     step("Restore RPKI configuration")
     edit_ok(
