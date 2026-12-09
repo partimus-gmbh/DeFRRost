@@ -543,6 +543,35 @@ static void mgmtd_entry_cases(void)
 	check("mgmtd: a permit entry with exit-policy next that becomes a deny is refused", became);
 }
 
+#define BGP_LIB_LIST(list) "/frr-filter:lib/frr-bgp-filter:" list "[name='C']/entry[sequence='10']"
+
+/*
+ * The BGP lists that frr-bgp-filter puts below /frr-filter:lib: no process
+ * builds them (bgpd reads /frr-bgp-policy:bgp-policy), mgmtd refuses them.
+ */
+static void mgmtd_bgp_filter_cases(void)
+{
+	const struct tree_edit community[] = {
+		{ NB_OP_MODIFY, BGP_LIB_LIST("community-list") "/action", "permit" },
+		{ NB_OP_MODIFY, BGP_LIB_LIST("community-list") "/type", "community-list-standard" },
+		{},
+	};
+	const struct tree_edit as_path[] = {
+		{ NB_OP_MODIFY, BGP_LIB_LIST("as-path-list") "/action", "permit" },
+		{ NB_OP_MODIFY, BGP_LIB_LIST("as-path-list") "/as-path", "^65001_" },
+		{},
+	};
+	char errmsg[BUFSIZ];
+	bool comm, path;
+
+	comm = validate_edits(NULL, community, errmsg, sizeof(errmsg)) != NB_OK &&
+	       strstr(errmsg, "frr-bgp-policy:bgp-policy");
+	path = validate_edits(NULL, as_path, errmsg, sizeof(errmsg)) != NB_OK &&
+	       strstr(errmsg, "frr-bgp-policy:bgp-policy");
+	check("mgmtd: a BGP list below /frr-filter:lib is refused, the message names bgp-policy",
+	      comm && path);
+}
+
 static void identity_key_cases(void)
 {
 	check("identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by its identity",
@@ -1359,6 +1388,7 @@ int main(int argc, char **argv)
 							   NULL) == 0);
 		mgmtd_filter_cases();
 		mgmtd_entry_cases();
+		mgmtd_bgp_filter_cases();
 		printf("end.\n");
 	}
 

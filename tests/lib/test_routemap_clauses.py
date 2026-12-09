@@ -73,6 +73,7 @@ CASES = [
     "are refused",
     "mgmtd: an entry with a goto forward and a call of another map is taken",
     "mgmtd: a permit entry with exit-policy next that becomes a deny is refused",
+    "mgmtd: a BGP list below /frr-filter:lib is refused, the message names bgp-policy",
 ]
 
 for case in CASES:

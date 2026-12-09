@@ -870,11 +870,12 @@ static enum nb_change_result edit_sent(struct nb_config *candidate, const char *
 
 /*
  * mgmtd sends a backend the whole subtree of a policy root, the clauses
- * and lists of every daemon among it. The process loads every module that
- * augments a root, the ones it does not apply without callbacks: a BGP
- * clause and a community-list are held, and the entry with the clause
- * never matches. A path below a root that resolves to no node is refused,
- * one outside the roots is another daemon's and ignored.
+ * of every daemon among it. The process loads every module that augments
+ * a root, the ones it does not apply without callbacks: a BGP clause is
+ * held, and the entry with the clause never matches. The BGP lists that
+ * frr-bgp-filter puts below /frr-filter:lib are built by no process and
+ * refused. A path below a root that resolves to no node is refused, one
+ * outside the roots is another daemon's and ignored.
  */
 static void augment_cases(void)
 {
@@ -898,14 +899,18 @@ static void augment_cases(void)
 	candidate = nb_config_dup(running_config);
 	ok = edit_sent(candidate, ENTRY("B", "10") "/action", "permit") == NB_CHANGE_OK;
 	ok &= edit_sent(candidate, ENTRY("B", "10") BGP_MATCH_COMMUNITY, "C") == NB_CHANGE_OK;
-	ok &= edit_sent(candidate, BGP_COMM_LIST "/entry[sequence='10']/action", "permit") ==
-	      NB_CHANGE_OK;
+	ok &= commit(candidate) == NB_OK;
+	check("augment: a BGP clause sent by mgmtd is held",
+	      ok && yang_dnode_exists(running_config->dnode, ENTRY("B", "10") BGP_MATCH_COMMUNITY));
+
+	candidate = nb_config_dup(running_config);
+	ok = edit_sent(candidate, BGP_COMM_LIST "/entry[sequence='10']/action", "permit") ==
+	     NB_CHANGE_OK;
 	ok &= edit_sent(candidate, BGP_COMM_LIST "/entry[sequence='10']/type",
 			"community-list-standard") == NB_CHANGE_OK;
-	ok &= commit(candidate) == NB_OK;
-	check("augment: a BGP clause and a community-list sent by mgmtd are held",
-	      ok && yang_dnode_exists(running_config->dnode, ENTRY("B", "10") BGP_MATCH_COMMUNITY) &&
-		      yang_dnode_exists(running_config->dnode, BGP_COMM_LIST));
+	ok &= commit(candidate) != NB_OK;
+	check("augment: a community-list below /frr-filter:lib is refused",
+	      ok && !yang_dnode_exists(running_config->dnode, BGP_COMM_LIST));
 	str2prefix("10.0.9.0/24", &p);
 	check("augment: the entry with the BGP clause never matches",
 	      route_map_apply(route_map_lookup_by_name("B"), &p, NULL) == RMAP_DENYMATCH);
