@@ -1884,10 +1884,31 @@ static int rpki_create_socket(void *_cache)
 	else
 		return -1;
 
+	/*
+	 * The source address of the cache: rtrlib binds it only on sockets
+	 * it opens itself, this function opens them all. The host is resolved
+	 * in the family of the source, so a name with addresses of both
+	 * families connects to one the source can reach.
+	 */
+	if (bindaddr) {
+		source_hints.ai_family = AF_UNSPEC;
+		source_hints.ai_socktype = SOCK_STREAM;
+		source_hints.ai_flags = AI_NUMERICHOST | AI_PASSIVE;
+		ret = getaddrinfo(bindaddr, NULL, &source_hints, &source);
+		if (ret != 0) {
+			flog_err_sys(EC_LIB_SOCKET, "RPKI: cache %s: source %s: %s", host,
+				     bindaddr, gai_strerror(ret));
+			return -1;
+		}
+		hints.ai_family = source->ai_family;
+	}
+
 	ret = getaddrinfo(host, port, &hints, &res);
 	if (ret != 0) {
 		flog_err_sys(EC_LIB_SOCKET, "getaddrinfo: %s",
 			     gai_strerror(ret));
+		if (source)
+			freeaddrinfo(source);
 		return -1;
 	}
 
@@ -1896,31 +1917,24 @@ static int rpki_create_socket(void *_cache)
 				    res->ai_protocol, vrf->vrf_id, NULL);
 	}
 	if (socket < 0) {
+		if (source)
+			freeaddrinfo(source);
 		freeaddrinfo(res);
 		return -1;
 	}
 
-	/*
-	 * The source address of the cache: rtrlib binds it only on sockets
-	 * it opens itself, this function opens them all.
-	 */
-	if (bindaddr) {
-		source_hints.ai_family = res->ai_family;
-		source_hints.ai_socktype = SOCK_STREAM;
-		source_hints.ai_flags = AI_NUMERICHOST | AI_PASSIVE;
-		ret = getaddrinfo(bindaddr, NULL, &source_hints, &source);
-		if (ret != 0 || bind(socket, source->ai_addr, source->ai_addrlen) == -1) {
+	if (source) {
+		ret = bind(socket, source->ai_addr, source->ai_addrlen);
+		if (ret == -1)
 			flog_err_sys(EC_LIB_SOCKET,
 				     "RPKI: cache %s: cannot open the connection from %s: %s",
-				     host, bindaddr,
-				     ret != 0 ? gai_strerror(ret) : safe_strerror(errno));
-			if (source)
-				freeaddrinfo(source);
+				     host, bindaddr, safe_strerror(errno));
+		freeaddrinfo(source);
+		if (ret == -1) {
 			freeaddrinfo(res);
 			close(socket);
 			return -1;
 		}
-		freeaddrinfo(source);
 	}
 
 	pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, &cancel_state);
