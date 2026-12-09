@@ -70,7 +70,9 @@ def check_bgp_has_both_nexthops(router):
     Helper function to verify BGP RIB contains both global and link-local nexthops.
     This should always be true regardless of prefer-global setting.
     """
-    output = json.loads(router.vtysh_cmd("show bgp ipv6 unicast 2001:db8:100::/64 json"))
+    output = json.loads(
+        router.vtysh_cmd("show bgp ipv6 unicast 2001:db8:100::/64 json")
+    )
     if "paths" not in output or len(output["paths"]) == 0:
         return "No paths found in BGP table"
 
@@ -142,16 +144,12 @@ def verify_link_local_behavior(router):
     # Verify BGP RIB has both nexthops (global and link-local)
     test_func = functools.partial(check_bgp_has_both_nexthops, router)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert (
-        result is None
-    ), f"BGP RIB check failed: {result}"
+    assert result is None, f"BGP RIB check failed: {result}"
 
     # Verify the route is installed to Zebra with a link-local nexthop (fe80::...)
     test_func = functools.partial(check_zebra_routes_link_local, router)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert (
-        result is None
-    ), f"Expected link-local nexthop in Zebra, but got: {result}"
+    assert result is None, f"Expected link-local nexthop in Zebra, but got: {result}"
 
 
 def test_bgp_ipv6_nexthop_prefer_global_disabled():
@@ -195,9 +193,7 @@ def test_bgp_ipv6_nexthop_prefer_global_enabled():
     # Verify BGP RIB still has both nexthops (this doesn't change)
     test_func = functools.partial(check_bgp_has_both_nexthops, r2)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert (
-        result is None
-    ), f"BGP RIB check failed: {result}"
+    assert result is None, f"BGP RIB check failed: {result}"
 
     # Verify the route is installed to Zebra with global nexthop (NOT link-local)
     test_func = functools.partial(check_zebra_routes_global, r2)
@@ -256,7 +252,9 @@ def test_bgp_config_save():
 
     # Check that it appears in the running config
     output = r2.vtysh_cmd("show running-config")
-    assert "nexthop prefer-global" in output, "prefer-global config not found in running config"
+    assert (
+        "nexthop prefer-global" in output
+    ), "prefer-global config not found in running config"
 
 
 if __name__ == "__main__":

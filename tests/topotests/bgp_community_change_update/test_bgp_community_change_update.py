@@ -140,14 +140,16 @@ def test_bgp_community_update_path_change():
         output = json.loads(
             tgen.gears["c1"].vtysh_cmd("show bgp neighbors 10.0.1.2 json")
         )
-        return output["10.0.1.2"]["addressFamilyInfo"]["ipv4Unicast"]["receivedPrefixDup"]
+        return output["10.0.1.2"]["addressFamilyInfo"]["ipv4Unicast"][
+            "receivedPrefixDup"
+        ]
 
     dup_before = _bgp_get_dup_count()
 
     step("Disable link between y1 and y2")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['y1'].tgen,
-        tgen.gears['y1'].name,
+        tgen.gears["y1"].tgen,
+        tgen.gears["y1"].name,
         "y1-eth1",
         False,
     )
@@ -178,8 +180,8 @@ def test_bgp_community_update_path_change():
 
     step("Enable link between y1 and y2")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['y1'].tgen,
-        tgen.gears['y1'].name,
+        tgen.gears["y1"].tgen,
+        tgen.gears["y1"].name,
         "y1-eth1",
         True,
     )

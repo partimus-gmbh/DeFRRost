@@ -372,7 +372,7 @@ def test_weighted_ecmp_link_flap():
     # Bring down link on server r9
     logger.info("Bring down link on server r9")
 
-    shutdown_bringup_interface_in_kernel(tgen, 'r9', "r9-eth1", False)
+    shutdown_bringup_interface_in_kernel(tgen, "r9", "r9-eth1", False)
 
     # Check spine router r2 has only one path
     logger.info("Check spine router r2 has only one path")
@@ -412,7 +412,7 @@ def test_weighted_ecmp_link_flap():
     # Bring up link on server r9
     logger.info("Bring up link on server r9")
 
-    shutdown_bringup_interface_in_kernel(tgen, 'r9', "r9-eth1", True)
+    shutdown_bringup_interface_in_kernel(tgen, "r9", "r9-eth1", True)
 
     # Check link-bandwidth change and weighted ECMP rebalance on super-spine router r1
     logger.info(
