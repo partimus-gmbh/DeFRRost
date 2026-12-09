@@ -33,6 +33,7 @@ extern "C" {
 extern void bgp_conditional_adv_recount(struct bgp *bgp);
 extern void bgp_conditional_adv_period_set(struct bgp *bgp, uint32_t period);
 extern void bgp_conditional_adv_config_changed(struct peer *peer, afi_t afi, safi_t safi);
+extern void bgp_conditional_adv_subgroup(struct update_subgroup *subgrp);
 extern int peer_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi,
 				  const char *advertise_name,
 				  struct route_map *advertise_map,
