@@ -21,6 +21,7 @@
 #include "policy_hold.h"
 #include "privs.h"
 #include "qobj.h"
+#include "routemap.h"
 #include "vrf.h"
 #include "vty.h"
 #include "yang.h"
@@ -46,12 +47,38 @@
 __attribute__((weak)) struct zebra_privs_t bgpd_privs = {};
 __attribute__((weak)) struct event_loop *master;
 
+/*
+ * bgpd's rules, whose callbacks the commit runs by hand (model_applied()),
+ * and the route-maps, whose callbacks of the library the northbound runs
+ * as in bgpd.
+ */
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_bgp_cli_info,
 	&frr_bgp_policy_cli_info,
+	&frr_route_map_info,
 };
 
 static char refusal[1024];
+
+/*
+ * The end of a commit: after the callbacks of the libraries, inside the
+ * policy hold of the transaction, bgpd's finish with the running tree as
+ * the old one and the applied step that ends bgpd's commit.
+ */
+static int model_applied(const struct nb_transaction_applied_args *applied)
+{
+	struct nb_cb_apply_finish_args args = {};
+	char errmsg[1024] = "";
+
+	args.tree = applied->new_tree;
+	args.dnode = applied->new_tree ? applied->new_tree : applied->old_tree;
+	args.deleted = !applied->new_tree;
+	args.errmsg = errmsg;
+	args.errmsg_len = sizeof(errmsg);
+	if (args.dnode)
+		frr_bgp_info.nodes[0].cbs.apply_finish(&args);
+	return bgp_model_transaction_applied(applied);
+}
 
 void model_process_startup(void)
 {
@@ -73,6 +100,7 @@ void model_process_startup(void)
 	frr_pthread_init();
 	bgp_init();
 	bgp_pthreads_run();
+	hook_register(nb_transaction_applied, model_applied);
 }
 
 void model_process_shutdown(void)
@@ -136,8 +164,8 @@ struct lyd_node *model_parsed(const char *json)
 bool model_committed(const char *json)
 {
 	struct lyd_node *new = json ? model_parsed(json) : NULL;
-	struct nb_cb_apply_finish_args args = {};
-	struct nb_transaction_applied_args applied = {};
+	struct nb_context context = { .client = NB_CLIENT_NONE };
+	struct nb_transaction *transaction = NULL;
 	struct nb_config *candidate;
 	char errmsg[1024] = "";
 
@@ -152,19 +180,15 @@ bool model_committed(const char *json)
 		nb_config_free(candidate);
 		return false;
 	}
-	args.tree = candidate->dnode;
-	args.dnode = candidate->dnode ? candidate->dnode : running_config->dnode;
-	args.deleted = !candidate->dnode;
-	args.errmsg = errmsg;
-	args.errmsg_len = sizeof(errmsg);
-	applied.old_tree = running_config->dnode;
-	applied.new_tree = candidate->dnode;
-	policy_hold_begin();
-	if (args.dnode)
-		frr_bgp_info.nodes[0].cbs.apply_finish(&args);
-	bgp_model_transaction_applied(&applied);
-	policy_hold_end(NULL, running_config->dnode);
-	nb_config_replace(running_config, candidate, false);
+	/* validated above; a commit without a change still ends bgpd's commit */
+	if (nb_candidate_commit_prepare(context, candidate, &transaction, true, true, errmsg,
+					sizeof(errmsg)) != NB_OK) {
+		strlcpy(refusal, errmsg, sizeof(refusal));
+		nb_config_free(candidate);
+		return false;
+	}
+	nb_candidate_commit_apply(transaction, errmsg, sizeof(errmsg));
+	nb_config_free(candidate);
 	return true;
 }
 

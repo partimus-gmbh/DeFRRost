@@ -27,9 +27,10 @@ extern struct lyd_node *model_parsed(const char *json);
 
 /*
  * Commit json (NULL: the empty tree) as the backend does: bgpd's rules on
- * the candidate, then inside the policy hold the finish with the running
- * tree as the old one and the applied step that ends bgpd's commit, then
- * the committed tree replaces the running one. false where the rules
+ * the candidate, then a transaction of the northbound: inside its policy
+ * hold the callbacks of the route-maps' library, bgpd's finish with the
+ * running tree as the old one and the applied step that ends bgpd's
+ * commit, then the committed tree replaces the running one. false where the rules
  * refuse it (nothing applied) or it does not parse; the reason is in
  * model_refusal().
  */

@@ -18,8 +18,8 @@
  * neighbors 192.0.2.2 (accept-own in IPv4 VPN) and 192.0.2.3, both
  * enabled in IPv4 VPN; the l3vpns RED, BLUE and GREEN with BGP, whose VRFs
  * do not exist. A case that needs RED to import gives it a VRF ID for the
- * commit under test. The route-map RM1 permit 10 is made without a
- * command. Every commit writes the whole tree: the leak policy of each
+ * commit under test. The route-map RM1 permit 10 is part of the tree,
+ * made by the route-maps' northbound. Every commit writes the whole tree: the leak policy of each
  * l3vpn's IPv4 unicast as the case last set it.
  *
  * Each case says what is due independently of the code: the calls in
@@ -296,7 +296,8 @@ static bool tree_commit(void)
 	for (i = L_RED; i <= L_GREEN; i++)
 		l3vpn_text(inst[i], sizeof(inst[i]), i);
 	snprintfrr(text, sizeof(text),
-		   "{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM1\"}]},"
+		   "{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM1\",\"entry\":"
+		   "[{\"sequence\":10,\"action\":\"permit\"}]}]},"
 		   "\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\","
 		   "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"neighbor\":["
 		   "{\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":"
@@ -725,8 +726,11 @@ static struct peer *lookup(struct bgp *bgp, const char *address)
 int main(void)
 {
 	model_process_startup();
-	assert(route_map_index_get(route_map_get("RM1"), RMAP_PERMIT, 10));
 	tree_setup();
+	/* the tree's RM1, as its northbound made it */
+	assert(route_map_lookup_by_name("RM1") && route_map_lookup_by_name("RM1")->head &&
+	       route_map_lookup_by_name("RM1")->head->pref == 10 &&
+	       route_map_lookup_by_name("RM1")->head->type == RMAP_PERMIT);
 
 	def = bgp_get_default();
 	red = bgp_lookup_by_name("RED");
