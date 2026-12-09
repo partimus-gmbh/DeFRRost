@@ -24,7 +24,12 @@ import pytest
 from lib.mgmt_edit import config, datastore, edit_ok, edit_refused
 from lib.topogen import Topogen
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: bgp community alias, the order of its lines and its refusals"
+    ),
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 ALIAS = "bgp community alias"

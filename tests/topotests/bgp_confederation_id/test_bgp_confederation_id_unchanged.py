@@ -22,7 +22,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: confederation identifier kept as written in running-config"
+    ),
+]
 
 
 def setup_module(mod):

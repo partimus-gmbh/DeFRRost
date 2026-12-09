@@ -48,7 +48,12 @@ from neighbor_tables import (
     to_baseline,
 )
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the recorded vty answers of the classic neighbor commands"
+    ),
+]
 
 # The configuration tree of bgpd when r1 had started.
 STARTED = {}

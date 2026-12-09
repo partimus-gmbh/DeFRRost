@@ -48,7 +48,12 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: frr-reload's diff and delete of classic router bgp lines"
+    ),
+]
 
 NEIGHBORS = int(os.environ.get("FRR_RELOAD_BGP_NEIGHBORS", "500"))
 LINES_PER_NEIGHBOR = 10

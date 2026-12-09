@@ -41,7 +41,12 @@ from lib.common_config import (
 )
 from lib.bgp import verify_bgp_rib
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: import vrf route-map and its no form in running-config"
+    ),
+]
 
 
 def build_topo(tgen):

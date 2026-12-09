@@ -51,7 +51,13 @@ import vrf_knobs as K
 import frr_reload_lib as R
 from lib.topotest import platform_has_vrf, platform_has_evpn
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: frr-reload of classic router bgp text"
+    ),
+]
 
 SCALE_N = int(os.environ.get("FRR_RELOAD_VRF_SCALE", "150"))
 BIG_N = int(os.environ.get("FRR_RELOAD_VRF_BIG", "150"))

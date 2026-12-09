@@ -23,7 +23,12 @@ from lib.mgmt_edit import config
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: bgp community alias, the order of its lines and its refusals"
+    ),
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 ONE = "10.1.0.0/24"

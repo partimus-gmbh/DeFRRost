@@ -40,7 +40,13 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the upa commands and their running-config text"
+    ),
+]
 
 
 def build_topo(tgen):

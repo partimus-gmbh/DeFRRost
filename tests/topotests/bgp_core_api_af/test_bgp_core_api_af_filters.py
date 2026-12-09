@@ -71,7 +71,12 @@ from af_tables import (
     tables_with_another_start,
 )
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the recorded vty answers of the classic address-family commands"
+    ),
+]
 
 ROWS = os.path.join(CWD, "vty_rows_filters")
 

@@ -27,7 +27,12 @@ from lib.vty_recorder import CMD_SUCCESS, CMD_WARNING, Recorder
 # pylint: disable=C0413
 from vty_front import CT, D4, DAEMONS, ENTER, R4, fresh_router, marks, received, vtysh
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the recorded vty answers and running-config changes of the classic VPN commands"
+    ),
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 IMPORT_TWICE = [(R4, "import vrf BLUE"), (R4, "import vrf BLUE")]

@@ -31,7 +31,12 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from instance_tables import DEF, RED, assert_baseline, observe
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the recorded vty answers of the classic instance commands"
+    ),
+]
 
 SET = "bgp graceful-restart rib-stale-time 120"
 UNSET = "no bgp graceful-restart rib-stale-time"

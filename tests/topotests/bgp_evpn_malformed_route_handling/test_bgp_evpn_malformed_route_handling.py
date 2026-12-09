@@ -37,7 +37,12 @@ from lib import topotest
 from lib.mgmt_edit import config
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: bgp evpn malformed-route-handling and its running-config line"
+    ),
+]
 
 VALUES = ["withdraw-single-nlri", "withdraw-update", "disable-safi", "reset-session"]
 

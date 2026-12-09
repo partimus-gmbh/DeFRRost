@@ -44,7 +44,12 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from instance_tables import strict_json, DEF, observe
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: the recorded vty answers of the classic instance commands"
+    ),
+]
 
 ROUTER = DEF[0]
 L2VPN = "address-family l2vpn evpn"

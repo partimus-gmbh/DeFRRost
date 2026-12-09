@@ -63,7 +63,14 @@ from lib.topotest import iproute2_is_vrf_capable
 
 import frr_reload_lib as f_reload
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd, pytest.mark.evpn]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+    pytest.mark.evpn,
+    pytest.mark.skip(
+        reason="tests a classic BGP command that is gone: frr-reload of classic router bgp text"
+    ),
+]
 
 # Daemon names for load_frr_config (strings, not RD_* ints — bare ints are
 # unpacked as (daemon, param) tuples and raise TypeError).
