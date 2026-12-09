@@ -25,7 +25,7 @@ module frr-bgp-policy {
 
      Values are typed: a community is two 16-bit numbers or a well-known
      name, a large community three 32-bit numbers, an extended community
-     a route target or route origin of frr-vpn-types. Regular
+     a route target or route origin of frr-vpn-types or a color. Regular
      expressions are strings.
 
      Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -340,10 +340,10 @@ module frr-bgp-policy {
       list entry {
         key "sequence";
         min-elements 1;
-        must "../type = 'expanded' or ((route-target/* or route-origin/*) and not(regex))" {
+        must "../type = 'expanded' or ((route-target/* or route-origin/* or color) and not(regex))" {
           error-message "A standard entry holds at least one value and no regex.";
         }
-        must "../type = 'standard' or (regex and not(route-target/* or route-origin/*))" {
+        must "../type = 'standard' or (regex and not(route-target/* or route-origin/* or color))" {
           error-message "An expanded entry holds a regex and no values.";
         }
         description
@@ -360,6 +360,25 @@ module frr-bgp-policy {
           description
             "Route origins (site of origin).";
           uses frr-vpn-types:route-origin-set;
+        }
+        list color {
+          key "co-bits value";
+          description
+            "Color extended communities (RFC 9256 section 8.8.1, transitive
+             opaque type, subtype 0x0b).";
+          leaf co-bits {
+            type uint8 {
+              range "0..3";
+            }
+            description
+              "The Color-Only bits, the two high bits of the flags
+               (RFC 9256 section 8.8.1).";
+          }
+          leaf value {
+            type uint32;
+            description
+              "The color.";
+          }
         }
         leaf regex {
           type string {
