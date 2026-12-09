@@ -78,7 +78,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import retry
-from lib.mgmt_edit import edit_ok, wait_lists_only_backend
+from lib.mgmt_edit import edit_ok, edits_ok, wait_lists_only_backend
 
 # Required to instantiate the topology builder class.
 
@@ -160,7 +160,9 @@ def setup_module(mod):
             TopoRouter.RD_PATH, os.path.join(CWD, "{}/pathd.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -418,25 +420,36 @@ def delete_prefix_sid(rname, prefix):
     )
 
 
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+
+
+def bgp_merge(rname, name, bgp):
+    "The edit merging bgp into rname's instance name."
+    return (
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": name, "frr-bgp:bgp": bgp}]}},
+    )
+
+
 def router_bgp_shutdown_neighbor(rname, neighbor):
-    get_topogen().net[rname].cmd(
-        """ \
-        vtysh -c "conf t" \
-              -c "router bgp 1" \
-              -c " neighbor """
-        + neighbor
-        + ' shutdown"'
+    edits_ok(
+        get_topogen().gears[rname],
+        [
+            bgp_merge(
+                rname,
+                "default",
+                {"neighbor": [{"address": neighbor, "admin-state": "disable"}]},
+            )
+        ],
     )
 
 
 def router_bgp_no_shutdown_neighbor(rname, neighbor):
-    get_topogen().net[rname].cmd(
-        """ \
-        vtysh -c "conf t" \
-              -c "router bgp 1" \
-              -c " no neighbor """
-        + neighbor
-        + ' shutdown"'
+    edit_ok(
+        get_topogen().gears[rname],
+        "delete",
+        BGP + "/neighbor[address='%s']/admin-state" % neighbor,
     )
 
 
@@ -1039,13 +1052,24 @@ def test_srte_color_extended_community_step6():
             }
         },
     )
-    tgen.gears["rt6"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 1
-        address-family ipv4 unicast
-        neighbor 1.1.1.1 route-map COLOR out
-        """
+    edits_ok(
+        tgen.gears["rt6"],
+        [
+            bgp_merge(
+                "rt6",
+                "default",
+                {
+                    "neighbor": [
+                        {
+                            "address": "1.1.1.1",
+                            "address-family": {
+                                "ipv4-unicast": {"export-route-map": "COLOR"}
+                            },
+                        }
+                    ]
+                },
+            )
+        ],
     )
 
     logger.info("Without SR policy, the route should have the received color")
@@ -1060,16 +1084,18 @@ def test_srte_color_extended_community_step6():
     )
 
     delete_candidate_path("rt1", "6.6.6.6", 100)
-    edit_ok(tgen.gears["rt6"], "delete", "/frr-route-map:lib/route-map[name='COLOR']")
-    tgen.gears["rt6"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 1
-        address-family ipv4 unicast
-        no neighbor 1.1.1.1 route-map COLOR out
-        exit-address-family
-        exit
-        """
+    edits_ok(
+        tgen.gears["rt6"],
+        [
+            (
+                "delete",
+                BGP
+                + "/neighbor[address='1.1.1.1']/address-family/ipv4-unicast"
+                + "/export-route-map",
+                None,
+            ),
+            ("delete", "/frr-route-map:lib/route-map[name='COLOR']", None),
+        ],
     )
     edit_ok(
         tgen.gears["rt1"],
@@ -1134,43 +1160,89 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
         tgen.net[rname].cmd("ip link add vrf1 type vrf table 1001")
         tgen.net[rname].cmd("ip link set vrf1 up")
 
-    tgen.gears["rt6"].vtysh_cmd(
-        """
-        configure terminal
-         router bgp 1
-          address-family ipv4 vpn
-           neighbor 1.1.1.1 activate
-          exit-address-family
-         exit
-         router bgp 1 vrf vrf1
-          no bgp network import-check
-          address-family ipv4 unicast
-           network 10.200.0.0/24
-           label vpn export auto
-           rd vpn export 6:1
-           rt vpn both 52:100
-           export vpn
-           import vpn
-          exit-address-family
-        """
+    rt_both = {"as2": [{"global-admin": 52, "local-admin": 100}]}
+    edits_ok(
+        tgen.gears["rt6"],
+        [
+            bgp_merge(
+                "rt6",
+                "default",
+                {
+                    "neighbor": [
+                        {
+                            "address": "1.1.1.1",
+                            "address-family": {"ipv4-vpn": {"admin-state": "enable"}},
+                        }
+                    ]
+                },
+            ),
+            bgp_merge(
+                "rt6",
+                "vrf1",
+                {
+                    "autonomous-system": 1,
+                    "network-requires-rib-route": False,
+                    "address-family": {
+                        "ipv4-unicast": {
+                            "network": [{"prefix": "10.200.0.0/24"}],
+                            "vpn-leaking": {
+                                "export-label": "auto",
+                                "export-route-distinguisher": {
+                                    "as2": {"administrator": 6, "assigned-number": 1}
+                                },
+                                "import-route-target": rt_both,
+                                "export-route-target": rt_both,
+                                "export-to-vpn": True,
+                                "import-from-vpn": True,
+                            },
+                        }
+                    },
+                },
+            ),
+        ],
     )
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-         router bgp 1
-          address-family ipv4 vpn
-           neighbor 6.6.6.6 activate
-           neighbor 6.6.6.6 route-map SET_SR_POLICY in
-          exit-address-family
-         exit
-         router bgp 1 vrf vrf1
-          address-family ipv4 unicast
-           rd vpn export 1:1
-           rt vpn both 52:100
-           export vpn
-           import vpn
-          exit-address-family
-        """
+    # rt1 imports only: its export of vrf1 (classic "export vpn" without a
+    # label, which the model refuses) has no route of vrf1 to export
+    edits_ok(
+        tgen.gears["rt1"],
+        [
+            bgp_merge(
+                "rt1",
+                "default",
+                {
+                    "neighbor": [
+                        {
+                            "address": "6.6.6.6",
+                            "address-family": {
+                                "ipv4-vpn": {
+                                    "admin-state": "enable",
+                                    "import-route-map": "SET_SR_POLICY",
+                                }
+                            },
+                        }
+                    ]
+                },
+            ),
+            bgp_merge(
+                "rt1",
+                "vrf1",
+                {
+                    "autonomous-system": 1,
+                    "address-family": {
+                        "ipv4-unicast": {
+                            "vpn-leaking": {
+                                "export-route-distinguisher": {
+                                    "as2": {"administrator": 1, "assigned-number": 1}
+                                },
+                                "import-route-target": rt_both,
+                                "export-route-target": rt_both,
+                                "import-from-vpn": True,
+                            },
+                        }
+                    },
+                },
+            ),
+        ],
     )
 
     logger.info("Without SR Policy, the VRF route should use the IGP path")
@@ -1187,25 +1259,18 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
     result = check_vrf_route_labels([16060])
     assert result is True, result
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-         no router bgp 1 vrf vrf1
-         router bgp 1
-          address-family ipv4 vpn
-           no neighbor 6.6.6.6 route-map SET_SR_POLICY in
-           no neighbor 6.6.6.6 activate
-        """
-    )
-    tgen.gears["rt6"].vtysh_cmd(
-        """
-        configure terminal
-         no router bgp 1 vrf vrf1
-         router bgp 1
-          address-family ipv4 vpn
-           no neighbor 1.1.1.1 activate
-        """
-    )
+    for rname, peer in (("rt1", "6.6.6.6"), ("rt6", "1.1.1.1")):
+        edits_ok(
+            tgen.gears[rname],
+            [
+                ("delete", "/frr-services:services/l3vpn[name='vrf1']", None),
+                (
+                    "delete",
+                    BGP + "/neighbor[address='%s']/address-family/ipv4-vpn" % peer,
+                    None,
+                ),
+            ],
+        )
     for rname in ["rt1", "rt6"]:
         tgen.net[rname].cmd("ip link del vrf1")
 
