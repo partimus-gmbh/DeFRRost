@@ -7,7 +7,7 @@
  * The stand-ins of the unit program of the EVPN primitives
  * (test_bgp_evpn_policy.c). Each is linked in place of the
  * function of its name (--wrap=NAME, the list is in tests/bgpd/subdir.am):
- * while a command under test runs it counts its call and tells the frame
+ * while a commit or a command under test runs it counts its call and tells the frame
  * (probe_note_call()).
  *
  * Never run, so no route is withdrawn, advertised, installed or
@@ -60,11 +60,7 @@ extern void __real_bgp_evpn_mh_use_l3nhg_change(bool use);
 extern void __wrap_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
 extern void __real_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
 
-/*
- * Counted apart, not told to the frame (the totals of the cases above stay
- * as they are), the real function runs behind the count:
- *   bgp_evpn_lookup_vni.
- */
+/* Neither counted nor told to the frame, the real function runs: bgp_evpn_lookup_vni. */
 extern struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
 extern struct bgpevpn *__real_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
 
