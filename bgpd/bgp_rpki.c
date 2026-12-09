@@ -2253,16 +2253,6 @@ void rpki_vrf_unset(struct rpki_vrf *rpki_vrf)
 	rpki_vrf->retry_interval = RPKI_RETRY_INTERVAL_DEFAULT;
 }
 
-bool rpki_vrf_running(const struct rpki_vrf *rpki_vrf)
-{
-	return rpki_vrf->rtr_is_running;
-}
-
-bool rpki_vrf_restart(struct rpki_vrf *rpki_vrf)
-{
-	return reset(true, rpki_vrf) == SUCCESS;
-}
-
 unsigned int rpki_polling_period_get(const struct rpki_vrf *rpki_vrf)
 {
 	return rpki_vrf->polling_period;

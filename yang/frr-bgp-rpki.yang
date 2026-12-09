@@ -74,7 +74,13 @@ module frr-bgp-rpki {
       }
       description
         "RPKI caches of the instance's VRF. Validation runs while a cache
-         is configured.";
+         is configured.
+
+         The three intervals are used when the connection to a cache
+         starts: a change is stored and does not restart a running
+         connection. A cache that sends intervals of its own (RTR version
+         1, RFC 8210 section 6) replaces them on that connection, so they
+         hold while the cache sends none.";
       leaf polling-period {
         type uint32 {
           range "1..86400";

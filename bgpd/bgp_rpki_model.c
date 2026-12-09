@@ -7,9 +7,9 @@
  * The apply compares the tree with what the VRF's RPKI holds and calls a
  * setter where they differ, so a commit that leaves RPKI alone touches no
  * connection, and a bgpd started with the tree gets what the same tree
- * committed live gives. A change of a timer restarts a connection that
- * runs, so that it runs with the committed timers. A cache whose settings
- * change is deleted and added again. A VRF whose l3vpn has no rpki, or no
+ * committed live gives. A change of a timer is stored for the next start
+ * of the connection, as the classic commands store it. A cache whose
+ * settings change is deleted and added again. A VRF whose l3vpn has no rpki, or no
  * BGP, or that no l3vpn names, gets no rpki. Every node below rpki is
  * applied here (bgp_model_rpki_leaves).
  *
@@ -97,10 +97,6 @@ static void timers_apply(struct rpki_vrf *rpki_vrf, const struct lyd_node *rpki)
 	if (!rpki_expire_interval_set(rpki_vrf, expire))
 		zlog_err("RPKI model: VRF %s: expire interval %u refused under polling period %u",
 			 rpki_vrf_name(rpki_vrf) ?: VRF_DEFAULT_NAME, expire, polling);
-	/* a connection that runs takes timers at its start only */
-	if (rpki_vrf_running(rpki_vrf) && !rpki_vrf_restart(rpki_vrf))
-		zlog_warn("RPKI model: VRF %s: the connection did not start again with its new timers",
-			  rpki_vrf_name(rpki_vrf) ?: VRF_DEFAULT_NAME);
 }
 
 static void caches_apply(struct rpki_vrf *rpki_vrf, const struct lyd_node *rpki)
