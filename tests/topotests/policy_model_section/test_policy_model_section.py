@@ -89,9 +89,17 @@ def externals(r3, router):
 @retry(retry_timeout=90, retry_sleep=1)
 def wait_externals(r3, router, expected):
     got = externals(r3, router)
-    if got == expected:
-        return None
-    return "r3 has from %s %s, not %s" % (router.name, got, expected)
+    assert got == expected, "r3 has from %s %s, not %s" % (router.name, got, expected)
+
+
+@retry(retry_timeout=30, retry_sleep=1)
+def wait_ospfd_sets(router, name, expected):
+    "ospfd's own route-map name has expected as the set clauses of each entry."
+    out = router.vtysh_cmd("show route-map %s json" % name, isjson=True, daemon="ospfd")
+    rules = out.get("ospfd", out).get(name, {}).get("rules")
+    assert rules, "ospfd has no route-map %s: %s" % (name, out)
+    got = [rule["setClauses"] for rule in rules]
+    assert all(sets == expected for sets in got), "ospfd sets %s in %s" % (got, name)
 
 
 def names(node, module, kind):
@@ -274,9 +282,10 @@ def test_reload(tgen):
                     action["rmap-set-action"]["value"] = 88
     write_file(r2, conf, saved_file(r2, conf, section))
     r2.cmd_raises("%s --reload %s" % (RELOAD, conf))
-    wait_externals(tgen.gears["r3"], r2, {first(r2): 88, second(r2): 88})
     _, now = running_config(r2)
     assert now[FILTER] == section[FILTER] and now[ROUTE_MAP] == section[ROUTE_MAP], now
+    wait_ospfd_sets(r2, "RM", ["metric 88"])
+    wait_externals(tgen.gears["r3"], r2, {first(r2): 88, second(r2): 88})
 
 
 def test_rejected_section(tgen):
