@@ -21,7 +21,8 @@ objects, with a model bgpd on r1:
 - bgpd --model with an instance number (-I) refuses to start.
 
 r1 and r2 have traditional VXLAN devices for 100 and 200, r1 one for 300
-with the multicast group 239.1.1.30. r2 is a classic VTEP.
+with the multicast group 239.1.1.30. r2 is a VTEP of a model bgpd that
+declares a bridge domain for each of its VNIs.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -59,9 +60,6 @@ from evpn_mode_lib import (
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: r2, the classic VTEP of zebra_es/r2/frr.conf"
-    ),
 ]
 
 # The instance of the default VRF: the BGP of l3vpn default.
@@ -109,7 +107,9 @@ def tgen(request):
     r1.load_frr_config(
         os.path.join(CWD, "zebra_es/r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "zebra_es/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "zebra_es/r2/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

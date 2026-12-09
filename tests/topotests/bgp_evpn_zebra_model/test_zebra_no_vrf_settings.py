@@ -14,7 +14,9 @@ unless told not to), and all of them set again apply again.
 
 r1 has the kernel VRF GREEN with the VXLAN device of VNI 4005 in br4005,
 a static route 10.99.0.0/24 in GREEN that the route-map DENY filters, and a
-classic bgpd with advertise-all-vni.
+model bgpd with a declared domain. zebra keeps GREEN's L3VNI record of its
+own configuration and reports it as one the model ignores
+(legacyL3vniIgnored of show evpn json): the record is observed there.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -32,15 +34,12 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from evpn_mode_lib import add_vni, check_evpn_on, check_vni_type, expect
+from evpn_mode_lib import add_vni, check_evpn_on, expect
 
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
     pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: r2, the classic VTEP of zebra_es/r2/frr.conf, and no_vrf/r1/frr.conf"
-    ),
 ]
 
 VRF = "GREEN"
@@ -72,7 +71,8 @@ def tgen(request):
     r1.cmd_raises("ip link set %s up" % VRF)
     add_vni(r1, L3VNI, VRF)
     r1.load_frr_config(
-        os.path.join(CWD, "no_vrf/r1/frr.conf"), extra_daemons=["staticd"]
+        os.path.join(CWD, "no_vrf/r1/frr.conf"),
+        extra_daemons=["staticd", ("bgpd", "--model")],
     )
     tgen.start_router()
     yield tgen
@@ -125,10 +125,22 @@ def check_fec_logged(router, state, at):
     return None if text in log else "no %r" % text
 
 
+def check_l3vni_record(router, present):
+    """zebra has GREEN's L3VNI record of its configuration, or not: the
+    record the model ignores, as show evpn json reports it."""
+    out = router.vtysh_cmd("show evpn json", isjson=True)
+    if out == {}:
+        return "EVPN off"
+    records = out.get("legacyL3vniIgnored", [])
+    if ({"vrf": VRF, "vni": L3VNI} in records) == present:
+        return None
+    return "L3VNI records %s, GREEN's expected: %s" % (records, present)
+
+
 def check_applied(router, at):
     expect(check_router_id, router, ROUTER_ID)
     expect(check_filtered, router, True)
-    expect(check_vni_type, router, L3VNI, "L3")
+    expect(check_l3vni_record, router, True)
     expect(check_nht, router, False)
     expect(check_fec_logged, router, "on", at)
 
@@ -137,7 +149,8 @@ def test_settings_applied(tgen):
     """GREEN's router-id, filter and L3VNI record set: zebra applies all
     three."""
     r1 = tgen.gears["r1"]
-    expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
+    expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
+    expect(check_l3vni_record, r1, False)
     expect(check_filtered, r1, False)
     expect(check_nht, r1, True)
     at = log_length(r1)
@@ -147,7 +160,7 @@ def test_settings_applied(tgen):
 
 def test_no_vrf_removes_the_settings(tgen):
     """no vrf GREEN while its kernel device stays: zebra has no router-id
-    of GREEN, selects its static route, has 4005 as an L2VNI, resolves
+    of GREEN, selects its static route, has no L3VNI record of GREEN, resolves
     GREEN's next hops over the default route again, as the profile does,
     and has turned FEC nexthop resolution of GREEN off."""
     r1 = tgen.gears["r1"]
@@ -155,7 +168,7 @@ def test_no_vrf_removes_the_settings(tgen):
     config(r1, "configure terminal\nno vrf %s\n" % VRF)
     expect(check_router_id, r1, None)
     expect(check_filtered, r1, False)
-    expect(check_vni_type, r1, L3VNI, "L2")
+    expect(check_l3vni_record, r1, False)
     expect(check_nht, r1, True)
     expect(check_fec_logged, r1, "off", at)
 
