@@ -46,7 +46,7 @@ static inline bool bgp_zebra_announce_eligible(struct bgp_path_info *pi)
 	return (pi->type == ZEBRA_ROUTE_BGP) && subtype_ok;
 }
 
-extern void bgp_zebra_init(struct event_loop *master, unsigned short instance);
+extern void bgp_zebra_init(struct event_loop *master);
 extern void bgp_if_init(void);
 extern void bgp_zebra_init_tm_connect(void);
 extern uint32_t bgp_zebra_tm_get_id(void);

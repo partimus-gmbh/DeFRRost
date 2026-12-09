@@ -149,7 +149,7 @@ int main(int argc, char **argv)
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	vrf_init(NULL, NULL, NULL, NULL);
 	frr_pthread_init();
-	bgp_init(0);
+	bgp_init();
 	bgp_pthreads_run();
 
 	if (bgp_get(&bgp_a, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0 ||

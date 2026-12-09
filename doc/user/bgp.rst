@@ -109,13 +109,6 @@ be specified (:ref:`common-invocation-options`).
    bgpd takes its BGP configuration from mgmtd and not from classic commands,
    see :ref:`bgp-model-mode`.
 
-LABEL MANAGER
--------------
-
-.. option:: -I, --int_num
-
-   Set zclient id. This is required when using Zebra label manager in proxy mode.
-
 .. _bgp-model-mode:
 
 BGP in model mode

@@ -546,12 +546,6 @@ static struct log_ref ferr_bgp_err[] = {
 		.suggestion = "Fix the inconsistent SRv6 locator configuration between BGP and Zebra.",
 	},
 	{
-		.code = EC_BGP_INVALID_BGP_INSTANCE_ID,
-		.title = "BGP instance ID out of range",
-		.description = "BGP instance ID specified is outside the valid range",
-		.suggestion = "Set a valid instance ID in the configuration within the allowed range.",
-	},
-	{
 		.code = EC_BGP_SRV6_SID_MODE_CONFLICT,
 		.title = "BGP SRv6 SID mode configuration conflict",
 		.description = "BGP SRv6 configuration has both index-mode and auto-mode enabled simultaneously",

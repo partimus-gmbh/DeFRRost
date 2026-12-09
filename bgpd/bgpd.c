@@ -10135,7 +10135,7 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 	return 0;
 }
 
-void bgp_init(unsigned short instance)
+void bgp_init(void)
 {
 	hook_register(bgp_config_end, peer_unshut_after_cfg);
 
@@ -10146,7 +10146,7 @@ void bgp_init(unsigned short instance)
 	bgp_pthreads_init();
 
 	/* Init zebra. */
-	bgp_zebra_init(bm->master, instance);
+	bgp_zebra_init(bm->master);
 
 	/* BGP VTY commands installation.  */
 	bgp_vty_init();
