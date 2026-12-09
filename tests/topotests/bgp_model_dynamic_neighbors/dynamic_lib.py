@@ -5,7 +5,7 @@
 """
 What the modules of bgp_model_dynamic_neighbors share. r1 runs mgmtd and
 bgpd in model mode and has only ranges of dynamic neighbors, r2 and r3 run
-a classic bgpd that connects to r1 every second; all on one switch
+a model bgpd that connects to r1 every second; all on one switch
 (192.0.2.1 to 192.0.2.3 and 2001:db8::1 to ::3). The model's helpers are
 those of bgp_model_neighbor (neighbor_lib.py).
 
@@ -31,7 +31,6 @@ from neighbor_lib import (  # noqa: F401
     R2,
     R3,
     backend,
-    classic,
     commit,
     established,
     loads_ok,
@@ -80,21 +79,24 @@ def replace_ranges(r1, *pairs, maximum=None):
     edits_ok(r1, edits)
 
 
-def classic_to(router, local_as, address=R1, extra=""):
-    """router's classic instance with address (r1) as neighbor, tried every
-    second, IPv6 activated for an IPv6 address, plus the lines of extra."""
-    text = (
-        "router bgp %s\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n" % (local_as, address, address)
-    )
+def peer_to(router, local_as, address=R1, remote_as=65001):
+    """router's instance with address (r1) as neighbor of remote_as, tried
+    every second, IPv6 enabled for an IPv6 address; a neighbor more of an
+    instance there already."""
+    entry = {"address": address, "remote-as": remote_as, "timers": {"connect-retry": 1}}
     if ":" in address:
-        text += (
-            " address-family ipv6 unicast\n  neighbor %s activate\n"
-            " exit-address-family\n" % address
-        )
-    classic(router, text + extra)
+        entry["address-family"] = {"ipv6-unicast": {"admin-state": "enable"}}
+    data = {
+        "autonomous-system": local_as,
+        "ebgp-requires-policy": False,
+        "neighbor": [entry],
+    }
+    commit(router, data)
+
+
+def at(address, path=""):
+    "The path of router's neighbor address (and below it) below BGP."
+    return "/neighbor[address='%s']%s" % (address, path)
 
 
 def summary_of(router, command):
