@@ -101,9 +101,7 @@ def test_vrf_deferred_route_leak():
         expect = data["expect"]
         msg = data["msg"]
 
-        test_func = partial(
-            topotest.router_json_cmp, r1, cmd, expect
-        )
+        test_func = partial(topotest.router_json_cmp, r1, cmd, expect)
         result, diff = topotest.run_and_expect(test_func, None, count=15, wait=1)
         assert result, f"{msg}:\n{diff}"
 

@@ -47,15 +47,15 @@ def setup_module(mod):
 
     tgen.gears["pe1"].run("ip link add vrf10 type vrf table 10")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['pe1'].tgen,
-        tgen.gears['pe1'].name,
+        tgen.gears["pe1"].tgen,
+        tgen.gears["pe1"].name,
         "vrf10",
         True,
     )
     tgen.gears["pe1"].run("ip link add vrf20 type vrf table 20")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['pe1'].tgen,
-        tgen.gears['pe1'].name,
+        tgen.gears["pe1"].tgen,
+        tgen.gears["pe1"].name,
         "vrf20",
         True,
     )

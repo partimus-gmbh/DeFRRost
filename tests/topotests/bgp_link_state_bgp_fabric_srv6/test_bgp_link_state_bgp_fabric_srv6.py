@@ -28,9 +28,7 @@ def _check_rr_srv6_nlris(rr):
     expected_path = os.path.join(CWD, "rr", "expected_bgp_ls_srv6.json")
     with open(expected_path) as f:
         expected = json.load(f)
-    return topotest.router_json_cmp(
-        rr, "show bgp link-state link-state json", expected
-    )
+    return topotest.router_json_cmp(rr, "show bgp link-state link-state json", expected)
 
 
 def build_topo(tgen):

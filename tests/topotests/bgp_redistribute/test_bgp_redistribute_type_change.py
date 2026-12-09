@@ -195,7 +195,9 @@ def test_1_ospf_replaces_static_then_withdrawn():
     _, result = topotest.run_and_expect(_check_static_in_bgp, None, count=30, wait=1)
     assert result is None, "Route should still be in BGP (from OSPF now)"
 
-    step("1e. Remove OSPF route on r2 - static should be re-selected and re-redistributed")
+    step(
+        "1e. Remove OSPF route on r2 - static should be re-selected and re-redistributed"
+    )
 
     # Remove redistribute connected from OSPF
     r2.vtysh_cmd(
@@ -302,7 +304,9 @@ def test_2_static_not_redistributed_when_ospf_selected():
         return check_bgp_route(r1, "10.99.0.0/24", False)
 
     _, result = topotest.run_and_expect(_check_not_in_bgp, None, count=30, wait=1)
-    assert result is None, "Route should not be in BGP (OSPF selected but not redistributed)"
+    assert (
+        result is None
+    ), "Route should not be in BGP (OSPF selected but not redistributed)"
 
     step("2c. Remove OSPF route - static should now be redistributed")
 
