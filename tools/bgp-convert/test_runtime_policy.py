@@ -153,8 +153,8 @@ def test_policy_sites_of_a_module_run_in_order():
     )
     assert not pres.refusals
     assert (
-        "\"delete\", \"/frr-filter:lib/prefix-list[type='ipv4'][name='PL']"
-        "/entry[sequence='5']\"" in function(pres, "test_b")
+        "\"delete\", \"/frr-filter:lib/prefix-list[type='ipv4'][name='PL']\")"
+        in function(pres, "test_b")
     )
 
 
@@ -241,7 +241,7 @@ def test_a_classic_bgpd_starts_from_the_policy_given():
     assert not pres.refusals
     assert (
         'edit_ok(r1, "delete", "/frr-filter:lib/access-list[type=\'ipv4\']'
-        "[name='A']/entry[sequence='5']\")" in pres.src
+        "[name='A']\")" in pres.src
     )
 
 

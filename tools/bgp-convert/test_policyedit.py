@@ -599,9 +599,26 @@ def test_no_forms_of_the_lists_of_bgp():
     assert deletes("no bgp as-path access-list AP\n", LISTS_START) == [
         BGP_POLICY + "/as-path-list[name='AP']"
     ]
+    # the last entry: classic deletes the list it leaves empty
     assert deletes("no bgp as-path access-list AP permit ^65\n", LISTS_START) == [
-        BGP_POLICY + "/as-path-list[name='AP']/entry[sequence='5']"
+        BGP_POLICY + "/as-path-list[name='AP']"
     ]
+
+
+def test_the_last_entry_of_a_list_deleted_deletes_the_list():
+    assert deletes("no ipv6 prefix-list PL seq 5\n", LISTS_START) == [
+        FILTER + "/prefix-list[type='ipv6'][name='PL']"
+    ]
+    assert deletes(
+        "no bgp community-list standard C seq 5\n"
+        "no bgp community-list standard C seq 10\n",
+        LISTS_START,
+    ) == [BGP_POLICY + "/community-list[name='C']"]
+
+
+def test_the_last_entry_of_a_list_with_a_remark_deleted_refuses():
+    err = refusal("no access-list A seq 5\nno access-list A seq 10\n", LISTS_START)
+    assert err.reason == policyedit.EMPTY_WITH_REMARK
 
 
 def test_a_no_form_of_a_list_whose_value_the_reader_cannot_read_refuses():
