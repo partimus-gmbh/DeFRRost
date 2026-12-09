@@ -5,8 +5,8 @@
 #
 """
 A changed remote-as of a dynamic neighbor's group acts only on the
-sessions it must. r1 (model) has the range 192.0.2.0/24 of G, r2 (classic,
-AS 65002) and r3 (classic, AS 65003) connect to it every second.
+sessions it must. r1 (model) has the range 192.0.2.0/24 of G, r2 (
+AS 65002) and r3 (AS 65003) connect to it every second.
 
 A session stays where the new remote-as still accepts the AS its OPEN
 gave, with the same kind and the same AS in r1's OPEN: no NOTIFICATION at
@@ -35,7 +35,7 @@ from dynamic_lib import (
     R3,
     UNCONFIGURED,
     backend,
-    classic_to,
+    peer_to,
     commit,
     dynamic,
     dynamic_count,
@@ -104,8 +104,8 @@ def test_both_come_up_with_external(tgen):
     data["group"] = [group("G", "external")]
     data.update(ranges(RANGE))
     commit(r1, data)
-    classic_to(r2, 65002)
-    classic_to(r3, 65003)
+    peer_to(r2, 65002)
+    peer_to(r3, 65003)
     wait_for(dynamic(r1, R2), "r2 as a dynamic neighbor of external")
     wait_for(dynamic(r1, R3), "r3 as a dynamic neighbor of external")
 

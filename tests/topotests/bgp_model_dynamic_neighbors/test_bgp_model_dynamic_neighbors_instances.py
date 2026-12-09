@@ -5,8 +5,8 @@
 #
 """
 Dynamic neighbors of a view and of a tenant of the model. r1 runs mgmtd
-and bgpd in model mode; r2 (classic) shares 192.0.2.0/24 with it, r3
-(classic) shares 198.51.100.0/24 with its VRF blue, the VRF of l3vpn blue.
+and bgpd in model mode; r2 (bgpd --model) shares 192.0.2.0/24 with it, r3
+(bgpd --model) shares 198.51.100.0/24 with its VRF blue, the VRF of l3vpn blue.
 Neither instance has a configured neighbor: only the range makes their
 listener, and its removal ends the session.
 
@@ -32,12 +32,13 @@ from dynamic_lib import (
     MODULE,
     R1,
     UNCONFIGURED,
-    established,
+    at,
     backend,
-    classic,
     commit,
+    established,
     group,
     loads_ok,
+    peer_to,
     ranges,
     session,
     summary_of,
@@ -46,6 +47,7 @@ from dynamic_lib import (
 )
 from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
+from neighbor_lib import remove
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -68,9 +70,9 @@ def tgen(request):
     r1.load_frr_config(
         os.path.join(CWD, "r1/frr-instances.conf"), extra_daemons=[("bgpd", "--model")]
     )
-    tgen.gears["r2"].load_frr_config(extra_daemons=["bgpd"])
+    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.gears["r3"].load_frr_config(
-        os.path.join(CWD, "r3/frr-instances.conf"), extra_daemons=["bgpd"]
+        os.path.join(CWD, "r3/frr-instances.conf"), extra_daemons=[("bgpd", "--model")]
     )
     tgen.start_router()
     yield tgen
@@ -130,11 +132,7 @@ def test_a_range_of_a_view(tgen):
     }
     view.update(ranges(("192.0.2.2/32", "G")))
     commit(r1, {"view": [view]})
-    classic(
-        r2,
-        "router bgp 65002\n no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65010\n neighbor %s timers connect 1\n" % (R1, R1),
-    )
+    peer_to(r2, 65002, remote_as=65010)
     wait_for(
         dynamic_in(r1, "show bgp view v1 ipv4 unicast summary json", R2),
         "r2 as a dynamic neighbor of the view",
@@ -165,7 +163,7 @@ def test_a_range_with_a_password_moved_from_the_view_keeps_its_key(tgen):
             ],
         },
     )
-    classic(r2, "router bgp 65002\n neighbor %s password move-secret\n" % R1)
+    commit(r2, {"neighbor": [{"address": R1, "tcp-md5-password": "move-secret"}]})
     wait_for(
         dynamic_in(r1, "show bgp view v1 ipv4 unicast summary json", R2),
         "r2 as a dynamic neighbor of the view with the key",
@@ -177,7 +175,7 @@ def test_a_range_with_a_password_moved_from_the_view_keeps_its_key(tgen):
             ("merge", BGP, {MODULE: ranges(("192.0.2.2/32", "D"))}),
         ],
     )
-    classic(r2, "router bgp 65002\n neighbor %s remote-as 65001\n" % R1)
+    commit(r2, {"neighbor": [{"address": R1, "remote-as": 65001}]})
     wait_for(
         dynamic_in(r1, "show bgp ipv4 unicast summary json", R2),
         "r2 as a dynamic neighbor of the default instance with the key",
@@ -208,7 +206,7 @@ def test_a_configured_neighbor_removed_beside_its_range_keeps_the_key(tgen):
         "r2 back as a dynamic neighbor with the key",
     )
     edits_ok(r1, [("remove", BGP + "/dynamic-neighbors", None)])
-    classic(r2, "router bgp 65002\n no neighbor %s\n" % R1)
+    remove(r2, at(R1))
 
 
 def test_a_range_of_a_tenant(tgen):
@@ -231,12 +229,7 @@ def test_a_range_of_a_tenant(tgen):
             }
         },
     )
-    classic(
-        r3,
-        "router bgp 65003\n no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65001\n neighbor %s timers connect 1\n"
-        % (R1_BLUE, R1_BLUE),
-    )
+    peer_to(r3, 65003, address=R1_BLUE)
     wait_for(
         dynamic_in(r1, "show bgp vrf blue ipv4 unicast summary json", R3_BLUE),
         "r3 as a dynamic neighbor of the tenant",
