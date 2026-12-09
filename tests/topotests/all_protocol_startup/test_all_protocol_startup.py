@@ -109,7 +109,9 @@ def setup_module(module):
                 "ospf6d", "{}/r{}/ospf6d.conf".format(thisDir, i)
             )
         net["r{}".format(i)].loadConf("isisd", "{}/r{}/isisd.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("bgpd", "{}/r{}/bgpd.conf".format(thisDir, i))
+        net["r{}".format(i)].loadConf(
+            "bgpd", "{}/r{}/bgpd.conf".format(thisDir, i), "--model"
+        )
         if net["r{}".format(i)].daemon_available("ldpd"):
             # Only test LDPd if it's installed and Kernel >= 4.5
             net["r{}".format(i)].loadConf("ldpd", "{}/r{}/ldpd.conf".format(thisDir, i))
