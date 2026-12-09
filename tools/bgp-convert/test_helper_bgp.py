@@ -255,7 +255,8 @@ def validate_all(docs):
 
 def compare_start(topo, input_dict=None):
     """Per router of a start: ("equal", doc), ("unbuilt", NotBuilt, the
-    converter's refusals) or ("differ", detail)."""
+    converter's refusals), ("refused", doc, the converter's refusals) for
+    a start only the module builds, or ("differ", detail)."""
     texts = helper_text(topo, input_dict, True)
     routers = input_dict if input_dict is not None else topo["routers"]
     out = {}
@@ -271,7 +272,7 @@ def compare_start(topo, input_dict=None):
             out[name] = ("unbuilt", err, res.refusals)
             continue
         if res.refusals:
-            out[name] = ("differ", "the converter refuses %s" % (res.refusals[:2],))
+            out[name] = ("refused", doc, res.refusals[:2])
             continue
         tool = model.document(res)
         _implied_notation(tool, texts.get(name, ""))
@@ -294,7 +295,9 @@ def _implied_notation(doc, text):
 
 def compare_change(topo, router, start, change):
     """A change at run time of one router: ("equal", state after),
-    ("unbuilt", NotBuilt, the converter's refusal) or ("differ", detail)."""
+    ("unbuilt", NotBuilt, the converter's refusal), ("refused", state
+    after, the converter's refusal) for a change only the module builds,
+    or ("differ", detail)."""
     text = helper_text(topo, {router: start}, True)[router]
     lines = ["configure terminal"]
     lines += helper_text(topo, {router: change}, False)[router].splitlines()
@@ -312,11 +315,11 @@ def compare_change(topo, router, start, change):
         except snippet.Refused as refused:
             return ("unbuilt", err, refused.reason)
         return ("unbuilt", err, None)
+    mine = tenants_kept(applied(before, doc, removes))
     try:
         state.apply(lines)
     except snippet.Refused as refused:
-        return ("differ", "the converter refuses %r: %s" % (refused.args, lines))
-    mine = tenants_kept(applied(before, doc, removes))
+        return ("refused", unflatten(mine), refused.reason)
     tool = snippet.flatten(state.doc)
     if mine != tool:
         only_tool = {p: v for p, v in tool.items() if mine.get(p, "-") != v}
@@ -677,25 +680,24 @@ EXPECTED_UNBUILT = {
         "disable_connected_check",
         bgp_model_config.CONNECTED_REASON,
     ),
-    "evpn": ("l2vpn", bgp_model_config.EVPN_REASON),
 }
 
 # Inputs the module builds whose helper lines the converter's reader does
-# not take: an abbreviation of a classic word. Each has a test of its own.
-CONVERTER_REFUSES = {"aggregate-summary"}
+# not take: an abbreviation of a classic word, and EVPN, which lives in
+# frr-services. The module's document still validates.
+CONVERTER_REFUSES = {"aggregate-summary", "evpn"}
 
 # JSON topologies with BGP the module does not build, per router.
-TOPOLOGY_UNBUILT = {
-    "evpn_type5_test_topo1/evpn_type5_topo1.json": {
-        "e1": "l2vpn",
-        "d1": "l2vpn",
-        "d2": "l2vpn",
-    },
-    "evpn_type5_test_topo1/evpn_type5_chaos_topo1.json": {
-        "e1": "l2vpn",
-        "d1": "l2vpn",
-        "d2": "l2vpn",
-    },
+TOPOLOGY_UNBUILT = {}
+
+# JSON topologies with routers the module builds and the converter does
+# not take (EVPN).
+_EVPN_ROUTERS = {"e1", "d1", "d2"}
+TOPOLOGY_CONVERTER_REFUSES = {
+    "evpn_type5_test_topo1/evpn_type5_topo1.json": _EVPN_ROUTERS,
+    "evpn_type5_test_topo1/evpn_type5_chaos_topo1.json": _EVPN_ROUTERS,
+    "bgp_unique_rid/bgp_unique_rid.json": set(),
+    "bgp_unique_rid/bgp_unique_rid_vrf.json": set(),
 }
 
 # JSON files with BGP that are no topology a test builds: no test names
@@ -743,10 +745,15 @@ def test_topology(rel):
         pytest.skip("no topology of a test")
     topo = topology(os.path.join(TOPOTESTS, rel))
     unbuilt = TOPOLOGY_UNBUILT.get(rel, {})
+    refused = TOPOLOGY_CONVERTER_REFUSES.get(rel, set())
     docs = []
     for name, outcome in compare_start(topo).items():
         if name in unbuilt:
             _check_unbuilt(outcome, unbuilt[name])
+            continue
+        if name in refused:
+            assert outcome[0] == "refused", (name, outcome)
+            docs.append(("%s %s" % (rel, name), outcome[1]))
             continue
         assert outcome[0] == "equal", (name, outcome)
         docs.append(("%s %s" % (rel, name), outcome[1]))
@@ -767,9 +774,9 @@ def test_start(name):
         _check_unbuilt(outcome, *EXPECTED_UNBUILT[name])
         return
     if name in CONVERTER_REFUSES:
-        assert outcome[0] == "differ", outcome
-        return
-    assert outcome[0] == "equal", outcome
+        assert outcome[0] == "refused", outcome
+    else:
+        assert outcome[0] == "equal", outcome
     validate_all([(name, outcome[1])])
 
 
@@ -784,7 +791,10 @@ def test_change(name):
         key, reason = EXPECTED_UNBUILT[name]
         assert outcome[0] == "unbuilt" and outcome[1].key == key, outcome
         return
-    assert outcome[0] == "equal", outcome
+    if name in CONVERTER_REFUSES:
+        assert outcome[0] == "refused", outcome
+    else:
+        assert outcome[0] == "equal", outcome
     validate_all([(name, outcome[1])])
 
 
