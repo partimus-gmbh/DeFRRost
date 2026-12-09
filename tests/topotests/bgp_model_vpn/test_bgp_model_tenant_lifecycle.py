@@ -9,7 +9,7 @@ A bgpd
 frr-services, as instances of their VRFs.
 
 r1 runs bgpd --model with a base instance (AS 65001) and r2 as its
-neighbor; r2 runs a classic bgpd (AS 65002). The tenants have no neighbors
+neighbor; r2 runs bgpd --model (AS 65002). The tenants have no neighbors
 yet: what they promise shows at r1, in bgpd (show bgp vrfs json,
 show bgp state-text), the kernel (the VRF device a tenant links to) and
 zebra (its l3vpn state). r2's session to the base instance shows that a
@@ -92,11 +92,11 @@ BEFORE = {}
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 with bgpd --model and r2 with a classic bgpd, on one switch."
+    "r1 and r2 with bgpd --model, on one switch."
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
-    tgen.gears["r2"].load_frr_config()
+    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

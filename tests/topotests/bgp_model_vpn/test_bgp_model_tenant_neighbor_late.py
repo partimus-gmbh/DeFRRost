@@ -12,7 +12,7 @@ socket setting, in a bgpd --model.
 
 r1 runs bgpd --model with the base instance (AS 65001, r2 its neighbor)
 and the tenant RED (the base instance's AS) on the VRF red, which the test
-makes and deletes: r1-eth1 (192.0.2.1/24) in red toward r3 (classic, AS
+makes and deletes: r1-eth1 (192.0.2.1/24) in red toward r3 (AS
 65003) at 192.0.2.2, which connects to r1 with the password.
 
 - RED's passive neighbor r3 with password RED1 and TCP MSS 300 before
@@ -37,7 +37,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok
+from lib.mgmt_edit import config_loads_ok
 from tenant_lib import (
     UNLINKED,
     backend,
@@ -59,6 +59,7 @@ from tenant_neighbor_lib import (
     make_red,
     not_established,
     start,
+    peer_merge,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -117,11 +118,7 @@ def test_a_passive_neighbor_before_its_vrf(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
-    config(
-        r3,
-        "configure terminal\nrouter bgp 65003\n neighbor %s password %s\n"
-        % (R1, PASSWORD),
-    )
+    peer_merge(r3, neighbor=[{"address": R1, "tcp-md5-password": PASSWORD}])
     commit_red(
         r1,
         neighbor=[

@@ -59,7 +59,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config, config_loads_ok
+from lib.mgmt_edit import config_loads_ok
 from tenant_af_lib import (
     NO_ANSWER,
     commit_tenant,
@@ -88,6 +88,8 @@ from tenant_neighbor_lib import (
     route_via,
     start,
     talks_to,
+    peer_merge,
+    peer_remove,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -131,7 +133,7 @@ DAMP = {
 # r3's address in red, for distance-by-source
 CE_SUBNET = "192.0.2.0/24"
 
-# the classic routers and their neighbor r1 (r4's is the interface)
+# the CEs and their neighbor r1 (r4's is the interface)
 PEERS = (("r2", R1), ("r3", R1), ("r4", R4_IF))
 # the same answer in this many reads in a row is a settled one
 SETTLE = 3
@@ -262,11 +264,11 @@ def r3_path_is(r1, want):
 
 def r3_announces(r3, announce):
     "r3 announces NET3 (announce) or withdraws it."
-    config(
-        r3,
-        "configure terminal\nrouter bgp 65003\naddress-family ipv4 unicast\n"
-        "%snetwork %s\n" % ("" if announce else "no ", NET3),
-    )
+    if announce:
+        family = {"ipv4-unicast": {"network": [{"prefix": NET3}]}}
+        peer_merge(r3, **{"address-family": family})
+    else:
+        peer_remove(r3, "/address-family/ipv4-unicast/network[prefix='%s']" % NET3)
 
 
 def flap(r1, r3, after):
@@ -279,7 +281,7 @@ def flap(r1, r3, after):
 
 
 def peer_states(tgen):
-    "Per classic router, the state of its session to r1 and its count of sessions."
+    "Per CE, the state of its session to r1 and its count of sessions."
     got = {}
     for name, address in PEERS:
         peer = neighbor(tgen.gears[name], address) or {}
@@ -380,10 +382,9 @@ def test_red_with_its_ces(tgen):
         neighbor=[ce3()],
         **{"interface-neighbor": [ce4_dual()], "network-requires-rib-route": False}
     )
-    config(
-        r4,
-        "configure terminal\nrouter bgp 65004\naddress-family ipv6 unicast\n"
-        "neighbor %s activate\n" % R4_IF,
+    family = {"ipv6-unicast": {"admin-state": "enable"}}
+    peer_merge(
+        r4, **{"interface-neighbor": [{"interface": R4_IF, "address-family": family}]}
     )
     wait_for(talks_to(r3, R1, BASE_AS), "r3 does not talk to RED", count=90)
     wait_for(talks_to(r4, R4_IF, BASE_AS), "r4 does not talk to RED", count=90)

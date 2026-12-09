@@ -9,8 +9,8 @@ of tenant_lib: r1 runs bgpd --model with the base instance (AS 65001, r2 as
 its neighbor at 192.0.2.2 on s1) and the tenant RED on the VRF red, which
 the tests make: r1-eth1 (192.0.2.1/24, toward r3 on s2) and r1-eth2 (no
 IPv4 address, toward r4 on s3) are in red, beside the dummy red-if
-(10.0.1.1). r3 (classic, AS 65003) is a CE of RED at 192.0.2.2, the
-address r2 has in the default VRF; r4 (classic, AS 65004) is a CE of RED
+(10.0.1.1). r3 (AS 65003) is a CE of RED at 192.0.2.2, the
+address r2 has in the default VRF; r4 (AS 65004) is a CE of RED
 behind the interface neighbor r1-eth2. r3 announces NET3, r4 NET4.
 
 A promise is read where it shows: at the CE (its session, the AS it talks
@@ -107,17 +107,24 @@ def ce4():
 
 
 def start(request, switches):
-    """r1 with bgpd --model and the others with a classic bgpd (their
-    frr.conf has `router bgp`), on the switches (name: routers)."""
+    """Every router with bgpd --model (the others' BGP is the YANG section
+    of their frr.conf), on the switches (name: routers)."""
     tgen = Topogen(switches, request.module.__name__)
     tgen.start_topology()
-    for name, router in tgen.routers().items():
-        if name == "r1":
-            router.load_frr_config(extra_daemons=[("bgpd", "--model")])
-        else:
-            router.load_frr_config()
+    for router in tgen.routers().values():
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     return tgen
+
+
+def peer_merge(router, **leaves):
+    "Merge leaves into the base instance of a CE or of r2 and commit."
+    edit_ok(router, "merge", BGP, {"frr-bgp:bgp": leaves})
+
+
+def peer_remove(router, below):
+    "Remove below of the base instance of a CE or of r2 and commit."
+    edit_ok(router, "remove", BGP + below)
 
 
 def make_red(r1, interfaces=("r1-eth1", "r1-eth2")):

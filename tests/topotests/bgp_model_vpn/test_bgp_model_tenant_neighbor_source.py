@@ -13,7 +13,7 @@ session does not come up until the interface is back.
 
 r1 runs bgpd --model with the base instance (AS 65001, r2 its neighbor)
 and the tenant RED (the base instance's AS) on the VRF red: r1-eth1
-(192.0.2.1/24) toward r3 (classic, AS 65003) at 192.0.2.2, and the dummy
+(192.0.2.1/24) toward r3 (AS 65003) at 192.0.2.2, and the dummy
 red-src (10.0.1.5) that is RED's source interface toward r3. The VRF blue
 is where red-src moves.
 
@@ -42,7 +42,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from tenant_lib import (
     backend,
     established,
@@ -68,6 +68,8 @@ from tenant_neighbor_lib import (
     stays_down,
     talks_to,
     told,
+    peer_merge,
+    peer_remove,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -155,15 +157,17 @@ def test_the_base_session_and_the_vrfs(tgen):
     r1.cmd_raises("ip link add %s type dummy" % SOURCE)
     move_source(r1, "red")
     r3.cmd_raises("ip route add %s/32 via %s" % (SOURCE_ADDRESS, R1))
-    config(
+    peer_remove(r3, "/neighbor[address='%s']" % R1)
+    peer_merge(
         r3,
-        "configure terminal\n"
-        "router bgp 65003\n"
-        " no neighbor %s\n"
-        " neighbor %s remote-as external\n"
-        " neighbor %s passive\n"
-        " neighbor %s disable-connected-check\n"
-        % (R1, SOURCE_ADDRESS, SOURCE_ADDRESS, SOURCE_ADDRESS),
+        neighbor=[
+            {
+                "address": SOURCE_ADDRESS,
+                "remote-as": "external",
+                "transport": {"passive-mode": True},
+                "connected-check": False,
+            }
+        ],
     )
 
 
@@ -195,13 +199,12 @@ def test_incoming_with_the_source_interface(tgen):
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
     red_neighbor(r1, transport={"passive-mode": True})
-    config(
+    peer_remove(r3, "/neighbor[address='%s']" % SOURCE_ADDRESS)
+    peer_merge(
         r3,
-        "configure terminal\n"
-        "router bgp 65003\n"
-        " no neighbor %s\n"
-        " neighbor %s remote-as external\n"
-        " neighbor %s timers connect 1\n" % (SOURCE_ADDRESS, R1, R1),
+        neighbor=[
+            {"address": R1, "remote-as": "external", "timers": {"connect-retry": 1}}
+        ],
     )
     wait_for(talks_to(r3, R1, BASE_AS), "r3 does not reach RED", count=90)
     wait_for(away(r1, CE, {}), "r1 shows red-src as away")

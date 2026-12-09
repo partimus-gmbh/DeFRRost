@@ -9,11 +9,11 @@ makes, changes and removes the neighbors, interface neighbors and
 groups of a tenant through the code of the base instance's and the
 views' neighbors, the instance as a parameter.
 
-r1 runs bgpd --model with the base instance (AS 65001) and r2 (classic,
-AS 65002) at 192.0.2.2 as its neighbor. The tenant RED has no AS of its
-own (the base instance's: the CEs talk to AS 65001). r3 (classic, AS
+r1 runs bgpd --model with the base instance (AS 65001) and r2 (bgpd
+--model, AS 65002) at 192.0.2.2 as its neighbor. The tenant RED has no AS of its
+own (the base instance's: the CEs talk to AS 65001). r3 (AS
 65003) is RED's neighbor at 192.0.2.2 as well, behind r1-eth1 in the VRF
-red; r4 (classic, AS 65004) is RED's interface neighbor on r1-eth2
+red; r4 (AS 65004) is RED's interface neighbor on r1-eth2
 (tenant_neighbor_lib).
 
 - RED made before its VRF, the VRF made: no listener while RED has no
@@ -51,7 +51,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from tenant_lib import (
     BGP,
     UNLINKED,
@@ -98,6 +98,7 @@ from tenant_neighbor_lib import (
     talks_to,
     told,
     vrf_established,
+    peer_merge,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -332,16 +333,9 @@ def test_the_tenant_removed_with_its_neighbors(tgen):
         pytest.skip(tgen.errors)
     r1, r2, r3, r4 = (tgen.gears[name] for name in ("r1", "r2", "r3", "r4"))
     before3, before4 = session(r3, R1), session(r4, R4_IF)
-    config(
-        r3,
-        "configure terminal\nrouter bgp 65003\n neighbor %s graceful-restart-disable\n"
-        % R1,
-    )
-    config(
-        r4,
-        "configure terminal\nrouter bgp 65004\n neighbor %s graceful-restart-disable\n"
-        % R4_IF,
-    )
+    disable = {"graceful-restart": {"mode": "disable"}}
+    peer_merge(r3, neighbor=[dict(address=R1, **disable)])
+    peer_merge(r4, **{"interface-neighbor": [dict(interface=R4_IF, **disable)]})
     wait_for(back_up(r3, R1, before3), "r3 did not come back", count=90)
     wait_for(back_up(r4, R4_IF, before4), "r4 did not come back", count=90)
     before3, before4 = session(r3, R1), session(r4, R4_IF)
