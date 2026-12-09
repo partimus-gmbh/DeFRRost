@@ -39,6 +39,7 @@
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_nhc.h"
 #include "bgpd/bgp_trace.h"
+#include "bgpd/bgp_conditional_adv.h"
 
 
 /********************
@@ -933,6 +934,9 @@ void subgroup_announce_table(struct update_subgroup *subgrp)
 	 */
 	bgp_family_tables_walk(peer->bgp, afi, safi, subgroup_announce_dests, subgrp);
 	UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
+
+	/* the routes of a met condition, in the form it gives them */
+	bgp_conditional_adv_subgroup(subgrp);
 
 	/*
 	 * We walked through the whole RIB -- make sure our version number

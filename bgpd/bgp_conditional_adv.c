@@ -176,6 +176,40 @@ static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi, safi_t safi
 }
 
 /*
+ * The routes of the advertise-map of subgrp's peers, after a full
+ * announcement of its table: that sends each route in the form of the
+ * outbound policy, the routes of a met condition go in the form the
+ * conditional advertisement gives them. Every full announcement (a
+ * ROUTE-REFRESH, a policy change, a subgroup made or split) ends so, none
+ * undoes the advertisement until the next scan. An unmet condition needs
+ * nothing here: subgroup_announce_check() keeps those routes out.
+ */
+void bgp_conditional_adv_subgroup(struct update_subgroup *subgrp)
+{
+	struct peer *peer = SUBGRP_PEER(subgrp);
+	afi_t afi = SUBGRP_AFI(subgrp);
+	safi_t safi = SUBGRP_SAFI(subgrp);
+	struct bgp_filter *filter = &peer->filter[afi][safi];
+	struct cond_adv_walk walk = {
+		.peer = peer,
+		.afi = afi,
+		.safi = safi,
+		.subgrp = subgrp,
+		.update_type = UPDATE_TYPE_ADVERTISE,
+	};
+
+	if (filter->advmap.update_type != UPDATE_TYPE_ADVERTISE || !filter->advmap.aname ||
+	    !filter->advmap.cname || !route_map_lookup_by_name(filter->advmap.cname))
+		return;
+	/* the conf peer of the group may hold a map pointer older than the map */
+	walk.rmap = route_map_lookup_by_name(filter->advmap.aname);
+	if (!walk.rmap)
+		return;
+	walk.addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
+	bgp_family_tables_walk(peer->bgp, afi, safi, bgp_conditional_adv_table, &walk);
+}
+
+/*
  * The conditional advertisement of the family afi/safi of peer, an
  * established configured neighbor: the condition evaluated over the routes
  * of the family, the routes of the advertise-map sent or withdrawn. Where
@@ -252,21 +286,23 @@ static void bgp_conditional_adv_family(struct peer *peer, afi_t afi, safi_t safi
 		update_group_adjust_peer(paf);
 	}
 
-	/* Send regular update as per the existing policy.
-	 * There is a change in route-map, match-rule, ACLs,
-	 * or route-map filter configuration on the same peer.
+	/*
+	 * A change of the configuration: the whole table, which ends with the
+	 * routes of the advertise-map (bgp_conditional_adv_subgroup()).
 	 */
 	if (peer->advmap_config_change[afi][safi]) {
-		bgp_cond_adv_debug("%s: Configuration is changed on peer %s for %s, send the normal update first.",
+		bgp_cond_adv_debug("%s: Configuration is changed on peer %s for %s, announce the table.",
 				   __func__, peer->host, get_afi_safi_str(afi, safi, false));
+		peer->advmap_config_change[afi][safi] = false;
 		if (paf) {
 			update_subgroup_split_peer(paf, NULL);
 			subgrp = paf->subgroup;
 
-			if (subgrp && subgrp->update_group)
-				subgroup_announce_table(paf->subgroup);
+			if (subgrp && subgrp->update_group) {
+				subgroup_announce_table(subgrp);
+				return;
+			}
 		}
-		peer->advmap_config_change[afi][safi] = false;
 	}
 
 	/* Send update as per the conditional advertisement */
