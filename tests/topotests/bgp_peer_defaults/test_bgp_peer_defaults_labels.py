@@ -5,7 +5,8 @@
 #
 """
 A family is activated through peer_activate() also when a new neighbor
-takes it from `bgp default ipv4-labeled-unicast`, and the deletion of
+takes it from the instance's default (neighbor-defaults admin-state of
+IPv4 labeled unicast), and the deletion of
 the last labeled unicast neighbor ends the allocation of labels for new
 routes as a deactivation does (bgp_afi_safi_release(), bgpd/bgpd.c).
 
@@ -27,20 +28,23 @@ import os
 import sys
 
 import pytest
-from lib.mgmt_edit import config
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from peer_defaults_lib import R1, R2, established, loads_ok, start, wait_for
+from peer_defaults_lib import (
+    R1,
+    R2,
+    bgp_merge,
+    bgp_remove,
+    established,
+    loads_ok,
+    start,
+    wait_for,
+)
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic text at run time; caps and enforce_replay check classic running-config text"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROUTE = "10.0.1.0/24"
 LATER = "10.0.9.0/24"
@@ -71,29 +75,49 @@ def test_the_first_neighbor_gets_labels(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(
+    bgp_merge(
         r2,
-        "configure terminal\nrouter bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " no bgp default ipv4-unicast\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 labeled-unicast\n"
-        "  neighbor %s activate\n" % (R1, R1, R1),
+        {
+            "autonomous-system": 65002,
+            "ebgp-requires-policy": False,
+            "network-requires-rib-route": False,
+            "neighbor-defaults": {
+                "address-family": {"ipv4-unicast": {"admin-state": "disable"}}
+            },
+            "neighbor": [
+                {
+                    "address": R1,
+                    "remote-as": 65001,
+                    "timers": {"connect-retry": 1},
+                    "address-family": {
+                        "ipv4-labeled-unicast": {"admin-state": "enable"}
+                    },
+                }
+            ],
+        },
     )
-    config(
+    bgp_merge(
         r1,
-        "configure terminal\nrouter bgp 65001\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " no bgp default ipv4-unicast\n"
-        " bgp default ipv4-labeled-unicast\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n"
-        " exit-address-family\n"
-        " neighbor %s remote-as 65002\n"
-        " neighbor %s timers connect 1\n" % (ROUTE, R2, R2),
+        {
+            "autonomous-system": 65001,
+            "ebgp-requires-policy": False,
+            "network-requires-rib-route": False,
+            "neighbor-defaults": {
+                "address-family": {
+                    "ipv4-unicast": {"admin-state": "disable"},
+                    "ipv4-labeled-unicast": {"admin-state": "enable"},
+                }
+            },
+            "address-family": {"ipv4-unicast": {"network": [{"prefix": ROUTE}]}},
+        },
+    )
+    bgp_merge(
+        r1,
+        {
+            "neighbor": [
+                {"address": R2, "remote-as": 65002, "timers": {"connect-retry": 1}}
+            ]
+        },
     )
     wait_for(established(r2, R1), "r2 never reached r1")
 
@@ -111,12 +135,9 @@ def test_no_label_for_a_route_after_the_last_neighbor(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    config(
-        r1,
-        "configure terminal\nrouter bgp 65001\n"
-        " no neighbor %s\n"
-        " address-family ipv4 unicast\n"
-        "  network %s\n" % (R2, LATER),
+    bgp_remove(r1, "/neighbor[address='%s']" % R2)
+    bgp_merge(
+        r1, {"address-family": {"ipv4-unicast": {"network": [{"prefix": LATER}]}}}
     )
 
     def selected():

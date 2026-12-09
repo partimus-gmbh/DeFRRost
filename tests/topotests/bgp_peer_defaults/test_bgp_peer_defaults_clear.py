@@ -5,7 +5,7 @@
 #
 """
 `clear bgp X` ends a prefix overflow also while the instance is shut
-down (bgp shutdown), and starts no session the shutdown suppresses: the
+down (its admin-state disable), and starts no session the shutdown suppresses: the
 release of the overflow starts the session only where nothing else
 suppresses its start (peer_maximum_prefix_clear_overflow(), as the
 release of the RTT latch).
@@ -19,20 +19,24 @@ import os
 import sys
 
 import pytest
-from lib.mgmt_edit import config
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from peer_defaults_lib import R1, R2, established, loads_ok, neighbor, start, wait_for
+from peer_defaults_lib import (
+    R1,
+    R2,
+    bgp_merge,
+    bgp_remove,
+    established,
+    loads_ok,
+    neighbor,
+    start,
+    wait_for,
+)
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic text at run time; caps and enforce_replay check classic running-config text"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # bgp_event_update(), bgpd/bgp_fsm.c
 FAILED_START = "Failure handling event BGP_Start"
@@ -61,25 +65,38 @@ def test_the_overflow(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(
+    bgp_merge(
         r2,
-        "configure terminal\nrouter bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " no bgp network import-check\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 unicast\n"
-        "  network 10.0.21.0/24\n"
-        "  network 10.0.22.0/24\n" % (R1, R1),
+        {
+            "autonomous-system": 65002,
+            "ebgp-requires-policy": False,
+            "network-requires-rib-route": False,
+            "neighbor": [
+                {"address": R1, "remote-as": 65001, "timers": {"connect-retry": 1}}
+            ],
+            "address-family": {
+                "ipv4-unicast": {
+                    "network": [{"prefix": "10.0.21.0/24"}, {"prefix": "10.0.22.0/24"}]
+                }
+            },
+        },
     )
-    config(
+    bgp_merge(
         r1,
-        "configure terminal\nrouter bgp 65001\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65002\n"
-        " neighbor %s timers connect 1\n"
-        " address-family ipv4 unicast\n"
-        "  neighbor %s maximum-prefix 1\n" % (R2, R2, R2),
+        {
+            "autonomous-system": 65001,
+            "ebgp-requires-policy": False,
+            "neighbor": [
+                {
+                    "address": R2,
+                    "remote-as": 65002,
+                    "timers": {"connect-retry": 1},
+                    "address-family": {
+                        "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
+                    },
+                }
+            ],
+        },
     )
 
     def overflowed():
@@ -95,18 +112,13 @@ def test_a_clear_while_the_instance_is_shut_down(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(r1, "configure terminal\nrouter bgp 65001\n bgp shutdown\n")
+    bgp_merge(r1, {"admin-state": "disable"})
     at = len(log_since(r1, 0))
     r1.vtysh_cmd("clear bgp %s" % R2)
     assert "prefixesConfigExceedMax" not in neighbor(
         r1, R2
     ), "the clear left the overflow"
-    config(
-        r2,
-        "configure terminal\nrouter bgp 65002\n"
-        " address-family ipv4 unicast\n"
-        "  no network 10.0.22.0/24\n",
-    )
-    config(r1, "configure terminal\nrouter bgp 65001\n no bgp shutdown\n")
+    bgp_remove(r2, "/address-family/ipv4-unicast/network[prefix='10.0.22.0/24']")
+    bgp_merge(r1, {"admin-state": "enable"})
     wait_for(established(r2, R1), "the session never came up")
     assert FAILED_START not in log_since(r1, at), "r1 started a suppressed session"
