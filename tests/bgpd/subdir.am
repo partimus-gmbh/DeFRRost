@@ -566,6 +566,29 @@ nodist_tests_bgpd_test_bgp_vpn_label_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_label.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_distance
+endif
+tests_bgpd_test_bgp_model_distance_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_distance_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_distance_LDADD = $(BGP_TEST_LDADD)
+# the routes of a family given to zebra again (test_bgp_model_distance.c)
+tests_bgpd_test_bgp_model_distance_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_announce_table \
+	# end
+tests_bgpd_test_bgp_model_distance_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_model_distance.c \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_model_distance_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_distance.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_labelpool_retry
 endif
 tests_bgpd_test_bgp_labelpool_retry_CFLAGS = $(TESTS_CFLAGS)
