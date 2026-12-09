@@ -690,8 +690,9 @@ static void refused_with(const char *name, const struct parts *parts, const char
  * A built binding: its name in the texts of the cases, and its JSON in a
  * family with %s for the name of its map or list (first M or P, then N
  * or Q); the families that take it (those whose node of the classic CLI
- * has its command) and those whose schema has it but that refuse it as
- * not of the family.
+ * has its command), those whose schema has it but that refuse it as
+ * not of the family, and those whose classic node has it but that refuse
+ * it as not built.
  */
 static const struct {
 	const char *name;
@@ -700,15 +701,16 @@ static const struct {
 	const char *second;
 	unsigned int in;
 	unsigned int not_of;
+	unsigned int not_built;
 } built_bindings[] = {
 	{ "the import map", "\"import-route-map\":\"%s\"", "M", "N",
 	  FAM_UNICAST | FAM_VPN | FAM_EVPN | FAM_FLOWSPEC },
 	{ "the export map", "\"export-route-map\":\"%s\"", "M", "N",
 	  FAM_UNICAST | FAM_VPN | FAM_EVPN | FAM_FLOWSPEC },
 	{ "the import prefix-list", "\"import-prefix-list\":\"%s\"", "P", "Q",
-	  FAM_UNICAST | FAM_VPN | FAM_FLOWSPEC, FAM_EVPN },
+	  FAM_UNICAST | FAM_VPN, FAM_EVPN, FAM_FLOWSPEC },
 	{ "the export prefix-list", "\"export-prefix-list\":\"%s\"", "P", "Q",
-	  FAM_UNICAST | FAM_VPN | FAM_FLOWSPEC, FAM_EVPN },
+	  FAM_UNICAST | FAM_VPN, FAM_EVPN, FAM_FLOWSPEC },
 	{ "the import access-list", "\"import-access-list\":\"%s\"", "P", "Q",
 	  FAM_UNICAST | FAM_VPN, FAM_EVPN },
 	{ "the export access-list", "\"export-access-list\":\"%s\"", "P", "Q",
@@ -745,7 +747,7 @@ static void built_binding_cases(size_t i)
 	};
 	char first[256], second[256], neighbor[1024], group[1024], name[256], errmsg[1024];
 	char want[256];
-	bool ok = true, refused_ok = true;
+	bool ok = true, refused_ok = true, unbuilt_ok = true;
 	unsigned int kind;
 	size_t fam;
 	int ret;
@@ -754,7 +756,9 @@ static void built_binding_cases(size_t i)
 	snprintfrr(second, sizeof(second), built_bindings[i].json, built_bindings[i].second);
 	for (fam = 0; fam < array_size(neighbor_families); fam++) {
 		kind = neighbor_families[fam].kind;
-		if (!CHECK_FLAG(built_bindings[i].in | built_bindings[i].not_of, kind))
+		if (!CHECK_FLAG(built_bindings[i].in | built_bindings[i].not_of |
+					built_bindings[i].not_built,
+				kind))
 			continue;
 		snprintfrr(neighbor, sizeof(neighbor),
 			   ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
@@ -770,6 +774,15 @@ static void built_binding_cases(size_t i)
 			continue;
 		}
 		snprintfrr(want, sizeof(want), "address-family/%s/", neighbor_families[fam].name);
+		if (CHECK_FLAG(built_bindings[i].not_built, kind)) {
+			if (ret != NB_ERR_VALIDATION || !strstr(errmsg, want) ||
+			    !strstr(errmsg, BGP_MODEL_NOT_BUILT)) {
+				printf("%s: got '%s' where not built was due\n",
+				       neighbor_families[fam].name, errmsg);
+				unbuilt_ok = false;
+			}
+			continue;
+		}
 		if (ret != NB_ERR_VALIDATION || !strstr(errmsg, want) ||
 		    !strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY)) {
 			printf("%s: got '%s' where not of the family was due\n",
@@ -785,6 +798,12 @@ static void built_binding_cases(size_t i)
 			   "built: %s is not of the families whose classic node lacks it",
 			   built_bindings[i].name);
 		check(name, refused_ok);
+	}
+	if (built_bindings[i].not_built) {
+		snprintfrr(name, sizeof(name),
+			   "built: %s is not built in the families whose routes it cannot match",
+			   built_bindings[i].name);
+		check(name, unbuilt_ok);
 	}
 
 	snprintfrr(group, sizeof(group),
