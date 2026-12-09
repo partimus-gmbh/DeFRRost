@@ -75,7 +75,6 @@ LIST_KEYS = {
 
 # Unbuilt keys and why.
 EVPN_REASON = "l2vpn evpn: EVPN lives in frr-services, the converter does not take it"
-ALLOWAS_MAP_REASON = "a route-map of allowas-in: not built in a model bgpd"
 CONNECTED_REASON = (
     "disable_connected_check: the helper sends 'True disable-connected-check',"
     " which classic refuses too"
@@ -942,15 +941,22 @@ class _Reader:
                     tree[leaf] = binding["name"]
         allowas = peer.get("allowas-in")
         if allowas:
-            if allowas.get("route_map"):
-                raise NotBuilt("allowas-in", ALLOWAS_MAP_REASON)
+            # a line without a route-map takes the route-map away, the no
+            # form takes both (bgp_neighbor_af_allowas_in_set(), _unset())
             if allowas.get("delete", False):
                 inst.peer_remove(p, "allow-own-as", inst.cur())
+                inst.peer_remove(p, "allow-own-as-route-map", inst.cur())
                 tree = p.af.setdefault(inst.cur(), {})
-            elif allowas.get("origin", False):
-                tree["allow-own-as"] = "origin"
             else:
-                tree["allow-own-as"] = _allow(allowas.get("number_occurences"))
+                if allowas.get("origin", False):
+                    tree["allow-own-as"] = "origin"
+                else:
+                    tree["allow-own-as"] = _allow(allowas.get("number_occurences"))
+                if allowas.get("route_map"):
+                    tree["allow-own-as-route-map"] = allowas["route_map"]
+                else:
+                    inst.peer_remove(p, "allow-own-as-route-map", inst.cur())
+                    tree = p.af.setdefault(inst.cur(), {})
         if not tree:
             p.af.pop(inst.cur(), None)
 
