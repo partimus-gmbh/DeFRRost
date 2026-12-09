@@ -116,6 +116,14 @@ struct parts {
 #define N_PREFIX_P	 MAP("N", ENTRY(10, MATCHES(PREFIX_LIST("P"))))
 #define CALLS(map, name) MAP(map, ENTRY(10, CALL(name)))
 
+/* a conditional advertisement of the maps M and N, condition sense */
+#define COND_ADV(sense)                                                                           \
+	"\"conditional-advertisement\":{\"advertise-route-map\":\"M\",\"condition\":\"" sense     \
+	"\",\"condition-route-map\":\"N\"}"
+#define COND_ALONE                                                                                \
+	"address-family/ipv4-unicast/conditional-advertisement: condition and "                   \
+	"condition-route-map are set only beside advertise-route-map"
+
 #define NOT_BUILT "this setting is not built yet in bgpd, remove it from the configuration"
 
 /* The JSON of parts into buf. */
@@ -354,6 +362,15 @@ static void set_cases(void)
 	parts.bgp = ",\"address-family\":{\"ipv4-unicast\":{\"rib-route-map\":\"M\"}}";
 	refused("sets: a local-preference set in a RIB map", &parts,
 		"route-map M entry 10: frr-bgp-route-map:set-local-preference is never applied in a bgp-rib map");
+
+	/* the routes of a met condition go in the form the advertise map gives them */
+	parts.maps = MAP("M", ENTRY(10, SETS(LOCAL_PREF))) AND N_PREFIX_P;
+	parts.filter = PLIST("ipv4", "P");
+	parts.bgp = NEIGHBOR_AF(COND_ADV("exist"));
+	accepted("sets: a set in an advertise map", &parts, "advertise-route-map");
+	parts.maps = M_PREFIX_P AND MAP("N", ENTRY(10, SETS(LOCAL_PREF)));
+	refused("sets: a set in a condition map", &parts,
+		"route-map N entry 10: frr-bgp-route-map:set-local-preference is never applied in a bgp-condition map");
 }
 
 /* The kind of the list of row in the texts of the rule: "ipv4 prefix-list". */
@@ -665,14 +682,6 @@ static const struct {
 	{ "ipv4-flowspec", FAM_FLOWSPEC },
 	{ "ipv6-flowspec", FAM_FLOWSPEC },
 };
-
-/* a conditional advertisement of the maps M and N, condition sense */
-#define COND_ADV(sense)                                                                           \
-	"\"conditional-advertisement\":{\"advertise-route-map\":\"M\",\"condition\":\"" sense     \
-	"\",\"condition-route-map\":\"N\"}"
-#define COND_ALONE                                                                                \
-	"address-family/ipv4-unicast/conditional-advertisement: condition and "                   \
-	"condition-route-map are set only beside advertise-route-map"
 
 /* The rules refuse the tree of parts with a text that holds want. */
 static void refused_with(const char *name, const struct parts *parts, const char *want)

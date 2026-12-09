@@ -274,6 +274,66 @@ def test_conditional_advertisement(tgen):
     )
 
 
+def communities(router, prefix):
+    "The communities of the best path of prefix in router's table, None for none."
+    out = json.loads(router.vtysh_cmd("show bgp ipv4 unicast %s json" % prefix))
+    best = [path for path in out.get("paths", []) if path.get("bestpath")]
+    assert best, "%s has no best path of %s: %s" % (router.name, prefix, out)
+    return best[0].get("community", {}).get("string")
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_communities(router, prefix, want):
+    got = communities(router, prefix)
+    return (
+        None
+        if got == want
+        else "%s: %s carries %s, not %s"
+        % (
+            router.name,
+            prefix,
+            got,
+            want,
+        )
+    )
+
+
+def test_the_sets_of_the_advertise_map(tgen):
+    """An advertise-map with a set clause: r3 gets B, whose condition (A)
+    is met, with the community the map sets; r4, without the conditional
+    advertisement, gets B as before."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    adv = route_map("ADV", "PA")
+    adv["entry"][0]["set-action"] = [
+        {
+            "action": "frr-bgp-route-map:set-community",
+            "rmap-set-action": {"frr-bgp-route-map:community-string": "65000:1"},
+        }
+    ]
+    data = {"frr-route-map:lib": {"route-map": [adv, route_map("COND", "PC")]}}
+    data.update(lists(prefix_list("PA", B), prefix_list("PC", A)))
+    pair = {
+        "advertise-route-map": "ADV",
+        "condition": "exist",
+        "condition-route-map": "COND",
+    }
+    data.update(conditional(pair))
+    native_edit_ok(r1, "merge", "/", data)
+    assert wait_communities(tgen.gears["r3"], B, "65000:1") is None
+    assert wait_communities(tgen.gears["r4"], B, None) is None
+    wait_prefixes(tgen.gears["r3"], ALL)
+    remove(
+        COND,
+        RMAP + "/route-map[name='ADV']",
+        RMAP + "/route-map[name='COND']",
+        FILTER + "/prefix-list[type='ipv4'][name='PA']",
+        FILTER + "/prefix-list[type='ipv4'][name='PC']",
+    )(tgen)
+    assert wait_communities(tgen.gears["r3"], B, None) is None
+
+
 def test_missing_route_map_refused(tgen):
     "An advertise-map or a condition map that is not in the tree is refused by mgmtd."
     if tgen.routers_have_failure():
