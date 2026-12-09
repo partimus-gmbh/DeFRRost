@@ -48,6 +48,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.checkping import check_ping
+from lib.mgmt_edit import edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -376,13 +377,67 @@ def test_bgp_srv6_sid_rmap_update():
     """
     tgen = get_topogen()
 
+    edits_ok(
+        tgen.gears["r1"],
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "BLOCK2",
+                                "entry": [
+                                    {
+                                        "sequence": 1,
+                                        "action": "deny",
+                                        "ipv4-prefix": "10.0.0.1/32",
+                                    },
+                                    {
+                                        "sequence": 255,
+                                        "action": "permit",
+                                        "any": [None],
+                                    },
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "filter2",
+                                "entry": [
+                                    {
+                                        "sequence": 20,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "BLOCK2"
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     tgen.gears["r1"].vtysh_multicmd(
         """
         configure
-        ip prefix-list BLOCK2 seq 1 deny 10.0.0.1/32
-        ip prefix-list BLOCK2 seq 255 permit any
-        route-map filter2 permit 20
-         match ip address prefix-list BLOCK2
         router bgp 65001
         address-family ipv4 unicast
         sid export auto route-map filter2
