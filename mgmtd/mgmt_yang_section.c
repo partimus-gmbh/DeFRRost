@@ -9,7 +9,8 @@
  * existed.
  *
  * Loading merges the section into the configuration of the model-driven
- * modules, or replaces it with the section (startup, frr-reload), after the
+ * modules, or replaces it with the section (startup, frr-reload; the
+ * sections of the per-daemon files of one start add up), after the
  * text part is applied, in a commit of its own: a section that does not
  * parse or does not validate changes nothing and the text part stays. A
  * file without a section leaves the model-driven modules alone. While a
@@ -250,14 +251,17 @@ static void yang_section_save_rejected(const char *path, bool replace, const cha
  * The section of a per-daemon configuration file, fp at its first line. The
  * text part of the file is in vty's candidate and not committed yet: the
  * section goes into the same candidate when the result validates, so the
- * one commit at the end of the file applies both. A section that does not
+ * one commit at the end of the file applies both. The files of one start
+ * describe one configuration together: the section merges into what the
+ * files read before it gave, as their text does, and the start replaces
+ * the model-driven configuration with the sum. A section that does not
  * validate is left out and saved next to the file.
  */
 void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bool replace)
 {
 	struct nb_context context = { .client = NB_CLIENT_CLI, .user = vty };
 	struct nb_config *check;
-	struct lyd_node *tree;
+	struct lyd_node *tree, *md;
 	char errmsg[BUFSIZ] = "";
 	char *data;
 	size_t len;
@@ -273,7 +277,19 @@ void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bo
 	ret = mgmt_md_config_parse(data, len, SECTION, &tree, errmsg, sizeof(errmsg));
 	if (!ret) {
 		check = nb_config_dup(vty->candidate_config);
-		yang_dnode_replace_engine(&check->dnode, tree, CLI_ENGINE_MD);
+		md = yang_dnode_dup_engine(check->dnode, CLI_ENGINE_MD);
+		ret = merge_copy(&md, tree);
+		lyd_free_all(tree);
+		if (ret) {
+			snprintfrr(errmsg, sizeof(errmsg),
+				   "%s does not merge into the sections read before it", SECTION);
+			lyd_free_all(md);
+			nb_config_free(check);
+		} else {
+			yang_dnode_replace_engine(&check->dnode, md, CLI_ENGINE_MD);
+		}
+	}
+	if (!ret) {
 		ret = nb_candidate_validate(&context, check, errmsg, sizeof(errmsg));
 		if (ret == NB_OK)
 			nb_config_replace(vty->candidate_config, check, false);
