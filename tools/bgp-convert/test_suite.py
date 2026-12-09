@@ -686,7 +686,9 @@ def test_policy_joins_a_section_the_file_has_already(tmp_path):
     )
     assert sres.state == "policy only", sres.policy_only.refusals
     text = sres.written["r1/frr.conf"]
-    assert text.split("\nyang-config json\n")[0] == "!"
+    assert text.split("\nyang-config json\n")[0] == (
+        "!\n! BGP is the tree below (bgpd --model).\n!"
+    )
     doc = _doc(text)
     assert doc["frr-services:services"] == services["frr-services:services"]
     assert doc["frr-filter:lib"]["access-list"][0]["name"] == "A"
@@ -1003,3 +1005,177 @@ def test_the_rd_written_on_an_import_source_is_a_note_of_the_suite(tmp_path):
         "r1/frr.conf: RD 1:1 written on l3vpn b (ipv4-unicast), which another"
         " instance imports"
     ]
+
+
+# ------------------------------------- a section of route-maps and lists
+
+ANY_START_PROGRAM = (
+    "def setup_module(mod):\n" "    for r in routers:\n" "        r.load_frr_config()\n"
+)
+SECTION_BGPD = (
+    "bgp community-list standard C permit 1:1\n"
+    "router bgp 1\n"
+    " neighbor 10.0.0.2 remote-as 2\n"
+    " address-family ipv4 unicast\n"
+    "  neighbor 10.0.0.2 route-map M in\n"
+    " exit-address-family\n"
+    "!\n"
+    "ip prefix-list P seq 5 permit 10.0.0.0/8\n"
+    "route-map M permit 10\n"
+    " match ip address prefix-list P\n"
+    " match community C\n"
+    "!\n"
+)
+
+
+def _converted_tree(tmp_path, name, files, program):
+    """The files of a suite after its conversion, and its SuiteResult."""
+    root = tmp_path / name
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    (root / "test_s.py").write_text(program)
+    sres = suite.convert_suite(str(root))
+    out = dict(files, **{"test_s.py": program})
+    out.update(sres.outputs)
+    return out, sres
+
+
+def _policy_first(files):
+    """The files after a conversion of their policy alone, BGP classic."""
+    staged = dict(files)
+    staged.update(suite.convert_policy(files).outputs)
+    return staged
+
+
+def _same_as_converted_together(tmp_path, files, program):
+    together, sres = _converted_tree(tmp_path, "together", files, program)
+    assert sres.ok, sres.refusals
+    staged = _policy_first(files)
+    assert any("yang-config json" in text for text in staged.values())
+    after, sres = _converted_tree(tmp_path, "staged", staged, program)
+    assert sres.ok, sres.refusals
+    assert _configuration(after) == _configuration(together)
+
+
+def _configuration(files):
+    """Each file as what it configures: its lines that are no comment, and
+    its section."""
+    import conffile
+
+    out = {}
+    for rel, text in files.items():
+        head, doc = conffile.split_section(text)
+        lines = [line for line in head.splitlines() if line.strip() and line[:1] != "!"]
+        out[rel] = (lines, doc)
+    return out
+
+
+def test_bgp_joins_the_policy_section_of_its_integrated_file(tmp_path):
+    _same_as_converted_together(
+        tmp_path,
+        {
+            "r1/frr.conf": "interface r1-eth0\n ip address 10.0.0.1/24\n!\n"
+            + SECTION_BGPD
+        },
+        START_PROGRAM + "    pass\n",
+    )
+
+
+def test_bgp_of_bgpd_conf_joins_the_policy_section_of_zebra_conf(tmp_path):
+    _same_as_converted_together(
+        tmp_path,
+        {
+            "r1/zebra.conf": "interface r1-eth0\n ip address 10.0.0.1/24\n",
+            "r1/bgpd.conf": SECTION_BGPD,
+            "r1/ospfd.conf": "router ospf\n!\nroute-map O permit 10\n",
+        },
+        PER_DAEMON_PROGRAM,
+    )
+
+
+def test_the_lists_of_bgp_join_the_policy_section_of_a_router_without_bgp(
+    tmp_path,
+):
+    _same_as_converted_together(
+        tmp_path,
+        {
+            "r1/frr.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
+            "r2/frr.conf": "hostname r2\n!\n"
+            "bgp community-list standard C permit 1:1\n"
+            "route-map R permit 10\n match community C\n!\n",
+        },
+        ANY_START_PROGRAM + "    pass\n",
+    )
+
+
+def test_a_binding_names_a_map_of_the_section(tmp_path):
+    staged = _policy_first({"r1/frr.conf": SECTION_BGPD})
+    head = staged["r1/frr.conf"].split("yang-config json")[0]
+    assert "route-map M permit" not in head
+    _, sres = _converted_tree(
+        tmp_path,
+        "s",
+        {
+            "r1/frr.conf": staged["r1/frr.conf"].replace(
+                "route-map M in", "route-map X in"
+            )
+        },
+        START_PROGRAM + "    pass\n",
+    )
+    assert [r[3] for r in sres.refusals] == [
+        "names route-map X that the router does not define "
+        "(classic denies the routes, the model refuses the reference)"
+    ]
+
+
+def test_a_map_of_the_section_defined_again_in_text_differently_is_refused(
+    tmp_path,
+):
+    staged = _policy_first({"r1/frr.conf": SECTION_BGPD})
+    _, sres = _converted_tree(
+        tmp_path,
+        "s",
+        {"r1/frr.conf": "route-map M deny 10\n!\n" + staged["r1/frr.conf"]},
+        START_PROGRAM + "    pass\n",
+    )
+    assert [r[3] for r in sres.refusals] == [
+        "route-map M is defined differently in r1/frr.conf and r1/frr.conf"
+    ]
+
+
+def test_a_section_with_more_than_policy_is_refused_beside_bgp_text(tmp_path):
+    import conffile
+
+    services = {"frr-services:services": {"l3vpn": [{"name": "default"}]}}
+    text = conffile.with_section(
+        "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n", services
+    )
+    _, sres = _converted_tree(
+        tmp_path, "s", {"r1/frr.conf": text}, START_PROGRAM + "    pass\n"
+    )
+    assert [r[3] for r in sres.refusals] == [conffile.SECTION_NOT_POLICY]
+    _, sres = _converted_tree(
+        tmp_path,
+        "p",
+        {
+            "r1/zebra.conf": conffile.with_section("!\n", services),
+            "r1/bgpd.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
+        },
+        PER_DAEMON_PROGRAM,
+    )
+    assert [r[:1] + r[3:4] for r in sres.refusals] == [
+        ("r1/zebra.conf", conffile.SECTION_NOT_POLICY)
+    ]
+
+
+def test_run_time_bgp_starts_from_a_file_with_a_policy_section(tmp_path):
+    _same_as_converted_together(
+        tmp_path,
+        {"r1/frr.conf": SECTION_BGPD},
+        START_PROGRAM
+        + '    tgen.gears["r1"].vtysh_cmd("configure terminal\\nrouter bgp 1\\n'
+        "address-family ipv4 unicast\\n"
+        'neighbor 10.0.0.2 route-map M out")\n',
+    )
