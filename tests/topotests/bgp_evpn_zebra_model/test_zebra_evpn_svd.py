@@ -12,16 +12,15 @@ the EVPN of an SVI's neighbor through the access bridge domain of the
 VLAN and its VNI; giving the L3VNI back cleared that VNI, and binding the
 L2VNI did not restore it.
 
-- classic: vrf RED vni 300 (the L3VNI), then no vni 300 (an L2VNI at once,
-  every VNI is admitted);
-- model: the legacy L3VNI taken back while no bridge
-  domain declares 300 (a model bgpd realizes no l3vni-id), then bd300
+- RED's service L3VNI 300, then bd300 declared again (an L2VNI);
+- the legacy l3vni-id 300 of VRF RED while no bridge domain declares 300
+  (a model bgpd realizes no l3vni-id), then the l3vni-id removed and bd300
   declared.
 
 Each time a neighbor of vlan30 is then a local entry of VNI 300.
 
-r1 alone: br0 with VLANs 10 (VNI 100) and 30 (VNI 300) on vxlan0, the
-SVIs vlan10 and vlan30 in VRF RED.
+r1 alone runs a model bgpd: br0 with VLANs 10 (VNI 100) and 30 (VNI 300) on
+vxlan0, the SVIs vlan10 and vlan30 in VRF RED.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -39,6 +38,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    MODULE,
     ROOT,
     check_evpn_on,
     check_l2_vnis,
@@ -51,23 +51,17 @@ from evpn_mode_lib import (
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="its subject is a classic bgpd: a classic bgpd on a single VXLAN device"
-    ),
 ]
 
 # The instance of the default VRF: the BGP of l3vpn default.
 BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 VNIS = {100: 10, 300: 30}
-CLASSIC_BGP = (
-    "configure terminal\n"
-    "router bgp 65000\n"
-    " bgp router-id 10.0.0.1\n"
-    " no bgp default ipv4-unicast\n"
-    " address-family l2vpn evpn\n"
-    "  advertise-all-vni\n"
-    " exit-address-family\n"
-)
+RED = "/frr-services:services/l3vpn[name='RED']"
+RED_L3VNI = {
+    MODULE: {
+        "l3vpn": [{"name": "RED", "domain": [{"name": "dc", "evpn": {"l3vni": 300}}]}]
+    }
+}
 MODEL_BGP = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
@@ -111,7 +105,7 @@ def tgen(request):
         r1.cmd_raises("ip link set vlan%d up" % vid)
     r1.cmd_raises("ip link set vxlan0 up")
     r1.load_frr_config(
-        os.path.join(CWD, "zebra_es/r1/frr.conf"), extra_daemons=["bgpd"]
+        os.path.join(CWD, "zebra_es/r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
     )
     tgen.start_router()
     yield tgen
@@ -141,35 +135,32 @@ def neighbor_learned(router, vni, ip, mac):
     return check
 
 
-def test_classic_l3vni_back_to_l2(tgen):
-    """A classic bgpd: VNI 300 an L2VNI, then VRF RED's L3VNI, then an
-    L2VNI again: a neighbor of vlan30 is VNI 300's."""
+def test_l3vni_back_to_l2(tgen):
+    """VNI 300 an L2VNI, then VRF RED's service L3VNI, then an L2VNI again:
+    a neighbor of vlan30 is VNI 300's."""
     r1 = tgen.gears["r1"]
-    config(r1, CLASSIC_BGP)
-    expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
+    expect(check_backend, r1)
+    edit_ok(r1, "merge", BGP, MODEL_BGP)
+    edit_ok(r1, "merge", ROOT, services((100, 300)))
+    expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
     expect(check_l2_vnis, r1, [100, 300])
-    config(r1, "configure terminal\nvrf RED\nvni 300\nexit-vrf\n")
+    # a bridge domain's VNI is no L3VNI: the bridge domain goes first
+    edit_ok(r1, "remove", RED + "/vpls[name='bd300']")
+    edit_ok(r1, "merge", ROOT, RED_L3VNI)
     expect(check_no_l2, r1, 300)
-    config(r1, "configure terminal\nvrf RED\nno vni 300\nexit-vrf\n")
+    edit_ok(r1, "remove", RED + "/domain[name='dc']")
+    edit_ok(r1, "merge", ROOT, services((100, 300)))
     expect(check_vni_type, r1, 300, "L2")
     expect(neighbor_learned(r1, 300, "10.30.0.5", "00:00:5e:00:53:05"))
 
 
-def test_model_legacy_taken_back_then_declared(tgen):
-    """VRF RED's l3vni-id 300 again (the L3VNI under the classic bgpd).
-    A model bgpd with bd100 declared: zebra takes the legacy L3VNI back,
-    300 is no VNI at all. The l3vni-id removed, bd300 declared: VNI
-    300 an L2VNI, a new neighbor of vlan30 is its."""
+def test_legacy_l3vni_removed_then_declared(tgen):
+    """VRF RED's legacy l3vni-id 300 with bd100 declared alone: zebra does
+    not realize it, 300 is no VNI at all. The l3vni-id removed, bd300
+    declared: VNI 300 an L2VNI, a new neighbor of vlan30 is its."""
     r1 = tgen.gears["r1"]
+    edit_ok(r1, "remove", RED + "/vpls[name='bd300']")
     config(r1, "configure terminal\nvrf RED\nvni 300\nexit-vrf\n")
-    expect(check_no_l2, r1, 300)
-    edit_ok(r1, "merge", ROOT, services((100,)))
-    edit_ok(r1, "merge", BGP, MODEL_BGP)
-    r1.net.killRouterDaemons(["bgpd"])
-    r1.net.daemons_options["bgpd"] = "--model"
-    error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
-    assert error == "", error
-    expect(check_backend, r1)
     expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
     expect(check_vni_type, r1, 300, None)
     expect(check_l2_vnis, r1, [100])
