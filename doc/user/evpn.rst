@@ -388,9 +388,11 @@ using BGP, static routes or other routing protocols like IS-IS or OSPF.
 The VTEP-IP can be either an IPv4 or IPv6 address for both Singlehomed and
 Multihomed deployments.
 
-The instance that carries EVPN is the BGP of the l3vpn named
-``default``, and a neighbor names the service domain whose EVPN routes it
-exchanges with its ``domain`` session setting, see :ref:`bgp-model-mode`.
+The instance that carries EVPN is the BGP of the domain's underlay l3vpn,
+the l3vpn named ``default`` unless the domain names another
+(:ref:`evpn-underlay-l3vpn`), and a neighbor names the service domain whose
+EVPN routes it exchanges with its ``domain`` session setting, see
+:ref:`bgp-model-mode`.
 
 FRR originates "self" Type-2 routes for the IRB and gateway addresses of the
 bridge domains configured in frr-services, not for addresses it finds on an
@@ -405,6 +407,58 @@ the VRF's unicast table. Routes directly imported from EVPN are not exported
 again. The skip-evpn-imported option additionally prevents export of a route whose ultimate VRF-leak import parent is in the
 EVPN table. This avoids re-export loops for EVPN-origin routes leaked between
 VRFs.
+
+.. _evpn-underlay-l3vpn:
+
+EVPN over a non-default underlay VRF
+------------------------------------
+
+The leaf ``underlay-l3vpn`` of a domain names the l3vpn of its underlay: the
+VRF that carries the VXLAN tunnels, whose BGP instance is the EVPN instance.
+Unset, it is ``default``, the default VRF. One underlay at a time: the
+domain is the only one, and so is its underlay.
+
+- The ``l2vpn-evpn`` family of a neighbor, a group or ``neighbor-defaults``,
+  and the ``domain`` session setting, are taken in the BGP of the underlay
+  l3vpn and refused in every other instance, ``l3vpn default`` included when
+  the underlay is another l3vpn.
+- EVPN is on while the domain's transport is enabled and the underlay's BGP
+  runs with an autonomous system (its own, or that of ``l3vpn default`` for a
+  tenant without one). The VNIs are those zebra finds in the underlay's VRF.
+- With a non-default underlay, neither that l3vpn nor ``l3vpn default``
+  declares an ``l3vni``: an IP-VRF in the underlay VRF or in the default VRF
+  beside a VRF underlay is not supported. Bridge domains of other l3vpns,
+  ``l3vpn default`` included, are.
+- An l3vpn named by ``underlay-l3vpn`` cannot be removed while the domain
+  names it.
+
+A change of ``underlay-l3vpn`` at run time ends EVPN in the old underlay and
+starts it in the new one, as if the domain were removed and added: bgpd
+withdraws the routes the old instance originated, the commit that changes the
+leaf moves the EVPN sessions to the new instance (the old instance refuses
+them), zebra takes back the VNIs of the old VRF and announces those of the
+new one, and the new instance originates again. The same happens when the
+underlay's BGP instance ends (EVPN is off until it comes back) and when its
+VRF is deleted from the kernel (EVPN is off in zebra until a VRF of the name
+is created again).
+
+In this example the underlay is the VRF ``underlay``, the bridge domain
+``bd100`` has no SVI:
+
+.. code-block:: json
+
+   {"frr-services:services":{
+     "domain":[{"name":"dc","underlay-l3vpn":"underlay",
+                "transport":{"vxlan":{}}}],
+     "l3vpn":[
+       {"name":"default",
+        "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"192.0.2.1"},
+        "vpls":[{"name":"bd100",
+                 "domain":[{"name":"dc","evpn":{"vni":100}}]}]},
+       {"name":"underlay",
+        "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"10.0.0.1",
+          "neighbor":[{"address":"10.0.0.2","remote-as":"internal",
+                       "address-family":{"l2vpn-evpn":{"admin-state":"enable"}}}]}}]}}
 
 .. _evpn-default-vrf:
 

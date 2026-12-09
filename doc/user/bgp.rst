@@ -129,8 +129,10 @@ of that l3vpn:
 - The default instance, in the default VRF, is
   ``/frr-services:services/l3vpn[name='default']/frr-bgp:bgp``. The l3vpn
   named ``default`` is the default VRF and takes no ``vrf`` leaf. Only this
-  instance has the VPN, flowspec, EVPN and link-state families: they are
-  refused in the other l3vpns. Where its ``bgp``
+  instance has the VPN, flowspec and link-state families: they are refused
+  in the other l3vpns. The EVPN family belongs to the instance of the
+  domain's underlay l3vpn, which is this one unless the domain names
+  another (:ref:`evpn-underlay-l3vpn`). Where its ``bgp``
   writes any leaf, it needs its own ``autonomous-system``: a commit without
   one is refused.
 - The instance of any other l3vpn (a tenant) runs in the l3vpn's VRF
@@ -158,8 +160,9 @@ static routes with a gateway are installed.
 A neighbor exchanges the EVPN routes of the service domain named by its
 ``domain``, a session setting like ``remote-as``: a leaf-list with at most one
 entry, inherited from the neighbor's group. Unset everywhere, it is the
-only domain. Only the default instance exchanges the EVPN routes of a domain,
-a ``domain`` in a view or a tenant is refused. EVPN of the default VRF itself
+only domain. Only the instance of the domain's underlay l3vpn exchanges the
+EVPN routes of a domain, a ``domain`` in a view or in another l3vpn is
+refused. EVPN of the default VRF itself
 is described in :ref:`evpn-default-vrf`.
 
 An instance takes no automatic RD index of its own. The RD of an l3vpn's
