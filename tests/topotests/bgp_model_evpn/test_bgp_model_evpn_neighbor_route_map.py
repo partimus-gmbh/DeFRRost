@@ -12,7 +12,7 @@ the commit that carries them, without a route-map timer and without a
 session reset.
 
 r1 has the tenant RED with the bridge domain bd100 (VNI 100), r2 is a
-classic VTEP of VNI 100 with advertise-all-vni: each sends the other its
+VTEP of VNI 100: each sends the other its
 RT-3. The maps set a MED: the import map shows on r2's RT-3 at r1, the
 export map on r1's RT-3 at r2.
 """
@@ -106,7 +106,10 @@ def tgen(request):
         os.path.join(CWD, "neighbor_route_map/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    r2.load_frr_config(os.path.join(CWD, "neighbor_route_map/r2/frr.conf"))
+    r2.load_frr_config(
+        os.path.join(CWD, "neighbor_route_map/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

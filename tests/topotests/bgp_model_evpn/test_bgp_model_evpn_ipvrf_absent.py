@@ -18,7 +18,7 @@ no device at zebra:
 - the device made: zebra sends the L3VNI by itself, the IP-VRF is
   published without another request.
 
-r1 has the VRF BLUE without any device of its L3VNI 4002. r2 is a classic
+r1 has the VRF BLUE without any device of its L3VNI 4002. r2 is a
 VTEP, the session peer.
 
 The tests run in order and each starts from the state the one before left.
@@ -117,7 +117,10 @@ def tgen(request):
         os.path.join(CWD, "ipvrf_absent/r1/frr.conf"),
         extra_daemons=[("bgpd", "--model")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "ipvrf_absent/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "ipvrf_absent/r2/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
