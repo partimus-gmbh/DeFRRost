@@ -42,6 +42,7 @@ from lib.topogen import Topogen, get_topogen
 from lib.common_config import (
     start_topology,
     write_test_header,
+    apply_raw_config,
     write_test_footer,
     reset_config_on_routers,
     verify_rib,
@@ -63,7 +64,6 @@ from lib.bgp import (
     clear_bgp,
 )
 from lib.topojson import build_config_from_json
-from lib.mgmt_edit import edit_ok
 
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
@@ -96,53 +96,6 @@ Loopabck_IP = {
 }
 
 
-BGP_XPATH = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-
-
-def neighbor_merge(tgen, rname, address, leaves):
-    "Merges leaves into neighbor address of rname's default instance."
-    edit_ok(
-        tgen.gears[rname],
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"neighbor": [dict(leaves, address=address)]},
-                    }
-                ]
-            }
-        },
-    )
-
-
-def neighbor_delete(tgen, rname, address, leaf=None):
-    "Deletes neighbor address of rname's default instance, or its leaf."
-    xpath = BGP_XPATH + "/neighbor[address='{}']".format(address)
-    if leaf:
-        xpath += "/" + leaf
-    edit_ok(tgen.gears[rname], "delete", xpath)
-
-
-def neighbor_family(tgen, rname, address, addr_type, enable):
-    """Enables or disables the unicast family addr_type of neighbor address
-    of rname's default instance."""
-    neighbor_merge(
-        tgen,
-        rname,
-        address,
-        {
-            "address-family": {
-                "{}-unicast".format(addr_type): {
-                    "admin-state": "enable" if enable else "disable"
-                }
-            }
-        },
-    )
-
-
 def setup_module(mod):
     """
     Sets up the pytest environment
@@ -165,10 +118,10 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen, bgp_model=True)
+    start_topology(tgen)
 
     # Creating configuration from JSON
-    build_config_from_json(tgen, topo, bgp_model=True)
+    build_config_from_json(tgen, topo)
 
     global BGP_CONVERGENCE
     BGP_CONVERGENCE = verify_bgp_convergence(tgen, topo)
@@ -268,7 +221,7 @@ def test_recursive_routes_iBGP_peer_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, input_dict_2, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_2)
 
     step(
         "Verify on router R1 that these static routes are installed"
@@ -583,7 +536,7 @@ def test_next_hop_as_self_ip_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, input_dict_2, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_2)
 
     step(
         "Verify that R2 denies the prefixes received in update message,"
@@ -736,7 +689,7 @@ def test_next_hop_with_recursive_lookup_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_1, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify that R1 receives all connected")
@@ -762,32 +715,88 @@ def test_next_hop_with_recursive_lookup_p1(request):
     ebgp_multi_hop = 3
 
     for addr_type in ADDR_TYPES:
-        r4_addr = r4_r3_addr[addr_type].split("/")[0]
-        r1_addr = r1_r3_addr[addr_type].split("/")[0]
-        for rname, addr, remote_as in (
-            ("r1", r4_addr, r4_local_as),
-            ("r4", r1_addr, r1_local_as),
-        ):
-            neighbor_merge(
-                tgen,
-                rname,
-                addr,
-                {
-                    "remote-as": int(remote_as),
-                    "timers": {
-                        "keepalive": KEEP_ALIVE_TIMER,
-                        "holdtime": HOLD_DOWN_TIMER,
-                    },
-                    "ebgp-multihop": ebgp_multi_hop,
-                },
-            )
+        raw_config = {
+            "r1": {
+                "raw_config": [
+                    "router bgp {}".format(r1_local_as),
+                    "neighbor {} remote-as {}".format(
+                        r4_r3_addr[addr_type].split("/")[0], r4_local_as
+                    ),
+                    "neighbor {} timers {} {}".format(
+                        r4_r3_addr[addr_type].split("/")[0],
+                        KEEP_ALIVE_TIMER,
+                        HOLD_DOWN_TIMER,
+                    ),
+                    "neighbor {} ebgp-multihop {}".format(
+                        r4_r3_addr[addr_type].split("/")[0], ebgp_multi_hop
+                    ),
+                ]
+            },
+            "r4": {
+                "raw_config": [
+                    "router bgp {}".format(r4_local_as),
+                    "neighbor {} remote-as {}".format(
+                        r1_r3_addr[addr_type].split("/")[0], r1_local_as
+                    ),
+                    "neighbor {} timers {} {}".format(
+                        r1_r3_addr[addr_type].split("/")[0],
+                        KEEP_ALIVE_TIMER,
+                        HOLD_DOWN_TIMER,
+                    ),
+                    "neighbor {} ebgp-multihop {}".format(
+                        r1_r3_addr[addr_type].split("/")[0], ebgp_multi_hop
+                    ),
+                ]
+            },
+        }
+        result = apply_raw_config(tgen, raw_config)
+        assert result is True, "Testcase {} : Failed Error : {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
-        for rname, addr in (
-            ("r1", r4_r3_addr["ipv6"].split("/")[0]),
-            ("r4", r1_r3_addr["ipv6"].split("/")[0]),
-        ):
-            neighbor_family(tgen, rname, addr, addr_type, addr_type == "ipv6")
+        if addr_type == "ipv4":
+            raw_config = {
+                "r1": {
+                    "raw_config": [
+                        "router bgp {}".format(r1_local_as),
+                        "address-family {} unicast".format(addr_type),
+                        "no neighbor {} activate".format(
+                            r4_r3_addr["ipv6"].split("/")[0]
+                        ),
+                    ]
+                },
+                "r4": {
+                    "raw_config": [
+                        "router bgp {}".format(r4_local_as),
+                        "address-family {} unicast".format(addr_type),
+                        "no neighbor {} activate".format(
+                            r1_r3_addr["ipv6"].split("/")[0]
+                        ),
+                    ]
+                },
+            }
+        else:
+            raw_config = {
+                "r1": {
+                    "raw_config": [
+                        "router bgp {}".format(r1_local_as),
+                        "address-family {} unicast".format(addr_type),
+                        "neighbor {} activate".format(
+                            r4_r3_addr[addr_type].split("/")[0]
+                        ),
+                    ]
+                },
+                "r4": {
+                    "raw_config": [
+                        "router bgp {}".format(r4_local_as),
+                        "address-family {} unicast".format(addr_type),
+                        "neighbor {} activate".format(
+                            r1_r3_addr[addr_type].split("/")[0]
+                        ),
+                    ]
+                },
+            }
+        result = apply_raw_config(tgen, raw_config)
+        assert result is True, "Testcase {} : Failed Error : {}".format(tc_name, result)
 
     step("Verify that BGP session between R1 and R4 comes up" "(recursively via R3).")
     result = verify_bgp_convergence_from_running_config(tgen)
@@ -809,7 +818,7 @@ def test_next_hop_with_recursive_lookup_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_1, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step(
@@ -875,7 +884,7 @@ def test_next_hop_with_recursive_lookup_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_1, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step(
@@ -925,7 +934,7 @@ def test_next_hop_with_recursive_lookup_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_1, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step(
@@ -975,7 +984,7 @@ def test_next_hop_with_recursive_lookup_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_1, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step(
@@ -1036,7 +1045,7 @@ def test_next_hop_with_recursive_lookup_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_1, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_1)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify that prefix of link r3-r4 is re-learned via NHT R4.")
@@ -1209,7 +1218,7 @@ def test_BGP_path_attributes_default_values_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, input_dict_2, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_2)
 
     step(
         "Verify that advertised prefixes are received on R4 and well"
@@ -1322,7 +1331,7 @@ def test_BGP_path_attributes_default_values_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_5, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_5)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step(
@@ -1405,7 +1414,7 @@ def test_BGP_path_attributes_default_values_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_5, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_5)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step(
@@ -1493,37 +1502,71 @@ def test_BGP_peering_bw_loopback_and_physical_p1(request):
         )
 
     for addr_type in ADDR_TYPES:
-        r3_r1 = topo["routers"]["r3"]["links"]["r1"][addr_type].split("/")[0]
-        neighbor_merge(
-            tgen,
-            "r1",
-            r3_r1,
-            {
-                "transport": {"source-interface": "lo10"},
-                "timers": {"keepalive": 1, "holdtime": 3},
+        raw_config = {
+            "r1": {
+                "raw_config": [
+                    "router bgp {}".format(topo["routers"]["r1"]["bgp"]["local_as"]),
+                    "address-family {} unicast".format(addr_type),
+                    "neighbor {} update-source lo10".format(
+                        topo["routers"]["r3"]["links"]["r1"][addr_type].split("/")[0]
+                    ),
+                    "neighbor {} timers 1 3".format(
+                        topo["routers"]["r3"]["links"]["r1"][addr_type].split("/")[0]
+                    ),
+                ]
             },
-        )
-        neighbor_delete(
-            tgen, "r3", topo["routers"]["r1"]["links"]["r3"][addr_type].split("/")[0]
-        )
-        neighbor_merge(
-            tgen,
-            "r3",
-            Loopabck_IP["Lo_R1"][addr_type].split("/")[0],
-            {
-                "remote-as": int(topo["routers"]["r1"]["bgp"]["local_as"]),
-                "ebgp-multihop": 3,
+            "r3": {
+                "raw_config": [
+                    "router bgp {}".format(topo["routers"]["r3"]["bgp"]["local_as"]),
+                    "address-family {} unicast".format(addr_type),
+                    "no neighbor {} remote-as {}".format(
+                        topo["routers"]["r1"]["links"]["r3"][addr_type].split("/")[0],
+                        topo["routers"]["r1"]["bgp"]["local_as"],
+                    ),
+                    "neighbor {} remote-as {}".format(
+                        Loopabck_IP["Lo_R1"][addr_type].split("/")[0],
+                        topo["routers"]["r1"]["bgp"]["local_as"],
+                    ),
+                    "neighbor {} ebgp-multihop 3".format(
+                        Loopabck_IP["Lo_R1"][addr_type].split("/")[0]
+                    ),
+                ]
             },
-        )
+        }
+        result = apply_raw_config(tgen, raw_config)
+        assert result is True, "Testcase {} : Failed Error : {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
-        neighbor_family(
-            tgen,
-            "r3",
-            Loopabck_IP["Lo_R1"]["ipv6"].split("/")[0],
-            addr_type,
-            addr_type == "ipv6",
-        )
+        if addr_type == "ipv6":
+            raw_config = {
+                "r3": {
+                    "raw_config": [
+                        "router bgp {}".format(
+                            topo["routers"]["r3"]["bgp"]["local_as"]
+                        ),
+                        "address-family {} unicast".format(addr_type),
+                        "neighbor {} activate".format(
+                            Loopabck_IP["Lo_R1"][addr_type].split("/")[0]
+                        ),
+                    ]
+                }
+            }
+        else:
+            raw_config = {
+                "r3": {
+                    "raw_config": [
+                        "router bgp {}".format(
+                            topo["routers"]["r3"]["bgp"]["local_as"]
+                        ),
+                        "address-family {} unicast".format(addr_type),
+                        "no neighbor {} activate".format(
+                            Loopabck_IP["Lo_R1"]["ipv6"].split("/")[0]
+                        ),
+                    ]
+                }
+            }
+        result = apply_raw_config(tgen, raw_config)
+        assert result is True, "Testcase {} : Failed Error : {}".format(tc_name, result)
 
     step("Verify that BGP neighborship between R1 and R3 comes up")
     result = verify_bgp_convergence_from_running_config(tgen)
@@ -1531,9 +1574,18 @@ def test_BGP_peering_bw_loopback_and_physical_p1(request):
 
     step("Remove ebgp-multihop command from R3")
     for addr_type in ADDR_TYPES:
-        neighbor_delete(
-            tgen, "r3", Loopabck_IP["Lo_R1"][addr_type].split("/")[0], "ebgp-multihop"
-        )
+        raw_config = {
+            "r3": {
+                "raw_config": [
+                    "router bgp {}".format(topo["routers"]["r3"]["bgp"]["local_as"]),
+                    "no neighbor {} ebgp-multihop 3".format(
+                        Loopabck_IP["Lo_R1"][addr_type].split("/")[0]
+                    ),
+                ]
+            }
+        }
+        result = apply_raw_config(tgen, raw_config)
+        assert result is True, "Testcase {} : Failed Error : {}".format(tc_name, result)
 
     step("Verify that once eBGP multi-hop is removed, BGP session goes down")
     result = verify_bgp_convergence_from_running_config(tgen, expected=False)
@@ -1545,12 +1597,18 @@ def test_BGP_peering_bw_loopback_and_physical_p1(request):
 
     step("Add ebgp-multihop command on R3 again")
     for addr_type in ADDR_TYPES:
-        neighbor_merge(
-            tgen,
-            "r3",
-            Loopabck_IP["Lo_R1"][addr_type].split("/")[0],
-            {"ebgp-multihop": 3},
-        )
+        raw_config = {
+            "r3": {
+                "raw_config": [
+                    "router bgp {}".format(topo["routers"]["r3"]["bgp"]["local_as"]),
+                    "neighbor {} ebgp-multihop 3".format(
+                        Loopabck_IP["Lo_R1"][addr_type].split("/")[0]
+                    ),
+                ]
+            }
+        }
+        result = apply_raw_config(tgen, raw_config)
+        assert result is True, "Testcase {} : Failed Error : {}".format(tc_name, result)
 
     step("Verify that BGP neighborship between R1 and R3 comes up")
     result = verify_bgp_convergence_from_running_config(tgen)
@@ -1558,12 +1616,18 @@ def test_BGP_peering_bw_loopback_and_physical_p1(request):
 
     step("Remove update-source command from R1")
     for addr_type in ADDR_TYPES:
-        neighbor_delete(
-            tgen,
-            "r1",
-            topo["routers"]["r3"]["links"]["r1"][addr_type].split("/")[0],
-            "transport/source-interface",
-        )
+        raw_config = {
+            "r1": {
+                "raw_config": [
+                    "router bgp {}".format(topo["routers"]["r1"]["bgp"]["local_as"]),
+                    "no neighbor {} update-source lo10".format(
+                        topo["routers"]["r3"]["links"]["r1"][addr_type].split("/")[0]
+                    ),
+                ]
+            }
+        }
+        result = apply_raw_config(tgen, raw_config)
+        assert result is True, "Testcase {} : Failed Error : {}".format(tc_name, result)
 
     step("Verify that BGP session goes down, when update-source is removed")
     result = verify_bgp_convergence_from_running_config(tgen, expected=False)
@@ -1575,12 +1639,18 @@ def test_BGP_peering_bw_loopback_and_physical_p1(request):
 
     step("Add update-source command on R1 again")
     for addr_type in ADDR_TYPES:
-        neighbor_merge(
-            tgen,
-            "r1",
-            topo["routers"]["r3"]["links"]["r1"][addr_type].split("/")[0],
-            {"transport": {"source-interface": "lo10"}},
-        )
+        raw_config = {
+            "r1": {
+                "raw_config": [
+                    "router bgp {}".format(topo["routers"]["r1"]["bgp"]["local_as"]),
+                    "neighbor {} update-source lo10".format(
+                        topo["routers"]["r3"]["links"]["r1"][addr_type].split("/")[0]
+                    ),
+                ]
+            }
+        }
+        result = apply_raw_config(tgen, raw_config)
+        assert result is True, "Testcase {} : Failed Error : {}".format(tc_name, result)
 
     step("Verify that BGP neighborship between R1 and R3 comes up")
     result = verify_bgp_convergence_from_running_config(tgen)
@@ -1703,7 +1773,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
 
     step("Change the AS number on R2 as 200")
     input_dict = {"r2": {"bgp": {"local_as": 200}}}
-    result = modify_as_number(tgen, topo, input_dict, model=True)
+    result = modify_as_number(tgen, topo, input_dict)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify BGP converge after changing the AS number on R2")
@@ -1733,7 +1803,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, input_dict_2, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_2)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify that R4 receives BGP prefixes via both peer routers R2 & R3")
@@ -1817,7 +1887,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, input_dict_5, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_5)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify on R4, BGP routes with shorter as-path are installed in FIB")
@@ -1920,7 +1990,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, input_dict_5, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_5)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Configure multipath-relax and maximum-paths 2 on R4 for ECMP")
@@ -1934,14 +2004,14 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, input_dict_8, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_8)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     maxpath_relax = {
         "r4": {"bgp": {"local_as": "400", "bestpath": {"aspath": "multipath-relax"}}}
     }
 
-    result = create_router_bgp(tgen, topo, maxpath_relax, model=True)
+    result = create_router_bgp(tgen, topo, maxpath_relax)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify FIB of R4, BGP prefixes with ECMP next-hop via R2 and R3")
@@ -1972,7 +2042,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
         }
     }
 
-    result = create_router_bgp(tgen, topo, del_maxpath_relax, model=True)
+    result = create_router_bgp(tgen, topo, del_maxpath_relax)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify that ECMP is no longer happening on R4.")
@@ -1996,7 +2066,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
         )
 
     step("Reconfigure multipath-relax command on R4")
-    result = create_router_bgp(tgen, topo, maxpath_relax, model=True)
+    result = create_router_bgp(tgen, topo, maxpath_relax)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify FIB of R4, BGP prefixes with ECMP next-hop via R2 and R3")
@@ -2035,7 +2105,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, input_dict_8, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_8)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify that ECMP is no longer happening on R4")
@@ -2079,7 +2149,7 @@ def test_BGP_active_standby_preemption_and_ecmp_p1(request):
             }
         }
     }
-    result = create_router_bgp(tgen, topo, input_dict_8, model=True)
+    result = create_router_bgp(tgen, topo, input_dict_8)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
 
     step("Verify FIB of R4, BGP prefixes with ECMP next-hop via R2 and R3")
@@ -2192,7 +2262,7 @@ def test_password_authentication_for_eBGP_and_iBGP_peers_p1(request):
             ][bgp_neighbor]["dest_link"] = {
                 "lo": {"ebgp_multihop": 2, "source_link": "lo"}
             }
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     for routerN in ["r1", "r2"]:
         for addr_type in ADDR_TYPES:
@@ -2203,7 +2273,7 @@ def test_password_authentication_for_eBGP_and_iBGP_peers_p1(request):
             topo["routers"][routerN]["bgp"]["address_family"][addr_type]["unicast"][
                 "neighbor"
             ][bgp_neighbor]["dest_link"] = {"lo": {"source_link": "lo"}}
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     for routerN in ["r1", "r2", "r3"]:
         for addr_type in ADDR_TYPES:
@@ -2224,7 +2294,7 @@ def test_password_authentication_for_eBGP_and_iBGP_peers_p1(request):
                     ]["neighbor"][bgp_neighbor]["dest_link"] = {
                         "lo": {"deactivate": "ipv4"}
                     }
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     result = verify_bgp_convergence(tgen, topo)
     assert result is True, "Testcase {} : Failed \n Error : {}".format(tc_name, result)
@@ -2235,7 +2305,7 @@ def test_password_authentication_for_eBGP_and_iBGP_peers_p1(request):
             topo["routers"]["r1"]["bgp"]["address_family"][addr_type]["unicast"][
                 "neighbor"
             ][bgp_neighbor]["dest_link"] = {"lo": {"password": "vmware"}}
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     step(
         "Verify that both sessions go down as only R1 has password"
@@ -2254,7 +2324,7 @@ def test_password_authentication_for_eBGP_and_iBGP_peers_p1(request):
             topo["routers"][routerN]["bgp"]["address_family"][addr_type]["unicast"][
                 "neighbor"
             ]["r1"]["dest_link"] = {"lo": {"password": "vmware"}}
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     step("Verify that all BGP sessions come up due to identical passwords")
     result = verify_bgp_convergence(tgen, topo)
@@ -2266,7 +2336,7 @@ def test_password_authentication_for_eBGP_and_iBGP_peers_p1(request):
             topo["routers"][routerN]["bgp"]["address_family"][addr_type]["unicast"][
                 "neighbor"
             ]["r1"]["dest_link"] = {"lo": {"password": "VMWARE"}}
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     step(
         "Verify that BGP sessions do not come up as password"
@@ -2285,7 +2355,7 @@ def test_password_authentication_for_eBGP_and_iBGP_peers_p1(request):
             topo["routers"][routerN]["bgp"]["address_family"][addr_type]["unicast"][
                 "neighbor"
             ]["r1"]["dest_link"] = {"lo": {"password": "vmware"}}
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     step("Verify all BGP sessions come up again due to identical passwords")
     result = verify_bgp_convergence(tgen, topo)
@@ -2297,7 +2367,7 @@ def test_password_authentication_for_eBGP_and_iBGP_peers_p1(request):
             topo["routers"]["r1"]["bgp"]["address_family"][addr_type]["unicast"][
                 "neighbor"
             ][bgp_neighbor]["dest_link"] = {"lo": {"no_password": "vmware"}}
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     step("Verify if password is removed from R1, both sessions go down again")
     result = verify_bgp_convergence(tgen, topo, expected=False)
@@ -2313,14 +2383,14 @@ def test_password_authentication_for_eBGP_and_iBGP_peers_p1(request):
             topo["routers"]["r1"]["bgp"]["address_family"][addr_type]["unicast"][
                 "neighbor"
             ][bgp_neighbor]["dest_link"] = {"lo": {"password": "Vmware@123"}}
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     for routerN in ["r2", "r3"]:
         for addr_type in ADDR_TYPES:
             topo["routers"][routerN]["bgp"]["address_family"][addr_type]["unicast"][
                 "neighbor"
             ]["r1"]["dest_link"] = {"lo": {"password": "Vmware@123"}}
-    build_config_from_json(tgen, topo, save_bkup=False, bgp_model=True)
+    build_config_from_json(tgen, topo, save_bkup=False)
 
     step(
         "Verify that sessions Come up irrespective of characters"
