@@ -82,9 +82,10 @@ def bgp_merge(router, bgp):
 def running_bgp(router):
     "The default instance of router in mgmtd's running data."
     out = datastore(router, "running", BGP)
-    l3vpn = out.get("frr-services:services", {}).get("l3vpn", [])
-    assert l3vpn, "{}: no default instance in running data: {}".format(router.name, out)
-    return l3vpn[0].get("frr-bgp:bgp", {})
+    assert "frr-bgp:bgp" in out, "{}: no default instance in running data: {}".format(
+        router.name, out
+    )
+    return out["frr-bgp:bgp"]
 
 
 def running_all_instances(router):
