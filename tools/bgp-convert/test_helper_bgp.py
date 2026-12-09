@@ -277,11 +277,53 @@ def compare_start(topo, input_dict=None):
             continue
         tool = model.document(res)
         _implied_notation(tool, texts.get(name, ""))
-        if snippet.flatten(tool) != snippet.flatten(doc):
+        if snippet.flatten(_without_inherited_admin(tool)) != snippet.flatten(
+            _without_inherited_admin(doc)
+        ):
             out[name] = ("differ", (tool, doc))
             continue
         out[name] = ("equal", doc)
     return out
+
+
+def _without_inherited_admin(doc):
+    """doc without the admin-state leaves of peers that equal what the
+    peer inherits (its group, neighbor-defaults, the YANG default). The
+    converter writes the smallest set of them, the module also writes an
+    activation the input names: the same families either way."""
+    doc = copy.deepcopy(doc)
+    for entry in doc.get("frr-services:services", {}).get("l3vpn", []):
+        bgp = entry.get("frr-bgp:bgp")
+        if not bgp:
+            continue
+        nd = bgp.get("neighbor-defaults", {}).get("address-family", {})
+
+        def default(family):
+            if "admin-state" in nd.get(family, {}):
+                return nd[family]["admin-state"]
+            return "enable" if family in model.MODEL_DEFAULT_ACTIVE else "disable"
+
+        groups = {g["name"]: g for g in bgp.get("group", [])}
+
+        def inherited(peer, family):
+            group = groups.get(peer.get("group"))
+            if group is not None and peer is not group:
+                state = group.get("address-family", {}).get(family, {})
+                if "admin-state" in state:
+                    return state["admin-state"]
+            return default(family)
+
+        peers = bgp.get("neighbor", []) + bgp.get("interface-neighbor", [])
+        for peer in peers + list(groups.values()):
+            afs = peer.get("address-family", {})
+            for family in list(afs):
+                if afs[family].get("admin-state") == inherited(peer, family):
+                    del afs[family]["admin-state"]
+                    if not afs[family]:
+                        del afs[family]
+            if "address-family" in peer and not afs:
+                del peer["address-family"]
+    return doc
 
 
 def _implied_notation(doc, text):
