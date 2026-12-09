@@ -480,6 +480,69 @@ static void mgmtd_filter_cases(void)
 	check("mgmtd: taking a value away so that an entry repeats another is refused", goes);
 }
 
+#define RM_E(seq) "/frr-route-map:lib/route-map[name='E']/entry[sequence='" seq "']"
+
+/*
+ * The rules of a route-map entry that read other leaves of it or its
+ * map, which mgmtd holds without callbacks: a deny entry goes on to no
+ * other entry, a map does not call itself, a goto jumps forward. An entry
+ * that keeps them is taken.
+ */
+static void mgmtd_entry_cases(void)
+{
+	const struct tree_edit deny_next[] = {
+		{ NB_OP_MODIFY, RM_E("10") "/action", "deny" },
+		{ NB_OP_MODIFY, RM_E("10") "/exit-policy", "next" },
+		{},
+	};
+	const struct tree_edit self_call[] = {
+		{ NB_OP_MODIFY, RM_E("10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_E("10") "/call", "E" },
+		{},
+	};
+	const struct tree_edit goto_back[] = {
+		{ NB_OP_MODIFY, RM_E("10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_E("10") "/exit-policy", "goto" },
+		{ NB_OP_MODIFY, RM_E("10") "/goto-value", "10" },
+		{},
+	};
+	const struct tree_edit good[] = {
+		{ NB_OP_MODIFY, RM_E("10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_E("10") "/exit-policy", "goto" },
+		{ NB_OP_MODIFY, RM_E("10") "/goto-value", "20" },
+		{ NB_OP_MODIFY, RM_E("10") "/call", "F" },
+		{ NB_OP_MODIFY, RM_E("20") "/action", "deny" },
+		{},
+	};
+	const struct tree_edit permit_next[] = {
+		{ NB_OP_MODIFY, RM_E("10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_E("10") "/exit-policy", "next" },
+		{},
+	};
+	const struct tree_edit to_deny[] = {
+		{ NB_OP_MODIFY, RM_E("10") "/action", "deny" },
+		{},
+	};
+	char errmsg[BUFSIZ];
+	bool refused, became;
+
+	refused = validate_edits(NULL, deny_next, errmsg, sizeof(errmsg)) != NB_OK &&
+		  strstr(errmsg, "route-map E sequence 10") &&
+		  validate_edits(NULL, self_call, errmsg, sizeof(errmsg)) != NB_OK &&
+		  strstr(errmsg, "route-map E sequence 10") &&
+		  validate_edits(NULL, goto_back, errmsg, sizeof(errmsg)) != NB_OK &&
+		  strstr(errmsg, "route-map E sequence 10");
+	check("mgmtd: a deny entry with exit-policy next, a map calling itself and a goto back are refused",
+	      refused);
+	check("mgmtd: an entry with a goto forward and a call of another map is taken",
+	      validate_edits(NULL, good, errmsg, sizeof(errmsg)) == NB_OK);
+
+	running_holds(permit_next);
+	became = validate_edits(NULL, to_deny, errmsg, sizeof(errmsg)) != NB_OK;
+	running_holds(NULL);
+	check("mgmtd: a permit entry with exit-policy next that becomes a deny is refused", became);
+}
+
 static void identity_key_cases(void)
 {
 	check("identity keys: a backend that does not apply frr-bgp-route-map takes an entry keyed by its identity",
@@ -1295,6 +1358,7 @@ int main(int argc, char **argv)
 			      routemap_clauses_check_rules(ROUTEMAP_DAEMON_BGPD, print_finding,
 							   NULL) == 0);
 		mgmtd_filter_cases();
+		mgmtd_entry_cases();
 		printf("end.\n");
 	}
 

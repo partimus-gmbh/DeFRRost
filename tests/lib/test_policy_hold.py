@@ -49,6 +49,8 @@ CASES = [
     "augment: the entry with the BGP clause never matches",
     "augment: a path below a policy root that resolves to no node is refused",
     "augment: a path outside the policy roots that resolves to no node is ignored",
+    "rules: a permit entry with exit-policy next is taken, its action changed to deny "
+    "refused",
 ]
 
 for case in CASES:
