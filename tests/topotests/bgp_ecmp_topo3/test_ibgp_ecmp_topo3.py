@@ -16,6 +16,7 @@ import os
 import sys
 import time
 import pytest
+import re
 from time import sleep
 
 # Save the Current Working Directory to find configuration files.
@@ -35,9 +36,9 @@ from lib.common_config import (
     check_address_types,
     reset_config_on_routers,
     shutdown_bringup_interface,
+    apply_raw_config,
     start_topology,
 )
-from lib.mgmt_edit import datastore, edit_ok
 from lib.topolog import logger
 from lib.topojson import build_config_from_json
 from lib.bgp import create_router_bgp, verify_bgp_convergence
@@ -72,10 +73,10 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen, bgp_model=True)
+    start_topology(tgen)
 
     # Creating configuration from JSON
-    build_config_from_json(tgen, topo, bgp_model=True)
+    build_config_from_json(tgen, topo)
 
     # Don't run this test if we have any failure.
     if tgen.routers_have_failure():
@@ -129,7 +130,7 @@ def static_or_nw(tgen, topo, tc_name, test_type, dut):
         }
 
         logger.info("Configuring redistribute static route on router %s", dut)
-        result = create_router_bgp(tgen, topo, input_dict_2, model=True)
+        result = create_router_bgp(tgen, topo, input_dict_2)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -160,7 +161,7 @@ def static_or_nw(tgen, topo, tc_name, test_type, dut):
             NETWORK["ipv6"],
             dut,
         )
-        result = create_router_bgp(tgen, topo, input_dict_nw, model=True)
+        result = create_router_bgp(tgen, topo, input_dict_nw)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result
         )
@@ -221,30 +222,22 @@ def test_ecmp_fast_convergence(request, test_type, tgen, topo):
     result = verify_bgp_convergence(tgen, topo)
 
     logger.info("Enable bgp fast-convergence cli")
-    r2 = tgen.gears["r2"]
-    edit_ok(
-        r2,
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "default", "frr-bgp:bgp": {"fast-convergence": True}}
-                ]
-            }
-        },
-    )
+    raw_config = {
+        "r2": {
+            "raw_config": [
+                "router bgp {}".format(topo["routers"]["r2"]["bgp"]["local_as"]),
+                "bgp fast-convergence",
+            ]
+        }
+    }
+    result = apply_raw_config(tgen, raw_config)
+    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
 
     logger.info("Ensure BGP has processed the cli")
-    output = datastore(
-        r2,
-        "running",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/fast-convergence",
-    )
-    verify = output.get("frr-services:services", {}).get("l3vpn", [{}])[0]
-    assert (
-        verify.get("frr-bgp:bgp", {}).get("fast-convergence") is True
-    ), "r2 does not have fast-convergence in its running data: {}".format(output)
+    r2 = tgen.gears["r2"]
+    output = r2.vtysh_cmd("show run")
+    verify = re.search(r"fast-convergence", output)
+    assert verify is not None, "r2 does not have the fast convergence command yet"
 
     logger.info("Shutdown one link b/w r2 and r3")
     shutdown_bringup_interface(tgen, "r2", intf1, False)

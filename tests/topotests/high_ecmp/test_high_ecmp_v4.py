@@ -32,8 +32,6 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.frr_conf_yang import yang_section
-from lib.mgmt_edit import native_edit_ok
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
@@ -77,7 +75,7 @@ def setup_module(module):
         router.load_frr_config(
             daemons=[
                 ("zebra", "-s 180000000"),
-                ("bgpd", "--model"),
+                "bgpd",
                 "sharpd",
             ],
         )
@@ -85,8 +83,7 @@ def setup_module(module):
     tgen.start_router()
 
     for rname, router in router_list.items():
-        path = "{}/{}/frr_ipv4_bgp.conf".format(CWD, rname)
-        native_edit_ok(router, "merge", "/", yang_section(path))
+        router.cmd("vtysh -f {}/{}/frr_ipv4_bgp.conf".format(CWD, rname))
 
 
 def teardown_module(_mod):
