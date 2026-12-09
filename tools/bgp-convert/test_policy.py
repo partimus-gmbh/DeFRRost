@@ -415,11 +415,17 @@ def test_an_advertise_map_is_a_conditional_advertisement():
     )
 
 
-def test_an_advertise_map_takes_no_set_clause_and_no_other_family():
+def test_an_advertise_map_takes_set_clauses_and_no_other_family():
+    # bgpd announces the routes of a met condition as the advertise map sets them
+    assert (
+        binding_refusals(CONDITION, " neighbor 10.0.0.2 advertise-map M exist-map C\n")
+        == []
+    )
+    # the condition map only decides: a set clause in it is not applied
     assert binding_refusals(
-        CONDITION, " neighbor 10.0.0.2 advertise-map M exist-map C\n"
+        CONDITION, " neighbor 10.0.0.2 advertise-map C exist-map M\n"
     ) == [
-        policy.NOT_APPLIED % ("M", 10, "set metric 5", "bgp-advertise"),
+        policy.NOT_APPLIED % ("M", 10, "set metric 5", "bgp-condition"),
     ]
     assert binding_refusals(
         CONDITION,
