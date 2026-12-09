@@ -177,7 +177,6 @@ enum bgp_profile_bool {
 	BGP_PROFILE_BOOL_DETERMINISTIC_MED,
 };
 extern bool bgp_profile_bool(enum bgp_profile_bool which);
-extern void community_alias_vty(void);
 extern const char *get_afi_safi_str(afi_t afi, safi_t safi, bool for_json);
 extern void bgp_snmp_update_last_changed_call(struct bgp *bgp);
 extern void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool preconfig);
@@ -195,7 +194,6 @@ extern void bgp_config_write_wpkt_quanta(struct vty *vty, struct bgp *bgp);
 extern void bgp_config_write_rpkt_quanta(struct vty *vty, struct bgp *bgp);
 extern void bgp_config_write_listen(struct vty *vty, struct bgp *bgp);
 extern void bgp_config_write_coalesce_time(struct vty *vty, struct bgp *bgp);
-extern int bgp_vty_return(struct vty *vty, enum bgp_create_error_code ret);
 extern bool bgp_config_inprocess(void);
 extern struct peer *peer_and_group_lookup_vty(struct vty *vty,
 					      const char *peer_str);
@@ -221,7 +219,4 @@ extern int bgp_show_summary_vty(struct vty *vty, const char *name, afi_t afi, sa
 				const char *neighbor, enum peer_asn_type as_type, as_t as,
 				uint16_t show_flags);
 extern void bgp_init_ipv6_nexthop_prefer_global(struct bgp *bgp);
-
-extern int set_ecom_list(struct vty *vty, int argc, struct cmd_token **argv,
-			 struct ecommunity **list, bool is_rt6);
 #endif /* _QUAGGA_BGP_VTY_H */

@@ -4,26 +4,20 @@
  */
 
 /*
- * What the classic CLI answers for a result code of bgpd's configuration
- * functions (bgp_vty_return()): the text and the command result for every
- * number from CODE_FIRST to CODE_LAST, the codes, the gaps between them
- * and the numbers beyond them. The texts are typed here from the function
- * as classic bgpd prints it. And the text alone, as the function
- * without a vty gives it (bgp_cfg_error_text()).
+ * The text of a result code of bgpd's configuration functions
+ * (bgp_cfg_error_text()) for every number from CODE_FIRST to CODE_LAST:
+ * the codes, the gaps between them and the numbers beyond them.
  */
 
 #include <zebra.h>
 
-#include "buffer.h"
 #include "command.h"
 #include "memory.h"
 #include "printfrr.h"
 #include "privs.h"
-#include "vty.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
-#include "bgpd/bgp_vty.h"
 
 /* Satisfy link requirements from including bgpd.h */
 struct zebra_privs_t bgpd_privs = {};
@@ -31,7 +25,7 @@ struct zebra_privs_t bgpd_privs = {};
 #define CODE_FIRST (-40)
 #define CODE_LAST  4
 
-/* The codes that have a text. Every other number has none and succeeds. */
+/* The codes that have a text. Every other number has none. */
 static const struct {
 	int code;
 	const char *text;
@@ -73,7 +67,7 @@ static const struct {
 
 static int failed;
 
-/* The answer that is due for code: "" and success without a text. */
+/* The line that is due for code: "" for a code without a text. */
 static const char *due(int code, char *answer, size_t size)
 {
 	size_t i;
@@ -122,29 +116,11 @@ static void result(const char *what, int code, bool ok)
 
 int main(int argc, char **argv)
 {
-	struct vty *vty = vty_new();
 	char want[400];
-	char *got;
-	int code, cmd;
+	int code;
 	bool ok;
 
-	/* the vty keeps the bytes as they are given and writes them nowhere */
-	vty->type = VTY_FILE;
-	vty->vty_buf_threshold = SIZE_MAX;
-
-	for (code = CODE_FIRST; code <= CODE_LAST; code++) {
-		due(code, want, sizeof(want));
-		cmd = bgp_vty_return(vty, code);
-		got = buffer_getstr(vty->obuf);
-		buffer_reset(vty->obuf);
-		ok = !strcmp(got, want) &&
-		     cmd == (want[0] ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS);
-		result("code", code, ok);
-		found(ok, cmd, got, want);
-		XFREE(MTYPE_TMP, got);
-	}
-
-	/* the text alone, without a vty: what the CLI prints between "% " and the newline */
+	/* what the CLI prints between "% " and the newline */
 	for (code = CODE_FIRST; code <= CODE_LAST; code++) {
 		const char *text = bgp_cfg_error_text(code);
 		char line[400];
@@ -152,10 +128,9 @@ int main(int argc, char **argv)
 		due(code, want, sizeof(want));
 		snprintfrr(line, sizeof(line), text ? "%% %s\n" : "%s", text ? text : "");
 		ok = !strcmp(line, want) && !!text == !!want[0];
-		result("without a vty, code", code, ok);
+		result("code", code, ok);
 		found(ok, text != NULL, line, want);
 	}
 
-	vty_close(vty);
 	return failed;
 }
