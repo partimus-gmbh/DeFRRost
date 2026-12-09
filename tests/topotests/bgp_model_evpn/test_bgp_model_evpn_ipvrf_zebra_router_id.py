@@ -19,7 +19,8 @@ refused at the commit.
 zebra's router ID then moves onto a configured RD, and bgpd is started
 again twice, once with zebra reaching it before mgmtd's configuration and
 once after: it takes the whole tree both times, with the same IP-VRF in
-conflict.
+conflict. A static EVPN route under BLUE's configured RD is refused,
+and one at RED's route under RED's automatic RD leaves RED's path alone.
 
 r1 has the VRFs RED (L3VNI 4001, the subnet 10.10.1.0/24 on red1) and BLUE
 (L3VNI 4002, 10.10.2.0/24 on blue1). r2 is a VTEP with both L3VNIs,
@@ -565,6 +566,88 @@ def test_mgmtd_reaches_the_new_bgpd_first(tgen):
     )
     start(r1, ["zebra"])
     held_as_before(tgen, "after mgmtd came first")
+
+
+# a static EVPN route at the key of RED's route under its automatic RD
+STATIC_PATH = (
+    "/address-family/l2vpn-evpn/network/rd-ipv4[administrator='10.0.0.5']"
+    "[assigned-number='4001'][ethernet-tag='0'][prefix='%s/24']" % RED_NET
+)
+STATIC = {
+    "frr-bgp:bgp": {
+        "address-family": {
+            "l2vpn-evpn": {
+                "network": {
+                    "rd-ipv4": [
+                        {
+                            "administrator": "10.0.0.5",
+                            "assigned-number": 4001,
+                            "ethernet-tag": 0,
+                            "prefix": RED_NET + "/24",
+                            "label": 10,
+                        }
+                    ]
+                }
+            }
+        }
+    }
+}
+# the VNI fields of the two paths: the static route's label 10 (bottom of
+# stack set, as the EVPN show reads it) and RED's L3VNI
+STATIC_VNI = str(10 << 4 | 1)
+
+
+def local_vnis_are(r1, want):
+    """A check: r1's own paths of RED's route under 10.0.0.5:4001 have the
+    VNI fields want, sorted."""
+
+    def check():
+        out = vtysh_json(r1, "show bgp l2vpn evpn route rd 10.0.0.5:4001 json")
+        if out is None:
+            return "r1 did not answer"
+        entry = out.get("10.0.0.5:4001", {}).get("[5]:[0]:[24]:[%s]" % RED_NET, {})
+        got = []
+        for path in entry.get("paths", []):
+            for one in path if isinstance(path, list) else [path]:
+                if one.get("local"):
+                    got.append(one.get("vni"))
+        got.sort()
+        return None if got == sorted(want) else "r1's own paths: %s" % got
+
+    return check
+
+
+def test_a_static_route_beside_the_ip_vrfs_route(tgen):
+    """A static EVPN route under 10.0.0.5:4001 at the prefix of RED's
+    route: refused while BLUE configures that RD. With BLUE's RD automatic
+    again it is RED's automatic RD of zebra's router ID, which the commit
+    rules cannot see: both paths stay, each its producer's. The static
+    route removed, RED's route stays at r1 and at r2."""
+    r1 = tgen.gears["r1"]
+    edit_refused(
+        r1,
+        "merge",
+        BGP,
+        STATIC,
+        "rd ipv4 10.0.0.5:4001 is the RD of the IP-VRF of l3vpn BLUE",
+        ROOT,
+        routes_are(tgen, ["10.0.0.5:4001"], []),
+    )
+    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
+    expect(
+        routes_are(tgen, ["10.0.0.5:4001"], ["10.0.0.5:4002"]),
+        "RED and BLUE under zebra's router ID",
+        count=90,
+    )
+    edit_ok(r1, "merge", BGP, STATIC)
+    expect(local_vnis_are(r1, [STATIC_VNI, "4001"]), "the two paths at r1")
+    edit_ok(r1, "remove", BGP + STATIC_PATH)
+    expect(local_vnis_are(r1, ["4001"]), "RED's path alone at r1")
+    expect(
+        routes_are(tgen, ["10.0.0.5:4001"], ["10.0.0.5:4002"]),
+        "RED's route at r2",
+        count=90,
+    )
 
 
 def test_memory_leaks(tgen):

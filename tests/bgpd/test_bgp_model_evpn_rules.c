@@ -434,6 +434,50 @@ static void rd_cases(void)
 		"rd ipv4 10.0.0.2:7 is in l3vpn t1 vpls bd200 and in l3vpn t1 vpls bd400: " BGP_MODEL_EVPN_SHARED_RD);
 }
 
+/* l3vpn default's body with one static EVPN route of the RD list (rd-as2, rd-ipv4, rd-as4) */
+#define NET(list, admin, number)                                                                  \
+	",\"address-family\":{\"l2vpn-evpn\":{\"network\":{\"" list                               \
+	"\":[{\"administrator\":" admin ",\"assigned-number\":" number                            \
+	",\"ethernet-tag\":0,\"prefix\":\"10.71.1.0/24\",\"label\":10}]}}}"
+#define X_NET(list, admin, number)                                                                \
+	X_SVC "/l3vpn[name='default']/frr-bgp:bgp/address-family/l2vpn-evpn/network/" list        \
+	      "[administrator='" admin "'][assigned-number='" number                              \
+	      "'][ethernet-tag='0'][prefix='10.71.1.0/24']"
+
+/* A static EVPN route is of no EVPN instance: never under the RD of one */
+static void network_rd_cases(void)
+{
+	refused("network RD: the configured RD of an IP-VRF",
+		TREE(SVC(BT1(BASE(NET("rd-ipv4", "\"192.0.2.1\"", "7")),
+			     IPVRF("\"l3vni\":4001" RD_IPV4("192.0.2.1", "7"))))),
+		X_NET("rd-ipv4", "192.0.2.1",
+		      "7") ": rd ipv4 192.0.2.1:7 is the RD of the IP-VRF of l3vpn t1: " BGP_MODEL_EVPN_NETWORK_RD);
+	refused("network RD: the configured RD of a bridge domain",
+		TREE(SVC(BT1(BASE(NET("rd-as2", "65000", "100")),
+			     VPLS(BD("bd100", "100", RD_AS2("65000", "100")))))),
+		X_NET("rd-as2", "65000",
+		      "100") ": rd as2 65000:100 is the RD of l3vpn t1 vpls bd100: " BGP_MODEL_EVPN_NETWORK_RD);
+	accepted("network RD: as4 of the numbers of a bridge domain's as2 RD is another RD",
+		 TREE(SVC(BT1(BASE(NET("rd-as4", "65000", "100")),
+			      VPLS(BD("bd100", "100", RD_AS2("65000", "100")))))));
+	accepted("network RD: another RD than the IP-VRF's",
+		 TREE(SVC(BT1(BASE(NET("rd-ipv4", "\"192.0.2.1\"", "8")),
+			      IPVRF("\"l3vni\":4001" RD_IPV4("192.0.2.1", "7"))))));
+	refused("network RD: with the router-id, the automatic RD of an IP-VRF",
+		TREE(SVC(BT1(BASE(",\"router-id\":\"192.0.2.1\"" NET("rd-ipv4", "\"192.0.2.1\"",
+								     "4001")),
+			     IPVRF("\"l3vni\":4001")))),
+		X_NET("rd-ipv4", "192.0.2.1",
+		      "4001") ": rd ipv4 192.0.2.1:4001 is the RD of the IP-VRF of l3vpn t1: " BGP_MODEL_EVPN_NETWORK_RD);
+	accepted("network RD: the same without a router-id written (bgpd's at runtime)",
+		 TREE(SVC(BT1(BASE(NET("rd-ipv4", "\"192.0.2.1\"", "4001")),
+			      IPVRF("\"l3vni\":4001")))));
+	accepted("network RD: the same with another router-id",
+		 TREE(SVC(BT1(BASE(",\"router-id\":\"192.0.2.9\"" NET("rd-ipv4", "\"192.0.2.1\"",
+								      "4001")),
+			      IPVRF("\"l3vni\":4001")))));
+}
+
 /*
  * A tree of WALK_COUNT bridge domains with configured RDs ipv4
  * 192.0.2.1:1 to :WALK_COUNT (VNIs from 2 * WALK_COUNT + 1 on) and
@@ -708,6 +752,7 @@ int main(int argc, char **argv)
 	l3vni_cases();
 	advertise_cases();
 	rd_cases();
+	network_rd_cases();
 	rd_walk_cases();
 	primary_ip_cases();
 	underlay_cases();
