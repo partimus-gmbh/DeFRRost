@@ -674,7 +674,6 @@ CHANGES = {
 # converter refuses the helper's lines for each of them too.
 EXPECTED_UNBUILT = {
     "gr-eor": ("disable-eor", bgp_model_config.EOR_REASON),
-    "group-member": ("peer-group", bgp_model_config.GROUP_MEMBER_REASON),
     "local-as-replace-alone": ("replace_as", bgp_model_config.REPLACE_AS_REASON),
     "connected-check": (
         "disable_connected_check",
@@ -683,9 +682,11 @@ EXPECTED_UNBUILT = {
 }
 
 # Inputs the module builds whose helper lines the converter's reader does
-# not take: an abbreviation of a classic word, and EVPN, which lives in
-# frr-services. The module's document still validates.
-CONVERTER_REFUSES = {"aggregate-summary", "evpn"}
+# not take: an abbreviation of a classic word, EVPN, which lives in
+# frr-services, and a peer-group member named by its address (the helper
+# sends `neighbor ADDRESS interface peer-group G`, which classic refuses).
+# The module's document still validates.
+CONVERTER_REFUSES = {"aggregate-summary", "evpn", "group-member"}
 
 # JSON topologies with BGP the module does not build, per router.
 TOPOLOGY_UNBUILT = {}
