@@ -5,15 +5,16 @@
 #
 """
 The listener of a VRF instance follows what its configuration wants, and
-a listener made later carries every per-peer socket setting, in a classic bgpd.
+a listener made later carries every per-peer socket setting.
 r1 has the instance of VRF RED (r1-eth0 in RED), r2 is a classic peer in the
-default VRF that connects to r1 with a password.
+default VRF that connects to r1 with a password. Both run a model bgpd.
 
 - RED with only its AS and router-id has no listener.
 - A neighbor opens it, its removal closes it. A peer-group with an AS
   alone opens none; a listen range opens it, its removal closes it.
 - A neighbor on an interface opens it, its removal closes it.
-- A listen range refused (its group has no AS) leaves no listener.
+- A listen range refused (its group has no AS) leaves no listener: mgmtd
+  refuses the commit.
 - The device of RED is deleted, a passive neighbor with a password and TCP
   MSS 300 is configured in RED, the device comes back: r2's session comes
   up and r2 sees the MSS (synced 300: with a TCP-MD5 key Linux sends no
@@ -36,6 +37,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok, edits_refused
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -56,7 +58,10 @@ def setup_module(mod):
     tgen = Topogen({"s1": ("r1", "r2")}, mod.__name__)
     tgen.start_topology()
     for name, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(name)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(name)),
+            extra_daemons=[("bgpd", "--model")],
+        )
     make_red(tgen.gears["r1"])
     tgen.start_router()
 
@@ -69,8 +74,22 @@ def r1():
     return get_topogen().gears["r1"]
 
 
-def configure(lines):
-    r1().vtysh_multicmd("configure terminal\nrouter bgp 65001 vrf RED\n" + lines)
+RED = "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp"
+
+
+def red_tree(bgp):
+    "The edit data of bgp, a tree of the BGP of RED."
+    return {"frr-services:services": {"l3vpn": [{"name": "RED", "frr-bgp:bgp": bgp}]}}
+
+
+def merge(bgp):
+    "Merge bgp into the BGP of RED on r1."
+    edit_ok(r1(), "merge", "/frr-services:services", red_tree(bgp))
+
+
+def delete(path):
+    "Delete path below the BGP of RED on r1."
+    edit_ok(r1(), "delete", RED + path)
 
 
 def listens(want, what):
@@ -98,38 +117,47 @@ def test_as_and_router_id_only():
 
 def test_neighbor_opens_and_closes():
     skip_on_failure()
-    configure("neighbor 10.0.1.9 remote-as external\n")
+    merge({"neighbor": [{"address": "10.0.1.9", "remote-as": "external"}]})
     listens(True, "a neighbor of RED opened no listener")
-    configure("no neighbor 10.0.1.9\n")
+    delete("/neighbor[address='10.0.1.9']")
     listens(False, "the removal of RED's last neighbor left the listener")
 
 
 def test_listen_range_opens_and_closes():
     skip_on_failure()
-    configure("neighbor G peer-group\nneighbor G remote-as external\n")
+    merge({"group": [{"name": "G", "remote-as": "external"}]})
     listens(False, "a peer-group alone opened a listener")
-    configure("bgp listen range 10.0.9.0/24 peer-group G\n")
+    merge({"dynamic-neighbors": {"range": [{"prefix": "10.0.9.0/24", "group": "G"}]}})
     listens(True, "a listen range of RED opened no listener")
-    configure("no bgp listen range 10.0.9.0/24 peer-group G\n")
+    delete("/dynamic-neighbors/range[prefix='10.0.9.0/24']")
     listens(False, "the removal of RED's last listen range left the listener")
-    configure("no neighbor G peer-group\n")
+    delete("/group[name='G']")
     listens(False, "RED listens without neighbors and ranges")
 
 
 def test_interface_neighbor_opens_and_closes():
     skip_on_failure()
-    configure("neighbor r1-eth0 interface remote-as external\n")
+    merge({"interface-neighbor": [{"interface": "r1-eth0", "remote-as": "external"}]})
     listens(True, "a neighbor on an interface of RED opened no listener")
-    configure("no neighbor r1-eth0 interface\n")
+    delete("/interface-neighbor[interface='r1-eth0']")
     listens(False, "the removal of RED's neighbor on an interface left the listener")
 
 
 def test_refused_listen_range_leaves_no_listener():
     skip_on_failure()
-    configure("neighbor H peer-group\nbgp listen range 10.0.8.0/24 peer-group H\n")
+    data = red_tree(
+        {
+            "group": [{"name": "H"}],
+            "dynamic-neighbors": {"range": [{"prefix": "10.0.8.0/24", "group": "H"}]},
+        }
+    )
+    edits_refused(
+        r1(),
+        [("merge", "/frr-services:services", data)],
+        "group H sets no remote-as",
+        ["/frr-services:services"],
+    )
     listens(False, "a refused listen range left a listener")
-    configure("no neighbor H peer-group\n")
-    listens(False, "RED listens without neighbors and ranges")
 
 
 def test_listener_made_later_carries_the_mss():
@@ -147,12 +175,18 @@ def test_listener_made_later_carries_the_mss():
     assert result is None, "zebra still has the device of RED:\n{}".format(result)
     listens(False, "RED listens without its device")
 
-    configure(
-        "neighbor 10.0.1.2 remote-as external\n"
-        "neighbor 10.0.1.2 timers 1 3\n"
-        "neighbor 10.0.1.2 password RED1\n"
-        "neighbor 10.0.1.2 tcp-mss 300\n"
-        "neighbor 10.0.1.2 passive\n"
+    merge(
+        {
+            "neighbor": [
+                {
+                    "address": "10.0.1.2",
+                    "remote-as": "external",
+                    "timers": {"keepalive": 1, "holdtime": 3},
+                    "tcp-md5-password": "RED1",
+                    "transport": {"tcp-mss": 300, "passive-mode": True},
+                }
+            ]
+        }
     )
     listens(False, "RED listens without its device")
 
