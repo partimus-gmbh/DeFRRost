@@ -1043,6 +1043,33 @@ def test_the_default_instance_imported_gets_an_rd_of_the_as():
     assert _source_rd(doc, "default") is None
 
 
+def test_a_vpn_network_takes_its_route_map():
+    doc = doc_of(
+        "route-map M permit 10\n!\n"
+        "router bgp 1\n"
+        " address-family ipv4 vpn\n"
+        "  network 10.1.0.0/24 rd 1:1 label 100 route-map M\n"
+        "  network 10.2.0.0/24 rd 1:2 label 200\n"
+        " exit-address-family\n"
+    )
+    bgp = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    assert bgp["address-family"]["ipv4-vpn"]["network"]["rd-as2"] == [
+        {
+            "administrator": 1,
+            "assigned-number": 1,
+            "prefix": "10.1.0.0/24",
+            "label": 100,
+            "route-map": "M",
+        },
+        {
+            "administrator": 1,
+            "assigned-number": 2,
+            "prefix": "10.2.0.0/24",
+            "label": 200,
+        },
+    ]
+
+
 def test_the_rd_of_a_source_avoids_every_rd_and_route_target_of_the_text():
     doc = doc_of(
         "router bgp 1\n bgp router-id 10.0.0.1\n"

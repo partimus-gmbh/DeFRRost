@@ -1787,7 +1787,9 @@ class Reader:
         self._af_tree().setdefault("network", []).append(entry)
 
     def _network_rd(self, words, family):
-        m = re.fullmatch(r"(\S+) rd (\S+) (?:label|tag) (\d+)", " ".join(words))
+        m = re.fullmatch(
+            r"(\S+) rd (\S+) (?:label|tag) (\d+)(?: route-map (\S+))?", " ".join(words)
+        )
         if not m:
             raise Refused("network in family %s without rd and label" % family)
         prefix = parse_prefix(m.group(1), family.replace("-vpn", "-unicast"))
@@ -1798,6 +1800,9 @@ class Reader:
             "prefix": prefix,
             "label": parse_int(m.group(3), 0, 1048575),
         }
+        if m.group(4):
+            entry["route-map"] = m.group(4)
+            self._ref("route-map", entry["route-map"], "bgp-network")
         lst = self._af_tree().setdefault("network", {}).setdefault("rd-" + case, [])
         lst.append(entry)
 
