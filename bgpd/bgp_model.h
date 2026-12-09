@@ -700,6 +700,14 @@ extern bool bgp_model_fam_of_kind(enum bgp_model_fam fam, unsigned int kind);
  * whether inst is the BGP of the underlay l3vpn.
  */
 extern bool bgp_model_fam_of_instance(enum bgp_model_fam fam, const struct lyd_node *inst);
+/*
+ * The kind the rows of the family af of inst are read with
+ * (bgp_model_af_row_has()), as bgp_model_fam_of_instance() decides: the
+ * kind of inst; for EVPN (underlay_only) BGP_MODEL_AF_IN_BASE in the BGP
+ * of the underlay l3vpn, whatever l3vpn that is, and 0 in every other
+ * instance (no row, every node not of the family).
+ */
+extern unsigned int bgp_model_af_rows_kind(enum bgp_model_af af, const struct lyd_node *inst);
 
 /*
  * The l3vpns (/frr-services:services/l3vpn[name]): the service key is the

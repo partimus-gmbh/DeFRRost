@@ -386,7 +386,10 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, IN_REDIST),
 	ROW_IN("distance-by-source", FAM_DBS, IN_RUNS),
 	ROW_IN("distance-by-source/distance", FAM_DBS, IN_RUNS),
-	/* the VPN and EVPN families are of the default instance alone */
+	/*
+	 * the VPN families are of the default instance alone, EVPN of the
+	 * underlay's BGP, read as the default instance (bgp_model_af_rows_kind())
+	 */
 	ROW_IN("network/rd-as2", FAM_VPN | FAM_EVPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as2/label", FAM_VPN | FAM_EVPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as2/esi", FAM_EVPN, BGP_MODEL_AF_IN_BASE),
@@ -847,7 +850,7 @@ int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errm
 {
 	const struct lyd_node *families = yang_dnode_get(inst, "address-family");
 	const struct lyd_node *family, *node = NULL;
-	unsigned int kind = bgp_model_instance_kind(inst);
+	enum bgp_model_af af;
 	char xpath[XPATH_MAXLEN];
 	bool of_family = false;
 	int ret;
@@ -855,7 +858,8 @@ int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errm
 	if (!families)
 		return NB_OK;
 	LY_LIST_FOR (lyd_child(families), family) {
-		node = af_not_taken(family, af_of(family->schema->name), kind, &of_family);
+		af = af_of(family->schema->name);
+		node = af_not_taken(family, af, bgp_model_af_rows_kind(af, inst), &of_family);
 		if (node)
 			break;
 	}
@@ -866,11 +870,12 @@ int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errm
 		return NB_ERR_VALIDATION;
 	}
 	LY_LIST_FOR (lyd_child(families), family) {
-		ret = af_values_validate(family, af_of(family->schema->name), kind, errmsg,
+		af = af_of(family->schema->name);
+		ret = af_values_validate(family, af, bgp_model_af_rows_kind(af, inst), errmsg,
 					 errmsg_len);
 		if (ret != NB_OK)
 			return ret;
-		ret = af_lists_validate(family, af_of(family->schema->name), errmsg, errmsg_len);
+		ret = af_lists_validate(family, af, errmsg, errmsg_len);
 		if (ret != NB_OK)
 			return ret;
 	}

@@ -108,8 +108,9 @@ module frr-bgp {
   revision 2026-12-09 {
     description
       "The list that the classic CLI calls peer-group, and the leaves that
-       refer to it, are named group. l3vpn default originates static
-       EVPN IP prefix routes, address-family/l2vpn-evpn/network.";
+       refer to it, are named group. The BGP of the EVPN underlay
+       l3vpn originates static EVPN IP prefix routes,
+       address-family/l2vpn-evpn/network.";
   }
   revision 2026-12-08 {
     description

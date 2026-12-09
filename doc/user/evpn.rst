@@ -553,7 +553,8 @@ has no ``autonomous-system``.
 Static EVPN IP prefix routes
 ----------------------------
 
-The BGP of ``l3vpn default`` originates EVPN IP prefix routes (route type 5,
+The EVPN instance, the BGP of the l3vpn the domain's ``underlay-l3vpn`` names
+(unset: ``l3vpn default``), originates EVPN IP prefix routes (route type 5,
 RFC 9136) of its own, each under the RD it names and of no IP-VRF or VNI:
 the lists ``rd-as2``, ``rd-ipv4`` and ``rd-as4`` below
 ``address-family/l2vpn-evpn/network``, one per type of RD, as the VPN
@@ -573,7 +574,8 @@ A commit is refused, with the path of the entry in front of the reason, for
 an IPv6 link-local prefix, a gateway IP of the other family, a multicast or
 broadcast ``router-mac``, and label 0 with no ESI, gateway IP or router MAC
 (its receivers treat such a route as withdrawn), and for any entry in the
-BGP of another l3vpn. A view has no such family. A change of any leaf but the keys is sent again in
+BGP of another l3vpn, also where a change of ``underlay-l3vpn`` would leave
+the entries behind. A view has no such family. A change of any leaf but the keys is sent again in
 place.
 
 For example, the route of 10.40.1.0/24 under the RD 65000:1 with the

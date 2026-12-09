@@ -100,6 +100,7 @@ struct af_at {
 	 */
 	const struct lyd_node *was;
 	enum bgp_model_af af;
+	/* the kind its rows are read with, bgp_model_af_rows_kind() */
 	unsigned int kind;
 	afi_t afi;
 	safi_t safi;
@@ -1258,7 +1259,6 @@ void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
 	const struct lyd_node *afs = yang_dnode_get(inst, "address-family");
 	struct af_at ats[BGP_MODEL_AF_COUNT] = {};
-	unsigned int kind = bgp_model_instance_kind(inst);
 	char xpath[XPATH_MAXLEN];
 	bool recalculate = false;
 	const struct bgp_model_fam_row *row;
@@ -1272,7 +1272,7 @@ void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst)
 		row = bgp_model_fam(bgp_model_fam_of_af(af));
 		at = &ats[count++];
 		at->bgp = bgp;
-		at->kind = kind;
+		at->kind = bgp_model_af_rows_kind(af, inst);
 		at->af = af;
 		at->afi = row->afi;
 		at->safi = row->safi;
