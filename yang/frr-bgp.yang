@@ -108,7 +108,8 @@ module frr-bgp {
   revision 2026-12-09 {
     description
       "The list that the classic CLI calls peer-group, and the leaves that
-       refer to it, are named group.";
+       refer to it, are named group. l3vpn default originates static
+       EVPN IP prefix routes, address-family/l2vpn-evpn/network.";
   }
   revision 2026-12-08 {
     description
@@ -2373,6 +2374,54 @@ module frr-bgp {
     }
   }
 
+  grouping rd-as2-fields {
+    description
+      "The fields of a type 0 RD (RFC 4364 section 4.2), the key of an
+       entry of an rd-as2 list.";
+    leaf administrator {
+      type uint16;
+      description
+        "AS of the RD.";
+    }
+    leaf assigned-number {
+      type uint32;
+      description
+        "Assigned number of the RD.";
+    }
+  }
+
+  grouping rd-ipv4-fields {
+    description
+      "The fields of a type 1 RD (RFC 4364 section 4.2), the key of an
+       entry of an rd-ipv4 list.";
+    leaf administrator {
+      type inet:ipv4-address-no-zone;
+      description
+        "Address of the RD.";
+    }
+    leaf assigned-number {
+      type uint16;
+      description
+        "Assigned number of the RD.";
+    }
+  }
+
+  grouping rd-as4-fields {
+    description
+      "The fields of a type 2 RD (RFC 4364 section 4.2), the key of an
+       entry of an rd-as4 list.";
+    leaf administrator {
+      type uint32;
+      description
+        "AS of the RD.";
+    }
+    leaf assigned-number {
+      type uint16;
+      description
+        "Assigned number of the RD.";
+    }
+  }
+
   grouping vpn-static-routes {
     description
       "Static VPN routes originated by this router.";
@@ -2385,50 +2434,105 @@ module frr-bgp {
         key "administrator assigned-number prefix";
         description
           "Routes with a type 0 RD.";
-        leaf administrator {
-          type uint16;
-          description
-            "AS of the RD.";
-        }
-        leaf assigned-number {
-          type uint32;
-          description
-            "Assigned number of the RD.";
-        }
+        uses rd-as2-fields;
         uses vpn-static-route;
       }
       list rd-ipv4 {
         key "administrator assigned-number prefix";
         description
           "Routes with a type 1 RD.";
-        leaf administrator {
-          type inet:ipv4-address-no-zone;
-          description
-            "Address of the RD.";
-        }
-        leaf assigned-number {
-          type uint16;
-          description
-            "Assigned number of the RD.";
-        }
+        uses rd-ipv4-fields;
         uses vpn-static-route;
       }
       list rd-as4 {
         key "administrator assigned-number prefix";
         description
           "Routes with a type 2 RD.";
-        leaf administrator {
-          type uint32;
-          description
-            "AS of the RD.";
-        }
-        leaf assigned-number {
-          type uint16;
-          description
-            "Assigned number of the RD.";
-        }
+        uses rd-as4-fields;
         uses vpn-static-route;
       }
+    }
+  }
+
+  grouping evpn-static-routes {
+    description
+      "Static EVPN IP prefix routes (route type 5, RFC 9136) originated
+       by this router, each under its own RD and of no IP-VRF.";
+    container network {
+      description
+        "EVPN IP prefix routes, keyed by route distinguisher, Ethernet
+         tag and prefix, one list per RD type.";
+      list rd-as2 {
+        key "administrator assigned-number ethernet-tag prefix";
+        description
+          "Routes with a type 0 RD.";
+        uses rd-as2-fields;
+        uses evpn-static-route;
+      }
+      list rd-ipv4 {
+        key "administrator assigned-number ethernet-tag prefix";
+        description
+          "Routes with a type 1 RD.";
+        uses rd-ipv4-fields;
+        uses evpn-static-route;
+      }
+      list rd-as4 {
+        key "administrator assigned-number ethernet-tag prefix";
+        description
+          "Routes with a type 2 RD.";
+        uses rd-as4-fields;
+        uses evpn-static-route;
+      }
+    }
+  }
+
+  grouping evpn-static-route {
+    description
+      "Prefix and attributes of a static EVPN IP prefix route.";
+    leaf ethernet-tag {
+      type uint32;
+      description
+        "Ethernet tag of the route (RFC 9136 section 3.1).";
+    }
+    leaf prefix {
+      type inet:ip-prefix;
+      description
+        "The IPv4 or IPv6 prefix of the route. An IPv6 link-local
+         prefix is refused.";
+    }
+    leaf label {
+      type mpls-label;
+      mandatory true;
+      description
+        "Label of the route (the MPLS label field of RFC 9136 section
+         3.1). Label 0 with no ESI, gateway IP and router MAC, all
+         zero, is refused (RFC 9136 section 3.2).";
+    }
+    choice overlay-index {
+      description
+        "The overlay index of the route (RFC 9136 section 3.2): one of
+         the ESI and the gateway IP, as a route with both is treated
+         as withdrawn. Unset: both are zero on the wire.";
+      leaf esi {
+        type yang:hex-string {
+          length "29";
+        }
+        description
+          "Ethernet segment identifier of the route, 10 octets.";
+      }
+      leaf gateway-ip {
+        type inet:ip-address-no-zone;
+        description
+          "Gateway IP address of the route, of the family of the
+           prefix.";
+      }
+    }
+    leaf router-mac {
+      type yang:mac-address;
+      description
+        "The route carries it in the Router's MAC extended community
+         (RFC 9135 section 8.1). A multicast or broadcast MAC is
+         refused (RFC 9136 section 3.2). Unset: none.";
     }
   }
 
@@ -2502,6 +2606,11 @@ module frr-bgp {
       description
         "IPv6 flowspec.";
       uses flowspec-af;
+    }
+    container l2vpn-evpn {
+      description
+        "EVPN (AFI 25, SAFI 70, RFC 7432).";
+      uses evpn-static-routes;
     }
     container link-state {
       description
