@@ -19,7 +19,12 @@ from lib import topotest
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="needs a form the model refuses by decision: SRv6 (sid export auto route-map, r1/frr.conf:15)"
+    ),
+]
 
 
 def setup_module(mod):

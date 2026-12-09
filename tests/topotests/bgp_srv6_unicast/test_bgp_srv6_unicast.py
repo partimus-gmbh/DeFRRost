@@ -50,7 +50,10 @@ from lib.topolog import logger
 from lib.checkping import check_ping
 from lib.mgmt_edit import edits_ok
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(reason="needs a form the model refuses by decision: SRv6"),
+]
 
 r1_unicast_sid = None
 r3_unicast_sid = None

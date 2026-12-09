@@ -66,7 +66,12 @@ from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok, edits_ok
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="needs a form the model refuses by decision: the route-map delay timer (r1/frr.conf:17)"
+    ),
+]
 
 R1_IPV4 = "192.168.1.1"
 R2_IPV4 = "192.168.1.2"

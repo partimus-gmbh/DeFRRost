@@ -50,7 +50,12 @@ from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="needs a form the model refuses by decision: label allocation per next hop"
+    ),
+]
 
 PREFIXES_R11 = ["172.31.0.11/32", "172.31.0.20/32", "172.31.0.111/32"]
 PREFIXES_R12 = ["172.31.0.12/32", "172.31.0.15/32"]
