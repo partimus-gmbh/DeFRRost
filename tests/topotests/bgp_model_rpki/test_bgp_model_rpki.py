@@ -29,6 +29,8 @@ connections it takes, from and to which address, and the queries).
   the connection, the rpki of a VRF deleted ends it too.
 - Refused, running and candidate unchanged: expire shorter than polling,
   an ssh cache by host name, a source-address of the other family.
+- The rpki of a tenant ends with its rpki container, its BGP or the
+  tenant: bgpd's open descriptors come back to their count without it.
 - A bgpd started with the tree (cold start) connects as before.
 - r4 runs bgpd --model without the rpki module: a commit with rpki is
   refused while it runs. Committed while it is stopped, its start takes
@@ -554,8 +556,8 @@ def test_the_last_cache_and_the_rpki_of_a_vrf(tgen):
     # the rpki of red: deleted ends its connection, the default VRF's stays
     edit_ok(r2, "delete", RED_RPKI)
     wait_for(no_connection(r2, "vrf10"), "red without rpki")
-    got = configuration(r2, "vrf10")
-    assert got["enabled"] is False and got["retryIntervalSeconds"] == 600, got
+    # the VRF has no rpki left: no configuration to show
+    assert configuration(r2, "vrf10") == {}
     wait_for(synced(r2, "192.0.2.1", 15432), "l3vpn default beside red")
     restarted(
         tgen,
@@ -581,6 +583,75 @@ def test_the_last_cache_and_the_rpki_of_a_vrf(tgen):
     assert configuration(r2)["pollingPeriodSeconds"] == 3600
     reset(tgen, vrf="vrf10", name="r3", host="192.0.3.3")
     assert connections(tgen, "r1", 15432) == before
+
+
+def open_descriptors(router):
+    "The number of bgpd's open descriptors."
+    pid = router.cmd_raises("cat /var/run/frr/bgpd.pid").strip()
+    return int(router.cmd_raises("ls /proc/%s/fd | wc -l" % pid).strip())
+
+
+def settled_descriptors(router):
+    "bgpd's open descriptors once three counts a second apart agree."
+    counts = []
+    for _ in range(30):
+        counts = (counts + [open_descriptors(router)])[-3:]
+        if len(counts) == 3 and len(set(counts)) == 1:
+            return counts[0]
+        time.sleep(1)
+    assert False, "bgpd's open descriptors do not settle: %s" % counts
+
+
+def tenant(name, vrf, bgp=True, rpki=True):
+    l3vpn = {"name": name, "vrf": vrf}
+    if bgp:
+        l3vpn["frr-bgp:bgp"] = {"router-id": "10.0.0.2"}
+    if rpki:
+        l3vpn["frr-bgp:bgp"][MODULE] = {"retry-interval": 9}
+    return {"frr-services:services": {"l3vpn": [l3vpn]}}
+
+
+def test_a_removed_tenant_frees_its_rpki(tgen):
+    """A tenant whose rpki holds a timer only: its rpki container deleted,
+    its BGP deleted, the tenant deleted. Each time bgpd's open descriptors
+    come back to the count of the same tree without that rpki, twice over."""
+    r2 = tgen.gears["r2"]
+    removals = (
+        ("blue1", "vrf20", "/frr-bgp:bgp/frr-bgp-rpki:rpki", dict(rpki=False)),
+        ("blue2", "vrf21", "/frr-bgp:bgp", dict(bgp=False, rpki=False)),
+        ("blue3", "vrf22", "", None),
+    )
+    for table, (_, vrf, _, _) in enumerate(removals, 20):
+        r2.cmd_raises("ip link add %s type vrf table %d" % (vrf, table))
+        r2.cmd_raises("ip link set %s up" % vrf)
+    for _ in range(2):
+        for name, vrf, below, without in removals:
+            xpath = SERVICES + "/l3vpn[name='%s']" % name
+            if without is not None:
+                edit_ok(r2, "merge", SERVICES, tenant(name, vrf, **without))
+            want = settled_descriptors(r2)
+            edit_ok(r2, "merge", SERVICES, tenant(name, vrf))
+
+            def timer():
+                got = configuration(r2, vrf)
+                if got.get("retryIntervalSeconds") != 9:
+                    return "no rpki of %s: %s" % (name, got)
+                return None
+
+            wait_for(timer, "the rpki of %s" % name)
+            assert open_descriptors(r2) > want, "the rpki of %s holds none" % name
+            edit_ok(r2, "delete", xpath + below)
+
+            def freed():
+                got = open_descriptors(r2)
+                if got != want:
+                    return "%d open descriptors, %d without the rpki" % (got, want)
+                return None
+
+            wait_for(freed, "%s without %s" % (name, below or "the tenant"))
+            assert configuration(r2, vrf) == {}
+    for name in ("blue1", "blue2"):
+        edit_ok(r2, "delete", SERVICES + "/l3vpn[name='%s']" % name)
 
 
 def test_cold_start(tgen):
