@@ -22,10 +22,6 @@ extern void bgp_ethernetvpn_init(void);
 #define VTEP_IP_HELP_STR "Remote VTEP IPv4 address\n"
 #define VTEP_IPV6_HELP_STR "Remote VTEP IPv6 address\n"
 
-extern int argv_find_and_parse_oly_idx(struct cmd_token **argv, int argc,
-				       int *oly_idx,
-				       enum overlay_index_type *oly);
-
 /* Parse type from "type <ead|1|...>", return -1 on failure */
 extern int bgp_evpn_cli_parse_type(int *type, struct cmd_token **argv,
 				   int argc);

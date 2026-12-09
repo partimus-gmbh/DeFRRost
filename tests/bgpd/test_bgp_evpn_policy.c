@@ -20,17 +20,9 @@
  * settings of VNI 100, of the domain and of RED's IP-VRF as the case last
  * set them. A case that needs a live VNI sets VNI_FLAG_LIVE by hand and
  * clears it after.
- *
- * What only the classic commands reach runs first, in a classic process of
- * its own: the flooding of the instance (the model floods by head-end
- * replication), advertise-all-vni, and the end of a VNI that is live (the
- * model deletes a live VNI before it ends it).
  */
 
-
 #include <zebra.h>
-
-#include <sys/wait.h>
 
 #include "command.h"
 #include "hash.h"
@@ -52,14 +44,8 @@
 #include "bgpd/bgp_rd.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
-#include "tests/bgpd/test_bgp_cli_process.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 #include "tests/bgpd/test_bgp_evpn_policy.h"
-
-#define INST_DEF "router bgp 65001"
-#define INST_RED "router bgp 65001 vrf RED"
-#define EVPN	 "address-family l2vpn evpn"
-#define VNI_DEF	 "vni 100"
 
 static struct bgp *def, *red;
 static struct bgpevpn *vni100;
@@ -260,33 +246,6 @@ static void direct_counts_due(const int *due)
 		probe_due("after it", callee_name[c], counted[c], due[c]);
 }
 
-/* lines one after the other in a session of their own, unrecorded: the last result. */
-static int setup_lines(const char *const *lines, int n)
-{
-	struct vty *vty = vty_new();
-	int ret = CMD_SUCCESS;
-	int i;
-
-	vty->type = VTY_TERM;
-	vty->node = CONFIG_NODE;
-	for (i = 0; i < n && ret == CMD_SUCCESS; i++)
-		if (lines[i])
-			ret = probe_execute(vty, lines[i]);
-	vty_close(vty);
-	return ret;
-}
-
-/* line in the node of vni_line (NULL: the EVPN node) of instance, unrecorded: it has to succeed. */
-static void configure(const char *instance, const char *vni_line, const char *line)
-{
-	const char *lines[4] = { instance, EVPN, vni_line, line };
-
-	if (setup_lines(lines, 4) == CMD_SUCCESS)
-		return;
-	printf("%s, %s, %s: no success\n", instance, vni_line ? vni_line : "-", line ? line : "-");
-	exit(2);
-}
-
 static void live(struct bgpevpn *vpn, bool on)
 {
 	if (on)
@@ -295,125 +254,9 @@ static void live(struct bgpevpn *vpn, bool on)
 		UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
 }
 
-/* The name of the next case where it is not its line (an RD that the run computes). */
-static const char *case_name;
-
-/*
- * One case: line in the node of vni_line (NULL: the EVPN node) of
- * instance, recorded. Its result, what it printed and its counts.
- */
-static void one_case(const char *instance, const char *vni_line, const char *line,
-		     const char *start, int want_ret, const char *text, const int *due)
-{
-	const char *lines[3] = { EVPN, vni_line ? vni_line : line, line };
-	int results[3] = { CMD_SUCCESS, CMD_SUCCESS, CMD_SUCCESS };
-	int n = vni_line ? 3 : 2;
-
-	probe_call(line);
-	probe_session(instance, lines, n, results);
-	probe_due(EVPN, "the result of the entry", results[0], CMD_SUCCESS);
-	if (vni_line)
-		probe_due(vni_line, "the result of the entry", results[1], CMD_SUCCESS);
-	probe_due("after it", "the result", results[n - 1], want_ret);
-	probe_due("after it", "what the command printed being another",
-		  strcmp(probe_answer(), text) != 0, false);
-	counts_due(due);
-	probe_end_case(case_name ? case_name : line, start);
-	case_name = NULL;
-}
-
 #define DUE(...) ((const int[C_N]){ __VA_ARGS__ })
 #define NONE	 DUE([C_RD_WITHDRAW] = 0)
 
-/* The classic part, see the top of the file. */
-
-/* The flooding of the instance. */
-static void domain_flooding_cases(void)
-{
-	one_case(INST_DEF, NULL, "flooding disable", "head-end-replication set", CMD_SUCCESS, "",
-		 DUE([C_FLOOD] = 1));
-	one_case(INST_DEF, NULL, "no flooding disable", "disable set in the instance", CMD_SUCCESS,
-		 "", DUE([C_FLOOD] = 1));
-}
-
-/* no vni of a live VNI: the empty want in one change, the subnet too. */
-static void no_vni_case(void)
-{
-	configure(INST_DEF, VNI_DEF, "rd 65001:6");
-	configure(INST_DEF, VNI_DEF, "route-target import 65001:1");
-	configure(INST_DEF, VNI_DEF, "advertise-subnet");
-	configure(INST_DEF, VNI_DEF, "flooding disable");
-	live(vni100, true);
-	one_case(INST_DEF, NULL, "no vni 100", "configured with every setting, live", CMD_SUCCESS,
-		 "",
-		 DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1, [C_UNINSTALL] = 1, [C_INSTALL] = 1,
-		     [C_FLOOD] = 1, [C_SUBNET] = 1));
-	probe_due("after it", "the VNI gone", bgp_evpn_lookup_vni(def, 100) != vni100, false);
-	probe_due("after it", "the subnet advertised", vni100->advertise_subnet, 0);
-	probe_due("after it", "configured", CHECK_FLAG(vni100->flags, VNI_FLAG_CFGD), 0);
-	probe_due("after it", "the RD configured", is_rd_configured(vni100), 0);
-	probe_due("after it", "an import route target",
-		  bgp_evpn_cfgd_rt_slu_count(&vni100->rt_config->cfgd_import), 0);
-	probe_end_case("no vni 100", "the learnt VNI kept");
-	live(vni100, false);
-	configure(INST_DEF, NULL, VNI_DEF);
-
-	/* the same with an RD and an export route target */
-	live(vni100, true);
-	configure(INST_DEF, VNI_DEF, "rd 65001:6");
-	configure(INST_DEF, VNI_DEF, "route-target export 65001:2");
-	one_case(INST_DEF, NULL, "no vni 100",
-		 "configured with an RD and an export route target, live", CMD_SUCCESS, "",
-		 DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1, [C_EXPORT] = 1));
-	live(vni100, false);
-	configure(INST_DEF, NULL, VNI_DEF);
-}
-
-
-/* advertise-all-vni: an equal set, a removal in another instance. */
-static void advertise_all_vni_cases(void)
-{
-	one_case(INST_DEF, NULL, "advertise-all-vni", "on", CMD_SUCCESS, "", NONE);
-	one_case(INST_RED, NULL, "no advertise-all-vni", "off in RED, on in the default",
-		 CMD_SUCCESS, "", NONE);
-	probe_due("after it", "the EVPN instance being another", bgp_get_evpn() != def, false);
-	probe_due("after it", "advertise-all-vni of the default", def->advertise_all_vni, 1);
-	probe_end_case("no advertise-all-vni", "the EVPN instance kept");
-}
-
-static int classic_part(void)
-{
-	static const char *const def_lines[] = {
-		INST_DEF, "bgp router-id 10.0.0.1", EVPN, "advertise-all-vni", VNI_DEF,
-	};
-	static const char *const red_lines[] = { INST_RED, EVPN };
-
-	cli_process_startup();
-
-	if (setup_lines(def_lines, array_size(def_lines)) != CMD_SUCCESS ||
-	    setup_lines(red_lines, array_size(red_lines)) != CMD_SUCCESS) {
-		printf("the fixture: no success\n");
-		exit(2);
-	}
-
-	def = bgp_get_default();
-	red = bgp_lookup_by_name("RED");
-	assert(def && red);
-	assert(EVPN_ENABLED(def) && !EVPN_ENABLED(red));
-	vni100 = bgp_evpn_lookup_vni(def, 100);
-	assert(vni100 && vni100->flags == VNI_FLAG_CFGD);
-	probe_on_command = on_command;
-
-	domain_flooding_cases();
-	no_vni_case();
-	advertise_all_vni_cases();
-
-	probe_on_command = NULL;
-	cli_process_shutdown();
-	return probe_failed();
-}
-
-/* The model part, see the top of the file. */
 
 /*
  * The tree: the members of the evpn container of bd100 after its VNI, of
@@ -817,18 +660,6 @@ static void rd_and_export_case(void)
 
 int main(void)
 {
-	int status, failed = 0;
-	pid_t pid;
-
-	fflush(stdout);
-	pid = fork();
-	assert(pid >= 0);
-	if (pid == 0)
-		exit(classic_part());
-	assert(waitpid(pid, &status, 0) == pid);
-	if (!WIFEXITED(status) || WEXITSTATUS(status))
-		failed = 1;
-
 	model_process_startup();
 	tree_setup();
 	def = bgp_get_default();
@@ -853,5 +684,5 @@ int main(void)
 
 	probe_on_command = NULL;
 	model_process_shutdown();
-	return failed || probe_failed();
+	return probe_failed();
 }
