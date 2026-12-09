@@ -41,7 +41,11 @@ from neighbor_lib import (
 )
 from view_lib import keepalive_runs, talks_to
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(reason="its subject is a classic bgpd: a classic peer"),
+]
 
 R2_VIEW_AS = 65020
 

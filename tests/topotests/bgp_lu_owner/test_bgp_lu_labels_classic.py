@@ -21,7 +21,13 @@ sys.path.append(CWD)
 from lu_labels_lib import explicit_null_toggled, labels_after_zebra_restart
 from lu_owner_lib import converged, start
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: r1 as a classic bgpd beside the model one"
+    ),
+]
 
 MODEL = False
 

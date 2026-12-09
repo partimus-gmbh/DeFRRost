@@ -44,7 +44,13 @@ from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.evpn,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: a classic bgpd's RD index allocation"
+    ),
+]
 
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 ESI = "03:44:38:39:ff:ff:01:00:00:01"

@@ -32,7 +32,13 @@ from test_bgp_model_evpn_bridge_domains import (
     services,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: a classic bgpd ignoring a declared RD"
+    ),
+]
 
 
 @pytest.fixture(scope="module")

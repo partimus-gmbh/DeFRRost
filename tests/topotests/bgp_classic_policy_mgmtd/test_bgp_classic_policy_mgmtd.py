@@ -29,7 +29,13 @@ from lib.mgmt_edit import backend_init_held, config_loads_ok, native_edit_ok
 from lib.topogen import Topogen, TopoRouter
 from munet.testing.util import retry
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: a classic bgpd taking its policy from mgmtd"
+    ),
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 

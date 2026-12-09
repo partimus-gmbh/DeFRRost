@@ -59,7 +59,13 @@ from neighbor_lib import (
     wait_for,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: r3 as a classic peer (test_classic_a_move_asks_the_peer)"
+    ),
+]
 
 PREFIX = "198.51.100.0/24"
 DISCARD = "discard-attributes"

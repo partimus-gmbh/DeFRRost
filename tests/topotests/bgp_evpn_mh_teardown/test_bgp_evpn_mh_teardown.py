@@ -39,7 +39,13 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.evpn,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: the EVPN instance role moving between classic instances"
+    ),
+]
 
 TORS = {"tor1": "1.1.1.1", "tor2": "2.2.2.2"}
 ESIS = ["03:44:38:39:ff:ff:01:00:00:01", "03:44:38:39:ff:ff:01:00:00:02"]

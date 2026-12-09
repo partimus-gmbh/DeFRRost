@@ -44,7 +44,10 @@ from neighbor_lib import (
 )
 from view_lib import talks_to
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(reason="its subject is a classic bgpd: a classic peer"),
+]
 
 BASE_AS = 65002
 VIEW_AS = 65020

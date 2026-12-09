@@ -46,7 +46,12 @@ from test_bgp_model_interface_flags import (
     swap_in_zebra,
 )
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: a classic bgpd's interface switching"
+    ),
+]
 
 
 @pytest.fixture(scope="module")

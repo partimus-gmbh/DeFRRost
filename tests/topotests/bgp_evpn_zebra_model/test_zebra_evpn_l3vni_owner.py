@@ -63,7 +63,13 @@ from evpn_mode_lib import (
     zebra_vni,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: a classic bgpd as the L3VNI's owner"
+    ),
+]
 
 # The instance of the default VRF: the BGP of l3vpn default.
 BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"

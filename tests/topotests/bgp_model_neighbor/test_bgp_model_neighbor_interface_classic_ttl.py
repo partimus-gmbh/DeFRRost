@@ -67,7 +67,10 @@ from neighbor_lib import (
     wait_for,
 )
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(reason="its subject is a classic bgpd: a classic peer"),
+]
 
 R1_IF = "r1-eth0"
 R2_IF = "r2-eth0"

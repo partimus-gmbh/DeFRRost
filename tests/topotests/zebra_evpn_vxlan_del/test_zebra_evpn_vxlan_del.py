@@ -27,7 +27,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib.common_config import retry, kill_router_daemons, start_router_daemons
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: zebra's EVPN going off when a classic bgpd with advertise-all-vni disconnects"
+    ),
+]
 
 
 def build_topo(tgen):

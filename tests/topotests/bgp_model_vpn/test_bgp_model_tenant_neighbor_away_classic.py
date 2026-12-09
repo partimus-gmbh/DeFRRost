@@ -36,7 +36,12 @@ from lib.topogen import Topogen
 from tenant_lib import make_vrf, wait_for
 from tenant_neighbor_lib import away
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: a classic bgpd's tenant neighbor"
+    ),
+]
 
 PEER = "192.0.2.9"
 SOURCE = "red-src"

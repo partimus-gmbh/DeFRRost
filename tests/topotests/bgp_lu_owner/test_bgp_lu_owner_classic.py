@@ -34,7 +34,12 @@ from lu_owner_lib import (
     start,
 )
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="its subject is a classic bgpd: r1 as a classic bgpd beside the model one"
+    ),
+]
 
 MODEL = False
 

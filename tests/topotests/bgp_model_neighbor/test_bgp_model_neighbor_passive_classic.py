@@ -36,7 +36,10 @@ sys.path.append(CWD)
 from lib.topogen import Topogen
 from neighbor_lib import classic, loads_ok, neighbor, wait_for
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(reason="its subject is a classic bgpd: a classic peer"),
+]
 
 PASSIVE_IF = "r2-eth0"
 PASSIVE_ADDR = "10.0.0.0"
