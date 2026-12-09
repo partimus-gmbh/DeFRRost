@@ -7,7 +7,7 @@
 A route reflected back with ACCEPT_OWN, decided by what was
 stored.
 
-r1 is a classic PE, r2 its route reflector. RED exports 10.10.1.0/24 with
+r1 is a PE, r2 its route reflector. RED exports 10.10.1.0/24 with
 RD 65001:1 and route-target 65001:101; r2 sends it back to r1 with
 ACCEPT_OWN and the route-targets 65001:101 and 65001:201. r1 admits it
 (RED exports 65001:101) and imports it into BLUE (RD 65001:2, imports
@@ -27,7 +27,7 @@ start of the same configuration.
   RD and is never imported there. `no rd vpn export` in BLUE: the route
   is imported again, also after a fresh session.
 - Last, as it changes the session configuration: without stored routes
-  and without retain-all, one `rt vpn both` on BLUE changes the import
+  and without retain-all, one commit of the route-targets of BLUE changes the import
   (the soft clear of the VPN peers) and the export route-targets of a VRF
   (the accept-own replay): r2 receives one ROUTE-REFRESH.
 """
@@ -40,12 +40,20 @@ import pytest
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: accept_own_replay_frr.conf and the run-time text"
-    ),
-]
+os.sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+
+# pylint: disable=C0413
+from leaking_lib import (
+    bgp_merge,
+    export_rts,
+    leaking,
+    leaking_remove,
+    rd,
+    retain_all,
+    rts,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
@@ -172,30 +180,6 @@ def not_in_blue(r1):
     return check
 
 
-def vrf(r1, name, *lines):
-    "lines in IPv4 unicast of the instance of VRF name at r1."
-    return r1.vtysh_cmd(
-        "\n".join(
-            [
-                "configure terminal",
-                "router bgp 65001 vrf {}".format(name),
-                "address-family ipv4 unicast",
-            ]
-            + list(lines)
-        )
-    )
-
-
-def vpn(r1, *lines):
-    "lines in IPv4 VPN of r1's default instance."
-    return r1.vtysh_cmd(
-        "\n".join(
-            ["configure terminal", "router bgp 65001", "address-family ipv4 vpn"]
-            + list(lines)
-        )
-    )
-
-
 def established(r1):
     output = json.loads(r1.vtysh_cmd("show bgp neighbors {} json".format(R2)))
     state = output.get(R2, {}).get("bgpState")
@@ -243,12 +227,12 @@ def test_start():
 
 def eligibility_round(r1, what):
     "RED exports 65001:102, then 65001:101 again."
-    vrf(r1, "RED", "rt vpn export 65001:102")
+    export_rts(r1, "RED", ["65001:102"])
     expect(rejected(r1), "{}: no VRF exports 65001:101".format(what))
     fresh_session(r1)
     expect(rejected(r1), "{}: a fresh session, no VRF exports 65001:101".format(what))
 
-    vrf(r1, "RED", "rt vpn export 65001:101")
+    export_rts(r1, "RED", ["65001:101"])
     expect(admitted(r1), "{}: RED exports 65001:101 again".format(what))
 
 
@@ -265,10 +249,10 @@ def test_loss_of_eligibility():
 def test_loss_of_eligibility_no_retain():
     "The same without retain-all (BLUE's import keeps the interest)."
     r1, _ = routers()
-    vpn(r1, "no bgp retain route-target all")
+    retain_all(r1, False)
     expect(admitted(r1), "no retain-all")
     eligibility_round(r1, "no retain-all")
-    vpn(r1, "bgp retain route-target all")
+    retain_all(r1, True)
 
 
 def test_rd_of_the_importer():
@@ -279,17 +263,17 @@ def test_rd_of_the_importer():
     reads the RD BLUE has, not bytes left behind).
     """
     r1, _ = routers()
-    vrf(r1, "BLUE", "rd vpn export {}".format(RED_RD))
+    leaking(r1, "BLUE", {"export-route-distinguisher": rd(RED_RD)})
     expect(not_in_blue(r1), "BLUE with the RD the route carries")
     fresh_session(r1)
     expect(not_in_blue(r1), "a fresh session, BLUE with the route's RD")
 
-    vrf(r1, "BLUE", "no rd vpn export")
+    leaking_remove(r1, "BLUE", "export-route-distinguisher")
     expect(admitted(r1), "BLUE without an RD")
     fresh_session(r1)
     expect(admitted(r1), "a fresh session, BLUE without an RD")
 
-    vrf(r1, "BLUE", "rd vpn export 65001:2")
+    leaking(r1, "BLUE", {"export-route-distinguisher": rd("65001:2")})
     expect(admitted(r1), "BLUE with its RD again")
 
 
@@ -308,32 +292,58 @@ def r2_has(r2, prefix):
     )
 
 
+def network(r1, prefix):
+    "RED originates prefix."
+    bgp_merge(
+        r1,
+        "RED",
+        {"address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}}},
+    )
+
+
 def test_one_refresh():
     """
-    Without stored routes and without retain-all, `rt vpn both`
-    on BLUE (an importing VRF) changes its import, whose install asks the
+    Without stored routes and without retain-all, the route-target
+    65001:202 for import and export on BLUE (an importing VRF), in one
+    commit, changes its import, whose install asks the
     VPN peers again, and the export route-targets of a VRF, which accept-own
     reads: one ROUTE-REFRESH reaches r2, not two. A new network of RED that
     reaches r2 afterwards shows that what the command sent has arrived.
     """
     r1, r2 = routers()
-    vpn(r1, "no neighbor {} soft-reconfiguration inbound".format(R2))
-    vpn(r1, "no bgp retain route-target all")
+    bgp_merge(
+        r1,
+        "default",
+        {
+            "neighbor": [
+                {
+                    "address": R2,
+                    "address-family": {"ipv4-vpn": {"keep-pre-policy-routes": False}},
+                }
+            ]
+        },
+    )
+    retain_all(r1, False)
     expect(admitted(r1), "no stored routes, no retain-all")
-    vrf(r1, "RED", "network 10.10.8.0/24")
+    network(r1, "10.10.8.0/24")
     expect(functools.partial(r2_has, r2, "10.10.8.0/24"), "the first barrier at r2")
 
     before = refreshes(r2)
-    vrf(r1, "BLUE", "rt vpn both 65001:202")
+    route_targets = rts(["65001:202"])
+    leaking(
+        r1,
+        "BLUE",
+        {"import-route-target": route_targets, "export-route-target": route_targets},
+    )
 
     def one_more():
         return None if refreshes(r2) > before else "no ROUTE-REFRESH at r2"
 
-    expect(one_more, "the ROUTE-REFRESH of rt vpn both")
-    vrf(r1, "RED", "network 10.10.9.0/24")
+    expect(one_more, "the ROUTE-REFRESH of the route-target commit")
+    network(r1, "10.10.9.0/24")
     expect(functools.partial(r2_has, r2, "10.10.9.0/24"), "the second barrier at r2")
     got = refreshes(r2) - before
-    assert got == 1, "r2 received {} ROUTE-REFRESHes for one rt vpn both".format(got)
+    assert got == 1, "r2 received {} ROUTE-REFRESHes for one commit".format(got)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ Edits of the BGP instances of the bgp_vpn_leaking modules in mgmtd's
 model: data merged into an instance, a node of an instance removed.
 """
 
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 
 SERVICES = "/frr-services:services"
 
@@ -48,4 +48,46 @@ def retain_all(router, on):
         router,
         "default",
         {"address-family": {"ipv4-vpn": {"retain-all-vpn-routes": on}}},
+    )
+
+
+def rt(value):
+    "The as2 route-target of value, AS:NN."
+    admin, local = value.split(":")
+    return {"global-admin": int(admin), "local-admin": int(local)}
+
+
+def rts(values):
+    "The route-target container of the as2 route-targets values."
+    return {"as2": [rt(v) for v in values]}
+
+
+def rd(value):
+    "The as2 route distinguisher of value, AS:NN."
+    admin, local = value.split(":")
+    return {"as2": {"administrator": int(admin), "assigned-number": int(local)}}
+
+
+def export_rts(router, l3vpn, values, family="ipv4-unicast"):
+    "l3vpn exports exactly the route-targets values, in one commit."
+    xpath = bgp_xpath(l3vpn) + "/address-family/%s/vpn-leaking" % family
+    data = {
+        "address-family": {
+            family: {"vpn-leaking": {"export-route-target": rts(values)}}
+        }
+    }
+    edits_ok(
+        router,
+        [
+            ("remove", xpath + "/export-route-target", None),
+            (
+                "merge",
+                SERVICES,
+                {
+                    "frr-services:services": {
+                        "l3vpn": [{"name": l3vpn, "frr-bgp:bgp": data}]
+                    }
+                },
+            ),
+        ],
     )
