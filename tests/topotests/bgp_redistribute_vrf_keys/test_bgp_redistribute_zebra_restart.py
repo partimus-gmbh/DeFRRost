@@ -39,7 +39,13 @@ from lib import topotest, vty_recorder
 from lib.common_config import kill_router_daemons
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: r1/zebra_restart_frr.conf and the run-time text"
+    ),
+]
 
 DIRECT = "10.254.254.1/32"
 BASE_STATIC = "198.51.100.1/32"

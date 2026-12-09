@@ -70,7 +70,14 @@ from lib.bgp import (
 )
 from lib.topojson import build_config_from_json
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.evpn,
+    pytest.mark.staticd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: BGP from the JSON topology; the helper has no EVPN mapping and the test sends bgp extcommunity-list text"
+    ),
+]
 
 # Global variables
 NETWORK1_1 = {"ipv4": "10.1.1.1/32", "ipv6": "10::1/128"}

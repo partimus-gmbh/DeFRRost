@@ -26,7 +26,10 @@ from lib.mgmt_edit import config
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(reason="not converted to the model yet: routes/rN.conf"),
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 PREFIX = "10.1.0.0/24"

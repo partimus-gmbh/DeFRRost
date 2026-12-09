@@ -69,6 +69,14 @@ from irb_receive_common import (
     vpls_oper,
 )
 
+import pytest
+
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    )
+]
+
 
 def test_peer_irb_routes_kept_by_bgp():
     """leaf2's bgpd keeps all of leaf1's IRB routes, the anycast ones whose

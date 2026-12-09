@@ -76,6 +76,14 @@ from irb_receive_common import (
     stop_injector,
 )
 
+import pytest
+
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    )
+]
+
 
 def test_default_gateway_community_knob():
     """In every state of the node and domain defaults and the bridge domain

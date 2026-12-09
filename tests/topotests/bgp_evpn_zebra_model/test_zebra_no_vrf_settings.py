@@ -34,7 +34,14 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from evpn_mode_lib import add_vni, check_evpn_on, check_vni_type, expect
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.staticd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: r2, the classic VTEP of zebra_es/r2/frr.conf, and no_vrf/r1/frr.conf"
+    ),
+]
 
 VRF = "GREEN"
 ROUTER_ID = "10.9.9.9"

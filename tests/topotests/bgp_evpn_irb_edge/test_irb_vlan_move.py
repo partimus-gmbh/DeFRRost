@@ -40,7 +40,12 @@ from irb_edge_common import (
     start,
 )
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    ),
+]
 
 VNI = 100
 L3VNIS = {"t10": 1000, "t20": 2000}

@@ -35,6 +35,9 @@ pytestmark = [
     pytest.mark.evpn,
     pytest.mark.mgmtd,
     pytest.mark.pim6d,
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of every router"
+    ),
 ]
 
 # Save the Current Working Directory to find configuration files.

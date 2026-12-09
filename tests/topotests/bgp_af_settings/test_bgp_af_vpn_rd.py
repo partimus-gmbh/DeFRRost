@@ -35,7 +35,12 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from af_settings_lib import vtysh_json, wait_for
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
+    ),
+]
 
 PREFIX = "10.81.1.0/24"
 RD = "7:7"

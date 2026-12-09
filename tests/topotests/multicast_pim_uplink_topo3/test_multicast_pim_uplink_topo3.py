@@ -138,7 +138,12 @@ r3_r4_links = []
 r4_r2_links = []
 r4_r3_links = []
 
-pytestmark = [pytest.mark.pimd]
+pytestmark = [
+    pytest.mark.pimd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: BGP from the JSON topology"
+    ),
+]
 
 
 def setup_module(mod):

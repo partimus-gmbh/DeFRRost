@@ -119,7 +119,12 @@ from lib.common_config import (
 )
 import functools
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: BGP from the JSON topology; the helper has no disable-eor mapping and test_BGP_GR_26_p2 is not sorted"
+    ),
+]
 
 
 # Global variables

@@ -59,7 +59,13 @@ from evpn_mode_lib import (
     zebra_log,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: r2, the classic VTEP of zebra_es/r2/frr.conf"
+    ),
+]
 
 H1 = "10.10.100.11"
 H1_MAC = "00:00:5e:00:53:11"

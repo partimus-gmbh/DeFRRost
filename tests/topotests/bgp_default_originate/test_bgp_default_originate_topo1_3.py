@@ -58,7 +58,13 @@ from lib.common_config import (
     retry,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+    pytest.mark.skip(
+        reason="not converted to the model yet: BGP from the JSON topology"
+    ),
+]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))

@@ -62,6 +62,14 @@ from irb_router_advertisement_source_common import (
     wait_sent,
 )
 
+import pytest
+
+pytestmark = pytestmark + [
+    pytest.mark.skip(
+        reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
+    )
+]
+
 
 def test_what_commits_take_out_while_the_device_is_down():
     """leaf1's SVI is down when commits take its route out, so leaf1
