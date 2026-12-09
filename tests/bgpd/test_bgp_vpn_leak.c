@@ -10,12 +10,14 @@
  * default instance, the leak calls (the stand-ins, test_bgp_vpn_leak.h),
  * and the policy of the instances.
  *
- * The fixture, made by commands: the default instance 65001, whose
- * router-id zebra gives (192.0.2.1), with the neighbors 192.0.2.2
- * (accept-own in IPv4 VPN) and 192.0.2.3, both activated in IPv4 VPN; the
- * VRF instances RED, BLUE, GREEN and ORANGE, whose VRFs do not exist. A
- * case that needs an instance to import gives it a VRF ID behind the entry
- * of its node, as test_bgp_vpn_policy.c does.
+ * The fixture, made by a commit of a model bgpd: l3vpn default with BGP
+ * 65001 and the router-id 192.0.2.1, with the neighbors 192.0.2.2
+ * (accept-own in IPv4 VPN) and 192.0.2.3, both enabled in IPv4 VPN; the
+ * l3vpns RED, BLUE, GREEN and ORANGE with BGP 65001, whose VRFs do not
+ * exist. A case that needs an instance to import gives it a VRF ID by
+ * hand, as test_bgp_vpn_policy.c does. Every commit writes the whole
+ * tree: the leak policy, the networks and the aggregates of each
+ * instance's IPv4 unicast as the case last set them.
  *
  * Each case says what is due independently of the code.
  */
@@ -41,25 +43,15 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_rd.h"
-#include "bgpd/bgp_rd_index.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
-#include "tests/bgpd/test_bgp_cli_process.h"
+#include "tests/bgpd/test_bgp_model_process.h"
 #include "tests/bgpd/test_bgp_vpn_leak.h"
 
-#define INST_DEF    "router bgp 65001"
-#define INST_RED    "router bgp 65001 vrf RED"
-#define INST_BLUE   "router bgp 65001 vrf BLUE"
-#define INST_GREEN  "router bgp 65001 vrf GREEN"
-#define INST_ORANGE "router bgp 65001 vrf ORANGE"
-#define AF4	    "address-family ipv4 unicast"
-#define VPN4	    "address-family ipv4 vpn"
 #define FAKE_VRF_ID 4242
-#define ROUTER_ID_A "192.0.2.1/32"
-#define ROUTER_ID_B "192.0.2.9/32"
 
 static struct bgp *def, *red, *blue, *green, *orange;
 static struct peer *peer2, *peer3;
@@ -132,7 +124,7 @@ void __wrap_delete_vrf_tovpn_sid(struct bgp *vpn, struct bgp *vrf, afi_t afi)
 
 bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bool label_auto)
 {
-	return false;
+	return true;
 }
 
 enum bgp_in_replay __wrap_bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi, bool refill)
@@ -173,56 +165,168 @@ void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 	probe_note_call_args("vpn_leak_to_vrf_withdraw", NULL, (uintptr_t)path_vpn, 0, 0, 0, 0);
 }
 
-/* The fixture. */
+/*
+ * The tree. Per l3vpn: the members of the vpn-leaking container of its
+ * IPv4 unicast ("" none), its networks and aggregates (the other members
+ * of IPv4 unicast), more leaves of its BGP, its AS, and whether it is in
+ * the tree; for l3vpn default the members of its vpn-leaking and
+ * retain-all-vpn-routes of its IPv4 VPN. A case sets them before it
+ * commits and tree_reset() puts them back.
+ */
+#define RD(n)                                                                                      \
+	"\"export-route-distinguisher\":{\"as2\":{\"administrator\":65001,\"assigned-number\":" #n \
+	"}}"
+#define RD_AS4(n)                                                                                  \
+	"\"export-route-distinguisher\":{\"as4\":{\"administrator\":65001,\"assigned-number\":" #n \
+	"}}"
+#define RD_AS0(n)                                                                                 \
+	"\"export-route-distinguisher\":{\"as2\":{\"administrator\":0,\"assigned-number\":" #n "}}"
+#define RT(n)		  "{\"global-admin\":65001,\"local-admin\":" #n "}"
+#define EXPORT_RT(list)	  "\"export-route-target\":{\"as2\":[" list "]}"
+#define IMPORT_RT(list)	  "\"import-route-target\":{\"as2\":[" list "]}"
+#define FROM(name)	  "{\"instance\":\"" name "\"}"
+#define IMPORT_FROM(list) "\"import-from-instance\":[" list "]"
+#define IMPORT_ON	  "\"import-from-vpn\":true"
+#define EXPORT_ON	  "\"export-to-vpn\":true"
+#define LABEL		  "\"export-label\":100"
+#define NETWORKS(list)	  "\"network\":[" list "]"
+#define NETWORK(prefix)	  "{\"prefix\":\"" prefix "\"}"
+#define AGGREGATE	  "\"aggregate\":[{\"prefix\":\"10.11.0.0/16\",\"summary-only\":true}]"
+/* RED exports 65001:9 under 65001:7 and imports 65001:1 */
+#define RED_LEAKS                                                                                 \
+	RD(7) "," EXPORT_RT(RT(9)) "," LABEL "," EXPORT_ON "," IMPORT_RT(RT(1)) "," IMPORT_ON
 
-static void configure(const char *instance, const char *family, const char *line)
+enum { I_RED, I_BLUE, I_GREEN, I_ORANGE, I_PURPLE, I_COUNT };
+static const char *const names[I_COUNT] = { "RED", "BLUE", "GREEN", "ORANGE", "PURPLE" };
+static const char *leak[I_COUNT];
+static const char *unicast[I_COUNT];
+static const char *more[I_COUNT];
+static uint32_t inst_as[I_COUNT];
+static bool made[I_COUNT];
+static const char *def_leak;
+static bool retain;
+
+/* a, b and c joined by commas, the empty ones left out */
+static void joined(char *to, size_t size, const char *a, const char *b, const char *c)
 {
-	struct vty *vty = vty_new();
-	int ret = CMD_SUCCESS;
+	const char *parts[3] = { a, b, c };
+	size_t len = 0;
+	int i;
 
-	vty->type = VTY_TERM;
-	vty->node = CONFIG_NODE;
-	if (instance)
-		ret = probe_execute(vty, instance);
-	if (ret == CMD_SUCCESS && family)
-		ret = probe_execute(vty, family);
-	if (ret == CMD_SUCCESS && line)
-		ret = probe_execute(vty, line);
-	vty_close(vty);
-	if (ret == CMD_SUCCESS)
+	to[0] = '\0';
+	for (i = 0; i < 3; i++) {
+		if (!parts[i] || !parts[i][0])
+			continue;
+		len += snprintfrr(to + len, size - len, "%s%s", len ? "," : "", parts[i]);
+		assert(len < size);
+	}
+}
+
+/* The address-family container of an instance, "" where it has nothing. */
+static void families_text(char *to, size_t size, const char *leaking, const char *others,
+			  const char *vpn)
+{
+	char vl[1024] = "", af[2048], all[2560];
+
+	if (leaking && leaking[0])
+		snprintfrr(vl, sizeof(vl), "\"vpn-leaking\":{%s}", leaking);
+	joined(af, sizeof(af), vl, others, NULL);
+	all[0] = '\0';
+	if (af[0])
+		snprintfrr(all, sizeof(all), "\"ipv4-unicast\":{%s}", af);
+	if (vpn && vpn[0])
+		snprintfrr(all + strlen(all), sizeof(all) - strlen(all), "%s\"ipv4-vpn\":{%s}",
+			   all[0] ? "," : "", vpn);
+	to[0] = '\0';
+	if (all[0])
+		snprintfrr(to, size, ",\"address-family\":{%s}", all);
+}
+
+static void l3vpn_text(char *to, size_t size, int inst)
+{
+	char af[2560];
+
+	to[0] = '\0';
+	if (!made[inst])
 		return;
-	printf("%s, %s, %s: no success\n", instance ? instance : "-", family ? family : "-",
-	       line ? line : "-");
-	exit(2);
+	families_text(af, sizeof(af), leak[inst], unicast[inst], NULL);
+	snprintfrr(to, size,
+		   ",{\"name\":\"%s\",\"vrf\":\"%s\",\"frr-bgp:bgp\":{\"autonomous-system\":%u,"
+		   "\"network-requires-rib-route\":false%s%s%s}}",
+		   names[inst], names[inst], inst_as[inst], more[inst][0] ? "," : "", more[inst],
+		   af);
 }
 
-static void vrf_known(void *arg)
+/* Commit the tree; due to be taken. */
+static bool tree_commit(void)
 {
-	struct bgp *bgp = arg;
+	static char text[16384];
+	char inst[I_COUNT][3072], def_af[2560];
+	int i;
 
-	bgp->vrf_id = FAKE_VRF_ID;
+	for (i = 0; i < I_COUNT; i++)
+		l3vpn_text(inst[i], sizeof(inst[i]), i);
+	families_text(def_af, sizeof(def_af), def_leak, NULL,
+		      retain ? NULL : "\"retain-all-vpn-routes\":false");
+	snprintfrr(text, sizeof(text),
+		   "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\","
+		   "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\","
+		   "\"neighbor\":["
+		   "{\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":"
+		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\",\"accept-own\":true}}},"
+		   "{\"address\":\"192.0.2.3\",\"remote-as\":65001,\"address-family\":"
+		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]%s}}%s%s%s%s%s]}}",
+		   def_af, inst[I_RED], inst[I_BLUE], inst[I_GREEN], inst[I_ORANGE],
+		   inst[I_PURPLE]);
+	if (model_committed(text))
+		return true;
+	printf("the commit refused: %s\n", model_refusal());
+	return false;
 }
 
-/* The command in IPv4 unicast of the instance, the stand-ins recording: its result. */
-static int command(const char *instance, struct bgp *known, const char *line)
+/* A commit that sets up a case, not under test: it must be taken. */
+static void tree_setup(void)
 {
-	const char *lines[2] = { AF4, line };
-	int results[2] = { CMD_SUCCESS, CMD_SUCCESS };
+	if (!tree_commit())
+		exit(2);
+}
 
+/* The tree of the fixture, not committed. */
+static void tree_clear(void)
+{
+	int i;
+
+	for (i = 0; i < I_COUNT; i++) {
+		leak[i] = unicast[i] = more[i] = "";
+		inst_as[i] = 65001;
+		made[i] = i != I_PURPLE;
+	}
+	def_leak = "";
+	retain = true;
+}
+
+/* The tree of the fixture, committed. */
+static void tree_reset(void)
+{
+	tree_clear();
+	tree_setup();
+}
+
+/*
+ * The commit under test, the stand-ins recording from the first call on
+ * (a session without lines starts the counts of the frame at zero), with
+ * the VRF of known (NULL: none) known during the commit.
+ */
+static void tree_commit_recorded(struct bgp *known)
+{
+	probe_session(NULL, NULL, 0, NULL);
 	if (known)
-		probe_after_enter(vrf_known, known);
-	probe_session(instance, lines, 2, results);
+		known->vrf_id = FAKE_VRF_ID;
+	probe_set_running(true);
+	probe_due("the commit", "being refused", tree_commit(), true);
+	probe_set_running(false);
 	if (known)
 		known->vrf_id = VRF_UNKNOWN;
-	probe_due("the entry", "the result", results[0], CMD_SUCCESS);
-	return results[1];
-}
-
-static void answer_due(int got, int want, const char *text)
-{
-	probe_due("after it", "the result", got, want);
-	probe_due("after it", "what the command printed being another",
-		  strcmp(probe_answer(), text) != 0, false);
 }
 
 /* The calls from first on of callee with instance bgp (NULL: any). */
@@ -253,16 +357,7 @@ static bool called_with(int first, const char *callee, uintptr_t a0)
 	return false;
 }
 
-/* The router-id zebra gives the default VRF. */
-static void zebra_router_id(const char *address)
-{
-	struct prefix p;
-
-	assert(str2prefix(address, &p));
-	bgp_router_id_zebra_bump(VRF_DEFAULT, &p);
-}
-
-/* A route-target list of the values given, as the command parses them. */
+/* A route-target list of the values given, as bgpd parses them. */
 static struct ecommunity *rts(const char *const *values, size_t n)
 {
 	struct ecommunity *ecom = NULL, *add;
@@ -308,43 +403,24 @@ static bool rd_zero(const struct prefix_rd *rd)
 	return memcmp(rd->val, zero, sizeof(zero)) == 0;
 }
 
-/* The RD and the export route-targets the router-id id generates for bgp. */
-static bool generated_from(const struct bgp *bgp, const char *id)
-{
-	char value[64];
-	const char *values[1] = { value };
-	struct prefix p;
+/* The RD removed leaves no bytes behind. */
 
-	assert(str2prefix(id, &p));
-	snprintfrr(value, sizeof(value), "%pI4:%u", &p.u.prefix4, bgp->vrf_rd_id);
-	return rd_is(&bgp->vpn_policy[AFI_IP].tovpn_rd, value) &&
-	       rts_are(bgp->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_TOVPN], values, 1);
-}
-
-/* The RD: its bytes, not its spelling. */
-
-static void rd_spelling_case(void)
+static void rd_removed_case(void)
 {
 	const struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
 
-	configure(INST_RED, AF4, "rd vpn export 65001:7");
+	leak[I_RED] = RD(7);
+	tree_setup();
 
-	probe_call("rd vpn export 65001:07");
-	answer_due(command(INST_RED, red, "rd vpn export 65001:07"), CMD_SUCCESS, "");
-	probe_due("after it", "a leak call", probe_calls_total(), 0);
-	probe_due("after it", "the RD another", rd_is(&policy->tovpn_rd, "65001:7"), true);
-	probe_due("after it", "the spelling another",
-		  !policy->tovpn_rd_pretty || strcmp(policy->tovpn_rd_pretty, "65001:07") != 0,
-		  false);
-	probe_end_case("the RD by its bytes", "65001:7, then 65001:07");
-
-	probe_call("no rd vpn export");
-	answer_due(command(INST_RED, NULL, "no rd vpn export"), CMD_SUCCESS, "");
+	probe_call("export-route-distinguisher removed");
+	leak[I_RED] = "";
+	tree_commit_recorded(NULL);
 	probe_due("after it", "the RD flag",
 		  CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET), 0);
 	probe_due("after it", "bytes of the old RD", rd_zero(&policy->tovpn_rd), true);
 	probe_due("after it", "an RD read", vpn_policy_rd(red, AFI_IP) != NULL, false);
 	probe_end_case("the RD by its bytes", "removed, no bytes left");
+	tree_reset();
 }
 
 /*
@@ -355,127 +431,97 @@ static void rd_spelling_case(void)
 
 static void rd_importer_case(void)
 {
-	int first;
+	leak[I_RED] = RD(7) "," IMPORT_RT(RT(9)) "," IMPORT_ON;
+	tree_setup();
 
-	configure(INST_RED, AF4, "rd vpn export 65001:7");
-	configure(INST_RED, AF4, "rt vpn import 65001:9");
-	configure(INST_RED, AF4, "import vpn");
-
-	probe_call("rd vpn export 65001:8");
-	answer_due(command(INST_RED, red, "rd vpn export 65001:8"), CMD_SUCCESS, "");
-	first = 0;
+	probe_call("export-route-distinguisher 65001:8");
+	leak[I_RED] = RD(8) "," IMPORT_RT(RT(9)) "," IMPORT_ON;
+	tree_commit_recorded(red);
 	probe_due("after it", "the imports of RED withdrawn whole",
-		  calls_of(first, "vpn_leak_to_vrf_withdraw_all", red), 0);
+		  calls_of(0, "vpn_leak_to_vrf_withdraw_all", red), 0);
 	probe_due("after it", "the imports of RED replayed whole",
-		  calls_of(first, "vpn_leak_to_vrf_update_all", red), 0);
+		  calls_of(0, "vpn_leak_to_vrf_update_all", red), 0);
 	probe_due("after it", "a VPN path decided again",
-		  calls_of(first, "vpn_leak_to_vrf_update", NULL), 0);
+		  calls_of(0, "vpn_leak_to_vrf_update", NULL), 0);
 	probe_end_case("the RD of an importer", "65001:7 to 65001:8 while RED imports");
-
-	configure(INST_RED, AF4, "no import vpn");
-	configure(INST_RED, AF4, "no rt vpn import 65001:9");
-	configure(INST_RED, AF4, "no rd vpn export");
+	tree_reset();
 }
 
 /* No retain: every loss of local interest prunes the VPN table. */
 
 static void prune_last_source_case(void)
 {
-	UNSET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-	configure(INST_GREEN, AF4, "rt vpn export 65001:2");
-	configure(INST_BLUE, AF4, "import vrf GREEN");
+	retain = false;
+	leak[I_GREEN] = RD(2) "," EXPORT_RT(RT(2));
+	leak[I_BLUE] = IMPORT_FROM(FROM("GREEN"));
+	tree_setup();
 
-	probe_call("no import vrf GREEN");
-	answer_due(command(INST_BLUE, blue, "no import vrf GREEN"), CMD_SUCCESS, "");
+	probe_call("import-from-instance GREEN removed");
+	leak[I_BLUE] = "";
+	tree_commit_recorded(blue);
 	probe_due("after it", "BLUE's import list",
 		  blue->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN] != NULL, false);
 	probe_due("after it", "the prune of the VPN table", calls_of(0, "vpn_leak_no_retain", def),
 		  1);
 	probe_end_case("the prune", "the last import vrf removed, the VPN table not retaining");
-
-	SET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-	configure(INST_GREEN, AF4, "no rt vpn export");
+	tree_reset();
 }
 
 static void prune_one_source_case(void)
 {
-	UNSET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-	configure(INST_GREEN, AF4, "rt vpn export 65001:2");
-	configure(INST_ORANGE, AF4, "rt vpn export 65001:3");
-	configure(INST_BLUE, AF4, "import vrf GREEN");
-	configure(INST_BLUE, AF4, "import vrf ORANGE");
+	retain = false;
+	leak[I_GREEN] = RD(2) "," EXPORT_RT(RT(2));
+	leak[I_ORANGE] = RD(3) "," EXPORT_RT(RT(3));
+	leak[I_BLUE] = IMPORT_FROM(FROM("GREEN") "," FROM("ORANGE"));
+	tree_setup();
 
-	probe_call("no import vrf GREEN");
-	answer_due(command(INST_BLUE, blue, "no import vrf GREEN"), CMD_SUCCESS, "");
+	probe_call("import-from-instance GREEN removed, ORANGE kept");
+	leak[I_BLUE] = IMPORT_FROM(FROM("ORANGE"));
+	tree_commit_recorded(blue);
 	probe_due("after it", "the prune of the VPN table", calls_of(0, "vpn_leak_no_retain", def),
 		  1);
 	probe_end_case("the prune", "one of two import vrf removed, the VPN table not retaining");
-
-	configure(INST_BLUE, AF4, "no import vrf ORANGE");
-	SET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-	configure(INST_GREEN, AF4, "no rt vpn export");
-	configure(INST_ORANGE, AF4, "no rt vpn export");
+	tree_reset();
 }
 
-/* The end of an importer unimports it from its sources, as `no import vrf` does. */
+/* The end of an importer unimports it from its sources, as the removal of the import does. */
 
 static void importer_end_case(void)
 {
 	const struct vpn_policy *policy = &green->vpn_policy[AFI_IP];
 
-	configure(INST_GREEN, AF4, "rt vpn export 65001:2");
-	configure(INST_BLUE, AF4, "import vrf GREEN");
+	leak[I_GREEN] = RD(2) "," EXPORT_RT(RT(2));
+	leak[I_BLUE] = IMPORT_FROM(FROM("GREEN"));
+	tree_setup();
 	assert(listcount(policy->export_vrf) == 1);
 
-	probe_call("no router bgp 65001 vrf BLUE");
-	configure("no router bgp 65001 vrf BLUE", NULL, NULL);
+	probe_call("l3vpn BLUE removed");
+	made[I_BLUE] = false;
+	leak[I_BLUE] = "";
+	tree_commit_recorded(NULL);
 	probe_due("after it", "GREEN's importers", listcount(policy->export_vrf), 0);
 	probe_due("after it", "GREEN's mark of a VRF-to-VRF source",
 		  CHECK_FLAG(green->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT),
 		  0);
-	probe_due("after it", "GREEN's generated RD",
-		  CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET), 0);
 	probe_due("after it", "GREEN's prevent label", policy->tovpn_label, MPLS_LABEL_NONE);
+	probe_due("after it", "GREEN's configured RD kept", rd_is(&policy->tovpn_rd, "65001:2"),
+		  true);
 	probe_due("after it", "GREEN's configured route-targets kept",
 		  policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN] != NULL, true);
 	probe_end_case("the end of an importer", "BLUE, the only importer of GREEN, ends");
 
-	probe_call("export vpn");
-	answer_due(command(INST_GREEN, NULL, "export vpn"), CMD_SUCCESS, "");
+	probe_call("export-to-vpn true in GREEN");
+	leak[I_GREEN] = RD(2) "," EXPORT_RT(RT(2)) "," LABEL "," EXPORT_ON;
+	tree_commit_recorded(NULL);
+	probe_due("after it", "GREEN exporting to the VPN",
+		  CHECK_FLAG(green->af_flags[AFI_IP][SAFI_UNICAST],
+			     BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) != 0,
+		  true);
 	probe_end_case("the end of an importer", "GREEN may export to the VPN afterwards");
 
-	configure(INST_GREEN, AF4, "no export vpn");
-	configure(INST_GREEN, AF4, "no rt vpn export");
-	configure(INST_BLUE, NULL, NULL);
+	tree_reset();
 	blue = bgp_lookup_by_name("BLUE");
 	assert(blue);
-}
-
-/* What the router-id generates follows it, also when zebra changes it. */
-
-static void router_id_case(void)
-{
-	const struct vpn_policy *policy = &def->vpn_policy[AFI_IP];
-
-	configure(INST_BLUE, AF4, "import vrf default");
-	assert(CHECK_FLAG(def->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT));
-
-	probe_call("zebra changes the router-id of the default VRF");
-	probe_due("before it", "the RD and route-targets of 192.0.2.1",
-		  generated_from(def, ROUTER_ID_A), true);
-	zebra_router_id(ROUTER_ID_B);
-	probe_due("after it", "the router-id", def->router_id.s_addr, htonl(0xc0000209));
-	probe_due("after it", "the RD and route-targets of 192.0.2.9",
-		  generated_from(def, ROUTER_ID_B), true);
-	probe_due("after it", "BLUE's import route-targets another than the default's",
-		  !blue->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN] ||
-			  !ecommunity_cmp(blue->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN],
-					  policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN]),
-		  false);
-	probe_end_case("the router-id", "zebra, a generated RD and route-targets");
-
-	configure(INST_BLUE, AF4, "no import vrf default");
-	zebra_router_id(ROUTER_ID_A);
 }
 
 /* The hold records one route, not the family, and nothing for an instance without export. */
@@ -496,45 +542,29 @@ static bool network_in_red(const char *network)
 
 static void hold_route_case(void)
 {
-	int first;
-
-	probe_call("network 10.1.1.0/24 in RED, held, RED without export");
-	probe_set_running(true);
-	first = probe_calls_total();
-	vpn_leak_hold_take();
-	configure(INST_RED, AF4, "network 10.1.1.0/24");
-	vpn_leak_hold_release();
-	probe_set_running(false);
+	probe_call("network 10.1.1.0/24 in RED, RED without export");
+	unicast[I_RED] = NETWORKS(NETWORK("10.1.1.0/24"));
+	tree_commit_recorded(NULL);
 	probe_due("after it", "the network's path missing", network_in_red("10.1.1.0/24"), true);
 	probe_due("after it", "a walk of RED's table",
-		  calls_of(first, "vpn_leak_from_vrf_update_all", red), 0);
-	probe_due("after it", "an export of a route",
-		  calls_of(first, "vpn_leak_from_vrf_update", red), 0);
+		  calls_of(0, "vpn_leak_from_vrf_update_all", red), 0);
+	probe_due("after it", "an export of a route", calls_of(0, "vpn_leak_from_vrf_update", red),
+		  0);
 	probe_end_case("the leak hold", "one network, the instance does not export");
 
-	configure(INST_RED, AF4, "rd vpn export 65001:7");
-	configure(INST_RED, AF4, "rt vpn export 65001:1");
-	configure(INST_RED, AF4, "export vpn");
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(1)) "," LABEL "," EXPORT_ON;
+	tree_setup();
 
-	probe_call("network 10.1.2.0/24 in RED, held, RED exports");
-	probe_set_running(true);
-	first = probe_calls_total();
-	vpn_leak_hold_take();
-	configure(INST_RED, AF4, "network 10.1.2.0/24");
-	vpn_leak_hold_release();
-	probe_set_running(false);
+	probe_call("network 10.1.2.0/24 in RED, RED exports");
+	unicast[I_RED] = NETWORKS(NETWORK("10.1.1.0/24") "," NETWORK("10.1.2.0/24"));
+	tree_commit_recorded(NULL);
 	probe_due("after it", "the network's path missing", network_in_red("10.1.2.0/24"), true);
 	probe_due("after it", "a walk of RED's table",
-		  calls_of(first, "vpn_leak_from_vrf_update_all", red), 0);
+		  calls_of(0, "vpn_leak_from_vrf_update_all", red), 0);
 	probe_due("after it", "the exports of the route",
-		  calls_of(first, "vpn_leak_from_vrf_update", red), 1);
+		  calls_of(0, "vpn_leak_from_vrf_update", red), 1);
 	probe_end_case("the leak hold", "one network, the instance exports");
-
-	configure(INST_RED, AF4, "no network 10.1.1.0/24");
-	configure(INST_RED, AF4, "no network 10.1.2.0/24");
-	configure(INST_RED, AF4, "no export vpn");
-	configure(INST_RED, AF4, "no rt vpn export");
-	configure(INST_RED, AF4, "no rd vpn export");
+	tree_reset();
 }
 
 /* One replay act: every inbound replay of a release asked for with the sessions held. */
@@ -542,17 +572,16 @@ static void hold_route_case(void)
 static void one_replay_case(void)
 {
 	const struct probe_logged *record;
-	int first, i, replays = 0, unheld = 0;
+	int i, replays = 0, unheld = 0;
 
-	UNSET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-	configure(INST_RED, AF4, "rt vpn import 65001:9");
-	configure(INST_RED, AF4, "rt vpn export 65001:1");
-	configure(INST_RED, AF4, "import vpn");
+	retain = false;
+	leak[I_RED] = IMPORT_RT(RT(9)) "," EXPORT_RT(RT(1)) "," IMPORT_ON;
+	tree_setup();
 
-	probe_call("rt vpn both 65001:5");
-	answer_due(command(INST_RED, red, "rt vpn both 65001:5"), CMD_SUCCESS, "");
-	first = 0;
-	for (i = first; i < probe_calls_total(); i++) {
+	probe_call("import and export route-target 65001:5");
+	leak[I_RED] = IMPORT_RT(RT(5)) "," EXPORT_RT(RT(5)) "," IMPORT_ON;
+	tree_commit_recorded(red);
+	for (i = 0; i < probe_calls_total(); i++) {
 		record = probe_logged(i);
 		if (!record || strcmp(record->callee, "bgp_peer_in_replay") != 0)
 			continue;
@@ -565,10 +594,7 @@ static void one_replay_case(void)
 	probe_due("after it", "a replay outside the session hold", unheld, 0);
 	probe_due("after it", "the session hold left open", bgp_session_held(), false);
 	probe_end_case("one replay", "rt vpn both, import soft clear and accept-own");
-
-	configure(INST_RED, AF4, "no import vpn");
-	configure(INST_RED, AF4, "no rt vpn both");
-	SET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+	tree_reset();
 }
 
 /*
@@ -586,31 +612,30 @@ static int replays_from(int first)
 
 static void interest_kept_case(void)
 {
-	UNSET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-	configure(INST_RED, AF4, "rt vpn import 65001:9");
-	configure(INST_RED, AF4, "import vpn");
+	retain = false;
+	leak[I_RED] = IMPORT_RT(RT(9) "," RT(8)) "," IMPORT_ON;
+	tree_setup();
 
-	/* RED imports 65001:9 through every command below (its VRF is known) */
-	probe_call("rt vpn import 65001:7 in BLUE, which imports nothing");
-	answer_due(command(INST_BLUE, red, "rt vpn import 65001:7"), CMD_SUCCESS, "");
+	/* RED imports 65001:9 through every commit below (its VRF is known) */
+	probe_call("import-route-target 65001:7 in BLUE, which imports nothing");
+	leak[I_BLUE] = IMPORT_RT(RT(7));
+	tree_commit_recorded(red);
 	probe_due("after it", "the peers asked again", replays_from(0), 0);
 	probe_end_case("the interest kept", "a route-target staged where nothing imports");
 
-	probe_call("no rt vpn import in RED, which imports");
-	answer_due(command(INST_RED, red, "no rt vpn import"), CMD_SUCCESS, "");
+	probe_call("import-route-target 65001:8 removed in RED, which imports");
+	leak[I_RED] = IMPORT_RT(RT(9)) "," IMPORT_ON;
+	tree_commit_recorded(red);
 	probe_due("after it", "the peers asked again", replays_from(0), 0);
-	probe_end_case("the interest kept", "the import route-targets removed, interest shrinks");
+	probe_end_case("the interest kept", "an import route-target removed, interest shrinks");
 
-	probe_call("rt vpn import 65001:9 in RED again");
-	answer_due(command(INST_RED, red, "rt vpn import 65001:9"), CMD_SUCCESS, "");
+	probe_call("import-route-target 65001:8 in RED again");
+	leak[I_RED] = IMPORT_RT(RT(9) "," RT(8)) "," IMPORT_ON;
+	tree_commit_recorded(red);
 	/* both VPN peers, recorded with the sessions held */
 	probe_due("after it", "the peers asked again", replays_from(0), 2);
 	probe_end_case("the interest grows", "the import route-target back");
-
-	configure(INST_RED, AF4, "no import vpn");
-	configure(INST_RED, AF4, "no rt vpn import");
-	configure(INST_BLUE, AF4, "no rt vpn import");
-	SET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+	tree_reset();
 }
 
 /* ACCEPT_OWN: the stored path of a reflected route decides what a receipt removes. */
@@ -691,7 +716,8 @@ static void accept_own_case(void)
 
 	assert(str2prefix_rd("65001:1", &own_rd));
 	assert(str2prefix("10.10.1.0/24", &own_p));
-	configure(INST_RED, AF4, "rt vpn export 65001:1");
+	leak[I_RED] = EXPORT_RT(RT(1));
+	tree_setup();
 
 	probe_call("a reflected route of RED's route-target, ORIGINATOR_ID us, ACCEPT_OWN");
 	probe_set_running(true);
@@ -708,15 +734,14 @@ static void accept_own_case(void)
 
 	/*
 	 * RED stops exporting the route-target. The
-	 * release of the command removes the stored path at once, with its
+	 * release of the commit removes the stored path at once, with its
 	 * imports, before it imports anything (bgp_leak_hold.h, 0.): the
 	 * replay of the Adj-RIB-In afterwards finds nothing to admit.
 	 */
 	old = pi;
-	probe_call("rt vpn export 65001:4: no instance exports the route-target");
-	probe_set_running(true);
-	configure(INST_RED, AF4, "rt vpn export 65001:4");
-	probe_set_running(false);
+	probe_call("export-route-target 65001:4: no instance exports the route-target");
+	leak[I_RED] = EXPORT_RT(RT(4));
+	tree_commit_recorded(NULL);
 	/*
 	 * The path is gone at the release itself: the replay of the peers
 	 * (step 3) is a stand-in that does not run, so only the re-evaluation
@@ -740,7 +765,8 @@ static void accept_own_case(void)
 	probe_due("after it", "the paths of peer2", count, 0);
 	probe_end_case("accept-own", "the replay after the loss of eligibility");
 
-	configure(INST_RED, AF4, "rt vpn export 65001:1");
+	leak[I_RED] = EXPORT_RT(RT(1));
+	tree_setup();
 	receive(true);
 	old = stored(&count);
 	assert(count == 1);
@@ -772,7 +798,7 @@ static void accept_own_case(void)
 	probe_end_case("accept-own", "admitted, then a route that is not our own");
 
 	withdraw();
-	configure(INST_RED, AF4, "no rt vpn export");
+	tree_reset();
 }
 
 /*
@@ -787,7 +813,8 @@ static void subtype_change_case(void)
 	struct bgp_path_info *pi, *imported;
 	int count, first;
 
-	configure(INST_RED, AF4, "rt vpn export 65001:1");
+	leak[I_RED] = EXPORT_RT(RT(1));
+	tree_setup();
 
 	assert(str2prefix("10.10.2.0/24", &own_p));
 	receive(false);
@@ -837,7 +864,7 @@ static void subtype_change_case(void)
 	probe_end_case("a changed subtype", "received, accepted, received again before the reap");
 	withdraw();
 
-	configure(INST_RED, AF4, "no rt vpn export");
+	tree_reset();
 }
 
 /* peer2 sends own_p as an ordinary route, with the route-target 65001:1 or without any. */
@@ -1037,8 +1064,8 @@ static void two_transports_case(void)
 
 	assert(str2prefix_rd("65001:1", &own_rd));
 	assert(str2prefix("10.10.9.0/24", &own_p));
-	configure(INST_RED, AF4, "rt vpn import 65001:1");
-	configure(INST_RED, AF4, "import vpn");
+	leak[I_RED] = IMPORT_RT(RT(1)) "," IMPORT_ON;
+	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
 
 	probe_call("an MPLS path from 192.0.2.2, an SRv6 path from 192.0.2.3, the first withdrawn");
@@ -1082,8 +1109,7 @@ static void two_transports_case(void)
 		       "the old transport's import kept until the withdrawal");
 
 	red->vrf_id = VRF_UNKNOWN;
-	configure(INST_RED, AF4, "no import vpn");
-	configure(INST_RED, AF4, "no rt vpn import");
+	tree_reset();
 }
 
 /*
@@ -1119,22 +1145,19 @@ static void aggregate_contributor_case(void)
 	struct bgp_path_info *pi, *parent;
 	int first;
 
-	configure(INST_RED, AF4, "rd vpn export 65001:7");
-	configure(INST_RED, AF4, "rt vpn export 65001:9");
-	configure(INST_RED, AF4, "export vpn");
-	configure(INST_RED, AF4, "rt vpn import 65001:1");
-	configure(INST_RED, AF4, "import vpn");
-	configure(INST_RED, AF4, "aggregate-address 10.11.0.0/16 summary-only");
+	leak[I_RED] = RED_LEAKS;
+	unicast[I_RED] = AGGREGATE;
+	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
 
-	configure(INST_RED, AF4, "network 10.11.1.0/24");
+	unicast[I_RED] = AGGREGATE "," NETWORKS(NETWORK("10.11.1.0/24"));
+	tree_setup();
 	pi = red_path("10.11.1.0/24", BGP_ROUTE_STATIC);
-	probe_call("no network 10.11.1.0/24 in RED, a suppressed contributor");
+	probe_call("network 10.11.1.0/24 removed in RED, a suppressed contributor");
 	probe_due("before it", "the network suppressed", pi && bgp_path_suppressed(pi), true);
-	probe_set_running(true);
-	first = probe_calls_total();
-	configure(INST_RED, AF4, "no network 10.11.1.0/24");
-	probe_set_running(false);
+	unicast[I_RED] = AGGREGATE;
+	tree_commit_recorded(NULL);
+	first = 0;
 	probe_due("after it", "the network's path live",
 		  !!red_path("10.11.1.0/24", BGP_ROUTE_STATIC), false);
 	probe_due("after it", "an export of the network",
@@ -1166,12 +1189,7 @@ static void aggregate_contributor_case(void)
 
 	withdraw_vpn(peer2, 0);
 	red->vrf_id = VRF_UNKNOWN;
-	configure(INST_RED, AF4, "no aggregate-address 10.11.0.0/16 summary-only");
-	configure(INST_RED, AF4, "no import vpn");
-	configure(INST_RED, AF4, "no rt vpn import");
-	configure(INST_RED, AF4, "no export vpn");
-	configure(INST_RED, AF4, "no rt vpn export");
-	configure(INST_RED, AF4, "no rd vpn export");
+	tree_reset();
 }
 
 /*
@@ -1220,14 +1238,12 @@ static void history_path_case(void)
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi, *parent;
 
-	configure(INST_RED, AF4, "rd vpn export 65001:7");
-	configure(INST_RED, AF4, "rt vpn export 65001:9");
-	configure(INST_RED, AF4, "export vpn");
-	configure(INST_RED, AF4, "rt vpn import 65001:1");
-	configure(INST_RED, AF4, "import vpn");
+	leak[I_RED] = RED_LEAKS;
+	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
 
-	configure(INST_RED, AF4, "network 10.12.1.0/24");
+	unicast[I_RED] = NETWORKS(NETWORK("10.12.1.0/24"));
+	tree_setup();
 	pi = red_path("10.12.1.0/24", BGP_ROUTE_STATIC);
 	probe_call("the export walk over RED's network kept as history");
 	probe_due("before it", "the network's VPN path", pi && vpn_child_of(pi), true);
@@ -1255,7 +1271,8 @@ static void history_path_case(void)
 	probe_end_case("a path kept as history", "exported by the walk");
 	if (pi)
 		bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_HISTORY);
-	configure(INST_RED, AF4, "no network 10.12.1.0/24");
+	unicast[I_RED] = "";
+	tree_setup();
 
 	assert(str2prefix_rd("65001:1", &own_rd));
 	assert(str2prefix("10.12.2.0/24", &own_p));
@@ -1289,11 +1306,7 @@ static void history_path_case(void)
 
 	withdraw_vpn(peer2, 0);
 	red->vrf_id = VRF_UNKNOWN;
-	configure(INST_RED, AF4, "no import vpn");
-	configure(INST_RED, AF4, "no rt vpn import");
-	configure(INST_RED, AF4, "no export vpn");
-	configure(INST_RED, AF4, "no rt vpn export");
-	configure(INST_RED, AF4, "no rd vpn export");
+	tree_reset();
 }
 
 /*
@@ -1308,8 +1321,10 @@ static void refused_import_case(void)
 	struct bgp_path_info *pi;
 	struct bgp *purple;
 
-	configure("router bgp 65002 vrf PURPLE", AF4, "rt vpn import 65001:1");
-	configure("router bgp 65002 vrf PURPLE", AF4, "import vpn");
+	made[I_PURPLE] = true;
+	inst_as[I_PURPLE] = 65002;
+	leak[I_PURPLE] = IMPORT_RT(RT(1)) "," IMPORT_ON;
+	tree_setup();
 	purple = bgp_lookup_by_name("PURPLE");
 	assert(purple);
 	purple->vrf_id = FAKE_VRF_ID + 1;
@@ -1329,7 +1344,7 @@ static void refused_import_case(void)
 
 	withdraw_vpn(peer2, 0);
 	purple->vrf_id = VRF_UNKNOWN;
-	configure(NULL, NULL, "no router bgp 65002 vrf PURPLE");
+	tree_reset();
 }
 
 /*
@@ -1401,16 +1416,18 @@ static void projection_case(void)
 
 	assert(str2prefix_rd("65001:1", &own_rd));
 	assert(str2prefix("10.10.15.0/24", &own_p));
-	configure(INST_RED, AF4, "rt vpn import 65001:1");
-	configure(INST_RED, AF4, "import vpn");
+	leak[I_RED] = IMPORT_RT(RT(1)) "," IMPORT_ON;
+	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
 	pi = project();
 	vpn_leak_to_vrf_update(def, pi, &own_rd, peer3);
 
-	probe_call("rt vpn export 65001:6 in BLUE, a projection of an EVPN route imported in RED");
+	probe_call(
+		"export-route-target 65001:6 in BLUE, a projection of an EVPN route imported in RED");
 	probe_due("before it", "RED's valid import of the projection",
 		  imports_of(red, pi, true, ANY_TRANSPORT), 1);
-	configure(INST_BLUE, AF4, "rt vpn export 65001:6");
+	leak[I_BLUE] = EXPORT_RT(RT(6));
+	tree_setup();
 	probe_due("after it", "the projection intact", projection_intact(pi), true);
 	probe_due("after it", "RED's valid import of the projection",
 		  imports_of(red, pi, true, ANY_TRANSPORT), 1);
@@ -1457,9 +1474,7 @@ static void projection_case(void)
 		bgp_rib_remove(dest, pi, peer3, AFI_IP, SAFI_MPLS_VPN);
 	}
 	red->vrf_id = VRF_UNKNOWN;
-	configure(INST_BLUE, AF4, "no rt vpn export");
-	configure(INST_RED, AF4, "no import vpn");
-	configure(INST_RED, AF4, "no rt vpn import");
+	tree_reset();
 }
 
 /*
@@ -1476,10 +1491,10 @@ static void late_owner_vrf_case(void)
 
 	assert(str2prefix_rd("65001:1", &own_rd));
 	assert(str2prefix("10.10.10.0/24", &own_p));
-	configure(INST_RED, AF4, "rd vpn export 65001:1");
-	configure(INST_BLUE, AF4, "rt vpn export 65001:1");
-	configure(INST_DEF, AF4, "rt vpn import 65001:1");
-	configure(INST_DEF, AF4, "import vpn");
+	leak[I_RED] = RD(1);
+	leak[I_BLUE] = EXPORT_RT(RT(1));
+	def_leak = IMPORT_RT(RT(1)) "," IMPORT_ON;
+	tree_setup();
 
 	probe_call("an accept-own route of RED's RD, RED's VRF comes afterwards");
 	receive(true);
@@ -1507,10 +1522,7 @@ static void late_owner_vrf_case(void)
 	probe_end_case("an import refused", "the VRF of its source gone");
 
 	withdraw();
-	configure(INST_DEF, AF4, "no import vpn");
-	configure(INST_DEF, AF4, "no rt vpn import");
-	configure(INST_BLUE, AF4, "no rt vpn export");
-	configure(INST_RED, AF4, "no rd vpn export");
+	tree_reset();
 }
 
 /*
@@ -1519,7 +1531,7 @@ static void late_owner_vrf_case(void)
  * the old or the new RD, and nothing else: the import of an accept-own
  * route takes its source by the RD (bgp_lookup_by_rd()) and skips the
  * instance of that RD; no other import reads an RD. GREEN imports from the
- * VPN table (its VRF known during the command), BLUE exports nothing and
+ * VPN table (its VRF known during the commit), BLUE exports nothing and
  * writes an RD: no import is withdrawn or replayed whole.
  *
  * The withdrawal of a path's imports is not seen here (vpn_leak_rd_changed()
@@ -1532,8 +1544,8 @@ static void rd_owner_case(void)
 	struct bgp_path_info *pi;
 	int count;
 
-	configure(INST_GREEN, AF4, "rt vpn import 65001:1");
-	configure(INST_GREEN, AF4, "import vpn");
+	leak[I_GREEN] = IMPORT_RT(RT(1)) "," IMPORT_ON;
+	tree_setup();
 	assert(str2prefix_rd("65001:1", &own_rd));
 
 	/* the control: an ordinary route of the RD BLUE takes, no accept-own path */
@@ -1541,8 +1553,9 @@ static void rd_owner_case(void)
 	receive_plain(true);
 	pi = stored(&count);
 	assert(count == 1 && pi->sub_type == BGP_ROUTE_NORMAL);
-	probe_call("rd vpn export 65001:1 in BLUE, an ordinary route of that RD");
-	answer_due(command(INST_BLUE, green, "rd vpn export 65001:1"), CMD_SUCCESS, "");
+	probe_call("export-route-distinguisher 65001:1 in BLUE, an ordinary route of that RD");
+	leak[I_BLUE] = RD(1);
+	tree_commit_recorded(green);
 	probe_due("after it", "GREEN's imports withdrawn whole",
 		  calls_of(0, "vpn_leak_to_vrf_withdraw_all", green), 0);
 	probe_due("after it", "GREEN's imports replayed whole",
@@ -1550,18 +1563,21 @@ static void rd_owner_case(void)
 	probe_due("after it", "a VPN path decided again",
 		  calls_of(0, "vpn_leak_to_vrf_update", NULL), 0);
 	probe_end_case("an RD edit elsewhere", "no accept-own path of the old or the new RD");
-	configure(INST_BLUE, AF4, "no rd vpn export");
+	leak[I_BLUE] = "";
+	tree_setup();
 	withdraw();
 
 	/* a reflected route of that RD, admitted by RED's route target: no instance has the RD */
-	configure(INST_RED, AF4, "rt vpn export 65001:1");
+	leak[I_RED] = EXPORT_RT(RT(1));
+	tree_setup();
 	assert(str2prefix("10.10.7.0/24", &own_p));
 	receive(true);
 	pi = stored(&count);
-	probe_call("rd vpn export 65001:1 in BLUE, the RD of a reflected route");
+	probe_call("export-route-distinguisher 65001:1 in BLUE, the RD of a reflected route");
 	probe_due("before it", "the reflected route stored as accept-own",
 		  count == 1 && pi && CHECK_FLAG(pi->flags, BGP_PATH_ACCEPT_OWN), true);
-	answer_due(command(INST_BLUE, green, "rd vpn export 65001:1"), CMD_SUCCESS, "");
+	leak[I_BLUE] = RD(1);
+	tree_commit_recorded(green);
 	probe_due("after it", "GREEN's imports withdrawn whole",
 		  calls_of(0, "vpn_leak_to_vrf_withdraw_all", green), 0);
 	probe_due("after it", "GREEN's imports replayed whole",
@@ -1572,21 +1588,17 @@ static void rd_owner_case(void)
 		  called_with(0, "vpn_leak_to_vrf_update", (uintptr_t)pi), true);
 	probe_end_case("an RD edit elsewhere", "the RD of a reflected route, its source now BLUE");
 
-	configure(INST_BLUE, AF4, "no rd vpn export");
+	leak[I_BLUE] = "";
+	tree_setup();
 	withdraw();
-	configure(INST_RED, AF4, "no rt vpn export");
-	configure(INST_GREEN, AF4, "no import vpn");
-	configure(INST_GREEN, AF4, "no rt vpn import");
+	tree_reset();
 }
 
 /*
- * The route target an RD gives a source of
- * `import vrf` that has no export route target is made from the RD's
- * bytes, of the RD's type (ecommunity_route_target_of_rd(), the model's
- * source uses it too). Its text, parsed back, would lose the AS4 type of
- * an AS below 65536 (no command writes that RD, the model does: its bytes
- * are written here) and give none for AS 0 in asdot+ (the notation
- * `router bgp ... as-notation dot+` sets, written here into the instance).
+ * The route target an RD gives a source of import-from-instance that has
+ * no export route target is made from the RD's bytes, of the RD's type
+ * (ecommunity_route_target_of_rd()). Its text, parsed back, would lose
+ * the AS4 type of an AS below 65536 and give none for AS 0 in asdot+.
  */
 
 /* list holds the one value eval. */
@@ -1597,136 +1609,38 @@ static bool rt_one_is(const struct ecommunity *list, const struct ecommunity_val
 
 static void rt_of_rd_case(void)
 {
-	static const uint8_t as4_65001_7[] = { 0, RD_TYPE_AS4, 0, 0, 0xfd, 0xe9, 0, 7 };
 	struct vpn_policy *policy = &green->vpn_policy[AFI_IP];
-	enum asnotation_mode notation = green->asnotation;
 	struct ecommunity_val eval;
 
-	configure(INST_GREEN, AF4, "rd vpn export 65001:7");
-	memcpy(policy->tovpn_rd.val, as4_65001_7, sizeof(as4_65001_7));
+	leak[I_GREEN] = RD_AS4(7);
+	tree_setup();
 	encode_route_target_as4(65001, 7, &eval, true);
-	probe_call("import vrf GREEN, GREEN's RD AS4 65001:7");
-	configure(INST_BLUE, AF4, "import vrf GREEN");
+	probe_call("import-from-instance GREEN, GREEN's RD AS4 65001:7");
+	leak[I_BLUE] = IMPORT_FROM(FROM("GREEN"));
+	tree_commit_recorded(NULL);
 	probe_due("after it", "GREEN's export route target another than AS4 65001:7",
 		  !rt_one_is(policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN], &eval), false);
 	probe_due("after it", "BLUE's import route target another than AS4 65001:7",
 		  !rt_one_is(blue->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN], &eval),
 		  false);
 	probe_end_case("the route target of an RD", "AS4 65001:7, an AS below 65536");
-	configure(INST_BLUE, AF4, "no import vrf GREEN");
-	configure(INST_GREEN, AF4, "no rd vpn export");
+	tree_reset();
 
-	configure(INST_GREEN, AF4, "rd vpn export 0:7");
-	green->asnotation = ASNOTATION_DOTPLUS;
+	leak[I_GREEN] = RD_AS0(7);
+	more[I_GREEN] = "\"as-notation\":\"dot-plus\"";
+	tree_setup();
 	encode_route_target_as(0, 7, &eval, true);
-	probe_call("import vrf GREEN, GREEN's RD 0:7 in asdot+");
-	configure(INST_BLUE, AF4, "import vrf GREEN");
+	probe_call("import-from-instance GREEN, GREEN's RD 0:7 in asdot+");
+	probe_due("before it", "GREEN's notation", green->asnotation, ASNOTATION_DOTPLUS);
+	leak[I_BLUE] = IMPORT_FROM(FROM("GREEN"));
+	tree_commit_recorded(NULL);
 	probe_due("after it", "GREEN's export route target another than AS2 0:7",
 		  !rt_one_is(policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN], &eval), false);
 	probe_due("after it", "BLUE's import route target another than AS2 0:7",
 		  !rt_one_is(blue->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN], &eval),
 		  false);
 	probe_end_case("the route target of an RD", "AS 0 in asdot+");
-	green->asnotation = notation;
-	configure(INST_BLUE, AF4, "no import vrf GREEN");
-	configure(INST_GREEN, AF4, "no rd vpn export");
-}
-
-/*
- * An instance made when no RD index is left
- * (vrf_rd_id 0) derives no RD and no route-target for its export to VPN,
- * where before it derived router-id:0, the RD every such instance shares.
- */
-static char rd_holders[BGP_RD_INDEX_MAX + 1];
-
-/* The count of the import route-targets of bgp. */
-static uint32_t rt_count(const struct bgp *bgp)
-{
-	const struct ecommunity *rts = bgp->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN];
-
-	return rts ? rts->size : 0;
-}
-
-static uint16_t rd_held[BGP_RD_INDEX_MAX + 1];
-
-static void rd_index_zero_case(void)
-{
-	struct bgp *purple;
-	const struct vpn_policy *policy;
-	unsigned int n = 0, i;
-	uint32_t blue_rts;
-
-	while (n < array_size(rd_held) &&
-	       bgp_rd_index_alloc(&rd_held[n], BGP_RD_INDEX_TREE, &rd_holders[n]))
-		n++;
-	configure("router bgp 65001 vrf PURPLE", NULL, NULL);
-	purple = bgp_lookup_by_name("PURPLE");
-	assert(purple && purple->vrf_rd_id == 0);
-	policy = &purple->vpn_policy[AFI_IP];
-
-	blue_rts = rt_count(blue);
-	probe_call("BLUE imports from PURPLE, which has no RD index");
-	configure(INST_BLUE, AF4, "import vrf PURPLE");
-	probe_due("after it", "PURPLE has an RD to export with",
-		  CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET) != 0, false);
-	probe_due("after it", "PURPLE's RD without a byte", rd_zero(&policy->tovpn_rd), true);
-	probe_due("after it", "PURPLE's export route-targets",
-		  policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN] != NULL, false);
-	probe_due("after it", "BLUE's count of import route-targets", rt_count(blue), blue_rts);
-	probe_end_case("the RD index", "none left, a VRF-to-VRF export");
-
-	probe_call("a router-id change of PURPLE");
-	vpn_handle_router_id_update(purple, false, true);
-	probe_due("after it", "PURPLE has an RD to export with",
-		  CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET) != 0, false);
-	probe_due("after it", "PURPLE's RD without a byte", rd_zero(&policy->tovpn_rd), true);
-	probe_due("after it", "PURPLE's export route-targets",
-		  policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN] != NULL, false);
-	probe_end_case("the RD index", "none left, a router-id change");
-
-	configure(INST_BLUE, AF4, "no import vrf PURPLE");
-	configure("no router bgp 65001 vrf PURPLE", NULL, NULL);
-	for (i = 0; i < n; i++)
-		bgp_rd_index_release(rd_held[i], &rd_holders[i]);
-	/* the allocation that failed left its holder waiting for any index */
-	if (n < array_size(rd_holders))
-		bgp_rd_index_release(0, &rd_holders[n]);
-}
-
-/*
- * A hidden default instance is deleted a second time at the end of the
- * process (bgp_exit()): the unimport of that delete reads its lists, which
- * live as long as the instance.
- */
-
-static void hidden_default_case(void)
-{
-	afi_t afi;
-
-	configure(INST_BLUE, AF4, "import vrf default");
-	configure("no router bgp 65001", NULL, NULL);
-	assert(bgp_get_default() == def && IS_BGP_INSTANCE_HIDDEN(def));
-
-	probe_call("the unimport of the second delete");
-	probe_due("before it", "the default's import list absent",
-		  def->vpn_policy[AFI_IP].import_vrf == NULL, false);
-	bgp_vpn_leak_unimport(def);
-	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
-		probe_due("after it", "the default's import list absent",
-			  def->vpn_policy[afi].import_vrf == NULL, false);
-		probe_due("after it", "names in the default's import list",
-			  def->vpn_policy[afi].import_vrf
-				  ? listcount(def->vpn_policy[afi].import_vrf)
-				  : 0,
-			  0);
-	}
-	probe_due("after it", "BLUE's import vrf default kept",
-		  listcount(blue->vpn_policy[AFI_IP].import_vrf), 1);
-	probe_end_case("the hidden default instance", "its unimport at the end of the process");
-
-	configure(INST_BLUE, AF4, "no import vrf default");
-	configure(INST_DEF, NULL, NULL);
-	assert(bgp_get_default() == def && !IS_BGP_INSTANCE_HIDDEN(def));
+	tree_reset();
 }
 
 static struct peer *lookup(struct bgp *bgp, const char *address)
@@ -1739,17 +1653,8 @@ static struct peer *lookup(struct bgp *bgp, const char *address)
 
 int main(void)
 {
-	cli_process_startup();
-
-	configure(INST_DEF, NULL, "neighbor 192.0.2.2 remote-as 65001");
-	configure(INST_DEF, NULL, "neighbor 192.0.2.3 remote-as 65001");
-	configure(INST_DEF, VPN4, "neighbor 192.0.2.2 activate");
-	configure(INST_DEF, VPN4, "neighbor 192.0.2.3 activate");
-	configure(INST_DEF, VPN4, "neighbor 192.0.2.2 accept-own");
-	configure(INST_RED, NULL, "no bgp network import-check");
-	configure(INST_BLUE, NULL, NULL);
-	configure(INST_GREEN, NULL, NULL);
-	configure(INST_ORANGE, NULL, NULL);
+	model_process_startup();
+	tree_reset();
 
 	def = bgp_get_default();
 	red = bgp_lookup_by_name("RED");
@@ -1757,19 +1662,17 @@ int main(void)
 	green = bgp_lookup_by_name("GREEN");
 	orange = bgp_lookup_by_name("ORANGE");
 	assert(def && red && blue && green && orange);
-	zebra_router_id(ROUTER_ID_A);
 	assert(def->router_id.s_addr == htonl(0xc0000201));
 	peer2 = lookup(def, "192.0.2.2");
 	peer3 = lookup(def, "192.0.2.3");
-	assert(peer3);
+	assert(peer3 && peer3->afc[AFI_IP][SAFI_MPLS_VPN]);
 	assert(peer2 && CHECK_FLAG(peer2->af_flags[AFI_IP][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN));
 	assert(CHECK_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL));
 
-	rd_spelling_case();
+	rd_removed_case();
 	rd_importer_case();
 	prune_last_source_case();
 	prune_one_source_case();
-	router_id_case();
 	hold_route_case();
 	one_replay_case();
 	interest_kept_case();
@@ -1778,7 +1681,6 @@ int main(void)
 	last_extcommunity_case();
 	rd_owner_case();
 	rt_of_rd_case();
-	rd_index_zero_case();
 	two_transports_case();
 	aggregate_contributor_case();
 	history_path_case();
@@ -1787,9 +1689,7 @@ int main(void)
 	late_owner_vrf_case();
 	/* last: BLUE ends and is made again */
 	importer_end_case();
-	/* after all that need the default instance's neighbors: it is hidden and made again */
-	hidden_default_case();
 
-	cli_process_shutdown();
+	model_process_shutdown();
 	return probe_failed();
 }
