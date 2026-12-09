@@ -1323,6 +1323,43 @@ void bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_
 	bgp_writes_on(connection);
 }
 
+/* The update-groups of a peer's families, by id: 0 where a family has none. */
+struct bgp_capability_groups {
+	uint64_t id[BGP_AF_MAX];
+};
+
+static void bgp_capability_groups_get(struct peer *peer, struct bgp_capability_groups *groups)
+{
+	struct peer_af *paf;
+	int afidx;
+
+	for (afidx = BGP_AF_START; afidx < BGP_AF_MAX; afidx++) {
+		paf = peer->peer_af_array[afidx];
+		groups->id[afidx] = paf && paf->subgroup ? paf->subgroup->update_group->id : 0;
+	}
+}
+
+/*
+ * A capability changed, sent or received: the peer moves to the
+ * update-groups of what it has now. The key of a group is all that shapes
+ * what its peers are sent (updgrp_hash_key_make()), so a family that moved
+ * may be sent other routes or encodings than before: it is announced again
+ * whole, as after an OPEN. A family whose group stayed is sent as before.
+ */
+static void bgp_capability_regroup(struct peer *peer, const struct bgp_capability_groups *before)
+{
+	struct peer_af *paf;
+	int afidx;
+
+	update_group_adjust_peer_afs(peer);
+	for (afidx = BGP_AF_START; afidx < BGP_AF_MAX; afidx++) {
+		paf = peer->peer_af_array[afidx];
+		if (!paf || !paf->subgroup || paf->subgroup->update_group->id == before->id[afidx])
+			continue;
+		bgp_announce_route(peer, paf->afi, paf->safi, true);
+	}
+}
+
 /*
  * Create a BGP Capability packet and append it to the peer's output queue.
  *
@@ -1349,6 +1386,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 					    "Unknown");
 	const char *hostname = cmd_hostname_get();
 	const char *domainname = cmd_domainname_get();
+	struct bgp_capability_groups groups;
 
 	if (!peer_established(connection))
 		return;
@@ -1363,6 +1401,8 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 	 */
 	if (bgp_session_record_capability(peer, afi, safi, capability_code, action))
 		return;
+
+	bgp_capability_groups_get(peer, &groups);
 
 	/* Convert AFI, SAFI to values for packet. */
 	bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi, &pkt_safi);
@@ -1747,6 +1787,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 	/* none encoded: a message of the header alone is one the peer refuses */
 	if (stream_get_endp(s) == BGP_HEADER_SIZE) {
 		stream_free(s);
+		bgp_capability_regroup(peer, &groups);
 		return;
 	}
 
@@ -1758,11 +1799,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 
 	bgp_writes_on(connection);
 
-	/*
-	 * What the session advertises is part of the key of the peer's
-	 * update-groups (ORF): the peer moves to the group of what it now has.
-	 */
-	update_group_adjust_peer_afs(peer);
+	bgp_capability_regroup(peer, &groups);
 }
 
 /* RFC1771 6.8 Connection collision detection. */
@@ -3600,9 +3637,6 @@ ignore:
 
 		UNSET_FLAG(peer->cap, PEER_CAP_PATHS_LIMIT_RCV);
 	}
-
-	update_group_adjust_peer_afs(peer);
-	bgp_announce_route_all(peer);
 }
 
 static void bgp_dynamic_capability_enhe(uint8_t *pnt, int action, struct capability_header *hdr,
@@ -3664,8 +3698,6 @@ ignore:
 		}
 
 		SET_FLAG(peer->cap, PEER_CAP_ENHE_RCV);
-		update_group_adjust_peer_afs(peer);
-		bgp_announce_route_all(peer);
 	} else {
 		afi_t afi;
 		safi_t safi;
@@ -4152,6 +4184,9 @@ static int bgp_capability_msg_parse(struct peer_connection *connection, uint8_t 
 	iana_safi_t pkt_safi;
 	safi_t safi;
 	const char *capability;
+	struct bgp_capability_groups groups;
+
+	bgp_capability_groups_get(peer, &groups);
 
 	/* Start every CAPABILITY message with no Paths-Limit tuple received,
 	 * so a later message can update the limit.
@@ -4346,11 +4381,7 @@ done:
 		pnt += hdr->length + 3;
 	}
 
-	/*
-	 * What the peer advertises is part of the key of its update-groups
-	 * (ORF): it moves to the group of what it now has, as at the OPEN.
-	 */
-	update_group_adjust_peer_afs(peer);
+	bgp_capability_regroup(peer, &groups);
 
 	/* No FSM action necessary */
 	return BGP_PACKET_NOOP;
