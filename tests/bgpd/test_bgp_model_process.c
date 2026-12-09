@@ -66,7 +66,6 @@ void model_process_startup(void)
 	lib_cmd_init();
 	debug_init();
 	nb_init(master, modules, array_size(modules), false);
-	bgp_model_mode_set();
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	bgp_option_set(BGP_OPT_NO_ZEBRA);

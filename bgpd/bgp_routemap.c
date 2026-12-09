@@ -4937,31 +4937,11 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 		route_map_binding_resolve(&filter->map[RMAP_IN].map, map);
 
 		/*
-		 * a model mode: the inbound replay of the peer, inside the hold
-		 * of the commit that changed the map (planned there, once)
+		 * the inbound replay of the peer, inside the hold of the commit
+		 * that changed the map (planned there, once)
 		 */
-		if (route_update && bgp_model_mode())
+		if (route_update)
 			peer_on_policy_change(peer, afi, safi, 0);
-		else if (route_update && peer_established(peer->connection)) {
-			if (CHECK_FLAG(peer->af_flags[afi][safi],
-				       PEER_FLAG_SOFT_RECONFIG)) {
-				if (bgp_debug_update(peer, NULL, NULL, 1))
-					zlog_debug(
-						"Processing route_map %s(%s:%s) update on peer %s (inbound, soft-reconfig)",
-						rmap_name, afi2str(afi),
-						safi2str(safi), peer->host);
-
-				bgp_soft_reconfig_in(peer, afi, safi);
-			} else if (CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV)) {
-				if (bgp_debug_update(peer, NULL, NULL, 1))
-					zlog_debug(
-						"Processing route_map %s(%s:%s) update on peer %s (inbound, route-refresh)",
-						rmap_name, afi2str(afi),
-						safi2str(safi), peer->host);
-				bgp_route_refresh_send(peer->connection, afi, safi, 0, 0, 0,
-						       BGP_ROUTE_REFRESH_NORMAL);
-			}
-		}
 	}
 
 	/*
@@ -4978,9 +4958,8 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 
 	/*
 	 * A change of the advertise-map or the condition map is one of the
-	 * family's conditional configuration, for the scanner; a model mode
-	 * sends the conditional advertisement again at once, as the other
-	 * outbound bindings
+	 * family's conditional configuration, for the scanner; the conditional
+	 * advertisement is sent again at once, as the other outbound bindings
 	 */
 	if ((filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0) ||
 	    (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)) {
@@ -4989,7 +4968,7 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 		if (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)
 			filter->advmap.cmap = map;
 		peer->advmap_config_change[afi][safi] = true;
-		if (route_update && bgp_model_mode())
+		if (route_update)
 			peer_on_policy_change(peer, afi, safi, 1);
 	}
 
@@ -4998,13 +4977,13 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 		route_map_binding_resolve(&peer->default_rmap[afi][safi].map, map);
 
 	/*
-	 * Update allowas-in route-map cache; a model mode replays inbound, as
-	 * for the inbound map
+	 * Update allowas-in route-map cache; replayed inbound, as for the
+	 * inbound map
 	 */
 	if (peer->allowas_in_rmap[afi][safi].name &&
 	    (strcmp(rmap_name, peer->allowas_in_rmap[afi][safi].name) == 0)) {
 		peer->allowas_in_rmap[afi][safi].rmap = map;
-		if (route_update && bgp_model_mode())
+		if (route_update)
 			peer_on_policy_change(peer, afi, safi, 0);
 	}
 }
@@ -5315,66 +5294,16 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	}
 }
 
-static void bgp_route_map_process_update_cb(char *rmap_name)
-{
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-		bgp_route_map_process_update(bgp, rmap_name, true);
-
-	vpn_policy_routemap_event(rmap_name);
-}
-
-void bgp_route_map_update_timer(struct event *event)
-{
-	route_map_walk_update_list(bgp_route_map_process_update_cb);
-}
-
-static void bgp_route_map_mark_update(const char *rmap_name)
-{
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-
-	/* If new update is received before the current timer timed out,
-	 * turn it off and start a new timer.
-	 */
-	event_cancel(&bm->t_rmap_update);
-
-	/* rmap_update_timer of 0 means don't do route updates */
-	if (bm->rmap_update_timer) {
-		event_add_timer(bm->master, bgp_route_map_update_timer, NULL,
-				bm->rmap_update_timer, &bm->t_rmap_update);
-
-		/* Signal the groups that a route-map update event has
-		 * started */
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			update_group_policy_update(bgp, BGP_POLICY_ROUTE_MAP,
-						   rmap_name, true, 1);
-	} else {
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			bgp_route_map_process_update(bgp, rmap_name, false);
-
-		vpn_policy_routemap_event(rmap_name);
-	}
-}
-
 /*
- * A map changed. In a model mode its hooks run inside the commit that
- * changed it (bgp_model_transaction_applied()): every user of the map
- * takes it at once, under the hold of the commit. Classic: the users take
- * it when the route-map update timer fires.
+ * A map changed. Its hooks run inside the commit that changed it
+ * (bgp_model_transaction_applied()): every user of the map takes it at
+ * once, under the hold of the commit.
  */
 static void bgp_route_map_changed(const char *rmap_name)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 
-	if (!bgp_model_mode()) {
-		if (route_map_mark_updated(rmap_name) == 0)
-			bgp_route_map_mark_update(rmap_name);
-		return;
-	}
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
 		bgp_route_map_process_update(bgp, rmap_name, true);
 	vpn_policy_routemap_event(rmap_name);
