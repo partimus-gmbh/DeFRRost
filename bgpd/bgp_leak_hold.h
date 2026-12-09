@@ -113,6 +113,16 @@ extern void vpn_leak_hold_note_route(struct bgp *bgp, afi_t afi, const struct pr
 extern void vpn_leak_hold_note_vpn_route(afi_t afi, const struct prefix_rd *prd,
 					 const struct prefix *p);
 /*
+ * Record for the release that the SNMP statistics of bgp follow its
+ * policy of afi (bgp_vpn_snmp_follow()): switched, the import or the
+ * export of VPN routes was switched; label, the label or its mode
+ * changed. The release has them follow once per instance, after every
+ * family has its final policy: an import moved from one family to another
+ * inside the hold keeps the statistics. Returns false without a hold (the
+ * caller has them follow at once).
+ */
+extern bool vpn_leak_hold_note_snmp(struct bgp *bgp, afi_t afi, bool switched, bool label);
+/*
  * The interest in VPN routes of afi may have shrunk: an import that was
  * active withdraws (vpn_leak_prechange()), an importer's route-targets are
  * computed anew, an importer ends. Without retain-all the routes no

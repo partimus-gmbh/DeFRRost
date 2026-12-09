@@ -215,13 +215,20 @@ extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_
  * directions, bit (1 << dir). An import off before and after
  * is written and nothing else: no hold, no withdrawal, no install, no
  * peer asked. Last, after the release of its own hold, the SNMP statistics
- * follow: the hook bgp_snmp_init_stats when the import or the export of VPN
- * routes was switched, else the hook bgp_snmp_update_last_changed when the
- * label or its mode changed.
+ * follow (bgp_vpn_snmp_follow()); inside a caller's hold at its release,
+ * once for the families of the instance (vpn_leak_hold_note_snmp()).
  */
 extern unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 					 const struct bgp_vpn_policy_want *want, bool note_missing,
 					 struct bgp_cfg_out *out);
+/*
+ * The SNMP statistics of a VRF exist while it leaks to or from the VPN
+ * (is_bgp_vrf_mplsvpn()): the hook bgp_snmp_init_stats makes or frees them
+ * when the import or the export of VPN routes was switched
+ * (flags_changed), else the hook bgp_snmp_update_last_changed notes a new
+ * label or label mode (label_changed).
+ */
+extern void bgp_vpn_snmp_follow(struct bgp *bgp, bool flags_changed, bool label_changed);
 /*
  * The source of `import vrf NAME` neither leaks to nor from the VPN table
  * in the family nor has an export label or a label mode staged:
