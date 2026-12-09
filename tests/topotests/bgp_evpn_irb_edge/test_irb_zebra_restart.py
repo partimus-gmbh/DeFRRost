@@ -46,6 +46,8 @@ from irb_edge_common import (
     check_zebra_std,
     edit_ok,
     expect,
+    holds,
+    set_dad,
     std_dataplane,
     std_services,
     start,
@@ -62,10 +64,6 @@ pytestmark = [
         reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
     ),
 ]
-
-
-# runs on a classic bgpd, with the files under classic/
-CLASSIC_BGPD = True
 
 
 def setup_module(mod):
@@ -166,11 +164,11 @@ def swept_irb(leaf, since):
 
 def test_zebra_restart_config_delayed():
     """mgmtd sends the restarted zebra its configuration late (stopped
-    until bgpd had the replay). zebra replays its kernel state and bgpd's
-    policy exchange completes meanwhile, but bgpd's sweep waits for zebra's
-    IRB pass on the configuration: the IRB routes bgpd has from the old
-    zebra stay, none is swept and none is withdrawn, and the new zebra
-    confirms them once mgmtd runs again."""
+    for a while after zebra started). zebra's EVPN is part of that
+    configuration, so its replay to bgpd waits for it, and bgpd's sweep
+    waits for zebra's IRB pass on the configuration: the IRB routes bgpd
+    has from the old zebra stay, none is swept meanwhile or after, none is
+    withdrawn, and the new zebra confirms them once mgmtd runs again."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
     expect(check_std, tgen, "leaf1", count=60)
@@ -183,19 +181,13 @@ def test_zebra_restart_config_delayed():
     try:
         start_zebra(leaf1)
 
-        def replay_done():
-            if "Rx EVPN_REPLAY_DONE" in bgpd_log(leaf1)[before:]:
-                return None
-            return "no EVPN_REPLAY_DONE yet"
+        def nothing_swept():
+            swept = swept_irb(leaf1, before)
+            if swept:
+                return "IRB routes swept before the configuration: %s" % swept
+            return None
 
-        expect(replay_done, count=60)
-        # a zebra that echoes before its configuration does it right away
-        topotest.run_and_expect(
-            lambda: "Rx EVPN_REPLAY_SYNC" in bgpd_log(leaf1)[before:],
-            True,
-            count=5,
-            wait=1,
-        )
+        holds(nothing_swept, seconds=10)
     finally:
         continued = mgmtd.signal(signal.SIGCONT)
         mgmtd.close()
@@ -358,11 +350,10 @@ def zebra_dad(leaf):
 
 def test_zebra_restart_dad_settings_replayed():
     """Duplicate address detection settings other than the defaults
-    survive a zebra restart: bgpd gives them to the new zebra."""
+    survive a zebra restart: the new zebra has them again."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
-    bgp = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-    config(leaf1, bgp + "dup-addr-detection max-moves 7 time 77\n")
+    set_dad(leaf1, {"max-moves": 7, "detection-time": 77})
 
     def dad(want):
         got = zebra_dad(leaf1)
@@ -371,7 +362,7 @@ def test_zebra_restart_dad_settings_replayed():
     expect(dad, (7, 77))
     restart_zebra(tgen, "leaf1", lambda: None)
     expect(dad, (7, 77), count=60)
-    config(leaf1, bgp + "no dup-addr-detection max-moves 7 time 77\n")
+    set_dad(leaf1, {"max-moves": None, "detection-time": None})
     expect(dad, (5, 180))
 
 

@@ -7,10 +7,12 @@
 """
 Leaks of the IRB advertisement engine. ASAN frees the engine's entries
 with their EVPN at shutdown, so a leak only shows in zebra's allocation
-counters: after the frr-services configuration is torn down,
-currentAllocations of "EVPN IRB advertisement entry" (and of the
-frr-services objects) must be back at 0, whatever happened to the devices
-and the configuration before.
+counters: after the frr-services configuration of a test is torn down,
+currentAllocations of "EVPN IRB advertisement entry" must be back at 0,
+and those of the frr-services objects back at what the node's own
+configuration holds (the BGP in l3vpn default and the bridge domains of
+frr.conf, without IRB), whatever happened to the devices and the
+configuration before.
 
 Standard layout of irb_edge_common.py (VNI 100 mode 2, VNI 200 mode 1).
 """
@@ -30,7 +32,6 @@ from lib.topogen import get_topogen
 
 from irb_edge_common import (
     MEM_IRB,
-    MODULE,
     ROOT,
     VMAC4,
     VPLS,
@@ -45,6 +46,8 @@ from irb_edge_common import (
     edit_ok,
     keep_bgp,
     expect,
+    mem_current,
+    services,
     set_leaf,
     std_dataplane,
     std_services,
@@ -52,6 +55,7 @@ from irb_edge_common import (
     unique_mac,
     vip,
     vni_map,
+    vpls,
     zebra_mac,
 )
 
@@ -66,10 +70,8 @@ pytestmark = [
 SVC_MTYPES = ("frr-services domain", "frr-services l3vpn", "frr-services vpls")
 # leaf1: unique and anycast of VNI 100, anycast of VNI 200
 ENTRIES = 3
-
-
-# runs on a classic bgpd, with the files under classic/
-CLASSIC_BGPD = True
+# leaf1's allocations of SVC_MTYPES before any test configuration
+BASELINE = {}
 
 
 def setup_module(mod):
@@ -89,6 +91,11 @@ def _tgen():
     return tgen
 
 
+def bare(leaf):
+    "The node's own frr-services configuration: frr.conf's, without IRB."
+    return keep_bgp(leaf, services(vpls(100), vpls(200)))
+
+
 def configure(tgen):
     leaf1 = tgen.gears["leaf1"]
     edit_ok(leaf1, "merge", ROOT, std_services("leaf1"))
@@ -97,15 +104,16 @@ def configure(tgen):
 
 
 def teardown_and_check(tgen):
-    """Remove all frr-services configuration: no IRB route of leaf1 is
-    left, zebra holds no IRB MAC, and every counter is back at 0."""
+    """Remove the frr-services configuration of the test: no IRB route of
+    leaf1 is left, zebra holds no IRB MAC, and every counter is back at its
+    baseline."""
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
-    edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, {MODULE: {}}))
+    edit_ok(leaf1, "replace", ROOT, bare(leaf1))
     for vni in (100, 200):
         expect(check_type2, spine, leaf1, vni, (), exact=True)
     expect(check_mem, leaf1, MEM_IRB, 0)
     for mtype in SVC_MTYPES:
-        expect(check_mem, leaf1, mtype, 0)
+        expect(check_mem, leaf1, mtype, BASELINE[mtype])
     for vni, mac in (
         (100, unique_mac("leaf1", 100)),
         (100, VMAC4),
@@ -131,6 +139,8 @@ def test_counter_baseline():
     standing configuration as remote VTEP with IRB routes."""
     tgen = _tgen()
     expect(check_mem, tgen.gears["leaf1"], MEM_IRB, 0)
+    for mtype in SVC_MTYPES:
+        BASELINE[mtype] = mem_current(tgen.gears["leaf1"], mtype)
     edit_ok(tgen.gears["leaf2"], "merge", ROOT, std_services("leaf2"))
     expect(check_std, tgen, "leaf2")
 
@@ -151,7 +161,7 @@ def test_cycles():
             tgen.gears["leaf1"],
             "replace",
             ROOT,
-            keep_bgp(tgen.gears["leaf1"], {MODULE: {}}),
+            bare(tgen.gears["leaf1"]),
         )
     teardown_and_check(tgen)
 
@@ -179,7 +189,7 @@ def test_teardown_with_devices_down():
     configure(tgen)
     leaf1.cmd_raises("ip link set vlan100 down")
     leaf1.cmd_raises("ip link set vxlan0 down")
-    edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, {MODULE: {}}))
+    edit_ok(leaf1, "replace", ROOT, bare(leaf1))
     leaf1.cmd_raises("ip link set vxlan0 up")
     leaf1.cmd_raises("ip link set vlan100 up")
     expect(check_vteps, tgen, count=60)

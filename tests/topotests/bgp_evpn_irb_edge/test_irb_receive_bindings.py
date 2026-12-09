@@ -31,6 +31,7 @@ from irb_edge_common import (
     check_type2,
     config,
     edit_ok,
+    edits_ok,
     effective,
     expect,
     host_mac,
@@ -83,10 +84,6 @@ pytestmark = pytestmark + [
         reason="not converted to the model yet: the EVPN files of leaf1, leaf2 and spine, and the run-time text of the modules"
     )
 ]
-
-
-# runs on a classic bgpd, with the files under classic/
-CLASSIC_BGPD = True
 
 
 def test_default_gateway_community_knob():
@@ -333,16 +330,23 @@ def test_static_route_beats_moved_local_host():
 
 def test_default_gateway_policy_follows_the_binding():
     """bd200 reads the default gateway community as static, a peer's route
-    with only the community installs sticky. Without the bridge domain
-    VNI 200 falls back to ignore and the entry becomes dynamic; with the
-    bridge domain back it is sticky again."""
+    with only the community installs sticky. With bd200 bare again (no
+    IRB, no setting of its own) VNI 200 falls back to ignore and the entry
+    becomes dynamic; with the bridge domain's configuration back it is
+    sticky again."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     mac = "02:aa:00:00:00:54"
     set_default_gateway_community(leaf2, "as-static", vni=200)
     inject(tgen, [route(mac, vni=200, static=False, default_gateway=True)])
     expect(check_fdb_remote, leaf2, mac, 200, True)
-    edit_ok(leaf2, "remove", VPLS.format(bd(200)))
+    edits_ok(
+        leaf2,
+        [
+            ("remove", VPLS.format(bd(200)), None),
+            ("merge", ROOT, services(vpls(200))),
+        ],
+    )
     expect(check_fdb_remote, leaf2, mac, 200, False)
     edit_ok(leaf2, "merge", ROOT, services(vpls(200, irb_mode1(200))))
     set_default_gateway_community(leaf2, "as-static", vni=200)

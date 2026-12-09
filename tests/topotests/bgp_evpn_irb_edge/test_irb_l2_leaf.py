@@ -56,6 +56,8 @@ from lib.topolog import logger
 from irb_edge_common import (
     HOSTS,
     LEAF_LO,
+    L3VPN,
+    MODULE,
     ROOT,
     VMAC4,
     add_svi,
@@ -66,13 +68,13 @@ from irb_edge_common import (
     check_type2,
     check_vteps,
     edit_ok,
+    edits_ok,
     host_mac,
     expect,
     host_ports,
     mode1_devices,
     mode2_devices,
     ping,
-    services,
     start,
     std_services,
     unique_ip,
@@ -95,10 +97,6 @@ pytestmark = [
 # its default router and nothing else
 PHANTOM = "10.0.99.99"
 H2_VLAN100 = "10.0.100.20"
-
-
-# runs on a classic bgpd, with the files under classic/
-CLASSIC_BGPD = True
 
 
 def gateways(vni):
@@ -124,10 +122,25 @@ def dataplane(leaf):
     host_ports(leaf)
 
 
+def l2_services():
+    """leaf2's bridge domains bd100 and bd200 without IRB, in the l3vpn of
+    the default VRF, where their SVIs are."""
+    return {
+        MODULE: {
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
+            "l3vpn": [{"name": "default", "vpls": [vpls(100), vpls(200)]}],
+        }
+    }
+
+
 def setup_module(mod):
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")
-    start(mod, dataplane)
+    tgen = start(mod, dataplane)
+    edits_ok(
+        tgen.gears["leaf2"],
+        [("remove", L3VPN, None), ("merge", ROOT, l2_services())],
+    )
 
 
 def teardown_module(_mod):
@@ -374,7 +387,7 @@ def test_config():
     tgen = _tgen()
     leaf1, leaf2, spine = tgen.gears["leaf1"], tgen.gears["leaf2"], tgen.gears["spine"]
     edit_ok(leaf1, "merge", ROOT, std_services("leaf1"))
-    edit_ok(leaf2, "merge", ROOT, services(vpls(100), vpls(200)))
+    edit_ok(leaf2, "merge", ROOT, l2_services())
     expect(check_std, tgen, "leaf1", only_irb=True)
     own = [unique_mac("leaf2", 100), unique_mac("leaf2", 200), VMAC4, any_mac(200)]
     for vni in (100, 200):

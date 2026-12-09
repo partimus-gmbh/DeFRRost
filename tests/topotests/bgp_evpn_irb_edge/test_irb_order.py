@@ -10,8 +10,9 @@ Order of configuration and kernel devices for one mode 2 bridge domain
 gw100). Whatever comes first, the end state is the same: the spine has
 exactly the unique and the anycast MAC/IP route of leaf1, both static, and
 both sets read advertised. Every case starts and ends without devices and
-without the bridge domain, so a case also pins that teardown leaves
-nothing behind.
+without the IRB of the bridge domain, so a case also pins that teardown
+leaves nothing behind. bd100 itself stays declared (frr.conf): VNI 100
+stays a bridge domain of the fabric.
 
 Topology and helpers in irb_edge_common.py.
 """
@@ -71,10 +72,6 @@ L1 = "leaf1"
 UMAC = unique_mac(L1, VNI)
 UIP = unique_ip(L1, VNI)
 END = [(UMAC, UIP), (VMAC4, vip(VNI))]
-
-
-# runs on a classic bgpd, with the files under classic/
-CLASSIC_BGPD = True
 
 
 def dataplane(leaf):
@@ -159,10 +156,10 @@ def check_end_state(tgen):
 
 
 def teardown_case(tgen):
-    """Remove the bridge domain and the devices: no type-2 route of leaf1
-    is left and zebra holds no IRB MAC any more."""
+    """Remove the bridge domain's IRB and the devices: no type-2 route of
+    leaf1 is left and zebra holds no IRB MAC any more."""
     leaf1, spine = tgen.gears[L1], tgen.gears["spine"]
-    edit_ok(leaf1, "remove", VPLS.format(bd(VNI)))
+    edit_ok(leaf1, "remove", VPLS.format(bd(VNI)) + "/irb")
     leaf1.run("ip link del gw100")
     leaf1.run("ip link del vlan100")
     expect(check_type2, spine, leaf1, VNI, (), exact=True)
