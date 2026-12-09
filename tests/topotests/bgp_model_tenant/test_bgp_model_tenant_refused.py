@@ -24,7 +24,7 @@ of a view is accepted and ignored.
 
 Each refused commit leaves running and candidate as they were, with bgpd
 running also what bgpd holds (show bgp state-text), and the session of r2
-(classic, AS 65002) to r1's BGP of l3vpn default stays the one from before. mgmtd
+(AS 65002) to r1's BGP of l3vpn default stays the one from before. mgmtd
 refuses the same commits with bgpd stopped, from the same code; bgpd
 started again takes mgmtd's running in full.
 """
@@ -40,7 +40,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok, datastore, edit_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok, edit_refused
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -250,11 +250,11 @@ REFUSED = [case[:3] for case in CASES]
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 with bgpd --model and r2 with a classic bgpd, on one switch."
+    "r1 and r2 with bgpd --model, on one switch."
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
-    tgen.gears["r2"].load_frr_config(extra_daemons=["bgpd"])
+    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -383,13 +383,23 @@ def test_the_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(
+    edit_ok(
         r2,
-        "configure terminal\n"
-        "router bgp 65002\n"
-        " no bgp ebgp-requires-policy\n"
-        " neighbor %s remote-as 65001\n"
-        " neighbor %s timers connect 1\n" % (R1, R1),
+        "merge",
+        BASE,
+        {
+            "frr-bgp:bgp": {
+                "autonomous-system": 65002,
+                "ebgp-requires-policy": False,
+                "neighbor": [
+                    {
+                        "address": R1,
+                        "remote-as": 65001,
+                        "timers": {"connect-retry": 1},
+                    }
+                ],
+            }
+        },
     )
     edit_ok(r1, "merge", BASE, {"frr-bgp:bgp": INSTANCE})
     wait_for(established(r2, R1), "r2 never reached r1")
