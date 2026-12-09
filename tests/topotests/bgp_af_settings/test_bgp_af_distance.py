@@ -5,8 +5,8 @@
 #
 
 """
-The distances of an IP source prefix (distance (1-255) A.B.C.D/M) belong
-to the instance they are configured in.
+The distances of an IP source prefix (distance-by-source) belong to the
+instance they are configured in.
 
 r1 (AS 65001, the default instance and VRF RED) has the external neighbor
 r2 (AS 65002, 10.0.1.2), which announces 10.70.x.0/24. The distance zebra
@@ -17,7 +17,7 @@ default instance's entry).
 - An entry in RED leaves the routes of the default instance at 20, also a
   route that arrives after the entry was made.
 - An entry of the default instance gives its routes the new distance at
-  once (the command tells zebra the routes of its family again), and its
+  once (the change tells zebra the routes of its family again), and its
   removal gives the old one back.
 - A view made and removed leaves the entries of the default instance and
   of RED.
@@ -36,26 +36,54 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import config_block, vtysh_json, wait_for
+from af_settings_lib import bgp_merge, bgp_xpath, running_bgp, vtysh_json, wait_for
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-DEF = "router bgp 65001"
-RED = "router bgp 65001 vrf RED"
-ENTRY_RED = "distance 50 10.0.1.0/24"
-ENTRY_DEF = "distance 60 10.0.1.0/24"
+SOURCE = "10.0.1.0/24"
+DEF_INSTANCE = {
+    "autonomous-system": 65001,
+    "router-id": "10.0.1.1",
+    "ebgp-requires-policy": False,
+    "neighbor": [
+        {
+            "address": "10.0.1.2",
+            "remote-as": 65002,
+            "timers": {"keepalive": 3, "holdtime": 10, "connect-retry": 1},
+        }
+    ],
+}
 
 
-def has_line(block, text):
-    """Whether block (lines of the running configuration) has the line text,
-    whatever its indentation and trailing blanks (the writer of a distance
-    prints a blank for its missing access-list)."""
-    return block is not None and any(line.strip() == text for line in block)
+def entry_xpath(l3vpn):
+    "The xpath of l3vpn's distance of SOURCE in IPv4 unicast."
+    return (
+        bgp_xpath(l3vpn)
+        + "/address-family/ipv4-unicast/distance-by-source[prefix='%s']" % SOURCE
+    )
+
+
+def set_entry(router, l3vpn, distance):
+    "l3vpn's distance of SOURCE in IPv4 unicast (None: removed)."
+    if distance is None:
+        edit_ok(router, "remove", entry_xpath(l3vpn))
+        return
+    entry = {"prefix": SOURCE, "distance": distance}
+    bgp_merge(
+        router,
+        {"address-family": {"ipv4-unicast": {"distance-by-source": [entry]}}},
+        l3vpn,
+    )
+
+
+def entries(router, l3vpn):
+    "The distances by source of l3vpn's IPv4 unicast in router's running data."
+    family = running_bgp(router, l3vpn).get("address-family", {})
+    return {
+        entry["prefix"]: entry["distance"]
+        for entry in family.get("ipv4-unicast", {}).get("distance-by-source", [])
+    }
 
 
 @pytest.fixture(scope="module")
@@ -72,9 +100,9 @@ def tgen(request):
 
 def r2_announces(tgen, prefix):
     "r2 announces prefix."
-    tgen.gears["r2"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65002\naddress-family ipv4 unicast\n"
-        "network %s\n" % prefix
+    bgp_merge(
+        tgen.gears["r2"],
+        {"address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}}},
     )
 
 
@@ -102,19 +130,12 @@ def test_converged(tgen):
 
 
 def test_entry_of_red_leaves_the_default_instance(tgen):
-    """RED's entry for r2's address is printed in RED only, and a route of
+    """RED's entry for r2's address leaves the default instance: a route of
     the default instance that arrives after it keeps the external
     distance."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    r1.vtysh_cmd("configure terminal\n%s\n%s\n" % (RED, ENTRY_RED))
-
-    assert has_line(config_block(r1, RED), ENTRY_RED), "RED does not print its entry"
-    assert not has_line(
-        config_block(r1, DEF), ENTRY_RED
-    ), "the default instance prints RED's entry"
-
+    set_entry(tgen.gears["r1"], "RED", 50)
     r2_announces(tgen, "10.70.2.0/24")
     wait_for(zebra_distance_is(tgen, "10.70.2.0/24", 20), "a route after RED's entry")
     wait_for(zebra_distance_is(tgen, "10.70.1.0/24", 20), "the route before it")
@@ -126,59 +147,74 @@ def test_entry_of_the_default_instance_applies_at_once(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd("configure terminal\n%s\n%s\n" % (DEF, ENTRY_DEF))
+    set_entry(r1, "default", 60)
     wait_for(zebra_distance_is(tgen, "10.70.1.0/24", 60), "the entry made")
-
-    r1.vtysh_cmd("configure terminal\n%s\nno %s\n" % (DEF, ENTRY_DEF))
+    set_entry(r1, "default", None)
     wait_for(zebra_distance_is(tgen, "10.70.1.0/24", 20), "the entry removed")
 
 
 def test_view_removed_keeps_the_entries_of_others(tgen):
     """A view made and removed leaves the entries of the default instance
-    and of RED: both are printed, and a new route of the default instance
-    takes the default instance's distance."""
+    and of RED: a new route of the default instance takes the default
+    instance's distance."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd("configure terminal\n%s\n%s\n" % (DEF, ENTRY_DEF))
+    set_entry(r1, "default", 60)
     wait_for(zebra_distance_is(tgen, "10.70.1.0/24", 60), "the entry made")
-
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65009 view V\nbgp router-id 10.0.9.9\n"
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-bgp:bgp",
+        {
+            "frr-bgp:bgp": {
+                "view": [
+                    {
+                        "name": "V",
+                        "autonomous-system": 65009,
+                        "router-id": "10.0.9.9",
+                    }
+                ]
+            }
+        },
     )
-    assert config_block(r1, "router bgp 65009 view V") is not None, "no view"
-    r1.vtysh_cmd("configure terminal\nno router bgp 65009 view V\n")
-    assert config_block(r1, "router bgp 65009 view V") is None, "the view stays"
 
-    assert has_line(config_block(r1, DEF), ENTRY_DEF), "the default instance lost it"
-    assert has_line(config_block(r1, RED), ENTRY_RED), "RED lost its entry"
+    def view_runs():
+        views = vtysh_json(r1, "show bgp view V json")
+        return None if views.get("routerId") else "no view V: %s" % views
 
+    wait_for(view_runs, "the view")
+    edit_ok(r1, "remove", "/frr-bgp:bgp/view[name='V']")
+    assert entries(r1, "RED") == {SOURCE: 50}, "RED: %s" % entries(r1, "RED")
     r2_announces(tgen, "10.70.3.0/24")
     wait_for(zebra_distance_is(tgen, "10.70.3.0/24", 60), "a route after the view")
+    wait_for(zebra_distance_is(tgen, "10.70.1.0/24", 60), "the route before it")
 
 
 def test_revived_default_instance_has_none(tgen):
     """The default instance holds a vpn route, so its deletion hides it.
-    Made again, it prints none of its entries; RED keeps its own."""
+    Made again without its entry, r2's routes are at the external
+    distance; RED keeps its own entry."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        "configure terminal\n%s\naddress-family ipv4 vpn\n"
-        "network 10.80.1.0/24 rd 1:1 label 100\n" % DEF
-    )
+    network = {
+        "administrator": 1,
+        "assigned-number": 1,
+        "prefix": "10.80.1.0/24",
+        "label": 100,
+    }
+    bgp_merge(r1, {"address-family": {"ipv4-vpn": {"network": {"rd-as2": [network]}}}})
 
     def vpn_route():
         routes = vtysh_json(r1, "show bgp ipv4 vpn rd 1:1 10.80.1.0/24 json")
         return None if routes.get("1:1") else "no vpn route in the default instance"
 
     wait_for(vpn_route, "the vpn route")
-
-    r1.vtysh_cmd("configure terminal\nno %s\n" % DEF)
-    assert config_block(r1, DEF) is None, "the default instance is still printed"
-
-    r1.vtysh_cmd("configure terminal\n%s\nbgp router-id 10.0.1.1\n" % DEF)
-    block = config_block(r1, DEF)
-    assert block is not None, "the default instance was not made again"
-    assert not has_line(block, ENTRY_DEF), "the revived default instance kept its entry"
-    assert has_line(config_block(r1, RED), ENTRY_RED), "RED lost its entry"
+    edit_ok(r1, "remove", bgp_xpath())
+    bgp_merge(r1, DEF_INSTANCE)
+    wait_for(
+        zebra_distance_is(tgen, "10.70.1.0/24", 20),
+        "r2's route in the revived default instance",
+    )
+    assert entries(r1, "RED") == {SOURCE: 50}, "RED: %s" % entries(r1, "RED")

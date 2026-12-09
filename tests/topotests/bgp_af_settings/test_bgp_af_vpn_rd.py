@@ -14,7 +14,7 @@ r1 (AS 65001) has the network 10.80.1.0/24 rd 1:1 label 100 in IPv4 vpn
 and sends it to r2 (AS 65002). The count of bgpd's tables is read from
 r1's memory statistics ("BGP table").
 
-- network 10.81.1.0/24 rd 7:7, its label changed twice, then removed:
+- The network 10.81.1.0/24 in RD 7:7, its label changed twice, then removed:
   r1 holds fewer tables than with the network (the RD's table went).
 - The same once more: no table more than after the first removal.
 
@@ -33,14 +33,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import vtysh_json, wait_for
+from af_settings_lib import bgp_merge, bgp_xpath, vtysh_json, wait_for
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PREFIX = "10.81.1.0/24"
 RD = "7:7"
@@ -70,10 +66,26 @@ def bgp_tables(router):
     return None
 
 
-def r1_vpn(tgen, line):
-    "line in IPv4 vpn of r1."
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\naddress-family ipv4 vpn\n%s\n" % line
+def r1_network(tgen, label):
+    "r1's network PREFIX in RD with label (None: removed)."
+    admin, number = (int(part) for part in RD.split(":"))
+    if label is None:
+        edit_ok(
+            tgen.gears["r1"],
+            "remove",
+            bgp_xpath() + "/address-family/ipv4-vpn/network/rd-as2[administrator='%d']"
+            "[assigned-number='%d'][prefix='%s']" % (admin, number, PREFIX),
+        )
+        return
+    network = {
+        "administrator": admin,
+        "assigned-number": number,
+        "prefix": PREFIX,
+        "label": label,
+    }
+    bgp_merge(
+        tgen.gears["r1"],
+        {"address-family": {"ipv4-vpn": {"network": {"rd-as2": [network]}}}},
     )
 
 
@@ -94,13 +106,13 @@ def r2_label_is(tgen, rd, prefix, label):
 
 
 def network_cycle(tgen):
-    """network PREFIX rd RD made, its label changed twice and removed. The
+    """The network PREFIX in RD made, its label changed twice and removed. The
     count of tables with the network and after its removal."""
     for label in (10, 20, 30):
-        r1_vpn(tgen, "network %s rd %s label %d" % (PREFIX, RD, label))
+        r1_network(tgen, label)
         wait_for(r2_label_is(tgen, RD, PREFIX, label), "label %d at r2" % label)
     with_network = bgp_tables(tgen.gears["r1"])
-    r1_vpn(tgen, "no network %s rd %s label 30" % (PREFIX, RD))
+    r1_network(tgen, None)
     wait_for(r2_label_is(tgen, RD, PREFIX, None), "the network gone from r2")
     return with_network, bgp_tables(tgen.gears["r1"])
 

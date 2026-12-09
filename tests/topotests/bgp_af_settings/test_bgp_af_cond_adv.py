@@ -38,14 +38,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import vtysh_json, wait_for
+from af_settings_lib import bgp_merge, bgp_xpath, vtysh_json, wait_for
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 R2 = "10.0.1.2"
 OTHER = "10.0.1.9"
@@ -67,12 +63,50 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def r1_cfg(tgen, lines, family=True):
-    "lines in r1's instance, in IPv4 unicast when family."
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\n%s%s\n"
-        % ("address-family ipv4 unicast\n" if family else "", lines)
-    )
+def peer_key(peer):
+    "The list and key of peer, a neighbor address or a group name."
+    if peer[0].isdigit():
+        return "neighbor", {"address": peer}, "neighbor[address='%s']" % peer
+    return "group", {"name": peer}, "group[name='%s']" % peer
+
+
+def advertise_map(tgen, peer, condition_map):
+    """peer's advertise-map AM with the exist-map condition_map in IPv4
+    unicast of r1 (None: removed)."""
+    kind, key, step = peer_key(peer)
+    if condition_map is None:
+        edit_ok(
+            tgen.gears["r1"],
+            "remove",
+            bgp_xpath()
+            + "/%s/address-family/ipv4-unicast/conditional-advertisement" % step,
+        )
+        return
+    entry = dict(key)
+    entry["address-family"] = {
+        "ipv4-unicast": {
+            "conditional-advertisement": {
+                "advertise-route-map": "AM",
+                "condition": "exist",
+                "condition-route-map": condition_map,
+            }
+        }
+    }
+    bgp_merge(tgen.gears["r1"], {kind: [entry]})
+
+
+def neighbor(tgen, address, **settings):
+    "r1's neighbor address with settings (none: removed)."
+    if not settings:
+        edit_ok(
+            tgen.gears["r1"],
+            "remove",
+            bgp_xpath() + "/neighbor[address='%s']" % address,
+        )
+        return
+    entry = {"address": address}
+    entry.update(settings)
+    bgp_merge(tgen.gears["r1"], {"neighbor": [entry]})
 
 
 def r2_neighbor(tgen):
@@ -138,9 +172,9 @@ def test_member_set_and_removed_twice(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     for _ in range(2):
-        r1_cfg(tgen, "neighbor %s advertise-map AM exist-map CM" % R2)
+        advertise_map(tgen, R2, "CM")
         wait_for(scanner_runs(tgen, True), "the scanner with r2's advertise-map")
-        r1_cfg(tgen, "no neighbor %s advertise-map AM exist-map CM" % R2)
+        advertise_map(tgen, R2, None)
         wait_for(scanner_runs(tgen, False), "the scanner after r2's removal")
         assert r2_condition(tgen) is None, "r2 keeps %s" % (r2_condition(tgen),)
 
@@ -151,21 +185,21 @@ def test_member_takes_group_condition(tgen):
     removed: PG's condition holds and r2 gets the route again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1_cfg(tgen, "neighbor PG advertise-map AM exist-map CM")
+    advertise_map(tgen, "PG", "CM")
     wait_for(r2_has_advertised(tgen, True), "the route at r2 with PG's condition")
 
-    r1_cfg(tgen, "neighbor %s advertise-map AM exist-map CM-ABSENT" % R2)
+    advertise_map(tgen, R2, "CM-ABSENT")
     wait_for(
         r2_has_advertised(tgen, False), "the route withdrawn by r2's own condition"
     )
 
-    r1_cfg(tgen, "no neighbor %s advertise-map AM exist-map CM-ABSENT" % R2)
+    advertise_map(tgen, R2, None)
     assert r2_condition(tgen) == ("AM", "CM", "EXIST"), "r2 holds %s" % (
         r2_condition(tgen),
     )
     wait_for(r2_has_advertised(tgen, True), "the route at r2 with PG's condition again")
 
-    r1_cfg(tgen, "no neighbor PG advertise-map AM exist-map CM")
+    advertise_map(tgen, "PG", None)
     wait_for(scanner_runs(tgen, False), "the scanner after PG's removal")
     wait_for(r2_has_advertised(tgen, True), "the route at r2 without a condition")
 
@@ -174,11 +208,11 @@ def test_deleted_neighbor(tgen):
     "A neighbor with an advertise-map deleted: the scanner is off."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1_cfg(tgen, "neighbor %s remote-as 65009" % OTHER, family=False)
-    r1_cfg(tgen, "neighbor %s advertise-map AM exist-map CM" % OTHER)
+    neighbor(tgen, OTHER, **{"remote-as": 65009})
+    advertise_map(tgen, OTHER, "CM")
     wait_for(scanner_runs(tgen, True), "the scanner with the neighbor's advertise-map")
 
-    r1_cfg(tgen, "no neighbor %s" % OTHER, family=False)
+    neighbor(tgen, OTHER)
     wait_for(scanner_runs(tgen, False), "the scanner after the neighbor went")
 
 
@@ -187,16 +221,16 @@ def test_member_joins_group_with_one(tgen):
     then r2's own is set and removed: the scanner is off."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1_cfg(tgen, "neighbor PG advertise-map AM exist-map CM")
-    r1_cfg(tgen, "neighbor %s peer-group PG" % OTHER, family=False)
+    advertise_map(tgen, "PG", "CM")
+    neighbor(tgen, OTHER, group="PG")
     wait_for(scanner_runs(tgen, True), "the scanner with PG's advertise-map")
 
-    r1_cfg(tgen, "no neighbor PG advertise-map AM exist-map CM")
+    advertise_map(tgen, "PG", None)
     wait_for(scanner_runs(tgen, False), "the scanner after PG's removal")
 
-    r1_cfg(tgen, "neighbor %s advertise-map AM exist-map CM" % R2)
+    advertise_map(tgen, R2, "CM")
     wait_for(scanner_runs(tgen, True), "the scanner with r2's advertise-map")
-    r1_cfg(tgen, "no neighbor %s advertise-map AM exist-map CM" % R2)
+    advertise_map(tgen, R2, None)
     wait_for(scanner_runs(tgen, False), "the scanner after r2's removal")
 
-    r1_cfg(tgen, "no neighbor %s" % OTHER, family=False)
+    neighbor(tgen, OTHER)

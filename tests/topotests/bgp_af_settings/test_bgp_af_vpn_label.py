@@ -10,14 +10,10 @@ A vpn network given again with another label takes that label, in place.
 r1 (AS 65001) has the network 10.80.1.0/24 rd 1:1 label 100 in IPv4 vpn
 and sends it to r2 (AS 65002).
 
-- The network given again with label 200: r1 prints label 200, r2 has the
-  route with label 200, and r2 got one UPDATE for it (the path is
+- The network given again with label 200: r2 has the route with label 200, and r2 got one UPDATE for it (the path is
   replaced, not withdrawn and announced again).
-- Given again with tag 300 (the same number as a label): label 300.
 
-Not here: the two RD encodings of 65000:7 (rd-as2 and rd-as4). The classic
-RD parser chooses the type from the number, so only the model can write
-both.
+Not here: the two RD encodings of 65000:7 (rd-as2 and rd-as4).
 """
 
 import os
@@ -30,16 +26,9 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_settings_lib import family_block, vtysh_json, wait_for
+from af_settings_lib import bgp_merge, vtysh_json, wait_for
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="not converted to the model yet: classic BGP files and run-time text; most checks pin running-config blocks"
-    ),
-]
-
-NETWORK = "network 10.80.1.0/24 rd 1:1 %s %d"
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 
 @pytest.fixture(scope="module")
@@ -78,15 +67,18 @@ def r2_updates(tgen):
     return neighbor.get("10.0.3.1", {}).get("messageStats", {}).get("updatesRecv")
 
 
-def change_label(tgen, keyword, label):
-    "The network given again with keyword (label or tag) and label."
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\naddress-family ipv4 vpn\n"
-        + NETWORK % (keyword, label)
-        + "\n"
+def change_label(tgen, label):
+    "The network given again with label."
+    network = {
+        "administrator": 1,
+        "assigned-number": 1,
+        "prefix": "10.80.1.0/24",
+        "label": label,
+    }
+    bgp_merge(
+        tgen.gears["r1"],
+        {"address-family": {"ipv4-vpn": {"network": {"rd-as2": [network]}}}},
     )
-    vpn = family_block(tgen.gears["r1"], "router bgp 65001", "address-family ipv4 vpn")
-    assert NETWORK % ("label", label) in (vpn or []), "r1 prints %s" % vpn
 
 
 def test_converged(tgen):
@@ -102,14 +94,14 @@ def test_label_changed_in_place(tgen):
         pytest.skip(tgen.errors)
     before = r2_updates(tgen)
     assert before is not None, "no message counts at r2"
-    change_label(tgen, "label", 200)
+    change_label(tgen, 200)
     wait_for(r2_label_is(tgen, 200), "the label changed")
     assert r2_updates(tgen) == before + 1, "not one UPDATE for the change"
 
 
+@pytest.mark.skip(
+    reason="its subject is the classic keyword tag, another name of label: "
+    "the model has the label leaf only"
+)
 def test_label_changed_by_tag(tgen):
     "Tag 300: the label is 300."
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    change_label(tgen, "tag", 300)
-    wait_for(r2_label_is(tgen, 300), "the label given as a tag")
