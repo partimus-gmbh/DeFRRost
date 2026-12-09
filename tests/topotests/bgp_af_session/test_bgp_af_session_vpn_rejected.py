@@ -28,7 +28,16 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from session import configure, established, neighbor, start, stat, wait_for
+from session import (
+    af_delete,
+    af_merge,
+    configure,
+    established,
+    neighbor,
+    start,
+    stat,
+    wait_for,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -50,12 +59,8 @@ def over_limit(tgen):
 
 def limit(tgen, count):
     "r1's limit of count in IPv4 VPN, the rejected routes counted."
-    configure(
-        tgen.gears["r1"],
-        "router bgp 65001",
-        "address-family ipv4 vpn",
-        "neighbor %s maximum-prefix %d force" % (R2, count),
-    )
+    limits = {"maximum": count, "count-rejected-routes": True}
+    configure(tgen.gears["r1"], af_merge(R2, "ipv4-vpn", {"prefix-limit": limits}))
 
 
 def test_two_accepted(tgen):

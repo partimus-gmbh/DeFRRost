@@ -25,7 +25,16 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from session import configure, established, neighbor, start, stat, wait_for
+from session import (
+    af_delete,
+    af_merge,
+    configure,
+    established,
+    neighbor,
+    start,
+    stat,
+    wait_for,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -82,12 +91,7 @@ def test_deactivation_ends_overflow(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    configure(
-        r1,
-        "router bgp 65001",
-        "address-family ipv4 unicast",
-        "no neighbor %s activate" % R2,
-    )
+    configure(r1, af_merge(R2, "ipv4-unicast", {"admin-state": "disable"}))
     wait_for(ipv6_alone(tgen), "the session after IPv4 went")
 
     # a new session with the same configuration

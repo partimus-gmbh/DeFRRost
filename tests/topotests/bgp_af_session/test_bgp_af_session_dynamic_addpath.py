@@ -34,7 +34,16 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from session import configure, established, neighbor, start, stat, wait_for
+from session import (
+    af_delete,
+    af_merge,
+    configure,
+    established,
+    neighbor,
+    start,
+    stat,
+    wait_for,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -114,11 +123,9 @@ def as_new_session(tgen, want, what):
     wait_for(state_is(tgen, want), "%s after clear bgp" % what)
 
 
-def r1_ipv6(tgen, *lines):
-    "lines in r1's IPv6 unicast."
-    configure(
-        tgen.gears["r1"], "router bgp 65001", "address-family ipv6 unicast", *lines
-    )
+def r1_ipv6(tgen, *edits):
+    "edits of r1's neighbor R2 in IPv6 unicast, in one commit."
+    configure(tgen.gears["r1"], *edits)
 
 
 def activate(tgen, want, reset, what):
@@ -127,7 +134,7 @@ def activate(tgen, want, reset, what):
     count = sessions(tgen)
     notes = stat(tgen.gears["r2"], R1, "notificationsRecv")
     assert None not in (count, notes), "r2 did not show r1"
-    r1_ipv6(tgen, "neighbor %s activate" % R2)
+    r1_ipv6(tgen, af_merge(R2, "ipv6-unicast", {"admin-state": "enable"}))
     if reset:
         wait_for(newer(tgen, count), "%s: the session did not restart" % what)
     wait_for(state_is(tgen, want), what)
@@ -146,7 +153,7 @@ def deactivate(tgen):
     "IPv6 deactivated at r1: the session restarts, IPv4 alone."
     count = sessions(tgen)
     assert count is not None, "r2 did not show r1"
-    r1_ipv6(tgen, "no neighbor %s activate" % R2)
+    r1_ipv6(tgen, af_delete(R2, "ipv6-unicast", "admin-state"))
     wait_for(newer(tgen, count), "IPv6 deactivated: the session did not restart")
     wait_for(
         state_is(tgen, {"families": ["ipv4Unicast"], "sends": {"r1": [], "r2": []}}),
@@ -181,10 +188,7 @@ def test_activation_with_the_peers_send(tgen):
         pytest.skip(tgen.errors)
     deactivate(tgen)
     configure(
-        tgen.gears["r2"],
-        "router bgp 65002",
-        "address-family ipv6 unicast",
-        "neighbor %s addpath-tx-all-paths" % R1,
+        tgen.gears["r2"], af_merge(R1, "ipv6-unicast", {"addpath": {"send": "all"}})
     )
     # a session whose OPENs have r2's send in IPv6 and no IPv6 of r1
     as_new_session(
@@ -208,7 +212,7 @@ def test_activation_with_our_send(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     deactivate(tgen)
-    r1_ipv6(tgen, "neighbor %s addpath-tx-all-paths" % R2)
+    r1_ipv6(tgen, af_merge(R2, "ipv6-unicast", {"addpath": {"send": "all"}}))
     activate(
         tgen,
         {
@@ -228,8 +232,8 @@ def test_activation_ends_held_addpath(tgen):
     deactivate(tgen)
     r1_ipv6(
         tgen,
-        "no neighbor %s addpath-tx-all-paths" % R2,
-        "neighbor %s disable-addpath-rx" % R2,
+        af_delete(R2, "ipv6-unicast", "addpath/send"),
+        af_merge(R2, "ipv6-unicast", {"addpath": {"receive": False}}),
     )
     activate(
         tgen,
