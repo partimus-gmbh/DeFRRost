@@ -202,6 +202,9 @@ CASES += [
     "rule: eigrp in IPv4",
     "rule: label-index 0",
     "rule: label-index 1",
+    "rule: an install-interface of 16 characters",
+    "rule: an empty install-interface",
+    "rule: an install-interface of 15 characters",
 ]
 CASES += [
     "labeled unicast: labeled unicast and the families of l3vpn default only are not of a view "

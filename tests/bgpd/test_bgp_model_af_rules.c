@@ -1197,6 +1197,17 @@ static void list_rule_cases(void)
 		"ipv4-labeled-unicast/network[prefix='192.0.2.0/24']: " BGP_MODEL_LABEL_INDEX_ZERO);
 	accepted("rule: label-index 1",
 		 BGP(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 ",\"label-index\":1}]}")));
+	/* bgpd keeps an install-interface in IFNAMSIZ bytes, the kernel names no longer one */
+	refused("rule: an install-interface of 16 characters",
+		BGP(AF("\"ipv4-flowspec\":{\"install-interface\":[\"eth1\",\"abcdefghijklmno_x\"]}")),
+		BASE_AF "ipv4-flowspec/install-interface[.='abcdefghijklmno_x']: "
+			"an interface name has 1 to 15 characters");
+	refused("rule: an empty install-interface",
+		BGP(AF("\"ipv6-flowspec\":{\"install-interface\":[\"\"]}")),
+		BASE_AF "ipv6-flowspec/install-interface[.='']: "
+			"an interface name has 1 to 15 characters");
+	accepted("rule: an install-interface of 15 characters",
+		 BGP(AF("\"ipv4-flowspec\":{\"install-interface\":[\"abcdefghijklmno\"]}")));
 }
 
 #define TENANT_BGP "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/"
