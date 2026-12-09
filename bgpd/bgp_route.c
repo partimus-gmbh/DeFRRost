@@ -3047,7 +3047,12 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	 * we do not announce LL address as `::`.
 	 */
 	if (NEXTHOP_IS_V6) {
-		if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED)) {
+		if (safi == SAFI_BGP_LS) {
+			/* A link-state next hop does not forward, a link-local
+			 * address never goes with it.
+			 */
+		} else if (CHECK_FLAG(peer->af_flags[afi][safi],
+				      PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED)) {
 			/* nexthop local unchanged: only include the link-local nexthop if it
 			 * was already present.
 			 */
