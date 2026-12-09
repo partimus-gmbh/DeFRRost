@@ -48,13 +48,37 @@ from lib.common_config import (
     delete_address_on_interface,
 )
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model has not built: distribute bgp-fabric-link-state and bindings in the link-state family"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+# r1's BGP: the instance of l3vpn default
+R1_BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+FABRIC = R1_BGP + "/address-family/link-state/distribute-fabric-topology"
+
+
+def r1_bgp_tree():
+    "r1's BGP as its file gives it (the YANG section behind `yang-config json`)."
+    with open(os.path.join(CWD, "r1/frr.conf")) as lines:
+        text = lines.read()
+    marker = "yang-config json"
+    tree, _ = json.JSONDecoder().raw_decode(
+        text[text.index(marker) + len(marker) :].lstrip()
+    )
+    for l3vpn in tree["frr-services:services"]["l3vpn"]:
+        if l3vpn["name"] == "default":
+            return l3vpn["frr-bgp:bgp"]
+    raise AssertionError("r1/frr.conf has no BGP of l3vpn default")
+
+
+def r1_bgp_merge(r1, bgp):
+    "Merge bgp, a tree of the BGP of r1's l3vpn default, into r1's running."
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+    )
 
 
 def _normalize_bgp_ls_link_ifindex(data):
@@ -332,7 +356,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -456,13 +480,7 @@ def test_bgp_router_id_unset_reset():
 
     # Step 2: Unset BGP router-id on r1
     logger.info("Step 2: Unsetting BGP router-id on r1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        no bgp router-id
-    """
-    )
+    edit_ok(r1, "delete", R1_BGP + "/router-id")
 
     # Step 3: Verify NLRIs are re-advertised with zebra-provided router-id (10.1.1.1)
     logger.info(
@@ -520,13 +538,7 @@ def test_bgp_router_id_unset_reset():
 
     # Step 4: Reconfigure BGP router-id on r1
     logger.info("Step 4: Reconfiguring BGP router-id to 1.1.1.1 on r1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        bgp router-id 1.1.1.1
-    """
-    )
+    edit_ok(r1, "merge", R1_BGP, {"frr-bgp:bgp": {"router-id": "1.1.1.1"}})
 
     # Step 5: Verify NLRIs are re-advertised with configured router-id (1.1.1.1)
     logger.info(
@@ -640,12 +652,7 @@ def test_bgp_asn_unset_reset():
 
     # Step 2: Remove BGP instance on r1
     logger.info("Step 2: Removing BGP instance (unsetting ASN) on r1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        no router bgp 65001
-    """
-    )
+    edit_ok(r1, "delete", R1_BGP)
 
     # Step 3: Verify all NLRIs from r1 are withdrawn
     logger.info("Step 3: Verifying r1 NLRIs are withdrawn from rr")
@@ -676,28 +683,7 @@ def test_bgp_asn_unset_reset():
 
     # Step 4: Reconfigure BGP with full config on r1
     logger.info("Step 4: Reconfiguring BGP with ASN on r1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        bgp router-id 1.1.1.1
-        no bgp ebgp-requires-policy
-        no bgp default ipv4-unicast
-        neighbor 172.16.1.2 remote-as 65001
-        neighbor 172.16.1.2 update-source r1-eth1
-        neighbor 10.255.1.2 remote-as 65000
-        address-family ipv4 unicast
-         neighbor 172.16.1.2 activate
-         redistribute local
-         redistribute connected
-         redistribute static
-        exit-address-family
-        address-family link-state link-state
-         distribute bgp-fabric-link-state
-         neighbor 10.255.1.2 activate
-        exit-address-family
-    """
-    )
+    r1_bgp_merge(r1, r1_bgp_tree())
 
     # Step 5: Verify all NLRIs from r1 are re-advertised
     logger.info("Step 5: Verifying r1 NLRIs are re-advertised to rr")
@@ -766,13 +752,7 @@ def test_bgp_session_teardown_restore():
 
     # Step 2: Tear down BGP session with r2
     logger.info("Step 2: Tearing down BGP session on r1 with r2")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        no neighbor 172.16.1.2
-    """
-    )
+    edit_ok(r1, "delete", R1_BGP + "/neighbor[address='172.16.1.2']")
 
     # Step 3: Verify link NLRI is withdrawn
     logger.info("Step 3: Verifying r1-r2 link NLRI is withdrawn from rr")
@@ -800,17 +780,8 @@ def test_bgp_session_teardown_restore():
 
     # Step 4: Restore BGP session with r2
     logger.info("Step 4: Restoring BGP session on r1 with r2")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        neighbor 172.16.1.2 remote-as 65001
-        neighbor 172.16.1.2 update-source r1-eth1
-        address-family ipv4 unicast
-         neighbor 172.16.1.2 activate
-        exit-address-family
-    """
-    )
+    neighbor = [n for n in r1_bgp_tree()["neighbor"] if n["address"] == "172.16.1.2"]
+    r1_bgp_merge(r1, {"neighbor": neighbor})
 
     # Step 5: Verify link NLRI is re-advertised
     logger.info("Step 5: Verifying r1-r2 link NLRI is re-advertised to rr")
@@ -1271,6 +1242,112 @@ def test_static_route_removal_restore():
     assert result is None, assertmsg
 
     logger.info("Static route removal/restore test completed successfully")
+
+
+def r1_nlri_identifiers(rr):
+    """The BGP-LS identifier of each of r1's NLRIs (router-id 1.1.1.1) in
+    rr's table, by its NLRI string."""
+    data = json.loads(rr.vtysh_cmd("show bgp link-state link-state json"))
+    found = {}
+    for key, paths in data.get("routes", {}).items():
+        for path in paths:
+            nlri = path.get("nlri", {})
+            local = nlri.get("localNodeDescriptors", {})
+            if local.get("bgpRouterId") == "1.1.1.1":
+                found[key] = nlri.get("identifier")
+    return found
+
+
+def r1_exports(rr, identifier):
+    """A check: r1's whole topology (1 node, 2 links, 11 prefixes) in rr's
+    table, every NLRI with identifier; with identifier None, none of r1's
+    NLRIs."""
+
+    def check():
+        found = r1_nlri_identifiers(rr)
+        if identifier is None:
+            return None if not found else "%d NLRIs of r1 left" % len(found)
+        if len(found) != 14:
+            return "%d NLRIs of r1, want 14" % len(found)
+        other = {k: v for k, v in found.items() if v != identifier}
+        return (
+            None
+            if not other
+            else "identifiers other than %d: %s"
+            % (
+                identifier,
+                other,
+            )
+        )
+
+    return check
+
+
+def expect_exports(rr, identifier, what):
+    "Wait until rr has r1's topology with identifier (None: none of it)."
+    _, result = topotest.run_and_expect(r1_exports(rr, identifier), None, 60, 1)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def test_fabric_topology_states():
+    """Each state of distribute-fabric-topology on r1, as rr sees it: on with
+    the instance-id unset (identifier 0), set, changed, deleted; enabled
+    false while an instance-id is written, true again, deleted (its default,
+    false); the container deleted; and a restart of r1's bgpd, which takes
+    mgmtd's running with an instance-id."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    rr = tgen.gears["rr"]
+    r1 = tgen.gears["r1"]
+
+    expect_exports(rr, 0, "baseline: on, instance-id unset")
+
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"instance-id": "100"}})
+    expect_exports(rr, 100, "instance-id 100")
+
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"instance-id": "200"}})
+    expect_exports(rr, 200, "instance-id changed to 200")
+
+    edit_ok(r1, "delete", FABRIC + "/instance-id")
+    expect_exports(rr, 0, "instance-id deleted")
+
+    edit_ok(
+        r1,
+        "merge",
+        FABRIC,
+        {"distribute-fabric-topology": {"enabled": False, "instance-id": "100"}},
+    )
+    expect_exports(rr, None, "enabled false with instance-id 100")
+
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"enabled": True}})
+    expect_exports(rr, 100, "enabled true again, instance-id 100 kept")
+
+    edit_ok(r1, "delete", FABRIC + "/enabled")
+    expect_exports(rr, None, "enabled deleted")
+
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"enabled": True}})
+    expect_exports(rr, 100, "enabled true after its deletion")
+
+    edit_ok(r1, "delete", FABRIC)
+    expect_exports(rr, None, "the container deleted")
+
+    edit_ok(
+        r1,
+        "merge",
+        FABRIC,
+        {"distribute-fabric-topology": {"enabled": True, "instance-id": "300"}},
+    )
+    expect_exports(rr, 300, "on with instance-id 300 in one commit")
+
+    r1.net.killRouterDaemons(["bgpd"])
+    expect_exports(rr, None, "r1's bgpd stopped")
+    r1.net.startRouterDaemons(["bgpd"])
+    expect_exports(rr, 300, "r1's bgpd started again")
+
+    # back to the file's state for the modules after this one
+    edit_ok(r1, "delete", FABRIC + "/instance-id")
+    expect_exports(rr, 0, "instance-id deleted after the restart")
 
 
 if __name__ == "__main__":
