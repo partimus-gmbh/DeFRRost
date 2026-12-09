@@ -1966,6 +1966,19 @@ static enum bgp_ls_bgp_route_type bgp_ls_bgp_route_type(const struct bgp_path_in
 }
 
 /*
+ * Whether path carries a prefix NLRI: a path marked removed, a dampening
+ * history entry or a contributor an aggregate suppresses does not. Every
+ * origination and the withdrawal's search for another path of the prefix
+ * go through it, so the walk of the export cannot originate a path whose
+ * withdrawal has already happened.
+ */
+static bool bgp_ls_path_carries_prefix(struct bgp_path_info *path)
+{
+	return !CHECK_FLAG(path->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY) &&
+	       !bgp_path_suppressed(path);
+}
+
+/*
  * Originate BGP Prefix NLRI
  *
  * Reference: draft-ietf-idr-bgp-ls-bgp-only-fabric-04 Section 4.3
@@ -1993,7 +2006,7 @@ int bgp_ls_originate_bgp_prefix(struct bgp *bgp, afi_t afi, safi_t safi, struct 
 		return -1;
 	}
 
-	if (safi != SAFI_UNICAST)
+	if (safi != SAFI_UNICAST || !bgp_ls_path_carries_prefix(path))
 		return 0;
 
 	/* Get the prefix */
@@ -2453,9 +2466,8 @@ int bgp_ls_withdraw_bgp_prefix(struct bgp *bgp, afi_t afi, safi_t safi, struct b
 	 * neighbors of the prefix)
 	 */
 	for (other = bgp_dest_get_bgp_path_info(dest); other; other = other->next)
-		if (other != path &&
-		    !CHECK_FLAG(other->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY) &&
-		    !bgp_path_suppressed(other) && bgp_ls_bgp_route_type(other) == route_type)
+		if (other != path && bgp_ls_path_carries_prefix(other) &&
+		    bgp_ls_bgp_route_type(other) == route_type)
 			return 0;
 
 	nlri = bgp_ls_lookup_bgp_prefix_nlri(bgp, p, route_type);
