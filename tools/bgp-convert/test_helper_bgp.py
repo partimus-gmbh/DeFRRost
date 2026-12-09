@@ -949,3 +949,32 @@ def test_a_build_without_backup_leaves_the_start(monkeypatch):
         assert bgp_model_config.start_of(tgen, "r1") == start
         assert build(topo, True) == start
         assert bgp_model_config.start_of(tgen, "r1") == start
+
+
+def test_a_large_start_is_committed_in_edits_vtysh_takes():
+    """vtysh refuses a line over its buffer: edit_list() cuts a document
+    into merges that each fit and that together are the document."""
+    neighbors = [
+        {"address": "10.%d.%d.1" % (i // 250, i % 250), "remote-as": 65000 + i}
+        for i in range(400)
+    ]
+    doc = {
+        "frr-services:services": {
+            "l3vpn": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"autonomous-system": 100, "neighbor": neighbors},
+                }
+            ]
+        }
+    }
+    edits = bgp_model_config.edit_list(copy.deepcopy(doc), [])
+    assert len(edits) > 1
+    total = {}
+    for op, xpath, data in edits:
+        assert op == "merge" and xpath == "/frr-services:services", (op, xpath)
+        assert (
+            len(json.dumps(data, separators=(",", ":"))) <= bgp_model_config.EDIT_LIMIT
+        )
+        bgp_model_config.merge(total, data)
+    assert total == doc
