@@ -122,6 +122,26 @@ static int address_family(const char *text)
 	return AF_UNSPEC;
 }
 
+/*
+ * Why the socket of the cache (rpki_create_socket()) cannot use a value
+ * the schema takes, NULL where it can: getaddrinfo() takes a zone on an
+ * IPv6 address only, an ssh host must be numeric, and no connection goes
+ * to port 0.
+ */
+static const char *unusable(const struct lyd_node *cache, bool ssh)
+{
+	const char *host = yang_dnode_get_string(cache, "host");
+	int family = address_family(host);
+
+	if (strchr(host, '%') && family == AF_INET)
+		return BGP_MODEL_RPKI_ZONE;
+	if (ssh && family == AF_UNSPEC)
+		return BGP_MODEL_RPKI_SSH_NAME;
+	if (yang_dnode_get_uint16(cache, ssh ? "ssh/port" : "tcp/port") == 0)
+		return BGP_MODEL_RPKI_PORT;
+	return NULL;
+}
+
 int bgp_model_rpki_cache_rules(const struct lyd_node *cache, bool ssh_built, char *errmsg,
 			       size_t errmsg_len)
 {
@@ -133,10 +153,9 @@ int bgp_model_rpki_cache_rules(const struct lyd_node *cache, bool ssh_built, cha
 
 	if (ssh && !ssh_built)
 		why = BGP_MODEL_RPKI_NO_SSH;
-	else if (ssh && address_family(host) == AF_UNSPEC)
-		/* the socket of an ssh cache takes a numeric host (rpki_create_socket()) */
-		why = BGP_MODEL_RPKI_SSH_NAME;
-	else if (yang_dnode_exists(cache, "source-address")) {
+	else
+		why = unusable(cache, ssh);
+	if (!why && yang_dnode_exists(cache, "source-address")) {
 		family = address_family(host);
 		if (family != AF_UNSPEC &&
 		    family != address_family(yang_dnode_get_string(cache, "source-address")))
