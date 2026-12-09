@@ -9,14 +9,9 @@ Who owns zebra's L3VNIs and EVPN state.
 
 - The legacy L3VNI of VRF BLUE (frr-zebra's vrf l3vni-id 4001 with
   prefix-routes-only) is a record kept apart from its realization: with a
-  classic bgpd it is realized, with a model bgpd it is not (no L3VNI in
-  zebra at all, said once per VRF in the log and in show evpn json), and
-  back with a classic bgpd it is realized again with its prefix-only,
-  although neither leaf was edited and BLUE's device was deleted and made
-  again meanwhile (the disjoint-owner mode switch; its service
-  half, RED's L3VNI of frr-services realized in model mode, needs an
-  l3vni row and is covered by the unit program
-  test_zebra_services_rules).
+  model bgpd it is not realized (no L3VNI in zebra at all, said once per
+  VRF in the log and in show evpn json), also after BLUE's device was
+  deleted and made again.
 - zebra's EVPN state belongs to bgpd's asynchronous session, which shares
   fate with its synchronous (label manager) session: the end of the
   latter ends both, and once bgpd is back zebra has the flag, the VNIs
@@ -26,8 +21,9 @@ Who owns zebra's L3VNIs and EVPN state.
   domain's VNI, and an l3vpn's L3VNI in a VRF with a legacy l3vni-id; the
   handover in two commits (remove, then declare) passes both ways.
 
-r1 and r2 have a VXLAN device for VNI 100, r1 one for 4001 in a bridge of
-VRF BLUE. r1's frr-services declares the domain dc with bd100 throughout.
+r1 and r2 run a model bgpd and have a VXLAN device for VNI 100, r1 one for
+4001 in a bridge of VRF BLUE. r1's frr-services declares the domain dc with
+bd100 throughout.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -66,9 +62,6 @@ from evpn_mode_lib import (
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="its subject is a classic bgpd: a classic bgpd as the L3VNI's owner"
-    ),
 ]
 
 # The instance of the default VRF: the BGP of l3vpn default.
@@ -76,18 +69,6 @@ BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 VRF_LIB = "/frr-vrf:lib"
 LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001 prefix-routes-only\nexit-vrf\n"
 IGNORED = "VRF BLUE: its l3vni-id 4001 is ignored, EVPN mode model"
-CLASSIC_BGP = (
-    "configure terminal\n"
-    "router bgp 65000\n"
-    " bgp router-id 10.0.0.1\n"
-    " no bgp default ipv4-unicast\n"
-    " neighbor 192.168.1.2 remote-as 65000\n"
-    " neighbor 192.168.1.2 timers connect 1\n"
-    " address-family l2vpn evpn\n"
-    "  neighbor 192.168.1.2 activate\n"
-    "  advertise-all-vni\n"
-    " exit-address-family\n"
-)
 MODEL_BGP = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
@@ -127,10 +108,11 @@ def tgen(request):
     for router in tgen.routers().values():
         add_vni(router, 100)
     add_blue(tgen.gears["r1"])
-    tgen.gears["r1"].load_frr_config(
-        os.path.join(CWD, "zebra_es/r1/frr.conf"), extra_daemons=["bgpd"]
-    )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "zebra_es/r2/frr.conf"))
+    for name in ("r1", "r2"):
+        tgen.gears[name].load_frr_config(
+            os.path.join(CWD, "zebra_es/%s/frr.conf" % name),
+            extra_daemons=[("bgpd", "--model")],
+        )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -150,23 +132,10 @@ def check_session(tgen):
     return None if state == "Established" else "r2 to r1: %s" % state
 
 
-def check_blue_l3(router):
-    "zebra has BLUE's legacy L3VNI 4001 with prefix-routes-only."
-    return topotest.json_cmp(
-        zebra_vni(router, 4001),
-        {"vni": 4001, "type": "L3", "vniFilter": "prefix-routes-only"},
-    )
-
-
 def check_no_4001(router):
     "zebra has no VNI 4001 at all: no L3VNI, no L2VNI."
     out = zebra_vni(router, 4001)
     return None if out == {} else "VNI 4001: %s" % out
-
-
-def check_none_ignored(router):
-    out = router.vtysh_cmd("show evpn json", isjson=True)
-    return None if "legacyL3vniIgnored" not in out else "ignored: %s" % out
 
 
 def check_log(router, text, count, at=0):
@@ -182,29 +151,27 @@ def bgp_clients(router):
     return len(clients) - sync, sync
 
 
-def restart_bgpd(r1, model):
-    "Kill r1's bgpd and start it in model or classic mode."
-    r1.net.killRouterDaemons(["bgpd"])
-    r1.net.daemons_options["bgpd"] = "--model" if model else ""
-    error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
-    assert error == "", error
-    if model:
-        expect(check_backend, r1, True)
-
-
-def test_classic_legacy_l3vni(tgen):
-    """A classic bgpd: BLUE's legacy L3VNI is realized with its
-    prefix-only, VNI 100 an L2VNI, r2 has r1 in it."""
+def test_legacy_suspended(tgen):
+    """zebra does not realize BLUE's legacy L3VNI under the model bgpd (no
+    L3VNI 4001 in its table), says so once for BLUE and in show evpn json.
+    VNI 100 is an L2VNI, r2 has r1 in it."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", ROOT, services((100,)))
-    # for the model bgpd later; a classic bgpd ignores it
+    expect(check_backend, r1, True)
+    # br100 is in the default VRF: bd100 of l3vpn default is published
+    edit_ok(r1, "merge", ROOT, services((100,), l3vpn="default"))
     edit_ok(r1, "merge", BGP, MODEL_BGP)
-    config(r1, CLASSIC_BGP)
+    at = log_length(r1)
     config(r1, LEGACY_BLUE)
-    expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
-    expect(check_blue_l3, r1)
+    expect(check_evpn_on, r1, evpnMode="model", advertiseAllVni=False)
+    expect(check_no_4001, r1)
+    expect(
+        check_evpn_on,
+        r1,
+        evpnMode="model",
+        legacyL3vniIgnored=[{"vrf": "BLUE", "vni": 4001}],
+    )
+    expect(check_log, r1, IGNORED, 1, at)
     expect(check_l2_vnis, r1, [100])
-    expect(check_none_ignored, r1)
     expect(check_session, tgen)
     expect(check_r1_at_r2, tgen, 100, True)
 
@@ -223,32 +190,15 @@ def test_sync_session_end_ends_both(tgen):
     expect(check_log, r1, "connection closed socket", 1, at)
     expect(check_log, r1, "client bgp has GR disabled. Cleaning up", 1, at)
     expect(lambda: None if bgp_clients(r1) == (1, 1) else bgp_clients(r1))
-    expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
+    expect(check_evpn_on, r1, evpnMode="model", advertiseAllVni=False)
     expect(
         lambda: None
         if remote_vteps(r1, 100) == ["10.0.0.2"]
         else "VTEPs %s" % remote_vteps(r1, 100)
     )
-    expect(check_blue_l3, r1)
-    expect(check_r1_at_r2, tgen, 100, True)
-
-
-def test_to_model_legacy_suspended(tgen):
-    """A model bgpd: zebra takes BLUE's legacy L3VNI back (no L3VNI 4001 in
-    its table), says so once for BLUE and in show evpn json."""
-    r1 = tgen.gears["r1"]
-    at = log_length(r1)
-    restart_bgpd(r1, model=True)
-    expect(check_evpn_on, r1, evpnMode="model", advertiseAllVni=False)
     expect(check_no_4001, r1)
-    expect(
-        check_evpn_on,
-        r1,
-        evpnMode="model",
-        legacyL3vniIgnored=[{"vrf": "BLUE", "vni": 4001}],
-    )
-    expect(check_log, r1, IGNORED, 1, at)
     expect(check_l2_vnis, r1, [100])
+    expect(check_r1_at_r2, tgen, 100, True)
 
 
 def test_blue_device_recreated_in_model(tgen):
@@ -352,19 +302,6 @@ def check_bgpd_owner(router, vni, l3vpn):
         % l3vpn,
     }
     return topotest.json_cmp(out, want)
-
-
-def test_back_to_classic_legacy_restored(tgen):
-    """A classic bgpd again, no leaf edited: BLUE's legacy L3VNI is
-    realized again with its prefix-only on the new device."""
-    r1 = tgen.gears["r1"]
-    restart_bgpd(r1, model=False)
-    config(r1, CLASSIC_BGP)
-    expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
-    expect(check_blue_l3, r1)
-    expect(check_none_ignored, r1)
-    expect(check_session, tgen)
-    expect(check_r1_at_r2, tgen, 100, True)
 
 
 def legacy_l3vni(router, vrf):

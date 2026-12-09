@@ -6,22 +6,21 @@
 
 """
 What becomes of an L3VNI that zebra stops realizing, and of the record that
-owns it.
+owns it. r1 runs a model bgpd.
 
 - RED's service L3VNI 4002 retired while EVPN goes off (the whole domain
-  removed in model mode, a classic bgpd without advertise-all-vni taking
-  over) becomes a local L2VNI that zebra does not announce to bgpd.
-- show evpn json reports the owner the mode ignores also while EVPN is off.
-- show evpn vni shows an L3VNI while EVPN is off, down for evpn-disabled.
-- A legacy L3VNI removed with classic EVPN on becomes an L2VNI with its
-  device's multicast group and the group's (S,G) and (*,G) entries.
+  removed) becomes a local L2VNI that zebra does not announce to bgpd.
+- show evpn json reports the legacy l3vni-id the model ignores also while
+  EVPN is off.
+- GREEN's service L3VNI 4003 that becomes GREEN's bridge domain in one
+  commit while EVPN is on is an L2VNI with its device's multicast group and
+  the group's (S,G) and (*,G) entries.
 - no vrf BLUE, while BLUE's kernel device stays, erases BLUE's legacy
-  l3vni-id: with a classic bgpd at once, and also when the record was
-  suspended by a model bgpd at the time.
+  l3vni-id that the model bgpd suspends.
 
 r1 has VRF RED with the device of 4002, VRF BLUE with the device of 4001,
 VRF GREEN with the device of 4003 and the multicast group 239.1.1.43, and the
-device of VNI 100. r2 is a classic VTEP.
+device of VNI 100. r2 is a VTEP.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -60,9 +59,6 @@ from evpn_mode_lib import (
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.mgmtd,
-    pytest.mark.skip(
-        reason="its subject is a classic bgpd: the takeover by a classic bgpd"
-    ),
 ]
 
 # The instance of the default VRF: the BGP of l3vpn default.
@@ -70,18 +66,6 @@ BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 SG = "zebra VxLAN multicast group"
 RETIRED_4002 = "Adding L2-VNI 4002 - transition from L3-VNI"
 LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001\nexit-vrf\n"
-CLASSIC_BGP = (
-    "configure terminal\n"
-    "router bgp 65000\n"
-    " bgp router-id 10.0.0.1\n"
-    " no bgp default ipv4-unicast\n"
-    " neighbor 192.168.1.2 remote-as 65000\n"
-    " neighbor 192.168.1.2 timers connect 1\n"
-    " address-family l2vpn evpn\n"
-    "  neighbor 192.168.1.2 activate\n"
-    "  advertise-all-vni\n"
-    " exit-address-family\n"
-)
 MODEL_BGP = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
@@ -106,6 +90,13 @@ SERVICES = {
                 "vpls": [bridge_domain("bd100", 100)],
             }
         ],
+    }
+}
+GREEN_L3VNI = {
+    MODULE: {
+        "l3vpn": [
+            {"name": "GREEN", "domain": [{"name": "dc", "evpn": {"l3vni": 4003}}]}
+        ]
     }
 }
 
@@ -142,7 +133,9 @@ def tgen(request):
     r1.load_frr_config(
         os.path.join(CWD, "zebra_es/r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "zebra_es/r2/frr.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "zebra_es/r2/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -151,16 +144,6 @@ def tgen(request):
 def check_backend(router):
     out = router.vtysh_cmd("show mgmt backend-adapter all")
     return None if "bgpd" in out else "bgpd is no backend of mgmtd: %s" % out
-
-
-def restart_bgpd(r1, model):
-    "Kill r1's bgpd and start it in model or classic mode."
-    r1.net.killRouterDaemons(["bgpd"])
-    r1.net.daemons_options["bgpd"] = "--model" if model else ""
-    error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
-    assert error == "", error
-    if model:
-        expect(check_backend, r1)
 
 
 def check_log(router, text, count, at):
@@ -227,54 +210,24 @@ def test_ignored_legacy_reported_while_off(tgen):
     )
 
 
-def test_classic_takeover_flag_off_retires_unannounced(tgen):
-    """RED's L3VNI 4002 realized again. A classic bgpd without
-    advertise-all-vni takes over: 4002 goes to a local L2VNI, the new
-    session gets no VNI add, show evpn json says the services EVPN is
-    ignored."""
+def test_l3_to_l2_takes_the_mcast_group(tgen):
+    """EVPN on, GREEN's service L3VNI 4003 on a device with the group
+    239.1.1.43, then its bridge domain: 4003 is an L2VNI with the group,
+    and zebra creates the group's entries, (S,G) and (*,G). The suite runs
+    no pimd: zebra's own entries are what is checked."""
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", ROOT, SERVICES)
-    expect(check_l3_up, r1, 4002)
-    at = log_length(r1)
-    restart_bgpd(r1, model=False)
-    expect(check_log, r1, RETIRED_4002, 1, at)
-    expect(check_vni_type, r1, 4002, "L2")
-    expect(lambda: None if vni_adds(r1) is not None else "no BGP client")
-    settled(r1)
-    assert vni_adds(r1) == 0, vni_adds(r1)
-    expect(check_evpn_off, r1)
-    out = evpn_show(r1)
-    assert "servicesEvpnIgnored" in out, out
-
-
-def test_l3vni_shown_while_evpn_off(tgen):
-    """EVPN off (a classic bgpd without advertise-all-vni), GREEN's legacy
-    L3VNI 4003 is realized: show evpn vni 4003 json has it, down for
-    evpn-disabled."""
-    r1 = tgen.gears["r1"]
-    expect(check_evpn_off, r1)
-    config(r1, "configure terminal\nvrf GREEN\nvni 4003\nexit-vrf\n")
-    expect(
-        lambda: topotest.json_cmp(
-            zebra_vni(r1, 4003),
-            {"vni": 4003, "type": "L3", "state": "Down", "downReason": "evpn-disabled"},
-        )
-    )
-
-
-def test_classic_l3_to_l2_takes_the_mcast_group(tgen):
-    """Classic EVPN on, GREEN's legacy L3VNI 4003 on a device with the
-    group 239.1.1.43, then its l3vni-id removed: 4003 is an L2VNI with the
-    group, and zebra creates the group's entries, (S,G) and (*,G). The
-    suite runs no pimd: zebra's own entries are what is checked."""
-    r1 = tgen.gears["r1"]
-    config(r1, CLASSIC_BGP)
-    expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
-    config(r1, "configure terminal\nvrf GREEN\nvni 4003\nexit-vrf\n")
+    edit_ok(r1, "merge", ROOT, GREEN_L3VNI)
+    expect(check_evpn_on, r1, evpnMode="model")
     expect(check_vni_type, r1, 4003, "L3")
     at = log_length(r1)
     entries = zebra_allocations(r1, SG)
-    config(r1, "configure terminal\nvrf GREEN\nno vni 4003\nexit-vrf\n")
+    # the same VNI declared as GREEN's bridge domain in the commit that
+    # removes its l3vni: a model bgpd realizes declared VNIs only
+    green_l2 = {"name": "GREEN", "vpls": [bridge_domain("bd4003", 4003)]}
+    data = {MODULE: dict(SERVICES[MODULE])}
+    data[MODULE]["l3vpn"] = SERVICES[MODULE]["l3vpn"] + [green_l2]
+    services_beside_bgp(r1, "replace", data, MODEL_BGP)
     expect(
         lambda: topotest.json_cmp(
             zebra_vni(r1, 4003), {"type": "L2", "mcastGroup": "239.1.1.43"}
@@ -287,23 +240,10 @@ def test_classic_l3_to_l2_takes_the_mcast_group(tgen):
     )
 
 
-def test_no_vrf_erases_the_legacy_record(tgen):
-    """Classic EVPN on, BLUE's legacy L3VNI 4001 realized. no vrf BLUE
-    while its kernel device stays: the record goes, 4001 is an L2VNI."""
-    r1 = tgen.gears["r1"]
-    expect(check_vni_type, r1, 4001, "L3")
-    config(r1, "configure terminal\nno vrf BLUE\n")
-    expect(check_vni_type, r1, 4001, "L2")
-
-
 def test_no_vrf_erases_a_suspended_record(tgen):
-    """BLUE's l3vni-id again, a model bgpd suspends it. no vrf BLUE: the
-    record goes (no longer reported ignored). A classic bgpd again: 4001
-    is an L2VNI, not BLUE's L3VNI."""
+    """EVPN on, BLUE's legacy l3vni-id, which the model bgpd suspends.
+    no vrf BLUE: the record goes (no longer reported ignored)."""
     r1 = tgen.gears["r1"]
-    config(r1, LEGACY_BLUE)
-    expect(check_vni_type, r1, 4001, "L3")
-    restart_bgpd(r1, model=True)
     expect(
         check_evpn_on,
         r1,
@@ -316,10 +256,7 @@ def test_no_vrf_erases_a_suspended_record(tgen):
         if "legacyL3vniIgnored" not in evpn_show(r1)
         else "still ignored: %s" % evpn_show(r1)
     )
-    restart_bgpd(r1, model=False)
-    config(r1, CLASSIC_BGP)
-    expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
-    expect(check_vni_type, r1, 4001, "L2")
+    expect(check_vni_type, r1, 4001, None)
 
 
 def test_memory_leaks(tgen):
