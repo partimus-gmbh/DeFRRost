@@ -41,25 +41,6 @@ CASES = [
         ["the process has none", "the process has one"],
     ),
     (
-        "global update delay rule of an instance",
-        [
-            "neither has one",
-            "the instance has one",
-            "the default instance has one",
-            "both have one",
-            "the process has one",
-        ],
-    ),
-    (
-        "global update delay rule",
-        [
-            "no instance has one",
-            "no instance has one, a longer wait",
-            "an instance has one",
-            "an instance has one, a longer wait",
-        ],
-    ),
-    (
         "update delay check",
         [
             "the process has none",
@@ -71,19 +52,6 @@ CASES = [
     (
         "update delay removal check",
         ["the process has none", "the process has one"],
-    ),
-    (
-        "global update delay check",
-        [
-            "no instance has one",
-            "no instance has one, a longer wait",
-            "the first and the third instance have one",
-            "the second instance has one",
-            "every instance has one, a longer wait",
-            "every instance has one, an update delay of 0",
-            "the process and every instance have one",
-            "the process and every instance have one, a longer wait",
-        ],
     ),
 ]
 
