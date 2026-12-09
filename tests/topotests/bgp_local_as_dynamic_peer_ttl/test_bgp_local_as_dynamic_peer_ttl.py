@@ -153,9 +153,7 @@ def test_bgp_listen_range_local_as_replace_as_ttl_in_memory():
 
     def _peer_exists():
         out = json.loads(
-            tgen.gears["r1"].vtysh_cmd(
-                "show bgp neighbors {} json".format(R3_LO)
-            )
+            tgen.gears["r1"].vtysh_cmd("show bgp neighbors {} json".format(R3_LO))
         )
         return None if R3_LO in out else {"missing": R3_LO}
 
@@ -298,7 +296,9 @@ def test_bgp_listen_range_local_as_replace_as_session_reestablish_after_flap():
     _, res = topotest.run_and_expect(_session_up, None, count=120, wait=0.5)
     assert res is None, (
         "r3 <-> r1 session failed to re-Establish after flap. State on r1: "
-        "{}. If TTL stayed at 1 the session would fail over the two-hop path.".format(res)
+        "{}. If TTL stayed at 1 the session would fail over the two-hop path.".format(
+            res
+        )
     )
 
     step("Verify TTL is still iBGP/255 on the re-created dynamic peer")
@@ -1736,9 +1736,7 @@ def test_matrix_ttl_security_rejected_for_member_inheriting_group_multihop():
         " neighbor {} ttl-security hops 2\nend\n".format(LOCAL_AS, addr)
     )
     _, res = topotest.run_and_expect(
-        lambda: _r1_running_lacks(
-            "neighbor {} ttl-security hops".format(addr)
-        ),
+        lambda: _r1_running_lacks("neighbor {} ttl-security hops".format(addr)),
         None,
         count=10,
         wait=0.5,
@@ -1976,9 +1974,7 @@ def test_matrix_own_ebgp_multihop_peer_bind_to_gtsm_group_rejected():
 
     step("Bind must be rejected: peer stays standalone, keeps its own multihop")
     _, res = topotest.run_and_expect(
-        lambda: _r1_running_lacks(
-            "neighbor {} peer-group PG_GTSM".format(addr)
-        ),
+        lambda: _r1_running_lacks("neighbor {} peer-group PG_GTSM".format(addr)),
         None,
         count=10,
         wait=0.5,
@@ -2000,9 +1996,9 @@ def test_matrix_own_ebgp_multihop_peer_bind_to_gtsm_group_rejected():
         count=10,
         wait=0.5,
     )
-    assert res is None, (
-        "peer wrongly carries ttl-security; the conflicting bind was not rejected."
-    )
+    assert (
+        res is None
+    ), "peer wrongly carries ttl-security; the conflicting bind was not rejected."
     _expect_ttl(addr, "eBGP", 4, "peer's effective TTL changed despite rejected bind.")
 
     step("Clean up")

@@ -100,7 +100,9 @@ def test_bgp_confederation_id_unchanged():
         confed_id = get_bgp_confederation_id(r1)
         return confed_id == "65536"
 
-    success, result = topotest.run_and_expect(_check_initial_confed_id, True, count=30, wait=1)
+    success, result = topotest.run_and_expect(
+        _check_initial_confed_id, True, count=30, wait=1
+    )
     assert success, "Initial confederation ID should be 65536, got: {}".format(result)
 
     # Wait for BGP to establish
@@ -113,7 +115,9 @@ def test_bgp_confederation_id_unchanged():
 
     # Record initial uptime
     initial_uptime = get_bgp_peer_uptime(r1)
-    assert initial_uptime > 0, "Initial uptime should be > 0, got: {}".format(initial_uptime)
+    assert initial_uptime > 0, "Initial uptime should be > 0, got: {}".format(
+        initial_uptime
+    )
 
     # Test point 2: Change confederation ID to 1.0 (ASDOT notation, same numeric value)
     r1.vtysh_cmd(
@@ -130,7 +134,9 @@ def test_bgp_confederation_id_unchanged():
         confed_id = get_bgp_confederation_id(r1)
         return confed_id == "1.0"
 
-    success, result = topotest.run_and_expect(_check_changed_confed_id, True, count=30, wait=1)
+    success, result = topotest.run_and_expect(
+        _check_changed_confed_id, True, count=30, wait=1
+    )
     assert success, "Confederation ID should be 1.0, got: {}".format(result)
 
     # Check session is still established
@@ -143,9 +149,9 @@ def test_bgp_confederation_id_unchanged():
 
     # Check uptime continued (not reset) - allow 1 second difference
     new_uptime = get_bgp_peer_uptime(r1)
-    assert abs(new_uptime - initial_uptime) <= 1, (
-        "Session uptime reset! initial={}, new={}".format(initial_uptime, new_uptime)
-    )
+    assert (
+        abs(new_uptime - initial_uptime) <= 1
+    ), "Session uptime reset! initial={}, new={}".format(initial_uptime, new_uptime)
 
     # Test point 3: Delete confederation ID on r1 only
     r1.vtysh_cmd(
@@ -164,7 +170,9 @@ def test_bgp_confederation_id_unchanged():
         )
         return "bgp confederation identifier" not in output
 
-    success, _ = topotest.run_and_expect(_check_confed_id_deleted, True, count=30, wait=1)
+    success, _ = topotest.run_and_expect(
+        _check_confed_id_deleted, True, count=30, wait=1
+    )
     assert success, "Confederation ID should be deleted from r1"
 
     # Wait for convergence and check session is established
@@ -172,7 +180,9 @@ def test_bgp_confederation_id_unchanged():
         state = get_bgp_peer_state(r1)
         return state == "Established"
 
-    success, _ = topotest.run_and_expect(_bgp_established_after_delete, True, count=30, wait=1)
+    success, _ = topotest.run_and_expect(
+        _bgp_established_after_delete, True, count=30, wait=1
+    )
     assert success, "Session should be established after delete"
 
     # Record uptime after first delete
