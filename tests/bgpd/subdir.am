@@ -299,6 +299,22 @@ EXTRA_DIST += tests/bgpd/test_bgp_model_families.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_profile_defaults
+endif
+tests_bgpd_test_bgp_profile_defaults_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_profile_defaults_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_profile_defaults_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_profile_defaults_SOURCES = tests/bgpd/test_bgp_profile_defaults.c
+# the schema whose profile blocks are checked, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_profile_defaults_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_profile_defaults.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_capability
 endif
 tests_bgpd_test_capability_CFLAGS = $(TESTS_CFLAGS)
