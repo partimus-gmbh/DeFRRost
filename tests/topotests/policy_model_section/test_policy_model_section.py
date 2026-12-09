@@ -275,11 +275,15 @@ def test_reload(tgen):
     _, section = running_config(r2)
     entries = section[FILTER]["prefix-list"][0]["entry"]
     entries.append(pl_entry(second(r2))[FILTER]["prefix-list"][0]["entry"][0])
+    changed = 0
     for rmap in section[ROUTE_MAP]["route-map"]:
         for entry in rmap["entry"]:
             for action in entry.get("set-action", []):
-                if action["action"] == "frr-route-map:set-metric":
+                # an identity of the leaf's own module prints without it
+                if action["action"] in ("set-metric", "frr-route-map:set-metric"):
                     action["rmap-set-action"]["value"] = 88
+                    changed += 1
+    assert changed == 1, section[ROUTE_MAP]
     write_file(r2, conf, saved_file(r2, conf, section))
     r2.cmd_raises("%s --reload %s" % (RELOAD, conf))
     _, now = running_config(r2)
