@@ -564,9 +564,9 @@ const struct routemap_context_info routemap_contexts[ROUTEMAP_CTX_END] = {
 					  "bgpd/bgp_route.c subgroup_announce_check" },
 	[ROUTEMAP_CTX_BGP_ALLOW_OWN_AS] = { "bgp-allow-own-as", D_BGP, ROUTEMAP_SETS_NONE,
 					    "bgpd/bgp_route.c bgp_update" },
-	/* the advertise map decides on a copy that is flushed */
-	[ROUTEMAP_CTX_BGP_ADVERTISE] = { "bgp-advertise", D_BGP, ROUTEMAP_SETS_NONE,
-					 "bgpd/bgp_route.c subgroup_announce_check" },
+	/* the routes of a met condition go in the form the advertise map gives them */
+	[ROUTEMAP_CTX_BGP_ADVERTISE] = { "bgp-advertise", D_BGP, ROUTEMAP_SETS_ALL,
+					 "bgpd/bgp_conditional_adv.c bgp_conditional_adv_table" },
 	[ROUTEMAP_CTX_BGP_CONDITION] = { "bgp-condition", D_BGP, ROUTEMAP_SETS_NONE,
 					 "bgpd/bgp_conditional_adv.c bgp_check_rmap_prefixes_in_bgp_table" },
 	[ROUTEMAP_CTX_BGP_DEFAULT_ORIGINATE] = { "bgp-default-originate", D_BGP, ROUTEMAP_SETS_ALL,
