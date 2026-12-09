@@ -312,8 +312,6 @@ struct bgp_evpn_cfgd_rt {
 
 extern int bgp_evpn_cfgd_rt_cmp(const struct bgp_evpn_cfgd_rt *rt1,
 				const struct bgp_evpn_cfgd_rt *rt2);
-extern struct bgp_evpn_cfgd_rt *bgp_evpn_cfgd_rt_from_ecom(const struct ecommunity *ecom,
-							   bool is_wildcard);
 extern struct bgp_evpn_cfgd_rt *bgp_evpn_cfgd_rt_dup(const struct bgp_evpn_cfgd_rt *cfgd_rt);
 extern void bgp_evpn_cfgd_rt_free(struct bgp_evpn_cfgd_rt *cfgd_rt);
 
@@ -688,28 +686,6 @@ static inline int is_l3vni_live(struct bgp *bgp_vrf)
 static inline int is_rd_configured(struct bgpevpn *vpn)
 {
 	return (CHECK_FLAG(vpn->flags, VNI_FLAG_RD_CFGD));
-}
-
-static inline int bgp_evpn_rd_matches_existing(struct bgpevpn *vpn,
-					       struct prefix_rd *prd)
-{
-	return (memcmp(&vpn->prd.val, prd->val, ECOMMUNITY_SIZE) == 0);
-}
-
-/* Is at least one manual (non-auto) import route target configured for
- * the L2VNI?
- */
-static inline int bgp_evpn_l2vni_has_manual_import_rt_cfgd(struct bgpevpn *vpn)
-{
-	return bgp_evpn_cfgd_rt_slu_count(&vpn->rt_config->cfgd_import);
-}
-
-/* Is at least one manual (non-auto) export route target configured for
- * the L2VNI?
- */
-static inline int bgp_evpn_l2vni_has_manual_export_rt_cfgd(struct bgpevpn *vpn)
-{
-	return bgp_evpn_cfgd_rt_slu_count(&vpn->rt_config->cfgd_export);
 }
 
 static inline void encode_es_rt_extcomm(struct ecommunity_val *eval,
@@ -1114,25 +1090,7 @@ extern bool bgp_evpn_l2vni_import_rts_differ(struct bgpevpn *vpn, struct bgp_evp
 					     bool rfc8365);
 extern bool bgp_evpn_l2vni_export_rts_differ(struct bgp *bgp, struct bgpevpn *vpn,
 					     struct bgp_evpn_rt_config *want, bool rfc8365);
-extern void bgp_evpn_configure_export_rts_for_vrf_batch(struct bgp *bgp_vrf,
-							struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
-extern void bgp_evpn_configure_export_auto_rt_for_vrf(struct bgp *bgp_vrf,
-						      enum bgp_evpn_autort_cfgd autort);
-extern void
-bgp_evpn_unconfigure_export_rts_for_vrf_batch(struct bgp *bgp_vrf,
-					      struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
-extern void bgp_evpn_unconfigure_export_auto_rt_for_vrf(struct bgp *bgp_vrf);
-extern void bgp_evpn_configure_import_rts_for_vrf_batch(struct bgp *bgp_vrf,
-							struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
-extern void bgp_evpn_configure_import_auto_rt_for_vrf(struct bgp *bgp_vrf,
-						      enum bgp_evpn_autort_cfgd autort);
-extern void
-bgp_evpn_unconfigure_import_rts_for_vrf_batch(struct bgp *bgp_vrf,
-					      struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
-extern void bgp_evpn_unconfigure_import_auto_rt_for_vrf(struct bgp *bgp_vrf);
-extern int bgp_evpn_handle_export_rt_change(struct bgp *bgp,
-					    struct bgpevpn *vpn);
-extern void bgp_evpn_handle_autort_change(struct bgp *bgp);
+extern int bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw);
 extern void bgp_evpn_handle_rd_change(struct bgp *bgp, struct bgpevpn *vpn,
 				      int withdraw);

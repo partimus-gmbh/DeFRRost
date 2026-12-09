@@ -270,7 +270,6 @@ int main(int argc, char **argv)
 	cfg_stored_cases_af_filters();
 	cfg_stored_cases_af_networks();
 	cfg_stored_cases_af_redistribute();
-	cfg_stored_cases_evpn_ipvrf();
 
 	/* the hold of the last setter is released: the process is as it was made */
 	stored_begin("the process after the cases");

@@ -19,7 +19,7 @@
  *   and advertise apart), update_advertise_vrf_routes,
  *   update_routes_for_vni, bgp_zebra_dup_addr_detection,
  *   bgp_evpn_switch_ead_evi_rx, bgp_evpn_switch_ead_evi_tx,
- *   bgp_zebra_advertise_all_vni, bgp_evpn_cleanup_on_disable,
+ *   bgp_zebra_advertise_all_vni,
  *   bgp_evpn_handle_global_macvrf_soo_change.
  * The real function runs behind the count (it writes the setting):
  *   bgp_evpn_mh_use_l3nhg_change, bgp_evpn_mh_evi_per_es_frag_change.
@@ -52,7 +52,6 @@ extern int __wrap_bgp_zebra_dup_addr_detection(struct bgp *bgp);
 extern void __wrap_bgp_evpn_switch_ead_evi_rx(void);
 extern void __wrap_bgp_evpn_switch_ead_evi_tx(void);
 extern int __wrap_bgp_zebra_advertise_all_vni(struct bgp *bgp, int advertise);
-extern void __wrap_bgp_evpn_cleanup_on_disable(struct bgp *bgp);
 extern void __wrap_bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 							    struct ecommunity *new_soo);
 extern void __wrap_bgp_evpn_mh_use_l3nhg_change(bool use);

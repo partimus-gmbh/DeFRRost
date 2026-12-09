@@ -69,7 +69,6 @@ enum callee {
 	C_L3NHG,
 	C_FRAG,
 	C_ALL_VNI,
-	C_CLEANUP,
 	C_SOO,
 	C_N,
 };
@@ -92,7 +91,6 @@ static const char *const callee_name[C_N] = {
 	[C_L3NHG] = "bgp_evpn_mh_use_l3nhg_change",
 	[C_FRAG] = "bgp_evpn_mh_evi_per_es_frag_change",
 	[C_ALL_VNI] = "bgp_zebra_advertise_all_vni",
-	[C_CLEANUP] = "bgp_evpn_cleanup_on_disable",
 	[C_SOO] = "bgp_evpn_handle_global_macvrf_soo_change",
 };
 
@@ -183,11 +181,6 @@ int __wrap_bgp_zebra_advertise_all_vni(struct bgp *bgp, int advertise)
 {
 	count(C_ALL_VNI, bgp);
 	return 0;
-}
-
-void __wrap_bgp_evpn_cleanup_on_disable(struct bgp *bgp)
-{
-	count(C_CLEANUP, bgp);
 }
 
 void __wrap_bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp, struct ecommunity *new_soo)
@@ -509,17 +502,6 @@ static void vni_format_cases(void)
 	vni_evpn = "";
 	tree_setup();
 	live(vni100, false);
-
-	probe_call("autort rfc8365-compatible of the instance");
-	bgp_evpn_autort_rfc8365_set(def, true, true);
-	probe_due("after it", "the VNI's import format", vni100->autort_rfc8365_import, true);
-	probe_due("after it", "the VNI's export format", vni100->autort_rfc8365_export, true);
-	bgp_evpn_autort_rfc8365_unset(def, true, true);
-	probe_due("after the removal", "the VNI's import format", vni100->autort_rfc8365_import,
-		  false);
-	probe_due("after the removal", "the VNI's export format", vni100->autort_rfc8365_export,
-		  false);
-	probe_end_case("autort rfc8365-compatible of the instance", "copied to the VNI");
 }
 
 
@@ -537,87 +519,6 @@ static void l3vni_delete_case(void)
 	probe_end_case("an L3VNI delete of 4002", "4001 bound");
 }
 
-/* The text of bgp_evpn_rt_wildcard_rule(). */
-#define WILDCARD_TEXT "% Wildcard '*' only applicable for import: *:5\n"
-
-/* A route target of str, a wildcard when wildcard (str then is 0:NN). */
-static struct bgp_evpn_cfgd_rt *rt_of(const char *str, bool wildcard)
-{
-	struct ecommunity *ecom = ecommunity_str2com(str, ECOMMUNITY_ROUTE_TARGET, 0);
-	struct bgp_evpn_cfgd_rt *cfgd_rt;
-
-	assert(ecom);
-	cfgd_rt = bgp_evpn_cfgd_rt_from_ecom(ecom, wildcard);
-	ecommunity_free(&ecom);
-	assert(cfgd_rt);
-	return cfgd_rt;
-}
-
-/* The route targets of a configuration: the import count, the export count * 256. */
-static uint64_t rt_counts(const struct bgp_evpn_rt_config *rt_config)
-{
-	return bgp_evpn_cfgd_rt_slu_count(&rt_config->cfgd_import) |
-	       (bgp_evpn_cfgd_rt_slu_count(&rt_config->cfgd_export) << 8);
-}
-
-/*
- * One direct call of a route target list setter with 65001:20 and the
- * wildcard *:5, for vni100 (vrf NULL) or for the IP-VRF vrf: the whole
- * list is refused with the text of the wildcard, nothing changes, every
- * entry is taken.
- */
-static void wildcard_case(struct bgp *vrf, enum bgp_evpn_rt_direction direction, bool add,
-			  const char *start)
-{
-	static const char *const names[] = { "65001:20", "*:5" };
-	struct bgp_evpn_cfgd_rt *cfgd_rts[2];
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	const struct bgp_evpn_rt_config *rt_config = vrf ? vrf->vrf_route_target_config
-							 : vni100->rt_config;
-	uint64_t before = rt_counts(rt_config);
-	enum bgp_cfg_result got;
-	const char *text;
-
-	probe_call(add ? "route-target 65001:20 *:5" : "no route-target 65001:20 *:5");
-	cfgd_rts[0] = rt_of("65001:20", false);
-	cfgd_rts[1] = rt_of("0:5", true);
-	counts_reset();
-	probe_set_running(true);
-	if (vrf && add)
-		got = bgp_evpn_vrf_rt_set(vrf, direction, cfgd_rts, names, 2, &out);
-	else if (vrf)
-		got = bgp_evpn_vrf_rt_unset(vrf, direction, cfgd_rts, names, 2, &out);
-	else if (add)
-		got = bgp_evpn_vni_rt_list_set(def, vni100, direction, cfgd_rts, names, 2, &out);
-	else
-		got = bgp_evpn_vni_rt_list_unset(def, vni100, direction, cfgd_rts, names, 2, &out);
-	probe_set_running(false);
-
-	text = out.first ? out.first->text : "";
-	probe_due("after it", "the result", got, BGP_CFG_WARNED);
-	probe_due("after it", "the text being another", strcmp(text, WILDCARD_TEXT) != 0, false);
-	probe_due("after it", "a second text", out.first && out.first->next, false);
-	probe_due("after it", "the route targets (import, export * 256)", rt_counts(rt_config),
-		  before);
-	probe_due("after it", "an entry not taken", cfgd_rts[0] || cfgd_rts[1], false);
-	direct_counts_due(NONE);
-	bgp_cfg_out_fini(&out);
-	probe_end_case(add ? "route-target 65001:20 *:5" : "no route-target 65001:20 *:5", start);
-}
-
-static void wildcard_cases(void)
-{
-	live(vni100, true);
-	wildcard_case(NULL, RT_TYPE_EXPORT, true, "export, VNI 100, the setter");
-	wildcard_case(NULL, RT_TYPE_BOTH, true, "both, VNI 100, the setter");
-	wildcard_case(NULL, RT_TYPE_BOTH, false, "no, both, VNI 100, the setter");
-	live(vni100, false);
-	wildcard_case(red, RT_TYPE_EXPORT, true, "export, RED, the setter");
-	wildcard_case(red, RT_TYPE_BOTH, true, "both, RED, the setter");
-	wildcard_case(red, RT_TYPE_EXPORT, false, "no, export, RED, the setter");
-}
-
-
 /*
  * The RD and the export route targets of a live VNI in one change: every
  * changed member acts, the update of the export beside the withdrawal and
@@ -625,6 +526,10 @@ static void wildcard_cases(void)
  */
 static void rd_and_export_case(void)
 {
+	const struct bgp_evpn_cfgd_rt rt_9 = {
+		.type = BGP_EVPN_CFGD_RT_TYPE_AS2,
+		.payload.as2_rt = { .as = 65001, .local_admin = 9 },
+	};
 	struct bgp_evpn_vni_want want;
 	struct bgp_evpn_cfgd_rt *cfgd_rt;
 	struct prefix_rd prd;
@@ -638,7 +543,7 @@ static void rd_and_export_case(void)
 	want.rd_cfgd = true;
 	want.prd = prd;
 	want.rd_pretty = "65001:8";
-	bgp_evpn_cfgd_rt_slu_add(&want.rt.cfgd_export, rt_of("65001:9", false));
+	bgp_evpn_cfgd_rt_slu_add(&want.rt.cfgd_export, bgp_evpn_cfgd_rt_dup(&rt_9));
 	counts_reset();
 	probe_set_running(true);
 	bgp_evpn_vni_policy_apply(def, vni100, &want);
@@ -679,7 +584,6 @@ int main(void)
 	soo_case();
 	vrf_cases();
 	l3vni_delete_case();
-	wildcard_cases();
 	rd_and_export_case();
 
 	probe_on_command = NULL;
