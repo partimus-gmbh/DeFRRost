@@ -22,7 +22,7 @@ import os
 import sys
 import subprocess
 from functools import partial
-from ipaddress import ip_network
+from ipaddress import ip_address, ip_network
 
 import pytest
 import json
@@ -35,9 +35,6 @@ pytestmark = [
     pytest.mark.evpn,
     pytest.mark.mgmtd,
     pytest.mark.pim6d,
-    pytest.mark.skip(
-        reason="not converted to the model yet: the EVPN files of every router"
-    ),
 ]
 
 # Save the Current Working Directory to find configuration files.
@@ -67,7 +64,7 @@ from lib.common_config import (
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import datastore, edits_ok
 
 #####################################################
 ##
@@ -1542,6 +1539,8 @@ MOVE_PEER_LEAF = "torm22"
 MOVE_ACCESS_PORT = "shport0"  # dummy access port: a MAC behind it has no ESI
 MOVE_ES_PORT = "hostbond1"  # ES bond of hostd21 on both remote leaves
 MOVE_ROUTE_MAP = "MAC_MOVE_HOLD_EAD"
+SERVICES = "/frr-services:services"
+DEFAULT_BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
 # ES peers keep a synced MAC for the hold time after the active leaf drops it;
 # the default (1080s) is far longer than the test cleanup may wait.
 MOVE_MAC_HOLDTIME = 10
@@ -1616,6 +1615,23 @@ def move_fdb_dump(router, esi, mac, log_mark):
     return "\n".join(lines)
 
 
+def evpn_neighbors(router, peers):
+    """The keys of router's neighbors of l3vpn default in mgmtd's running
+    configuration that are peers (addresses as bgpd shows them)."""
+    tree = datastore(router, "running", SERVICES)
+    l3vpns = tree.get("frr-services:services", {}).get("l3vpn", [])
+    entries = [
+        entry
+        for l3vpn in l3vpns
+        if l3vpn.get("name") == "default"
+        for entry in l3vpn.get("frr-bgp:bgp", {}).get("neighbor", [])
+    ]
+    wanted = {ip_address(peer) for peer in peers}
+    return [
+        entry["address"] for entry in entries if ip_address(entry["address"]) in wanted
+    ]
+
+
 def move_hold_ead(router, hold):
     """
     Drop (hold=True) or accept (hold=False) EVPN Type-1 routes from every EVPN
@@ -1623,56 +1639,64 @@ def move_hold_ead(router, hold):
     """
     summary = router.vtysh_cmd("show bgp l2vpn evpn summary json", isjson=True)
     summary = summary.get("l2VpnEvpn", summary)
-    asn = summary.get("as")
     peers = list(summary.get("peers", {}).keys())
-    assert asn and peers, "%s: no EVPN peers: %s" % (router.name, summary)
+    assert peers, "%s: no EVPN peers: %s" % (router.name, summary)
+    addresses = evpn_neighbors(router, peers)
+    assert len(addresses) == len(peers), "%s: EVPN peers %s, neighbors %s" % (
+        router.name,
+        peers,
+        addresses,
+    )
 
+    binding = [
+        (
+            DEFAULT_BGP
+            + "/neighbor[address='%s']/address-family/l2vpn-evpn/import-route-map"
+            % address
+        )
+        for address in addresses
+    ]
+    rmap_xpath = "/frr-route-map:lib/route-map[name='%s']" % MOVE_ROUTE_MAP
     if hold:
-        edit_ok(
-            router,
-            "merge",
-            "/frr-route-map:lib",
-            {
-                "frr-route-map:lib": {
-                    "route-map": [
+        rmap = {
+            "name": MOVE_ROUTE_MAP,
+            "entry": [
+                {
+                    "sequence": 10,
+                    "action": "deny",
+                    "match-condition": [
                         {
-                            "name": MOVE_ROUTE_MAP,
-                            "entry": [
-                                {
-                                    "sequence": 10,
-                                    "action": "deny",
-                                    "match-condition": [
-                                        {
-                                            "condition": "frr-bgp-route-map:evpn-route-type",
-                                            "rmap-match-condition": {
-                                                "frr-bgp-route-map:evpn-route-type": "ead"
-                                            },
-                                        }
-                                    ],
-                                },
-                                {"sequence": 20, "action": "permit"},
-                            ],
+                            "condition": "frr-bgp-route-map:evpn-route-type",
+                            "rmap-match-condition": {
+                                "frr-bgp-route-map:evpn-route-type": "ead"
+                            },
                         }
-                    ]
-                }
-            },
-        )
-    cmds = ["configure terminal"]
-    cmds += ["router bgp %s" % asn, " address-family l2vpn evpn"]
-    for peer in peers:
-        cmds.append(
-            "  %sneighbor %s route-map %s in"
-            % ("" if hold else "no ", peer, MOVE_ROUTE_MAP)
-        )
-    cmds += [" exit-address-family", "exit"]
-    cmds.append("end")
-    router.vtysh_cmd("\n".join(cmds))
-    if not hold:
-        edit_ok(
-            router,
-            "remove",
-            "/frr-route-map:lib/route-map[name='%s']" % MOVE_ROUTE_MAP,
-        )
+                    ],
+                },
+                {"sequence": 20, "action": "permit"},
+            ],
+        }
+        edits = [
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {"frr-route-map:lib": {"route-map": [rmap]}},
+            )
+        ]
+        neighbors = [
+            {
+                "address": address,
+                "address-family": {"l2vpn-evpn": {"import-route-map": MOVE_ROUTE_MAP}},
+            }
+            for address in addresses
+        ]
+        l3vpn = {"name": "default", "frr-bgp:bgp": {"neighbor": neighbors}}
+        edits.append(("merge", SERVICES, {"frr-services:services": {"l3vpn": [l3vpn]}}))
+    else:
+        # the bindings go with the map: a bound map is not deleted alone
+        edits = [("remove", xpath, None) for xpath in binding]
+        edits.append(("remove", rmap_xpath, None))
+    edits_ok(router, edits)
     router.vtysh_cmd("clear bgp l2vpn evpn * soft in")
     logger.info("%s: Type-1 routes %s", router.name, "held" if hold else "released")
 
