@@ -410,7 +410,7 @@ def setup_module_from_json(testfile, json_file=None):
     tgen = create_tgen_from_json(testfile, json_file)
 
     # Start routers (and their daemons)
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Configure routers
     build_config_from_json(tgen)
