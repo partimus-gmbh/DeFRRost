@@ -176,11 +176,11 @@ struct rpki_vrf {
 	pthread_mutex_t aspa_queue_mtx;
 	struct rpki_aspa_msgq_head aspa_queue;
 	bool aspa_shadow_incomplete;
-	struct event *t_aspa_revalidate;
 	struct rpki_aspa_table_head aspa_table;
 #endif
 	char *vrfname;
 	struct event *t_rpki_sync;
+	struct event *t_revalidate_all;
 };
 
 static pthread_key_t rpki_pthread;
@@ -686,6 +686,94 @@ static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_
 	}
 }
 
+/*
+ * Locally originated routes (e.g., 'network' statement) have no adj_in
+ * entry, so re-running the inbound policy does not cover them.  Force
+ * re-advertisement so the outbound route-map re-evaluates the RPKI state.
+ * If we have something like:
+ * route-map out deny 10
+ *   match rpki invalid
+ * route-map out permit 20
+ * Then a locally originated route that becomes RPKI invalid needs to be
+ * re-evaluated against the route-map, and if we don't force
+ * re-advertisement, it won't be.
+ */
+static void revalidate_local_routes(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_t afi,
+				    safi_t safi)
+{
+	struct bgp_path_info *bpi;
+
+	for (bpi = bgp_dest_get_bgp_path_info(bgp_dest); bpi; bpi = bpi->next) {
+		if (bpi->peer == bgp->peer_self && bpi->type == ZEBRA_ROUTE_BGP &&
+		    (bpi->sub_type == BGP_ROUTE_STATIC || bpi->sub_type == BGP_ROUTE_AGGREGATE)) {
+			bgp_path_info_set_flag(bgp_dest, bpi, BGP_PATH_ATTR_CHANGED);
+			bgp_process(bgp, bgp_dest, bpi, afi, safi);
+			break;
+		}
+	}
+}
+
+/*
+ * Re-run the inbound policy of every stored route of the VRF and the
+ * outbound policy of its locally originated routes.  This is needed each
+ * time the validators may answer differently for routes whose prefix saw no
+ * update: a changed ASPA table, and both edges of is_synchronized(), since
+ * the validators answer "not being used" while RPKI is stopped or the cache
+ * is not synced yet.
+ */
+static void rpki_revalidate_all(struct event *event)
+{
+	struct rpki_vrf *rpki_vrf = EVENT_ARG(event);
+	struct listnode *node, *pnode;
+	struct vrf *vrf = NULL;
+	struct peer *peer;
+	struct bgp *bgp;
+	afi_t afi;
+	safi_t safi;
+
+	if (rpki_vrf->vrfname) {
+		vrf = vrf_lookup_by_name(rpki_vrf->vrfname);
+		if (!vrf)
+			return;
+	}
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (!vrf && bgp->vrf_id != VRF_DEFAULT)
+			continue;
+		if (vrf && bgp->vrf_id != vrf->vrf_id)
+			continue;
+
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, pnode, peer))
+			FOREACH_AFI_SAFI (afi, safi)
+				bgp_soft_reconfig_in(peer, afi, safi);
+
+		FOREACH_AFI_SAFI (afi, safi) {
+			struct bgp_table *table = bgp->rib[afi][safi];
+			struct bgp_dest *dest;
+
+			/* Tables of these SAFIs hold tables, not paths. */
+			if (!table || safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP ||
+			    safi == SAFI_EVPN)
+				continue;
+
+			for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+				revalidate_local_routes(bgp, dest, afi, safi);
+		}
+	}
+
+	RPKI_DEBUG("Revalidated all routes (%s)",
+		   rpki_vrf->vrfname ? rpki_vrf->vrfname : VRF_DEFAULT_NAME);
+}
+
+static void rpki_schedule_revalidate_all(struct rpki_vrf *rpki_vrf, long msec)
+{
+	if (bm->terminating)
+		return;
+
+	event_add_timer_msec(bm->master, rpki_revalidate_all, rpki_vrf, msec,
+			     &rpki_vrf->t_revalidate_all);
+}
+
 static void bgpd_sync_callback(struct event *event)
 {
 	struct prefix prefix;
@@ -745,7 +833,6 @@ static void bgpd_sync_callback(struct event *event)
 static void revalidate_bgp_node(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_t afi, safi_t safi)
 {
 	struct bgp_adj_in *ain;
-	struct bgp_path_info *bpi;
 	mpls_label_t *label;
 	uint8_t num_labels;
 
@@ -760,25 +847,7 @@ static void revalidate_bgp_node(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_
 				 label, num_labels, 1, NULL, NULL);
 	}
 
-	/* Locally originated routes (e.g., 'network' statement) have no adj_in
-	 * entry, so bgp_update() above won't cover them.  Force re-advertisement
-	 * so the outbound route-map re-evaluates the updated RPKI state.
-	 * If we have something like:
-	 * route-map out deny 10
-	 *   match rpki invalid
-	 * route-map out permit 20
-	 * Then a locally originated route that becomes RPKI invalid needs to be
-	 * re-evaluated against the route-map, and if we don't force
-	 * re-advertisement, it won't be.
-	 */
-	for (bpi = bgp_dest_get_bgp_path_info(bgp_dest); bpi; bpi = bpi->next) {
-		if (bpi->peer == bgp->peer_self && bpi->type == ZEBRA_ROUTE_BGP &&
-		    (bpi->sub_type == BGP_ROUTE_STATIC || bpi->sub_type == BGP_ROUTE_AGGREGATE)) {
-			bgp_path_info_set_flag(bgp_dest, bpi, BGP_PATH_ATTR_CHANGED);
-			bgp_process(bgp, bgp_dest, bpi, afi, safi);
-			break;
-		}
-	}
+	revalidate_local_routes(bgp, bgp_dest, afi, safi);
 }
 
 static void rpki_update_cb_sync_rtr(struct rtr_pfx_table *p __attribute__((unused)),
@@ -907,38 +976,6 @@ static void rpki_aspa_queue_flush(struct rpki_vrf *rpki_vrf)
 	}
 }
 
-static void rpki_aspa_revalidate_all(struct event *event)
-{
-	struct rpki_vrf *rpki_vrf = EVENT_ARG(event);
-	struct listnode *node, *pnode;
-	struct vrf *vrf = NULL;
-	struct peer *peer;
-	struct bgp *bgp;
-
-	if (rpki_vrf->vrfname) {
-		vrf = vrf_lookup_by_name(rpki_vrf->vrfname);
-		if (!vrf)
-			return;
-	}
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		if (!vrf && bgp->vrf_id != VRF_DEFAULT)
-			continue;
-		if (vrf && bgp->vrf_id != vrf->vrf_id)
-			continue;
-
-		for (ALL_LIST_ELEMENTS_RO(bgp->peer, pnode, peer)) {
-			afi_t afi;
-			safi_t safi;
-
-			FOREACH_AFI_SAFI (afi, safi)
-				bgp_soft_reconfig_in(peer, afi, safi);
-		}
-	}
-
-	RPKI_DEBUG("ASPA table changed, scheduled revalidation");
-}
-
 static int rpki_aspa_cmp(const struct rpki_aspa_record *a, const struct rpki_aspa_record *b)
 {
 	return numcmp(a->customer_asn, b->customer_asn);
@@ -1014,8 +1051,7 @@ static void bgpd_aspa_sync_callback(struct event *event)
 
 	rpki_aspa_msgq_fini(&queue);
 
-	event_add_timer_msec(bm->master, rpki_aspa_revalidate_all, rpki_vrf, 500,
-			     &rpki_vrf->t_aspa_revalidate);
+	rpki_schedule_revalidate_all(rpki_vrf, 500);
 }
 #endif
 
@@ -1189,6 +1225,7 @@ static void sync_expired(struct event *event)
 	RPKI_DEBUG("rtr_mgr sync is done.");
 
 	rpki_vrf->rtr_is_synced = true;
+	rpki_schedule_revalidate_all(rpki_vrf, 0);
 }
 
 static int rpki_rtr_mgr_init(struct rpki_vrf *rpki_vrf, struct rtr_mgr_group *groups,
@@ -1273,15 +1310,13 @@ static int start(struct rpki_vrf *rpki_vrf)
 
 static void stop(struct rpki_vrf *rpki_vrf)
 {
+	bool was_synced = is_synchronized(rpki_vrf);
 	struct listnode *cache_node;
 	struct cache *cache;
 
 	rpki_vrf->rtr_is_stopping = true;
 	if (is_running(rpki_vrf)) {
 		event_cancel(&rpki_vrf->t_rpki_sync);
-#ifdef FOUND_ASPA
-		event_cancel(&rpki_vrf->t_aspa_revalidate);
-#endif
 
 		for (ALL_LIST_ELEMENTS_RO(rpki_vrf->cache_list, cache_node, cache))
 			frr_pthread_non_controlled_shutdown(cache->rtr_socket->thread_id);
@@ -1293,6 +1328,8 @@ static void stop(struct rpki_vrf *rpki_vrf)
 		rpki_aspa_table_flush(rpki_vrf);
 #endif
 		rpki_vrf->rtr_is_running = false;
+		if (was_synced)
+			rpki_schedule_revalidate_all(rpki_vrf, 0);
 	}
 }
 
