@@ -11,7 +11,9 @@ r1 runs mgmtd and every daemon that takes the policy objects from it. Its
 configuration holds IPv4, IPv6 and MAC access-lists, IPv4 and IPv6
 prefix-lists and a route-map. The last entry of the access-list EMPTIED is
 deleted, which leaves the list without entries in every daemon. Then r1
-stops, and no daemon reports an object of the policy engines at its exit.
+stops: every daemon exits cleanly through its memory report (debug
+memstats-at-exit logs it, the logging subsystem's own allocations at the
+least), and none reports an object of the policy engines.
 """
 
 import os
@@ -48,6 +50,9 @@ LIST_HOLDERS = ["zebra"] + DAEMONS
 
 FILTER = "/frr-filter:lib"
 EMPTIED_ENTRY = FILTER + "/access-list[type='ipv4'][name='EMPTIED']/entry[sequence='5']"
+
+# The line of a memory report at exit (lib/memory.c, log_memstats()).
+MEMSTATS_REPORT = "showing active allocations in memory group"
 
 # The memory types of the access-list, prefix-list and route-map engines.
 POLICY_MTYPE = re.compile(
@@ -91,11 +96,25 @@ def test_lists_held(tgen):
 
 
 def test_exit_frees_policy(tgen):
-    "r1 stops: no daemon reports a list, a list entry or a route-map at its exit."
+    """r1 stops: every daemon reaches its memory report, none reports a
+    list, a list entry or a route-map at its exit."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    r1.stop()
+    r1.vtysh_cmd("debug memstats-at-exit")
+    errors = r1.stop() or ""
+    failed = [
+        line
+        for line in errors.splitlines()
+        if "CORE FOUND" in line or "AddressSanitizer" in line
+    ]
+    assert not failed, "r1 did not stop cleanly: %s" % errors
+    unreported = [
+        name
+        for name in LIST_HOLDERS
+        if MEMSTATS_REPORT not in r1.net.getLog("log", name)
+    ]
+    assert not unreported, "no memory report at the exit of %s" % unreported
     leaks = {}
     for name in LIST_HOLDERS:
         err = r1.net.getStdErr(name)
