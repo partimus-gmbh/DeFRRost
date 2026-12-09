@@ -8,8 +8,8 @@ topology of lists/, its instance of r1 and the readers of r1's peers.
 
 All routers on one switch. r1 runs mgmtd, staticd and bgpd in model mode
 (AS 65001, router ID 10.255.0.1, the static routes 10.9.1.0/24 and
-2001:db8:9::/64 to blackhole); the others run a classic bgpd from
-lists/NAME/frr.conf:
+2001:db8:9::/64 to blackhole); the others run bgpd --model with their BGP
+in the YANG section of lists/NAME/frr.conf:
 - r2, AS 65002, 192.0.2.2 and 2001:db8:1::2: IPv4 unicast, and IPv6
   unicast over its IPv6 session with r1; announces 10.0.1.0/24; takes
   routes with an AS_SET (no bgp reject-as-sets);
@@ -50,7 +50,7 @@ def start(request, names):
 
 
 def instance(names):
-    """r1's base instance with a neighbor for each classic router of names
+    """r1's base instance with a neighbor for each other router of names
     (r2 also over IPv6, IPv6 unicast only; r3 labeled unicast and VPN)."""
     neighbors = []
     for name in names:
@@ -89,7 +89,7 @@ def instance(names):
 
 
 def up(tgen, names):
-    "Every classic router of names has its session with r1 Established."
+    "Every other router of names has its session with r1 Established."
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")

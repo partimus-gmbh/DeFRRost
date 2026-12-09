@@ -9,7 +9,7 @@ flaps 10.0.3.0/24 toward r1, which sends it on to r2.
 
 - enabled with half-life 5, reuse 1000, suppress 1500, max 20 minutes: two
   withdrawals (1000 each) suppress the route at r1, so r2 does not get it
-  again; r2 (classic, no dampening) suppresses nothing itself.
+  again; r2 (no dampening) suppresses nothing itself.
 - The parameters changed in place: bgpd replaces them as the classic
   command does (the damping state goes, r2 gets the route again).
 - enabled false, unset, and true with the thresholds unset (the classic
@@ -30,9 +30,10 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from af_lib import BGP, MODULE, backend, state_text
-from lib.mgmt_edit import config, config_loads_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, edit_refused
 from scalars_lib import (
     FLAP,
+    announce_prefixes,
     bgp_paths,
     commit,
     family,
@@ -76,11 +77,7 @@ def dampening(data):
 
 def r3_announces(tgen, announce):
     "r3 announces the flapping prefix (announce) or withdraws it."
-    config(
-        tgen.gears["r3"],
-        "configure terminal\nrouter bgp 65003\naddress-family ipv4 unicast\n"
-        "%snetwork %s\n" % ("" if announce else "no ", FLAP),
-    )
+    announce_prefixes(tgen.gears["r3"], [FLAP], announce)
 
 
 def r1_state(tgen):
