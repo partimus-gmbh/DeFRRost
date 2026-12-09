@@ -7,8 +7,8 @@
 The router ID of the instances of the default VRF when the last
 established peer of one of them goes.
 
-The model has no neighbors yet, so r1 runs a classic bgpd: a base instance
-with one neighbor, r2 (a classic bgpd as well), and a view v1 without one.
+r1 runs bgpd --model: a base instance with one neighbor, r2 (bgpd --model
+as well), and a view v1 without one.
 r1's only eligible IPv4 address is set in the kernel, not in the
 configuration (r1/frr-kernel-address.conf), as in
 test_bgp_model_views_zebra_restart.py.
@@ -23,11 +23,11 @@ instance has an established peer waits until that peer goes.
 import json
 
 import pytest
-from lib.mgmt_edit import config
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ADDRESS = "192.0.2.1/24"
 ZEBRA_ID = "192.0.2.1"
@@ -36,6 +36,8 @@ ZEBRA_ID = "192.0.2.1"
 LOOPBACK_ID = "10.255.0.9"
 LOOPBACK_ID_NEXT = "10.255.0.10"
 PEER = "192.0.2.2"
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+TOP = "/frr-bgp:bgp"
 
 
 @pytest.fixture(scope="module")
@@ -43,8 +45,10 @@ def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
-    tgen.gears["r1"].load_frr_config("frr-kernel-address.conf", extra_daemons=["bgpd"])
-    tgen.gears["r2"].load_frr_config(extra_daemons=["bgpd"])
+    tgen.gears["r1"].load_frr_config(
+        "frr-kernel-address.conf", extra_daemons=[("bgpd", "--model")]
+    )
+    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     # after the start: it flushes the addresses of the interfaces
     # (removeIPs() in lib/topotest.py)
@@ -96,14 +100,24 @@ def wait_bgpd_on_zebra(router):
     return None if "bgp" in out else "bgpd is no client of zebra: %s" % out
 
 
+def peer_instance(local_as, address, remote_as):
+    "A base instance of AS local_as with the neighbor address, tried every 5 s."
+    return {
+        "autonomous-system": local_as,
+        "neighbor": [
+            {
+                "address": address,
+                "remote-as": remote_as,
+                "timers": {"connect-retry": 5},
+            }
+        ],
+    }
+
+
 def r2_session(tgen, up):
     "r2 opens its session to r1 or shuts it down."
-    prefix = "no " if up else ""
-    config(
-        tgen.gears["r2"],
-        "configure terminal\nrouter bgp 65002\n %sneighbor 192.0.2.1 shutdown\n"
-        % prefix,
-    )
+    neighbor = {"address": "192.0.2.1", "admin-state": "enable" if up else "disable"}
+    edit_ok(tgen.gears["r2"], "merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
 
 
 def test_the_base_instance_has_a_session(tgen):
@@ -111,19 +125,22 @@ def test_the_base_instance_has_a_session(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_bgpd_on_zebra(r1) is None
-    config(
+    edit_ok(
         tgen.gears["r2"],
-        "configure terminal\nrouter bgp 65002\n"
-        " neighbor 192.0.2.1 remote-as 65001\n"
-        " neighbor 192.0.2.1 timers connect 5\n",
+        "merge",
+        BGP,
+        {"frr-bgp:bgp": peer_instance(65002, "192.0.2.1", 65001)},
     )
-    config(
+    edits_ok(
         r1,
-        "configure terminal\nrouter bgp 65001\n"
-        " neighbor %s remote-as 65002\n"
-        " neighbor %s timers connect 5\n"
-        "exit\n"
-        "router bgp 65010 view v1\n" % (PEER, PEER),
+        [
+            ("merge", BGP, {"frr-bgp:bgp": peer_instance(65001, PEER, 65002)}),
+            (
+                "merge",
+                TOP,
+                {"frr-bgp:bgp": {"view": [{"name": "v1", "autonomous-system": 65010}]}},
+            ),
+        ],
     )
     assert wait_established(r1, True) is None
     assert wait_router_ids(r1, {"base": ZEBRA_ID, "v1": ZEBRA_ID}) is None
