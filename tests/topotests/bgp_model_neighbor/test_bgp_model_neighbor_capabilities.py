@@ -5,7 +5,7 @@
 #
 """
 The capability leaves of the model's neighbors and the plain rows,
-seen at r2. r1 (AS 65001, model) has r2 twice, at its IPv4
+seen at r2 (classic). r1 (AS 65001, model) has r2 twice, at its IPv4
 address and at its IPv6 address (for the extended next hop capability),
 both in group G (remote-as 65002).
 
@@ -64,11 +64,11 @@ from neighbor_lib import (
     R2,
     backend,
     bgp_set,
+    classic,
     commit,
     established,
     loads_ok,
     neighbor,
-    peer,
     policy,
     remove,
     session,
@@ -165,21 +165,19 @@ def test_both_sessions_come_up(tgen):
             }
         ],
     )
-    peer(
+    classic(
         r2,
-        65002,
-        {"aigp": True},
-        tree={
-            "network-requires-rib-route": False,
-            "neighbor": [
-                {"address": R1_6, "remote-as": 65001, "timers": {"connect-retry": 1}}
-            ],
-            "address-family": {
-                "ipv4-unicast": {
-                    "network": [{"prefix": "10.2.0.0/24", "route-map": "AIGP"}]
-                }
-            },
-        },
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " no bgp network import-check\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n"
+        " neighbor %s aigp\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n"
+        " address-family ipv4 unicast\n"
+        "  network 10.2.0.0/24 route-map AIGP\n"
+        " exit-address-family\n" % (R1, R1, R1, R1_6, R1_6),
     )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
@@ -300,7 +298,8 @@ def r2_passive(tgen, passive):
     "r2 becomes passive toward r1 or not: r2 resets the session, r1 reopens it."
     r2 = tgen.gears["r2"]
     before = session(r2, R1)
-    commit(r2, {"neighbor": [{"address": R1, "transport": {"passive-mode": passive}}]})
+    no = "" if passive else "no "
+    classic(r2, "router bgp 65002\n %sneighbor %s passive\n" % (no, R1))
     wait_for(reopened(r2, R1, before), "r2's session did not come up again")
 
 
@@ -448,7 +447,7 @@ def test_extended_next_hop_with_dynamic_capability(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     path = "capability/extended-next-hop"
-    commit(r2, {"neighbor": [{"address": R1_6, "capability": {"dynamic": True}}]})
+    classic(r2, "router bgp 65002\n neighbor %s capability dynamic\n" % R1_6)
     set_neighbor(r1, "capability/dynamic", True, R2_6)
     # the dynamic capability reaches the session at its next OPEN
     before = session(r2, R1_6)
@@ -469,7 +468,7 @@ def test_extended_next_hop_with_dynamic_capability(tgen):
     finally:
         remove(r1, at(R2_6) + "/" + path)
         remove(r1, at(R2_6) + "/capability/dynamic")
-        remove(r2, "/neighbor[address='%s']/capability/dynamic" % R1_6)
+        classic(r2, "router bgp 65002\n no neighbor %s capability dynamic\n" % R1_6)
     before = session(r2, R1_6)
     clear(r2, R1_6)
     wait_for(reopened(r2, R1_6, before), "r2's IPv6 session after the cleanup")
@@ -625,20 +624,16 @@ def test_ignore_received_capabilities_setup(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     remove(r1, at(R2) + "/address-family/ipv6-unicast")
-    commit(
+    classic(
         r2,
-        {
-            "neighbor": [
-                {
-                    "address": R1,
-                    "capability": {"ignore-received-capabilities": True},
-                    "address-family": {
-                        "ipv4-unicast": {"admin-state": "disable"},
-                        "ipv6-unicast": {"admin-state": "enable"},
-                    },
-                }
-            ]
-        },
+        "router bgp 65002\n"
+        " neighbor %s override-capability\n"
+        " address-family ipv4 unicast\n"
+        "  no neighbor %s activate\n"
+        " exit-address-family\n"
+        " address-family ipv6 unicast\n"
+        "  neighbor %s activate\n"
+        " exit-address-family\n" % (R1, R1, R1),
     )
     wait_for(refused_by(r2, R1, UNSUPPORTED), "r1 took an OPEN without a common family")
 

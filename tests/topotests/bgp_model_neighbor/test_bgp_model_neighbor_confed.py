@@ -10,12 +10,12 @@ edit of remote-as and after a restart of bgpd.
 r1 (model, AS 65001) is a member of the confederation 64500 with the
 other member 65003.
 
-- r2 (AS 65002, outside the confederation) expects r1 as 64500.
+- r2 (classic, AS 65002, outside the confederation) expects r1 as 64500.
   r1 gives r2 by its number, through the group G. r2 refuses an OPEN
   with another AS, so an Established session at r2 shows that r1 sent
   64500. r2 receives r3's route with 64500 in front, no confederation
   segment.
-- r3 (AS 65003, the other member) has r1 as `external`. r1 gives
+- r3 (classic, AS 65003, the other member) has r1 as `external`. r1 gives
   r3 first by its number, then as `external`: r3 must see r1 as 65001, a
   confederation-external link, and r2's route with r1's member AS in a
   confederation segment. An AS not known before the OPEN is sent the
@@ -59,14 +59,13 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
+    classic,
     commit,
     established,
     loads_ok,
     log_length,
     log_since,
-    merged,
     neighbor,
-    peer,
     remove,
     restart_bgpd,
     session,
@@ -98,18 +97,20 @@ def tgen(request):
     tgen.stop_topology()
 
 
-# the instance of a member of the confederation
-MEMBER = {"confederation": {"identifier": CONFEDERATION, "member-as": [65001]}}
-
-
-def peer_router(router, local_as, r1_as, route, tree=None):
-    """router's instance with r1 as neighbor in AS r1_as, which it tries
-    every second, announcing route, with the leaves of tree."""
-    announce = {
-        "network-requires-rib-route": False,
-        "address-family": {"ipv4-unicast": {"network": [{"prefix": route}]}},
-    }
-    peer(router, local_as, remote_as=r1_as, tree=merged(announce, tree or {}))
+def classic_router(router, local_as, r1_as, route, extra=""):
+    """router's classic instance with r1 as neighbor in AS r1_as, which it
+    tries every second, announcing route, plus the lines of extra."""
+    classic(
+        router,
+        "router bgp %s\n"
+        " no bgp ebgp-requires-policy\n"
+        " no bgp network import-check\n%s"
+        " neighbor %s remote-as %s\n"
+        " neighbor %s timers connect 1\n"
+        " address-family ipv4 unicast\n"
+        "  network %s\n"
+        " exit-address-family\n" % (local_as, extra, R1, r1_as, R1, route),
+    )
 
 
 def opened_as(router, address, asn, link):
@@ -175,8 +176,8 @@ def r2_restored(tgen, r2_as):
     path as the first test left them."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     commit(r1, {"group": [{"name": "G", "remote-as": 65002}]})
-    remove(r2, "")
-    peer_router(r2, 65002, CONFEDERATION, R2_ROUTE)
+    classic(r2, "no router bgp %s\n" % r2_as)
+    classic_router(r2, 65002, CONFEDERATION, R2_ROUTE)
     seen(tgen)
 
 
@@ -186,13 +187,14 @@ def r3_restored(tgen, r3_as):
     session and path as the tests before left them."""
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
     commit(r1, {"neighbor": [{"address": R3, "remote-as": "external"}]})
-    remove(r3, "")
-    peer_router(
+    classic(r3, "no router bgp %s\n" % r3_as)
+    classic_router(
         r3,
         65003,
         "external",
         R3_ROUTE,
-        tree=MEMBER,
+        extra=" bgp confederation identifier %s\n"
+        " bgp confederation peers 65001\n" % CONFEDERATION,
     )
 
 
@@ -250,13 +252,14 @@ def test_numbers_under_the_confederation(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    peer_router(r2, 65002, CONFEDERATION, R2_ROUTE)
-    peer_router(
+    classic_router(r2, 65002, CONFEDERATION, R2_ROUTE)
+    classic_router(
         r3,
         65003,
         "external",
         R3_ROUTE,
-        tree=MEMBER,
+        extra=" bgp confederation identifier %s\n"
+        " bgp confederation peers 65001\n" % CONFEDERATION,
     )
     tree = dict(INSTANCE)
     tree["confederation"] = {"identifier": CONFEDERATION, "member-as": [65003]}
@@ -329,8 +332,8 @@ def test_identifier_edit_resets_a_neighbor_at_the_identifier(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    remove(r2, "")
-    peer_router(r2, CONFEDERATION, "auto", R2_ROUTE)
+    classic(r2, "no router bgp 65002\n")
+    classic_router(r2, CONFEDERATION, "auto", R2_ROUTE)
     commit(r1, {"group": [{"name": "G", "remote-as": CONFEDERATION}]})
     wait_for(
         opened_as(r2, R1, CONFEDERATION, "nbrInternalLink"),
@@ -361,7 +364,10 @@ def test_member_list_edit_resets_the_neighbor_of_the_member(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(r2, {"neighbor": [{"address": R1, "remote-as": "auto"}]})
+    member = " bgp confederation identifier %s\n bgp confederation peers 65001\n" % (
+        CONFEDERATION
+    )
+    classic(r2, "router bgp 65002\n neighbor %s remote-as auto\n" % R1)
     wait_for(
         opened_with(r2, R1, CONFEDERATION),
         "r2 did not see r1 as the identifier",
@@ -374,7 +380,7 @@ def test_member_list_edit_resets_the_neighbor_of_the_member(tgen):
     commit(r1, {"confederation": {"member-as": [65002]}})
     wait_for(came_back(r2, before), "r1 kept the session to a new member")
     wait_for(opened_with(r2, R1, 65001), "r2 did not see r1 as its member AS")
-    commit(r2, MEMBER)
+    classic(r2, "router bgp 65002\n" + member)
     wait_for(
         opened_as(r2, R1, 65001, "nbrConfedExternalLink"),
         "r2, a member too, did not see r1 as a member AS",
@@ -383,7 +389,12 @@ def test_member_list_edit_resets_the_neighbor_of_the_member(tgen):
         path_has(r2, R3_ROUTE, "aspath", "(65001 65003)"),
         "r2 did not get r3's route in a confederation segment",
     )
-    remove(r2, "/confederation")
+    classic(
+        r2,
+        "router bgp 65002\n"
+        " no bgp confederation peers 65001\n"
+        " no bgp confederation identifier %s\n" % CONFEDERATION,
+    )
     wait_for(opened_with(r2, R1, 65001), "r2 out of the confederation lost r1")
     before = session(r2, R1)
     remove(r1, "/confederation/member-as[.='65002']")
@@ -406,10 +417,10 @@ def test_internal_reflector_client_in_the_confederation(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    remove(r2, "")
-    remove(r3, "")
-    peer_router(r2, 65001, 65001, R2_ROUTE)
-    peer_router(r3, 65001, 65001, R3_ROUTE)
+    classic(r2, "no router bgp 65002\n")
+    classic(r3, "no router bgp 65003\n")
+    classic_router(r2, 65001, 65001, R2_ROUTE)
+    classic_router(r3, 65001, 65001, R3_ROUTE)
     commit(
         r1,
         {
@@ -505,7 +516,7 @@ def test_an_outside_neighbor_without_a_number_is_refused(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(r2, {"neighbor": [{"address": R1, "remote-as": "external"}]})
+    classic(r2, "router bgp 65002\n neighbor %s remote-as external\n" % R1)
     wait_for(opened_with(r2, R1, CONFEDERATION), "r2 did not see r1 as the identifier")
     for form in ("external", "auto"):
         before = session(r2, R1)

@@ -6,7 +6,7 @@
 """
 A change of discard-attributes or treat-as-withdraw-attributes asks the
 peer for its routes anew: the stored routes were parsed under the old
-lists and lost what they discarded. r2 (AS 65002) sends
+lists and lost what they discarded. r2 (classic, AS 65002) sends
 198.51.100.0/24 with a COMMUNITIES attribute (8) to r1 (model) and to r3
 (classic, AS 65003, soft-reconfiguration inbound toward r2). r2 logs its
 neighbor events (the ROUTE-REFRESHes it receives).
@@ -45,13 +45,11 @@ from neighbor_lib import (
     backend,
     bgp_set,
     classic,
-    commit,
+    classic_peer,
     established,
     loads_ok,
     log_length,
     log_since,
-    merged,
-    peer,
     policy,
     session,
     start,
@@ -70,7 +68,7 @@ REQUEST = "rcvd route-refresh (REQUEST) for IPv4/unicast"
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = start(request, ("r1", "r2", "r3"), classic=("r3",))
+    tgen = start(request, ("r1", "r2", "r3"))
     yield tgen
     tgen.stop_topology()
 
@@ -141,7 +139,11 @@ def capabilities(r2, send):
     the flag acts on no session (peer_change_none), so r2 clears its own
     (clear bgp, a Cease from r2). Waits for the new session."""
     before = session(r2, R1)
-    commit(r2, {"neighbor": [{"address": R1, "capability": {"negotiation": send}}]})
+    classic(
+        r2,
+        "router bgp 65002\n %sneighbor %s dont-capability-negotiate\n"
+        % ("no " if send else "", R1),
+    )
     r2.vtysh_cmd("clear bgp %s" % R1)
     wait_for(
         again(r2, before),
@@ -195,25 +197,17 @@ def test_the_routes_come(tgen):
             }
         ],
     )
-    marked = {"address-family": {"ipv4-unicast": {"export-route-map": "MARK"}}}
-    peer(
+    classic_peer(
         r2,
         65002,
-        neighbor=marked,
-        tree={
-            "network-requires-rib-route": False,
-            "neighbor": [
-                merged(
-                    {
-                        "address": R3,
-                        "remote-as": 65003,
-                        "timers": {"connect-retry": 1},
-                    },
-                    marked,
-                )
-            ],
-            "address-family": {"ipv4-unicast": {"network": [{"prefix": PREFIX}]}},
-        },
+        " no bgp network import-check\n"
+        " neighbor %s remote-as 65003\n"
+        " neighbor %s timers connect 1\n"
+        " address-family ipv4 unicast\n"
+        "  network %s\n"
+        "  neighbor %s route-map MARK out\n"
+        "  neighbor %s route-map MARK out\n"
+        " exit-address-family\n" % (R3, R3, PREFIX, R1, R3),
     )
     classic(
         r3,

@@ -34,12 +34,12 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
+    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
     notifications,
-    peer,
     start,
     wait_for,
 )
@@ -85,7 +85,7 @@ def test_the_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    peer(r2, 65002, {"timers": {"keepalive": 1, "holdtime": 3}})
+    classic_peer(r2, 65002, " neighbor %s timers 1 3\n" % R1)
     tree = dict(INSTANCE)
     tree["group"] = [
         {

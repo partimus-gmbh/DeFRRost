@@ -9,7 +9,7 @@ address neighbor keeps its address against a neighbor on an interface
 that derived it, also when the two are in two instances. r1 (bgpd
 --model) on r1-eth1 (10.0.0.0/31) has the interface neighbor r1-eth1 in
 its base instance (AS 65001), which derives r2's address 10.0.0.1; the
-view v1 (AS 65010) then gets the address neighbor 10.0.0.1. r2
+view v1 (AS 65010) then gets the address neighbor 10.0.0.1. r2 (classic)
 has one neighbor, 10.0.0.0, by remote-as external: the AS it sees tells
 which of r1's instances talks to it.
 
@@ -42,9 +42,9 @@ from interface_lib import (
 from neighbor_lib import (
     INSTANCE,
     backend,
+    classic,
     commit,
     loads_ok,
-    peer_tree,
     session,
     wait_for,
 )
@@ -74,7 +74,13 @@ def test_the_interface_neighbor_of_the_base_instance(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(r2, peer_tree(65002, {"address": R1_V4}, remote_as="external"))
+    classic(
+        r2,
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as external\n"
+        " neighbor %s timers connect 1\n" % (R1_V4, R1_V4),
+    )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["interface-neighbor"] = [{"interface": R1_IF, "remote-as": 65002}]

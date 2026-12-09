@@ -5,7 +5,7 @@
 #
 """
 Interface neighbors of the model, as r2 sees them: r1 (bgpd
---model) has the interface neighbor r1-eth0, r2 the interface
+--model) has the interface neighbor r1-eth0, r2 (classic) the interface
 neighbor r2-eth0, on a link without IPv4 addresses, so the session runs
 over the IPv6 link-local addresses.
 
@@ -49,9 +49,9 @@ from interface_lib import (
 from neighbor_lib import (
     INSTANCE,
     backend,
+    classic,
     commit,
     established,
-    interface_peer,
     loads_ok,
     neighbor,
     not_established,
@@ -124,7 +124,14 @@ def test_made_the_session_runs_over_link_local(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    interface_peer(r2, 65002, R2_IF, {"timers": {"keepalive": 3, "holdtime": 9}})
+    classic(
+        r2,
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s interface remote-as external\n"
+        " neighbor %s timers connect 1\n"
+        " neighbor %s timers 3 9\n" % (R2_IF, R2_IF, R2_IF),
+    )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree.update(entries(**{"remote-as": "external"}))

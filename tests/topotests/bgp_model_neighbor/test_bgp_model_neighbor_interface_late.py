@@ -20,7 +20,15 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from interface_lib import start_two_links, talks
-from neighbor_lib import INSTANCE, backend, commit, loads_ok, neighbor, wait_for
+from neighbor_lib import (
+    INSTANCE,
+    backend,
+    classic,
+    commit,
+    loads_ok,
+    neighbor,
+    wait_for,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -76,18 +84,11 @@ def test_the_interface_appears_and_the_session_comes_up(tgen):
     )
     r1.cmd_raises("ip link set %s up" % R1_IF)
     r2.cmd_raises("ip link set %s up" % R2_IF)
-    commit(
+    classic(
         r2,
-        {
-            "autonomous-system": 65002,
-            "ebgp-requires-policy": False,
-            "interface-neighbor": [
-                {
-                    "interface": R2_IF,
-                    "remote-as": "external",
-                    "timers": {"connect-retry": 1},
-                }
-            ],
-        },
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s interface remote-as external\n"
+        " neighbor %s timers connect 1\n" % (R2_IF, R2_IF),
     )
     wait_for(talks(r2, R2_IF, True), "r2 never reached r1 on the new link", count=120)

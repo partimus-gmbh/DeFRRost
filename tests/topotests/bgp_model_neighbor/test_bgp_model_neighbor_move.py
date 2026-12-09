@@ -32,11 +32,11 @@ from neighbor_lib import (
     R2,
     R3,
     backend,
+    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
-    peer,
     session,
     start,
     stays_up,
@@ -102,8 +102,8 @@ def test_both_take_their_as_from_g(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    peer(r2, 65002)
-    peer(r3, 65003)
+    classic_peer(r2, 65002)
+    classic_peer(r3, 65003)
     equal = {"remote-as": "external", "timers": {"connect-retry": 1}}
     tree = dict(INSTANCE)
     tree["group"] = [dict(equal, name="G"), dict(equal, name="H")]

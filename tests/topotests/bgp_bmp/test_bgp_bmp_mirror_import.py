@@ -91,7 +91,7 @@ def setup_module(mod):
     tgen.net["r1mimp"].cmd("ip link set r1mimp-eth1 master vrf1")
 
     tgen.gears["r1mimp"].load_frr_config(daemons=["zebra", BGPD_MODEL])
-    tgen.gears["r2mimp"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2mimp"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
     tgen.start_router()
     config_loads_ok(tgen.gears["r1mimp"])
 

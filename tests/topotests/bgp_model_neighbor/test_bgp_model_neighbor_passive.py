@@ -32,12 +32,12 @@ from neighbor_lib import (
     R1,
     R3,
     backend,
+    classic_peer,
     commit,
     established,
     loads_ok,
     log_since,
     neighbor,
-    peer,
     restart_bgpd,
     session,
     start,
@@ -116,7 +116,7 @@ def test_a_passive_neighbor_is_reached_under_disabled_defaults(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
-    peer(r3, 65003)
+    classic_peer(r3, 65003)
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"admin-state": "disable"}
     tree["neighbor"] = [

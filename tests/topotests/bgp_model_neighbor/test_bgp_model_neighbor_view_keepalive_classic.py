@@ -49,7 +49,7 @@ R2_VIEW_AS = 65020
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = start(request, ("r1", "r2"), classic=("r2",))
+    tgen = start(request, ("r1", "r2"))
     yield tgen
     tgen.stop_topology()
 

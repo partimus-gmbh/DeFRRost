@@ -8,7 +8,7 @@ An interface neighbor whose derived address is an address neighbor's of
 the same instance in a model
 bgpd. r1 (bgpd --model) on r1-eth1 (10.0.0.0/31) has the interface neighbor
 r1-eth1, which derives r2's address 10.0.0.1, and the address neighbor
-10.0.0.1. r2 has one neighbor, 10.0.0.0. Which of r1's two
+10.0.0.1. r2 (classic) has one neighbor, 10.0.0.0. Which of r1's two
 talks to r2 shows at r1 (interface_lib.holds()): both run over IPv4, so
 extended next hop does not tell them apart.
 
@@ -54,11 +54,11 @@ from interface_lib import (
 from neighbor_lib import (
     INSTANCE,
     backend,
+    classic,
     commit,
     established,
     loads_ok,
     neighbor,
-    peer_tree,
     remove,
     session,
     stays_up,
@@ -102,7 +102,13 @@ def test_interface_first_then_the_address_neighbor_takes_it(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    commit(r2, peer_tree(65002, {"address": R1_V4}))
+    classic(
+        r2,
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n" % (R1_V4, R1_V4),
+    )
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}
     tree["interface-neighbor"] = [INTERFACE_NEIGHBOR]

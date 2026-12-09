@@ -5,7 +5,7 @@
 #
 """
 The one decision per neighbor and commit (bgpd/bgp_session_hold.h), seen
-at the other end (r2) and in what r1's bgpd shows of the neighbor.
+at the other end (r2, classic) and in what r1's bgpd shows of the neighbor.
 
 - One commit with admin-state disable, a text and a new remote-as: r2
   receives one NOTIFICATION, administrative shutdown with the text, and no
@@ -24,7 +24,7 @@ at the other end (r2) and in what r1's bgpd shows of the neighbor.
 
 The cases of sessions held in OpenSent or OpenConfirm, of a neighbor with
 two connections and of the reason after the sender are in the unit
-program tests/bgpd/test_bgp_session_hold.c: a router at the other
+program tests/bgpd/test_bgp_session_hold.c: a classic router at the other
 end cannot hold them.
 """
 
@@ -46,13 +46,13 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
+    classic_peer,
     commit,
     established,
     loads_ok,
     neighbor,
     not_established,
     notifications,
-    peer,
     remove,
     start,
     wait_for,
@@ -170,7 +170,7 @@ def test_up_without_the_n_bit(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    peer(r2, 65002)
+    classic_peer(r2, 65002)
     tree = dict(INSTANCE)
     tree["graceful-restart"] = {"notification": False}
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}

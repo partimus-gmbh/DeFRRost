@@ -46,7 +46,7 @@ from af_lib import (
     R1,
     TOP,
     backend,
-    peer,
+    classic_peer,
     commit,
     established,
     loads_ok,
@@ -285,7 +285,7 @@ def test_the_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    peer(r2, 65002)
+    classic_peer(r2, 65002)
     commit(r1, INSTANCE)
     wait_for(established(r2, R1), "r2 never reached r1")
     BEFORE.update(session(r2, R1))

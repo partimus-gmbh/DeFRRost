@@ -10,7 +10,7 @@ the nearest layer that sets either, and one call of the new arm's setter
 drops the old arm.
 
 r1 has two more addresses: 192.0.2.11 on r1-eth0 and 10.0.0.1 on the
-dummy interface src0. r2 knows r1 only by these two, as two
+dummy interface src0. r2 (classic) knows r1 only by these two, as two
 passive neighbors, so a session comes up only on the connection r1 opens
 from the source it resolves, and r2 shows which one:
 
@@ -36,6 +36,7 @@ from neighbor_lib import (
     INSTANCE,
     R2,
     backend,
+    classic,
     commit,
     established,
     loads_ok,
@@ -106,17 +107,16 @@ def test_the_address_of_the_neighbor_over_the_group_interface(tgen):
     r1.cmd_raises("ip address add %s/32 dev %s" % (BY_INTERFACE, INTERFACE))
     r1.cmd_raises("ip link set %s up" % INTERFACE)
     r2.cmd_raises("ip route add %s/32 via 192.0.2.1" % BY_INTERFACE)
-    passive = {"remote-as": 65001, "transport": {"passive-mode": True}}
-    commit(
+    classic(
         r2,
-        {
-            "autonomous-system": 65002,
-            "ebgp-requires-policy": False,
-            "neighbor": [
-                dict(passive, address=BY_ADDRESS),
-                dict(passive, address=BY_INTERFACE, **{"connected-check": False}),
-            ],
-        },
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s passive\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s passive\n"
+        " neighbor %s disable-connected-check\n"
+        % (BY_ADDRESS, BY_ADDRESS, BY_INTERFACE, BY_INTERFACE, BY_INTERFACE),
     )
     tree = dict(INSTANCE)
     tree["group"] = [

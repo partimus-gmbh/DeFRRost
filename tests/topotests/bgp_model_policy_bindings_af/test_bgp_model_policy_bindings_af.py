@@ -9,7 +9,7 @@ The policy bindings of the address families of an instance in bgpd
 alone, and the binding's removal, all applied inside the commit that
 carries them, without a route-map timer and without a session reset.
 
-r1 runs mgmtd, zebra and bgpd --model, r2 a model bgpd with IPv4 unicast
+r1 runs mgmtd, zebra and bgpd --model, r2 a classic bgpd with IPv4 unicast
 and IPv4 VPN to r1. r1 originates the networks N1 and N2 and the VPN
 network VN of the RD 65000:7; r2 sends r1 A and B and the VPN network RV
 of the RD 65000:8. The bindings of r1's neighbor r2 in IPv4 VPN act on
@@ -98,11 +98,11 @@ INSTANCE = {
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    "r1 and r2 with bgpd --model, on s1."
+    "r1 with bgpd --model, r2 classic, on s1."
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
-    tgen.gears["r2"].load_frr_config(extra_daemons=[("bgpd", "--model")])
+    tgen.gears["r2"].load_frr_config()
     tgen.start_router()
     # the VRF of the tenant RED, made after the start, which flushes addresses
     for cmd in (

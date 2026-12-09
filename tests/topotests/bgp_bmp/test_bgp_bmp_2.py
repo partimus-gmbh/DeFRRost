@@ -108,7 +108,7 @@ ip link set r1vrf-eth1 master vrf1
         )
 
     tgen.gears["r1vrf"].load_frr_config(daemons=["zebra", BGPD_MODEL])
-    tgen.gears["r2vrf"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2vrf"].load_frr_config(daemons=["zebra", ("bgpd", "-M bmp")])
 
     tgen.start_router()
     config_loads_ok(tgen.gears["r1vrf"])
