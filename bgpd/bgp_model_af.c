@@ -5,7 +5,8 @@
  * unreachable prefix announcement (UPA) and prefer-global-next-hop, of the
  * default instance and of the views; and the lists: network with the rd
  * lists of VPN, aggregate, the four redistribute lists (not of a view) and
- * distance-by-source. The same in the BGP of a tenant (no VPN family, no
+ * distance-by-source; and the BGP-LS fabric topology of link-state. The
+ * same in the BGP of a tenant (no VPN family, no
  * labeled unicast there), the instance a parameter: what a tenant's families hold
  * is its instance's, its redistribution is registered for its own VRF.
  *
@@ -51,6 +52,7 @@
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_label.h"
+#include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_pbr.h"
@@ -342,6 +344,36 @@ static void applied(const struct af_at *at, const char *what, enum bgp_cfg_resul
 	if (ret != BGP_CFG_OK && ret != BGP_CFG_STORED_WARNED)
 		zlog_err("BGP model: %s %s: %s was not applied (%s)", at->bgp->name_pretty,
 			 bgp_model_af_name(at->af), what, text);
+}
+
+/*
+ * The BGP-LS fabric topology of the link-state family: on with its
+ * instance-id (unset: 0), or off. A changed instance-id while on is one
+ * call of the setter, which takes the old routes back before it
+ * advertises the new ones. The instance-id is not held while off.
+ */
+static void link_state_apply(const struct af_at *at)
+{
+	const char *id_path = "distribute-fabric-topology/instance-id";
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_ls *ls = at->bgp->ls_info;
+	uint64_t id = 0;
+	bool on;
+
+	if (!built(at, "distribute-fabric-topology/enabled"))
+		return;
+	on = onoff(at, "distribute-fabric-topology/enabled", false);
+	if (bgp_model_written(at->node, id_path))
+		id = yang_dnode_get_uint64(at->node, "%s", id_path);
+	if (!on) {
+		if (ls && ls->enable_distribution)
+			bgp_af_ls_distribute_unset(at->bgp);
+		return;
+	}
+	if (ls && ls->enable_distribution && ls->instance_id == id)
+		return;
+	applied(at, "distribute-fabric-topology", bgp_af_ls_distribute_set(at->bgp, id, &out),
+		&out);
 }
 
 /* The next entry of the list name below parent after at (NULL: the first), NULL after the last. */
@@ -886,7 +918,12 @@ static bool redistribute_same(const struct bgp_redist *red, const struct lyd_nod
 	       red->redist_metric == bgp_model_leaf_number(entry, "metric", 0);
 }
 
-/* What bgpd redistributes that the tree does not have. A changed metric is set in pass I. */
+/*
+ * What bgpd redistributes that the tree does not have. A changed metric is
+ * set in pass I. The subscription to every route (ZEBRA_ROUTE_ALL) is
+ * not a redistribution of the tree: the BGP-LS fabric distribution owns
+ * it (bgp_af_ls_distribute_set()).
+ */
 static void redistribute_remove(struct af_at *at)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
@@ -901,7 +938,7 @@ static void redistribute_remove(struct af_at *at)
 	if (at->safi != SAFI_UNICAST)
 		return;
 	for (type = 0; type < ZEBRA_ROUTE_MAX; type++) {
-		if (!at->bgp->redist[at->afi][type])
+		if (type == ZEBRA_ROUTE_ALL || !at->bgp->redist[at->afi][type])
 			continue;
 		for (ALL_LIST_ELEMENTS_RO(at->bgp->redist[at->afi][type], node, red)) {
 			if (redistributes(at) && redistribute_entry(at, type, red->instance))
@@ -1145,6 +1182,7 @@ void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst)
 		upa_apply(at);
 		rib_map_apply(at);
 		install_interface_apply(at);
+		link_state_apply(at);
 	}
 	/* pass I */
 	for (i = 0; i < count; i++)
