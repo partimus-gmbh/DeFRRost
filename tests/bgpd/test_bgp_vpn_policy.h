@@ -5,9 +5,9 @@
 
 /*
  * The stand-ins of test_bgp_vpn_policy.c (--wrap=NAME, the list is in
- * tests/bgpd/subdir.am). The leak functions record as in
- * test_bgp_vpn_cli.h and never run. bgp_zebra_request_label_range()
- * counts its calls and answers false. bgp_peer_in_replay() records: bgp
+ * tests/bgpd/subdir.am). The leak functions record and never run.
+ * bgp_zebra_request_label_range() counts its calls and grants the range
+ * unless the case has it refuse. bgp_peer_in_replay() records: bgp
  * of the peer, a0 the peer, a1 afi, a2 safi, a3 refill, a4 whether the
  * sessions are held; it answers BGP_IN_REPLAY_NONE and does
  * nothing.
