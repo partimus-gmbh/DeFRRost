@@ -2539,6 +2539,9 @@ struct peer {
 DECLARE_QOBJ_TYPE(peer);
 
 /* Inherit peer attribute from peer-group. */
+/* A route-map binding that counts its map: the member holds the group's, counted. */
+#define PEER_RMAP_ATTR_INHERIT(peer, group, attr)                                                 \
+	route_map_binding_set(&(peer)->attr, (group)->conf->attr)
 #define PEER_ATTR_INHERIT(peer, group, attr)                                   \
 	((peer)->attr = (group)->conf->attr)
 #define PEER_STR_ATTR_INHERIT(peer, group, attr, mt)                           \

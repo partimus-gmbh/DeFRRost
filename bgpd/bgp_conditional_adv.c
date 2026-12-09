@@ -461,10 +461,9 @@ static void peer_advertise_map_filter_update(struct peer *peer, afi_t afi,
 	XFREE(MTYPE_BGP_FILTER_NAME, filter->advmap.aname);
 	XFREE(MTYPE_BGP_FILTER_NAME, filter->advmap.cname);
 
-	route_map_counter_decrement(filter->advmap.amap);
-
 	/* Removed advertise-map configuration */
 	if (!set) {
+		route_map_binding_release(&filter->advmap.amap);
 		memset(&filter->advmap, 0, sizeof(filter->advmap));
 
 		/* The last advertise-map removed cancels the scanner. */
@@ -480,10 +479,9 @@ static void peer_advertise_map_filter_update(struct peer *peer, afi_t afi,
 	/* Update filter data with newly configured values. */
 	filter->advmap.aname = XSTRDUP(MTYPE_BGP_FILTER_NAME, amap_name);
 	filter->advmap.cname = XSTRDUP(MTYPE_BGP_FILTER_NAME, cmap_name);
-	filter->advmap.amap = amap;
+	route_map_binding_set(&filter->advmap.amap, amap);
 	filter->advmap.cmap = cmap;
 	filter->advmap.condition = condition;
-	route_map_counter_increment(filter->advmap.amap);
 	peer->advmap_config_change[afi][safi] = true;
 
 	/* The first advertise-map starts the scanner. */

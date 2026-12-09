@@ -850,6 +850,15 @@ extern void route_map_counter_decrement(struct route_map *map);
  * one or one that is being deleted, whose count no longer matters.
  */
 extern void route_map_binding_resolve(struct route_map **binding, struct route_map *map);
+/*
+ * A binding that counts its map takes map (NULL: none) in place of the one
+ * it holds: the one it held is released, map counted. A binding releases
+ * the map it holds, and only that one, on every path that ends it: never
+ * a map found by its name, which another binding may have counted.
+ */
+extern void route_map_binding_set(struct route_map **binding, struct route_map *map);
+/* The binding ends: the map it holds is released, it holds none. */
+extern void route_map_binding_release(struct route_map **binding);
 
 /* Route map hooks data structure. */
 struct route_map_match_set_hooks {
