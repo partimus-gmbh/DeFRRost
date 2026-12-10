@@ -1863,14 +1863,25 @@ static bool zapi_read_nexthops(struct zserv *client, struct prefix *p,
 	 *                 -------------------------------------------
 	 *                           max_weight
 	 *
+	 * The product must fit 64 bits: where max_weight times the scale
+	 * value does not, every weight and max_weight drop the same low
+	 * bits first. That keeps the ratio to far finer than the scale
+	 * value resolves.
+	 *
 	 * This same formula is applied to both the nexthops
 	 * and the backup nexthops
 	 */
 	if (!same_weight) {
+		unsigned int shift = 0;
+
+		while ((max_weight >> shift) > UINT64_MAX / zrouter.nexthop_weight_scale_value)
+			shift++;
+		max_weight >>= shift;
+
 		for (i = 0; i < nexthop_num; i++) {
 			znh = &nhops[i];
 
-			tmp = znh->weight * zrouter.nexthop_weight_scale_value;
+			tmp = (znh->weight >> shift) * zrouter.nexthop_weight_scale_value;
 			znh->weight = MAX(1, (tmp / max_weight));
 		}
 	}
