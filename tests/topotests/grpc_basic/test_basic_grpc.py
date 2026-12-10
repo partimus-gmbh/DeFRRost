@@ -381,6 +381,27 @@ def test_get_config_empty_path(tgen):
     assert not tgen.routers_have_failure()
 
 
+def test_get_path_of_several_nodes(tgen):
+    """A Get of a path that selects several nodes of the configuration
+    answers INVALID_ARGUMENT, for the configuration with and without the
+    defaults and for all data, and the daemon stays up."""
+    r1 = tgen.gears["r1"]
+    r1.vtysh_cmd("configure terminal\ninterface lo\ndescription loopback\nexit")
+    path = "/frr-interface:lib/interface"
+    for action in ("GET-CONFIG,", "GET-CONFIG-DEFAULTS,", "GET,"):
+        status, out, err = r1.net.cmd_status(
+            [script_path, f"--port={GRPCP_ZEBRA}"],
+            stdin=action + path + "\n",
+            warn=False,
+        )
+        assert status != 0, (action, out, err)
+        assert "INVALID_ARGUMENT" in err, (action, err)
+        assert not tgen.routers_have_failure(), action
+    output = run_grpc_client(r1, GRPCP_ZEBRA, "GET-CONFIG,/frr-interface:lib")
+    names = [i["name"] for i in json.loads(output)["frr-interface:lib"]["interface"]]
+    assert sorted(names) == ["lo", "r1-eth0"], output
+
+
 def test_shutdown_checks(tgen):
     # Start a process rnuning that will fetch bunches of data then shut the routers down
     # and check for cores.
