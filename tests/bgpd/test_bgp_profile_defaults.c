@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The profile defaults of frr-bgp (the frr-def:profile blocks, see
- * frr-defaults.yang) against the FRR_CFG_DEFAULT macros a bgpd reads where
- * a leaf is unset:
- * - every leaf of frr-bgp with a profile block has a row here, and every
- *   row's leaf has a block;
- * - for each row, in the traditional and the datacenter profile, the
- *   value of the blocks is the macro's: the booleans as bgp_profile_bool()
- *   gives them, the timers as a new instance holds them;
- * - every macro without a block has one value in every profile, as its
- *   leaf's plain YANG default (or its lack of a leaf) assumes.
+ * frr-defaults.yang) as the reader gives them (lib/defaults_yang.h):
+ * - the reader loads the blocks of every loaded module and bgpd's keys
+ *   without a fault;
+ * - every leaf with a profile block below an instance, under the views and
+ *   under the l3vpns, has a row here;
+ * - each row's leaf has the row's value in each profile, written here as
+ *   text, under the views and under the l3vpns: a changed block fails;
+ * - a new instance holds the values of the profile it is made under, and
+ *   the settings without a profile block hold one value in every profile.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -17,7 +17,6 @@
 #include <zebra.h>
 
 #include <libyang/libyang.h>
-#include <libyang/plugins_exts.h>
 
 #include "command.h"
 #include "debug.h"
@@ -29,22 +28,14 @@
 #include "printfrr.h"
 #include "privs.h"
 #include "qobj.h"
-#include "version.h"
 #include "vrf.h"
 #include "vty.h"
 #include "yang.h"
 
 #include "bgpd/bgpd.h"
-#include "bgpd/bgp_attr.h"
-#include "bgpd/bgp_table.h"
-#include "bgpd/bgp_route.h"
-#include "bgpd/bgp_mplsvpn.h"
-#include "bgpd/bgp_evpn.h"
-#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_network.h"
-#include "bgpd/bgp_vty.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -65,223 +56,171 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-static const char *const profiles[] = { "traditional", "datacenter" };
+enum profile {
+	TRADITIONAL,
+	DATACENTER,
+	PROFILE_MAX,
+};
 
-enum timer {
-	TIMER_NONE = 0,
-	TIMER_KEEPALIVE,
-	TIMER_HOLDTIME,
-	TIMER_CONNECT_RETRY,
+static const char *const profiles[PROFILE_MAX] = {
+	[TRADITIONAL] = "traditional",
+	[DATACENTER] = "datacenter",
+};
+
+/* the two places of an instance's leaves */
+static const char *const tops[] = {
+	"/frr-bgp:bgp/view/",
+	"/frr-services:services/l3vpn/frr-bgp:bgp/",
+};
+
+enum held {
+	HELD_FLAG = 0,
+	HELD_KEEPALIVE,
+	HELD_HOLDTIME,
+	HELD_CONNECT_RETRY,
 };
 
 /*
- * The leaves with a profile block, by their path below an instance, and
- * the macro a bgpd reads where the leaf is unset.
+ * The leaves with a profile block, by their path below an instance, their
+ * value in each profile, and what a new instance holds of it (an instance
+ * flag, 0 for none, or a timer).
  */
 static const struct {
 	const char *path;
-	const char *macro;
-	enum bgp_profile_bool which;
-	enum timer timer;
+	const char *value[PROFILE_MAX];
+	enum held held;
+	uint64_t flag;
 } rows[] = {
-	{ "neighbor-defaults/enforce-first-as", "BGP_ENFORCE_FIRST_AS",
-	  BGP_PROFILE_BOOL_ENFORCE_FIRST_AS },
-	{ "neighbor-defaults/timers/keepalive", "BGP_KEEPALIVE", .timer = TIMER_KEEPALIVE },
-	{ "neighbor-defaults/timers/holdtime", "BGP_HOLDTIME", .timer = TIMER_HOLDTIME },
-	{ "neighbor-defaults/timers/connect-retry", "BGP_CONNECT_RETRY",
-	  .timer = TIMER_CONNECT_RETRY },
-	{ "neighbor-defaults/capability/dynamic", "BGP_DYNAMIC_CAPABILITY",
-	  BGP_PROFILE_BOOL_DYNAMIC_CAPABILITY },
-	{ "neighbor-defaults/capability/software-version", "BGP_SOFT_VERSION_CAPABILITY_OLD",
-	  BGP_PROFILE_BOOL_SOFT_VERSION },
-	{ "ebgp-requires-policy", "BGP_EBGP_REQUIRES_POLICY",
-	  BGP_PROFILE_BOOL_EBGP_REQUIRES_POLICY },
-	{ "log-neighbor-state-changes", "BGP_LOG_NEIGHBOR_CHANGES",
-	  BGP_PROFILE_BOOL_LOG_NEIGHBOR_CHANGES },
-	{ "display/peer-hostname", "BGP_SHOW_HOSTNAME", BGP_PROFILE_BOOL_SHOW_HOSTNAME },
-	{ "display/next-hop-hostname", "BGP_SHOW_NEXTHOP_HOSTNAME",
-	  BGP_PROFILE_BOOL_SHOW_NEXTHOP_HOSTNAME },
-	{ "network-requires-rib-route", "BGP_IMPORT_CHECK", BGP_PROFILE_BOOL_IMPORT_CHECK },
-	{ "suppress-duplicate-updates", "BGP_SUPPRESS_DUPLICATES",
-	  BGP_PROFILE_BOOL_SUPPRESS_DUPLICATES },
-	{ "send-hard-reset-on-administrative-reset", "BGP_HARD_ADMIN_RESET",
-	  BGP_PROFILE_BOOL_HARD_ADMIN_RESET },
-	{ "best-path/med/deterministic", "BGP_DETERMINISTIC_MED",
-	  BGP_PROFILE_BOOL_DETERMINISTIC_MED },
-	{ "graceful-restart/notification", "BGP_GRACEFUL_NOTIFICATION",
-	  BGP_PROFILE_BOOL_GRACEFUL_NOTIFICATION },
+	{ "neighbor-defaults/enforce-first-as",
+	  { "true", "true" },
+	  .flag = BGP_FLAG_ENFORCE_FIRST_AS },
+	{ "neighbor-defaults/timers/keepalive", { "60", "3" }, HELD_KEEPALIVE },
+	{ "neighbor-defaults/timers/holdtime", { "180", "9" }, HELD_HOLDTIME },
+	{ "neighbor-defaults/timers/connect-retry", { "30", "10" }, HELD_CONNECT_RETRY },
+	{ "neighbor-defaults/timers/connect-retry-backoff", { "true", "false" } },
+	{ "neighbor-defaults/capability/dynamic",
+	  { "false", "true" },
+	  .flag = BGP_FLAG_DYNAMIC_CAPABILITY },
+	{ "neighbor-defaults/capability/software-version",
+	  { "false", "true" },
+	  .flag = BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD },
+	{ "ebgp-requires-policy", { "true", "false" }, .flag = BGP_FLAG_EBGP_REQUIRES_POLICY },
+	{ "log-neighbor-state-changes", { "false", "true" }, .flag = BGP_FLAG_LOG_NEIGHBOR_CHANGES },
+	{ "display/peer-hostname", { "false", "true" }, .flag = BGP_FLAG_SHOW_HOSTNAME },
+	{ "display/next-hop-hostname", { "false", "true" }, .flag = BGP_FLAG_SHOW_NEXTHOP_HOSTNAME },
+	{ "network-requires-rib-route", { "true", "true" }, .flag = BGP_FLAG_IMPORT_CHECK },
+	{ "suppress-duplicate-updates", { "true", "true" }, .flag = BGP_FLAG_SUPPRESS_DUPLICATES },
+	{ "send-hard-reset-on-administrative-reset",
+	  { "true", "true" },
+	  .flag = BGP_FLAG_HARD_ADMIN_RESET },
+	{ "best-path/med/deterministic", { "false", "true" }, .flag = BGP_FLAG_DETERMINISTIC_MED },
+	{ "graceful-restart/notification",
+	  { "true", "true" },
+	  .flag = BGP_FLAG_GRACEFUL_NOTIFICATION },
 };
 
-/*
- * The macros without a block: each has one value in every profile and
- * release, so its leaf carries a plain YANG default where it has one.
- */
-enum unblocked {
-	SOFT_VERSION_CAPABILITY_NEW,
-	LINK_LOCAL_CAPABILITY,
-	RR_ALLOW_OUTBOUND_POLICY,
-	COMPARE_AIGP,
-	DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL,
-	IPV6_NEXTHOP_PREFER_GLOBAL,
-	EVPN_ADVERTISE_PIP,
-	UNBLOCKED_MAX,
+/* The flags of a new instance without a profile block: off in every profile. */
+static const struct {
+	const char *name;
+	uint64_t flag;
+} plain_flags[] = {
+	{ "neighbor-defaults/capability/software-version-latest-encoding",
+	  BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW },
+	{ "neighbor-defaults/capability/link-local-next-hop", BGP_FLAG_LINK_LOCAL_CAPABILITY },
+	{ "route-reflection/apply-outbound-set-actions", BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY },
+	{ "best-path/compare-aigp", BGP_FLAG_COMPARE_AIGP },
+	{ "default-originate/set-only-route-map unconditional",
+	  BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL },
 };
 
-static const char *const unblocked_names[UNBLOCKED_MAX] = {
-	/* software-version-latest-encoding, default false */
-	[SOFT_VERSION_CAPABILITY_NEW] = "BGP_SOFT_VERSION_CAPABILITY_NEW",
-	/* capability/link-local-next-hop, default false */
-	[LINK_LOCAL_CAPABILITY] = "BGP_LINK_LOCAL_CAPABILITY",
-	/* no leaf: a route reflector applies no outbound policy to clients */
-	[RR_ALLOW_OUTBOUND_POLICY] = "BGP_RR_ALLOW_OUTBOUND_POLICY",
-	/* best-path/compare-aigp, default false */
-	[COMPARE_AIGP] = "BGP_COMPARE_AIGP",
-	/* set-only-route-map of default-originate, an enumeration with a default */
-	[DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL] = "BGP_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL",
-	/* prefer-global-next-hop, default false */
-	[IPV6_NEXTHOP_PREFER_GLOBAL] = "BGP_IPV6_NEXTHOP_PREFER_GLOBAL",
-	/* the advertise-pip default of an IP-VRF */
-	[EVPN_ADVERTISE_PIP] = "BGP_EVPN_ADVERTISE_PIP",
-};
+static unsigned int reader_faults;
 
-/* What a new instance holds of a macro without a block. */
-static bool unblocked_value(const struct bgp *bgp, enum unblocked which)
+static void reader_fault(const char *msg, void *arg)
 {
-	switch (which) {
-	case SOFT_VERSION_CAPABILITY_NEW:
-		return CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW);
-	case LINK_LOCAL_CAPABILITY:
-		return CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY);
-	case RR_ALLOW_OUTBOUND_POLICY:
-		return CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
-	case COMPARE_AIGP:
-		return CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP);
-	case DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL:
-		return CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
-	case IPV6_NEXTHOP_PREFER_GLOBAL:
-		return bgp->nexthop_prefer_global[AFI_IP6][SAFI_UNICAST];
-	case EVPN_ADVERTISE_PIP:
-		return DFLT_BGP_EVPN_ADVERTISE_PIP;
-	case UNBLOCKED_MAX:
-		break;
+	printf("  %s\n", msg);
+	reader_faults++;
+}
+
+static int row_of(const char *path)
+{
+	for (unsigned int r = 0; r < array_size(rows); r++)
+		if (!strcmp(rows[r].path, path))
+			return r;
+	return -1;
+}
+
+static bool every_leaf_ok;
+
+/* A leaf with a profile block below one of the tops must have a row. */
+static int leaf_walk(const struct lysc_node *snode, void *arg)
+{
+	char path[XPATH_MAXLEN];
+	const char *below = NULL;
+
+	if (!frr_profile_leaf_of(snode))
+		return YANG_ITER_CONTINUE;
+	lysc_path(snode, LYSC_PATH_DATA, path, sizeof(path));
+	for (unsigned int t = 0; t < array_size(tops); t++)
+		if (!strncmp(path, tops[t], strlen(tops[t])))
+			below = path + strlen(tops[t]);
+	if (below && row_of(below) < 0) {
+		printf("  %s: no row\n", path);
+		every_leaf_ok = false;
 	}
-	return false;
+	return YANG_ITER_CONTINUE;
 }
 
-/* A leaf of frr-bgp with profile blocks, as parsed. */
-struct marked {
-	char path[256];
-	const struct lysp_ext_instance *exts;
-	bool seen;
-};
-
-static struct marked marked[64];
-static unsigned int marked_count;
-
-/* The statement's name without its prefix. */
-static const char *bare(const char *name)
+static void reader_cases(void)
 {
-	const char *colon = strchr(name, ':');
+	reader_faults = 0;
+	frr_profile_load(reader_fault, NULL);
+	check("reader: the profile blocks of every loaded module and bgpd's keys are sound",
+	      !reader_faults);
 
-	return colon ? colon + 1 : name;
+	every_leaf_ok = true;
+	yang_snodes_iterate(NULL, leaf_walk, 0, NULL);
+	check("reader: every leaf with a profile block below an instance has a row", every_leaf_ok);
 }
 
-static bool is_profile(const struct lysp_ext_instance *ext)
+static const struct frr_profile_leaf *leaf_at(const char *top, const char *path)
 {
-	return !strcmp(ext->name, "frr-def:profile");
+	char xpath[XPATH_MAXLEN];
+	const struct lysc_node *snode;
+
+	snprintfrr(xpath, sizeof(xpath), "%s%s", top, path);
+	snode = lys_find_path(ly_native_ctx, NULL, xpath, 0);
+	return snode ? frr_profile_leaf_of(snode) : NULL;
 }
 
-/* The path of a parsed data node below the groupings and augments. */
-static void parsed_path(const struct lysp_node *node, char *buf, size_t size)
+static void value_cases(void)
 {
-	char rest[256];
+	char name[320];
 
-	buf[0] = '\0';
-	for (; node; node = node->parent) {
-		if (node->nodetype & (LYS_GROUPING | LYS_AUGMENT | LYS_USES))
-			continue;
-		if (buf[0])
-			snprintfrr(rest, sizeof(rest), "%s/%s", node->name, buf);
-		else
-			snprintfrr(rest, sizeof(rest), "%s", node->name);
-		strlcpy(buf, rest, size);
-	}
-}
+	for (unsigned int r = 0; r < array_size(rows); r++) {
+		bool ok = true;
 
-static void walk(const struct lysp_node *node)
-{
-	const struct lysp_node_grp *grp;
-	LYA_COUNT_T i;
+		for (unsigned int p = 0; p < PROFILE_MAX; p++) {
+			frr_defaults_profile_set(profiles[p]);
+			for (unsigned int t = 0; t < array_size(tops); t++) {
+				const struct frr_profile_leaf *leaf = leaf_at(tops[t],
+									      rows[r].path);
+				const char *got = leaf ? frr_profile_leaf_string(leaf) : "(none)";
 
-	for (; node; node = node->next) {
-		for (i = 0; i < LYA_COUNT(node->exts); i++) {
-			if (!is_profile(&node->exts[i]))
-				continue;
-			assert(marked_count < array_size(marked));
-			parsed_path(node, marked[marked_count].path,
-				    sizeof(marked[marked_count].path));
-			marked[marked_count].exts = node->exts;
-			marked_count++;
-			break;
+				if (!strcmp(got, rows[r].value[p]))
+					continue;
+				printf("  %s%s, %s: %s\n", tops[t], rows[r].path, profiles[p], got);
+				ok = false;
+			}
 		}
-		grp = lysp_node_groupings(node);
-		if (grp)
-			walk(&grp->node);
-		walk(lysp_node_child(node));
+		snprintfrr(name, sizeof(name),
+			   "profile defaults: %s is %s in traditional, %s in datacenter",
+			   rows[r].path, rows[r].value[TRADITIONAL], rows[r].value[DATACENTER]);
+		check(name, ok);
 	}
+	frr_defaults_profile_set("traditional");
 }
 
-static struct marked *marked_find(const char *path)
-{
-	unsigned int i;
-
-	for (i = 0; i < marked_count; i++)
-		if (!strcmp(marked[i].path, path))
-			return &marked[i];
-	return NULL;
-}
-
-/*
- * The statements inside a block are extension instances of frr-defaults
- * themselves: the first of name in exts.
- */
-static const struct lysp_ext_instance *sub_find(const struct lysp_ext_instance *exts,
-						const char *name)
-{
-	LYA_COUNT_T i;
-
-	for (i = 0; i < LYA_COUNT(exts); i++)
-		if (!strcmp(bare(exts[i].name), name))
-			return &exts[i];
-	return NULL;
-}
-
-/* The profile block of a leaf, or that of its base profile. */
-static const struct lysp_ext_instance *block_of(const struct marked *leaf, const char *profile)
-{
-	LYA_COUNT_T i;
-
-	for (i = 0; i < LYA_COUNT(leaf->exts); i++)
-		if (is_profile(&leaf->exts[i]) && !strcmp(bare(leaf->exts[i].argument), profile))
-			return &leaf->exts[i];
-	if (strcmp(profile, "traditional"))
-		return block_of(leaf, "traditional");
-	return NULL;
-}
-
-/* The value the blocks give an unset leaf in the profile. */
-static const char *yang_value(const struct marked *leaf, const char *profile)
-{
-	const struct lysp_ext_instance *block = block_of(leaf, profile);
-	const struct lysp_ext_instance *value;
-
-	if (!block)
-		return NULL;
-	value = sub_find(block->exts, "value");
-	return value ? value->argument : NULL;
-}
-
-/* A new instance made under the profile the defaults have now. */
+/* A new instance made under the profile that is active now. */
 static struct bgp *instance_new(void)
 {
 	static unsigned int count;
@@ -295,216 +234,63 @@ static struct bgp *instance_new(void)
 	return bgp;
 }
 
-/* What a bgpd reads of a row's macro, as text of the leaf's type. */
-static void macro_value(unsigned int row, char *buf, size_t size)
+/* What a new instance holds of a row, as text of the leaf's type. */
+static void held_value(const struct bgp *bgp, unsigned int r, char *buf, size_t size)
 {
-	struct bgp *bgp;
-	unsigned long value = 0;
-
-	if (rows[row].timer == TIMER_NONE) {
-		strlcpy(buf, bgp_profile_bool(rows[row].which) ? "true" : "false", size);
+	switch (rows[r].held) {
+	case HELD_FLAG:
+		strlcpy(buf, CHECK_FLAG(bgp->flags, rows[r].flag) ? "true" : "false", size);
+		return;
+	case HELD_KEEPALIVE:
+		snprintfrr(buf, size, "%u", bgp->default_keepalive);
+		return;
+	case HELD_HOLDTIME:
+		snprintfrr(buf, size, "%u", bgp->default_holdtime);
+		return;
+	case HELD_CONNECT_RETRY:
+		snprintfrr(buf, size, "%u", bgp->default_connect_retry);
 		return;
 	}
-	bgp = instance_new();
-	if (!bgp) {
-		strlcpy(buf, "(no instance)", size);
-		return;
-	}
-	switch (rows[row].timer) {
-	case TIMER_KEEPALIVE:
-		value = bgp->default_keepalive;
-		break;
-	case TIMER_HOLDTIME:
-		value = bgp->default_holdtime;
-		break;
-	case TIMER_CONNECT_RETRY:
-		value = bgp->default_connect_retry;
-		break;
-	case TIMER_NONE:
-		break;
-	}
-	snprintfrr(buf, size, "%lu", value);
 }
 
-static void schema_cases(const struct lys_module *module)
+static void instance_cases(void)
 {
-	const struct lysp_module *pmod = module ? module->parsed : NULL;
-	LYA_COUNT_T i;
-	bool ok = false;
-	bool all_rows = true, all_marked = true;
-	unsigned int r, m;
+	char got[32];
+	bool ok = true, plain_ok = true;
 
-	if (pmod)
-		for (i = 0; i < LYA_COUNT(pmod->imports); i++)
-			if (!strcmp(pmod->imports[i].name, "frr-defaults") &&
-			    !strcmp(pmod->imports[i].prefix, "frr-def"))
-				ok = true;
-	check("profile blocks: frr-bgp imports frr-defaults as frr-def", ok);
-	if (!pmod)
-		return;
-
-	walk(pmod->data);
-	if (pmod->groupings)
-		walk(&pmod->groupings->node);
-	for (const struct lysp_node_augment *aug = pmod->augments; aug;
-	     aug = (const void *)aug->node.next)
-		walk(lysp_node_child(&aug->node));
-
-	for (r = 0; r < array_size(rows); r++) {
-		struct marked *leaf = marked_find(rows[r].path);
-
-		if (!leaf) {
-			printf("  no profile block on %s\n", rows[r].path);
-			all_rows = false;
-			continue;
-		}
-		leaf->seen = true;
-	}
-	for (m = 0; m < marked_count; m++)
-		if (!marked[m].seen) {
-			printf("  no macro for the profile blocks of %s\n", marked[m].path);
-			all_marked = false;
-		}
-	check("profile blocks: every row's leaf has a profile block", all_rows);
-	check("profile blocks: every leaf with a profile block has a row", all_marked);
-
-	ok = marked_count > 0;
-	for (m = 0; m < marked_count; m++) {
-		const struct lysp_ext_instance *trad = block_of(&marked[m], "traditional");
-
-		for (i = 0; i < LYA_COUNT(marked[m].exts); i++) {
-			const struct lysp_ext_instance *ext = &marked[m].exts[i];
-			LYA_COUNT_T j;
-			unsigned int values = 0;
-
-			if (!is_profile(ext))
-				continue;
-			if (strcmp(bare(ext->argument), "traditional") &&
-			    strcmp(bare(ext->argument), "datacenter"))
-				ok = false;
-			for (j = 0; j < LYA_COUNT(ext->exts); j++) {
-				if (!strcmp(bare(ext->exts[j].name), "value"))
-					values++;
-				else
-					ok = false;
-			}
-			if (values != 1)
-				ok = false;
-		}
-		if (!trad) {
-			printf("  no traditional block on %s\n", marked[m].path);
-			ok = false;
-		}
-	}
-	check("profile blocks: each of a known profile with one value, traditional's there", ok);
-}
-
-static void row_cases(void)
-{
-	char name[320], got[32];
-	unsigned int r, p;
-
-	for (r = 0; r < array_size(rows); r++) {
-		const struct marked *leaf = marked_find(rows[r].path);
-		bool ok = leaf != NULL;
-
-		for (p = 0; leaf && p < array_size(profiles); p++) {
-			const char *want;
-
-			frr_defaults_profile_set(profiles[p]);
-			want = yang_value(leaf, profiles[p]);
-			macro_value(r, got, sizeof(got));
-			if (want && !strcmp(want, got))
-				continue;
-			printf("  %s, %s: profile block %s, %s %s\n", rows[r].path, profiles[p],
-			       want ?: "(none)", rows[r].macro, got);
-			ok = false;
-		}
-		snprintfrr(name, sizeof(name), "profile defaults: %s is %s in every profile",
-			   rows[r].path, rows[r].macro);
-		check(name, ok);
-	}
-	frr_defaults_profile_set("traditional");
-}
-
-static void unblocked_cases(void)
-{
-	bool first[UNBLOCKED_MAX], ok[UNBLOCKED_MAX];
-	char name[320];
-	unsigned int p, u;
-	bool seen = false;
-
-	for (u = 0; u < UNBLOCKED_MAX; u++)
-		ok[u] = true;
-	for (p = 0; p < array_size(profiles); p++) {
+	for (unsigned int p = 0; p < PROFILE_MAX; p++) {
 		struct bgp *bgp;
 
 		frr_defaults_profile_set(profiles[p]);
 		bgp = instance_new();
-		for (u = 0; u < UNBLOCKED_MAX; u++) {
-			bool value = bgp && unblocked_value(bgp, u);
-
-			if (!bgp)
-				ok[u] = false;
-			else if (!seen)
-				first[u] = value;
-			else if (value != first[u]) {
-				printf("  %s is %s in %s\n", unblocked_names[u],
-				       value ? "true" : "false", profiles[p]);
-				ok[u] = false;
-			}
+		if (!bgp) {
+			printf("  %s: no instance\n", profiles[p]);
+			ok = plain_ok = false;
+			continue;
 		}
-		seen = seen || bgp != NULL;
-	}
-	frr_defaults_profile_set("traditional");
-
-	for (u = 0; u < UNBLOCKED_MAX; u++) {
-		snprintfrr(name, sizeof(name),
-			   "macros without a block: %s is one value in every profile",
-			   unblocked_names[u]);
-		check(name, ok[u]);
-	}
-}
-
-static unsigned int reader_faults;
-
-static void reader_fault(const char *msg, void *arg)
-{
-	printf("  %s\n", msg);
-	reader_faults++;
-}
-
-/*
- * The reader over every module the test loads: each leaf with a block has
- * a traditional block and every value parses. Each row's leaf answers under
- * both paths of the instance, the views and the l3vpns.
- */
-static void reader_cases(void)
-{
-	static const char *const tops[] = {
-		"/frr-bgp:bgp/view",
-		"/frr-services:services/l3vpn/frr-bgp:bgp",
-	};
-	char xpath[XPATH_MAXLEN];
-	unsigned int r, t;
-	bool ok = true;
-
-	reader_faults = 0;
-	frr_profile_load(reader_fault, NULL);
-	check("reader: the profile blocks of every loaded module are sound", !reader_faults);
-
-	for (r = 0; r < array_size(rows); r++)
-		for (t = 0; t < array_size(tops); t++) {
-			const struct lysc_node *snode;
-
-			snprintfrr(xpath, sizeof(xpath), "%s/%s", tops[t], rows[r].path);
-			snode = lys_find_path(ly_native_ctx, NULL, xpath, 0);
-			if (snode && frr_profile_leaf_of(snode))
+		for (unsigned int r = 0; r < array_size(rows); r++) {
+			if (rows[r].held == HELD_FLAG && !rows[r].flag)
 				continue;
-			printf("  %s: %s\n", xpath, snode ? "no profile leaf" : "no node");
+			held_value(bgp, r, got, sizeof(got));
+			if (!strcmp(got, rows[r].value[p]))
+				continue;
+			printf("  %s, %s: the instance holds %s\n", rows[r].path, profiles[p], got);
 			ok = false;
 		}
-	check("reader: every row's leaf answers under the views and the l3vpns", ok);
+		for (unsigned int f = 0; f < array_size(plain_flags); f++)
+			if (CHECK_FLAG(bgp->flags, plain_flags[f].flag)) {
+				printf("  %s, %s: on\n", plain_flags[f].name, profiles[p]);
+				plain_ok = false;
+			}
+		if (bgp->nexthop_prefer_global[AFI_IP6][SAFI_UNICAST]) {
+			printf("  prefer-global-next-hop, %s: on\n", profiles[p]);
+			plain_ok = false;
+		}
+	}
+	frr_defaults_profile_set("traditional");
+	check("new instance: holds the values of the profile it is made under", ok);
+	check("new instance: the settings without a profile block are off in every profile",
+	      plain_ok);
 }
 
 int main(int argc, char **argv)
@@ -521,10 +307,9 @@ int main(int argc, char **argv)
 	vrf_init(NULL, NULL, NULL, NULL);
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 
-	schema_cases(ly_ctx_get_module_implemented(ly_native_ctx, "frr-bgp"));
 	reader_cases();
-	row_cases();
-	unblocked_cases();
+	value_cases();
+	instance_cases();
 
 	printf("end.\n");
 
