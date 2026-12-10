@@ -1431,7 +1431,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	for (; mpinfo; mpinfo = bgp_path_info_mpath_next(mpinfo)) {
 		uint64_t nh_weight;
 		bool is_evpn;
-		bool is_parent_evpn;
+		bool forwards_by_evpn;
 
 		if (*valid_nh_count >= multipath_num)
 			break;
@@ -1499,13 +1499,14 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		BGP_ORIGINAL_UPDATE(bgp_orig, mpinfo, bgp);
 
-		is_parent_evpn = is_route_parent_evpn(mpinfo);
+		/* the path's own forwarding, not the one of its origin */
+		forwards_by_evpn = bgp_path_forwards_by_evpn(mpinfo);
 
 		if (nh_family == AF_INET) {
-			nh_updated = update_ipv4nh_for_route_install(
-				nh_othervrf, bgp_orig,
-				&mpinfo_cp->attr->nexthop, mpinfo_cp->attr,
-				is_parent_evpn, api_nh);
+			nh_updated = update_ipv4nh_for_route_install(nh_othervrf, bgp_orig,
+								     &mpinfo_cp->attr->nexthop,
+								     mpinfo_cp->attr,
+								     forwards_by_evpn, api_nh);
 		} else {
 			ifindex_t ifindex = IFINDEX_INTERNAL;
 			struct in6_addr *nexthop;
@@ -1514,15 +1515,17 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 								&ifindex);
 
 			if (!nexthop)
-				nh_updated = update_ipv4nh_for_route_install(
-					nh_othervrf, bgp_orig,
-					&mpinfo_cp->attr->nexthop,
-					mpinfo_cp->attr, is_parent_evpn,
-					api_nh);
+				nh_updated =
+					update_ipv4nh_for_route_install(nh_othervrf, bgp_orig,
+									&mpinfo_cp->attr->nexthop,
+									mpinfo_cp->attr,
+									forwards_by_evpn, api_nh);
 			else
-				nh_updated = update_ipv6nh_for_route_install(
-					nh_othervrf, bgp_orig, nexthop, ifindex,
-					mpinfo, info, is_parent_evpn, api_nh);
+				nh_updated = update_ipv6nh_for_route_install(nh_othervrf, bgp_orig,
+									     nexthop, ifindex,
+									     mpinfo, info,
+									     forwards_by_evpn,
+									     api_nh);
 		}
 
 		is_evpn = !!CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN);
@@ -1545,12 +1548,16 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		labels = num_labels ? mpinfo->extra->labels->label : NULL;
 
 		/*
-		 * The label of a path imported from EVPN is a VNI, which only
+		 * The label of a path that forwards by EVPN is a VNI, which only
 		 * goes with an EVPN nexthop. A gateway IP overlay index nexthop
 		 * has no label: zebra resolves it through the route to the
 		 * gateway, which brings its own encapsulation if it needs one.
+		 * The label of every other path is an MPLS label, also where the
+		 * path descends from an EVPN route (an import by route target of
+		 * its VPN copy).
 		 */
-		if (num_labels && (is_evpn || (!is_parent_evpn && bgp_is_valid_label(&labels[0])))) {
+		if (num_labels &&
+		    (is_evpn || (!forwards_by_evpn && bgp_is_valid_label(&labels[0])))) {
 			enum lsp_types_t nh_label_type = ZEBRA_LSP_NONE;
 
 			if (is_evpn) {

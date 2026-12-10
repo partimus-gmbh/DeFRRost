@@ -13876,6 +13876,12 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 									   ATTR_ES_L3_NHG_ACTIVE));
 				}
 			} else {
+				/*
+				 * a copy leaked from another instance that keeps
+				 * the VNI of its EVPN source
+				 */
+				bool vni = bgp_path_forwards_by_evpn(path) && evpn_label_buf[0];
+
 				if (json_paths) {
 					json_object_string_addf(
 						json_path, "importedFrom",
@@ -13883,6 +13889,9 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 						(struct prefix_rd *)
 							bgp_dest_get_prefix(
 								pdest));
+					if (vni)
+						json_object_string_add(json_path, "vni",
+								       evpn_label_buf);
 				} else {
 					vty_out(vty, "  Imported from ");
 					vty_out(vty,
@@ -13890,10 +13899,11 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 						(struct prefix_rd *)
 							bgp_dest_get_prefix(
 								pdest));
-					vty_out(vty, ":%pFX\n",
-						(struct prefix_evpn *)
-							bgp_dest_get_prefix(
-								dest));
+					vty_out(vty, ":%pFX",
+						(struct prefix_evpn *)bgp_dest_get_prefix(dest));
+					if (vni)
+						vty_out(vty, ", VNI %s", evpn_label_buf);
+					vty_out(vty, "\n");
 				}
 			}
 		}
@@ -14652,7 +14662,7 @@ skip_nexthop:
 
 	/* Remote Label */
 	if (bgp_path_info_has_valid_label(path) &&
-	    (safi != SAFI_EVPN && !is_route_parent_evpn(path))) {
+	    (safi != SAFI_EVPN && !bgp_path_forwards_by_evpn(path))) {
 		if (json_paths) {
 			/* Write full stack to remoteLabels */
 			json_labels = json_object_new_array();

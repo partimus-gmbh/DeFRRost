@@ -1183,6 +1183,18 @@ void transpose_sid(struct in6_addr *sid, uint32_t label, uint8_t offset, uint8_t
 	}
 }
 
+/*
+ * Whether the labels of the path are those of an L3VPN, which its next hop
+ * must carry: a unicast path imported from a VPN table, whatever its
+ * ancestry. The label of a path that forwards by EVPN is a VNI, its next
+ * hop is a VTEP or a gateway IP.
+ */
+bool bgp_path_has_l3vpn_labels(const struct bgp_path_info *path)
+{
+	return path->sub_type == BGP_ROUTE_IMPORTED && BGP_PATH_INFO_NUM_LABELS(path) &&
+	       !bgp_path_forwards_by_evpn(path);
+}
+
 static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 				      struct attr *new_attr, afi_t afi,
 				      safi_t safi,
@@ -1218,12 +1230,17 @@ static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 		return false;
 
 	/*
-	 * No nexthop tracking for redistributed routes, for
-	 * EVPN-imported routes that get leaked, or for routes
-	 * leaked between VRFs with accept-own community.
+	 * No nexthop tracking for redistributed routes, for routes leaked
+	 * between VRFs with accept-own community, or for a path descended from
+	 * an EVPN route that does not forward by a VPN label: its VPN copy and
+	 * a leak that keeps the EVPN forwarding are as valid as the EVPN
+	 * import made the route. A unicast copy whose label is an MPLS label
+	 * (an import by route target of the VPN copy) forwards by that label
+	 * to its next hop and is checked as every VPN path.
 	 */
 	if (bpi_ultimate->sub_type == BGP_ROUTE_REDISTRIBUTE ||
-	    is_pi_family_evpn(bpi_ultimate) ||
+	    (is_pi_family_evpn(bpi_ultimate) &&
+	     !(safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(bpi))) ||
 	    CHECK_FLAG(bpi_ultimate->flags, BGP_PATH_ACCEPT_OWN))
 		nh_valid = true;
 	else if (bpi_ultimate->type == ZEBRA_ROUTE_BGP &&
@@ -1309,7 +1326,7 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 					 struct attr *static_attr, /* not already interned */
 					 afi_t afi, safi_t safi, struct bgp_path_info *source_bpi,
 					 mpls_label_t *label, uint8_t num_labels,
-					 bool labels_are_evpn, struct bgp *bgp_orig,
+					 bool evpn_forwarding, struct bgp *bgp_orig,
 					 struct prefix *nexthop_orig, int nexthop_self_flag,
 					 int debug, const struct bgp_path_info *rmap_bpi)
 {
@@ -1383,10 +1400,11 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		bgp_labels.label[i] = label[i];
 		/*
 		 * bgp_set_valid_label() ORs 0x02 into the third label byte.
-		 * That is an MPLS validity bit. An EVPN VNI is stored as a raw
-		 * 24-bit value, so applying it changes the VNI (900000 -> 900002).
+		 * That is an MPLS validity bit. The label of a copy that forwards
+		 * by EVPN is a VNI, stored as a raw 24-bit value, so applying it
+		 * changes the VNI (900000 -> 900002).
 		 */
-		if (!labels_are_evpn)
+		if (!evpn_forwarding)
 			bgp_set_valid_label(&bgp_labels.label[i]);
 	}
 
@@ -1425,7 +1443,8 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		if (nexthop_orig)
 			nh_orig = *nexthop_orig;
 		origsame = bpi->extra->vrfleak->bgp_orig == bgp_orig &&
-			   !memcmp(&bpi->extra->vrfleak->nexthop_orig, &nh_orig, sizeof(nh_orig));
+			   !memcmp(&bpi->extra->vrfleak->nexthop_orig, &nh_orig, sizeof(nh_orig)) &&
+			   bpi->extra->vrfleak->evpn_forwarding == evpn_forwarding;
 
 		/* the derived flags count as a change */
 		if (labelssame && origsame && !CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED) &&
@@ -1504,6 +1523,7 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 			bpi->extra->vrfleak->bgp_orig = bgp_lock(bgp_orig);
 		}
 		bpi->extra->vrfleak->nexthop_orig = nh_orig;
+		bpi->extra->vrfleak->evpn_forwarding = evpn_forwarding;
 
 		if (leak_update_nexthop_valid(to_bgp, bn, new_attr, afi, safi,
 					      source_bpi, bpi, bgp_orig, p,
@@ -1574,6 +1594,7 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 
 	if (nexthop_orig)
 		new->extra->vrfleak->nexthop_orig = *nexthop_orig;
+	new->extra->vrfleak->evpn_forwarding = evpn_forwarding;
 
 	/* Carry srte_color from the leaked source path (or the
 	 * rmap-modified copy when a vpn-policy route-map ran).
@@ -2784,6 +2805,47 @@ static void vpn_leak_to_vrf_withdraw_imports(struct bgp *to_bgp, struct bgp_dest
 	}
 }
 
+/* How the copy an import makes forwards (vrf_import_forwarding()). */
+enum vrf_import_forwarding {
+	/*
+	 * By its next hop, resolved in the next hop's instance: the next hop
+	 * the source has, a label of it being an MPLS label.
+	 */
+	VRF_IMPORT_FWD_ROUTED,
+	/*
+	 * By EVPN, as its source: on-link to the VTEP on the source's L3VNI
+	 * SVI with the route's router MAC, without a label.
+	 */
+	VRF_IMPORT_FWD_EVPN_SOURCE,
+	/*
+	 * By EVPN with the route's own VNI: the VXLAN encapsulation to the
+	 * VTEP, the label stack of the EVPN route.
+	 */
+	VRF_IMPORT_FWD_EVPN_VNI,
+};
+
+/*
+ * The forwarding of the copy that to_bgp imports in afi of a path whose
+ * source is the instance src_vrf and whose ultimate parent is
+ * bpi_ultimate. An import by route target (import vpn) forwards by its
+ * next hop and the VPN label, whatever the origin of the route. An import
+ * between instances (import vrf) of an EVPN route forwards by EVPN: with
+ * the source's L3VNI through its SVI, a downstream VNI route (one whose
+ * VNI is not the source's L3VNI) with its own VNI. Every other route
+ * leaked between instances forwards by its next hop in the source.
+ */
+static enum vrf_import_forwarding vrf_import_forwarding(const struct bgp *to_bgp, afi_t afi,
+							const struct bgp *src_vrf,
+							const struct bgp_path_info *bpi_ultimate)
+{
+	if (!CHECK_FLAG(to_bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT) ||
+	    !is_pi_family_evpn(bpi_ultimate))
+		return VRF_IMPORT_FWD_ROUTED;
+	if (!bgp_evpn_path_is_dvni(src_vrf, bpi_ultimate))
+		return VRF_IMPORT_FWD_EVPN_SOURCE;
+	return VRF_IMPORT_FWD_EVPN_VNI;
+}
+
 /*
  * Import path_vpn into to_bgp, an instance that imports from the VPN, or
  * refuse it there: false. A refusal leaves to the caller what an earlier
@@ -2802,7 +2864,7 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	struct prefix nexthop_orig;
 	mpls_label_t *label_pnt = NULL;
 	uint8_t num_labels = 0;
-	bool labels_are_evpn = false;
+	enum vrf_import_forwarding forwarding;
 	int nexthop_self_flag = 1;
 	struct bgp_path_info *bpi_ultimate = NULL;
 	int origin_local = 0;
@@ -3058,34 +3120,30 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 		static_attr.aspath = new_aspath;
 	}
 
-	/*
-	 * Preserve a downstream VNI when an EVPN-imported route is leaked
-	 * with "import vrf" and that VNI is not the source VRF's L3VNI.
-	 * The intermediate VPN path carries the source VRF's leak label,
-	 * so copy the label stack from the ultimate EVPN parent.
-	 *
-	 * A regular EVPN route whose VNI matches the source VRF L3VNI, and
-	 * any other route originating in a local VRF, is still reached by
-	 * hairpinning through this router using IP forwarding only. Keep
-	 * those routes unlabeled so their non-labeled nexthops remain valid.
-	 */
-	if (CHECK_FLAG(to_bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
-		if (is_pi_family_evpn(bpi_ultimate) &&
-		    bgp_evpn_path_is_dvni(src_vrf, bpi_ultimate)) {
-			num_labels = BGP_PATH_INFO_NUM_LABELS(bpi_ultimate);
-			label_pnt = num_labels ? bpi_ultimate->extra->labels->label : NULL;
-			labels_are_evpn = true;
-			if (debug) {
-				struct bgp_debug_vrf dv = bgp_dest_debug_vrf(path_vpn->net);
+	forwarding = vrf_import_forwarding(to_bgp, afi, src_vrf, bpi_ultimate);
+	switch (forwarding) {
+	case VRF_IMPORT_FWD_EVPN_VNI:
+		/*
+		 * The VPN path carries the source VRF's leak label: the label
+		 * stack is the ultimate EVPN parent's.
+		 */
+		num_labels = BGP_PATH_INFO_NUM_LABELS(bpi_ultimate);
+		label_pnt = num_labels ? bpi_ultimate->extra->labels->label : NULL;
+		if (debug) {
+			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(path_vpn->net);
 
-				zlog_debug("%s: VRF leak (%s:%u:%u)%pBD from %s to %s: copying D-VNI %u (source L3VNI %u)",
-					   __func__, dv.name, dv.id, dv.table_id, path_vpn->net,
-					   src_vrf->name_pretty, to_bgp->name_pretty,
-					   bgp_evpn_path_info_get_l3vni(bpi_ultimate),
-					   src_vrf->l3vni);
-			}
+			zlog_debug("%s: VRF leak (%s:%u:%u)%pBD from %s to %s: copying D-VNI %u (source L3VNI %u)",
+				   __func__, dv.name, dv.id, dv.table_id, path_vpn->net,
+				   src_vrf->name_pretty, to_bgp->name_pretty,
+				   bgp_evpn_path_info_get_l3vni(bpi_ultimate), src_vrf->l3vni);
 		}
-	} else {
+		break;
+	case VRF_IMPORT_FWD_EVPN_SOURCE:
+		/* the source's L3VNI SVI: no label */
+		break;
+	case VRF_IMPORT_FWD_ROUTED:
+		if (CHECK_FLAG(to_bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT))
+			break;
 		/*
 		 * if original route was unicast,
 		 * then it did not arrive over vpn
@@ -3098,9 +3156,9 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 				origin_local = 1;
 		}
 
-		num_labels = origin_local ? 0
-					  : BGP_PATH_INFO_NUM_LABELS(path_vpn);
+		num_labels = origin_local ? 0 : BGP_PATH_INFO_NUM_LABELS(path_vpn);
 		label_pnt = num_labels ? path_vpn->extra->labels->label : NULL;
+		break;
 	}
 
 	if (debug) {
@@ -3111,8 +3169,8 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	}
 
 	if (!leak_update(to_bgp, bn, &static_attr, afi, safi, path_vpn, label_pnt, num_labels,
-			 labels_are_evpn, src_vrf, &nexthop_orig, nexthop_self_flag, debug,
-			 ret == RMAP_PERMITMATCH ? &rmap_bpi : NULL))
+			 forwarding != VRF_IMPORT_FWD_ROUTED, src_vrf, &nexthop_orig,
+			 nexthop_self_flag, debug, ret == RMAP_PERMITMATCH ? &rmap_bpi : NULL))
 		bgp_dest_unlock_node(bn);
 	bgp_attr_flush(&static_attr);
 	return true;

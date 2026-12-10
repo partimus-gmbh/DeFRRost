@@ -444,6 +444,12 @@ static inline bool is_route_injectable_into_vpn(struct bgp_path_info *pi)
 	return true;
 }
 
+/*
+ * Whether the labels of the path are those of an L3VPN, which its next hop
+ * must carry (bgp_mplsvpn.c).
+ */
+extern bool bgp_path_has_l3vpn_labels(const struct bgp_path_info *path);
+
 /* Flag if the route path's family is VPN. */
 static inline bool is_pi_family_vpn(const struct bgp_path_info *pi)
 {
