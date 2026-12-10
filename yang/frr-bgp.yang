@@ -2325,18 +2325,26 @@ module frr-bgp {
           description
             "How the EVPN routes imported from this instance are
              forwarded. Unset: the family's
-             evpn-route-next-hop.";
+             evpn-route-next-hop. A family with an entry imports nothing
+             by route target, so the value of the entry governs every
+             route of its instance.";
         }
       }
       leaf evpn-route-next-hop {
         type evpn-route-next-hop;
         default "source-instance";
         description
-          "How the EVPN routes imported from other instances
-           (import-from-instance) are forwarded, for every entry that
-           does not set its own. A change imports the routes of this
-           family from those instances again, no session is reset. It
-           does nothing in a family that imports no instance.";
+          "How the EVPN routes imported from other instances of this
+           router are forwarded: for every import-from-instance entry
+           that does not set its own, and for every route that the
+           family imports from the VPN by route target (import-from-vpn)
+           and that another instance of this router exported to the VPN.
+           Such an import names no source, so this value governs it for
+           every source. A route from the default instance is forwarded
+           direct whatever the value is. A change imports the routes of
+           this family from those instances again, no session is reset.
+           It does nothing in a family that imports neither from an
+           instance nor from the VPN.";
       }
     }
   }

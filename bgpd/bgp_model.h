@@ -944,15 +944,21 @@ extern void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst);
  */
 extern const char *bgp_model_vpn_import_vrf(const struct lyd_node *entry);
 /*
- * evpn-route-next-hop of entry (an import-from-instance entry):
- * the entry's own where it writes one, else the one of its family, else
- * the default, source-instance.
+ * bgp_model_vpn_evpn_nh(): evpn-route-next-hop of entry (an
+ * import-from-instance entry): the entry's own where it writes one, else
+ * the one of its family.
+ *
+ * bgp_model_vpn_family_evpn_nh(): evpn-route-next-hop of vpn (the
+ * vpn-leaking container of a family): its own where it writes one, else
+ * the default, source-instance. It governs the entries that write none
+ * and the routes the family imports by route target.
  */
 enum bgp_model_evpn_nh {
 	BGP_MODEL_EVPN_NH_SOURCE_INSTANCE,
 	BGP_MODEL_EVPN_NH_DIRECT,
 };
 extern enum bgp_model_evpn_nh bgp_model_vpn_evpn_nh(const struct lyd_node *entry);
+extern enum bgp_model_evpn_nh bgp_model_vpn_family_evpn_nh(const struct lyd_node *vpn);
 extern const char *bgp_model_instance_key(const struct lyd_node *inst);
 extern bool bgp_model_vpn_imported(const struct lyd_node *root, const char *family,
 				   const char *key);

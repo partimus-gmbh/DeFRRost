@@ -134,6 +134,21 @@ extern bool bgp_vrf_import_evpn_direct_set(struct bgp *bgp, afi_t afi, const cha
 					   bool direct);
 
 /*
+ * Model: vpn-leaking/evpn-route-next-hop of the family
+ * (bgp_model_vpn_family_evpn_nh()).
+ *
+ * Whether bgp leaks the EVPN routes it imports from the VPN by route
+ * target (import vpn) in afi, where another instance of this router
+ * exported them, by their own EVPN forwarding (direct, true) or through
+ * the source's VRF device (false, the default). A named import does not
+ * read it: its model resolves each entry against the family's value
+ * (bgp_vrf_import_evpn_direct_set()). A change imports the routes of
+ * bgp's family again as there. An equal value changes and calls nothing.
+ * Returns whether the value changed.
+ */
+extern bool bgp_vpn_import_evpn_direct_set(struct bgp *bgp, afi_t afi, bool direct);
+
+/*
  * CLI: [no$no] bgp retain route-target all
  *
  * afi: of the VPN family (SAFI_MPLS_VPN) of the node. No check: the

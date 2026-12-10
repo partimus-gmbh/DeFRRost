@@ -442,6 +442,17 @@ bool bgp_vrf_import_evpn_direct_set(struct bgp *bgp, afi_t afi, const char *name
 	return true;
 }
 
+bool bgp_vpn_import_evpn_direct_set(struct bgp *bgp, afi_t afi, bool direct)
+{
+	struct vpn_policy *policy = &bgp->vpn_policy[afi];
+
+	if (policy->import_vpn_evpn_direct == direct)
+		return false;
+	policy->import_vpn_evpn_direct = direct;
+	vrf_import_forwarding_changed(bgp, afi);
+	return true;
+}
+
 /* The retain flag of the VPN family of afi, and the clear when it changes. */
 static void bgp_vpn_retain_rt_all_apply(struct bgp *bgp, afi_t afi, bool yes,
 					struct bgp_cfg_out *out)

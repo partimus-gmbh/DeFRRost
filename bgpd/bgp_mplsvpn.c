@@ -2868,11 +2868,10 @@ enum vrf_import_forwarding {
  * this router's own, which no other router knows, so the copy never
  * forwards by it. Such a leak of an EVPN route, with the source's L3VNI or
  * a downstream VNI route, forwards as evpn-route-next-hop of the import
- * says: through the source's VRF device (source-instance, also for an
- * import by route target, which names no source), or by the route's own
- * EVPN forwarding (direct, and from the default instance, which has no VRF
- * device). Every other route leaked between instances forwards by its
- * next hop in the source.
+ * says (vrf_import_evpn_direct()): through the source's VRF device
+ * (source-instance), or by the route's own EVPN forwarding (direct, and
+ * from the default instance, which has no VRF device). Every other route
+ * leaked between instances forwards by its next hop in the source.
  */
 static enum vrf_import_forwarding vrf_import_forwarding(const struct bgp *to_bgp, afi_t afi,
 							const struct bgp *src_vrf,
@@ -4039,12 +4038,19 @@ void vrf_import_forwarding_changed(struct bgp *to_bgp, afi_t afi)
 
 bool vrf_import_evpn_direct(const struct bgp *to_bgp, afi_t afi, const char *src_name)
 {
+	const struct vpn_policy *policy = &to_bgp->vpn_policy[afi];
 	struct listnode *node;
 	const char *vname;
 
-	if (!src_name || !to_bgp->vpn_policy[afi].import_vrf_evpn_direct)
+	/*
+	 * An import by route target names no source: the family's value. A
+	 * named import imports the sources it names only, each by its own.
+	 */
+	if (!CHECK_FLAG(to_bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT))
+		return policy->import_vpn_evpn_direct;
+	if (!src_name || !policy->import_vrf_evpn_direct)
 		return false;
-	for (ALL_LIST_ELEMENTS_RO(to_bgp->vpn_policy[afi].import_vrf_evpn_direct, node, vname))
+	for (ALL_LIST_ELEMENTS_RO(policy->import_vrf_evpn_direct, node, vname))
 		if (!strcmp(vname, src_name))
 			return true;
 	return false;
@@ -4054,6 +4060,11 @@ const char *bgp_vrf_import_evpn_next_hop_str(const struct bgp *to_bgp, afi_t afi
 					     const char *src_name)
 {
 	return vrf_import_evpn_direct(to_bgp, afi, src_name) ? "direct" : "source-instance";
+}
+
+const char *bgp_vpn_import_evpn_next_hop_str(const struct bgp *to_bgp, afi_t afi)
+{
+	return to_bgp->vpn_policy[afi].import_vpn_evpn_direct ? "direct" : "source-instance";
 }
 
 /*

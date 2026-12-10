@@ -132,21 +132,25 @@ void vrf_unimport_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char 
 extern void vrf_import_source_changed(struct bgp *from_bgp, afi_t afi);
 /*
  * Both modes. The forwarding to_bgp gives the copies it imports from
- * other instances in afi changed (bgp_vrf_import_evpn_direct_set()):
+ * other instances in afi changed (bgp_vrf_import_evpn_direct_set(),
+ * bgp_vpn_import_evpn_direct_set()):
  * every VPN path is imported into to_bgp again at the release of a leak
  * hold of its own (nested in the caller's), nothing is withdrawn first,
  * so a copy whose forwarding stays is not sent again.
  */
 extern void vrf_import_forwarding_changed(struct bgp *to_bgp, afi_t afi);
 /*
- * Whether to_bgp leaks the EVPN routes of the instance of src_name (a
- * name of its import_vrf list) in afi by their own EVPN forwarding
- * (evpn-route-next-hop direct), else through the VRF device of
- * that instance; and the value as the model spells it.
+ * Whether to_bgp leaks the EVPN routes of the instance of src_name in afi
+ * by their own EVPN forwarding (evpn-route-next-hop direct), else through
+ * the VRF device of that instance; and the value as the model spells it.
+ * A named import (import vrf) takes the value of its entry for src_name
+ * (a name of its import_vrf list), an import by route target (import vpn)
+ * the family's for every source (bgp_vpn_import_evpn_next_hop_str()).
  */
 extern bool vrf_import_evpn_direct(const struct bgp *to_bgp, afi_t afi, const char *src_name);
 extern const char *bgp_vrf_import_evpn_next_hop_str(const struct bgp *to_bgp, afi_t afi,
 						    const char *src_name);
+extern const char *bgp_vpn_import_evpn_next_hop_str(const struct bgp *to_bgp, afi_t afi);
 extern void vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
 				const struct prefix_rd *new_rd);
 /* The instance of a name of an import_vrf or export_vrf list */

@@ -376,6 +376,13 @@ struct vpn_policy {
 	 * through the source's VRF device; NULL where none.
 	 */
 	struct list *import_vrf_evpn_direct;
+	/*
+	 * Whether the EVPN routes that this instance imports from the VPN
+	 * by route target and that another instance of this router exported
+	 * are leaked by their own EVPN forwarding (evpn-route-next-hop of
+	 * the family direct), else through the source's VRF device.
+	 */
+	bool import_vpn_evpn_direct;
 
 	/*
 	 * if we are being exported to another vrf keep a list of

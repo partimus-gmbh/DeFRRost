@@ -1932,8 +1932,16 @@ classic ``import vpn``) a route that another instance of this router exported
 to the VPN leaks it from that instance too. The route's VPN label is one this
 router allocated, which no other router knows, so the copy never carries it,
 also where a labelled path leads to the route's next hop. An EVPN route is
-leaked as ``source-instance`` (``direct`` from the default VRF): the import
-names no source, ``evpn-route-next-hop`` has no value for it. Every other
+leaked as the importing family's ``evpn-route-next-hop`` says (``direct``
+from the default VRF, whatever it says): the import names no source, so the
+family's value governs the routes of every source, and a change at run time
+moves them as it moves those of a named import. A family that imports by
+route target has no ``import-from-instance`` entry (the two are refused
+together, and so is an entry for a source that exports to the VPN), so no
+entry's value competes with the family's. ``show bgp vrf IMPORTER
+ipv4|ipv6 unicast route-leak`` gives the value next to the import route
+targets (``importRtsEvpnRouteNextHop`` in JSON). The classic configuration
+has no command for it: its ``import vpn`` uses the default. Every other
 route goes by its next hop in the source instance.
 
 .. code-block:: json

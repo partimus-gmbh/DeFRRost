@@ -22,8 +22,10 @@
  *   a source writes its RD; an RD used once, over a source's RD; the AS
  *   rule of the leaking and the rule that a view has none, for an entry;
  * - evpn-route-next-hop of an entry, its own over the family's
- *   over the default, every cell of the two layers; written in an importer
- *   and in a family that imports nothing, not in a view.
+ *   over the default, every cell of the two layers; the family's alone, as
+ *   an import by route target reads it; written in an importer, in a
+ *   family that imports by route target and in a family that imports
+ *   nothing, not in a view.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -476,9 +478,26 @@ static bool evpn_nh_is(const char *family, const char *entry_body, enum bgp_mode
 	return ok;
 }
 
+/* The family's value in the tree whose IPv4 vpn-leaking of l3vpn default is body. */
+static bool family_evpn_nh_is(const char *body, enum bgp_model_evpn_nh want)
+{
+	char json[1024];
+	struct lyd_node *tree;
+	bool ok;
+
+	snprintfrr(json, sizeof(json), TREE(TENANTS(BASE(V4("%s")))), body);
+	tree = parsed(json);
+	ok = tree && vpn_of(tree) && bgp_model_vpn_family_evpn_nh(vpn_of(tree)) == want;
+	if (!tree)
+		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
+	lyd_free_all(tree);
+	return ok;
+}
+
 /*
  * evpn-route-next-hop of an entry: its own, else the family's,
- * else source-instance; every cell of the two layers.
+ * else source-instance; every cell of the two layers. The family's
+ * alone, as an import by route target reads it.
  */
 static void evpn_next_hop_cases(void)
 {
@@ -499,6 +518,17 @@ static void evpn_next_hop_cases(void)
 	      evpn_nh_is(EVPN_NH("source-instance") ",", "," EVPN_NH("direct"),
 			 BGP_MODEL_EVPN_NH_DIRECT));
 
+	check("EVPN route next hop: the family unset with an import by route target is source-instance",
+	      family_evpn_nh_is(IMPORT "," RT("import"), BGP_MODEL_EVPN_NH_SOURCE_INSTANCE));
+	check("EVPN route next hop: the family's direct with an import by route target",
+	      family_evpn_nh_is(IMPORT "," RT("import") "," EVPN_NH("direct"),
+				BGP_MODEL_EVPN_NH_DIRECT));
+	check("EVPN route next hop: the family's source-instance with an import by route target",
+	      family_evpn_nh_is(IMPORT "," RT("import") "," EVPN_NH("source-instance"),
+				BGP_MODEL_EVPN_NH_SOURCE_INSTANCE));
+
+	accepted("EVPN route next hop: written in a family that imports by route target",
+		 TREE(TENANTS(BASE(V4(IMPORT "," RT("import") "," EVPN_NH("direct"))))));
 	accepted("EVPN route next hop: written in an importer",
 		 TREE(TENANTS(BASE(V4(EVPN_NH("direct") "," IMP_WITH("," EVPN_NH(
 			 "source-instance")))) "," T("t1", V4(RD("as2", "65001", "1"))))));

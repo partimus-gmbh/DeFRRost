@@ -3882,16 +3882,22 @@ const char *bgp_model_vpn_import_vrf(const struct lyd_node *entry)
 	return l3vpn && bgp_model_tenant_bgp(l3vpn) ? bgp_model_tenant_vrf(l3vpn) : NULL;
 }
 
+static const char evpn_nh_leaf[] = "evpn-route-next-hop";
+
+enum bgp_model_evpn_nh bgp_model_vpn_family_evpn_nh(const struct lyd_node *vpn)
+{
+	return bgp_model_value_is(vpn, evpn_nh_leaf, "direct") ? BGP_MODEL_EVPN_NH_DIRECT
+							       : BGP_MODEL_EVPN_NH_SOURCE_INSTANCE;
+}
+
 enum bgp_model_evpn_nh bgp_model_vpn_evpn_nh(const struct lyd_node *entry)
 {
-	static const char leaf[] = "evpn-route-next-hop";
-	const struct lyd_node *at = entry;
-
-	/* the entry's own, else the family's (its vpn-leaking), else the default */
-	if (!bgp_model_written(at, leaf))
-		at = lyd_parent(entry);
-	return bgp_model_value_is(at, leaf, "direct") ? BGP_MODEL_EVPN_NH_DIRECT
-						      : BGP_MODEL_EVPN_NH_SOURCE_INSTANCE;
+	/* the entry's own, else the family's (its vpn-leaking) */
+	if (!bgp_model_written(entry, evpn_nh_leaf))
+		return bgp_model_vpn_family_evpn_nh(lyd_parent(entry));
+	return bgp_model_value_is(entry, evpn_nh_leaf, "direct")
+		       ? BGP_MODEL_EVPN_NH_DIRECT
+		       : BGP_MODEL_EVPN_NH_SOURCE_INSTANCE;
 }
 
 /* inst names key in an entry of family. */
