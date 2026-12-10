@@ -1262,6 +1262,68 @@ def test_daemon_files_that_choose_different_profiles_are_refused(tmp_path):
         assert sres.written == {}
 
 
+BGPD = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+
+
+def _zebra_profile(sres):
+    "The defaults container of the section of r1/zebra.conf, None if none."
+    _, doc = suite.conffile.split_section(sres.written["r1/zebra.conf"])
+    return (doc or {}).get("frr-defaults:defaults")
+
+
+def test_the_section_profile_of_bgpd_conf_goes_into_zebra_conf(tmp_path):
+    files = {
+        "r1/zebra.conf": "interface r1-eth0\n",
+        "r1/bgpd.conf": suite.conffile.with_section(
+            BGPD, {"frr-defaults:defaults": DATACENTER}
+        ),
+    }
+    sres = _tree(tmp_path, files)
+    assert sres.ok, sres.refusals
+    assert _zebra_profile(sres) == DATACENTER
+
+
+def test_a_section_decides_for_its_file_before_files_are_compared(tmp_path):
+    """The section of a file follows the file's lines: zebra.conf's
+    traditional line is overridden by its datacenter section, which agrees
+    with ospfd.conf's datacenter line. An empty defaults container sets
+    nothing, the line decides."""
+    for zsection in (DATACENTER, {}):
+        for bgpd in ("", BGPD):
+            files = {
+                "r1/zebra.conf": suite.conffile.with_section(
+                    "frr defaults traditional\ninterface r1-eth0\n"
+                    if zsection
+                    else "interface r1-eth0\n",
+                    {"frr-defaults:defaults": zsection},
+                ),
+                "r1/ospfd.conf": "frr defaults datacenter\nrouter ospf\n",
+            }
+            if bgpd:
+                files["r1/bgpd.conf"] = bgpd
+            sres = _tree(tmp_path / ("%d-%d" % (len(zsection), len(bgpd))), files)
+            refusals = sres.refusals if bgpd else sres.policy_only.refusals
+            assert refusals == [], (zsection, bgpd, refusals)
+            assert _zebra_profile(sres) == DATACENTER, (zsection, bgpd)
+
+
+def test_a_section_profile_against_another_files_line_is_refused(tmp_path):
+    traditional = {"profile": "frr-defaults:traditional"}
+    for bgpd in ("", BGPD):
+        files = {
+            "r1/zebra.conf": suite.conffile.with_section(
+                "interface r1-eth0\n", {"frr-defaults:defaults": traditional}
+            ),
+            "r1/ospfd.conf": "frr defaults datacenter\nrouter ospf\n",
+        }
+        if bgpd:
+            files["r1/bgpd.conf"] = bgpd
+        sres = _tree(tmp_path / str(len(bgpd)), files)
+        refusals = sres.refusals if bgpd else sres.policy_only.refusals
+        assert [r[3] for r in refusals] == [suite.PROFILES_DIFFER], refusals
+        assert sres.written == {}
+
+
 def test_frr_lines_in_a_file_whose_pairing_is_not_known_are_refused(tmp_path):
     sres = _tree(
         tmp_path,

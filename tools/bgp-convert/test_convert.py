@@ -209,6 +209,20 @@ def test_the_section_is_the_later_word_on_the_profile():
     assert doc["frr-defaults:defaults"] == DATACENTER["frr-defaults:defaults"]
 
 
+def test_an_empty_defaults_container_leaves_the_profile_line():
+    """A defaults container without the leaf sets no profile: the frr
+    defaults line of the file keeps choosing, with and without BGP."""
+    for head in (
+        "frr defaults datacenter\nrouter bgp 65001\n",
+        "frr defaults datacenter\nhostname r1\n",
+    ):
+        text = conffile.with_section(head, {"frr-defaults:defaults": {}})
+        new, fres = conffile.convert_text(text)
+        assert fres.refusals == []
+        _, doc = conffile.split_section(new)
+        assert doc["frr-defaults:defaults"] == DATACENTER["frr-defaults:defaults"]
+
+
 def test_a_file_without_bgp_or_frr_lines_is_left_alone():
     new, fres = conffile.convert_text("hostname r1\n!\n!\n")
     assert new is None
