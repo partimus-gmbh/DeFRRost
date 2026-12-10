@@ -308,6 +308,61 @@ static void leaf_add(struct load *load, const struct lysc_node *snode, const cha
 	}
 }
 
+static bool has_block(const struct lysc_ext_instance *exts)
+{
+	for (LYA_COUNT_T i = 0; i < LYA_COUNT(exts); i++)
+		if (is_defaults_ext(&exts[i], "profile"))
+			return true;
+	return false;
+}
+
+/*
+ * A block is read on a leaf only: one on the type of a leaf or leaf-list (its
+ * own or its typedef's) would be taken for nothing.
+ */
+static void type_check(struct load *load, const struct lysc_node *snode)
+{
+	const struct lysc_type *type = NULL;
+	char path[XPATH_MAXLEN];
+
+	if (snode->nodetype == LYS_LEAF)
+		type = ((const struct lysc_node_leaf *)snode)->type;
+	else if (snode->nodetype == LYS_LEAFLIST)
+		type = ((const struct lysc_node_leaflist *)snode)->type;
+	if (!type || !has_block(type->exts))
+		return;
+	lysc_path(snode, LYSC_PATH_DATA, path, sizeof(path));
+	fault(load, "%s: a profile block on the type, not on the leaf", path);
+}
+
+/*
+ * A leaf whose value the profile can give where it is not set: one that can
+ * be unset and has no other default.
+ */
+static bool leaf_fits(struct load *load, const struct lysc_node_leaf *sleaf, const char *path)
+{
+	bool fits = true;
+
+	if (sleaf->dflt.str) {
+		fault(load, "%s: a leaf with profile blocks has the YANG default %s", path,
+		      sleaf->dflt.str);
+		fits = false;
+	}
+	if (sleaf->flags & LYS_MAND_TRUE) {
+		fault(load, "%s: a leaf with profile blocks is mandatory", path);
+		fits = false;
+	}
+	if (sleaf->flags & LYS_CONFIG_R) {
+		fault(load, "%s: a leaf with profile blocks is config false", path);
+		fits = false;
+	}
+	if (sleaf->type->basetype == LY_TYPE_EMPTY) {
+		fault(load, "%s: a leaf with profile blocks is of type empty", path);
+		fits = false;
+	}
+	return fits;
+}
+
 /* The profile blocks of one node. */
 static void node_load(struct load *load, const struct lysc_node *snode, const char **value)
 {
@@ -340,22 +395,40 @@ static void node_load(struct load *load, const struct lysc_node *snode, const ch
 			fault(load, "%s: the block of %s has %u values, not one", path,
 			      ext->argument, count);
 			sound = false;
+		} else if (value[p]) {
+			fault(load, "%s: two blocks of the profile %s", path, ext->argument);
+			sound = false;
 		} else {
 			value[p] = text;
 		}
 	}
+	type_check(load, snode);
 	if (!any)
 		return;
 	if (snode->nodetype != LYS_LEAF) {
 		fault(load, "%s: profile blocks on a node that is no leaf", path);
 		return;
 	}
+	if (!leaf_fits(load, (const struct lysc_node_leaf *)snode, path))
+		sound = false;
 	if (traditional >= 0 && !value[traditional]) {
 		fault(load, "%s: no block of the profile traditional", path);
 		sound = false;
 	}
 	if (sound)
 		leaf_add(load, snode, path, value);
+}
+
+/* A block on a module statement is read for no leaf. */
+static void modules_check(struct load *load)
+{
+	const struct lys_module *module;
+	uint32_t idx = 0;
+
+	while ((module = ly_ctx_get_module_iter(ly_native_ctx, &idx)))
+		if (module->implemented && module->compiled && has_block(module->compiled->exts))
+			fault(load, "%s: a profile block on the module, not on a leaf",
+			      module->name);
 }
 
 struct walk {
@@ -442,6 +515,7 @@ unsigned int frr_profile_load(void (*fault_cb)(const char *msg, void *arg), void
 		/* every node of every implemented module, augments included */
 		yang_snodes_iterate(NULL, node_walk, 0, &walk);
 		XFREE(MTYPE_PROFILE_VALUE, walk.value);
+		modules_check(&load);
 	}
 	for (struct frr_profile_key *key = keys; key; key = key->next)
 		key_resolve(&load, key);
