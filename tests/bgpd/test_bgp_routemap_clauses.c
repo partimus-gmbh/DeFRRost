@@ -43,6 +43,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_routemap_nb.h"
 
@@ -428,6 +429,9 @@ static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,
 	&frr_route_map_info,
 	&frr_bgp_route_map_info,
+	/* frr-bgp: bgpd reads its profile defaults from it */
+	&frr_bgp_cli_info,
+	&frr_bgp_policy_cli_info,
 };
 
 int main(void)

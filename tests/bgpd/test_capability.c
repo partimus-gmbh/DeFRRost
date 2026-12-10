@@ -18,6 +18,7 @@
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_packet.h"
+#include "tests/bgpd/test_bgp_schema.h"
 
 #define VT100_RESET "\x1b[0m"
 #define VT100_RED "\x1b[31m"
@@ -1650,6 +1651,7 @@ int main(void)
 
 	qobj_init();
 	master = event_master_create(NULL);
+	bgp_test_schema_load();
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	vrf_init(NULL, NULL, NULL, NULL);
 	bgp_option_set(BGP_OPT_NO_LISTEN);
