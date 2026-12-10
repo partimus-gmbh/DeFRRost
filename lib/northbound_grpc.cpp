@@ -18,6 +18,7 @@
 #include "command.h"
 #include "lib_errors.h"
 #include "northbound.h"
+#include "defaults_show.h"
 #include "frr_pthread.h"
 
 #include <iostream>
@@ -510,6 +511,10 @@ static grpc::Status get_path(frr::DataTree *dt, const std::string &path,
 	if (err)
 		flog_warn(EC_LIB_LIBYANG, "%s: lyd_validate_all() failed: %s",
 			  __func__, ly_errmsg(ly_native_ctx));
+	// With the defaults, the unset profile leaves in the running profile.
+	if (!err && with_defaults)
+		frr_profile_defaults_add(&dnode_final,
+					 frr_profile_of_config(running_config->dnode));
 	// Dump data using the requested format.
 	if (!err)
 		err = data_tree_from_dnode(dt, dnode_final, lyd_format,
