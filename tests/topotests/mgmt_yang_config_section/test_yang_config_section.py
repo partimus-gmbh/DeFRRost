@@ -1597,6 +1597,39 @@ def test_frr_reload_strings_as_written(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
+def test_frr_reload_temp_dir_with_spaces(tgen):
+    """frr-reload compares a section in mgmtd's form also when the
+    temporary directory's path holds spaces: the same profile with and
+    without the module of its identity is no change. mgmtd prints an
+    identity of the leaf's own module without the module."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    tmpdir = "/tmp/frr reload tmp"
+
+    def section(profile):
+        data = copy(EXPECTED)
+        data["frr-defaults:defaults"] = {"profile": profile}
+        return with_section(text, data)
+
+    prefixed = topotest.get_file(section("frr-defaults:traditional"))
+    plain = topotest.get_file(section("traditional"))
+    try:
+        r1.cmd_raises("%s --reload %s" % (RELOAD, plain))
+        r1.cmd_raises("mkdir -p '%s'" % tmpdir)
+        out = r1.cmd_raises("TMPDIR='%s' %s --test %s" % (tmpdir, RELOAD, prefixed))
+        assert "YANG Section To Load" not in out, out
+    finally:
+        os.unlink(prefixed)
+        os.unlink(plain)
+        r1.cmd("rm -rf '%s'" % tmpdir)
+    fname = topotest.get_file(with_section(text, EXPECTED))
+    try:
+        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
+    finally:
+        os.unlink(fname)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
 def test_frr_reload_daemon_held_by_mgmtd(tgen):
     """A reload of one daemon whose configuration in the file's YANG section
     changed fails and names mgmtd, as preview and as reload: the section is
