@@ -1636,6 +1636,26 @@ def test_frr_reload_daemon_held_by_mgmtd(tgen):
     expect(check_irb_resolved, r1)
 
 
+def test_frr_reload_daemon_file_without_section(tgen):
+    """A file without a YANG section means no model-driven configuration:
+    a reload of one daemon whose configuration running holds there would
+    remove it, so it fails and names mgmtd, as preview and as reload, and
+    the configuration stays."""
+    r1 = tgen.gears["r1"]
+    fname = topotest.get_file(text_part(r1) + "\n")
+    try:
+        for daemon in ("bgpd", "zebra"):
+            for mode in ("test", "reload"):
+                cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
+                status, out, err = r1.net.cmd_status(cmd, warn=False)
+                assert status == 1, (cmd, out, err)
+                assert "mgmtd" in err and "frr-services" in err, (cmd, err)
+                assert {MODULE: services(r1)} == EXPECTED
+    finally:
+        os.unlink(fname)
+    expect(check_irb_resolved, r1)
+
+
 def test_frr_reload_test_reset(tgen):
     """The delta of frr-reload.py --test-reset, which the topotests' reset
     of a router to its configuration file (lib/common_config.py) applies
