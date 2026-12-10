@@ -88,7 +88,6 @@ def test_file_keeps_other_daemons_text_and_appends_the_section():
         }
     }
     assert new == (
-        "frr defaults traditional\n"
         "hostname r1\n"
         "interface r1-eth0\n"
         " ip address 10.0.0.1/24\n"
@@ -99,6 +98,39 @@ def test_file_keeps_other_daemons_text_and_appends_the_section():
         "!\n"
         "yang-config json\n" + json.dumps(expected_doc, indent=2) + "\n"
     )
+
+
+def test_the_profile_of_defaults_becomes_the_leaf():
+    "frr defaults datacenter is the leaf of the section, frr version goes."
+    text = (
+        "frr version 9.1\n"
+        "frr defaults datacenter\n"
+        "hostname r1\n"
+        "router bgp 65001\n"
+        " neighbor 10.0.0.2 remote-as external\n"
+    )
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    head, doc = conffile.split_section(new)
+    assert "frr " not in head, head
+    assert doc["frr-defaults:defaults"] == {"profile": "frr-defaults:datacenter"}
+    assert any("1: frr version 9.1: dropped" in note for note in fres.notes)
+
+
+def test_the_profile_traditional_is_dropped_with_a_note():
+    text = "frr defaults traditional\nrouter bgp 65001\n"
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    head, doc = conffile.split_section(new)
+    assert "frr " not in head, head
+    assert "frr-defaults:defaults" not in doc
+    assert any("1: frr defaults traditional: dropped" in note for note in fres.notes)
+
+
+def test_an_unknown_profile_is_refused():
+    new, fres = conffile.convert_text("frr defaults bogus\nrouter bgp 65001\n")
+    assert new is None
+    assert [r[1] for r in fres.refusals] == ["frr defaults bogus"]
 
 
 def test_a_line_of_another_daemon_leaves_the_instance_without_exit():

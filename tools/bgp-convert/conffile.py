@@ -19,6 +19,8 @@ import policy
 DIVIDER = classic.DIVIDER
 SECTION_NOT_POLICY = "the YANG section of the file holds more than route-maps and lists"
 SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
+# the profile of defaults: a leaf of the section, no line of the text
+PROFILE_TOP = "frr-defaults:defaults"
 POLICY_NOTE = "!\n! Route-maps and lists are the tree below.\n!\n"
 
 
@@ -46,6 +48,11 @@ class FileResult:
                     (len(head.splitlines()) + 1, DIVIDER, SECTION_NOT_POLICY, False)
                 )
             self.doc, _, self.notes = model.document_rds(self.result)
+            if self.result.profile:
+                self.doc[PROFILE_TOP] = {
+                    "profile": "frr-defaults:" + self.result.profile
+                }
+            self.notes += self.result.notes
             # the note before a section goes with it
             last = len(head.splitlines())
             kept = [

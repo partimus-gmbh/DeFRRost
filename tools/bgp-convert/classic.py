@@ -362,6 +362,10 @@ class Result:
         self.refusals = []
         self.bgp_lines = 0
         self.comments_dropped = 0
+        # the profile of defaults the file chose (frr defaults), None for
+        # traditional, and what was dropped of the frr lines
+        self.profile = None
+        self.notes = []
         # the policy objects the BGP names: (lineno, text, kind, key, the
         # context of a route-map's binding or None)
         self.refs = []
@@ -1414,8 +1418,35 @@ class Reader:
 
     # ----------------------------------------------------------- top level
 
+    def _frr(self, lineno, text, words):
+        """The lines frr defaults and frr version, which no daemon takes:
+        the profile becomes the leaf of frr-defaults, the rest is dropped
+        with a note. False for another frr line."""
+        if words[:1] == ["version"]:
+            self.res.notes.append(
+                "%d: %s: dropped, a configuration means the defaults of the "
+                "release that reads it" % (lineno, text)
+            )
+            return True
+        if words[:1] != ["defaults"]:
+            return False
+        if words[1:] == ["datacenter"]:
+            self.res.profile = "datacenter"
+        elif words[1:] == ["traditional"]:
+            self.res.notes.append(
+                "%d: %s: dropped, traditional is the profile of a "
+                "configuration that does not set it" % (lineno, text)
+            )
+        else:
+            self.res.refuse(
+                lineno, text, "a profile of defaults the model does not know"
+            )
+        return True
+
     def _top(self, lineno, raw, text):
         words = text.split()
+        if words[:1] == ["frr"] and self._frr(lineno, text, words[1:]):
+            return
         if words[:2] == ["router", "bgp"]:
             self.res.bgp_lines += 1
             self.interface = None
