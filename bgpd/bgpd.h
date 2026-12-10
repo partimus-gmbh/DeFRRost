@@ -371,6 +371,13 @@ struct vpn_policy {
 	struct list *import_vrf;
 
 	/*
+	 * The names of import_vrf whose downstream VNI routes are leaked
+	 * with their own VNI (evpn-route-next-hop direct), the others
+	 * through the source's VRF device; NULL where none.
+	 */
+	struct list *import_vrf_evpn_direct;
+
+	/*
 	 * if we are being exported to another vrf keep a list of
 	 * vrf names that we are being exported to.
 	 */

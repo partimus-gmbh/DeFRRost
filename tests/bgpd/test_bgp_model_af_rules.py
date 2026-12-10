@@ -116,11 +116,13 @@ BUILT = [
     "vpn-leaking/export-label-allocation",
     "vpn-leaking/export-route-map",
     "vpn-leaking/import-route-map",
+    "vpn-leaking/evpn-route-next-hop",
     "retain-all-vpn-routes",
     "install-interface",
     "distribute-fabric-topology/enabled",
     "distribute-fabric-topology/instance-id",
     "vpn-leaking/import-from-instance",
+    "vpn-leaking/import-from-instance/evpn-route-next-hop",
 ]
 
 CASES = [

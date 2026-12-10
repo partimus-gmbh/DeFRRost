@@ -7778,13 +7778,21 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 			json_object_string_add(json, "importFromVrfs", "none");
 			json_object_string_add(json, "importRts", "none");
 		} else {
+			json_object *json_evpn_nh = json_object_new_object();
+
 			json_import_vrfs = json_object_new_array();
 
-			for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].import_vrf, node, vname))
+			for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].import_vrf, node, vname)) {
 				json_object_array_add(json_import_vrfs,
 						      json_object_new_string(vname));
+				json_object_string_add(json_evpn_nh, vname,
+						       bgp_vrf_import_evpn_next_hop_str(bgp, afi,
+											vname));
+			}
 
 			json_object_object_add(json, "importFromVrfs", json_import_vrfs);
+			/* evpn-route-next-hop of each source */
+			json_object_object_add(json, "evpnRouteNextHop", json_evpn_nh);
 			dir = BGP_VPN_POLICY_DIR_FROMVPN;
 			if (bgp->vpn_policy[afi].rtlist[dir]) {
 				ecom_str = ecommunity_ecom2str(bgp->vpn_policy[afi].rtlist[dir],
@@ -7842,7 +7850,8 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 				get_afi_safi_str(afi, safi, false));
 
 			for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].import_vrf, node, vname))
-				vty_out(vty, "  %s\n", vname);
+				vty_out(vty, "  %s (EVPN route next hop %s)\n", vname,
+					bgp_vrf_import_evpn_next_hop_str(bgp, afi, vname));
 
 			dir = BGP_VPN_POLICY_DIR_FROMVPN;
 			ecom_str = NULL;

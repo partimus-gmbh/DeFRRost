@@ -3905,6 +3905,33 @@ void vrf_import_source_changed(struct bgp *from_bgp, afi_t afi)
 	vpn_leak_hold_release();
 }
 
+void vrf_import_forwarding_changed(struct bgp *to_bgp, afi_t afi)
+{
+	/* nothing is withdrawn: each copy is updated in place by its import */
+	vpn_leak_hold_take();
+	vpn_leak_hold_note(to_bgp, afi, BGP_VPN_POLICY_DIR_FROMVPN, true, false);
+	vpn_leak_hold_release();
+}
+
+bool vrf_import_evpn_direct(const struct bgp *to_bgp, afi_t afi, const char *src_name)
+{
+	struct listnode *node;
+	const char *vname;
+
+	if (!src_name || !to_bgp->vpn_policy[afi].import_vrf_evpn_direct)
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(to_bgp->vpn_policy[afi].import_vrf_evpn_direct, node, vname))
+		if (!strcmp(vname, src_name))
+			return true;
+	return false;
+}
+
+const char *bgp_vrf_import_evpn_next_hop_str(const struct bgp *to_bgp, afi_t afi,
+					     const char *src_name)
+{
+	return vrf_import_evpn_direct(to_bgp, afi, src_name) ? "direct" : "source-instance";
+}
+
 /*
  * The accept-own paths of the VPN table of
  * bgp_vpn in afi under the RD rd: their imports withdrawn at once, each

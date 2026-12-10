@@ -68,6 +68,16 @@ CASES = [
     "RD: a source's RD is an exporter's",
     "base AS: a tenant imports without l3vpn default",
     "view: import-from-instance in a view",
+    "EVPN route next hop: both unset is source-instance",
+    "EVPN route next hop: the entry unset takes the family's direct",
+    "EVPN route next hop: the entry unset takes the family's source-instance",
+    "EVPN route next hop: the entry's direct over the family unset",
+    "EVPN route next hop: the entry's source-instance over the family unset",
+    "EVPN route next hop: the entry's source-instance over the family's direct",
+    "EVPN route next hop: the entry's direct over the family's source-instance",
+    "EVPN route next hop: written in an importer",
+    "EVPN route next hop: written in a family that imports nothing",
+    "view: evpn-route-next-hop in a view",
 ]
 
 for case in CASES:

@@ -409,6 +409,39 @@ enum bgp_cfg_result bgp_vrf_import_unset(struct bgp *bgp, afi_t afi, const char 
 	return BGP_CFG_OK;
 }
 
+static void bgp_vrf_import_evpn_name_free(void *data)
+{
+	char *name = data;
+
+	XFREE(MTYPE_TMP, name);
+}
+
+bool bgp_vrf_import_evpn_direct_set(struct bgp *bgp, afi_t afi, const char *name, bool direct)
+{
+	struct vpn_policy *policy = &bgp->vpn_policy[afi];
+	struct listnode *node = NULL;
+	char *vname;
+
+	if (policy->import_vrf_evpn_direct)
+		for (ALL_LIST_ELEMENTS_RO(policy->import_vrf_evpn_direct, node, vname))
+			if (!strcmp(vname, name))
+				break;
+	if (!!node == direct)
+		return false;
+	if (direct) {
+		if (!policy->import_vrf_evpn_direct) {
+			policy->import_vrf_evpn_direct = list_new();
+			policy->import_vrf_evpn_direct->del = bgp_vrf_import_evpn_name_free;
+		}
+		listnode_add(policy->import_vrf_evpn_direct, XSTRDUP(MTYPE_TMP, name));
+	} else {
+		bgp_vrf_import_evpn_name_free(listgetdata(node));
+		list_delete_node(policy->import_vrf_evpn_direct, node);
+	}
+	vrf_import_forwarding_changed(bgp, afi);
+	return true;
+}
+
 /* The retain flag of the VPN family of afi, and the clear when it changes. */
 static void bgp_vpn_retain_rt_all_apply(struct bgp *bgp, afi_t afi, bool yes,
 					struct bgp_cfg_out *out)

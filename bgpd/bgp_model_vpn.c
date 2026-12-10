@@ -388,6 +388,45 @@ void bgp_model_vpn_unimports_apply(struct bgp *bgp, const struct lyd_node *inst)
 		}
 }
 
+/*
+ * evpn-route-next-hop of every source of afi of bgp as vpn (NULL:
+ * none) resolves it: a name bgp keeps as direct that no entry names, or
+ * whose entry resolves to source-instance, goes, and every entry that
+ * resolves to direct is kept.
+ */
+static void vpn_evpn_next_hop_apply(struct bgp *bgp, afi_t afi, const struct lyd_node *vpn)
+{
+	struct list *direct = bgp->vpn_policy[afi].import_vrf_evpn_direct;
+	struct listnode *node, *nnode;
+	const struct lyd_node *entry;
+	char name[VRF_NAMSIZ + 1];
+	const char *vrf;
+	char *vname;
+
+	if (direct)
+		for (ALL_LIST_ELEMENTS(direct, node, nnode, vname)) {
+			entry = vpn_import_entry(vpn, vname);
+			if (entry && bgp_model_vpn_evpn_nh(entry) == BGP_MODEL_EVPN_NH_DIRECT)
+				continue;
+			/* the set frees the list's copy of the name */
+			strlcpy(name, vname, sizeof(name));
+			bgp_vrf_import_evpn_direct_set(bgp, afi, name, false);
+			zlog_info("BGP model: %s leaks the downstream VNI routes of %s in %s through its VRF device",
+				  bgp->name_pretty, name, afi2str(afi));
+		}
+	if (!vpn)
+		return;
+	LY_LIST_FOR (lyd_child(vpn), entry) {
+		if (strcmp(entry->schema->name, "import-from-instance"))
+			continue;
+		vrf = bgp_model_vpn_import_vrf(entry);
+		if (vrf && bgp_model_vpn_evpn_nh(entry) == BGP_MODEL_EVPN_NH_DIRECT &&
+		    bgp_vrf_import_evpn_direct_set(bgp, afi, vrf, true))
+			zlog_info("BGP model: %s leaks the downstream VNI routes of %s in %s direct",
+				  bgp->name_pretty, vrf, afi2str(afi));
+	}
+}
+
 void bgp_model_vpn_imports_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
 	const struct lyd_node *vpn, *entry;
@@ -396,6 +435,7 @@ void bgp_model_vpn_imports_apply(struct bgp *bgp, const struct lyd_node *inst)
 
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		vpn = vpn_of(inst, afi);
+		vpn_evpn_next_hop_apply(bgp, afi, vpn);
 		if (!vpn)
 			continue;
 		LY_LIST_FOR (lyd_child(vpn), entry) {
