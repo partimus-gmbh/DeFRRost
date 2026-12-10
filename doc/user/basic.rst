@@ -696,6 +696,12 @@ Terminal Mode Commands
    This command displays the northbound/YANG configuration data for a
    daemon in text/vty, json, or xml format.
 
+   ``with-defaults`` adds the default values of the settings that are not
+   set. A setting whose default depends on the :ref:`profile <profile>` is
+   among them, with the value of the profile the daemon's running
+   configuration holds. ``show yang operational-data ... with-config`` shows
+   these values as well.
+
 .. clicmd:: show yang operational-data XPATH [{format <json|xml>|translate TRANSLATOR|with-config}] DAEMON
 
    Display the YANG operational data starting from XPATH. The default

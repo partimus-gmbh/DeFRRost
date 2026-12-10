@@ -376,6 +376,14 @@ MGMT Show commands
     Currently supported values for 'candidate' and 'running' only
     ('operational' shall be supported in future soon).
 
+    ``with-defaults all`` and ``with-defaults all-tag`` add the defaults of
+    the configuration (RFC 6243), ``all-tag`` marks them as defaults. A
+    setting that is not set and whose default depends on the
+    :ref:`profile <profile>` is among them, with the value of the profile
+    of the datastore read: the candidate's own, running's for running and
+    for the configuration that comes with the operational data. ``trim``
+    and the explicit mode (no ``with-defaults``) leave it out.
+
 .. clicmd:: show mgmt datastore-contents [candidate|operation|running] [xpath WORD] [file WORD] json|xml
 
     This command dumps the subtree pointed by the xpath in JSON or XML format. If filepath is
