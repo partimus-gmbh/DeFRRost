@@ -108,7 +108,6 @@ static const struct option lo_always[] = {
 	{ "version", no_argument, NULL, 'v' },
 	{ "daemon", no_argument, NULL, 'd' },
 	{ "module", no_argument, NULL, 'M' },
-	{ "profile", required_argument, NULL, 'F' },
 	{ "pathspace", required_argument, NULL, 'N' },
 	{ "graceful_restart", optional_argument, NULL, 'K' },
 	{ "vty_socket", required_argument, NULL, OPTION_VTYSOCK },
@@ -121,12 +120,11 @@ static const struct option lo_always[] = {
 	{ NULL }
 };
 static const struct optspec os_always = {
-	"hvdM:F:N:K::",
+	"hvdM:N:K::",
 	"  -h, --help         Display this help and exit\n"
 	"  -v, --version      Print program version\n"
 	"  -d, --daemon       Runs in daemon mode\n"
 	"  -M, --module       Load specified module\n"
-	"  -F, --profile      Use specified configuration profile\n"
 	"  -N, --pathspace    Insert prefix into config & socket paths\n"
 	"  -K, --graceful_restart   FRR starting in Graceful Restart mode, with optional route-cleanup timer\n"
 	"      --vty_socket   Override vty socket path\n"
@@ -440,32 +438,6 @@ static int frr_opt(int opt)
 		oc->next = NULL;
 		*modnext = oc;
 		modnext = &oc->next;
-		break;
-	case 'F':
-		if (!frr_defaults_profile_valid(optarg)) {
-			const char **p;
-			FILE *ofd = stderr;
-
-			if (!strcmp(optarg, "help"))
-				ofd = stdout;
-			else
-				fprintf(stderr,
-					"The \"%s\" configuration profile is not valid for this FRR version.\n",
-					optarg);
-
-			fprintf(ofd, "Available profiles are:\n");
-			for (p = frr_defaults_profiles; *p; p++)
-				fprintf(ofd, "%s%s\n",
-					strcmp(*p, DFLT_NAME) ? "   " : " * ",
-					*p);
-
-			if (ofd == stdout)
-				exit(0);
-			fprintf(ofd, "\n");
-			errors++;
-			break;
-		}
-		frr_defaults_profile_set(optarg);
 		break;
 	case 'i':
 		if (di->flags & FRR_NO_PID)

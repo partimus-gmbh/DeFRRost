@@ -30,7 +30,6 @@ FRR_USER="@enable_user@" # frr
 FRR_GROUP="@enable_group@" # frr
 FRR_VTY_GROUP="@enable_vty_group@" # frrvty
 FRR_CONFIG_MODE="@enable_configfile_mask@" # 0600
-FRR_DEFAULT_PROFILE="@DFLT_NAME@" # traditional / datacenter
 
 # ORDER MATTERS FOR $DAEMONS!
 # - keep zebra first
@@ -136,10 +135,31 @@ daemon_list() {
 # individual daemon management
 #
 
+# The profile of defaults is the leaf /frr-defaults:defaults/profile of the
+# configuration. A setting that used to choose it at the start fails the
+# start, so that a router never comes up with another profile than meant.
+# On a Cumulus system, a configuration that sets the leaf has chosen.
+profile_check() {
+	local was
+
+	if [ -n "${frr_profile:-}" ]; then
+		was="frr_profile=$frr_profile"
+	elif [ -n "${FRR_DEFAULT_PROFILE:-}" ]; then
+		was="FRR_DEFAULT_PROFILE=$FRR_DEFAULT_PROFILE"
+	elif [ -d /etc/cumulus ] && ! grep -qs '"frr-defaults:defaults"' "$C_PATH/frr.conf"; then
+		was="/etc/cumulus (chose datacenter)"
+	else
+		return 0
+	fi
+	log_failure_msg "$was no longer selects the profile of defaults: remove it and set the leaf /frr-defaults:defaults/profile in the yang-config json section of $C_PATH/frr.conf"
+	return 1
+}
+
 daemon_prep() {
 	local daemon inst cfg
 	daemon="$1"
 	inst="$2"
+	profile_check || return 1
 	[ "$daemon" = "watchfrr" ] && return 0
 	[ -x "$D_PATH/$daemon" ] || {
 		log_failure_msg "cannot start $daemon${inst:+ (instance $inst)}: daemon binary not installed"
@@ -359,17 +379,6 @@ if { declare -p watchfrr_options 2>/dev/null || true; } | grep -q '^declare -a';
 	unset watchfrr_options
 fi
 
-if test -z "$frr_profile"; then
-	# try to autodetect config profile
-	if test -d /etc/cumulus; then
-		frr_profile=datacenter
-	# elif test ...; then
-	# -- add your distro/system here
-	elif test -n "$FRR_DEFAULT_PROFILE"; then
-		frr_profile="$FRR_DEFAULT_PROFILE"
-	fi
-fi
-test -n "$frr_profile" && frr_global_options="$frr_global_options -F $frr_profile"
 
 #
 # other defaults and dispatch

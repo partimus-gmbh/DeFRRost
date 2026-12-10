@@ -12,7 +12,7 @@
 
 DEFINE_HOOK(frr_defaults_change, (), ());
 
-static char df_profile[128] = DFLT_NAME;
+static char df_profile[128] = "traditional";
 static struct frr_default *dflt_first = NULL, **dflt_next = &dflt_first;
 
 /* these are global for all FRR daemons.  they have to be, since we write an

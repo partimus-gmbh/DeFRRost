@@ -198,12 +198,9 @@ options from the list below.
 
 .. option:: --enable-datacenter
 
-   This option is deprecated as it is superseded by the `-F` (profile) command
-   line option which allows adjusting the setting at startup rather than
-   compile time.
-
-   Enable system defaults to work as if in a Data Center. See defaults.h
-   for what is changed by this configure option.
+   Removed: configure stops with an error. The profile of defaults is part
+   of the configuration (``frr defaults datacenter``), see
+   :ref:`profile`.
 
 .. option:: --enable-snmp
 

@@ -401,7 +401,7 @@ test# show run
 
 Current configuration:
 !
-frr defaults @DFLT_NAME@
+frr defaults traditional
 !
 hostname test
 domainname test.domain
@@ -415,7 +415,7 @@ foohost(config)# do show run
 
 Current configuration:
 !
-frr defaults @DFLT_NAME@
+frr defaults traditional
 !
 hostname foohost
 domainname test.domain

@@ -423,7 +423,7 @@ static void row_cases(void)
 			   rows[r].path, rows[r].macro);
 		check(name, ok);
 	}
-	frr_defaults_profile_set(DFLT_NAME);
+	frr_defaults_profile_set("traditional");
 }
 
 static void unblocked_cases(void)
@@ -455,7 +455,7 @@ static void unblocked_cases(void)
 		}
 		seen = seen || bgp != NULL;
 	}
-	frr_defaults_profile_set(DFLT_NAME);
+	frr_defaults_profile_set("traditional");
 
 	for (u = 0; u < UNBLOCKED_MAX; u++) {
 		snprintfrr(name, sizeof(name),
