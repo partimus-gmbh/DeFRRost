@@ -463,10 +463,6 @@ Settings affected by the profile
 +--------+---------------------------------------------+-----------------+----------------+
 | bgpd   | ``bgp default dynamic-capability``          | off             | on             |
 +--------+---------------------------------------------+-----------------+----------------+
-| ospfd  | ``log-adjacency-changes``                   | off             | on             |
-+--------+---------------------------------------------+-----------------+----------------+
-| ospf6d | ``log-adjacency-changes``                   | off             | on             |
-+--------+---------------------------------------------+-----------------+----------------+
 | zebra  | ``ip nht resolve-via-default``              | on              | off            |
 +--------+---------------------------------------------+-----------------+----------------+
 | zebra  | ``ipv6 nht resolve-via-default``            | on              | off            |
@@ -486,8 +482,8 @@ Settings affected by the profile
 ``bgp enforce-first-as`` are on in both profiles.
 
 bgpd and zebra follow a change at once, zebra in every VRF that does not
-set ``resolve-via-default``.  ospfd and ospf6d take theirs when the
-instance is made.
+set ``resolve-via-default``.  ``log-adjacency-changes`` of ospfd and ospf6d
+is off in both profiles.
 
 Upgrades
 ^^^^^^^^
