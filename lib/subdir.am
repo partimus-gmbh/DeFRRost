@@ -30,6 +30,7 @@ lib_libfrr_la_SOURCES = \
 	lib/debug.c \
 	lib/defaults.c \
 	lib/defaults_nb.c \
+	lib/defaults_show.c \
 	lib/defaults_yang.c \
 	lib/distribute.c \
 	lib/explicit_bzero.c \
@@ -228,6 +229,7 @@ nobase_pkginclude_HEADERS += \
 	lib/debug.h \
 	lib/defaults.h \
 	lib/defaults_nb.h \
+	lib/defaults_show.h \
 	lib/defaults_yang.h \
 	lib/distribute.h \
 	lib/ferr.h \
