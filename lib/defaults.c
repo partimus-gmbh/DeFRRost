@@ -12,7 +12,7 @@
 
 DEFINE_HOOK(frr_defaults_change, (), ());
 
-static char df_version[128] = FRR_VER_SHORT, df_profile[128] = DFLT_NAME;
+static char df_profile[128] = DFLT_NAME;
 static struct frr_default *dflt_first = NULL, **dflt_next = &dflt_first;
 
 /* these are global for all FRR daemons.  they have to be, since we write an
@@ -88,8 +88,11 @@ void frr_default_add(struct frr_default *dflt)
 	frr_default_apply_one(dflt, true);
 }
 
-static bool frr_match_version(const char *name, const char *vspec,
-			      const char *version, bool check)
+/*
+ * The entries of a default match against this release: a configuration
+ * means the defaults of the release that reads it.
+ */
+static bool frr_match_version(const char *name, const char *vspec, bool check)
 {
 	int cmp;
 	static const struct spec {
@@ -125,7 +128,7 @@ static bool frr_match_version(const char *name, const char *vspec,
 	while (isspace((unsigned char)*vspec))
 		vspec++;
 
-	cmp = frr_version_cmp(version, vspec);
+	cmp = frr_version_cmp(FRR_VER_SHORT, vspec);
 	if (cmp == s->dir || (s->eq && cmp == 0))
 		return true;
 
@@ -135,29 +138,24 @@ static bool frr_match_version(const char *name, const char *vspec,
 static void frr_default_apply_one(struct frr_default *dflt, bool check)
 {
 	struct frr_default_entry *entry = dflt->entries;
-	struct frr_default_entry *dfltentry = NULL, *saveentry = NULL;
+	struct frr_default_entry *dfltentry = NULL, *saveentry;
 
 	for (; entry->match_version || entry->match_profile; entry++) {
 		if (entry->match_profile
 			&& strcmp(entry->match_profile, df_profile))
 			continue;
 
-		if (!dfltentry && frr_match_version(dflt->name,
-				entry->match_version, df_version, check))
+		if (frr_match_version(dflt->name, entry->match_version, check) && !dfltentry) {
 			dfltentry = entry;
-		if (!saveentry && frr_match_version(dflt->name,
-				entry->match_version, FRR_VER_SHORT, check))
-			saveentry = entry;
-
-		if (dfltentry && saveentry && !check)
-			break;
+			if (!check)
+				break;
+		}
 	}
 	/* found default or arrived at last entry that has NULL,NULL spec */
 
 	if (!dfltentry)
 		dfltentry = entry;
-	if (!saveentry)
-		saveentry = entry;
+	saveentry = dfltentry;
 
 	if (dflt->dflt_bool)
 		*dflt->dflt_bool = dfltentry->val_bool;
@@ -199,11 +197,6 @@ bool frr_defaults_profile_valid(const char *profile)
 	return false;
 }
 
-const char *frr_defaults_version(void)
-{
-	return df_version;
-}
-
 const char *frr_defaults_profile(void)
 {
 	return df_profile;
@@ -217,17 +210,7 @@ enum frr_default_profile frr_default_chosen(void)
 	return FRR_DEFAULT_TRADITIONAL;
 }
 
-/* A setting of the same profile or version again is no change. */
-void frr_defaults_version_set(const char *version)
-{
-	bool change = strncmp(df_version, version, sizeof(df_version) - 1) != 0;
-
-	strlcpy(df_version, version, sizeof(df_version));
-	frr_defaults_apply();
-	if (change)
-		hook_call(frr_defaults_change);
-}
-
+/* A setting of the same profile again is no change. */
 void frr_defaults_profile_set(const char *profile)
 {
 	bool change = strncmp(df_profile, profile, sizeof(df_profile) - 1) != 0;

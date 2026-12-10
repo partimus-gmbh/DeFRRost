@@ -2547,8 +2547,7 @@ void bgp_model_out_line(struct bgp_cfg_out *out, char *buf, size_t len)
 }
 
 /*
- * The profile of defaults (frr defaults) or its version (frr version)
- * changed: what the tree does not write is the default of the profile as it
+ * The profile of defaults (frr defaults) changed: what the tree does not write is the default of the profile as it
  * is now, so the running tree is applied again, as a commit of it would
  * be. Every setting compares the tree with what the instance holds, so
  * what the change leaves alone is not touched, and a value the tree writes

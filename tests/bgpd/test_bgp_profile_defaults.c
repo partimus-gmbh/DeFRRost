@@ -5,14 +5,11 @@
  * a leaf is unset:
  * - every leaf of frr-bgp with a profile block has a row here, and every
  *   row's leaf has a block;
- * - for each row, in the traditional and the datacenter profile, at this
- *   release and at the releases the blocks' 'before' statements name and
- *   the ones just older, the value of the blocks is the macro's: the
- *   booleans as bgp_profile_bool() gives them, the timers as a new
- *   instance holds them;
- * - every macro without a block has one value in every profile and
- *   release, as its leaf's plain YANG default (or its lack of a leaf)
- *   assumes.
+ * - for each row, in the traditional and the datacenter profile, the
+ *   value of the blocks is the macro's: the booleans as bgp_profile_bool()
+ *   gives them, the timers as a new instance holds them;
+ * - every macro without a block has one value in every profile, as its
+ *   leaf's plain YANG default (or its lack of a leaf) assumes.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -271,73 +268,19 @@ static const struct lysp_ext_instance *block_of(const struct marked *leaf, const
 	return NULL;
 }
 
-/*
- * The value the blocks give a configuration of the release: that of the
- * nearest 'before' it is older than, else the block's own.
- */
-static const char *yang_value(const struct marked *leaf, const char *profile, const char *release)
+/* The value the blocks give an unset leaf in the profile. */
+static const char *yang_value(const struct marked *leaf, const char *profile)
 {
 	const struct lysp_ext_instance *block = block_of(leaf, profile);
-	const struct lysp_ext_instance *sub, *value, *nearest = NULL;
-	LYA_COUNT_T i;
+	const struct lysp_ext_instance *value;
 
 	if (!block)
 		return NULL;
-	for (i = 0; i < LYA_COUNT(block->exts); i++) {
-		sub = &block->exts[i];
-		if (strcmp(bare(sub->name), "before") ||
-		    frr_version_cmp(release, sub->argument) >= 0)
-			continue;
-		if (!nearest || frr_version_cmp(sub->argument, nearest->argument) < 0)
-			nearest = sub;
-	}
-	value = sub_find(nearest ? nearest->exts : block->exts, "value");
+	value = sub_find(block->exts, "value");
 	return value ? value->argument : NULL;
 }
 
-/* The release just older than a release "major.minor". */
-static void older(const char *release, char *buf, size_t size)
-{
-	unsigned int major = 0, minor = 0;
-
-	if (sscanf(release, "%u.%u", &major, &minor) < 1)
-		major = 1;
-	if (minor)
-		snprintfrr(buf, size, "%u.%u", major, minor - 1);
-	else
-		snprintfrr(buf, size, "%u.99", major ? major - 1 : 0);
-}
-
-/* The releases a row is checked at: this one, each 'before' and the one older. */
-static unsigned int releases_of(const struct marked *leaf, char (*out)[32], unsigned int max)
-{
-	const struct lysp_ext_instance *sub;
-	LYA_COUNT_T i, j;
-	unsigned int n = 0;
-
-	strlcpy(out[n++], FRR_VER_SHORT, sizeof(out[0]));
-	for (i = 0; i < LYA_COUNT(leaf->exts); i++) {
-		if (!is_profile(&leaf->exts[i]))
-			continue;
-		for (j = 0; j < LYA_COUNT(leaf->exts[i].exts); j++) {
-			sub = &leaf->exts[i].exts[j];
-			if (strcmp(bare(sub->name), "before") || n + 2 > max)
-				continue;
-			strlcpy(out[n++], sub->argument, sizeof(out[0]));
-			older(sub->argument, out[n], sizeof(out[0]));
-			n++;
-		}
-	}
-	return n;
-}
-
-static void defaults_set(const char *profile, const char *release)
-{
-	frr_defaults_profile_set(profile);
-	frr_defaults_version_set(release);
-}
-
-/* A new instance made under the profile and release the defaults have now. */
+/* A new instance made under the profile the defaults have now. */
 static struct bgp *instance_new(void)
 {
 	static unsigned int count;
@@ -441,8 +384,7 @@ static void schema_cases(const struct lys_module *module)
 			for (j = 0; j < LYA_COUNT(ext->exts); j++) {
 				if (!strcmp(bare(ext->exts[j].name), "value"))
 					values++;
-				else if (strcmp(bare(ext->exts[j].name), "before") ||
-					 !sub_find(ext->exts[j].exts, "value"))
+				else
 					ok = false;
 			}
 			if (values != 1)
@@ -458,74 +400,66 @@ static void schema_cases(const struct lys_module *module)
 
 static void row_cases(void)
 {
-	char releases[8][32];
 	char name[320], got[32];
-	unsigned int r, p, v, n;
+	unsigned int r, p;
 
 	for (r = 0; r < array_size(rows); r++) {
 		const struct marked *leaf = marked_find(rows[r].path);
 		bool ok = leaf != NULL;
 
-		n = leaf ? releases_of(leaf, releases, array_size(releases)) : 0;
-		for (p = 0; p < array_size(profiles); p++)
-			for (v = 0; v < n; v++) {
-				const char *want;
+		for (p = 0; leaf && p < array_size(profiles); p++) {
+			const char *want;
 
-				defaults_set(profiles[p], releases[v]);
-				want = yang_value(leaf, profiles[p], releases[v]);
-				macro_value(r, got, sizeof(got));
-				if (want && !strcmp(want, got))
-					continue;
-				printf("  %s, %s, release %s: profile block %s, %s %s\n",
-				       rows[r].path, profiles[p], releases[v], want ?: "(none)",
-				       rows[r].macro, got);
-				ok = false;
-			}
-		snprintfrr(name, sizeof(name),
-			   "profile defaults: %s is %s in every profile and release", rows[r].path,
-			   rows[r].macro);
+			frr_defaults_profile_set(profiles[p]);
+			want = yang_value(leaf, profiles[p]);
+			macro_value(r, got, sizeof(got));
+			if (want && !strcmp(want, got))
+				continue;
+			printf("  %s, %s: profile block %s, %s %s\n", rows[r].path, profiles[p],
+			       want ?: "(none)", rows[r].macro, got);
+			ok = false;
+		}
+		snprintfrr(name, sizeof(name), "profile defaults: %s is %s in every profile",
+			   rows[r].path, rows[r].macro);
 		check(name, ok);
 	}
-	defaults_set(DFLT_NAME, FRR_VER_SHORT);
+	frr_defaults_profile_set(DFLT_NAME);
 }
 
 static void unblocked_cases(void)
 {
-	static const char *const releases[] = { FRR_VER_SHORT, "7.0" };
 	bool first[UNBLOCKED_MAX], ok[UNBLOCKED_MAX];
 	char name[320];
-	unsigned int p, v, u;
+	unsigned int p, u;
 	bool seen = false;
 
 	for (u = 0; u < UNBLOCKED_MAX; u++)
 		ok[u] = true;
-	for (p = 0; p < array_size(profiles); p++)
-		for (v = 0; v < array_size(releases); v++) {
-			struct bgp *bgp;
+	for (p = 0; p < array_size(profiles); p++) {
+		struct bgp *bgp;
 
-			defaults_set(profiles[p], releases[v]);
-			bgp = instance_new();
-			for (u = 0; u < UNBLOCKED_MAX; u++) {
-				bool value = bgp && unblocked_value(bgp, u);
+		frr_defaults_profile_set(profiles[p]);
+		bgp = instance_new();
+		for (u = 0; u < UNBLOCKED_MAX; u++) {
+			bool value = bgp && unblocked_value(bgp, u);
 
-				if (!bgp)
-					ok[u] = false;
-				else if (!seen)
-					first[u] = value;
-				else if (value != first[u]) {
-					printf("  %s is %s in %s at release %s\n",
-					       unblocked_names[u], value ? "true" : "false",
-					       profiles[p], releases[v]);
-					ok[u] = false;
-				}
+			if (!bgp)
+				ok[u] = false;
+			else if (!seen)
+				first[u] = value;
+			else if (value != first[u]) {
+				printf("  %s is %s in %s\n", unblocked_names[u],
+				       value ? "true" : "false", profiles[p]);
+				ok[u] = false;
 			}
-			seen = seen || bgp != NULL;
 		}
-	defaults_set(DFLT_NAME, FRR_VER_SHORT);
+		seen = seen || bgp != NULL;
+	}
+	frr_defaults_profile_set(DFLT_NAME);
 
 	for (u = 0; u < UNBLOCKED_MAX; u++) {
 		snprintfrr(name, sizeof(name),
-			   "macros without a block: %s is one value in every profile and release",
+			   "macros without a block: %s is one value in every profile",
 			   unblocked_names[u]);
 		check(name, ok[u]);
 	}

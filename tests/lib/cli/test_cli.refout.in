@@ -401,7 +401,6 @@ test# show run
 
 Current configuration:
 !
-frr version @PACKAGE_VERSION@
 frr defaults @DFLT_NAME@
 !
 hostname test
@@ -416,7 +415,6 @@ foohost(config)# do show run
 
 Current configuration:
 !
-frr version @PACKAGE_VERSION@
 frr defaults @DFLT_NAME@
 !
 hostname foohost

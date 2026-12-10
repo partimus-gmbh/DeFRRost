@@ -529,7 +529,6 @@ static void nb_cli_show_config_cmds(struct vty *vty, struct nb_config *config,
 
 	vty_out(vty, "Configuration:\n");
 	vty_out(vty, "!\n");
-	vty_out(vty, "frr version %s\n", FRR_VER_SHORT);
 	vty_out(vty, "frr defaults %s\n", frr_defaults_profile());
 
 	LY_LIST_FOR (config->dnode, root) {

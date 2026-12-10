@@ -4,12 +4,12 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The profile of defaults (`frr defaults`) and its version (`frr version`)
-against the instances of the BGP model that exist already.
+The profile of defaults (`frr defaults`) against the instances of the BGP
+model that exist already.
 
 r1 runs bgpd in model mode (bgpd --model). What the tree does not write is
-the default of the profile as it is now: a change of the profile or its
-version reaches every instance of the model in the same step, the base
+the default of the profile as it is now: a change of the profile reaches
+every instance of the model in the same step, the base
 instance and a view, and a value the tree writes stays. That also holds
 when bgpd restarts, takes the instance from mgmtd and only then the profile
 from the configuration file.
@@ -132,39 +132,10 @@ NOT_FOLLOWED_DATACENTER = [
     "no bgp deterministic-med",
 ]
 
-# Lines the classic writer prints for an instance that follows the profile
-# traditional of a configuration written by FRR 7.0: each of these defaults
-# changed after 7.0 (bgpd/bgp_vty.c, the FRR_CFG_DEFAULT_BOOL with a
-# match_version), and the writer compares with the defaults of this version.
-FOLLOWED_VERSION_7_0 = [
-    "no bgp network import-check",
-    "no bgp ebgp-requires-policy",
-    "no bgp suppress-duplicates",
-    "no bgp graceful-restart notification",
-    "no bgp hard-administrative-reset",
-    "no bgp enforce-first-as",
-]
-
 
 def profile(router, name):
     "Set the profile of defaults in every daemon of router."
     config(router, "configure terminal\nfrr defaults %s\n" % name)
-
-
-def version(router, number):
-    "Set the version of the defaults in every daemon of router."
-    config(router, "configure terminal\nfrr version %s\n" % number)
-
-
-def running_version(router):
-    "The version the running configuration is written by (lib/command.c)."
-    found = [
-        line.split()[2]
-        for line in router.vtysh_cmd("show running-config").splitlines()
-        if line.startswith("frr version ")
-    ]
-    assert found, "no frr version line in the running configuration"
-    return found[0]
 
 
 def test_bgpd_is_a_backend_in_model_mode(tgen):
@@ -228,33 +199,6 @@ def test_a_written_timer_stays_at_a_change_of_the_profile(tgen):
     assert timers(got[VIEW]) == [], got[VIEW]
     edit_ok(r1, "delete", BGP + "/neighbor-defaults/timers")
     assert timers(blocks(r1)[BASE]) == []
-
-
-def test_the_instances_follow_a_change_of_the_version(tgen):
-    """`frr version 7.0` gives the defaults of a configuration written by
-    7.0, and the instances take them; the version of the running build gives
-    those of now again."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    now = running_version(r1)
-    got = blocks(r1)
-    for name in (BASE, VIEW):
-        shown = [line for line in FOLLOWED_VERSION_7_0 if line in got[name]]
-        assert shown == [], (name, got[name])
-
-    version(r1, "7.0")
-    got = blocks(r1)
-    for name in (BASE, VIEW):
-        # all of them are shown
-        missing = [line for line in FOLLOWED_VERSION_7_0 if line not in got[name]]
-        assert missing == [], (name, got[name])
-
-    version(r1, now)
-    got = blocks(r1)
-    for name in (BASE, VIEW):
-        shown = [line for line in FOLLOWED_VERSION_7_0 if line in got[name]]
-        assert shown == [], (name, got[name])
 
 
 def test_the_profile_of_the_file_after_a_restart_of_bgpd(tgen):

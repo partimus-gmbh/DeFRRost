@@ -302,20 +302,6 @@ DEFUN (frr_defaults,
 	return rv;
 }
 
-DEFUN (frr_version,
-       frr_version_cmd,
-       "frr version VERSION...",
-       "FRRouting global parameters\n"
-       "version configuration was written by\n"
-       "version string\n")
-{
-	char *version = argv_concat(argv, argc, 2);
-
-	frr_defaults_version_set(version);
-	XFREE(MTYPE_TMP, version);
-	return CMD_SUCCESS;
-}
-
 static struct call_back {
 	struct timeval readin_time;
 
@@ -398,7 +384,6 @@ void lib_cmd_init(void)
 	cmd_variable_handler_register(default_var_handlers);
 
 	install_element(CONFIG_NODE, &frr_defaults_cmd);
-	install_element(CONFIG_NODE, &frr_version_cmd);
 
 	install_element(VIEW_NODE, &show_memory_cmd);
 	install_element(VIEW_NODE, &show_modules_cmd);

@@ -2675,13 +2675,9 @@ module frr-bgp {
         type boolean;
         frr-def:profile "frr-def:traditional" {
           frr-def:value "true";
-          frr-def:before "9.1" {
-            frr-def:value "false";
-          }
         }
         description
-          "See neighbor enforce-first-as. Profile default: true
-           (configurations from FRR before 9.1: false).";
+          "See neighbor enforce-first-as. Profile default: true.";
       }
       container timers {
         description
@@ -3026,17 +3022,14 @@ module frr-bgp {
       type boolean;
       frr-def:profile "frr-def:traditional" {
         frr-def:value "true";
-        frr-def:before "7.4" {
-          frr-def:value "false";
-        }
       }
       frr-def:profile "frr-def:datacenter" {
         frr-def:value "false";
       }
       description
         "eBGP sessions exchange no routes without an import and an export
-         policy (RFC 8212). Profile default: traditional true
-         (configurations from FRR before 7.4: false), datacenter false.";
+         policy (RFC 8212). Profile default: traditional true,
+         datacenter false.";
     }
 
     leaf log-neighbor-state-changes {
@@ -3092,31 +3085,23 @@ module frr-bgp {
       type boolean;
       frr-def:profile "frr-def:traditional" {
         frr-def:value "true";
-        frr-def:before "7.4" {
-          frr-def:value "false";
-        }
       }
       frr-def:profile "frr-def:datacenter" {
         frr-def:value "true";
       }
       description
         "A network prefix is advertised only while the RIB has a route
-         for it. Profile default: true (configurations from FRR before
-         7.4: false).";
+         for it. Profile default: true.";
     }
 
     leaf suppress-duplicate-updates {
       type boolean;
       frr-def:profile "frr-def:traditional" {
         frr-def:value "true";
-        frr-def:before "7.6" {
-          frr-def:value "false";
-        }
       }
       description
         "An UPDATE equal to the last one sent for a route is not sent
-         again. Profile default: true (configurations from FRR before
-         7.6: false).";
+         again. Profile default: true.";
     }
 
     leaf reject-as-sets {
@@ -3131,15 +3116,11 @@ module frr-bgp {
       type boolean;
       frr-def:profile "frr-def:traditional" {
         frr-def:value "true";
-        frr-def:before "8.3" {
-          frr-def:value "false";
-        }
       }
       description
         "A clear of a session sends the Hard Reset Cease subcode, so the
          peer drops the routes even with graceful restart (RFC 8538
-         section 3). Profile default: true (configurations from FRR
-         before 8.3: false).";
+         section 3). Profile default: true.";
     }
 
     leaf fast-external-failover {
@@ -3401,14 +3382,10 @@ module frr-bgp {
         type boolean;
         frr-def:profile "frr-def:traditional" {
           frr-def:value "true";
-          frr-def:before "8.3" {
-            frr-def:value "false";
-          }
         }
         description
           "Graceful restart also covers NOTIFICATION messages (N-bit,
-           RFC 8538). Profile default: true (configurations from FRR
-           before 8.3: false).";
+           RFC 8538). Profile default: true.";
       }
       leaf send-end-of-rib {
         type boolean;

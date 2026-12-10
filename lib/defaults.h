@@ -23,7 +23,9 @@ extern "C" {
  * entries are evaluated in order and the first matching is used.
  *
  * If both match_version and match_profile are specified, they must both
- * match.  A NULL value matches everything.
+ * match.  A NULL value matches everything.  match_version is compared with
+ * this release (FRR_VER_SHORT): a configuration means the defaults of the
+ * release that reads it.
  */
 struct frr_default_entry {
 	/* syntax: "(<|<=|==|>=|>) [whitespace] version", e.g.
@@ -48,13 +50,8 @@ struct frr_default {
 	/* for UI/debug use */
 	const char *name;
 
-	/* the following two sets of variables differ because the written
-	 * config always targets the *current* FRR version
-	 *
-	 * e.g. if you load a config that has "frr version 5.0" on 6.0
-	 *   *dflt_long => set to the default value in 5.0
-	 *   *save_long => set to the default value in 6.0
-	 * config save will write "frr version 6.0" with 6.0 defaults
+	/* the two sets of variables hold the same value: the one of this
+	 * release in the active profile
 	 */
 
 	/* variable holding the default value for reading/use */
@@ -118,9 +115,7 @@ struct frr_default {
 
 /* daemons don't need to call any of these, libfrr handles that */
 extern void frr_default_add(struct frr_default *dflt);
-extern void frr_defaults_version_set(const char *version);
 extern void frr_defaults_profile_set(const char *profile);
-extern const char *frr_defaults_version(void);
 extern const char *frr_defaults_profile(void);
 extern void frr_defaults_apply(void);
 
@@ -128,9 +123,8 @@ extern const char *frr_defaults_profiles[];
 extern bool frr_defaults_profile_valid(const char *profile);
 
 /*
- * Called after frr_defaults_profile_set() or frr_defaults_version_set()
- * changed the profile or the version, once the DFLT_ and SAVE_ variables
- * hold the values of the new one. A daemon whose objects take a default
+ * Called after frr_defaults_profile_set() changed the profile, once the
+ * DFLT_ and SAVE_ variables hold the values of the new one. A daemon whose objects take a default
  * at each change of their configuration (and not once, when they are
  * made) applies its configuration again here. The start option (-F) is
  * given before any daemon can register.
