@@ -485,9 +485,9 @@ Settings affected by the profile
 ``bgp graceful-restart notification``, ``bgp hard-administrative-reset`` and
 ``bgp enforce-first-as`` are on in both profiles.
 
-bgpd follows a change at once.  zebra takes the profile's value of
-``resolve-via-default`` when it learns a VRF, ospfd and ospf6d theirs when
-the instance is made.
+bgpd and zebra follow a change at once, zebra in every VRF that does not
+set ``resolve-via-default``.  ospfd and ospf6d take theirs when the
+instance is made.
 
 Upgrades
 ^^^^^^^^

@@ -1074,10 +1074,8 @@ DEFPY (show_ip_nht,
 
 		RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
 			if ((zvrf = vrf->info) != NULL) {
-				resolve_via_default =
-					(afi == AFI_IP)
-						? zvrf->zebra_rnh_ip_default_route
-						: zvrf->zebra_rnh_ipv6_default_route;
+				resolve_via_default = rnh_resolve_via_default(zvrf,
+									      afi2family(afi));
 
 				if (uj) {
 					json_vrf = json_object_new_object();
@@ -1124,9 +1122,7 @@ DEFPY (show_ip_nht,
 	}
 
 	zvrf = zebra_vrf_lookup_by_id(vrf_id);
-	resolve_via_default = (afi == AFI_IP)
-				      ? zvrf->zebra_rnh_ip_default_route
-				      : zvrf->zebra_rnh_ipv6_default_route;
+	resolve_via_default = rnh_resolve_via_default(zvrf, afi2family(afi));
 
 	if (uj) {
 		json = json_object_new_object();

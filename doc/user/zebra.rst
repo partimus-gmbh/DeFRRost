@@ -350,14 +350,24 @@ the default route.
    Allow IPv4 nexthop tracking to resolve via the default route. This parameter
    is configured per-VRF, so the command is also available in the VRF subnode.
 
-   This is enabled by default for a traditional profile.
+   A VRF that does not set it follows the profile of defaults (see
+   :ref:`profile`): on in ``traditional``, off in ``datacenter``. A change of
+   the profile applies at once to every such VRF, including the default VRF.
+   The ``no`` form turns it off, it does not return the VRF to the profile.
+   A set value is written in the running configuration, also when it equals
+   the profile's value.
 
 .. clicmd:: ipv6 nht resolve-via-default
 
    Allow IPv6 nexthop tracking to resolve via the default route. This parameter
    is configured per-VRF, so the command is also available in the VRF subnode.
 
-   This is enabled by default for a traditional profile.
+   A VRF that does not set it follows the profile of defaults (see
+   :ref:`profile`): on in ``traditional``, off in ``datacenter``. A change of
+   the profile applies at once to every such VRF, including the default VRF.
+   The ``no`` form turns it off, it does not return the VRF to the profile.
+   A set value is written in the running configuration, also when it equals
+   the profile's value.
 
 .. clicmd:: show ip nht [vrf NAME] [A.B.C.D|X:X::X:X] [mrib] [json]
 

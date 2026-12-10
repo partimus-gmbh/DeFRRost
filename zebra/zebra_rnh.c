@@ -21,6 +21,8 @@
 #include "nexthop.h"
 #include "vrf.h"
 #include "jhash.h"
+#include "defaults.h"
+#include "defaults_yang.h"
 
 #include "zebra/zebra_router.h"
 #include "zebra/rib.h"
@@ -86,9 +88,37 @@ static int rnh_rbtree_cmp(const struct rnh *rnh1, const struct rnh *rnh2)
 /* Declare the hash implementation - this stays private to zebra_rnh.c */
 DECLARE_RBTREE_UNIQ(rnh_rbtree, struct rnh, rnh_rbtree_item, rnh_rbtree_cmp);
 
+FRR_PROFILE_KEY(resolve_via_default_ipv4, FRR_PROFILE_BOOL,
+		"/frr-vrf:lib/vrf/frr-zebra:zebra/resolve-via-default");
+FRR_PROFILE_KEY(resolve_via_default_ipv6, FRR_PROFILE_BOOL,
+		"/frr-vrf:lib/vrf/frr-zebra:zebra/ipv6-resolve-via-default");
+
+/*
+ * The profile changed: every VRF whose leaf is unset may resolve through
+ * the default route now or no longer, its next hops are evaluated again as
+ * when the leaf is written.
+ */
+static int zebra_rnh_defaults_change(void)
+{
+	struct vrf *vrf;
+	struct zebra_vrf *zvrf;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
+		zvrf = vrf->info;
+		if (!zvrf)
+			continue;
+		if (zvrf->rnh_default_route[AFI_IP] == ZEBRA_RNH_DEFAULT_ROUTE_UNSET)
+			zebra_evaluate_rnh(zvrf, AFI_IP, 0, NULL, SAFI_UNICAST);
+		if (zvrf->rnh_default_route[AFI_IP6] == ZEBRA_RNH_DEFAULT_ROUTE_UNSET)
+			zebra_evaluate_rnh(zvrf, AFI_IP6, 0, NULL, SAFI_UNICAST);
+	}
+	return 0;
+}
+
 void zebra_rnh_init(void)
 {
 	hook_register(zserv_client_close, zebra_client_cleanup_rnh);
+	hook_register(frr_defaults_change, zebra_rnh_defaults_change);
 }
 
 static inline struct route_table *get_rnh_table(vrf_id_t vrfid, afi_t afi,
@@ -1629,11 +1659,31 @@ static int zebra_client_cleanup_rnh(struct zserv *client)
 	return 0;
 }
 
-int rnh_resolve_via_default(struct zebra_vrf *zvrf, int family)
+bool rnh_resolve_via_default(const struct zebra_vrf *zvrf, int family)
 {
-	if (((family == AF_INET) && zvrf->zebra_rnh_ip_default_route)
-	    || ((family == AF_INET6) && zvrf->zebra_rnh_ipv6_default_route))
-		return 1;
-	else
-		return 0;
+	afi_t afi = family2afi(family);
+
+	if (afi != AFI_IP && afi != AFI_IP6)
+		return false;
+	switch (zvrf->rnh_default_route[afi]) {
+	case ZEBRA_RNH_DEFAULT_ROUTE_ON:
+		return true;
+	case ZEBRA_RNH_DEFAULT_ROUTE_OFF:
+		return false;
+	case ZEBRA_RNH_DEFAULT_ROUTE_UNSET:
+		break;
+	}
+	return frr_profile_bool(afi == AFI_IP ? &resolve_via_default_ipv4
+					      : &resolve_via_default_ipv6);
+}
+
+void rnh_resolve_via_default_set(struct zebra_vrf *zvrf, afi_t afi,
+				 enum zebra_rnh_default_route setting)
+{
+	int family = afi2family(afi);
+	bool before = rnh_resolve_via_default(zvrf, family);
+
+	zvrf->rnh_default_route[afi] = setting;
+	if (rnh_resolve_via_default(zvrf, family) != before)
+		zebra_evaluate_rnh(zvrf, afi, 0, NULL, SAFI_UNICAST);
 }

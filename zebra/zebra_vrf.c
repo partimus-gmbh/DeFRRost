@@ -500,11 +500,6 @@ struct zebra_vrf *zebra_vrf_alloc(struct vrf *vrf)
 	zvrf->table_id = rt_table_main_id;
 	/* by default table ID is default one */
 
-	if (DFLT_ZEBRA_IP_NHT_RESOLVE_VIA_DEFAULT) {
-		zvrf->zebra_rnh_ip_default_route = true;
-		zvrf->zebra_rnh_ipv6_default_route = true;
-	}
-
 	return zvrf;
 }
 

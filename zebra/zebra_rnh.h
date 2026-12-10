@@ -9,6 +9,7 @@
 
 #include "prefix.h"
 #include "vty.h"
+#include "zebra/zebra_vrf.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,7 +47,14 @@ extern void zebra_print_rnh_table(vrf_id_t vrfid, afi_t afi, safi_t safi,
 				  struct vty *vty, const struct prefix *p,
 				  struct json_object *json);
 
-extern int rnh_resolve_via_default(struct zebra_vrf *zvrf, int family);
+/*
+ * Whether next hops of the family resolve through the default route in the
+ * VRF: its resolve-via-default leaf, unset the active profile's value.
+ */
+extern bool rnh_resolve_via_default(const struct zebra_vrf *zvrf, int family);
+/* The leaf written (ON, OFF) or deleted (UNSET): next hops follow. */
+extern void rnh_resolve_via_default_set(struct zebra_vrf *zvrf, afi_t afi,
+					enum zebra_rnh_default_route setting);
 
 extern bool rnh_nexthop_valid(const struct route_entry *re,
 			      const struct nexthop *nh);
