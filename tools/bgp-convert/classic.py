@@ -363,9 +363,11 @@ class Result:
         self.bgp_lines = 0
         self.comments_dropped = 0
         # the profile of defaults the file chose (frr defaults), None for
-        # traditional, and what was dropped of the frr lines
+        # traditional (the last line decides, as it did in the daemons),
+        # what was dropped of the frr lines and how many there were
         self.profile = None
         self.notes = []
+        self.frr_lines = 0
         # the policy objects the BGP names: (lineno, text, kind, key, the
         # context of a route-map's binding or None)
         self.refs = []
@@ -1422,17 +1424,19 @@ class Reader:
         """The lines frr defaults and frr version, which no daemon takes:
         the profile becomes the leaf of frr-defaults, the rest is dropped
         with a note. False for another frr line."""
+        if words[:1] not in (["version"], ["defaults"]):
+            return False
+        self.res.frr_lines += 1
         if words[:1] == ["version"]:
             self.res.notes.append(
                 "%d: %s: dropped, a configuration means the defaults of the "
                 "release that reads it" % (lineno, text)
             )
             return True
-        if words[:1] != ["defaults"]:
-            return False
         if words[1:] == ["datacenter"]:
             self.res.profile = "datacenter"
         elif words[1:] == ["traditional"]:
+            self.res.profile = None
             self.res.notes.append(
                 "%d: %s: dropped, traditional is the profile of a "
                 "configuration that does not set it" % (lineno, text)

@@ -48,10 +48,6 @@ class FileResult:
                     (len(head.splitlines()) + 1, DIVIDER, SECTION_NOT_POLICY, False)
                 )
             self.doc, _, self.notes = model.document_rds(self.result)
-            if self.result.profile:
-                self.doc[PROFILE_TOP] = {
-                    "profile": "frr-defaults:" + self.result.profile
-                }
             self.notes += self.result.notes
             # the note before a section goes with it
             last = len(head.splitlines())
@@ -68,10 +64,25 @@ class FileResult:
                 ]
                 self.doc.update(policy.modules(self.policy.objects))
             self.kept_text = _kept_text(kept)
+        elif self.result.frr_lines:
+            # no daemon takes the frr lines, a file without BGP loses them
+            # as well: the rest of the file stays as it is
+            head, section = split_section(text)
+            self.doc = dict(section or {})
+            self.notes += self.result.notes
+            last = len(head.splitlines())
+            self.kept_text = _kept_text([k for k in self.result.kept if k[0] <= last])
+        if self.converts and self.result.profile:
+            self.doc[PROFILE_TOP] = {"profile": "frr-defaults:" + self.result.profile}
 
     @property
     def has_bgp(self):
         return bool(self.result and self.result.bgp_lines)
+
+    @property
+    def converts(self):
+        "The file changes: it has BGP or frr lines."
+        return self.has_bgp or bool(self.result and self.result.frr_lines)
 
     @property
     def ok(self):
@@ -97,7 +108,14 @@ def with_section(text, doc):
     body = text
     if body and not body.endswith("\n"):
         body += "\n"
-    note = POLICY_NOTE if set(doc) <= policy.MODULES else SECTION_NOTE
+    # the profile alone needs no note
+    modules = set(doc) - {PROFILE_TOP}
+    if not modules:
+        note = "!\n"
+    elif modules <= policy.MODULES:
+        note = POLICY_NOTE
+    else:
+        note = SECTION_NOTE
     if body.endswith("!\n"):
         note = note[2:]
     return body + note + DIVIDER + "\n" + model.dumps(doc) + "\n"
@@ -121,8 +139,8 @@ def split_section(text):
 
 def convert_text(text, path="<text>"):
     """Convert one integrated file: (new text or None, FileResult). None
-    when the file was refused or has no BGP."""
+    when the file was refused or has neither BGP nor frr lines."""
     fres = FileResult(path, text)
-    if not fres.ok or not fres.has_bgp:
+    if not fres.ok or not fres.converts:
         return None, fres
     return with_section(fres.kept_text, fres.doc), fres
