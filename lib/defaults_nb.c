@@ -14,9 +14,13 @@
 
 /*
  * The leaf has the default traditional: deleting it is a modify to the
- * default. The profile is active at once, so that the rest of the same
- * transaction reads its defaults; frr_defaults_profile_set() announces the
- * change once the transaction ended (frr_defaults_change).
+ * default. The profile is active from this apply callback on: the apply
+ * callbacks that run after it in the order of the change read the new
+ * profile, those before it and every prepare and validate callback of the
+ * transaction read the old one. frr_defaults_profile_set() announces the
+ * change once the transaction ended (frr_defaults_change), when running holds
+ * the whole change, so a reader that must judge the whole change under the
+ * new profile does that from the announcement.
  */
 static int profile_modify(struct nb_cb_modify_args *args)
 {
