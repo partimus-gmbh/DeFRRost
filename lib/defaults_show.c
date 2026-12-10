@@ -68,13 +68,20 @@ static void defaults_up(struct lyd_node *parent)
 	}
 }
 
-/* A node made below parent (at the top when NULL), marked as a default. */
-static void placed(struct walk *walk, struct lyd_node *parent, struct lyd_node *node)
+/*
+ * A node made below parent (at the top when NULL), marked as a default. A
+ * node the tree refuses at the top (a copy that is no whole tree) is freed:
+ * false.
+ */
+static bool placed(struct walk *walk, struct lyd_node *parent, struct lyd_node *node)
 {
-	if (!parent)
-		lyd_insert_sibling(*walk->top, node, walk->top);
+	if (!parent && lyd_insert_sibling(*walk->top, node, walk->top)) {
+		lyd_free_tree(node);
+		return false;
+	}
 	node->flags |= LYD_DEFAULT;
 	defaults_up(parent);
+	return true;
 }
 
 static void removed(struct walk *walk, struct lyd_node *node)
@@ -136,7 +143,8 @@ static void leaf_add(struct walk *walk, struct lyd_node *parent, const struct ly
 	if (lyd_new_term(parent, snode->module, snode->name,
 			 frr_profile_leaf_string_in(leaf, walk->profile), 0, &node))
 		return;
-	placed(walk, parent, node);
+	if (!placed(walk, parent, node))
+		return;
 	if (!when_true(node))
 		removed(walk, node);
 }
@@ -154,7 +162,8 @@ static void container_walk(struct walk *walk, struct lyd_node *parent,
 		return;
 	if (lyd_new_inner(parent, snode->module, snode->name, 0, &node))
 		return;
-	placed(walk, parent, node);
+	if (!placed(walk, parent, node))
+		return;
 	if (when_true(node))
 		level(walk, node, lysc_node_child(snode));
 	if (!lyd_child(node))

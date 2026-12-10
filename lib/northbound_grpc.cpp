@@ -417,18 +417,28 @@ static struct lyd_node *dnode_from_data_tree(const frr::DataTree *dt,
 	return dnode;
 }
 
-static struct lyd_node *get_dnode_config(const std::string &path)
+/*
+ * With the defaults, the path is selected in a copy of the whole running
+ * tree with the unset profile leaves added, as mgmtd's get does: a profile
+ * leaf, or a container that holds one, is there to select.
+ */
+static struct lyd_node *get_dnode_config(const std::string &path,
+					 bool with_defaults)
 {
-	struct lyd_node *dnode;
+	const struct lyd_node *tree = running_config->dnode;
+	const char *xpath = path.empty() ? NULL : path.c_str();
+	struct lyd_node *shown = NULL, *dnode = NULL;
 
-	if (!yang_dnode_exists(running_config->dnode,
-			       path.empty() ? NULL : path.c_str()))
-		return NULL;
-
-	dnode = yang_dnode_get(running_config->dnode,
-			       path.empty() ? NULL : path.c_str());
+	if (with_defaults) {
+		shown = frr_profile_defaults_dup(tree,
+						 frr_profile_of_config(tree));
+		tree = shown;
+	}
+	if (yang_dnode_exists(tree, xpath))
+		dnode = yang_dnode_get(tree, xpath);
 	if (dnode)
 		dnode = yang_dnode_dup(dnode);
+	lyd_free_all(shown);
 
 	return dnode;
 }
@@ -453,7 +463,7 @@ static grpc::Status get_path(frr::DataTree *dt, const std::string &path,
 	// Configuration data.
 	if (type == frr::GetRequest_DataType_ALL
 	    || type == frr::GetRequest_DataType_CONFIG) {
-		dnode_config = get_dnode_config(path);
+		dnode_config = get_dnode_config(path, with_defaults);
 		if (!dnode_config)
 			return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
 					    "Data path not found");
@@ -511,10 +521,6 @@ static grpc::Status get_path(frr::DataTree *dt, const std::string &path,
 	if (err)
 		flog_warn(EC_LIB_LIBYANG, "%s: lyd_validate_all() failed: %s",
 			  __func__, ly_errmsg(ly_native_ctx));
-	// With the defaults, the unset profile leaves in the running profile.
-	if (!err && with_defaults)
-		frr_profile_defaults_add(&dnode_final,
-					 frr_profile_of_config(running_config->dnode));
 	// Dump data using the requested format.
 	if (!err)
 		err = data_tree_from_dnode(dt, dnode_final, lyd_format,
