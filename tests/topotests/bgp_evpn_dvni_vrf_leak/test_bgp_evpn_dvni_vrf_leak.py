@@ -5,8 +5,9 @@
 #
 
 """
-A downstream VNI route leaked between two l3vpn instances, and the
-forwarding path its traffic takes, as evpn-route-next-hop sets it.
+EVPN routes leaked between two l3vpn instances, an ordinary one and a
+downstream VNI one, and the forwarding path their traffic takes, as
+evpn-route-next-hop sets it.
 
     h1 --- r1-eth1 [r1] r1-eth0 --- r2-eth0 [r2]
                        r1-eth2 --- r2-eth1
@@ -19,8 +20,9 @@ dummy, it imports 65000:1000 too). r1 has hub (L3VNI 1000, SVI vlan100,
 it imports 65000:1000 and 65000:3000), t2 (no L3VNI, h1's subnets
 192.168.2.0/24 and 2001:db8:2::/64 on r1-eth1) and t3 (L3VNI 4000, SVI
 vlan400, no host). hub and t2 import from each other, t3 imports from
-hub (import-from-instance), in both families. The kernel routes "default
-dev hub" in t2 send everything else of t2 through hub.
+hub (import-from-instance), in both families, and advertises what it has
+as EVPN IP prefix routes. The kernel routes "default dev hub" in t2 send
+everything else of t2 through hub.
 
 In hub on r1, 203.0.113.0/24 is an ordinary EVPN route (VNI 1000, hub's
 own) and 203.0.120.0/24 a downstream VNI route (VNI 3000), the same for
@@ -28,11 +30,13 @@ the IPv6 prefixes. All are leaked into t2 and t3. An nftables rule on r1
 that drops what t2 sends out of hub's interfaces (vlan100, the VRF device
 hub) stands in for a filter of hub.
 
-The setting, of t2's family and of its entry for hub, decides how the
-leaked downstream VNI route forwards: source-instance (the default) as
-"dev hub", so its traffic passes hub; direct with VNI 3000 on vxlan48,
-past hub's filter. The ordinary leak goes out hub's SVI whatever the
-setting. The tests run in order and change the setting at run time.
+The setting, of t2's family and of its entry for hub, decides how both
+leaked routes forward: source-instance (the default) as "dev hub", so
+their traffic passes hub's VRF device and is looked up again in hub;
+direct with the route's own EVPN forwarding, the ordinary route to r2's
+VTEP on hub's SVI vlan100, the downstream VNI route with VNI 3000 on
+vxlan48, past hub's filter. The tests run in order and change the setting
+at run time.
 
 The second link carries a second EVPN session between r1 and r2 when a test
 adds it: hub then has two paths of each route, both through r2's VTEP, and
@@ -462,19 +466,26 @@ def _bgp_form(form, family):
     }
 
 
+def _kind_form(kind, form):
+    """The form of hub's route of kind ("dvni" or "ordinary") leaked as the
+    setting form says: direct is the route's own forwarding, which differs
+    by kind; source-instance is "dev hub" for both."""
+    if form == "direct" and kind == "ordinary":
+        return "ordinary"
+    return form
+
+
 def _expect_leaked(vrf, form, families=("ipv4", "ipv6")):
-    """The downstream VNI route of each family leaked into vrf on r1 has
-    form in the kernel, in zebra and in bgpd; the ordinary one is leaked as
-    always, through hub's SVI."""
+    """The downstream VNI route and the ordinary EVPN route of each family
+    leaked into vrf on r1 have form in the kernel, in zebra and in bgpd."""
     r1 = get_topogen().gears["r1"]
     for family in families:
         prefixes = FAMILIES[family]
-        _expect_kernel(r1, vrf, prefixes["dvni"], _kernel_form(form))
-        _expect_zebra(r1, vrf, prefixes["dvni"], _zebra_form(form))
-        _expect_bgp(r1, vrf, prefixes["dvni"], _bgp_form(form, family))
-        _expect_kernel(r1, vrf, prefixes["ordinary"], _kernel_form("ordinary"))
-        _expect_zebra(r1, vrf, prefixes["ordinary"], _zebra_form("ordinary"))
-        _expect_bgp(r1, vrf, prefixes["ordinary"], _bgp_form("ordinary", family))
+        for kind in ("dvni", "ordinary"):
+            leaked = _kind_form(kind, form)
+            _expect_kernel(r1, vrf, prefixes[kind], _kernel_form(leaked))
+            _expect_zebra(r1, vrf, prefixes[kind], _zebra_form(leaked))
+            _expect_bgp(r1, vrf, prefixes[kind], _bgp_form(leaked, family))
 
 
 def _expect_route_leak(vrf, value):
@@ -583,8 +594,9 @@ def _counters(router, table):
     return counters
 
 
-# The filter of hub on r1 and two counters that only count:
-# - hub-out: t2's traffic out of hub's SVI or VRF device (dropped if drop),
+# The filter of hub on r1, each rule with a counter:
+# - hub-dev: t2's traffic into hub's VRF device (dropped if drop),
+# - hub-svi: t2's traffic straight out of hub's SVI (dropped if drop),
 # - hub-in: traffic from hub into t2 (dropped if drop_replies),
 # - t2-vxlan: t2's traffic straight out of vxlan48 (never dropped).
 # ICMPv6 neighbor discovery passes, it is no traffic of h1.
@@ -595,8 +607,10 @@ def _r1_filter(r1, drop=True, drop_replies=False):
         [
             "nft add table inet f",
             "nft 'add chain inet f c { type filter hook forward priority 0 ; }'",
-            "nft add rule inet f c iifname t2 oifname '{ vlan100, hub }' counter %s "
-            'comment \\"hub-out\\"' % ("drop" if drop else "accept"),
+            "nft add rule inet f c iifname t2 oifname hub counter %s "
+            'comment \\"hub-dev\\"' % ("drop" if drop else "accept"),
+            "nft add rule inet f c iifname t2 oifname vlan100 counter %s "
+            'comment \\"hub-svi\\"' % ("drop" if drop else "accept"),
             "nft add rule inet f c iifname hub oifname '{ r1-eth1, t2 }' counter %s "
             'comment \\"hub-in\\"' % ("drop" if drop_replies else "accept"),
             "nft add rule inet f c iifname t2 oifname vxlan48 counter "
@@ -642,41 +656,53 @@ def _wait_reachable(destination):
 
 
 def _expect_pings(form):
-    """h1 pings r2's tenant address of each family through t2's leaked
-    downstream VNI route. source-instance: the requests pass hub, its
-    filter drops them all, and without the filter they reach tenant with
-    VNI 3000 through hub's own route. direct: they leave t2 straight out
-    of vxlan48, past hub's filter, and reach tenant."""
+    """h1 pings r2's address behind each leaked route of each family.
+    source-instance: the requests go into hub's VRF device, hub's filter
+    drops them all, and without the filter they reach r2 through hub's own
+    route. direct: the ordinary route's requests leave t2 straight out of
+    hub's SVI, where hub's filter drops them as well, the downstream VNI
+    route's out of vxlan48, past hub's filter, and reach tenant with VNI
+    3000."""
     r1 = get_topogen().gears["r1"]
     for family, prefixes in FAMILIES.items():
-        host = prefixes["dvni_host"]
-        tenant = "tenant-req-%s" % family
-        _wait_reachable(host)
-        _r1_filter(r1)
-        replies, delta = _ping_counted(host)
-        if form == "source-instance":
-            assert replies == 0, delta
-            assert delta["hub-out"] == PINGS, delta
-            assert delta["t2-vxlan"] == 0, delta
-            assert delta[tenant] == 0, delta
-        else:
-            assert delta["hub-out"] == 0, delta
-            assert delta["t2-vxlan"] == PINGS, delta
-            assert delta[tenant] == PINGS, delta
-            assert replies == PINGS, delta
-
-        _r1_filter(r1, drop=False)
-        replies, delta = _ping_counted(host)
-        assert replies == PINGS, delta
-        assert delta[tenant] == PINGS, delta
-        assert delta["hub-in"] == PINGS, delta
-        if form == "source-instance":
-            assert delta["hub-out"] == PINGS, delta
-            assert delta["t2-vxlan"] == 0, delta
-        else:
-            assert delta["hub-out"] == 0, delta
-            assert delta["t2-vxlan"] == PINGS, delta
+        for kind, host, counter in (
+            ("dvni", prefixes["dvni_host"], "tenant-req-%s" % family),
+            ("ordinary", prefixes["ordinary_host"], "hub-req-%s" % family),
+        ):
+            _expect_pings_of(_kind_form(kind, form), host, counter)
     r1.cmd("nft delete table inet f")
+
+
+def _expect_pings_of(leaked, host, counter):
+    """h1 pings host through t2's leaked route of the form leaked, first
+    against hub's filter, then without it. counter counts the requests that
+    reach r2."""
+    r1 = get_topogen().gears["r1"]
+    # the counters of t2's requests, by the way they leave t2
+    way = {
+        "source-instance": "hub-dev",
+        "ordinary": "hub-svi",
+        "direct": "t2-vxlan",
+    }[leaked]
+    _wait_reachable(host)
+    _r1_filter(r1)
+    replies, delta = _ping_counted(host)
+    for name in ("hub-dev", "hub-svi", "t2-vxlan"):
+        assert delta[name] == (PINGS if name == way else 0), (host, delta)
+    if leaked == "direct":
+        assert delta[counter] == PINGS, (host, delta)
+        assert replies == PINGS, (host, delta)
+    else:
+        assert replies == 0, (host, delta)
+        assert delta[counter] == 0, (host, delta)
+
+    _r1_filter(r1, drop=False)
+    replies, delta = _ping_counted(host)
+    assert replies == PINGS, (host, delta)
+    assert delta[counter] == PINGS, (host, delta)
+    assert delta["hub-in"] == PINGS, (host, delta)
+    for name in ("hub-dev", "hub-svi", "t2-vxlan"):
+        assert delta[name] == (PINGS if name == way else 0), (host, delta)
 
 
 def _t3_updates():
@@ -692,6 +718,54 @@ def _t3_updates():
         assert "version" in output, "r1: no route %s in t3" % prefixes["dvni"]
         updates[family] = output["version"]
     return updates
+
+
+def _t3_type5():
+    """r2's EVPN IP prefix routes that r1 advertises from t3 (route target
+    of VNI 4000), by prefix: the next hops of their paths."""
+    output = (
+        get_topogen()
+        .gears["r2"]
+        .vtysh_cmd("show bgp l2vpn evpn route type 5 json", isjson=True)
+    )
+    found = {}
+    for entry in output.values():
+        if not isinstance(entry, dict):
+            continue
+        for route in entry.values():
+            if not isinstance(route, dict):
+                continue
+            for paths in route.get("paths", []):
+                for path in paths if isinstance(paths, list) else [paths]:
+                    ecom = path.get("extendedCommunity", {}).get("string", "")
+                    if "RT:65000:%d" % T3_L3VNI not in ecom.split():
+                        continue
+                    prefix = "%s/%s" % (path.get("ip"), path.get("ipLen"))
+                    found.setdefault(prefix, set()).update(
+                        _host(nh.get("ip")) for nh in path.get("nexthops", [])
+                    )
+    return {prefix: sorted(nexthops) for prefix, nexthops in found.items()}
+
+
+def _expect_t3_type5():
+    """t3 advertises its copies of both routes of each family as EVPN IP
+    prefix routes with r1's VTEP as next hop, whatever form the copies
+    have: a copy through hub's VRF device is announced as every other."""
+    expected = {
+        prefixes[kind]: [R1_VTEP]
+        for prefixes in FAMILIES.values()
+        for kind in ("dvni", "ordinary")
+    }
+
+    def test_func():
+        found = _t3_type5()
+        return {prefix: found.get(prefix) for prefix in expected}
+
+    _, result = topotest.run_and_expect(test_func, expected, count=60, wait=1)
+    assert result == expected, "r2: type-5 routes of t3: %s, expected %s" % (
+        result,
+        expected,
+    )
 
 
 def _expect_state(form, t3_before):
@@ -793,42 +867,29 @@ def test_hub_bgp_routes():
 
 
 def test_default_source_instance():
-    """Neither layer set: the leaked downstream VNI route goes "dev hub"
-    without a VNI, in t2 (no L3VNI) and in t3 (an L3VNI of its own), in both
-    families."""
+    """Neither layer set: both leaked routes go "dev hub" without a next hop
+    address, a VNI and a router MAC, in t2 (no L3VNI) and in t3 (an L3VNI of
+    its own), in both families."""
     _skip_on_failure()
     _expect_route_leak("t2", "source-instance")
     _expect_route_leak("t3", "source-instance")
     _expect_leaked("t2", "source-instance")
     _expect_leaked("t3", "source-instance")
+    _expect_t3_type5()
 
 
 def test_ping_default_source_instance():
-    """With the default the requests pass hub's filter in both directions,
-    as the ordinary leak's do."""
+    """With the default the requests of both leaked routes pass hub's
+    filter in both directions."""
     _skip_on_failure()
     _expect_pings("source-instance")
 
 
-def test_ping_ordinary_leak_filtered():
-    """h1 pings r2's hub address through the ordinary leak: hub's filter
-    sees all requests and drops them, none reaches r2."""
-    tgen = _skip_on_failure()
-    for family, prefixes in FAMILIES.items():
-        _wait_reachable(prefixes["ordinary_host"])
-        _r1_filter(tgen.gears["r1"])
-        replies, delta = _ping_counted(prefixes["ordinary_host"])
-        assert replies == 0, delta
-        assert delta["hub-out"] == PINGS, delta
-        assert delta["t2-vxlan"] == 0, delta
-        assert delta["hub-req-%s" % family] == 0, delta
-    tgen.gears["r1"].cmd("nft delete table inet f")
-
-
 def test_family_direct():
-    """direct at the family layer, the entry unset: t2's copy keeps VNI
-    3000 on vxlan48 and its traffic bypasses hub's filter. t3 does not
-    change."""
+    """direct at the family layer, the entry unset: t2's copies take the
+    routes' own forwarding, the downstream VNI one keeps VNI 3000 on
+    vxlan48 and its traffic bypasses hub's filter, the ordinary one goes
+    to r2's VTEP on hub's SVI. t3 does not change."""
     _skip_on_failure()
     before = _t3_updates()
     _set(family_value="direct")
@@ -869,16 +930,20 @@ def test_entry_unset_back_to_default():
 
 
 def _withdraw_announce(form):
-    """r2 withdraws the downstream VNI routes (lo120 down) and announces
-    them again (up): t2's copies go and come back in form."""
+    """r2 withdraws the downstream VNI routes and the ordinary ones (lo120
+    and lo113 down) and announces them again (up): t2's copies go and come
+    back in form."""
     tgen = get_topogen()
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    r2.cmd_raises("ip link set dev lo120 down")
+    for device in ("lo120", "lo113"):
+        r2.cmd_raises("ip link set dev %s down" % device)
     for prefixes in FAMILIES.values():
-        _expect_kernel(r1, "t2", prefixes["dvni"], [])
-        _expect_zebra(r1, "t2", prefixes["dvni"], None)
-        _expect_bgp(r1, "t2", prefixes["dvni"], None)
-    r2.cmd_raises("ip link set dev lo120 up")
+        for kind in ("dvni", "ordinary"):
+            _expect_kernel(r1, "t2", prefixes[kind], [])
+            _expect_zebra(r1, "t2", prefixes[kind], None)
+            _expect_bgp(r1, "t2", prefixes[kind], None)
+    for device in ("lo120", "lo113"):
+        r2.cmd_raises("ip link set dev %s up" % device)
     _expect_leaked("t2", form)
     _expect_pings(form)
 
@@ -1010,14 +1075,15 @@ def test_gateway_ip_follows_the_form():
 
 
 def test_destination_with_l3vni_direct():
-    """t3, with an L3VNI of its own, set direct at its entry: its copy
-    carries VNI 3000 on vxlan48 as in t2, and t2, the other importer, keeps
-    the default."""
+    """t3, with an L3VNI of its own, set direct at its entry: its copies
+    take the routes' own forwarding as in t2, and t2, the other importer,
+    keeps the default."""
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
     _set("t3", entry_value="direct")
     _expect_route_leak("t3", "direct")
     _expect_leaked("t3", "direct")
+    _expect_t3_type5()
     _expect_route_leak("t2", "source-instance")
     _expect_leaked("t2", "source-instance")
     _set("t3")
