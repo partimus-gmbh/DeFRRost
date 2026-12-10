@@ -2178,6 +2178,31 @@ def test_frr_reload_apply_files(tgen):
     expect(check_text_config, r1)
 
 
+def test_rejected_section_kept_private(tgen):
+    """A section mgmtd refuses is kept next to its file, by vtysh -f and by
+    frr-reload, the owner's alone whatever the umask, also where an older
+    copy was readable by others."""
+    r1 = tgen.gears["r1"]
+    path = "/tmp/rejected-private.conf"
+    section = copy(EXPECTED)
+    section["frr-routing:routing"] = {}
+    write_daemon_file(r1, path, with_section(text_part(r1), section))
+    try:
+        for cmd in ("vtysh -f %s" % path, "%s --reload %s" % (RELOAD, path)):
+            r1.cmd("rm -f %s.yang-rejected" % path)
+            for older in (False, True):
+                if older:
+                    r1.cmd_raises("chmod 0644 %s.yang-rejected" % path)
+                status, out, err = r1.net.cmd_status("umask 022; " + cmd, warn=False)
+                assert status != 0, (cmd, out, err)
+                mode = r1.cmd_raises("stat -c %%a %s.yang-rejected" % path).strip()
+                assert mode == "600", (cmd, older, mode)
+    finally:
+        r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
+    assert {MODULE: services(r1)} == EXPECTED
+    expect(check_text_config, r1)
+
+
 # A vtysh for frr-reload's --bindir whose show running-config has legacy
 # text in Latin-1: a description of lo and the name of a key chain, each
 # with the byte 0xe9, which is no UTF-8.
