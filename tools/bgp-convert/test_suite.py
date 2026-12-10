@@ -1193,3 +1193,80 @@ def test_run_time_bgp_starts_from_a_file_with_a_policy_section(tmp_path):
         "address-family ipv4 unicast\\n"
         'neighbor 10.0.0.2 route-map M out")\n',
     )
+
+
+# ------------------------------------------------------- the frr lines
+
+DATACENTER = {"profile": "frr-defaults:datacenter"}
+
+
+def test_a_router_without_bgp_in_a_converted_suite_loses_its_frr_lines(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/frr.conf": INTEGRATED,
+            "r2/frr.conf": "frr version 9.1\nfrr defaults datacenter\nhostname r2\n",
+        },
+        START_PROGRAM + "    pass\n",
+    )
+    assert sres.ok, sres.refusals
+    head, doc = suite.conffile.split_section(sres.written["r2/frr.conf"])
+    assert head.startswith("hostname r2\n") and "frr " not in head, head
+    assert doc == {"frr-defaults:defaults": DATACENTER}
+    assert any("r2/frr.conf: 1: frr version 9.1: dropped" in n for n in sres.notes)
+
+
+def test_a_suite_without_bgp_loses_its_frr_lines(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/frr.conf": "frr defaults datacenter\nhostname r1\n",
+            "r2/frr.conf": "frr defaults traditional\nhostname r2\n",
+        },
+        START_PROGRAM + "    pass\n",
+    )
+    head, doc = suite.conffile.split_section(sres.written["r1/frr.conf"])
+    assert head.startswith("hostname r1\n") and "frr " not in head, head
+    assert doc == {"frr-defaults:defaults": DATACENTER}
+    assert sres.written["r2/frr.conf"] == "hostname r2\n"
+
+
+def test_the_frr_lines_of_daemon_files_go_into_the_section_of_zebra_conf(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/zebra.conf": "frr version 9.1\ninterface r1-eth0\n",
+            "r1/bgpd.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
+            "r1/ospfd.conf": "frr defaults datacenter\nrouter ospf\n",
+        },
+    )
+    assert sres.ok, sres.refusals
+    assert sres.outputs["r1/ospfd.conf"] == "router ospf\n"
+    head, doc = suite.conffile.split_section(sres.outputs["r1/zebra.conf"])
+    assert head.startswith("interface r1-eth0\n") and "frr " not in head, head
+    assert doc["frr-defaults:defaults"] == DATACENTER
+    assert "frr-services:services" in doc
+
+
+def test_daemon_files_that_choose_different_profiles_are_refused(tmp_path):
+    for bgpd in ("", "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"):
+        files = {
+            "r1/zebra.conf": "frr defaults traditional\ninterface r1-eth0\n",
+            "r1/ospfd.conf": "frr defaults datacenter\nrouter ospf\n",
+        }
+        if bgpd:
+            files["r1/bgpd.conf"] = bgpd
+        sres = _tree(tmp_path / str(len(bgpd)), files)
+        refusals = sres.refusals if bgpd else sres.policy_only.refusals
+        assert [r[3] for r in refusals] == [suite.PROFILES_DIFFER], refusals
+        assert sres.written == {}
+
+
+def test_frr_lines_in_a_file_whose_pairing_is_not_known_are_refused(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {"r1/zebra.conf": "!\n", "r1/ospfd_v2.conf": "frr defaults datacenter\n"},
+    )
+    assert [r[:2] + r[3:4] for r in sres.policy_only.refusals] == [
+        ("r1/ospfd_v2.conf", 0, suite.UNPAIRED_PROFILE)
+    ]
