@@ -1927,6 +1927,15 @@ A source in the default VRF has no VRF device: its EVPN routes are leaked
 the VXLAN encapsulation. The setting changes nothing of other leaked routes.
 The classic configuration has no command for it: its imports use the default.
 
+An instance that imports from the VPN by route target (``import-from-vpn``,
+classic ``import vpn``) a route that another instance of this router exported
+to the VPN leaks it from that instance too. The route's VPN label is one this
+router allocated, which no other router knows, so the copy never carries it,
+also where a labelled path leads to the route's next hop. An EVPN route is
+leaked as ``source-instance`` (``direct`` from the default VRF): the import
+names no source, ``evpn-route-next-hop`` has no value for it. Every other
+route goes by its next hop in the source instance.
+
 .. code-block:: json
 
    {"frr-services:services":{"l3vpn":[{"name":"t2",

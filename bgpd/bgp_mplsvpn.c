@@ -1240,8 +1240,8 @@ static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 	 * an EVPN route that does not forward by a VPN label: its VPN copy and
 	 * a leak that keeps the EVPN forwarding are as valid as the EVPN
 	 * import made the route. A unicast copy whose label is an MPLS label
-	 * (an import by route target of the VPN copy) forwards by that label
-	 * to its next hop and is checked as every VPN path.
+	 * forwards by that label to its next hop and is checked as every VPN
+	 * path.
 	 */
 	if (bpi_ultimate->sub_type == BGP_ROUTE_REDISTRIBUTE ||
 	    (is_pi_family_evpn(bpi_ultimate) &&
@@ -2861,21 +2861,25 @@ enum vrf_import_forwarding {
 /*
  * The forwarding of the copy that to_bgp imports in afi of a path whose
  * source is the instance src_vrf and whose ultimate parent is
- * bpi_ultimate: the one place that decides it. An import by route target
- * (import vpn) forwards by its next hop and the VPN label, whatever the
- * origin of the route. An import between instances (import vrf) of an
- * EVPN route, with the source's L3VNI or a downstream VNI route, forwards
- * as evpn-route-next-hop of the import says: through the source's VRF
- * device (source-instance), or by the route's own EVPN forwarding (direct,
- * and from the default instance, which has no VRF device). Every other
- * route leaked between instances forwards by its next hop in the source.
+ * bpi_ultimate: the one place that decides it. A VPN path of a peer
+ * forwards by its next hop and the VPN label. A VPN path that a local
+ * instance exported (local_export), imported by name (import vrf) or by
+ * route target (import vpn), is a leak between instances: its label is
+ * this router's own, which no other router knows, so the copy never
+ * forwards by it. Such a leak of an EVPN route, with the source's L3VNI or
+ * a downstream VNI route, forwards as evpn-route-next-hop of the import
+ * says: through the source's VRF device (source-instance, also for an
+ * import by route target, which names no source), or by the route's own
+ * EVPN forwarding (direct, and from the default instance, which has no VRF
+ * device). Every other route leaked between instances forwards by its
+ * next hop in the source.
  */
 static enum vrf_import_forwarding vrf_import_forwarding(const struct bgp *to_bgp, afi_t afi,
 							const struct bgp *src_vrf,
-							const struct bgp_path_info *bpi_ultimate)
+							const struct bgp_path_info *bpi_ultimate,
+							bool local_export)
 {
-	if (!CHECK_FLAG(to_bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT) ||
-	    !is_pi_family_evpn(bpi_ultimate))
+	if (!local_export || !is_pi_family_evpn(bpi_ultimate))
 		return VRF_IMPORT_FWD_ROUTED;
 	if (src_vrf->inst_type != BGP_INSTANCE_TYPE_DEFAULT && src_vrf->vrf_id != VRF_DEFAULT &&
 	    !vrf_import_evpn_direct(to_bgp, afi, src_vrf->name))
@@ -2905,7 +2909,7 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	enum vrf_import_forwarding forwarding;
 	int nexthop_self_flag = 1;
 	struct bgp_path_info *bpi_ultimate = NULL;
-	int origin_local = 0;
+	bool local_export;
 	struct bgp *src_vrf;
 	struct interface *ifp = NULL;
 	char rd_buf[RD_ADDRSTRLEN];
@@ -2925,8 +2929,10 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	 */
 	struct bgp *src_bgp = bgp_lookup_by_rd(path_vpn, prd, afi);
 
-	if (path_vpn->extra && path_vpn->extra->vrfleak &&
-	    path_vpn->extra->vrfleak->bgp_orig)
+	/* a local instance exported path_vpn: its label is this router's own */
+	local_export = path_vpn->extra && path_vpn->extra->vrfleak &&
+		       path_vpn->extra->vrfleak->bgp_orig;
+	if (local_export)
 		src_vrf = path_vpn->extra->vrfleak->bgp_orig;
 	else if (src_bgp)
 		src_vrf = src_bgp;
@@ -3058,7 +3064,7 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 		subgroup_announce_reset_nhop(nhfamily, &static_attr);
 
 	bpi_ultimate = bgp_get_imported_bpi_ultimate(path_vpn);
-	forwarding = vrf_import_forwarding(to_bgp, afi, src_vrf, bpi_ultimate);
+	forwarding = vrf_import_forwarding(to_bgp, afi, src_vrf, bpi_ultimate, local_export);
 
 	/* The nh ifindex may not be defined (when the route is
 	 * imported from the network statement => BGP_ROUTE_STATIC)
@@ -3207,21 +3213,13 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 		/* the source's L3VNI SVI or its VRF device: no label */
 		break;
 	case VRF_IMPORT_FWD_ROUTED:
-		if (CHECK_FLAG(to_bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT))
-			break;
 		/*
-		 * if original route was unicast,
-		 * then it did not arrive over vpn
+		 * A leak between instances forwards by IP through this router:
+		 * the label of a local export is this router's own.
 		 */
-		if (bpi_ultimate->net) {
-			struct bgp_table *table;
-
-			table = bgp_dest_table(bpi_ultimate->net);
-			if (table && (table->safi == SAFI_UNICAST))
-				origin_local = 1;
-		}
-
-		num_labels = origin_local ? 0 : BGP_PATH_INFO_NUM_LABELS(path_vpn);
+		if (local_export)
+			break;
+		num_labels = BGP_PATH_INFO_NUM_LABELS(path_vpn);
 		label_pnt = num_labels ? path_vpn->extra->labels->label : NULL;
 		break;
 	}
