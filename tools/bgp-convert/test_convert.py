@@ -1504,3 +1504,16 @@ def test_every_converted_section_validates():
         new, fres = conffile.convert_text(text)
         assert fres.refusals == [] and new is not None
         assert convert.validate(new, dirs) is None, new
+
+
+def test_validate_refuses_a_module_that_is_not_model_driven():
+    """mgmtd takes only model-driven modules in a section: --validate
+    refuses a section with another module's configuration, whatever its
+    schema says."""
+    dirs = [YANG, os.path.join(YANG, "ietf")]
+    text = conffile.with_section(
+        "hostname r1\n", {"frr-vrf:lib": {"vrf": [{"name": "blue"}]}}
+    )
+    err = convert.validate(text, dirs)
+    assert err is not None and "frr-vrf" in err, err
+    assert "not model-driven" in err, err
