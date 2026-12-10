@@ -148,9 +148,7 @@ def iter_hosts(num_vrfs, num_mcast_vrfs):
         for v in range(1, num_vrfs + 1):
             yield host_name(pe, v), pe, v, False, access_ifidx(v)
     for v in range(1, num_mcast_vrfs + 1):
-        yield host_name(MCAST_PE, v, rx=True), MCAST_PE, v, True, rx_ifidx(
-            num_vrfs, v
-        )
+        yield host_name(MCAST_PE, v, rx=True), MCAST_PE, v, True, rx_ifidx(num_vrfs, v)
 
 
 # ---------------------------------------------------------------------------
@@ -210,45 +208,62 @@ def plumb_host(node, pe, v, rx=False):
 
 
 def gen_zebra_conf(node, num_vrfs, num_mcast_vrfs):
-    lines = ["hostname {}".format(node), "log stdout", "!",
-             "interface lo", " ip address {}/32".format(loopback(node)), "!"]
+    lines = [
+        "hostname {}".format(node),
+        "log stdout",
+        "!",
+        "interface lo",
+        " ip address {}/32".format(loopback(node)),
+        "!",
+    ]
     if node == SPINE:
         for pe in PES:
             _, _, spine_ip = underlay(pe)
-            lines += ["interface {}-eth{}".format(SPINE, pe_index(pe) - 1),
-                      " ip address {}/30".format(spine_ip), "!"]
+            lines += [
+                "interface {}-eth{}".format(SPINE, pe_index(pe) - 1),
+                " ip address {}/30".format(spine_ip),
+                "!",
+            ]
         return "\n".join(lines) + "\n"
 
     _, pe_ip, _ = underlay(node)
-    lines += ["interface {}-eth0".format(node),
-              " ip address {}/30".format(pe_ip), "!"]
+    lines += ["interface {}-eth0".format(node), " ip address {}/30".format(pe_ip), "!"]
     # One vrf stanza per VRF for fabric-owned under-vrf lines (L3VNI only).
     # Keep a single stanza per VRF: duplicate "vrf NAME" blocks across merged
     # sections can be misattributed by the integrated config loader. PIM RP
     # lives under "router pim vrf" in gen_pim_conf (not deprecated under-vrf
     # "ip pim rp"). Static routes are injected later via frr-reload.
     for v in range(1, num_vrfs + 1):
-        lines += ["vrf {}".format(vrf_name(v)),
-                  " vni {}".format(l3vni(v)),
-                  "exit-vrf", "!"]
+        lines += [
+            "vrf {}".format(vrf_name(v)),
+            " vni {}".format(l3vni(v)),
+            "exit-vrf",
+            "!",
+        ]
     # Tenant access interface addresses live in the vrf (zebra owns them).
     for v in range(1, num_vrfs + 1):
-        lines += ["interface {}-eth{} vrf {}".format(
-                      node, access_ifidx(v), vrf_name(v)),
-                  " ip address {}/24".format(tenant_gw(node, v)), "!"]
+        lines += [
+            "interface {}-eth{} vrf {}".format(node, access_ifidx(v), vrf_name(v)),
+            " ip address {}/24".format(tenant_gw(node, v)),
+            "!",
+        ]
     if node == MCAST_PE:
         for v in range(1, num_mcast_vrfs + 1):
-            lines += ["interface loop-rp{} vrf {}".format(v, vrf_name(v)),
-                      " ip address {}/32".format(rp_addr(v)), "!",
-                      "interface {}-eth{} vrf {}".format(
-                          node, rx_ifidx(num_vrfs, v), vrf_name(v)),
-                      " ip address {}/24".format(rx_gw(v)), "!"]
+            lines += [
+                "interface loop-rp{} vrf {}".format(v, vrf_name(v)),
+                " ip address {}/32".format(rp_addr(v)),
+                "!",
+                "interface {}-eth{} vrf {}".format(
+                    node, rx_ifidx(num_vrfs, v), vrf_name(v)
+                ),
+                " ip address {}/24".format(rx_gw(v)),
+                "!",
+            ]
     return "\n".join(lines) + "\n"
 
 
 def gen_ospf_conf(node, num_vrfs):
-    lines = ["hostname {}".format(node), "!", "router ospf",
-             " redistribute connected"]
+    lines = ["hostname {}".format(node), "!", "router ospf", " redistribute connected"]
     if node == SPINE:
         for pe in PES:
             net, _, _ = underlay(pe)
@@ -262,40 +277,54 @@ def gen_ospf_conf(node, num_vrfs):
 
 def gen_bgp_conf(node, num_vrfs):
     lo = loopback(node)
-    lines = ["hostname {}".format(node), "!",
-             "router bgp {}".format(AS_NUM),
-             " bgp router-id {}".format(lo),
-             " no bgp default ipv4-unicast"]
+    lines = [
+        "hostname {}".format(node),
+        "!",
+        "router bgp {}".format(AS_NUM),
+        " bgp router-id {}".format(lo),
+        " no bgp default ipv4-unicast",
+    ]
     if node == SPINE:
         for pe in PES:
             peer = loopback(pe)
-            lines += [" neighbor {} remote-as {}".format(peer, AS_NUM),
-                      " neighbor {} update-source lo".format(peer)]
+            lines += [
+                " neighbor {} remote-as {}".format(peer, AS_NUM),
+                " neighbor {} update-source lo".format(peer),
+            ]
         lines += [" !", " address-family l2vpn evpn"]
         for pe in PES:
             peer = loopback(pe)
-            lines += ["  neighbor {} activate".format(peer),
-                      "  neighbor {} route-reflector-client".format(peer)]
+            lines += [
+                "  neighbor {} activate".format(peer),
+                "  neighbor {} route-reflector-client".format(peer),
+            ]
         lines += [" exit-address-family", "!"]
         return "\n".join(lines) + "\n"
 
     spine_lo = loopback(SPINE)
-    lines += [" neighbor {} remote-as {}".format(spine_lo, AS_NUM),
-              " neighbor {} update-source lo".format(spine_lo), " !",
-              " address-family l2vpn evpn",
-              "  neighbor {} activate".format(spine_lo),
-              "  advertise-all-vni",
-              " exit-address-family", "!"]
+    lines += [
+        " neighbor {} remote-as {}".format(spine_lo, AS_NUM),
+        " neighbor {} update-source lo".format(spine_lo),
+        " !",
+        " address-family l2vpn evpn",
+        "  neighbor {} activate".format(spine_lo),
+        "  advertise-all-vni",
+        " exit-address-family",
+        "!",
+    ]
     for v in range(1, num_vrfs + 1):
-        lines += ["router bgp {} vrf {}".format(AS_NUM, vrf_name(v)),
-                  " bgp router-id {}".format(tenant_gw(node, v)),
-                  " no bgp default ipv4-unicast",
-                  " address-family ipv4 unicast",
-                  "  redistribute connected",
-                  " exit-address-family",
-                  " address-family l2vpn evpn",
-                  "  advertise ipv4 unicast",
-                  " exit-address-family", "!"]
+        lines += [
+            "router bgp {} vrf {}".format(AS_NUM, vrf_name(v)),
+            " bgp router-id {}".format(tenant_gw(node, v)),
+            " no bgp default ipv4-unicast",
+            " address-family ipv4 unicast",
+            "  redistribute connected",
+            " exit-address-family",
+            " address-family l2vpn evpn",
+            "  advertise ipv4 unicast",
+            " exit-address-family",
+            "!",
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -307,19 +336,27 @@ def gen_pim_conf(node, num_vrfs, num_mcast_vrfs):
     # running-config). Interface PIM/IGMP enablement stays on the interfaces.
     for v in range(1, num_mcast_vrfs + 1):
         vrf = vrf_name(v)
-        lines += ["router pim vrf {}".format(vrf),
-                  " rp {} {}/32".format(rp_addr(v), mcast_group(v)),
-                  "exit", "!"]
+        lines += [
+            "router pim vrf {}".format(vrf),
+            " rp {} {}/32".format(rp_addr(v), mcast_group(v)),
+            "exit",
+            "!",
+        ]
     for v in range(1, num_mcast_vrfs + 1):
         vrf = vrf_name(v)
-        lines += ["interface {}-eth{} vrf {}".format(
-                      MCAST_PE, access_ifidx(v), vrf),
-                  " ip pim", " ip igmp", "!",
-                  "interface {}-eth{} vrf {}".format(
-                      MCAST_PE, rx_ifidx(num_vrfs, v), vrf),
-                  " ip pim", " ip igmp", "!",
-                  "interface loop-rp{} vrf {}".format(v, vrf),
-                  " ip pim", "!"]
+        lines += [
+            "interface {}-eth{} vrf {}".format(MCAST_PE, access_ifidx(v), vrf),
+            " ip pim",
+            " ip igmp",
+            "!",
+            "interface {}-eth{} vrf {}".format(MCAST_PE, rx_ifidx(num_vrfs, v), vrf),
+            " ip pim",
+            " ip igmp",
+            "!",
+            "interface loop-rp{} vrf {}".format(v, vrf),
+            " ip pim",
+            "!",
+        ]
     return "\n".join(lines) + "\n"
 
 
