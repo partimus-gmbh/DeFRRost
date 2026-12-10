@@ -1868,6 +1868,65 @@ leaking of sets of routes in various ways.
 
 For VRF-to-VRF leaking, the RD and RT are auto-derived.
 
+.. _bgp-vrf-leak-downstream-vni:
+
+Leaked downstream VNI routes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A route leaked from another instance of this router (``import-from-instance``
+of a family's ``vpn-leaking``, classic ``import vrf``) goes through the
+forwarding path of the instance it is leaked from: an EVPN route with that
+instance's L3VNI through its L3VNI SVI, a static, connected or redistributed
+route through its VRF device. A filter on the source instance's interfaces sees
+the traffic of the importing instance in both directions.
+
+An EVPN route whose VNI is not the L3VNI of the source instance (a downstream
+VNI route, :ref:`bgp-evpn-downstream-vni`) can be leaked in two ways, as
+``evpn-route-next-hop`` says:
+
+``source-instance``
+   The default. The leaked route has the source instance's VRF device as its
+   next hop, no next hop address and no VNI (``203.0.120.0/24 dev hub`` in
+   the importer's table). Its traffic is looked up again in the source's
+   table, which holds the route with its VXLAN encapsulation, so it passes the
+   source's interfaces and their filters, as an ordinary leaked route does.
+   The VNI on the wire is the route's own. ``show bgp vrf IMPORTER ...
+   json`` shows the path with ``nhVrfName`` the source and the next hop's
+   ``interface`` its VRF device.
+
+``direct``
+   The leaked route keeps the route's own VNI and is installed with the VXLAN
+   encapsulation on the VXLAN device, also in an importer without an L3VNI
+   (``203.0.120.0/24 encap ip id 3000 dst VTEP via VTEP dev vxlan48
+   onlink``). Its traffic leaves the importer straight to the remote VTEP and
+   does not pass the source's interfaces, so a filter there does not see it.
+   The detail show gives the path's ``vni``.
+
+The setting exists in a family's ``vpn-leaking``, with the default
+``source-instance``, for every source of that family, and in each
+``import-from-instance`` entry for that source, without a default: an entry
+that does not set it takes the family's. A change at run time imports the
+routes of that family from the other instances again, without a session reset
+and without touching another importing instance. ``show bgp vrf IMPORTER
+ipv4|ipv6 unicast route-leak`` gives the value of each source
+(``evpnRouteNextHop`` in JSON).
+
+The setting changes nothing of other leaked routes. A source in the default
+VRF has no VRF device, its downstream VNI routes are leaked ``direct``. The
+classic configuration has no command for it: its imports use the default.
+
+.. code-block:: json
+
+   {"frr-services:services":{"l3vpn":[{"name":"t2",
+     "frr-bgp:bgp":{"address-family":{"ipv4-unicast":{"vpn-leaking":{
+       "evpn-route-next-hop":"direct",
+       "import-from-instance":[
+         {"instance":"hub","evpn-route-next-hop":"source-instance"},
+         {"instance":"dmz"}]}}}}}]}}
+
+Here ``t2`` leaks the downstream VNI routes of ``hub`` through hub's VRF
+device, those of ``dmz`` keep their VNI.
+
 .. _bgp-l3-service-over-srv6:
 
 BGP-Based L3 Service over SRv6
@@ -1978,6 +2037,11 @@ and used as the source VNI for sending traffic to the destination IP-VRF.
 
 Note that in FRR, Downstream VNI requires the use of single VXLAN devices (SVD)
 for the dataplane and will not work with traditional VXLAN devices.
+
+A downstream VNI route that is leaked further to another instance of the same
+router goes through the VRF device of the instance it was imported into, or
+keeps its VNI, as ``evpn-route-next-hop`` of the import says
+(:ref:`bgp-vrf-leak-downstream-vni`).
 
 .. _bgp-evpn-route-target-configuration:
 
