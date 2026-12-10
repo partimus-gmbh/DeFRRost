@@ -1701,11 +1701,12 @@ def yang_section_left_out(newconf, running_section, daemon):
     apply none of them. A module the table does not name may hold any
     daemon's configuration. A file without a section means no model-driven
     configuration, as it does for the full reload (yang_section_target()):
-    every running module of the daemon is one it changes. Of a section
+    every running module of the daemon is one it changes. Both sections
+    are configuration (yang_section_not_compared()). Of a section
     mgmtd gave no canonical form of, a daemon's modules are compared
     whole: its member names may not be the ones the parts name."""
     new = newconf.yang_section
-    if yang_section_handled(daemon) or (new and new.error):
+    if yang_section_handled(daemon):
         return []
     new_data = new.compared() if new else {}
     running = running_section.compared() if running_section else {}
@@ -1721,6 +1722,18 @@ def yang_section_left_out(newconf, running_section, daemon):
         ) != json_text(yang_section_part(yang_section_module(running, module), part)):
             left_out.append(module)
     return sorted(left_out)
+
+
+def yang_section_not_compared(newconf, running_section):
+    """Why the file's YANG section cannot be compared with the running one,
+    None when it can: one of them is no configuration."""
+    for what, section in (
+        ("the file's", newconf.yang_section),
+        ("the running configuration's", running_section),
+    ):
+        if section and section.error:
+            return "%s YANG section is no configuration: %s" % (what, section.error)
+    return None
 
 
 def load_running_yang_section(vtysh, args):
@@ -2708,9 +2721,18 @@ if __name__ == "__main__":
     # when the file changes configuration of the daemon that mgmtd holds
     left_out = []
     if not yang_section_handled(args.daemon):
-        left_out = yang_section_left_out(
-            newconf, load_running_yang_section(vtysh, args), args.daemon
-        )
+        running_section = load_running_yang_section(vtysh, args)
+        why = yang_section_not_compared(newconf, running_section)
+        if why:
+            msg = (
+                "%s: %s, so a reload of %s cannot tell what the file changes of"
+                " its configuration that mgmtd holds"
+                % (args.filename, why, args.daemon)
+            )
+            print(msg, file=sys.stderr)
+            log.error(msg)
+            sys.exit(1)
+        left_out = yang_section_left_out(newconf, running_section, args.daemon)
     if left_out:
         what = (
             "changes configuration of %s in its YANG section"
