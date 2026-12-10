@@ -1324,6 +1324,18 @@ def test_a_section_profile_against_another_files_line_is_refused(tmp_path):
         assert sres.written == {}
 
 
+def test_an_empty_section_in_a_suite_converts(tmp_path):
+    files = {
+        "r1/frr.conf": "hostname r1\nyang-config json\n",
+        "r2/frr.conf": "frr defaults datacenter\nhostname r2\nyang-config json\n",
+    }
+    sres = _tree(tmp_path, files, START_PROGRAM + "    pass\n")
+    refusals = sres.refusals or sres.policy_only.refusals
+    assert refusals == [], refusals
+    _, doc = suite.conffile.split_section(sres.written["r2/frr.conf"])
+    assert doc == {"frr-defaults:defaults": DATACENTER}
+
+
 def test_frr_lines_in_a_file_whose_pairing_is_not_known_are_refused(tmp_path):
     sres = _tree(
         tmp_path,

@@ -223,6 +223,34 @@ def test_an_empty_defaults_container_leaves_the_profile_line():
         assert doc["frr-defaults:defaults"] == DATACENTER["frr-defaults:defaults"]
 
 
+def test_an_empty_section_is_no_configuration():
+    """A section with nothing after its divider is an empty configuration,
+    as mgmtd takes it: the file converts."""
+    for head in ("hostname r1\n", "frr defaults datacenter\nhostname r1\n"):
+        new, fres = conffile.convert_text(head + "yang-config json\n")
+        assert fres.refusals == []
+        if "frr " in head:
+            _, doc = conffile.split_section(new)
+            assert doc == DATACENTER
+        else:
+            assert new is None
+    new, fres = conffile.convert_text("router bgp 65001\nyang-config json\n \n")
+    assert fres.refusals == []
+    assert "frr-services:services" in conffile.split_section(new)[1]
+
+
+def test_a_section_that_is_no_json_is_refused():
+    """A section that is no JSON object is no configuration: the file is
+    refused, the run goes on."""
+    for body in ("{\n", "[]\n", "null\n"):
+        for head in ("hostname r1\n", "frr defaults datacenter\n", "router bgp 1\n"):
+            new, fres = conffile.convert_text(head + "yang-config json\n" + body)
+            assert new is None, (head, body)
+            assert [r[1:3] for r in fres.refusals] == [
+                (conffile.DIVIDER, conffile.SECTION_NOT_JSON)
+            ], (head, body, fres.refusals)
+
+
 def test_a_file_without_bgp_or_frr_lines_is_left_alone():
     new, fres = conffile.convert_text("hostname r1\n!\n!\n")
     assert new is None
