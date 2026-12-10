@@ -28,6 +28,7 @@ section too.
 
 import json
 import os
+import signal
 import subprocess
 import time
 
@@ -2059,6 +2060,122 @@ def test_frr_reload_marker_rejects_early(tgen):
             assert {MODULE: services(r1)} == EXPECTED, mode
     finally:
         r1.cmd("rm -rf %s %s %s.yang-rejected" % (wrapdir, path, path))
+
+
+# A vtysh for frr-reload's --bindir that logs the name and the permissions
+# of every file of the reload's run directory it is to read. With STOP it
+# does not read the file of the YANG section: it creates RUNDIR.reached and
+# waits until RUNDIR.release exists, as the reload is interrupted. Every other
+# call is the real vtysh.
+APPLY_FILES = r"""#!/usr/bin/env python3
+import os, stat, sys, time
+
+args = sys.argv[1:]
+if "-f" in args:
+    path = args[args.index("-f") + 1]
+    name = os.path.basename(path)
+    if os.path.dirname(path) == RUNDIR:
+        with open(RUNDIR + ".log", "a") as fh:
+            fh.write("%s %o\n" % (name, stat.S_IMODE(os.stat(path).st_mode)))
+        if STOP and name.startswith("reload-yang"):
+            open(RUNDIR + ".reached", "w").close()
+            deadline = time.time() + 120
+            while not os.path.exists(RUNDIR + ".release") and time.time() < deadline:
+                time.sleep(0.1)
+            sys.exit(1)
+os.execv(VTYSH, [VTYSH] + args)
+"""
+
+
+def test_frr_reload_apply_files(tgen):
+    """The files a reload hands to vtysh -f, of lines to add, of lines to
+    delete and of the YANG section, are the owner's alone whatever the
+    umask, and none is left in the run directory, also when the reload is
+    interrupted while vtysh reads one."""
+    r1 = tgen.gears["r1"]
+    wrapdir = "/tmp/vtysh-apply"
+    rundir = "/tmp/reload-apply-run"
+    text = text_part(r1)
+    route = "ip route 192.0.2.0/24 blackhole\n"
+    assert route in text, text
+    more = text.replace(route, route + "ip route 192.0.2.128/25 blackhole\n", 1)
+    new = copy(EXPECTED)
+    new[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
+    files = []
+    reached = rundir + ".reached"
+    release = rundir + ".release"
+    pidfile = rundir + ".pid"
+
+    def reload_cmd(content, stop):
+        script = APPLY_FILES.replace("RUNDIR", repr(rundir)).replace("STOP", str(stop))
+        bindir(r1, wrapdir, script)
+        fname = topotest.get_file(content)
+        files.append(fname)
+        return "%s --reload --bindir %s --rundir %s %s" % (
+            RELOAD,
+            wrapdir,
+            rundir,
+            fname,
+        )
+
+    def reload(content):
+        return r1.net.cmd_status("umask 022; " + reload_cmd(content, False), warn=False)
+
+    try:
+        r1.cmd_raises(
+            "rm -rf %s %s.log %s %s %s; mkdir -p %s"
+            % (rundir, rundir, reached, release, pidfile, rundir)
+        )
+        status, out, err = reload(with_section(more, new))
+        assert status == 0, (out, err)
+        status, out, err = reload(with_section(text, EXPECTED))
+        assert status == 0, (out, err)
+        seen = r1.cmd_raises("cat %s.log" % rundir).split("\n")
+        seen = [line.split() for line in seen if line]
+        kinds = {name.rsplit("-", 1)[0] for name, _ in seen}
+        assert {"reload", "reload-yang"} <= kinds, seen
+        assert any(kind.endswith("-del") for kind in kinds), seen
+        assert all(mode == "600" for _, mode in seen), seen
+        assert r1.cmd_raises("ls -A %s" % rundir) == "", seen
+        assert {MODULE: services(r1)} == EXPECTED
+
+        # the reload is its own process: its shell execs it, so the pidfile
+        # names it
+        cmd = reload_cmd(with_section(text, new), True)
+        proc = r1.net.popen(
+            "umask 022; echo $$ > %s; exec %s" % (pidfile, cmd),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            ok, _ = topotest.run_and_expect(
+                lambda: r1.cmd("test -e %s && echo yes" % reached).strip(),
+                "yes",
+                count=60,
+                wait=1,
+            )
+            assert ok, "vtysh did not reach the file of the YANG section"
+            held = r1.claim_pidfile(pidfile, os.path.basename(RELOAD))
+            assert r1.signal_process(held, signal.SIGINT), "the reload is gone"
+            r1.cmd_raises("touch %s" % release)
+            out, err = proc.communicate(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        assert proc.returncode != 0, (out, err)
+        assert r1.cmd_raises("ls -A %s" % rundir) == "", (out, err)
+        assert {MODULE: services(r1)} == EXPECTED
+    finally:
+        r1.cmd(
+            "rm -rf %s %s %s.log %s %s %s"
+            % (wrapdir, rundir, rundir, reached, release, pidfile)
+        )
+        for fname in files:
+            os.unlink(fname)
+    expect(check_text_config, r1)
 
 
 # A vtysh for frr-reload's --bindir whose show running-config has legacy
