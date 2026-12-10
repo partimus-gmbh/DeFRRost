@@ -42,8 +42,10 @@ from profile_lib import (
     DEFAULTS,
     FRR_CONF,
     MODULE,
+    PEER_BASE,
     PEER_VIEW,
     VIEW,
+    backoff,
     hold,
     instances_ok,
     running_profile,
@@ -289,6 +291,41 @@ def test_a_written_timer_stays_at_a_change_of_the_profile(tgen):
 def wait_bgpd_view(router, seconds):
     got = hold(router, VIEW, PEER_VIEW)
     return None if got == seconds else "the view's neighbor holds %s s" % got
+
+
+@retry(retry_timeout=30)
+def wait_backoff(router, want):
+    "The neighbors of the base instance and the view resolve the backoff as want."
+    got = (backoff(router, None, PEER_BASE), backoff(router, VIEW, PEER_VIEW))
+    return None if got == want else "the neighbors resolve the backoff as %s" % (got,)
+
+
+def test_a_neighbor_default_follows_the_profile(tgen):
+    """The connect retry backoff of neighbor-defaults, a leaf the neighbors
+    inherit: unset, the neighbors of the base instance (an l3vpn) and of
+    the view follow the profile. Written on the base instance, its
+    neighbor keeps it and the view's follows."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert wait_backoff(r1, (True, True)) is None
+    set_profile(r1, "datacenter")
+    assert wait_backoff(r1, (False, False)) is None
+    written = {"neighbor-defaults": {"timers": {"connect-retry-backoff": True}}}
+    edit_ok(r1, "merge", BGP, {MODULE: written})
+    assert wait_backoff(r1, (True, False)) is None
+    set_profile(r1, "traditional")
+    assert wait_backoff(r1, (True, True)) is None
+    edit_ok(
+        r1,
+        "merge",
+        BGP,
+        {MODULE: {"neighbor-defaults": {"timers": {"connect-retry-backoff": False}}}},
+    )
+    assert wait_backoff(r1, (False, True)) is None
+    edit_ok(r1, "delete", BGP + "/neighbor-defaults/timers/connect-retry-backoff")
+    set_profile(r1, None)
+    assert wait_backoff(r1, (True, True)) is None
 
 
 def load(router, text):

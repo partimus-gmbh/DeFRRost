@@ -8,7 +8,8 @@ and zebra of r1 hold it.
 
 bgpd: a neighbor of the base instance and one of view v1, neither with a
 hold time of its own: the hold time bgpd holds for each is the one of the
-profile (180 s traditional, 9 s datacenter, frr-bgp.yang).
+profile (180 s traditional, 9 s datacenter, frr-bgp.yang). The same for
+the backoff of the connect retry timer (on traditional, off datacenter).
 
 zebra: a VRF made after the change takes the profile's value of
 resolve-via-default (on traditional, off datacenter), shown by
@@ -94,6 +95,16 @@ def hold(router, view, address):
         return None
     msecs = reply.get(address, {}).get("bgpTimerConfiguredHoldTimeMsecs")
     return None if msecs is None else msecs // 1000
+
+
+def backoff(router, view, address):
+    "Whether bgpd backs off the connect retry timer of a neighbor, None if unknown."
+    cmd = "show bgp %sneighbors %s json" % ("view %s " % view if view else "", address)
+    try:
+        reply = json.loads(router.vtysh_cmd(cmd))
+    except ValueError:
+        return None
+    return reply.get(address, {}).get("connectRetryBackoff")
 
 
 @retry(retry_timeout=30)
