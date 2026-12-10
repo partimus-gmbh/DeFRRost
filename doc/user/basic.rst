@@ -451,6 +451,8 @@ Settings affected by the profile
 +--------+---------------------------------------------+-----------------+----------------+
 | bgpd   | ``neighbor ... timers connect``             | 30 seconds      | 10 seconds     |
 +--------+---------------------------------------------+-----------------+----------------+
+| bgpd   | connect retry backoff                       | on              | off            |
++--------+---------------------------------------------+-----------------+----------------+
 | bgpd   | ``bgp default show-hostname``               | off             | on             |
 +--------+---------------------------------------------+-----------------+----------------+
 | bgpd   | ``bgp default show-nexthop-hostname``       | off             | on             |
@@ -473,6 +475,11 @@ Settings affected by the profile
    ``bgp default software-version-capability`` refers to the original
    encoding of the software version capability.  The ``latest-encoding``
    variant is off by default in both profiles.
+
+The connect retry backoff is the model leaf
+``neighbor-defaults/timers/connect-retry-backoff`` (also of a group and of a
+neighbor): with it, the interval between attempts to open a session's TCP
+connection doubles after each attempt that runs out, up to 120 seconds.
 
 ``bgp ebgp-requires-policy`` is on in ``traditional`` and off in
 ``datacenter``.  ``bgp network import-check``, ``bgp suppress-duplicates``,
