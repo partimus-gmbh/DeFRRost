@@ -143,6 +143,7 @@ def test_capabilities(tgen):
     expected = [
         "frr-backend",
         "frr-bgp-filter",
+        "frr-defaults",
         "frr-filter",
         "frr-host",
         "frr-interface",
