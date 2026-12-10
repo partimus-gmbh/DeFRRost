@@ -8,14 +8,19 @@ No FRR, no daemon.
     python3 -m pytest -q tools/bgp-convert/test_convert.py
 """
 
+import glob
 import json
 import os
+import subprocess
 import sys
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import classic  # noqa: E402
 import conffile  # noqa: E402
+import convert  # noqa: E402
 import model  # noqa: E402
 
 
@@ -1385,3 +1390,39 @@ def test_two_instances_cannot_export_with_one_rd_or_one_label():
         + " exit-address-family\nexit\n"
     )
     doc_of(both)
+
+
+# ------------------------------------------------------------ --validate
+
+YANG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "yang")
+
+
+def _yang_dirs():
+    """yang/, its ietf/ and YANG_EXTRA_DIRS (an ietf-inet-types of 2021 or
+    later), or a skip."""
+    extra = [d for d in os.environ.get("YANG_EXTRA_DIRS", "").split(":") if d]
+    if subprocess.run(["which", "yanglint"], stdout=subprocess.DEVNULL).returncode:
+        pytest.skip("yanglint missing")
+    if not any(glob.glob(os.path.join(d, "ietf-inet-types@202*.yang")) for d in extra):
+        pytest.skip("a newer ietf-inet-types (YANG_EXTRA_DIRS) missing")
+    return [YANG, os.path.join(YANG, "ietf")] + extra
+
+
+def test_every_converted_section_validates():
+    "--validate loads every module a section holds, the profile's too."
+    dirs = _yang_dirs()
+    rmap = {"frr-route-map:lib": {"route-map": [{"name": "M"}]}}
+    texts = [
+        "frr defaults datacenter\nrouter bgp 65001\n"
+        " neighbor 10.0.0.2 remote-as external\n",
+        "frr defaults datacenter\nhostname r1\n",
+        conffile.with_section(
+            "frr defaults datacenter\nrouter bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+            " neighbor 10.0.0.2 route-map M in\n",
+            rmap,
+        ),
+    ]
+    for text in texts:
+        new, fres = conffile.convert_text(text)
+        assert fres.refusals == [] and new is not None
+        assert convert.validate(new, dirs) is None, new
