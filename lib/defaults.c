@@ -9,21 +9,13 @@
 
 #include "defaults.h"
 #include "defaults_yang.h"
+#include "northbound.h"
 #include "lib/version.h"
 
 DEFINE_HOOK(frr_defaults_change, (), ());
 
 static char df_profile[128] = "traditional";
 static struct frr_default *dflt_first = NULL, **dflt_next = &dflt_first;
-
-/* these are global for all FRR daemons.  they have to be, since we write an
- * integrated config with the same value for all daemons.
- */
-const char *frr_defaults_profiles[] = {
-	"traditional",
-	"datacenter",
-	NULL,
-};
 
 static int version_value(int ch)
 {
@@ -188,16 +180,6 @@ void frr_defaults_apply(void)
 		frr_default_apply_one(dflt, false);
 }
 
-bool frr_defaults_profile_valid(const char *profile)
-{
-	const char **p;
-
-	for (p = frr_defaults_profiles; *p; p++)
-		if (!strcmp(profile, *p))
-			return true;
-	return false;
-}
-
 const char *frr_defaults_profile(void)
 {
 	return df_profile;
@@ -212,6 +194,9 @@ enum frr_default_profile frr_default_chosen(void)
 }
 
 /* A setting of the same profile again is no change. */
+/* a change inside a transaction, announced at its end */
+static bool change_pending;
+
 void frr_defaults_profile_set(const char *profile)
 {
 	bool change = strncmp(df_profile, profile, sizeof(df_profile) - 1) != 0;
@@ -219,6 +204,17 @@ void frr_defaults_profile_set(const char *profile)
 	strlcpy(df_profile, profile, sizeof(df_profile));
 	frr_profile_activate(df_profile);
 	frr_defaults_apply();
-	if (change)
-		hook_call(frr_defaults_change);
+	if (!change)
+		return;
+	change_pending = true;
+	if (!nb_transaction_open())
+		frr_defaults_change_flush();
+}
+
+void frr_defaults_change_flush(void)
+{
+	if (!change_pending)
+		return;
+	change_pending = false;
+	hook_call(frr_defaults_change);
 }

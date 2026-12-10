@@ -4,6 +4,12 @@ module frr-defaults {
   namespace "http://frrouting.org/yang/defaults";
   prefix frr-def;
 
+  import frr-cli {
+    prefix frr-cli;
+  }
+
+  frr-cli:model-driven;
+
   organization
     "FRRouting";
   contact
@@ -27,7 +33,10 @@ module frr-defaults {
        }
 
      The value of an unset leaf comes from the block of the active
-     profile (defaults/profile). A profile without a block takes the
+     profile (defaults/profile), the same in every daemon. The profile is
+     set only here: in the YANG section of the configuration ('yang-config
+     json') and in the MD-CLI ('/configure defaults profile datacenter'),
+     unset it is traditional. A profile without a block takes the
      block of its base profile, up to traditional, which every marked
      leaf must have.
 
@@ -111,8 +120,10 @@ module frr-defaults {
       }
       default "frr-def:traditional";
       description
-        "Active profile. Every daemon reads it, a change applies to the
-         unset leaves at once.";
+        "Active profile. mgmtd gives it to every daemon it configures, a
+         change applies to the unset leaves at once. A configuration that
+         does not set it (and 'yang-config json replace' without it) means
+         traditional.";
     }
   }
 }

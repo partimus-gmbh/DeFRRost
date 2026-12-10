@@ -1504,8 +1504,6 @@ def ignore_unconfigurable_lines(lines_to_add, lines_to_del):
                 ctx_keys[0].startswith(x)
                 for x in [
                     "agentx",
-                    "frr version",
-                    "frr defaults",
                     "username",
                     "password",
                     "line vty",
@@ -1563,6 +1561,8 @@ YANG_SECTION_DAEMONS = {
     "frr-filter": ("bgpd", "ripd", "ripngd", "staticd", "zebra"),
     "frr-cli": (),
     "frr-test-config": ("mgmtd-testc",),
+    # every backend takes the profile (lib/mgmt_be_client.c)
+    "frr-defaults": ("bgpd", "mgmtd-testc", "ripd", "ripngd", "staticd", "zebra"),
 }
 
 

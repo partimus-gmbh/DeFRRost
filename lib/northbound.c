@@ -14,6 +14,7 @@
 #include "hash.h"
 #include "command.h"
 #include "debug.h"
+#include "defaults_nb.h"
 #include "defaults_yang.h"
 #include "frr_pthread.h"
 #include "northbound.h"
@@ -3623,7 +3624,7 @@ static size_t nb_load_policy_augments(const char *root,
 void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
 	     size_t nmodules, bool load_library)
 {
-	struct yang_module *loaded[nmodules + 2 + array_size(nb_policy_augments)];
+	struct yang_module *loaded[nmodules + 3 + array_size(nb_policy_augments)];
 	size_t nloaded = 0;
 
 	/*
@@ -3659,6 +3660,14 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 		loaded[nmodules]->frr_info = &frr_host_nb_info;
 		nmodules++;
 	}
+
+	/* Load the profile of defaults if it is not already. */
+	if (!yang_module_find("frr-defaults")) {
+		loaded[nmodules] = yang_module_load("frr-defaults", NULL);
+		loaded[nmodules]->frr_info = &frr_defaults_nb_info;
+		nmodules++;
+	}
+	frr_defaults_nb_init();
 
 	/* Load the logging module if it is not already. */
 	if (!yang_module_find("frr-logging")) {

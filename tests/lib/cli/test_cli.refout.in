@@ -401,8 +401,6 @@ test# show run
 
 Current configuration:
 !
-frr defaults traditional
-!
 hostname test
 domainname test.domain
 !
@@ -414,8 +412,6 @@ test(config)# hostname foohost
 foohost(config)# do show run
 
 Current configuration:
-!
-frr defaults traditional
 !
 hostname foohost
 domainname test.domain

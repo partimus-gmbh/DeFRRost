@@ -106,7 +106,6 @@ Each rack has:
 
 Each router uses a single `frr.conf` file with:
 ```
-frr defaults datacenter
 service integrated-vtysh-config
 hostname <router-name>
 !
@@ -114,6 +113,12 @@ hostname <router-name>
 # Routing protocol configurations
 !
 end
+yang-config json
+{
+  "frr-defaults:defaults": {
+    "profile": "frr-defaults:datacenter"
+  }
+}
 ```
 
 This approach:

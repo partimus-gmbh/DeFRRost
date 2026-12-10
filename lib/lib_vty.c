@@ -23,7 +23,6 @@
 #include "memory.h"
 #include "seqlock.h"
 #include "module.h"
-#include "defaults.h"
 #include "lib_vty.h"
 #include "northbound_cli.h"
 #include "json.h"
@@ -282,26 +281,6 @@ DEFUN_NOSH (show_rcu,
 	return CMD_SUCCESS;
 }
 
-DEFUN (frr_defaults,
-       frr_defaults_cmd,
-       "frr defaults PROFILE...",
-       "FRRouting global parameters\n"
-       "set of configuration defaults used\n"
-       "profile string\n")
-{
-	char *profile = argv_concat(argv, argc, 2);
-	int rv = CMD_SUCCESS;
-
-	if (!frr_defaults_profile_valid(profile)) {
-		vty_out(vty, "%% WARNING: profile %s is not known in this version\n",
-			profile);
-		rv = CMD_WARNING;
-	}
-	frr_defaults_profile_set(profile);
-	XFREE(MTYPE_TMP, profile);
-	return rv;
-}
-
 static struct call_back {
 	struct timeval readin_time;
 
@@ -366,25 +345,8 @@ void cmd_init_config_callbacks(void (*start_config_cb)(struct vty *vty),
 }
 
 
-static void defaults_autocomplete(vector comps, struct cmd_token *token)
-{
-	const char **p;
-
-	for (p = frr_defaults_profiles; *p; p++)
-		vector_set(comps, XSTRDUP(MTYPE_COMPLETION, *p));
-}
-
-static const struct cmd_variable_handler default_var_handlers[] = {
-	{.tokenname = "PROFILE", .completions = defaults_autocomplete},
-	{.completions = NULL},
-};
-
 void lib_cmd_init(void)
 {
-	cmd_variable_handler_register(default_var_handlers);
-
-	install_element(CONFIG_NODE, &frr_defaults_cmd);
-
 	install_element(VIEW_NODE, &show_memory_cmd);
 	install_element(VIEW_NODE, &show_modules_cmd);
 	install_element(VIEW_NODE, &show_rcu_cmd);

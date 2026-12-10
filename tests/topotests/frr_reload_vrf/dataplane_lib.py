@@ -343,8 +343,7 @@ def gen_frr_conf(node, num_vrfs, num_mcast_vrfs):
     Merges the zebra / ospf / bgp / pim sections under one hostname. vtysh
     happily merges repeated 'interface'/'vrf' stanzas across sections.
     """
-    lines = ["frr defaults datacenter", "hostname {}".format(node),
-             "log stdout", "!"]
+    lines = ["hostname {}".format(node), "log stdout", "!"]
     lines += _body(gen_zebra_conf(node, num_vrfs, num_mcast_vrfs))
     lines.append("!")
     lines += _body(gen_ospf_conf(node, num_vrfs))
@@ -353,6 +352,11 @@ def gen_frr_conf(node, num_vrfs, num_mcast_vrfs):
     lines.append("!")
     lines += _body(gen_pim_conf(node, num_vrfs, num_mcast_vrfs))
     lines.append("!")
+    # the profile of defaults is a leaf of the YANG section
+    lines += [
+        "yang-config json",
+        '{"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}',
+    ]
     return "\n".join(lines) + "\n"
 
 

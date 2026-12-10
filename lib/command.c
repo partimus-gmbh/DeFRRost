@@ -39,7 +39,6 @@
 #include "command_graph.h"
 #include "model_driven.h"
 #include "qobj.h"
-#include "defaults.h"
 #include "libfrr.h"
 #include "jhash.h"
 #include "hook.h"
@@ -1751,9 +1750,6 @@ static int vty_write_config(struct vty *vty)
 		vty_out(vty, "\nCurrent configuration:\n");
 		vty_out(vty, "!\n");
 	}
-
-	vty_out(vty, "frr defaults %s\n", frr_defaults_profile());
-	vty_out(vty, "!\n");
 
 	for (i = 0; i < vector_active(cmdvec); i++)
 		if ((node = vector_slot(cmdvec, i)) && node->config_write) {

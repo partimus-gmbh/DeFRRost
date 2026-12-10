@@ -22,6 +22,7 @@
 #include "northbound_cli.h"
 /* the test hook's commands */
 #include "command.h"
+#include "defaults_nb.h"
 #include "json.h"
 #include "vty.h"
 
@@ -91,6 +92,8 @@ struct mgmt_be_client {
 
 	/* the policy roots among cbs.config_xpaths (darr) */
 	const char **replace_xpaths;
+	/* cbs.config_xpaths: the daemon's and those of lib (darr) */
+	const char **config_xpaths;
 
 	struct mgmt_be_client_cbs cbs;
 	uintptr_t user_data;
@@ -1759,6 +1762,29 @@ static void mgmt_be_client_test_vty_init(void)
 	install_element(ENABLE_NODE, &mgmt_be_client_test_apply_state_cmd);
 }
 
+/*
+ * Every backend that takes configuration takes the profile of defaults
+ * from mgmtd (defaults_nb.h): lib adds its root to the daemon's
+ * subscriptions, so that no daemon can miss it. A client without any
+ * (mgmtd's own, which applies the profile itself) takes none.
+ */
+static void config_xpaths_lib(struct mgmt_be_client *client)
+{
+	bool covered = false;
+
+	for (uint i = 0; i < client->cbs.nconfig_xpaths; i++) {
+		const char *xpath = client->cbs.config_xpaths[i];
+
+		*darr_append(client->config_xpaths) = xpath;
+		if (!strcmp(xpath, "/") || !strcmp(xpath, FRR_DEFAULTS_XPATH))
+			covered = true;
+	}
+	if (client->cbs.nconfig_xpaths && !covered && yang_module_find("frr-defaults"))
+		*darr_append(client->config_xpaths) = FRR_DEFAULTS_XPATH;
+	client->cbs.config_xpaths = client->config_xpaths;
+	client->cbs.nconfig_xpaths = darr_len(client->config_xpaths);
+}
+
 struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 					     struct mgmt_be_client_cbs *cbs,
 					     uintptr_t user_data,
@@ -1784,6 +1810,7 @@ struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 	// client->candidate_config = vty_shared_candidate_config;
 	if (cbs)
 		client->cbs = *cbs;
+	config_xpaths_lib(client);
 	client->replace_xpaths = mgmt_be_policy_replace_roots(client->cbs.config_xpaths,
 							      client->cbs.nconfig_xpaths);
 
@@ -1828,6 +1855,7 @@ void mgmt_be_client_destroy(struct mgmt_be_client *client)
 	mgmt_be_cleanup_all_txns(client);
 
 	darr_free(client->replace_xpaths);
+	darr_free(client->config_xpaths);
 	XFREE(MTYPE_MGMTD_BE_CLIENT_NAME, client->name);
 	XFREE(MTYPE_MGMTD_BE_CLIENT, client);
 

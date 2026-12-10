@@ -115,19 +115,25 @@ struct frr_default {
 
 /* daemons don't need to call any of these, libfrr handles that */
 extern void frr_default_add(struct frr_default *dflt);
+/*
+ * The active profile, a name of the profile identities of frr-defaults.
+ * The leaf /frr-defaults:defaults/profile sets it (defaults_nb.c), and only
+ * it: a daemon or a test does not set it on its own.
+ */
 extern void frr_defaults_profile_set(const char *profile);
+/* the end of a transaction: announce a change it made (frr_defaults_change) */
+extern void frr_defaults_change_flush(void);
 extern const char *frr_defaults_profile(void);
 extern void frr_defaults_apply(void);
 
-extern const char *frr_defaults_profiles[];
-extern bool frr_defaults_profile_valid(const char *profile);
 
 /*
  * Called after frr_defaults_profile_set() changed the profile, once the
- * DFLT_ and SAVE_ variables hold the values of the new one. A daemon whose objects take a default
- * at each change of their configuration (and not once, when they are
- * made) applies its configuration again here. The start option (-F) is
- * given before any daemon can register.
+ * DFLT_ and SAVE_ variables and the reader (defaults_yang.h) hold the
+ * values of the new one. A change by a transaction is announced when the
+ * transaction ended, its running tree in place. A daemon whose objects take
+ * a default at each change of their configuration (and not once, when they
+ * are made) applies its configuration again here.
  */
 DECLARE_HOOK(frr_defaults_change, (), ());
 

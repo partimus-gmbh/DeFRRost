@@ -10,7 +10,6 @@
 #include "libfrr.h"
 #include "lib/version.h"
 #include "printfrr.h"
-#include "defaults.h"
 #include "log.h"
 #include "lib_errors.h"
 #include "command.h"
@@ -529,7 +528,6 @@ static void nb_cli_show_config_cmds(struct vty *vty, struct nb_config *config,
 
 	vty_out(vty, "Configuration:\n");
 	vty_out(vty, "!\n");
-	vty_out(vty, "frr defaults %s\n", frr_defaults_profile());
 
 	LY_LIST_FOR (config->dnode, root) {
 		nb_cli_show_dnode_cmds(vty, root, with_defaults);
