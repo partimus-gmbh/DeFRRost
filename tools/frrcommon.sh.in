@@ -138,12 +138,18 @@ daemon_list() {
 # A configuration that sets the leaf /frr-defaults:defaults/profile has
 # chosen its profile: a section mgmtd reads holds it, of frr.conf (through
 # vtysh -b), of mgmtd.conf or of the per-daemon files of the daemons mgmtd
-# reads the files of.
+# reads the files of. Only the section counts, the text before its divider
+# may name the container in a comment, and only the leaf: an empty
+# container chooses nothing. The leaf is the container's only member.
 profile_chosen() {
 	local f
 
 	for f in frr mgmtd zebra ripd ripngd staticd; do
-		grep -qs '"frr-defaults:defaults"' "$C_PATH/$f.conf" && return 0
+		[ -r "$C_PATH/$f.conf" ] || continue
+		sed -n '/^[[:space:]]*yang-config[[:space:]][[:space:]]*json\([[:space:]][[:space:]]*replace\)\{0,1\}[[:space:]]*$/,$p' \
+			"$C_PATH/$f.conf" | tr -d ' \t\r\n' |
+			grep -q '"frr-defaults:defaults":{"\(frr-defaults:\)\{0,1\}profile":' &&
+			return 0
 	done
 	return 1
 }
