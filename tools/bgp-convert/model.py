@@ -14,7 +14,9 @@ neighbor-defaults, the leaf's default) gives each peer the families the
 classic lines left it in.
 """
 
+import glob
 import json
+import os
 
 # The l3vpn that holds the instance of the default VRF.
 DEFAULT_L3VPN = "default"
@@ -408,3 +410,46 @@ def bindings(doc):
 
     walk(doc, None, "")
     return out
+
+
+def _module_names(node, members, values):
+    """The modules of a document's member names and of its string values
+    of the form module:name (identities)."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if ":" in key:
+                members.add(key.split(":", 1)[0])
+            _module_names(value, members, values)
+    elif isinstance(node, list):
+        for value in node:
+            _module_names(value, members, values)
+    elif isinstance(node, str) and ":" in node:
+        values.add(node.split(":", 1)[0])
+
+
+def _module_file(name, yang_dirs):
+    for d in yang_dirs:
+        found = glob.glob(os.path.join(d, name + ".yang")) + sorted(
+            glob.glob(os.path.join(d, name + "@*.yang"))
+        )
+        if found:
+            return found[0]
+    return None
+
+
+def module_files(doc, yang_dirs):
+    """The YANG files of every module a document (RFC 7951 JSON) names, for
+    yanglint: the module of every member name and of every identity value,
+    each from the first of yang_dirs that has it. A member's module that
+    no directory has is given by name, so that yanglint says it is
+    missing. A value's is left out: a value like an RD is no identity."""
+    members, values = set(), set()
+    _module_names(doc, members, values)
+    files = []
+    for name in sorted(members | values):
+        path = _module_file(name, yang_dirs)
+        if path is None and name in members:
+            path = name + ".yang"
+        if path is not None and path not in files:
+            files.append(path)
+    return files
