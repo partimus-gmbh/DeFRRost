@@ -25,6 +25,12 @@ static const char test_module[] = "module frr-test-profile {\n"
 				  "  namespace \"urn:frr:test-profile\";\n"
 				  "  prefix tp;\n"
 				  "  import frr-defaults { prefix d; }\n"
+				  "  d:profile \"d:traditional\" { d:value \"1\"; }\n"
+				  "  typedef blocked {\n"
+				  "    type uint8 {\n"
+				  "      d:profile \"d:traditional\" { d:value \"1\"; }\n"
+				  "    }\n"
+				  "  }\n"
 				  "  grouping timers {\n"
 				  "    leaf timer {\n"
 				  "      type uint16;\n"
@@ -70,6 +76,41 @@ static const char test_module[] = "module frr-test-profile {\n"
 				  "      type boolean;\n"
 				  "      d:profile \"d:datacenter\" { d:value \"true\"; }\n"
 				  "    }\n"
+				  "    leaf with-default {\n"
+				  "      type boolean;\n"
+				  "      default \"false\";\n"
+				  "      d:profile \"d:traditional\" { d:value \"true\"; }\n"
+				  "    }\n"
+				  "    leaf mandatory-leaf {\n"
+				  "      type boolean;\n"
+				  "      mandatory true;\n"
+				  "      d:profile \"d:traditional\" { d:value \"true\"; }\n"
+				  "    }\n"
+				  "    leaf state-leaf {\n"
+				  "      type boolean;\n"
+				  "      config false;\n"
+				  "      d:profile \"d:traditional\" { d:value \"true\"; }\n"
+				  "    }\n"
+				  "    leaf empty-leaf {\n"
+				  "      type empty;\n"
+				  "      d:profile \"d:traditional\" { d:value \"\"; }\n"
+				  "    }\n"
+				  "    leaf twice {\n"
+				  "      type boolean;\n"
+				  "      d:profile \"d:traditional\" { d:value \"true\"; }\n"
+				  "      d:profile \"d:traditional\" { d:value \"false\"; }\n"
+				  "    }\n"
+				  "    container on-container {\n"
+				  "      d:profile \"d:traditional\" { d:value \"true\"; }\n"
+				  "    }\n"
+				  "    leaf on-type {\n"
+				  "      type uint8 {\n"
+				  "        d:profile \"d:traditional\" { d:value \"1\"; }\n"
+				  "      }\n"
+				  "    }\n"
+				  "    leaf on-typedef {\n"
+				  "      type blocked;\n"
+				  "    }\n"
 				  "  }\n"
 				  "  container b {\n"
 				  "    uses timers;\n"
@@ -108,7 +149,7 @@ static struct frr_profile_key *const good_keys[] = {
 static struct frr_profile_key *const bad_keys[] = { &plain, &flag_as_uint, &missing };
 
 static int failed;
-static char faults[16][512];
+static char faults[32][512];
 static unsigned int nfaults;
 
 static void check(const char *what, bool ok)
@@ -165,7 +206,21 @@ static void fault_cases(unsigned int count)
 	check("faults: a key of a leaf without a block", fault_of(TOP "plain", "no profile block"));
 	check("faults: a key read as another type", fault_of(TOP "flag", "not read as unsigned"));
 	check("faults: a key of no leaf", fault_of(TOP "missing", "no such leaf"));
-	check("faults: no other fault", count == 7 && nfaults == 7);
+	check("faults: a leaf with blocks and a YANG default",
+	      fault_of(TOP "with-default", "has the YANG default false"));
+	check("faults: a mandatory leaf with blocks", fault_of(TOP "mandatory-leaf", "mandatory"));
+	check("faults: a config false leaf with blocks",
+	      fault_of(TOP "state-leaf", "config false"));
+	check("faults: a leaf of type empty with blocks", fault_of(TOP "empty-leaf", "type empty"));
+	check("faults: two blocks of one profile",
+	      fault_of(TOP "twice", "two blocks of the profile d:traditional"));
+	check("faults: a block on a node that is no leaf",
+	      fault_of(TOP "on-container", "on a node that is no leaf"));
+	check("faults: a block on the type of a leaf", fault_of(TOP "on-type", "on the type"));
+	check("faults: a block on the type of a typedef",
+	      fault_of(TOP "on-typedef", "on the type"));
+	check("faults: a block on the module", fault_of("frr-test-profile:", "on the module"));
+	check("faults: no other fault", count == 16 && nfaults == 16);
 	for (unsigned int i = 0; i < nfaults && i < array_size(faults); i++)
 		printf("  fault: %s\n", faults[i]);
 
@@ -174,7 +229,12 @@ static void fault_cases(unsigned int count)
 		      !frr_profile_leaf_of(node(TOP "bad-datacenter")) &&
 		      !frr_profile_leaf_of(node(TOP "unknown-profile")) &&
 		      !frr_profile_leaf_of(node(TOP "no-traditional")) &&
-		      !frr_profile_leaf_of(node(TOP "plain")));
+		      !frr_profile_leaf_of(node(TOP "plain")) &&
+		      !frr_profile_leaf_of(node(TOP "with-default")) &&
+		      !frr_profile_leaf_of(node(TOP "mandatory-leaf")) &&
+		      !frr_profile_leaf_of(node(TOP "state-leaf")) &&
+		      !frr_profile_leaf_of(node(TOP "empty-leaf")) &&
+		      !frr_profile_leaf_of(node(TOP "twice")));
 	check("faults: the keys that do not resolve hold no leaf",
 	      !plain.leaf && !flag_as_uint.leaf && !missing.leaf);
 }
@@ -293,7 +353,7 @@ int main(int argc, char **argv)
 
 	for (unsigned int i = 0; i < array_size(bad_keys); i++)
 		frr_profile_key_unregister(bad_keys[i]);
-	check("keys: without the unsound keys only the module's own faults stay", load() == 4);
+	check("keys: without the unsound keys only the module's own faults stay", load() == 13);
 
 	printf("end.\n");
 	yang_terminate();
