@@ -88,30 +88,6 @@ extern struct host host;
 
 /* Forward declarations */
 
-FRR_CFG_DEFAULT_BOOL(BGP_SOFT_VERSION_CAPABILITY_NEW,
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_LINK_LOCAL_CAPABILITY,
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_RR_ALLOW_OUTBOUND_POLICY,
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_COMPARE_AIGP,
-	{ .val_bool = false },
-);
-
-#if CONFDATE > 20271101
-CPP_NOTICE("Flip BGP_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL default to true")
-#endif
-FRR_CFG_DEFAULT_BOOL(BGP_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL,
-	{ .val_bool = false },
-);
-
-FRR_CFG_DEFAULT_BOOL(BGP_IPV6_NEXTHOP_PREFER_GLOBAL,
-	{ .val_bool = false },
-);
-
 DEFINE_HOOK(bgp_inst_config_write,
 		(struct bgp *bgp, struct vty *vty),
 		(bgp, vty));
@@ -461,42 +437,15 @@ int bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 			SET_FLAG((*bgp)->flags, BGP_FLAG_HARD_ADMIN_RESET);
 		if (frr_profile_bool(&bgp_profile_software_version))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD);
-		if (DFLT_BGP_SOFT_VERSION_CAPABILITY_NEW)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW);
-		if (DFLT_BGP_LINK_LOCAL_CAPABILITY)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY);
 		if (frr_profile_bool(&bgp_profile_dynamic_capability))
 			SET_FLAG((*bgp)->flags,
 				 BGP_FLAG_DYNAMIC_CAPABILITY);
 		if (frr_profile_bool(&bgp_profile_enforce_first_as))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_ENFORCE_FIRST_AS);
-		if (DFLT_BGP_RR_ALLOW_OUTBOUND_POLICY)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
-		if (DFLT_BGP_COMPARE_AIGP)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_COMPARE_AIGP);
-		if (DFLT_BGP_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
 
 		ret = BGP_SUCCESS;
 	}
 	return ret;
-}
-
-/*
- * Initialize nexthop prefer-global setting for all applicable IPv6 SAFIs.
- * This applies to UNICAST, MULTICAST, and LABELED_UNICAST only.
- */
-void bgp_init_ipv6_nexthop_prefer_global(struct bgp *bgp)
-{
-	safi_t safi;
-
-	if (!DFLT_BGP_IPV6_NEXTHOP_PREFER_GLOBAL)
-		return;
-
-	for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
-		if (BGP_IPV6_SAFI_SUPPORTS_NEXTHOP_PREFER_GLOBAL(safi))
-			bgp->nexthop_prefer_global[AFI_IP6][safi] = true;
-	}
 }
 
 /*
@@ -510,11 +459,9 @@ static void bgp_config_write_ipv6_nexthop_prefer_global(struct vty *vty, struct 
 	if (!bgp_nexthop_prefer_global_supported(afi, safi))
 		return;
 
-	/* Only write if different from default */
-	if (bgp->nexthop_prefer_global[afi][safi] != SAVE_BGP_IPV6_NEXTHOP_PREFER_GLOBAL) {
-		vty_out(vty, "  %snexthop prefer-global\n",
-			bgp->nexthop_prefer_global[afi][safi] ? "" : "no ");
-	}
+	/* off by default (prefer-global-next-hop) */
+	if (bgp->nexthop_prefer_global[afi][safi])
+		vty_out(vty, "  nexthop prefer-global\n");
 }
 
 /*
@@ -10021,17 +9968,11 @@ static int bgp_state_text_write(struct vty *vty)
 					? ""
 					: "no ");
 
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW) !=
-		    SAVE_BGP_SOFT_VERSION_CAPABILITY_NEW)
-			vty_out(vty, " %sbgp default software-version-capability latest-encoding\n",
-				CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW)
-					? ""
-					: "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW))
+			vty_out(vty, " bgp default software-version-capability latest-encoding\n");
 
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY) !=
-		    SAVE_BGP_LINK_LOCAL_CAPABILITY)
-			vty_out(vty, " %sbgp default link-local-capability\n",
-				CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY) ? "" : "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY))
+			vty_out(vty, " bgp default link-local-capability\n");
 
 		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY) !=
 		    frr_profile_bool(&bgp_profile_dynamic_capability))
@@ -10090,13 +10031,8 @@ static int bgp_state_text_write(struct vty *vty)
 					: "no ");
 
 		/* BGP default-originate set-only-unconditional. */
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL) !=
-		    SAVE_BGP_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL)
-			vty_out(vty, " %sbgp default-originate set-only-unconditional\n",
-				CHECK_FLAG(bgp->flags,
-					   BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL)
-					? ""
-					: "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL))
+			vty_out(vty, " bgp default-originate set-only-unconditional\n");
 
 		/* BGP update-delay. */
 		bgp_config_write_update_delay(vty, bgp);
@@ -10216,11 +10152,8 @@ static int bgp_state_text_write(struct vty *vty)
 			}
 		}
 
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY) !=
-		    SAVE_BGP_RR_ALLOW_OUTBOUND_POLICY)
-			vty_out(vty, " %sbgp route-reflector allow-outbound-policy\n",
-				CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY) ? ""
-											  : "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY))
+			vty_out(vty, " bgp route-reflector allow-outbound-policy\n");
 
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID))
 			vty_out(vty, " bgp bestpath compare-routerid\n");
@@ -10229,9 +10162,8 @@ static int bgp_state_text_write(struct vty *vty)
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6))
 			vty_out(vty, " bgp bestpath prefer-mpls-over-srv6\n");
 
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP) != SAVE_BGP_COMPARE_AIGP)
-			vty_out(vty, " %sbgp bestpath aigp\n",
-				CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP) ? "" : "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP))
+			vty_out(vty, " bgp bestpath aigp\n");
 
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_MED_CONFED)
 		    || CHECK_FLAG(bgp->flags, BGP_FLAG_MED_MISSING_AS_WORST)) {
