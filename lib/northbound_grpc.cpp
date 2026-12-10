@@ -420,13 +420,13 @@ static struct lyd_node *dnode_from_data_tree(const frr::DataTree *dt,
 /*
  * With the defaults, the path is selected in a copy of the whole running
  * tree with the unset profile leaves added, as mgmtd's get does: a profile
- * leaf, or a container that holds one, is there to select.
+ * leaf, or a container that holds one, is there to select. An empty path
+ * selects the whole tree.
  */
 static struct lyd_node *get_dnode_config(const std::string &path,
 					 bool with_defaults)
 {
 	const struct lyd_node *tree = running_config->dnode;
-	const char *xpath = path.empty() ? NULL : path.c_str();
 	struct lyd_node *shown = NULL, *dnode = NULL;
 
 	if (with_defaults) {
@@ -434,10 +434,11 @@ static struct lyd_node *get_dnode_config(const std::string &path,
 						 frr_profile_of_config(tree));
 		tree = shown;
 	}
-	if (yang_dnode_exists(tree, xpath))
-		dnode = yang_dnode_get(tree, xpath);
-	if (dnode)
-		dnode = yang_dnode_dup(dnode);
+	if (path.empty()) {
+		if (tree)
+			dnode = yang_dnode_dup(lyd_first_sibling(tree));
+	} else if (yang_dnode_exists(tree, path.c_str()))
+		dnode = yang_dnode_dup(yang_dnode_get(tree, path.c_str()));
 	lyd_free_all(shown);
 
 	return dnode;
