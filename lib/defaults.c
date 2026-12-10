@@ -14,7 +14,7 @@
 
 DEFINE_HOOK(frr_defaults_change, (), ());
 
-static char df_profile[128] = "traditional";
+static char df_profile[FRR_PROFILE_NAME_SIZE] = "traditional";
 
 const char *frr_defaults_profile(void)
 {

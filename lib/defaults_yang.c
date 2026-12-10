@@ -10,6 +10,7 @@
 #include <libyang/libyang.h>
 #include <libyang/plugins_exts.h>
 
+#include "defaults.h"
 #include "defaults_yang.h"
 #include "jhash.h"
 #include "lib_errors.h"
@@ -90,7 +91,7 @@ static int nprofiles;
 static int traditional = -1;
 /* the index of the active profile, traditional until a load says else */
 static int active;
-static char active_name[64] = TRADITIONAL;
+static char active_name[FRR_PROFILE_NAME_SIZE] = TRADITIONAL;
 static struct frr_profile_key *keys;
 
 struct load {

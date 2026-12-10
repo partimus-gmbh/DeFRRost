@@ -21,6 +21,8 @@ extern "C" {
  * The values a profile gives are the profile blocks of the YANG modules,
  * read through defaults_yang.h.
  */
+/* the size of a buffer that holds the name of a profile */
+#define FRR_PROFILE_NAME_SIZE 64
 extern void frr_defaults_profile_set(const char *profile);
 /* the end of a transaction: announce a change it made (frr_defaults_change) */
 extern void frr_defaults_change_flush(void);
