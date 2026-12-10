@@ -27,6 +27,8 @@ The three ExaBGP peers announce, each over its own session:
   next-next hops (weight 4) or none (weight 0, the weight is absent).
   198.51.104.0/24: 4 and 0 through A, 4 through B. 198.51.105.0/24: 0 and
   0 through A, 4 through B. 198.51.106.0/24: 0 on every path.
+- 198.51.107.0/24: as the first, each path with a link bandwidth of 2^62
+  bytes per second: 2^63 through A against 2^62 through B.
 
 The setting of link bandwidth in best path selection decides which
 weights bgpd uses: each value is set at run time in turn, then removed.
@@ -60,6 +62,7 @@ ONE_BANDWIDTH = "198.51.103.0/24"
 NNHN_MIXED = "198.51.104.0/24"
 NNHN_ABSENT_A = "198.51.105.0/24"
 NNHN_ABSENT = "198.51.106.0/24"
+LARGE_RATIO = "198.51.107.0/24"
 UINT64_MAX = 2**64 - 1
 SERVICES = "/frr-services:services"
 LINK_BANDWIDTH = (
@@ -184,6 +187,7 @@ def test_converged():
         (NNHN_MIXED, 3),
         (NNHN_ABSENT_A, 3),
         (NNHN_ABSENT, 3),
+        (LARGE_RATIO, 3),
     ):
         _expect(partial(_multipaths, prefix), count, "multipaths of %s" % prefix)
 
@@ -247,6 +251,15 @@ def test_bandwidth_sum_saturates():
         {A: UINT64_MAX, B: 1},
         "weights sent to zebra for %s" % BANDWIDTH,
     )
+
+
+def test_large_weights_keep_their_ratio():
+    """zebra scales weights near 2^64 to the kernel's range by their
+    ratio: the saturated sum through A against 1 through B is the largest
+    kernel weight against the smallest, 2^63 against 2^62 is 2:1."""
+    _skip_on_failure()
+    _expect_weights(BANDWIDTH, {A: UINT64_MAX, B: 1}, [(A, 255), (B, 1)])
+    _expect_weights(LARGE_RATIO, {A: 2**63, B: 2**62}, [(A, 255), (B, 127)])
 
 
 def _set_link_bandwidth(value):
