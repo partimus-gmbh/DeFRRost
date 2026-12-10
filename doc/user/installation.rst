@@ -198,8 +198,8 @@ options from the list below.
 
 .. option:: --enable-datacenter
 
-   Removed: configure stops with an error. The profile of defaults is part
-   of the configuration (``frr defaults datacenter``), see
+   Removed: configure stops with an error. The profile of defaults is the
+   leaf ``/frr-defaults:defaults/profile`` of the configuration, see
    :ref:`profile`.
 
 .. option:: --enable-snmp
