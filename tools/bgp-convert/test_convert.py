@@ -173,6 +173,42 @@ def test_the_frr_lines_of_a_file_without_bgp_are_converted():
     assert [r[1] for r in fres.refusals] == ["frr defaults bogus"]
 
 
+TRADITIONAL = {"frr-defaults:defaults": {"profile": "frr-defaults:traditional"}}
+DATACENTER = {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}
+
+
+def test_a_section_with_the_profile_joins_the_bgp():
+    "The leaf of a section is kept beside the BGP, not refused."
+    text = conffile.with_section("router bgp 65001\n", DATACENTER)
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    _, doc = conffile.split_section(new)
+    assert doc["frr-defaults:defaults"] == DATACENTER["frr-defaults:defaults"]
+    assert "frr-services:services" in doc
+
+
+def test_the_section_is_the_later_word_on_the_profile():
+    """The section follows every line of the file: its leaf wins over an
+    frr defaults line, with a note for a line that said otherwise."""
+    for head in (
+        "frr defaults datacenter\nrouter bgp 65001\n",
+        "frr defaults datacenter\nhostname r1\n",
+    ):
+        new, fres = conffile.convert_text(conffile.with_section(head, TRADITIONAL))
+        assert fres.refusals == []
+        text, doc = conffile.split_section(new)
+        assert "frr " not in text, text
+        assert doc["frr-defaults:defaults"] == TRADITIONAL["frr-defaults:defaults"]
+        assert any(
+            "1: frr defaults datacenter: dropped" in note for note in fres.notes
+        ), fres.notes
+    head = "frr defaults traditional\nrouter bgp 65001\n"
+    new, fres = conffile.convert_text(conffile.with_section(head, DATACENTER))
+    assert fres.refusals == []
+    _, doc = conffile.split_section(new)
+    assert doc["frr-defaults:defaults"] == DATACENTER["frr-defaults:defaults"]
+
+
 def test_a_file_without_bgp_or_frr_lines_is_left_alone():
     new, fres = conffile.convert_text("hostname r1\n!\n!\n")
     assert new is None
