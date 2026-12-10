@@ -18,14 +18,13 @@ import datetime
 import json
 import logging
 import os, os.path
-import random
 import re
-import string
 import subprocess
 import sys
 import tempfile
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from ipaddress import IPv6Address, ip_network
 from pprint import pformat
 
@@ -135,6 +134,33 @@ def cli_word_tempfile(prefix):
     if any(c.isspace() for c in tmpdir):
         tmpdir = "/tmp"
     return tempfile.mkstemp(prefix=prefix, dir=tmpdir)
+
+
+@contextmanager
+def reload_file(rundir, prefix, text, logged=True):
+    """A file of text in rundir for vtysh -f, its path: the owner's alone
+    whatever the umask, as the configuration it holds, and removed when
+    the block ends, also by an exception. logged puts its text into the
+    log first, which is flushed, so that the log has it if vtysh crashes."""
+    fd, path = tempfile.mkstemp(prefix=prefix, suffix=".txt", dir=rundir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            if logged:
+                log.info("%s content\n%s", path, pformat(text.splitlines()))
+                for handler in log.handlers:
+                    handler.flush()
+            fh.write(text)
+        yield path
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def file_text(lines):
+    "The text of a file of lines."
+    return "".join(line + "\n" for line in lines)
 
 
 def split_yang_section(text):
@@ -2163,31 +2189,12 @@ def write_and_exec_batch_deletes(vtysh, rundir, entries):
         return None
 
     batch_del_cmds = emit_grouped_config(entries, True)
-    random_string = "".join(
-        random.SystemRandom().choice(string.ascii_uppercase + string.digits)
-        for _ in range(6)
-    )
-    filename = rundir + "/reload-batch-del-%s.txt" % random_string
-    log.info("%s content\n%s" % (filename, pformat(batch_del_cmds)))
-
-    # Flush log before vtysh.exec_file() so content is preserved if crash occurs
-    for handler in log.handlers:
-        handler.flush()
-
-    with open_utf8(filename, "w") as fh:
-        for cmd in batch_del_cmds:
-            fh.write(cmd + "\n")
-
-    try:
-        vtysh.exec_file(filename)
-        return None
-    except VtyshException as exc:
-        return exc
-    finally:
+    with reload_file(rundir, "reload-batch-del-", file_text(batch_del_cmds)) as name:
         try:
-            os.unlink(filename)
-        except OSError:
-            pass
+            vtysh.exec_file(name)
+            return None
+        except VtyshException as exc:
+            return exc
 
 
 def group_ctx_lines(entries):
@@ -2413,12 +2420,6 @@ def exec_delete_lines(vtysh, rundir, entries):
     if not entries:
         return True
 
-    random_string = "".join(
-        random.SystemRandom().choice(string.ascii_uppercase + string.digits)
-        for _ in range(6)
-    )
-    filename = rundir + "/reload-del-%s.txt" % random_string
-
     # (first line, last line) of each entry in the file, 1-based
     entry_lines = []
     file_lines = []
@@ -2428,29 +2429,15 @@ def exec_delete_lines(vtysh, rundir, entries):
         file_lines.extend(cmd)
         file_lines.append("!")
 
-    log.info("%s content\n%s" % (filename, pformat(file_lines)))
-
-    # Flush log before vtysh.exec_file() so content is preserved if crash occurs
-    for handler in log.handlers:
-        handler.flush()
-
-    with open_utf8(filename, "w") as fh:
-        for line in file_lines:
-            fh.write(line + "\n")
-
-    try:
-        vtysh.exec_file(filename)
-        return True
-    except VtyshException as e:
-        failed_line_nums = get_failed_line_nums(e.stderr)
-        early_exit_line_num = get_early_exit_line_num(e.stderr)
-        commit_failed = "% Configuration failed." in (e.stdout or "")
-        log.info("Failed to execute deletion script due to\n%s" % (e,))
-    finally:
+    with reload_file(rundir, "reload-del-", file_text(file_lines)) as filename:
         try:
-            os.unlink(filename)
-        except OSError:
-            pass
+            vtysh.exec_file(filename)
+            return True
+        except VtyshException as e:
+            failed_line_nums = get_failed_line_nums(e.stderr)
+            early_exit_line_num = get_early_exit_line_num(e.stderr)
+            commit_failed = "% Configuration failed." in (e.stdout or "")
+            log.info("Failed to execute deletion script due to\n%s" % (e,))
 
     unread = []
     if failed_line_nums and not commit_failed:
@@ -3038,30 +3025,14 @@ if __name__ == "__main__":
                 lines_to_configure = emit_add_config(add_entries)
 
                 if lines_to_configure:
-                    random_string = "".join(
-                        random.SystemRandom().choice(
-                            string.ascii_uppercase + string.digits
-                        )
-                        for _ in range(6)
-                    )
-
-                    filename = args.rundir + "/reload-%s.txt" % random_string
-                    log.info(f"{filename} content\n{pformat(lines_to_configure)}")
-
-                    # Flush log before vtysh.exec_file() so content is preserved if crash occurs
-                    for handler in log.handlers:
-                        handler.flush()
-
-                    with open_utf8(filename, "w") as fh:
-                        for line in lines_to_configure:
-                            fh.write(line + "\n")
-
-                    try:
-                        vtysh.exec_file(filename)
-                    except VtyshException as e:
-                        log.warning(f"frr-reload.py failed due to\n{e}")
-                        reload_ok = False
-                    os.unlink(filename)
+                    with reload_file(
+                        args.rundir, "reload-", file_text(lines_to_configure)
+                    ) as filename:
+                        try:
+                            vtysh.exec_file(filename)
+                        except VtyshException as e:
+                            log.warning(f"frr-reload.py failed due to\n{e}")
+                            reload_ok = False
                 timing_print(
                     "pass %d apply adds (vtysh -f): %.3fs (%d commands)"
                     % (x, time.monotonic() - t0, len(add_entries))
@@ -3084,22 +3055,21 @@ if __name__ == "__main__":
             # a section the file has goes to mgmtd even when it equals
             # running: mgmtd refuses it next to pending MD-CLI changes and
             # validates it
-            filename = args.rundir + "/reload-yang-%d.txt" % os.getpid()
-            with open_utf8(filename, "w") as fh:
-                fh.write(YANG_SECTION_REPLACE + "\n")
-                fh.write(yang_section_target(newconf))
-            try:
-                vtysh.exec_file(filename)
-            except VtyshException as e:
-                log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
-                # vtysh kept it next to the file it read: move it next to
-                # the operator's file
-                if newconf.yang_section and os.path.exists(filename + ".yang-rejected"):
-                    save_rejected_yang_section(args.filename, newconf.yang_section)
-                reload_ok = False
-            os.unlink(filename)
-            if os.path.exists(filename + ".yang-rejected"):
-                os.unlink(filename + ".yang-rejected")
+            text = YANG_SECTION_REPLACE + "\n" + yang_section_target(newconf)
+            with reload_file(args.rundir, "reload-yang-", text, False) as filename:
+                rejected = filename + ".yang-rejected"
+                try:
+                    vtysh.exec_file(filename)
+                except VtyshException as e:
+                    log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
+                    # vtysh kept it next to the file it read: move it next
+                    # to the operator's file
+                    if newconf.yang_section and os.path.exists(rejected):
+                        save_rejected_yang_section(args.filename, newconf.yang_section)
+                    reload_ok = False
+                finally:
+                    if os.path.exists(rejected):
+                        os.unlink(rejected)
 
         # Make these changes persistent
         target = str(args.confdir + "/frr.conf")
