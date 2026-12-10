@@ -22,6 +22,11 @@ connectRetryBackoff says what r1 resolved for it.
 - A change of the profile at run time: the unset leaf follows it, a set
   one stays. A time that grew falls back to the configured one once the
   backoff is off.
+- A time that grew past the configured one when the backoff goes off, by
+  the profile or by the leaf: the time is the configured one at once and
+  the retry that waits is due within it, not when the grown time runs
+  out. r2's Established session to r1
+  stays up.
 """
 
 import os
@@ -37,13 +42,19 @@ sys.path.append(CWD)
 from lib.mgmt_edit import edit_ok
 from neighbor_lib import (
     INSTANCE,
+    R1,
+    R2,
     R3,
     backend,
     commit,
+    established,
     loads_ok,
     neighbor,
+    peer,
     remove,
+    session,
     start,
+    stays_up,
     wait_for,
 )
 
@@ -223,4 +234,73 @@ def test_a_written_leaf_stays_at_a_profile_change(tgen):
     remove(r1, GROUP + "/timers/" + LEAF)
     remove(r1, DEFAULTS + "/timers/" + LEAF)
     set_profile(r1, None)
+    behaves(r1, True)
+
+
+def retry_state(r1):
+    "R3's connect retry time (s) and when its next retry is due (ms, None: none waits)."
+    got = neighbor(r1, R3)
+    return got.get("connectRetryTimer"), got.get("nextConnectTimerDueInMsecs")
+
+
+def grown(r1, seconds, due_ms):
+    "A check: R3's time grew to seconds at least, its next retry more than due_ms away."
+
+    def check():
+        got, due = retry_state(r1)
+        if got is not None and got >= seconds and due is not None and due > due_ms:
+            return None
+        return "time %s s, next retry in %s ms" % (got, due)
+
+    return check
+
+
+def restored(r1):
+    "A check: R3's time is the configured 1 s and no retry waits longer."
+
+    def check():
+        got, due = retry_state(r1)
+        if got == 1 and (due is None or due <= 1000):
+            return None
+        return "time %s s, next retry in %s ms" % (got, due)
+
+    return check
+
+
+def off_restores(r1, what, turn_off):
+    """R3's time grows to 32 s, turn_off() turns the backoff off while more
+    than 20 s of it are left: within 10 s the time is 1 s and the retry due
+    within 1 s, long before the grown time would have run out."""
+    wait_for(grown(r1, 32, 20000), "the time of %s did not grow" % R3, count=90)
+    start = time.monotonic()
+    turn_off()
+    wait_for(resolved_is(r1, False), "r1 did not resolve the backoff off")
+    wait_for(restored(r1), "%s left the grown time" % what, count=10)
+    took = time.monotonic() - start
+    assert took < 10, "%s restored the time only after %.1f s" % (what, took)
+    no_backoff(r1)
+
+
+def test_off_restores_a_grown_time(tgen):
+    """Backed off past the configured time, then off by the profile and off
+    by the leaf (neighbor-defaults, which r2 takes as well): the configured
+    time and its retry at once, r2's session stays up."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    peer(r2, 65002)
+    commit(r1, {"neighbor": [{"address": R2, "remote-as": 65002}]})
+    wait_for(established(r2, R1), "r2 never reached r1")
+    wait_for(resolved_is(r1, True), "r1 did not take traditional")
+
+    before = session(r2, R1)
+    off_restores(r1, "datacenter", lambda: set_profile(r1, "datacenter"))
+    set_profile(r1, None)
+    wait_for(resolved_is(r1, True), "r1 did not take traditional again")
+
+    off_restores(
+        r1, "the leaf false", lambda: commit(r1, layer_data("defaults", False))
+    )
+    wait_for(stays_up(r2, R1, before), "turning the backoff off touched r2's session")
+    remove(r1, DEFAULTS + "/timers/" + LEAF)
     behaves(r1, True)
