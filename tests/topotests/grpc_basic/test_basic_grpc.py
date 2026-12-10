@@ -369,6 +369,18 @@ def test_get_config_with_defaults(tgen):
     r1.vtysh_cmd("configure terminal\nno vrf red")
 
 
+def test_get_config_empty_path(tgen):
+    """A Get of the configuration with an empty path answers the whole
+    tree, with and without the defaults, and the daemon stays up."""
+    r1 = tgen.gears["r1"]
+    for action in ("GET-CONFIG,", "GET-CONFIG-DEFAULTS,"):
+        output = run_grpc_client(r1, GRPCP_ZEBRA, action)
+        out_json = json.loads(output)
+        assert "frr-interface:lib" in out_json, (action, output)
+        assert "frr-logging:logging" in out_json, (action, output)
+    assert not tgen.routers_have_failure()
+
+
 def test_shutdown_checks(tgen):
     # Start a process rnuning that will fetch bunches of data then shut the routers down
     # and check for cores.
