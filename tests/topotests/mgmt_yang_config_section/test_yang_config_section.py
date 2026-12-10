@@ -1564,6 +1564,39 @@ def test_frr_reload(tgen):
     expect(check_irb_resolved, r1)
 
 
+def test_frr_reload_strings_as_written(tgen):
+    """Only an identity may name its module or not: a string that starts
+    with the name of its module is another string than the one without
+    it, and the preview finds the change. The same section finds nothing.
+    The string is only previewed: a VRF device cannot have the name."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    plain = copy(EXPECTED)
+    plain[MODULE]["l3vpn"].append({"name": "T30", "vrf": "t3"})
+    prefixed = copy(EXPECTED)
+    prefixed[MODULE]["l3vpn"].append({"name": "T30", "vrf": "frr-services:t3"})
+
+    def reload(mode, data):
+        fname = topotest.get_file(with_section(text, data))
+        try:
+            cmd = "%s --%s %s" % (RELOAD, mode, fname)
+            out = r1.cmd_raises(cmd)
+        finally:
+            os.unlink(fname)
+        logger.info("%s:\n%s", cmd, out)
+        return out
+
+    reload("reload", plain)
+    assert {MODULE: services(r1)} == plain
+    out = reload("test", prefixed)
+    assert "YANG Section To Load" in out, out
+    out = reload("test", plain)
+    assert "YANG Section To Load" not in out, out
+
+    reload("reload", EXPECTED)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
 def test_frr_reload_daemon_held_by_mgmtd(tgen):
     """A reload of one daemon whose configuration in the file's YANG section
     changed fails and names mgmtd, as preview and as reload: the section is
