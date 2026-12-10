@@ -3359,6 +3359,7 @@ DEFUN (vtysh_write_terminal,
 {
 	unsigned int i;
 	char line[] = "do write terminal";
+	bool whole = true;
 
 	if (!strcmp(argv[argc - 1]->arg, "no-header"))
 		argc--;
@@ -3369,9 +3370,12 @@ DEFUN (vtysh_write_terminal,
 	}
 
 	for (i = 0; i < array_size(vtysh_client); i++)
-		if ((argc < 3)
-		    || (strmatch(vtysh_client[i].name, argv[2]->text)))
-			vtysh_client_config(&vtysh_client[i], line);
+		if ((argc < 3) || (strmatch(vtysh_client[i].name, argv[2]->text))) {
+			int ret = vtysh_client_config(&vtysh_client[i], line);
+
+			if (!vtysh_client_config_whole(&vtysh_client[i], ret))
+				whole = false;
+		}
 
 	/* Integrate vtysh specific configuration. */
 	vty_open_pager(vty);
@@ -3381,6 +3385,12 @@ DEFUN (vtysh_write_terminal,
 	vty_out(vty, "end\n");
 	vtysh_config_dump_yang_section();
 
+	/* what was shown is no configuration to compare with or to save */
+	if (!whole) {
+		vty_out(vty,
+			"%% Error: mgmtd did not give its configuration, the model-driven configuration is missing above\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	return CMD_SUCCESS;
 }
 
