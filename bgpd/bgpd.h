@@ -2726,14 +2726,7 @@ struct bgp_nlri {
 #define BGP_ROUTE_REFRESH_EORR 2
 
 /* BGP timers default value.  */
-#define BGP_INIT_START_TIMER                     1
-/* The following 3 are RFC defaults that are overridden in bgp_vty.c with
- * version-/profile-specific values.  The values here do not matter, they only
- * exist to provide a clear layering separation between core and CLI.
- */
-#define BGP_DEFAULT_HOLDTIME                   180
-#define BGP_DEFAULT_KEEPALIVE                   60
-#define BGP_DEFAULT_CONNECT_RETRY               30
+#define BGP_INIT_START_TIMER		       1
 #define BGP_MAX_CONNECT_RETRY                  120
 
 #define BGP_DEFAULT_EBGP_ROUTEADV                0

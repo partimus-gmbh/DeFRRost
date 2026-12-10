@@ -11,19 +11,6 @@
 #include "stream.h"
 struct bgp;
 
-FRR_CFG_DEFAULT_ULONG(BGP_KEEPALIVE,
-	{ .val_ulong = 3, .match_profile = "datacenter", },
-	{ .val_ulong = BGP_DEFAULT_KEEPALIVE },
-);
-FRR_CFG_DEFAULT_ULONG(BGP_HOLDTIME,
-	{ .val_ulong = 9, .match_profile = "datacenter", },
-	{ .val_ulong = BGP_DEFAULT_HOLDTIME },
-);
-FRR_CFG_DEFAULT_ULONG(BGP_CONNECT_RETRY,
-	{ .val_ulong = 10, .match_profile = "datacenter", },
-	{ .val_ulong = BGP_DEFAULT_CONNECT_RETRY },
-);
-
 #define BGP_INSTANCE_HELP_STR "BGP view\nBGP VRF\nView/VRF name\n"
 #define BGP_INSTANCE_ALL_HELP_STR "BGP view\nBGP VRF\nAll Views/VRFs\n"
 
@@ -157,26 +144,6 @@ FRR_CFG_DEFAULT_ULONG(BGP_CONNECT_RETRY,
 
 extern void bgp_vty_init(void);
 
-/*
- * The default of an on/off setting of an instance that depends on the
- * profile and the version of the configuration (frr-defaults).
- */
-enum bgp_profile_bool {
-	BGP_PROFILE_BOOL_NONE = 0,
-	BGP_PROFILE_BOOL_IMPORT_CHECK,
-	BGP_PROFILE_BOOL_SHOW_HOSTNAME,
-	BGP_PROFILE_BOOL_SHOW_NEXTHOP_HOSTNAME,
-	BGP_PROFILE_BOOL_LOG_NEIGHBOR_CHANGES,
-	BGP_PROFILE_BOOL_EBGP_REQUIRES_POLICY,
-	BGP_PROFILE_BOOL_SUPPRESS_DUPLICATES,
-	BGP_PROFILE_BOOL_GRACEFUL_NOTIFICATION,
-	BGP_PROFILE_BOOL_HARD_ADMIN_RESET,
-	BGP_PROFILE_BOOL_ENFORCE_FIRST_AS,
-	BGP_PROFILE_BOOL_DYNAMIC_CAPABILITY,
-	BGP_PROFILE_BOOL_SOFT_VERSION,
-	BGP_PROFILE_BOOL_DETERMINISTIC_MED,
-};
-extern bool bgp_profile_bool(enum bgp_profile_bool which);
 extern const char *get_afi_safi_str(afi_t afi, safi_t safi, bool for_json);
 extern void bgp_snmp_update_last_changed_call(struct bgp *bgp);
 extern void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool preconfig);

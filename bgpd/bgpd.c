@@ -85,6 +85,7 @@
 #include "bgpd/bgp_ls_ted.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
+#include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_rd_index.h"
 
@@ -760,12 +761,12 @@ void bgp_timers_set(struct bgp_cfg_out *out, struct bgp *bgp, uint32_t keepalive
 	bgp->default_delayopen = delayopen;
 }
 
-/* mostly for completeness - CLI uses its own defaults */
+/* The timers of the profile that is active now. */
 void bgp_timers_unset(struct bgp *bgp)
 {
-	bgp->default_keepalive = DFLT_BGP_KEEPALIVE;
-	bgp->default_holdtime = DFLT_BGP_HOLDTIME;
-	bgp->default_connect_retry = DFLT_BGP_CONNECT_RETRY;
+	bgp->default_keepalive = frr_profile_uint(&bgp_profile_keepalive);
+	bgp->default_holdtime = frr_profile_uint(&bgp_profile_holdtime);
+	bgp->default_connect_retry = frr_profile_uint(&bgp_profile_connect_retry);
 	bgp->default_delayopen = BGP_DEFAULT_DELAYOPEN;
 }
 

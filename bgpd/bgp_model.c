@@ -51,6 +51,7 @@
 #include "bgpd/bgp_model_rpki.h"
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_commit_hold.h"
@@ -196,7 +197,8 @@ static void bgp_model_notation_apply(struct bgp *bgp, const struct lyd_node *ins
 struct bgp_model_onoff {
 	const char *path;
 	bool dflt;
-	enum bgp_profile_bool profile;
+	/* the leaf's unset value is the profile's, dflt does not count */
+	const struct frr_profile_key *profile;
 	uint64_t flag;
 	bool (*has)(const struct bgp *bgp);
 	/* the state the tree asks for, where it follows from more than the leaf */
@@ -242,7 +244,7 @@ void bgp_model_soft_version_flags(bool on, bool latest, bool *old_flag, bool *ne
 static void soft_version_want(const struct lyd_node *inst, bool *old_flag, bool *new_flag)
 {
 	bool on = onoff(inst, "neighbor-defaults/capability/software-version",
-			bgp_profile_bool(BGP_PROFILE_BOOL_SOFT_VERSION));
+			frr_profile_bool(&bgp_profile_software_version));
 	bool latest = onoff(inst, "neighbor-defaults/capability/software-version-latest-encoding",
 			    false);
 
@@ -376,42 +378,42 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .set = bgp_instance_allow_martian_nexthop_set,
 	  .unset = bgp_instance_allow_martian_nexthop_unset },
 	{ .path = "network-requires-rib-route",
-	  .profile = BGP_PROFILE_BOOL_IMPORT_CHECK,
+	  .profile = &bgp_profile_network_requires_rib_route,
 	  .flag = BGP_FLAG_IMPORT_CHECK,
 	  .set = bgp_instance_network_import_check_set,
 	  .unset = bgp_instance_network_import_check_unset },
 	{ .path = "display/peer-hostname",
-	  .profile = BGP_PROFILE_BOOL_SHOW_HOSTNAME,
+	  .profile = &bgp_profile_peer_hostname,
 	  .flag = BGP_FLAG_SHOW_HOSTNAME,
 	  .set = bgp_instance_show_hostname_set,
 	  .unset = bgp_instance_show_hostname_unset },
 	{ .path = "display/next-hop-hostname",
-	  .profile = BGP_PROFILE_BOOL_SHOW_NEXTHOP_HOSTNAME,
+	  .profile = &bgp_profile_next_hop_hostname,
 	  .flag = BGP_FLAG_SHOW_NEXTHOP_HOSTNAME,
 	  .set = bgp_instance_show_nexthop_hostname_set,
 	  .unset = bgp_instance_show_nexthop_hostname_unset },
 	{ .path = "log-neighbor-state-changes",
-	  .profile = BGP_PROFILE_BOOL_LOG_NEIGHBOR_CHANGES,
+	  .profile = &bgp_profile_log_neighbor_state_changes,
 	  .flag = BGP_FLAG_LOG_NEIGHBOR_CHANGES,
 	  .set = bgp_instance_log_neighbor_changes_set,
 	  .unset = bgp_instance_log_neighbor_changes_unset },
 	{ .path = "ebgp-requires-policy",
-	  .profile = BGP_PROFILE_BOOL_EBGP_REQUIRES_POLICY,
+	  .profile = &bgp_profile_ebgp_requires_policy,
 	  .flag = BGP_FLAG_EBGP_REQUIRES_POLICY,
 	  .set = bgp_instance_ebgp_requires_policy_set,
 	  .unset = bgp_instance_ebgp_requires_policy_unset },
 	{ .path = "suppress-duplicate-updates",
-	  .profile = BGP_PROFILE_BOOL_SUPPRESS_DUPLICATES,
+	  .profile = &bgp_profile_suppress_duplicate_updates,
 	  .flag = BGP_FLAG_SUPPRESS_DUPLICATES,
 	  .set = bgp_instance_suppress_duplicates_set,
 	  .unset = bgp_instance_suppress_duplicates_unset },
 	{ .path = "graceful-restart/notification",
-	  .profile = BGP_PROFILE_BOOL_GRACEFUL_NOTIFICATION,
+	  .profile = &bgp_profile_gr_notification,
 	  .flag = BGP_FLAG_GRACEFUL_NOTIFICATION,
 	  .set = bgp_instance_gr_notification_set,
 	  .unset = bgp_instance_gr_notification_unset },
 	{ .path = "send-hard-reset-on-administrative-reset",
-	  .profile = BGP_PROFILE_BOOL_HARD_ADMIN_RESET,
+	  .profile = &bgp_profile_hard_reset,
 	  .flag = BGP_FLAG_HARD_ADMIN_RESET,
 	  .set = bgp_instance_hard_admin_reset_set,
 	  .unset = bgp_instance_hard_admin_reset_unset },
@@ -426,12 +428,12 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .set = set_med_missing_as_worst,
 	  .unset = unset_med_missing_as_worst },
 	{ .path = "neighbor-defaults/enforce-first-as",
-	  .profile = BGP_PROFILE_BOOL_ENFORCE_FIRST_AS,
+	  .profile = &bgp_profile_enforce_first_as,
 	  .flag = BGP_FLAG_ENFORCE_FIRST_AS,
 	  .set = bgp_instance_enforce_first_as_set,
 	  .unset = bgp_instance_enforce_first_as_unset },
 	{ .path = "neighbor-defaults/capability/dynamic",
-	  .profile = BGP_PROFILE_BOOL_DYNAMIC_CAPABILITY,
+	  .profile = &bgp_profile_dynamic_capability,
 	  .flag = BGP_FLAG_DYNAMIC_CAPABILITY,
 	  .set = bgp_instance_dynamic_capability_set,
 	  .unset = bgp_instance_dynamic_capability_unset },
@@ -464,7 +466,7 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	 * the departures, the set comes before the users' install.
 	 */
 	{ .path = "best-path/med/deterministic",
-	  .profile = BGP_PROFILE_BOOL_DETERMINISTIC_MED,
+	  .profile = &bgp_profile_deterministic_med,
 	  .flag = BGP_FLAG_DETERMINISTIC_MED,
 	  .set = bgp_instance_deterministic_med_set,
 	  .unset = bgp_instance_deterministic_med_unset,
@@ -510,8 +512,8 @@ static bool onoff_want(const struct bgp_model_onoff *row, const struct lyd_node 
 		return row->want(inst);
 	if (written(from, row->path))
 		want = yang_dnode_get_bool(from, "%s", row->path);
-	else if (row->profile != BGP_PROFILE_BOOL_NONE)
-		want = bgp_profile_bool(row->profile);
+	else if (row->profile)
+		want = frr_profile_bool(row->profile);
 	else
 		want = row->dflt;
 	return row->inverted ? !want : want;
@@ -1068,10 +1070,12 @@ static void bgp_model_coalesce_time_apply(struct bgp *bgp, const struct lyd_node
  */
 static void bgp_model_timers_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
-	uint32_t keepalive = number(inst, "neighbor-defaults/timers/keepalive", DFLT_BGP_KEEPALIVE);
-	uint32_t holdtime = number(inst, "neighbor-defaults/timers/holdtime", DFLT_BGP_HOLDTIME);
+	uint32_t keepalive = number(inst, "neighbor-defaults/timers/keepalive",
+				    frr_profile_uint(&bgp_profile_keepalive));
+	uint32_t holdtime = number(inst, "neighbor-defaults/timers/holdtime",
+				   frr_profile_uint(&bgp_profile_holdtime));
 	uint32_t connect_retry = number(inst, "neighbor-defaults/timers/connect-retry",
-					DFLT_BGP_CONNECT_RETRY);
+					frr_profile_uint(&bgp_profile_connect_retry));
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 	if (MIN(keepalive, holdtime / 3) == bgp->default_keepalive &&
