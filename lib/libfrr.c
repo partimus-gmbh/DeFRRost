@@ -31,7 +31,6 @@
 #include "debug.h"
 #include "frrcu.h"
 #include "frr_pthread.h"
-#include "defaults.h"
 #include "frrscript.h"
 #include "systemd.h"
 #include "json.h"
@@ -675,7 +674,6 @@ struct event_loop *frr_init(void)
 	dir = di->module_path ? di->module_path : frr_moduledir;
 
 	srandom(time(NULL));
-	frr_defaults_apply();
 
 	if (di->instance) {
 		snprintf(frr_protonameinst, sizeof(frr_protonameinst), "%s[%u]",

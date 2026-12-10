@@ -11,7 +11,6 @@
 
 #include "debug.h"
 #include "vrf.h"
-#include "defaults.h"
 #include "stream.h"
 #include "mgmt_defines.h"
 

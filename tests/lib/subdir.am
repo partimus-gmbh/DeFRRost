@@ -610,14 +610,6 @@ noinst_HEADERS += tests/lib/test_typelist.h
 EXTRA_DIST += tests/lib/test_typelist.py
 
 
-check_PROGRAMS += tests/lib/test_versioncmp
-tests_lib_test_versioncmp_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_test_versioncmp_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_versioncmp_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_versioncmp_SOURCES = tests/lib/test_versioncmp.c
-EXTRA_DIST += tests/lib/test_versioncmp.py
-
-
 check_PROGRAMS += tests/lib/test_vty_backup
 tests_lib_test_vty_backup_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_vty_backup_CPPFLAGS = $(TESTS_CPPFLAGS)

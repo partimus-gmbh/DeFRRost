@@ -11,9 +11,9 @@ hold time of its own: the hold time bgpd holds for each is the one of the
 profile (180 s traditional, 9 s datacenter, frr-bgp.yang). The same for
 the backoff of the connect retry timer (on traditional, off datacenter).
 
-zebra: a VRF made after the change takes the profile's value of
-resolve-via-default (on traditional, off datacenter), shown by
-`show ip nht vrf NAME json`. zebra's VRFs made before keep theirs.
+zebra: a VRF whose resolve-via-default is unset has the profile's value
+(on traditional, off datacenter), shown by `show ip nht vrf NAME json`.
+The probe makes a new VRF each time.
 """
 
 import json
