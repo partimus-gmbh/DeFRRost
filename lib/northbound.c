@@ -14,6 +14,7 @@
 #include "hash.h"
 #include "command.h"
 #include "debug.h"
+#include "defaults_yang.h"
 #include "frr_pthread.h"
 #include "northbound.h"
 #include "policy_hold.h"
@@ -3668,6 +3669,13 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 
 	if (explicit_compile)
 		yang_init_loading_complete();
+
+	/* the profile blocks of every loaded module and the daemon's keys */
+	if (frr_profile_load(NULL, NULL)) {
+		flog_err(EC_LIB_YANG_MODULE_LOAD,
+			 "%s: the profile defaults of the loaded modules are not sound", __func__);
+		exit(1);
+	}
 
 	/* Create nb_node schema tree */
 	for (size_t i = 0; i < nmodules; i++)

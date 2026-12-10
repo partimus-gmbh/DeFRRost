@@ -11,6 +11,7 @@
 #include "log.h"
 #include "printfrr.h"
 #include "lib_errors.h"
+#include "defaults_yang.h"
 #include "yang.h"
 #include "yang_translator.h"
 #include <libyang/version.h>
@@ -1336,6 +1337,8 @@ void yang_terminate(void)
 	struct yang_module *module;
 
 	yang_translator_terminate();
+	/* it holds nodes of the context */
+	frr_profile_unload();
 
 	while (!RB_EMPTY(yang_modules, &yang_modules)) {
 		module = RB_ROOT(yang_modules, &yang_modules);

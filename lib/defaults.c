@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "defaults.h"
+#include "defaults_yang.h"
 #include "lib/version.h"
 
 DEFINE_HOOK(frr_defaults_change, (), ());
@@ -216,6 +217,7 @@ void frr_defaults_profile_set(const char *profile)
 	bool change = strncmp(df_profile, profile, sizeof(df_profile) - 1) != 0;
 
 	strlcpy(df_profile, profile, sizeof(df_profile));
+	frr_profile_activate(df_profile);
 	frr_defaults_apply();
 	if (change)
 		hook_call(frr_defaults_change);

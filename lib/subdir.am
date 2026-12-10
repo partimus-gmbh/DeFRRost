@@ -29,6 +29,7 @@ lib_libfrr_la_SOURCES = \
 	lib/darr.c \
 	lib/debug.c \
 	lib/defaults.c \
+	lib/defaults_yang.c \
 	lib/distribute.c \
 	lib/explicit_bzero.c \
 	lib/ferr.c \
@@ -225,6 +226,7 @@ nobase_pkginclude_HEADERS += \
 	lib/darr.h \
 	lib/debug.h \
 	lib/defaults.h \
+	lib/defaults_yang.h \
 	lib/distribute.h \
 	lib/ferr.h \
 	lib/filter.h \
