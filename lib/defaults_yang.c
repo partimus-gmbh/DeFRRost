@@ -352,8 +352,9 @@ static bool leaf_fits(struct load *load, const struct lysc_node_leaf *sleaf, con
 		fault(load, "%s: a leaf with profile blocks is mandatory", path);
 		fits = false;
 	}
-	if (sleaf->flags & LYS_CONFIG_R) {
-		fault(load, "%s: a leaf with profile blocks is config false", path);
+	/* config false, or below an RPC, action or notification: neither flag */
+	if (!(sleaf->flags & LYS_CONFIG_W)) {
+		fault(load, "%s: a leaf with profile blocks is no configuration", path);
 		fits = false;
 	}
 	if (sleaf->type->basetype == LY_TYPE_EMPTY) {
