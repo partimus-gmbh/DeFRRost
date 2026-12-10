@@ -6312,6 +6312,31 @@ static const char *peer_shutdown_text(const struct peer *peer)
 	return NULL;
 }
 
+/*
+ * The backoff of the connect retry time went off: the time is the
+ * configured one again, and a retry that waits longer than that is due
+ * after it now, not at the end of the grown time. A session that is up
+ * has no retry waiting and stays as it is.
+ */
+static void peer_connect_retry_backoff_off(struct peer *peer)
+{
+	struct peer_connection *connection = peer->connection;
+	uint32_t connect = peer_cfg_connect_retry(peer);
+	uint32_t due = connect;
+
+	if (peer->v_connect == connect)
+		return;
+	peer->v_connect = connect;
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER_DELAYOPEN))
+		due += peer->v_delayopen;
+	if (bgp_peer_get_connection_direction(connection) != CONNECTION_OUTGOING ||
+	    !event_is_scheduled(connection->t_connect) ||
+	    event_timer_remain_second(connection->t_connect) <= due)
+		return;
+	event_cancel(&connection->t_connect);
+	bgp_timer_set(connection);
+}
+
 static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 {
 	if (flag == PEER_FLAG_DYNAMIC_CAPABILITY || flag == PEER_FLAG_CAPABILITY_ENHE ||
@@ -6559,6 +6584,9 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 		if ((flag == PEER_FLAG_SHUTDOWN) && set)
 			peer_set_last_reset(peer, PEER_DOWN_USER_SHUTDOWN);
 
+		if (flag == PEER_FLAG_CONNECT_RETRY_BACKOFF && !CHECK_FLAG(peer->flags, flag))
+			peer_connect_retry_backoff_off(peer);
+
 		/* Execute flag action on peer. */
 		if (action.type == peer_change_reset)
 			peer_flag_modify_action(peer, flag);
@@ -6596,6 +6624,9 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 
 		if ((flag == PEER_FLAG_SHUTDOWN) && set)
 			peer_set_last_reset(member, PEER_DOWN_USER_SHUTDOWN);
+
+		if (flag == PEER_FLAG_CONNECT_RETRY_BACKOFF && !CHECK_FLAG(member->flags, flag))
+			peer_connect_retry_backoff_off(member);
 
 		/* Execute flag action on peer-group member. */
 		if (action.type == peer_change_reset)
