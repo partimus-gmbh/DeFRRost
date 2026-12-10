@@ -1612,15 +1612,18 @@ def yang_section_left_out(newconf, running_section, daemon):
     """The modules of the file's YANG section that change configuration of
     the one daemon a reload targets. mgmtd holds them, so that reload would
     apply none of them. A module the table does not name may hold any
-    daemon's configuration. A file without a section says nothing about
-    the model-driven configuration of one daemon."""
+    daemon's configuration. A file without a section means no model-driven
+    configuration, as it does for the full reload (yang_section_target()):
+    every running module of the daemon is one it changes."""
     new = newconf.yang_section
-    if yang_section_handled(daemon) or not new or new.error:
+    if yang_section_handled(daemon) or (new and new.error):
         return []
     running = running_section.compared() if running_section else {}
     return sorted(
         module
-        for module in yang_section_modules_changed(new.compared(), running)
+        for module in yang_section_modules_changed(
+            new.compared() if new else {}, running
+        )
         if daemon in YANG_SECTION_DAEMONS.get(module, (daemon,))
     )
 
@@ -2609,15 +2612,23 @@ if __name__ == "__main__":
     # A reload of one daemon applies only that daemon's text: refuse it
     # when the file changes configuration of the daemon that mgmtd holds
     left_out = []
-    if newconf.yang_section and not yang_section_handled(args.daemon):
+    if not yang_section_handled(args.daemon):
         left_out = yang_section_left_out(
             newconf, load_running_yang_section(vtysh, args), args.daemon
         )
     if left_out:
+        what = (
+            "changes configuration of %s in its YANG section"
+            if newconf.yang_section
+            else "has no YANG section, which removes the configuration of %s"
+        )
         msg = (
-            "%s changes configuration of %s in its YANG section (%s), which "
-            "mgmtd holds: reload with --daemon mgmtd or without --daemon"
-            % (args.filename, args.daemon, ", ".join(left_out))
+            "%s %s (%s), which mgmtd holds: reload with --daemon mgmtd or without --daemon"
+            % (
+                args.filename,
+                what % args.daemon,
+                ", ".join(left_out),
+            )
         )
         print(msg, file=sys.stderr)
         log.error(msg)
