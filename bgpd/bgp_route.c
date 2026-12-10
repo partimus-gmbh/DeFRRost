@@ -14220,6 +14220,18 @@ skip_nexthop:
 				vn = path->extra->vrfleak->bgp_orig->name;
 
 			json_object_string_add(json_path, "nhVrfName", vn);
+			/*
+			 * a next hop that is an interface of that VRF alone
+			 * (the VRF device of the source), as zebra gets it
+			 */
+			if (vpn_leak_nexthop_is_interface(path)) {
+				struct interface *ifp = if_lookup_by_index(attr->nh_ifindex,
+									   nexthop_vrfid);
+
+				if (ifp)
+					json_object_string_add(json_nexthop_global, "interface",
+							       ifp->name);
+			}
 
 			if (nexthop_vrfid == VRF_UNKNOWN) {
 				json_object_int_add(json_path, "nhVrfId", -1);

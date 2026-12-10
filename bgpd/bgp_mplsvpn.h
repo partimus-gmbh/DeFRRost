@@ -419,6 +419,23 @@ static inline void vpn_leak_postchange(enum vpn_policy_direction direction,
 	}
 }
 
+/*
+ * Whether the next hop of pi, a path leaked from another instance, is the
+ * interface attr->nh_ifindex of that instance's VRF alone, without an
+ * address: what bgpd installs as an interface next hop (the VRF device of
+ * the source, or a connected route's interface).
+ */
+static inline bool vpn_leak_nexthop_is_interface(const struct bgp_path_info *pi)
+{
+	const struct attr *attr = pi->attr;
+
+	if (!pi->extra || !pi->extra->vrfleak || !pi->extra->vrfleak->bgp_orig || !attr->nh_ifindex)
+		return false;
+	if (BGP_ATTR_MP_NEXTHOP_LEN_IP6(attr))
+		return IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_global);
+	return attr->nexthop.s_addr == INADDR_ANY;
+}
+
 /* Flag if the route is injectable into VPN. This would be either a
  * non-imported route or a non-VPN imported route.
  */

@@ -33,6 +33,7 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_vpn_label.h"
@@ -1224,9 +1225,13 @@ static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 	if (bgp_nexthop->vrf_id == VRF_UNKNOWN)
 		return false;
 
-	/* The nexthop is invalid if its VRF interface is down*/
+	/*
+	 * The nexthop is invalid if its VRF device is down, or not known: a
+	 * copy leaked through the source's VRF forwards through it. The
+	 * default VRF has no such device.
+	 */
 	ifp = if_get_vrf_loopback(bgp_nexthop->vrf_id);
-	if (ifp && !if_is_up(ifp))
+	if (ifp ? !if_is_up(ifp) : bgp_nexthop->vrf_id != VRF_DEFAULT)
 		return false;
 
 	/*
@@ -1317,6 +1322,24 @@ static uint32_t leak_derived_flags(const struct bgp_path_info *source_bpi, int n
 	if (CHECK_FLAG(source_bpi->flags, BGP_PATH_ACCEPT_OWN))
 		SET_FLAG(flags, BGP_PATH_ACCEPT_OWN);
 	return flags;
+}
+
+/*
+ * The IP prefix route of bpi, a copy leaked into to_bgp, where to_bgp
+ * advertises every path with its next hop as gateway IP (gateway-ip):
+ * advertised as the copy is now, withdrawn when the copy is no source of
+ * one any more. The best path processing advertises the best path alone,
+ * so every change of a copy passes here.
+ */
+static void leak_type5_follow(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi,
+			      afi_t afi, safi_t safi)
+{
+	if (!advertise_type5_routes_multipath(to_bgp, afi, safi))
+		return;
+	if (bgp_evpn_type5_path_exported(to_bgp, afi, safi, bpi))
+		bgp_evpn_export_type5_route(to_bgp, bn, bpi, afi, safi);
+	else if (is_route_injectable_into_evpn_non_supp(to_bgp, afi, safi, bpi))
+		bgp_evpn_unexport_type5_route(to_bgp, bn, bpi, afi, safi);
 }
 
 /*
@@ -1535,6 +1558,7 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		/* Process change. */
 		bgp_aggregate_increment(to_bgp, p, bpi, afi, safi);
 		bgp_process(to_bgp, bn, bpi, afi, safi);
+		leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 
 		if (debug)
 			zlog_debug("%s: ->%s: (%s:%u:%u)%pBD Found route, changed attr",
@@ -2822,6 +2846,12 @@ enum vrf_import_forwarding {
 	 * VTEP, the label stack of the EVPN route.
 	 */
 	VRF_IMPORT_FWD_EVPN_VNI,
+	/*
+	 * Through the source's VRF device, without a next hop address and a
+	 * label: the traffic is looked up again in the source's table, where
+	 * the route has the forwarding of its own.
+	 */
+	VRF_IMPORT_FWD_SOURCE_VRF,
 };
 
 /*
@@ -2831,8 +2861,11 @@ enum vrf_import_forwarding {
  * next hop and the VPN label, whatever the origin of the route. An import
  * between instances (import vrf) of an EVPN route forwards by EVPN: with
  * the source's L3VNI through its SVI, a downstream VNI route (one whose
- * VNI is not the source's L3VNI) with its own VNI. Every other route
- * leaked between instances forwards by its next hop in the source.
+ * VNI is not the source's L3VNI) as evpn-route-next-hop of the
+ * import says: through the source's VRF device (source-instance), or with
+ * its own VNI (direct, and from the default instance, which has no VRF
+ * device). Every other route leaked between instances forwards by its next
+ * hop in the source.
  */
 static enum vrf_import_forwarding vrf_import_forwarding(const struct bgp *to_bgp, afi_t afi,
 							const struct bgp *src_vrf,
@@ -2843,7 +2876,10 @@ static enum vrf_import_forwarding vrf_import_forwarding(const struct bgp *to_bgp
 		return VRF_IMPORT_FWD_ROUTED;
 	if (!bgp_evpn_path_is_dvni(src_vrf, bpi_ultimate))
 		return VRF_IMPORT_FWD_EVPN_SOURCE;
-	return VRF_IMPORT_FWD_EVPN_VNI;
+	if (src_vrf->inst_type == BGP_INSTANCE_TYPE_DEFAULT || src_vrf->vrf_id == VRF_DEFAULT ||
+	    vrf_import_evpn_direct(to_bgp, afi, src_vrf->name))
+		return VRF_IMPORT_FWD_EVPN_VNI;
+	return VRF_IMPORT_FWD_SOURCE_VRF;
 }
 
 /*
@@ -3020,6 +3056,7 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 		subgroup_announce_reset_nhop(nhfamily, &static_attr);
 
 	bpi_ultimate = bgp_get_imported_bpi_ultimate(path_vpn);
+	forwarding = vrf_import_forwarding(to_bgp, afi, src_vrf, bpi_ultimate);
 
 	/* The nh ifindex may not be defined (when the route is
 	 * imported from the network statement => BGP_ROUTE_STATIC)
@@ -3030,7 +3067,8 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	 */
 	if (src_vrf->vrf_id != VRF_DEFAULT &&
 	    (src_bgp || bpi_ultimate->sub_type == BGP_ROUTE_STATIC ||
-	     bpi_ultimate->sub_type == BGP_ROUTE_REDISTRIBUTE)) {
+	     bpi_ultimate->sub_type == BGP_ROUTE_REDISTRIBUTE ||
+	     forwarding == VRF_IMPORT_FWD_SOURCE_VRF)) {
 		ifp = if_get_vrf_loopback(src_vrf->vrf_id);
 		if (ifp)
 			static_attr.nh_ifindex = ifp->ifindex;
@@ -3064,6 +3102,31 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 			static_attr.mp_nexthop_global = nexthop_orig.u.prefix6;
 		}
 		break;
+	}
+
+	/*
+	 * Through the VRF device alone: the source's next hop (a VTEP) is
+	 * no address of the source's table.
+	 */
+	if (forwarding == VRF_IMPORT_FWD_SOURCE_VRF) {
+		static_attr.nexthop.s_addr = INADDR_ANY;
+		static_attr.mp_nexthop_global_in.s_addr = INADDR_ANY;
+		memset(&static_attr.mp_nexthop_global, 0, sizeof(static_attr.mp_nexthop_global));
+		memset(&static_attr.mp_nexthop_local, 0, sizeof(static_attr.mp_nexthop_local));
+		if (nhfamily == AF_INET6)
+			static_attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+
+		/* No interface of the source's route stands in for the device */
+		if (!ifp)
+			static_attr.nh_ifindex = IFINDEX_INTERNAL;
+
+		/*
+		 * Nor through an SRv6 SID: the source's table forwards the
+		 * traffic. static_attr borrows the services from the interned
+		 * attribute of path_vpn and holds no reference to release.
+		 */
+		bgp_attr_set_srv6_l3service(&static_attr, NULL);
+		bgp_attr_set_srv6_vpn(&static_attr, NULL);
 	}
 
 	if (!ifp && static_attr.nh_ifindex)
@@ -3120,7 +3183,6 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 		static_attr.aspath = new_aspath;
 	}
 
-	forwarding = vrf_import_forwarding(to_bgp, afi, src_vrf, bpi_ultimate);
 	switch (forwarding) {
 	case VRF_IMPORT_FWD_EVPN_VNI:
 		/*
@@ -3139,7 +3201,8 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 		}
 		break;
 	case VRF_IMPORT_FWD_EVPN_SOURCE:
-		/* the source's L3VNI SVI: no label */
+	case VRF_IMPORT_FWD_SOURCE_VRF:
+		/* the source's L3VNI SVI or its VRF device: no label */
 		break;
 	case VRF_IMPORT_FWD_ROUTED:
 		if (CHECK_FLAG(to_bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT))
@@ -3169,8 +3232,10 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	}
 
 	if (!leak_update(to_bgp, bn, &static_attr, afi, safi, path_vpn, label_pnt, num_labels,
-			 forwarding != VRF_IMPORT_FWD_ROUTED, src_vrf, &nexthop_orig,
-			 nexthop_self_flag, debug, ret == RMAP_PERMITMATCH ? &rmap_bpi : NULL))
+			 forwarding == VRF_IMPORT_FWD_EVPN_SOURCE ||
+				 forwarding == VRF_IMPORT_FWD_EVPN_VNI,
+			 src_vrf, &nexthop_orig, nexthop_self_flag, debug,
+			 ret == RMAP_PERMITMATCH ? &rmap_bpi : NULL))
 		bgp_dest_unlock_node(bn);
 	bgp_attr_flush(&static_attr);
 	return true;
