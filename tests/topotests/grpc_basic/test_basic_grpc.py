@@ -18,8 +18,10 @@ import sys
 
 import pytest
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, TopoRouter
 from lib.topotest import json_cmp
+from munet.testing.util import retry
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
@@ -270,6 +272,101 @@ def test_get_vrf_config(tgen):
     )
     result = json_cmp(out_json, expect, exact=True)
     assert result is None
+
+
+RED = "/frr-vrf:lib/vrf[name='red']"
+ZEBRA = RED + "/frr-zebra:zebra"
+RESOLVE = {"traditional": True, "datacenter": False}
+
+
+class Members(list):
+    "The members of a JSON object in order, two of one name included."
+
+
+def _find(data, key):
+    "The value of the first member named key (any module prefix), else None."
+    if isinstance(data, Members):
+        for name, value in data:
+            if name.split(":")[-1] == key:
+                return value
+            found = _find(value, key)
+            if found is not None:
+                return found
+    if isinstance(data, list):
+        for value in data:
+            found = _find(value, key)
+            if found is not None:
+                return found
+    return None
+
+
+def get_with_defaults(router, xpath):
+    "The configuration data of zebra's gRPC Get with defaults, None if refused."
+    status, out, err = router.net.cmd_status(
+        [script_path, f"--port={GRPCP_ZEBRA}"],
+        stdin=f"GET-CONFIG-DEFAULTS,{xpath}\n",
+    )
+    logging.debug("grpc GET with defaults %s: %s %s %s", xpath, status, out, err)
+    if status:
+        return None
+    # a Get of a nested node answers it beside the top-level containers
+    # that validation adds, which may have its name: every member counts
+    return json.loads(out, object_pairs_hook=Members)
+
+
+def resolve_shown(router, xpath, profile, ipv4=None):
+    """Both resolve-via-default leaves of VRF red in a Get with defaults of
+    xpath: the value set (ipv4) or else the profile's."""
+
+    @retry(retry_timeout=30)
+    def shown():
+        data = get_with_defaults(router, xpath)
+        got = (
+            _find(data, "resolve-via-default"),
+            _find(data, "ipv6-resolve-via-default"),
+        )
+        want = (RESOLVE[profile] if ipv4 is None else ipv4, RESOLVE[profile])
+        if xpath.endswith("/resolve-via-default"):
+            got, want = got[0], want[0]
+        return None if got == want else "Get %s gave %s, not %s" % (xpath, got, want)
+
+    assert shown() is None
+
+
+def test_get_config_with_defaults(tgen):
+    """A Get with defaults shows an unset leaf with profile blocks with the
+    value of the running profile, for the leaf itself and inside a nested
+    path, as mgmtd does; a leaf that is set shows its value."""
+    r1 = tgen.gears["r1"]
+    leaf = ZEBRA + "/resolve-via-default"
+
+    step("an unset leaf under the profile traditional")
+    r1.vtysh_cmd("configure terminal\nvrf red\nexit-vrf")
+    resolve_shown(r1, leaf, "traditional")
+    resolve_shown(r1, ZEBRA, "traditional")
+
+    step("the same under the profile datacenter")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-defaults:defaults",
+        {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}},
+    )
+    resolve_shown(r1, leaf, "datacenter")
+    resolve_shown(r1, ZEBRA, "datacenter")
+
+    step("the leaf set against the profile shows its value")
+    r1.vtysh_cmd("configure terminal\nvrf red\nip nht resolve-via-default\nexit-vrf")
+    resolve_shown(r1, leaf, "datacenter", ipv4=True)
+    resolve_shown(r1, ZEBRA, "datacenter", ipv4=True)
+
+    step("back to traditional: the unset leaf follows, the set one stays")
+    # the no form writes false
+    r1.vtysh_cmd("configure terminal\nvrf red\nno ip nht resolve-via-default\nexit-vrf")
+    edit_ok(r1, "delete", "/frr-defaults:defaults/profile")
+    resolve_shown(r1, leaf, "traditional", ipv4=False)
+    resolve_shown(r1, ZEBRA, "traditional", ipv4=False)
+    r1.vtysh_cmd("configure terminal\nno vrf red")
 
 
 def test_shutdown_checks(tgen):
