@@ -1706,6 +1706,107 @@ def test_frr_reload_daemon_file_without_section(tgen):
     expect(check_irb_resolved, r1)
 
 
+def reload_daemon(node, mode, fname, daemon):
+    "frr-reload of one daemon: (status, stdout, stderr)."
+    cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
+    return node.net.cmd_status(cmd, warn=False)
+
+
+def refused_for(node, fname, daemons, modules):
+    """A reload of each of daemons fails and names mgmtd and modules, as
+    preview and as reload."""
+    for daemon in daemons:
+        for mode in ("test", "reload"):
+            status, out, err = reload_daemon(node, mode, fname, daemon)
+            assert status == 1, (daemon, mode, out, err)
+            assert "mgmtd" in err, (daemon, mode, err)
+            for module in modules:
+                assert module in err, (daemon, mode, module, err)
+
+
+POLICY = {
+    "frr-filter:lib": {
+        "prefix-list": [
+            {
+                "type": "ipv4",
+                "name": "PL",
+                "entry": [
+                    {"sequence": 5, "action": "permit", "ipv4-prefix": "10.0.0.0/8"}
+                ],
+            }
+        ]
+    },
+    "frr-route-map:lib": {
+        "route-map": [{"name": "M", "entry": [{"sequence": 10, "action": "permit"}]}]
+    },
+}
+
+
+def test_frr_reload_daemon_policy_held_by_mgmtd(tgen):
+    """A daemon that takes the route-maps or the lists from mgmtd, as a
+    backend or through its policy client, may not reload alone a file that
+    removes them, with or without a section; ospfd is one, a daemon that
+    does not run either. staticd takes the lists and no route-map."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    policy = copy(EXPECTED)
+    policy.update(copy(POLICY))
+    lists = copy(policy)
+    del lists["frr-route-map:lib"]
+    files = []
+    try:
+        fname = topotest.get_file(with_section(text, policy))
+        files.append(fname)
+        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
+        both = ("frr-filter", "frr-route-map")
+        for target in (text + "\n", with_section(text, EXPECTED)):
+            fname = topotest.get_file(target)
+            files.append(fname)
+            refused_for(r1, fname, ("ospfd", "zebra", "bgpd"), both)
+            refused_for(r1, fname, ("staticd",), ("frr-filter",))
+        fname = topotest.get_file(with_section(text, lists))
+        files.append(fname)
+        refused_for(r1, fname, ("ospfd", "isisd", "pimd", "ripd"), ("frr-route-map",))
+        for daemon in ("staticd", "bfdd", "pbrd"):
+            status, out, err = reload_daemon(r1, "test", fname, daemon)
+            assert "frr-route-map" not in err, (daemon, out, err)
+        assert datastore(r1, "running", "/frr-route-map:lib")
+    finally:
+        fname = topotest.get_file(with_section(text, EXPECTED))
+        files.append(fname)
+        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
+        for fname in files:
+            os.unlink(fname)
+    assert not datastore(r1, "running", "/frr-route-map:lib")
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+def test_frr_reload_daemon_services_part(tgen):
+    """Of frr-services bgpd takes the parts it subscribes to: a change of
+    the IRB of a bridge domain is zebra's alone, a change of the VNI of a
+    bridge domain is bgpd's as well."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    irb = copy(EXPECTED)
+    vpls = irb[MODULE]["l3vpn"][0]["vpls"][0]
+    vpls["irb"]["unsolicited-neighbor-learning"] = "disable"
+    vni = copy(EXPECTED)
+    vni[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"] = 200
+    files = []
+    try:
+        fname = topotest.get_file(with_section(text, irb))
+        files.append(fname)
+        refused_for(r1, fname, ("zebra",), ("frr-services",))
+        r1.cmd_raises("%s --test %s --daemon bgpd" % (RELOAD, fname))
+        fname = topotest.get_file(with_section(text, vni))
+        files.append(fname)
+        refused_for(r1, fname, ("zebra", "bgpd"), ("frr-services",))
+    finally:
+        for fname in files:
+            os.unlink(fname)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
 def test_frr_reload_test_reset(tgen):
     """The delta of frr-reload.py --test-reset, which the topotests' reset
     of a router to its configuration file (lib/common_config.py) applies
