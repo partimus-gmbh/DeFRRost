@@ -1432,19 +1432,13 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	mpls_label_t *labels;
 	uint8_t num_labels = 0;
 	mpls_label_t nh_label;
-	int nh_othervrf = 0;
+	int nh_othervrf;
 	bool nh_updated = false;
 	uint32_t ttl = 0;
 	uint32_t bos = 0;
 	uint32_t exp = 0;
 
 	struct bgp_route_evpn *bre = NULL;
-
-	/*
-	 * vrf leaking support (will have only one nexthop)
-	 */
-	if (info->extra && info->extra->vrfleak && info->extra->vrfleak->bgp_orig)
-		nh_othervrf = 1;
 
 	/*
 	 * EVPN MAC-IP routes are installed with a L3 NHG id. The table-map
@@ -1538,6 +1532,14 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		}
 
 		BGP_ORIGINAL_UPDATE(bgp_orig, mpinfo, bgp);
+
+		/*
+		 * a path leaked from another instance, decided per path: the
+		 * multipaths of a route may be leaked copies and paths of its
+		 * own instance alike, whichever the best one is
+		 */
+		nh_othervrf = mpinfo->extra && mpinfo->extra->vrfleak &&
+			      mpinfo->extra->vrfleak->bgp_orig;
 
 		/* the path's own forwarding, not the one of its origin */
 		forwards_by_evpn = bgp_path_forwards_by_evpn(mpinfo);
