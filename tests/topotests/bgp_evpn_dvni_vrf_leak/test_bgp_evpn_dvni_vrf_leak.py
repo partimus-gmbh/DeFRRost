@@ -9,6 +9,7 @@ A downstream VNI route leaked between two l3vpn instances, and the
 forwarding path its traffic takes, as evpn-route-next-hop sets it.
 
     h1 --- r1-eth1 [r1] r1-eth0 --- r2-eth0 [r2]
+                       r1-eth2 --- r2-eth1
 
 r1 and r2 are VTEPs with one VXLAN device each (vxlan48, VLAN to VNI
 mapping on the bridge br_default). r2 has the l3vpn hub (L3VNI 1000,
@@ -32,6 +33,11 @@ leaked downstream VNI route forwards: source-instance (the default) as
 "dev hub", so its traffic passes hub; direct with VNI 3000 on vxlan48,
 past hub's filter. The ordinary leak goes out hub's SVI whatever the
 setting. The tests run in order and change the setting at run time.
+
+The second link carries a second EVPN session between r1 and r2 when a test
+adds it: hub then has two paths of each route, both through r2's VTEP, and
+leaks both. A copy through hub's VRF device has one next hop whatever paths
+hub has, and so does a direct copy, whose paths both go to r2's VTEP.
 """
 
 import json
@@ -55,6 +61,9 @@ pytestmark = [pytest.mark.bgpd]
 
 R1_VTEP = "10.0.0.1"
 R2_VTEP = "10.0.0.2"
+# the second session's addresses, on the second link
+R1_SECOND = "10.0.1.1"
+R2_SECOND = "10.0.1.2"
 HUB_L3VNI = 1000
 TENANT_L3VNI = 3000
 T3_L3VNI = 4000
@@ -91,6 +100,7 @@ def build_topo(tgen):
     tgen.add_router("r1")
     tgen.add_router("r2")
     tgen.add_link(tgen.gears["r1"], tgen.gears["r2"], "r1-eth0", "r2-eth0")
+    tgen.add_link(tgen.gears["r1"], tgen.gears["r2"], "r1-eth2", "r2-eth1")
     tgen.add_host("h1", "192.168.2.2/24", "via 192.168.2.1")
     tgen.add_link(tgen.gears["r1"], tgen.gears["h1"], "r1-eth1", "h1-eth0")
 
@@ -1015,6 +1025,147 @@ def test_destination_with_l3vni_direct():
     for prefixes in FAMILIES.values():
         # what the L3VNI of t3 changes nothing of: hub's own route
         _expect_kernel(r1, "hub", prefixes["dvni"], _kernel_form("direct"))
+
+
+# A second path of each of hub's routes
+
+
+def _second_session(add):
+    """Add (or remove) the second EVPN session between r1 and r2, over the
+    second link."""
+    tgen = get_topogen()
+    for name, peer in (("r1", R2_SECOND), ("r2", R1_SECOND)):
+        xpath = (
+            SERVICES
+            + "/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='%s']" % (peer)
+        )
+        if not add:
+            edits_ok(tgen.gears[name], [("remove", xpath, None)])
+            continue
+        neighbor = {
+            "address": peer,
+            "remote-as": 65000,
+            "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+        }
+        content = {
+            "frr-services:services": {
+                "l3vpn": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
+            }
+        }
+        edits_ok(tgen.gears[name], [("merge", SERVICES, content)])
+
+
+def _bgp_paths(router, vrf, prefix):
+    "The number of paths of prefix in vrf and of its multipaths in bgpd."
+    family = "ipv6" if ":" in prefix else "ipv4"
+    output = router.vtysh_cmd(
+        "show bgp vrf %s %s unicast %s json" % (vrf, family, prefix), isjson=True
+    )
+    paths = output.get("paths", [])
+    return {
+        "paths": len(paths),
+        "multipath": len([path for path in paths if path.get("multipath")]),
+    }
+
+
+def _expect_bgp_paths(router, vrf, prefix, count):
+    "prefix in vrf has count paths in bgpd, all multipaths where more than one."
+    expected = {"paths": count, "multipath": count}
+    if count == 1:
+
+        def test_func():
+            return dict(_bgp_paths(router, vrf, prefix), multipath=1)
+
+    else:
+        test_func = partial(_bgp_paths, router, vrf, prefix)
+    _, result = topotest.run_and_expect(test_func, expected, count=60, wait=1)
+    assert result == expected, "%s: bgp paths of %s in %s: %s, expected %s" % (
+        router.name,
+        prefix,
+        vrf,
+        result,
+        expected,
+    )
+
+
+def _zebra_install(router, vrf, prefix):
+    """Whether zebra's route prefix in vrf is installed or failed, and how
+    many next hops it has, a duplicate one included. None without it."""
+    family = "ipv6" if ":" in prefix else "ip"
+    output = router.vtysh_cmd(
+        "show %s route vrf %s %s json" % (family, vrf, prefix), isjson=True
+    )
+    for route in output.get(prefix, []):
+        if route.get("protocol") != "bgp":
+            continue
+        return {
+            "installed": route.get("installed", False),
+            "failed": route.get("failed", False),
+            "nexthops": len(route.get("nexthops", [])),
+        }
+    return None
+
+
+def _expect_one_nexthop(vrf, prefix):
+    """r1's route prefix in vrf is installed, not failed, with one next
+    hop."""
+    r1 = get_topogen().gears["r1"]
+    expected = {"installed": True, "failed": False, "nexthops": 1}
+    test_func = partial(_zebra_install, r1, vrf, prefix)
+    _, result = topotest.run_and_expect(test_func, expected, count=60, wait=1)
+    assert result == expected, "r1: zebra route %s in %s: %s, expected %s" % (
+        prefix,
+        vrf,
+        result,
+        expected,
+    )
+
+
+def _expect_two_paths(form):
+    """hub and t2 have two paths of each route, and t2's copies have form
+    in the kernel, in zebra and in bgpd, installed with one next hop."""
+    r1 = get_topogen().gears["r1"]
+    for prefixes in FAMILIES.values():
+        for prefix in (prefixes["dvni"], prefixes["ordinary"]):
+            _expect_bgp_paths(r1, "hub", prefix, 2)
+            _expect_bgp_paths(r1, "t2", prefix, 2)
+            _expect_one_nexthop("hub", prefix)
+            _expect_one_nexthop("t2", prefix)
+        _expect_kernel(r1, "hub", prefixes["dvni"], _kernel_form("direct"))
+    _expect_leaked("t2", form)
+
+
+def test_two_paths_source_instance():
+    """A second session gives hub two paths of each route: t2's copies
+    through hub's VRF device have one next hop, "dev hub", in both
+    families, and their traffic still passes hub."""
+    _skip_on_failure()
+    _second_session(True)
+    _expect_two_paths("source-instance")
+    _expect_pings("source-instance")
+
+
+def test_two_paths_direct():
+    """direct with two paths: one next hop, VNI 3000 to r2's VTEP on
+    vxlan48, in both families."""
+    _skip_on_failure()
+    _set(family_value="direct")
+    _expect_two_paths("direct")
+    _expect_pings("direct")
+
+
+def test_two_paths_back_to_default():
+    """Back to the default with both paths, then the second session goes:
+    one path again, "dev hub"."""
+    tgen = _skip_on_failure()
+    r1 = tgen.gears["r1"]
+    _set()
+    _expect_two_paths("source-instance")
+    _second_session(False)
+    for prefixes in FAMILIES.values():
+        _expect_bgp_paths(r1, "hub", prefixes["dvni"], 1)
+        _expect_bgp_paths(r1, "t2", prefixes["dvni"], 1)
+    _expect_leaked("t2", "source-instance")
 
 
 def test_memory_leak():
