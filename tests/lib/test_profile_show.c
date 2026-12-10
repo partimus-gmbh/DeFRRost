@@ -283,6 +283,17 @@ static void part_cases(void)
 		      is(part, TOP "/timer", "9"));
 	check("part: no entry that is not in the copy", none(part, TOP "/item[name='b']"));
 	lyd_free_all(part);
+
+	/*
+	 * a copy of one entry without its parents: a container at the top is
+	 * refused beside it, and what was made for it does not stay
+	 */
+	part = NULL;
+	lyd_dup_single(entry, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &part);
+	frr_profile_defaults_add(&part, "datacenter");
+	check("part: nothing at the top beside a copy without parents",
+	      part && !part->parent && !part->next && part->prev == part);
+	lyd_free_all(part);
 	lyd_free_all(tree);
 }
 

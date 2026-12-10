@@ -31,6 +31,7 @@ CASES = [
     "tree: a diff against the tree sees no added node",
     "part: the leaves below the entry and its parents",
     "part: no entry that is not in the copy",
+    "part: nothing at the top beside a copy without parents",
     "profile: the profile a configuration holds",
     "profile: traditional for a configuration without the leaf",
 ]
