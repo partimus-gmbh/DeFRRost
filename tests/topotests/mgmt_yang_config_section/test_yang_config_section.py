@@ -1807,6 +1807,110 @@ def test_frr_reload_daemon_services_part(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
+def test_frr_reload_daemon_section_not_compared(tgen):
+    """A reload of one daemon whose file's section is no configuration
+    cannot tell what the file changes of that daemon: it fails and names
+    the section, as preview and as reload, with route-maps running."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    policy = copy(EXPECTED)
+    policy.update(copy(POLICY))
+    files = []
+    try:
+        fname = topotest.get_file(with_section(text, policy))
+        files.append(fname)
+        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
+        fname = topotest.get_file(with_section(text, '{\n  "frr-route-map:lib": \n'))
+        files.append(fname)
+        for daemon in ("bgpd", "zebra", "staticd"):
+            for mode in ("test", "reload"):
+                status, out, err = reload_daemon(r1, mode, fname, daemon)
+                assert status == 1, (daemon, mode, out, err)
+                assert "YANG section" in err and "not JSON" in err, (daemon, err)
+                assert "YANG Section To Load" not in out, (daemon, mode, out)
+        assert datastore(r1, "running", "/frr-route-map:lib")
+    finally:
+        fname = topotest.get_file(with_section(text, EXPECTED))
+        files.append(fname)
+        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
+        for fname in files:
+            os.unlink(fname)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+# A mgmtd vty socket that takes one connection and is gone at its first
+# command: mgmtd is lost while it answers and does not come back.
+LOST_MGMTD = r"""
+import os, socket, sys
+
+path = sys.argv[1]
+if os.path.exists(path):
+    os.unlink(path)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(5)
+conn, _ = srv.accept()
+os.unlink(path)
+srv.close()
+conn.recv(65536)
+conn.close()
+"""
+
+
+def test_running_config_without_mgmtd_answer(tgen):
+    """show running-config fails when mgmtd is lost while it answers and
+    another daemon answers: what it prints lacks the model-driven
+    configuration. A reload, of one daemon or of all, then has no running
+    configuration to compare with and fails, as preview and as reload."""
+    r1 = tgen.gears["r1"]
+    sockdir = "/tmp/lostvty"
+    fname = topotest.get_file(text_part(r1) + "\n")
+    script = topotest.get_file(LOST_MGMTD)
+    fake = None
+
+    def with_lost_mgmtd(run, *args, **kwargs):
+        "run(*args, **kwargs) while vtysh finds the mgmtd of LOST_MGMTD."
+        nonlocal fake
+        stop_held(r1, fake)
+        fake = start_held(r1, script, "%s/mgmtd.vty" % sockdir)
+        r1.cmd(
+            "for i in $(seq 50); do [ -S %s/mgmtd.vty ] && break; sleep 0.1; done"
+            % sockdir
+        )
+        return run(*args, **kwargs)
+
+    try:
+        r1.cmd_raises("rm -rf %s; mkdir -p %s" % (sockdir, sockdir))
+        r1.cmd_raises("ln -s /var/run/frr/zebra.vty %s/zebra.vty" % sockdir)
+        for daemon in ("", "mgmtd"):
+            args = "--vty_socket %s -c 'show running-config %s'" % (sockdir, daemon)
+            status, out = with_lost_mgmtd(vtysh_status, r1, args)
+            assert status != 0, (daemon, out)
+            assert "mgmtd did not give its configuration" in out, (daemon, out)
+        args = "--vty_socket %s -c 'show running-config zebra'" % sockdir
+        status, out = with_lost_mgmtd(vtysh_status, r1, args)
+        assert status == 0, out
+        for daemon in ("", " --daemon zebra"):
+            for mode in ("test", "reload"):
+                cmd = "%s --vty_socket %s --%s %s%s" % (
+                    RELOAD,
+                    sockdir,
+                    mode,
+                    fname,
+                    daemon,
+                )
+                status, out, err = with_lost_mgmtd(r1.net.cmd_status, cmd, warn=False)
+                assert status == 1, (cmd, out, err)
+                assert "running configuration" in out + err, (cmd, out, err)
+                assert "YANG Section To Load" not in out, (cmd, out)
+    finally:
+        stop_held(r1, fake)
+        os.unlink(script)
+        os.unlink(fname)
+        r1.cmd("rm -rf %s" % sockdir)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
 def test_frr_reload_test_reset(tgen):
     """The delta of frr-reload.py --test-reset, which the topotests' reset
     of a router to its configuration file (lib/common_config.py) applies
@@ -2096,8 +2200,8 @@ def test_frr_reload_bad_section(tgen):
     section as the file has it in FILE.yang-rejected. A section mgmtd
     refuses is kept there too, not in the run directory: one that does not
     validate, and one that equals running as Python data but not as JSON
-    (VNI 100.0 for running's 100). A reload of staticd alone applies its text
-    whatever the section."""
+    (VNI 100.0 for running's 100). A reload of staticd alone cannot tell
+    what such a section changes of staticd: it fails and applies nothing."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     route = "198.51.100.0/24"
@@ -2136,8 +2240,12 @@ def test_frr_reload_bad_section(tgen):
         static = text + "\nip route %s blackhole" % route
         r1.cmd("rm -f %s.yang-rejected" % path)
         write_daemon_file(r1, path, with_section(static, BAD_SECTIONS[-1]))
-        r1.cmd_raises("%s --reload --daemon staticd %s" % (RELOAD, path))
-        expect(has_route)
+        status, out, err = r1.net.cmd_status(
+            "%s --reload --daemon staticd %s" % (RELOAD, path), warn=False
+        )
+        assert status == 1, (out, err)
+        assert "no configuration" in err, err
+        assert has_route() is not None
         assert r1.cmd("ls %s.yang-rejected 2>/dev/null" % path).strip() == ""
         assert {MODULE: services(r1)} == EXPECTED
     finally:
@@ -2148,8 +2256,7 @@ def test_frr_reload_bad_section(tgen):
 
 def test_frr_reload_daemon_mgmtd(tgen):
     """frr-reload --daemon mgmtd reaches the YANG section: --test shows a
-    changed one, --reload loads it. The text is the whole configuration, as
-    in the reload of staticd above."""
+    changed one, --reload loads it. The text is the whole configuration."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
