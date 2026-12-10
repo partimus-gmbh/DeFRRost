@@ -1636,6 +1636,7 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 	bgp_aggregate_increment(to_bgp, p, new, afi, safi);
 
 	bgp_process(to_bgp, bn, new, afi, safi);
+	leak_type5_follow(to_bgp, bn, new, afi, safi);
 
 	if (debug)
 		zlog_debug("%s: ->%s: (%s:%u:%u)%pBD: Added new route", __func__,
@@ -2825,6 +2826,7 @@ static void vpn_leak_to_vrf_withdraw_imports(struct bgp *to_bgp, struct bgp_dest
 				   to_bgp->name_pretty);
 		bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
 		bgp_path_info_mark_for_delete(bn, bpi);
+		leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 		bgp_process(to_bgp, bn, bpi, afi, safi);
 	}
 }
@@ -3460,6 +3462,7 @@ void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 							bgp_dest_get_prefix(bn),
 							bpi, afi, safi);
 				bgp_path_info_mark_for_delete(bn, bpi);
+				leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 				bgp_process(to_bgp, bn, bpi, afi, safi);
 			}
 		}
