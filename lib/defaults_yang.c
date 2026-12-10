@@ -20,6 +20,7 @@
 
 DEFINE_MTYPE_STATIC(LIB, PROFILE_LEAF, "Profile defaults of a leaf");
 DEFINE_MTYPE_STATIC(LIB, PROFILE_VALUE, "Profile default value");
+DEFINE_MTYPE_STATIC(LIB, PROFILE_PARENT, "Schema node above a profile leaf");
 
 #define DEFAULTS_MODULE "frr-defaults"
 #define TRADITIONAL	"traditional"
@@ -60,7 +61,28 @@ static uint32_t leaf_hash(const struct frr_profile_leaf *a)
 
 DECLARE_HASH(profile_leaves, struct frr_profile_leaf, item, leaf_cmp, leaf_hash);
 
+PREDECL_HASH(profile_parents);
+
+/* A schema node with a profile leaf below it. */
+struct profile_parent {
+	struct profile_parents_item item;
+	const struct lysc_node *snode;
+};
+
+static int parent_cmp(const struct profile_parent *a, const struct profile_parent *b)
+{
+	return numcmp((uintptr_t)a->snode, (uintptr_t)b->snode);
+}
+
+static uint32_t parent_hash(const struct profile_parent *a)
+{
+	return jhash(&a->snode, sizeof(a->snode), 0x5c2d81f3);
+}
+
+DECLARE_HASH(profile_parents, struct profile_parent, item, parent_cmp, parent_hash);
+
 static struct profile_leaves_head leaves;
+static struct profile_parents_head parents;
 static bool leaves_init;
 static struct profile *profiles;
 static const char **names;
@@ -269,10 +291,21 @@ static void leaf_add(struct load *load, const struct lysc_node *snode, const cha
 			      path, value[from], names[p]);
 		sound = false;
 	}
-	if (sound)
-		profile_leaves_add(&leaves, leaf);
-	else
+	if (!sound) {
 		leaf_free(leaf);
+		return;
+	}
+	profile_leaves_add(&leaves, leaf);
+	/* the nodes above it, choices and cases included, up to the first known */
+	for (const struct lysc_node *up = snode->parent; up; up = up->parent) {
+		struct profile_parent ref = { .snode = up }, *parent;
+
+		if (profile_parents_find(&parents, &ref))
+			break;
+		parent = XCALLOC(MTYPE_PROFILE_PARENT, sizeof(*parent));
+		parent->snode = up;
+		profile_parents_add(&parents, parent);
+	}
 }
 
 /* The profile blocks of one node. */
@@ -396,6 +429,7 @@ unsigned int frr_profile_load(void (*fault_cb)(const char *msg, void *arg), void
 
 	frr_profile_unload();
 	profile_leaves_init(&leaves);
+	profile_parents_init(&parents);
 	leaves_init = true;
 
 	profiles_load(&load);
@@ -418,6 +452,7 @@ unsigned int frr_profile_load(void (*fault_cb)(const char *msg, void *arg), void
 void frr_profile_unload(void)
 {
 	struct frr_profile_leaf *leaf;
+	struct profile_parent *parent;
 
 	for (struct frr_profile_key *key = keys; key; key = key->next)
 		key->leaf = NULL;
@@ -425,6 +460,9 @@ void frr_profile_unload(void)
 		while ((leaf = profile_leaves_pop(&leaves)))
 			leaf_free(leaf);
 		profile_leaves_fini(&leaves);
+		while ((parent = profile_parents_pop(&parents)))
+			XFREE(MTYPE_PROFILE_PARENT, parent);
+		profile_parents_fini(&parents);
 		leaves_init = false;
 	}
 	XFREE(MTYPE_PROFILE_VALUE, profiles);
@@ -441,13 +479,19 @@ const char *const *frr_profile_names(void)
 	return names ? names : none;
 }
 
+/* The index of a profile by name, traditional's for an unknown one. */
+static int profile_named(const char *name)
+{
+	for (int p = 0; p < nprofiles; p++)
+		if (!strcmp(names[p], name))
+			return p;
+	return traditional >= 0 ? traditional : 0;
+}
+
 void frr_profile_activate(const char *name)
 {
 	strlcpy(active_name, name, sizeof(active_name));
-	active = traditional >= 0 ? traditional : 0;
-	for (int p = 0; p < nprofiles; p++)
-		if (!strcmp(names[p], name))
-			active = p;
+	active = profile_named(name);
 }
 
 const struct frr_profile_leaf *frr_profile_leaf_of(const struct lysc_node *snode)
@@ -457,6 +501,23 @@ const struct frr_profile_leaf *frr_profile_leaf_of(const struct lysc_node *snode
 	if (!leaves_init)
 		return NULL;
 	return profile_leaves_find(&leaves, &ref);
+}
+
+bool frr_profile_leaves_below(const struct lysc_node *snode)
+{
+	struct profile_parent ref = { .snode = snode };
+
+	if (!leaves_init)
+		return false;
+	return profile_parents_find(&parents, &ref) || frr_profile_leaf_of(snode);
+}
+
+const char *frr_profile_leaf_string_in(const struct frr_profile_leaf *leaf, const char *profile)
+{
+	int p = profile_named(profile);
+
+	assert(leaf && p < nprofiles);
+	return leaf->values[p].canonical;
 }
 
 static const struct profile_value *value_of(const struct frr_profile_leaf *leaf)

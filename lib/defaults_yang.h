@@ -80,6 +80,22 @@ extern uint64_t frr_profile_leaf_uint(const struct frr_profile_leaf *leaf);
 extern const char *frr_profile_leaf_string(const struct frr_profile_leaf *leaf);
 
 /*
+ * The value of the leaf in the named profile, whichever is active, in the
+ * leaf's canonical form. An unknown name reads as traditional, as for
+ * frr_profile_activate(). For code that shows the data of a datastore,
+ * whose profile is the one the datastore holds.
+ */
+extern const char *frr_profile_leaf_string_in(const struct frr_profile_leaf *leaf,
+					      const char *profile);
+
+/*
+ * True for a node that is a leaf with profile blocks or holds one below it
+ * (a container, list, choice or case on the way to it). For a walk that
+ * looks for the profile leaves only where they are.
+ */
+extern bool frr_profile_leaves_below(const struct lysc_node *snode);
+
+/*
  * Walk the compiled schema of the YANG context once: every leaf with a
  * profile block, the value of each profile (a profile without a block takes
  * its base profile's, up to traditional), then the registered keys. Every

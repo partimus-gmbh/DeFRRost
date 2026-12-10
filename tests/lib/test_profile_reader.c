@@ -5,7 +5,8 @@
  * takes its base profile's, a leaf without a block, a value that does not
  * parse as the leaf's type, a block of an unknown profile, a leaf without
  * a traditional block, the keys and the lookup by node, a grouping's leaf
- * under two paths, and a second YANG context after the first is gone.
+ * under two paths, the value of a named profile, the nodes above the
+ * profile leaves, and a second YANG context after the first is gone.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -72,6 +73,11 @@ static const char test_module[] = "module frr-test-profile {\n"
 				  "  }\n"
 				  "  container b {\n"
 				  "    uses timers;\n"
+				  "  }\n"
+				  "  container none {\n"
+				  "    leaf other {\n"
+				  "      type boolean;\n"
+				  "    }\n"
 				  "  }\n"
 				  "}\n";
 
@@ -210,6 +216,36 @@ static void value_cases(void)
 	      frr_profile_leaf_uint(frr_profile_leaf_of(b)) == 180);
 }
 
+static void named_cases(void)
+{
+	const struct frr_profile_leaf *timer = frr_profile_leaf_of(node(TOP "timer"));
+	const struct frr_profile_leaf *inh = frr_profile_leaf_of(node(TOP "inherited"));
+
+	frr_defaults_profile_set("traditional");
+	check("named: the value of each profile whichever is active",
+	      timer && !strcmp(frr_profile_leaf_string_in(timer, "datacenter"), "9") &&
+		      !strcmp(frr_profile_leaf_string_in(timer, "traditional"), "180"));
+	frr_defaults_profile_set("datacenter");
+	check("named: the active profile does not change the named one",
+	      !strcmp(frr_profile_leaf_string_in(timer, "traditional"), "180") &&
+		      !strcmp(frr_profile_leaf_string(timer), "9"));
+	check("named: a profile without a block takes its base profile's",
+	      inh && !strcmp(frr_profile_leaf_string_in(inh, "datacenter"), "true"));
+	check("named: an unknown profile reads as traditional",
+	      !strcmp(frr_profile_leaf_string_in(timer, "enterprise"), "180"));
+	frr_defaults_profile_set("traditional");
+
+	check("below: a leaf with blocks and the containers above it",
+	      frr_profile_leaves_below(node(TOP "timer")) &&
+		      frr_profile_leaves_below(node("/frr-test-profile:a")) &&
+		      frr_profile_leaves_below(node("/frr-test-profile:b")));
+	check("below: no node without a profile leaf",
+	      !frr_profile_leaves_below(node(TOP "plain")) &&
+		      !frr_profile_leaves_below(node(TOP "bad-value")) &&
+		      !frr_profile_leaves_below(node("/frr-test-profile:none")) &&
+		      !frr_profile_leaves_below(node("/frr-test-profile:none/other")));
+}
+
 static void profile_cases(void)
 {
 	const char *const *names = frr_profile_names();
@@ -238,12 +274,14 @@ int main(int argc, char **argv)
 	count = load();
 	fault_cases(count);
 	value_cases();
+	named_cases();
 	profile_cases();
 
 	/* the reader goes with the context, a new context is read anew */
 	yang_terminate();
 	check("context: no key holds a leaf after the context is gone",
-	      !timer_a.leaf && !flag.leaf && !frr_profile_leaf_of(NULL));
+	      !timer_a.leaf && !flag.leaf && !frr_profile_leaf_of(NULL) &&
+		      !frr_profile_leaves_below(NULL));
 	context_new();
 	again = load();
 	check("context: a new context reads the same", again == count && timer_a.leaf);
