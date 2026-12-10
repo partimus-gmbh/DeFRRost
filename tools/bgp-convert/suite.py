@@ -351,9 +351,11 @@ def _unpaired_policy(res, unpaired, texts, bgp_lists):
 
 def _read_router(res, files, texts, bgp_lists, reads=()):
     """The policy and the profile of a router's files: (objects, the new
-    text of the files that held policy or frr lines, the profile its frr
-    lines choose: datacenter, traditional or None), the refusals to res.
-    reads holds files read already."""
+    text of the files that held policy or frr lines, the profile they
+    choose: (its name, the defaults container of the section) or None),
+    the refusals to res. A file chooses by its section's leaf, which
+    follows the file's lines, else by its last frr defaults line: the
+    choices of the files must agree. reads holds files read already."""
     known = {r.path: r for r in reads}
     reads = [known.get(rel) or policy.read(texts[rel], rel, bgp_lists) for rel in files]
     for read in reads:
@@ -375,8 +377,22 @@ def _read_router(res, files, texts, bgp_lists, reads=()):
             if refusal and rel not in known:
                 res.refuse(rel, lineno, text, refusal)
             if choice:
-                chosen = (lineno, text, choice)
-        if chosen and profile and chosen[2] != profile:
+                chosen = (lineno, text, (choice, _line_container(choice)))
+        head, doc = conffile.split_section(texts[rel])
+        container = conffile.section_profile(doc)
+        if container is not None:
+            if chosen and rel not in known:
+                res.notes.append(
+                    "%s: %d: %s: %s"
+                    % (rel, chosen[0], chosen[1], conffile.PROFILE_SECTION_NOTE)
+                )
+            divider = len(head.splitlines()) + 1
+            chosen = (
+                divider,
+                classic.DIVIDER,
+                (conffile.profile_name(container), container),
+            )
+        if chosen and profile and chosen[2][0] != profile[0]:
             res.refuse(rel, chosen[0], chosen[1], PROFILES_DIFFER)
         elif chosen:
             profile = chosen[2]
@@ -388,13 +404,18 @@ def _read_router(res, files, texts, bgp_lists, reads=()):
     return objects, new, profile
 
 
+def _line_container(name):
+    """The defaults container of the section for an frr defaults line:
+    traditional is no leaf, the profile without a choice."""
+    if name == "datacenter":
+        return {"profile": "frr-defaults:datacenter"}
+    return None
+
+
 def _with_profile(doc, profile):
-    """doc with the profile the frr lines chose. A leaf the section has
-    already stays: the section follows every line."""
-    if conffile.PROFILE_TOP in doc:
-        return
-    if profile == "datacenter":
-        doc[conffile.PROFILE_TOP] = {"profile": "frr-defaults:datacenter"}
+    """doc with the profile the files chose (_read_router())."""
+    if profile and profile[1] is not None:
+        doc[conffile.PROFILE_TOP] = profile[1]
 
 
 def _policy_router(res, section, files, texts, bgp_lists):
@@ -405,7 +426,7 @@ def _policy_router(res, section, files, texts, bgp_lists):
     if not new:
         return
     if section not in texts:
-        if objects or profile == "datacenter":
+        if objects or (profile and profile[1] is not None):
             res.refuse(sorted(new)[0], 0, "", NO_ZEBRA_CONF)
         else:
             res.outputs.update(new)
@@ -481,9 +502,6 @@ def _convert_model(suite_dir, classic_texts):
         )
         sres.outputs.update(texts)
         zhead, _ = conffile.split_section(texts.get(zrel, ztext))
-        if conffile.PROFILE_TOP in (zdoc or {}):
-            # the section follows every line
-            doc[conffile.PROFILE_TOP] = zdoc[conffile.PROFILE_TOP]
         sres.outputs[zrel] = conffile.with_section(zhead, doc)
     if not sres.has_bgp:
         return sres

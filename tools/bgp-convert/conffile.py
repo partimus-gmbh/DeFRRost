@@ -21,6 +21,8 @@ SECTION_NOT_POLICY = "the YANG section of the file holds more than route-maps an
 SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
 # the profile of defaults: a leaf of the section, no line of the text
 PROFILE_TOP = "frr-defaults:defaults"
+# the leaf in the container, with or without its module
+PROFILE_LEAF = {"profile", "frr-defaults:profile"}
 # what a section may hold that a conversion joins: the profile and policy
 JOINS = policy.MODULES | {PROFILE_TOP}
 PROFILE_SECTION_NOTE = "dropped, the YANG section after it sets the profile"
@@ -81,8 +83,9 @@ class FileResult:
         """The profile of the file: the section follows every line of the
         file, so its leaf is the later word over an frr defaults line."""
         chosen = self.result.profile_line
-        if PROFILE_TOP in (section or {}):
-            self.doc[PROFILE_TOP] = section[PROFILE_TOP]
+        container = section_profile(section)
+        if container is not None:
+            self.doc[PROFILE_TOP] = container
             if chosen:
                 self.notes.append("%d: %s: %s" % (chosen + (PROFILE_SECTION_NOTE,)))
         elif self.result.profile:
@@ -100,6 +103,30 @@ class FileResult:
     @property
     def ok(self):
         return not self.refusals
+
+
+def section_profile(section):
+    """The defaults container of a section's document where it sets the
+    profile, None where it does not: a container without the leaf sets
+    nothing, as for mgmtd."""
+    container = (section or {}).get(PROFILE_TOP)
+    if isinstance(container, dict) and set(container) & PROFILE_LEAF:
+        return container
+    return None
+
+
+def profile_name(container):
+    """The profile a defaults container sets: the identity, without the
+    module where it is frr-defaults'."""
+    for name in PROFILE_LEAF:
+        if name in container:
+            value = str(container[name])
+            return (
+                value[len("frr-defaults:") :]
+                if value.startswith("frr-defaults:")
+                else value
+            )
+    return None
 
 
 def _kept_text(kept):
