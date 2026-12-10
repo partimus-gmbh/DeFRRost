@@ -127,6 +127,53 @@ def test_the_profile_traditional_is_dropped_with_a_note():
     assert any("1: frr defaults traditional: dropped" in note for note in fres.notes)
 
 
+def test_the_last_profile_line_decides():
+    "As in the daemons that took the lines, the last frr defaults line wins."
+    text = "frr defaults datacenter\nfrr defaults traditional\nrouter bgp 65001\n"
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    head, doc = conffile.split_section(new)
+    assert "frr " not in head, head
+    assert "frr-defaults:defaults" not in doc
+    text = "frr defaults traditional\nfrr defaults datacenter\nrouter bgp 65001\n"
+    _, doc = conffile.split_section(conffile.convert_text(text)[0])
+    assert doc["frr-defaults:defaults"] == {"profile": "frr-defaults:datacenter"}
+
+
+def test_the_frr_lines_of_a_file_without_bgp_are_converted():
+    "No daemon takes the frr lines: a file without BGP loses them as well."
+    text = (
+        "frr version 9.1\n"
+        "frr defaults datacenter\n"
+        "hostname r1\n"
+        "interface eth0\n"
+        " ip address 10.0.0.1/24\n"
+    )
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    assert new is not None
+    head, doc = conffile.split_section(new)
+    assert head.startswith("hostname r1\ninterface eth0\n ip address 10.0.0.1/24\n")
+    assert "frr " not in head, head
+    assert doc == {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}
+    assert any("1: frr version 9.1: dropped" in note for note in fres.notes)
+
+    new, fres = conffile.convert_text("frr defaults traditional\nhostname r1\n")
+    assert fres.refusals == []
+    assert new == "hostname r1\n"
+    assert any("1: frr defaults traditional: dropped" in n for n in fres.notes)
+
+    new, fres = conffile.convert_text("frr defaults bogus\nhostname r1\n")
+    assert new is None
+    assert [r[1] for r in fres.refusals] == ["frr defaults bogus"]
+
+
+def test_a_file_without_bgp_or_frr_lines_is_left_alone():
+    new, fres = conffile.convert_text("hostname r1\n!\n!\n")
+    assert new is None
+    assert fres.refusals == []
+
+
 def test_an_unknown_profile_is_refused():
     new, fres = conffile.convert_text("frr defaults bogus\nrouter bgp 65001\n")
     assert new is None
