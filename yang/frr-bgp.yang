@@ -280,6 +280,15 @@ module frr-bgp {
         description
           "Interval between attempts to open the TCP connection.";
       }
+      leaf connect-retry-backoff {
+        type boolean;
+        description
+          "The interval between attempts to open the TCP connection
+           (timers/connect-retry) doubles after each attempt that runs
+           out, up to 120 seconds (a longer interval stays as it is),
+           until a session is established. false: every attempt waits
+           the interval.";
+      }
     }
   }
 
@@ -2725,6 +2734,18 @@ module frr-bgp {
           description
             "See neighbor timers/connect-retry. Profile default:
              traditional 30, datacenter 10.";
+        }
+        leaf connect-retry-backoff {
+          type boolean;
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "true";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "false";
+          }
+          description
+            "See neighbor timers/connect-retry-backoff. Profile default:
+             traditional true, datacenter false.";
         }
       }
       container capability {

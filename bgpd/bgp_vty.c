@@ -442,6 +442,8 @@ int bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 				 BGP_FLAG_DYNAMIC_CAPABILITY);
 		if (frr_profile_bool(&bgp_profile_enforce_first_as))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_ENFORCE_FIRST_AS);
+		if (frr_profile_bool(&bgp_profile_connect_retry_backoff))
+			SET_FLAG((*bgp)->flags, BGP_FLAG_CONNECT_RETRY_BACKOFF);
 
 		ret = BGP_SUCCESS;
 	}
@@ -7144,6 +7146,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 	/* Timer information. */
 	if (use_json) {
 		json_object_int_add(json_neigh, "connectRetryTimer", p->v_connect);
+		json_object_boolean_add(json_neigh, "connectRetryBackoff",
+					CHECK_FLAG(p->flags, PEER_FLAG_CONNECT_RETRY_BACKOFF));
 		if (peer_established(p->connection)) {
 			json_object_int_add(json_neigh, "estimatedRttInMsecs", p->rtt);
 			if (CHECK_FLAG(p->flags, PEER_FLAG_RTT_SHUTDOWN)) {

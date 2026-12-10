@@ -33,6 +33,7 @@ BOOL_KEY(bgp_profile_software_version, "neighbor-defaults/capability/software-ve
 UINT_KEY(bgp_profile_keepalive, "neighbor-defaults/timers/keepalive");
 UINT_KEY(bgp_profile_holdtime, "neighbor-defaults/timers/holdtime");
 UINT_KEY(bgp_profile_connect_retry, "neighbor-defaults/timers/connect-retry");
+BOOL_KEY(bgp_profile_connect_retry_backoff, "neighbor-defaults/timers/connect-retry-backoff");
 
 static struct frr_profile_key *const keys[] = {
 	&bgp_profile_network_requires_rib_route,
@@ -50,6 +51,7 @@ static struct frr_profile_key *const keys[] = {
 	&bgp_profile_keepalive,
 	&bgp_profile_holdtime,
 	&bgp_profile_connect_retry,
+	&bgp_profile_connect_retry_backoff,
 };
 
 /*

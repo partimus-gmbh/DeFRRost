@@ -2756,6 +2756,8 @@ void peer_defaults_apply(struct peer *peer)
 		SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_LINK_LOCAL);
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY))
 		SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_CAPABILITY);
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_CONNECT_RETRY_BACKOFF))
+		SET_FLAG(peer->flags, PEER_FLAG_CONNECT_RETRY_BACKOFF);
 
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		FOREACH_AFI_SAFI (afi, safi) {
@@ -6173,6 +6175,7 @@ static const struct peer_flag_action peer_flag_action_list[] = {
 	{ PEER_FLAG_ROUTEADV, 0, peer_change_none },
 	{ PEER_FLAG_TIMER, 0, peer_change_none },
 	{ PEER_FLAG_TIMER_CONNECT, 0, peer_change_none },
+	{ PEER_FLAG_CONNECT_RETRY_BACKOFF, 0, peer_change_none },
 	{ PEER_FLAG_TIMER_DELAYOPEN, 0, peer_change_none },
 	{ PEER_FLAG_PASSWORD, 0, peer_change_none },
 	{ PEER_FLAG_LOCAL_AS, 0, peer_change_reset },

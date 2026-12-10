@@ -39,6 +39,7 @@ extern struct frr_profile_key bgp_profile_software_version;
 extern struct frr_profile_key bgp_profile_keepalive;
 extern struct frr_profile_key bgp_profile_holdtime;
 extern struct frr_profile_key bgp_profile_connect_retry;
+extern struct frr_profile_key bgp_profile_connect_retry_backoff;
 
 #ifdef __cplusplus
 }

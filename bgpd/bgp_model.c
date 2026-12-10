@@ -22,6 +22,7 @@
 #include "lib/version.h"
 /* the instances of bm->bgp */
 #include "lib/libagentx.h"
+#include "defaults.h"
 #include "linklist.h"
 #include "log.h"
 #include "mgmt_be_client.h"
@@ -437,6 +438,11 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .flag = BGP_FLAG_DYNAMIC_CAPABILITY,
 	  .set = bgp_instance_dynamic_capability_set,
 	  .unset = bgp_instance_dynamic_capability_unset },
+	{ .path = "neighbor-defaults/timers/connect-retry-backoff",
+	  .profile = &bgp_profile_connect_retry_backoff,
+	  .flag = BGP_FLAG_CONNECT_RETRY_BACKOFF,
+	  .set = bgp_instance_connect_retry_backoff_set,
+	  .unset = bgp_instance_connect_retry_backoff_unset },
 	{ .path = "neighbor-defaults/capability/software-version",
 	  .want = want_software_version,
 	  .flag = BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD,
