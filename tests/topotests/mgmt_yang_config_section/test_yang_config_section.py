@@ -2545,6 +2545,57 @@ def test_startup_without_section(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
+DATACENTER = {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}
+# (file, its text, whether the service script takes it as a choice of the
+# profile): only the leaf in a section counts, wherever the file has it
+PROFILE_FILES = [
+    ("frr", with_section("!\n", DATACENTER), True),
+    ("frr", "!\n" + DIVIDER + "\n" + json.dumps(DATACENTER) + "\n", True),
+    ("mgmtd", with_section("!\n", DATACENTER), True),
+    ("zebra", with_section("!\n", DATACENTER), True),
+    ("staticd", with_section("!\n", DATACENTER), True),
+    ("frr", '! no "frr-defaults:defaults" here\n', False),
+    ("frr", with_section("!\n", {"frr-defaults:defaults": {}}), False),
+    ("frr", "!\n" + DIVIDER + "\n" + '{"frr-defaults:defaults": { }}\n', False),
+    (
+        "frr",
+        with_section('interface lo\n description "frr-defaults:defaults"\n', {}),
+        False,
+    ),
+    ("bgpd", with_section("!\n", DATACENTER), False),
+]
+
+
+def test_service_script_profile_choice(tgen):
+    """The service script (frrcommon.sh) takes a configuration as having
+    chosen its profile only where a section of a file mgmtd reads holds
+    the leaf: not for a comment, not for an empty container, not for a
+    file mgmtd does not read."""
+    r1 = tgen.gears["r1"]
+    space = "profile-choice"
+    confdir = "/etc/frr/" + space
+    common = "/usr/lib/frr/frrcommon.sh"
+    problems = []
+    try:
+        for name, content, chosen in PROFILE_FILES:
+            r1.cmd_raises("rm -rf %s; mkdir -p %s" % (confdir, confdir))
+            write_daemon_file(r1, confdir + "/daemons", "")
+            write_daemon_file(r1, "%s/%s.conf" % (confdir, name), content)
+            status, out, err = r1.net.cmd_status(
+                [
+                    "bash",
+                    "-c",
+                    "FRR_PATHSPACE=%s; . %s; profile_chosen" % (space, common),
+                ],
+                warn=False,
+            )
+            if (status == 0) != chosen or err:
+                problems.append((name, content, chosen, status, out, err))
+    finally:
+        r1.cmd("rm -rf %s" % confdir)
+    assert not problems, problems
+
+
 def test_mgmtd_own_file(tgen):
     """The per-daemon configuration: mgmtd's own file may hold a section
     too. mgmtd loads it at startup with the text part of its files, and
