@@ -23,6 +23,7 @@ import re
 import string
 import subprocess
 import sys
+import tempfile
 import time
 from collections import OrderedDict
 from ipaddress import IPv6Address, ip_network
@@ -79,6 +80,8 @@ class YangSection(object):
         self.replace = replace
         self.data = {}
         self.error = None
+        # the data in the form mgmtd prints running in, None while unknown
+        self.canonical = None
         # JSON's white space only: a form feed is no empty section
         if not text.strip(" \t\n\r"):
             return
@@ -96,6 +99,32 @@ class YangSection(object):
             self.data = data
         else:
             self.error = "it is not a JSON object"
+
+    def canonicalize(self, vtysh):
+        """Have mgmtd parse the section and print it back as it prints
+        running: only the schema tells an identity, which a file may name
+        with or without its module, from a string. Without mgmtd, or for a
+        section it does not parse, the data stay as the file has them, so
+        a comparison finds a difference rather than missing one."""
+        if self.error or not self.data:
+            self.canonical = self.data
+            return
+        fd, path = tempfile.mkstemp(prefix="frr-reload-yang-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(self.text)
+            out = vtysh("XFRR_yang_section_canonical " + path)
+            data = json.loads(out)
+            if isinstance(data, dict):
+                self.canonical = data
+        except (VtyshException, ValueError) as e:
+            log.debug("mgmtd gave no canonical form of a YANG section: %s", e)
+        finally:
+            os.unlink(path)
+
+    def compared(self):
+        "The data a comparison takes: the canonical form where known."
+        return self.data if self.canonical is None else self.canonical
 
 
 def split_yang_section(text):
@@ -743,6 +772,8 @@ class Config(object):
         t0 = time.monotonic()
         file_output = self.vtysh.mark_file(filename)
         file_output, self.yang_section = split_yang_section(file_output)
+        if self.yang_section:
+            self.yang_section.canonicalize(self.vtysh)
 
         vrf_context = None
         pim_vrfs = []
@@ -1568,7 +1599,8 @@ YANG_SECTION_DAEMONS = {
 
 
 def yang_section_modules_changed(new, running):
-    "The modules whose top-level members differ between two sections' data."
+    """The modules whose top-level members differ between two sections'
+    data, each in the form a comparison takes (YangSection.compared())."""
     return set(
         name.split(":")[0]
         for name in set(new) | set(running)
@@ -1585,10 +1617,10 @@ def yang_section_left_out(newconf, running_section, daemon):
     new = newconf.yang_section
     if yang_section_handled(daemon) or not new or new.error:
         return []
-    running = running_section.data if running_section else {}
+    running = running_section.compared() if running_section else {}
     return sorted(
         module
-        for module in yang_section_modules_changed(new.data, running)
+        for module in yang_section_modules_changed(new.compared(), running)
         if daemon in YANG_SECTION_DAEMONS.get(module, (daemon,))
     )
 
@@ -1623,33 +1655,16 @@ def yang_section_changed(newconf, running, daemon):
     new = newconf.yang_section
     if new and new.error:
         return False
-    return json_text(new.data if new else {}) != json_text(
-        running.yang_section.data if running.yang_section else {}
+    return json_text(new.compared() if new else {}) != json_text(
+        running.yang_section.compared() if running.yang_section else {}
     )
 
 
-def yang_json_canonical(data, module=None):
-    """YANG JSON data in one form: an identity of the module of its node is
-    named without the module (RFC 7951 section 6.8 lets a file name it
-    either way, mgmtd prints it bare), so "frr-defaults:datacenter" and
-    "datacenter" under frr-defaults are the same value."""
-    if isinstance(data, dict):
-        out = {}
-        for key, value in data.items():
-            inner = key.split(":", 1)[0] if ":" in key else module
-            out[key] = yang_json_canonical(value, inner)
-        return out
-    if isinstance(data, list):
-        return [yang_json_canonical(value, module) for value in data]
-    if isinstance(data, str) and module and data.startswith(module + ":"):
-        return data[len(module) + 1 :]
-    return data
-
-
 def json_text(data):
-    """YANG JSON data as canonical text: object members sorted, types kept,
-    identities in one form."""
-    return json.dumps(yang_json_canonical(data), sort_keys=True)
+    """JSON data as text to compare: object members sorted, types kept. A
+    value is compared as written: the forms that mean one value are mgmtd's
+    to unify (YangSection.canonicalize())."""
+    return json.dumps(data, sort_keys=True)
 
 
 def yang_section_refused(newconf, daemon):
@@ -1746,10 +1761,9 @@ def compare_context_objects(newconf, running):
             # If we try 'no interface' for still active interface, FRR tries to delete it and fails.
             # All commands under 'interface' section MUST support 'no' commands and exit silently
             # without errors if interface is deleted
-            elif (
-                running_ctx_keys[0].startswith("interface")
-                or running_ctx_keys[0].startswith("router pim")
-            ):
+            elif running_ctx_keys[0].startswith("interface") or running_ctx_keys[
+                0
+            ].startswith("router pim"):
                 for line in running_ctx.lines:
                     lines_to_del.append((running_ctx_keys, line))
 
