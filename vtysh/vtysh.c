@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 
 /* readline carries some ancient definitions around */
 #pragma GCC diagnostic push
@@ -4597,16 +4598,22 @@ static void vtysh_install_default(enum node_type node)
 
 /* A YANG section mgmtd refused is saved next to the file it came from, so
  * that a later "write memory" cannot lose it, behind the divider the file
- * had (file_replace).
+ * had (file_replace). The copy is configuration: the owner's alone,
+ * whatever the umask and an older copy had.
  */
 static void vtysh_yang_section_save_rejected(const char *path, bool file_replace, const char *data,
 					     size_t len)
 {
 	char rejected[MAXPATHLEN];
-	FILE *fp;
+	FILE *fp = NULL;
+	int fd;
 
 	snprintfrr(rejected, sizeof(rejected), "%s.yang-rejected", path);
-	fp = fopen(rejected, "w");
+	fd = open(rejected, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd >= 0 && fchmod(fd, 0600) == 0)
+		fp = fdopen(fd, "w");
+	if (!fp && fd >= 0)
+		close(fd);
 	if (!fp) {
 		fprintf(stderr, "%% Could not save the refused YANG section to %s: %s\n", rejected,
 			safe_strerror(errno));
