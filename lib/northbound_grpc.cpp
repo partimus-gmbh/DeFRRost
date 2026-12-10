@@ -421,27 +421,45 @@ static struct lyd_node *dnode_from_data_tree(const frr::DataTree *dt,
  * With the defaults, the path is selected in a copy of the whole running
  * tree with the unset profile leaves added, as mgmtd's get does: a profile
  * leaf, or a container that holds one, is there to select. An empty path
- * selects the whole tree.
+ * selects the whole tree, any other path one node: a path that selects
+ * several is refused.
  */
-static struct lyd_node *get_dnode_config(const std::string &path,
-					 bool with_defaults)
+static grpc::Status get_dnode_config(const std::string &path,
+				     bool with_defaults,
+				     struct lyd_node **dnode)
 {
 	const struct lyd_node *tree = running_config->dnode;
-	struct lyd_node *shown = NULL, *dnode = NULL;
+	struct lyd_node *shown = NULL;
+	struct ly_set *set = NULL;
+	uint32_t found = 0;
 
+	*dnode = NULL;
 	if (with_defaults) {
 		shown = frr_profile_defaults_dup(tree,
 						 frr_profile_of_config(tree));
 		tree = shown;
 	}
 	if (path.empty()) {
-		if (tree)
-			dnode = yang_dnode_dup(lyd_first_sibling(tree));
-	} else if (yang_dnode_exists(tree, path.c_str()))
-		dnode = yang_dnode_dup(yang_dnode_get(tree, path.c_str()));
+		if (tree) {
+			*dnode = yang_dnode_dup(lyd_first_sibling(tree));
+			found = 1;
+		}
+	} else if (tree &&
+		   lyd_find_xpath(tree, path.c_str(), &set) == LY_SUCCESS) {
+		found = set->count;
+		if (found == 1)
+			*dnode = yang_dnode_dup(set->dnodes[0]);
+	}
+	ly_set_free(set, NULL);
 	lyd_free_all(shown);
 
-	return dnode;
+	if (found > 1)
+		return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+				    "Data path selects several nodes");
+	if (!*dnode)
+		return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+				    "Data path not found");
+	return grpc::Status::OK;
 }
 
 static struct lyd_node *get_dnode_state(const std::string &path)
@@ -464,10 +482,11 @@ static grpc::Status get_path(frr::DataTree *dt, const std::string &path,
 	// Configuration data.
 	if (type == frr::GetRequest_DataType_ALL
 	    || type == frr::GetRequest_DataType_CONFIG) {
-		dnode_config = get_dnode_config(path, with_defaults);
-		if (!dnode_config)
-			return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
-					    "Data path not found");
+		grpc::Status status =
+			get_dnode_config(path, with_defaults, &dnode_config);
+
+		if (!status.ok())
+			return status;
 	}
 
 	// Operational data.
