@@ -1571,7 +1571,7 @@ def yang_section_modules_changed(new, running):
     return set(
         name.split(":")[0]
         for name in set(new) | set(running)
-        if json_text(new.get(name)) != json_text(running.get(name))
+        if json_text({name: new.get(name)}) != json_text({name: running.get(name)})
     )
 
 
@@ -1627,9 +1627,28 @@ def yang_section_changed(newconf, running, daemon):
     )
 
 
+def yang_json_canonical(data, module=None):
+    """YANG JSON data in one form: an identity of the module of its node is
+    named without the module (RFC 7951 section 6.8 lets a file name it
+    either way, mgmtd prints it bare), so "frr-defaults:datacenter" and
+    "datacenter" under frr-defaults are the same value."""
+    if isinstance(data, dict):
+        out = {}
+        for key, value in data.items():
+            inner = key.split(":", 1)[0] if ":" in key else module
+            out[key] = yang_json_canonical(value, inner)
+        return out
+    if isinstance(data, list):
+        return [yang_json_canonical(value, module) for value in data]
+    if isinstance(data, str) and module and data.startswith(module + ":"):
+        return data[len(module) + 1 :]
+    return data
+
+
 def json_text(data):
-    "JSON data as canonical text: object members sorted, types kept."
-    return json.dumps(data, sort_keys=True)
+    """YANG JSON data as canonical text: object members sorted, types kept,
+    identities in one form."""
+    return json.dumps(yang_json_canonical(data), sort_keys=True)
 
 
 def yang_section_refused(newconf, daemon):
