@@ -1376,6 +1376,45 @@ static bool bgp_zebra_use_nhop_weighted(struct bgp *bgp, struct bgp_path_info *b
 	return true;
 }
 
+/*
+ * The next hop of the count ones of api that forwards as nh does, NULL
+ * without one. The weight is no part of the forwarding.
+ */
+static struct zapi_nexthop *bgp_zebra_nexthop_find(struct zapi_route *api, unsigned int count,
+						   const struct zapi_nexthop *nh)
+{
+	struct zapi_nexthop same = *nh;
+	unsigned int i;
+
+	for (i = 0; i < count; i++) {
+		struct zapi_nexthop *other = &api->nexthops[i];
+
+		same.weight = other->weight;
+		if (!zapi_nexthop_cmp(&same, other) && same.flags == other->flags &&
+		    !memcmp(&same.rmac, &other->rmac, sizeof(same.rmac)))
+			return other;
+	}
+	return NULL;
+}
+
+/*
+ * The weight of one next hop for two paths through it of weights a and b.
+ * An absent weight (0) is one that zebra takes as 1: so it counts next to
+ * a weight, and two absent weights stay absent, the share of a next hop
+ * that one path without a weight gives. A sum beyond UINT64_MAX is
+ * UINT64_MAX.
+ */
+static uint64_t bgp_zebra_weight_sum(uint64_t a, uint64_t b)
+{
+	if (!a && !b)
+		return 0;
+	if (!a)
+		a = BGP_ZEBRA_DEFAULT_NHOP_WEIGHT;
+	if (!b)
+		b = BGP_ZEBRA_DEFAULT_NHOP_WEIGHT;
+	return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+}
+
 static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const struct prefix *p,
 					     struct bgp *bgp, struct zapi_route *api,
 					     unsigned int *valid_nh_count, afi_t afi, safi_t safi,
@@ -1429,6 +1468,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	}
 
 	for (; mpinfo; mpinfo = bgp_path_info_mpath_next(mpinfo)) {
+		struct zapi_nexthop *same;
 		uint64_t nh_weight;
 		bool is_evpn;
 		bool forwards_by_evpn;
@@ -1629,6 +1669,19 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 			api_nh->seg_num = 1;
 			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_SEG6);
+		}
+
+		/*
+		 * Paths that forward the same way are one next hop of the
+		 * route, which carries the weight of all of them: the copies
+		 * of a route leaked through the source's VRF device, whatever
+		 * paths the source has, or a route learned twice with the same
+		 * next hop and label.
+		 */
+		same = bgp_zebra_nexthop_find(api, *valid_nh_count, api_nh);
+		if (same) {
+			same->weight = bgp_zebra_weight_sum(same->weight, api_nh->weight);
+			continue;
 		}
 
 		(*valid_nh_count)++;
