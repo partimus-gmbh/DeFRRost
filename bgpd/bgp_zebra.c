@@ -1499,7 +1499,8 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		zapi_nexthop_init(api_nh);
 
-		api_nh->srte_color = bgp_path_info_get_srte_color(info);
+		/* the color of this path, which steers it, not the best path's */
+		api_nh->srte_color = bgp_path_info_get_srte_color(mpinfo);
 
 		if (bgp_debug_zebra(&api->prefix)) {
 			if (BGP_PATH_INFO_NUM_LABELS(mpinfo)) {
@@ -1782,6 +1783,7 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 	struct bgp_table *table = bgp_dest_table(dest);
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	enum bgp_wecmp_behavior do_wt_ecmp = BGP_WECMP_BEHAVIOR_NONE;
+	unsigned int i;
 
 	if (table->safi == SAFI_FLOWSPEC) {
 		bgp_pbr_update_entry(bgp, p, info, table->afi, table->safi,
@@ -1824,9 +1826,6 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 		api.tableid = info->attr->rmap_table_id;
 	}
 
-	if (bgp_path_info_get_srte_color(info))
-		SET_FLAG(api.message, ZAPI_MESSAGE_SRTE);
-
 	/* Metric is currently based on the best-path only */
 	metric = info->attr->med;
 
@@ -1844,6 +1843,13 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 	 */
 	if (!valid_nh_count && !nhg_id)
 		return bgp_zebra_withdraw_actual(dest, info, bgp);
+
+	/* the colors go with the nexthops where one of them has one */
+	for (i = 0; i < valid_nh_count; i++)
+		if (api.nexthops[i].srte_color) {
+			SET_FLAG(api.message, ZAPI_MESSAGE_SRTE);
+			break;
+		}
 
 	if (do_wt_ecmp == BGP_WECMP_BEHAVIOR_USE_RECURSIVE_VALUE)
 		SET_FLAG(api.flags, ZEBRA_FLAG_USE_RECURSIVE_WEIGHT);
