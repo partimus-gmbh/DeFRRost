@@ -24,6 +24,13 @@ route being installed or not.
   moves. A VRF made after the profile takes it as well.
 - The running configuration writes a set leaf, also when it equals the
   profile's value, and never an unset one.
+- One transaction that changes the profile and a VRF's leaves leaves the
+  VRF at its leaves. Only mgmtd restarting alone with a changed file gives
+  zebra such a transaction: a commit holds either the legacy leaf or the
+  profile.
+- A route whose recursive gateway only the default route covers and that
+  nobody tracks (a sharpd route) follows a change of the profile, as does
+  the multicast next hop tracking (show ip nht mrib).
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -32,14 +39,16 @@ import json
 import os
 
 import pytest
-from lib.mgmt_edit import config, datastore, edit_ok
+from lib.mgmt_edit import config, config_loads_ok, datastore, edit_ok
 from lib.topogen import Topogen
+from lib.topotest import write_daemon_file
 from munet.testing.util import retry
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 pytestmark = [
     pytest.mark.mgmtd,
+    pytest.mark.sharpd,
     pytest.mark.staticd,
 ]
 
@@ -65,6 +74,8 @@ SET = {
     "blue": {4: True, 6: False},
     "green": {4: False, 6: True},
 }
+FRR_CONF = "/etc/frr/frr.conf"
+DIVIDER = "yang-config json"
 TABLES = {"blue": 1001, "green": 1002, "red": 1003}
 _late = []
 
@@ -95,7 +106,9 @@ def tgen(request):
     add_dummy(r1, "d-default")
     add_vrf(r1, "blue", TABLES["blue"])
     add_vrf(r1, "green", TABLES["green"])
-    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), extra_daemons=["staticd"])
+    r1.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), extra_daemons=["sharpd", "staticd"]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -106,8 +119,7 @@ def set_profile(router, profile):
     if profile is None:
         edit_ok(router, "delete", PROFILE)
     else:
-        value = {"frr-defaults:defaults": {"profile": "frr-defaults:" + profile}}
-        edit_ok(router, "merge", DEFAULTS, value)
+        edit_ok(router, *profile_edit(profile))
 
 
 def running_profile(router):
@@ -164,6 +176,45 @@ def wait_state(router, profile):
             if got != expect:
                 wrong.append("VRF %s IPv%d: %s, not %s" % (vrf, family, got, expect))
     return None if not wrong else "%s: %s" % (profile, "; ".join(wrong))
+
+
+def profile_edit(profile):
+    value = {"frr-defaults:defaults": {"profile": "frr-defaults:" + profile}}
+    return ("merge", DEFAULTS, value)
+
+
+def restart_mgmtd_with(router, profile, leaves):
+    """mgmtd restarts alone with a frr.conf that differs from running in
+    the profile and red's leaves (leaves: {family: on} of the ones set).
+    Its first configuration of zebra is one transaction with both, the
+    only way the legacy leaf and the model-driven profile change together."""
+    router.vtysh_cmd("write memory")
+    saved = router.cmd_raises("cat " + FRR_CONF)
+    text, _, data = saved.partition("\n" + DIVIDER + "\n")
+    lines = []
+    vrf = None
+    for line in text.splitlines():
+        if line.startswith("vrf "):
+            vrf = line.split()[1]
+        elif line.startswith("exit-vrf"):
+            vrf = None
+        if vrf == "red" and "nht resolve-via-default" in line:
+            continue
+        lines.append(line)
+        if line == "vrf red":
+            for family, on in sorted(leaves.items()):
+                keyword = FAMILY[family][0]
+                lines.append(
+                    " %s%s nht resolve-via-default" % ("" if on else "no ", keyword)
+                )
+    data = json.loads(data) if data.strip() else {}
+    data["frr-defaults:defaults"] = {"profile": "frr-defaults:" + profile}
+    conf = "\n".join(lines) + "\n" + DIVIDER + "\n" + json.dumps(data, indent=2) + "\n"
+    write_daemon_file(router, FRR_CONF, conf)
+    router.net.killRouterDaemons(["mgmtd"])
+    error = router.net.startRouterDaemons(["mgmtd"])
+    assert error == "", error
+    config_loads_ok(router)
 
 
 def written(router):
@@ -270,6 +321,52 @@ def test_change_to_datacenter(tgen):
     written_ok(r1)
 
 
+MRIB_NEXTHOP = "198.51.100.9"
+
+
+def mrib_state(router):
+    """The multicast tracking of MRIB_NEXTHOP in the default VRF:
+    (resolveViaDefault, the prefix it resolves over or None)."""
+    try:
+        nht = json.loads(router.vtysh_cmd("show ip nht mrib json"))
+    except ValueError:
+        nht = {}
+    table = nht.get("default", {}).get("ipv4", {})
+    resolved = None if MRIB_NEXTHOP in table else "not tracked"
+    for resolution in table.get(MRIB_NEXTHOP, {}).get("resolutions", []):
+        if not resolution.get("unresolved"):
+            resolved = resolution.get("prefix")
+    return table.get("resolveViaDefault"), resolved
+
+
+@retry(retry_timeout=40)
+def wait_mrib(router, profile):
+    on = RESOLVE[profile]
+    expect = (on, "0.0.0.0/0" if on else None)
+    got = mrib_state(router)
+    return (
+        None
+        if got == expect
+        else "%s: mrib tracking %s, not %s" % (profile, got, expect)
+    )
+
+
+def test_mrib_tracking(tgen):
+    """A next hop tracked in the MRIB of the default VRF, whose leaves are
+    unset, only an MRIB default route covering it: the profile moves it."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config(r1, "configure terminal\nip mroute 0.0.0.0/0 192.0.2.2\n")
+    r1.vtysh_cmd("sharp watch nexthop %s mrib" % MRIB_NEXTHOP)
+    assert wait_mrib(r1, "datacenter") is None
+    for profile in ("traditional", "datacenter"):
+        set_profile(r1, profile)
+        assert wait_mrib(r1, profile) is None
+        assert wait_state(r1, profile) is None
+    written_ok(r1)
+
+
 def test_default_vrf_set(tgen):
     """The default VRF set, IPv4 equal to datacenter, IPv6 against it: both
     written, and traditional moves neither."""
@@ -289,6 +386,72 @@ def test_default_vrf_set(tgen):
     assert running_profile(r1) == "traditional"
     assert wait_state(r1, "traditional") is None
     written_ok(r1)
+
+
+def test_profile_and_leaves_in_one_transaction(tgen):
+    """The profile and red's leaves, set to the new profile's value, in one
+    transaction: red ends at its leaves, in both directions and families."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    for profile in ("datacenter", "traditional"):
+        on = RESOLVE[profile]
+        SET["red"] = {4: on, 6: on}
+        restart_mgmtd_with(r1, profile, SET["red"])
+        assert running_profile(r1) == profile
+        assert wait_state(r1, profile) is None
+        written_ok(r1)
+
+
+def sharp_state(router, vrf):
+    "Per family, whether the sharpd route of the VRF is installed."
+    got = {}
+    for family, prefix in SHARP.items():
+        cmd = "show %s route vrf %s %s json" % (FAMILY[family][0], vrf, prefix)
+        try:
+            routes = json.loads(router.vtysh_cmd(cmd)).get(prefix, [])
+        except ValueError:
+            routes = []
+        got[family] = any(route.get("installed") for route in routes)
+    return got
+
+
+@retry(retry_timeout=40)
+def wait_sharp(router, vrf, profile):
+    on = RESOLVE[profile]
+    got = sharp_state(router, vrf)
+    expect = {4: on, 6: on}
+    return (
+        None
+        if got == expect
+        else "%s: sharpd routes %s, not %s" % (profile, got, expect)
+    )
+
+
+# per family, the sharpd route and its gateway, covered by the default route only
+SHARP = {4: "10.7.7.0/32", 6: "2001:db8:77::/128"}
+SHARP_GATEWAY = {4: "198.51.100.7", 6: "2001:db8:ff::7"}
+
+
+def test_route_without_tracking(tgen):
+    """A sharpd route over a gateway only the default route covers, with no
+    next hop tracking of it, in an unset VRF: the profile alone installs it
+    and takes it out again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    vrf = _late[0]
+    for family, prefix in SHARP.items():
+        start = prefix.split("/")[0]
+        r1.vtysh_cmd(
+            "sharp install routes vrf %s %s nexthop %s 1"
+            % (vrf, start, SHARP_GATEWAY[family])
+        )
+    assert wait_sharp(r1, vrf, "traditional") is None
+    for profile in ("datacenter", "traditional"):
+        set_profile(r1, profile)
+        assert wait_sharp(r1, vrf, profile) is None
+        assert wait_state(r1, profile) is None
 
 
 if __name__ == "__main__":
