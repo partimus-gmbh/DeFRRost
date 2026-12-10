@@ -21,6 +21,9 @@ SECTION_NOT_POLICY = "the YANG section of the file holds more than route-maps an
 SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
 # the profile of defaults: a leaf of the section, no line of the text
 PROFILE_TOP = "frr-defaults:defaults"
+# what a section may hold that a conversion joins: the profile and policy
+JOINS = policy.MODULES | {PROFILE_TOP}
+PROFILE_SECTION_NOTE = "dropped, the YANG section after it sets the profile"
 POLICY_NOTE = "!\n! Route-maps and lists are the tree below.\n!\n"
 
 
@@ -41,9 +44,9 @@ class FileResult:
         self.result = classic.read(text)
         self.refusals = list(self.result.refusals)
         self.policy = policy.read(text, path)
+        head, section = split_section(text)
         if self.result.bgp_lines:
-            head, section = split_section(text)
-            if set(section or {}) - policy.MODULES:
+            if set(section or {}) - JOINS:
                 self.refusals.append(
                     (len(head.splitlines()) + 1, DIVIDER, SECTION_NOT_POLICY, False)
                 )
@@ -67,12 +70,22 @@ class FileResult:
         elif self.result.frr_lines:
             # no daemon takes the frr lines, a file without BGP loses them
             # as well: the rest of the file stays as it is
-            head, section = split_section(text)
             self.doc = dict(section or {})
             self.notes += self.result.notes
             last = len(head.splitlines())
             self.kept_text = _kept_text([k for k in self.result.kept if k[0] <= last])
-        if self.converts and self.result.profile:
+        if self.converts:
+            self._profile(section)
+
+    def _profile(self, section):
+        """The profile of the file: the section follows every line of the
+        file, so its leaf is the later word over an frr defaults line."""
+        chosen = self.result.profile_line
+        if PROFILE_TOP in (section or {}):
+            self.doc[PROFILE_TOP] = section[PROFILE_TOP]
+            if chosen:
+                self.notes.append("%d: %s: %s" % (chosen + (PROFILE_SECTION_NOTE,)))
+        elif self.result.profile:
             self.doc[PROFILE_TOP] = {"profile": "frr-defaults:" + self.result.profile}
 
     @property

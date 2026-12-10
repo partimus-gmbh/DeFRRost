@@ -42,6 +42,32 @@ def text_lines(text):
     return out
 
 
+FRR_VERSION_NOTE = (
+    "dropped, a configuration means the defaults of the release that reads it"
+)
+FRR_TRADITIONAL_NOTE = (
+    "dropped, traditional is the profile of a configuration that does not set it"
+)
+FRR_PROFILE_UNKNOWN = "a profile of defaults the model does not know"
+
+
+def frr_line(text):
+    """A line frr version or frr defaults, which no daemon takes: (the
+    profile it chooses, datacenter, traditional or None, the note on what
+    is dropped or None, the reason it is refused or None). None for every
+    other line."""
+    words = text.split()
+    if words[:2] == ["frr", "version"]:
+        return None, FRR_VERSION_NOTE, None
+    if words[:2] != ["frr", "defaults"]:
+        return None
+    if words[2:] == ["datacenter"]:
+        return "datacenter", None, None
+    if words[2:] == ["traditional"]:
+        return "traditional", FRR_TRADITIONAL_NOTE, None
+    return None, None, FRR_PROFILE_UNKNOWN
+
+
 # The families of `address-family AFI [SAFI]` and of `bgp default FAMILY`.
 FAMILIES = {
     ("ipv4",): "ipv4-unicast",
@@ -366,6 +392,8 @@ class Result:
         # traditional (the last line decides, as it did in the daemons),
         # what was dropped of the frr lines and how many there were
         self.profile = None
+        # (lineno, text) of the line that chose the profile, None for none
+        self.profile_line = None
         self.notes = []
         self.frr_lines = 0
         # the policy objects the BGP names: (lineno, text, kind, key, the
@@ -1420,36 +1448,30 @@ class Reader:
 
     # ----------------------------------------------------------- top level
 
-    def _frr(self, lineno, text, words):
-        """The lines frr defaults and frr version, which no daemon takes:
-        the profile becomes the leaf of frr-defaults, the rest is dropped
-        with a note. False for another frr line."""
-        if words[:1] not in (["version"], ["defaults"]):
+    def _frr(self, lineno, text):
+        """The lines frr defaults and frr version (frr_line()): the profile
+        becomes the leaf of frr-defaults, the rest is dropped with a note.
+        False for another frr line."""
+        line = frr_line(text)
+        if line is None:
             return False
         self.res.frr_lines += 1
-        if words[:1] == ["version"]:
-            self.res.notes.append(
-                "%d: %s: dropped, a configuration means the defaults of the "
-                "release that reads it" % (lineno, text)
-            )
-            return True
-        if words[1:] == ["datacenter"]:
-            self.res.profile = "datacenter"
-        elif words[1:] == ["traditional"]:
+        profile, note, refusal = line
+        if note:
+            self.res.notes.append("%d: %s: %s" % (lineno, text, note))
+        if refusal:
+            self.res.refuse(lineno, text, refusal)
+        if profile == "datacenter":
+            self.res.profile = profile
+            self.res.profile_line = (lineno, text)
+        elif profile == "traditional":
             self.res.profile = None
-            self.res.notes.append(
-                "%d: %s: dropped, traditional is the profile of a "
-                "configuration that does not set it" % (lineno, text)
-            )
-        else:
-            self.res.refuse(
-                lineno, text, "a profile of defaults the model does not know"
-            )
+            self.res.profile_line = None
         return True
 
     def _top(self, lineno, raw, text):
         words = text.split()
-        if words[:1] == ["frr"] and self._frr(lineno, text, words[1:]):
+        if words[:1] == ["frr"] and self._frr(lineno, text):
             return
         if words[:2] == ["router", "bgp"]:
             self.res.bgp_lines += 1
