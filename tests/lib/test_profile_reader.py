@@ -20,6 +20,7 @@ CASES = [
     "faults: a leaf with blocks and a YANG default",
     "faults: a mandatory leaf with blocks",
     "faults: a config false leaf with blocks",
+    "faults: a leaf with blocks below an RPC, an action or a notification",
     "faults: a leaf of type empty with blocks",
     "faults: two blocks of one profile",
     "faults: a block on a node that is no leaf",

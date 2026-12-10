@@ -114,6 +114,28 @@ static const char test_module[] = "module frr-test-profile {\n"
 				  "  }\n"
 				  "  container b {\n"
 				  "    uses timers;\n"
+				  "    action clear {\n"
+				  "      input {\n"
+				  "        leaf hard {\n"
+				  "          type boolean;\n"
+				  "          d:profile \"d:traditional\" { d:value \"true\"; }\n"
+				  "        }\n"
+				  "      }\n"
+				  "    }\n"
+				  "  }\n"
+				  "  rpc reset {\n"
+				  "    input {\n"
+				  "      leaf hard {\n"
+				  "        type boolean;\n"
+				  "        d:profile \"d:traditional\" { d:value \"true\"; }\n"
+				  "      }\n"
+				  "    }\n"
+				  "  }\n"
+				  "  notification changed {\n"
+				  "    leaf hard {\n"
+				  "      type boolean;\n"
+				  "      d:profile \"d:traditional\" { d:value \"true\"; }\n"
+				  "    }\n"
 				  "  }\n"
 				  "  container none {\n"
 				  "    leaf other {\n"
@@ -210,7 +232,11 @@ static void fault_cases(unsigned int count)
 	      fault_of(TOP "with-default", "has the YANG default false"));
 	check("faults: a mandatory leaf with blocks", fault_of(TOP "mandatory-leaf", "mandatory"));
 	check("faults: a config false leaf with blocks",
-	      fault_of(TOP "state-leaf", "config false"));
+	      fault_of(TOP "state-leaf", "no configuration"));
+	check("faults: a leaf with blocks below an RPC, an action or a notification",
+	      fault_of("/frr-test-profile:reset/hard", "no configuration") &&
+		      fault_of("/frr-test-profile:b/clear/hard", "no configuration") &&
+		      fault_of("/frr-test-profile:changed/hard", "no configuration"));
 	check("faults: a leaf of type empty with blocks", fault_of(TOP "empty-leaf", "type empty"));
 	check("faults: two blocks of one profile",
 	      fault_of(TOP "twice", "two blocks of the profile d:traditional"));
@@ -220,7 +246,7 @@ static void fault_cases(unsigned int count)
 	check("faults: a block on the type of a typedef",
 	      fault_of(TOP "on-typedef", "on the type"));
 	check("faults: a block on the module", fault_of("frr-test-profile:", "on the module"));
-	check("faults: no other fault", count == 16 && nfaults == 16);
+	check("faults: no other fault", count == 19 && nfaults == 19);
 	for (unsigned int i = 0; i < nfaults && i < array_size(faults); i++)
 		printf("  fault: %s\n", faults[i]);
 
@@ -353,7 +379,7 @@ int main(int argc, char **argv)
 
 	for (unsigned int i = 0; i < array_size(bad_keys); i++)
 		frr_profile_key_unregister(bad_keys[i]);
-	check("keys: without the unsound keys only the module's own faults stay", load() == 13);
+	check("keys: without the unsound keys only the module's own faults stay", load() == 16);
 
 	printf("end.\n");
 	yang_terminate();
