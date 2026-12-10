@@ -1551,12 +1551,18 @@ def yang_section_handled(daemon):
 # The model-driven modules of the YANG section and the daemons mgmtd hands
 # their configuration to, as the daemons subscribe to it (their
 # config_xpaths): the configuration of these daemons there is mgmtd's.
+# Keyed by the module of a top-level member of the section: a module that
+# only augments another (frr-bgp-bmp, frr-bgp-rpki) is never one, its
+# changes count for the module it augments. frr-cli is mgmtd's own, no
+# daemon takes it; frr-test-config is taken by mgmtd's test client only.
 YANG_SECTION_DAEMONS = {
     "frr-bgp": ("bgpd",),
     "frr-bgp-policy": ("bgpd",),
     "frr-services": ("bgpd", "zebra"),
     "frr-route-map": ("bgpd", "ripd", "ripngd", "zebra"),
     "frr-filter": ("bgpd", "ripd", "ripngd", "staticd", "zebra"),
+    "frr-cli": (),
+    "frr-test-config": ("mgmtd-testc",),
 }
 
 
