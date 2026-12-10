@@ -57,12 +57,21 @@ def cmd_file(args):
 
 
 def validate(text, yang_dirs):
-    """yanglint's complaint about a section, or None when it validates."""
+    """yanglint's complaint about a section, or None when it validates. A
+    section that holds configuration of a module that is not model-driven
+    is refused before, as mgmtd refuses it, whatever the schema says."""
     doc = text.split(SECTION_SPLIT, 1)[1]
+    data = json.loads(doc)
+    modules = {name.split(":", 1)[0] for name in data}
+    legacy = sorted(m for m in modules if not model.model_driven(m, yang_dirs))
+    if legacy:
+        return "the section holds configuration of %s, not model-driven" % ", ".join(
+            legacy
+        )
     paths = []
     for d in yang_dirs:
         paths += ["-p", d]
-    mods = model.module_files(json.loads(doc), yang_dirs)
+    mods = model.module_files(data, yang_dirs)
     with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
         tmp.write(doc)
         tmp.flush()

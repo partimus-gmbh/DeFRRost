@@ -17,6 +17,7 @@ classic lines left it in.
 import glob
 import json
 import os
+import re
 
 # The l3vpn that holds the instance of the default VRF.
 DEFAULT_L3VPN = "default"
@@ -435,6 +436,28 @@ def _module_file(name, yang_dirs):
         if found:
             return found[0]
     return None
+
+
+def model_driven(name, yang_dirs):
+    """Whether the module name is marked model-driven (frr-cli.yang), the
+    only modules mgmtd takes in a section, as the first of yang_dirs that
+    has it says. A module no directory has is left to yanglint, which says
+    that it is missing."""
+    path = _module_file(name, yang_dirs)
+    if path is None:
+        return True
+    with open(path) as f:
+        text = f.read()
+    if name == "frr-cli":
+        found = re.search(r"^\s*prefix\s+\"?([\w.-]+)\"?\s*;", text, re.M)
+    else:
+        found = re.search(
+            r"\bimport\s+frr-cli\s*\{[^}]*?\bprefix\s+\"?([\w.-]+)\"?\s*;", text
+        )
+    if not found:
+        return False
+    mark = r"^\s*%s:model-driven\s*;" % re.escape(found.group(1))
+    return re.search(mark, text, re.M) is not None
 
 
 def module_files(doc, yang_dirs):
