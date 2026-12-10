@@ -1630,6 +1630,23 @@ def test_frr_reload_temp_dir_with_spaces(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
+def test_frr_reload_empty_containers(tgen):
+    """An empty container that is no presence container is no
+    configuration: a section that holds such containers, at the top and
+    below a list entry, is no change to --test."""
+    r1 = tgen.gears["r1"]
+    data = copy(EXPECTED)
+    data["frr-defaults:defaults"] = {}
+    data[MODULE]["l3vpn"][0]["evpn"] = {"rt2-irb-model": {}}
+    fname = topotest.get_file(with_section(text_part(r1), data))
+    try:
+        out = r1.cmd_raises("%s --test %s" % (RELOAD, fname))
+    finally:
+        os.unlink(fname)
+    assert "YANG Section To Load" not in out, out
+    assert {MODULE: services(r1)} == EXPECTED
+
+
 def test_frr_reload_daemon_held_by_mgmtd(tgen):
     """A reload of one daemon whose configuration in the file's YANG section
     changed fails and names mgmtd, as preview and as reload: the section is
