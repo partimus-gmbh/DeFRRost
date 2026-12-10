@@ -109,7 +109,7 @@ class YangSection(object):
         if self.error or not self.data:
             self.canonical = self.data
             return
-        fd, path = tempfile.mkstemp(prefix="frr-reload-yang-")
+        fd, path = cli_word_tempfile("frr-reload-yang-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(self.text)
@@ -125,6 +125,16 @@ class YangSection(object):
     def compared(self):
         "The data a comparison takes: the canonical form where known."
         return self.data if self.canonical is None else self.canonical
+
+
+def cli_word_tempfile(prefix):
+    """A temporary file (fd, path) whose path vtysh takes as one word of a
+    command. vtysh splits a command at whitespace and knows no quotes, so a
+    temporary directory whose path holds whitespace gives way to /tmp."""
+    tmpdir = tempfile.gettempdir()
+    if any(c.isspace() for c in tmpdir):
+        tmpdir = "/tmp"
+    return tempfile.mkstemp(prefix=prefix, dir=tmpdir)
 
 
 def split_yang_section(text):
