@@ -150,6 +150,18 @@ def split_section(text):
     return text, None
 
 
+def frr_lines(text):
+    """The frr version and frr defaults lines of a file's classic text:
+    [(lineno, text, the profile it chooses or None, note, refusal)]
+    (classic.frr_line())."""
+    out = []
+    for lineno, raw in enumerate(classic.text_lines(text), 1):
+        line = classic.frr_line(raw.strip())
+        if line is not None:
+            out.append((lineno, raw.strip()) + line)
+    return out
+
+
 def convert_text(text, path="<text>"):
     """Convert one integrated file: (new text or None, FileResult). None
     when the file was refused or has neither BGP nor frr lines."""

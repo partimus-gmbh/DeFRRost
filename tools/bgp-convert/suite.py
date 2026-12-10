@@ -26,10 +26,16 @@ import sites
 _place = runtime.place
 
 START_REASON = "the start of bgpd in the test program is not recognized"
-NO_ZEBRA_CONF = "a per-daemon router with policy and no zebra.conf for the section"
+NO_ZEBRA_CONF = (
+    "a per-daemon router with policy or a profile and no zebra.conf for the section"
+)
 UNPAIRED_POLICY = (
     "policy in a per-daemon file whose pairing with mgmtd's file is not known"
 )
+UNPAIRED_PROFILE = (
+    "frr lines in a per-daemon file whose pairing with mgmtd's file is not known"
+)
+PROFILES_DIFFER = "the files of the router choose different profiles of defaults"
 POLICY_START = "router %s has policy in two files: its start policy is not known"
 PROGRAM_PARSE = "the test program does not parse"
 MIXED_MODES = (
@@ -207,7 +213,7 @@ def convert_policy(texts, model_bgp=False):
     if model_bgp:
         for rel, text in sorted(texts.items()):
             _, doc = conffile.split_section(text)
-            bgp = {k: v for k, v in (doc or {}).items() if k not in policy.MODULES}
+            bgp = {k: v for k, v in (doc or {}).items() if k not in conffile.JOINS}
             place = _place(rel)
             if not bgp:
                 continue
@@ -339,12 +345,15 @@ def _unpaired_policy(res, unpaired, texts, bgp_lists):
     for rel in unpaired:
         if policy.read(texts[rel], rel, bgp_lists).lines:
             res.refuse(rel, 0, "", UNPAIRED_POLICY)
+        elif conffile.frr_lines(texts[rel]):
+            res.refuse(rel, 0, "", UNPAIRED_PROFILE)
 
 
 def _read_router(res, files, texts, bgp_lists, reads=()):
-    """The policy of a router's files: (objects, new text of the files
-    that held policy), the refusals to res. reads holds files read
-    already."""
+    """The policy and the profile of a router's files: (objects, the new
+    text of the files that held policy or frr lines, the profile its frr
+    lines choose: datacenter, traditional or None), the refusals to res.
+    reads holds files read already."""
     known = {r.path: r for r in reads}
     reads = [known.get(rel) or policy.read(texts[rel], rel, bgp_lists) for rel in files]
     for read in reads:
@@ -354,25 +363,58 @@ def _read_router(res, files, texts, bgp_lists, reads=()):
     objects, differ = policy.collect(reads)
     for refusal in differ:
         res.refuse(*refusal)
+    drop = {r.path: set(r.lines) for r in reads}
+    profile = None
+    for rel in files:
+        chosen = None
+        for lineno, text, choice, note, refusal in conffile.frr_lines(texts[rel]):
+            drop[rel].add(lineno)
+            # a file read already told its notes and refusals
+            if note and rel not in known:
+                res.notes.append("%s: %d: %s: %s" % (rel, lineno, text, note))
+            if refusal and rel not in known:
+                res.refuse(rel, lineno, text, refusal)
+            if choice:
+                chosen = (lineno, text, choice)
+        if chosen and profile and chosen[2] != profile:
+            res.refuse(rel, chosen[0], chosen[1], PROFILES_DIFFER)
+        elif chosen:
+            profile = chosen[2]
     new = {
-        r.path: policy.without_lines(texts[r.path], r.lines) for r in reads if r.lines
+        rel: policy.without_lines(texts[rel], lines)
+        for rel, lines in drop.items()
+        if lines
     }
-    return objects, new
+    return objects, new, profile
+
+
+def _with_profile(doc, profile):
+    """doc with the profile the frr lines chose. A leaf the section has
+    already stays: the section follows every line."""
+    if conffile.PROFILE_TOP in doc:
+        return
+    if profile == "datacenter":
+        doc[conffile.PROFILE_TOP] = {"profile": "frr-defaults:datacenter"}
 
 
 def _policy_router(res, section, files, texts, bgp_lists):
-    """A router without BGP to convert: its policy into its section."""
-    objects, new = _read_router(res, files, texts, bgp_lists)
+    """A router without BGP to convert: its policy and its profile into
+    its section."""
+    objects, new, profile = _read_router(res, files, texts, bgp_lists)
     _start_policy(res, section, objects)
     if not new:
         return
     if section not in texts:
-        res.refuse(sorted(new)[0], 0, "", NO_ZEBRA_CONF)
+        if objects or profile == "datacenter":
+            res.refuse(sorted(new)[0], 0, "", NO_ZEBRA_CONF)
+        else:
+            res.outputs.update(new)
         return
     # the objects hold those of the section already
     head, doc = conffile.split_section(new.get(section, texts[section]))
     doc = {k: v for k, v in (doc or {}).items() if k not in policy.MODULES}
     doc.update(policy.modules(objects))
+    _with_profile(doc, profile)
     res.outputs.update(new)
     res.outputs[section] = conffile.with_section(head, doc)
 
@@ -388,6 +430,8 @@ def _convert_model(suite_dir, classic_texts):
             rel, text, per_daemon=os.path.basename(rel) == "bgpd.conf"
         )
         if not fres.has_bgp and fres.ok:
+            # a router without BGP: the pass below takes its policy and its
+            # frr lines, as it does in a suite without BGP
             continue
         sres.files.append(rel)
         for lineno, line, reason, follows in fres.refusals:
@@ -426,7 +470,7 @@ def _convert_model(suite_dir, classic_texts):
         with open(zpath, errors="replace") as f:
             ztext = f.read()
         _, zdoc = conffile.split_section(ztext)
-        if set(zdoc or {}) - policy.MODULES:
+        if set(zdoc or {}) - conffile.JOINS:
             sres.refuse(zrel, 0, "", conffile.SECTION_NOT_POLICY)
             continue
         # the objects hold those of the section of zebra.conf already
@@ -437,6 +481,9 @@ def _convert_model(suite_dir, classic_texts):
         )
         sres.outputs.update(texts)
         zhead, _ = conffile.split_section(texts.get(zrel, ztext))
+        if conffile.PROFILE_TOP in (zdoc or {}):
+            # the section follows every line
+            doc[conffile.PROFILE_TOP] = zdoc[conffile.PROFILE_TOP]
         sres.outputs[zrel] = conffile.with_section(zhead, doc)
     if not sres.has_bgp:
         return sres
@@ -492,9 +539,10 @@ def _convert_model(suite_dir, classic_texts):
 
 
 def _router_policy(sres, rel, fres, classic_texts):
-    """The policy of the router of the per-daemon bgpd.conf rel, read from
-    all its daemon files: (the document of its section, the new text of
-    the daemon files that held policy text, the policy objects)."""
+    """The policy and the profile of the router of the per-daemon bgpd.conf
+    rel, read from all its daemon files: (the document of its section, the
+    new text of the daemon files that held policy or frr lines, the policy
+    objects)."""
     folder = os.path.dirname(rel)
     files = [
         other
@@ -502,13 +550,18 @@ def _router_policy(sres, rel, fres, classic_texts):
         if os.path.dirname(other) == folder
         and DAEMON_FILE.fullmatch(os.path.basename(other))
     ]
-    objects, texts = _read_router(sres, files, classic_texts, True, [fres.policy])
+    objects, texts, profile = _read_router(
+        sres, files, classic_texts, True, [fres.policy]
+    )
     # bgpd.conf's kept text is its FileResult's
     texts.pop(rel, None)
     for lineno, text, reason in policy.undefined(objects, fres.result.refs):
         sres.refuse(rel, lineno, text, reason)
     doc = dict(fres.doc)
     doc.update(policy.modules(objects))
+    # the profile of every file of the router, bgpd.conf's among them
+    doc.pop(conffile.PROFILE_TOP, None)
+    _with_profile(doc, profile)
     return doc, texts, objects
 
 
