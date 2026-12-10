@@ -1234,6 +1234,85 @@ def test_two_paths_back_to_default():
     _expect_leaked("t2", "source-instance")
 
 
+def _t3_imports_tenant(add):
+    """t3 imports r2's tenant routes (route target 65000:3000) from EVPN
+    as well, or no more."""
+    xpath = SERVICES + "/l3vpn[name='t3']/domain[name='dc']/evpn/route-target"
+    if not add:
+        edits_ok(get_topogen().gears["r1"], [("remove", xpath, None)])
+        return
+    content = {
+        "frr-services:services": {
+            "l3vpn": [
+                {
+                    "name": "t3",
+                    "domain": [
+                        {
+                            "name": "dc",
+                            "evpn": {
+                                "route-target": {
+                                    "import": {
+                                        "as2": [
+                                            {
+                                                "global-admin": 65000,
+                                                "local-admin": TENANT_L3VNI,
+                                            }
+                                        ],
+                                        "auto-route-target": "always",
+                                    }
+                                }
+                            },
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    edits_ok(get_topogen().gears["r1"], [("merge", SERVICES, content)])
+
+
+def _without_vrf(nexthops):
+    """zebra's nexthops sorted by interface, without the VRF of each: the
+    VRF of the next hop of t3's own EVPN path and of the direct copy from
+    hub are no part of what this compares."""
+    return sorted(
+        ({k: v for k, v in nh.items() if k != "vrf"} for nh in nexthops),
+        key=lambda nh: str(nh["interfaceName"]),
+    )
+
+
+def _sorted_nexthops(router, vrf, prefix):
+    nexthops = _zebra_nexthops(router, vrf, prefix)
+    if nexthops is None:
+        return None
+    return _without_vrf(nexthops)
+
+
+def test_multipath_with_a_copy_through_the_source_vrf():
+    """t3 imports the downstream VNI route of each family from EVPN as well:
+    its own path (VNI 3000 on vxlan48) and the copy from hub through hub's
+    VRF device are multipaths, and zebra installs both next hops, whichever
+    path is the best one."""
+    tgen = _skip_on_failure()
+    r1 = tgen.gears["r1"]
+    _t3_imports_tenant(True)
+    for prefixes in FAMILIES.values():
+        prefix = prefixes["dvni"]
+        _expect_bgp_paths(r1, "t3", prefix, 2)
+        expected = _without_vrf(_zebra_form("source-instance") + _zebra_form("direct"))
+        test_func = partial(_sorted_nexthops, r1, "t3", prefix)
+        _, result = topotest.run_and_expect(test_func, expected, count=60, wait=1)
+        assert result == expected, "r1: zebra route %s in t3: %s, expected %s" % (
+            prefix,
+            result,
+            expected,
+        )
+    _t3_imports_tenant(False)
+    for prefixes in FAMILIES.values():
+        _expect_bgp_paths(r1, "t3", prefixes["dvni"], 1)
+    _expect_leaked("t3", "source-instance")
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()
