@@ -212,7 +212,7 @@ def convert_policy(texts, model_bgp=False):
     _unpaired_policy(pres, unpaired, texts, bgp_lists=model_bgp)
     if model_bgp:
         for rel, text in sorted(texts.items()):
-            _, doc = conffile.split_section(text)
+            _, doc = _split(pres, rel, text)
             bgp = {k: v for k, v in (doc or {}).items() if k not in conffile.JOINS}
             place = _place(rel)
             if not bgp:
@@ -349,6 +349,18 @@ def _unpaired_policy(res, unpaired, texts, bgp_lists):
             res.refuse(rel, 0, "", UNPAIRED_PROFILE)
 
 
+def _split(res, rel, text):
+    """conffile.split_section() of the file rel: a section that is no
+    configuration is refused, once, and read as no data."""
+    try:
+        return conffile.split_section(text)
+    except classic.SectionError as err:
+        refusal = (rel, err.lineno, classic.DIVIDER, conffile.SECTION_NOT_JSON, False)
+        if refusal not in res.refusals:
+            res.refusals.append(refusal)
+        return conffile.split_text(text)[0], {}
+
+
 def _read_router(res, files, texts, bgp_lists, reads=()):
     """The policy and the profile of a router's files: (objects, the new
     text of the files that held policy or frr lines, the profile they
@@ -378,7 +390,7 @@ def _read_router(res, files, texts, bgp_lists, reads=()):
                 res.refuse(rel, lineno, text, refusal)
             if choice:
                 chosen = (lineno, text, (choice, _line_container(choice)))
-        head, doc = conffile.split_section(texts[rel])
+        head, doc = _split(res, rel, texts[rel])
         container = conffile.section_profile(doc)
         if container is not None:
             if chosen and rel not in known:
@@ -432,7 +444,7 @@ def _policy_router(res, section, files, texts, bgp_lists):
             res.outputs.update(new)
         return
     # the objects hold those of the section already
-    head, doc = conffile.split_section(new.get(section, texts[section]))
+    head, doc = _split(res, section, new.get(section, texts[section]))
     doc = {k: v for k, v in (doc or {}).items() if k not in policy.MODULES}
     doc.update(policy.modules(objects))
     _with_profile(doc, profile)
@@ -490,7 +502,7 @@ def _convert_model(suite_dir, classic_texts):
             continue
         with open(zpath, errors="replace") as f:
             ztext = f.read()
-        _, zdoc = conffile.split_section(ztext)
+        _, zdoc = _split(sres, zrel, ztext)
         if set(zdoc or {}) - conffile.JOINS:
             sres.refuse(zrel, 0, "", conffile.SECTION_NOT_POLICY)
             continue
@@ -501,7 +513,7 @@ def _convert_model(suite_dir, classic_texts):
             fres.kept_text or "! BGP: the YANG section of zebra.conf (bgpd --model)\n"
         )
         sres.outputs.update(texts)
-        zhead, _ = conffile.split_section(texts.get(zrel, ztext))
+        zhead, _ = _split(sres, zrel, texts.get(zrel, ztext))
         sres.outputs[zrel] = conffile.with_section(zhead, doc)
     if not sres.has_bgp:
         return sres

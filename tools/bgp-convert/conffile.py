@@ -17,6 +17,7 @@ import model
 import policy
 
 DIVIDER = classic.DIVIDER
+SECTION_NOT_JSON = classic.SECTION_NOT_JSON
 SECTION_NOT_POLICY = "the YANG section of the file holds more than route-maps and lists"
 SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
 # the profile of defaults: a leaf of the section, no line of the text
@@ -46,7 +47,12 @@ class FileResult:
         self.result = classic.read(text)
         self.refusals = list(self.result.refusals)
         self.policy = policy.read(text, path)
-        head, section = split_section(text)
+        try:
+            head, section = split_section(text)
+        except classic.SectionError as err:
+            # the section is refused alone, as mgmtd refuses it
+            self.refusals.append((err.lineno, DIVIDER, SECTION_NOT_JSON, False))
+            return
         if self.result.bgp_lines:
             if set(section or {}) - JOINS:
                 self.refusals.append(
@@ -161,10 +167,10 @@ def with_section(text, doc):
     return body + note + DIVIDER + "\n" + model.dumps(doc) + "\n"
 
 
-def split_section(text):
-    """(the text before the section and its note, the section's document),
-    or (text, None) for a file without a section. with_section() of the
-    two gives the file again."""
+def split_text(text):
+    """(the text before the section and its note, the text of the section,
+    the line of its divider), or (text, None, None) for a file without a
+    section."""
     lines = text.splitlines(True)
     for i, line in enumerate(lines):
         if classic.is_divider(line):
@@ -173,8 +179,19 @@ def split_section(text):
                 if head.endswith(note[2:]):
                     head = head[: -len(note[2:])]
                     break
-            return head, json.loads("".join(lines[i + 1 :]))
-    return text, None
+            return head, "".join(lines[i + 1 :]), i + 1
+    return text, None, None
+
+
+def split_section(text):
+    """(the text before the section and its note, the section's document),
+    or (text, None) for a file without a section. with_section() of the
+    two gives the file again. classic.SectionError for a section that is
+    no configuration."""
+    head, body, lineno = split_text(text)
+    if body is None:
+        return head, None
+    return head, classic.section_data(body, lineno)
 
 
 def frr_lines(text):

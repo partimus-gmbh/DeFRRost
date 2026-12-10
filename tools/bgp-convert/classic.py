@@ -32,6 +32,32 @@ def is_divider(line):
     return line.split()[:2] == ["yang-config", "json"]
 
 
+SECTION_NOT_JSON = "the YANG section is no JSON object"
+
+
+class SectionError(ValueError):
+    "A YANG section that is no configuration, at the line of its divider."
+
+    def __init__(self, lineno):
+        super().__init__(SECTION_NOT_JSON)
+        self.lineno = lineno
+
+
+def section_data(body, lineno):
+    """The document of the YANG section body whose divider is the line
+    lineno: {} for nothing but JSON's white space, an empty configuration
+    to mgmtd. SectionError for anything else that is no JSON object."""
+    if not body.strip(" \t\n\r"):
+        return {}
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise SectionError(lineno) from None
+    if not isinstance(data, dict):
+        raise SectionError(lineno)
+    return data
+
+
 def text_lines(text):
     """The lines of a file's classic text: those before its divider."""
     out = []
