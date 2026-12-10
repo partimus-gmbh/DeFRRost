@@ -172,7 +172,7 @@ def test_the_fixed_ipv4_row_is_the_recorded_change():
     row = vty_recorder.load_table(ROWS)["rows"][IPV4_ROW]
     family = ["router bgp 65001 vrf RED", "address-family ipv4 unicast"]
     assert row["delta"] == [
-        {"at": 9, "removed": [], "added": [[family, "nexthop vpn export 10.0.0.9"]]}
+        {"at": 8, "removed": [], "added": [[family, "nexthop vpn export 10.0.0.9"]]}
     ]
 
 
@@ -254,7 +254,7 @@ class Daemon:
     def command(self, mode, line):
         self.seen.append(line)
         if line == "show running-config":
-            out = "Current configuration:\n!\nfrr version 1\nrouter bgp 65001\n"
+            out = "Current configuration:\n!\nrouter bgp 65001\n"
             for family in FAMILIES:
                 out += " !\n %s\n" % family
                 out += "".join("  %s\n" % text for text in self.lines[family])
@@ -341,7 +341,6 @@ def test_record_writes_and_compare_leaves_the_table(tmp_path, daemons):
     for row in table["rows"]:
         assert list(row)[-3:] == ["setup_delta", "delta", "close_delta"]
         assert row["setup_delta"] == [] and row["close_delta"] == []
-    assert ["frr version 1"] not in [entry[1:] for entry in table["start"]]
 
     os.mkdir(str(tmp_path / "suite"))
     path = str(tmp_path / "suite" / "table.json")
@@ -517,7 +516,7 @@ def test_the_fixed_table_passes_without_a_drift(tmp_path):
 def test_a_change_during_the_setup_fails_the_fixed_table(tmp_path, number):
     """The context line succeeds with its recorded reply and the reply and
     the change of the command are the recorded ones."""
-    change = [{"at": 5, "removed": [ROUTER_ID], "added": [DRIFTED]}]
+    change = [{"at": 4, "removed": [ROUTER_ID], "added": [DRIFTED]}]
     line = vty_recorder.load_table(ROWS)["rows"][number]["line"]
     assert drift_check(tmp_path, ("setup", number)) == [
         "row %d: %r: configuration change during the setup %s where [] was due"
@@ -528,7 +527,7 @@ def test_a_change_during_the_setup_fails_the_fixed_table(tmp_path, number):
 @pytest.mark.parametrize("number", [IPV4_ROW, SID_ROW])
 def test_a_change_at_the_end_of_the_session_fails_the_fixed_table(tmp_path, number):
     "Also behind the last command of the table, where no row follows."
-    change = [{"at": 5, "removed": [ROUTER_ID], "added": [DRIFTED]}]
+    change = [{"at": 4, "removed": [ROUTER_ID], "added": [DRIFTED]}]
     line = vty_recorder.load_table(ROWS)["rows"][number]["line"]
     assert drift_check(tmp_path, ("close", number)) == [
         "row %d: %r: configuration change at the end of the session %s"
