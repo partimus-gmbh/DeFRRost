@@ -177,6 +177,8 @@ struct zebra_vrf {
 	 * (rnh_resolve_via_default()).
 	 */
 	enum zebra_rnh_default_route rnh_default_route[AFI_MAX];
+	/* the value next hops and routes were last evaluated with */
+	bool rnh_default_evaluated[AFI_MAX];
 	bool zebra_mpls_fec_nexthop_resolution;
 };
 #define PROTO_RM_NAME(zvrf, afi, rtype) zvrf->proto_rm[afi][rtype].name

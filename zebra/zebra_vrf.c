@@ -499,6 +499,7 @@ struct zebra_vrf *zebra_vrf_alloc(struct vrf *vrf)
 	zebra_pw_init_vrf(zvrf);
 	zvrf->table_id = rt_table_main_id;
 	/* by default table ID is default one */
+	rnh_resolve_via_default_init(zvrf);
 
 	return zvrf;
 }

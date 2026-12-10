@@ -23,6 +23,7 @@
 #include "jhash.h"
 #include "defaults.h"
 #include "defaults_yang.h"
+#include "northbound.h"
 
 #include "zebra/zebra_router.h"
 #include "zebra/rib.h"
@@ -94,31 +95,48 @@ FRR_PROFILE_KEY(resolve_via_default_ipv6, FRR_PROFILE_BOOL,
 		"/frr-vrf:lib/vrf/frr-zebra:zebra/ipv6-resolve-via-default");
 
 /*
- * The profile changed: every VRF whose leaf is unset may resolve through
- * the default route now or no longer, its next hops are evaluated again as
- * when the leaf is written.
+ * Next hops and routes follow the resolve-via-default value of each VRF and
+ * family: its leaf, unset the active profile's. Both change within a
+ * transaction in any order, so neither the leaf's callback nor the profile
+ * evaluates by itself: at the end of a transaction, and at a profile change
+ * outside one, every VRF whose value differs from the one it was last
+ * evaluated with is evaluated once. That is its next hop tracking of both
+ * SAFIs, and every route, as a route's recursive next hop may be in this
+ * VRF and family (a route of another VRF, an IPv4 route over an IPv6
+ * gateway) and nobody tracks it.
  */
-static int zebra_rnh_defaults_change(void)
+static int zebra_rnh_resolve_via_default_sync(void)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
+	bool changed = false;
+	bool now;
+	afi_t afi;
 
-	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
 		zvrf = vrf->info;
 		if (!zvrf)
 			continue;
-		if (zvrf->rnh_default_route[AFI_IP] == ZEBRA_RNH_DEFAULT_ROUTE_UNSET)
-			zebra_evaluate_rnh(zvrf, AFI_IP, 0, NULL, SAFI_UNICAST);
-		if (zvrf->rnh_default_route[AFI_IP6] == ZEBRA_RNH_DEFAULT_ROUTE_UNSET)
-			zebra_evaluate_rnh(zvrf, AFI_IP6, 0, NULL, SAFI_UNICAST);
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			now = rnh_resolve_via_default(zvrf, afi2family(afi));
+			if (now == zvrf->rnh_default_evaluated[afi])
+				continue;
+			zvrf->rnh_default_evaluated[afi] = now;
+			changed = true;
+			zebra_evaluate_rnh(zvrf, afi, 0, NULL, SAFI_UNICAST);
+			zebra_evaluate_rnh(zvrf, afi, 0, NULL, SAFI_MULTICAST);
+		}
 	}
+	if (changed)
+		rib_update(RIB_UPDATE_OTHER, ZEBRA_ROUTE_ALL);
 	return 0;
 }
 
 void zebra_rnh_init(void)
 {
 	hook_register(zserv_client_close, zebra_client_cleanup_rnh);
-	hook_register(frr_defaults_change, zebra_rnh_defaults_change);
+	hook_register(frr_defaults_change, zebra_rnh_resolve_via_default_sync);
+	hook_register(nb_transaction_end, zebra_rnh_resolve_via_default_sync);
 }
 
 static inline struct route_table *get_rnh_table(vrf_id_t vrfid, afi_t afi,
@@ -1680,10 +1698,13 @@ bool rnh_resolve_via_default(const struct zebra_vrf *zvrf, int family)
 void rnh_resolve_via_default_set(struct zebra_vrf *zvrf, afi_t afi,
 				 enum zebra_rnh_default_route setting)
 {
-	int family = afi2family(afi);
-	bool before = rnh_resolve_via_default(zvrf, family);
-
 	zvrf->rnh_default_route[afi] = setting;
-	if (rnh_resolve_via_default(zvrf, family) != before)
-		zebra_evaluate_rnh(zvrf, afi, 0, NULL, SAFI_UNICAST);
+	if (!nb_transaction_open())
+		zebra_rnh_resolve_via_default_sync();
+}
+
+void rnh_resolve_via_default_init(struct zebra_vrf *zvrf)
+{
+	zvrf->rnh_default_evaluated[AFI_IP] = rnh_resolve_via_default(zvrf, AF_INET);
+	zvrf->rnh_default_evaluated[AFI_IP6] = rnh_resolve_via_default(zvrf, AF_INET6);
 }

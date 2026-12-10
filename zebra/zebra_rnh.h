@@ -52,9 +52,14 @@ extern void zebra_print_rnh_table(vrf_id_t vrfid, afi_t afi, safi_t safi,
  * VRF: its resolve-via-default leaf, unset the active profile's value.
  */
 extern bool rnh_resolve_via_default(const struct zebra_vrf *zvrf, int family);
-/* The leaf written (ON, OFF) or deleted (UNSET): next hops follow. */
+/*
+ * The leaf written (ON, OFF) or deleted (UNSET): next hops and routes
+ * follow at the end of the transaction.
+ */
 extern void rnh_resolve_via_default_set(struct zebra_vrf *zvrf, afi_t afi,
 					enum zebra_rnh_default_route setting);
+/* A new VRF: what its next hops are evaluated with from now on. */
+extern void rnh_resolve_via_default_init(struct zebra_vrf *zvrf);
 
 extern bool rnh_nexthop_valid(const struct route_entry *re,
 			      const struct nexthop *nh);
