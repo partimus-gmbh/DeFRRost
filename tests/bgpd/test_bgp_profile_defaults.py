@@ -14,6 +14,8 @@ CASES = [
     "profile blocks: every row's leaf has a profile block",
     "profile blocks: every leaf with a profile block has a row",
     "profile blocks: each of a known profile with one value, traditional's there",
+    "reader: the profile blocks of every loaded module are sound",
+    "reader: every row's leaf answers under the views and the l3vpns",
     "profile defaults: neighbor-defaults/enforce-first-as is BGP_ENFORCE_FIRST_AS in every profile",
     "profile defaults: neighbor-defaults/timers/keepalive is BGP_KEEPALIVE in every profile",
     "profile defaults: neighbor-defaults/timers/holdtime is BGP_HOLDTIME in every profile",

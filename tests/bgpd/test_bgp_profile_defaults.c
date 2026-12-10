@@ -22,6 +22,7 @@
 #include "command.h"
 #include "debug.h"
 #include "defaults.h"
+#include "defaults_yang.h"
 #include "frrevent.h"
 #include "lib_vty.h"
 #include "northbound.h"
@@ -465,6 +466,47 @@ static void unblocked_cases(void)
 	}
 }
 
+static unsigned int reader_faults;
+
+static void reader_fault(const char *msg, void *arg)
+{
+	printf("  %s\n", msg);
+	reader_faults++;
+}
+
+/*
+ * The reader over every module the test loads: each leaf with a block has
+ * a traditional block and every value parses. Each row's leaf answers under
+ * both paths of the instance, the views and the l3vpns.
+ */
+static void reader_cases(void)
+{
+	static const char *const tops[] = {
+		"/frr-bgp:bgp/view",
+		"/frr-services:services/l3vpn/frr-bgp:bgp",
+	};
+	char xpath[XPATH_MAXLEN];
+	unsigned int r, t;
+	bool ok = true;
+
+	reader_faults = 0;
+	frr_profile_load(reader_fault, NULL);
+	check("reader: the profile blocks of every loaded module are sound", !reader_faults);
+
+	for (r = 0; r < array_size(rows); r++)
+		for (t = 0; t < array_size(tops); t++) {
+			const struct lysc_node *snode;
+
+			snprintfrr(xpath, sizeof(xpath), "%s/%s", tops[t], rows[r].path);
+			snode = lys_find_path(ly_native_ctx, NULL, xpath, 0);
+			if (snode && frr_profile_leaf_of(snode))
+				continue;
+			printf("  %s: %s\n", xpath, snode ? "no profile leaf" : "no node");
+			ok = false;
+		}
+	check("reader: every row's leaf answers under the views and the l3vpns", ok);
+}
+
 int main(int argc, char **argv)
 {
 	qobj_init();
@@ -480,6 +522,7 @@ int main(int argc, char **argv)
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 
 	schema_cases(ly_ctx_get_module_implemented(ly_native_ctx, "frr-bgp"));
+	reader_cases();
 	row_cases();
 	unblocked_cases();
 

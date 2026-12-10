@@ -444,6 +444,13 @@ tests_lib_test_nb_first_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_nb_first_node_SOURCES = tests/lib/test_nb_first_node.c
 EXTRA_DIST += tests/lib/test_nb_first_node.py
 
+check_PROGRAMS += tests/lib/test_profile_reader
+tests_lib_test_profile_reader_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_profile_reader_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_profile_reader_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_profile_reader_SOURCES = tests/lib/test_profile_reader.c
+EXTRA_DIST += tests/lib/test_profile_reader.py
+
 check_PROGRAMS += tests/lib/test_filter_rules
 tests_lib_test_filter_rules_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_filter_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
