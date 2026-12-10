@@ -1553,6 +1553,9 @@ def yang_section_handled(daemon):
 # only augments another (frr-bgp-bmp, frr-bgp-rpki) is never one, its
 # changes count for the module it augments. frr-cli is mgmtd's own, no
 # daemon takes it; frr-test-config is taken by mgmtd's test client only.
+# frr-defaults is not named: every daemon takes the profile (mgmtd's
+# backends and, through the policy client, every other daemon), so a
+# change of it is one for any daemon a reload targets.
 YANG_SECTION_DAEMONS = {
     "frr-bgp": ("bgpd",),
     "frr-bgp-policy": ("bgpd",),
@@ -1561,8 +1564,6 @@ YANG_SECTION_DAEMONS = {
     "frr-filter": ("bgpd", "ripd", "ripngd", "staticd", "zebra"),
     "frr-cli": (),
     "frr-test-config": ("mgmtd-testc",),
-    # every backend takes the profile (lib/mgmt_be_client.c)
-    "frr-defaults": ("bgpd", "mgmtd-testc", "ripd", "ripngd", "staticd", "zebra"),
 }
 
 
