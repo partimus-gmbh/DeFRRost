@@ -1313,6 +1313,26 @@ def test_multipath_with_a_copy_through_the_source_vrf():
     _expect_leaked("t3", "source-instance")
 
 
+def test_gateway_ip_withdraw_announce():
+    """t3 with gateway-ip: r2 withdraws the source routes (lo120 and lo113
+    down), t3's copies go and so do their IP prefix routes; announced
+    again, the new copies are advertised again."""
+    tgen = _skip_on_failure()
+    r2 = tgen.gears["r2"]
+    kinds = ("dvni", "ordinary")
+    _t3_gateway_ip(True)
+    _expect_t3_gateways(None, kinds)
+    for device in ("lo120", "lo113"):
+        r2.cmd_raises("ip link set dev %s down" % device)
+    _expect_t3_gateways(False, kinds)
+    for device in ("lo120", "lo113"):
+        r2.cmd_raises("ip link set dev %s up" % device)
+    _expect_leaked("t3", "source-instance")
+    _expect_t3_gateways(None, kinds)
+    _t3_gateway_ip(False)
+    _expect_t3_type5()
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()
