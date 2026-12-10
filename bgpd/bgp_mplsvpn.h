@@ -139,8 +139,8 @@ extern void vrf_import_source_changed(struct bgp *from_bgp, afi_t afi);
  */
 extern void vrf_import_forwarding_changed(struct bgp *to_bgp, afi_t afi);
 /*
- * Whether to_bgp leaks the downstream VNI routes of the instance of
- * src_name (a name of its import_vrf list) in afi with their own VNI
+ * Whether to_bgp leaks the EVPN routes of the instance of src_name (a
+ * name of its import_vrf list) in afi by their own EVPN forwarding
  * (evpn-route-next-hop direct), else through the VRF device of
  * that instance; and the value as the model spells it.
  */

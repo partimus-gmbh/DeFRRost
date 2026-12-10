@@ -121,9 +121,9 @@ extern enum bgp_cfg_result bgp_vrf_import_unset(struct bgp *bgp, afi_t afi, cons
  * Model: vpn-leaking/import-from-instance[instance]/evpn-route-next-hop,
  * resolved against the family's (bgp_model_vpn_evpn_nh()).
  *
- * Whether bgp leaks the downstream VNI routes of the VRF name (as for
- * bgp_vrf_import_set()) in afi with their own VNI (direct, true) or
- * through the VRF device of name (false, the default; also for a name
+ * Whether bgp leaks the EVPN routes of the VRF name (as for
+ * bgp_vrf_import_set()) in afi by their own EVPN forwarding (direct, true)
+ * or through the VRF device of name (false, the default; also for a name
  * bgp does not import). A change imports the routes of bgp's family
  * again (vpn_leak_to_vrf_update_all(), at the release of a leak hold
  * when one is held): only the copies whose forwarding changes are sent

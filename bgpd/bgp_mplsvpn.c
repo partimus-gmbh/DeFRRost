@@ -2837,15 +2837,17 @@ enum vrf_import_forwarding {
 	 */
 	VRF_IMPORT_FWD_ROUTED,
 	/*
-	 * By EVPN, as its source: on-link to the VTEP on the source's L3VNI
-	 * SVI with the route's router MAC, without a label.
+	 * By the EVPN forwarding of a route with the source's L3VNI: on-link
+	 * to the VTEP on the source's L3VNI SVI with the route's router MAC,
+	 * without a label.
 	 */
-	VRF_IMPORT_FWD_EVPN_SOURCE,
+	VRF_IMPORT_FWD_EVPN_L3VNI,
 	/*
-	 * By EVPN with the route's own VNI: the VXLAN encapsulation to the
-	 * VTEP, the label stack of the EVPN route.
+	 * By the EVPN forwarding of a downstream VNI route (one whose VNI is
+	 * not the source's L3VNI): the VXLAN encapsulation to the VTEP with
+	 * that VNI, the label stack of the EVPN route.
 	 */
-	VRF_IMPORT_FWD_EVPN_VNI,
+	VRF_IMPORT_FWD_EVPN_DVNI,
 	/*
 	 * Through the source's VRF device, without a next hop address and a
 	 * label: the traffic is looked up again in the source's table, where
@@ -2857,15 +2859,14 @@ enum vrf_import_forwarding {
 /*
  * The forwarding of the copy that to_bgp imports in afi of a path whose
  * source is the instance src_vrf and whose ultimate parent is
- * bpi_ultimate. An import by route target (import vpn) forwards by its
- * next hop and the VPN label, whatever the origin of the route. An import
- * between instances (import vrf) of an EVPN route forwards by EVPN: with
- * the source's L3VNI through its SVI, a downstream VNI route (one whose
- * VNI is not the source's L3VNI) as evpn-route-next-hop of the
- * import says: through the source's VRF device (source-instance), or with
- * its own VNI (direct, and from the default instance, which has no VRF
- * device). Every other route leaked between instances forwards by its next
- * hop in the source.
+ * bpi_ultimate: the one place that decides it. An import by route target
+ * (import vpn) forwards by its next hop and the VPN label, whatever the
+ * origin of the route. An import between instances (import vrf) of an
+ * EVPN route, with the source's L3VNI or a downstream VNI route, forwards
+ * as evpn-route-next-hop of the import says: through the source's VRF
+ * device (source-instance), or by the route's own EVPN forwarding (direct,
+ * and from the default instance, which has no VRF device). Every other
+ * route leaked between instances forwards by its next hop in the source.
  */
 static enum vrf_import_forwarding vrf_import_forwarding(const struct bgp *to_bgp, afi_t afi,
 							const struct bgp *src_vrf,
@@ -2874,12 +2875,11 @@ static enum vrf_import_forwarding vrf_import_forwarding(const struct bgp *to_bgp
 	if (!CHECK_FLAG(to_bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT) ||
 	    !is_pi_family_evpn(bpi_ultimate))
 		return VRF_IMPORT_FWD_ROUTED;
-	if (!bgp_evpn_path_is_dvni(src_vrf, bpi_ultimate))
-		return VRF_IMPORT_FWD_EVPN_SOURCE;
-	if (src_vrf->inst_type == BGP_INSTANCE_TYPE_DEFAULT || src_vrf->vrf_id == VRF_DEFAULT ||
-	    vrf_import_evpn_direct(to_bgp, afi, src_vrf->name))
-		return VRF_IMPORT_FWD_EVPN_VNI;
-	return VRF_IMPORT_FWD_SOURCE_VRF;
+	if (src_vrf->inst_type != BGP_INSTANCE_TYPE_DEFAULT && src_vrf->vrf_id != VRF_DEFAULT &&
+	    !vrf_import_evpn_direct(to_bgp, afi, src_vrf->name))
+		return VRF_IMPORT_FWD_SOURCE_VRF;
+	return bgp_evpn_path_is_dvni(src_vrf, bpi_ultimate) ? VRF_IMPORT_FWD_EVPN_DVNI
+							    : VRF_IMPORT_FWD_EVPN_L3VNI;
 }
 
 /*
@@ -3184,7 +3184,7 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	}
 
 	switch (forwarding) {
-	case VRF_IMPORT_FWD_EVPN_VNI:
+	case VRF_IMPORT_FWD_EVPN_DVNI:
 		/*
 		 * The VPN path carries the source VRF's leak label: the label
 		 * stack is the ultimate EVPN parent's.
@@ -3200,7 +3200,7 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 				   bgp_evpn_path_info_get_l3vni(bpi_ultimate), src_vrf->l3vni);
 		}
 		break;
-	case VRF_IMPORT_FWD_EVPN_SOURCE:
+	case VRF_IMPORT_FWD_EVPN_L3VNI:
 	case VRF_IMPORT_FWD_SOURCE_VRF:
 		/* the source's L3VNI SVI or its VRF device: no label */
 		break;
@@ -3232,8 +3232,8 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 	}
 
 	if (!leak_update(to_bgp, bn, &static_attr, afi, safi, path_vpn, label_pnt, num_labels,
-			 forwarding == VRF_IMPORT_FWD_EVPN_SOURCE ||
-				 forwarding == VRF_IMPORT_FWD_EVPN_VNI,
+			 forwarding == VRF_IMPORT_FWD_EVPN_L3VNI ||
+				 forwarding == VRF_IMPORT_FWD_EVPN_DVNI,
 			 src_vrf, &nexthop_orig, nexthop_self_flag, debug,
 			 ret == RMAP_PERMITMATCH ? &rmap_bpi : NULL))
 		bgp_dest_unlock_node(bn);

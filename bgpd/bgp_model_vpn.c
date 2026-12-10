@@ -411,7 +411,7 @@ static void vpn_evpn_next_hop_apply(struct bgp *bgp, afi_t afi, const struct lyd
 			/* the set frees the list's copy of the name */
 			strlcpy(name, vname, sizeof(name));
 			bgp_vrf_import_evpn_direct_set(bgp, afi, name, false);
-			zlog_info("BGP model: %s leaks the downstream VNI routes of %s in %s through its VRF device",
+			zlog_info("BGP model: %s leaks the EVPN routes of %s in %s through its VRF device",
 				  bgp->name_pretty, name, afi2str(afi));
 		}
 	if (!vpn)
@@ -422,7 +422,7 @@ static void vpn_evpn_next_hop_apply(struct bgp *bgp, afi_t afi, const struct lyd
 		vrf = bgp_model_vpn_import_vrf(entry);
 		if (vrf && bgp_model_vpn_evpn_nh(entry) == BGP_MODEL_EVPN_NH_DIRECT &&
 		    bgp_vrf_import_evpn_direct_set(bgp, afi, vrf, true))
-			zlog_info("BGP model: %s leaks the downstream VNI routes of %s in %s direct",
+			zlog_info("BGP model: %s leaks the EVPN routes of %s in %s direct",
 				  bgp->name_pretty, vrf, afi2str(afi));
 	}
 }
