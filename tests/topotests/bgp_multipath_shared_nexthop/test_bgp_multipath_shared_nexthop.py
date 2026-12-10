@@ -204,6 +204,20 @@ def test_shared_next_hop_counts_once():
     _expect(partial(_kernel_weights, PLAIN), [(A, 1), (B, 1)], "kernel %s" % PLAIN)
 
 
+def test_colors_of_the_paths():
+    """Two multipaths through A with SR-TE colors 1 and 2: zebra gets two
+    nexthops, each with the color of its own path."""
+    _skip_on_failure()
+    _expect(
+        partial(_zebra_nexthops, COLORED),
+        [
+            {"ip": A, "color": 1, "weight": 1},
+            {"ip": A, "color": 2, "weight": 1},
+        ],
+        "zebra nexthops of %s" % COLORED,
+    )
+
+
 def _sent_weights(prefix):
     """The weights of the nexthops of the last announcement of prefix that
     bgpd's debug logged, by next hop."""
