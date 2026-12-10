@@ -1587,25 +1587,102 @@ def yang_section_handled(daemon):
     return daemon in ("", "mgmtd")
 
 
+# The daemons that take the route-maps and the lists from mgmtd: its
+# backends, which subscribe to them, and every other daemon that loads the
+# module, through its policy client (lib/mgmt_be_policy.c).
+YANG_SECTION_ROUTE_MAP_DAEMONS = (
+    "bgpd",
+    "eigrpd",
+    "fabricd",
+    "isisd",
+    "ospf6d",
+    "ospfd",
+    "pim6d",
+    "pimd",
+    "ripd",
+    "ripngd",
+    "zebra",
+)
+YANG_SECTION_FILTER_DAEMONS = YANG_SECTION_ROUTE_MAP_DAEMONS + (
+    "babeld",
+    "bfdd",
+    "ldpd",
+    "nhrpd",
+    "pathd",
+    "pbrd",
+    "staticd",
+    "vrrpd",
+)
+
+# The parts of frr-services that bgpd subscribes to (bgp_config_xpaths in
+# bgpd/bgp_model.c): a member of an object, True for all below it. A list
+# is named with its key, "l3vpn[name]": mgmtd sends every entry of the
+# list with its key and the parts below it.
+YANG_SECTION_BGPD_SERVICES = {
+    "frr-services:services": {
+        "evpn": True,
+        "domain": True,
+        "l3vpn[name]": {
+            "vrf": True,
+            "frr-bgp:bgp": True,
+            "evpn": True,
+            "domain": True,
+            "vpls[name]": {"domain": True},
+        },
+    }
+}
+
 # The model-driven modules of the YANG section and the daemons mgmtd hands
 # their configuration to, as the daemons subscribe to it (their
 # config_xpaths): the configuration of these daemons there is mgmtd's.
-# Keyed by the module of a top-level member of the section: a module that
-# only augments another (frr-bgp-bmp, frr-bgp-rpki) is never one, its
-# changes count for the module it augments. frr-cli is mgmtd's own, no
-# daemon takes it; frr-test-config is taken by mgmtd's test client only.
-# frr-defaults is not named: every daemon takes the profile (mgmtd's
-# backends and, through the policy client, every other daemon), so a
-# change of it is one for any daemon a reload targets.
+# Keyed by the module of a top-level member of the section, each daemon
+# with what it takes of the module: True for all of it, or the parts
+# (yang_section_part()). A module that only augments another (frr-bgp-bmp,
+# frr-bgp-rpki) is never one, its changes count for the module it
+# augments. frr-cli is mgmtd's own, no daemon takes it; frr-test-config is
+# taken by mgmtd's test client only. frr-defaults is not named: every
+# daemon takes the profile (mgmtd's backends and, through the policy
+# client, every other daemon), so a change of it is one for any daemon a
+# reload targets.
 YANG_SECTION_DAEMONS = {
-    "frr-bgp": ("bgpd",),
-    "frr-bgp-policy": ("bgpd",),
-    "frr-services": ("bgpd", "zebra"),
-    "frr-route-map": ("bgpd", "ripd", "ripngd", "zebra"),
-    "frr-filter": ("bgpd", "ripd", "ripngd", "staticd", "zebra"),
-    "frr-cli": (),
-    "frr-test-config": ("mgmtd-testc",),
+    "frr-bgp": {"bgpd": True},
+    "frr-bgp-policy": {"bgpd": True},
+    "frr-services": {"bgpd": YANG_SECTION_BGPD_SERVICES, "zebra": True},
+    "frr-route-map": {d: True for d in YANG_SECTION_ROUTE_MAP_DAEMONS},
+    "frr-filter": {d: True for d in YANG_SECTION_FILTER_DAEMONS},
+    "frr-cli": {},
+    "frr-test-config": {"mgmtd-testc": True},
 }
+
+
+def yang_section_part(data, part):
+    """What part (YANG_SECTION_DAEMONS) selects of JSON data. Data that do
+    not have the shape of the schema are taken whole: a comparison finds a
+    difference in them rather than missing one."""
+    if part is True or not isinstance(data, dict):
+        return data
+    out = {}
+    for member, below in part.items():
+        name, _, key = member.partition("[")
+        key = key.rstrip("]")
+        if name not in data:
+            continue
+        value = data[name]
+        if key and isinstance(value, list):
+            out[name] = [
+                dict(yang_section_part(entry, below), **{key: entry.get(key)})
+                if isinstance(entry, dict)
+                else entry
+                for entry in value
+            ]
+        else:
+            out[name] = yang_section_part(value, below)
+    return out
+
+
+def yang_section_module(data, module):
+    "The top-level members of a section's data that belong to module."
+    return {name: v for name, v in data.items() if name.split(":")[0] == module}
 
 
 def yang_section_modules_changed(new, running):
@@ -1624,18 +1701,26 @@ def yang_section_left_out(newconf, running_section, daemon):
     apply none of them. A module the table does not name may hold any
     daemon's configuration. A file without a section means no model-driven
     configuration, as it does for the full reload (yang_section_target()):
-    every running module of the daemon is one it changes."""
+    every running module of the daemon is one it changes. Of a section
+    mgmtd gave no canonical form of, a daemon's modules are compared
+    whole: its member names may not be the ones the parts name."""
     new = newconf.yang_section
     if yang_section_handled(daemon) or (new and new.error):
         return []
+    new_data = new.compared() if new else {}
     running = running_section.compared() if running_section else {}
-    return sorted(
-        module
-        for module in yang_section_modules_changed(
-            new.compared() if new else {}, running
-        )
-        if daemon in YANG_SECTION_DAEMONS.get(module, (daemon,))
-    )
+    exact = new is None or new.canonical is not None
+    left_out = []
+    for module in yang_section_modules_changed(new_data, running):
+        takes = YANG_SECTION_DAEMONS.get(module, {daemon: True})
+        if daemon not in takes:
+            continue
+        part = takes[daemon] if exact else True
+        if json_text(
+            yang_section_part(yang_section_module(new_data, module), part)
+        ) != json_text(yang_section_part(yang_section_module(running, module), part)):
+            left_out.append(module)
+    return sorted(left_out)
 
 
 def load_running_yang_section(vtysh, args):
