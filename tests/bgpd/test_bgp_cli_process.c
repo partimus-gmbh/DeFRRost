@@ -31,6 +31,7 @@
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_labelpool.h"
+#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_vty.h"
@@ -42,6 +43,12 @@
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
 
+/* frr-bgp: bgpd reads its profile defaults from it */
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_bgp_cli_info,
+	&frr_bgp_policy_cli_info,
+};
+
 void cli_process_startup(void)
 {
 	cmd_init(1);
@@ -51,7 +58,7 @@ void cli_process_startup(void)
 	zprivs_init(&bgpd_privs);
 
 	master = event_master_create(NULL);
-	nb_init(master, NULL, 0, false);
+	nb_init(master, modules, array_size(modules), false);
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	vrf_init(NULL, NULL, NULL, NULL);

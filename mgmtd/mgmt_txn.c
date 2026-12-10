@@ -9,6 +9,7 @@
 
 #include <zebra.h>
 #include "darr.h"
+#include "defaults_show.h"
 #include "hash.h"
 #include "jhash.h"
 #include "libfrr.h"
@@ -335,11 +336,20 @@ int mgmt_txn_send_get_tree(uint64_t txn_id, uint64_t req_id, uint64_t clients,
 		struct nb_config *config = mgmt_ds_get_nb_config(ds);
 
 		if (config) {
+			const struct lyd_node *tree = config->dnode;
+			struct lyd_node *shown = NULL;
 			struct ly_set *set = NULL;
 			LY_ERR err;
 
-			err = lyd_find_xpath(config->dnode, xpath, &set);
+			/* where defaults show, the unset profile leaves show too */
+			if (CHECK_FLAG(wd_options, LYD_PRINT_WD_ALL | LYD_PRINT_WD_IMPL_TAG)) {
+				shown = frr_profile_defaults_dup(tree, frr_profile_of_config(tree));
+				tree = shown;
+			}
+
+			err = lyd_find_xpath(tree, xpath, &set);
 			if (err) {
+				lyd_free_all(shown);
 				get_tree->partial_error = err;
 				goto state;
 			}
@@ -360,7 +370,7 @@ int mgmt_txn_send_get_tree(uint64_t txn_id, uint64_t req_id, uint64_t clients,
 						get_tree->client_results =
 							lyd_parent(get_tree->client_results);
 			} else if (set->count > 1) {
-				err = lyd_dup_siblings(config->dnode, NULL,
+				err = lyd_dup_siblings(tree, NULL,
 						       LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS,
 						       &get_tree->client_results);
 				if (!err)
@@ -371,6 +381,7 @@ int mgmt_txn_send_get_tree(uint64_t txn_id, uint64_t req_id, uint64_t clients,
 				get_tree->partial_error = err;
 
 			ly_set_free(set, NULL);
+			lyd_free_all(shown);
 		}
 	}
 state:

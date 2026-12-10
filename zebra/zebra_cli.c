@@ -5,7 +5,6 @@
 #endif
 
 #include "command.h"
-#include "defaults.h"
 #include "frrdistance.h"
 #include "northbound_cli.h"
 #include "vrf.h"
@@ -15,11 +14,6 @@
 #include "zebra/zebra_cli_clippy.c"
 
 #define EVPN_MH_VTY_STR "Multihoming\n"
-
-FRR_CFG_DEFAULT_BOOL(ZEBRA_IP_NHT_RESOLVE_VIA_DEFAULT,
-	{ .val_bool = true, .match_profile = "traditional", },
-	{ .val_bool = false },
-);
 
 #if HAVE_BFDD == 0
 DEFPY_YANG (zebra_ptm_enable,
@@ -2664,18 +2658,14 @@ DEFPY_YANG (ip_nht_default_route,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-static void lib_vrf_zebra_resolve_via_default_cli_write(
-	struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
+/* Written as set, also when it equals the value of the profile. */
+static void lib_vrf_zebra_resolve_via_default_cli_write(struct vty *vty,
+							const struct lyd_node *dnode,
+							bool show_defaults)
 {
-	bool resolve_via_default = yang_dnode_get_bool(dnode, NULL);
-
-	if (resolve_via_default != SAVE_ZEBRA_IP_NHT_RESOLVE_VIA_DEFAULT ||
-	    show_defaults) {
-		zebra_vrf_indent_cli_write(vty, dnode);
-
-		vty_out(vty, "%sip nht resolve-via-default\n",
-			resolve_via_default ? "" : "no ");
-	}
+	zebra_vrf_indent_cli_write(vty, dnode);
+	vty_out(vty, "%sip nht resolve-via-default\n",
+		yang_dnode_get_bool(dnode, NULL) ? "" : "no ");
 }
 
 DEFPY_YANG (ipv6_nht_default_route,
@@ -2696,18 +2686,14 @@ DEFPY_YANG (ipv6_nht_default_route,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-static void lib_vrf_zebra_ipv6_resolve_via_default_cli_write(
-	struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
+/* Written as set, also when it equals the value of the profile. */
+static void lib_vrf_zebra_ipv6_resolve_via_default_cli_write(struct vty *vty,
+							     const struct lyd_node *dnode,
+							     bool show_defaults)
 {
-	bool resolve_via_default = yang_dnode_get_bool(dnode, NULL);
-
-	if (resolve_via_default != SAVE_ZEBRA_IP_NHT_RESOLVE_VIA_DEFAULT ||
-	    show_defaults) {
-		zebra_vrf_indent_cli_write(vty, dnode);
-
-		vty_out(vty, "%sipv6 nht resolve-via-default\n",
-			resolve_via_default ? "" : "no ");
-	}
+	zebra_vrf_indent_cli_write(vty, dnode);
+	vty_out(vty, "%sipv6 nht resolve-via-default\n",
+		yang_dnode_get_bool(dnode, NULL) ? "" : "no ");
 }
 
 DEFPY_YANG (mpls_fec_nexthop_resolution, mpls_fec_nexthop_resolution_cmd,

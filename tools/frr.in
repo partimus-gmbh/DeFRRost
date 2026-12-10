@@ -23,7 +23,6 @@ FRR_USER="@enable_user@" # frr
 FRR_GROUP="@enable_group@" # frr
 FRR_VTY_GROUP="@enable_vty_group@" # frrvty
 FRR_CONFIG_MODE="@enable_configfile_mask@" # 0600
-FRR_DEFAULT_PROFILE="@DFLT_NAME@" # traditional / datacenter
 
 # Local Daemon selection may be done by using /etc/frr/daemons.
 # See /usr/share/doc/frr/README.Debian.gz for further information.
@@ -513,17 +512,17 @@ fi
 # Read configuration variable file if it is present
 [ -r /etc/default/frr ] && . /etc/default/frr
 
-if test -z "$frr_profile"; then
-	# try to autodetect config profile
-	if test -d /etc/cumulus; then
-		frr_profile=datacenter
-	# elif test ...; then
-	# -- add your distro/system here
-	elif test -n "$FRR_DEFAULT_PROFILE"; then
-		frr_profile="$FRR_DEFAULT_PROFILE"
-	fi
+# The profile of defaults is the leaf /frr-defaults:defaults/profile of the
+# configuration: a setting that used to choose it fails the start.
+if [ -n "${frr_profile:-}" ] || [ -n "${FRR_DEFAULT_PROFILE:-}" ] ||
+   { [ -d /etc/cumulus ] && ! grep -qs '"frr-defaults:defaults"' "$C_PATH/frr.conf"; }; then
+	case "$1" in
+	start|restart|force-reload|reload)
+		echo "frr_profile, FRR_DEFAULT_PROFILE or /etc/cumulus no longer select the profile of defaults: remove the setting and set the leaf /frr-defaults:defaults/profile in the yang-config json section of $C_PATH/frr.conf" >&2
+		exit 1
+		;;
+	esac
 fi
-test -n "$frr_profile" && frr_global_options="$frr_global_options -F $frr_profile"
 
 MAX_INSTANCES=${MAX_INSTANCES:=5}
 

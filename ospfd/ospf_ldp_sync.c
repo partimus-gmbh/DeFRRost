@@ -18,7 +18,6 @@
 #include "log.h"
 #include "zclient.h"
 #include <lib/json.h>
-#include "defaults.h"
 #include "ldp_sync.h"
 #include "ospfd/ospf_errors.h"
 

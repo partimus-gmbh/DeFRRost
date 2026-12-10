@@ -239,6 +239,16 @@ Reading the configuration and the state
    (the same, there are no configuration groups) and ``candidate`` choose the
    datastore.
 
+   A setting whose default depends on the :ref:`profile <profile>` shows
+   with ``detail`` too, when it is not set: with the value of the profile
+   of the datastore shown, like a YANG default. The candidate shows the
+   values of the profile it holds, running those of the profile running
+   holds, so a profile changed in the candidate shows in the candidate at
+   once and in running after the commit. A setting that is set shows its
+   value, also when it equals the profile's. Without ``detail``, in
+   ``compare`` and in the saved configuration an unset setting does not
+   appear.
+
 ``/state`` holds the operational state of the model-driven modules, read
 with ``info`` like the configuration.
 

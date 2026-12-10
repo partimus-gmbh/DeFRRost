@@ -6,6 +6,10 @@
  * with the daemon's text. Its own vty, mgmtd and the daemon itself still
  * commit. Without the restriction every client commits.
  *
+ * A model-driven module (lib/model_driven.h), the profile of defaults here,
+ * is written by mgmtd alone, restricted or not: a commit of it by gRPC,
+ * sysrepo or PCEP is refused, as the legacy CLI's is.
+ *
  * The test needs no gRPC client: the gRPC module commits through
  * nb_candidate_commit() and nb_candidate_commit_prepare() with the client
  * NB_CLIENT_GRPC and locks with nb_running_lock(NB_CLIENT_GRPC), and those
@@ -18,6 +22,7 @@
 
 #include "command.h"
 #include "debug.h"
+#include "defaults.h"
 #include "frrevent.h"
 #include "lib_vty.h"
 #include "log.h"
@@ -68,21 +73,18 @@ static char *running_print(void)
 	return out ? out : strdup("");
 }
 
-/* A commit by client that sets the leaf to a new value, in one call or in
+/* A commit by client that sets the leaf at xpath to val, in one call or in
  * two phases (prepare, apply) as the gRPC module can.
  */
-static void commit(enum nb_client client, bool phased)
+static void commit_of(enum nb_client client, bool phased, const char *xpath, const char *val)
 {
 	struct nb_context context = { .client = client };
 	struct nb_transaction *transaction = NULL;
 	struct nb_config *candidate = nb_config_dup(running_config);
-	char xpath[] = "/frr-test-writers:c/n";
-	char val[8];
 	char errmsg[BUFSIZ] = {};
 	char *before, *after;
 	int ret;
 
-	snprintfrr(val, sizeof(val), "%u", value++);
 	if (nb_candidate_edit(candidate, nb_node_find(xpath), NB_OP_MODIFY, xpath, val)) {
 		printf("   cannot edit the candidate\n");
 		exit(1);
@@ -108,6 +110,24 @@ static void commit(enum nb_client client, bool phased)
 	nb_config_free(candidate);
 }
 
+/* A commit by client that sets the test leaf to a new value. */
+static void commit(enum nb_client client, bool phased)
+{
+	char val[8];
+
+	snprintfrr(val, sizeof(val), "%u", value++);
+	commit_of(client, phased, "/frr-test-writers:c/n", val);
+}
+
+/* A commit by client that changes the profile of defaults. */
+static void profile_commit(enum nb_client client, bool phased)
+{
+	bool datacenter = !strcmp(frr_defaults_profile(), "datacenter");
+
+	commit_of(client, phased, "/frr-defaults:defaults/profile",
+		  datacenter ? "frr-defaults:traditional" : "frr-defaults:datacenter");
+}
+
 static void lock(enum nb_client client)
 {
 	const char *refused = nb_config_writer_refused(client);
@@ -122,18 +142,18 @@ static void lock(enum nb_client client)
 		printf("   unlock by %s failed\n", nb_client_name(client));
 }
 
+static const enum nb_client writers[] = {
+	NB_CLIENT_NONE, NB_CLIENT_CLI,	   NB_CLIENT_MGMTD_BE,
+	NB_CLIENT_GRPC, NB_CLIENT_SYSREPO, NB_CLIENT_PCEP,
+};
+
 static void all_clients(void)
 {
-	static const enum nb_client clients[] = {
-		NB_CLIENT_NONE, NB_CLIENT_CLI,	   NB_CLIENT_MGMTD_BE,
-		NB_CLIENT_GRPC, NB_CLIENT_SYSREPO, NB_CLIENT_PCEP,
-	};
-
-	for (size_t i = 0; i < array_size(clients); i++) {
-		commit(clients[i], false);
-		if (clients[i] == NB_CLIENT_GRPC)
-			commit(clients[i], true);
-		lock(clients[i]);
+	for (size_t i = 0; i < array_size(writers); i++) {
+		commit(writers[i], false);
+		if (writers[i] == NB_CLIENT_GRPC)
+			commit(writers[i], true);
+		lock(writers[i]);
 	}
 }
 
@@ -158,6 +178,13 @@ int main(int argc, char **argv)
 	printf("== the restriction lifted\n");
 	nb_config_writers_restrict(NULL);
 	commit(NB_CLIENT_GRPC, false);
+
+	printf("== a model-driven module\n");
+	for (size_t i = 0; i < array_size(writers); i++) {
+		profile_commit(writers[i], false);
+		if (writers[i] == NB_CLIENT_GRPC)
+			profile_commit(writers[i], true);
+	}
 
 	printf("end.\n");
 
