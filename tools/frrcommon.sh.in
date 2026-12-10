@@ -135,23 +135,31 @@ daemon_list() {
 # individual daemon management
 #
 
+# A configuration that sets the leaf /frr-defaults:defaults/profile has
+# chosen its profile: a section mgmtd reads holds it, of frr.conf (through
+# vtysh -b), of mgmtd.conf or of the per-daemon files of the daemons mgmtd
+# reads the files of.
+profile_chosen() {
+	local f
+
+	for f in frr mgmtd zebra ripd ripngd staticd; do
+		grep -qs '"frr-defaults:defaults"' "$C_PATH/$f.conf" && return 0
+	done
+	return 1
+}
+
 # The profile of defaults is the leaf /frr-defaults:defaults/profile of the
 # configuration. A setting that used to choose it at the start fails the
 # start, so that a router never comes up with another profile than meant.
-# On a Cumulus system, a configuration that sets the leaf has chosen: a
-# section mgmtd reads holds it, of frr.conf (through vtysh -b), of mgmtd.conf
-# or of the per-daemon files of the daemons mgmtd reads the files of.
+# On a Cumulus system, a configuration must have chosen (profile_chosen()).
 profile_check() {
-	local was f chosen=""
+	local was
 
-	for f in frr mgmtd zebra ripd ripngd staticd; do
-		grep -qs '"frr-defaults:defaults"' "$C_PATH/$f.conf" && chosen=1
-	done
 	if [ -n "${frr_profile:-}" ]; then
 		was="frr_profile=$frr_profile"
 	elif [ -n "${FRR_DEFAULT_PROFILE:-}" ]; then
 		was="FRR_DEFAULT_PROFILE=$FRR_DEFAULT_PROFILE"
-	elif [ -d /etc/cumulus ] && [ -z "$chosen" ]; then
+	elif [ -d /etc/cumulus ] && ! profile_chosen; then
 		was="/etc/cumulus (chose datacenter)"
 	else
 		return 0
