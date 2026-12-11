@@ -263,8 +263,11 @@ void zlog_file_set_other(struct zlog_cfg_file *zcf)
 bool zlog_file_set_filename(struct zlog_cfg_file *zcf, const char *filename)
 {
 	frr_with_mutex (&zcf->cfg_mtx) {
+		/* filename may be zcf->filename itself, copy before freeing */
+		char *copy = XSTRDUP(MTYPE_LOG_FD_NAME, filename);
+
 		XFREE(MTYPE_LOG_FD_NAME, zcf->filename);
-		zcf->filename = XSTRDUP(MTYPE_LOG_FD_NAME, filename);
+		zcf->filename = copy;
 		zcf->fd = -1;
 
 		return zlog_file_cycle(zcf);

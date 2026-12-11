@@ -271,6 +271,24 @@ static int nb_node_validate_cb(const struct nb_node *nb_node,
 }
 
 /*
+ * A node at or below an F_NB_CB_FINISH_OBJECT node: the object's
+ * apply_finish rebuilds the object, so the node needs no create, modify or
+ * destroy callback of its own.
+ */
+static bool nb_node_in_object(const struct nb_node *nb_node)
+{
+	const struct lysc_node *snode;
+
+	for (snode = nb_node->snode; snode; snode = snode->parent) {
+		const struct nb_node *n = snode->priv;
+
+		if (n && CHECK_FLAG(n->cbs.flags, F_NB_CB_FINISH_OBJECT))
+			return true;
+	}
+	return false;
+}
+
+/*
  * Check if the required callbacks were implemented for the given northbound
  * node.
  */
@@ -279,16 +297,23 @@ static unsigned int nb_node_validate_cbs(const struct nb_node *nb_node)
 {
 	unsigned int error = 0;
 	bool state_optional = CHECK_FLAG(nb_node->flags, F_NB_NODE_HAS_GET_TREE);
+	bool config_optional;
 
 	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
 		return error;
 
-	error += nb_node_validate_cb(nb_node, NB_CB_CREATE,
-				     !!nb_node->cbs.create, false);
-	error += nb_node_validate_cb(nb_node, NB_CB_MODIFY,
-				     !!nb_node->cbs.modify, false);
-	error += nb_node_validate_cb(nb_node, NB_CB_DESTROY,
-				     !!nb_node->cbs.destroy, false);
+	/* An object without its reconciler would accept and drop config. */
+	if (CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT) && !nb_node->cbs.apply_finish) {
+		flog_err(EC_LIB_NB_CB_MISSING, "missing 'apply_finish' callback for object '%s'",
+			 nb_node->xpath);
+		error++;
+	}
+
+	config_optional = nb_node_in_object(nb_node);
+	error += nb_node_validate_cb(nb_node, NB_CB_CREATE, !!nb_node->cbs.create, config_optional);
+	error += nb_node_validate_cb(nb_node, NB_CB_MODIFY, !!nb_node->cbs.modify, config_optional);
+	error += nb_node_validate_cb(nb_node, NB_CB_DESTROY, !!nb_node->cbs.destroy,
+				     config_optional);
 	error += nb_node_validate_cb(nb_node, NB_CB_MOVE, !!nb_node->cbs.move,
 				     false);
 	error += nb_node_validate_cb(nb_node, NB_CB_PRE_VALIDATE,
@@ -1690,6 +1715,10 @@ static int nb_callback_create(struct nb_context *context,
 
 	assert(!CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS));
 
+	/* Inside an F_NB_CB_FINISH_OBJECT node the object's apply_finish acts. */
+	if (!nb_node->cbs.create)
+		return NB_OK;
+
 	nb_log_config_callback(event, NB_CB_CREATE, dnode);
 
 	args.context = context;
@@ -1741,6 +1770,10 @@ static int nb_callback_modify(struct nb_context *context,
 
 	assert(!CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS));
 
+	/* Inside an F_NB_CB_FINISH_OBJECT node the object's apply_finish acts. */
+	if (!nb_node->cbs.modify)
+		return NB_OK;
+
 	nb_log_config_callback(event, NB_CB_MODIFY, dnode);
 
 	args.context = context;
@@ -1791,6 +1824,10 @@ static int nb_callback_destroy(struct nb_context *context,
 	int ret;
 
 	assert(!CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS));
+
+	/* Inside an F_NB_CB_FINISH_OBJECT node the object's apply_finish acts. */
+	if (!nb_node->cbs.destroy)
+		return NB_OK;
 
 	nb_log_config_callback(event, NB_CB_DESTROY, dnode);
 

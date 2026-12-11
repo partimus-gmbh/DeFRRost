@@ -80,6 +80,7 @@ endif
 
 if ZEBRA
 dist_yangmodels_DATA += yang/frr-zebra.yang
+dist_yangmodels_DATA += yang/frr-services.yang
 endif
 
 if PIMD
