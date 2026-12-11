@@ -188,6 +188,13 @@ struct zsvc_peer {
 	struct ethaddr *other_macs; /* darr: MACs it advertises the set's addresses with */
 };
 
+/* anycast/redundancy-mode: which nodes serve a set. */
+enum zsvc_redundancy {
+	ZSVC_ALL_ACTIVE,    /* every node */
+	ZSVC_EXTERNAL_VRRP, /* the nodes whose device has the addresses */
+	ZSVC_VRRP,	    /* the node vrrpd elects master */
+};
+
 /* An anycast set: the same MAC and addresses on every node. */
 struct zsvc_anycast {
 	struct zsvc_vpls *vpls;
@@ -198,7 +205,7 @@ struct zsvc_anycast {
 	bool mac_configured;
 	struct ethaddr mac4, mac6; /* MAC per address family */
 	bool has4, has6;	   /* addresses of the family configured */
-	bool external;		   /* redundancy-mode external-vrrp */
+	enum zsvc_redundancy redundancy;
 	enum zsvc_routes routes;
 	uint8_t override;      /* advertise/override-flag, as zsvc_settings */
 	struct in_addr *addr4; /* darr */
@@ -1002,7 +1009,7 @@ struct zsvc_adv_part {
 	struct ethaddr mac;
 	bool on_svi;
 	bool unique;
-	bool anycast_external;
+	enum zsvc_redundancy redundancy; /* of an anycast set, ZSVC_ALL_ACTIVE for the unique one */
 	enum zsvc_routes routes;
 	int family;
 	/* addresses: n4/n6 of a4/a6 (plen 0 = any), and the link-local */
@@ -1084,7 +1091,7 @@ static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct z
 		zsvc_part_addr(part, i, &ip, &plen);
 		if (zsvc_if_has_addr(dev, part->family, &ip.ip.addr, plen))
 			present++;
-		else if (!part->anycast_external)
+		else if (part->redundancy != ZSVC_EXTERNAL_VRRP)
 			snprintfrr(why, whylen, "%pIA is not on %s, or tentative there", &ip,
 				   dev->name);
 	}
@@ -1095,7 +1102,7 @@ static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct z
 	 * backup. It exports nothing, also not the link-locals its device
 	 * keeps, and it advertises no router.
 	 */
-	if (part->anycast_external && total && !present)
+	if (part->redundancy == ZSVC_EXTERNAL_VRRP && total && !present)
 		return ZSVC_ADV_STANDBY;
 	return ZSVC_ADV_ADVERTISED;
 }
@@ -1176,7 +1183,7 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 		cb(&e, arg);
 	}
 
-	if (present == total || part->anycast_external)
+	if (present == total || part->redundancy == ZSVC_EXTERNAL_VRRP)
 		return ZSVC_ADV_ADVERTISED;
 	return ZSVC_ADV_ADDRESS_MISSING;
 }
@@ -1234,7 +1241,7 @@ static bool zsvc_set_part6(const struct zsvc_vpls *vpls, const struct interface 
 		const struct zsvc_anycast *set = &vpls->anycasts[idx];
 
 		part->on_svi = vpls->svi_anycast == idx;
-		part->anycast_external = set->external;
+		part->redundancy = set->redundancy;
 		part->mac = set->mac6;
 		part->a6 = set->addr6;
 		part->n = darr_len(set->addr6);
@@ -1321,7 +1328,7 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 	}
 	part.routes = hold ? ZSVC_ROUTES_NONE : set->routes;
 	part.on_svi = vpls->svi_anycast == idx;
-	part.anycast_external = set->external;
+	part.redundancy = set->redundancy;
 
 	if (set->has4) {
 		part.family = AF_INET;
@@ -2432,6 +2439,17 @@ static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 		zsvc_vpls_schedule(vpls);
 }
 
+static enum zsvc_redundancy zsvc_get_redundancy(const struct lyd_node *anode)
+{
+	const char *mode = yang_dnode_get_string(anode, "redundancy-mode");
+
+	if (strmatch(mode, "external-vrrp"))
+		return ZSVC_EXTERNAL_VRRP;
+	if (strmatch(mode, "vrrp"))
+		return ZSVC_VRRP;
+	return ZSVC_ALL_ACTIVE;
+}
+
 static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node *anode)
 {
 	struct zsvc_anycast *set = darr_append(vpls->anycasts);
@@ -2444,7 +2462,7 @@ static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node
 	zsvc_anycast_mac(anode, true, &set->mac6);
 	set->has4 = zsvc_anycast_has_af(anode, false);
 	set->has6 = zsvc_anycast_has_af(anode, true);
-	set->external = strmatch(yang_dnode_get_string(anode, "redundancy-mode"), "external-vrrp");
+	set->redundancy = zsvc_get_redundancy(anode);
 	set->routes = zsvc_get_routes(anode);
 	set->override = zsvc_get_value(anode, &zsvc_setting_info[ZSVC_SET_ND_ANYCAST_OVERRIDE],
 				       "advertise/override-flag");
