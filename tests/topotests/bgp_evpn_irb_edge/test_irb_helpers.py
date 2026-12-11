@@ -177,6 +177,25 @@ def test_edit_refused_checks_what_the_configuration_drives():
         refuse(Node(), unchanged=routes_changed)
 
 
+def test_receive_policy_reset_is_checked():
+    """Taking the default gateway policy away is an edit like any other:
+    a vtysh that fails it fails the test, the reset does not pass
+    silently and leave the policy to the next check."""
+    # pylint: disable=C0415
+    from test_irb_receive import set_default_gateway_community
+
+    for vni in (None, 100):
+        set_default_gateway_community(Node(), None, vni=vni)
+        with pytest.raises(AssertionError):
+            set_default_gateway_community(
+                Node(1, "Exiting: failed to connect to any daemons.\n"), None, vni=vni
+            )
+        with pytest.raises(AssertionError):
+            set_default_gateway_community(
+                Node(0, "% Failed to edit configuration.\n"), None, vni=vni
+            )
+
+
 def test_fork_suites_configure_through_the_checked_helpers():
     """A suite that runs vtysh configuration itself can miss a rejected
     command: none of the fork's suites does, they use lib/mgmt_edit.py."""

@@ -109,6 +109,14 @@ RUN for i in $(seq 1 ${APT_RETRIES}); do \
     python3 -m pip install xmltodict && \
     python3 -m pip install git+https://github.com/Exa-Networks/exabgp@0659057837cd6c6351579e9f0fa47e9fb7de7311
 
+# ExaBGP 6 for the topotests that need EVPN routes it builds (it needs
+# Python >= 3.12): its own interpreter and venv in /opt/exabgp6. The system
+# ExaBGP above stays for the existing tests.
+RUN python3 -m pip install uv && \
+    UV_PYTHON_INSTALL_DIR=/opt/python uv venv --python 3.12 /opt/exabgp6 && \
+    uv pip install --python /opt/exabgp6/bin/python \
+        git+https://github.com/Exa-Networks/exabgp@dd95677b7ecc2f2818227b858439a13240cc9ca2
+
 # LTTng tracing dependencies (conditional)
 RUN if [ "$ENABLE_LTTNG" = "true" ]; then \
         apt-get install -y liblttng-ust-dev; \

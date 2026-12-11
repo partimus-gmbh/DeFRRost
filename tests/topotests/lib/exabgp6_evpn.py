@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+ExaBGP 6 as EVPN speaker: announce MAC/IP and IP Prefix routes from a JSON
+file that ExaBGP's configuration language cannot express.
+
+ExaBGP 6 encodes and decodes EVPN NLRI, but neither its configuration nor
+its API has an EVPN route statement. This launcher runs ExaBGP's own
+reactor on a normal configuration file (neighbor, family l2vpn evpn) and
+adds the routes of the JSON file, built with ExaBGP's EVPN classes, to the
+static routes of every neighbor each time ExaBGP reads its configuration.
+So ExaBGP speaks BGP, encodes the routes, and on SIGUSR1 (its configuration
+reload) sends exactly the routes that changed and withdraws the ones gone,
+on the same session.
+
+Usage, with ExaBGP 6 installed (Python 3.12):
+
+    exabgp6_evpn.py exabgp.conf routes.json
+
+routes.json is a list of objects, MAC/IP Advertisement routes (type 2)
+
+    {"rd": "10.20.1.9:100", "mac": "02:aa:00:00:00:01",
+     "ip": "10.0.100.99" (optional), "vni": 100, "rt": "65000:100",
+     "static": true, "seq": 0, "default_gateway": false,
+     "rmac": (optional), "esi": "03:44:38:39:ff:ff:01:00:00:01" (optional),
+     "nexthop": "10.20.1.9"}
+
+or IP Prefix routes (type 5, RFC 9136)
+
+    {"type": 5, "rd": "10.20.1.9:4000", "prefix": "192.0.2.0/24",
+     "vni": 4000, "rt": "65000:4000", "rmac": "02:aa:00:00:00:44",
+     "nexthop": "10.20.1.9"}
+"""
+
+import ipaddress
+import json
+import os
+import struct
+import sys
+
+from exabgp.bgp.message import Action
+from exabgp.bgp.message.update.attribute.aspath import ASPath
+from exabgp.bgp.message.update.attribute.collection import AttributeCollection
+from exabgp.bgp.message.update.attribute.community.extended.community import (
+    ExtendedCommunity,
+)
+from exabgp.bgp.message.update.attribute.community.extended.communities import (
+    ExtendedCommunities,
+)
+from exabgp.bgp.message.update.attribute.community.extended.encapsulation import (
+    Encapsulation,
+)
+from exabgp.bgp.message.update.attribute.community.extended.mac_mobility import (
+    MacMobility,
+)
+from exabgp.bgp.message.update.attribute.community.extended.rt import (
+    RouteTargetASN2Number,
+)
+from exabgp.bgp.message.update.attribute.localpref import LocalPreference
+from exabgp.bgp.message.update.attribute.origin import Origin
+from exabgp.bgp.message.update.nlri.evpn.mac import MAC
+from exabgp.bgp.message.update.nlri.evpn.prefix import Prefix
+from exabgp.bgp.message.update.nlri.qualifier.esi import ESI
+from exabgp.bgp.message.update.nlri.qualifier.etag import EthernetTag
+from exabgp.bgp.message.update.nlri.qualifier.labels import Labels
+from exabgp.bgp.message.update.nlri.qualifier.mac import MAC as MACQUAL
+from exabgp.bgp.message.update.nlri.qualifier.rd import RouteDistinguisher
+from exabgp.configuration.grammar import install as install_module
+from exabgp.protocol.ip import IP
+from exabgp.rib.route import Route
+
+ROUTES = None
+
+# VXLAN (RFC 9012 tunnel type 8)
+VXLAN = 8
+
+
+def vni_label(vni):
+    "RFC 8365: the 24-bit label field carries the VNI itself."
+    return Labels(struct.pack("!I", vni)[1:])
+
+
+def raw_community(type_, subtype, value):
+    "An extended community ExaBGP has no class for, from its 8 octets."
+    return ExtendedCommunity.from_packet(struct.pack("!BB", type_, subtype) + value)
+
+
+def communities(r):
+    """RT (RFC 4360), encapsulation (RFC 9012), MAC Mobility and default
+    gateway (RFC 7432 sections 7.7 and 7.8), Router's MAC (RFC 9135)."""
+    asn, num = r["rt"].split(":")
+    ecs = [
+        RouteTargetASN2Number.make_route_target(int(asn), int(num)),
+        Encapsulation.make_encapsulation(VXLAN),
+    ]
+    if r.get("static") or r.get("seq"):
+        ecs.append(
+            MacMobility.make_mac_mobility(r.get("seq", 0), bool(r.get("static")))
+        )
+    if r.get("default_gateway"):
+        ecs.append(raw_community(0x03, 0x0D, b"\x00" * 6))
+    if r.get("rmac"):
+        mac = bytes(int(b, 16) for b in r["rmac"].split(":"))
+        ecs.append(raw_community(0x06, 0x03, mac))
+    return ExtendedCommunities.make_extended_communities(ecs)
+
+
+def esi(r):
+    "The route's ESI, 10 octets as aa:bb:..., all zero without one."
+    if not r.get("esi"):
+        return ESI.make_default()
+    return ESI.make_esi(bytes(int(b, 16) for b in r["esi"].split(":")))
+
+
+def build(r):
+    "One ExaBGP Route from a route of the JSON file."
+    admin, num = r["rd"].split(":")
+    rd = RouteDistinguisher.make_from_elements(admin, int(num))
+    if r.get("type") == 5:
+        net = ipaddress.ip_network(r["prefix"])
+        zero = "0.0.0.0" if net.version == 4 else "::"
+        nlri = Prefix.make_prefix(
+            rd,
+            ESI.make_default(),
+            EthernetTag.make_etag(0),
+            vni_label(r["vni"]),
+            IP.from_string(str(net.network_address)),
+            net.prefixlen,
+            IP.from_string(zero),
+            Action.ANNOUNCE,
+        )
+    else:
+        nlri = MAC.make_mac(
+            rd,
+            esi(r),
+            EthernetTag.make_etag(0),
+            MACQUAL(r["mac"]),
+            48,
+            vni_label(r["vni"]),
+            IP.from_string(r["ip"]) if r.get("ip") else None,
+            Action.ANNOUNCE,
+        )
+    attributes = AttributeCollection()
+    attributes.add(Origin.from_int(0))
+    attributes.add(ASPath.make_aspath([]))
+    attributes.add(LocalPreference.from_int(100))
+    attributes.add(communities(r))
+    return Route(nlri, attributes, nexthop=IP.from_string(r["nexthop"]))
+
+
+def install(neighbor_settings):
+    "ExaBGP's install(), with the JSON routes added to every neighbor."
+    with open(ROUTES) as f:
+        routes = [build(r) for r in json.load(f)]
+    for each in neighbor_settings:
+        each.routes = list(each.routes) + routes
+    return ORIGINAL_INSTALL(neighbor_settings)
+
+
+ORIGINAL_INSTALL = install_module.install
+
+
+def main():
+    global ROUTES
+    if len(sys.argv) != 3:
+        sys.exit("usage: exabgp6_evpn.py <exabgp.conf> <routes.json>")
+    conf, ROUTES = sys.argv[1], sys.argv[2]
+    install_module.install = install
+    # no command line socket: its helper process would run this launcher
+    os.environ.setdefault("exabgp_api_cli", "false")
+
+    from exabgp.application.main import main as exabgp_main
+
+    sys.argv = ["exabgp", "server", conf]
+    sys.exit(exabgp_main())
+
+
+if __name__ == "__main__":
+    main()
