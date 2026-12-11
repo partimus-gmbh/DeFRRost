@@ -63,6 +63,29 @@ algorithm and use of the next hop weight is built into it; next hops need
 not be expanded to achieve UCMP. UCMP for IPv4 is available in older Linux
 kernels too, while UCMP for IPv6 is available from the 4.16 kernel onwards.
 
+Multipaths that share a next hop
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Several multipaths of a route can forward the same way, for example two
+sessions to one router, or two routers that announce the same next hop. bgpd
+gives zebra each such next hop once. With link bandwidth its weight is the sum
+of the bandwidths of the paths through it, so the next hop keeps the share of
+all of them; a sum beyond the largest weight that zebra takes is that weight.
+Without a weight (standard ECMP) every distinct next hop counts once: three
+multipaths, two through next hop A and one through B, give A and B the same
+share. That is the share the kernel got before as well, when zebra kept the
+second next hop through A as a duplicate and installed A and B once each.
+
+A path can have no weight next to paths that have one: with weights by the
+next-next hop nodes of the next hop characteristic (link bandwidth ignored),
+a path without that characteristic or with no next-next hop node has none.
+zebra takes a missing weight as 1, so in the sum of a next hop such a path
+counts 1: weights 4 and none through A give A the weight 5. A next hop whose
+paths all have no weight keeps none, as a single path without a weight
+would. With link bandwidth no path lacks a weight: ``skip-missing`` leaves
+out a path without a bandwidth and ``default-weight-for-missing`` gives it
+weight 1, which the sum adds as it is.
+
 If data forwarding is realized in hardware, common implementations expand
 the next hops (i.e., they are repeated) in the ECMP container in proportion
 to their weight. For example, if the weights associated with 3 next hops for

@@ -5661,6 +5661,8 @@ void bgp_free(struct bgp *bgp)
 
 		if (bgp->vpn_policy[afi].import_vrf)
 			list_delete(&bgp->vpn_policy[afi].import_vrf);
+		if (bgp->vpn_policy[afi].import_vrf_evpn_direct)
+			list_delete(&bgp->vpn_policy[afi].import_vrf_evpn_direct);
 		if (bgp->vpn_policy[afi].export_vrf)
 			list_delete(&bgp->vpn_policy[afi].export_vrf);
 

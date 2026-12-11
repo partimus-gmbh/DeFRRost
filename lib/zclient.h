@@ -1315,6 +1315,11 @@ int zapi_nexthop_encode(struct stream *s, const struct zapi_nexthop *api_nh,
  */
 void zapi_route_init(struct zapi_route *zr);
 void zapi_nexthop_init(struct zapi_nexthop *znh);
+/*
+ * The order of two zapi nexthops (struct zapi_nexthop *) in a route: 0 for
+ * the same nexthop.
+ */
+extern int zapi_nexthop_cmp(const void *item1, const void *item2);
 
 extern int zapi_route_encode(uint8_t cmd, struct stream *s, struct zapi_route *api);
 extern int zapi_route_decode(struct stream *s, struct zapi_route *api);

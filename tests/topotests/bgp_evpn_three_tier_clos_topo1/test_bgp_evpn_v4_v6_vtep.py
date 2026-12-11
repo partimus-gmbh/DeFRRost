@@ -1128,6 +1128,15 @@ def _vrf_import(importer, source, family, route_map=None):
     ]
 
 
+def _vrf_import_evpn_nh(importer, source, family, value):
+    """A merge of evpn-route-next-hop value into the import of
+    source's table into importer's family."""
+    entry = {"instance": source, "evpn-route-next-hop": value}
+    return _af_merge(
+        importer, family, {"vpn-leaking": {"import-from-instance": [entry]}}
+    )
+
+
 def _vrf_import_xpath(importer, source, family):
     "The xpath of the import of source's table into importer's family."
     return _af_xpath(
@@ -3985,7 +3994,10 @@ def test_import_vrf_preserves_dvni_label(tgen_and_ip_version):
 
     Assert:
     - hub VRF keeps encap/label 900000 on SVD
-    - dest VRF leaked route keeps encap/label 900000 on SVD (not hairpin SVI)
+    - dest VRF leaked route, evpn-route-next-hop unset
+      (source-instance): nexthop the hub's VRF device, no label, no encap
+    - the import set direct: the leaked route keeps encap/label 900000 on
+      SVD (not hairpin SVI)
     - a non-EVPN local route leaked hub→dest stays unlabeled
 
     The IPv6 underlay is skipped. See the comment below for the kernel
@@ -4192,9 +4204,42 @@ def test_import_vrf_preserves_dvni_label(tgen_and_ip_version):
         _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
         assert result is None, f"hub VRF D-VNI kernel encap check failed: {result}"
 
-        # Stage 2. import vrf into vrf2, which has its own L3VNI. The leaked
-        # route must still encapsulate with 900000 on vxlan48, not hairpin
-        # out the vrf2 SVI. Same nexthop shape as stage 1, in the dest VRF.
+        # Stage 2a. import vrf into vrf2, which has its own L3VNI, with
+        # evpn-route-next-hop unset (source-instance): the leaked
+        # route has vrf1's VRF device as nexthop, no label and no encap:
+        #   203.0.120.0/24 dev vrf1
+        test_func = partial(
+            evpn_verify_vrf_route_labels,
+            bordertor11,
+            dest_vrf,
+            dvni_route,
+            expected_labels=[],
+            expected_interface=hub_vrf,
+        )
+        _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
+        assert (
+            result is None
+        ), f"dest VRF leaked D-VNI default RIB check failed: {result}"
+
+        test_func = partial(
+            evpn_verify_kernel_encap_vni,
+            bordertor11,
+            dest_vrf,
+            dvni_route,
+            expected_vni=None,
+            expected_dev=hub_vrf,
+        )
+        _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
+        assert (
+            result is None
+        ), f"dest VRF leaked D-VNI default kernel check failed: {result}"
+
+        # Stage 2. The import set direct: the leaked route must encapsulate
+        # with 900000 on vxlan48, not hairpin out the vrf2 SVI. Same nexthop
+        # shape as stage 1, in the dest VRF.
+        edits_ok(
+            bordertor11, [_vrf_import_evpn_nh(dest_vrf, hub_vrf, "ipv4", "direct")]
+        )
         test_func = partial(
             evpn_verify_vrf_route_labels,
             bordertor11,
@@ -4693,9 +4738,11 @@ def test_import_vrf_leaked_dvni_without_dest_l3vni(tgen_and_ip_version):
     imports them into vrf1, which has L3VNI 104001, then leaks both families
     into vrf_nol3 with "import vrf". vrf_nol3 is not given a VNI.
 
-    Zebra still has to program the tenant VNI on the shared SVD device. The
-    source VRF lends vxlan48; the destination VRF must not substitute its own
-    L3VNI, because it has none.
+    With evpn-route-next-hop unset (source-instance) the leaked
+    route goes through vrf1's VRF device, without a label. With the import
+    set direct zebra still has to program the tenant VNI on the shared SVD
+    device. The source VRF lends vxlan48; the destination VRF must not
+    substitute its own L3VNI, because it has none.
 
     Each prefix is checked in order: BGP unicast RIB, zebra label and VTEP,
     then kernel encap. An IPv6 route whose underlay VTEP is IPv4 is accepted
@@ -4867,6 +4914,28 @@ def test_import_vrf_leaked_dvni_without_dest_l3vni(tgen_and_ip_version):
         _expect(
             partial(evpn_verify_bgp_vrf_l3vni, bordertor11, hub_vrf, hub_l3vni),
             "hub VRF L3VNI unchanged after leak",
+        )
+        # Stage 2a. With evpn-route-next-hop unset (source-instance)
+        # the leaked route has vrf1's VRF device as nexthop, no label and no
+        # encap. Then the import is set direct for stage 2.
+        for route in dvni_routes:
+            _expect_imported(
+                bordertor11,
+                dest_vrf,
+                route,
+                "stage 2a leaked D-VNI through the source VRF device",
+                expected_labels=[],
+                expected_vni=None,
+                expected_interface=hub_vrf,
+                expected_dev=hub_vrf,
+                forbidden_labels=forbidden_vnis + [dvni],
+            )
+        edits_ok(
+            bordertor11,
+            [
+                _vrf_import_evpn_nh(dest_vrf, hub_vrf, family, "direct")
+                for family in families
+            ],
         )
         for route in dvni_routes:
             _expect_imported(
