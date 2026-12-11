@@ -5643,7 +5643,7 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_INTF_DELETE:
 				zebra_if_dplane_result(ctx);
 				/* the links and addresses the IRBs are bound to */
-				zsvc_ra_schedule();
+				zsvc_irb_devices_schedule();
 				break;
 
 			case DPLANE_OP_INTF_NETCONFIG:
@@ -5681,17 +5681,17 @@ static void rib_process_dplane_results(struct event *event)
 
 			case DPLANE_OP_VLAN_INSTALL:
 				zebra_vlan_dplane_result(ctx);
-				zsvc_ra_schedule();
+				zsvc_irb_devices_schedule();
 				break;
 
 			case DPLANE_OP_VLAN_DELETE:
 				zebra_if_bridge_vlans_del(ctx);
-				zsvc_ra_schedule();
+				zsvc_irb_devices_schedule();
 				break;
 
 			case DPLANE_OP_TUNNEL_NOTIFY:
 				zebra_tunnel_dplane_result(ctx);
-				zsvc_ra_schedule();
+				zsvc_irb_devices_schedule();
 				break;
 
 			case DPLANE_OP_NEIGH_IP_INSTALL:

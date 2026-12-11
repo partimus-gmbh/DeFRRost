@@ -334,6 +334,14 @@ struct zsvc_vpls {
 
 	/* Last binding, refreshed once per operational read of the entry. */
 	struct zsvc_binding binding;
+
+	/*
+	 * The devices zebra holds protodown for the bridge domain's vrrp sets
+	 * (darr of ifindexes), see zsvc_vrrp_apply(). Kept over commits: a
+	 * commit replaces the sets, not what the kernel holds.
+	 */
+	ifindex_t *vrrp_down;
+	uint vrrp_sets; /* its anycast sets with redundancy-mode vrrp */
 };
 
 struct zsvc_l3vpn {
@@ -499,12 +507,20 @@ static void zsvc_peers_free(struct zsvc_peer **peers)
 	darr_free(*peers);
 }
 
-/* The pass over the router advertisements, see zsvc_ra_run(). */
-static struct event *zsvc_ra_ev;
-static void zsvc_ra_schedule_run(void);
+/* The pass over the devices of the IRBs, see zsvc_irb_devices_run(). */
+static struct event *zsvc_irb_devices_ev;
+static void zsvc_irb_devices_schedule_run(void);
 /* the pending pass was asked for by a commit (see zsvc_snapshot_refresh()) */
-static bool zsvc_ra_commit;
-static uint zsvc_ra_count; /* bridge domains with router-advertisement */
+static bool zsvc_irb_devices_commit;
+static uint zsvc_ra_count;   /* bridge domains with router-advertisement */
+static uint zsvc_vrrp_count; /* anycast sets with redundancy-mode vrrp */
+static uint zsvc_vrrp_held;  /* devices held protodown for them */
+
+/* Whether the pass over the IRB devices has anything to look at. */
+static bool zsvc_irb_devices_used(void)
+{
+	return zsvc_ra_count || zsvc_vrrp_count || zsvc_vrrp_held;
+}
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
 {
@@ -516,6 +532,8 @@ static void zsvc_irb_clear(struct zsvc_vpls *vpls)
 		zsvc_peers_free(&set->peers);
 	}
 	darr_free(vpls->anycasts);
+	zsvc_vrrp_count -= vpls->vrrp_sets;
+	vpls->vrrp_sets = 0;
 	darr_free(vpls->unique.addr4);
 	darr_free(vpls->unique.addr6);
 	zsvc_peers_free(&vpls->unique.conflicts);
@@ -551,19 +569,21 @@ static void zsvc_vpls_schedule(const struct zsvc_vpls *vpls)
 	darr_foreach_p (vpls->domains, dom)
 		if (dom->vni)
 			zebra_evpn_adv_schedule_vni(dom->vni, true);
-	if (zsvc_ra_count) {
-		zsvc_ra_commit = true;
-		zsvc_ra_schedule_run();
+	if (zsvc_irb_devices_used()) {
+		zsvc_irb_devices_commit = true;
+		zsvc_irb_devices_schedule_run();
 	}
 }
 
 static void zsvc_ra_unload(struct zsvc_vpls *vpls);
+static void zsvc_vrrp_release(struct zsvc_vpls *vpls);
 
 static void zsvc_vpls_free(struct zsvc_vpls *vpls)
 {
 	zsvc_vpls_schedule(vpls);
 	zsvc_vplss_del(&vpls->l3vpn->vplss, vpls);
 	zsvc_ra_unload(vpls);
+	zsvc_vrrp_release(vpls);
 	zsvc_vpls_clear(vpls);
 	XFREE(MTYPE_ZSVC_VPLS, vpls);
 }
@@ -588,7 +608,7 @@ void zebra_services_terminate(void)
 		zsvc_l3vpn_free(l3vpn);
 	while ((dom = zsvc_domains_pop(&zsvc_domains)))
 		XFREE(MTYPE_ZSVC_DOMAIN, dom);
-	event_cancel(&zsvc_ra_ev);
+	event_cancel(&zsvc_irb_devices_ev);
 	darr_free(zsvc_vni_devs);
 	darr_free(zsvc_vlan_svis);
 	darr_free(zsvc_vlan_svis_down);
@@ -1010,6 +1030,7 @@ struct zsvc_adv_part {
 	bool on_svi;
 	bool unique;
 	enum zsvc_redundancy redundancy; /* of an anycast set, ZSVC_ALL_ACTIVE for the unique one */
+	const struct zsvc_anycast *set;	 /* the anycast set, NULL for the unique one */
 	enum zsvc_routes routes;
 	int family;
 	/* addresses: n4/n6 of a4/a6 (plen 0 = any), and the link-local */
@@ -1054,11 +1075,23 @@ static void zsvc_part_addr(const struct zsvc_adv_part *part, uint i, struct ipad
 }
 
 /*
+ * Whether vrrpd reported master for the VRRP instance of a vrrp set's
+ * family, else why not into why. zebra learns no state from vrrpd yet, so
+ * no family of a vrrp set is master: the set serves on no node.
+ */
+static bool zsvc_vrrp_master(const struct zsvc_anycast *set, int family, char *why, size_t whylen)
+{
+	snprintfrr(why, whylen, "vrrpd is not connected");
+	return false;
+}
+
+/*
  * Whether this node serves one family's part of a set: a device has the
- * part's MAC, is in the SVI's VRF and up, and for an external-vrrp set has
- * at least one of the family's addresses. ZSVC_ADV_ADVERTISED if so. The
- * device (also when it is down) and how many of the configured addresses
- * it has are handed back. The routes of a set and the router
+ * part's MAC, is in the SVI's VRF, for a vrrp set this node is the VRRP
+ * master of the family, the device is up, and for an external-vrrp set it
+ * has at least one of the family's addresses. ZSVC_ADV_ADVERTISED if so.
+ * The device (also when it is down) and how many of the configured
+ * addresses it has are handed back. The routes of a set and the router
  * advertisements of an IRB both go by this one rule.
  */
 static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct zsvc_adv_part *part,
@@ -1081,6 +1114,15 @@ static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct z
 			   svi->name, svi->vrf->name);
 		return ZSVC_ADV_WRONG_VRF;
 	}
+	/*
+	 * vrrp: a node that is not master stands by whatever state its device
+	 * is in. Its device is protodown once zebra got to it
+	 * (zsvc_vrrp_apply()), but a device that is up does not make a node
+	 * serve, also not before that.
+	 */
+	if (part->redundancy == ZSVC_VRRP &&
+	    !zsvc_vrrp_master(part->set, part->family, why, whylen))
+		return ZSVC_ADV_STANDBY;
 	if (!zsvc_if_up(dev))
 		return ZSVC_ADV_DEVICE_DOWN;
 
@@ -1102,8 +1144,11 @@ static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct z
 	 * backup. It exports nothing, also not the link-locals its device
 	 * keeps, and it advertises no router.
 	 */
-	if (part->redundancy == ZSVC_EXTERNAL_VRRP && total && !present)
+	if (part->redundancy == ZSVC_EXTERNAL_VRRP && total && !present) {
+		snprintfrr(why, whylen, "%s has none of the set's %s addresses", dev->name,
+			   part->family == AF_INET6 ? "IPv6" : "IPv4");
 		return ZSVC_ADV_STANDBY;
+	}
 	return ZSVC_ADV_ADVERTISED;
 }
 
@@ -1242,6 +1287,7 @@ static bool zsvc_set_part6(const struct zsvc_vpls *vpls, const struct interface 
 
 		part->on_svi = vpls->svi_anycast == idx;
 		part->redundancy = set->redundancy;
+		part->set = set;
 		part->mac = set->mac6;
 		part->a6 = set->addr6;
 		part->n = darr_len(set->addr6);
@@ -1329,6 +1375,7 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 	part.routes = hold ? ZSVC_ROUTES_NONE : set->routes;
 	part.on_svi = vpls->svi_anycast == idx;
 	part.redundancy = set->redundancy;
+	part.set = set;
 
 	if (set->has4) {
 		part.family = AF_INET;
@@ -2013,8 +2060,8 @@ static void zsvc_ra_load(struct zsvc_vpls *vpls, const struct lyd_node *dnode)
 	zsvc_ra_load_conf(vpls, &ra->next, dnode);
 	ra->has_next = true;
 
-	zsvc_ra_commit = true;
-	zsvc_ra_schedule_run();
+	zsvc_irb_devices_commit = true;
+	zsvc_irb_devices_schedule_run();
 }
 
 /*
@@ -2060,7 +2107,6 @@ static enum zsvc_ra_state zsvc_ra_eval(const struct zsvc_vpls *vpls, struct inte
 		snprintfrr(why, whylen, "%s", dev->name);
 		return ZSVC_RA_DEVICE_DOWN;
 	case ZSVC_ADV_STANDBY:
-		snprintfrr(why, whylen, "%s has none of the set's IPv6 addresses", dev->name);
 		return ZSVC_RA_STANDBY;
 	case ZSVC_ADV_ADVERTISED:
 	case ZSVC_ADV_DISABLED:
@@ -2158,53 +2204,175 @@ static void zsvc_ra_apply(struct zsvc_vpls *vpls)
 	rtadv_sender_claim(sender, dev, &src, vpls->binding.svi_ifindex, ra->source >= 0);
 }
 
+/* ------------------------------------------------------------------ */
+/* the devices of the vrrp sets                                        */
+/* ------------------------------------------------------------------ */
+
+static bool zsvc_ifindex_in(const ifindex_t *ifindexes, ifindex_t ifindex)
+{
+	const ifindex_t *i;
+
+	darr_foreach_p (ifindexes, i)
+		if (*i == ifindex)
+			return true;
+	return false;
+}
+
 /*
- * The pass over every IRB with router advertisements. It runs after
- * anything that can move a router: a commit of a bridge domain or its
- * tenant, and any link, address, bridge VLAN or tunnel notification of the
- * kernel (rib_process_dplane_results()). EVPN has no part in it.
+ * Whether a device with mac is one zebra holds protodown for a vrrp set of
+ * the bridge domain: mac is the MAC of a family that this node does not
+ * serve as VRRP master.
  */
-static void zsvc_ra_run(struct event *ev)
+static bool zsvc_vrrp_holds_mac(const struct zsvc_vpls *vpls, const struct ethaddr *mac)
+{
+	const struct zsvc_anycast *set;
+	char why[160];
+
+	darr_foreach_p (vpls->anycasts, set) {
+		if (set->redundancy != ZSVC_VRRP)
+			continue;
+		if (set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN) &&
+		    !zsvc_vrrp_master(set, AF_INET, why, sizeof(why)))
+			return true;
+		if (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN) &&
+		    !zsvc_vrrp_master(set, AF_INET6, why, sizeof(why)))
+			return true;
+	}
+	return false;
+}
+
+static void zsvc_vrrp_set_down(struct zsvc_vpls *vpls, ifindex_t ifindex, bool down)
+{
+	struct interface *ifp = zsvc_if_lookup(ifindex);
+
+	if (!ifp || !ifp->info)
+		return;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("frr-services: vpls %s: %s %s for its vrrp sets", vpls->name,
+			   down ? "holding" : "releasing", ifp->name);
+	zebra_if_set_protodown(ifp, down, ZEBRA_PROTODOWN_VRRP);
+}
+
+/*
+ * zebra owns the protodown flag (reason VRRP) of the devices of a vrrp set:
+ * the device of each family that this node does not serve as VRRP master
+ * is protodown, so the kernel neither answers ARP and ND for the set's
+ * addresses nor delivers frames for its MAC there. It holds the devices
+ * the binding names now, and those it held before whose MAC still names
+ * such a family: a bridge domain that loses its binding for a moment keeps
+ * them down. It gives back what no vrrp set holds any longer: a master, a
+ * set that changed mode or went, a device with another MAC.
+ */
+static void zsvc_vrrp_apply(struct zsvc_vpls *vpls)
+{
+	struct interface *svi = zsvc_vpls_svi(vpls);
+	const struct zsvc_anycast *set;
+	ifindex_t *want = NULL;
+	const ifindex_t *i;
+	char why[160];
+
+	darr_foreach_p (vpls->vrrp_down, i) {
+		struct interface *ifp = zsvc_if_lookup(*i);
+		struct ethaddr mac;
+
+		/* gone: the kernel took the flag with the device */
+		if (!ifp)
+			continue;
+		if (ifp->hw_addr_len == ETH_ALEN) {
+			memcpy(mac.octet, ifp->hw_addr, ETH_ALEN);
+			if (zsvc_vrrp_holds_mac(vpls, &mac)) {
+				*darr_append(want) = *i;
+				continue;
+			}
+		}
+		zsvc_vrrp_set_down(vpls, *i, false);
+	}
+
+	darr_foreach_p (vpls->anycasts, set) {
+		for (int ipv6 = 0; svi && set->redundancy == ZSVC_VRRP && ipv6 < 2; ipv6++) {
+			const struct ethaddr *mac = ipv6 ? &set->mac6 : &set->mac4;
+			struct interface *dev;
+
+			if (!(ipv6 ? set->has6 : set->has4) ||
+			    zsvc_vrrp_master(set, ipv6 ? AF_INET6 : AF_INET, why, sizeof(why)))
+				continue;
+			/* a vrrp set is never on the SVI (YANG must) */
+			dev = zsvc_set_device(svi, false, mac);
+			if (dev && !zsvc_ifindex_in(want, dev->ifindex))
+				*darr_append(want) = dev->ifindex;
+		}
+	}
+
+	darr_foreach_p (want, i)
+		zsvc_vrrp_set_down(vpls, *i, true);
+	zsvc_vrrp_held -= darr_len(vpls->vrrp_down);
+	zsvc_vrrp_held += darr_len(want);
+	darr_free(vpls->vrrp_down);
+	vpls->vrrp_down = want;
+}
+
+/* Give back every device held for the vrrp sets of a bridge domain that goes. */
+static void zsvc_vrrp_release(struct zsvc_vpls *vpls)
+{
+	const ifindex_t *i;
+
+	darr_foreach_p (vpls->vrrp_down, i)
+		zsvc_vrrp_set_down(vpls, *i, false);
+	zsvc_vrrp_held -= darr_len(vpls->vrrp_down);
+	darr_free(vpls->vrrp_down);
+}
+
+/*
+ * The pass over the devices of every IRB: who sends its router
+ * advertisements, and which devices of its vrrp sets are protodown. It
+ * runs after anything that can move them: a commit of a bridge domain or
+ * its tenant, and any link, address, bridge VLAN or tunnel notification of
+ * the kernel (rib_process_dplane_results()). EVPN has no part in it.
+ */
+static void zsvc_irb_devices_run(struct event *ev)
 {
 	struct zsvc_l3vpn *l3vpn;
 	struct zsvc_vpls *vpls;
 
-	if (!zsvc_ra_count)
+	if (!zsvc_irb_devices_used())
 		return;
 	/*
-	 * Only the queued pass consumes the commit's marker. zsvc_ra_sync()
-	 * walks for a device that came up, the queued pass still follows.
+	 * Only the queued pass consumes the commit's marker.
+	 * zsvc_irb_devices_sync() walks for a device that came up, the queued
+	 * pass still follows.
 	 */
-	if (ev && zsvc_ra_commit) {
-		zsvc_snapshot_refresh("router advertisements after a commit");
-		zsvc_ra_commit = false;
+	if (ev && zsvc_irb_devices_commit) {
+		zsvc_snapshot_refresh("IRB devices after a commit");
+		zsvc_irb_devices_commit = false;
 	} else
-		zsvc_snapshot_refresh("router advertisements after a device change");
+		zsvc_snapshot_refresh("IRB devices after a device change");
 	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn) {
 		frr_each (zsvc_vplss, &l3vpn->vplss, vpls) {
-			if (!vpls->ra.configured)
+			if (!vpls->ra.configured && !vpls->vrrp_sets && !darr_len(vpls->vrrp_down))
 				continue;
 			zsvc_vpls_resolve(vpls);
-			zsvc_ra_apply(vpls);
+			if (vpls->ra.configured)
+				zsvc_ra_apply(vpls);
+			zsvc_vrrp_apply(vpls);
 		}
 	}
 }
 
-static void zsvc_ra_schedule_run(void)
+static void zsvc_irb_devices_schedule_run(void)
 {
-	event_add_event(zrouter.master, zsvc_ra_run, NULL, 0, &zsvc_ra_ev);
+	event_add_event(zrouter.master, zsvc_irb_devices_run, NULL, 0, &zsvc_irb_devices_ev);
 }
 
-void zsvc_ra_sync(void)
+void zsvc_irb_devices_sync(void)
 {
-	if (zsvc_ra_count)
-		zsvc_ra_run(NULL);
+	if (zsvc_irb_devices_used())
+		zsvc_irb_devices_run(NULL);
 }
 
-void zsvc_ra_schedule(void)
+void zsvc_irb_devices_schedule(void)
 {
-	if (zsvc_ra_count)
-		zsvc_ra_schedule_run();
+	if (zsvc_irb_devices_used())
+		zsvc_irb_devices_schedule_run();
 }
 
 
@@ -2463,6 +2631,10 @@ static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node
 	set->has4 = zsvc_anycast_has_af(anode, false);
 	set->has6 = zsvc_anycast_has_af(anode, true);
 	set->redundancy = zsvc_get_redundancy(anode);
+	if (set->redundancy == ZSVC_VRRP) {
+		vpls->vrrp_sets++;
+		zsvc_vrrp_count++;
+	}
 	set->routes = zsvc_get_routes(anode);
 	set->override = zsvc_get_value(anode, &zsvc_setting_info[ZSVC_SET_ND_ANYCAST_OVERRIDE],
 				       "advertise/override-flag");

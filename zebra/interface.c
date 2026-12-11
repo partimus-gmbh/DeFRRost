@@ -1010,7 +1010,7 @@ void if_up(struct interface *ifp, bool install_connected)
 	 * the interfaces is otherwise an event after this one.
 	 */
 	if (zif->rtadv.AdvSendAdvertisements)
-		zsvc_ra_sync();
+		zsvc_irb_devices_sync();
 	rtadv_if_up(zif);
 
 	/* Install connected routes to the kernel. */
