@@ -1151,6 +1151,208 @@ Caveats:
 - A sync route from the peer of a local Ethernet segment does not make
   its entry immutable: the entry is the segment's own host.
 
+Malformed EVPN routes
+^^^^^^^^^^^^^^^^^^^^^
+
+.. clicmd:: bgp evpn malformed-route-handling <withdraw-single-nlri|withdraw-update|disable-safi|reset-session>
+
+   What bgpd does when a neighbor sends a malformed EVPN route. This is a
+   command of the bgpd process, given outside ``router bgp`` like ``bgp
+   update-delay``. It needs no BGP instance and belongs to none. The
+   default is ``withdraw-single-nlri``, ``no bgp evpn
+   malformed-route-handling`` returns to it. The configuration shows the
+   setting once, in its global part in front of the BGP instances, and
+   only when it is not the default. The setting is one value for the
+   bgpd process and all neighbors. EVPN neighbors in more than one BGP
+   instance are not supported. A change applies to the next UPDATE and
+   does nothing to the routes held. ``show bgp router`` shows it as
+   ``EVPN malformed route handling``, ``show bgp router json`` as
+   ``evpnMalformedRouteHandling``, also when bgpd has no BGP instance
+   with EVPN.
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 25 75
+
+      * - Value
+        - What a malformed route does
+      * - ``withdraw-single-nlri``
+        - The route is not used. If its key can be read, the route with
+          that key from this neighbor is withdrawn, otherwise the NLRI is
+          skipped. The other routes of the UPDATE are processed and the
+          session stays.
+      * - ``withdraw-update``
+        - Treat-as-withdraw of RFC 7606 section 2: every route of the
+          UPDATE is withdrawn, in each of its fields (MP_REACH_NLRI,
+          MP_UNREACH_NLRI, the IPv4 NLRI and Withdrawn Routes), so also
+          the routes of another address family in the same UPDATE. An
+          announcement is withdrawn by its key in every address family
+          bgpd parses, also in an IPv4 NLRI field that came without its
+          mandatory attributes. No route of the UPDATE is taken first.
+          The session stays. The UPDATE counts once as treated as
+          withdrawn (``prefixStats`` ``withdrawn`` in ``show bgp
+          neighbors json``, BMP statistic 11), also when a malformed
+          attribute or ``neighbor path-attribute treat-as-withdraw``
+          selected the same.
+      * - ``disable-safi``
+        - AFI/SAFI disable of RFC 4760 section 7: all EVPN routes received
+          from the neighbor are deleted, and the EVPN routes it announces
+          or withdraws later are ignored until the session ends. The
+          session stays, other address families on it keep working, and
+          bgpd keeps sending its own EVPN routes to the neighbor.
+      * - ``reset-session``
+        - bgpd sends a NOTIFICATION (UPDATE Message Error) and resets the
+          session, as FRR did before the setting existed. One exception:
+          for the three combinations of RFC 9136 section 3.2 in an IP
+          Prefix route (see the list below) FRR withdrew only that route
+          and kept the session. ``reset-session`` resets for them too.
+
+A route is malformed when its route type and length octets are intact, so
+that bgpd finds the next route, and its content is wrong:
+
+- Ethernet Auto-discovery route (type 1): a length other than 25 octets.
+- MAC/IP Advertisement route (type 2): a length that is none of 33, 36,
+  37, 40, 49 and 52 octets, a MAC Address Length other than 48 (0
+  included), an IP Address Length that is none of 0, 32 and 128 or that
+  does not fit the length of the route.
+- Inclusive Multicast Ethernet Tag route (type 3): a length other than 17
+  or 29 octets, an IP Address Length that is neither 32 nor 128 or that
+  does not fit the length of the route.
+- Ethernet Segment route (type 4): a length other than 23 or 35 octets, an
+  IP Address Length that is neither 32 nor 128 or that does not fit the
+  length of the route.
+- IP Prefix route (type 5): a length other than 34 or 58 octets, an IP
+  Prefix Length above 128, or above 32 in a route of 34 octets. In an
+  announcement also the combinations RFC 9136 section 3.2 forbids: ESI and
+  gateway IP address both non-zero, ESI, gateway IP address, router MAC
+  and label all zero, a multicast or broadcast router MAC. The key of such
+  a route can be read.
+
+The key of a route says which route an NLRI is about. When the NLRI of a
+malformed route holds its whole key, ``withdraw-single-nlri`` and
+``withdraw-update`` withdraw the route held with that key from this
+neighbor. An NLRI that ends inside the key names no route and is skipped.
+What stands behind the key is no part of it. Octets count from the start
+of the route, behind the route type and length octets:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 46 46
+
+   * - Type
+     - Key
+     - The key can be read
+   * - 1
+     - RD (8), ESI (10), Ethernet Tag ID (4)
+     - In an NLRI of 22 octets or more. The label behind the key can be
+       missing, cut or followed by more octets.
+   * - 2
+     - RD (8), Ethernet Tag ID (4), MAC Address Length (1), MAC Address
+       (6), IP Address Length (1), IP Address (0, 4 or 16). The ESI (10)
+       stands between RD and Ethernet Tag ID and is no part of the key.
+     - In an NLRI of 30 octets and the IP address or more (30, 34 or
+       46), with a MAC Address Length of 48 and an IP Address Length of
+       0, 32 or 128. The labels behind the key can be missing, cut or
+       followed by more octets. The IP Address Length decides: a route
+       of 37 octets with IP Address Length 0 has the key of a MAC-only
+       route.
+   * - 3
+     - RD (8), Ethernet Tag ID (4), IP Address Length (1), Originating
+       Router's IP Address (4 or 16). The whole route.
+     - In an NLRI of 17 or 29 octets or more, with an IP Address Length
+       of 32 or 128.
+   * - 4
+     - RD (8), ESI (10), IP Address Length (1), Originating Router's IP
+       Address (4 or 16). The whole route.
+     - In an NLRI of 23 or 35 octets or more, with an IP Address Length
+       of 32 or 128.
+   * - 5
+     - RD (8), Ethernet Tag ID (4), IP Prefix Length (1), IP Prefix (4
+       or 16). The ESI (10) stands between RD and Ethernet Tag ID.
+     - Only in a route of 34 or 58 octets whose IP Prefix Length fits
+       the address family. No field says whether the prefix has 4 or 16
+       octets, only the length of the route does. So a route of any
+       other length has no key, however many octets it has.
+
+bgpd decides what an UPDATE does before it takes any of its routes: it
+checks the EVPN routes of the whole UPDATE first. ``disable-safi`` and
+``reset-session`` act before a route of the UPDATE is taken, so a
+well-formed route in front of the malformed one does not count against
+the neighbor's prefix limit.
+
+In a withdrawal (MP_UNREACH_NLRI) only the NLRI counts. A route is
+classified by the field it stands in, not by what the attributes did to
+the UPDATE: a route in an MP_REACH_NLRI with ESI and gateway IP address
+both non-zero is malformed, counted and acted on also when a malformed
+attribute or ``neighbor path-attribute treat-as-withdraw`` already made
+the UPDATE a withdrawal. The two combinations with the router MAC need
+the attributes and are not seen in such an UPDATE.
+
+The place of that attribute does not matter. bgpd reads the attribute
+list to its end and finds the MP_REACH_NLRI and the MP_UNREACH_NLRI in
+front of and behind the attribute that made the UPDATE a withdrawal
+(:rfc:`7606` section 5.1), also the NLRI of an MP_REACH_NLRI whose next
+hop it does not take. The routes of both fields are checked as above and
+withdrawn by their keys. An MP_UNREACH_NLRI without a route is the
+End-of-RIB marker only as the sole attribute of the UPDATE (:rfc:`4724`
+section 2). Next to another attribute, also one that bgpd discards or
+that makes the UPDATE a withdrawal, it ends no graceful restart wait and
+deletes no stale route. The attributes behind are still read: one that
+calls for a session reset resets the session. There are two limits. An
+attribute whose header or length runs past the end of the attribute list
+(:rfc:`7606` section 4) makes the UPDATE a withdrawal and ends the
+reading, since nothing says where the next attribute starts. The fields
+in front of it are used, a field behind it is not found, and its routes
+are neither checked nor withdrawn. And when an UPDATE has no reachable
+NLRI and carries an attribute other than MP_UNREACH_NLRI, bgpd does not
+escalate a treat-as-withdraw attribute error to the session reset that
+:rfc:`7606` section 5.2 requires.
+
+Every value applies to every item of the list in the same way. Each
+malformed route is counted (``malformedRoutesReceived`` of the L2VPN EVPN family in
+``show bgp neighbors json``) and logged with the neighbor and what was
+wrong (``EC_BGP_EVPN_ROUTE_INVALID``), at most one line a minute per
+neighbor.
+
+A neighbor whose EVPN routes are ignored shows ``receiveDisabled`` with
+the ``reason`` and the time (``disabledEpoch``, ``disabledTimerMsecs``) in
+the L2VPN EVPN family of ``show bgp neighbors json``, and bgpd logs the
+change. The state ends when the session is cleared (``clear bgp
+<neighbor>``) or goes down for any other reason. A soft clear does not end
+it. An End-of-RIB marker of the neighbor is still handled. The routes are
+deleted at once, also while an enhanced route refresh (RFC 7313) of the
+neighbor would keep them as stale. While the state
+lasts bgpd sends the neighbor no ROUTE-REFRESH for the family: a soft
+clear inbound and a change of the inbound policy ask for nothing, a soft
+clear of both directions still sends bgpd's own routes.
+
+The setting does not cover:
+
+- An NLRI whose length runs past the end of the attribute. bgpd cannot
+  find the next route and resets the session under every value (RFC 7606
+  section 5.3), also when a malformed route stands in front of it. No
+  malformed route is counted for such an UPDATE.
+- Malformed path attributes. RFC 7606 section 7 fixes their handling per
+  attribute.
+
+A route of an unknown route type is not malformed, it is discarded (RFC
+7606 section 5.4). Other address families keep their own handling.
+
+Why the default keeps the session: a reset takes every route of the
+neighbor away, not only the one that was wrong (RFC 7606 section 1). A
+route reflector that forwards a route its clients reject would lose all of
+its clients at once, although the reflector is not the router at fault,
+and each client would lose its whole EVPN table. RFC 7606 section 6 names
+the price: routing can become inconsistent, and a route that is discarded
+instead of withdrawn can leave an older route with the same key in place.
+That happens here when the key of the malformed route cannot be read.
+
+Deviation: RFC 9135 section 9.1.1 says that a MAC/IP Advertisement route
+with MAC Address Length 0 "MUST use the treat-as-withdraw approach
+[RFC7606]", which withdraws every route of the UPDATE. With the default
+bgpd skips that route and takes the others. ``withdraw-update`` gives the
+literal behaviour.
+
 State and warnings
 ^^^^^^^^^^^^^^^^^^
 
@@ -1242,7 +1444,13 @@ Keeping the local static route
 ``auto-mac-id``
    The auto MAC is the VRRP virtual MAC. With ``auto-mac-id`` equal to the
    VRID, a node using passive VRRP for the same gateway, e.g. SR OS, has
-   the same MAC. This mix is not tested yet.
+   the same MAC. Tested next to SR OS passive VRRP: SR OS keeps the VRRP
+   MACs as its own entries and stays master, hosts on both sides see one
+   MAC for the gateway address, and each host is routed by its own node.
+   With an ``auto-mac-id`` other than the VRID a host can receive two
+   MACs for the gateway address and select a gateway that has no route
+   to its destination. This node then lists the peer with
+   ``missing-address`` and ``other-mac``, SR OS reports nothing.
 
 ``advertise routes mac``
    For layouts that reuse one IP on every node with per-node MACs, as
@@ -1260,6 +1468,47 @@ SR OS drops flooded ARP requests and routed frames whose source MAC is its
 own protected interface MAC, so it cannot reach hosts behind other nodes.
 With SR OS IRBs in the bridge domain use mode 2, with the SR OS side as
 passive VRRP on a unique interface address.
+
+Limited: an anycast-only gateway (mode 1) next to a node that only
+bridges, e.g. an SR OS VPLS without an IRB and without proxy-ARP/ND.
+Routed traffic to a host behind that node fails through every gateway
+node but one when three things come together: the gateway nodes ask for
+the host from the shared MAC, the bridging node sends unicast frames for
+that MAC to one gateway node only, and EVPN carries no address of the
+host. The host answers to the shared MAC, so the answer reaches the one
+gateway node the bridging node installed. That node learns the host but
+does not advertise it, because the host's MAC is remote, and the host's
+own node advertises a MAC-only route. Nothing in this is specific to
+SR OS. Unsolicited neighbor learning does not help here. For IPv4 the
+limit hides while the host itself sends broadcast ARP requests, because
+every gateway node hears them and learns the host, and it returns when
+the entry ages out.
+
+Either the bridging node advertises MAC/IP routes for its hosts, or the
+gateway uses mode 2, where each node asks from its unique MAC and gets
+the answer itself. Mode 2 is tested next to an SR OS IRB with passive
+VRRP, not next to an SR OS VPLS without an IRB. On SR OS the first is
+proxy-ARP and proxy-ND with dynamic learning in the VPLS. The tested
+configuration:
+
+.. code-block:: none
+
+   /configure service vpls "VX100" proxy-arp admin-state enable
+   /configure service vpls "VX100" proxy-arp dynamic-populate true
+   /configure service vpls "VX100" proxy-nd admin-state enable
+   /configure service vpls "VX100" proxy-nd dynamic-populate true
+   /configure service vpls "VX100" bgp-evpn routes mac-ip arp-nd-extended-community true
+   /configure service vpls "VX100" proxy-nd evpn advertise-neighbor-type router-host
+
+In the test the first four lines restored IPv4 traffic, and adding the
+last two restored IPv6 traffic as well. The last two are the tested way
+to make SR OS advertise both routers and hosts and keep the flags of the
+gateway's routes: SR OS proxy-ND then answers with the flags of this
+node's routes, without the community it treats every EVPN IPv6 entry as
+a router. SR OS refuses ``router-host`` without the extended community.
+``advertise-neighbor-type host`` was not tested. SR OS learns a host
+from the host's own ARP or ND messages only, so a host that never sends
+any stays unknown, also while traffic is routed to it.
 
 Example
 ^^^^^^^

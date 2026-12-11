@@ -824,8 +824,9 @@ def neigh_ext_flags(buffers, ifindex, want):
     "device ifindex in the datagrams of a netlink neighbor dump, None"
     "without an entry. Only a dump read whole says either: every byte up"
     "to the end of the dump belongs to a message of this request, each is"
-    "a neighbor or the end, none is marked interrupted, and the end"
-    "carries the status 0. Everything else ends the program."
+    "a neighbor or the end, none is marked interrupted, the end carries"
+    "the status 0 and nothing else, and it is the last message of its"
+    "datagram. Everything else ends the program."
 
     def fail(what):
         raise SystemExit("neighbor dump: " + what)
@@ -850,9 +851,13 @@ def neigh_ext_flags(buffers, ifindex, want):
             if mtype == 3:
                 if length < 20:
                     fail("end of the dump without a status")
+                if length > 20:
+                    fail("end of the dump of length %d" % length)
                 status = struct.unpack_from("=i", data, off + 16)[0]
                 if status:
                     fail("end of the dump with status %d" % status)
+                if end != len(data):
+                    fail("%d bytes after the end of the dump" % (len(data) - end))
                 return ext
             if mtype == 2 and length >= 20:
                 fail("netlink error %d" % struct.unpack_from("=i", data, off + 16))
@@ -1191,6 +1196,9 @@ def test_kernel_mark_probe_outcomes():
         ],
         "another message type": [without, message(16, b"\0" * 16), done()],
         "another request's answer": [without, message(3, struct.pack("=i", 0), seq=2)],
+        "bytes inside the end": [without, message(3, struct.pack("=ii", 0, 0))],
+        "bytes after the end": [without, done() + b"\0" * 4],
+        "a message after the end": [without, done() + with_flag],
     }
     for name, dump in broken.items():
         cache = {}
