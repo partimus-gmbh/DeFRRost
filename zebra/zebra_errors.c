@@ -781,6 +781,12 @@ static struct log_ref ferr_zebra_err[] = {
 		.suggestion = "Configure a single shared system MAC address on all L3VNI SVIs (bridge devices) on the advertising VTEP. Using per-VRF SVI MACs on the same VTEP is not supported with symmetric IRB.",
 	},
 	{
+		.code = EC_ZEBRA_SVC_IRB_MISMATCH,
+		.title = "frr-services IRB set disagrees with the kernel",
+		.description = "An IRB address set of a frr-services bridge domain has not been advertised for a while because the kernel devices disagree with its configuration: no device carries the set's MAC, or a configured address is not on that device.",
+		.suggestion = "Create the device with the configured MAC (the SVI for the set it carries, a macvlan on the SVI for the others) and add the configured addresses, or fix the configuration. The set's advertise-state leaf shows the reason.",
+	},
+	{
 		.code = EC_ZEBRA_FPM_ENCODE_FAIL,
 		.title = "FPM message encoding failed",
 		.description = "Zebra FPM module failed to encode netlink message for forwarding plane (route multipath, MAC FDB, nexthop, LSP, or prefix encoding)",

@@ -10,20 +10,36 @@
 
 #include "northbound.h"
 #include "prefix.h"
+#include "ipaddr.h"
+#include "vxlan.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* irb/dataplane/linux/unique-on-interface */
+enum zsvc_unique_on {
+	ZSVC_UNIQUE_ON_SVI = 0,
+	ZSVC_UNIQUE_ON_MACVLAN = 1,
+};
+
 /*
  * Derived values, shared by the candidate validation and zebra's objects.
  *
  * zsvc_l3vpn_vrf(): the VRF name in use, the configured vrf or the l3vpn
- * name. zsvc_gateway_mac(): a gateway's virtual MAC for one address family,
- * the configured mac or the VRRP virtual MAC. Returns true if configured.
+ * name. zsvc_anycast_mac(): an anycast set's MAC for one address family,
+ * the configured mac or the RFC 9135 auto MAC. Returns true if configured.
+ * zsvc_anycast_has_af(): whether the set has addresses of the family.
+ * zsvc_link_local(): a set's ipv6/link-local (af is the ipv6 node, may be
+ * NULL). Returns true and fills ll for an address, sets is_auto for auto.
+ * zsvc_irb_svi_anycast(): the anycast set on the SVI itself, NULL with
+ * 'unique-on-interface svi' or without anycast sets.
  */
 extern const char *zsvc_l3vpn_vrf(const struct lyd_node *l3vpn, bool *configured);
-extern bool zsvc_gateway_mac(const struct lyd_node *gw, bool ipv6, struct ethaddr *mac);
+extern bool zsvc_anycast_mac(const struct lyd_node *anycast, bool ipv6, struct ethaddr *mac);
+extern bool zsvc_anycast_has_af(const struct lyd_node *anycast, bool ipv6);
+extern bool zsvc_link_local(const struct lyd_node *af, struct in6_addr *ll, bool *is_auto);
+extern const struct lyd_node *zsvc_irb_svi_anycast(const struct lyd_node *irb);
 
 /* Checks across the whole candidate, shared by mgmtd and zebra. */
 extern int zebra_services_validate_candidate(const struct nb_config *candidate,
@@ -35,6 +51,42 @@ extern const struct frr_yang_module_info frr_services_cli_info;
 
 /* zebra's module info: the backend for /frr-services:services. */
 extern const struct frr_yang_module_info frr_services_info;
+
+/*
+ * Gateway advertisement input for zebra_evpn_adv, see zebra_services.c.
+ * zsvc_adv_begin() takes the device snapshot for a batch of
+ * zsvc_adv_desired() calls (all: the batch covers every VNI, so the
+ * waiting disagreements are collected anew), which hand the routes the IRB sets of the
+ * bridge domain bound to vni want and the kernel confirms to cb, one per
+ * address (mac_only: one per MAC, possibly twice). Returns false if no
+ * single bridge domain with an IRB uses the VNI.
+ * zsvc_adv_warn_delay(): seconds until a waiting disagreement is due for
+ * its report (evaluate again then), -1 if none waits.
+ */
+struct zsvc_adv_entry {
+	ifindex_t ifindex; /* the device carrying it */
+	struct ethaddr mac;
+	struct ipaddr ip; /* IPADDR_NONE with mac_only */
+	bool mac_only;
+	bool unique; /* the unique set, else an anycast set */
+	bool anycast;
+	bool router; /* IPv6 router flag */
+};
+typedef void (*zsvc_adv_cb)(const struct zsvc_adv_entry *e, void *arg);
+
+/* How long a disagreement with the kernel lasts before zebra reports it */
+#define ZSVC_WARN_HOLD_SECS 60
+
+/*
+ * Whether the bridge domain bound to vni advertises MAC/IP routes at all
+ * (domain/evpn/mac-ip/advertise): false only if one bridge domain uses
+ * the VNI and disables it.
+ */
+extern bool zsvc_vni_mac_ip_advertise(vni_t vni);
+
+extern void zsvc_adv_begin(bool all);
+extern bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg);
+extern long zsvc_adv_warn_delay(void);
 
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);

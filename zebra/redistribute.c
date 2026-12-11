@@ -28,6 +28,7 @@
 #include "zebra/router-id.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_neigh.h"
 
@@ -626,9 +627,10 @@ void zebra_interface_address_add_update(struct interface *ifp,
 			EC_ZEBRA_ADVERTISING_UNUSABLE_ADDR,
 			"advertising address to clients that is not yet usable.");
 
-	zebra_vxlan_add_del_gw_macip(ifp, ifc->address, 1);
-
 	router_id_add_address(ifc);
+
+	/* IRB sets advertise the addresses their device has. */
+	zebra_evpn_adv_schedule_if(ifp);
 
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
 		/* Do not send unsolicited messages to synchronous clients. */
@@ -657,9 +659,13 @@ void zebra_interface_address_delete_update(struct interface *ifp,
 			   ifc->address, ifp->name);
 	}
 
-	zebra_vxlan_add_del_gw_macip(ifp, ifc->address, 0);
-
 	router_id_del_address(ifc);
+
+	/*
+	 * The reconcile runs after this event, when the address is no longer
+	 * marked ZEBRA_IFC_REAL, so it sees the delete completed.
+	 */
+	zebra_evpn_adv_schedule_if(ifp);
 
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
 		/* Do not send unsolicited messages to synchronous clients. */

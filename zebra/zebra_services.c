@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * frr-services in zebra: domains, tenants (l3vpn), bridge domains (vpls),
- * their IRB and gateways.
+ * their IRB with unique and anycast address sets.
  *
  * Each domain, l3vpn and vpls is a northbound object
  * (F_NB_CB_FINISH_OBJECT): its apply_finish rebuilds the zebra object from
@@ -14,6 +14,7 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "privs.h"
 #include "northbound.h"
 #include "typesafe.h"
 #include "yang.h"
@@ -27,6 +28,9 @@
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_errors.h"
+#include "zebra/zebra_evpn_adv.h"
+#include "lib_errors.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DOMAIN, "frr-services domain");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_L3VPN, "frr-services l3vpn");
@@ -45,19 +49,61 @@ struct zsvc_domain {
 	bool enabled;
 };
 
-struct zsvc_gateway {
-	uint8_t id;
+/* A leaf without a schema default, see typedef enable-disable. */
+enum zsvc_tri {
+	ZSVC_UNSET,
+	ZSVC_ENABLE,
+	ZSVC_DISABLE,
+};
+
+/* advertise/routes, unset is mac-ip */
+enum zsvc_routes {
+	ZSVC_ROUTES_MAC_IP,
+	ZSVC_ROUTES_MAC,
+	ZSVC_ROUTES_NONE,
+};
+
+/* A lasting disagreement with the kernel, reported once (zsvc_warn). */
+struct zsvc_warn {
+	int state; /* enum zsvc_adv_state */
+	time_t since;
+	bool warned;
+};
+
+/* An anycast set: the same MAC and addresses on every node. */
+struct zsvc_anycast {
+	struct zsvc_vpls *vpls;
+	struct zsvc_warn warn;
+	char name[ZSVC_NAMSIZ];
 	bool mac_configured;
-	struct ethaddr mac4, mac6; /* virtual MAC per address family */
-	struct in_addr *vip4;	   /* darr */
-	bool has_vip6_ll;
-	struct in6_addr vip6_ll;
-	struct in6_addr *vip6; /* darr */
+	struct ethaddr mac4, mac6; /* MAC per address family */
+	bool has4, has6;	   /* addresses of the family configured */
+	bool external;		   /* redundancy-mode external-vrrp */
+	enum zsvc_routes routes;
+	struct in_addr *addr4; /* darr */
+	bool has_ll;	       /* link-local configured as an address */
+	bool ll_auto;	       /* link-local auto */
+	struct in6_addr ll;
+	struct in6_addr *addr6; /* darr */
+};
+
+/* The unique set: this node's identity. */
+struct zsvc_unique {
+	struct zsvc_warn warn;
+	bool mac_auto;
+	struct ethaddr mac;
+	enum zsvc_routes routes;
+	struct prefix_ipv4 *addr4; /* darr */
+	bool has_ll;		   /* link-local configured as an address */
+	bool ll_auto;		   /* link-local auto */
+	struct in6_addr ll;
+	struct prefix_ipv6 *addr6; /* darr */
 };
 
 struct zsvc_vpls_domain {
 	char name[ZSVC_NAMSIZ];
 	vni_t vni;
+	enum zsvc_tri mac_ip_advertise;
 };
 
 enum zsvc_svi_state {
@@ -92,14 +138,12 @@ struct zsvc_vpls {
 
 	struct zsvc_vpls_domain *domains; /* darr */
 
-	bool irb_mac_auto;
-	struct ethaddr irb_mac;
-	struct prefix_ipv4 *irb4; /* darr */
-	bool has_irb_ll;
-	struct in6_addr irb_ll;
-	struct prefix_ipv6 *irb6; /* darr */
-
-	struct zsvc_gateway *gateways; /* darr, sorted by id (list key order) */
+	bool has_irb;
+	int svi_anycast;	   /* index into anycasts of the set on the SVI, or -1 */
+	enum zsvc_tri learning;	   /* unsolicited-neighbor-learning */
+	enum zsvc_tri router_flag; /* advertise-router-flag */
+	struct zsvc_unique unique;
+	struct zsvc_anycast *anycasts; /* darr, sorted by name (list key order) */
 
 	/* Last binding, refreshed once per operational read of the entry. */
 	struct zsvc_binding binding;
@@ -136,7 +180,7 @@ DECLARE_RBTREE_UNIQ(zsvc_vplss, struct zsvc_vpls, item, zsvc_vpls_cmp);
 struct zsvc_vni {
 	struct zsvc_vnis_item item;
 	vni_t vni;
-	unsigned int users;
+	struct zsvc_vpls **users; /* darr */
 };
 
 static int zsvc_vni_cmp(const struct zsvc_vni *a, const struct zsvc_vni *b)
@@ -164,8 +208,16 @@ struct zsvc_vlan_svi {
 	ifindex_t ifindex; /* operative VLAN SVI on it */
 };
 
+/* A macvlan stacked on an SVI: a secondary MAC of an IRB. */
+struct zsvc_macvlan {
+	ifindex_t link_ifindex; /* the SVI */
+	struct ethaddr mac;
+	ifindex_t ifindex;
+};
+
 static struct zsvc_vni_dev *zsvc_vni_devs;   /* darr, sorted by vni */
 static struct zsvc_vlan_svi *zsvc_vlan_svis; /* darr, sorted by (bridge, vid) */
+static struct zsvc_macvlan *zsvc_macvlans;   /* darr, sorted by (link, mac) */
 
 static struct zsvc_vni *zsvc_vni_find(vni_t vni)
 {
@@ -174,7 +226,7 @@ static struct zsvc_vni *zsvc_vni_find(vni_t vni)
 	return zsvc_vnis_find(&zsvc_vnis, &s);
 }
 
-static void zsvc_vni_ref(vni_t vni)
+static void zsvc_vni_ref(vni_t vni, struct zsvc_vpls *vpls)
 {
 	struct zsvc_vni *v = zsvc_vni_find(vni);
 
@@ -183,17 +235,35 @@ static void zsvc_vni_ref(vni_t vni)
 		v->vni = vni;
 		zsvc_vnis_add(&zsvc_vnis, v);
 	}
-	v->users++;
+	*darr_append(v->users) = vpls;
 }
 
-static void zsvc_vni_unref(vni_t vni)
+static void zsvc_vni_unref(vni_t vni, struct zsvc_vpls *vpls)
 {
 	struct zsvc_vni *v = zsvc_vni_find(vni);
+	uint i;
 
-	if (v && !--v->users) {
+	if (!v)
+		return;
+	for (i = 0; i < darr_len(v->users); i++) {
+		if (v->users[i] == vpls) {
+			darr_remove(v->users, i);
+			break;
+		}
+	}
+	if (!darr_len(v->users)) {
+		darr_free(v->users);
 		zsvc_vnis_del(&zsvc_vnis, v);
 		XFREE(MTYPE_ZSVC_VNI, v);
 	}
+}
+
+/* How many bridge domains use the VNI. */
+static uint zsvc_vni_users(vni_t vni)
+{
+	struct zsvc_vni *v = zsvc_vni_find(vni);
+
+	return v ? darr_len(v->users) : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -224,15 +294,22 @@ static struct zsvc_vpls *zsvc_vpls_find(struct zsvc_l3vpn *l3vpn, const char *na
 	return zsvc_vplss_find(&l3vpn->vplss, &s);
 }
 
-static void zsvc_gateways_clear(struct zsvc_vpls *vpls)
+static void zsvc_irb_clear(struct zsvc_vpls *vpls)
 {
-	struct zsvc_gateway *gw;
+	struct zsvc_anycast *set;
 
-	darr_foreach_p (vpls->gateways, gw) {
-		darr_free(gw->vip4);
-		darr_free(gw->vip6);
+	darr_foreach_p (vpls->anycasts, set) {
+		darr_free(set->addr4);
+		darr_free(set->addr6);
 	}
-	darr_free(vpls->gateways);
+	darr_free(vpls->anycasts);
+	darr_free(vpls->unique.addr4);
+	darr_free(vpls->unique.addr6);
+	memset(&vpls->unique, 0, sizeof(vpls->unique));
+	vpls->has_irb = false;
+	vpls->svi_anycast = -1;
+	vpls->learning = ZSVC_UNSET;
+	vpls->router_flag = ZSVC_UNSET;
 }
 
 static void zsvc_vpls_clear(struct zsvc_vpls *vpls)
@@ -241,16 +318,24 @@ static void zsvc_vpls_clear(struct zsvc_vpls *vpls)
 
 	darr_foreach_p (vpls->domains, dom)
 		if (dom->vni)
-			zsvc_vni_unref(dom->vni);
+			zsvc_vni_unref(dom->vni, vpls);
 	darr_free(vpls->domains);
-	darr_free(vpls->irb4);
-	darr_free(vpls->irb6);
-	zsvc_gateways_clear(vpls);
-	vpls->has_irb_ll = false;
+	zsvc_irb_clear(vpls);
+}
+
+/* The EVPNs of the bridge domain's VNIs reconcile soon. */
+static void zsvc_vpls_schedule(const struct zsvc_vpls *vpls)
+{
+	const struct zsvc_vpls_domain *dom;
+
+	darr_foreach_p (vpls->domains, dom)
+		if (dom->vni)
+			zebra_evpn_adv_schedule_vni(dom->vni);
 }
 
 static void zsvc_vpls_free(struct zsvc_vpls *vpls)
 {
+	zsvc_vpls_schedule(vpls);
 	zsvc_vplss_del(&vpls->l3vpn->vplss, vpls);
 	zsvc_vpls_clear(vpls);
 	XFREE(MTYPE_ZSVC_VPLS, vpls);
@@ -278,19 +363,27 @@ void zebra_services_terminate(void)
 		XFREE(MTYPE_ZSVC_DOMAIN, dom);
 	darr_free(zsvc_vni_devs);
 	darr_free(zsvc_vlan_svis);
+	darr_free(zsvc_macvlans);
 }
 
-/* "auto" or a MAC address. Returns true for auto. */
-static bool zsvc_get_auto_mac(const struct lyd_node *dnode, const char *xpath, struct ethaddr *mac)
+static enum zsvc_tri zsvc_get_tri(const struct lyd_node *dnode, const char *xpath)
 {
-	const char *value = yang_dnode_get_string(dnode, "%s", xpath);
+	if (!yang_dnode_exists(dnode, xpath))
+		return ZSVC_UNSET;
+	return strmatch(yang_dnode_get_string(dnode, "%s", xpath), "enable") ? ZSVC_ENABLE
+									     : ZSVC_DISABLE;
+}
 
-	if (strmatch(value, "auto")) {
-		memset(mac, 0, sizeof(*mac));
-		return true;
-	}
-	yang_str2mac(value, mac);
-	return false;
+static enum zsvc_routes zsvc_get_routes(const struct lyd_node *dnode)
+{
+	const char *value;
+
+	if (!yang_dnode_exists(dnode, "advertise/routes"))
+		return ZSVC_ROUTES_MAC_IP;
+	value = yang_dnode_get_string(dnode, "advertise/routes");
+	if (strmatch(value, "none"))
+		return ZSVC_ROUTES_NONE;
+	return strmatch(value, "mac") ? ZSVC_ROUTES_MAC : ZSVC_ROUTES_MAC_IP;
 }
 
 /* ------------------------------------------------------------------ */
@@ -346,13 +439,29 @@ static int zsvc_snapshot_ns(struct interface *ifp, void *arg)
 		v->br_ifindex = zif->link->ifindex;
 		v->vid = zif->l2info.vl.vid;
 		v->ifindex = ifp->ifindex;
+	} else if (zif->zif_type == ZEBRA_IF_MACVLAN && zif->link && ifp->hw_addr_len == ETH_ALEN) {
+		struct zsvc_macvlan *m = darr_append(zsvc_macvlans);
+
+		m->link_ifindex = zif->link->ifindex;
+		memcpy(m->mac.octet, ifp->hw_addr, ETH_ALEN);
+		m->ifindex = ifp->ifindex;
 	}
 	return ZNS_WALK_CONTINUE;
 }
 
+static int zsvc_macvlan_cmp(const void *a, const void *b)
+{
+	const struct zsvc_macvlan *x = a, *y = b;
+
+	if (x->link_ifindex != y->link_ifindex)
+		return numcmp(x->link_ifindex, y->link_ifindex);
+	return memcmp(&x->mac, &y->mac, sizeof(x->mac));
+}
+
 /*
  * Take the device snapshot: every VNI with the VXLAN device carrying it,
- * and every operative VLAN SVI by bridge and VLAN, in one interface walk.
+ * every operative VLAN SVI by bridge and VLAN, and every macvlan by the
+ * device it is stacked on and its MAC, in one interface walk.
  * Binding a bridge domain then only does indexed lookups. Taken once per
  * operational read (and per reconciliation run).
  */
@@ -360,7 +469,11 @@ static void zsvc_snapshot_refresh(void)
 {
 	darr_reset(zsvc_vni_devs);
 	darr_reset(zsvc_vlan_svis);
+	darr_reset(zsvc_macvlans);
 	zebra_ns_ifp_walk_all(zsvc_snapshot_ns, NULL);
+	if (darr_len(zsvc_macvlans) > 1)
+		qsort(zsvc_macvlans, darr_len(zsvc_macvlans), sizeof(*zsvc_macvlans),
+		      zsvc_macvlan_cmp);
 	if (darr_len(zsvc_vni_devs) > 1)
 		qsort(zsvc_vni_devs, darr_len(zsvc_vni_devs), sizeof(*zsvc_vni_devs),
 		      zsvc_vni_dev_cmp);
@@ -440,7 +553,7 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 		return;
 	}
 	id = vpls->domains[0].vni;
-	if (zsvc_vni_find(id) && zsvc_vni_find(id)->users > 1) {
+	if (zsvc_vni_users(id) > 1) {
 		b->state = ZSVC_SVI_AMBIGUOUS;
 		return;
 	}
@@ -481,6 +594,493 @@ static struct interface *zsvc_vpls_svi(const struct zsvc_vpls *vpls)
 	return zsvc_if_lookup(vpls->binding.svi_ifindex);
 }
 
+
+/* ------------------------------------------------------------------ */
+/* advertisement: what the IRB sets want, confirmed by the kernel      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Why a set advertises nothing, or not everything. The first group is
+ * operation: the set waits for something that comes and goes. The second
+ * is a disagreement between configuration and kernel, which zebra reports
+ * once it lasted ZSVC_WARN_HOLD_SECS seconds: a commit usually lands before the
+ * devices exist, so reporting at once would fire on every provisioning run.
+ */
+enum zsvc_adv_state {
+	ZSVC_ADV_ADVERTISED,
+	ZSVC_ADV_DISABLED,	  /* advertise/routes none, mac-ip advertise disable */
+	ZSVC_ADV_EVPN_NOT_READY,  /* EVPN off in BGP, or the VNI not announced to it */
+	ZSVC_ADV_NOT_BOUND,	  /* no SVI binding, see irb/svi-state */
+	ZSVC_ADV_DOMAIN_DOWN,	  /* the domain's transport is shut down */
+	ZSVC_ADV_DEVICE_DOWN,	  /* the device is down or protodown */
+	ZSVC_ADV_STANDBY,	  /* external-vrrp, the device lacks the addresses */
+	ZSVC_ADV_NO_DEVICE,	  /* no device with the set's MAC */
+	ZSVC_ADV_WRONG_VRF,	  /* the device is in another VRF than the SVI */
+	ZSVC_ADV_NO_MAC,	  /* unique mac auto, but the SVI carries an anycast set */
+	ZSVC_ADV_ADDRESS_MISSING, /* a configured address is not on the device */
+};
+
+static const char *const zsvc_adv_state_names[] = {
+	[ZSVC_ADV_ADVERTISED] = "advertised",
+	[ZSVC_ADV_DISABLED] = "disabled",
+	[ZSVC_ADV_EVPN_NOT_READY] = "evpn-not-ready",
+	[ZSVC_ADV_NOT_BOUND] = "not-bound",
+	[ZSVC_ADV_DOMAIN_DOWN] = "domain-down",
+	[ZSVC_ADV_DEVICE_DOWN] = "device-down",
+	[ZSVC_ADV_STANDBY] = "standby",
+	[ZSVC_ADV_NO_DEVICE] = "no-device",
+	[ZSVC_ADV_WRONG_VRF] = "wrong-vrf",
+	[ZSVC_ADV_NO_MAC] = "no-mac",
+	[ZSVC_ADV_ADDRESS_MISSING] = "address-missing",
+};
+
+/*
+ * The earliest time a waiting disagreement is reported, 0 if none waits.
+ * A pass over some VNIs only lowers it: the others still wait. The timer
+ * clears it and evaluates every VNI, which sets it again.
+ */
+static time_t zsvc_warn_next;
+
+static bool zsvc_adv_state_is_mismatch(enum zsvc_adv_state state)
+{
+	return state >= ZSVC_ADV_NO_DEVICE;
+}
+
+/* The device carrying mac for an IRB: the SVI itself, or a macvlan on it. */
+static struct interface *zsvc_set_device(struct interface *svi, bool on_svi,
+					 const struct ethaddr *mac)
+{
+	struct zsvc_macvlan key, *m;
+
+	if (on_svi) {
+		if (svi->hw_addr_len != ETH_ALEN || memcmp(svi->hw_addr, mac->octet, ETH_ALEN))
+			return NULL;
+		return svi;
+	}
+	key = (struct zsvc_macvlan){ .link_ifindex = svi->ifindex, .mac = *mac };
+	m = darr_len(zsvc_macvlans) ? bsearch(&key, zsvc_macvlans, darr_len(zsvc_macvlans),
+					      sizeof(key), zsvc_macvlan_cmp)
+				    : NULL;
+	return m ? zsvc_if_lookup(m->ifindex) : NULL;
+}
+
+static bool zsvc_if_up(struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	/*
+	 * Protodown counts as down whatever the carrier: zebra forces the
+	 * interface-down path on it, and FRR's vrrpd signals VRRP Backup so.
+	 */
+	return if_is_operative(ifp) && zif && !ZEBRA_IF_IS_PROTODOWN(zif);
+}
+
+/*
+ * Whether ifp carries the address; plen 0 matches any prefix length. An
+ * IPv6 address still in duplicate address detection, or one that failed
+ * it, is not usable: another node may own it.
+ */
+static bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr, uint8_t plen)
+{
+	struct connected *c;
+
+	frr_each (if_connected, ifp->connected, c) {
+		const struct prefix *p = c->address;
+
+		if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) || p->family != family)
+			continue;
+		if (CHECK_FLAG(c->flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED))
+			continue;
+		if (plen && p->prefixlen != plen)
+			continue;
+		if (family == AF_INET && IPV4_ADDR_SAME(&p->u.prefix4, addr))
+			return true;
+		if (family == AF_INET6 && IPV6_ADDR_SAME(&p->u.prefix6, addr))
+			return true;
+	}
+	return false;
+}
+
+/* One family's part of a set: its MAC, where it lives, its addresses. */
+struct zsvc_adv_part {
+	struct ethaddr mac;
+	bool on_svi;
+	bool unique;
+	bool anycast_external;
+	enum zsvc_routes routes;
+	int family;
+	/* addresses: n4/n6 of a4/a6 (plen 0 = any), and the link-local */
+	const struct prefix_ipv4 *u4;
+	const struct prefix_ipv6 *u6;
+	const struct in_addr *a4;
+	const struct in6_addr *a6;
+	uint n;
+	const struct in6_addr *ll;
+	bool ll_auto; /* also the device's own link-locals, with n > 0 */
+};
+
+static void zsvc_part_addr(const struct zsvc_adv_part *part, uint i, struct ipaddr *ip,
+			   uint8_t *plen)
+{
+	memset(ip, 0, sizeof(*ip));
+	*plen = 0;
+	if (part->family == AF_INET) {
+		ip->ipa_type = IPADDR_V4;
+		if (part->unique) {
+			ip->ipaddr_v4 = part->u4[i].prefix;
+			*plen = part->u4[i].prefixlen;
+		} else {
+			ip->ipaddr_v4 = part->a4[i];
+		}
+		return;
+	}
+	ip->ipa_type = IPADDR_V6;
+	if (i == part->n) {
+		ip->ipaddr_v6 = *part->ll;
+		return;
+	}
+	if (part->unique) {
+		ip->ipaddr_v6 = part->u6[i].prefix;
+		*plen = part->u6[i].prefixlen;
+	} else {
+		ip->ipaddr_v6 = part->a6[i];
+	}
+}
+
+/*
+ * Evaluate one family's part and hand its routes to cb (if not NULL). A
+ * part with addresses advertises those its device has; a MAC-only part
+ * advertises its MAC while the device has at least one of them (or has
+ * none configured).
+ */
+static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct interface *svi,
+					  const struct zsvc_adv_part *part, zsvc_adv_cb cb,
+					  void *arg, char *why, size_t whylen)
+{
+	struct interface *dev = zsvc_set_device(svi, part->on_svi, &part->mac);
+	uint total = part->n + (part->ll ? 1 : 0), present = 0;
+	struct zsvc_adv_entry e;
+
+	if (!dev) {
+		snprintfrr(why, whylen, "no device with MAC %pEA %s %s", &part->mac,
+			   part->on_svi ? "is" : "is stacked on", svi->name);
+		return ZSVC_ADV_NO_DEVICE;
+	}
+	/* the device owns the addresses: it routes them in its own VRF */
+	if (dev->vrf != svi->vrf) {
+		snprintfrr(why, whylen, "%s is in VRF %s, %s in %s", dev->name, dev->vrf->name,
+			   svi->name, svi->vrf->name);
+		return ZSVC_ADV_WRONG_VRF;
+	}
+	if (!zsvc_if_up(dev))
+		return ZSVC_ADV_DEVICE_DOWN;
+
+	for (uint i = 0; i < total; i++) {
+		struct ipaddr ip;
+		uint8_t plen;
+
+		zsvc_part_addr(part, i, &ip, &plen);
+		if (zsvc_if_has_addr(dev, part->family, &ip.ip.addr, plen))
+			present++;
+		else if (!part->anycast_external)
+			snprintfrr(why, whylen, "%pIA is not on %s, or tentative there", &ip,
+				   dev->name);
+	}
+
+	/*
+	 * external-vrrp: a node holding none of the family's addresses is the
+	 * backup and exports nothing, also not the link-locals its device
+	 * keeps.
+	 */
+	if (part->anycast_external && total && !present)
+		return ZSVC_ADV_STANDBY;
+
+	memset(&e, 0, sizeof(e));
+	e.ifindex = dev->ifindex;
+	e.mac = part->mac;
+	e.unique = part->unique;
+	e.anycast = !part->unique;
+	e.router = part->family == AF_INET6 && vpls->router_flag == ZSVC_ENABLE;
+
+	for (uint i = 0; part->routes == ZSVC_ROUTES_MAC_IP && cb && i < total; i++) {
+		uint8_t plen;
+
+		zsvc_part_addr(part, i, &e.ip, &plen);
+		if (zsvc_if_has_addr(dev, part->family, &e.ip.ip.addr, plen))
+			cb(&e, arg);
+	}
+
+	/*
+	 * link-local auto: whatever link-locals the device has, never missing.
+	 * The kernel derives them from the device's MAC (EUI-64), so an
+	 * anycast set's auto link-local is the same on every node.
+	 */
+	if (part->ll_auto && part->n && part->routes == ZSVC_ROUTES_MAC_IP && cb) {
+		struct connected *c;
+
+		frr_each (if_connected, dev->connected, c) {
+			const struct prefix *p = c->address;
+
+			if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) || p->family != AF_INET6 ||
+			    !IN6_IS_ADDR_LINKLOCAL(&p->u.prefix6) ||
+			    CHECK_FLAG(c->flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED))
+				continue;
+			e.ip.ipa_type = IPADDR_V6;
+			e.ip.ipaddr_v6 = p->u.prefix6;
+			cb(&e, arg);
+		}
+	}
+
+	if (part->routes == ZSVC_ROUTES_MAC && (present || !total) && cb) {
+		e.ip.ipa_type = IPADDR_NONE;
+		e.mac_only = true;
+		cb(&e, arg);
+	}
+
+	if (present == total || part->anycast_external)
+		return ZSVC_ADV_ADVERTISED;
+	return ZSVC_ADV_ADDRESS_MISSING;
+}
+
+/* The worse of two states: a mismatch first, then anything not advertised. */
+static enum zsvc_adv_state zsvc_adv_worse(enum zsvc_adv_state a, enum zsvc_adv_state b)
+{
+	return a > b ? a : b;
+}
+
+/*
+ * Evaluate a set: idx -1 is the unique set, else anycasts[idx]. The
+ * bridge domain must be bound (zsvc_vpls_resolve) with the current
+ * snapshot.
+ */
+static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, zsvc_adv_cb cb,
+					 void *arg, char *why, size_t whylen)
+{
+	const struct zsvc_vpls_domain *dom = darr_len(vpls->domains) ? &vpls->domains[0] : NULL;
+	const struct zsvc_domain *domain;
+	struct interface *svi;
+	struct zsvc_adv_part part = {};
+	enum zsvc_adv_state state = ZSVC_ADV_ADVERTISED;
+
+	why[0] = '\0';
+	if (!dom || dom->mac_ip_advertise == ZSVC_DISABLE)
+		return ZSVC_ADV_DISABLED;
+	domain = zsvc_domain_find(dom->name);
+	if (!domain || !domain->enabled)
+		return ZSVC_ADV_DOMAIN_DOWN;
+	svi = zsvc_vpls_svi(vpls);
+	if (!svi)
+		return ZSVC_ADV_NOT_BOUND;
+	if (!zebra_evpn_adv_vni_ready(dom->vni))
+		return ZSVC_ADV_EVPN_NOT_READY;
+
+	if (idx < 0) {
+		const struct zsvc_unique *u = &vpls->unique;
+
+		/* Nothing configured: no addresses and no MAC of its own. */
+		if (u->routes == ZSVC_ROUTES_NONE ||
+		    (u->mac_auto && !darr_len(u->addr4) && !darr_len(u->addr6) && !u->has_ll))
+			return ZSVC_ADV_DISABLED;
+		part.unique = true;
+		part.routes = u->routes;
+		part.on_svi = vpls->svi_anycast < 0;
+		if (!u->mac_auto)
+			part.mac = u->mac;
+		else if (!part.on_svi)
+			return ZSVC_ADV_NO_MAC;
+		else if (svi->hw_addr_len == ETH_ALEN)
+			memcpy(part.mac.octet, svi->hw_addr, ETH_ALEN);
+		else
+			return ZSVC_ADV_NO_DEVICE;
+
+		/* IPv4 part, also the MAC-only part of a set without addresses */
+		part.family = AF_INET;
+		part.u4 = u->addr4;
+		part.n = darr_len(u->addr4);
+		if (part.n || !(darr_len(u->addr6) || u->has_ll))
+			state = zsvc_part_eval(vpls, svi, &part, cb, arg, why, whylen);
+
+		part.family = AF_INET6;
+		part.u6 = u->addr6;
+		part.n = darr_len(u->addr6);
+		part.ll = u->has_ll ? &u->ll : NULL;
+		part.ll_auto = u->ll_auto;
+		if (part.n || part.ll)
+			state = zsvc_adv_worse(state, zsvc_part_eval(vpls, svi, &part, cb, arg,
+								     why, whylen));
+		return state;
+	}
+
+	const struct zsvc_anycast *set = &vpls->anycasts[idx];
+
+	if (set->routes == ZSVC_ROUTES_NONE)
+		return ZSVC_ADV_DISABLED;
+	part.routes = set->routes;
+	part.on_svi = vpls->svi_anycast == idx;
+	part.anycast_external = set->external;
+
+	if (set->has4) {
+		part.family = AF_INET;
+		part.mac = set->mac4;
+		part.a4 = set->addr4;
+		part.n = darr_len(set->addr4);
+		state = zsvc_part_eval(vpls, svi, &part, cb, arg, why, whylen);
+	}
+	if (set->has6) {
+		/* A dual-stack MAC-only set hands its MAC over twice, the
+		 * engine keeps one route per MAC.
+		 */
+		part.family = AF_INET6;
+		part.mac = set->mac6;
+		part.a6 = set->addr6;
+		part.n = darr_len(set->addr6);
+		part.ll = set->has_ll ? &set->ll : NULL;
+		part.ll_auto = set->ll_auto;
+		state = zsvc_adv_worse(state,
+				       zsvc_part_eval(vpls, svi, &part, cb, arg, why, whylen));
+	}
+	return state;
+}
+
+/* Report a lasting disagreement once, and its end. */
+static void zsvc_warn(const struct zsvc_vpls *vpls, const char *set_name, struct zsvc_warn *w,
+		      enum zsvc_adv_state state, const char *why)
+{
+	time_t now = monotime(NULL);
+
+	if (!zsvc_adv_state_is_mismatch(state)) {
+		if (w->warned)
+			zlog_info("frr-services: l3vpn %s vpls %s %s: advertised again",
+				  vpls->l3vpn->name, vpls->name, set_name);
+		memset(w, 0, sizeof(*w));
+		return;
+	}
+	if (w->state != (int)state) {
+		w->state = state;
+		w->since = now;
+		w->warned = false;
+	}
+	if (w->warned)
+		return;
+	if (now - w->since < ZSVC_WARN_HOLD_SECS) {
+		if (!zsvc_warn_next || w->since + ZSVC_WARN_HOLD_SECS < zsvc_warn_next)
+			zsvc_warn_next = w->since + ZSVC_WARN_HOLD_SECS;
+		return;
+	}
+	w->warned = true;
+	flog_warn(EC_ZEBRA_SVC_IRB_MISMATCH,
+		  "frr-services: l3vpn %s vpls %s %s is not advertised for %u s: %s (%s)",
+		  vpls->l3vpn->name, vpls->name, set_name, ZSVC_WARN_HOLD_SECS,
+		  zsvc_adv_state_names[state], why[0] ? why : "-");
+}
+
+#ifdef GNU_LINUX
+extern struct zebra_privs_t zserv_privs;
+
+/* Set a per-device sysctl (net.<af>.conf.<ifname>.<knob>) if it differs. */
+static void zsvc_sysctl_set(const char *af, const char *ifname, const char *knob, int value)
+{
+	char path[128], cur[16] = "";
+	FILE *f;
+
+	snprintfrr(path, sizeof(path), "/proc/sys/net/%s/conf/%s/%s", af, ifname, knob);
+	f = fopen(path, "r");
+	if (f) {
+		if (!fgets(cur, sizeof(cur), f))
+			cur[0] = '\0';
+		fclose(f);
+		if (atoi(cur) == value && cur[0])
+			return;
+	}
+	frr_with_privs (&zserv_privs) {
+		f = fopen(path, "w");
+		if (!f || fprintf(f, "%d\n", value) < 0) {
+			flog_err_sys(EC_LIB_SYSTEM_CALL, "frr-services: cannot write %s: %s", path,
+				     safe_strerror(errno));
+			if (f)
+				fclose(f);
+			break;
+		}
+		fclose(f);
+	}
+}
+#endif
+
+/*
+ * Learning from unsolicited ARP replies and NAs on the bound SVI: 2 is
+ * "only from the subnet" in both knobs. Unset leaves the kernel alone.
+ */
+static void zsvc_apply_learning(const struct zsvc_vpls *vpls)
+{
+#ifdef GNU_LINUX
+	struct interface *svi = zsvc_vpls_svi(vpls);
+	int value;
+
+	if (!svi || vpls->learning == ZSVC_UNSET)
+		return;
+	value = vpls->learning == ZSVC_ENABLE ? 2 : 0;
+	zsvc_sysctl_set("ipv4", svi->name, "arp_accept", value);
+	zsvc_sysctl_set("ipv6", svi->name, "accept_untracked_na", value);
+#endif
+}
+
+bool zsvc_vni_mac_ip_advertise(vni_t vni)
+{
+	struct zsvc_vni *v = zsvc_vni_find(vni);
+	const struct zsvc_vpls_domain *dom;
+
+	if (!v || darr_len(v->users) != 1)
+		return true;
+	darr_foreach_p (v->users[0]->domains, dom)
+		if (dom->vni == vni)
+			return dom->mac_ip_advertise != ZSVC_DISABLE;
+	return true;
+}
+
+void zsvc_adv_begin(bool all)
+{
+	zsvc_snapshot_refresh();
+	if (all)
+		zsvc_warn_next = 0;
+}
+
+bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg)
+{
+	struct zsvc_vni *v = zsvc_vni_find(vni);
+	struct zsvc_vpls *vpls;
+	char why[160];
+
+	if (!v || darr_len(v->users) != 1)
+		return false;
+	vpls = v->users[0];
+	if (!vpls->has_irb)
+		return false;
+
+	zsvc_vpls_resolve(vpls);
+	zsvc_apply_learning(vpls);
+
+	zsvc_warn(vpls, "unique", &vpls->unique.warn,
+		  zsvc_set_eval(vpls, -1, cb, arg, why, sizeof(why)), why);
+	for (uint i = 0; i < darr_len(vpls->anycasts); i++) {
+		struct zsvc_anycast *set = &vpls->anycasts[i];
+		char name[ZSVC_NAMSIZ + 8];
+
+		snprintfrr(name, sizeof(name), "anycast %s", set->name);
+		zsvc_warn(vpls, name, &set->warn,
+			  zsvc_set_eval(vpls, i, cb, arg, why, sizeof(why)), why);
+	}
+	return true;
+}
+
+long zsvc_adv_warn_delay(void)
+{
+	time_t now = monotime(NULL);
+
+	if (!zsvc_warn_next)
+		return -1;
+	return zsvc_warn_next > now ? zsvc_warn_next - now : 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* reconcile from configuration                                        */
 /* ------------------------------------------------------------------ */
@@ -495,6 +1095,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 			zsvc_domains_del(&zsvc_domains, dom);
 			XFREE(MTYPE_ZSVC_DOMAIN, dom);
 		}
+		zebra_evpn_adv_schedule_all();
 		return;
 	}
 
@@ -505,10 +1106,14 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 	}
 	dom->enabled = !yang_dnode_exists(args->dnode, "vxlan") ||
 		       yang_dnode_get_enum(args->dnode, "vxlan/admin-state") == 0;
+
+	/* The transport's admin-state gates every bridge domain in it. */
+	zebra_evpn_adv_schedule_all();
 }
 
 static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 {
+	struct zsvc_vpls *vpls;
 	const char *name = yang_dnode_get_string(args->dnode, "name");
 	struct zsvc_l3vpn *l3vpn = zsvc_l3vpn_find(name);
 
@@ -527,62 +1132,95 @@ static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 
 	strlcpy(l3vpn->vrf, zsvc_l3vpn_vrf(args->dnode, &l3vpn->vrf_configured),
 		sizeof(l3vpn->vrf));
+
+	/* The VRF binds the bridge domains to their SVIs. */
+	frr_each (zsvc_vplss, &l3vpn->vplss, vpls)
+		zsvc_vpls_schedule(vpls);
 }
 
-static void zsvc_vpls_load_gateway(struct zsvc_vpls *vpls, const struct lyd_node *gnode)
+static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node *anode)
 {
-	struct zsvc_gateway *gw = darr_append(vpls->gateways);
-	const struct lyd_node *child;
+	struct zsvc_anycast *set = darr_append(vpls->anycasts);
+	const struct lyd_node *child, *af;
 
-	memset(gw, 0, sizeof(*gw));
-	gw->id = yang_dnode_get_uint8(gnode, "id");
-	gw->mac_configured = zsvc_gateway_mac(gnode, false, &gw->mac4);
-	zsvc_gateway_mac(gnode, true, &gw->mac6);
+	memset(set, 0, sizeof(*set));
+	set->vpls = vpls;
+	strlcpy(set->name, yang_dnode_get_string(anode, "name"), sizeof(set->name));
+	set->mac_configured = zsvc_anycast_mac(anode, false, &set->mac4);
+	zsvc_anycast_mac(anode, true, &set->mac6);
+	set->has4 = zsvc_anycast_has_af(anode, false);
+	set->has6 = zsvc_anycast_has_af(anode, true);
+	set->external = strmatch(yang_dnode_get_string(anode, "redundancy-mode"), "external-vrrp");
+	set->routes = zsvc_get_routes(anode);
 
-	LY_LIST_FOR (lyd_child(gnode), child) {
+	LY_LIST_FOR (lyd_child(anode), child) {
 		if (strmatch(child->schema->name, "ipv4"))
-			yang_dnode_get_ipv4(darr_append(gw->vip4), child, NULL);
+			yang_dnode_get_ipv4(darr_append(set->addr4), child, NULL);
 	}
-	if (yang_dnode_exists(gnode, "ipv6/link-local")) {
-		gw->has_vip6_ll = true;
-		yang_dnode_get_ipv6(&gw->vip6_ll, gnode, "ipv6/link-local");
-	}
-	if (yang_dnode_exists(gnode, "ipv6")) {
-		LY_LIST_FOR (lyd_child(yang_dnode_get(gnode, "ipv6")), child) {
+	af = yang_dnode_get(anode, "ipv6");
+	if (af) {
+		LY_LIST_FOR (lyd_child(af), child) {
 			if (strmatch(child->schema->name, "address"))
-				yang_dnode_get_ipv6(darr_append(gw->vip6), child, NULL);
+				yang_dnode_get_ipv6(darr_append(set->addr6), child, NULL);
 		}
 	}
+	set->has_ll = zsvc_link_local(af, &set->ll, &set->ll_auto);
+}
+
+static void zsvc_vpls_load_unique(struct zsvc_vpls *vpls, const struct lyd_node *unode)
+{
+	struct zsvc_unique *u = &vpls->unique;
+	const struct lyd_node *child, *af;
+	const char *mac = yang_dnode_get_string(unode, "mac");
+
+	u->mac_auto = strmatch(mac, "auto");
+	if (!u->mac_auto)
+		yang_str2mac(mac, &u->mac);
+	u->routes = zsvc_get_routes(unode);
+
+	af = yang_dnode_get(unode, "ipv4");
+	if (af) {
+		LY_LIST_FOR (lyd_child(af), child) {
+			if (strmatch(child->schema->name, "address"))
+				yang_dnode_get_ipv4p(darr_append(u->addr4), child, NULL);
+		}
+	}
+	af = yang_dnode_get(unode, "ipv6");
+	if (af) {
+		LY_LIST_FOR (lyd_child(af), child) {
+			if (strmatch(child->schema->name, "address"))
+				yang_dnode_get_ipv6p(darr_append(u->addr6), child, NULL);
+		}
+	}
+	u->has_ll = zsvc_link_local(af, &u->ll, &u->ll_auto);
 }
 
 static void zsvc_vpls_load_irb(struct zsvc_vpls *vpls, const struct lyd_node *irb)
 {
-	const struct lyd_node *child, *af;
+	const struct lyd_node *child, *on_svi;
+	const char *on_svi_name;
 
-	vpls->irb_mac_auto = zsvc_get_auto_mac(irb, "mac", &vpls->irb_mac);
-
-	af = yang_dnode_get(irb, "ipv4");
-	if (af) {
-		LY_LIST_FOR (lyd_child(af), child) {
-			if (strmatch(child->schema->name, "address"))
-				yang_dnode_get_ipv4p(darr_append(vpls->irb4), child, NULL);
-		}
-	}
-	af = yang_dnode_get(irb, "ipv6");
-	if (af) {
-		LY_LIST_FOR (lyd_child(af), child) {
-			if (strmatch(child->schema->name, "address"))
-				yang_dnode_get_ipv6p(darr_append(vpls->irb6), child, NULL);
-		}
-		if (yang_dnode_exists(af, "link-local")) {
-			vpls->has_irb_ll = true;
-			yang_dnode_get_ipv6(&vpls->irb_ll, af, "link-local");
-		}
-	}
+	vpls->has_irb = true;
+	vpls->learning = zsvc_get_tri(irb, "unsolicited-neighbor-learning");
+	vpls->router_flag = zsvc_get_tri(irb, "advertise-router-flag");
+	vpls->unique.mac_auto = true;
+	vpls->unique.routes = ZSVC_ROUTES_MAC_IP;
 
 	LY_LIST_FOR (lyd_child(irb), child) {
-		if (strmatch(child->schema->name, "gateway"))
-			zsvc_vpls_load_gateway(vpls, child);
+		if (strmatch(child->schema->name, "unique"))
+			zsvc_vpls_load_unique(vpls, child);
+		else if (strmatch(child->schema->name, "anycast"))
+			zsvc_vpls_load_anycast(vpls, child);
+	}
+
+	/* The set on the SVI, by the same rule as validation. */
+	on_svi = zsvc_irb_svi_anycast(irb);
+	on_svi_name = on_svi ? yang_dnode_get_string(on_svi, "name") : NULL;
+	for (uint i = 0; on_svi_name && i < darr_len(vpls->anycasts); i++) {
+		if (strmatch(vpls->anycasts[i].name, on_svi_name)) {
+			vpls->svi_anycast = i;
+			break;
+		}
 	}
 }
 
@@ -619,11 +1257,13 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 	if (!vpls) {
 		vpls = XCALLOC(MTYPE_ZSVC_VPLS, sizeof(*vpls));
 		strlcpy(vpls->name, name, sizeof(vpls->name));
+		vpls->svi_anycast = -1;
 		vpls->l3vpn = l3vpn;
 		zsvc_vplss_add(&l3vpn->vplss, vpls);
 	}
 
 	/* Rebuild the whole bridge domain from its configuration. */
+	zsvc_vpls_schedule(vpls);
 	zsvc_vpls_clear(vpls);
 	LY_LIST_FOR (lyd_child(args->dnode), child) {
 		if (strmatch(child->schema->name, "domain")) {
@@ -633,12 +1273,14 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 			dom->vni = yang_dnode_exists(child, "evpn/vni")
 					   ? yang_dnode_get_uint32(child, "evpn/vni")
 					   : 0;
+			dom->mac_ip_advertise = zsvc_get_tri(child, "evpn/mac-ip/advertise");
 			if (dom->vni)
-				zsvc_vni_ref(dom->vni);
+				zsvc_vni_ref(dom->vni, vpls);
 		} else if (strmatch(child->schema->name, "irb")) {
 			zsvc_vpls_load_irb(vpls, child);
 		}
 	}
+	zsvc_vpls_schedule(vpls);
 }
 
 /* ------------------------------------------------------------------ */
@@ -728,15 +1370,21 @@ static const void *zsvc_vpls_lookup_entry(struct nb_cb_lookup_entry_args *args)
 	return vpls;
 }
 
-/* auto: the MAC of the SVI the bridge domain is bound to, if resolved. */
-static bool zsvc_irb_mac(const struct zsvc_vpls *vpls, struct ethaddr *mac)
+/*
+ * The unique MAC. auto: the MAC of the SVI the bridge domain is bound to,
+ * if resolved, and only while the SVI carries the unique set: with an
+ * anycast set on the SVI the SVI's MAC is that set's.
+ */
+static bool zsvc_unique_mac(const struct zsvc_vpls *vpls, struct ethaddr *mac)
 {
 	struct interface *svi;
 
-	if (!vpls->irb_mac_auto) {
-		*mac = vpls->irb_mac;
+	if (!vpls->unique.mac_auto) {
+		*mac = vpls->unique.mac;
 		return true;
 	}
+	if (vpls->svi_anycast >= 0)
+		return false;
 	svi = zsvc_vpls_svi(vpls);
 	if (!svi || svi->hw_addr_len != ETH_ALEN)
 		return false;
@@ -744,23 +1392,23 @@ static bool zsvc_irb_mac(const struct zsvc_vpls *vpls, struct ethaddr *mac)
 	return true;
 }
 
-static struct yang_data *zsvc_irb_oper_mac_get_elem(struct nb_cb_get_elem_args *args)
+static struct yang_data *zsvc_unique_oper_mac_get_elem(struct nb_cb_get_elem_args *args)
 {
 	struct ethaddr mac;
 
-	if (!zsvc_irb_mac(args->list_entry, &mac))
+	if (!zsvc_unique_mac(args->list_entry, &mac))
 		return NULL;
 	return yang_data_new_mac(args->xpath, &mac);
 }
 
-static struct yang_data *zsvc_irb_mac_origin_get_elem(struct nb_cb_get_elem_args *args)
+static struct yang_data *zsvc_unique_mac_origin_get_elem(struct nb_cb_get_elem_args *args)
 {
 	const struct zsvc_vpls *vpls = args->list_entry;
 	struct ethaddr mac;
 
-	if (!zsvc_irb_mac(vpls, &mac))
+	if (!zsvc_unique_mac(vpls, &mac))
 		return NULL;
-	return yang_data_new_string(args->xpath, zsvc_origin(!vpls->irb_mac_auto, false));
+	return yang_data_new_string(args->xpath, zsvc_origin(!vpls->unique.mac_auto, false));
 }
 
 /* Only a bound SVI: in a mismatch the device is another tenant's. */
@@ -780,60 +1428,103 @@ static struct yang_data *zsvc_irb_svi_state_get_elem(struct nb_cb_get_elem_args 
 	return yang_data_new_string(args->xpath, zsvc_svi_state_names[vpls->binding.state]);
 }
 
-static const void *zsvc_gateway_get_next(struct nb_cb_get_next_args *args)
+static struct yang_data *zsvc_set_state_elem(struct nb_cb_get_elem_args *args,
+					     const struct zsvc_vpls *vpls, int idx, bool detail)
 {
-	const struct zsvc_vpls *vpls = args->parent_list_entry;
-	const struct zsvc_gateway *gw = args->list_entry;
+	enum zsvc_adv_state state;
+	char why[160];
 
-	if (!darr_len(vpls->gateways))
+	if (!vpls->has_irb)
 		return NULL;
-	if (!gw)
-		return &vpls->gateways[0];
-	if (gw + 1 >= vpls->gateways + darr_len(vpls->gateways))
+	state = zsvc_set_eval(vpls, idx, NULL, NULL, why, sizeof(why));
+	if (!detail)
+		return yang_data_new_string(args->xpath, zsvc_adv_state_names[state]);
+	if (!zsvc_adv_state_is_mismatch(state) || !why[0])
 		return NULL;
-	return gw + 1;
+	return yang_data_new_string(args->xpath, why);
 }
 
-static int zsvc_gateway_get_keys(struct nb_cb_get_keys_args *args)
+static struct yang_data *zsvc_unique_advertise_state_get_elem(struct nb_cb_get_elem_args *args)
 {
-	const struct zsvc_gateway *gw = args->list_entry;
+	return zsvc_set_state_elem(args, args->list_entry, -1, false);
+}
+
+static struct yang_data *zsvc_unique_advertise_detail_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_set_state_elem(args, args->list_entry, -1, true);
+}
+
+static struct yang_data *zsvc_anycast_advertise_state_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct zsvc_anycast *set = args->list_entry;
+
+	return zsvc_set_state_elem(args, set->vpls, set - set->vpls->anycasts, false);
+}
+
+static struct yang_data *zsvc_anycast_advertise_detail_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct zsvc_anycast *set = args->list_entry;
+
+	return zsvc_set_state_elem(args, set->vpls, set - set->vpls->anycasts, true);
+}
+
+static const void *zsvc_anycast_get_next(struct nb_cb_get_next_args *args)
+{
+	const struct zsvc_vpls *vpls = args->parent_list_entry;
+	const struct zsvc_anycast *set = args->list_entry;
+
+	if (!darr_len(vpls->anycasts))
+		return NULL;
+	if (!set)
+		return &vpls->anycasts[0];
+	if (set + 1 >= vpls->anycasts + darr_len(vpls->anycasts))
+		return NULL;
+	return set + 1;
+}
+
+static int zsvc_anycast_get_keys(struct nb_cb_get_keys_args *args)
+{
+	const struct zsvc_anycast *set = args->list_entry;
 
 	args->keys->num = 1;
-	snprintfrr(args->keys->key[0], sizeof(args->keys->key[0]), "%u", gw->id);
+	strlcpy(args->keys->key[0], set->name, sizeof(args->keys->key[0]));
 	return NB_OK;
 }
 
-static const void *zsvc_gateway_lookup_entry(struct nb_cb_lookup_entry_args *args)
+static const void *zsvc_anycast_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
 	const struct zsvc_vpls *vpls = args->parent_list_entry;
-	const struct zsvc_gateway *gw;
-	unsigned long id = strtoul(args->keys->key[0], NULL, 10);
+	const struct zsvc_anycast *set;
 
-	darr_foreach_p (vpls->gateways, gw)
-		if (gw->id == id)
-			return gw;
+	darr_foreach_p (vpls->anycasts, set)
+		if (strmatch(set->name, args->keys->key[0]))
+			return set;
 	return NULL;
 }
 
-static struct yang_data *zsvc_gateway_oper_mac_ipv4_get_elem(struct nb_cb_get_elem_args *args)
+static struct yang_data *zsvc_anycast_oper_mac_ipv4_get_elem(struct nb_cb_get_elem_args *args)
 {
-	const struct zsvc_gateway *gw = args->list_entry;
+	const struct zsvc_anycast *set = args->list_entry;
 
-	return yang_data_new_mac(args->xpath, &gw->mac4);
+	if (!set->has4)
+		return NULL;
+	return yang_data_new_mac(args->xpath, &set->mac4);
 }
 
-static struct yang_data *zsvc_gateway_oper_mac_ipv6_get_elem(struct nb_cb_get_elem_args *args)
+static struct yang_data *zsvc_anycast_oper_mac_ipv6_get_elem(struct nb_cb_get_elem_args *args)
 {
-	const struct zsvc_gateway *gw = args->list_entry;
+	const struct zsvc_anycast *set = args->list_entry;
 
-	return yang_data_new_mac(args->xpath, &gw->mac6);
+	if (!set->has6)
+		return NULL;
+	return yang_data_new_mac(args->xpath, &set->mac6);
 }
 
-static struct yang_data *zsvc_gateway_mac_origin_get_elem(struct nb_cb_get_elem_args *args)
+static struct yang_data *zsvc_anycast_mac_origin_get_elem(struct nb_cb_get_elem_args *args)
 {
-	const struct zsvc_gateway *gw = args->list_entry;
+	const struct zsvc_anycast *set = args->list_entry;
 
-	return yang_data_new_string(args->xpath, zsvc_origin(gw->mac_configured, false));
+	return yang_data_new_string(args->xpath, zsvc_origin(set->mac_configured, false));
 }
 
 /* ------------------------------------------------------------------ */
@@ -877,12 +1568,20 @@ const struct frr_yang_module_info frr_services_info = {
 			.cbs.lookup_entry = zsvc_vpls_lookup_entry,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/oper-mac",
-			.cbs.get_elem = zsvc_irb_oper_mac_get_elem,
+			.xpath = SVC "/l3vpn/vpls/irb/unique/oper-mac",
+			.cbs.get_elem = zsvc_unique_oper_mac_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/mac-origin",
-			.cbs.get_elem = zsvc_irb_mac_origin_get_elem,
+			.xpath = SVC "/l3vpn/vpls/irb/unique/mac-origin",
+			.cbs.get_elem = zsvc_unique_mac_origin_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/irb/unique/advertise-state",
+			.cbs.get_elem = zsvc_unique_advertise_state_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/irb/unique/advertise-detail",
+			.cbs.get_elem = zsvc_unique_advertise_detail_get_elem,
 		},
 		{
 			.xpath = SVC "/l3vpn/vpls/irb/oper-svi",
@@ -893,22 +1592,30 @@ const struct frr_yang_module_info frr_services_info = {
 			.cbs.get_elem = zsvc_irb_svi_state_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/gateway",
-			.cbs.get_next = zsvc_gateway_get_next,
-			.cbs.get_keys = zsvc_gateway_get_keys,
-			.cbs.lookup_entry = zsvc_gateway_lookup_entry,
+			.xpath = SVC "/l3vpn/vpls/irb/anycast",
+			.cbs.get_next = zsvc_anycast_get_next,
+			.cbs.get_keys = zsvc_anycast_get_keys,
+			.cbs.lookup_entry = zsvc_anycast_lookup_entry,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/gateway/oper-mac-ipv4",
-			.cbs.get_elem = zsvc_gateway_oper_mac_ipv4_get_elem,
+			.xpath = SVC "/l3vpn/vpls/irb/anycast/oper-mac-ipv4",
+			.cbs.get_elem = zsvc_anycast_oper_mac_ipv4_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/gateway/oper-mac-ipv6",
-			.cbs.get_elem = zsvc_gateway_oper_mac_ipv6_get_elem,
+			.xpath = SVC "/l3vpn/vpls/irb/anycast/oper-mac-ipv6",
+			.cbs.get_elem = zsvc_anycast_oper_mac_ipv6_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/gateway/mac-origin",
-			.cbs.get_elem = zsvc_gateway_mac_origin_get_elem,
+			.xpath = SVC "/l3vpn/vpls/irb/anycast/mac-origin",
+			.cbs.get_elem = zsvc_anycast_mac_origin_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/irb/anycast/advertise-state",
+			.cbs.get_elem = zsvc_anycast_advertise_state_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/irb/anycast/advertise-detail",
+			.cbs.get_elem = zsvc_anycast_advertise_detail_get_elem,
 		},
 		{
 			.xpath = NULL,
