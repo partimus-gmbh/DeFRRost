@@ -615,6 +615,9 @@ static int vty_command(struct vty *vty, char *buf)
 	GETRUSAGE(&before);
 
 	ret = cmd_execute(vty, buf, NULL, 0);
+	/* a command that answers later tells it in vty_mgmt_resume_response() */
+	if (vty->mgmt_load && ret != CMD_SUCCESS && ret != CMD_SUSPEND)
+		vty->mgmt_load_failed = true;
 
 	GETRUSAGE(&after);
 

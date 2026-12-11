@@ -322,10 +322,24 @@ MGMTd tells by the integrated file alone whether a load is coming: started
 with ``-f FILE`` on a system where :file:`frr.conf` exists, it waits the 60
 seconds for a load of a configuration file that may never come.
 
+A backend's first configuration replaces everything it holds under the paths
+it subscribed: what MGMTd deleted while the backend was not connected to it
+goes. A backend that outlives MGMTd and holds configuration therefore gets
+its first configuration only once running is whole: MGMTd has read its own
+files and no :file:`frr.conf` exists, or a load of a configuration file
+(``vtysh -b``, ``vtysh -f``, frr-reload.py) ended with every command and
+commit applied. Until then it keeps what it holds and forwards on it, checks
+each commit as above without applying it, and is shown ``not in sync``. A
+load that fails, a load that never comes (the 60 seconds pass) and a command
+outside a load leave it so: a later load that is applied brings it into
+sync. A backend that holds nothing gets running when the startup
+configuration is complete, at the latest after the 60 seconds.
+
 MGMTd logs when it starts waiting for the load and when the backends get
 their configuration, ``show mgmt backend-adapter all`` shows the state
-(``Startup-Config``) and for each backend whether its first configuration is
-held (``Initial-Config``).
+(``Startup-Config``), whether running is whole (``Running-Config``), and for
+each backend whether it holds configuration (``Holds-Config``) and whether
+its first configuration is held (``Initial-Config``).
 
 MGMTD Transaction Engine
 ========================
@@ -403,15 +417,20 @@ the MD-CLI (:ref:`md-cli`). The legacy CLI has no staging commands, see
 MGMT Show commands
 ==================
 
-.. clicmd:: show mgmt backend-adapter all
+.. clicmd:: show mgmt backend-adapter all [json]
 
     This command shows the backend adapter information and the clients/daemons
     connected to the adapters: first the state of MGMTd's startup
     configuration (``Startup-Config``: whether MGMTd still reads its files or
     waits for a load of :file:`frr.conf`, with the seconds left, or why it is
-    complete), then for each backend whether its first configuration is
-    ``held`` for it, ``sending`` or ``sent``. MGMTd's own client gets no
-    configuration from it and shows ``none``.
+    complete) and whether running is whole (``Running-Config``), then for
+    each backend whether it holds configuration (``Holds-Config``) and
+    whether its first configuration is ``held`` for it, ``not in sync``,
+    ``sending`` or ``sent``. MGMTd's own client gets no configuration from it
+    and shows ``none``. With ``json`` the same as ``startupConfig``
+    (``state``, ``cause`` or ``secondsLeft``, ``runningWhole``) and
+    ``adapters`` (``name``, ``clientId``, ``initialConfig``,
+    ``holdsConfig``).
 
 .. clicmd:: show mgmt backend-yang-xpath-registry
 

@@ -248,6 +248,13 @@ struct vty {
 	 * refused commit and leaving the mode release them (mgmtd).
 	 */
 	bool mgmt_config_locked;
+	/*
+	 * The session is a load of a file: it entered the configuration mode
+	 * with file-lock, until it leaves it. failed: a command of the load
+	 * failed, a commit of it included (mgmtd).
+	 */
+	bool mgmt_load;
+	bool mgmt_load_failed;
 	/* The YANG section of a configuration file as vtysh sends it (mgmtd). */
 	char *mgmt_yang_section;
 	size_t mgmt_yang_section_len;

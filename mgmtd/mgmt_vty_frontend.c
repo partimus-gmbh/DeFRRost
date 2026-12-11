@@ -93,6 +93,8 @@ void vty_mgmt_resume_response(struct vty *vty, int ret)
 			ret == CMD_SUCCESS ? "success" : "failed");
 
 	vty->mgmt_req_pending_cmd = NULL;
+	if (vty->mgmt_load && ret != CMD_SUCCESS)
+		vty->mgmt_load_failed = true;
 
 	vty_resume_response(vty, ret);
 }
@@ -729,6 +731,8 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 	vty->pending_allowed = true;
 	vty->mgmt_config_locked = true;
 	/* a load of a file: the first one may be the startup configuration */
+	vty->mgmt_load = true;
+	vty->mgmt_load_failed = false;
 	mgmt_startup_load_begin(vty);
 
 	return CMD_SUCCESS;
@@ -746,11 +750,18 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 	    !mm->terminating) {
 		mgmt_fe_commit_put_back(MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, CLI_ENGINE_LEGACY);
 		vty->mgmt_num_pending_setcfg = 0;
+		vty->mgmt_load_failed = true;
 	}
+	/* a commit whose answer is still out: the load is not known applied */
+	if (vty->mgmt_req_pending_cmd)
+		vty->mgmt_load_failed = true;
 	vty->mgmt_config_locked = false;
 	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
 	/* after the unlock: a backend's first configuration takes the locks */
-	mgmt_startup_load_end(vty);
+	if (vty->mgmt_load) {
+		vty->mgmt_load = false;
+		mgmt_startup_load_end(vty, !vty->mgmt_load_failed);
+	}
 }
 
 static void vty_end_config_mgmt(struct vty *vty)
