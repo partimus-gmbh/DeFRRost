@@ -10010,7 +10010,7 @@ void bgp_evpn_init(struct bgp *bgp)
 		    bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
 			struct bgp *bgp_evpn = bgp_get_evpn();
 
-			bgp->evpn_info->advertise_pip = DFLT_BGP_EVPN_ADVERTISE_PIP;
+			bgp->evpn_info->advertise_pip = BGP_EVPN_ADVERTISE_PIP_DEFAULT;
 			if (bgp_evpn)
 				ipaddr_set_v4(&bgp->evpn_info->pip_ip, bgp_evpn->router_id);
 		}

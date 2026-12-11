@@ -8,14 +8,19 @@ No FRR, no daemon.
     python3 -m pytest -q tools/bgp-convert/test_convert.py
 """
 
+import glob
 import json
 import os
+import subprocess
 import sys
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import classic  # noqa: E402
 import conffile  # noqa: E402
+import convert  # noqa: E402
 import model  # noqa: E402
 
 
@@ -88,7 +93,6 @@ def test_file_keeps_other_daemons_text_and_appends_the_section():
         }
     }
     assert new == (
-        "frr defaults traditional\n"
         "hostname r1\n"
         "interface r1-eth0\n"
         " ip address 10.0.0.1/24\n"
@@ -99,6 +103,164 @@ def test_file_keeps_other_daemons_text_and_appends_the_section():
         "!\n"
         "yang-config json\n" + json.dumps(expected_doc, indent=2) + "\n"
     )
+
+
+def test_the_profile_of_defaults_becomes_the_leaf():
+    "frr defaults datacenter is the leaf of the section, frr version goes."
+    text = (
+        "frr version 9.1\n"
+        "frr defaults datacenter\n"
+        "hostname r1\n"
+        "router bgp 65001\n"
+        " neighbor 10.0.0.2 remote-as external\n"
+    )
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    head, doc = conffile.split_section(new)
+    assert "frr " not in head, head
+    assert doc["frr-defaults:defaults"] == {"profile": "frr-defaults:datacenter"}
+    assert any("1: frr version 9.1: dropped" in note for note in fres.notes)
+
+
+def test_the_profile_traditional_is_dropped_with_a_note():
+    text = "frr defaults traditional\nrouter bgp 65001\n"
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    head, doc = conffile.split_section(new)
+    assert "frr " not in head, head
+    assert "frr-defaults:defaults" not in doc
+    assert any("1: frr defaults traditional: dropped" in note for note in fres.notes)
+
+
+def test_the_last_profile_line_decides():
+    "As in the daemons that took the lines, the last frr defaults line wins."
+    text = "frr defaults datacenter\nfrr defaults traditional\nrouter bgp 65001\n"
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    head, doc = conffile.split_section(new)
+    assert "frr " not in head, head
+    assert "frr-defaults:defaults" not in doc
+    text = "frr defaults traditional\nfrr defaults datacenter\nrouter bgp 65001\n"
+    _, doc = conffile.split_section(conffile.convert_text(text)[0])
+    assert doc["frr-defaults:defaults"] == {"profile": "frr-defaults:datacenter"}
+
+
+def test_the_frr_lines_of_a_file_without_bgp_are_converted():
+    "No daemon takes the frr lines: a file without BGP loses them as well."
+    text = (
+        "frr version 9.1\n"
+        "frr defaults datacenter\n"
+        "hostname r1\n"
+        "interface eth0\n"
+        " ip address 10.0.0.1/24\n"
+    )
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    assert new is not None
+    head, doc = conffile.split_section(new)
+    assert head.startswith("hostname r1\ninterface eth0\n ip address 10.0.0.1/24\n")
+    assert "frr " not in head, head
+    assert doc == {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}
+    assert any("1: frr version 9.1: dropped" in note for note in fres.notes)
+
+    new, fres = conffile.convert_text("frr defaults traditional\nhostname r1\n")
+    assert fres.refusals == []
+    assert new == "hostname r1\n"
+    assert any("1: frr defaults traditional: dropped" in n for n in fres.notes)
+
+    new, fres = conffile.convert_text("frr defaults bogus\nhostname r1\n")
+    assert new is None
+    assert [r[1] for r in fres.refusals] == ["frr defaults bogus"]
+
+
+TRADITIONAL = {"frr-defaults:defaults": {"profile": "frr-defaults:traditional"}}
+DATACENTER = {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}
+
+
+def test_a_section_with_the_profile_joins_the_bgp():
+    "The leaf of a section is kept beside the BGP, not refused."
+    text = conffile.with_section("router bgp 65001\n", DATACENTER)
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    _, doc = conffile.split_section(new)
+    assert doc["frr-defaults:defaults"] == DATACENTER["frr-defaults:defaults"]
+    assert "frr-services:services" in doc
+
+
+def test_the_section_is_the_later_word_on_the_profile():
+    """The section follows every line of the file: its leaf wins over an
+    frr defaults line, with a note for a line that said otherwise."""
+    for head in (
+        "frr defaults datacenter\nrouter bgp 65001\n",
+        "frr defaults datacenter\nhostname r1\n",
+    ):
+        new, fres = conffile.convert_text(conffile.with_section(head, TRADITIONAL))
+        assert fres.refusals == []
+        text, doc = conffile.split_section(new)
+        assert "frr " not in text, text
+        assert doc["frr-defaults:defaults"] == TRADITIONAL["frr-defaults:defaults"]
+        assert any(
+            "1: frr defaults datacenter: dropped" in note for note in fres.notes
+        ), fres.notes
+    head = "frr defaults traditional\nrouter bgp 65001\n"
+    new, fres = conffile.convert_text(conffile.with_section(head, DATACENTER))
+    assert fres.refusals == []
+    _, doc = conffile.split_section(new)
+    assert doc["frr-defaults:defaults"] == DATACENTER["frr-defaults:defaults"]
+
+
+def test_an_empty_defaults_container_leaves_the_profile_line():
+    """A defaults container without the leaf sets no profile: the frr
+    defaults line of the file keeps choosing, with and without BGP."""
+    for head in (
+        "frr defaults datacenter\nrouter bgp 65001\n",
+        "frr defaults datacenter\nhostname r1\n",
+    ):
+        text = conffile.with_section(head, {"frr-defaults:defaults": {}})
+        new, fres = conffile.convert_text(text)
+        assert fres.refusals == []
+        _, doc = conffile.split_section(new)
+        assert doc["frr-defaults:defaults"] == DATACENTER["frr-defaults:defaults"]
+
+
+def test_an_empty_section_is_no_configuration():
+    """A section with nothing after its divider is an empty configuration,
+    as mgmtd takes it: the file converts."""
+    for head in ("hostname r1\n", "frr defaults datacenter\nhostname r1\n"):
+        new, fres = conffile.convert_text(head + "yang-config json\n")
+        assert fres.refusals == []
+        if "frr " in head:
+            _, doc = conffile.split_section(new)
+            assert doc == DATACENTER
+        else:
+            assert new is None
+    new, fres = conffile.convert_text("router bgp 65001\nyang-config json\n \n")
+    assert fres.refusals == []
+    assert "frr-services:services" in conffile.split_section(new)[1]
+
+
+def test_a_section_that_is_no_json_is_refused():
+    """A section that is no JSON object is no configuration: the file is
+    refused, the run goes on."""
+    for body in ("{\n", "[]\n", "null\n"):
+        for head in ("hostname r1\n", "frr defaults datacenter\n", "router bgp 1\n"):
+            new, fres = conffile.convert_text(head + "yang-config json\n" + body)
+            assert new is None, (head, body)
+            assert [r[1:3] for r in fres.refusals] == [
+                (conffile.DIVIDER, conffile.SECTION_NOT_JSON)
+            ], (head, body, fres.refusals)
+
+
+def test_a_file_without_bgp_or_frr_lines_is_left_alone():
+    new, fres = conffile.convert_text("hostname r1\n!\n!\n")
+    assert new is None
+    assert fres.refusals == []
+
+
+def test_an_unknown_profile_is_refused():
+    new, fres = conffile.convert_text("frr defaults bogus\nrouter bgp 65001\n")
+    assert new is None
+    assert [r[1] for r in fres.refusals] == ["frr defaults bogus"]
 
 
 def test_a_line_of_another_daemon_leaves_the_instance_without_exit():
@@ -1306,3 +1468,52 @@ def test_two_instances_cannot_export_with_one_rd_or_one_label():
         + " exit-address-family\nexit\n"
     )
     doc_of(both)
+
+
+# ------------------------------------------------------------ --validate
+
+YANG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "yang")
+
+
+def _yang_dirs():
+    """yang/, its ietf/ and YANG_EXTRA_DIRS (an ietf-inet-types of 2021 or
+    later), or a skip."""
+    extra = [d for d in os.environ.get("YANG_EXTRA_DIRS", "").split(":") if d]
+    if subprocess.run(["which", "yanglint"], stdout=subprocess.DEVNULL).returncode:
+        pytest.skip("yanglint missing")
+    if not any(glob.glob(os.path.join(d, "ietf-inet-types@202*.yang")) for d in extra):
+        pytest.skip("a newer ietf-inet-types (YANG_EXTRA_DIRS) missing")
+    return [YANG, os.path.join(YANG, "ietf")] + extra
+
+
+def test_every_converted_section_validates():
+    "--validate loads every module a section holds, the profile's too."
+    dirs = _yang_dirs()
+    rmap = {"frr-route-map:lib": {"route-map": [{"name": "M"}]}}
+    texts = [
+        "frr defaults datacenter\nrouter bgp 65001\n"
+        " neighbor 10.0.0.2 remote-as external\n",
+        "frr defaults datacenter\nhostname r1\n",
+        conffile.with_section(
+            "frr defaults datacenter\nrouter bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+            " neighbor 10.0.0.2 route-map M in\n",
+            rmap,
+        ),
+    ]
+    for text in texts:
+        new, fres = conffile.convert_text(text)
+        assert fres.refusals == [] and new is not None
+        assert convert.validate(new, dirs) is None, new
+
+
+def test_validate_refuses_a_module_that_is_not_model_driven():
+    """mgmtd takes only model-driven modules in a section: --validate
+    refuses a section with another module's configuration, whatever its
+    schema says."""
+    dirs = [YANG, os.path.join(YANG, "ietf")]
+    text = conffile.with_section(
+        "hostname r1\n", {"frr-vrf:lib": {"vrf": [{"name": "blue"}]}}
+    )
+    err = convert.validate(text, dirs)
+    assert err is not None and "frr-vrf" in err, err
+    assert "not model-driven" in err, err

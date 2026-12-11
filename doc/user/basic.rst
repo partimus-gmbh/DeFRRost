@@ -373,9 +373,6 @@ Below is a sample configuration file for the zebra daemon.
    !
    ! Zebra configuration file
    !
-   frr version 6.0
-   frr defaults traditional
-   !
    hostname Router
    password zebra
    enable password zebra
@@ -398,93 +395,52 @@ character. So in the above example ``!`` will not be regarded as a comment and
 the password is set to ``zebra!password``.
 
 
-Configuration versioning, profiles and upgrade behavior
--------------------------------------------------------
+.. _profile:
 
-All |PACKAGE_NAME| daemons share a mechanism to specify a configuration profile
-and version for loading and saving configuration.  Specific configuration
-settings take different default values depending on the selected profile and
-version.
+Profile of defaults
+-------------------
 
-While the profile can be selected by user configuration and will remain over
-upgrades, |PACKAGE_NAME| will always write configurations using its current
-version.  This means that, after upgrading, a ``write file`` may write out a
-slightly different configuration than what was read in.
-
-Since the previous configuration is loaded with its version's defaults, but
-the new configuration is written with the new defaults, any default that
-changed between versions will result in an appropriate configuration entry
-being written out.  **FRRouting configuration is sticky, staying consistent
-over upgrades.**  Changed defaults will only affect new configuration.
-
-Note that the loaded version persists into interactive configuration
-sessions.  Commands executed in an interactive configuration session are
-no different from configuration loaded at startup.  This means that when,
-say, you configure a new BGP peer, the defaults used for configuration
-are the ones selected by the last ``frr version`` command.
-
-.. warning::
-
-   Saving the configuration does not bump the daemons forward to use the new
-   version for their defaults, but restarting them will, since they will then
-   apply the new ``frr version`` command that was written out.  Manually
-   execute the ``frr version`` command in ``show running-config`` to avoid
-   this intermediate state.
-
-This is visible in ``show running-config``:
-
-.. code-block:: frr
-
-   Current configuration:
-   !
-   ! loaded from 6.0
-   frr version 6.1-dev
-   frr defaults traditional
-   !
-
-If you save and then restart with this configuration, the old defaults will
-no longer apply.  Similarly, you could execute ``frr version 6.1-dev``, causing
-the new defaults to apply and the ``loaded from 6.0`` comment to disappear.
-
-
-Profiles
-^^^^^^^^
-
-|PACKAGE_NAME| provides configuration profiles to adapt its default settings
-to various usage scenarios.  Currently, the following profiles are
-implemented:
+Some settings take a different default depending on the profile of
+defaults.  The profiles are:
 
 * ``traditional`` - reflects defaults adhering mostly to IETF standards or
   common practices in wide-area internet routing.
 * ``datacenter`` - reflects a single administrative domain with intradomain
-  links using aggressive timers.
+  links using aggressive timers.  A profile without a value of its own for
+  a setting takes the one of ``traditional``.
 
-Your distribution/installation may pre-set a profile through the ``-F`` command
-line option on all daemons.  All daemons must be configured for the same
-profile.  The value specified on the command line is only a pre-set and any
-``frr defaults`` statement in the configuration will take precedence.
+The profile is the leaf ``/frr-defaults:defaults/profile`` of the
+configuration, one value for every daemon.  mgmtd hands it to every daemon
+it configures.  It is set like any model-driven setting, in the YANG
+section of the configuration file:
 
-.. note::
+.. code-block:: frr
 
-   The profile must be the same across all daemons.  Mismatches may result
-   in undefined behavior.
+   yang-config json
+   {
+     "frr-defaults:defaults": {
+       "profile": "frr-defaults:datacenter"
+     }
+   }
 
-You can freely switch between profiles without causing any interruption or
-configuration changes.  All settings remain at their previous values, and
-``show running-configuration`` output will have new output listing the previous
-default values as explicit configuration.  New configuration, e.g. adding a
-BGP peer, will use the new defaults.  To apply the new defaults for existing
-configuration, the previously-invisible old defaults that are now shown must
-be removed from the configuration.
+or in the MD-CLI with ``/configure defaults profile datacenter``, and
+removed with ``delete /configure defaults profile``.  A configuration that
+does not set it means ``traditional``; so does a file loaded with
+``yang-config json replace`` that does not hold it.  ``write memory``
+writes it into the YANG section when it is set.  There is no text command
+and no start option for the profile: the lines ``frr defaults ...`` and
+``frr version ...`` of older configuration files are unknown commands, and
+an init script setting (``frr_profile`` in ``/etc/frr/daemons``) fails the
+start.  ``tools/bgp-convert`` turns ``frr defaults datacenter`` into the
+leaf and drops ``frr defaults traditional`` and ``frr version``.
 
+A change of the profile applies at once to every setting that is not set
+in the configuration: a setting the configuration writes keeps its value,
+an unset one takes the default of the new profile, and the change can
+reset BGP sessions (timers, capabilities).
 
 Settings affected by the profile
-""""""""""""""""""""""""""""""""
-
-The following settings take a different default depending only on the
-selected profile.  They are applied when the relevant object is created,
-i.e. when the BGP instance, the ``router ospf`` or ``router ospf6`` instance
-is created, or when zebra learns about a VRF.
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 +--------+---------------------------------------------+-----------------+----------------+
 | Daemon | Setting                                     | ``traditional`` | ``datacenter`` |
@@ -494,6 +450,8 @@ is created, or when zebra learns about a VRF.
 | bgpd   | ``timers bgp`` hold time                    | 180 seconds     | 9 seconds      |
 +--------+---------------------------------------------+-----------------+----------------+
 | bgpd   | ``neighbor ... timers connect``             | 30 seconds      | 10 seconds     |
++--------+---------------------------------------------+-----------------+----------------+
+| bgpd   | connect retry backoff                       | on              | off            |
 +--------+---------------------------------------------+-----------------+----------------+
 | bgpd   | ``bgp default show-hostname``               | off             | on             |
 +--------+---------------------------------------------+-----------------+----------------+
@@ -507,15 +465,9 @@ is created, or when zebra learns about a VRF.
 +--------+---------------------------------------------+-----------------+----------------+
 | bgpd   | ``bgp default dynamic-capability``          | off             | on             |
 +--------+---------------------------------------------+-----------------+----------------+
-| ospfd  | ``log-adjacency-changes``                   | off             | on             |
-+--------+---------------------------------------------+-----------------+----------------+
-| ospf6d | ``log-adjacency-changes``                   | off             | on             |
-+--------+---------------------------------------------+-----------------+----------------+
 | zebra  | ``ip nht resolve-via-default``              | on              | off            |
 +--------+---------------------------------------------+-----------------+----------------+
 | zebra  | ``ipv6 nht resolve-via-default``            | on              | off            |
-+--------+---------------------------------------------+-----------------+----------------+
-| zebra  | ``mpls fec nexthop-resolution``             | on              | off            |
 +--------+---------------------------------------------+-----------------+----------------+
 
 .. note::
@@ -524,98 +476,30 @@ is created, or when zebra learns about a VRF.
    encoding of the software version capability.  The ``latest-encoding``
    variant is off by default in both profiles.
 
-Settings affected by the version
-""""""""""""""""""""""""""""""""
+The connect retry backoff is the model leaf
+``neighbor-defaults/timers/connect-retry-backoff`` (also of a group and of a
+neighbor): with it, the interval between attempts to open a session's TCP
+connection doubles after each attempt that runs out, up to 120 seconds.
 
-The following settings do not depend on the profile at all; their default is
-determined solely by the ``frr version`` statement that was loaded (see
-above).  Each of them was off before the version listed below and is on from
-that version onwards.
+``bgp ebgp-requires-policy`` is on in ``traditional`` and off in
+``datacenter``.  ``bgp network import-check``, ``bgp suppress-duplicates``,
+``bgp graceful-restart notification``, ``bgp hard-administrative-reset`` and
+``bgp enforce-first-as`` are on in both profiles.
 
-+-------------------------------------------------+---------------------+----------------------+
-| Setting                                         | ``frr version`` < X | ``frr version`` >= X |
-+=================================================+=====================+======================+
-| ``bgp suppress-duplicates`` (X = 7.6)           | off                 | on                   |
-+-------------------------------------------------+---------------------+----------------------+
-| ``bgp graceful-restart notification`` (X = 8.3) | off                 | on                   |
-+-------------------------------------------------+---------------------+----------------------+
-| ``bgp hard-administrative-reset`` (X = 8.3)     | off                 | on                   |
-+-------------------------------------------------+---------------------+----------------------+
-| ``bgp enforce-first-as`` (X = 9.1)              | off                 | on                   |
-+-------------------------------------------------+---------------------+----------------------+
+bgpd and zebra follow a change at once, zebra in every VRF that does not
+set ``resolve-via-default``.  ``log-adjacency-changes`` of ospfd and ospf6d
+is off in both profiles.
 
-Settings affected by both the profile and the version
-"""""""""""""""""""""""""""""""""""""""""""""""""""""
+Upgrades
+^^^^^^^^
 
-Two BGP settings combine both conditions.  In both cases the ``datacenter``
-profile behaves the same regardless of version, while ``traditional`` changed
-its default in 7.4:
-
-+------------------------------+-----------------+-----------------+---------+
-| Setting                      | Profile         | ``frr version`` | Default |
-+==============================+=================+=================+=========+
-| ``bgp ebgp-requires-policy`` | ``datacenter``  | any             | off     |
-+------------------------------+-----------------+-----------------+---------+
-| ``bgp ebgp-requires-policy`` | ``traditional`` | < 7.4           | off     |
-+------------------------------+-----------------+-----------------+---------+
-| ``bgp ebgp-requires-policy`` | ``traditional`` | >= 7.4          | on      |
-+------------------------------+-----------------+-----------------+---------+
-| ``bgp network import-check`` | ``traditional`` | < 7.4           | off     |
-+------------------------------+-----------------+-----------------+---------+
-| ``bgp network import-check`` | ``traditional`` | >= 7.4          | on      |
-+------------------------------+-----------------+-----------------+---------+
-| ``bgp network import-check`` | ``datacenter``  | any             | on      |
-+------------------------------+-----------------+-----------------+---------+
-
-
-Upgrade practices for interactive configuration
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-If you configure |PACKAGE_NAME| interactively and use the configuration
-writing functionality to make changes persistent, the following
-recommendations apply in regards to upgrades:
-
-1. Skipping major versions should generally work but is still inadvisable.
-   To avoid unneeded issue, upgrade one major version at a time and write
-   out the configuration after each update.
-
-2. After installing a new |PACKAGE_NAME| version, check the configuration
-   for differences against your old configuration.  If any defaults changed
-   that affect your setup, lines may appear or disappear.  If a new line
-   appears, it was previously the default (or not supported) and is now
-   necessary to retain previous behavior.  If a line disappears, it
-   previously wasn't the default, but now is, so it is no longer necessary.
-
-3. Check the log files for deprecation warnings by using ``grep -i deprecat``.
-
-4. After completing each upgrade, save the configuration and either restart
-   |PACKAGE_NAME| or execute ``frr version <CURRENT>`` to ensure defaults of
-   the new version are fully applied.
-
-
-Upgrade practices for autogenerated configuration
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-When using |PACKAGE_NAME| with generated configurations (e.g. Ansible,
-Puppet, etc.), upgrade considerations differ somewhat:
-
-1. Always write out a ``frr version`` statement in the configurations you
-   generate.  This ensures that defaults are applied consistently.
-
-2. Try to not run more distinct versions of |PACKAGE_NAME| than necessary.
-   Each version may need to be checked individually.  If running a mix of
-   older and newer installations, use the oldest version for the
-   ``frr version`` statement.
-
-3. When rolling out upgrades, generate a configuration as usual with the old
-   version identifier and load it.  Check for any differences or deprecation
-   warnings.  If there are differences in the configuration, propagate these
-   back to the configuration generator to minimize relying on actual default
-   values.
-
-4. After the last installation of an old version is removed, change the
-   configuration generation to a newer ``frr version`` as appropriate.  Perform
-   the same checks as when rolling out upgrades.
+A configuration means the defaults of the release that reads it: the
+release a file was written by is not recorded, and a default that changed
+between releases changes with the upgrade where the configuration does not
+set it.  After an upgrade, check the release notes for changed defaults and
+write the settings whose old value you rely on into the configuration.  For
+generated configurations, write every setting the deployment relies on
+rather than relying on its default.
 
 
 .. _terminal-mode-commands:
@@ -812,6 +696,12 @@ Terminal Mode Commands
 
    This command displays the northbound/YANG configuration data for a
    daemon in text/vty, json, or xml format.
+
+   ``with-defaults`` adds the default values of the settings that are not
+   set. A setting whose default depends on the :ref:`profile <profile>` is
+   among them, with the value of the profile the daemon's running
+   configuration holds. ``show yang operational-data ... with-config`` shows
+   these values as well.
 
 .. clicmd:: show yang operational-data XPATH [{format <json|xml>|translate TRANSLATOR|with-config}] DAEMON
 

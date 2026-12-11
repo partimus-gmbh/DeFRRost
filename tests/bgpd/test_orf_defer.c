@@ -27,6 +27,7 @@
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_updgrp.h"
+#include "tests/bgpd/test_bgp_schema.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -150,6 +151,7 @@ int main(int argc, char **argv)
 	cmd_init(1);
 	zlog_aux_init("NONE: ", LOG_ERR);
 	master = event_master_create(NULL);
+	bgp_test_schema_load();
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	vrf_init(NULL, NULL, NULL, NULL);

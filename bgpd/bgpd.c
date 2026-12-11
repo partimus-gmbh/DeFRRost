@@ -85,6 +85,7 @@
 #include "bgpd/bgp_ls_ted.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
+#include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_rd_index.h"
 
@@ -760,12 +761,12 @@ void bgp_timers_set(struct bgp_cfg_out *out, struct bgp *bgp, uint32_t keepalive
 	bgp->default_delayopen = delayopen;
 }
 
-/* mostly for completeness - CLI uses its own defaults */
+/* The timers of the profile that is active now. */
 void bgp_timers_unset(struct bgp *bgp)
 {
-	bgp->default_keepalive = DFLT_BGP_KEEPALIVE;
-	bgp->default_holdtime = DFLT_BGP_HOLDTIME;
-	bgp->default_connect_retry = DFLT_BGP_CONNECT_RETRY;
+	bgp->default_keepalive = frr_profile_uint(&bgp_profile_keepalive);
+	bgp->default_holdtime = frr_profile_uint(&bgp_profile_holdtime);
+	bgp->default_connect_retry = frr_profile_uint(&bgp_profile_connect_retry);
 	bgp->default_delayopen = BGP_DEFAULT_DELAYOPEN;
 }
 
@@ -2755,6 +2756,8 @@ void peer_defaults_apply(struct peer *peer)
 		SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_LINK_LOCAL);
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY))
 		SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_CAPABILITY);
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_CONNECT_RETRY_BACKOFF))
+		SET_FLAG(peer->flags, PEER_FLAG_CONNECT_RETRY_BACKOFF);
 
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		FOREACH_AFI_SAFI (afi, safi) {
@@ -4645,9 +4648,6 @@ peer_init:
 	bgp->coalesce_time = BGP_DEFAULT_SUBGROUP_COALESCE_TIME;
 	bgp->default_af[AFI_IP][SAFI_UNICAST] = true;
 
-	/* Initialize IPv6 nexthop prefer-global defaults */
-	bgp_init_ipv6_nexthop_prefer_global(bgp);
-
 	if (!hidden)
 		QOBJ_REG(bgp, bgp);
 
@@ -6175,6 +6175,7 @@ static const struct peer_flag_action peer_flag_action_list[] = {
 	{ PEER_FLAG_ROUTEADV, 0, peer_change_none },
 	{ PEER_FLAG_TIMER, 0, peer_change_none },
 	{ PEER_FLAG_TIMER_CONNECT, 0, peer_change_none },
+	{ PEER_FLAG_CONNECT_RETRY_BACKOFF, 0, peer_change_none },
 	{ PEER_FLAG_TIMER_DELAYOPEN, 0, peer_change_none },
 	{ PEER_FLAG_PASSWORD, 0, peer_change_none },
 	{ PEER_FLAG_LOCAL_AS, 0, peer_change_reset },
@@ -6309,6 +6310,31 @@ static const char *peer_shutdown_text(const struct peer *peer)
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer->group)
 		return peer->group->conf->tx_shutdown_message;
 	return NULL;
+}
+
+/*
+ * The backoff of the connect retry time went off: the time is the
+ * configured one again, and a retry that waits longer than that is due
+ * after it now, not at the end of the grown time. A session that is up
+ * has no retry waiting and stays as it is.
+ */
+static void peer_connect_retry_backoff_off(struct peer *peer)
+{
+	struct peer_connection *connection = peer->connection;
+	uint32_t connect = peer_cfg_connect_retry(peer);
+	uint32_t due = connect;
+
+	if (peer->v_connect == connect)
+		return;
+	peer->v_connect = connect;
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER_DELAYOPEN))
+		due += peer->v_delayopen;
+	if (bgp_peer_get_connection_direction(connection) != CONNECTION_OUTGOING ||
+	    !event_is_scheduled(connection->t_connect) ||
+	    event_timer_remain_second(connection->t_connect) <= due)
+		return;
+	event_cancel(&connection->t_connect);
+	bgp_timer_set(connection);
 }
 
 static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
@@ -6558,6 +6584,9 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 		if ((flag == PEER_FLAG_SHUTDOWN) && set)
 			peer_set_last_reset(peer, PEER_DOWN_USER_SHUTDOWN);
 
+		if (flag == PEER_FLAG_CONNECT_RETRY_BACKOFF && !CHECK_FLAG(peer->flags, flag))
+			peer_connect_retry_backoff_off(peer);
+
 		/* Execute flag action on peer. */
 		if (action.type == peer_change_reset)
 			peer_flag_modify_action(peer, flag);
@@ -6595,6 +6624,9 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 
 		if ((flag == PEER_FLAG_SHUTDOWN) && set)
 			peer_set_last_reset(member, PEER_DOWN_USER_SHUTDOWN);
+
+		if (flag == PEER_FLAG_CONNECT_RETRY_BACKOFF && !CHECK_FLAG(member->flags, flag))
+			peer_connect_retry_backoff_off(member);
 
 		/* Execute flag action on peer-group member. */
 		if (action.type == peer_change_reset)

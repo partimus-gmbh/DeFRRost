@@ -13,7 +13,6 @@
 #include "table.h"
 #include "frrevent.h"
 #include "command.h"
-#include "defaults.h"
 #include "lib/json.h"
 #include "lib_errors.h"
 #include "frrdistance.h"
@@ -45,11 +44,6 @@
 DEFINE_MTYPE_STATIC(OSPF6D, OSPF6_TOP, "OSPF6 top");
 
 DEFINE_QOBJ_TYPE(ospf6);
-
-FRR_CFG_DEFAULT_BOOL(OSPF6_LOG_ADJACENCY_CHANGES,
-	{ .val_bool = true, .match_profile = "datacenter", },
-	{ .val_bool = false },
-);
 
 #include "ospf6d/ospf6_top_clippy.c"
 
@@ -531,8 +525,6 @@ struct ospf6 *ospf6_instance_create(const char *name)
 	struct interface *ifp;
 
 	ospf6 = ospf6_create(name);
-	if (DFLT_OSPF6_LOG_ADJACENCY_CHANGES)
-		SET_FLAG(ospf6->config_flags, OSPF6_LOG_ADJACENCY_CHANGES);
 	if (ospf6->router_id == 0)
 		ospf6_router_id_update(ospf6, true);
 	ospf6_add(ospf6);
@@ -2241,16 +2233,12 @@ static int config_write_ospf6(struct vty *vty)
 		if (CHECK_FLAG(ospf6->flag, OSPF6_FLAG_SHUTDOWN))
 			vty_out(vty, " shutdown\n");
 
-		/* log-adjacency-changes flag print. */
-		if (CHECK_FLAG(ospf6->config_flags,
-			       OSPF6_LOG_ADJACENCY_CHANGES)) {
-			if (CHECK_FLAG(ospf6->config_flags,
-				       OSPF6_LOG_ADJACENCY_DETAIL))
+		/* log-adjacency-changes flag print, off by default */
+		if (CHECK_FLAG(ospf6->config_flags, OSPF6_LOG_ADJACENCY_CHANGES)) {
+			if (CHECK_FLAG(ospf6->config_flags, OSPF6_LOG_ADJACENCY_DETAIL))
 				vty_out(vty, " log-adjacency-changes detail\n");
-			else if (!SAVE_OSPF6_LOG_ADJACENCY_CHANGES)
+			else
 				vty_out(vty, " log-adjacency-changes\n");
-		} else if (SAVE_OSPF6_LOG_ADJACENCY_CHANGES) {
-			vty_out(vty, " no log-adjacency-changes\n");
 		}
 
 		if (ospf6->ref_bandwidth != OSPF6_REFERENCE_BANDWIDTH)

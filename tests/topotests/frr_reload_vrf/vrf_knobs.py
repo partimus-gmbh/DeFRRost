@@ -260,13 +260,12 @@ ZEBRA_KNOBS = [
         lambda i: ["ipv6 nht bgp route-map {}".format(RMAP_NHT)],
     ),
     # NOTE: "ip/ipv6 nht resolve-via-default" is intentionally NOT in the
-    # round-trip catalog. Its default is profile-dependent
-    # (FRR_CFG_DEFAULT_BOOL ZEBRA_IP_NHT_RESOLVE_VIA_DEFAULT: on for
-    # "traditional", off otherwise), so whether "ip nht resolve-via-default"
-    # or "no ip nht resolve-via-default" appears in running-config flips with
-    # the profile - it does not reliably round-trip as visible config (same
-    # reason "ip pim send-v6-secondary" is omitted). The batch-delete path is
-    # already exercised by the other zebra knobs.
+    # round-trip catalog. The command sets the leaf on and its "no" form
+    # sets it off, both written in running-config; no command deletes the
+    # leaf. So a deleted "ip nht resolve-via-default" line comes back as
+    # "no ip nht resolve-via-default", not as the unset leaf that follows
+    # the profile. The batch-delete path is already exercised by the other
+    # zebra knobs.
     _k("vni", ["zebra"], None, lambda i: ["vni {}".format(vni_id(i))]),
 ]
 

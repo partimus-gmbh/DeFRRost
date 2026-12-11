@@ -137,11 +137,12 @@ class GRPCClient:
         logging.debug("GRPC Capabilities: %s", response)
         return response
 
-    def get(self, xpath, encoding, gtype):
+    def get(self, xpath, encoding, gtype, with_defaults=False):
         request = frr_northbound_pb2.GetRequest()
         request.path.append(xpath)
         request.type = gtype
         request.encoding = encoding
+        request.with_defaults = with_defaults
         result = ""
         for r in self.stub.Get(request):
             logging.debug('GRPC Get path: "%s" value: %s', request.path, r)
@@ -176,7 +177,11 @@ def main(*args):
     parser.add_argument("-v", "--verbose", action="store_true", help="be verbose")
     parser.add_argument("--check", action="store_true", help="check runable")
     parser.add_argument("--xml", action="store_true", help="encode XML instead of JSON")
-    parser.add_argument("actions", nargs="*", help="GETCAP|GET,xpath|HEALTH,service")
+    parser.add_argument(
+        "actions",
+        nargs="*",
+        help="GETCAP|GET,xpath|GET-CONFIG-DEFAULTS,xpath|HEALTH,service",
+    )
     args = parser.parse_args(*args)
 
     level = logging.DEBUG if args.verbose else logging.INFO
@@ -203,6 +208,18 @@ def main(*args):
             _, xpath = action.split(",", 1)
             logging.debug("Get XPath: %s", xpath)
             print(c.get(xpath, encoding, gtype=frr_northbound_pb2.GetRequest.ALL))
+        elif action_lower.startswith("get-config-defaults,"):
+            # Get and print config with the defaults
+            _, xpath = action.split(",", 1)
+            logging.debug("Get Config XPath with defaults: %s", xpath)
+            print(
+                c.get(
+                    xpath,
+                    encoding,
+                    gtype=frr_northbound_pb2.GetRequest.CONFIG,
+                    with_defaults=True,
+                )
+            )
         elif action_lower.startswith("get-config,"):
             # Get and print config
             _, xpath = action.split(",", 1)
