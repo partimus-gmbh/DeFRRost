@@ -6009,6 +6009,9 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		if (CHECK_FLAG(p->flags, PEER_FLAG_SHUTDOWN) ||
 		    CHECK_FLAG(p->bgp->flags, BGP_FLAG_SHUTDOWN))
 			json_object_boolean_true_add(json_neigh, "adminShutDown");
+		/* Created during a configuration load, held until its end. */
+		if (p->shut_during_cfg)
+			json_object_boolean_true_add(json_neigh, "heldUntilConfigLoadEnd");
 
 		/* BGP Version. */
 		json_object_int_add(json_neigh, "bgpVersion", 4);
@@ -6079,6 +6082,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		if (CHECK_FLAG(p->flags, PEER_FLAG_SHUTDOWN) ||
 		    CHECK_FLAG(p->bgp->flags, BGP_FLAG_SHUTDOWN))
 			vty_out(vty, " Administratively shut down\n");
+		if (p->shut_during_cfg)
+			vty_out(vty, " Held until the configuration load ends\n");
 
 		/* BGP Version. */
 		vty_out(vty, "  BGP version 4");
