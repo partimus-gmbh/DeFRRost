@@ -4414,6 +4414,10 @@ static void bgp_startup_timer_expire(struct event *event)
 
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 		zlog_debug("%s: Startup timer expired", bgp->name_pretty);
+
+	/* the end of the window of the EVPN instance can end the EVPN wait */
+	if (bgp == bgp_get_evpn())
+		bgp_gr_evpn_wait_check();
 }
 
 /*

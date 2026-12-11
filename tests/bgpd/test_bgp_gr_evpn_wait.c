@@ -179,14 +179,38 @@ int main(void)
 	due("RED IPv4 complete at its own end", completed(&red, AFI_IP, SAFI_UNICAST), true);
 	end();
 
+	/*
+	 * The EVPN instance's other families ended their deferral without a
+	 * wait (no peer negotiated them), its IPv4 wait is open: a peer that
+	 * comes up can still open the EVPN wait.
+	 */
 	begin("an EVPN wait that never opened has not ended");
 	reset();
+	evpn.gr_info[AFI_IP][SAFI_UNICAST].af_enabled = true;
+	evpn.gr_route_sync_pending = true;
+	evpn.gr_info[AFI_IP6][SAFI_UNICAST].select_defer_over = true;
+	evpn.gr_info[AFI_IP][SAFI_UNREACH].select_defer_over = true;
+	evpn.gr_info[AFI_IP6][SAFI_UNREACH].select_defer_over = true;
 	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].select_defer_over = true;
 	bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	due("the EVPN wait ended", bgp_gr_evpn_wait_ended(), false);
 	due("EVPN complete", completed(&evpn, AFI_L2VPN, SAFI_EVPN), false);
+	wait_done(&red, AFI_IP, SAFI_UNICAST);
+	bgp_process_gr_deferral_complete(&red, AFI_IP, SAFI_UNICAST);
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), false);
 	blue.gr_info[AFI_IP][SAFI_UNICAST].select_defer_over = true;
 	bgp_process_gr_deferral_complete(&blue, AFI_IP, SAFI_UNICAST);
 	due("BLUE IPv4 complete", completed(&blue, AFI_IP, SAFI_UNICAST), true);
+	end();
+
+	/* the instance's last deferral ends: the EVPN wait can no longer open */
+	begin("an EVPN wait that can no longer open ends without opening");
+	evpn.gr_info[AFI_IP][SAFI_UNICAST].select_defer_over = true;
+	bgp_process_gr_deferral_complete(&evpn, AFI_IP, SAFI_UNICAST);
+	due("the EVPN wait ended", bgp_gr_evpn_wait_ended(), true);
+	due("default IPv4 complete", completed(&evpn, AFI_IP, SAFI_UNICAST), true);
+	due("EVPN complete", completed(&evpn, AFI_L2VPN, SAFI_EVPN), true);
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), true);
 	end();
 
 	begin("a peerless instance holds its tables until the EVPN wait ends");
