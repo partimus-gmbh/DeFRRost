@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Downloads that go into the rootfs: <file> <sha256> <url>
+# Same versions as tests/topotests/Dockerfile.
+libyang-6.4.13.tar.gz bf78a437225027ce9e20d2c449b7853204d7fd450bb00fb01e83339145561a86 https://github.com/CESNET/libyang/archive/refs/tags/v6.4.13.tar.gz
+exabgp-0659057837cd6c6351579e9f0fa47e9fb7de7311.tar.gz ce0a2a1c9e058e635f72854e8a41364b86b9beaaedd9580578b0347bda64c74e https://github.com/Exa-Networks/exabgp/archive/0659057837cd6c6351579e9f0fa47e9fb7de7311.tar.gz
+exabgp-dd95677b7ecc2f2818227b858439a13240cc9ca2.tar.gz 39a95d8c9c7249d427ad6f64340cb4536941e92dffb808fdcd308272c9d0a1b1 https://github.com/Exa-Networks/exabgp/archive/dd95677b7ecc2f2818227b858439a13240cc9ca2.tar.gz
+uv-0.13.10-x86_64-unknown-linux-gnu.tar.gz bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz

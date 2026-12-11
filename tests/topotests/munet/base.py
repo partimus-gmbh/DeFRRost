@@ -2133,8 +2133,12 @@ class LinuxNamespace(Commander, InterfaceMixin):
         # Save the current namespace info to compare against later
         #
 
+        # The namespace process starts as our fork, with our namespaces, and
+        # (for nodes) enters the unet's namespaces before it unshares. It
+        # has unshared only once it is in neither, so keep both to compare.
+        ownns = {x: os.readlink(f"/proc/self/ns/{x}") for x in nslist}
         if not unet:
-            nsdict = {x: os.readlink(f"/proc/self/ns/{x}") for x in nslist}
+            nsdict = dict(ownns)
         else:
             nsdict = {
                 x: os.readlink(f"{unet.proc_path}/{unet.pid}/ns/{x}") for x in nslist
@@ -2485,7 +2489,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
                             "unswitched: error (ok) checking %s: %s", nspath, error
                         )
                         continue
-                    if nsdict[fname] != nsf:
+                    if nsf not in (nsdict[fname], ownns[fname]):
                         self.logger.debug(
                             "switched: original %s current %s", nsdict[fname], nsf
                         )
@@ -2516,6 +2520,23 @@ class LinuxNamespace(Commander, InterfaceMixin):
         if p is not None and p.poll():
             self.logger.error("%s: namespace process failed: %s", self, comm_error(p))
             assert p.poll() is None, "unshare failed"
+
+        # A node is set up only in namespaces it has entered: one that is
+        # still in ours or the unet's after the deadline would take the
+        # setup of another node (bind mounts, links, daemons).
+        if self.pid is not None and self.pid != our_pid and nslist:
+            msg = "{}: namespaces {} not unshared after {}s".format(
+                self, nslist, int(timeout.elapsed())
+            )
+            self.logger.error("%s", msg)
+            for pid in {self.pid, p.pid if p is not None else None} - {None}:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            if p is not None:
+                p.wait()
+            raise RuntimeError(msg)
 
         #
         # Setup the pre-command to enter the target namespace from the running munet

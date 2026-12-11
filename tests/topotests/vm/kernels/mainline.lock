@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Mainline kernel: Ubuntu mainline build of v7.4-rc4
+# (https://kernel.ubuntu.com/mainline/v7.4-rc4/), checksums from its
+# CHECKSUMS file. Format: <file> <sha256> <url>
+linux-image-unsigned-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb 26354ac0758c8b642f7218db02ba5dd9a37c5ee219c4e0a9797071d5e9e6b5a9 https://kernel.ubuntu.com/mainline/v7.4-rc4/amd64/linux-image-unsigned-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb
+linux-modules-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb 23275a0e00909a35ac11f95f5418e8e8cdff46fcf7f96a7255c88af7c4fb34ed https://kernel.ubuntu.com/mainline/v7.4-rc4/amd64/linux-modules-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb

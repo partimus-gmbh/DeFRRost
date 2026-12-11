@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Proxmox VE 9 default kernel series (proxmox-default-kernel 2.1.0
+# depends on proxmox-kernel-7.0): proxmox-kernel-7.0.14-30-pve from the
+# trixie pve-no-subscription repository, checksum from its signed
+# Packages index. Format: <file> <sha256> <url>
+proxmox-kernel-7.0.14-30-pve_7.0.14-30_amd64.deb ecb86bde06d4c4ee475d2b55d9161405b42005b4fd7c18b5ec2efc244232762c http://download.proxmox.com/debian/pve/dists/trixie/pve-no-subscription/binary-amd64/proxmox-kernel-7.0.14-30-pve_7.0.14-30_amd64.deb
