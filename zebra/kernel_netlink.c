@@ -852,9 +852,11 @@ static int netlink_recv_msg(struct nlsock *nl, struct msghdr *msg)
  * operation is not supported by the kernel (or by a given device). These are
  * expected and are only logged when kernel debugging is enabled.
  */
-static bool netlink_error_is_expected(const struct nlsock *nl, int msg_type, int errnum,
-				      bool is_cmd)
+static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlmsghdr *req,
+				      int errnum, bool is_cmd)
 {
+	int msg_type = req->nlmsg_type;
+
 	if (!is_cmd)
 		return false;
 
@@ -874,6 +876,12 @@ static bool netlink_error_is_expected(const struct nlsock *nl, int msg_type, int
 		case RTM_DELTUNNEL:
 		case RTM_GETTUNNEL:
 			return -errnum == EOPNOTSUPP;
+		case RTM_NEWQDISC:
+			/* a create only where none is (a clsact) found one */
+			return -errnum == EEXIST && (req->nlmsg_flags & NLM_F_EXCL);
+		case RTM_DELTFILTER:
+			/* the filter is not there, which the delete asked for */
+			return -errnum == ENOENT;
 		default:
 			return false;
 		}
@@ -928,7 +936,7 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h, bool
 	 * Parse the extended information before we actually handle it. At this
 	 * point in time we do not do anything other than report the issue.
 	 */
-	expected = errnum && netlink_error_is_expected(nl, msg_type, errnum, is_cmd);
+	expected = errnum && netlink_error_is_expected(nl, &err->msg, errnum, is_cmd);
 
 	if (h->nlmsg_flags & NLM_F_ACK_TLVS)
 		netlink_parse_extended_ack(h, nl->proto, expected);

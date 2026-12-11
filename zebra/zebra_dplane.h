@@ -635,6 +635,10 @@ uint8_t dplane_ctx_tc_filter_get_dsfield(const struct zebra_dplane_ctx *ctx);
 uint8_t
 dplane_ctx_tc_filter_get_dsfield_mask(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_tc_filter_get_classid(const struct zebra_dplane_ctx *ctx);
+enum tc_filter_parent dplane_ctx_tc_filter_get_parent(const struct zebra_dplane_ctx *ctx);
+/* the destination MAC key, with TC_FLOWER_DST_MAC in the filter bitmap */
+const struct ethaddr *dplane_ctx_tc_filter_get_dst_mac(const struct zebra_dplane_ctx *ctx);
+enum tc_flower_action dplane_ctx_tc_filter_get_action(const struct zebra_dplane_ctx *ctx);
 
 int dplane_ctx_tc_qdisc_notify_get_kind(const struct zebra_dplane_ctx *ctx);
 ifindex_t dplane_ctx_tc_qdisc_notify_get_ifindex(const struct zebra_dplane_ctx *ctx);

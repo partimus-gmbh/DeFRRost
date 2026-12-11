@@ -12,6 +12,7 @@
 #include <linux/rtnetlink.h>
 #include <linux/pkt_cls.h>
 #include <linux/pkt_sched.h>
+#include <linux/tc_act/tc_gact.h>
 #include <netinet/if_ether.h>
 #include <sys/socket.h>
 
@@ -147,7 +148,26 @@ static int tc_flower_get_inet_mask(const struct prefix *prefix,
 }
 
 /*
- * Traffic control queue discipline encoding (only "htb" supported)
+ * The kernel's parent handle of a filter's place on its device, 0 for a
+ * place zebra does not install filters at.
+ */
+static uint32_t tc_filter_parent_handle(enum tc_filter_parent parent)
+{
+	switch (parent) {
+	case TC_FILTER_PARENT_ZEBRA_HTB:
+		return TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA, 0);
+	case TC_FILTER_PARENT_CLSACT_INGRESS:
+		return TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_INGRESS);
+	case TC_FILTER_PARENT_OTHER:
+		break;
+	}
+
+	return 0;
+}
+
+/*
+ * Traffic control queue discipline encoding: zebra's root qdisc (htb,
+ * noqueue) is created or replaced, a clsact only created where none is.
  */
 static ssize_t netlink_qdisc_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 					void *data, size_t datalen)
@@ -173,8 +193,6 @@ static ssize_t netlink_qdisc_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tcmsg));
 	req->n.nlmsg_flags = NLM_F_CREATE | NLM_F_REQUEST;
 
-	req->n.nlmsg_flags |= NLM_F_REPLACE;
-
 	req->n.nlmsg_type = cmd;
 
 	req->n.nlmsg_pid = nl->snl.nl_pid;
@@ -184,6 +202,28 @@ static ssize_t netlink_qdisc_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 	req->t.tcm_info = 0;
 	req->t.tcm_handle = 0;
 	req->t.tcm_parent = TC_H_ROOT;
+
+	if (dplane_ctx_tc_qdisc_get_kind(ctx) == TC_QDISC_CLSACT) {
+		/*
+		 * Shared with the operator's: an existing clsact answers
+		 * EEXIST, which is success (netlink_error_is_expected()), and
+		 * is never replaced. Never deleted (dplane_tc_qdisc_uninstall()).
+		 */
+		if (cmd != RTM_NEWQDISC)
+			return 0;
+
+		req->n.nlmsg_flags |= NLM_F_EXCL;
+		req->t.tcm_parent = TC_H_CLSACT;
+		req->t.tcm_handle = TC_H_MAKE(TC_H_CLSACT, 0);
+
+		kind_str = dplane_ctx_tc_qdisc_get_kind_str(ctx);
+		if (!nl_attr_put(&req->n, datalen, TCA_KIND, kind_str, strlen(kind_str) + 1))
+			return 0;
+
+		return NLMSG_ALIGN(req->n.nlmsg_len);
+	}
+
+	req->n.nlmsg_flags |= NLM_F_REPLACE;
 
 	if (cmd == RTM_NEWQDISC) {
 		req->t.tcm_handle = TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA, 0);
@@ -473,15 +513,54 @@ static int netlink_tfilter_flower_put_options(struct nlmsghdr *n, size_t datalen
 			return 0;
 	}
 
-	classid = TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA,
-			    dplane_ctx_tc_filter_get_classid(ctx));
-	if (!nl_attr_put32(n, datalen, TCA_FLOWER_CLASSID, classid))
-		return 0;
+	if (filter_bm & TC_FLOWER_DST_MAC) {
+		static const uint8_t exact[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+		if (!nl_attr_put(n, datalen, TCA_FLOWER_KEY_ETH_DST,
+				 dplane_ctx_tc_filter_get_dst_mac(ctx), ETH_ALEN))
+			return 0;
+		if (!nl_attr_put(n, datalen, TCA_FLOWER_KEY_ETH_DST_MASK, exact, ETH_ALEN))
+			return 0;
+	}
+
+	switch (dplane_ctx_tc_filter_get_action(ctx)) {
+	case TC_FLOWER_ACTION_CLASSIFY:
+		classid = TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA, dplane_ctx_tc_filter_get_classid(ctx));
+		if (!nl_attr_put32(n, datalen, TCA_FLOWER_CLASSID, classid))
+			return 0;
+		break;
+	case TC_FLOWER_ACTION_DROP: {
+		struct tc_gact gact = { .action = TC_ACT_SHOT };
+		struct rtattr *acts, *act, *opts;
+		static const char kind[] = "gact";
+
+		acts = nl_attr_nest(n, datalen, TCA_FLOWER_ACT);
+		if (!acts)
+			return 0;
+		/* the first action of the list */
+		act = nl_attr_nest(n, datalen, 1);
+		if (!act)
+			return 0;
+		if (!nl_attr_put(n, datalen, TCA_ACT_KIND, kind, sizeof(kind)))
+			return 0;
+		opts = nl_attr_nest(n, datalen, TCA_ACT_OPTIONS);
+		if (!opts)
+			return 0;
+		if (!nl_attr_put(n, datalen, TCA_GACT_PARMS, &gact, sizeof(gact)))
+			return 0;
+		nl_attr_nest_end(n, opts);
+		nl_attr_nest_end(n, act);
+		nl_attr_nest_end(n, acts);
+		break;
+	}
+	}
 
 	if (!nl_attr_put32(n, datalen, TCA_FLOWER_FLAGS, flags))
 		return 0;
 
-	if (!nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, protocol))
+	/* a key on ETH_P_ALL would match no frame: all protocols means no key */
+	if (dplane_ctx_tc_filter_get_eth_proto(ctx) != ETH_P_ALL &&
+	    !nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, protocol))
 		return 0;
 
 	return 1;
@@ -536,7 +615,9 @@ static ssize_t netlink_tfilter_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 
 	req->t.tcm_info = TC_H_MAKE(priority << 16, protocol);
 	req->t.tcm_handle = dplane_ctx_tc_filter_get_handle(ctx);
-	req->t.tcm_parent = TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA, 0);
+	req->t.tcm_parent = tc_filter_parent_handle(dplane_ctx_tc_filter_get_parent(ctx));
+	if (!req->t.tcm_parent)
+		return 0;
 
 	kind_str = dplane_ctx_tc_filter_get_kind_str(ctx);
 

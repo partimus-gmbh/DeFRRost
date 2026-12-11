@@ -397,6 +397,7 @@ struct dplane_tc_class_info {
 };
 
 struct dplane_tc_filter_info {
+	enum tc_filter_parent parent;
 	uint32_t handle;
 	uint16_t priority;
 	enum tc_filter_kind kind;
@@ -412,6 +413,8 @@ struct dplane_tc_filter_info {
 	uint16_t dst_port_max;
 	uint8_t dsfield;
 	uint8_t dsfield_mask;
+	struct ethaddr dst_mac;
+	enum tc_flower_action action;
 	uint32_t classid;
 };
 
@@ -2395,6 +2398,27 @@ dplane_ctx_tc_filter_get_dsfield_mask(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.tc_filter.dsfield_mask;
+}
+
+enum tc_filter_parent dplane_ctx_tc_filter_get_parent(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_filter.parent;
+}
+
+const struct ethaddr *dplane_ctx_tc_filter_get_dst_mac(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.tc_filter.dst_mac;
+}
+
+enum tc_flower_action dplane_ctx_tc_filter_get_action(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_filter.action;
 }
 
 uint32_t dplane_ctx_tc_filter_get_classid(const struct zebra_dplane_ctx *ctx)
@@ -4547,7 +4571,10 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 	ctx->u.tc_filter.dst_port_max = filter->filter.u.flower.dst_port_max;
 	ctx->u.tc_filter.dsfield = filter->filter.u.flower.dsfield;
 	ctx->u.tc_filter.dsfield_mask = filter->filter.u.flower.dsfield_mask;
+	ctx->u.tc_filter.dst_mac = filter->filter.u.flower.dst_mac;
+	ctx->u.tc_filter.action = filter->filter.u.flower.action;
 	ctx->u.tc_filter.classid = filter->filter.u.flower.classid;
+	ctx->u.tc_filter.parent = filter->filter.parent;
 
 	ctx->u.tc_filter.priority = filter->filter.priority;
 	ctx->u.tc_filter.handle = filter->filter.handle;
@@ -5309,6 +5336,17 @@ enum zebra_dplane_result dplane_tc_qdisc_install(struct zebra_tc_qdisc *qdisc)
 
 enum zebra_dplane_result dplane_tc_qdisc_uninstall(struct zebra_tc_qdisc *qdisc)
 {
+	/*
+	 * Every clsact has the handle ffff:, an operator's as well as one
+	 * zebra created, and its filters go with it: zebra never deletes one.
+	 */
+	if (qdisc->qdisc.kind == TC_QDISC_CLSACT) {
+		if (IS_ZEBRA_DEBUG_DPLANE)
+			zlog_debug("%s: ifindex %d: a clsact is never deleted", __func__,
+				   qdisc->qdisc.ifindex);
+		return ZEBRA_DPLANE_REQUEST_FAILURE;
+	}
+
 	return tc_qdisc_update_internal(DPLANE_OP_TC_QDISC_UNINSTALL, qdisc);
 }
 

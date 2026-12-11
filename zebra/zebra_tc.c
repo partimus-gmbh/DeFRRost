@@ -22,9 +22,10 @@ DEFINE_MTYPE_STATIC(ZEBRA, TC_CLASS, "TC class");
 DEFINE_MTYPE_STATIC(ZEBRA, TC_FILTER, "TC filter");
 
 const struct message tc_qdisc_kinds[] = {
-	{TC_QDISC_HTB, "htb"},
-	{TC_QDISC_NOQUEUE, "noqueue"},
-	{0},
+	{ TC_QDISC_HTB, "htb" },
+	{ TC_QDISC_NOQUEUE, "noqueue" },
+	{ TC_QDISC_CLSACT, "clsact" },
+	{ 0 },
 };
 
 const struct message tc_filter_kinds[] = {
@@ -62,6 +63,16 @@ enum tc_qdisc_kind tc_qdisc_str2kind(const char *type)
 	return lookup_key(tc_qdisc_kinds, type, TC_QDISC_UNSPEC);
 }
 
+/*
+ * A device has two places for a qdisc: its root, which holds one qdisc of
+ * any root kind, and its clsact. A qdisc of zebra's table is one of the
+ * two places of one device.
+ */
+static bool tc_qdisc_in_clsact(const struct zebra_tc_qdisc *qdisc)
+{
+	return qdisc->qdisc.kind == TC_QDISC_CLSACT;
+}
+
 uint32_t zebra_tc_qdisc_hash_key(const void *arg)
 {
 	const struct zebra_tc_qdisc *qdisc;
@@ -69,7 +80,7 @@ uint32_t zebra_tc_qdisc_hash_key(const void *arg)
 
 	qdisc = arg;
 
-	key = jhash_1word(qdisc->qdisc.ifindex, 0);
+	key = jhash_2words(qdisc->qdisc.ifindex, tc_qdisc_in_clsact(qdisc), 0);
 
 	return key;
 }
@@ -84,12 +95,16 @@ bool zebra_tc_qdisc_hash_equal(const void *arg1, const void *arg2)
 	if (q1->qdisc.ifindex != q2->qdisc.ifindex)
 		return false;
 
+	if (tc_qdisc_in_clsact(q1) != tc_qdisc_in_clsact(q2))
+		return false;
+
 	return true;
 }
 
 struct tc_qdisc_ifindex_lookup {
 	struct zebra_tc_qdisc *qdisc;
 	ifindex_t ifindex;
+	bool clsact;
 };
 
 
@@ -98,7 +113,7 @@ static int tc_qdisc_lookup_ifindex_walker(struct hash_bucket *b, void *data)
 	struct tc_qdisc_ifindex_lookup *lookup = data;
 	struct zebra_tc_qdisc *qdisc = b->data;
 
-	if (lookup->ifindex == qdisc->qdisc.ifindex) {
+	if (lookup->ifindex == qdisc->qdisc.ifindex && lookup->clsact == tc_qdisc_in_clsact(qdisc)) {
 		lookup->qdisc = qdisc;
 		return HASHWALK_ABORT;
 	}
@@ -112,6 +127,7 @@ tc_qdisc_lookup_ifindex(struct zebra_tc_qdisc *qdisc)
 	struct tc_qdisc_ifindex_lookup lookup;
 
 	lookup.ifindex = qdisc->qdisc.ifindex;
+	lookup.clsact = tc_qdisc_in_clsact(qdisc);
 	lookup.qdisc = NULL;
 	hash_walk(zrouter.qdisc_hash, &tc_qdisc_lookup_ifindex_walker, &lookup);
 
@@ -342,7 +358,8 @@ uint32_t zebra_tc_filter_hash_key(const void *arg)
 
 	filter = arg;
 
-	key = jhash_2words(filter->filter.ifindex, filter->filter.handle, 0);
+	key = jhash_3words(filter->filter.ifindex, filter->filter.handle,
+			   (filter->filter.parent << 16) | filter->filter.priority, 0);
 
 	return key;
 }
@@ -354,7 +371,14 @@ bool zebra_tc_filter_hash_equal(const void *arg1, const void *arg2)
 	f1 = (const struct zebra_tc_filter *)arg1;
 	f2 = (const struct zebra_tc_filter *)arg2;
 
+	/* the kernel's identity of a filter on a device */
 	if (f1->filter.ifindex != f2->filter.ifindex)
+		return false;
+
+	if (f1->filter.parent != f2->filter.parent)
+		return false;
+
+	if (f1->filter.priority != f2->filter.priority)
 		return false;
 
 	if (f1->filter.handle != f2->filter.handle)
