@@ -9,6 +9,7 @@
 
 #include <zebra.h>
 #include "stream.h"
+#include "prefix.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,6 +24,13 @@ enum tc_qdisc_kind {
 	TC_QDISC_UNSPEC,
 	TC_QDISC_HTB,
 	TC_QDISC_NOQUEUE,
+	/*
+	 * The classifier hooks of a device, ingress and egress, beside its
+	 * root qdisc. The kernel gives every clsact the handle ffff:, so
+	 * nobody can tell zebra's from an operator's: zebra creates one only
+	 * where none exists and never deletes one.
+	 */
+	TC_QDISC_CLSACT,
 };
 
 struct tc_qdisc_htb {
@@ -75,7 +83,16 @@ struct tc_flow {
 	/* TODO: fill in */
 };
 
+/* what a flower filter does with a frame it matches */
+enum tc_flower_action {
+	/* hand it to class classid of zebra's htb root qdisc */
+	TC_FLOWER_ACTION_CLASSIFY,
+	/* drop it (a gact drop action) */
+	TC_FLOWER_ACTION_DROP,
+};
+
 struct tc_flower {
+	enum tc_flower_action action;
 	uint32_t classid;
 
 #define TC_FLOWER_IP_PROTOCOL (1 << 0)
@@ -84,6 +101,7 @@ struct tc_flower {
 #define TC_FLOWER_SRC_PORT (1 << 3)
 #define TC_FLOWER_DST_PORT (1 << 4)
 #define TC_FLOWER_DSFIELD (1 << 5)
+#define TC_FLOWER_DST_MAC     (1 << 6)
 
 	uint32_t filter_bm;
 
@@ -99,14 +117,31 @@ struct tc_flower {
 
 	uint8_t dsfield;
 	uint8_t dsfield_mask;
+
+	/* matched exactly */
+	struct ethaddr dst_mac;
 };
 
 struct tc_u32 {
 	/* TODO: fill in */
 };
 
+/* where on its device a filter sits */
+enum tc_filter_parent {
+	/* zebra's htb root qdisc */
+	TC_FILTER_PARENT_ZEBRA_HTB,
+	/* the ingress hook of the device's clsact qdisc */
+	TC_FILTER_PARENT_CLSACT_INGRESS,
+	/* any other parent: only a filter seen in the kernel has it */
+	TC_FILTER_PARENT_OTHER,
+};
+
+/* the protocol of a filter that matches every protocol (ETH_P_ALL) */
+#define TC_PROTOCOL_ALL 0x0003
+
 struct tc_filter {
 	ifindex_t ifindex;
+	enum tc_filter_parent parent;
 	uint32_t handle;
 
 	uint32_t priority;

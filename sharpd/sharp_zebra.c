@@ -1114,11 +1114,13 @@ int sharp_zebra_send_tc_filter_rate(struct interface *ifp,
 	if (zclient_send_message(g_zclient) == ZCLIENT_SEND_FAILURE)
 		return -1;
 
-	struct tc_filter f = {.ifindex = ifp->ifindex,
-			      .handle = SHARPD_TC_HANDLE,
-			      .priority = 0x1,
-			      .kind = TC_FILTER_FLOWER,
-			      .u.flower.filter_bm = 0};
+	struct tc_filter f = { .ifindex = ifp->ifindex,
+			       .parent = TC_FILTER_PARENT_ZEBRA_HTB,
+			       .handle = SHARPD_TC_HANDLE,
+			       .priority = 0x1,
+			       .kind = TC_FILTER_FLOWER,
+			       .u.flower.action = TC_FLOWER_ACTION_CLASSIFY,
+			       .u.flower.filter_bm = 0 };
 
 #ifdef ETH_P_IP
 	f.protocol = ETH_P_IP;
@@ -1139,6 +1141,44 @@ int sharp_zebra_send_tc_filter_rate(struct interface *ifp,
 	f.u.flower.classid = SHARPD_TC_HANDLE & 0xffff;
 
 	zapi_tc_filter_encode(ZEBRA_TC_FILTER_ADD, s, &f);
+	if (zclient_send_message(g_zclient) == ZCLIENT_SEND_FAILURE)
+		return -1;
+
+	return 0;
+}
+
+int sharp_zebra_send_tc_clsact(struct interface *ifp, bool install)
+{
+	struct tc_qdisc q = { .ifindex = ifp->ifindex, .kind = TC_QDISC_CLSACT };
+
+	zapi_tc_qdisc_encode(install ? ZEBRA_TC_QDISC_INSTALL : ZEBRA_TC_QDISC_UNINSTALL,
+			     g_zclient->obuf, &q);
+	if (zclient_send_message(g_zclient) == ZCLIENT_SEND_FAILURE)
+		return -1;
+
+	return 0;
+}
+
+int sharp_zebra_send_tc_drop_filter(struct interface *ifp, uint16_t priority, uint32_t handle,
+				    const struct ethaddr *dst_mac)
+{
+	struct tc_filter f = {
+		.ifindex = ifp->ifindex,
+		.parent = TC_FILTER_PARENT_CLSACT_INGRESS,
+		.handle = handle,
+		.priority = priority,
+		.protocol = TC_PROTOCOL_ALL,
+		.kind = TC_FILTER_FLOWER,
+		.u.flower.action = TC_FLOWER_ACTION_DROP,
+	};
+
+	if (dst_mac) {
+		f.u.flower.filter_bm = TC_FLOWER_DST_MAC;
+		f.u.flower.dst_mac = *dst_mac;
+	}
+
+	zapi_tc_filter_encode(dst_mac ? ZEBRA_TC_FILTER_ADD : ZEBRA_TC_FILTER_DELETE,
+			      g_zclient->obuf, &f);
 	if (zclient_send_message(g_zclient) == ZCLIENT_SEND_FAILURE)
 		return -1;
 

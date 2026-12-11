@@ -3632,8 +3632,10 @@ static inline void zread_tc_class(ZAPI_HANDLER_ARGS)
 		STREAM_GETL(s, class.class.ifindex);
 		STREAM_GETL(s, class.class.handle);
 		STREAM_GETL(s, class.class.kind);
-		STREAM_GETQ(s, class.class.u.htb.rate);
-		STREAM_GETQ(s, class.class.u.htb.ceil);
+		if (class.class.kind == TC_QDISC_HTB) {
+			STREAM_GETQ(s, class.class.u.htb.rate);
+			STREAM_GETQ(s, class.class.u.htb.ceil);
+		}
 
 		if (hdr->command == ZEBRA_TC_CLASS_ADD)
 			zebra_tc_class_add(&class);
@@ -3663,6 +3665,12 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 		STREAM_GETL(s, filter.filter.priority);
 		STREAM_GETL(s, filter.filter.protocol);
 		STREAM_GETL(s, filter.filter.kind);
+		STREAM_GETL(s, filter.filter.parent);
+		if (filter.filter.parent != TC_FILTER_PARENT_ZEBRA_HTB &&
+		    filter.filter.parent != TC_FILTER_PARENT_CLSACT_INGRESS) {
+			zlog_warn("Unsupported TC filter parent %u", filter.filter.parent);
+			return;
+		}
 		switch (filter.filter.kind) {
 		case TC_FILTER_FLOWER: {
 			STREAM_GETL(s, filter.filter.u.flower.filter_bm);
@@ -3737,6 +3745,15 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 				STREAM_GETC(s, filter.filter.u.flower.dsfield);
 				STREAM_GETC(
 					s, filter.filter.u.flower.dsfield_mask);
+			}
+			if (filter_bm & TC_FLOWER_DST_MAC)
+				STREAM_GET(&filter.filter.u.flower.dst_mac, s, ETH_ALEN);
+			STREAM_GETL(s, filter.filter.u.flower.action);
+			if (filter.filter.u.flower.action != TC_FLOWER_ACTION_CLASSIFY &&
+			    filter.filter.u.flower.action != TC_FLOWER_ACTION_DROP) {
+				zlog_warn("Unsupported TC flower action %u",
+					  filter.filter.u.flower.action);
+				return;
 			}
 			STREAM_GETL(s, filter.filter.u.flower.classid);
 			break;

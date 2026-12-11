@@ -2275,6 +2275,7 @@ int zapi_tc_class_encode(uint8_t cmd, struct stream *s, struct tc_class *class)
 		break;
 	case TC_QDISC_UNSPEC:
 	case TC_QDISC_NOQUEUE:
+	case TC_QDISC_CLSACT:
 		/* not implemented */
 		break;
 	}
@@ -2296,6 +2297,7 @@ int zapi_tc_filter_encode(uint8_t cmd, struct stream *s,
 	stream_putl(s, filter->priority);
 	stream_putl(s, filter->protocol);
 	stream_putl(s, filter->kind);
+	stream_putl(s, filter->parent);
 
 	switch (filter->kind) {
 	case TC_FILTER_FLOWER:
@@ -2320,6 +2322,9 @@ int zapi_tc_filter_encode(uint8_t cmd, struct stream *s,
 			stream_putc(s, filter->u.flower.dsfield);
 			stream_putc(s, filter->u.flower.dsfield_mask);
 		}
+		if (filter->u.flower.filter_bm & TC_FLOWER_DST_MAC)
+			stream_put(s, &filter->u.flower.dst_mac, ETH_ALEN);
+		stream_putl(s, filter->u.flower.action);
 		stream_putl(s, filter->u.flower.classid);
 		break;
 	case TC_FILTER_UNSPEC:
