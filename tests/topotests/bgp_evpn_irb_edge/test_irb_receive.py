@@ -2634,6 +2634,81 @@ def test_restarted_zebra_makes_retained_static_mac_dynamic():
         expect(check_std, tgen, "leaf2", only_irb=True, count=90)
 
 
+def fdb_rows(leaf, mac):
+    "Every FDB entry of mac: the bridge's and vxlan0's own."
+    out = json.loads(leaf.cmd_raises("bridge -d -j fdb show") or "[]")
+    return [e for e in out if e.get("mac") == mac]
+
+
+def gr_reads(leaf, mac):
+    """The lines of leaf's zebra.log for a static kernel entry of mac that
+    zebra read in graceful restart while it had the MAC already."""
+    cmd = "grep 'EVPN-GR: Remote sticky MAC %s .* exists' %s/zebra.log || true" % (
+        mac,
+        leaf.gearlogdir,
+    )
+    return leaf.run(cmd).splitlines()
+
+
+def test_restarted_zebra_makes_a_static_entry_read_after_bgp_dynamic():
+    """zebra -K, bgpd's route first: the kernel can answer zebra's read
+    after zebra applied bgpd's dynamic route for the MAC, by a replace that
+    keeps the earlier zebra's static (sticky) entry. Nothing outside zebra
+    orders the read and the route, so the test holds the retained entry
+    back from the read and hands it to zebra after the route, as the
+    earlier zebra wrote it: zebra takes it for its own and replaces it with
+    a dynamic one."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    mac = "02:aa:00:00:00:70"
+    retained = (
+        "bridge fdb replace %s dev vxlan0 master self static sticky vlan 100 "
+        "dst %s src_vni 100" % (mac, INJ_IP)
+    )
+    drop = [
+        "bridge fdb del %s dev vxlan0 master vlan 100" % mac,
+        "bridge fdb del %s dev vxlan0 self dst %s src_vni 100" % (mac, INJ_IP),
+    ]
+    inject(tgen, [route(mac, static=True)])
+    expect(check_fdb_remote, leaf2, mac, 100, True)
+    options = leaf2.net.daemons_options.get("zebra", "")
+    try:
+        kill_router_daemons(tgen, "leaf2", ["zebra"], save_config=False)
+        logger.info("retained: %s", fdb_rows(leaf2, mac))
+        assert check_fdb_remote(leaf2, mac, 100, True) is None
+        reload_injector(tgen, [route(mac, static=False)])
+        expect(check_injected_paths, leaf2, INJ_RD % 100, {mac: False})
+        for cmd in drop:
+            leaf2.cmd_raises(cmd)
+        assert not fdb_rows(leaf2, mac), fdb_rows(leaf2, mac)
+
+        leaf2.net.daemons_options["zebra"] = (options + " -K 60").strip()
+        start_router_daemons(tgen, "leaf2", ["zebra"])
+        expect(check_remote_mac, leaf2, 100, mac, True, count=90)
+        expect(check_fdb_remote, leaf2, mac, 100, False)
+        assert not gr_reads(leaf2, mac), gr_reads(leaf2, mac)
+
+        leaf2.cmd_raises(retained)
+        logger.info("handed to zebra: %s", fdb_rows(leaf2, mac))
+
+        def read():
+            if gr_reads(leaf2, mac):
+                return None
+            return "leaf2: zebra did not read the entry of %s as retained" % mac
+
+        expect(read)
+        expect(check_fdb_remote, leaf2, mac, 100, False)
+        expect(check_remote_mac, leaf2, 100, mac, True)
+    finally:
+        stop_injector()
+        leaf2.net.daemons_options["zebra"] = options
+        kill_router_daemons(tgen, "leaf2", ["zebra"], save_config=False)
+        for cmd in drop:
+            leaf2.run(cmd)
+        start_router_daemons(tgen, "leaf2", ["zebra"])
+        expect(check_std, tgen, "leaf2", only_irb=True, count=90)
+
+
 def fdb_entries(leaf, mac):
     "The bridge's entry of mac on vlan 100 and vxlan0's own entry (nhid)."
     out = json.loads(leaf.cmd_raises("bridge -j fdb show br bridge") or "[]")
