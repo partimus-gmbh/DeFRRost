@@ -28,6 +28,7 @@
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -261,47 +262,6 @@ enum bgp_cfg_result bgp_instance_deterministic_med_set(struct bgp *bgp)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_deterministic_med_unset_rule(bool deterministic_med,
-						     bool best_per_as_in_use,
-						     struct bgp_cfg_out *out)
-{
-	if (deterministic_med && best_per_as_in_use) {
-		bgp_cfg_out_add(out,
-				"bgp deterministic-med cannot be disabled while addpath-tx-bestpath-per-AS is in use\n");
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
-/* A peer of the instance sends the best path per AS in an address family. */
-static bool bgp_instance_best_per_as_in_use(const struct bgp *bgp)
-{
-	struct listnode *node;
-	struct peer *peer;
-	afi_t afi;
-	safi_t safi;
-
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
-		FOREACH_AFI_SAFI (afi, safi)
-			if (bgp_addpath_dmed_required(peer->addpath_type[afi][safi]))
-				return true;
-
-	return false;
-}
-
-enum bgp_cfg_result bgp_instance_deterministic_med_unset_check(const struct bgp *bgp,
-							       struct bgp_cfg_out *out)
-{
-	bool deterministic_med = CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED);
-
-	/* the peers are looked at only when the flag is set */
-	return bgp_deterministic_med_unset_rule(deterministic_med,
-						deterministic_med &&
-							bgp_instance_best_per_as_in_use(bgp),
-						out);
-}
-
 enum bgp_cfg_result bgp_instance_deterministic_med_unset(struct bgp *bgp)
 {
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED)) {
@@ -356,15 +316,8 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 
 /* The mode of graceful restart of an instance. */
 
-/*
- * Tell zebra whether BGP restarts gracefully in this instance, when what
- * zebra was told last is not what the peers of the instance say. false: a
- * message was due and bgp_zebra_send_capabilities() answered a failure.
- * That is the answer of the function on this side, which it can give
- * before it sent anything. Neither of its answers is an acknowledgement
- * of zebra.
- */
-static bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
+/* See bgp_instance_cfg.h. */
+bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
 {
 	struct listnode *node, *nnode;
 	struct peer *peer;
@@ -573,7 +526,10 @@ static void bgp_update_graceful_restart_capability(struct peer *peer)
 	 */
 	if (BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status)) {
 		peer_set_last_reset(peer, PEER_DOWN_CAPABILITY_CHANGE);
-		bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+		/* held: the Cease is sent at the release */
+		if (!bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
+			bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE,
+					BGP_NOTIFY_CEASE_CONFIG_CHANGE);
 	}
 }
 
@@ -612,46 +568,6 @@ enum bgp_cfg_result bgp_instance_gr_restart_time_unset(struct bgp *bgp)
 }
 
 /* Graceful shutdown of an instance. */
-
-enum bgp_cfg_result bgp_graceful_shutdown_instance_set_rule(bool process_graceful_shutdown,
-							    struct bgp_cfg_out *out)
-{
-	/* if configured globally, per-instance config is not allowed */
-	if (process_graceful_shutdown) {
-		bgp_cfg_out_add(out,
-				"%%Failed: per-vrf graceful-shutdown config not permitted with global graceful-shutdown\n");
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_graceful_shutdown_instance_unset_rule(bool process_graceful_shutdown,
-							      struct bgp_cfg_out *out)
-{
-	/* If configured globally, cannot remove from one bgp instance */
-	if (process_graceful_shutdown) {
-		bgp_cfg_out_add(out,
-				"%%Failed: bgp graceful-shutdown configured globally. Delete per-vrf not permitted\n");
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_instance_graceful_shutdown_set_check(struct bgp_cfg_out *out)
-{
-	return bgp_graceful_shutdown_instance_set_rule(!!CHECK_FLAG(bm->flags,
-								    BM_FLAG_GRACEFUL_SHUTDOWN),
-						       out);
-}
-
-enum bgp_cfg_result bgp_instance_graceful_shutdown_unset_check(struct bgp_cfg_out *out)
-{
-	return bgp_graceful_shutdown_instance_unset_rule(!!CHECK_FLAG(bm->flags,
-								      BM_FLAG_GRACEFUL_SHUTDOWN),
-							 out);
-}
 
 void bgp_instance_graceful_shutdown_apply(struct bgp *bgp, struct bgp_cfg_out *out)
 {
@@ -820,15 +736,36 @@ static uint64_t bgp_lu_explicit_null_flags(bool ipv4, bool ipv6)
 	return label_mode;
 }
 
+/*
+ * The labels of the local routes of each family whose flag changed follow
+ * at once (bgp_lu_labels_update()), as a cold start gives them, not only
+ * the routes selected later.
+ */
+static void bgp_lu_explicit_null_changed(struct bgp *bgp, uint64_t was)
+{
+	if (CHECK_FLAG(was, BGP_FLAG_LU_IPV4_EXPLICIT_NULL) !=
+	    CHECK_FLAG(bgp->flags, BGP_FLAG_LU_IPV4_EXPLICIT_NULL))
+		bgp_lu_labels_update(bgp, AFI_IP);
+	if (CHECK_FLAG(was, BGP_FLAG_LU_IPV6_EXPLICIT_NULL) !=
+	    CHECK_FLAG(bgp->flags, BGP_FLAG_LU_IPV6_EXPLICIT_NULL))
+		bgp_lu_labels_update(bgp, AFI_IP6);
+}
+
 enum bgp_cfg_result bgp_instance_lu_explicit_null_set(struct bgp *bgp, bool ipv4, bool ipv6)
 {
+	uint64_t was = bgp->flags;
+
 	SET_FLAG(bgp->flags, bgp_lu_explicit_null_flags(ipv4, ipv6));
+	bgp_lu_explicit_null_changed(bgp, was);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_instance_lu_explicit_null_unset(struct bgp *bgp, bool ipv4, bool ipv6)
 {
+	uint64_t was = bgp->flags;
+
 	UNSET_FLAG(bgp->flags, bgp_lu_explicit_null_flags(ipv4, ipv6));
+	bgp_lu_explicit_null_changed(bgp, was);
 	return BGP_CFG_OK;
 }
 
@@ -936,61 +873,23 @@ enum bgp_cfg_result bgp_instance_advertisement_delay_unset(struct bgp *bgp)
 	return BGP_CFG_OK;
 }
 
-/* The inbound policy of every peer of the instance, applied anew. */
-static void bgp_instance_peers_policy_change_in(struct bgp *bgp)
-{
-	struct listnode *node;
-	struct peer *peer;
-	afi_t afi;
-	safi_t safi;
-
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		FOREACH_AFI_SAFI (afi, safi)
-			peer_on_policy_change(peer, afi, safi, 0);
-	}
-}
-
+/*
+ * The instance's flag is the default a new peer takes (peer_defaults_apply()):
+ * no UPDATE reads it, the parser reads the peer's own flag (bgp_attr.c), so
+ * a change touches no peer and no session.
+ */
 enum bgp_cfg_result bgp_instance_enforce_first_as_set(struct bgp *bgp)
 {
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS))
-		return BGP_CFG_OK;
 	SET_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS);
-
-	bgp_instance_peers_policy_change_in(bgp);
 
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_instance_enforce_first_as_unset(struct bgp *bgp)
 {
-	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS))
-		return BGP_CFG_OK;
 	UNSET_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS);
 
-	bgp_instance_peers_policy_change_in(bgp);
-
 	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_router_id_unset_rule(const struct in_addr *router_id,
-					     const struct in_addr *configured,
-					     struct bgp_cfg_out *out)
-{
-	if (router_id) {
-		if (!IPV4_ADDR_SAME(configured, router_id)) {
-			bgp_cfg_out_add(out, "%% BGP router-id doesn't match\n");
-			return BGP_CFG_REFUSED;
-		}
-	}
-
-	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_instance_router_id_unset_check(const struct bgp *bgp,
-						       const struct in_addr *router_id,
-						       struct bgp_cfg_out *out)
-{
-	return bgp_router_id_unset_rule(router_id, &bgp->router_id_static, out);
 }
 
 enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp)
@@ -1010,30 +909,6 @@ enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp)
  */
 
 /* The shutdown of an instance with a message. */
-
-enum bgp_cfg_result bgp_shutdown_message_rule(size_t len, struct bgp_cfg_out *out)
-{
-	if (len > BGP_ADMIN_SHUTDOWN_MSG_LEN) {
-		bgp_cfg_out_add(out, "%% Shutdown message size exceeded %d\n",
-				BGP_ADMIN_SHUTDOWN_MSG_LEN);
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_instance_shutdown_message_set_check(const char *msg,
-							    struct bgp_cfg_out *out)
-{
-	return bgp_shutdown_message_rule(msg ? strlen(msg) : 0, out);
-}
-
-enum bgp_cfg_result bgp_instance_shutdown_message_set(struct bgp *bgp, const char *msg)
-{
-	bgp_shutdown_enable(bgp, msg, true);
-
-	return BGP_CFG_OK;
-}
 
 /* A flag or a field of the instance, nothing else. */
 
@@ -1196,26 +1071,6 @@ enum bgp_cfg_result bgp_instance_bestpath_use_imported_attrs_unset(struct bgp *b
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_instance_bestpath_prefer_mpls_over_srv6_set(struct bgp *bgp)
-{
-	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6)) {
-		SET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6);
-		bgp_recalculate_all_bestpaths(bgp);
-	}
-
-	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_instance_bestpath_prefer_mpls_over_srv6_unset(struct bgp *bgp)
-{
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6)) {
-		UNSET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6);
-		bgp_recalculate_all_bestpaths(bgp);
-	}
-
-	return BGP_CFG_OK;
-}
-
 enum bgp_cfg_result bgp_instance_bestpath_med_set(struct bgp *bgp, bool confed,
 						  bool missing_as_worst)
 {
@@ -1319,12 +1174,6 @@ enum bgp_cfg_result bgp_instance_default_originate_timer_set(struct bgp *bgp, ui
 	return BGP_CFG_OK;
 }
 
-/* The removal stores 0, and cancels the running timer like the set. */
-enum bgp_cfg_result bgp_instance_default_originate_timer_unset(struct bgp *bgp)
-{
-	return bgp_instance_default_originate_timer_set(bgp, 0);
-}
-
 /*
  * Update delay, timers, the creation and the removal of an instance and
  * further commands of an instance.
@@ -1362,20 +1211,10 @@ enum bgp_cfg_result bgp_instance_write_quanta_set(struct bgp *bgp, uint32_t quan
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_instance_write_quanta_unset(struct bgp *bgp)
-{
-	return bgp_instance_write_quanta_set(bgp, BGP_WRITE_PACKET_MAX);
-}
-
 enum bgp_cfg_result bgp_instance_read_quanta_set(struct bgp *bgp, uint32_t quanta)
 {
 	atomic_store_explicit(&bgp->rpkt_quanta, quanta, memory_order_relaxed);
 	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_instance_read_quanta_unset(struct bgp *bgp)
-{
-	return bgp_instance_read_quanta_set(bgp, BGP_READ_PACKET_MAX);
 }
 
 enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_set(struct bgp *bgp,
@@ -1402,63 +1241,12 @@ enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_unset(struct bgp *bgp,
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_timers_set_rule(uint32_t holdtime, struct bgp_cfg_out *out)
-{
-	/* Holdtime value check. */
-	if (holdtime < 3 && holdtime != 0) {
-		bgp_cfg_out_add(out, "%% hold time value must be either 0 or greater than 3\n");
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
 enum bgp_cfg_result bgp_instance_timers_set(struct bgp *bgp, uint32_t keepalive, uint32_t holdtime,
 					    uint32_t connect_retry, struct bgp_cfg_out *out)
 {
 	bgp_timers_set(out, bgp, keepalive, holdtime, connect_retry, BGP_DEFAULT_DELAYOPEN);
 
 	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_instance_timers_unset(struct bgp *bgp, uint32_t keepalive,
-					      uint32_t holdtime, uint32_t connect_retry,
-					      struct bgp_cfg_out *out)
-{
-	bgp_timers_set(out, bgp, keepalive, holdtime, connect_retry, BGP_DEFAULT_DELAYOPEN);
-
-	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_update_delay_wait_rule(uint16_t update_delay, uint16_t establish_wait,
-					       struct bgp_cfg_out *out)
-{
-	if (update_delay < establish_wait) {
-		bgp_cfg_out_add(out, "%%Failed: update-delay less than the establish-wait!\n");
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_update_delay_set_rule(uint16_t global_update_delay, uint16_t update_delay,
-					      uint16_t establish_wait, struct bgp_cfg_out *out)
-{
-	/* if configured globally, per-instance config is not allowed */
-	if (global_update_delay) {
-		bgp_cfg_out_add(out,
-				"%%Failed: per-vrf update-delay config not permitted with global update-delay\n");
-		return BGP_CFG_REFUSED;
-	}
-
-	return bgp_update_delay_wait_rule(update_delay, establish_wait, out);
-}
-
-enum bgp_cfg_result bgp_instance_update_delay_set_check(uint16_t update_delay,
-							uint16_t establish_wait,
-							struct bgp_cfg_out *out)
-{
-	return bgp_update_delay_set_rule(bm->v_update_delay, update_delay, establish_wait, out);
 }
 
 enum bgp_cfg_result bgp_instance_update_delay_set(struct bgp *bgp, uint16_t update_delay,
@@ -1468,24 +1256,6 @@ enum bgp_cfg_result bgp_instance_update_delay_set(struct bgp *bgp, uint16_t upda
 	bgp->v_establish_wait = establish_wait;
 
 	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_update_delay_unset_rule(uint16_t global_update_delay,
-						struct bgp_cfg_out *out)
-{
-	/* If configured globally, cannot remove from one bgp instance */
-	if (global_update_delay) {
-		bgp_cfg_out_add(out,
-				"%%Failed: bgp update-delay configured globally. Delete per-vrf not permitted\n");
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_instance_update_delay_unset_check(struct bgp_cfg_out *out)
-{
-	return bgp_update_delay_unset_rule(bm->v_update_delay, out);
 }
 
 enum bgp_cfg_result bgp_instance_update_delay_unset(struct bgp *bgp)

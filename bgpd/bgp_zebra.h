@@ -8,6 +8,9 @@
 
 #include "vxlan.h"
 
+/* the inline readers below look into struct bgp_path_info */
+#include "bgpd/bgp_route.h"
+
 /* The global zapi session handle */
 extern struct zclient *bgp_zclient;
 
@@ -43,9 +46,9 @@ static inline bool bgp_zebra_announce_eligible(struct bgp_path_info *pi)
 	return (pi->type == ZEBRA_ROUTE_BGP) && subtype_ok;
 }
 
-extern void bgp_zebra_init(struct event_loop *master, unsigned short instance);
+extern void bgp_zebra_init(struct event_loop *master);
 extern void bgp_if_init(void);
-extern void bgp_zebra_init_tm_connect(struct bgp *bgp);
+extern void bgp_zebra_init_tm_connect(void);
 extern uint32_t bgp_zebra_tm_get_id(void);
 extern bool bgp_zebra_tm_chunk_obtained(void);
 extern void bgp_zebra_destroy(void);
@@ -57,6 +60,8 @@ extern void bgp_zebra_route_install(struct bgp_dest *dest,
 				    bool install, struct bgpevpn *vpn,
 				    bool is_sync);
 extern void bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi);
+extern void bgp_zebra_announce_prefix(struct bgp *bgp, afi_t afi, safi_t safi,
+				      const struct prefix *p);
 
 /* Announce routes of any bgp subtype of a table to zebra */
 extern void bgp_zebra_announce_table_all_subtypes(struct bgp *bgp, afi_t afi,
@@ -66,10 +71,6 @@ extern void bgp_zebra_announce_table_all_subtypes(struct bgp *bgp, afi_t afi,
 extern void bgp_zebra_withdraw_table_all_subtypes(struct bgp *bgp, afi_t afi,
 						  safi_t safi);
 
-/* withdraw or add srv6 encapsulated routes */
-extern void bgp_zebra_update_srv6_encap_routes(struct bgp *bgp, afi_t afi, struct bgp *from_bgp,
-					       bool add);
-
 extern void bgp_zebra_initiate_radv(struct bgp *bgp, struct peer *peer);
 extern void bgp_zebra_terminate_radv(struct bgp *bgp, struct peer *peer);
 
@@ -77,6 +78,18 @@ extern void bgp_zebra_instance_register(struct bgp *bgp);
 extern void bgp_zebra_instance_deregister(struct bgp *bgp);
 
 extern void bgp_redistribute_redo(struct bgp *bgp);
+extern bool bgp_zclient_redist_registered(const struct bgp *bgp, afi_t afi, int type,
+					  unsigned short instance);
+extern void bgp_zclient_redist_write(const struct bgp *bgp, afi_t afi, int type,
+				     unsigned short instance, bool set);
+/*
+ * Every redistribution of bgp's configuration
+ * (bgp->redist) registered in the zclient under bgp's VRF (set), or taken
+ * out (!set). The one routine that rebuilds the registrations: at every
+ * connection to zebra (the zclient forgot them at the disconnection), for
+ * the default instance as for a VRF, and when a VRF comes and goes.
+ */
+extern void bgp_zclient_redist_write_all(const struct bgp *bgp, bool set);
 extern struct bgp_redist *bgp_redist_lookup(struct bgp *bgp, afi_t afi,
 					    uint8_t type,
 					    unsigned short instance);
@@ -95,6 +108,7 @@ extern bool bgp_redistribute_metric_unset(struct bgp *bgp, struct bgp_redist *re
 					  int type);
 extern void bgp_redistribute_unset(struct bgp *bgp, afi_t afi, int type,
 				   unsigned short instance);
+extern void bgp_redistribute_unset_all(struct bgp *bgp);
 extern int bgp_redistribute_unreg(struct bgp *bgp, afi_t afi, int type,
 				  unsigned short instance);
 
@@ -104,13 +118,8 @@ extern struct interface *if_lookup_by_ipv4_exact(struct in_addr *addr,
 						 vrf_id_t vrf_id);
 extern struct interface *if_lookup_by_ipv6(struct in6_addr *addr,
 					   ifindex_t ifindex, vrf_id_t vrf_id);
-extern struct interface *if_lookup_by_ipv6_exact(struct in6_addr *addr,
-						 ifindex_t ifindex,
+extern struct interface *if_lookup_by_ipv6_exact(struct in6_addr *addr, ifindex_t ifindex,
 						 vrf_id_t vrf_id);
-extern int bgp_zebra_advertise_subnet(struct bgp *bgp, int advertise, vni_t vni);
-extern int bgp_zebra_advertise_all_vni(struct bgp *bgp, int advertise);
-extern int bgp_zebra_dup_addr_detection(struct bgp *bgp);
-extern int bgp_zebra_vxlan_flood_control(struct bgp *bgp, struct bgpevpn *evpn);
 
 extern int bgp_zebra_num_connects(void);
 
@@ -140,8 +149,21 @@ extern int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable);
 extern int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 			    enum zserv_client_capabilities type);
 extern int bgp_zebra_stale_timer_update(struct bgp *bgp);
-/* Ask zebra to echo everything sent so far, see bgp_evpn_zebra_replay_done() */
-extern void bgp_zebra_evpn_replay_sync(struct bgp *bgp);
+/*
+ * Ask zebra to echo everything sent so far, see bgp_evpn_zebra_replay_done():
+ * the echo carries id.
+ */
+extern void bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id);
+/*
+ * Ask zebra to replay its EVPN state of scope (enum zapi_evpn_replay_scope):
+ * all, the L2VNI vni, or the IP-VRF of the VRF vrf_name (vni 0: its L3VNI,
+ * whatever it is). Answered by ZEBRA_EVPN_REPLAY_DONE.
+ */
+/* id, echoed in the DONE (0: none) */
+extern void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
+					  uint32_t id);
+/* bgpd has a connection to zebra */
+extern bool bgp_zebra_evpn_connected(void);
 extern int bgp_zebra_srv6_manager_get_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_release_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_get_locator(const char *name);
@@ -151,11 +173,9 @@ extern bool bgp_zebra_request_srv6_sid(const struct srv6_sid_ctx *ctx,
 				       uint32_t *sid_func);
 extern void bgp_zebra_release_srv6_sid(const struct srv6_sid_ctx *ctx, const char *locator_name);
 
-extern void bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label,
-					 ifindex_t index, vrf_id_t vrfid,
-					 enum lsp_types_t ltype,
-					 struct prefix *p, uint8_t num_labels,
-					 mpls_label_t out_labels[]);
+extern bool bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label, ifindex_t index,
+					 vrf_id_t vrfid, enum lsp_types_t ltype, struct prefix *p,
+					 uint8_t num_labels, mpls_label_t out_labels[]);
 extern bool bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size,
 					  bool label_auto);
 extern void bgp_zebra_release_label_range(uint32_t start, uint32_t end);

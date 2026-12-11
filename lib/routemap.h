@@ -95,6 +95,9 @@ typedef enum {
 	RMAP_EVENT_ASLIST_DELETED,
 	RMAP_EVENT_FILTER_ADDED,
 	RMAP_EVENT_FILTER_DELETED,
+	/* an alias of a community or large community (bgpd `match alias`) */
+	RMAP_EVENT_ALIAS_ADDED,
+	RMAP_EVENT_ALIAS_DELETED,
 } route_map_event_t;
 
 /* Depth limit in RMAP recursion using RMAP_CALL. */
@@ -118,6 +121,17 @@ struct route_map_rule_cmd {
 
 	/** To get the rule key after Compilation **/
 	void *(*func_get_rmap_rule_key)(void *val);
+
+	/*
+	 * For a set command whose argument can name a list: where in arg the
+	 * name of the list starts (the return value, a pointer into arg) and
+	 * its length (into len), and the ADDED event of the list's kind (into
+	 * event); NULL where arg names none. The name is a span of arg, so no
+	 * length of a name can be too long for it. The library copies the
+	 * name, registers the dependency with the rule (as a match registers
+	 * the event its caller passes) and takes it back when the rule goes.
+	 */
+	const char *(*func_get_dependency)(const char *arg, size_t *len, route_map_event_t *event);
 };
 
 /* Route map apply error. */
@@ -142,6 +156,16 @@ struct route_map_rule {
 
 	/* Pre-compiled match rule. */
 	void *value;
+
+	/*
+	 * The named entity (a list) this rule depends on, NULL for none, and
+	 * the ADDED event it is registered under. The rule owns that one
+	 * registration in the dependency tables: whatever removes the rule (its
+	 * own delete, a replacement, the delete of its sequence or of its map)
+	 * takes it back in route_map_rule_delete().
+	 */
+	char *dep_name;
+	route_map_event_t dep_event;
 
 	/* Linked list. */
 	struct route_map_rule *next;
@@ -176,6 +200,16 @@ struct route_map_index {
 
 	/* If we're using "CALL", to which route-map do ew go? */
 	char *nextrm;
+
+	/*
+	 * The clauses of the entry this process does not apply (another
+	 * daemon's) or cannot (its own, whose rule is not available in this
+	 * run). An entry with one never matches here, its sets never run, and
+	 * the evaluation goes on with the next entry, whether it is reached in
+	 * order, by the prefix index, by on-match goto or by call
+	 * (lib/routemap_northbound.c keeps the count).
+	 */
+	unsigned int inactive_clauses;
 
 	/* Matching rule list. */
 	struct route_map_rule_list match_list;
@@ -218,6 +252,11 @@ struct route_map {
 	/* Maintain update info */
 	bool to_be_processed; /* True if modification isn't acted on yet */
 	bool deleted;         /* If 1, then this node will be deleted */
+	/*
+	 * Deleted under the policy hold, kept until its delete hook ran
+	 * (lib/policy_hold.h). Freed when this and to_be_processed are false.
+	 */
+	bool hold_kept;
 	bool optimization_disabled;
 
 	/* How many times have we applied this route-map */
@@ -518,6 +557,27 @@ extern void _route_map_install_match(struct route_map_rule_cmd_proxy *proxy);
  */
 extern void _route_map_install_set(struct route_map_rule_cmd_proxy *proxy);
 
+/*
+ * The rule command the process installed under name, of the set list when
+ * set is true, else of the match list; NULL where it installed none. For
+ * the inventory of the clauses (lib/routemap_clauses.c), which compares it
+ * with what each daemon registers.
+ */
+extern const struct route_map_rule_cmd *route_map_rule_cmd_find(bool set, const char *name);
+/* fn for every rule command the process installed in the set or the match list. */
+extern void route_map_rule_cmd_walk(bool set,
+				    void (*fn)(const struct route_map_rule_cmd *cmd, void *arg),
+				    void *arg);
+
+/*
+ * Whether the rule command name (of the set list when set is true) takes
+ * arg: its compile function, run and freed at once, gives a result as
+ * route_map_add_match() or route_map_add_set() needs it. True where the
+ * process installed no such rule or the rule compiles nothing. For the
+ * VALIDATE event, so that a value the rule refuses fails before APPLY.
+ */
+extern bool route_map_rule_compiles(bool set, const char *name, const char *arg);
+
 /* Lookup route map by name. */
 extern struct route_map *route_map_lookup_by_name(const char *name);
 
@@ -549,6 +609,11 @@ extern void route_map_upd8_dependency(route_map_event_t type, const char *arg,
 				      const char *rmap_name);
 extern void route_map_notify_dependencies(const char *affected_name,
 					  route_map_event_t event);
+/*
+ * name changed: tell the daemon's event hook (held during a transaction)
+ * and the maps that call name.
+ */
+extern void route_map_notify_event(const char *name);
 extern void
 route_map_notify_pentry_dependencies(const char *affected_name,
 				     struct prefix_list_entry *pentry,
@@ -775,6 +840,25 @@ extern void route_map_counter_increment(struct route_map *map);
 
 /* Decrement the route-map used counter */
 extern void route_map_counter_decrement(struct route_map *map);
+
+/*
+ * A binding that names a route-map and counts the map it holds (the
+ * counter above) takes map, the map of that name now (NULL: there is
+ * none): a map it did not hold is counted. A binding resolves its name
+ * here whenever the maps change, so a map that comes after the binding is
+ * counted like one that was there before it. The map held before is this
+ * one or one that is being deleted, whose count no longer matters.
+ */
+extern void route_map_binding_resolve(struct route_map **binding, struct route_map *map);
+/*
+ * A binding that counts its map takes map (NULL: none) in place of the one
+ * it holds: the one it held is released, map counted. A binding releases
+ * the map it holds, and only that one, on every path that ends it: never
+ * a map found by its name, which another binding may have counted.
+ */
+extern void route_map_binding_set(struct route_map **binding, struct route_map *map);
+/* The binding ends: the map it holds is released, it holds none. */
+extern void route_map_binding_release(struct route_map **binding);
 
 /* Route map hooks data structure. */
 struct route_map_match_set_hooks {
@@ -1027,10 +1111,6 @@ extern struct route_map_match_set_hooks rmap_match_set_hook;
 struct route_map_list {
 	struct route_map *head;
 	struct route_map *tail;
-
-	void (*add_hook)(const char *);
-	void (*delete_hook)(const char *);
-	void (*event_hook)(const char *);
 };
 
 extern struct route_map_list route_map_master;
@@ -1052,6 +1132,14 @@ typedef int (*routemap_set_hook_fun)(struct route_map_index *rmi,
 				     char *errmsg, size_t errmsg_len);
 struct routemap_hook_context {
 	struct route_map_index *rhc_rmi;
+	/*
+	 * The clause ("module:identity") when it makes the entry inactive
+	 * here (route_map_index.inactive_clauses): the process does not apply
+	 * it, or, with rhc_unavailable, applies it but lacks its rule in this
+	 * run.
+	 */
+	char *rhc_inactive;
+	bool rhc_unavailable;
 	const char *rhc_rule;
 	route_map_event_t rhc_event;
 	routemap_set_hook_fun rhc_shook;
@@ -1068,32 +1156,6 @@ void routemap_hook_context_free(struct routemap_hook_context *rhc);
 
 extern const struct frr_yang_module_info frr_route_map_info;
 extern const struct frr_yang_module_info frr_route_map_cli_info;
-
-/* routemap_cli.c */
-extern int route_map_instance_cmp(const struct lyd_node *dnode1,
-				  const struct lyd_node *dnode2);
-extern void route_map_instance_show(struct vty *vty,
-				    const struct lyd_node *dnode,
-				    bool show_defaults);
-extern void route_map_instance_show_end(struct vty *vty,
-					const struct lyd_node *dnode);
-extern void route_map_condition_show(struct vty *vty,
-				     const struct lyd_node *dnode,
-				     bool show_defaults);
-extern void route_map_action_show(struct vty *vty, const struct lyd_node *dnode,
-				  bool show_defaults);
-extern void route_map_exit_policy_show(struct vty *vty,
-				       const struct lyd_node *dnode,
-				       bool show_defaults);
-extern void route_map_call_show(struct vty *vty, const struct lyd_node *dnode,
-				bool show_defaults);
-extern void route_map_description_show(struct vty *vty,
-				       const struct lyd_node *dnode,
-				       bool show_defaults);
-extern void route_map_optimization_disabled_show(struct vty *vty,
-						 const struct lyd_node *dnode,
-						 bool show_defaults);
-extern void route_map_cli_init(void);
 
 extern void route_map_show_debug(struct vty *vty);
 

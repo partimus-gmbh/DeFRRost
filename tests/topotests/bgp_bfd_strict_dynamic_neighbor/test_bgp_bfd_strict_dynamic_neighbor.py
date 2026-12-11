@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -45,7 +46,7 @@ def setup_module(mod):
 
     for router in tgen.routers().values():
         # r1 has no BFD session configured yet, force bfdd anyway.
-        router.load_frr_config("frr.conf", extra_daemons=["bfdd"])
+        router.load_frr_config("frr.conf", extra_daemons=["bfdd", ("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -163,13 +164,24 @@ def test_bgp_bfd_strict_dynamic_neighbor_established():
     r2 = tgen.gears["r2"]
 
     step("Enable BFD on R1 to let the BFD session come up")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-         neighbor 192.0.2.2 bfd
-        exit
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.0.2.2", "bfd": {"enabled": True}}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Check that both sides establish the session once BFD is up")

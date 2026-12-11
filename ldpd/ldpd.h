@@ -151,6 +151,20 @@ enum imsg_type {
 	IMSG_RLFA_UNREG_ALL,
 	IMSG_RLFA_LABELS,
 	IMSG_AGENTX_ENABLED,
+	/*
+	 * The two sessions to zebra share fate: the parent's ordinary one and
+	 * lde's label manager one, of one run of ldpd. The parent tells lde
+	 * that its session is up (ZEBRA_UP) or that both are lost
+	 * (ZEBRA_LOST, which also tells lde to connect its session again);
+	 * lde tells the parent that its session is up with a label chunk
+	 * (LM_UP, the parent connects then) or that it failed (LM_LOST).
+	 * LM_END ends lde's session, a test hook.
+	 */
+	IMSG_ZEBRA_UP,
+	IMSG_ZEBRA_LOST,
+	IMSG_LM_UP,
+	IMSG_LM_LOST,
+	IMSG_LM_END,
 };
 
 struct ldpd_init {
@@ -888,6 +902,8 @@ extern char			 ctl_sock_path[MAXPATHLEN];
 /* ldp_zebra.c */
 void ldp_zebra_init(struct event_loop *m);
 void		 ldp_zebra_destroy(void);
+void ldp_zebra_lm_up(void);
+void ldp_zebra_lost(void);
 int ldp_sync_zebra_send_state_update(struct ldp_igp_sync_if_state *state);
 int		 ldp_zebra_send_rlfa_labels(struct zapi_rlfa_response *
 		    rlfa_labels);

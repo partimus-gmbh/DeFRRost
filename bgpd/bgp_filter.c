@@ -16,6 +16,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_regex.h"
+#include "bgpd/bgp_vty.h"
 
 /* List of AS list. */
 struct as_list_list {
@@ -103,18 +104,6 @@ static struct as_filter *as_filter_make(struct frregex *reg, const char *reg_str
 	return asfilter;
 }
 
-static struct as_filter *as_filter_lookup(struct as_list *aslist,
-					  const char *reg_str,
-					  enum as_filter_type type)
-{
-	struct as_filter *asfilter;
-
-	for (asfilter = aslist->head; asfilter; asfilter = asfilter->next)
-		if (strcmp(reg_str, asfilter->reg_str) == 0)
-			return asfilter;
-	return NULL;
-}
-
 static void as_filter_entry_replace(struct as_list *list,
 				    struct as_filter *replace,
 				    struct as_filter *entry)
@@ -138,6 +127,10 @@ static void as_filter_entry_replace(struct as_list *list,
 	as_filter_free(replace);
 }
 
+/*
+ * The filter goes into the list. The caller runs the hook of an added list
+ * once the list is complete, so the consumers do not see a list half made.
+ */
 static void as_list_filter_add(struct as_list *aslist,
 			       struct as_filter *asfilter)
 {
@@ -150,7 +143,7 @@ static void as_list_filter_add(struct as_list *aslist,
 		replace = bgp_aslist_seq_check(aslist, asfilter->seq);
 		if (replace) {
 			as_filter_entry_replace(aslist, replace, asfilter);
-			goto hook;
+			return;
 		}
 
 		/* Check insert point. */
@@ -178,9 +171,11 @@ static void as_list_filter_add(struct as_list *aslist,
 		asfilter->prev = aslist->tail;
 		aslist->tail = asfilter;
 	}
+}
 
-hook:
-	/* Run hook function. */
+/* Run the hook of an added list. */
+static void as_list_added(struct as_list *aslist)
+{
 	if (as_list_master.add_hook)
 		(*as_list_master.add_hook)(aslist->name);
 }
@@ -223,6 +218,7 @@ static struct as_list *as_list_insert(const char *name)
 	aslist = as_list_new();
 	aslist->name = XSTRDUP(MTYPE_AS_STR, name);
 	assert(aslist->name);
+	as_list_list_init(&aslist->exclude_rule);
 
 	/* Set access_list to string list. */
 	list = &as_list_master.str;
@@ -288,10 +284,21 @@ static const char *filter_type_str(enum as_filter_type type)
 	}
 }
 
+/*
+ * The route-map entries that exclude by an AS path list are members of the
+ * list from the moment it is made until it goes, whatever its entries do in
+ * between. A list that goes hands them to the orphans, where the next list
+ * of the name finds them.
+ */
 static void as_list_delete(struct as_list *aslist)
 {
 	struct as_list_list *list;
 	struct as_filter *filter, *next;
+	struct aspath_exclude *ase;
+
+	while ((ase = as_list_list_pop(&aslist->exclude_rule)))
+		as_exclude_set_orphan(ase);
+	as_list_list_fini(&aslist->exclude_rule);
 
 	for (filter = aslist->head; filter; filter = next) {
 		next = filter->next;
@@ -313,36 +320,16 @@ static void as_list_delete(struct as_list *aslist)
 	as_list_free(aslist);
 }
 
-static bool as_list_empty(struct as_list *aslist)
+/* The route-map entries that waited for a list of this name become its members. */
+static void as_list_adopt_orphans(struct as_list *aslist)
 {
-	return aslist->head == NULL && aslist->tail == NULL;
-}
+	struct aspath_exclude *ase;
 
-static void as_list_filter_delete(struct as_list *aslist,
-				  struct as_filter *asfilter)
-{
-	char *name = XSTRDUP(MTYPE_AS_STR, aslist->name);
-
-	if (asfilter->next)
-		asfilter->next->prev = asfilter->prev;
-	else
-		aslist->tail = asfilter->prev;
-
-	if (asfilter->prev)
-		asfilter->prev->next = asfilter->next;
-	else
-		aslist->head = asfilter->next;
-
-	as_filter_free(asfilter);
-
-	/* If access_list becomes empty delete it from access_master. */
-	if (as_list_empty(aslist))
-		as_list_delete(aslist);
-
-	/* Run hook function. */
-	if (as_list_master.delete_hook)
-		(*as_list_master.delete_hook)(name);
-	XFREE(MTYPE_AS_STR, name);
+	while ((ase = as_exclude_lookup_orphan(aslist->name))) {
+		as_list_list_add_head(&aslist->exclude_rule, ase);
+		/* set reverse pointer */
+		ase->exclude_aspath_acl = aslist;
+	}
 }
 
 static bool as_filter_match(struct as_filter *asfilter, struct aspath *aspath)
@@ -392,218 +379,83 @@ static bool as_list_dup_check(struct as_list *aslist, struct as_filter *new)
 	return false;
 }
 
-bool config_bgp_aspath_validate(const char *regstr)
+enum bgp_cfg_result bgp_as_path_regex_check(const char *regstr, struct bgp_cfg_out *out)
 {
-	char valid_chars[] = "1234567890_^|[,{}() ]$*+.?-\\";
+	const char *refusal = bgp_as_path_regex_refusal(regstr);
 
-	if (strspn(regstr, valid_chars) == strlen(regstr))
-		return true;
-	return false;
+	if (refusal) {
+		bgp_cfg_out_add(out, "%s %s\n", refusal, regstr);
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
 }
 
-DEFUN(as_path, bgp_as_path_cmd,
-      "bgp as-path access-list AS_PATH_FILTER_NAME [seq (0-4294967295)] <deny|permit> LINE...",
-      BGP_STR
-      "BGP autonomous system path filter\n"
-      "Specify an access list name\n"
-      "Regular expression access list name\n"
-      "Sequence number of an entry\n"
-      "Sequence number\n"
-      "Specify packets to reject\n"
-      "Specify packets to forward\n"
-      "A regular-expression (1234567890_^|[,{}() ]$*+.?-\\) to match the BGP AS paths\n")
+enum bgp_cfg_result bgp_as_path_list_replace(const char *name,
+					     const struct bgp_as_path_entry *entries, size_t count,
+					     struct bgp_cfg_out *out)
 {
-	int idx = 0;
-	enum as_filter_type type;
-	struct as_filter *asfilter;
+	struct as_filter *asfilter, *next;
 	struct as_list *aslist;
-	struct aspath_exclude *ase;
-	struct frregex *regex;
-	char *regstr;
-	int64_t seqnum = ASPATH_SEQ_NUMBER_AUTO;
+	int64_t seq;
+	size_t i;
 
-	/* Retrieve access list name */
-	argv_find(argv, argc, "AS_PATH_FILTER_NAME", &idx);
-	char *alname = argv[idx]->arg;
+	for (i = 0; i < count; i++)
+		if (bgp_as_path_regex_check(entries[i].regstr, out) != BGP_CFG_OK)
+			return BGP_CFG_REFUSED;
 
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		seqnum = (int64_t)atol(argv[idx]->arg);
-
-	/* Check the filter type. */
-	type = argv_find(argv, argc, "deny", &idx) ? AS_FILTER_DENY
-						   : AS_FILTER_PERMIT;
-
-	/* Check AS path regex. */
-	argv_find(argv, argc, "LINE", &idx);
-	regstr = argv_concat(argv, argc, idx);
-
-	regex = bgp_regcomp(regstr);
-	if (!regex) {
-		vty_out(vty, "can't compile regexp %s\n", regstr);
-		XFREE(MTYPE_TMP, regstr);
-		return CMD_WARNING_CONFIG_FAILED;
+	aslist = as_list_lookup(name);
+	if (!count) {
+		if (aslist)
+			return bgp_as_path_list_unset(name, out);
+		return BGP_CFG_OK;
 	}
 
-	if (!config_bgp_aspath_validate(regstr)) {
-		vty_out(vty, "Invalid character in as-path access-list %s\n",
-			regstr);
-		XFREE(MTYPE_TMP, regstr);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	asfilter = as_filter_make(regex, regstr, type);
-
-	XFREE(MTYPE_TMP, regstr);
-
-	/* Install new filter to the access_list. */
-	aslist = as_list_get(alname);
-
-	if (seqnum == ASPATH_SEQ_NUMBER_AUTO)
-		seqnum = bgp_alist_new_seq_get(aslist);
-
-	asfilter->seq = seqnum;
-
-	/* Duplicate insertion check. */;
-	if (as_list_dup_check(aslist, asfilter))
-		as_filter_free(asfilter);
-	else
-		as_list_filter_add(aslist, asfilter);
-
-	/* init the exclude rule list*/
-	as_list_list_init(&aslist->exclude_rule);
-
-	/* get aspath orphan exclude that are using this acl */
-	ase = as_exclude_lookup_orphan(alname);
-	if (ase) {
-		as_list_list_add_head(&aslist->exclude_rule, ase);
-		/* set reverse pointer */
-		ase->exclude_aspath_acl = aslist;
-		/* set list of aspath excludes using that acl */
-		while ((ase = as_exclude_lookup_orphan(alname))) {
-			as_list_list_add_head(&aslist->exclude_rule, ase);
-			ase->exclude_aspath_acl = aslist;
+	if (aslist) {
+		/* the entries go, the list and its members stay */
+		for (asfilter = aslist->head; asfilter; asfilter = next) {
+			next = asfilter->next;
+			as_filter_free(asfilter);
 		}
+		aslist->head = aslist->tail = NULL;
+	} else {
+		aslist = as_list_get(name);
+		as_list_adopt_orphans(aslist);
 	}
 
-	return CMD_SUCCESS;
+	for (i = 0; i < count; i++) {
+		asfilter = as_filter_make(bgp_regcomp(entries[i].regstr), entries[i].regstr,
+					  entries[i].type);
+		seq = entries[i].seq;
+		if (seq == ASPATH_SEQ_NUMBER_AUTO)
+			seq = bgp_alist_new_seq_get(aslist);
+		asfilter->seq = seq;
+		if (as_list_dup_check(aslist, asfilter))
+			as_filter_free(asfilter);
+		else
+			as_list_filter_add(aslist, asfilter);
+	}
+	as_list_added(aslist);
+
+	return BGP_CFG_OK;
 }
 
-DEFUN(no_as_path, no_bgp_as_path_cmd,
-      "no bgp as-path access-list AS_PATH_FILTER_NAME [seq (0-4294967295)] <deny|permit> LINE...",
-      NO_STR
-      BGP_STR
-      "BGP autonomous system path filter\n"
-      "Specify an access list name\n"
-      "Regular expression access list name\n"
-      "Sequence number of an entry\n"
-      "Sequence number\n"
-      "Specify packets to reject\n"
-      "Specify packets to forward\n"
-      "A regular-expression (1234567890_^|[,{}() ]$*+.?-\\) to match the BGP AS paths\n")
+enum bgp_cfg_result bgp_as_path_list_unset(const char *name, struct bgp_cfg_out *out)
 {
-	int idx = 0;
-	enum as_filter_type type;
-	struct as_filter *asfilter;
 	struct as_list *aslist;
-	struct aspath_exclude *ase;
-	char *regstr;
-	struct frregex *regex;
 
-	char *aslistname =
-		argv_find(argv, argc, "AS_PATH_FILTER_NAME", &idx) ? argv[idx]->arg : NULL;
-
-	/* Lookup AS list from AS path list. */
-	aslist = as_list_lookup(aslistname);
+	aslist = as_list_lookup(name);
 	if (aslist == NULL) {
-		vty_out(vty, "bgp as-path access-list %s doesn't exist\n",
-			aslistname);
-		return CMD_WARNING_CONFIG_FAILED;
+		bgp_cfg_out_add(out, "bgp as-path access-list %s doesn't exist\n", name);
+		return BGP_CFG_REFUSED;
 	}
 
-	/* Check the filter type. */
-	if (argv_find(argv, argc, "permit", &idx))
-		type = AS_FILTER_PERMIT;
-	else if (argv_find(argv, argc, "deny", &idx))
-		type = AS_FILTER_DENY;
-	else {
-		vty_out(vty, "filter type must be [permit|deny]\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* Compile AS path. */
-	argv_find(argv, argc, "LINE", &idx);
-	regstr = argv_concat(argv, argc, idx);
-
-	if (!config_bgp_aspath_validate(regstr)) {
-		vty_out(vty, "Invalid character in as-path access-list %s\n",
-			regstr);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	regex = bgp_regcomp(regstr);
-	if (!regex) {
-		vty_out(vty, "can't compile regexp %s\n", regstr);
-		XFREE(MTYPE_TMP, regstr);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* Lookup asfilter. */
-	asfilter = as_filter_lookup(aslist, regstr, type);
-
-	bgp_regex_free(regex);
-
-	if (asfilter == NULL) {
-		vty_out(vty, "Regex entered %s does not exist\n", regstr);
-		XFREE(MTYPE_TMP, regstr);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	XFREE(MTYPE_TMP, regstr);
-
-	/* put aspath exclude list into orphan */
-	if (as_list_list_count(&aslist->exclude_rule))
-		while ((ase = as_list_list_pop(&aslist->exclude_rule)))
-			as_exclude_set_orphan(ase);
-
-	as_list_list_fini(&aslist->exclude_rule);
-	as_list_filter_delete(aslist, asfilter);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_as_path_all,
-       no_bgp_as_path_all_cmd,
-       "no bgp as-path access-list AS_PATH_FILTER_NAME",
-       NO_STR
-       BGP_STR
-       "BGP autonomous system path filter\n"
-       "Specify an access list name\n"
-       "Regular expression access list name\n")
-{
-	int idx_word = 4;
-	struct as_list *aslist;
-	struct aspath_exclude *ase;
-
-	aslist = as_list_lookup(argv[idx_word]->arg);
-	if (aslist == NULL) {
-		vty_out(vty, "bgp as-path access-list %s doesn't exist\n",
-			argv[idx_word]->arg);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* put aspath exclude list into orphan */
-	if (as_list_list_count(&aslist->exclude_rule))
-		while ((ase = as_list_list_pop(&aslist->exclude_rule)))
-			as_exclude_set_orphan(ase);
-
-	as_list_list_fini(&aslist->exclude_rule);
 	as_list_delete(aslist);
 
 	/* Run hook function. */
 	if (as_list_master.delete_hook)
-		(*as_list_master.delete_hook)(argv[idx_word]->arg);
+		(*as_list_master.delete_hook)(name);
 
-	return CMD_SUCCESS;
+	return BGP_CFG_OK;
 }
 
 static void as_list_show(struct vty *vty, struct as_list *aslist,
@@ -711,7 +563,7 @@ ALIAS (show_as_path_access_list_all,
        "List AS path access lists\n"
        JSON_STR)
 
-static int config_write_as_list(struct vty *vty)
+int bgp_as_path_lists_text(struct vty *vty)
 {
 	struct as_list *aslist;
 	struct as_filter *asfilter;
@@ -731,14 +583,6 @@ static int config_write_as_list(struct vty *vty)
 	return write;
 }
 
-static int config_write_as_list(struct vty *vty);
-static struct cmd_node as_list_node = {
-	.name = "as list",
-	.node = AS_LIST_NODE,
-	.prompt = "",
-	.config_write = config_write_as_list,
-};
-
 static void bgp_aspath_filter_cmd_completion(vector comps,
 					     struct cmd_token *token)
 {
@@ -756,12 +600,6 @@ static const struct cmd_variable_handler aspath_filter_handlers[] = {
 /* Register functions. */
 void bgp_filter_init(void)
 {
-	install_node(&as_list_node);
-
-	install_element(CONFIG_NODE, &bgp_as_path_cmd);
-	install_element(CONFIG_NODE, &no_bgp_as_path_cmd);
-	install_element(CONFIG_NODE, &no_bgp_as_path_all_cmd);
-
 	install_element(VIEW_NODE, &show_bgp_as_path_access_list_cmd);
 	install_element(VIEW_NODE, &show_ip_as_path_access_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_as_path_access_list_all_cmd);

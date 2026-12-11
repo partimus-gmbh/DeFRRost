@@ -20,6 +20,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib.common_config import retry
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -33,7 +34,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -70,22 +74,27 @@ def test_bgp_default_instance_hidden_reconfigured():
 
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         no router bgp 65500
-        """
-    )
+    edit_ok(r1, "delete", "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp")
     result = check_bgp_vpn_network(r1, False)
     assert result is True, result
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65500
-          no bgp network import-check
-          bgp network import-check
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "autonomous-system": 65500,
+                            "network-requires-rib-route": True,
+                        },
+                    }
+                ]
+            }
+        },
     )
     assert not tgen.routers_have_failure(), tgen.errors
 
@@ -97,13 +106,35 @@ def test_bgp_vpn_network_configured_again():
 
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65500
-          address-family ipv4 vpn
-           network 10.0.0.1/32 rd 1:1 label 100
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-vpn": {
+                                    "network": {
+                                        "rd-as2": [
+                                            {
+                                                "administrator": 1,
+                                                "assigned-number": 1,
+                                                "prefix": "10.0.0.1/32",
+                                                "label": 100,
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
     result = check_bgp_vpn_network(r1, True)
     assert result is True, result

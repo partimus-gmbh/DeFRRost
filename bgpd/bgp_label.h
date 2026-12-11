@@ -42,6 +42,8 @@ extern bool bgp_labels_cmp(const struct bgp_labels *labels1,
 
 extern int bgp_reg_for_label_callback(mpls_label_t new_label, void *labelid,
 				    bool allocated);
+extern void bgp_label_fec_registrations_lost(void);
+extern void bgp_label_fec_reconnected(void);
 extern void bgp_reg_dereg_for_label(struct bgp_dest *dest,
 				    struct bgp_path_info *pi, bool reg);
 extern int bgp_parse_fec_update(void);

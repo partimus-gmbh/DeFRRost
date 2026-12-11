@@ -180,16 +180,24 @@ char *prefix_rd2str(const struct prefix_rd *prd, char *buf, size_t size,
 	return buf;
 }
 
-void form_auto_rd(struct in_addr router_id,
-		  uint16_t rd_id,
-		  struct prefix_rd *prd)
+/*
+ * rd_id 0 is no index (bgp_rd_index.h: none was left for the holder): no
+ * RD is derived, prd holds no bytes and false is returned (router-id:0
+ * would be the same RD for every holder without an index).
+ */
+bool form_auto_rd(struct in_addr router_id, uint16_t rd_id, struct prefix_rd *prd)
 {
-	char buf[100];
-
 	prd->family = AF_UNSPEC;
 	prd->prefixlen = 64;
-	snprintfrr(buf, sizeof(buf), "%pI4:%hu", &router_id, rd_id);
-	(void)str2prefix_rd(buf, prd);
+	memset(prd->val, 0, sizeof(prd->val));
+	if (!rd_id)
+		return false;
+	/* the bytes of the IP type, written directly: no value goes through its text */
+	prd->val[1] = RD_TYPE_IP;
+	memcpy(prd->val + 2, &router_id, sizeof(router_id));
+	prd->val[6] = rd_id >> 8;
+	prd->val[7] = rd_id & 0xff;
+	return true;
 }
 
 static ssize_t printfrr_prd_asnotation(struct fbuf *buf,

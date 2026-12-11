@@ -25,14 +25,6 @@
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_packet.h"
 
-enum bgp_dump_type {
-	BGP_DUMP_ALL,
-	BGP_DUMP_ALL_ET,
-	BGP_DUMP_UPDATES,
-	BGP_DUMP_UPDATES_ET,
-	BGP_DUMP_ROUTES
-};
-
 static const struct bgp_dump_type_map {
 	enum bgp_dump_type type;
 	const char *str;
@@ -67,8 +59,6 @@ struct bgp_dump {
 	FILE *fp;
 
 	unsigned int interval;
-
-	char *interval_str;
 
 	struct event *t_interval;
 };
@@ -610,101 +600,6 @@ static int bgp_dump_packet(struct peer_connection *connection, uint8_t type, bgp
 	return 0;
 }
 
-static unsigned int bgp_dump_parse_time(const char *str)
-{
-	int i;
-	int len;
-	int seen_h;
-	int seen_m;
-	int time;
-	unsigned int total;
-
-	time = 0;
-	total = 0;
-	seen_h = 0;
-	seen_m = 0;
-	len = strlen(str);
-
-	for (i = 0; i < len; i++) {
-		if (isdigit((unsigned char)str[i])) {
-			time *= 10;
-			time += str[i] - '0';
-		} else if (str[i] == 'H' || str[i] == 'h') {
-			if (seen_h)
-				return 0;
-			if (seen_m)
-				return 0;
-			total += time * 60 * 60;
-			time = 0;
-			seen_h = 1;
-		} else if (str[i] == 'M' || str[i] == 'm') {
-			if (seen_m)
-				return 0;
-			total += time * 60;
-			time = 0;
-			seen_m = 1;
-		} else
-			return 0;
-	}
-	return total + time;
-}
-
-static int bgp_dump_set(struct vty *vty, struct bgp_dump *bgp_dump,
-			enum bgp_dump_type type, const char *path,
-			const char *interval_str)
-{
-	unsigned int interval;
-
-	/* Don't schedule duplicate dumps if the dump command is given twice */
-	if (bgp_dump->filename && strcmp(path, bgp_dump->filename) == 0
-	    && type == bgp_dump->type) {
-		if (interval_str) {
-			if (bgp_dump->interval_str
-			    && strcmp(bgp_dump->interval_str, interval_str)
-				       == 0)
-				return CMD_SUCCESS;
-		} else {
-			if (!bgp_dump->interval_str)
-				return CMD_SUCCESS;
-		}
-	}
-
-	/* Removing previous config */
-	bgp_dump_unset(bgp_dump);
-
-	if (interval_str) {
-		/* Check interval string. */
-		interval = bgp_dump_parse_time(interval_str);
-		if (interval == 0) {
-			vty_out(vty, "Malformed interval string\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		/* Setting interval string */
-		bgp_dump->interval_str =
-			XSTRDUP(MTYPE_BGP_DUMP_STR, interval_str);
-	} else {
-		interval = 0;
-	}
-
-	/* Set type. */
-	bgp_dump->type = type;
-
-	/* Set interval */
-	bgp_dump->interval = interval;
-
-	/* Set file name. */
-	bgp_dump->filename = XSTRDUP(MTYPE_BGP_DUMP_STR, path);
-
-	/* Create interval thread. */
-	bgp_dump_interval_add(bgp_dump, interval);
-
-	/* This should be called when interval is expired. */
-	bgp_dump_open_file(bgp_dump);
-
-	return CMD_SUCCESS;
-}
-
 static int bgp_dump_unset(struct bgp_dump *bgp_dump)
 {
 	/* Removing file name. */
@@ -721,146 +616,61 @@ static int bgp_dump_unset(struct bgp_dump *bgp_dump)
 
 	bgp_dump->interval = 0;
 
-	/* Removing interval string. */
-	XFREE(MTYPE_BGP_DUMP_STR, bgp_dump->interval_str);
-
 	return CMD_SUCCESS;
 }
 
-DEFUN (dump_bgp_all,
-       dump_bgp_all_cmd,
-       "dump bgp <all|all-et|updates|updates-et|routes-mrt> PATH [INTERVAL]",
-       "Dump packet\n"
-       "BGP packet dump\n"
-       "Dump all BGP packets\nDump all BGP packets (Extended Timestamp Header)\n"
-       "Dump BGP updates only\nDump BGP updates only (Extended Timestamp Header)\n"
-       "Dump whole BGP routing table\n"
-       "Output filename\n"
-       "Interval of output\n")
+/* The stream of type: one per kind (all messages, updates, the table). */
+static struct bgp_dump *bgp_dump_of(enum bgp_dump_type type)
 {
-	int idx_dump_routes = 2;
-	int idx_path = 3;
-	int idx_interval = 4;
-	int bgp_dump_type = 0;
-	const char *interval = NULL;
-	struct bgp_dump *bgp_dump_struct = NULL;
-	const struct bgp_dump_type_map *map = NULL;
-
-	for (map = bgp_dump_type_map; map->str; map++)
-		if (strmatch(argv[idx_dump_routes]->text, map->str))
-			bgp_dump_type = map->type;
-
-	switch (bgp_dump_type) {
+	switch (type) {
 	case BGP_DUMP_ALL:
 	case BGP_DUMP_ALL_ET:
-		bgp_dump_struct = &bgp_dump_all;
-		break;
+		return &bgp_dump_all;
 	case BGP_DUMP_UPDATES:
 	case BGP_DUMP_UPDATES_ET:
-		bgp_dump_struct = &bgp_dump_updates;
-		break;
+		return &bgp_dump_updates;
 	case BGP_DUMP_ROUTES:
-	default:
-		bgp_dump_struct = &bgp_dump_routes;
 		break;
 	}
-
-	/* When an interval is given */
-	if (argc == idx_interval + 1)
-		interval = argv[idx_interval]->arg;
-
-	return bgp_dump_set(vty, bgp_dump_struct, bgp_dump_type,
-			    argv[idx_path]->arg, interval);
+	return &bgp_dump_routes;
 }
 
-DEFUN (no_dump_bgp_all,
-       no_dump_bgp_all_cmd,
-       "no dump bgp <all|all-et|updates|updates-et|routes-mrt> [PATH [INTERVAL]]",
-       NO_STR
-       "Stop dump packet\n"
-       "Stop BGP packet dump\n"
-       "Stop dump process all\n"
-       "Stop dump process all-et\n"
-       "Stop dump process updates\n"
-       "Stop dump process updates-et\n"
-       "Stop dump process route-mrt\n"
-       "Output filename\n"
-       "Interval of output\n")
+/*
+ * The dump of type's kind writes to path (NULL: no dump of the kind), a
+ * new file each interval seconds (0: one file, for the table one dump
+ * now). The same type, path and interval again leaves the running dump
+ * and its open file alone; any change ends it and starts the new one,
+ * which opens its file anew (strftime conversions expanded, a relative
+ * path below bgpd's working directory).
+ */
+void bgp_dump_set(enum bgp_dump_type type, const char *path, unsigned int interval)
 {
-	int idx_dump_routes = 3;
-	int bgp_dump_type = 0;
-	const struct bgp_dump_type_map *map = NULL;
-	struct bgp_dump *bgp_dump_struct = NULL;
+	struct bgp_dump *bgp_dump = bgp_dump_of(type);
 
-	for (map = bgp_dump_type_map; map->str; map++)
-		if (strmatch(argv[idx_dump_routes]->text, map->str))
-			bgp_dump_type = map->type;
-
-	switch (bgp_dump_type) {
-	case BGP_DUMP_ALL:
-	case BGP_DUMP_ALL_ET:
-		bgp_dump_struct = &bgp_dump_all;
-		break;
-	case BGP_DUMP_UPDATES:
-	case BGP_DUMP_UPDATES_ET:
-		bgp_dump_struct = &bgp_dump_updates;
-		break;
-	case BGP_DUMP_ROUTES:
-	default:
-		bgp_dump_struct = &bgp_dump_routes;
-		break;
-	}
-
-	return bgp_dump_unset(bgp_dump_struct);
+	if (path && bgp_dump->filename && strmatch(path, bgp_dump->filename) &&
+	    type == bgp_dump->type && interval == bgp_dump->interval)
+		return;
+	if (!path && !bgp_dump->filename)
+		return;
+	bgp_dump_unset(bgp_dump);
+	if (!path)
+		return;
+	bgp_dump->type = type;
+	bgp_dump->interval = interval;
+	bgp_dump->filename = XSTRDUP(MTYPE_BGP_DUMP_STR, path);
+	bgp_dump_interval_add(bgp_dump, interval);
+	bgp_dump_open_file(bgp_dump);
 }
 
-static int config_write_bgp_dump(struct vty *vty);
-/* BGP node structure. */
-static struct cmd_node bgp_dump_node = {
-	.name = "dump",
-	.node = DUMP_NODE,
-	.prompt = "",
-	.config_write = config_write_bgp_dump,
-};
-
-static int config_write_bgp_dump(struct vty *vty)
+/* The path of the dump of type's kind, NULL where it has none; *interval its interval. */
+const char *bgp_dump_get(enum bgp_dump_type type, enum bgp_dump_type *running,
+			 unsigned int *interval)
 {
-	if (bgp_dump_all.filename) {
-		const char *type_str = "all";
-		if (bgp_dump_all.type == BGP_DUMP_ALL_ET)
-			type_str = "all-et";
+	struct bgp_dump *bgp_dump = bgp_dump_of(type);
 
-		if (bgp_dump_all.interval_str)
-			vty_out(vty, "dump bgp %s %s %s\n", type_str,
-				bgp_dump_all.filename,
-				bgp_dump_all.interval_str);
-		else
-			vty_out(vty, "dump bgp %s %s\n", type_str,
-				bgp_dump_all.filename);
-	}
-	if (bgp_dump_updates.filename) {
-		const char *type_str = "updates";
-		if (bgp_dump_updates.type == BGP_DUMP_UPDATES_ET)
-			type_str = "updates-et";
-
-		if (bgp_dump_updates.interval_str)
-			vty_out(vty, "dump bgp %s %s %s\n", type_str,
-				bgp_dump_updates.filename,
-				bgp_dump_updates.interval_str);
-		else
-			vty_out(vty, "dump bgp %s %s\n", type_str,
-				bgp_dump_updates.filename);
-	}
-	if (bgp_dump_routes.filename) {
-		if (bgp_dump_routes.interval_str)
-			vty_out(vty, "dump bgp routes-mrt %s %s\n",
-				bgp_dump_routes.filename,
-				bgp_dump_routes.interval_str);
-		else
-			vty_out(vty, "dump bgp routes-mrt %s\n",
-				bgp_dump_routes.filename);
-	}
-	return 0;
+	*running = bgp_dump->type;
+	*interval = bgp_dump->interval;
+	return bgp_dump->filename;
 }
 
 /* Initialize BGP packet dump functionality. */
@@ -872,11 +682,6 @@ void bgp_dump_init(void)
 
 	bgp_dump_obuf =
 		stream_new(BGP_MAX_PACKET_SIZE + BGP_MAX_PACKET_SIZE_OVERFLOW);
-
-	install_node(&bgp_dump_node);
-
-	install_element(CONFIG_NODE, &dump_bgp_all_cmd);
-	install_element(CONFIG_NODE, &no_dump_bgp_all_cmd);
 
 	hook_register(bgp_packet_dump, bgp_dump_packet);
 	hook_register(peer_status_changed, bgp_dump_state);

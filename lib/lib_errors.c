@@ -104,12 +104,6 @@ static struct log_ref ferr_lib_warn[] = {
 		.suggestion = "Gather log data and open an Issue",
 	},
 	{
-		.code = EC_LIB_NB_DATABASE,
-		.title = "The northbound database wasn't initialized correctly",
-		.description = "An error occurred while initializing the northbound database. As a result, the configuration rollback feature won't work as expected.",
-		.suggestion = "Ensure permissions are correct for FRR files, users and groups are correct."
-	},
-	{
 		.code = EC_LIB_NB_CB_UNNEEDED,
 		.title = "Unneeded northbound callback",
 		.description = "The northbound subsystem, during initialization, has detected a callback that doesn't need to be implemented",
@@ -162,12 +156,6 @@ static struct log_ref ferr_lib_warn[] = {
 		.title = "Failure to create a configuration transaction",
 		.description = "The northbound subsystem failed to create a configuration transaction",
 		.suggestion = "The log message should contain further details on the specific error that occurred; investigate the reported error.",
-	},
-	{
-		.code = EC_LIB_NB_TRANSACTION_RECORD_FAILED,
-		.title = "Failure to record a configuration transaction",
-		.description = "The northbound subsystem failed to record a configuration transaction in the northbound database",
-		.suggestion = "Gather log data and open an Issue",
 	},
 	{
 		.code = END_FERR,

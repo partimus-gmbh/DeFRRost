@@ -40,6 +40,7 @@ from irb_mh_common import (
     LEAVES,
     MEM_IRB,
     case_config,
+    case_config_loads,
     case_convergence,
     case_hm_gateway,
     case_reply_on_peer,
@@ -107,6 +108,11 @@ def _settled(tgen, df_leaf="leaf1", count=60):
     for host in ("h1", "h2", "h3"):
         for dst in (HM_IP, HM_IP6):
             expect(ping, tgen.gears[host], dst)
+
+
+def test_the_configuration_loads():
+    "frr.conf of every router, the YANG section included, loaded without a refusal."
+    case_config_loads(_tgen())
 
 
 def test_evpn_convergence():

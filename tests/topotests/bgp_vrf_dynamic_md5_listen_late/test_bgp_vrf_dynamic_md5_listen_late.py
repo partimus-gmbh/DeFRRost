@@ -198,7 +198,7 @@ def setup_module(mod):
         r.cmd_raises("sysctl -w net.ipv4.tcp_l3mdev_accept=1")
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 

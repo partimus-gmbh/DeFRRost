@@ -20,10 +20,13 @@ VNI 100 (VLAN 100) and VNI 200 (VLAN 200). Two IRB layouts:
 - mode 1 (anycast only): the SVI carries the shared MAC and address on
   both leaves, with unsolicited neighbor learning.
 
-The bridge domains are configured as frr-services JSON through
-"mgmt edit".
+The bridge domains are configured as frr-services JSON through the
+MD-CLI's edit command. bgpd runs in model mode: each node's BGP instance
+is the l3vpn default of its frr.conf. The few modules whose subject is a
+classic bgpd load the files under classic/ instead.
 """
 
+import copy
 import ipaddress
 import json
 import os
@@ -41,6 +44,7 @@ from lib.mgmt_edit import (
     datastore,
     edit_ok,
     edit_refused,
+    edits_ok,
     rejections,
     vtysh_ok,
 )
@@ -51,6 +55,8 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 L3VPN = ROOT + "/l3vpn[name='T10']"
 VPLS = L3VPN + "/vpls[name='{}']"
+DAD = ROOT + '/domain[name="dc"]/evpn/duplicate-address-detection'
+BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
 
 LEAVES = ("leaf1", "leaf2")
 LEAF_IDX = {"leaf1": 1, "leaf2": 2}
@@ -130,15 +136,87 @@ def build_topo(tgen):
         switch.add_link(tgen.gears[host])
 
 
+# whether the running module's bgpds are classic, see start()
+BGPD = {"classic": False}
+
+
+def classic_bgpd():
+    "The running module's bgpds are classic ones (CLASSIC_BGPD of the module)."
+    return BGPD["classic"]
+
+
+def bgp_merge(leaf, bgp):
+    "A merge of bgp into the BGP instance of leaf's l3vpn default."
+    edit_ok(
+        leaf,
+        "merge",
+        ROOT,
+        {MODULE: {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+    )
+
+
+def neighbor_set(leaf, address, path, value):
+    """Set the leaf (or leaf-list) at path below neighbor address of the
+    BGP instance of leaf's l3vpn default with a merge. value None removes
+    what path names, which may end in a predicate ("leaf-list[.='6']")."""
+    if value is None:
+        edit_ok(leaf, "remove", "%s/neighbor[address='%s']/%s" % (BGP, address, path))
+        return
+    node = value
+    for part in reversed(path.split("/")):
+        node = {part: node}
+    node["address"] = address
+    bgp_merge(leaf, {"neighbor": [node]})
+
+
+def ip_vrf(leaf, l3vni, router_id=None, families=(), l3vpn="T10"):
+    """Make l3vpn's VRF an EVPN IP-VRF with L3VNI l3vni and a BGP
+    instance (router_id its router ID), advertising the routes of
+    families ("ipv4", "ipv6") as IP prefix routes."""
+    bgp = {"autonomous-system": 65000}
+    if router_id:
+        bgp["router-id"] = router_id
+    evpn = {"l3vni": l3vni}
+    if families:
+        evpn["ip-prefix-routes"] = {f: {"advertise": "enable"} for f in families}
+    entry = {"name": l3vpn, "domain": [{"name": "dc", "evpn": evpn}]}
+    entry["frr-bgp:bgp"] = bgp
+    edit_ok(leaf, "merge", ROOT, {MODULE: {"l3vpn": [entry]}})
+
+
+def set_dad(leaf, dad):
+    """Set the leaves of dad (detect, max-moves, detection-time, freeze) of
+    domain dc's duplicate address detection in one commit, a value None
+    removes that leaf."""
+    edits = [("remove", "%s/%s" % (DAD, k), None) for k, v in dad.items() if v is None]
+    keep = {k: v for k, v in dad.items() if v is not None}
+    if keep:
+        node = {"duplicate-address-detection": keep}
+        edits.append(
+            ("merge", ROOT, {MODULE: {"domain": [{"name": "dc", "evpn": node}]}})
+        )
+    edits_ok(leaf, edits)
+
+
 def start(mod, dataplane):
     """Start the topology, run dataplane(leaf) on each leaf, load frr.conf
-    and start the daemons."""
+    and start the daemons, bgpd in model mode. A module whose subject is a
+    classic bgpd sets CLASSIC_BGPD = True: its nodes load the files under
+    classic/."""
+    classic = getattr(mod, "CLASSIC_BGPD", False)
+    BGPD["classic"] = classic
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
     for rname, router in tgen.routers().items():
         if rname != "spine":
             dataplane(router)
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        if classic:
+            router.load_frr_config(os.path.join(CWD, "classic/%s/frr.conf" % rname))
+        else:
+            router.load_frr_config(
+                os.path.join(CWD, "%s/frr.conf" % rname),
+                extra_daemons=[("bgpd", "--model")],
+            )
     keep_learned_neighbors(tgen)
     tgen.start_router()
     return tgen
@@ -177,15 +255,43 @@ def keep_learned_neighbors(tgen):
 #
 
 
+# The FDB ageing time of the leaves' bridges, in centiseconds as
+# IFLA_BR_AGEING_TIME carries it (the default 300 s reads 30000): one day,
+# longer than any module runs.
+BRIDGE_AGEING = 24 * 3600 * 100
+
+
+def add_bridge(leaf):
+    """The VLAN-aware bridge "bridge", without STP and multicast snooping,
+    up. A MAC it learns stays until it moves or a test deletes it: with the
+    default ageing time of 300 s a host's MAC ages out while the module
+    runs, the leaf withdraws the host's type-2 routes, and an EVPN route
+    count or set read before that no longer matches, depending on how long
+    the module took to get there. Ageing time 0 is not "never": the
+    kernel's br_fdb_update() learns nothing while the hold time is 0 and
+    the bridge floods every frame. Static entries would pin only the MACs
+    known at setup and take them out of learning. A test that needs a MAC
+    to age out sets the ageing time on the bridge itself."""
+    leaf.cmd_raises("ip link add bridge type bridge stp_state 0 vlan_filtering 1")
+    leaf.cmd_raises("ip link set bridge type bridge mcast_snooping 0")
+    leaf.cmd_raises("ip link set bridge type bridge ageing_time %d" % BRIDGE_AGEING)
+    out = json.loads(leaf.cmd_raises("ip -d -j link show dev bridge"))
+    got = out[0]["linkinfo"]["info_data"].get("ageing_time")
+    assert got == BRIDGE_AGEING, "%s bridge: ageing_time %s, expected %d" % (
+        leaf.name,
+        got,
+        BRIDGE_AGEING,
+    )
+    leaf.cmd_raises("ip link set bridge addrgenmode none")
+    leaf.cmd_raises("ip link set bridge up")
+
+
 def base_dataplane(leaf, vnis=(100, 200)):
     "VRF t10, the VLAN-aware bridge and the VXLAN device carrying the VNIs."
     name = leaf.name
     leaf.cmd_raises("ip link add t10 type vrf table 10")
     leaf.cmd_raises("ip link set t10 up")
-    leaf.cmd_raises("ip link add bridge type bridge stp_state 0 vlan_filtering 1")
-    leaf.cmd_raises("ip link set bridge type bridge mcast_snooping 0")
-    leaf.cmd_raises("ip link set bridge addrgenmode none")
-    leaf.cmd_raises("ip link set bridge up")
+    add_bridge(leaf)
     leaf.cmd_raises(
         "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
         % LEAF_LO[name]
@@ -323,7 +429,7 @@ def vpls(vni, irb=None):
 def services(*vplss):
     return {
         MODULE: {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
             "l3vpn": [{"name": "T10", "vrf": "t10", "vpls": list(vplss)}],
         }
     }
@@ -349,6 +455,30 @@ def set_leaf(leaf, vni, path, value):
         else:
             node = {part: node}
     edit_ok(leaf, "merge", ROOT, vpls_merge(vni, node))
+
+
+def keep_bgp(leaf, data):
+    """data, the whole frr-services configuration a replace of ROOT
+    writes, with what of leaf's running configuration is the node's BGP
+    and no service of a test: the l3vpn default, which holds the BGP
+    instance, and domain dc's duplicate address detection."""
+    data = copy.deepcopy(data)
+    svc = data.setdefault(MODULE, {})
+    l3vpns = [e for e in svc.get("l3vpn", []) if e["name"] != "default"]
+    run = datastore(leaf, "running", ROOT).get(MODULE, {})
+    base = [e for e in run.get("l3vpn", []) if e["name"] == "default"]
+    if base or l3vpns:
+        svc["l3vpn"] = base + l3vpns
+    dad = [
+        d["evpn"]["duplicate-address-detection"]
+        for d in run.get("domain", [])
+        if d["name"] == "dc" and "duplicate-address-detection" in d.get("evpn", {})
+    ]
+    if dad:
+        domains = svc.setdefault("domain", [{"name": "dc"}])
+        dc = next(d for d in domains if d["name"] == "dc")
+        dc.setdefault("evpn", {})["duplicate-address-detection"] = dad[0]
+    return data
 
 
 def running_services(leaf):

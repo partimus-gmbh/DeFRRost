@@ -2290,79 +2290,10 @@ static const struct route_map_rule_cmd ospf6_routemap_rule_set_tag_cmd = {
 	route_map_rule_tag_free,
 };
 
-/* add "set metric-type" */
-DEFUN_YANG (ospf6_routemap_set_metric_type, ospf6_routemap_set_metric_type_cmd,
-      "set metric-type <type-1|type-2>",
-       SET_STR
-       "Type of metric for destination routing protocol\n"
-       "OSPF[6] external type 1 metric\n"
-       "OSPF[6] external type 2 metric\n")
-{
-	char *ext = argv[2]->text;
-
-	const char *xpath = "./set-action[action='frr-ospf6-route-map:metric-type']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-ospf6-route-map:metric-type", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, ext);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-/* delete "set metric-type" */
-DEFUN_YANG (ospf6_routemap_no_set_metric_type, ospf6_routemap_no_set_metric_type_cmd,
-      "no set metric-type [<type-1|type-2>]",
-      NO_STR
-      SET_STR
-      "Type of metric for destination routing protocol\n"
-      "OSPF[6] external type 1 metric\n"
-      "OSPF[6] external type 2 metric\n")
-{
-	const char *xpath = "./set-action[action='frr-ospf6-route-map:metric-type']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-/* add "set forwarding-address" */
-DEFUN_YANG (ospf6_routemap_set_forwarding, ospf6_routemap_set_forwarding_cmd,
-      "set forwarding-address X:X::X:X",
-      "Set value\n"
-      "Forwarding Address\n"
-      "IPv6 Address\n")
-{
-	int idx_ipv6 = 2;
-	const char *xpath =
-		"./set-action[action='frr-ospf6-route-map:forwarding-address']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-ospf6-route-map:ipv6-address", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_ipv6]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-/* delete "set forwarding-address" */
-DEFUN_YANG (ospf6_routemap_no_set_forwarding, ospf6_routemap_no_set_forwarding_cmd,
-      "no set forwarding-address [X:X::X:X]",
-      NO_STR
-      "Set value\n"
-      "Forwarding Address\n"
-      "IPv6 Address\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-ospf6-route-map:forwarding-address']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
 static void ospf6_routemap_init(void)
 {
-	route_map_init();
+	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
+	route_map_init_new(true);
 
 	route_map_add_hook(ospf6_asbr_routemap_update);
 	route_map_delete_hook(ospf6_asbr_routemap_update);
@@ -2392,14 +2323,6 @@ static void ospf6_routemap_init(void)
 	route_map_install_set(&ospf6_routemap_rule_set_metric_cmd);
 	route_map_install_set(&ospf6_routemap_rule_set_forwarding_cmd);
 	route_map_install_set(&ospf6_routemap_rule_set_tag_cmd);
-
-	/* ASE Metric Type (e.g. Type-1/Type-2) */
-	install_element(RMAP_NODE, &ospf6_routemap_set_metric_type_cmd);
-	install_element(RMAP_NODE, &ospf6_routemap_no_set_metric_type_cmd);
-
-	/* ASE Metric */
-	install_element(RMAP_NODE, &ospf6_routemap_set_forwarding_cmd);
-	install_element(RMAP_NODE, &ospf6_routemap_no_set_forwarding_cmd);
 }
 
 

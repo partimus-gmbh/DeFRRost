@@ -923,6 +923,13 @@ int bgp_unreach_info_add(struct bgp *bgp, afi_t afi, struct bgp_unreach_nlri *nl
 		/* Intern the attributes */
 		attr_interned = bgp_attr_intern(&attr_new);
 
+		/*
+		 * The interned attribute holds its own reference of the AS path:
+		 * the one bgp_attr_default_set() took goes back.
+		 */
+		if (!attr)
+			aspath_unintern(&attr_new.aspath);
+
 		new = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, bgp->peer_self, attr_interned,
 				dest);
 
@@ -1077,8 +1084,7 @@ static void bgp_unreach_path_detail_json(json_object *json_path,
 		struct community *comm = bgp_attr_get_community(pi->attr);
 
 		if (comm) {
-			if (!comm->json)
-				community_str(comm, true);
+			community_str(comm, true);
 			json_object_lock(comm->json);
 			json_object_object_add(json_path, "community",
 					       comm->json);
@@ -1535,8 +1541,7 @@ void bgp_unreach_show(struct vty *vty, struct bgp *bgp, afi_t afi, struct prefix
 			vty_out(vty,
 				"BGP table version is %" PRIu64
 				", local router ID is %pI4, vrf id %u\n",
-				table->version, &bgp->router_id,
-				bgp->vrf_id);
+				bgp_table_version(table), &bgp->router_id, bgp->vrf_id);
 			vty_out(vty, "Default local pref %u, local AS %u\n",
 				bgp->default_local_pref, bgp->as);
 			vty_out(vty, BGP_UNREACH_SHOW_SCODE_HEADER);

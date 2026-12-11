@@ -14,6 +14,7 @@
 #include "memory.h"
 #include "hash.h"
 #include "command_graph.h"
+#include "hook.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -82,8 +83,6 @@ enum node_type {
 	AUTH_ENABLE_NODE,	/* Authentication mode for change enable. */
 	ENABLE_NODE,		 /* Enable node. */
 	CONFIG_NODE,		 /* Config node. Default mode of config file. */
-	PREFIX_NODE, /* ip prefix-list node. */
-	PREFIX_IPV6_NODE, /* ipv6 prefix-list node. */
 	RMAP_NODE, /* Route map node. */
 	LIB_DEBUG_NODE,		 /* frrlib debug node. */
 	DEBUG_NODE,		 /* Debug node. */
@@ -127,9 +126,6 @@ enum node_type {
 	LDP_PSEUDOWIRE_NODE,     /* LDP Pseudowire node */
 	ISIS_NODE,		 /* ISIS protocol mode */
 	ISIS_FLEX_ALGO_NODE,    /* ISIS Flex Algo mode */
-	ACCESS_NODE,		 /* Access list node. */
-	ACCESS_IPV6_NODE,	/* Access list node. */
-	ACCESS_MAC_NODE,	 /* MAC access list node*/
 	AS_LIST_NODE,		 /* AS list node. */
 	COMMUNITY_LIST_NODE,     /* Community list node. */
 	COMMUNITY_ALIAS_NODE, /* Community alias node. */
@@ -541,6 +537,12 @@ struct cmd_node {
 extern void install_node(struct cmd_node *node);
 extern void install_default(enum node_type node);
 
+/* Runs at the end of "write terminal" and "write file", after the text
+ * configuration and its "end" line on a terminal. mgmtd writes the YANG
+ * section of the configuration here.
+ */
+DECLARE_HOOK(cmd_config_write_tail, (struct vty *vty), (vty));
+
 struct xref_install_element {
 	struct xref xref;
 
@@ -595,6 +597,12 @@ extern int command_config_read_one_line(struct vty *vty,
 					const struct cmd_element **cmd,
 					uint32_t line_num, int use_config_node);
 extern int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num);
+/* Like config_from_file(), but *section says whether the text ended at the
+ * line of the YANG section (lib/model_driven.h), fp is then at its first line,
+ * and *replace whether that line asks for replacement.
+ */
+extern int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, bool *section,
+				 bool *replace);
 extern enum node_type node_parent(enum node_type node);
 /*
  * Execute command under the given vty context.

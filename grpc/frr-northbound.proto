@@ -94,8 +94,7 @@ message GetCapabilitiesResponse {
   // FRR version.
   string frr_version = 1;
 
-  // Indicates whether FRR was compiled with support for configuration
-  // rollbacks or not (--enable-config-rollbacks).
+  // Always false: FRR keeps no transaction log for gRPC rollbacks.
   bool rollback_support = 2;
 
   // Supported schema modules.

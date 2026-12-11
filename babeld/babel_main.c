@@ -124,6 +124,9 @@ FRR_DAEMON_INFO(babeld, BABELD,
 
 	.privs = &babeld_privs,
 
+	/* the access- and prefix-lists come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
+
 	.yang_modules = babeld_yang_modules,
 	.n_yang_modules = array_size(babeld_yang_modules),
 );
@@ -290,7 +293,6 @@ static FRR_NORETURN void babel_exit_properly(void)
 	debugf(BABEL_DEBUG_COMMON, "Done.");
 
 	vrf_terminate();
-	prefix_list_reset();
 	frr_fini();
 
 	exit(0);

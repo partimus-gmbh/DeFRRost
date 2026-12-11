@@ -45,6 +45,9 @@ int bgp_nexthop_cache_compare(const struct bgp_nexthop_cache *a,
 	if (a->srte_color > b->srte_color)
 		return 1;
 
+	if (a->is_evpn_gwip_nexthop != b->is_evpn_gwip_nexthop)
+		return a->is_evpn_gwip_nexthop ? 1 : -1;
+
 	if (a->ifindex_ipv6_ll < b->ifindex_ipv6_ll)
 		return -1;
 	if (a->ifindex_ipv6_ll > b->ifindex_ipv6_ll)
@@ -58,9 +61,8 @@ void bnc_nexthop_free(struct bgp_nexthop_cache *bnc)
 	nexthops_free(bnc->nexthop);
 }
 
-struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree,
-				  struct prefix *prefix, uint32_t srte_color,
-				  ifindex_t ifindex)
+struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
+				  uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip)
 {
 	struct bgp_nexthop_cache *bnc;
 
@@ -69,6 +71,7 @@ struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree,
 	bnc->prefix = *prefix;
 	bnc->ifindex_ipv6_ll = ifindex;
 	bnc->srte_color = srte_color;
+	bnc->is_evpn_gwip_nexthop = evpn_gwip;
 	bnc->tree = tree;
 	LIST_INIT(&(bnc->paths));
 	bgp_nexthop_cache_add(tree, bnc);
@@ -96,9 +99,8 @@ void bnc_free(struct bgp_nexthop_cache *bnc)
 	XFREE(MTYPE_BGP_NEXTHOP_CACHE, bnc);
 }
 
-struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree,
-				   struct prefix *prefix, uint32_t srte_color,
-				   ifindex_t ifindex)
+struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
+				   uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip)
 {
 	struct bgp_nexthop_cache bnc = {};
 
@@ -108,6 +110,7 @@ struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree,
 	bnc.prefix = *prefix;
 	bnc.srte_color = srte_color;
 	bnc.ifindex_ipv6_ll = ifindex;
+	bnc.is_evpn_gwip_nexthop = evpn_gwip;
 	return bgp_nexthop_cache_find(tree, &bnc);
 }
 
@@ -427,6 +430,29 @@ struct bgp_connected_ref {
 	unsigned int refcnt;
 };
 
+/*
+ * The addresses of ifc's interface changed: its neighbors that are not up
+ * derive their address again, at a start (an address added gives them one,
+ * a removed one may leave another candidate that no other neighbor holds).
+ */
+static void bgp_connected_peers_start(struct bgp *bgp, struct connected *ifc)
+{
+	struct listnode *node, *nnode;
+	struct peer *peer;
+	struct peer_connection *connection;
+
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+		if (peer->conf_if && (strcmp(peer->conf_if, ifc->ifp->name) == 0) &&
+		    !peer_established(peer->connection) &&
+		    !CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY)) {
+			connection = peer->connection;
+			if (peer_active(connection) == BGP_PEER_ACTIVE)
+				BGP_EVENT_ADD(connection, BGP_Stop);
+			BGP_EVENT_ADD(connection, BGP_Start);
+		}
+	}
+}
+
 void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 {
 	struct prefix p;
@@ -435,7 +461,6 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 	struct bgp_connected_ref *bc;
 	struct listnode *node, *nnode;
 	struct peer *peer;
-	struct peer_connection *connection;
 
 	addr = ifc->address;
 
@@ -486,18 +511,10 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 	/* Refresh peer interfaces after connected addresses change. */
 	bgp_connected_peer_nexthop_update(bgp);
 
-	/* If it's a BGP unnumbered get her flowing if necessary. */
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
 		bgp_peer_bfd_update_source(peer);
-		if (peer->conf_if && (strcmp(peer->conf_if, ifc->ifp->name) == 0) &&
-		    !peer_established(peer->connection) &&
-		    !CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY)) {
-			connection = peer->connection;
-			if (peer_active(connection) == BGP_PEER_ACTIVE)
-				BGP_EVENT_ADD(connection, BGP_Stop);
-			BGP_EVENT_ADD(connection, BGP_Start);
-		}
-	}
+	/* If it's a BGP unnumbered get her flowing if necessary. */
+	bgp_connected_peers_start(bgp, ifc);
 }
 
 void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
@@ -531,6 +548,9 @@ void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 
 		dest = bgp_node_lookup(bgp->connected_table[AFI_IP6], &p);
 	}
+
+	/* as at an address added */
+	bgp_connected_peers_start(bgp, ifc);
 
 	if (!dest)
 		return;
@@ -867,8 +887,8 @@ static void bgp_show_nexthop_paths(struct vty *vty, struct bgp *bgp,
 			json_object_string_add(json_path, "afi", afi2str(afi));
 			json_object_string_add(json_path, "safi",
 					       safi2str(safi));
-			json_object_string_addf(json_path, "prefix", "%pBD",
-						dest);
+			json_object_string_addf(json_path, "prefix", "%pFX",
+						bgp_dest_get_prefix(dest));
 			if (dest->pdest)
 				json_object_string_addf(
 					json_path, "rd",
@@ -883,15 +903,15 @@ static void bgp_show_nexthop_paths(struct vty *vty, struct bgp *bgp,
 			continue;
 		}
 		if (dest->pdest) {
-			vty_out(vty, "    %d/%d %pBD RD ", afi, safi, dest);
+			vty_out(vty, "    %d/%d %pFX RD ", afi, safi, bgp_dest_get_prefix(dest));
 			vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation),
 				(struct prefix_rd *)bgp_dest_get_prefix(
 					dest->pdest));
 			vty_out(vty, " %s flags 0x%x\n", bgp_path->name_pretty,
 				path->flags);
 		} else
-			vty_out(vty, "    %d/%d %pBD %s flags 0x%x\n",
-				afi, safi, dest, bgp_path->name_pretty, path->flags);
+			vty_out(vty, "    %d/%d %pFX %s flags 0x%x\n", afi, safi,
+				bgp_dest_get_prefix(dest), bgp_path->name_pretty, path->flags);
 	}
 	if (json)
 		json_object_object_add(json, "paths", paths);
@@ -1035,10 +1055,42 @@ static void bgp_show_nexthops_detail(struct vty *vty, struct bgp *bgp,
 		json_object_object_add(json, "nexthops", json_gates);
 }
 
+/*
+ * The key of a cache entry in the JSON of the cache: its address, followed
+ * by each field of bgp_nexthop_cache_compare() that tells it from the other
+ * entries of that address: the prefix length of an import check prefix
+ * shorter than a host route, the interface of a link-local next hop, its
+ * SR-TE color, and whether it is the gateway IP of EVPN type-5 routes. An
+ * ordinary next hop is keyed by its address alone.
+ */
+static void bnc_json_key(const struct bgp_nexthop_cache *bnc, char *buf, size_t len)
+{
+	uint8_t host = bnc->prefix.family == AF_INET ? IPV4_MAX_BITLEN : IPV6_MAX_BITLEN;
+	struct interface *ifp;
+
+	inet_ntop(bnc->prefix.family, &bnc->prefix.u.prefix, buf, len);
+	if (bnc->prefix.prefixlen < host)
+		snprintfrr(buf + strlen(buf), len - strlen(buf), "/%u", bnc->prefix.prefixlen);
+	if (bnc->ifindex_ipv6_ll) {
+		ifp = if_lookup_by_index(bnc->ifindex_ipv6_ll, bnc->bgp->vrf_id);
+		if (ifp)
+			snprintfrr(buf + strlen(buf), len - strlen(buf), " interface %s",
+				   ifp->name);
+		else
+			snprintfrr(buf + strlen(buf), len - strlen(buf), " ifindex %u",
+				   bnc->ifindex_ipv6_ll);
+	}
+	if (bnc->srte_color)
+		snprintfrr(buf + strlen(buf), len - strlen(buf), " color %u", bnc->srte_color);
+	if (bnc->is_evpn_gwip_nexthop)
+		strlcat(buf, " evpn-gateway-ip", len);
+}
+
 static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nexthop_cache *bnc,
 			     bool detail, bool uj)
 {
 	char buf[PREFIX2STR_BUFFER];
+	char key[PREFIX2STR_BUFFER + IFNAMSIZ + 64];
 	time_t tbuf;
 	char timebuf[32];
 	struct peer *peer;
@@ -1164,7 +1216,8 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 		bgp_show_nexthop_paths(vty, bgp, bnc, json_nexthop);
 
 	if (uj) {
-		vty_out(vty, "\"%s\":", buf);
+		bnc_json_key(bnc, key, sizeof(key));
+		vty_out(vty, "\"%s\":", key);
 		vty_json_no_pretty(vty, json_nexthop);
 	}
 }
@@ -1174,7 +1227,6 @@ static void bgp_show_nexthops(struct vty *vty, struct bgp *bgp, bool import_tabl
 {
 	struct bgp_nexthop_cache *bnc;
 	struct bgp_nexthop_cache_head(*tree)[AFI_MAX];
-	bool found = false;
 	bool firstafi = true;
 	bool firstnh = true;
 
@@ -1196,10 +1248,9 @@ static void bgp_show_nexthops(struct vty *vty, struct bgp *bgp, bool import_tabl
 			if (uj)
 				vty_out(vty, "%s", firstnh ? "" : ",");
 			bgp_show_nexthop(vty, bgp, bnc, detail, uj);
-			found = true;
 			firstnh = false;
 		}
-		if (found && uj)
+		if (uj)
 			vty_out(vty, "}");
 		return;
 	}
@@ -1259,6 +1310,8 @@ static int show_ip_bgp_nexthop_table(struct vty *vty, const char *name, const ch
 			  bnc) {
 			if (prefix_cmp(&bnc->prefix, &nhop))
 				continue;
+			if (uj && found)
+				vty_out(vty, ",");
 			bgp_show_nexthop(vty, bgp, bnc, true, uj);
 			found = true;
 		}
@@ -1286,7 +1339,7 @@ static void bgp_show_all_instances_nexthops_vty(struct vty *vty, bool uj, afi_t 
 				    ? VRF_DEFAULT_NAME
 				    : bgp->name;
 		if (uj)
-			vty_out(vty, "%s\"%s\":{", firstinst ? "" : ",", inst_name);
+			vty_out(vty, "%s%pSJ:{", firstinst ? "" : ",", inst_name);
 
 		else
 			vty_out(vty, "\nInstance %s:\n", inst_name);

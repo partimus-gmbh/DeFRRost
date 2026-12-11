@@ -23,8 +23,8 @@ from irb_edge_common import (
     ROOT,
     add_macvlan,
     check_std,
-    config,
     edit_ok,
+    keep_bgp,
     expect,
     host_mac,
     host_speaks,
@@ -35,13 +35,13 @@ from irb_edge_common import (
     vpls,
     zebra_mac,
     zebra_neigh,
+    set_dad,
 )
 from irb_receive_common import (
     test_evpn_convergence,
     pytestmark,
     setup_module,
     teardown_module,
-    DAD_BGP,
     _tgen,
     check_dad_policy,
     check_injected_gone,
@@ -96,10 +96,7 @@ def test_freeze_withdraws_an_advertised_duplicate():
             "bridge fdb replace %s dev leaf2-eth1 master vlan 200 %s" % (mac, kind)
         )
 
-    config(
-        leaf2,
-        DAD_BGP + "dup-addr-detection\n" + "dup-addr-detection max-moves 4 time 60\n",
-    )
+    set_dad(leaf2, {"detect": "enable", "max-moves": 4, "detection-time": 60})
     expect(check_dad_policy, leaf2, None)
     try:
         stop_injector()
@@ -152,7 +149,7 @@ def test_freeze_withdraws_an_advertised_duplicate():
         stop_injector()
         h2.run("ip addr del %s/24 dev h2-eth0" % addr)
         h2.run("ip link set h2-eth0 address %s" % orig)
-        edit_ok(leaf2, "replace", ROOT, std_services("leaf2"))
+        edit_ok(leaf2, "replace", ROOT, keep_bgp(leaf2, std_services("leaf2")))
         leaf2.vtysh_cmd("clear evpn dup-addr vni 200 mac %s" % mac)
         unfreeze_peer_binding(tgen, mac, addr, freeze)
 
@@ -203,6 +200,6 @@ def test_frozen_address_taken_by_gateway():
         n = zebra_neigh(leaf2, 200, addr) or {}
         assert not n.get("isDuplicate"), "the set's address is duplicate: %s" % n
     finally:
-        edit_ok(leaf2, "replace", ROOT, std_services("leaf2"))
+        edit_ok(leaf2, "replace", ROOT, keep_bgp(leaf2, std_services("leaf2")))
         leaf2.run("ip link del gw200b")
         unfreeze_peer_binding(tgen, mac, addr, "permanent")

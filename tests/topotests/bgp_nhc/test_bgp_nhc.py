@@ -15,6 +15,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -33,7 +34,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -78,14 +79,28 @@ def test_bgp_r6_peers():
 
     test_func = functools.partial(_bgp_r6_peers_check)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "r6 does not have expected peer states (r7/r8 Established, r1 Idle)"
+    assert (
+        result is None
+    ), "r6 does not have expected peer states (r7/r8 Established, r1 Idle)"
 
-    r6.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65006
-        no neighbor 10.255.16.1 shutdown
-        """
+    edit_ok(
+        r6,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "10.255.16.1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_r6_r1_established():
@@ -183,6 +198,52 @@ def test_bgp_nhc():
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Can't see weighted ECMP with NNHN as expected"
+
+
+def test_bgp_nhc_next_hop_is_route_next_hop():
+    """
+    r2 and r6 send r1 routes learned over another subnet, so each fills in
+    its own address as next hop for r1. An NHC they make (the next-next-hop
+    nodes of their multipath list, the BGPID of a route they originate)
+    carries that next hop and no TLV received from the previous hop. An NHC
+    they forward (r3's for 10.0.0.3) keeps the next hop r3 sent it for, so
+    r1 sees it is not about r2.
+    """
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    # prefix: {route next hop: (NHC next hop, the BGPID TLV it carries)}
+    want = {
+        "10.0.0.1/32": {
+            "10.255.0.2": ("10.255.0.2", None),
+            "10.255.16.6": ("10.255.16.6", None),
+        },
+        "10.0.0.2/32": {"10.255.0.2": ("10.255.0.2", "10.255.0.2")},
+        "10.0.0.3/32": {"10.255.0.2": ("10.254.0.3", "10.255.0.3")},
+    }
+
+    def _nhc_next_hops():
+        output = json.loads(r1.vtysh_cmd("show bgp ipv4 json detail"))
+        routes = output.get("routes")
+        if not routes:
+            return "no routes in the show"
+        for prefix, by_next_hop in want.items():
+            seen = {}
+            for path in routes.get(prefix, {}).get("paths", []):
+                route_nh = path.get("nexthops", [{}])[0].get("ip")
+                seen[route_nh] = (
+                    path.get("characteristicsNextHop"),
+                    path.get("bgpId"),
+                )
+            if seen != by_next_hop:
+                return "{}: {}, want {}".format(prefix, seen, by_next_hop)
+        return None
+
+    _, result = topotest.run_and_expect(_nhc_next_hops, None, count=30, wait=1)
+    assert result is None, result
 
 
 if __name__ == "__main__":

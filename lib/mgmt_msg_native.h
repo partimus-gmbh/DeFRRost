@@ -564,15 +564,20 @@ struct mgmt_msg_session_reply {
 /**
  * struct mgmt_msg_lock - Set or clear a lock on a datastore.
  *
+ * A datastore has a lock per CLI engine (lib/model_driven.h), which covers
+ * the modules that engine owns.
+ *
  * @refer_id: The session-id that will own (or release) the lock.
  * @datastore: the datastore to lock or unlock.
  * @lock: true to lock, false to unlock.
+ * @engine: the CLI engine whose modules the lock covers (enum cli_engine).
  */
 struct mgmt_msg_lock {
 	struct mgmt_msg_header;
 	uint8_t datastore; /* MGMT_MSG_DATASTORE_* */
 	uint8_t lock;	   /* True to lock, false to unlock */
-	uint8_t resv2[6];
+	uint8_t engine;	   /* enum cli_engine */
+	uint8_t resv2[5];
 };
 
 /**
@@ -581,12 +586,14 @@ struct mgmt_msg_lock {
  * @refer_id: The session-id that will own (or release) the lock.
  * @datastore: the datastore to lock or unlock.
  * @lock: true if locked, false if unlocked.
+ * @engine: the CLI engine of the lock.
  */
 struct mgmt_msg_lock_reply {
 	struct mgmt_msg_header;
 	uint8_t datastore; /* MGMT_MSG_DATASTORE_* */
 	uint8_t lock;	   /* True if locked, false to unlocked */
-	uint8_t resv2[6];
+	uint8_t engine;	   /* enum cli_engine */
+	uint8_t resv2[5];
 };
 
 #define MGMT_MSG_COMMIT_APPLY	 0
@@ -595,11 +602,20 @@ struct mgmt_msg_lock_reply {
 /**
  * struct mgmt_msg_commit - Set or clear a commit on a datastore.
  *
+ * A commit takes the modules of one CLI engine from the candidate, the
+ * modules of the other engine stay in running as they are, and their
+ * changes in the candidate stay there. The session needs that engine's
+ * locks.
+ *
  * @refer_id: The session-id that will own (or release) the commit.
  * @source: the datastore to commit from, abort changes or validate changes.
  * @target: the datastore to commit into.
  * @action: apply, abort, or validate the changes from source to target.
- * @unlock: value passed to reply message.
+ * @unlock: an implicit commit: a failed one puts the engine's modules of
+ *	    running back over the candidate, and the reply tells to unlock.
+ * @engine: the CLI engine whose modules the commit takes (enum cli_engine).
+ * @no_history: keep no record of the commit in the commit history, for
+ *	    the commit of a single command.
  */
 struct mgmt_msg_commit {
 	struct mgmt_msg_header;
@@ -607,7 +623,9 @@ struct mgmt_msg_commit {
 	uint8_t target; /* MGMT_MSG_DATASTORE_* */
 	uint8_t action; /* MGMT_MSG_COMMIT_* */
 	uint8_t unlock;
-	uint8_t resv2[4];
+	uint8_t engine; /* enum cli_engine */
+	uint8_t no_history;
+	uint8_t resv2[2];
 };
 
 /**
@@ -618,6 +636,7 @@ struct mgmt_msg_commit {
  * @target: the datastore committed into.
  * @action: action taken, i.e., apply, abort, or validate.
  * @unlock: true indicates receiver should unlock the datastores.
+ * @engine: the CLI engine of the commit.
  */
 struct mgmt_msg_commit_reply {
 	struct mgmt_msg_header;
@@ -625,7 +644,8 @@ struct mgmt_msg_commit_reply {
 	uint8_t target; /* MGMT_MSG_DATASTORE_* */
 	uint8_t action; /* MGMT_MSG_COMMIT_* */
 	uint8_t unlock;
-	uint8_t resv2[4];
+	uint8_t engine; /* enum cli_engine */
+	uint8_t resv2[3];
 };
 
 /**
@@ -635,10 +655,27 @@ struct mgmt_msg_commit_reply {
  * @noper: Number of oper-state paths that follow config.
  * @nnotif: Number of notif paths that follow oper.
  * @nrpc: Number of rpc paths that follow notif.
+ * @fresh: The client asks for its full configuration first: it holds no
+ *	   configuration from mgmtd and asked for this order (see
+ *	   mgmt_be_client_cbs.config_first). Until mgmtd has sent it struct
+ *	   mgmt_msg_cfg_init_done, mgmtd leaves it out of every other commit
+ *	   (validate-only included). A commit that changes running cannot run
+ *	   while the initial configuration is read and applied, so the full
+ *	   configuration carries every commit the client did not get. 0 keeps
+ *	   the old order: the client may get a commit before its full
+ *	   configuration.
+ * @nmodules: Number of YANG module names that end the strings: the modules
+ *	      the client has implemented. mgmtd sends the client the change of
+ *	      a configuration node only when the client has the module of the
+ *	      node and of each of its ancestors (mgmt_be_cfg_clients()): a
+ *	      subscription to a tree does not take what a module the client
+ *	      lacks adds to it.
  * @strings: A sequence of strings that starts with the name of the client
  *	     followed by @nconfig xpath prefxies, then by @noper xpath
- *	     prefixes, finally by @nrpc xpath prefixes.
+ *	     prefixes, then by @nnotify xpath prefixes, then by @nrpc xpath
+ *	     prefixes, finally by @nmodules module names.
  *
+ * Changing this layout needs mgmtd and its backends of the same version.
  */
 struct mgmt_msg_subscribe {
 	struct mgmt_msg_header;
@@ -646,9 +683,16 @@ struct mgmt_msg_subscribe {
 	uint16_t noper;	  /* oper-state path count */
 	uint16_t nnotify; /* notif path count */
 	uint16_t nrpc;	  /* rpc path count */
+	uint8_t fresh;
+	uint8_t resv1;
+	uint16_t nmodules; /* module name count */
+	uint8_t resv2[4];
 
 	alignas(8) char strings[];
 };
+
+_Static_assert(sizeof(struct mgmt_msg_subscribe) == offsetof(struct mgmt_msg_subscribe, strings),
+	       "Size mismatch");
 
 
 /**
@@ -727,6 +771,12 @@ struct mgmt_msg_cfg_apply_req {
  * rejects its initial configuration, or does not apply it in time, does not
  * get it: mgmtd disconnects it and sends the configuration again on the
  * next connection.
+ *
+ * For a backend that subscribed with mgmt_msg_subscribe.fresh set, this
+ * message also ends the time in which mgmtd sends it nothing but its initial
+ * configuration: the next config message it gets is a new commit. mgmtd
+ * releases running and sends this message in one step, so no commit falls
+ * between the two.
  */
 struct mgmt_msg_cfg_init_done {
 	struct mgmt_msg_header;

@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 
 def build_topo(tgen):
@@ -155,11 +156,13 @@ def test_pim_rp_mismatch_without_allow_rp():
     logger.info("Test RP mismatch without allow-rp - join should be rejected")
 
     # Add IGMP join-group on r1
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         conf t
            interface r1-eth0
               ip igmp join-group 239.1.1.1
-    """)
+    """
+    )
 
     # Wait for r1 to create upstream state
     test_func = partial(check_upstream_state, r1, "239.1.1.1")
@@ -173,11 +176,13 @@ def test_pim_rp_mismatch_without_allow_rp():
     assert result is None, "r2 should NOT have upstream state without allow-rp"
 
     # Cleanup
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         conf t
            interface r1-eth0
               no ip igmp join-group 239.1.1.1
-    """)
+    """
+    )
 
 
 def test_pim_allow_rp_accepts_join():
@@ -195,18 +200,22 @@ def test_pim_allow_rp_accepts_join():
     logger.info("Test allow-rp accepts joins with mismatched RP")
 
     # Enable allow-rp on r2's interface facing r1
-    r2.vtysh_cmd("""
+    r2.vtysh_cmd(
+        """
         conf t
            interface r2-eth0
               ip pim allow-rp
-    """)
+    """
+    )
 
     # Add IGMP join-group on r1
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         conf t
            interface r1-eth0
               ip igmp join-group 239.1.1.2
-    """)
+    """
+    )
 
     # Wait for r1 to create upstream state
     test_func = partial(check_upstream_state, r1, "239.1.1.2")
@@ -219,16 +228,37 @@ def test_pim_allow_rp_accepts_join():
     assert result is None, "r2 should have upstream state with allow-rp enabled"
 
     # Cleanup
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         conf t
            interface r1-eth0
               no ip igmp join-group 239.1.1.2
-    """)
-    r2.vtysh_cmd("""
+    """
+    )
+    r2.vtysh_cmd(
+        """
         conf t
            interface r2-eth0
               no ip pim allow-rp
-    """)
+    """
+    )
+
+
+def rp_list(name, prefix):
+    "The data of an IPv4 prefix-list with one permit entry, sequence 5."
+    return {
+        "frr-filter:lib": {
+            "prefix-list": [
+                {
+                    "type": "ipv4",
+                    "name": name,
+                    "entry": [
+                        {"sequence": 5, "action": "permit", "ipv4-prefix": prefix}
+                    ],
+                }
+            ]
+        }
+    }
 
 
 def test_pim_allow_rp_plist_permit():
@@ -246,19 +276,23 @@ def test_pim_allow_rp_plist_permit():
     logger.info("Test allow-rp with prefix-list - RP in permit list")
 
     # Create prefix-list that permits r3's RP (10.254.0.3)
-    r2.vtysh_cmd("""
+    edit_ok(r2, "merge", "/frr-filter:lib", rp_list("ALLOW_RP", "10.254.0.3/32"))
+    r2.vtysh_cmd(
+        """
         conf t
-           ip prefix-list ALLOW_RP seq 5 permit 10.254.0.3/32
            interface r2-eth0
               ip pim allow-rp rp-list ALLOW_RP
-    """)
+    """
+    )
 
     # Add IGMP join-group on r1
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         conf t
            interface r1-eth0
               ip igmp join-group 239.1.1.3
-    """)
+    """
+    )
 
     # Wait for r1 to create upstream state
     test_func = partial(check_upstream_state, r1, "239.1.1.3")
@@ -271,17 +305,21 @@ def test_pim_allow_rp_plist_permit():
     assert result is None, "r2 should accept join when RP matches prefix-list"
 
     # Cleanup
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         conf t
            interface r1-eth0
               no ip igmp join-group 239.1.1.3
-    """)
-    r2.vtysh_cmd("""
+    """
+    )
+    r2.vtysh_cmd(
+        """
         conf t
            interface r2-eth0
               no ip pim allow-rp
-           no ip prefix-list ALLOW_RP
-    """)
+    """
+    )
+    edit_ok(r2, "delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='ALLOW_RP']")
 
 
 def test_pim_allow_rp_plist_deny():
@@ -299,19 +337,23 @@ def test_pim_allow_rp_plist_deny():
     logger.info("Test allow-rp with prefix-list - RP not in permit list")
 
     # Create prefix-list that does NOT permit r3's RP (permits only 10.254.0.99)
-    r2.vtysh_cmd("""
+    edit_ok(r2, "merge", "/frr-filter:lib", rp_list("DENY_RP", "10.254.0.99/32"))
+    r2.vtysh_cmd(
+        """
         conf t
-           ip prefix-list DENY_RP seq 5 permit 10.254.0.99/32
            interface r2-eth0
               ip pim allow-rp rp-list DENY_RP
-    """)
+    """
+    )
 
     # Add IGMP join-group on r1
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         conf t
            interface r1-eth0
               ip igmp join-group 239.1.1.4
-    """)
+    """
+    )
 
     # Wait for r1 to create upstream state
     test_func = partial(check_upstream_state, r1, "239.1.1.4")
@@ -325,17 +367,21 @@ def test_pim_allow_rp_plist_deny():
     assert result is None, "r2 should NOT accept join when RP doesn't match prefix-list"
 
     # Cleanup
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         conf t
            interface r1-eth0
               no ip igmp join-group 239.1.1.4
-    """)
-    r2.vtysh_cmd("""
+    """
+    )
+    r2.vtysh_cmd(
+        """
         conf t
            interface r2-eth0
               no ip pim allow-rp
-           no ip prefix-list DENY_RP
-    """)
+    """
+    )
+    edit_ok(r2, "delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='DENY_RP']")
 
 
 def test_memory_leak():

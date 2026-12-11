@@ -47,65 +47,12 @@
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_encap_types.h"
+#include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_script.h"
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_errors.h"
-
-#include "bgpd/bgp_routemap_clippy.c"
-
-/* Memo of route-map commands.
-
-o Cisco route-map
-
- match as-path          :  Done
-       community        :  Done
-       interface        :  Done
-       ip address       :  Done
-       ip next-hop      :  Done
-       ip route-source  :  Done
-       ip prefix-list   :  Done
-       ipv6 address     :  Done
-       ipv6 next-hop    :  Done
-       ipv6 route-source:  (This will not be implemented by bgpd)
-       ipv6 prefix-list :  Done
-       length           :  (This will not be implemented by bgpd)
-       metric           :  Done
-       route-type       :  (This will not be implemented by bgpd)
-       tag              :  Done
-       local-preference :  Done
-
- set  as-path prepend   :  Done
-      as-path tag       :  Not yet
-      automatic-tag     :  (This will not be implemented by bgpd)
-      community         :  Done
-      large-community   :  Done
-      large-comm-list   :  Done
-      comm-list         :  Not yet
-      dampning          :  Not yet
-      default           :  (This will not be implemented by bgpd)
-      interface         :  (This will not be implemented by bgpd)
-      ip default        :  (This will not be implemented by bgpd)
-      ip next-hop       :  Done
-      ip precedence     :  (This will not be implemented by bgpd)
-      ip tos            :  (This will not be implemented by bgpd)
-      level             :  (This will not be implemented by bgpd)
-      local-preference  :  Done
-      metric            :  Done
-      metric-type       :  Not yet
-      origin            :  Done
-      tag               :  Done
-      weight            :  Done
-      table             :  Done
-
-o Local extensions
-
-  set ipv6 next-hop global: Done
-  set ipv6 next-hop prefer-global: Done
-  set ipv6 next-hop local : Done
-  set as-path exclude     : Done
-
-*/
+#include "bgpd/bgp_model.h"
 
 /* generic value manipulation to be shared in multiple rules */
 
@@ -247,20 +194,23 @@ route_match_peer(void *rule, const struct prefix *prefix, void *object)
 	struct peer_group *group;
 	struct peer *peer;
 	struct listnode *node, *nnode;
+	const char *group_name;
 
 	pc = rule;
 	su = &pc->su;
 	peer = ((struct bgp_path_info *)object)->peer;
 
 	if (pc->interface) {
-		if (!peer->conf_if && !peer->group)
+		/* the group of a bgpd peer-group or of a model neighbor */
+		group_name = peer_group_name(peer);
+
+		if (!peer->conf_if && !group_name)
 			return RMAP_NOMATCH;
 
 		if (peer->conf_if && strcmp(peer->conf_if, pc->interface) == 0)
 			return RMAP_MATCH;
 
-		if (peer->group &&
-		    strcmp(peer->group->name, pc->interface) == 0)
+		if (group_name && strcmp(group_name, pc->interface) == 0)
 			return RMAP_MATCH;
 
 		return RMAP_NOMATCH;
@@ -344,6 +294,7 @@ static enum route_map_cmd_result_t route_match_src_peer(void *rule, const struct
 	struct peer *peer;
 	struct listnode *node, *nnode;
 	struct bgp_path_info *bpi;
+	const char *group_name;
 
 	pc = rule;
 	su = &pc->su;
@@ -360,13 +311,16 @@ static enum route_map_cmd_result_t route_match_src_peer(void *rule, const struct
 		return RMAP_NOMATCH;
 
 	if (pc->interface) {
-		if (!peer->conf_if && !peer->group)
+		/* the group of a bgpd peer-group or of a model neighbor */
+		group_name = peer_group_name(peer);
+
+		if (!peer->conf_if && !group_name)
 			return RMAP_NOMATCH;
 
 		if (peer->conf_if && strcmp(peer->conf_if, pc->interface) == 0)
 			return RMAP_MATCH;
 
-		if (peer->group && strcmp(peer->group->name, pc->interface) == 0)
+		if (group_name && strcmp(group_name, pc->interface) == 0)
 			return RMAP_MATCH;
 
 		return RMAP_NOMATCH;
@@ -975,7 +929,6 @@ static const struct route_map_rule_cmd route_match_source_protocol_cmd = {
 	route_match_source_protocol_compile,
 	route_match_source_protocol_free
 };
-
 
 /* `match ip route-source prefix-list PREFIX_LIST' */
 
@@ -1912,7 +1865,6 @@ static void *route_match_get_community_key(void *rule)
 	return rcom->name;
 }
 
-
 /* Route map commands for community matching. */
 static const struct route_map_rule_cmd route_match_community_cmd = {
 	"community",
@@ -2002,7 +1954,6 @@ static const struct route_map_rule_cmd route_match_lcommunity_cmd = {
 	route_match_lcommunity_free,
 	route_match_get_community_key
 };
-
 
 /* Match function for extcommunity match. */
 static enum route_map_cmd_result_t
@@ -2244,7 +2195,6 @@ route_match_tag(void *rule, const struct prefix *prefix, void *object)
 
 	return ((path->attr->tag == *tag) ? RMAP_MATCH : RMAP_NOMATCH);
 }
-
 
 /* Route map commands for tag matching. */
 static const struct route_map_rule_cmd route_match_tag_cmd = {
@@ -2636,7 +2586,6 @@ static void route_set_aspath_prepend_free(void *rule)
 		route_aspath_free(rule);
 }
 
-
 /* Set as-path prepend rule structure. */
 static const struct route_map_rule_cmd route_set_aspath_prepend_cmd = {
 	"as-path prepend",
@@ -2734,112 +2683,236 @@ route_set_aspath_exclude(void *rule, const struct prefix *dummy, void *object)
 	return RMAP_OKAY;
 }
 
+/*
+ * The AS path list a set clause of the AS path names ("as-path-access-list
+ * NAME", for exclude and replace, replace has the AS after the name): the
+ * route-map depends on it as `match as-path` does, so a change of the list
+ * makes bgpd evaluate the route-map anew. The name is returned as a span of
+ * arg: it has no length limit of its own.
+ */
+static const char *route_aspath_list_dependency(const char *arg, size_t *len,
+						route_map_event_t *event)
+{
+	static const char prefix[] = "as-path-access-list";
+
+	if (strncmp(arg, prefix, strlen(prefix)))
+		return NULL;
+	arg += strlen(prefix);
+	while (*arg == ' ')
+		arg++;
+	*len = strcspn(arg, " ");
+	*event = RMAP_EVENT_ASLIST_ADDED;
+	return arg;
+}
+
 /* Set ASn exclude rule structure. */
 static const struct route_map_rule_cmd route_set_aspath_exclude_cmd = {
 	"as-path exclude",
 	route_set_aspath_exclude,
 	route_aspath_exclude_compile,
 	route_aspath_exclude_free,
+	NULL,
+	route_aspath_list_dependency,
 };
 
-/* `set as-path replace AS-PATH` */
+/*
+ * The next word of the text of a rule at *text, up to a blank or the end:
+ * its start, its length into *len. *text moves past it. NULL when no word
+ * is left.
+ */
+static const char *rule_word(const char **text, size_t *len)
+{
+	const char *word = *text + strspn(*text, " ");
+
+	if (*word == '\0')
+		return NULL;
+	*len = strcspn(word, " ");
+	*text = word + *len;
+	return word;
+}
+
+/*
+ * The AS number the word of len characters at word spells into *asn. A
+ * word too long for any AS number is none: it is not copied.
+ */
+static bool rule_word_asn(const char *word, size_t len, as_t *asn)
+{
+	char text[ASN_STRING_MAX_SIZE];
+
+	if (len >= sizeof(text))
+		return false;
+	memcpy(text, word, len);
+	text[len] = '\0';
+	return asn_str2asn(text, asn);
+}
+
+/*
+ * `set as-path replace <any|ASN> [ASN]`
+ * `set as-path replace as-path-access-list NAME [ASN]`
+ */
+struct aspath_replace {
+	/* replace what the as-path access-list matches, NULL: any or replace_asn */
+	char *acl_name;
+	/* replace every AS number */
+	bool any;
+	as_t replace_asn;
+	/* the AS number put in their place, else the peer's local AS */
+	bool configured;
+	as_t configured_asn;
+};
+
+static void aspath_replace_free(struct aspath_replace *ar)
+{
+	XFREE(MTYPE_ROUTE_MAP_COMPILED, ar->acl_name);
+	XFREE(MTYPE_ROUTE_MAP_COMPILED, ar);
+}
+
+static void aspath_replace_refuse(char *errmsg, size_t errmsg_len, const char *fmt, ...)
+	PRINTFRR(3, 4);
+static void aspath_replace_refuse(char *errmsg, size_t errmsg_len, const char *fmt, ...)
+{
+	va_list ap;
+
+	if (!errmsg)
+		return;
+	va_start(ap, fmt);
+	vsnprintfrr(errmsg, errmsg_len, fmt, ap);
+	va_end(ap);
+}
+
+/*
+ * The AS number of the word of len characters at word into *asn; false with
+ * the reason in errmsg for a word too long to be one or that is none
+ * (invalid: the start of that text, as the classic command words it).
+ */
+static bool aspath_replace_asn(const char *word, size_t len, as_t *asn, const char *invalid,
+			       char *errmsg, size_t errmsg_len)
+{
+	if (len >= ASN_STRING_MAX_SIZE) {
+		aspath_replace_refuse(errmsg, errmsg_len,
+				      "The AS number %.*s of set as-path replace is longer than %d characters",
+				      (int)len, word, ASN_STRING_MAX_SIZE - 1);
+		return false;
+	}
+	if (!rule_word_asn(word, len, asn)) {
+		aspath_replace_refuse(errmsg, errmsg_len, "%s %.*s", invalid, (int)len, word);
+		return false;
+	}
+	return true;
+}
+
+/*
+ * The rule of the text arg, as the classic commands and the northbound leaf
+ * replace-as-path spell it; NULL with the reason in errmsg (when given) for
+ * a text that is none. Every word is checked here, where the rule is
+ * compiled: applying it parses nothing.
+ */
+static struct aspath_replace *aspath_replace_parse(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	static const char asp_acl[] = "as-path-access-list";
+	struct aspath_replace *ar;
+	const char *rest = arg;
+	const char *word;
+	size_t len;
+
+	ar = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*ar));
+
+	word = rule_word(&rest, &len);
+	if (!word) {
+		aspath_replace_refuse(errmsg, errmsg_len,
+				      "set as-path replace needs any, an AS number or an as-path-access-list");
+		aspath_replace_free(ar);
+		return NULL;
+	}
+
+	if (len == strlen(asp_acl) && !strncmp(word, asp_acl, len)) {
+		word = rule_word(&rest, &len);
+		if (!word) {
+			aspath_replace_refuse(errmsg, errmsg_len,
+					      "set as-path replace needs the name of the as-path-access-list");
+			aspath_replace_free(ar);
+			return NULL;
+		}
+		ar->acl_name = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, len + 1);
+		memcpy(ar->acl_name, word, len);
+	} else if (len == strlen("any") && !strncmp(word, "any", len)) {
+		ar->any = true;
+	} else if (!aspath_replace_asn(word, len, &ar->replace_asn, "Invalid AS value", errmsg,
+				       errmsg_len)) {
+		aspath_replace_free(ar);
+		return NULL;
+	}
+
+	word = rule_word(&rest, &len);
+	if (!word)
+		return ar;
+	if (!aspath_replace_asn(word, len, &ar->configured_asn, "Invalid AS configured value",
+				errmsg, errmsg_len)) {
+		aspath_replace_free(ar);
+		return NULL;
+	}
+	ar->configured = true;
+
+	word = rule_word(&rest, &len);
+	if (word) {
+		aspath_replace_refuse(errmsg, errmsg_len,
+				      "set as-path replace takes nothing after the AS number: %s",
+				      word);
+		aspath_replace_free(ar);
+		return NULL;
+	}
+	return ar;
+}
+
+bool bgp_route_set_aspath_replace_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	struct aspath_replace *ar = aspath_replace_parse(arg, errmsg, errmsg_len);
+
+	if (!ar)
+		return false;
+	aspath_replace_free(ar);
+	return true;
+}
+
 static void *route_aspath_replace_compile(const char *arg)
 {
-	return XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
+	return aspath_replace_parse(arg, NULL, 0);
 }
 
 static void route_aspath_replace_free(void *rule)
 {
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
+	aspath_replace_free(rule);
 }
 
 static enum route_map_cmd_result_t
 route_set_aspath_replace(void *rule, const struct prefix *dummy, void *object)
 {
+	struct aspath_replace *ar = rule;
 	struct aspath *aspath_new;
-	const char *replace = rule;
 	struct bgp_path_info *path = object;
-	as_t replace_asn = 0;
-	as_t configured_asn = 0;
-	const char *buf;
-	char src_asn[ASN_STRING_MAX_SIZE];
-	char *acl_list_name = NULL;
-	size_t acl_list_name_len = 0;
-	static const char asp_acl[] = "as-path-access-list";
+	as_t configured_asn;
 	struct as_list *aspath_acl = NULL;
-	enum route_map_cmd_result_t ret = RMAP_NOOP;
 
 	if (path->peer->sort != BGP_PEER_EBGP) {
 		zlog_warn(
 			"`set as-path replace` is supported only for EBGP peers");
-		goto end_ko;
+		return RMAP_NOOP;
 	}
 
-	buf = strchr(replace, ' ');
-	if (!buf) {
-		configured_asn = path->peer->change_local_as
-					 ? path->peer->change_local_as
-					 : path->peer->local_as;
-	} else if (!strncmp(replace, asp_acl, strlen(asp_acl))) {
-		const char *acl_name_start;
-
-		/* its as-path-acl-list command get the access list name */
-		while (*buf == ' ')
-			buf++;
-		acl_name_start = buf;
-		buf = strchr(acl_name_start, ' ');
-		if (buf)
-			acl_list_name_len = buf - acl_name_start;
-		else
-			acl_list_name_len = strlen(acl_name_start);
-
-		acl_list_name = XMALLOC(MTYPE_TMP, acl_list_name_len + 1);
-		memcpy(acl_list_name, acl_name_start, acl_list_name_len);
-		acl_list_name[acl_list_name_len] = '\0';
-
-		aspath_acl = as_list_lookup(acl_list_name);
+	if (ar->acl_name) {
+		aspath_acl = as_list_lookup(ar->acl_name);
 		if (!aspath_acl) {
 			zlog_warn("`set as-path replace`, invalid as-path-access-list name: %s",
-				  acl_list_name);
-			goto end_ko;
-		}
-
-		if (!buf) {
-			configured_asn = path->peer->change_local_as
-						 ? path->peer->change_local_as
-						 : path->peer->local_as;
-		} else {
-			while (*buf == ' ')
-				buf++;
-			/* get the configured asn */
-			if (!asn_str2asn(buf, &configured_asn)) {
-				zlog_warn(
-					"`set as-path replace`, invalid configured AS %s",
-					buf);
-				goto end_ko;
-			}
-		}
-
-		replace = buf;
-
-	} else {
-		memcpy(src_asn, replace, (size_t)(buf - replace));
-		src_asn[(size_t)(buf - replace)] = '\0';
-		replace = src_asn;
-		buf++;
-		if (!asn_str2asn(buf, &configured_asn)) {
-			zlog_warn(
-				"`set as-path replace`, invalid configured AS %s",
-				buf);
-			goto end_ko;
+				  ar->acl_name);
+			return RMAP_NOOP;
 		}
 	}
 
-	if (replace && !strmatch(replace, "any") &&
-	    !asn_str2asn(replace, &replace_asn)) {
-		zlog_warn("`set as-path replace`, invalid AS %s", replace);
-		goto end_ko;
-	}
+	if (ar->configured)
+		configured_asn = ar->configured_asn;
+	else
+		configured_asn = path->peer->change_local_as ? path->peer->change_local_as
+							     : path->peer->local_as;
 
 	if (path->attr->aspath->refcnt)
 		aspath_new = aspath_dup(path->attr->aspath);
@@ -2850,20 +2923,16 @@ route_set_aspath_replace(void *rule, const struct prefix *dummy, void *object)
 		path->attr->aspath = aspath_replace_regex_asn(aspath_new,
 							      aspath_acl,
 							      configured_asn);
-	} else if (replace && strmatch(replace, "any")) {
+	} else if (ar->any) {
 		path->attr->aspath =
 			aspath_replace_all_asn(aspath_new, configured_asn);
 	} else {
-		path->attr->aspath = aspath_replace_specific_asn(
-			aspath_new, replace_asn, configured_asn);
+		path->attr->aspath = aspath_replace_specific_asn(aspath_new, ar->replace_asn,
+								 configured_asn);
 	}
 	aspath_free(aspath_new);
 
-	ret = RMAP_OKAY;
-
-end_ko:
-	XFREE(MTYPE_TMP, acl_list_name);
-	return ret;
+	return RMAP_OKAY;
 }
 
 static const struct route_map_rule_cmd route_set_aspath_replace_cmd = {
@@ -2871,6 +2940,8 @@ static const struct route_map_rule_cmd route_set_aspath_replace_cmd = {
 	route_set_aspath_replace,
 	route_aspath_replace_compile,
 	route_aspath_replace_free,
+	NULL,
+	route_aspath_list_dependency,
 };
 
 /* `set community COMMUNITY' */
@@ -2990,7 +3061,6 @@ struct rmap_lcom_set {
 	int none;
 };
 
-
 /* For lcommunity set mechanism. */
 static enum route_map_cmd_result_t
 route_set_lcommunity(void *rule, const struct prefix *prefix, void *object)
@@ -3095,6 +3165,43 @@ static const struct route_map_rule_cmd route_set_lcommunity_cmd = {
 	route_set_lcommunity_free,
 };
 
+/*
+ * The community list a set clause of a community kind names: the first word
+ * of its text, as the compile functions below read it ("NAME" for
+ * large-comm-list and extended-comm-list, "NAME delete|add|replace" for the
+ * three comm-list rules). The route-map depends on the list as `match
+ * community` does on its own, so a change of the list makes bgpd evaluate
+ * the route-map anew, wherever the map is applied. Without it a list edit
+ * changed nothing until some other event evaluated the map. The name is
+ * returned as a span of arg: it has no length limit of its own.
+ */
+static const char *route_comm_list_dependency(const char *arg, size_t *len)
+{
+	*len = strcspn(arg, " ");
+	return arg;
+}
+
+static const char *route_set_clist_dependency(const char *arg, size_t *len,
+					      route_map_event_t *event)
+{
+	*event = RMAP_EVENT_CLIST_ADDED;
+	return route_comm_list_dependency(arg, len);
+}
+
+static const char *route_set_lclist_dependency(const char *arg, size_t *len,
+					       route_map_event_t *event)
+{
+	*event = RMAP_EVENT_LLIST_ADDED;
+	return route_comm_list_dependency(arg, len);
+}
+
+static const char *route_set_eclist_dependency(const char *arg, size_t *len,
+					       route_map_event_t *event)
+{
+	*event = RMAP_EVENT_ECLIST_ADDED;
+	return route_comm_list_dependency(arg, len);
+}
+
 /* `set large-comm-list (<1-99>|<100-500>|WORD) delete' */
 
 /* For large community set mechanism. */
@@ -3175,8 +3282,9 @@ static const struct route_map_rule_cmd route_set_lcommunity_delete_cmd = {
 	route_set_lcommunity_delete,
 	route_set_lcommunity_delete_compile,
 	route_set_lcommunity_delete_free,
+	NULL,
+	route_set_lclist_dependency,
 };
-
 
 /* `set comm-list (<1-99>|<100-500>|WORD) delete' */
 
@@ -3277,6 +3385,8 @@ static const struct route_map_rule_cmd route_set_community_delete_cmd = {
 	route_set_community_change,
 	route_set_community_change_compile,
 	route_set_community_change_free,
+	NULL,
+	route_set_clist_dependency,
 };
 
 static const struct route_map_rule_cmd route_set_community_add_cmd = {
@@ -3284,6 +3394,8 @@ static const struct route_map_rule_cmd route_set_community_add_cmd = {
 	route_set_community_change,
 	route_set_community_change_compile,
 	route_set_community_change_free,
+	NULL,
+	route_set_clist_dependency,
 };
 
 static const struct route_map_rule_cmd route_set_community_replace_cmd = {
@@ -3291,6 +3403,8 @@ static const struct route_map_rule_cmd route_set_community_replace_cmd = {
 	route_set_community_change,
 	route_set_community_change_compile,
 	route_set_community_change_free,
+	NULL,
+	route_set_clist_dependency,
 };
 
 /* `set extcomm-list (<1-99>|<100-500>|WORD) delete' */
@@ -3365,6 +3479,8 @@ static const struct route_map_rule_cmd route_set_ecommunity_delete_cmd = {
 	route_set_ecommunity_delete,
 	route_set_ecommunity_delete_compile,
 	route_set_ecommunity_delete_free,
+	NULL,
+	route_set_eclist_dependency,
 };
 
 /* `set extcommunity rt COMMUNITY' */
@@ -3655,9 +3771,11 @@ static void *route_set_ecommunity_lb_compile(const char *arg)
 	str = (char *)arg;
 	p = strchr(arg, ' ');
 	if (p) {
-		int len;
+		size_t len = p - arg;
 
-		len = p - arg;
+		/* a word that does not fit is no bandwidth: it is not copied */
+		if (len >= sizeof(bw_str))
+			return NULL;
 		memcpy(bw_str, arg, len);
 		non_trans = true;
 		str = bw_str;
@@ -3716,7 +3834,6 @@ static const struct route_map_rule_cmd route_set_ecommunity_color_cmd = {
 	route_set_ecommunity_color_compile,
 	route_set_ecommunity_free,
 };
-
 
 static void route_set_ecommunity_lb_free(void *rule)
 {
@@ -3879,24 +3996,31 @@ route_set_aggregator_as(void *rule, const struct prefix *prefix, void *object)
 static void *route_set_aggregator_as_compile(const char *arg)
 {
 	struct aggregator *aggregator;
-	char as[ASN_STRING_MAX_SIZE];
+	const char *rest = arg;
+	const char *word;
+	size_t len;
 	char address[20];
 	int ret;
 
 	aggregator =
 		XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(struct aggregator));
-	/* Bound the conversions to the buffer sizes (size - 1) to avoid
-	 * overflowing the stack buffers above.
+	/*
+	 * A word too long for its buffer is refused, not cut: a cut AS number
+	 * left its rest to be read as the address.
 	 */
-	if (sscanf(arg, "%11s %19s", as, address) != 2) {
+	word = rule_word(&rest, &len);
+	if (!word || !rule_word_asn(word, len, &aggregator->as)) {
 		XFREE(MTYPE_ROUTE_MAP_COMPILED, aggregator);
 		return NULL;
 	}
 
-	if (!asn_str2asn(as, &aggregator->as)) {
+	word = rule_word(&rest, &len);
+	if (!word || len >= sizeof(address)) {
 		XFREE(MTYPE_ROUTE_MAP_COMPILED, aggregator);
 		return NULL;
 	}
+	memcpy(address, word, len);
+	address[len] = '\0';
 
 	ret = inet_aton(address, &aggregator->address);
 	if (ret == 0) {
@@ -4790,7 +4914,6 @@ static const struct route_map_rule_cmd route_match_vpn_dataplane_cmd = {
 	route_value_free
 };
 
-
 /*
  * This is the workhorse routine for processing in/out routemap
  * modifications.
@@ -4811,28 +4934,14 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	 */
 	if (filter->map[RMAP_IN].name
 	    && (strcmp(rmap_name, filter->map[RMAP_IN].name) == 0)) {
-		filter->map[RMAP_IN].map = map;
+		route_map_binding_resolve(&filter->map[RMAP_IN].map, map);
 
-		if (route_update && peer_established(peer->connection)) {
-			if (CHECK_FLAG(peer->af_flags[afi][safi],
-				       PEER_FLAG_SOFT_RECONFIG)) {
-				if (bgp_debug_update(peer, NULL, NULL, 1))
-					zlog_debug(
-						"Processing route_map %s(%s:%s) update on peer %s (inbound, soft-reconfig)",
-						rmap_name, afi2str(afi),
-						safi2str(safi), peer->host);
-
-				bgp_soft_reconfig_in(peer, afi, safi);
-			} else if (CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV)) {
-				if (bgp_debug_update(peer, NULL, NULL, 1))
-					zlog_debug(
-						"Processing route_map %s(%s:%s) update on peer %s (inbound, route-refresh)",
-						rmap_name, afi2str(afi),
-						safi2str(safi), peer->host);
-				bgp_route_refresh_send(peer->connection, afi, safi, 0, 0, 0,
-						       BGP_ROUTE_REFRESH_NORMAL);
-			}
-		}
+		/*
+		 * the inbound replay of the peer, inside the hold of the commit
+		 * that changed the map (planned there, once)
+		 */
+		if (route_update)
+			peer_on_policy_change(peer, afi, safi, 0);
 	}
 
 	/*
@@ -4842,32 +4951,41 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	 */
 	if (filter->map[RMAP_OUT].name
 	    && (strcmp(rmap_name, filter->map[RMAP_OUT].name) == 0))
-		filter->map[RMAP_OUT].map = map;
+		route_map_binding_resolve(&filter->map[RMAP_OUT].map, map);
 
 	if (filter->usmap.name && (strcmp(rmap_name, filter->usmap.name) == 0))
-		filter->usmap.map = map;
+		route_map_binding_resolve(&filter->usmap.map, map);
 
-	if (filter->advmap.aname
-	    && (strcmp(rmap_name, filter->advmap.aname) == 0)) {
-		filter->advmap.amap = map;
-	}
-
-	if (filter->advmap.cname
-	    && (strcmp(rmap_name, filter->advmap.cname) == 0)) {
-		filter->advmap.cmap = map;
+	/*
+	 * A change of the advertise-map or the condition map is one of the
+	 * family's conditional configuration, for the scanner; the conditional
+	 * advertisement is sent again at once, as the other outbound bindings
+	 */
+	if ((filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0) ||
+	    (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)) {
+		if (filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0)
+			route_map_binding_resolve(&filter->advmap.amap, map);
+		if (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)
+			filter->advmap.cmap = map;
+		peer->advmap_config_change[afi][safi] = true;
+		if (route_update)
+			peer_on_policy_change(peer, afi, safi, 1);
 	}
 
 	if (peer->default_rmap[afi][safi].name
 	    && (strcmp(rmap_name, peer->default_rmap[afi][safi].name) == 0))
-		peer->default_rmap[afi][safi].map = map;
+		route_map_binding_resolve(&peer->default_rmap[afi][safi].map, map);
 
-	/* Update allowas-in route-map cache */
+	/*
+	 * Update allowas-in route-map cache; replayed inbound, as for the
+	 * inbound map
+	 */
 	if (peer->allowas_in_rmap[afi][safi].name &&
-	    (strcmp(rmap_name, peer->allowas_in_rmap[afi][safi].name) == 0))
+	    (strcmp(rmap_name, peer->allowas_in_rmap[afi][safi].name) == 0)) {
 		peer->allowas_in_rmap[afi][safi].rmap = map;
-
-	/* Notify BGP conditional advertisement scanner percess */
-	peer->advmap_config_change[afi][safi] = true;
+		if (route_update)
+			peer_on_policy_change(peer, afi, safi, 0);
+	}
 }
 
 static void bgp_route_map_update_peer_group(const char *rmap_name,
@@ -4895,23 +5013,21 @@ static void bgp_route_map_update_peer_group(const char *rmap_name,
 				    && (strcmp(rmap_name,
 					       filter->map[direct].name)
 					== 0))
-					filter->map[direct].map = map;
-
-				if (group->conf->default_rmap[afi][safi].name &&
-				    strmatch(group->conf->default_rmap[afi][safi]
-						     .name,
-					     rmap_name))
-					group->conf->default_rmap[afi][safi].map =
-						map;
+					route_map_binding_resolve(&filter->map[direct].map, map);
 			}
+
+			if (group->conf->default_rmap[afi][safi].name &&
+			    strmatch(group->conf->default_rmap[afi][safi].name, rmap_name))
+				route_map_binding_resolve(&group->conf->default_rmap[afi][safi].map,
+							  map);
 
 			if (filter->usmap.name
 			    && (strcmp(rmap_name, filter->usmap.name) == 0))
-				filter->usmap.map = map;
+				route_map_binding_resolve(&filter->usmap.map, map);
 
 			if (filter->advmap.aname &&
 			    (strcmp(rmap_name, filter->advmap.aname) == 0))
-				filter->advmap.amap = map;
+				route_map_binding_resolve(&filter->advmap.amap, map);
 
 			if (filter->advmap.cname &&
 			    (strcmp(rmap_name, filter->advmap.cname) == 0))
@@ -4944,6 +5060,68 @@ static void bgp_route_map_update_peer_group(const char *rmap_name,
 }
 
 /*
+ * The network of dest (a node of a static_routes table that holds a
+ * bgp_static) follows the route-map rmap_name: its pointer is bound to map
+ * (NULL when the map is gone, the network then is denied) and, with
+ * route_update, the network is evaluated anew.
+ */
+static void bgp_route_map_process_static(struct bgp *bgp, const char *rmap_name,
+					 struct route_map *map, struct bgp_dest *dest, afi_t afi,
+					 safi_t safi, bool route_update)
+{
+	struct bgp_static *bgp_static = bgp_dest_get_bgp_static_info(dest);
+	const struct prefix *p;
+
+	if (!bgp_static || !bgp_static->rmap.name || strcmp(rmap_name, bgp_static->rmap.name) != 0)
+		return;
+
+	route_map_binding_resolve(&bgp_static->rmap.map, map);
+
+	if (!route_update || bgp_static->backdoor)
+		return;
+
+	p = bgp_dest_get_prefix(dest);
+	if (bgp_debug_zebra(p))
+		zlog_debug("Processing route_map %s(%s:%s) update on static route %pFX", rmap_name,
+			   afi2str(afi), safi2str(safi), p);
+	bgp_static_update(bgp, p, bgp_static, afi, safi);
+}
+
+/*
+ * Every network of bgp that names rmap_name follows it, in every family.
+ * The networks of a VPN, ENCAP or EVPN family sit one level down, in a
+ * table per RD below the node of the RD (bgp_static_add() walks them the
+ * same way); each holds its own RD for bgp_static_update(). A walk that
+ * read only the one-level tables of the families that update the FIB
+ * would leave a VPN or EVPN network with the map it had when it was
+ * configured (none, if the map came later: denied for good), never
+ * evaluated again on a change of its map or of a list the map names.
+ */
+static void bgp_route_map_process_statics(struct bgp *bgp, const char *rmap_name,
+					  struct route_map *map, afi_t afi, safi_t safi,
+					  bool route_update)
+{
+	struct bgp_dest *dest, *rm;
+	struct bgp_table *table;
+
+	for (dest = bgp_table_top(bgp->static_routes[afi][safi]); dest;
+	     dest = bgp_route_next(dest)) {
+		if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN) {
+			bgp_route_map_process_static(bgp, rmap_name, map, dest, afi, safi,
+						     route_update);
+			continue;
+		}
+
+		table = bgp_dest_get_bgp_table_info(dest);
+		if (!table)
+			continue;
+		for (rm = bgp_table_top(table); rm; rm = bgp_route_next(rm))
+			bgp_route_map_process_static(bgp, rmap_name, map, rm, afi, safi,
+						     route_update);
+	}
+}
+
+/*
  * Note that if an extreme number (tens of thousands) of route-maps are in use
  * and if bgp has an extreme number of peers, network statements, etc then this
  * function can consume a lot of cycles. This is due to this function being
@@ -4959,7 +5137,6 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	safi_t safi;
 	struct peer *peer;
 	struct bgp_dest *bn;
-	struct bgp_static *bgp_static;
 	struct bgp_aggregate *aggregate;
 	struct listnode *node, *nnode;
 	struct route_map *map;
@@ -4988,6 +5165,10 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	/* update peer-group config (template) */
 	bgp_route_map_update_peer_group(rmap_name, map, bgp);
 
+	/* For network route-map updates, in every family. */
+	FOREACH_AFI_SAFI (afi, safi)
+		bgp_route_map_process_statics(bgp, rmap_name, map, afi, safi, route_update);
+
 	FOREACH_AFI_SAFI (afi, safi) {
 		/* For table route-map updates. */
 		if (!bgp_fibupd_safi(safi))
@@ -4996,16 +5177,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 		if (bgp->table_map[afi][safi].name
 		    && (strcmp(rmap_name, bgp->table_map[afi][safi].name)
 			== 0)) {
-
-			/* bgp->table_map[afi][safi].map  is NULL.
-			 * i.e Route map creation event.
-			 * So update applied_counter.
-			 * If it is not NULL, i.e It may be routemap updation or
-			 * deletion. so no need to update the counter.
-			 */
-			if (!bgp->table_map[afi][safi].map)
-				route_map_counter_increment(map);
-			bgp->table_map[afi][safi].map = map;
+			route_map_binding_resolve(&bgp->table_map[afi][safi].map, map);
 
 			if (BGP_DEBUG(zebra, ZEBRA))
 				zlog_debug(
@@ -5014,39 +5186,6 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 					safi2str(safi));
 			if (route_update)
 				bgp_zebra_announce_table(bgp, afi, safi);
-		}
-
-		/* For network route-map updates. */
-		for (bn = bgp_table_top(bgp->static_routes[afi][safi]); bn;
-		     bn = bgp_route_next(bn)) {
-			bgp_static = bgp_dest_get_bgp_static_info(bn);
-			if (!bgp_static)
-				continue;
-
-			if (!bgp_static->rmap.name
-			    || (strcmp(rmap_name, bgp_static->rmap.name) != 0))
-				continue;
-
-			if (!bgp_static->rmap.map)
-				route_map_counter_increment(map);
-
-			bgp_static->rmap.map = map;
-
-			if (route_update && !bgp_static->backdoor) {
-				const struct prefix *bn_p =
-					bgp_dest_get_prefix(bn);
-
-				if (bgp_debug_zebra(bn_p))
-					zlog_debug(
-						"Processing route_map %s(%s:%s) update on static route %s",
-						rmap_name, afi2str(afi),
-						safi2str(safi),
-						inet_ntop(bn_p->family,
-							  &bn_p->u.prefix, buf,
-							  sizeof(buf)));
-				bgp_static_update(bgp, bn_p, bgp_static, afi,
-						  safi);
-			}
 		}
 
 		/* For aggregate-address route-map updates. */
@@ -5062,10 +5201,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 			if (aggregate->suppress_map_name
 			    && strmatch(aggregate->suppress_map_name,
 					rmap_name)) {
-				if (aggregate->rmap.map == NULL)
-					route_map_counter_increment(map);
-
-				aggregate->suppress_map = map;
+				route_map_binding_resolve(&aggregate->suppress_map, map);
 
 				bgp_aggregate_toggle_suppressed(
 					aggregate, bgp, bgp_dest_get_prefix(bn),
@@ -5076,10 +5212,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 
 			if (aggregate->rmap.name
 			    && strmatch(rmap_name, aggregate->rmap.name)) {
-				if (aggregate->rmap.map == NULL)
-					route_map_counter_increment(map);
-
-				aggregate->rmap.map = map;
+				route_map_binding_resolve(&aggregate->rmap.map, map);
 
 				matched = true;
 			}
@@ -5117,10 +5250,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 				    || (strcmp(rmap_name, red->rmap.name) != 0))
 					continue;
 
-				if (!red->rmap.map)
-					route_map_counter_increment(map);
-
-				red->rmap.map = map;
+				route_map_binding_resolve(&red->rmap.map, map);
 
 				if (!route_update)
 					continue;
@@ -5136,6 +5266,12 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 			}
 		}
 
+	/* the route-map of the SID export of a family */
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		if (bgp->srv6_unicast[afi].rmap_name &&
+		    strmatch(rmap_name, bgp->srv6_unicast[afi].rmap_name))
+			route_map_binding_resolve(&bgp->srv6_unicast[afi].rmap, map);
+
 	/* for type5 command route-maps */
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!bgp->adv_cmd_rmap[afi][safi].name
@@ -5143,8 +5279,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 			       != 0)
 			continue;
 
-		/* Make sure the route-map is populated here if not already done */
-		bgp->adv_cmd_rmap[afi][safi].map = map;
+		route_map_binding_resolve(&bgp->adv_cmd_rmap[afi][safi].map, map);
 
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug(
@@ -5159,63 +5294,30 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	}
 }
 
-static void bgp_route_map_process_update_cb(char *rmap_name)
+/*
+ * A map changed. Its hooks run inside the commit that changed it
+ * (bgp_model_transaction_applied()): every user of the map takes it at
+ * once, under the hold of the commit.
+ */
+static void bgp_route_map_changed(const char *rmap_name)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
 		bgp_route_map_process_update(bgp, rmap_name, true);
-
 	vpn_policy_routemap_event(rmap_name);
-}
-
-void bgp_route_map_update_timer(struct event *event)
-{
-	route_map_walk_update_list(bgp_route_map_process_update_cb);
-}
-
-static void bgp_route_map_mark_update(const char *rmap_name)
-{
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-
-	/* If new update is received before the current timer timed out,
-	 * turn it off and start a new timer.
-	 */
-	event_cancel(&bm->t_rmap_update);
-
-	/* rmap_update_timer of 0 means don't do route updates */
-	if (bm->rmap_update_timer) {
-		event_add_timer(bm->master, bgp_route_map_update_timer, NULL,
-				bm->rmap_update_timer, &bm->t_rmap_update);
-
-		/* Signal the groups that a route-map update event has
-		 * started */
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			update_group_policy_update(bgp, BGP_POLICY_ROUTE_MAP,
-						   rmap_name, true, 1);
-	} else {
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			bgp_route_map_process_update(bgp, rmap_name, false);
-
-		vpn_policy_routemap_event(rmap_name);
-	}
 }
 
 static void bgp_route_map_add(const char *rmap_name)
 {
-	if (route_map_mark_updated(rmap_name) == 0)
-		bgp_route_map_mark_update(rmap_name);
-
+	bgp_route_map_changed(rmap_name);
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
 }
 
 static void bgp_route_map_delete(const char *rmap_name)
 {
-	if (route_map_mark_updated(rmap_name) == 0)
-		bgp_route_map_mark_update(rmap_name);
-
+	bgp_route_map_changed(rmap_name);
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_DELETED);
 }
 
@@ -5239,3259 +5341,15 @@ bool bgp_route_map_has_extcommunity_rt(const struct route_map *map)
 
 static void bgp_route_map_event(const char *rmap_name)
 {
-	if (route_map_mark_updated(rmap_name) == 0)
-		bgp_route_map_mark_update(rmap_name);
-
+	bgp_route_map_changed(rmap_name);
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
-}
-
-DEFUN_YANG (match_mac_address,
-	    match_mac_address_cmd,
-	    "match mac address ACCESSLIST_MAC_NAME",
-	    MATCH_STR
-	    "mac address\n"
-	    "Match address of route\n"
-	    "MAC Access-list name\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:mac-address-list']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:list-name", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[3]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_mac_address,
-	    no_match_mac_address_cmd,
-	    "no match mac address ACCESSLIST_MAC_NAME",
-	    NO_STR
-	    MATCH_STR
-	    "mac\n"
-	    "Match address of route\n"
-	    "MAC acess-list name\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:mac-address-list']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-/*
- * Helper to handle the case of the user passing in a number or type string
- */
-static const char *parse_evpn_rt_type(const char *num_rt_type)
-{
-	switch (num_rt_type[0]) {
-	case '1':
-		return "ead";
-	case '2':
-		return "macip";
-	case '3':
-		return "multicast";
-	case '4':
-		return "es";
-	case '5':
-		return "prefix";
-	default:
-		break;
-	}
-
-	/* Was already full type string */
-	return num_rt_type;
-}
-
-DEFUN_YANG (match_evpn_route_type,
-	    match_evpn_route_type_cmd,
-	    "match evpn route-type <ead|1|macip|2|multicast|3|es|4|prefix|5>",
-	    MATCH_STR
-	    EVPN_HELP_STR
-	    EVPN_TYPE_HELP_STR
-	    EVPN_TYPE_1_HELP_STR
-	    EVPN_TYPE_1_HELP_STR
-	    EVPN_TYPE_2_HELP_STR
-	    EVPN_TYPE_2_HELP_STR
-	    EVPN_TYPE_3_HELP_STR
-	    EVPN_TYPE_3_HELP_STR
-	    EVPN_TYPE_4_HELP_STR
-	    EVPN_TYPE_4_HELP_STR
-	    EVPN_TYPE_5_HELP_STR
-	    EVPN_TYPE_5_HELP_STR)
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:evpn-route-type']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:evpn-route-type",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      parse_evpn_rt_type(argv[3]->arg));
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_evpn_route_type,
-	    no_match_evpn_route_type_cmd,
-	    "no match evpn route-type <ead|1|macip|2|multicast|3|es|4|prefix|5>",
-	    NO_STR
-	    MATCH_STR
-	    EVPN_HELP_STR
-	    EVPN_TYPE_HELP_STR
-	    EVPN_TYPE_1_HELP_STR
-	    EVPN_TYPE_1_HELP_STR
-	    EVPN_TYPE_2_HELP_STR
-	    EVPN_TYPE_2_HELP_STR
-	    EVPN_TYPE_3_HELP_STR
-	    EVPN_TYPE_3_HELP_STR
-	    EVPN_TYPE_4_HELP_STR
-	    EVPN_TYPE_4_HELP_STR
-	    EVPN_TYPE_5_HELP_STR
-	    EVPN_TYPE_5_HELP_STR)
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:evpn-route-type']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG (match_evpn_vni,
-	    match_evpn_vni_cmd,
-	    "match evpn vni " CMD_VNI_RANGE,
-	    MATCH_STR
-	    EVPN_HELP_STR
-	    "Match VNI\n"
-	    "VNI ID\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:evpn-vni']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:evpn-vni", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[3]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_evpn_vni,
-	    no_match_evpn_vni_cmd,
-	    "no match evpn vni " CMD_VNI_RANGE,
-	    NO_STR
-	    MATCH_STR
-	    EVPN_HELP_STR
-	    "Match VNI\n"
-	    "VNI ID\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:evpn-vni']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:evpn-vni", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_DESTROY, argv[3]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (match_evpn_default_route,
-	    match_evpn_default_route_cmd,
-	    "match evpn default-route",
-	    MATCH_STR
-	    EVPN_HELP_STR
-	    "default EVPN type-5 route\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:evpn-default-route']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:evpn-default-route",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_evpn_default_route,
-	    no_match_evpn_default_route_cmd,
-	    "no match evpn default-route",
-	    NO_STR
-	    MATCH_STR
-	    EVPN_HELP_STR
-	    "default EVPN type-5 route\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:evpn-default-route']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (match_evpn_rd,
-	    match_evpn_rd_cmd,
-	    "match evpn rd ASN:NN_OR_IP-ADDRESS:NN",
-	    MATCH_STR
-	    EVPN_HELP_STR
-	    "Route Distinguisher\n"
-	    "ASN:XX or A.B.C.D:XX\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:evpn-rd']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(
-		xpath_value, sizeof(xpath_value),
-		"%s/rmap-match-condition/frr-bgp-route-map:route-distinguisher",
-		xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[3]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_evpn_rd,
-	    no_match_evpn_rd_cmd,
-	    "no match evpn rd ASN:NN_OR_IP-ADDRESS:NN",
-	    NO_STR
-	    MATCH_STR
-	    EVPN_HELP_STR
-	    "Route Distinguisher\n"
-	    "ASN:XX or A.B.C.D:XX\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:evpn-rd']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_evpn_gw_ip_ipv4,
-	    set_evpn_gw_ip_ipv4_cmd,
-	    "set evpn gateway-ip ipv4 A.B.C.D",
-	    SET_STR
-	    EVPN_HELP_STR
-	    "Set gateway IP for prefix advertisement route\n"
-	    "IPv4 address\n"
-	    "Gateway IP address in IPv4 format\n")
-{
-	int ret;
-	union sockunion su;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-evpn-gateway-ip-ipv4']";
-	char xpath_value[XPATH_MAXLEN];
-
-	ret = str2sockunion(argv[4]->arg, &su);
-	if (ret < 0) {
-		vty_out(vty, "%% Malformed gateway IP\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (su.sin.sin_addr.s_addr == 0 ||
-	    !ipv4_unicast_valid(&su.sin.sin_addr)) {
-		vty_out(vty,
-			"%% Gateway IP cannot be 0.0.0.0, multicast or reserved\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:evpn-gateway-ip-ipv4",
-		 xpath);
-
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[4]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_evpn_gw_ip_ipv4,
-	    no_set_evpn_gw_ip_ipv4_cmd,
-	    "no set evpn gateway-ip ipv4 A.B.C.D",
-	    NO_STR
-	    SET_STR
-	    EVPN_HELP_STR
-	    "Set gateway IP for prefix advertisement route\n"
-	    "IPv4 address\n"
-	    "Gateway IP address in IPv4 format\n")
-{
-	int ret;
-	union sockunion su;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-evpn-gateway-ip-ipv4']";
-
-	ret = str2sockunion(argv[5]->arg, &su);
-	if (ret < 0) {
-		vty_out(vty, "%% Malformed gateway IP\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (su.sin.sin_addr.s_addr == 0 ||
-	    !ipv4_unicast_valid(&su.sin.sin_addr)) {
-		vty_out(vty,
-			"%% Gateway IP cannot be 0.0.0.0, multicast or reserved\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_evpn_gw_ip_ipv6,
-	    set_evpn_gw_ip_ipv6_cmd,
-	    "set evpn gateway-ip ipv6 X:X::X:X",
-	    SET_STR
-	    EVPN_HELP_STR
-	    "Set gateway IP for prefix advertisement route\n"
-	    "IPv6 address\n"
-	    "Gateway IP address in IPv6 format\n")
-{
-	int ret;
-	union sockunion su;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-evpn-gateway-ip-ipv6']";
-	char xpath_value[XPATH_MAXLEN];
-
-	ret = str2sockunion(argv[4]->arg, &su);
-	if (ret < 0) {
-		vty_out(vty, "%% Malformed gateway IP\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (IN6_IS_ADDR_LINKLOCAL(&su.sin6.sin6_addr)
-	    || IN6_IS_ADDR_MULTICAST(&su.sin6.sin6_addr)) {
-		vty_out(vty,
-			"%% Gateway IP cannot be a linklocal or multicast address\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:evpn-gateway-ip-ipv6",
-		 xpath);
-
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[4]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_evpn_gw_ip_ipv6,
-	    no_set_evpn_gw_ip_ipv6_cmd,
-	    "no set evpn gateway-ip ipv6 X:X::X:X",
-	    NO_STR
-	    SET_STR
-	    EVPN_HELP_STR
-	    "Set gateway IP for prefix advertisement route\n"
-	    "IPv4 address\n"
-	    "Gateway IP address in IPv4 format\n")
-{
-	int ret;
-	union sockunion su;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-evpn-gateway-ip-ipv6']";
-
-	ret = str2sockunion(argv[5]->arg, &su);
-	if (ret < 0) {
-		vty_out(vty, "%% Malformed gateway IP\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (IN6_IS_ADDR_LINKLOCAL(&su.sin6.sin6_addr)
-	    || IN6_IS_ADDR_MULTICAST(&su.sin6.sin6_addr)) {
-		vty_out(vty,
-			"%% Gateway IP cannot be a linklocal or multicast address\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (set_ecommunity_evpn_rmac,
-	    set_ecommunity_evpn_rmac_cmd,
-	    "set extcommunity evpn rmac X:X:X:X:X:X",
-	    SET_STR
-	    "BGP extended community attribute\n"
-	    "EVPN extended community\n"
-	    "Router MAC extended community\n"
-	    "MAC address in XX:XX:XX:XX:XX:XX format\n")
-{
-	const char *xpath = "./set-action[action='frr-bgp-route-map:set-extcommunity-evpn-rmac']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:extcommunity-evpn-rmac", xpath);
-
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[4]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (no_set_ecommunity_evpn_rmac,
-	    no_set_ecommunity_evpn_rmac_cmd,
-	    "no set extcommunity evpn rmac [X:X:X:X:X:X]",
-	    NO_STR
-	    SET_STR
-	    "BGP extended community attribute\n"
-	    "EVPN extended community\n"
-	    "Router MAC extended community\n"
-	    "MAC address in XX:XX:XX:XX:XX:XX format\n")
-{
-	const char *xpath = "./set-action[action='frr-bgp-route-map:set-extcommunity-evpn-rmac']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(match_vrl_source_vrf,
-      match_vrl_source_vrf_cmd,
-      "match source-vrf NAME$vrf_name",
-      MATCH_STR
-      "source vrf\n"
-      "The VRF name\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:source-vrf']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:source-vrf", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, vrf_name);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(no_match_vrl_source_vrf,
-      no_match_vrl_source_vrf_cmd,
-      "no match source-vrf NAME$vrf_name",
-      NO_STR MATCH_STR
-      "source vrf\n"
-      "The VRF name\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:source-vrf']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (match_peer,
-       match_peer_cmd,
-       "match peer <A.B.C.D$addrv4|X:X::X:X$addrv6|WORD$intf>",
-       MATCH_STR
-       "Match peer address\n"
-       "IP address of peer\n"
-       "IPv6 address of peer\n"
-       "Interface name of peer or peer group name\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:peer']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:peer-ipv4-address",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value,
-			      addrv4_str ? NB_OP_MODIFY : NB_OP_DESTROY,
-			      addrv4_str);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:peer-ipv6-address",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value,
-			      addrv6_str ? NB_OP_MODIFY : NB_OP_DESTROY,
-			      addrv6_str);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:peer-interface",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value,
-			      intf ? NB_OP_MODIFY : NB_OP_DESTROY, intf);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (match_peer_local,
-	    match_peer_local_cmd,
-	    "match peer local",
-	    MATCH_STR
-	    "Match peer address\n"
-	    "Static or Redistributed routes\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:peer']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:peer-local", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, "true");
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_peer,
-	    no_match_peer_cmd,
-	    "no match peer [<local|A.B.C.D|X:X::X:X|WORD>]",
-	    NO_STR
-	    MATCH_STR
-	    "Match peer address\n"
-	    "Static or Redistributed routes\n"
-	    "IP address of peer\n"
-	    "IPv6 address of peer\n"
-	    "Interface name of peer\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:peer']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (match_src_peer,
-       match_src_peer_cmd,
-       "match src-peer <A.B.C.D$addrv4|X:X::X:X$addrv6|WORD$intf>",
-       MATCH_STR
-       "Match source peer address\n"
-       "IP address of peer\n"
-       "IPv6 address of peer\n"
-       "Interface name of peer or peer group name\n")
-{
-	const char *xpath = "./match-condition[condition='frr-bgp-route-map:src-peer']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:src-peer-ipv4-address", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, addrv4_str ? NB_OP_MODIFY : NB_OP_DESTROY,
-			      addrv4_str);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:src-peer-ipv6-address", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, addrv6_str ? NB_OP_MODIFY : NB_OP_DESTROY,
-			      addrv6_str);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:src-peer-interface", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, intf ? NB_OP_MODIFY : NB_OP_DESTROY, intf);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_src_peer,
-	    no_match_src_peer_cmd,
-	    "no match src-peer [<A.B.C.D|X:X::X:X|WORD>]",
-	    NO_STR
-	    MATCH_STR
-	    "Match peer address\n"
-	    "IP address of peer\n"
-	    "IPv6 address of peer\n"
-	    "Interface name of peer\n")
-{
-	const char *xpath = "./match-condition[condition='frr-bgp-route-map:src-peer']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-#ifdef HAVE_SCRIPTING
-DEFUN_YANG (match_script,
-	    match_script_cmd,
-	    "[no] match script WORD",
-	    NO_STR
-	    MATCH_STR
-	    "Execute script to determine match\n"
-	    "The script name to run, without .lua; e.g. 'myroutemap' to run myroutemap.lua\n")
-{
-	bool no = strmatch(argv[0]->text, "no");
-	int i = 0;
-	argv_find(argv, argc, "WORD", &i);
-	const char *script = argv[i]->arg;
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-script']";
-	char xpath_value[XPATH_MAXLEN];
-
-	if (no) {
-		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-		snprintf(xpath_value, sizeof(xpath_value),
-			 "%s/rmap-match-condition/frr-bgp-route-map:script",
-			 xpath);
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_DESTROY,
-				      script);
-
-		return nb_cli_apply_changes(vty, NULL);
-	}
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-			"%s/rmap-match-condition/frr-bgp-route-map:script",
-			xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			script);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-#endif /* HAVE_SCRIPTING */
-
-/* match probability */
-DEFUN_YANG (match_probability,
-	    match_probability_cmd,
-	    "match probability (0-100)",
-	    MATCH_STR
-	    "Match portion of routes defined by percentage value\n"
-	    "Percentage of routes\n")
-{
-	int idx_number = 2;
-
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:probability']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:probability",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_number]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG (no_match_probability,
-	    no_match_probability_cmd,
-	    "no match probability [(0-100)]",
-	    NO_STR
-	    MATCH_STR
-	    "Match portion of routes defined by percentage value\n"
-	    "Percentage of routes\n")
-{
-	int idx_number = 3;
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:probability']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	if (argc <= idx_number)
-		return nb_cli_apply_changes(vty, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:probability",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_DESTROY,
-			      argv[idx_number]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFPY_YANG (match_ip_route_source,
-       match_ip_route_source_cmd,
-       "match ip route-source ACCESSLIST4_NAME",
-       MATCH_STR
-       IP_STR
-       "Match advertising source address of route\n"
-       "IP Access-list name\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:ip-route-source']";
-	char xpath_value[XPATH_MAXLEN + 32];
-	int idx_acl = 3;
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-			"%s/rmap-match-condition/frr-bgp-route-map:list-name",
-			xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_acl]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG (no_match_ip_route_source,
-	    no_match_ip_route_source_cmd,
-	    "no match ip route-source [ACCESSLIST4_NAME]",
-	    NO_STR
-	    MATCH_STR
-	    IP_STR
-	    "Match advertising source address of route\n"
-	    "IP Access-list name\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:ip-route-source']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (match_ip_route_source_prefix_list,
-	    match_ip_route_source_prefix_list_cmd,
-	    "match ip route-source prefix-list PREFIXLIST_NAME",
-	    MATCH_STR
-	    IP_STR
-	    "Match advertising source address of route\n"
-	    "Match entries of prefix-lists\n"
-	    "IP prefix-list name\n")
-{
-	int idx_word = 4;
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:ip-route-source-prefix-list']";
-	char xpath_value[XPATH_MAXLEN + 32];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:list-name", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_word]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG (no_match_ip_route_source_prefix_list,
-	    no_match_ip_route_source_prefix_list_cmd,
-	    "no match ip route-source prefix-list [PREFIXLIST_NAME]",
-	    NO_STR
-	    MATCH_STR
-	    IP_STR
-	    "Match advertising source address of route\n"
-	    "Match entries of prefix-lists\n"
-	    "IP prefix-list name\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:ip-route-source-prefix-list']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (match_local_pref,
-	    match_local_pref_cmd,
-	    "match local-preference (0-4294967295)",
-	    MATCH_STR
-	    "Match local-preference of route\n"
-	    "Metric value\n")
-{
-	int idx_number = 2;
-
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-local-preference']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:local-preference",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_number]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG (no_match_local_pref,
-	    no_match_local_pref_cmd,
-	    "no match local-preference [(0-4294967295)]",
-	    NO_STR
-	    MATCH_STR
-	    "Match local preference of route\n"
-	    "Local preference value\n")
-{
-	int idx_localpref = 3;
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-local-preference']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	if (argc <= idx_localpref)
-		return nb_cli_apply_changes(vty, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:local-preference",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_DESTROY,
-			      argv[idx_localpref]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG(match_alias, match_alias_cmd, "match alias ALIAS_NAME",
-	   MATCH_STR
-	   "Match BGP community alias name\n"
-	   "BGP community alias name\n")
-{
-	const char *alias = argv[2]->arg;
-	struct community_alias ca1;
-	struct community_alias *lookup_alias;
-
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-alias']";
-	char xpath_value[XPATH_MAXLEN];
-
-	memset(&ca1, 0, sizeof(ca1));
-	strlcpy(ca1.alias, alias, sizeof(ca1.alias));
-	lookup_alias = bgp_ca_alias_lookup(&ca1);
-	if (!lookup_alias) {
-		vty_out(vty, "%% BGP alias name '%s' does not exist\n", alias);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:alias", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, alias);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG(no_match_alias, no_match_alias_cmd, "no match alias [ALIAS_NAME]",
-	   NO_STR MATCH_STR
-	   "Match BGP community alias name\n"
-	   "BGP community alias name\n")
-{
-	int idx_alias = 3;
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-alias']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	if (argc <= idx_alias)
-		return nb_cli_apply_changes(vty, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:alias", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_DESTROY,
-			      argv[idx_alias]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(
-	match_community, match_community_cmd,
-	"match community <(1-99)|(100-500)|COMMUNITY_LIST_NAME> [<exact-match$exact|any$any>]",
-	MATCH_STR "Match BGP community list\n"
-		  "Community-list number (standard)\n"
-		  "Community-list number (expanded)\n"
-		  "Community-list name\n"
-		  "Do exact matching of communities\n"
-		  "Do matching of any community\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-community']";
-	char xpath_value[XPATH_MAXLEN];
-	char xpath_match[XPATH_MAXLEN];
-	int idx_comm_list = 2;
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(
-		xpath_value, sizeof(xpath_value),
-		"%s/rmap-match-condition/frr-bgp-route-map:comm-list/comm-list-name",
-		xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[idx_comm_list]->arg);
-
-	snprintf(xpath_match, sizeof(xpath_match),
-		 "%s/rmap-match-condition/frr-bgp-route-map:comm-list/comm-list-name-exact-match",
-		 xpath);
-	if (exact)
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY,
-				"true");
-	else
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "false");
-
-	snprintf(xpath_match, sizeof(xpath_match),
-		 "%s/rmap-match-condition/frr-bgp-route-map:comm-list/comm-list-name-any",
-		 xpath);
-	if (any)
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "true");
-	else
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "false");
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(
-	match_community_limit, match_community_limit_cmd,
-	"[no$no] match community-limit ![(0-65535)$limit]",
-	NO_STR
-	MATCH_STR
-	"Match BGP community limit\n"
-	"Community limit number\n")
-{
-	const char *xpath = "./match-condition[condition='frr-bgp-route-map:match-community-limit']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, no ? NB_OP_DESTROY : NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:community-limit", xpath);
-
-	nb_cli_enqueue_change(vty, xpath_value, no ? NB_OP_DESTROY : NB_OP_MODIFY, limit_str);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG(
-	no_match_community, no_match_community_cmd,
-	"no match community [<(1-99)|(100-500)|COMMUNITY_LIST_NAME> [<exact-match$exact|any$any>]]",
-	NO_STR MATCH_STR "Match BGP community list\n"
-			 "Community-list number (standard)\n"
-			 "Community-list number (expanded)\n"
-			 "Community-list name\n"
-			 "Do exact matching of communities\n"
-			 "Do matching of any community\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-community']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(
-	match_lcommunity, match_lcommunity_cmd,
-	"match large-community <(1-99)|(100-500)|LCOMMUNITY_LIST_NAME> [<exact-match$exact|any$any>]",
-	MATCH_STR "Match BGP large community list\n"
-		  "Large Community-list number (standard)\n"
-		  "Large Community-list number (expanded)\n"
-		  "Large Community-list name\n"
-		  "Do exact matching of communities\n"
-		  "Do matching of any community\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-large-community']";
-	char xpath_value[XPATH_MAXLEN];
-	char xpath_match[XPATH_MAXLEN];
-	int idx_lcomm_list = 2;
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(
-		xpath_value, sizeof(xpath_value),
-		"%s/rmap-match-condition/frr-bgp-route-map:comm-list/comm-list-name",
-		xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[idx_lcomm_list]->arg);
-
-	snprintf(xpath_match, sizeof(xpath_match),
-		 "%s/rmap-match-condition/frr-bgp-route-map:comm-list/comm-list-name-exact-match",
-		 xpath);
-	if (exact)
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY,
-				"true");
-	else
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "false");
-
-	snprintf(xpath_match, sizeof(xpath_match),
-		 "%s/rmap-match-condition/frr-bgp-route-map:comm-list/comm-list-name-any",
-		 xpath);
-	if (any)
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "true");
-	else
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "false");
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG(
-	no_match_lcommunity, no_match_lcommunity_cmd,
-	"no match large-community [<(1-99)|(100-500)|LCOMMUNITY_LIST_NAME> [<exact-match|any>]]",
-	NO_STR MATCH_STR "Match BGP large community list\n"
-			 "Large Community-list number (standard)\n"
-			 "Large Community-list number (expanded)\n"
-			 "Large Community-list name\n"
-			 "Do exact matching of communities\n"
-			 "Do matching of any community\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-large-community']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (match_ecommunity,
-	    match_ecommunity_cmd,
-            "match extcommunity <(1-99)|(100-500)|EXTCOMMUNITY_LIST_NAME> [<exact-match$exact|any$any>]",
-	    MATCH_STR
-	    "Match BGP/VPN extended community list\n"
-	    "Extended community-list number (standard)\n"
-	    "Extended community-list number (expanded)\n"
-	    "Extended community-list name\n"
-	    "Do exact matching of communities\n"
-	    "Do matching of any community\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-extcommunity']";
-	char xpath_value[XPATH_MAXLEN];
-	char xpath_match[XPATH_MAXLEN];
-	int idx_comm_list = 2;
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(
-		xpath_value, sizeof(xpath_value),
-		"%s/rmap-match-condition/frr-bgp-route-map:comm-list/comm-list-name",
-		xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[idx_comm_list]->arg);
-
-	snprintf(xpath_match, sizeof(xpath_match),
-		 "%s/rmap-match-condition/frr-bgp-route-map:comm-list/comm-list-name-exact-match",
-		 xpath);
-	if (exact)
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "true");
-	else
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "false");
-
-	snprintf(xpath_match, sizeof(xpath_match),
-		 "%s/rmap-match-condition/frr-bgp-route-map:comm-list/comm-list-name-any", xpath);
-	if (any)
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "true");
-	else
-		nb_cli_enqueue_change(vty, xpath_match, NB_OP_MODIFY, "false");
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFPY_YANG(
-	match_extcommunity_limit, match_extcommunity_limit_cmd,
-	"[no$no] match extcommunity-limit ![(0-65535)$limit]",
-	NO_STR
-	MATCH_STR
-	"Match BGP extended community limit\n"
-	"Extended community limit number\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-extcommunity-limit']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, no ? NB_OP_DESTROY : NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:extcommunity-limit", xpath);
-
-	nb_cli_enqueue_change(vty, xpath_value, no ? NB_OP_DESTROY : NB_OP_MODIFY, limit_str);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG (no_match_ecommunity,
-	    no_match_ecommunity_cmd,
-	    "no match extcommunity [<(1-99)|(100-500)|EXTCOMMUNITY_LIST_NAME> [<exact-match$exact|any$any>]]",
-	    NO_STR
-	    MATCH_STR
-	    "Match BGP/VPN extended community list\n"
-	    "Extended community-list number (standard)\n"
-	    "Extended community-list number (expanded)\n"
-	    "Extended community-list name\n"
-	    "Do exact matching of communities\n"
-	    "Do matching of any community\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-extcommunity']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-static int _set_ecommunity_delete_cmd(struct vty *vty, const char *name)
-{
-	const char *xpath = "./set-action[action='frr-bgp-route-map:extended-comm-list-delete']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:comm-list-name", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, name);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-#if CONFDATE > 20270527
-CPP_NOTICE("Remove `[no] set extended-comm-list <COMM_LIST> delete` commands")
-#endif
-
-DEFPY_YANG (set_ecommunity_delete,
-	    set_ecommunity_delete_cmd,
-            "set extended-comm-list " EXTCOMM_LIST_CMD_STR " delete",
-	    SET_STR
-	    "set BGP extended community list (for deletion)\n"
-	    EXTCOMM_STD_LIST_NUM_STR
-	    EXTCOMM_EXP_LIST_NUM_STR
-	    EXTCOMM_LIST_NAME_STR
-            "Delete matching extended communities\n")
-{
-	int idx_comm_list = 2;
-
-	return _set_ecommunity_delete_cmd(vty, argv[idx_comm_list]->arg);
-}
-
-DEFPY_YANG (no_set_ecommunity_delete,
-	    no_set_ecommunity_delete_cmd,
-            "no set extended-comm-list [" EXTCOMM_LIST_CMD_STR "] delete",
-	    NO_STR
-	    SET_STR
-	    "set BGP extended community list (for deletion)\n"
-	    EXTCOMM_STD_LIST_NUM_STR
-	    EXTCOMM_EXP_LIST_NUM_STR
-	    EXTCOMM_LIST_NAME_STR
-            "Delete matching extended communities\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:extended-comm-list-delete']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (set_ecommunity_delete_method2,
-	    set_ecommunity_delete_method2_cmd,
-            "set extended-comm-list delete " EXTCOMM_LIST_CMD_STR,
-	    SET_STR
-	    "set BGP extended community list\n"
-            "Delete matching extended communities\n"
-	    EXTCOMM_STD_LIST_NUM_STR
-	    EXTCOMM_EXP_LIST_NUM_STR
-	    EXTCOMM_LIST_NAME_STR)
-{
-	int idx_comm_list = 3;
-
-	return _set_ecommunity_delete_cmd(vty, argv[idx_comm_list]->arg);
-}
-
-DEFPY_YANG (no_set_ecommunity_delete_method2,
-	    no_set_ecommunity_delete_method2_cmd,
-            "no set extended-comm-list delete [" EXTCOMM_LIST_CMD_STR "]",
-	    NO_STR
-	    SET_STR
-	    "set BGP extended community list\n"
-            "Delete matching extended communities\n"
-	    EXTCOMM_STD_LIST_NUM_STR
-	    EXTCOMM_EXP_LIST_NUM_STR
-	    EXTCOMM_LIST_NAME_STR)
-{
-	const char *xpath = "./set-action[action='frr-bgp-route-map:extended-comm-list-delete']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (match_aspath,
-	    match_aspath_cmd,
-	    "match as-path AS_PATH_FILTER_NAME",
-	    MATCH_STR
-	    "Match BGP AS path list\n"
-	    "AS path access-list name\n")
-{
-	int idx_word = 2;
-
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:as-path-list']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:list-name", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_word]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG (no_match_aspath,
-	    no_match_aspath_cmd,
-	    "no match as-path [AS_PATH_FILTER_NAME]",
-	    NO_STR
-	    MATCH_STR
-	    "Match BGP AS path list\n"
-	    "AS path access-list name\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:as-path-list']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFPY_YANG(
-	match_aspath_count, match_aspath_count_cmd,
-	"[no$no] match as-path-count ![(0-1028)$count]",
-	NO_STR
-	MATCH_STR
-	"Match BGP AS path count\n"
-	"AS path count number\n")
-{
-	const char *xpath = "./match-condition[condition='frr-bgp-route-map:match-as-path-count']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, no ? NB_OP_DESTROY : NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:as-path-count", xpath);
-
-	nb_cli_enqueue_change(vty, xpath_value, no ? NB_OP_DESTROY : NB_OP_MODIFY, count_str);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG (match_origin,
-	    match_origin_cmd,
-	    "match origin <egp|igp|incomplete>",
-	    MATCH_STR
-	    "BGP origin code\n"
-	    "remote EGP\n"
-	    "local IGP\n"
-	     "unknown heritage\n")
-{
-	int idx_origin = 2;
-	const char *origin_type;
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-origin']";
-	char xpath_value[XPATH_MAXLEN];
-
-	if (strncmp(argv[idx_origin]->arg, "igp", 2) == 0)
-		origin_type = "igp";
-	else if (strncmp(argv[idx_origin]->arg, "egp", 1) == 0)
-		origin_type = "egp";
-	else if (strncmp(argv[idx_origin]->arg, "incomplete", 2) == 0)
-		origin_type = "incomplete";
-	else {
-		vty_out(vty, "%% Invalid match origin type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:origin", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, origin_type);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-
-DEFUN_YANG (no_match_origin,
-	    no_match_origin_cmd,
-	    "no match origin [<egp|igp|incomplete>]",
-	    NO_STR
-	    MATCH_STR
-	    "BGP origin code\n"
-	    "remote EGP\n"
-	    "local IGP\n"
-	    "unknown heritage\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:match-origin']";
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_table_id,
-	    set_table_id_cmd,
-	    "set table (1-4294967295)",
-	    SET_STR
-	    "export route to non-main kernel table\n"
-	    "Kernel routing table id\n")
-{
-	int idx_number = 2;
-	const char *xpath = "./set-action[action='frr-bgp-route-map:table']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:table", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_number]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_table_id,
-	    no_set_table_id_cmd,
-	    "no set table [(1-4294967295)]",
-	    NO_STR
-	    SET_STR
-	    "export route to non-main kernel table\n"
-	    "Kernel routing table id\n")
-{
-	const char *xpath = "./set-action[action='frr-bgp-route-map:table']";
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_ip_nexthop_peer,
-	    set_ip_nexthop_peer_cmd,
-	    "[no] set ip next-hop peer-address",
-	    NO_STR
-	    SET_STR
-	    IP_STR
-	    "Next hop address\n"
-	    "Use peer address (for BGP only)\n")
-{
-	char xpath_value[XPATH_MAXLEN];
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-ipv4-nexthop']";
-
-	if (strmatch(argv[0]->text, "no"))
-		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	else {
-		nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-		snprintf(xpath_value, sizeof(xpath_value),
-			 "%s/rmap-set-action/frr-bgp-route-map:ipv4-nexthop",
-			 xpath);
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-				      "peer-address");
-	}
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_ip_nexthop_unchanged,
-	    set_ip_nexthop_unchanged_cmd,
-	    "[no] set ip next-hop unchanged",
-	    NO_STR
-	    SET_STR
-	    IP_STR
-	    "Next hop address\n"
-	    "Don't modify existing Next hop address\n")
-{
-	char xpath_value[XPATH_MAXLEN];
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-ipv4-nexthop']";
-
-	if (strmatch(argv[0]->text, "no"))
-		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	else {
-		nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-		snprintf(xpath_value, sizeof(xpath_value),
-			 "%s/rmap-set-action/frr-bgp-route-map:ipv4-nexthop",
-			 xpath);
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-				      "unchanged");
-	}
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_distance,
-	    set_distance_cmd,
-	    "set distance (1-255)",
-	    SET_STR
-	    "BGP Administrative Distance to use\n"
-	    "Distance value\n")
-{
-	int idx_number = 2;
-	const char *xpath = "./set-action[action='frr-bgp-route-map:distance']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:distance", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_number]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_distance,
-	    no_set_distance_cmd,
-	    "no set distance [(1-255)]",
-	    NO_STR SET_STR
-	    "BGP Administrative Distance to use\n"
-	    "Distance value\n")
-{
-	const char *xpath = "./set-action[action='frr-bgp-route-map:distance']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(set_l3vpn_nexthop_encapsulation, set_l3vpn_nexthop_encapsulation_cmd,
-	   "[no] set l3vpn next-hop encapsulation <gre|gretap>$ziftype",
-	   NO_STR SET_STR
-	   "L3VPN operations\n"
-	   "Next hop Information\n"
-	   "Encapsulation options (for BGP only)\n"
-	   "Accept L3VPN traffic over GRE encapsulation\n"
-	   "Accept L3VPN traffic over GRETAP encapsulation\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-l3vpn-nexthop-encapsulation']";
-	const char *xpath_value =
-		"./set-action[action='frr-bgp-route-map:set-l3vpn-nexthop-encapsulation']/rmap-set-action/frr-bgp-route-map:l3vpn-nexthop-encapsulation";
-	enum nb_operation operation;
-
-	if (no)
-		operation = NB_OP_DESTROY;
-	else
-		operation = NB_OP_CREATE;
-
-	nb_cli_enqueue_change(vty, xpath, operation, NULL);
-	if (operation == NB_OP_DESTROY)
-		return nb_cli_apply_changes(vty, NULL);
-
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, ziftype);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_local_pref,
-	    set_local_pref_cmd,
-	    "set local-preference WORD",
-	    SET_STR
-	    "BGP local preference path attribute\n"
-	    "Preference value (0-4294967295)\n")
-{
-	int idx_number = 2;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-local-preference']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:local-pref", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_number]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_local_pref,
-	    no_set_local_pref_cmd,
-	    "no set local-preference [WORD]",
-	    NO_STR
-	    SET_STR
-	    "BGP local preference path attribute\n"
-	    "Preference value (0-4294967295)\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-local-preference']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_weight,
-	    set_weight_cmd,
-	    "set weight (0-4294967295)",
-	    SET_STR
-	    "BGP weight for routing table\n"
-	    "Weight value\n")
-{
-	int idx_number = 2;
-	const char *xpath = "./set-action[action='frr-bgp-route-map:weight']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:weight", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_number]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_weight,
-	    no_set_weight_cmd,
-	    "no set weight [(0-4294967295)]",
-	    NO_STR
-	    SET_STR
-	    "BGP weight for routing table\n"
-	    "Weight value\n")
-{
-	const char *xpath = "./set-action[action='frr-bgp-route-map:weight']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_label_index,
-	    set_label_index_cmd,
-	    "set label-index (0-1048560)",
-	    SET_STR
-	    "Label index to associate with the prefix\n"
-	    "Label index value\n")
-{
-	int idx_number = 2;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:label-index']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:label-index", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_number]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_label_index,
-	    no_set_label_index_cmd,
-	    "no set label-index [(0-1048560)]",
-	    NO_STR
-	    SET_STR
-	    "Label index to associate with the prefix\n"
-	    "Label index value\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:label-index']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_aspath_prepend_asn,
-	    set_aspath_prepend_asn_cmd,
-	    "set as-path prepend ASNUM...",
-	    SET_STR
-	    "Transform BGP AS_PATH attribute\n"
-	    "Prepend to the as-path\n"
-	    AS_STR)
-{
-	int idx_asn = 3;
-	int ret;
-	char *str;
-	struct aspath *aspath;
-
-	str = argv_concat(argv, argc, idx_asn);
-
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-prepend']";
-	char xpath_value[XPATH_MAXLEN];
-
-	aspath = route_aspath_compile(str);
-	if (!aspath) {
-		vty_out(vty, "%% Invalid AS path value %s\n", str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	route_aspath_free(aspath);
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:prepend-as-path", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, str);
-	return ret;
-}
-
-DEFUN_YANG (set_aspath_prepend_lastas,
-	    set_aspath_prepend_lastas_cmd,
-	    "set as-path prepend last-as (1-10)",
-	    SET_STR
-	    "Transform BGP AS_PATH attribute\n"
-	    "Prepend to the as-path\n"
-	    "Use the last AS-number in the as-path\n"
-	    "Number of times to insert\n")
-{
-	int idx_num = 4;
-
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-prepend']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:last-as", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_num]->arg);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(set_aspath_replace_asn, set_aspath_replace_asn_cmd,
-	   "set as-path replace <any|ASNUM>$replace [<ASNUM>$configured_asn]",
-	   SET_STR
-	   "Transform BGP AS_PATH attribute\n"
-	   "Replace AS number to local or configured AS number\n"
-	   "Replace any AS number to local or configured AS number\n"
-	   "Replace a specific AS number to local or configured AS number\n"
-	   "Define the configured AS number\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-replace']";
-	char xpath_value[XPATH_MAXLEN];
-	as_t as_value, as_configured_value;
-	char replace_value[ASN_STRING_MAX_SIZE * 2];
-
-	if (!strmatch(replace, "any") && !asn_str2asn(replace, &as_value)) {
-		vty_out(vty, "%% Invalid AS value %s\n", replace);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if (configured_asn_str &&
-	    !asn_str2asn(configured_asn_str, &as_configured_value)) {
-		vty_out(vty, "%% Invalid AS configured value %s\n",
-			configured_asn_str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:replace-as-path", xpath);
-	snprintf(replace_value, sizeof(replace_value), "%s%s%s", replace,
-		 configured_asn_str ? " " : "",
-		 configured_asn_str ? configured_asn_str : "");
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, replace_value);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(no_set_aspath_replace_asn, no_set_aspath_replace_asn_cmd,
-	   "no set as-path replace [<any|ASNUM>] [<ASNUM>$configured_asn]",
-	   NO_STR SET_STR
-	   "Transform BGP AS_PATH attribute\n"
-	   "Replace AS number to local or configured AS number\n"
-	   "Replace any AS number to local or configured AS number\n"
-	   "Replace a specific AS number to local or configured AS number\n"
-	   "Define the configured AS number\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-replace']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(
-	set_aspath_replace_access_list, set_aspath_replace_access_list_cmd,
-	"set as-path replace as-path-access-list AS_PATH_FILTER_NAME$aspath_filter_name [<ASNUM>$configured_asn]",
-	SET_STR
-	"Transform BGP AS-path attribute\n"
-	"Replace AS number to local or configured AS number\n"
-	"Specify an as path access list name\n"
-	"AS path access list name\n"
-	"Define the configured AS number\n")
-{
-	char *str;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-replace']";
-	char xpath_value[XPATH_MAXLEN];
-	as_t as_configured_value;
-	char replace_value[ASN_STRING_MAX_SIZE * 2];
-	int ret;
-
-	if (configured_asn_str &&
-	    !asn_str2asn(configured_asn_str, &as_configured_value)) {
-		vty_out(vty, "%% Invalid AS configured value %s\n",
-			configured_asn_str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	str = argv_concat(argv, argc, 3);
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(replace_value, sizeof(replace_value), "%s %s", aspath_filter_name, str);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:replace-as-path", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, str);
-	return ret;
-}
-
-DEFPY_YANG(
-	no_set_aspath_replace_access_list, no_set_aspath_replace_access_list_cmd,
-	"no set as-path replace as-path-access-list [AS_PATH_FILTER_NAME] [<ASNUM>$configured_asn]",
-	NO_STR
-	SET_STR
-	"Transform BGP AS_PATH attribute\n"
-	"Replace AS number to local or configured AS number\n"
-	"Specify an as path access list name\n"
-	"AS path access list name\n"
-	"Define the configured AS number\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-replace']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_aspath_prepend,
-	    no_set_aspath_prepend_last_as_cmd,
-	    "no set as-path prepend [last-as [(1-10)]]",
-	    NO_STR
-	    SET_STR
-	    "Transform BGP AS_PATH attribute\n"
-	    "Prepend to the as-path\n"
-	    "Use the peers AS-number\n"
-	    "Number of times to insert\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-prepend']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_YANG (no_set_aspath_prepend,
-            no_set_aspath_prepend_as_cmd,
-            "no set as-path prepend ASNUM...",
-            NO_STR
-            SET_STR
-            "Transform BGP AS_PATH attribute\n"
-            "Prepend to the as-path\n"
-            AS_STR)
-
-DEFUN_YANG (set_aspath_exclude,
-	    set_aspath_exclude_cmd,
-	    "set as-path exclude ASNUM...",
-	    SET_STR
-	    "Transform BGP AS-path attribute\n"
-	    "Exclude from the as-path\n"
-	    AS_STR)
-{
-	int idx_asn = 3;
-	int ret;
-	char *str;
-	struct aspath *aspath;
-
-	str = argv_concat(argv, argc, idx_asn);
-
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-exclude']";
-	char xpath_value[XPATH_MAXLEN];
-
-	aspath = route_aspath_compile(str);
-	if (!aspath) {
-		vty_out(vty, "%% Invalid AS path value %s\n", str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	route_aspath_free(aspath);
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:exclude-as-path", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, str);
-	return ret;
-}
-
-DEFPY_YANG(set_aspath_exclude_all, set_aspath_exclude_all_cmd,
-	   "[no$no] set as-path exclude all$all",
-	   NO_STR SET_STR
-	   "Transform BGP AS-path attribute\n"
-	   "Exclude from the as-path\n"
-	   "Exclude all AS numbers from the as-path\n")
-{
-	int ret;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-exclude']";
-	char xpath_value[XPATH_MAXLEN];
-
-	if (no)
-		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	else {
-		nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-		snprintf(xpath_value, sizeof(xpath_value),
-			 "%s/rmap-set-action/frr-bgp-route-map:exclude-as-path",
-			 xpath);
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, all);
-	}
-	ret = nb_cli_apply_changes(vty, NULL);
-
-	return ret;
-}
-
-DEFUN_YANG (no_set_aspath_exclude,
-	    no_set_aspath_exclude_cmd,
-	    "no set as-path exclude ASNUM...",
-	    NO_STR
-	    SET_STR
-	    "Transform BGP AS_PATH attribute\n"
-	    "Exclude from the as-path\n"
-	    "AS number\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-exclude']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(set_aspath_exclude_access_list, set_aspath_exclude_access_list_cmd,
-	   "set as-path exclude as-path-access-list AS_PATH_FILTER_NAME",
-	   SET_STR
-	   "Transform BGP AS-path attribute\n"
-	   "Exclude from the as-path\n"
-	   "Specify an as path access list name\n"
-	   "AS path access list name\n")
-{
-	char *str;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-exclude']";
-	char xpath_value[XPATH_MAXLEN];
-	int ret;
-
-	str = argv_concat(argv, argc, 3);
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:exclude-as-path", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, str);
-	return ret;
-}
-
-DEFPY_YANG(no_set_aspath_exclude_access_list, no_set_aspath_exclude_access_list_cmd,
-	   "no set as-path exclude as-path-access-list [AS_PATH_FILTER_NAME]",
-	   NO_STR
-	   SET_STR
-	   "Transform BGP AS_PATH attribute\n"
-	   "Exclude from the as-path\n"
-	   "Specify an as path access list name\n"
-	   "AS path access list name\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:as-path-exclude']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_YANG (no_set_aspath_exclude, no_set_aspath_exclude_all_cmd,
-            "no set as-path exclude",
-            NO_STR SET_STR
-            "Transform BGP AS_PATH attribute\n"
-            "Exclude from the as-path\n")
-
-DEFUN_YANG (set_community,
-	    set_community_cmd,
-	    "set community AA:NN...",
-	    SET_STR
-	    "BGP community attribute\n"
-	    COMMUNITY_VAL_STR)
-{
-	int idx_aa_nn = 2;
-	int i;
-	int first = 0;
-	int additive = 0;
-	struct buffer *b;
-	struct community *com = NULL;
-	char *str;
-	char *argstr = NULL;
-	int ret;
-
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-community']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:community-string",
-		 xpath);
-
-	b = buffer_new(1024);
-
-	for (i = idx_aa_nn; i < argc; i++) {
-		if (strncmp(argv[i]->arg, "additive", strlen(argv[i]->arg))
-		    == 0) {
-			additive = 1;
-			continue;
-		}
-
-		if (first)
-			buffer_putc(b, ' ');
-		else
-			first = 1;
-
-		if (strncmp(argv[i]->arg, "local-AS", strlen(argv[i]->arg))
-		    == 0) {
-			buffer_putstr(b, "local-AS");
-			continue;
-		}
-		if (strncmp(argv[i]->arg, "no-a", strlen("no-a")) == 0
-		    && strncmp(argv[i]->arg, "no-advertise",
-			       strlen(argv[i]->arg))
-			       == 0) {
-			buffer_putstr(b, "no-advertise");
-			continue;
-		}
-		if (strncmp(argv[i]->arg, "no-e", strlen("no-e")) == 0
-		    && strncmp(argv[i]->arg, "no-export", strlen(argv[i]->arg))
-			       == 0) {
-			buffer_putstr(b, "no-export");
-			continue;
-		}
-		if (strncmp(argv[i]->arg, "blackhole", strlen(argv[i]->arg))
-		    == 0) {
-			buffer_putstr(b, "blackhole");
-			continue;
-		}
-		if (strncmp(argv[i]->arg, "graceful-shutdown",
-			    strlen(argv[i]->arg))
-		    == 0) {
-			buffer_putstr(b, "graceful-shutdown");
-			continue;
-		}
-		buffer_putstr(b, argv[i]->arg);
-	}
-	buffer_putc(b, '\0');
-
-	/* Fetch result string then compile it to communities attribute.  */
-	str = buffer_getstr(b);
-	buffer_free(b);
-
-	if (str)
-		com = community_str2com(str);
-
-	/* Can't compile user input into communities attribute.  */
-	if (!com) {
-		vty_out(vty, "%% Malformed communities attribute '%s'\n", str);
-		XFREE(MTYPE_TMP, str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	XFREE(MTYPE_TMP, str);
-
-	/* Set communities attribute string.  */
-	str = community_str(com, false);
-
-	if (additive) {
-		size_t argstr_sz = strlen(str) + strlen(" additive") + 1;
-		argstr = XCALLOC(MTYPE_TMP, argstr_sz);
-		strlcpy(argstr, str, argstr_sz);
-		strlcat(argstr, " additive", argstr_sz);
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argstr);
-	} else
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-
-	ret = nb_cli_apply_changes(vty, NULL);
-
-	if (argstr)
-		XFREE(MTYPE_TMP, argstr);
-	community_free(&com);
-
-	return ret;
-}
-
-DEFUN_YANG (set_community_none,
-	    set_community_none_cmd,
-	    "set community none",
-	    SET_STR
-	    "BGP community attribute\n"
-	    "No community attribute\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-community']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:community-none", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, "true");
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_community,
-	    no_set_community_cmd,
-	    "no set community AA:NN...",
-	    NO_STR
-	    SET_STR
-	    "BGP community attribute\n"
-	    COMMUNITY_VAL_STR)
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-community']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_YANG (no_set_community,
-            no_set_community_short_cmd,
-            "no set community",
-            NO_STR
-            SET_STR
-            "BGP community attribute\n")
-
-static int _set_community_change_cmd(struct vty *vty, const char *name, bool delete, bool add,
-				     bool replace)
-{
-	char xpath_value[XPATH_MAXLEN];
-	char xpath_set[2 * XPATH_MAXLEN];
-	const char *action_type = NULL;
-
-	if (delete)
-		action_type = "-delete";
-	else if (add)
-		action_type = "-add";
-	else if (replace)
-		action_type = "-replace";
-
-	snprintf(xpath_value, XPATH_MAXLEN, "./set-action[action='frr-bgp-route-map:comm-list%s']",
-		 action_type);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_set, 2 * XPATH_MAXLEN,
-		 "%s/rmap-set-action/frr-bgp-route-map:comm-list-name%s", xpath_value, action_type);
-
-	nb_cli_enqueue_change(vty, xpath_set, NB_OP_MODIFY, name);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-#if CONFDATE > 20270527
-CPP_NOTICE("Remove `[no] set comm-list <COMM_LIST> delete` commands")
-#endif
-
-DEFPY_YANG_HIDDEN (set_community_delete,
-       set_community_delete_cmd,
-       "set comm-list <(1-99)|(100-500)|COMMUNITY_LIST_NAME> delete",
-       SET_STR
-       "set BGP community list (for deletion)\n"
-       "Community-list number (standard)\n"
-       "Community-list number (expanded)\n"
-       "Community-list name\n"
-       "Delete matching communities\n")
-{
-	int idx_comm_list = 2;
-
-	return _set_community_change_cmd(vty, argv[idx_comm_list]->arg, true, false, false);
-}
-
-DEFUN_YANG_HIDDEN (no_set_community_delete,
-	    no_set_community_delete_cmd,
-	    "no set comm-list [<(1-99)|(100-500)|COMMUNITY_LIST_NAME> delete]",
-	    NO_STR
-	    SET_STR
-	    "set BGP community list (for deletion)\n"
-	    "Community-list number (standard)\n"
-	    "Community-list number (expanded)\n"
-	    "Community-list name\n"
-	    "Delete matching communities\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:comm-list-delete']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (set_community_change,
-       set_community_change_cmd,
-       "set comm-list <delete$del|add$add|replace$rep> <(1-99)|(100-500)|COMMUNITY_LIST_NAME>$name",
-       SET_STR
-       "Set BGP community list\n"
-       "Delete matching communities\n"
-       "Add communities\n"
-       "Replace communities\n"
-       "Community-list number (standard)\n"
-       "Community-list number (expanded)\n"
-       "Community-list name\n")
-{
-	return _set_community_change_cmd(vty, name, del, add, rep);
-}
-
-
-DEFPY_YANG (no_set_community_change,
-	    no_set_community_change_cmd,
-	    "no set comm-list <delete$del|add$add|replace$rep> [<(1-99)|(100-500)|COMMUNITY_LIST_NAME>$name]",
-	    NO_STR
-	    SET_STR
-	    "Set BGP community list\n"
-	    "Delete matching communities\n"
-	    "Add communities\n"
-	    "Replace communities\n"
-	    "Community-list number (standard)\n"
-	    "Community-list number (expanded)\n"
-	    "Community-list name\n")
-{
-	char xpath_value[XPATH_MAXLEN];
-	const char *action_type = NULL;
-
-	if (del)
-		action_type = "comm-list-delete";
-	else if (add)
-		action_type = "comm-list-add";
-	else if (rep)
-		action_type = "comm-list-replace";
-
-	snprintf(xpath_value, XPATH_MAXLEN, "./set-action[action='frr-bgp-route-map:%s']",
-		 action_type);
-
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_lcommunity,
-	    set_lcommunity_cmd,
-	    "set large-community AA:BB:CC...",
-	    SET_STR
-	    "BGP large community attribute\n"
-	    "Large Community number in aa:bb:cc format or additive\n")
-{
-	char *str;
-	int ret;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-large-community']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:large-community-string",
-		 xpath);
-	str = argv_concat(argv, argc, 2);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, str);
-	return ret;
-}
-
-DEFUN_YANG (set_lcommunity_none,
-	    set_lcommunity_none_cmd,
-	    "set large-community none",
-	    SET_STR
-	    "BGP large community attribute\n"
-	    "No large community attribute\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-large-community']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:large-community-none",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, "true");
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_lcommunity,
-	    no_set_lcommunity_cmd,
-	    "no set large-community none",
-	    NO_STR
-	    SET_STR
-	    "BGP large community attribute\n"
-	    "No community attribute\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-large-community']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_lcommunity1,
-	    no_set_lcommunity1_cmd,
-	    "no set large-community AA:BB:CC...",
-	    NO_STR
-	    SET_STR
-	    "BGP large community attribute\n"
-	    "Large community in AA:BB:CC... format or additive\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-large-community']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_YANG (no_set_lcommunity1,
-            no_set_lcommunity1_short_cmd,
-            "no set large-community",
-            NO_STR
-            SET_STR
-            "BGP large community attribute\n")
-
-static int _set_lcommunity_delete_cmd(struct vty *vty, const char *name)
-{
-	const char *xpath = "./set-action[action='frr-bgp-route-map:large-comm-list-delete']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:comm-list-name", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, name);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-#if CONFDATE > 20270527
-CPP_NOTICE("Remove `[no] set large-comm-list <COMM_LIST> delete` commands")
-#endif
-
-DEFPY_YANG (set_lcommunity_delete,
-       set_lcommunity_delete_cmd,
-       "set large-comm-list <(1-99)|(100-500)|LCOMMUNITY_LIST_NAME> delete",
-       SET_STR
-       "set BGP large community list (for deletion)\n"
-       "Large Community-list number (standard)\n"
-       "Large Communitly-list number (expanded)\n"
-       "Large Community-list name\n"
-       "Delete matching large communities\n")
-{
-	int idx_lcomm_list = 2;
-
-	return _set_lcommunity_delete_cmd(vty, argv[idx_lcomm_list]->arg);
-}
-
-DEFUN_YANG (no_set_lcommunity_delete,
-	    no_set_lcommunity_delete_cmd,
-	    "no set large-comm-list <(1-99)|(100-500)|LCOMMUNITY_LIST_NAME> [delete]",
-	    NO_STR
-	    SET_STR
-	    "set BGP large community list (for deletion)\n"
-	    "Large Community-list number (standard)\n"
-	    "Large Communitly-list number (expanded)\n"
-	    "Large Community-list name\n"
-	    "Delete matching large communities\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:large-comm-list-delete']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_YANG (no_set_lcommunity_delete,
-            no_set_lcommunity_delete_short_cmd,
-            "no set large-comm-list",
-            NO_STR
-            SET_STR
-            "set BGP large community list (for deletion)\n")
-
-DEFPY_YANG (set_lcommunity_delete_method2,
-       set_lcommunity_delete_method2_cmd,
-       "set large-comm-list delete <(1-99)|(100-500)|LCOMMUNITY_LIST_NAME>",
-       SET_STR
-       "set BGP large community list (for deletion)\n"
-       "Delete matching large communities\n"
-       "Large Community-list number (standard)\n"
-       "Large Communitly-list number (expanded)\n"
-       "Large Community-list name\n")
-{
-	int idx_lcomm_list = 3;
-
-	return _set_lcommunity_delete_cmd(vty, argv[idx_lcomm_list]->arg);
-}
-
-DEFUN_YANG (no_set_lcommunity_delete_method2,
-	    no_set_lcommunity_delete_method2_cmd,
-	    "no set large-comm-list delete [<(1-99)|(100-500)|LCOMMUNITY_LIST_NAME>]",
-	    NO_STR
-	    SET_STR
-	    "set BGP large community list (for deletion)\n"
-	    "Delete matching large communities\n"
-	    "Large Community-list number (standard)\n"
-	    "Large Communitly-list number (expanded)\n"
-	    "Large Community-list name\n")
-{
-	const char *xpath = "./set-action[action='frr-bgp-route-map:large-comm-list-delete']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_ecommunity_rt,
-	    set_ecommunity_rt_cmd,
-	    "set extcommunity rt ASN:NN_OR_IP-ADDRESS:NN...",
-	    SET_STR
-	    "BGP extended community attribute\n"
-	    "Route Target extended community\n"
-	    "VPN extended community\n")
-{
-	int idx_asn_nn = 3;
-	char *str;
-	int ret;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-rt']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:extcommunity-rt", xpath);
-	str = argv_concat(argv, argc, idx_asn_nn);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, str);
-	return ret;
-}
-
-DEFUN_YANG (no_set_ecommunity_rt,
-	    no_set_ecommunity_rt_cmd,
-	    "no set extcommunity rt ASN:NN_OR_IP-ADDRESS:NN...",
-	    NO_STR
-	    SET_STR
-	    "BGP extended community attribute\n"
-	    "Route Target extended community\n"
-	    "VPN extended community\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-rt']";
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_YANG (no_set_ecommunity_rt,
-            no_set_ecommunity_rt_short_cmd,
-            "no set extcommunity rt",
-            NO_STR
-            SET_STR
-            "BGP extended community attribute\n"
-            "Route Target extended community\n")
-
-DEFUN_YANG (set_ecommunity_soo,
-	    set_ecommunity_soo_cmd,
-	    "set extcommunity soo ASN:NN_OR_IP-ADDRESS:NN...",
-	    SET_STR
-	   "BGP extended community attribute\n"
-	   "Site-of-Origin extended community\n"
-	   "VPN extended community\n")
-{
-	int idx_asn_nn = 3;
-	char *str;
-	int ret;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-soo']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:extcommunity-soo",
-		 xpath);
-	str = argv_concat(argv, argc, idx_asn_nn);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, str);
-	return ret;
-}
-
-DEFUN_YANG (no_set_ecommunity_soo,
-	    no_set_ecommunity_soo_cmd,
-	    "no set extcommunity soo ASN:NN_OR_IP-ADDRESS:NN...",
-	    NO_STR
-	    SET_STR
-	    "BGP extended community attribute\n"
-	    "Site-of-Origin extended community\n"
-	    "VPN extended community\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-soo']";
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_YANG (no_set_ecommunity_soo,
-            no_set_ecommunity_soo_short_cmd,
-            "no set extcommunity soo",
-            NO_STR
-            SET_STR
-            "GP extended community attribute\n"
-            "Site-of-Origin extended community\n")
-
-DEFUN_YANG(set_ecommunity_none, set_ecommunity_none_cmd,
-	   "set extcommunity none",
-	   SET_STR
-	   "BGP extended community attribute\n"
-	   "No extended community attribute\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-none']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:extcommunity-none",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, "true");
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG(no_set_ecommunity_none, no_set_ecommunity_none_cmd,
-	   "no set extcommunity none",
-	   NO_STR SET_STR
-	   "BGP extended community attribute\n"
-	   "No extended community attribute\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-none']";
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_ecommunity_lb,
-	    set_ecommunity_lb_cmd,
-	    "set extcommunity bandwidth <(0-4294967295)|cumulative|num-multipaths> [non-transitive]",
-	    SET_STR
-	    "BGP extended community attribute\n"
-	    "Link bandwidth extended community\n"
-	    "Bandwidth value in Mbps\n"
-	    "Cumulative bandwidth of all multipaths (outbound-only)\n"
-	    "Internally computed bandwidth based on number of multipaths (outbound-only)\n"
-	    "Attribute is set as non-transitive\n")
-{
-	int idx_lb = 3;
-	int idx_non_transitive = 0;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-lb']";
-	char xpath_lb_type[XPATH_MAXLEN];
-	char xpath_bandwidth[XPATH_MAXLEN];
-	char xpath_non_transitive[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_lb_type, sizeof(xpath_lb_type),
-		 "%s/rmap-set-action/frr-bgp-route-map:extcommunity-lb/lb-type",
-		 xpath);
-	snprintf(xpath_bandwidth, sizeof(xpath_bandwidth),
-		 "%s/rmap-set-action/frr-bgp-route-map:extcommunity-lb/bandwidth",
-		 xpath);
-	snprintf(xpath_non_transitive, sizeof(xpath_non_transitive),
-		 "%s/rmap-set-action/frr-bgp-route-map:extcommunity-lb/two-octet-as-specific",
-		 xpath);
-
-	if ((strcmp(argv[idx_lb]->arg, "cumulative")) == 0)
-		nb_cli_enqueue_change(vty, xpath_lb_type, NB_OP_MODIFY,
-				      "cumulative-bandwidth");
-	else if ((strcmp(argv[idx_lb]->arg, "num-multipaths")) == 0)
-		nb_cli_enqueue_change(vty, xpath_lb_type, NB_OP_MODIFY,
-				      "computed-bandwidth");
-	else {
-		nb_cli_enqueue_change(vty, xpath_lb_type, NB_OP_MODIFY,
-				      "explicit-bandwidth");
-		nb_cli_enqueue_change(vty, xpath_bandwidth, NB_OP_MODIFY,
-				      argv[idx_lb]->arg);
-	}
-
-	if (argv_find(argv, argc, "non-transitive", &idx_non_transitive))
-		nb_cli_enqueue_change(vty, xpath_non_transitive, NB_OP_MODIFY,
-				      "true");
-	else
-		nb_cli_enqueue_change(vty, xpath_non_transitive, NB_OP_MODIFY,
-				      "false");
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_ecommunity_lb,
-	    no_set_ecommunity_lb_cmd,
-	    "no set extcommunity bandwidth <(0-4294967295)|cumulative|num-multipaths> [non-transitive]",
-	    NO_STR
-	    SET_STR
-	    "BGP extended community attribute\n"
-	    "Link bandwidth extended community\n"
-	    "Bandwidth value in Mbps\n"
-	    "Cumulative bandwidth of all multipaths (outbound-only)\n"
-	    "Internally computed bandwidth based on number of multipaths (outbound-only)\n"
-	    "Attribute is set as non-transitive\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-lb']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_YANG (no_set_ecommunity_lb,
-            no_set_ecommunity_lb_short_cmd,
-            "no set extcommunity bandwidth",
-            NO_STR
-            SET_STR
-            "BGP extended community attribute\n"
-            "Link bandwidth extended community\n")
-
-DEFPY_YANG (set_ecommunity_nt,
-	    set_ecommunity_nt_cmd,
-	    "set extcommunity nt RTLIST...",
-	    SET_STR
-	    "BGP extended community attribute\n"
-	    "Node Target extended community\n"
-	    "Node Target ID\n")
-{
-	int idx_nt = 3;
-	char *str;
-	int ret;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-nt']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:extcommunity-nt", xpath);
-	str = argv_concat(argv, argc, idx_nt);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, str);
-	return ret;
-}
-
-DEFPY_YANG (no_set_ecommunity_nt,
-	    no_set_ecommunity_nt_cmd,
-	    "no set extcommunity nt RTLIST...",
-	    NO_STR
-	    SET_STR
-	    "BGP extended community attribute\n"
-	    "Node Target extended community\n"
-	    "Node Target ID\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-nt']";
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(set_ecommunity_color, set_ecommunity_color_cmd,
-	   "set extcommunity color RTLIST...",
-	   SET_STR
-	   "BGP extended community attribute\n"
-	   "Color extended community\n"
-	   "Color ID\n")
-{
-	int idx_color = 3;
-	char *str;
-	int ret;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-color']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:extcommunity-color",
-		 xpath);
-	str = argv_concat(argv, argc, idx_color);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, str);
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, str);
-	return ret;
-}
-
-DEFPY_YANG(no_set_ecommunity_color_all, no_set_ecommunity_color_all_cmd,
-	   "no set extcommunity color",
-	   NO_STR SET_STR
-	   "BGP extended community attribute\n"
-	   "Color extended community\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-color']";
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG(no_set_ecommunity_color, no_set_ecommunity_color_cmd,
-	   "no set extcommunity color RTLIST...",
-	   NO_STR SET_STR
-	   "BGP extended community attribute\n"
-	   "Color extended community\n"
-	   "Color ID\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-extcommunity-color']";
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_YANG (no_set_ecommunity_nt,
-            no_set_ecommunity_nt_short_cmd,
-            "no set extcommunity nt",
-            NO_STR
-            SET_STR
-            "BGP extended community attribute\n"
-            "Node Target extended community\n")
-
-DEFUN_YANG (set_origin,
-	    set_origin_cmd,
-	    "set origin <egp|igp|incomplete>",
-	    SET_STR
-	    "BGP origin code\n"
-	    "remote EGP\n"
-	    "local IGP\n"
-	    "unknown heritage\n")
-{
-	int idx_origin = 2;
-	const char *origin_type;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-origin']";
-	char xpath_value[XPATH_MAXLEN];
-
-	if (strncmp(argv[idx_origin]->arg, "igp", 2) == 0)
-		origin_type = "igp";
-	else if (strncmp(argv[idx_origin]->arg, "egp", 1) == 0)
-		origin_type = "egp";
-	else if (strncmp(argv[idx_origin]->arg, "incomplete", 2) == 0)
-		origin_type = "incomplete";
-	else {
-		vty_out(vty, "%% Invalid match origin type\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:origin", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, origin_type);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_origin,
-	    no_set_origin_cmd,
-	    "no set origin [<egp|igp|incomplete>]",
-	    NO_STR
-	    SET_STR
-	    "BGP origin code\n"
-	    "remote EGP\n"
-	    "local IGP\n"
-	    "unknown heritage\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:set-origin']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_atomic_aggregate,
-	    set_atomic_aggregate_cmd,
-	    "set atomic-aggregate",
-	    SET_STR
-	    "BGP atomic aggregate attribute\n" )
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:atomic-aggregate']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:atomic-aggregate",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_atomic_aggregate,
-	    no_set_atomic_aggregate_cmd,
-	    "no set atomic-aggregate",
-	    NO_STR
-	    SET_STR
-	    "BGP atomic aggregate attribute\n" )
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:atomic-aggregate']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (set_aigp_metric,
-	    set_aigp_metric_cmd,
-	    "set aigp-metric <igp-metric|(0-4294967295)>$aigp_metric",
-	    SET_STR
-	    "BGP AIGP attribute (AIGP Metric TLV)\n"
-	    "AIGP Metric value from IGP protocol\n"
-	    "Manual AIGP Metric value (use + for an addition)\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:aigp-metric']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:aigp-metric", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, aigp_metric);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (no_set_aigp_metric,
-	    no_set_aigp_metric_cmd,
-	    "no set aigp-metric [<igp-metric|(0-4294967295)>]",
-	    NO_STR
-	    SET_STR
-	    "BGP AIGP attribute (AIGP Metric TLV)\n"
-	    "AIGP Metric value from IGP protocol\n"
-	    "Manual AIGP Metric value (use + for an addition)\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:aigp-metric']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_aggregator_as,
-	    set_aggregator_as_cmd,
-	    "set aggregator as ASNUM A.B.C.D",
-	    SET_STR
-	    "BGP aggregator attribute\n"
-	    "AS number of aggregator\n"
-	    AS_STR
-	    "IP address of aggregator\n")
-{
-	int idx_number = 3;
-	int idx_ipv4 = 4;
-	char xpath_asn[XPATH_MAXLEN];
-	char xpath_addr[XPATH_MAXLEN];
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:aggregator']";
-	as_t as_value;
-
-	if (!asn_str2asn(argv[idx_number]->arg, &as_value)) {
-		vty_out(vty, "%% Invalid AS value %s\n", argv[idx_number]->arg);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(
-		xpath_asn, sizeof(xpath_asn),
-		"%s/rmap-set-action/frr-bgp-route-map:aggregator/aggregator-asn",
-		xpath);
-	nb_cli_enqueue_change(vty, xpath_asn, NB_OP_MODIFY,
-			      argv[idx_number]->arg);
-
-	snprintf(
-		xpath_addr, sizeof(xpath_addr),
-		"%s/rmap-set-action/frr-bgp-route-map:aggregator/aggregator-address",
-		xpath);
-	nb_cli_enqueue_change(vty, xpath_addr, NB_OP_MODIFY,
-			      argv[idx_ipv4]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_aggregator_as,
-	    no_set_aggregator_as_cmd,
-	    "no set aggregator as [ASNUM A.B.C.D]",
-	    NO_STR
-	    SET_STR
-	    "BGP aggregator attribute\n"
-	    "AS number of aggregator\n"
-	    AS_STR
-	    "IP address of aggregator\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:aggregator']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (match_ipv6_next_hop_address,
-	    match_ipv6_next_hop_address_cmd,
-	    "match ipv6 next-hop address X:X::X:X",
-	    MATCH_STR
-	    IPV6_STR
-	    "Match IPv6 next-hop address of route\n"
-	    "IPv6 address\n"
-	    "IPv6 address of next hop\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:ipv6-nexthop']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:ipv6-address",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[argc - 1]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_ipv6_next_hop_address,
-	    no_match_ipv6_next_hop_address_cmd,
-	    "no match ipv6 next-hop address X:X::X:X",
-	    NO_STR
-	    MATCH_STR
-	    IPV6_STR
-	    "Match IPv6 next-hop address of route\n"
-	    "IPv6 address\n"
-	    "IPv6 address of next hop\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:ipv6-nexthop']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-ALIAS_HIDDEN (match_ipv6_next_hop_address,
-	      match_ipv6_next_hop_old_cmd,
-	      "match ipv6 next-hop X:X::X:X",
-	      MATCH_STR
-	      IPV6_STR
-	      "Match IPv6 next-hop address of route\n"
-	      "IPv6 address of next hop\n")
-
-ALIAS_HIDDEN (no_match_ipv6_next_hop_address,
-	      no_match_ipv6_next_hop_old_cmd,
-	      "no match ipv6 next-hop X:X::X:X",
-	      NO_STR
-	      MATCH_STR
-	      IPV6_STR
-	      "Match IPv6 next-hop address of route\n"
-	      "IPv6 address of next hop\n")
-
-DEFPY_YANG (match_ipv4_next_hop,
-       match_ipv4_next_hop_cmd,
-       "match ip next-hop address A.B.C.D",
-       MATCH_STR
-       IP_STR
-       "Match IP next-hop address of route\n"
-       "IP address\n"
-       "IP address of next-hop\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:ipv4-nexthop']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:ipv4-address",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[4]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (no_match_ipv4_next_hop,
-       no_match_ipv4_next_hop_cmd,
-       "no match ip next-hop address [A.B.C.D]",
-       NO_STR
-       MATCH_STR
-       IP_STR
-       "Match IP next-hop address of route\n"
-       "IP address\n"
-       "IP address of next-hop\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:ipv4-nexthop']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_ipv6_nexthop_peer,
-	    set_ipv6_nexthop_peer_cmd,
-	    "set ipv6 next-hop peer-address",
-	    SET_STR
-	    IPV6_STR
-	    "Next hop address\n"
-	    "Use peer address (for BGP only)\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:ipv6-peer-address']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:preference", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, "true");
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_ipv6_nexthop_peer,
-	    no_set_ipv6_nexthop_peer_cmd,
-	    "no set ipv6 next-hop peer-address",
-	    NO_STR
-	    SET_STR
-	    IPV6_STR
-	    "IPv6 next-hop address\n"
-	    "Use peer address (for BGP only)\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:ipv6-peer-address']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_ipv6_nexthop_prefer_global,
-	    set_ipv6_nexthop_prefer_global_cmd,
-	    "set ipv6 next-hop prefer-global",
-	    SET_STR
-	    IPV6_STR
-	    "IPv6 next-hop address\n"
-	    "Prefer global over link-local if both exist\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:ipv6-prefer-global']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:preference", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, "true");
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_ipv6_nexthop_prefer_global,
-	    no_set_ipv6_nexthop_prefer_global_cmd,
-	    "no set ipv6 next-hop prefer-global",
-	    NO_STR
-	    SET_STR
-	    IPV6_STR
-	    "IPv6 next-hop address\n"
-	    "Prefer global over link-local if both exist\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:ipv6-prefer-global']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (set_ipv6_nexthop_global,
-	    set_ipv6_nexthop_global_cmd,
-	    "set ipv6 next-hop global X:X::X:X",
-	    SET_STR
-	    IPV6_STR
-	    "IPv6 next-hop address\n"
-	    "IPv6 global address\n"
-	    "IPv6 address of next hop\n")
-{
-	int idx_ipv6 = 4;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:ipv6-nexthop-global']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:ipv6-address", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_ipv6]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_ipv6_nexthop_global,
-	    no_set_ipv6_nexthop_global_cmd,
-	    "no set ipv6 next-hop global X:X::X:X",
-	    NO_STR
-	    SET_STR
-	    IPV6_STR
-	    "IPv6 next-hop address\n"
-	    "IPv6 global address\n"
-	    "IPv6 address of next hop\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:ipv6-nexthop-global']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-#ifdef KEEP_OLD_VPN_COMMANDS
-DEFUN_YANG (set_vpn_nexthop,
-	    set_vpn_nexthop_cmd,
-	    "set <vpnv4 next-hop A.B.C.D|vpnv6 next-hop X:X::X:X>",
-	    SET_STR
-	    "VPNv4 information\n"
-	    "VPN next-hop address\n"
-	    "IP address of next hop\n"
-	    "VPNv6 information\n"
-	    "VPN next-hop address\n"
-	    "IPv6 address of next hop\n")
-{
-	int idx_ip = 3;
-	afi_t afi;
-	int idx = 0;
-	char xpath_value[XPATH_MAXLEN];
-
-	if (argv_find_and_parse_vpnvx(argv, argc, &idx, &afi)) {
-		if (afi == AFI_IP) {
-			const char *xpath =
-				"./set-action[action='frr-bgp-route-map:ipv4-vpn-address']";
-
-			nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-			snprintf(
-				xpath_value, sizeof(xpath_value),
-				"%s/rmap-set-action/frr-bgp-route-map:ipv4-address",
-				xpath);
-		} else {
-			const char *xpath =
-				"./set-action[action='frr-bgp-route-map:ipv6-vpn-address']";
-
-			nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-			snprintf(
-				xpath_value, sizeof(xpath_value),
-				"%s/rmap-set-action/frr-bgp-route-map:ipv6-address",
-				xpath);
-		}
-
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-				argv[idx_ip]->arg);
-
-		return nb_cli_apply_changes(vty, NULL);
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFUN_YANG (no_set_vpn_nexthop,
-	   no_set_vpn_nexthop_cmd,
-	   "no set <vpnv4 next-hop A.B.C.D|vpnv6 next-hop X:X::X:X>",
-	   NO_STR
-	   SET_STR
-	   "VPNv4 information\n"
-	   "VPN next-hop address\n"
-	   "IP address of next hop\n"
-	   "VPNv6 information\n"
-	   "VPN next-hop address\n"
-	   "IPv6 address of next hop\n")
-{
-	afi_t afi;
-	int idx = 0;
-
-	if (argv_find_and_parse_vpnvx(argv, argc, &idx, &afi)) {
-		if (afi == AFI_IP) {
-			const char *xpath =
-				"./set-action[action='frr-bgp-route-map:ipv4-vpn-address']";
-			nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-		} else {
-			const char *xpath =
-				"./set-action[action='frr-bgp-route-map:ipv6-vpn-address']";
-			nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-		}
-		return nb_cli_apply_changes(vty, NULL);
-	}
-	return CMD_SUCCESS;
-}
-#endif /* KEEP_OLD_VPN_COMMANDS */
-
-DEFPY_YANG (set_ipx_vpn_nexthop,
-	    set_ipx_vpn_nexthop_cmd,
-	    "set <ipv4|ipv6> vpn next-hop <A.B.C.D$addrv4|X:X::X:X$addrv6>",
-	    SET_STR
-	    "IPv4 information\n"
-	    "IPv6 information\n"
-	    "VPN information\n"
-	    "VPN next-hop address\n"
-	    "IP address of next hop\n"
-	    "IPv6 address of next hop\n")
-{
-	int idx_ip = 4;
-	afi_t afi;
-	int idx = 0;
-	char xpath_value[XPATH_MAXLEN];
-
-	if (argv_find_and_parse_afi(argv, argc, &idx, &afi)) {
-		if (afi == AFI_IP) {
-			if (addrv6_str) {
-				vty_out(vty, "%% IPv4 next-hop expected\n");
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			const char *xpath =
-				"./set-action[action='frr-bgp-route-map:ipv4-vpn-address']";
-
-			nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-			snprintf(
-				xpath_value, sizeof(xpath_value),
-				"%s/rmap-set-action/frr-bgp-route-map:ipv4-address",
-				xpath);
-		} else {
-			if (addrv4_str) {
-				vty_out(vty, "%% IPv6 next-hop expected\n");
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			const char *xpath =
-				"./set-action[action='frr-bgp-route-map:ipv6-vpn-address']";
-
-			nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-			snprintf(
-				xpath_value, sizeof(xpath_value),
-				"%s/rmap-set-action/frr-bgp-route-map:ipv6-address",
-				xpath);
-		}
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-				      argv[idx_ip]->arg);
-		return nb_cli_apply_changes(vty, NULL);
-	}
-	return CMD_SUCCESS;
-}
-
-DEFUN_YANG (no_set_ipx_vpn_nexthop,
-	    no_set_ipx_vpn_nexthop_cmd,
-	    "no set <ipv4|ipv6> vpn next-hop [<A.B.C.D|X:X::X:X>]",
-	    NO_STR
-	    SET_STR
-	    "IPv4 information\n"
-	    "IPv6 information\n"
-	    "VPN information\n"
-	    "VPN next-hop address\n"
-	    "IP address of next hop\n"
-	    "IPv6 address of next hop\n")
-{
-	afi_t afi;
-	int idx = 0;
-
-	if (argv_find_and_parse_afi(argv, argc, &idx, &afi)) {
-		if (afi == AFI_IP) {
-			const char *xpath =
-				"./set-action[action='frr-bgp-route-map:ipv4-vpn-address']";
-			nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-		} else {
-			const char *xpath =
-				"./set-action[action='frr-bgp-route-map:ipv6-vpn-address']";
-			nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-		}
-		return nb_cli_apply_changes(vty, NULL);
-	}
-	return CMD_SUCCESS;
-}
-
-DEFUN_YANG (set_originator_id,
-	    set_originator_id_cmd,
-	    "set originator-id A.B.C.D",
-	    SET_STR
-	   "BGP originator ID attribute\n"
-	   "IP address of originator\n")
-{
-	int idx_ipv4 = 2;
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:originator-id']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-bgp-route-map:originator-id", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-			      argv[idx_ipv4]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_originator_id,
-	    no_set_originator_id_cmd,
-	    "no set originator-id [A.B.C.D]",
-	    NO_STR
-	    SET_STR
-	    "BGP originator ID attribute\n"
-	    "IP address of originator\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-bgp-route-map:originator-id']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (match_rpki_extcommunity,
-       match_rpki_extcommunity_cmd,
-       "[no$no] match rpki-extcommunity <valid|invalid|notfound>",
-       NO_STR
-       MATCH_STR
-       "BGP RPKI (Origin Validation State) extended community attribute\n"
-       "Valid prefix\n"
-       "Invalid prefix\n"
-       "Prefix not found\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:rpki-extcommunity']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	if (!no) {
-		snprintf(
-			xpath_value, sizeof(xpath_value),
-			"%s/rmap-match-condition/frr-bgp-route-map:rpki-extcommunity",
-			xpath);
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY,
-				      argv[2]->arg);
-	}
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (match_source_protocol,
-            match_source_protocol_cmd,
-	    "match source-protocol " FRR_REDIST_STR_ZEBRA "$proto",
-	    MATCH_STR
-	    "Match protocol via which the route was learnt\n"
-	    FRR_REDIST_HELP_STR_ZEBRA)
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:source-protocol']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:source-protocol",
-		 xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, proto);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (no_match_source_protocol,
-            no_match_source_protocol_cmd,
-	    "no match source-protocol [" FRR_REDIST_STR_ZEBRA "]",
-	    NO_STR
-	    MATCH_STR
-	    "Match protocol via which the route was learnt\n"
-	    FRR_REDIST_HELP_STR_ZEBRA)
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:source-protocol']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (match_vpn_dataplane,
-       match_vpn_dataplane_cmd,
-       "[no$no] match vpn dataplane [<mpls|srv6|vxlan>$dataplane]",
-       NO_STR
-       MATCH_STR
-       "VPN operations\n"
-       "Dataplane operation\n"
-       "Valid MPLS path\n"
-       "Valid SRv6 path\n"
-       "Valid VXLAN path\n")
-{
-	const char *xpath = "./match-condition[condition='frr-bgp-route-map:match-vpn-dataplane']";
-	char xpath_value[XPATH_MAXLEN];
-	enum nb_operation operation = NB_OP_CREATE;
-
-	if (no || !dataplane)
-		operation = NB_OP_DESTROY;
-
-	nb_cli_enqueue_change(vty, xpath, operation, NULL);
-
-	if (!no && dataplane) {
-		snprintf(xpath_value, sizeof(xpath_value),
-			 "%s/rmap-match-condition/frr-bgp-route-map:vpn-dataplane", xpath);
-		nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, dataplane);
-	}
-
-	return nb_cli_apply_changes(vty, NULL);
 }
 
 /* Initialization of route map. */
 void bgp_route_map_init(void)
 {
-	route_map_init();
+	/* mgmtd owns the route-maps: no commands for them */
+	route_map_init_new(true);
 
 	route_map_add_hook(bgp_route_map_add);
 	route_map_delete_hook(bgp_route_map_delete);
@@ -8624,146 +5482,6 @@ void bgp_route_map_init(void)
 	route_map_install_set(&route_set_label_index_cmd);
 	route_map_install_set(&route_set_l3vpn_nexthop_encapsulation_cmd);
 
-	install_element(RMAP_NODE, &match_peer_cmd);
-	install_element(RMAP_NODE, &match_peer_local_cmd);
-	install_element(RMAP_NODE, &match_src_peer_cmd);
-	install_element(RMAP_NODE, &no_match_src_peer_cmd);
-	install_element(RMAP_NODE, &no_match_peer_cmd);
-	install_element(RMAP_NODE, &match_ip_route_source_cmd);
-	install_element(RMAP_NODE, &no_match_ip_route_source_cmd);
-	install_element(RMAP_NODE, &match_ip_route_source_prefix_list_cmd);
-	install_element(RMAP_NODE, &no_match_ip_route_source_prefix_list_cmd);
-	install_element(RMAP_NODE, &match_mac_address_cmd);
-	install_element(RMAP_NODE, &no_match_mac_address_cmd);
-	install_element(RMAP_NODE, &match_evpn_vni_cmd);
-	install_element(RMAP_NODE, &no_match_evpn_vni_cmd);
-	install_element(RMAP_NODE, &match_evpn_route_type_cmd);
-	install_element(RMAP_NODE, &no_match_evpn_route_type_cmd);
-	install_element(RMAP_NODE, &match_evpn_rd_cmd);
-	install_element(RMAP_NODE, &no_match_evpn_rd_cmd);
-	install_element(RMAP_NODE, &match_evpn_default_route_cmd);
-	install_element(RMAP_NODE, &no_match_evpn_default_route_cmd);
-	install_element(RMAP_NODE, &set_evpn_gw_ip_ipv4_cmd);
-	install_element(RMAP_NODE, &no_set_evpn_gw_ip_ipv4_cmd);
-	install_element(RMAP_NODE, &set_evpn_gw_ip_ipv6_cmd);
-	install_element(RMAP_NODE, &no_set_evpn_gw_ip_ipv6_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_evpn_rmac_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_evpn_rmac_cmd);
-	install_element(RMAP_NODE, &match_vrl_source_vrf_cmd);
-	install_element(RMAP_NODE, &no_match_vrl_source_vrf_cmd);
-
-	install_element(RMAP_NODE, &match_aspath_cmd);
-	install_element(RMAP_NODE, &no_match_aspath_cmd);
-	install_element(RMAP_NODE, &match_aspath_count_cmd);
-	install_element(RMAP_NODE, &match_local_pref_cmd);
-	install_element(RMAP_NODE, &no_match_local_pref_cmd);
-	install_element(RMAP_NODE, &match_alias_cmd);
-	install_element(RMAP_NODE, &no_match_alias_cmd);
-	install_element(RMAP_NODE, &match_community_cmd);
-	install_element(RMAP_NODE, &no_match_community_cmd);
-	install_element(RMAP_NODE, &match_community_limit_cmd);
-	install_element(RMAP_NODE, &match_extcommunity_limit_cmd);
-	install_element(RMAP_NODE, &match_lcommunity_cmd);
-	install_element(RMAP_NODE, &no_match_lcommunity_cmd);
-	install_element(RMAP_NODE, &match_ecommunity_cmd);
-	install_element(RMAP_NODE, &no_match_ecommunity_cmd);
-	install_element(RMAP_NODE, &match_origin_cmd);
-	install_element(RMAP_NODE, &no_match_origin_cmd);
-	install_element(RMAP_NODE, &match_probability_cmd);
-	install_element(RMAP_NODE, &no_match_probability_cmd);
-
-	install_element(RMAP_NODE, &no_set_table_id_cmd);
-	install_element(RMAP_NODE, &set_table_id_cmd);
-	install_element(RMAP_NODE, &set_ip_nexthop_peer_cmd);
-	install_element(RMAP_NODE, &set_ip_nexthop_unchanged_cmd);
-	install_element(RMAP_NODE, &set_local_pref_cmd);
-	install_element(RMAP_NODE, &set_distance_cmd);
-	install_element(RMAP_NODE, &no_set_distance_cmd);
-	install_element(RMAP_NODE, &no_set_local_pref_cmd);
-	install_element(RMAP_NODE, &set_weight_cmd);
-	install_element(RMAP_NODE, &set_label_index_cmd);
-	install_element(RMAP_NODE, &no_set_weight_cmd);
-	install_element(RMAP_NODE, &no_set_label_index_cmd);
-	install_element(RMAP_NODE, &set_aspath_prepend_asn_cmd);
-	install_element(RMAP_NODE, &set_aspath_prepend_lastas_cmd);
-	install_element(RMAP_NODE, &set_aspath_exclude_cmd);
-	install_element(RMAP_NODE, &set_aspath_exclude_all_cmd);
-	install_element(RMAP_NODE, &set_aspath_exclude_access_list_cmd);
-	install_element(RMAP_NODE, &set_aspath_replace_asn_cmd);
-	install_element(RMAP_NODE, &set_aspath_replace_access_list_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_prepend_last_as_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_prepend_as_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_exclude_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_exclude_all_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_exclude_access_list_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_replace_asn_cmd);
-	install_element(RMAP_NODE, &no_set_aspath_replace_access_list_cmd);
-	install_element(RMAP_NODE, &set_origin_cmd);
-	install_element(RMAP_NODE, &no_set_origin_cmd);
-	install_element(RMAP_NODE, &set_atomic_aggregate_cmd);
-	install_element(RMAP_NODE, &no_set_atomic_aggregate_cmd);
-	install_element(RMAP_NODE, &set_aigp_metric_cmd);
-	install_element(RMAP_NODE, &no_set_aigp_metric_cmd);
-	install_element(RMAP_NODE, &set_aggregator_as_cmd);
-	install_element(RMAP_NODE, &no_set_aggregator_as_cmd);
-	install_element(RMAP_NODE, &set_community_cmd);
-	install_element(RMAP_NODE, &set_community_none_cmd);
-	install_element(RMAP_NODE, &no_set_community_cmd);
-	install_element(RMAP_NODE, &no_set_community_short_cmd);
-#if CONFDATE > 20270527
-	CPP_NOTICE("Remove `[no] set comm-list <COMM_LIST> delete` commands")
-#endif
-	install_element(RMAP_NODE, &set_community_delete_cmd);
-	install_element(RMAP_NODE, &no_set_community_delete_cmd);
-	install_element(RMAP_NODE, &set_community_change_cmd);
-	install_element(RMAP_NODE, &no_set_community_change_cmd);
-	install_element(RMAP_NODE, &set_lcommunity_cmd);
-	install_element(RMAP_NODE, &set_lcommunity_none_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity1_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity1_short_cmd);
-#if CONFDATE > 20270527
-	CPP_NOTICE("Remove `[no] set large-comm-list <COMM_LIST> delete` commands")
-#endif
-	install_element(RMAP_NODE, &set_lcommunity_delete_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity_delete_cmd);
-	install_element(RMAP_NODE, &set_lcommunity_delete_method2_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity_delete_method2_cmd);
-	install_element(RMAP_NODE, &no_set_lcommunity_delete_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_rt_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_rt_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_rt_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_soo_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_soo_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_soo_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_lb_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_lb_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_lb_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_none_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_none_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_nt_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_nt_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_nt_short_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_color_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_color_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_color_all_cmd);
-#if CONFDATE > 20270527
-	CPP_NOTICE("Remove `[no] set ext-comm-list <COMM_LIST> delete` commands")
-#endif
-	install_element(RMAP_NODE, &set_ecommunity_delete_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_delete_cmd);
-	install_element(RMAP_NODE, &set_ecommunity_delete_method2_cmd);
-	install_element(RMAP_NODE, &no_set_ecommunity_delete_method2_cmd);
-#ifdef KEEP_OLD_VPN_COMMANDS
-	install_element(RMAP_NODE, &set_vpn_nexthop_cmd);
-	install_element(RMAP_NODE, &no_set_vpn_nexthop_cmd);
-#endif /* KEEP_OLD_VPN_COMMANDS */
-	install_element(RMAP_NODE, &set_ipx_vpn_nexthop_cmd);
-	install_element(RMAP_NODE, &no_set_ipx_vpn_nexthop_cmd);
-	install_element(RMAP_NODE, &set_originator_id_cmd);
-	install_element(RMAP_NODE, &no_set_originator_id_cmd);
-	install_element(RMAP_NODE, &set_l3vpn_nexthop_encapsulation_cmd);
-
 	route_map_install_match(&route_match_ipv6_address_cmd);
 	route_map_install_match(&route_match_ipv6_next_hop_cmd);
 	route_map_install_match(&route_match_ipv6_next_hop_address_cmd);
@@ -8777,26 +5495,6 @@ void bgp_route_map_init(void)
 	route_map_install_set(&route_set_ipv6_nexthop_peer_cmd);
 	route_map_install_match(&route_match_rpki_extcommunity_cmd);
 	route_map_install_match(&route_match_vpn_dataplane_cmd);
-
-	install_element(RMAP_NODE, &match_vpn_dataplane_cmd);
-	install_element(RMAP_NODE, &match_ipv6_next_hop_address_cmd);
-	install_element(RMAP_NODE, &no_match_ipv6_next_hop_address_cmd);
-	install_element(RMAP_NODE, &match_ipv6_next_hop_old_cmd);
-	install_element(RMAP_NODE, &no_match_ipv6_next_hop_old_cmd);
-	install_element(RMAP_NODE, &match_ipv4_next_hop_cmd);
-	install_element(RMAP_NODE, &no_match_ipv4_next_hop_cmd);
-	install_element(RMAP_NODE, &set_ipv6_nexthop_global_cmd);
-	install_element(RMAP_NODE, &no_set_ipv6_nexthop_global_cmd);
-	install_element(RMAP_NODE, &set_ipv6_nexthop_prefer_global_cmd);
-	install_element(RMAP_NODE, &no_set_ipv6_nexthop_prefer_global_cmd);
-	install_element(RMAP_NODE, &set_ipv6_nexthop_peer_cmd);
-	install_element(RMAP_NODE, &no_set_ipv6_nexthop_peer_cmd);
-	install_element(RMAP_NODE, &match_rpki_extcommunity_cmd);
-	install_element(RMAP_NODE, &match_source_protocol_cmd);
-	install_element(RMAP_NODE, &no_match_source_protocol_cmd);
-#ifdef HAVE_SCRIPTING
-	install_element(RMAP_NODE, &match_script_cmd);
-#endif
 }
 
 void bgp_route_map_terminate(void)

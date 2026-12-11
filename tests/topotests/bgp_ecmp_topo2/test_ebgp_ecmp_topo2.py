@@ -93,7 +93,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -152,7 +152,6 @@ def teardown_module():
 
 
 def static_or_nw(tgen, topo, tc_name, test_type, dut):
-
     if test_type == "redist_static":
         input_dict_static = {
             dut: {
@@ -370,7 +369,6 @@ def test_ecmp_remove_redistribute_static(request):
     reset_config_on_routers(tgen)
     static_or_nw(tgen, topo, tc_name, "redist_static", "r2")
     for addr_type in ADDR_TYPES:
-
         # Verifying RIB routes
         dut = "r3"
         protocol = "bgp"
@@ -413,7 +411,6 @@ def test_ecmp_remove_redistribute_static(request):
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     for addr_type in ADDR_TYPES:
-
         # Verifying RIB routes
         dut = "r3"
         protocol = "bgp"

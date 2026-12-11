@@ -1314,6 +1314,29 @@ void bfd_session_save_client_config(struct bfd_session *bs, const struct bfd_pee
 		sizeof(bp->auth_config.key_chain_name));
 }
 
+void bfd_session_update_client_config(struct bfd_session *bs, const struct bfd_peer_cfg *bpc)
+{
+	const struct bfd_profile *cp = &bs->client_peer_profile;
+
+	bfd_session_save_client_config(bs, bpc);
+
+	/*
+	 * Only what a client sends (_ptm_msg_read()): a value it leaves at
+	 * its default goes back to the default, so the profile's counts
+	 * again (bfd_session_apply()). Echo, passive, shutdown and the key
+	 * chain are not in a client's message: they stay as they are.
+	 */
+	bs->peer_profile.detection_multiplier = cp->detection_multiplier;
+	bs->peer_profile.min_rx = cp->min_rx;
+	bs->peer_profile.min_tx = cp->min_tx;
+	bs->peer_profile.minimum_ttl = cp->minimum_ttl;
+
+	if (bpc->bpc_cbit)
+		SET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
+	else
+		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
+}
+
 int bfd_session_update(struct bfd_session *bs, struct bfd_peer_cfg *bpc)
 {
 	/* User didn't want to update, return failure. */

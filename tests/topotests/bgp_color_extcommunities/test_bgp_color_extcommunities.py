@@ -15,6 +15,7 @@ community feature
 import os
 import sys
 import json
+import copy
 import functools
 import pytest
 
@@ -27,8 +28,9 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import datastore, edit_ok
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -56,7 +58,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     # Initialize all routers.
@@ -121,8 +125,26 @@ def test_bgp_color_extended_communities():
     ), "10.10.10.0/24 ext community is correctly not installed, but SHOULD be"
 
 
+POLICY = "/frr-bgp-policy:bgp-policy"
+MODULE = "frr-bgp-policy:bgp-policy"
+
+
+def color_list(name, co_bits, value):
+    return {
+        "name": name,
+        "type": "standard",
+        "entry": [
+            {
+                "sequence": 5,
+                "action": "permit",
+                "color": [{"co-bits": co_bits, "value": value}],
+            }
+        ],
+    }
+
+
 def test_bgp_color_extcommunity_list_config_roundtrip():
-    "running-config output for a color extcommunity-list must be re-enterable"
+    "a color list keeps its Color-Only bits from mgmtd to bgpd and back"
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
@@ -130,42 +152,77 @@ def test_bgp_color_extcommunity_list_config_roundtrip():
 
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         bgp extcommunity-list standard COLOR1 permit color 00:100
-         bgp extcommunity-list standard COLOR2 permit color 11:55555
-        """
+    edit_ok(
+        r1,
+        "merge",
+        POLICY,
+        {
+            MODULE: {
+                "extended-community-list": [
+                    color_list("COLOR1", 0, 100),
+                    color_list("COLOR2", 3, 55555),
+                ]
+            }
+        },
     )
 
-    def _generated_line(name):
-        for line in r1.vtysh_cmd("show running-config").splitlines():
-            if line.startswith("bgp extcommunity-list standard {} ".format(name)):
-                return line.strip()
+    def _held_line(name):
+        prefix = "bgp extcommunity-list standard {} ".format(name)
+        for line in r1.vtysh_cmd("show bgp state-text").splitlines():
+            if line.strip().startswith(prefix):
+                return line.strip()[len(prefix) :]
         return None
 
     for name, value in (("COLOR1", "00:100"), ("COLOR2", "11:55555")):
-        line = _generated_line(name)
-        assert line is not None, "{} missing from running-config".format(name)
-        assert "permit color {}".format(value) in line, (
-            "{} rendered as {!r}, expected a re-parseable 'color {}'".format(
-                name, line, value
-            )
-        )
+        line = _held_line(name)
+        assert line == "seq 5 permit color {}".format(
+            value
+        ), "bgpd holds {} as {!r}".format(name, line)
 
-    # Feed the generated lines back in under new names; they must parse.
+    # mgmtd's running data of a list, given back under a new name, makes
+    # the same list in bgpd
+    running = datastore(r1, "running", POLICY)[MODULE]["extended-community-list"]
     for name in ("COLOR1", "COLOR2"):
-        line = _generated_line(name)
-        reentered = line.replace(
-            "standard {} ".format(name), "standard RT_{} ".format(name)
-        )
-        output = r1.vtysh_cmd("configure terminal\n{}".format(reentered))
-        assert "Malformed" not in output, "re-entering {!r} failed: {}".format(
-            reentered, output
-        )
+        got = [copy.deepcopy(lst) for lst in running if lst["name"] == name]
+        assert len(got) == 1, "running data of {}: {}".format(name, running)
+        got[0]["name"] = "RT_{}".format(name)
+        edit_ok(r1, "merge", POLICY, {MODULE: {"extended-community-list": got}})
+        assert _held_line("RT_{}".format(name)) == _held_line(name)
 
-        assert _generated_line("RT_{}".format(name)) == reentered, (
-            "round-trip of {} is not idempotent".format(name)
+
+def _r2_route_is(router, there):
+    output = json.loads(router.vtysh_cmd("show bgp ipv4 unicast 10.10.10.0/24 json"))
+    if not there:
+        return None if "paths" not in output else output
+    return topotest.json_cmp(output, {"prefix": "10.10.10.0/24", "paths": [{}]})
+
+
+def test_bgp_color_extcommunity_list_matches_its_color_only_bits():
+    "r2 takes the route only while its list's color has the route's bits"
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r2 = tgen.gears["r2"]
+
+    # the list is r2's only policy list: a replace of all of them changes
+    # the color of its entry in one commit
+    for co_bits, there in ((0, False), (1, True), (2, False), (1, True)):
+        edit_ok(
+            r2,
+            "replace",
+            POLICY,
+            {
+                MODULE: {
+                    "extended-community-list": [color_list("COLOR_IN", co_bits, 100)]
+                }
+            },
+        )
+        test_func = functools.partial(_r2_route_is, r2, there)
+        _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+        assert result is None, "color {:02b}:100: r2 {} 10.10.10.0/24".format(
+            co_bits, "lacks" if there else "still has"
         )
 
 

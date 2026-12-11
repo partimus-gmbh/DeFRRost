@@ -14,6 +14,7 @@ from re import search as re_search
 
 import pytest
 
+from lib import bgp_model_config
 from lib.bgp import create_router_bgp
 from lib.common_config import (
     create_bgp_community_lists,
@@ -306,13 +307,17 @@ def linux_intf_config_from_json(tgen, topo=None):
                 )
 
 
-def build_config_from_json(tgen, topo=None, save_bkup=True):
+def build_config_from_json(tgen, topo=None, save_bkup=True, bgp_model=None):
     """
     Reads initial configuraiton from JSON for each router, builds
     configuration and loads its to router.
 
     * `tgen`: Topogen object
     * `topo`: json file data, or use tgen.json_topo if None
+    * `bgp_model`: True when the routers run bgpd --model (start_topology()
+      with bgp_model=True): BGP is model data, committed after the rest of
+      the start configuration (load_config_to_routers()). None (the
+      default) takes each router as its bgpd was started.
     """
 
     func_dict = OrderedDict(
@@ -338,7 +343,10 @@ def build_config_from_json(tgen, topo=None, save_bkup=True):
     for func_type in func_dict.keys():
         logger.info("Checking for {} configuration in input data".format(func_type))
 
-        func_dict.get(func_type)(tgen, data, build=True)
+        if func_type == "bgp":
+            create_router_bgp(tgen, data, build=True, model=bgp_model)
+        else:
+            func_dict.get(func_type)(tgen, data, build=True)
 
     routers = sorted(topo["routers"].keys())
     result = load_config_to_routers(tgen, routers, save_bkup)
@@ -400,7 +408,7 @@ def setup_module_from_json(testfile, json_file=None):
     tgen = create_tgen_from_json(testfile, json_file)
 
     # Start routers (and their daemons)
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Configure routers
     build_config_from_json(tgen)

@@ -1,0 +1,31 @@
+== no restriction
+   whole commit by None: ok, running changed
+   lock by None: locked
+   whole commit by CLI: ok, running changed
+   lock by CLI: locked
+   whole commit by MGMT Backend: ok, running changed
+   lock by MGMT Backend: locked
+   whole commit by gRPC: ok, running changed
+   phased commit by gRPC: ok, running changed
+   lock by gRPC: locked
+   whole commit by Sysrepo: ok, running changed
+   lock by Sysrepo: locked
+   whole commit by Pcep: ok, running changed
+   lock by Pcep: locked
+== restricted
+   whole commit by None: ok, running changed
+   lock by None: locked
+   whole commit by CLI: ok, running changed
+   lock by CLI: locked
+   whole commit by MGMT Backend: ok, running changed
+   lock by MGMT Backend: locked
+   whole commit by gRPC: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
+   phased commit by gRPC: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
+   lock by gRPC: refused: the daemon takes its configuration from mgmtd only
+   whole commit by Sysrepo: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
+   lock by Sysrepo: refused: the daemon takes its configuration from mgmtd only
+   whole commit by Pcep: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
+   lock by Pcep: refused: the daemon takes its configuration from mgmtd only
+== the restriction lifted
+   whole commit by gRPC: ok, running changed
+end.

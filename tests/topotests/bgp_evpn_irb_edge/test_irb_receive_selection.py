@@ -29,8 +29,8 @@ from irb_edge_common import (
     bd,
     check_std,
     check_type2,
-    config,
     edit_ok,
+    keep_bgp,
     expect,
     holds,
     irb_mode2,
@@ -154,21 +154,17 @@ def test_address_follows_bgp_to_a_lower_sequence():
 
 
 def test_vni_back_without_old_holds():
-    """VNI 100 is configured in leaf2's bgpd. It leaves the kernel, its
+    """VNI 100 is a declared bridge domain of leaf2. It leaves the kernel, its
     anycast set goes while it is away, and it comes back: bgpd no longer
     holds the set's MAC, so a peer's claim of the old address with another
     MAC is no longer reported to zebra nor counted."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     other = "02:aa:00:00:00:5f"
-    config(
-        leaf2,
-        "configure terminal\nrouter bgp 65000\n address-family l2vpn evpn\n  vni 100",
-    )
     gw = VPLS.format(bd(100)) + "/irb/anycast[name='gw']"
 
     def live(want):
-        """bgpd keeps the configured VNI 100 with its RD, in the kernel
+        """bgpd keeps the declared VNI 100 with its RD, in the kernel
         (want True) or not (want False). A VNI bgpd lost or made anew
         has no old holds, it must not pass for the one that left."""
         out = leaf2.vtysh_cmd("show bgp l2vpn evpn vni 100 json", isjson=True)
@@ -215,10 +211,6 @@ def test_vni_back_without_old_holds():
     finally:
         stop_injector()
         edit_ok(leaf2, "merge", ROOT, std_services("leaf2"))
-        config(
-            leaf2,
-            "configure terminal\nrouter bgp 65000\n address-family l2vpn evpn\n  no vni 100",
-        )
         expect(check_std, tgen, "leaf2", only_irb=True, count=60)
 
 
@@ -261,7 +253,7 @@ def test_peer_list_follows_more_than_909_held_addresses():
         expect(claim_reported, count=60)
     finally:
         stop_injector()
-        edit_ok(leaf2, "replace", ROOT, std_services("leaf2"))
+        edit_ok(leaf2, "replace", ROOT, keep_bgp(leaf2, std_services("leaf2")))
         leaf2.run("ip link del gw100v6")
         leaf2.run("ip addr del %s/64 dev vlan100" % unique_ip6("leaf2", 100))
         expect(check_std, tgen, "leaf2", only_irb=True, count=60)

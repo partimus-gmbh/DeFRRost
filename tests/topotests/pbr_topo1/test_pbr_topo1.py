@@ -33,6 +33,8 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import config, edit_ok
+from munet.testing.util import retry as vty_retry
 from lib.common_config import (
     create_interface_in_kernel,
     shutdown_bringup_interface,
@@ -586,7 +588,11 @@ def test_pbr_nhg_with_vrf_disable_enable():
             if nexthop.get("targetVrf") != "vrf-chiyoda":
                 return "Nexthop %s is not in vrf-chiyoda" % nexthop.get("nexthop")
             if nexthop.get("valid") != valid:
-                return "Nexthop %s valid=%s, expected=%s" % (nexthop.get("nexthop"), nexthop.get("valid"), valid)
+                return "Nexthop %s valid=%s, expected=%s" % (
+                    nexthop.get("nexthop"),
+                    nexthop.get("valid"),
+                    valid,
+                )
 
         return None
 
@@ -619,7 +625,6 @@ def test_pbr_nhg_with_vrf_disable_enable():
     router.run("ip link set dev r1-eth3 master vrf-chiyoda")
     shutdown_bringup_interface_in_kernel(router.tgen, router.name, "vrf-chiyoda", True)
 
-
     logger.info("Step 5: Verifying nexthop-group C is valid after VRF is enabled")
 
     test_func = partial(check_nhg_c_valid, router, True)
@@ -630,6 +635,74 @@ def test_pbr_nhg_with_vrf_disable_enable():
     assert result is None, assertmsg
 
     logger.info("Test completed successfully - nexthop-group remains valid")
+
+
+def vty_answers(router, port):
+    """What the daemon's TCP vty on port says to a connection, until it
+    closed or within 2 s. Empty when it refused the connection."""
+    cmd = "exec 3<>/dev/tcp/127.0.0.1/%d && timeout 2 cat <&3" % port
+    return router.cmd("timeout 5 bash -c '%s'" % cmd)
+
+
+@vty_retry(retry_timeout=30, retry_sleep=0.5)
+def wait_vty(router, port, admitted):
+    out = vty_answers(router, port)
+    return None if bool(out.strip()) == admitted else "vty answered %r" % out
+
+
+def test_vty_access_class():
+    """The access-class of pbrd's TCP vty names a list mgmtd holds: an
+    absent list refuses every connection, the list made admits, an edit
+    of it refuses again."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config(r1, "configure terminal\nline vty\n access-class VTYX\n")
+    assert wait_vty(r1, 2615, False) is None
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "VTYX",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv4-prefix": "127.0.0.1/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+    assert wait_vty(r1, 2615, True) is None
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "VTYX",
+                        "entry": [{"sequence": 5, "action": "deny"}],
+                    }
+                ]
+            }
+        },
+    )
+    assert wait_vty(r1, 2615, False) is None
+    edit_ok(r1, "delete", "/frr-filter:lib/access-list[type='ipv4'][name='VTYX']")
+    config(r1, "configure terminal\nline vty\nno access-class VTYX")
+    assert wait_vty(r1, 2615, True) is None
 
 
 if __name__ == "__main__":

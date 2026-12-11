@@ -8,11 +8,22 @@
 
 #include "vxlan.h"
 #include "bgpd.h"
+#include "bgp_attr.h"
+#include "bgp_attr_evpn.h"
 
 #define EVPN_ROUTE_STRLEN 200 /* Must be >> MAC + IPv6 strings. */
 #define EVPN_AUTORT_VXLAN 0x10000000
 
-#define EVPN_ENABLED(bgp)  (bgp)->advertise_all_vni
+/* EVPN is on in bgp: the classic advertise-all-vni or, in a model bgpd,
+ * the declared domain on the base. Every reader asks
+ * through this, never through either field.
+ */
+static inline bool bgp_evpn_enabled(const struct bgp *bgp)
+{
+	return bgp->advertise_all_vni || bgp->evpn_model_domain;
+}
+
+#define EVPN_ENABLED(bgp) bgp_evpn_enabled(bgp)
 static inline int is_evpn_enabled(void)
 {
 	struct bgp *bgp = NULL;
@@ -21,6 +32,13 @@ static inline int is_evpn_enabled(void)
 	return bgp ? EVPN_ENABLED(bgp) : 0;
 }
 
+/*
+ * Whether the paths of afi and safi of bgp_vrf are sources of its IP prefix
+ * routes: the best path (this one), every path (gateway-ip, the one
+ * below). Only the unicast and the VPN families are: a path of another
+ * SAFI of the AFI (multicast, labeled unicast) comes through the same
+ * arrival code and is no source, whatever is advertised.
+ */
 static inline int advertise_type5_routes_bestpath(const struct bgp *bgp_vrf, afi_t afi, safi_t safi)
 {
 	uint16_t flags = bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
@@ -35,7 +53,7 @@ static inline int advertise_type5_routes_bestpath(const struct bgp *bgp_vrf, afi
 		return 0;
 	}
 
-	if (!bgp_vrf->l3vni)
+	if (safi != SAFI_UNICAST || !bgp_vrf->l3vni)
 		return 0;
 
 	if (afi == AFI_IP && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST))
@@ -51,10 +69,7 @@ static inline int advertise_type5_routes_multipath(const struct bgp *bgp_vrf, af
 {
 	uint16_t flags = bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
 
-	if (safi == SAFI_MPLS_VPN)
-		return 0;
-
-	if (!bgp_vrf->l3vni)
+	if (safi != SAFI_UNICAST || !bgp_vrf->l3vni)
 		return 0;
 
 	if (afi == AFI_IP && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP))
@@ -125,6 +140,18 @@ static inline int is_route_parent_evpn(struct bgp_path_info *ri)
 	return 0;
 }
 
+/*
+ * Whether the next hop of the path is the gateway IP of an EVPN type-5
+ * route (its overlay index), which a MAC/IP route must resolve. An imported
+ * type-5 route without one has the VTEP as an ordinary next hop.
+ */
+static inline bool is_route_nexthop_evpn_gateway_ip(struct bgp_path_info *pi)
+{
+	const struct bgp_route_evpn *bre = bgp_attr_get_evpn_overlay(pi->attr);
+
+	return bre && bre->type == OVERLAY_INDEX_GATEWAY_IP && is_route_parent_evpn(pi);
+}
+
 #define IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)                                                      \
 	(pi->sub_type == BGP_ROUTE_IMPORTED && is_route_parent_evpn(pi))
 
@@ -146,7 +173,7 @@ static inline bool evpn_resolve_overlay_index(void)
 }
 
 extern void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
-					   const struct prefix *p, struct attr *src_attr,
+					   const struct prefix *p, const struct attr *src_attr,
 					   afi_t afi, safi_t safi, uint32_t addpath_id);
 extern void bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf,
 					  const struct bgp_path_info *originator,
@@ -190,6 +217,9 @@ extern int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi,
 				   struct bgp_path_info *ri);
 extern void bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest,
 					struct bgp_path_info *pi, afi_t afi, safi_t safi);
+extern void bgp_evpn_export_type5_path(struct bgp *bgp, struct bgp_dest *dest,
+				       struct bgp_path_info *pi, afi_t afi, safi_t safi,
+				       uint32_t addpath_id);
 extern void bgp_evpn_unexport_type5_route(struct bgp *bgp, const struct bgp_dest *dest,
 					  const struct bgp_path_info *pi, afi_t afi, safi_t safi);
 extern void
@@ -218,15 +248,30 @@ extern void bgp_evpn_instance_down(struct bgp *bgp);
 extern int bgp_evpn_local_vni_del(struct bgp *bgp, vni_t vni);
 extern void bgp_evpn_zebra_connected(struct bgp *bgp);
 extern void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete);
-extern void bgp_evpn_zebra_replay_synced(struct bgp *bgp);
+extern void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id);
+extern void bgp_evpn_zebra_sync_forget(struct bgp *bgp);
 extern void bgp_evpn_zebra_prefix_seen(struct bgp *bgp_vrf, const struct prefix *p, bool add);
+/*
+ * A source of bgp_vrf without a BGP path publishes p: a prefix zebra gave
+ * it (advertise-subnet), or default-originate for the default prefix. Both
+ * publish one route (no source path), which goes only when neither does.
+ */
+extern bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi,
+					       const struct prefix *p);
+/* One of those sources stopped publishing p: the route goes unless the other publishes it. */
+extern void bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p);
+/*
+ * The prefixes zebra gave bgp_vrf are dropped, nothing published of them
+ * (its L3VNI is not live): zebra sends them again, the replay of the
+ * IP-VRF all of them.
+ */
+extern void bgp_evpn_zebra_prefixes_drop(struct bgp *bgp_vrf);
 extern int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 				  struct ipaddr *originator_ip,
 				  vrf_id_t tenant_vrf_id,
 				  struct in_addr mcast_grp,
 				  ifindex_t svi_ifindex);
 extern void bgp_evpn_flood_control_change(struct bgp *bgp);
-extern void bgp_evpn_cleanup_on_disable(struct bgp *bgp);
 extern void bgp_evpn_cleanup_per_vni_routes(struct bgp *bgp);
 extern void bgp_evpn_cleanup(struct bgp *bgp);
 extern void bgp_evpn_init(struct bgp *bgp);
@@ -272,7 +317,15 @@ extern void bgp_zebra_evpn_pop_items_from_announce_fifo(struct bgpevpn *vpn);
 extern int install_uninstall_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn, bool install);
 extern void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr,
 					  struct prefix_evpn *evp, struct ipaddr *vtep_ip);
-extern bool bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf);
+extern bool bgp_evpn_derive_pip(struct bgp *bgp_vrf);
+/*
+ * Why the configured primary IP of the tenant bgp_vrf is not applied, as a
+ * text in buf: while the tenant's L3VNI has a tunnel source of the other
+ * family. NULL while it applies, while none is configured, and while
+ * the tunnel source is not known. BGP_EVPN_PIP_REASON_LEN holds any text.
+ */
+#define BGP_EVPN_PIP_REASON_LEN (INET6_ADDRSTRLEN + 64)
+extern const char *bgp_evpn_pip_ip_not_applied(const struct bgp *bgp_vrf, char *buf, size_t size);
 extern void bgp_evpn_handle_pip_ip_change(struct interface *ifp);
 extern void bgp_evpn_self_mac_changed(const struct ethaddr *mac);
 #endif /* _QUAGGA_BGP_EVPN_H */

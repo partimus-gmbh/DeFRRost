@@ -359,6 +359,19 @@ DEFUN_NOSH(end_config, end_config_cmd, "XFRR_end_configuration",
 	return ret;
 }
 
+/*
+ * Sent by a vtysh load before it locks mgmtd's datastores ("configure
+ * terminal file-lock"). It does nothing: its answer waits, in a backend that
+ * asked mgmtd for its first configuration, until that configuration is
+ * applied (lib/vty.c, vtysh_nb_wait()). Later, under the lock of the load,
+ * mgmtd could not send it.
+ */
+DEFUN_NOSH(await_config, await_config_cmd, "XFRR_await_configuration",
+	   "Wait for the first configuration from mgmtd\n")
+{
+	return CMD_SUCCESS;
+}
+
 void cmd_init_config_callbacks(void (*start_config_cb)(struct vty *vty),
 			       void (*end_config_cb)(struct vty *vty))
 {
@@ -393,6 +406,7 @@ void lib_cmd_init(void)
 
 	install_element(CONFIG_NODE, &start_config_cmd);
 	install_element(CONFIG_NODE, &end_config_cmd);
+	install_element(ENABLE_NODE, &await_config_cmd);
 }
 
 /* Stats querying from users */

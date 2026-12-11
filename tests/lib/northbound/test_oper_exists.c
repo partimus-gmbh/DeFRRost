@@ -258,7 +258,7 @@ int main(int argc, char **argv)
 	vty_init(master, false);
 	lib_cmd_init();
 	debug_init();
-	nb_init(master, modules, array_size(modules), false, false);
+	nb_init(master, modules, array_size(modules), false);
 
 	/* Create artificial data. */
 	data_tree = load_data();

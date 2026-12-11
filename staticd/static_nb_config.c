@@ -138,7 +138,7 @@ static int static_path_list_create(struct nb_cb_create_args *args)
 		 * A l3mdev device points at a specific table that it
 		 * relates to and a set of interfaces it belongs to.
 		 */
-		if (table_id && (strcmp(vrf, vrf_get_default_name()) != 0)) {
+		if (table_id && (strcmp(vrf, VRF_DEFAULT_NAME) != 0)) {
 			snprintf(args->errmsg, args->errmsg_len,
 				 "%% table param only available in the default VRF");
 			return NB_ERR_VALIDATION;

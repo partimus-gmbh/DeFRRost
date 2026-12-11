@@ -59,6 +59,7 @@ build_rootfs() {
 	done < /vm/inputs.lock
 
 	log "mmdebstrap ${DEBIAN_SUITE} at ${DEBIAN_SNAPSHOT} (SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH})"
+	# non-free for snmp-mibs-downloader only, see packages.txt
 	# The hooks are expanded by mmdebstrap, which passes the root as $1.
 	# shellcheck disable=SC2016
 	mmdebstrap --mode=root --variant=apt --format=tar \
@@ -76,7 +77,7 @@ build_rootfs() {
 		--customize-hook='rm -rf "$1/tmp/vm-build"' \
 		--customize-hook='chroot "$1" dpkg-query -W -f "\${Package} \${Version}\n" | LC_ALL=C sort > /out/manifest/rootfs-packages.txt' \
 		"$DEBIAN_SUITE" "$work/rootfs.tar" \
-		"deb [check-valid-until=no] ${MIRROR} ${DEBIAN_SUITE} main"
+		"deb [check-valid-until=no] ${MIRROR} ${DEBIAN_SUITE} main non-free"
 
 	log "ext4 image from the rootfs tarball"
 	rm -f /out/rootfs.img

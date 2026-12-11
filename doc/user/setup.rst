@@ -147,12 +147,12 @@ particular address. For the full list of options available to all daemons, see
 :ref:`common-invocation-options`.
 
 To pass the same option to every daemon at once, use the
-``frr_global_options`` variable. For example, to set the default VRF's
-name on all daemons:
+``frr_global_options`` variable. For example, to log to a file on all
+daemons:
 
 ::
 
-   frr_global_options="-o vrf-main"
+   frr_global_options="--log file:/var/log/frr/frr.log"
 
 Options set in ``frr_global_options`` are prepended to each daemon's individual
 options.

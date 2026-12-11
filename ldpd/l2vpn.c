@@ -256,6 +256,35 @@ l2vpn_pw_exit(struct l2vpn_pw *pw)
 	lde_imsg_compose_parent(IMSG_KPW_DELETE, 0, &zpw, sizeof(zpw));
 }
 
+/*
+ * The parent's session to zebra is up: zebra holds no pseudowire of ldpd,
+ * as one that came up or closed ldpd's sessions removed them. Each one is
+ * added again, with its labels where it has them.
+ */
+void l2vpn_pw_zebra_replay(void)
+{
+	struct l2vpn *l2vpn;
+	struct l2vpn_pw *pw;
+	struct zapi_pw zpw;
+	struct fec fec;
+	struct fec_node *fn;
+	struct fec_nh *fnh;
+
+	RB_FOREACH (l2vpn, l2vpn_head, &ldeconf->l2vpn_tree)
+		RB_FOREACH (pw, l2vpn_pw_head, &l2vpn->pw_tree) {
+			pw2zpw(pw, &zpw);
+			lde_imsg_compose_parent(IMSG_KPW_ADD, 0, &zpw, sizeof(zpw));
+
+			l2vpn_pw_fec(pw, &fec);
+			fn = (struct fec_node *)fec_find(&ft, &fec);
+			if (fn == NULL)
+				continue;
+			LIST_FOREACH (fnh, &fn->nexthops, entry)
+				if (l2vpn_pw_ok(pw, fnh))
+					lde_send_change_klabel(fn, fnh);
+		}
+}
+
 static void
 l2vpn_pw_fec(struct l2vpn_pw *pw, struct fec *fec)
 {

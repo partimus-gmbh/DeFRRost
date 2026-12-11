@@ -53,11 +53,11 @@ void lua_pushpeer(lua_State *L, const struct peer *peer)
 	{
 		lua_newtable(L);
 		{
-			lua_pushinteger(L, peer->holdtime);
+			lua_pushinteger(L, peer_cfg_holdtime(peer));
 			lua_setfield(L, -2, "hold");
-			lua_pushinteger(L, peer->keepalive);
+			lua_pushinteger(L, peer_cfg_keepalive(peer));
 			lua_setfield(L, -2, "keepalive");
-			lua_pushinteger(L, peer->connect);
+			lua_pushinteger(L, peer_cfg_connect_retry(peer));
 			lua_setfield(L, -2, "connect");
 			lua_pushinteger(L, peer->routeadv);
 			lua_setfield(L, -2, "route_advertisement");

@@ -777,7 +777,7 @@ def end_session(r1, session_number, session_id):
     assert result == [], "zebra still has the session: {}".format(result)
 
 
-def ldp_session(r1, session_id, prefix, synchronous=False, then=None):
+def ldp_session(r1, session_id, prefix, synchronous=False, then=None, instance=0):
     """
     A held LDP session with one route. zebra handles the messages of a
     session in order, so the answer to a chunk request shows that the
@@ -785,10 +785,10 @@ def ldp_session(r1, session_id, prefix, synchronous=False, then=None):
     sent before the answer. The steps of then follow, with a second
     chunk request. Returns the result of each request.
     """
-    request = [get_chunk(ROUTE_LDP, 0, 0, 1), recv("GET_LABEL_CHUNK")]
+    request = [get_chunk(ROUTE_LDP, instance, 0, 1), recv("GET_LABEL_CHUNK")]
     steps = [
-        hello(ROUTE_LDP, session_id=session_id, synchronous=synchronous),
-        route_add(ROUTE_LDP, prefix),
+        hello(ROUTE_LDP, instance, session_id, synchronous),
+        route_add(ROUTE_LDP, prefix, instance),
     ] + request
     if then:
         steps += then + request
@@ -820,6 +820,11 @@ def refused_hello_session(r1, group, num, synchronous, prefix):
     return session_id, results[1]
 
 
+# zebra closes a daemon's sessions together: a session joins the open
+# sessions of its protocol and instance with other session ids. Each case
+# below has an instance of its own, so it knows which sessions share fate.
+
+
 def test_hello_valid_asynchronous():
     "An asynchronous session gets the initial updates and loses its routes"
     r1 = get_r1()
@@ -827,11 +832,11 @@ def test_hello_valid_asynchronous():
     prefix = "198.51.100.31/32"
     session_number = len(sessions)
 
-    results = ldp_session(r1, session_id, prefix)
+    results = ldp_session(r1, session_id, prefix, instance=11)
     assert replayed(results[0]) == REPLAY, "initial updates: {}".format(
         replayed(results[0])
     )
-    assert zebra_sessions(r1, session_id) == [("ldp", 0, True)]
+    assert zebra_sessions(r1, session_id) == [("ldp", 11, True)]
 
     end_session(r1, session_number, session_id)
     _, result = topotest.run_and_expect(
@@ -841,17 +846,17 @@ def test_hello_valid_asynchronous():
 
 
 def test_hello_valid_synchronous():
-    "A synchronous session gets answers only and zebra keeps its routes"
+    "A synchronous session alone gets answers only and zebra keeps its routes"
     r1 = get_r1()
     session_id = 0x51000002
     prefix = "198.51.100.32/32"
     session_number = len(sessions)
 
-    results = ldp_session(r1, session_id, prefix, synchronous=True)
+    results = ldp_session(r1, session_id, prefix, synchronous=True, instance=12)
     assert replayed(results[0]) == [], "initial updates: {}".format(
         replayed(results[0])
     )
-    assert zebra_sessions(r1, session_id) == [("ldp", 0, False)]
+    assert zebra_sessions(r1, session_id) == [("ldp", 12, False)]
 
     # zebra queues the removal of a session's routes while it drops the
     # session. With the queue empty a route that is still there was kept.
@@ -861,6 +866,33 @@ def test_hello_valid_synchronous():
     )
     assert result == 0, "the meta queue of the RIB holds {} entries".format(result)
     assert route_present(r1, prefix), "zebra removed the route of the session"
+
+
+def test_hello_synchronous_end_closes_daemon():
+    "The end of a synchronous session ends the asynchronous one and its routes"
+    r1 = get_r1()
+    async_id, async_prefix = 0x51000003, "198.51.100.33/32"
+    sync_id, sync_prefix = 0x51000004, "198.51.100.34/32"
+
+    ldp_session(r1, async_id, async_prefix, instance=13)
+    sync_number = len(sessions)
+    ldp_session(r1, sync_id, sync_prefix, synchronous=True, instance=13)
+    assert zebra_sessions(r1, async_id) == [("ldp", 13, True)]
+    assert zebra_sessions(r1, sync_id) == [("ldp", 13, False)]
+
+    end_session(r1, sync_number, sync_id)
+    _, result = topotest.run_and_expect(
+        partial(zebra_sessions, r1, async_id), [], count=30, wait=1
+    )
+    assert result == [], "zebra kept the asynchronous session: {}".format(result)
+
+    # The routes belong to the protocol and instance: the ones of the
+    # synchronous session go with the asynchronous session.
+    def routes_left():
+        return [p for p in (async_prefix, sync_prefix) if route_present(r1, p)]
+
+    _, result = topotest.run_and_expect(routes_left, [], count=30, wait=1)
+    assert result == [], "routes of the closed sessions in the RIB: {}".format(result)
 
 
 @pytest.mark.parametrize("num,synchronous", HELLO_CASES, ids=HELLO_IDS)

@@ -668,7 +668,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 			 * entry, then restore it.
 			 */
 			if (zrouter.graceful_restart && is_zero_mac(&mac))
-				zebra_vxlan_stale_hrep_add(*vtep_ip, vni);
+				zebra_vxlan_stale_hrep_add(ifp, *vtep_ip, vni);
 
 			if (IS_ZEBRA_DEBUG_KERNEL)
 				zlog_debug("        Dropping entry because of ZEBRA_NUD_PERMANENT");
@@ -683,7 +683,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 		 */
 		if (zrouter.graceful_restart && IS_ZEBRA_IF_VXLAN(ifp) && (dst_present || nhg_id) &&
 		    !vni_mcast_grp && (CHECK_FLAG(ndm_flags, ZEBRA_NTF_EXT_LEARNED) || sticky))
-			zebra_vxlan_stale_remote_mac_add(&mac, *vtep_ip, sticky, vni);
+			zebra_vxlan_stale_remote_mac_add(ifp, &mac, *vtep_ip, sticky, vni);
 
 
 		if (IS_ZEBRA_IF_VXLAN(ifp)) {

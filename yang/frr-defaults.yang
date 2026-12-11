@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-defaults {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/defaults";
+  prefix frr-def;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "Defaults that depend on the deployment profile.
+
+     A leaf whose default depends on the profile has no YANG default.
+     It carries one 'profile' block per profile that sets it, each with
+     the value for that profile:
+
+       leaf holdtime {
+         type uint16;
+         frr-def:profile 'frr-def:traditional' {
+           frr-def:value '180';
+         }
+         frr-def:profile 'frr-def:datacenter' {
+           frr-def:value '9';
+         }
+       }
+
+     The value of an unset leaf comes from the block of the active
+     profile (defaults/profile). A profile without a block takes the
+     block of its base profile, up to traditional, which every marked
+     leaf must have. A 'before' block inside a profile block gives the
+     value a configuration written by an older FRR release meant: it is
+     read only when such a configuration is loaded, which then writes
+     the old value explicitly.
+
+     A set leaf keeps its value whatever the profile is: unset and set
+     to the profile's value stay different, and a profile change moves
+     only the leaves that are unset. A profile change applies at once
+     and can reset BGP sessions (timers, capabilities).
+
+     Tools that do not know the extensions see a leaf without a
+     default; the description of each marked leaf names the values.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-04 {
+    description
+      "Initial revision.";
+  }
+
+  identity profile {
+    description
+      "Base of all deployment profiles.";
+  }
+
+  identity traditional {
+    base profile;
+    description
+      "Defaults for routers in a provider or enterprise network: slow
+       timers, RFC 8212 policy required on eBGP sessions.";
+  }
+
+  identity datacenter {
+    base traditional;
+    description
+      "Defaults for a data center fabric: fast timers, no policy
+       required on eBGP sessions, neighbor changes logged.";
+  }
+
+  extension profile {
+    argument name;
+    description
+      "The default of the parent leaf in one profile. The argument is
+       a profile identity. Substatements: exactly one 'value' and any
+       number of 'before'.";
+  }
+
+  extension value {
+    argument value;
+    description
+      "The default value, in the lexical form of the parent leaf's
+       type.";
+  }
+
+  extension before {
+    argument version;
+    description
+      "The value a configuration written by an FRR release older than
+       the argument (for example '7.4') meant for an unset leaf.
+       Substatement: exactly one 'value'. Read only when such a
+       configuration is loaded.";
+  }
+
+  container defaults {
+    description
+      "Selection of the defaults.";
+    leaf profile {
+      type identityref {
+        base profile;
+      }
+      default "frr-def:traditional";
+      description
+        "Active profile. Every daemon reads it, a change applies to the
+         unset leaves at once.";
+    }
+  }
+}

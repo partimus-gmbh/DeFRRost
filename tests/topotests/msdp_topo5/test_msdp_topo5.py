@@ -81,7 +81,7 @@ def tgen(request):
 
     # Start Zebra and PIM on all routers
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Start and configure the router daemons
     tgen.start_router()

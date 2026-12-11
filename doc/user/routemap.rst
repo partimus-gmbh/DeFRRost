@@ -7,8 +7,16 @@ Route Maps
 Route maps provide a means to both filter and/or apply actions to route, hence
 allowing policy to be applied to routes.
 
-For a route reflector to apply a ``route-map`` to reflected routes, be sure to
-include ``bgp route-reflector allow-outbound-policy`` in ``router bgp`` mode.
+For a route reflector to apply a ``route-map`` to reflected routes, the route
+reflector must allow outbound policy.
+
+Route maps are configuration data of the YANG module ``frr-route-map``, with
+the match conditions and set actions of the daemons in the augmenting modules
+``frr-bgp-route-map``, ``frr-zebra-route-map``, ``frr-ospf-route-map``,
+``frr-ospf6-route-map`` and ``frr-pim-route-map``. They are written as model
+data, in the YANG section of a configuration file (behind ``yang-config
+json``, see :ref:`md-cli-persistence`) or in the MD-CLI (see :ref:`md-cli`).
+No text command configures them. The show and clear commands below remain.
 
 Route maps are an ordered list of route map entries. Each entry may specify up
 to four distinct sets of clauses:
@@ -37,8 +45,7 @@ to four distinct sets of clauses:
       - :dfn:`deny`: If the entry matches, then finish processing the route-map and
         deny the route (return `deny`).
 
-      The `Matching Policy` is specified as part of the command which defines
-      the ordered entry in the route-map. See below.
+      The `Matching Policy` is the ``action`` leaf of the entry. See below.
 
    Call Action
       Call to another route-map, after any :term:`Set Actions` have been
@@ -105,160 +112,139 @@ cont
 
 .. _route-map-clear-counter-command:
 
-.. clicmd:: clear route-map counter [WORD]
+.. clicmd:: clear route-map counters [WORD]
 
    Clear counters as well as cpu time spent that are being stored about
    the route-map utilization so that subsequent show commands will indicate
    since the last clear. If WORD is specified clear just that particular
    route-map's counters.
 
+
 .. _route-map-command:
 
-Route Map Command
+Route Map Entries
 =================
 
-.. clicmd:: route-map ROUTE-MAP-NAME (permit|deny) ORDER
+A route map is an instance of the list ``route-map`` under
+``frr-route-map:lib``, keyed by its ``name``. Its entries are the list
+``entry``, keyed by ``sequence`` (the order of the entry, 1 to 65535). The
+``action`` leaf of an entry is its ``Match Policy``: *permit* or *deny*.
 
-   Configure the `order`'th entry in `route-map-name` with ``Match Policy`` of
-   either *permit* or *deny*.
+An entry holds its match conditions in the list ``match-condition``, keyed by
+``condition``, and its set actions in the list ``set-action``, keyed by
+``action``. Both keys are YANG identities. The identities of ``frr-route-map``
+are listed below by their bare name, those of an augmenting module with its
+module name as prefix (for example ``frr-bgp-route-map:peer``).
 
 .. _route-map-match-command:
 
-Route Map Match Command
-=======================
+Match Conditions
+================
 
-.. clicmd:: match ip address ACCESS_LIST
+``ipv4-address-list``
+   Matches the specified access list.
 
-   Matches the specified `access_list`
+``ipv4-prefix-list``
+   Matches the specified prefix list.
 
-.. clicmd:: match ip address prefix-list PREFIX_LIST
+``frr-zebra-route-map:ipv4-prefix-length``
+   Matches the specified prefix length (0-32). This is a Zebra specific match
+   condition.
 
-   Matches the specified `PREFIX_LIST`
+``ipv6-address-list``
+   Matches the specified access list.
 
-.. clicmd:: match ip address prefix-len 0-32
+``ipv6-prefix-list``
+   Matches the specified prefix list.
 
-   Matches the specified `prefix-len`. This is a Zebra specific command.
+``frr-zebra-route-map:ipv6-prefix-length``
+   Matches the specified prefix length (0-128). This is a Zebra specific match
+   condition.
 
-.. clicmd:: match ipv6 address ACCESS_LIST
-
-   Matches the specified `access_list`
-
-.. clicmd:: match ipv6 address prefix-list PREFIX_LIST
-
-   Matches the specified `PREFIX_LIST`
-
-.. clicmd:: match ipv6 address prefix-len 0-128
-
-   Matches the specified `prefix-len`. This is a Zebra specific command.
-
-.. clicmd:: match ip next-hop ACCESS_LIST
-
+``ipv4-next-hop-list``
    Match the next-hop according to the given access-list.
 
-.. clicmd:: match ip next-hop address IPV4_ADDR
+``frr-bgp-route-map:ipv4-nexthop``
+   This is a BGP specific match condition. Matches the specified IPv4
+   address.
 
-   This is a BGP specific match command. Matches the specified `ipv4_addr`.
-
-.. clicmd:: match ip next-hop prefix-list PREFIX_LIST
-
+``ipv4-next-hop-prefix-list``
    Match the next-hop according to the given prefix-list.
 
-.. clicmd:: match ipv6 next-hop ACCESS_LIST
-
+``ipv6-next-hop-list``
    Match the next-hop according to the given access-list.
 
-.. clicmd:: match ipv6 next-hop address IPV6_ADDR
+``frr-bgp-route-map:ipv6-nexthop``
+   This is a BGP specific match condition. Matches the specified IPv6
+   address.
 
-   This is a BGP specific match command. Matches the specified `ipv6_addr`.
-
-.. clicmd:: match ipv6 next-hop prefix-list PREFIX_LIST
-
+``ipv6-next-hop-prefix-list``
    Match the next-hop according to the given prefix-list.
 
-.. clicmd:: match as-path AS_PATH
+``frr-bgp-route-map:as-path-list``
+   Matches the specified AS path list.
 
-   Matches the specified `as_path`.
+``match-metric``
+   Matches the specified metric.
 
-.. clicmd:: match metric METRIC
+``match-tag``
+   Matches the specified tag value associated with the route.
 
-   Matches the specified `metric`.
+``frr-bgp-route-map:match-vpn-dataplane``
+   Accept VPN paths with the appropriate dataplane (``mpls``, ``srv6`` or
+   ``vxlan``).
 
-.. clicmd:: match tag <untagged|(1-4294967295)>
+``frr-bgp-route-map:match-local-preference``
+   Matches the specified local preference.
 
-   Matches the specified tag (or untagged) value associated with the route.
+``frr-bgp-route-map:match-community``
+   Matches the specified community list (leaf ``comm-list-name``).
+   ``comm-list-name-exact-match`` specifies to do the exact matching of the
+   communities, while ``comm-list-name-any`` can match any community specified
+   in the community list.
 
-.. clicmd:: match vpn dataplane <mpls|srv6|vxlan>
+``frr-bgp-route-map:src-peer``
+   This is a BGP specific match condition. Matches the source peer if the
+   neighbor was specified in this manner (``src-peer-ipv4-address``,
+   ``src-peer-ipv6-address`` or ``src-peer-interface``). Useful to announce
+   the routes that was originated by the source peer.
 
-   Accept VPN paths with the appropriate dataplane.
+``frr-bgp-route-map:peer``
+   This is a BGP specific match condition.
 
-.. clicmd:: match local-preference METRIC
+   - ``peer-ipv4-address``: matches the peer ip address if the neighbor was
+     specified in this manner.
+   - ``peer-ipv6-address``: matches the peer ipv6 address if the neighbor was
+     specified in this manner.
+   - ``peer-interface``: matches the peer interface name specified if the
+     neighbor was specified in this manner, or the peer group name specified
+     for the peer in question.
 
-   Matches the specified `local-preference`.
+``frr-zebra-route-map:source-protocol``, ``frr-bgp-route-map:source-protocol``
+   This is a ZEBRA and BGP specific match condition. Matches the originating
+   protocol specified.
 
-.. clicmd:: match community COMMUNITY_LIST [<exact-match|any>]
+``frr-zebra-route-map:source-instance``
+   This is a ZEBRA specific match condition. The number is a range from
+   (0-255). Matches the originating protocols instance specified.
 
-   Matches the specified  `community_list`. ``exact-match`` specifies to
-   do the exact matching of the communities, while ``any`` - can match any
-   community specified in COMMUNITY_LIST.
+``frr-bgp-route-map:evpn-route-type``
+   This is a BGP EVPN specific match condition. It matches to EVPN route-type
+   from type-1 (EAD route-type) to type-5 (Prefix route-type), given by its
+   name (ead, macip, multicast, es, prefix).
 
-.. clicmd:: match src-peer [IPV4_ADDR|IPV6_ADDR|INTERFACE_NAME|PEER_GROUP_NAME]
-
-   This is a BGP specific match command. Matches the source peer if the neighbor
-   was specified in this manner. Useful to announce the routes that was originated
-   by the source peer.
-
-.. clicmd:: match peer IPV4_ADDR
-
-   This is a BGP specific match command. Matches the peer ip address
-   if the neighbor was specified in this manner.
-
-.. clicmd:: match peer IPV6_ADDR
-
-   This is a BGP specific match command. Matches the peer ipv6
-   address if the neighbor was specified in this manner.
-
-.. clicmd:: match peer INTERFACE_NAME
-
-  This is a BGP specific match command. Matches the peer
-  interface name specified if the neighbor was specified
-  in this manner.
-
-.. clicmd:: match peer PEER_GROUP_NAME
-
-  This is a BGP specific match command. Matches the peer
-  group name specified for the peer in question.
-
-.. clicmd:: match source-protocol PROTOCOL_NAME
-
-  This is a ZEBRA and BGP specific match command.  Matches the
-  originating protocol specified.
-
-.. clicmd:: match source-instance NUMBER
-
-  This is a ZEBRA specific match command.  The number is a range from (0-255).
-  Matches the originating protocols instance specified.
-
-.. clicmd:: match evpn route-type ROUTE_TYPE_NAME
-
-  This is a BGP EVPN specific match command. It matches to EVPN route-type
-  from type-1 (EAD route-type) to type-5 (Prefix route-type).
-  User can provide in an integral form (1-5) or string form of route-type
-  (i.e ead, macip, multicast, es, prefix).
-
-.. clicmd:: match evpn vni NUMBER
-
-  This is a BGP EVPN specific match command which matches to EVPN VNI id.
-  The number is a range from (1-6777215).
+``frr-bgp-route-map:evpn-vni``
+   This is a BGP EVPN specific match condition which matches to EVPN VNI id.
+   The number is a range from (1-6777215).
 
 .. _route-map-set-command:
 
-Route Map Set Command
-=====================
+Set Actions
+===========
 
 .. program:: configure
 
-.. clicmd:: set tag <untagged|(1-4294967295)>
-
+``set-tag``
    Set a tag on the matched route.
 
    Additionally if you have compiled with the :option:`--enable-realms`
@@ -267,195 +253,140 @@ Route Map Set Command
    a note realms cannot currently be used with the installation of nexthops
    as nexthop groups in the linux kernel.
 
-.. clicmd:: set ip next-hop IPV4_ADDRESS
-
-   Set the BGP nexthop address to the specified IPV4_ADDRESS.  For both
+``ipv4-next-hop``
+   Set the BGP nexthop address to the specified IPv4 address.  For both
    incoming and outgoing route-maps.
 
-.. clicmd:: set ip next-hop peer-address
+``frr-bgp-route-map:set-ipv4-nexthop``
+   With the value ``peer-address``: set the BGP nexthop address to the
+   address of the peer.  For an incoming route-map this means the ip address
+   of our peer is used.  For an outgoing route-map this means the ip address
+   of our self is used to establish the peering with our neighbor.
 
-   Set the BGP nexthop address to the address of the peer.  For an incoming
-   route-map this means the ip address of our peer is used.  For an outgoing
-   route-map this means the ip address of our self is used to establish the
-   peering with our neighbor.
+   With the value ``unchanged``: pass the route through without changing its
+   nexthop.
 
-.. clicmd:: set ip next-hop unchanged
-
-   Set the route-map as unchanged.  Pass the route-map through without
-   changing it's value.
-
-.. clicmd:: set ipv6 next-hop peer-address
-
+``frr-bgp-route-map:ipv6-peer-address``
    Set the BGP nexthop address to the address of the peer.  For an incoming
    route-map this means the ipv6 address of our peer is used.  For an outgoing
    route-map this means the ip address of our self is used to establish the
    peering with our neighbor.
 
-.. clicmd:: set ipv6 next-hop prefer-global
-
+``frr-bgp-route-map:ipv6-prefer-global``
    For Incoming and Import Route-maps if we receive a v6 global and v6 LL
    address for the route, then prefer to use the global address as the nexthop.
 
-.. clicmd:: set ipv6 next-hop global IPV6_ADDRESS
-
-   Set the next-hop to the specified IPV6_ADDRESS for both incoming and
+``frr-bgp-route-map:ipv6-nexthop-global``
+   Set the next-hop to the specified IPv6 address for both incoming and
    outgoing route-maps.
 
-.. clicmd:: set local-preference LOCAL_PREF
+``frr-bgp-route-map:set-local-preference``
+   Set the BGP local preference. A value prefixed with ``+`` is added to the
+   existing local preference, a value prefixed with ``-`` is subtracted from
+   it.
 
-   Set the BGP local preference to `local_pref`.
-
-.. clicmd:: set local-preference +LOCAL_PREF
-
-   Add the BGP local preference to an existing `local_pref`.
-
-.. clicmd:: set local-preference -LOCAL_PREF
-
-   Subtract the BGP local preference from an existing `local_pref`.
-
-.. clicmd:: set distance (1-255)
-
+``frr-bgp-route-map:distance``
    Set the Administrative distance to use for the route.
    This is only locally significant and will not be dispersed to peers.
 
-.. clicmd:: set weight WEIGHT
-
+``frr-bgp-route-map:weight``
    Set the route's weight.
 
-.. clicmd:: set metric <[+|-](1-4294967295)|rtt|+rtt|-rtt|igp|aigp>
-
+``set-metric``
    Set the route metric. When used with BGP, set the BGP attribute MED to a
-   specific value. Use `+`/`-` to add or subtract the specified value to/from
-   the existing/MED. Use `rtt` to set the MED to the round trip time or
-   `+rtt`/`-rtt` to add/subtract the round trip time to/from the MED.
+   specific value (``value``). Use ``add-metric``/``subtract-metric`` to add
+   or subtract the specified value to/from the existing MED. Use
+   ``use-round-trip-time`` to set the MED to the round trip time or
+   ``add-round-trip-time``/``subtract-round-trip-time`` to add/subtract the
+   round trip time to/from the MED.
 
-   If ``igp`` is specified, then the actual value from the IGP protocol is used.
+   If ``use-igp`` is specified, then the actual value from the IGP protocol is
+   used.
 
-   If ``aigp`` is specified, then the actual value from the AIGP metric is used
-   (encoded as MED instead of AIGP attribute).
+   If ``use-aigp`` is specified, then the actual value from the AIGP metric is
+   used (encoded as MED instead of AIGP attribute).
 
-.. clicmd:: set min-metric <(0-4294967295)>
-
+``set-min-metric``
    Set the minimum metric for the route.
 
-.. clicmd:: set max-metric <(0-4294967295)>
-
+``set-max-metric``
    Set the maximum metric for the route.
 
-.. clicmd:: set aigp-metric <igp-metric|[+](0-4294967295)>
-
-   Set the BGP attribute AIGP to a specific value. If ``igp-metric`` is specified,
-   then the value is taken from the IGP protocol, otherwise an arbitrary value.
-   A value of 0 is valid: the route carries the AIGP attribute with a metric
-   of 0, which is compared in the best path selection.
+``frr-bgp-route-map:aigp-metric``
+   Set the BGP attribute AIGP to a specific value. If ``igp-metric`` is
+   specified, then the value is taken from the IGP protocol, otherwise an
+   arbitrary value. A value of 0 is valid: the route carries the AIGP attribute
+   with a metric of 0, which is compared in the best path selection.
 
    If the value is prefixed with ``+``, it is added to the AIGP metric of the
    route, and the result is capped at 0xffffffffffffffff. A route without the
    AIGP attribute is left unchanged. RFC 7311 requires the AIGP metric to be
    increased by a non-zero amount when the nexthop is changed, even on a direct
-   link where no IGP is running: for instance, ``set aigp-metric +10`` in the
+   link where no IGP is running: for instance, an AIGP metric of ``+10`` in the
    outbound route-map of an eBGP neighbor provides this increase.
 
-.. clicmd:: set as-path prepend AS_PATH
-
+``frr-bgp-route-map:as-path-prepend``
    Set the BGP AS path to prepend.
 
-.. clicmd:: set as-path exclude AS-NUMBER...
+``frr-bgp-route-map:as-path-exclude``
+   Drop the given AS numbers from the BGP AS path.
 
-   Drop AS-NUMBER from the BGP AS path.
-
-.. clicmd:: set community COMMUNITY
-
+``frr-bgp-route-map:set-community``
    Set the BGP community attribute.
 
-.. clicmd:: set extended-comm-list delete <EXTCOMMUNITY_LIST_NAME>
-
+``frr-bgp-route-map:extended-comm-list-delete``
    Remove extended communities from a route that match the specified
    extcommunity-list. Both standard and expanded lists may be used. See
    :ref:`bgp-extended-community-lists` in the BGP documentation.
 
-.. clicmd:: set ipv6 next-hop local IPV6_ADDRESS
-
+``ipv6-next-hop``
    Set the BGP-4+ link local IPv6 nexthop address.
 
-.. clicmd:: set origin ORIGIN <egp|igp|incomplete>
+``frr-bgp-route-map:set-origin``
+   Set BGP route origin (``egp``, ``igp`` or ``incomplete``).
 
-   Set BGP route origin.
-
-.. clicmd:: set table (1-4294967295)
-
+``frr-bgp-route-map:table``
    Set the BGP table to a given table identifier
 
-.. clicmd:: set sr-te color (1-4294967295)
-
+``set-sr-te-color``
    Set the color of a SR-TE Policy to be applied to a learned route. The SR-TE
    Policy is uniquely determined by the color and the BGP nexthop.
 
-.. clicmd:: set l3vpn next-hop encapsulation gre
-
+``frr-bgp-route-map:set-l3vpn-nexthop-encapsulation``
    Accept L3VPN traffic over GRE encapsulation.
 
 .. _route-map-call-command:
 
-Route Map Call Command
-======================
+Call Action
+===========
 
-.. clicmd:: call NAME
-
-   Call route-map `name`. If it returns deny, deny the route and
-   finish processing the route-map.
-
+The ``call`` leaf of an entry names a route-map to call. If it returns deny,
+deny the route and finish processing the route-map.
 
 .. _route-map-exit-action-command:
 
-Route Map Exit Action Command
-=============================
+Exit Policy
+===========
 
-.. clicmd:: on-match next
+The ``exit-policy`` leaf of an entry selects the :term:`Exit Policy`:
 
+``next``
    Proceed on to the next entry in the route-map.
 
-.. clicmd:: continue (1-65535)
-
-   Proceed to the specified sequence in the route-map.
-
-.. clicmd:: on-match goto N
-
-   Proceed processing the route-map at the first entry whose order is >= N
-
+``goto``
+   Proceed processing the route-map at the first entry whose order is >= the
+   sequence given in the ``goto-value`` leaf.
 
 .. _route-map-optimization-command:
 
-Route Map Optimization Command
-==============================
+Route Map Optimization
+======================
 
-.. clicmd:: route-map ROUTE-MAP-NAME optimization
-
-   Enable route-map processing optimization for `route-map-name`.
-   The optimization is enabled by default.
-   Instead of sequentially passing through all the route-map indexes
-   until a match is found, the search for the best-match index will be
-   based on a look-up in a prefix-tree. A per-route-map prefix-tree
-   will be constructed for this purpose. The prefix-tree will compose
-   of all the prefixes in all the prefix-lists that are included in the
-   match rule of all the sequences of a route-map.
-
-
-Route Map Examples
-==================
-
-A simple example of a route-map:
-
-.. code-block:: frr
-
-   route-map test permit 10
-    match ip address 10
-    set local-preference 200
-
-
-This means that if a route matches ip access-list number 10 it's
-local-preference value is set to 200.
-
-See :ref:`bgp-configuration-examples` for examples of more sophisticated
-usage of route-maps, including of the ``call`` action.
-
+The ``optimization-disabled`` leaf of a route map controls the route-map
+processing optimization. The optimization is enabled by default.
+Instead of sequentially passing through all the route-map indexes
+until a match is found, the search for the best-match index will be
+based on a look-up in a prefix-tree. A per-route-map prefix-tree
+will be constructed for this purpose. The prefix-tree will compose
+of all the prefixes in all the prefix-lists that are included in the
+match rule of all the sequences of a route-map.

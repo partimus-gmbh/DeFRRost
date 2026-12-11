@@ -101,3 +101,33 @@ TestCapability.okfail(
 TestCapability.okfail(
     "DynCap-SAFI: Dynamic Capability Message, GR, LLGR and Paths-Limit with IANA SAFIs"
 )
+TestCapability.okfail(
+    "DynCapMP-set: Dynamic Capability Message, MP SET of IPv4 multicast, configured, not negotiated"
+)
+TestCapability.okfail(
+    "DynCapMP-set-nego: Dynamic Capability Message, MP SET of IPv6 unicast, negotiated"
+)
+TestCapability.okfail(
+    "DynCapMP-unset: Dynamic Capability Message, MP UNSET of IPv6 unicast, negotiated"
+)
+TestCapability.okfail(
+    "DynCapMP-unset-lu: Dynamic Capability Message, MP UNSET of IPv4 labeled unicast, never negotiated"
+)
+TestCapability.okfail(
+    "DynCap-af: Dynamic Capability Message, per-family capabilities of negotiated families only"
+)
+TestCapability.okfail("OPEN-nofamily: OPEN of a neighbor with no family")
+TestCapability.okfail(
+    "OPEN-nofamily-ext: OPEN of a neighbor with no family, extended optional parameters"
+)
+TestCapability.okfail("OPEN-evpn: OPEN of a neighbor with L2VPN/EVPN")
+TestCapability.okfail(
+    "OPEN-evpn-ext: OPEN of a neighbor with L2VPN/EVPN, extended optional parameters"
+)
+TestCapability.okfail("OPEN-orf: OPEN of a neighbor with IPv4 unicast and prefix ORF")
+TestCapability.okfail(
+    "OPEN-orf-ext: OPEN of a neighbor with IPv4 unicast and prefix ORF, extended optional parameters"
+)
+TestCapability.okfail(
+    "OPEN-addpath-none: OPEN of a neighbor with IPv4 unicast and no ADD-PATH direction"
+)

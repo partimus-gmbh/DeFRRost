@@ -240,7 +240,52 @@ typedef enum {
 	ZEBRA_EVPN_REPLAY_SYNC,
 	ZEBRA_REMOTE_MACIP_PEERS,
 	ZEBRA_EVPN_IRB_HOLD,
+	/*
+	 * bgpd asks for zebra's EVPN state. Body:
+	 * uint8 scope (enum zapi_evpn_replay_scope), uint32 vni (0: any, for
+	 * scope all and ip-vrf), and for scope ip-vrf the VRF name in
+	 * VRF_NAMSIZ bytes. zebra answers once it has read its configuration:
+	 * the state, then ZEBRA_EVPN_REPLAY_DONE with the scope and vni.
+	 * After the body an optional uint32 request id, echoed in the DONE
+	 * (0 if absent).
+	 */
+	ZEBRA_EVPN_REPLAY,
+	/*
+	 * The EVPN mode of bgpd: uint8 enum zapi_evpn_mode. bgpd sends it
+	 * first at every connect; a model bgpd then sends ZEBRA_EVPN_REPLAY of
+	 * scope all, which alone replays zebra's state at a connect.
+	 */
+	ZEBRA_EVPN_MODE,
+	/*
+	 * zebra has sent the routes of a registration's snapshot
+	 * (ZEBRA_REDISTRIBUTE_ADD): every route it has for that VRF, family,
+	 * type and instance came before this message. While zebra's startup
+	 * grace runs (zebra -K) it comes at the end of the grace, after the
+	 * routes their owners added back in it. Body as in
+	 * zapi_redistribute_snapshot_done_encode().
+	 */
+	ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE,
 } zebra_message_types_t;
+
+/* ZEBRA_EVPN_MODE: where zebra takes EVPN on and the VNIs from. */
+enum zapi_evpn_mode {
+	ZAPI_EVPN_MODE_UNSET = 0,   /* zebra only: no bgpd stated one yet */
+	ZAPI_EVPN_MODE_CLASSIC = 1, /* ZEBRA_ADVERTISE_ALL_VNI and the policy messages */
+	ZAPI_EVPN_MODE_MODEL = 2,   /* frr-services */
+};
+
+/*
+ * ZEBRA_EVPN_REPLAY and ZEBRA_EVPN_REPLAY_DONE (body: uint8 complete,
+ * uint8 scope, uint32 vni, then uint8 ready, 0 when EVPN is off and zebra
+ * keeps the request until it goes on, and uint32 the request id, 0 for a
+ * replay nobody asked for). The DONE's VRF is the EVPN VRF it answers for:
+ * that of zebra's read, which may be an underlay EVPN has left since.
+ */
+enum zapi_evpn_replay_scope {
+	ZAPI_EVPN_REPLAY_ALL = 0,
+	ZAPI_EVPN_REPLAY_L2VNI = 1,
+	ZAPI_EVPN_REPLAY_IPVRF = 2,
+};
 
 /*
  * ZEBRA_EVPN_IRB_HOLD: what the IRB sets hold with one MAC, a list in one
@@ -295,6 +340,17 @@ struct redist_table_direct {
 	int table_id;
 };
 
+/*
+ * A registration of a numbered instance of a protocol: the VRF it was made
+ * for and the number. The list of a type holds entries of one kind only:
+ * struct redist_table_direct for ZEBRA_ROUTE_TABLE_DIRECT, this one for
+ * every other type.
+ */
+struct redist_instance {
+	vrf_id_t vrf_id;
+	unsigned short instance;
+};
+
 struct zclient_capabilities {
 	uint32_t ecmp;
 	bool mpls_enabled;
@@ -342,6 +398,14 @@ struct zclient {
 
 	/* Session id (optional) to support clients with multiple sessions */
 	uint32_t session_id;
+
+	/*
+	 * A daemon's ordinary session and its synchronous label manager
+	 * session share fate (zclient_share_fate()): sync is the latter, of
+	 * the ordinary session; owner the former, of the synchronous one.
+	 */
+	struct zclient *sync;
+	struct zclient *owner;
 
 	/* Socket to zebra daemon. */
 	int sock;
@@ -979,14 +1043,36 @@ extern void zclient_init(struct zclient *zc, int redist_default, unsigned short 
 			 struct zebra_privs_t *privs);
 extern int zclient_start(struct zclient *zclient);
 extern void zclient_stop(struct zclient *zclient);
+
+/*
+ * zclient, a daemon's ordinary session to zebra, and sync, its
+ * synchronous session to the label manager (redist_default, instance and
+ * a session id of its own set), share fate, as zebra closes both when one
+ * closes. A failed read or write on either resets both: the daemon hears
+ * of it once, by zclient's zebra_disconnected, and drops what zebra held
+ * for it. Both connect again, the label manager session first (its HELLO
+ * and its label manager connect), then zclient, whose zebra_connected
+ * runs with both up: the daemon asks for its labels and replays there.
+ * Called before zclient connects.
+ */
+extern void zclient_share_fate(struct zclient *zclient, struct zclient *sync);
 extern void zclient_reset(struct zclient *zclient);
 extern void zclient_free(struct zclient *zclient);
 
 extern int zclient_socket_connect(struct zclient *zclient);
 
-extern unsigned short *redist_check_instance(struct redist_proto *red, unsigned short instance);
-extern void redist_add_instance(struct redist_proto *red, unsigned short instance);
-extern void redist_del_instance(struct redist_proto *red, unsigned short instance);
+/*
+ * The registrations of numbered instances (an OSPF instance, a kernel table
+ * of `redistribute table`) are kept per VRF, as zebra keeps them: one VRF's
+ * registration is neither found, nor replaced, nor taken away by another
+ * VRF's of the same number. add keeps one entry per key.
+ */
+extern struct redist_instance *redist_check_instance(struct redist_proto *red, vrf_id_t vrf_id,
+						     unsigned short instance);
+extern void redist_add_instance(struct redist_proto *red, vrf_id_t vrf_id, unsigned short instance);
+extern void redist_del_instance(struct redist_proto *red, vrf_id_t vrf_id, unsigned short instance);
+/* Takes away every numbered instance and table-direct entry of one VRF. */
+extern void redist_del_vrf(struct redist_proto *red, vrf_id_t vrf_id);
 extern void redist_del_all_instances(struct redist_proto *red);
 
 extern struct redist_table_direct *
@@ -1048,6 +1134,12 @@ zebra_redistribute_default_send(int command, struct zclient *zclient, afi_t afi,
 /* Send route notify request to zebra */
 extern int zebra_route_notify_send(int command, struct zclient *zclient,
 				   bool set);
+
+/* ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE of the registration of afi, type, instance in vrf_id. */
+extern int zapi_redistribute_snapshot_done_encode(struct stream *s, vrf_id_t vrf_id, afi_t afi,
+						  int type, unsigned short instance);
+extern int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, int *type,
+						  unsigned short *instance);
 
 /* If state has changed, update state and call zebra_redistribute_send. */
 extern void zclient_redistribute(int command, struct zclient *zclient, afi_t afi, int type,

@@ -10,6 +10,8 @@
 #include "defaults.h"
 #include "lib/version.h"
 
+DEFINE_HOOK(frr_defaults_change, (), ());
+
 static char df_version[128] = FRR_VER_SHORT, df_profile[128] = DFLT_NAME;
 static struct frr_default *dflt_first = NULL, **dflt_next = &dflt_first;
 
@@ -215,14 +217,23 @@ enum frr_default_profile frr_default_chosen(void)
 	return FRR_DEFAULT_TRADITIONAL;
 }
 
+/* A setting of the same profile or version again is no change. */
 void frr_defaults_version_set(const char *version)
 {
+	bool change = strncmp(df_version, version, sizeof(df_version) - 1) != 0;
+
 	strlcpy(df_version, version, sizeof(df_version));
 	frr_defaults_apply();
+	if (change)
+		hook_call(frr_defaults_change);
 }
 
 void frr_defaults_profile_set(const char *profile)
 {
+	bool change = strncmp(df_profile, profile, sizeof(df_profile) - 1) != 0;
+
 	strlcpy(df_profile, profile, sizeof(df_profile));
 	frr_defaults_apply();
+	if (change)
+		hook_call(frr_defaults_change);
 }

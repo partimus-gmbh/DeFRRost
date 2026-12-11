@@ -316,8 +316,8 @@ void zebra_evpn_mac_clear_fwd_info(struct zebra_mac *zmac);
 void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 void zebra_evpn_mac_local_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 void zebra_evpn_mac_dad_clear(struct zebra_mac *mac);
-extern void zebra_vxlan_stale_remote_mac_add(struct ethaddr *macaddr, struct ipaddr vtep_ip,
-					     bool sticky, vni_t vni);
+extern void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
+					     struct ipaddr vtep_ip, bool sticky, vni_t vni);
 
 #ifdef __cplusplus
 }

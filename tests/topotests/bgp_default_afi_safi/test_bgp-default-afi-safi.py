@@ -30,6 +30,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
 from lib.topotest import platform_has_evpn
+from lib.mgmt_edit import edit_ok
 
 
 def build_topo(tgen):
@@ -57,7 +58,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -77,8 +80,27 @@ def test_bgp_default_ipv4_ipv6_unicast():
     step("Check if neighbor 192.168.255.254 is enabled for ipv4 address-family only")
 
     def _bgp_neighbor_ipv4_af_only():
-        tgen.gears["r1"].vtysh_cmd(
-            "conf t\nrouter bgp\nneighbor 192.168.255.254 remote-as external"
+        edit_ok(
+            tgen.gears["r1"],
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "192.168.255.254",
+                                        "remote-as": "external",
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
         )
 
         output = json.loads(tgen.gears["r1"].vtysh_cmd("show bgp summary json"))
@@ -92,8 +114,27 @@ def test_bgp_default_ipv4_ipv6_unicast():
     step("Check if neighbor 192.168.255.254 is enabled for ipv6 address-family only")
 
     def _bgp_neighbor_ipv6_af_only():
-        tgen.gears["r2"].vtysh_cmd(
-            "conf t\nrouter bgp\nneighbor 192.168.255.254 remote-as external"
+        edit_ok(
+            tgen.gears["r2"],
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "192.168.255.254",
+                                        "remote-as": "external",
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
         )
 
         output = json.loads(tgen.gears["r2"].vtysh_cmd("show bgp summary json"))
@@ -107,8 +148,27 @@ def test_bgp_default_ipv4_ipv6_unicast():
     step("Check if neighbor 192.168.255.254 is enabled for evpn address-family only")
 
     def _bgp_neighbor_evpn_af_only():
-        tgen.gears["r3"].vtysh_cmd(
-            "conf t\nrouter bgp\nneighbor 192.168.255.254 remote-as external"
+        edit_ok(
+            tgen.gears["r3"],
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "192.168.255.254",
+                                        "remote-as": "external",
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
         )
 
         output = json.loads(tgen.gears["r3"].vtysh_cmd("show bgp summary json"))
@@ -124,8 +184,27 @@ def test_bgp_default_ipv4_ipv6_unicast():
     )
 
     def _bgp_neighbor_ipv4_ipv6_and_evpn_af():
-        tgen.gears["r4"].vtysh_cmd(
-            "conf t\nrouter bgp\nneighbor 192.168.255.254 remote-as external"
+        edit_ok(
+            tgen.gears["r4"],
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "192.168.255.254",
+                                        "remote-as": "external",
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
         )
 
         output = json.loads(tgen.gears["r4"].vtysh_cmd("show bgp summary json"))

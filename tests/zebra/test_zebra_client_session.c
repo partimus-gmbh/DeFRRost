@@ -1,0 +1,608 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * zebra's client sessions of one protocol and instance through the
+ * production code: a restarted daemon's new session is listed before the
+ * old one's close runs, and what zebra does for "the client" of a
+ * protocol and instance must be done for the new one. A topotest cannot
+ * hold zebra between the two (the old session's close follows within
+ * milliseconds), so the orders are driven here on session objects that
+ * no socket backs.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <linux/rtnetlink.h>
+
+#include "lib/frrevent.h"
+#include "lib/privs.h"
+#include "lib/stream.h"
+
+#include "zebra/rib.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_mpls.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zserv.h"
+
+/* what zebra/main.c has for the rest of zebra */
+struct zebra_privs_t zserv_privs;
+uint32_t rt_table_main_id = RT_TABLE_MAIN;
+uint32_t rcvbufsize = 128 * 1024;
+
+void zebra_main_router_started(void)
+{
+}
+
+void zebra_finalize(struct event *event)
+{
+	_exit(1);
+}
+
+static int failed;
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* the session objects of the test, never freed */
+static struct zserv sessions[64];
+static unsigned int nsessions;
+
+/*
+ * A session of proto, instance and session_id as its HELLO leaves it,
+ * listed as zserv_client_create() lists it. zebra never frees it:
+ * zserv_client_delete() of an ended, unreleased one waits.
+ */
+static struct zserv *session(uint8_t proto, unsigned short instance, uint32_t session_id,
+			     bool synchronous)
+{
+	struct zserv *client;
+
+	assert(nsessions < array_size(sessions));
+	client = &sessions[nsessions++];
+	client->proto = proto;
+	client->instance = instance;
+	client->session_id = session_id;
+	client->synchronous = synchronous;
+	client->sock = -1;
+	client->ended = true;
+	TAILQ_INIT(&client->gr_info_queue);
+	zserv_client_list_add_tail(&zrouter.client_list, client);
+	return client;
+}
+
+/* The session leaves the list, as zserv_close_client() takes it off. */
+static void unlist(struct zserv *client)
+{
+	zserv_client_list_del(&zrouter.client_list, client);
+}
+
+/*
+ * bgpd restarted: its new session said HELLO while the old one is still
+ * listed. A lookup finds the new one, the old one's messages are not
+ * the client's any more; once the old one is gone, the new one stays.
+ */
+static void lookup_finds_the_newest(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	struct zserv *lm = session(ZEBRA_ROUTE_BGP, 0, 1, true);
+	struct zserv *new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	bool ok;
+
+	ok = zserv_find_client(ZEBRA_ROUTE_BGP, 0) == new;
+	ok = ok && zserv_find_client_session(ZEBRA_ROUTE_BGP, 0, 1) == lm;
+	unlist(old);
+	ok = ok && zserv_find_client(ZEBRA_ROUTE_BGP, 0) == new;
+	check("a lookup of a protocol and instance finds the newest session", ok);
+	unlist(lm);
+	unlist(new);
+}
+
+/* client says it has graceful restart in the default VRF, as bgpd does */
+static void gr_capable(struct zserv *client)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_GR_CAPABILITIES);
+	stream_putl(s, 120); /* the stale removal time */
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+}
+
+/*
+ * bgpd with graceful restart restarted: its main session closed and left
+ * its graceful restart state for its successor. The synchronous session
+ * of the label manager (same protocol and instance, another session id)
+ * says HELLO first: it takes none of it. The next asynchronous session
+ * takes all of it, and the state names it as its client from then on.
+ */
+static void gr_to_the_next_asynchronous_session(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	struct zserv *lm, *new;
+	struct client_gr_info *info;
+	bool ok;
+
+	gr_capable(old);
+	ok = old->gr_instance_count == 1 && !TAILQ_EMPTY(&old->gr_info_queue);
+	unlist(old);
+	ok = ok && zebra_gr_client_disconnect(old) == 0;
+
+	lm = session(ZEBRA_ROUTE_BGP, 0, 1, true);
+	zebra_gr_client_reconnect(lm);
+	ok = ok && TAILQ_EMPTY(&lm->gr_info_queue) && lm->gr_instance_count == 0;
+	check("the synchronous session takes no graceful restart state", ok);
+
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	zebra_gr_client_reconnect(new);
+	info = TAILQ_FIRST(&new->gr_info_queue);
+	ok = info && new->gr_instance_count == 1 && info->stale_client_ptr == new &&
+	     info->client_ptr == new && !info->stale_client;
+	check("the next asynchronous session takes the graceful restart state as its client", ok);
+	unlist(lm);
+	unlist(new);
+}
+
+/*
+ * bgpd's session sent remote EVPN state (a MAC/IP route, a VTEP, an ES)
+ * that waits in the meta queue when the session closes with graceful
+ * restart. Its close keeps what it installed, and the successor's refresh
+ * sweeps what it does not send again. An add still queued would be
+ * applied after the close and outlive the session: it goes with it. A
+ * delete still queued is a withdrawal the session made: nothing would
+ * send it again, it stays. What the next session queued stays.
+ */
+/*
+ * A session's close hooks, called as zserv.c calls them: hook_call() is
+ * private to the file that defines the hook, the list of entries is not.
+ */
+static void close_hooks(struct zserv *client)
+{
+	struct hookent *he;
+
+	for (he = _hook_zserv_client_close.entries; he; he = he->next) {
+		if (he->has_arg) {
+			int (*fn)(void *arg, struct zserv *client) = he->hookfn;
+
+			fn(he->hookarg, client);
+		} else {
+			int (*fn)(struct zserv *client) = he->hookfn;
+
+			fn(client);
+		}
+	}
+}
+
+enum queued_kind { QUEUED_MACIP, QUEUED_VTEP, QUEUED_ES };
+
+static void queue_remote(enum queued_kind kind, bool add, struct zserv *client)
+{
+	struct ethaddr mac = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x01 } };
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 }, ip = { .ipa_type = IPADDR_NONE };
+	esi_t esi = {};
+
+	vtep.ipaddr_v4.s_addr = htonl(0xc0000201);
+	switch (kind) {
+	case QUEUED_MACIP:
+		if (add)
+			zebra_rib_queue_evpn_rem_macip_add(100, &mac, &ip, 0, 0, 1, &vtep, &esi,
+							   &vtep, client);
+		else
+			zebra_rib_queue_evpn_rem_macip_del(100, &mac, &ip, &vtep, client);
+		break;
+	case QUEUED_VTEP:
+		if (add)
+			zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 100, &vtep, 0, client);
+		else
+			zebra_rib_queue_evpn_rem_vtep_del(VRF_DEFAULT, 100, &vtep, client);
+		break;
+	case QUEUED_ES:
+		if (add)
+			zebra_rib_queue_evpn_rem_es_add(&esi, &vtep, true, 0, 0, client);
+		else
+			zebra_rib_queue_evpn_rem_es_del(&esi, &vtep, client);
+		break;
+	}
+}
+
+/* the close with graceful restart, as zserv_close_client() runs it */
+static void close_with_gr(struct zserv *client)
+{
+	client->gr_instance_count = 1;
+	unlist(client);
+	close_hooks(client);
+}
+
+static void queued_remote_work_of_a_closed_session(void)
+{
+	struct zserv *old, *new;
+	uint32_t before;
+	bool adds_go = true, deletes_stay = true, next_stays;
+	int kind;
+
+	/* one item of one kind queued at a time: the count names it */
+	for (kind = QUEUED_MACIP; kind <= QUEUED_ES; kind++) {
+		old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+		before = zebra_rib_meta_queue_size();
+		queue_remote(kind, true, old);
+		close_with_gr(old);
+		adds_go = adds_go && zebra_rib_meta_queue_size() == before;
+
+		old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+		before = zebra_rib_meta_queue_size();
+		queue_remote(kind, false, old);
+		close_with_gr(old);
+		deletes_stay = deletes_stay && zebra_rib_meta_queue_size() == before + 1;
+	}
+	check("the remote EVPN adds a session queued go with its close", adds_go);
+	check("the remote EVPN deletes a session queued stay after its close", deletes_stay);
+
+	/* the next session's add stays at the old one's close, goes at its own */
+	old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	before = zebra_rib_meta_queue_size();
+	queue_remote(QUEUED_MACIP, true, old);
+	queue_remote(QUEUED_MACIP, true, new);
+	close_with_gr(old);
+	next_stays = zebra_rib_meta_queue_size() == before + 1;
+	close_with_gr(new);
+	next_stays = next_stays && zebra_rib_meta_queue_size() == before;
+	check("the next session's queued EVPN work stays at the old one's close", next_stays);
+}
+
+/*
+ * A session that is running, as zserv_client_create() lists it and its
+ * HELLO names it. Another user holds it (busy_count), so its close ends
+ * the session and leaves the object, which no pthread and no socket back.
+ */
+static struct zserv *live_session(uint8_t proto, unsigned short instance, uint32_t session_id,
+				  bool synchronous)
+{
+	struct zserv *client = session(proto, instance, session_id, synchronous);
+
+	client->ended = false;
+	client->busy_count = 1;
+	zserv_client_identified(client);
+	return client;
+}
+
+/* the sessions whose close hooks ran, in the order they ran */
+static struct zserv *closed[16];
+static unsigned int nclosed;
+
+static int record_close(struct zserv *client)
+{
+	assert(nclosed < array_size(closed));
+	closed[nclosed++] = client;
+	return 0;
+}
+
+static int close_rank(struct zserv *client)
+{
+	for (unsigned int i = 0; i < nclosed; i++)
+		if (closed[i] == client)
+			return i;
+	return -1;
+}
+
+static bool listed(struct zserv *client)
+{
+	struct zserv *other;
+
+	frr_each (zserv_client_list, &zrouter.client_list, other)
+		if (other == client)
+			return true;
+	return false;
+}
+
+/*
+ * bgpd's two sessions, the ordinary one (graceful restart capable) and
+ * the label manager's, share fate: the close of either closes the other.
+ * The ordinary session's cleanup (its MPLS entries) runs before the label
+ * manager session's (its label chunks go back), whichever of the two
+ * closed first, so zebra never holds an entry of a label it gave back.
+ * Another instance's and another protocol's sessions stay.
+ */
+static void sibling_closes_with_a_session(bool label_manager_first, unsigned short instance)
+{
+	struct zserv *main_s = live_session(ZEBRA_ROUTE_BGP, instance, 0, false);
+	struct zserv *lm = live_session(ZEBRA_ROUTE_BGP, instance, 1, true);
+	struct zserv *other_instance = live_session(ZEBRA_ROUTE_BGP, instance + 1, 0, false);
+	struct zserv *other_proto = live_session(ZEBRA_ROUTE_OSPF, instance, 1, true);
+	bool ok;
+
+	gr_capable(main_s);
+	nclosed = 0;
+	zserv_close_client(label_manager_first ? lm : main_s);
+
+	ok = main_s->ended && lm->ended && !listed(main_s) && !listed(lm);
+	ok = ok && close_rank(main_s) >= 0 && close_rank(lm) > close_rank(main_s);
+	ok = ok && main_s->gr_stale && !lm->gr_stale;
+	ok = ok && !other_instance->ended && listed(other_instance);
+	ok = ok && !other_proto->ended && listed(other_proto);
+	check(label_manager_first
+		      ? "the label manager session's close closes the ordinary session first"
+		      : "the ordinary session's close closes the label manager session after it",
+	      ok);
+	unlist(other_instance);
+	unlist(other_proto);
+}
+
+/* graceful restart forgets a stale session, as its timer would */
+static void unstale(struct zserv *client)
+{
+	struct client_gr_info *info;
+
+	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info)
+		event_cancel(&info->t_stale_removal);
+	zserv_stale_client_list_del(&zrouter.stale_client_list, client);
+}
+
+/*
+ * bgpd restarted: its new label manager session says HELLO while the old
+ * life's two sessions are still listed, and the new ordinary session after
+ * it. The old ordinary session's close closes the old label manager
+ * session, not a session of the new life.
+ */
+static void old_life_closes_alone(void)
+{
+	struct zserv *old_main = live_session(ZEBRA_ROUTE_BGP, 21, 0, false);
+	struct zserv *old_lm = live_session(ZEBRA_ROUTE_BGP, 21, 1, true);
+	struct zserv *new_lm = live_session(ZEBRA_ROUTE_BGP, 21, 1, true);
+	struct zserv *new_main = live_session(ZEBRA_ROUTE_BGP, 21, 0, false);
+	bool ok;
+
+	gr_capable(old_main);
+	zserv_close_client(old_main);
+	ok = old_main->ended && old_lm->ended;
+	ok = ok && !new_lm->ended && !new_main->ended && listed(new_lm) && listed(new_main);
+	check("an old life's close leaves the sessions of the new life", ok);
+
+	/* the new life's ordinary session restarts gracefully in its turn */
+	unstale(old_main);
+	gr_capable(new_main);
+	zserv_close_client(new_lm);
+	ok = new_lm->ended && new_main->ended;
+	check("the new life's sessions share fate with each other", ok);
+}
+
+/*
+ * A protocol's VRF label is installed through its ordinary session and
+ * cached by VRF and family: what zebra holds for the session's protocol
+ * goes with it, graceful restart or not, and nothing of another protocol.
+ * A cached label that stayed made zebra take the same label sent again
+ * for installed and install nothing.
+ */
+static struct zebra_vrf zvrf_default, zvrf_red;
+
+/* the default VRF, which holds zebra's EVPN state */
+static void default_vrf(void)
+{
+	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+
+	if (def->info)
+		return;
+	zvrf_default.vrf = def;
+	def->info = &zvrf_default;
+	zvrf_default.label[AFI_IP] = zvrf_default.label[AFI_IP6] = MPLS_LABEL_NONE;
+	zebra_mpls_init_tables(&zvrf_default);
+	zebra_vxlan_init_tables(&zvrf_default);
+}
+
+/* run zebra's events up to and including the first one of func */
+static void run_events_to(const char *func)
+{
+	struct event ev;
+	bool done = false;
+
+	while (!done && event_fetch(zrouter.master, &ev)) {
+		done = !strcmp(ev.xref->funcname, func);
+		event_call(&ev);
+	}
+}
+
+/*
+ * ospfd with graceful restart ends its restart in the default VRF, for
+ * all address families. zebra's EVPN state is bgpd's: a remote MAC that
+ * bgpd has not refreshed since some earlier time is not ospfd's to sweep.
+ */
+static void another_protocols_restart_keeps_evpn_state(void)
+{
+	struct ethaddr addr = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x02 } };
+	struct zserv *ospf, *bgp;
+	struct zebra_evpn *zevpn;
+	struct zebra_mac *mac;
+
+	default_vrf();
+	zevpn = zebra_evpn_add(4242);
+	mac = zebra_evpn_mac_add(zevpn, &addr);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->gr_refresh_time = 1;
+
+	ospf = session(ZEBRA_ROUTE_OSPF, 0, 0, false);
+	gr_capable(ospf);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 0, 100, 100, false);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("another protocol's graceful restart keeps bgpd's remote MACs",
+	      zebra_evpn_mac_lookup(zevpn, &addr) == mac);
+	unlist(ospf);
+
+	bgp = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	gr_capable(bgp);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 100, 100, false);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("bgpd's own graceful restart sweeps its remote MACs it did not refresh",
+	      !zebra_evpn_mac_lookup(zevpn, &addr));
+	unlist(bgp);
+}
+
+/* a ZEBRA_CLIENT_ROUTE_UPDATE_* of the L2VPN family, as bgpd sends it */
+static void evpn_update(struct zserv *client, uint32_t cap)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, cap);
+	stream_putl(s, AFI_L2VPN);
+	stream_putl(s, SAFI_EVPN);
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+}
+
+/*
+ * bgpd with graceful restart restarted: its old session closed at 5, the
+ * new one takes the restart over and completes its EVPN refresh. Another
+ * client's update pending earlier in zebra's life does not move the
+ * cutoff: a remote MAC or VTEP the old life installed and the new one did
+ * not send again goes, one the new life refreshed after the close, or in
+ * its second (refresh times count seconds), stays.
+ */
+static void handed_over_restart_sweeps_evpn_state(void)
+{
+	struct ethaddr stale = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x03 } };
+	struct ethaddr fresh = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x04 } };
+	struct ipaddr gone = { .ipa_type = IPADDR_V4 }, kept = { .ipa_type = IPADDR_V4 };
+	struct zserv *old, *new;
+	struct zebra_evpn *zevpn;
+	struct zebra_mac *mac;
+
+	default_vrf();
+	zevpn = zebra_evpn_add(4343);
+	gone.ipaddr_v4.s_addr = htonl(0xc0000203);
+	kept.ipaddr_v4.s_addr = htonl(0xc0000205);
+	/* one VTEP the old life sent, one the new life sent in the second of the close */
+	zebra_evpn_vtep_add(zevpn, &gone, 0)->gr_refresh_time = 3;
+	zebra_evpn_vtep_add(zevpn, &kept, 0)->gr_refresh_time = 5;
+	mac = zebra_evpn_mac_add(zevpn, &stale);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->gr_refresh_time = 3;
+	mac = zebra_evpn_mac_add(zevpn, &fresh);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->gr_refresh_time = 6;
+
+	old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	gr_capable(old);
+	unlist(old);
+	zebra_gr_client_disconnect(old);
+	old->restart_time = 5;
+
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	zebra_gr_client_reconnect(new);
+	zrouter.gr_update_pending_time_recorded = true;
+	evpn_update(new, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+	evpn_update(new, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("a restart handed over sweeps the remote MACs the old life left",
+	      !zebra_evpn_mac_lookup(zevpn, &stale));
+	check("a restart handed over keeps the remote MACs the new life sent",
+	      zebra_evpn_mac_lookup(zevpn, &fresh) == mac);
+	check("a restart handed over sweeps the remote VTEPs the old life left",
+	      !zebra_evpn_vtep_find(zevpn, &gone));
+	check("a restart handed over keeps a VTEP sent in the second of the close",
+	      zebra_evpn_vtep_find(zevpn, &kept) != NULL);
+	unlist(new);
+}
+
+static bool stale_listed(struct zserv *client)
+{
+	struct zserv *s;
+
+	frr_each (zserv_stale_client_list, &zrouter.stale_client_list, s)
+		if (s == client)
+			return true;
+	return false;
+}
+
+/*
+ * bgpd's new session took over a restart whose stale timer runs, and
+ * closes too before it completes. The timer it inherited ends the
+ * restart: the stale state goes when it fires.
+ */
+static void second_close_under_the_inherited_timer(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 7, 0, false);
+	struct zserv *new;
+	struct client_gr_info *info;
+	void (*expiry)(struct event *e);
+	bool ok;
+
+	gr_capable(old);
+	unlist(old);
+	zebra_gr_client_disconnect(old);
+	new = session(ZEBRA_ROUTE_BGP, 7, 0, false);
+	zebra_gr_client_reconnect(new);
+	unlist(new);
+	zebra_gr_client_disconnect(new);
+
+	info = TAILQ_FIRST(&new->gr_info_queue);
+	ok = info && info->t_stale_removal && stale_listed(new);
+	if (ok) {
+		/* the timer fires */
+		expiry = info->t_stale_removal->func;
+		event_cancel(&info->t_stale_removal);
+		event_execute(zrouter.master, expiry, info, 0, NULL);
+		run_events_to("zebra_gr_delete_stale_info_client");
+		ok = !stale_listed(new);
+	}
+	check("a second close under the inherited timer goes when the timer fires", ok);
+}
+
+static void vrf_label_goes_with_its_session(void)
+{
+	struct vrf *red = vrf_get(10, "red");
+	struct zserv *main_s, *lm;
+	bool ok;
+
+	default_vrf();
+	zvrf_red.vrf = red;
+	red->info = &zvrf_red;
+	zvrf_red.label[AFI_IP] = 101;
+	zvrf_red.label_proto[AFI_IP] = ZEBRA_ROUTE_BGP;
+	zvrf_red.label[AFI_IP6] = 200;
+	zvrf_red.label_proto[AFI_IP6] = ZEBRA_ROUTE_OSPF;
+
+	main_s = live_session(ZEBRA_ROUTE_BGP, 31, 0, false);
+	lm = live_session(ZEBRA_ROUTE_BGP, 31, 1, true);
+	gr_capable(main_s);
+	zserv_close_client(main_s);
+
+	ok = main_s->ended && lm->ended && main_s->gr_stale;
+	ok = ok && zvrf_red.label[AFI_IP] == MPLS_LABEL_NONE;
+	ok = ok && zvrf_red.label[AFI_IP6] == 200 &&
+	     zvrf_red.label_proto[AFI_IP6] == ZEBRA_ROUTE_OSPF;
+	check("a VRF label goes with its protocol's session, another protocol's stays", ok);
+}
+
+int main(int argc, char **argv)
+{
+	zrouter.master = event_master_create("test");
+	zserv_client_list_init(&zrouter.client_list);
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	zebra_rib_init();
+	zebra_evpn_init();
+
+	/* first: it runs zebra's events, and no other case left a timer */
+	another_protocols_restart_keeps_evpn_state();
+	handed_over_restart_sweeps_evpn_state();
+	second_close_under_the_inherited_timer();
+	lookup_finds_the_newest();
+	gr_to_the_next_asynchronous_session();
+	queued_remote_work_of_a_closed_session();
+
+	hook_register(zserv_client_close, record_close);
+	sibling_closes_with_a_session(true, 11);
+	sibling_closes_with_a_session(false, 13);
+	old_life_closes_alone();
+	vrf_label_goes_with_its_session();
+
+	printf("end.\n");
+	return failed;
+}

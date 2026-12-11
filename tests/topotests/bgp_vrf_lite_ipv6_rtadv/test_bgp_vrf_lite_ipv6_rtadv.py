@@ -82,16 +82,16 @@ def setup_module(mod):
                 )
                 continue
             output = tgen.net[rname].cmd(cmd.format(rname))
-        create_interface_in_kernel(
-            tgen, rname, "loop1", vrf="{}-cust1".format(rname)
-        )
+        create_interface_in_kernel(tgen, rname, "loop1", vrf="{}-cust1".format(rname))
 
     for rname, router in router_list.items():
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     # Initialize all routers.

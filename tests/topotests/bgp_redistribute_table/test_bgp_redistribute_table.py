@@ -28,6 +28,7 @@ from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 # Required to instantiate the topology builder class.
 
@@ -65,7 +66,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     # Initialize all routers.
@@ -235,8 +238,10 @@ def test_step5_no_redistribute_table_2200():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r2"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65501\naddress-family ipv4 unicast\nno redistribute table-direct 2200\n"
+    edit_ok(
+        tgen.gears["r2"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-table-direct[table-id='2200']",
     )
 
     step("r2, check that the 'redistribute' command is not configured")
@@ -260,8 +265,26 @@ def test_step6_redistribute_table_2200():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r2"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65501\naddress-family ipv4 unicast\nredistribute table-direct 2200\n"
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "redistribute-table-direct": [{"table-id": 2200}]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("r2, check that the 'redistribute' command is configured")
@@ -289,7 +312,9 @@ def test_step7_reset_bgp_instance_add_kernel_route_and_add_bgp():
 
     router = tgen.gears["r2"]
     step("r2, removing r2 BGP configuration")
-    router.vtysh_cmd("configure terminal\nno router bgp 65501\n")
+    edit_ok(
+        router, "delete", "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+    )
 
     step("r2, adding new kernel route 172.31.0.15/32 on table 2200")
     cmd = "ip route add 172.31.0.15/32 via 172.31.1.100 table 2200"
@@ -297,7 +322,34 @@ def test_step7_reset_bgp_instance_add_kernel_route_and_add_bgp():
 
     router = tgen.gears["r2"]
     step("r2, restoring r2 BGP configuration")
-    tgen.net["r2"].cmd("vtysh -f {}".format(os.path.join(CWD, "r2/bgpd.conf")))
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "autonomous-system": 65501,
+                            "router-id": "192.0.2.2",
+                            "ebgp-requires-policy": False,
+                            "neighbor": [
+                                {"address": "192.168.0.1", "remote-as": 65500}
+                            ],
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "network": [{"prefix": "172.31.0.2/32"}],
+                                    "redistribute-table-direct": [{"table-id": 2200}],
+                                }
+                            },
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     _check_zebra_rib_r1(True, with_second_route=True)
 

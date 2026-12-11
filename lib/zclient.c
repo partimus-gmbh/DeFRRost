@@ -97,6 +97,11 @@ struct zclient *zclient_new(struct event_loop *master,
    Free zclient structure. */
 void zclient_free(struct zclient *zclient)
 {
+	if (zclient->sync)
+		zclient->sync->owner = NULL;
+	if (zclient->owner)
+		zclient->owner->sync = NULL;
+
 	if (zclient->ibuf)
 		stream_free(zclient->ibuf);
 	if (zclient->obuf)
@@ -112,25 +117,25 @@ static void redist_free_instance(void *data)
 	XFREE(MTYPE_REDIST_INST, data);
 }
 
-unsigned short *redist_check_instance(struct redist_proto *red,
-				      unsigned short instance)
+struct redist_instance *redist_check_instance(struct redist_proto *red, vrf_id_t vrf_id,
+					      unsigned short instance)
 {
 	struct listnode *node;
-	unsigned short *id;
+	struct redist_instance *id;
 
 	if (!red->instances)
 		return NULL;
 
 	for (ALL_LIST_ELEMENTS_RO(red->instances, node, id))
-		if (*id == instance)
+		if (id->vrf_id == vrf_id && id->instance == instance)
 			return id;
 
 	return NULL;
 }
 
-void redist_add_instance(struct redist_proto *red, unsigned short instance)
+void redist_add_instance(struct redist_proto *red, vrf_id_t vrf_id, unsigned short instance)
 {
-	unsigned short *in;
+	struct redist_instance *in;
 
 	red->enabled = 1;
 
@@ -139,21 +144,49 @@ void redist_add_instance(struct redist_proto *red, unsigned short instance)
 		red->instances->del = redist_free_instance;
 	}
 
-	in = XMALLOC(MTYPE_REDIST_INST, sizeof(unsigned short));
-	*in = instance;
+	if (redist_check_instance(red, vrf_id, instance))
+		return;
+
+	in = XCALLOC(MTYPE_REDIST_INST, sizeof(*in));
+	in->vrf_id = vrf_id;
+	in->instance = instance;
 	listnode_add(red->instances, in);
 }
 
-void redist_del_instance(struct redist_proto *red, unsigned short instance)
+void redist_del_instance(struct redist_proto *red, vrf_id_t vrf_id, unsigned short instance)
 {
-	unsigned short *id;
+	struct redist_instance *id;
 
-	id = redist_check_instance(red, instance);
+	id = redist_check_instance(red, vrf_id, instance);
 	if (!id)
 		return;
 
 	listnode_delete(red->instances, id);
 	red->instances->del(id);
+	if (!red->instances->count) {
+		red->enabled = 0;
+		list_delete(&red->instances);
+	}
+}
+
+/*
+ * Both kinds of entry start with their VRF (struct redist_instance and
+ * struct redist_table_direct): a pointer to an entry is a pointer to it.
+ */
+void redist_del_vrf(struct redist_proto *red, vrf_id_t vrf_id)
+{
+	struct listnode *node, *nnode;
+	void *entry;
+
+	if (!red->instances)
+		return;
+
+	for (ALL_LIST_ELEMENTS(red->instances, node, nnode, entry)) {
+		if (*(const vrf_id_t *)entry != vrf_id)
+			continue;
+		listnode_delete(red->instances, entry);
+		red->instances->del(entry);
+	}
 	if (!red->instances->count) {
 		red->enabled = 0;
 		list_delete(&red->instances);
@@ -283,13 +316,17 @@ void zclient_stop(struct zclient *zclient)
 			vrf_bitmap_free(&zclient->redist[afi][i]);
 			zclient->redist[afi][i] = VRF_BITMAP_NULL;
 		}
-		redist_del_instance(
-			&zclient->mi_redist[afi][zclient->redist_default],
-			zclient->instance);
+		/* the marker of the client's own protocol */
+		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
+				    zclient->instance);
 
 		vrf_bitmap_free(&zclient->default_information[afi]);
 		zclient->default_information[afi] = VRF_BITMAP_NULL;
 	}
+
+	/* the label manager session shares the fate of this one */
+	if (zclient->sync)
+		zclient_stop(zclient->sync);
 }
 
 void zclient_reset(struct zclient *zclient)
@@ -299,9 +336,9 @@ void zclient_reset(struct zclient *zclient)
 	zclient_stop(zclient);
 
 	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		redist_del_instance(
-			&zclient->mi_redist[afi][zclient->redist_default],
-			zclient->instance);
+		/* the marker of the client's own protocol */
+		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
+				    zclient->instance);
 
 	zclient_init(zclient, zclient->redist_default, zclient->instance,
 		     zclient->privs);
@@ -348,9 +385,17 @@ static void zclient_disconnected(struct event *event)
 	(*zclient->zebra_disconnected)(zclient);
 }
 
+static void zclient_sync_failed(struct zclient *sync);
+
 static enum zclient_send_status zclient_failed(struct zclient *zclient)
 {
+	if (zclient->synchronous) {
+		zclient_sync_failed(zclient);
+		return ZCLIENT_SEND_FAILURE;
+	}
+
 	zclient->fail++;
+	/* the label manager session goes with it */
 	zclient_stop(zclient);
 	/*
 	 * Notify the daemon from an event: zclient_failed() may be called while
@@ -361,6 +406,63 @@ static enum zclient_send_status zclient_failed(struct zclient *zclient)
 				&zclient->t_disconnected);
 	zclient_event(ZCLIENT_CONNECT, zclient);
 	return ZCLIENT_SEND_FAILURE;
+}
+
+/*
+ * A synchronous session failed, a read or a write on its socket: it is
+ * closed. One that shares fate with an ordinary session fails that one,
+ * which resets both and tells the daemon; while the ordinary session is
+ * not connected, its connection is under way or scheduled and asks for
+ * the label manager session first. Another synchronous session tells its
+ * own zebra_disconnected, if it has one: its daemon connects it again.
+ * Never connected again from here, as an ordinary session is: a HELLO
+ * and the label manager connect are the daemon's or zclient_start()'s.
+ */
+static void zclient_sync_failed(struct zclient *sync)
+{
+	struct zclient *owner = sync->owner;
+
+	sync->fail++;
+	zclient_stop(sync);
+	if (owner) {
+		if (owner->sock >= 0)
+			zclient_failed(owner);
+		return;
+	}
+	if (sync->zebra_disconnected)
+		event_add_event(sync->master, zclient_disconnected, sync, 0, &sync->t_disconnected);
+}
+
+void zclient_share_fate(struct zclient *zclient, struct zclient *sync)
+{
+	zclient->sync = sync;
+	sync->owner = zclient;
+}
+
+/*
+ * The label manager session of zclient connects, the first of the two: its
+ * socket, its HELLO, its connect to the label manager. -1 when one of them
+ * fails: it is closed again.
+ */
+static int zclient_sync_start(struct zclient *sync)
+{
+	zclient_stop(sync);
+	if (zclient_socket_connect(sync) < 0) {
+		if (zclient_debug)
+			zlog_debug("%s: no connection of the label manager session", __func__);
+		return -1;
+	}
+	if (set_nonblocking(sync->sock) < 0)
+		flog_err(EC_LIB_ZAPI_SOCKET, "%s: set_nonblocking(%d) failed", __func__,
+			 sync->sock);
+	if (zclient_send_hello(sync) == ZCLIENT_SEND_FAILURE ||
+	    lm_label_manager_connect(sync, 0) != 0) {
+		zlog_warn("%s: the label manager session did not connect", __func__);
+		zclient_stop(sync);
+		return -1;
+	}
+	sync->fail = 0;
+	return 0;
 }
 
 static void zclient_flush_data(struct event *event)
@@ -620,15 +722,46 @@ enum zclient_send_status zclient_send_localsid(struct zclient *zclient, uint8_t 
 	return zclient_route_send(ZEBRA_ROUTE_ADD, zclient, &api);
 }
 
-static void zclient_send_table_direct(struct zclient *zclient, afi_t afi, int type)
+/*
+ * The registrations of numbered instances and of table-direct that were
+ * made for vrf_id, sent again with command: each VRF's at the registration
+ * (or the deregistration) of that VRF, as its registrations of types
+ * without an instance. The marker of the client's own protocol is not sent.
+ */
+static void zclient_send_instances(struct zclient *zclient, vrf_id_t vrf_id, int command)
 {
 	struct redist_table_direct *table;
-	struct redist_proto *red = &zclient->mi_redist[afi][ZEBRA_ROUTE_TABLE_DIRECT];
+	struct redist_instance *id;
+	struct redist_proto *red;
 	struct listnode *node;
+	afi_t afi;
+	int i;
 
-	for (ALL_LIST_ELEMENTS_RO(red->instances, node, table))
-		zebra_redistribute_send(type, zclient, afi, ZEBRA_ROUTE_TABLE_DIRECT,
-					table->table_id, table->vrf_id);
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+			red = &zclient->mi_redist[afi][i];
+			if (!red->enabled)
+				continue;
+
+			if (i == ZEBRA_ROUTE_TABLE_DIRECT) {
+				for (ALL_LIST_ELEMENTS_RO(red->instances, node, table))
+					if (table->vrf_id == vrf_id)
+						zebra_redistribute_send(command, zclient, afi, i,
+									table->table_id, vrf_id);
+				continue;
+			}
+
+			for (ALL_LIST_ELEMENTS_RO(red->instances, node, id)) {
+				if (id->vrf_id != vrf_id)
+					continue;
+				if (i == zclient->redist_default &&
+				    id->instance == zclient->instance)
+					continue;
+				zebra_redistribute_send(command, zclient, afi, i, id->instance,
+							vrf_id);
+			}
+		}
+	}
 }
 
 /* Send register requests to zebra daemon for the information in a VRF. */
@@ -657,35 +790,8 @@ void zclient_send_reg_requests(struct zclient *zclient, vrf_id_t vrf_id)
 		vrf_bitmap_set(&zclient->redist[afi][zclient->redist_default],
 			       vrf_id);
 
-	/* Flush all redistribute request. */
-	if (vrf_id == VRF_DEFAULT) {
-		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-				if (!zclient->mi_redist[afi][i].enabled)
-					continue;
-
-				if (i == ZEBRA_ROUTE_TABLE_DIRECT) {
-					zclient_send_table_direct(zclient, afi,
-								  ZEBRA_REDISTRIBUTE_ADD);
-					continue;
-				}
-
-				struct listnode *node;
-				unsigned short *id;
-
-				for (ALL_LIST_ELEMENTS_RO(
-					     zclient->mi_redist[afi][i]
-						     .instances,
-					     node, id))
-					if (!(i == zclient->redist_default
-					      && *id == zclient->instance))
-						zebra_redistribute_send(
-							ZEBRA_REDISTRIBUTE_ADD,
-							zclient, afi, i, *id,
-							VRF_DEFAULT);
-			}
-		}
-	}
+	/* the numbered instances of this VRF */
+	zclient_send_instances(zclient, vrf_id, ZEBRA_REDISTRIBUTE_ADD);
 
 	/* Resend all redistribute request. */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
@@ -730,35 +836,8 @@ void zclient_send_dereg_requests(struct zclient *zclient, vrf_id_t vrf_id)
 		vrf_bitmap_unset(&zclient->redist[afi][zclient->redist_default],
 				 vrf_id);
 
-	/* Flush all redistribute request. */
-	if (vrf_id == VRF_DEFAULT) {
-		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-				if (!zclient->mi_redist[afi][i].enabled)
-					continue;
-
-				if (i == ZEBRA_ROUTE_TABLE_DIRECT) {
-					zclient_send_table_direct(zclient, afi,
-								  ZEBRA_REDISTRIBUTE_DELETE);
-					continue;
-				}
-
-				struct listnode *node;
-				unsigned short *id;
-
-				for (ALL_LIST_ELEMENTS_RO(
-					     zclient->mi_redist[afi][i]
-						     .instances,
-					     node, id))
-					if (!(i == zclient->redist_default
-					      && *id == zclient->instance))
-						zebra_redistribute_send(
-							ZEBRA_REDISTRIBUTE_DELETE,
-							zclient, afi, i, *id,
-							VRF_DEFAULT);
-			}
-		}
-	}
+	/* the numbered instances of this VRF */
+	zclient_send_instances(zclient, vrf_id, ZEBRA_REDISTRIBUTE_DELETE);
 
 	/* Flush all redistribute request. */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
@@ -852,9 +931,13 @@ int zclient_start(struct zclient *zclient)
 	if (event_is_scheduled(zclient->t_connect))
 		return 0;
 
-	if (zclient_socket_connect(zclient) < 0) {
+	/* the label manager session first, both or none */
+	if ((zclient->sync && zclient_sync_start(zclient->sync) < 0) ||
+	    zclient_socket_connect(zclient) < 0) {
 		if (zclient_debug)
 			zlog_debug("zclient connection fail");
+		if (zclient->sync)
+			zclient_stop(zclient->sync);
 		zclient->fail++;
 		zclient_event(ZCLIENT_CONNECT, zclient);
 		return -1;
@@ -876,6 +959,10 @@ int zclient_start(struct zclient *zclient)
 	zclient_send_hello(zclient);
 
 	zebra_message_send(zclient, ZEBRA_INTERFACE_ADD, VRF_DEFAULT);
+
+	/* failed already: the reconnection is scheduled */
+	if (zclient->sock < 0)
+		return -1;
 
 	/* Inform the successful connection. */
 	if (zclient->zebra_connected)
@@ -906,7 +993,8 @@ void zclient_init(struct zclient *zclient, int redist_default,
 	zclient->instance = instance;
 	/* Pending: make afi(s) an arg. */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		redist_add_instance(&zclient->mi_redist[afi][redist_default],
+		/* the marker of the client's own protocol */
+		redist_add_instance(&zclient->mi_redist[afi][redist_default], VRF_DEFAULT,
 				    instance);
 
 		/* Set default-information redistribute to zero. */
@@ -2724,6 +2812,36 @@ zebra_redistribute_send(int command, struct zclient *zclient, afi_t afi,
 	return zclient_send_message(zclient);
 }
 
+int zapi_redistribute_snapshot_done_encode(struct stream *s, vrf_id_t vrf_id, afi_t afi, int type,
+					   unsigned short instance)
+{
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE, vrf_id);
+	stream_putc(s, afi);
+	stream_putc(s, type);
+	stream_putw(s, instance);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	return 0;
+}
+
+int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, int *type,
+					   unsigned short *instance)
+{
+	uint8_t afi_byte, type_byte;
+
+	STREAM_GETC(s, afi_byte);
+	STREAM_GETC(s, type_byte);
+	STREAM_GETW(s, *instance);
+	if (afi_byte == AFI_UNSPEC || afi_byte >= AFI_MAX || !zebra_route_type_valid(type_byte))
+		return -1;
+	*afi = afi_byte;
+	*type = type_byte;
+	return 0;
+
+stream_failure:
+	return -1;
+}
+
 enum zclient_send_status
 zebra_redistribute_default_send(int command, struct zclient *zclient, afi_t afi,
 				vrf_id_t vrf_id)
@@ -3447,11 +3565,13 @@ static int zclient_read_sync_response(struct zclient *zclient,
 				continue;
 			flog_err(EC_LIB_ZAPI_SOCKET, "%s: poll failed: %s",
 				 __func__, safe_strerror(errno));
+			zclient_sync_failed(zclient);
 			return -1;
 		}
 		if (pfd.revents & POLLNVAL) {
 			flog_err(EC_LIB_ZAPI_SOCKET, "%s: invalid zclient socket",
 				 __func__);
+			zclient_sync_failed(zclient);
 			return -1;
 		}
 		/*
@@ -3470,6 +3590,8 @@ static int zclient_read_sync_response(struct zclient *zclient,
 	if (ret != 0) {
 		flog_err(EC_LIB_ZAPI_ENCODE, "%s: Invalid Sync Message Reply",
 			 __func__);
+		/* no reply, or one out of step with the stream: the session ends */
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 
@@ -3517,14 +3639,12 @@ int lm_label_manager_connect(struct zclient *zclient, int async)
 	ret = writen(zclient->sock, s->data, stream_get_endp(s));
 	if (ret < 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Can't write to zclient sock");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (ret == 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Zclient sock closed");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (zclient_debug)
@@ -3872,14 +3992,12 @@ int lm_get_label_chunk(struct zclient *zclient, uint8_t keep, uint32_t base,
 	ret = writen(zclient->sock, s->data, stream_get_endp(s));
 	if (ret < 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Can't write to zclient sock");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (ret == 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Zclient sock closed");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (zclient_debug)
@@ -3989,14 +4107,12 @@ int lm_release_label_chunk(struct zclient *zclient, uint32_t start,
 	ret = writen(zclient->sock, s->data, stream_get_endp(s));
 	if (ret < 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Can't write to zclient sock");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (ret == 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Zclient sock connection closed");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 
@@ -4099,15 +4215,13 @@ int tm_get_table_chunk(struct zclient *zclient, uint32_t chunk_size,
 	if (ret < 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "%s: can't write to zclient->sock",
 			 __func__);
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (ret == 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET,
 			 "%s: zclient->sock connection closed", __func__);
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (zclient_debug)
@@ -5048,19 +5162,17 @@ void zclient_redistribute(int command, struct zclient *zclient, afi_t afi,
 		return;
 	}
 
+	/* a numbered instance is registered per VRF */
 	if (instance) {
 		if (command == ZEBRA_REDISTRIBUTE_ADD) {
-			if (redist_check_instance(
-				    &zclient->mi_redist[afi][type], instance))
+			if (redist_check_instance(&zclient->mi_redist[afi][type], vrf_id, instance))
 				return;
-			redist_add_instance(&zclient->mi_redist[afi][type],
-					    instance);
+			redist_add_instance(&zclient->mi_redist[afi][type], vrf_id, instance);
 		} else {
-			if (!redist_check_instance(
-				    &zclient->mi_redist[afi][type], instance))
+			if (!redist_check_instance(&zclient->mi_redist[afi][type], vrf_id,
+						   instance))
 				return;
-			redist_del_instance(&zclient->mi_redist[afi][type],
-					    instance);
+			redist_del_instance(&zclient->mi_redist[afi][type], vrf_id, instance);
 		}
 
 	} else {

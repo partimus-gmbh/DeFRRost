@@ -2230,6 +2230,8 @@ static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum 
 				/* merge the new data into the existing tree */
 				err = lyd_merge_siblings(&ys->top_level_tree, tree,
 							 LYD_MERGE_DESTRUCT);
+				/* consumed, also on an error: the branch has no tree */
+				ys->node_infos[0].inner = NULL;
 				if (err) {
 					flog_err(EC_LIB_NB_OPERATIONAL_DATA,
 						 "%s: unable to merge data tree: %s", __func__,

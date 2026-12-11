@@ -37,6 +37,7 @@
 #include "vrf.h"
 #include "command_match.h"
 #include "command_graph.h"
+#include "model_driven.h"
 #include "qobj.h"
 #include "defaults.h"
 #include "libfrr.h"
@@ -721,9 +722,10 @@ void cmd_variable_complete(struct cmd_token *token, const char *arg,
 	if (!arg)
 		return;
 
+	/* the items that start with arg, in the order the handler gave them */
 	argsz = strlen(arg);
-	for (i = vector_active(tmpcomps); i; i--) {
-		char *item = vector_slot(tmpcomps, i - 1);
+	for (i = 0; i < vector_active(tmpcomps); i++) {
+		char *item = vector_slot(tmpcomps, i);
 		if (strlen(item) >= argsz && !strncmp(item, arg, argsz))
 			vector_set(comps, item);
 		else
@@ -981,27 +983,55 @@ static int cmd_execute_command_real(vector vline, struct vty *vty,
 	if (matched_element->daemon)
 		ret = CMD_SUCCESS_DAEMON;
 	else {
+		/*
+		 * Outside a batch a failed commit that no command reported is
+		 * an old one (the configuration node was left without a
+		 * command, by ^Z for example). It was logged.
+		 */
+		if (!vty->pending_allowed)
+			vty->pending_commit_failed = false;
+
 		if (vty->config) {
 			/* Clear array of enqueued configuration changes. */
 			vty->num_cfg_changes = 0;
+			vty->cfg_changes_overflow = false;
 			memset(&vty->cfg_changes, 0, sizeof(vty->cfg_changes));
 
-			/* Regenerate candidate configuration if necessary. */
-			if (frr_get_cli_mode() == FRR_CLI_CLASSIC
-			    && running_config->version
-				       > vty->candidate_config->version)
+			/*
+			 * Regenerate candidate configuration if necessary. The
+			 * commands that wait in the older candidate for their
+			 * commit are refused first, with a word, not dropped
+			 * with it (nb_cli_pending_commit_check()).
+			 */
+			if (running_config->version > vty->candidate_config->version) {
+				nb_cli_pending_commit_flush(vty);
 				nb_config_replace(vty->candidate_config,
 						  running_config, true);
+			}
 
 			/*
 			 * Perform pending commit (if any) before executing
 			 * non-YANG command.
 			 */
 			if (!(matched_element->attr & CMD_ATTR_YANG))
-				(void)nb_cli_pending_commit_check(vty);
+				nb_cli_pending_commit_flush(vty);
 		}
 
 		ret = matched_element->func(matched_element, vty, argc, argv);
+
+		/*
+		 * The command ended the batch mode (XFRR_end_configuration,
+		 * or it left the configuration node) and a commit of pending
+		 * commands failed on the way, before this command or in it:
+		 * the command has run, its cleanup included, and it fails. A
+		 * status that says the configuration was taken must not hide
+		 * the commit that was refused.
+		 */
+		if (vty->pending_commit_failed && !vty->pending_allowed) {
+			vty->pending_commit_failed = false;
+			if (ret == CMD_SUCCESS || ret == CMD_WARNING)
+				ret = CMD_WARNING_CONFIG_FAILED;
+		}
 	}
 
 	// delete list and cmd_token's in it
@@ -1306,14 +1336,56 @@ int command_config_read_one_line(struct vty *vty,
 	return ret;
 }
 
+/* Whether line is word, with white space around it. */
+static bool config_file_line_is(const char *line, const char *word)
+{
+	size_t len = strlen(word);
+
+	line += strspn(line, " \t");
+	if (strncmp(line, word, len))
+		return false;
+	line += len;
+	return line[strspn(line, " \t\r\n")] == '\0';
+}
+
 /* Configuration make from file. */
 int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num)
 {
+	bool section, replace;
+
+	return config_text_from_file(vty, fp, line_num, &section, &replace);
+}
+
+int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, bool *section,
+			  bool *replace)
+{
 	int ret, error_ret = 0;
 	*line_num = 0;
+	*section = false;
+	*replace = false;
 
 	while (fgets(vty->buf, VTY_BUFSIZ, fp)) {
 		++(*line_num);
+
+		if (yang_config_section_is_divider(vty->buf, replace)) {
+			*section = true;
+			break;
+		}
+
+		/*
+		 * The configuration mode is the file's until its end: an "end"
+		 * line ("show running-config" has one before the section) would
+		 * close it, with its candidate, before the rest of the file and
+		 * its section, as vtysh skips it. An "exit" from the
+		 * configuration node ends the file, its section with it.
+		 */
+		if (config_file_line_is(vty->buf, "end"))
+			continue;
+		if (vty->node == CONFIG_NODE && config_file_line_is(vty->buf, "exit")) {
+			zlog_warn("Configuration file: early exit at line %u, the rest is ignored",
+				  *line_num);
+			break;
+		}
 
 		if (vty_log_commands) {
 			int len = strlen(vty->buf);
@@ -1328,6 +1400,21 @@ int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num)
 		if (ret != CMD_SUCCESS && ret != CMD_WARNING
 		    && ret != CMD_ERR_NOTHING_TODO)
 			error_ret = ret;
+	}
+
+	/*
+	 * fgets() ends the loop on a read error as at the end of the file.
+	 * The daemons read their files at the start without a look at the
+	 * result, so the error is logged here. It does not roll back what
+	 * was applied, and a "no" line that was applied has removed its
+	 * configuration. A line that waits in a batch (mgmtd reads its
+	 * startup files that way) still depends on the commit of that batch.
+	 */
+	if (ferror(fp)) {
+		flog_err_sys(EC_LIB_SYSTEM_CALL,
+			     "Could not read the configuration file after line %u: %s", *line_num,
+			     safe_strerror(errno));
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
 	if (error_ret) {
@@ -1345,7 +1432,7 @@ DEFUN (config_terminal,
        "Configuration terminal\n"
        "Configuration with locked datastores\n")
 {
-	return vty_config_enter(vty, false, false, argc == 3);
+	return vty_config_enter(vty, argc == 3);
 }
 
 /* Enable command */
@@ -1648,6 +1735,8 @@ DEFUN_HIDDEN(show_cli_graph,
 	return CMD_SUCCESS;
 }
 
+DEFINE_HOOK(cmd_config_write_tail, (struct vty *vty), (vty));
+
 static int vty_write_config(struct vty *vty)
 {
 	size_t i;
@@ -1678,6 +1767,8 @@ static int vty_write_config(struct vty *vty)
 	if (vty->type == VTY_TERM) {
 		vty_out(vty, "end\n");
 	}
+
+	hook_call(cmd_config_write_tail, vty);
 
 	return CMD_SUCCESS;
 }

@@ -27,6 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 ASM_GROUP = "229.1.1.1"
 SSM_GROUP = "232.1.1.1"
@@ -112,7 +113,7 @@ def setup_module(mod):
 
     # For all registered routers, load the zebra configuration file
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # After loading the configurations, this function loads configured daemons.
     tgen.start_router()
@@ -377,13 +378,31 @@ def test_pim_ssm_igmp_join_acl():
         """
         ).format(SSM_GROUP)
     )
-    r1.vtysh_cmd(
-        (
-            """
-          configure terminal
-            access-list pim-acl seq 5 permit ip host 10.0.20.2 {} 0.0.0.128
-        """
-        ).format(SSM_GROUP)
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "pim-acl",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "host": "10.0.20.2",
+                                "destination-network": {
+                                    "address": "232.1.1.1",
+                                    "mask": "0.0.0.128",
+                                },
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
     r2.vtysh_cmd(
         (
@@ -510,13 +529,17 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     r3 = tgen.gears["r3"]
 
     # Leave prior tests in a known state.
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-filter:lib/access-list[type='ipv4'][name='pim-acl']/entry[sequence='5']",
+    )
     r1.vtysh_cmd(
         """
-          configure terminal
-            interface r1-eth0
-              no ip multicast boundary pim-acl
-              no ip multicast boundary oil pim-oil-plist
-            no access-list pim-acl seq 5 permit ip host 10.0.20.2 232.1.1.0 0.0.0.128
+        configure terminal
+        interface r1-eth0
+        no ip multicast boundary pim-acl
+        no ip multicast boundary oil pim-oil-plist
         """
     )
     r2.vtysh_cmd(
@@ -542,7 +565,7 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     )
 
     # Deleting a prefix-list while boundary oil remains configured must not
-    # crash pimd; filtering should stop once the list is gone.
+    # crash pimd; the absent list denies every group.
     r1.vtysh_cmd(
         """
           configure terminal
@@ -563,11 +586,8 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=3)
     assert result is None, "Expected IGMP source to be absent but is present"
 
-    r1.vtysh_cmd(
-        """
-          configure terminal
-            no ip prefix-list pim-oil-plist
-        """
+    edit_ok(
+        r1, "delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='pim-oil-plist']"
     )
     test_func = partial(verify_router_running, r1)
     _, result = topotest.run_and_expect(test_func, None, count=5, wait=1)
@@ -583,19 +603,40 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
         """
         ).format(ASM_GROUP, ASM_GROUP)
     )
-    test_func = partial(verify_igmp_source, r1, ASM_GROUP, "*", "r1-eth0")
+    test_func = partial(verify_no_igmp_source, r1, ASM_GROUP, "r1-eth0")
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=3)
     assert (
         result is None
-    ), "Expected IGMP source to be present after prefix-list deletion"
+    ), "Expected IGMP source to be absent after prefix-list deletion"
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "pim-oil-plist",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "ipv4-prefix": "229.1.1.0/24",
+                            },
+                            {"sequence": 20, "action": "permit", "any": [None]},
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
-          configure terminal
-            interface r1-eth0
-              no ip multicast boundary oil pim-oil-plist
-            ip prefix-list pim-oil-plist seq 10 deny 229.1.1.0/24
-            ip prefix-list pim-oil-plist seq 20 permit any
+        configure terminal
+        interface r1-eth0
+        no ip multicast boundary oil pim-oil-plist
         """
     )
     r2.vtysh_cmd(
@@ -629,12 +670,7 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=3)
     assert result is None, "Expected IGMP source to be absent but is present"
 
-    r1.vtysh_cmd(
-        """
-          configure terminal
-            no access-list pim-acl
-        """
-    )
+    edit_ok(r1, "delete", "/frr-filter:lib/access-list[type='ipv4'][name='pim-acl']")
     test_func = partial(verify_router_running, r1)
     _, result = topotest.run_and_expect(test_func, None, count=5, wait=1)
     assert result is None, result
@@ -649,19 +685,49 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
         """
         ).format(SSM_GROUP, SSM_GROUP)
     )
-    test_func = partial(verify_igmp_source, r1, SSM_GROUP, "10.0.20.2", "r1-eth0")
+    test_func = partial(verify_no_igmp_source, r1, SSM_GROUP, "r1-eth0")
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=3)
     assert (
         result is None
-    ), "Expected IGMP source to be present after access-list deletion"
+    ), "Expected IGMP source to be absent after access-list deletion"
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "pim-acl",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "host": "10.0.20.2",
+                                "destination-network": {
+                                    "address": "232.1.1.0",
+                                    "mask": "0.0.0.255",
+                                },
+                            },
+                            {
+                                "sequence": 20,
+                                "action": "permit",
+                                "source-any": [None],
+                                "destination-any": [None],
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
-          configure terminal
-            interface r1-eth0
-              no ip multicast boundary pim-acl
-            access-list pim-acl seq 10 deny ip host 10.0.20.2 232.1.1.0 0.0.0.255
-            access-list pim-acl seq 20 permit ip any any
+        configure terminal
+        interface r1-eth0
+        no ip multicast boundary pim-acl
         """
     )
     r2.vtysh_cmd(
@@ -675,13 +741,42 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     )
 
     # Mixed standard + extended ACL entries must honor first-match order.
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "pim-mixed-acl",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "232.1.1.0/24",
+                            },
+                            {
+                                "sequence": 20,
+                                "action": "deny",
+                                "host": "10.0.20.2",
+                                "destination-network": {
+                                    "address": "232.1.1.0",
+                                    "mask": "0.0.0.255",
+                                },
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
-          configure terminal
-            access-list pim-mixed-acl seq 10 permit 232.1.1.0/24
-            access-list pim-mixed-acl seq 20 deny ip host 10.0.20.2 232.1.1.0 0.0.0.255
-            interface r1-eth0
-              ip multicast boundary pim-mixed-acl
+        configure terminal
+        interface r1-eth0
+        ip multicast boundary pim-mixed-acl
         """
     )
     r2.vtysh_cmd(
@@ -698,12 +793,14 @@ def test_pim_boundary_list_deletion_and_mixed_acl():
     assert result is None, "Expected mixed ACL permit rule to win over later deny"
 
     # Cleanup
+    edit_ok(
+        r1, "delete", "/frr-filter:lib/access-list[type='ipv4'][name='pim-mixed-acl']"
+    )
     r1.vtysh_cmd(
         """
-          configure terminal
-            interface r1-eth0
-              no ip multicast boundary pim-mixed-acl
-            no access-list pim-mixed-acl
+        configure terminal
+        interface r1-eth0
+        no ip multicast boundary pim-mixed-acl
         """
     )
     r2.vtysh_cmd(

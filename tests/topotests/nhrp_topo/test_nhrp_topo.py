@@ -28,6 +28,8 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import config, edit_ok
+from munet.testing.util import retry as vty_retry
 from lib.common_config import (
     required_linux_kernel_version,
     retry,
@@ -497,6 +499,74 @@ def test_nhrp_retry_resolution():
     check_retry_debug_info()
     # Undo iptables rule
     r4.cmd("iptables -D INPUT -i r4-eth0 -j DROP")
+
+
+def vty_answers(router, port):
+    """What the daemon's TCP vty on port says to a connection, until it
+    closed or within 2 s. Empty when it refused the connection."""
+    cmd = "exec 3<>/dev/tcp/127.0.0.1/%d && timeout 2 cat <&3" % port
+    return router.cmd("timeout 5 bash -c '%s'" % cmd)
+
+
+@vty_retry(retry_timeout=30, retry_sleep=0.5)
+def wait_vty(router, port, admitted):
+    out = vty_answers(router, port)
+    return None if bool(out.strip()) == admitted else "vty answered %r" % out
+
+
+def test_vty_access_class():
+    """The access-class of nhrpd's TCP vty names a list mgmtd holds: an
+    absent list refuses every connection, the list made admits, an edit
+    of it refuses again."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config(r1, "configure terminal\nline vty\n access-class VTYX\n")
+    assert wait_vty(r1, 2610, False) is None
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "VTYX",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv4-prefix": "127.0.0.1/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+    assert wait_vty(r1, 2610, True) is None
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "VTYX",
+                        "entry": [{"sequence": 5, "action": "deny"}],
+                    }
+                ]
+            }
+        },
+    )
+    assert wait_vty(r1, 2610, False) is None
+    edit_ok(r1, "delete", "/frr-filter:lib/access-list[type='ipv4'][name='VTYX']")
+    config(r1, "configure terminal\nline vty\nno access-class VTYX")
+    assert wait_vty(r1, 2610, True) is None
 
 
 def test_memory_leak():

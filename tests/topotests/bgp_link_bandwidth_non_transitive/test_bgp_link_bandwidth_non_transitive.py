@@ -38,7 +38,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -68,9 +68,7 @@ def _check_link_bandwidth_export_path(path, where):
 
     ec_str = path.get("extendedCommunity", {}).get("string", "")
     if R1_AS not in ec_str:
-        return "{}: expected r1 AS in link-bandwidth EC, got {!r}".format(
-            where, ec_str
-        )
+        return "{}: expected r1 AS in link-bandwidth EC, got {!r}".format(where, ec_str)
     if EXPORT_LB_MBPS not in ec_str:
         return "{}: expected 50 Mbps link-bandwidth from route-map, got {!r}".format(
             where, ec_str
@@ -112,9 +110,7 @@ def test_replace_non_transitive_link_bandwidth_on_export():
         if not adv_paths:
             return "r1: no paths advertised for {}".format(PREFIX)
 
-        err = _check_link_bandwidth_export_path(
-            adv_paths[0], "r1 advertised-routes"
-        )
+        err = _check_link_bandwidth_export_path(adv_paths[0], "r1 advertised-routes")
         if err:
             return err
 

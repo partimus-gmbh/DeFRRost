@@ -1,0 +1,24 @@
+== an object made
+   validate frr-test-objects
+   finish /frr-test-objects:top/obj[name='a']: changed, old no, in the tree yes, other unset, transaction open
+   commit: ok
+== a leaf that another module augments into the object
+   validate frr-test-objects-aug
+   finish /frr-test-objects:top/obj[name='a']: changed, old yes, in the tree yes, other unset, transaction open
+   commit: ok
+== a leaf of the object's own module beside the augment
+   validate frr-test-objects
+   finish /frr-test-objects:top/obj[name='a']: changed, old yes, in the tree yes, other unset, transaction open
+   commit: ok
+== a leaf of the module outside the object
+   validate frr-test-objects
+   commit: ok
+== the object deleted, the augment in it
+   validate frr-test-objects
+   validate frr-test-objects-aug
+   finish /frr-test-objects:top/obj[name='a']: deleted, old yes, in the tree no, other 3, transaction open
+   commit: ok
+== a path of a module the daemon does not have
+   in a backend: taken, candidate unchanged
+   elsewhere: refused, candidate unchanged
+end.

@@ -322,16 +322,10 @@ static uint8_t *bgpPeerTable(struct variable *v, oid name[], size_t *length,
 		return SNMP_INTEGER(peer->v_keepalive);
 	case BGPPEERHOLDTIMECONFIGURED:
 		*write_method = write_bgpPeerTable;
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
-			return SNMP_INTEGER(peer->holdtime);
-		else
-			return SNMP_INTEGER(peer->v_holdtime);
+		return SNMP_INTEGER(peer_cfg_holdtime(peer));
 	case BGPPEERKEEPALIVECONFIGURED:
 		*write_method = write_bgpPeerTable;
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
-			return SNMP_INTEGER(peer->keepalive);
-		else
-			return SNMP_INTEGER(peer->v_keepalive);
+		return SNMP_INTEGER(peer_cfg_keepalive(peer));
 	case BGPPEERMINROUTEADVERTISEMENTINTERVAL:
 		*write_method = write_bgpPeerTable;
 		return SNMP_INTEGER(peer->v_routeadv);

@@ -30,6 +30,10 @@ from munet.testing.util import pause_test
 
 from lib import topolog, topotest
 
+# the kernel's memory kills before this process (each worker of a parallel
+# run counts from its own start)
+OOM_KILLS_AT_START = topotest.kernel_oom_kills()
+
 try:
     # Used by munet native tests
     from munet.testing.fixtures import stepf, unet  # pylint: disable=all # noqa
@@ -81,6 +85,17 @@ def pytest_addoption(parser):
         "--asan-abort",
         action="store_true",
         help="Configure address sanitizer to abort process on error",
+    )
+
+    parser.addoption(
+        "--asan-quarantine-mb",
+        type=int,
+        metavar="MB",
+        help=(
+            "Freed memory address sanitizer keeps per daemon to catch a use "
+            "after free (its own default is 256). A small value lets more "
+            "parallel workers fit into memory and catches fewer late uses"
+        ),
     )
 
     parser.addoption(
@@ -540,10 +555,15 @@ def pytest_runtest_call(item: pytest.Item) -> None:
 
     tgen = get_topogen()
     if tgen is not None:
-        tgen.log_test_start(item.nodeid)
+        # a daemon that lost its file log fails here, not in a wait for a
+        # log line that never comes
+        dead_logs = tgen.log_test_start(item.nodeid)
+        if dead_logs:
+            logger.error(dead_logs)
+            pytest.fail(dead_logs, pytrace=False)
 
     # Let the default pytest_runtest_call execute the test function
-    yield
+    outcome = yield
 
     if not item.config.option.ignore_backtraces:
         check_for_backtraces(item)
@@ -557,7 +577,13 @@ def pytest_runtest_call(item: pytest.Item) -> None:
         check_for_memleaks(item)
 
     if tgen:
-        tgen.log_test_end(item.nodeid)
+        # a daemon that lost its file log in the test fails it, also in the
+        # last test of a module; a test that failed already keeps its error
+        dead_logs = tgen.log_test_end(item.nodeid)
+        if dead_logs:
+            logger.error(dead_logs)
+            if outcome.excinfo is None:
+                pytest.fail(dead_logs, pytrace=False)
 
 
 def pytest_assertrepr_compare(op, left, right):
@@ -628,6 +654,35 @@ def setup_coverage(config):
         commander.cmd_raises(f"chmod 2775 {gcdadir}")
 
 
+def make_rundir(rundir):
+    """Create rundir and its missing parents with mode 0755. The daemons run
+    as frr and open files below the rundir by name (a log file, a file to
+    load): a directory the harness makes gets its mode here, not from the
+    umask of whatever started the run. A directory that exists is not the
+    harness's to change (/tmp, a group's setgid directory): it keeps its
+    mode, and a mode that keeps others out is only warned about."""
+    path = os.path.abspath(rundir)
+    missing = []
+    while not os.path.isdir(path):
+        missing.append(path)
+        path = os.path.dirname(path)
+    for directory in reversed(missing):
+        try:
+            os.mkdir(directory)
+        except FileExistsError:
+            # another process of the run made it
+            continue
+        os.chmod(directory, 0o755)
+    mode = os.stat(rundir).st_mode
+    if mode & 0o005 != 0o005:
+        logger.warning(
+            "the run directory %s has mode %o: daemons that run as frr may not "
+            "reach their files below it",
+            rundir,
+            mode & 0o7777,
+        )
+
+
 def pytest_configure(config):
     """
     Assert that the environment is correctly configured, and get extra config.
@@ -667,6 +722,7 @@ def pytest_configure(config):
     if not rundir:
         rundir = "/tmp/topotests"
     config.option.rundir = rundir
+    make_rundir(rundir)
 
     if not config.getoption("--junitxml"):
         config.option.xmlpath = os.path.join(rundir, "topotests.xml")
@@ -818,6 +874,11 @@ def pytest_runtest_makereport(item, call):
                 )
             )
             title = "{}/{}".format(modname, item.name)
+            oom_note = topotest.oom_kill_note(
+                OOM_KILLS_AT_START, topotest.kernel_oom_kills()
+            )
+            if oom_note:
+                logger.error('test failed at "%s": %s', title, oom_note)
             if tgen is not None:
                 tgen.log_test_result(test_path, "FAIL")
 
@@ -959,6 +1020,13 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     is_xdist = os.environ["PYTEST_XDIST_MODE"] != "no"
     if config.option.cov_topotest and not is_xdist_worker:
         coverage_finish(terminalreporter, config)
+
+    if not is_xdist_worker:
+        oom_note = topotest.oom_kill_note(
+            OOM_KILLS_AT_START, topotest.kernel_oom_kills()
+        )
+        if oom_note:
+            terminalreporter.write_line("WARNING: " + oom_note)
 
     if (
         is_xdist

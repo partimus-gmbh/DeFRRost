@@ -22,6 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.snmp]
 
@@ -53,7 +54,7 @@ def setup_module(mod):
         router.load_config(
             TopoRouter.RD_BGP,
             os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-            "-M snmp",
+            "-M snmp --model",
         )
         router.load_config(
             TopoRouter.RD_SNMP,
@@ -93,20 +94,30 @@ debug agentx
 def test_bgp_open_notification_change_configuration():
     tgen = get_topogen()
 
-    tgen.gears["rr"].vtysh_multicmd(
-        """
-configure terminal
-router bgp 65004
-neighbor 192.168.12.2  password 8888"
-"""
+    edit_ok(
+        tgen.gears["rr"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.12.2", "tcp-md5-password": '8888"'}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     tgen.net["r2"].cmd("snmpwalk -v 2c -c public 127.0.0.1 .1.3.6.1.4.1.7336.4.2.1")
-    tgen.gears["rr"].vtysh_multicmd(
-        """
-configure terminal
-router bgp 65004
-no neighbor 192.168.12.2  password 8888"
-"""
+    edit_ok(
+        tgen.gears["rr"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.12.2']/tcp-md5-password",
     )
 
     def _check_bgp_session():

@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok, edits_ok
 
 
 def setup_module(mod):
@@ -39,7 +40,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -73,12 +76,24 @@ def test_bgp_orf():
     assert result is None, "Can't converge at R2"
 
     step("Mark routes from R1 as graceful-shutdown")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-            router bgp
-                neighbor 192.168.1.1 graceful-shutdown
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.1.1", "graceful-shutdown": True}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_peer_graceful_shutdown():
@@ -100,12 +115,10 @@ def test_bgp_orf():
     ), "local-preference is not 0 and/or graceful-shutdown community missing"
 
     step("Remove graceful-shutdown from R1")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-            router bgp
-                no neighbor 192.168.1.1 graceful-shutdown
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/graceful-shutdown",
     )
 
 
@@ -124,29 +137,58 @@ def test_bgp_peer_graceful_shutdown_originated_routes():
     r2.vtysh_cmd(
         """
         configure terminal
-         interface lo
-          ip address 10.10.10.2/32
-          ip address 10.30.30.2/32
-         exit
-         ip route 10.20.20.2/32 Null0
-         router bgp 65002
-          address-family ipv4 unicast
-           network 10.30.30.2/32
-           redistribute connected
-           redistribute static
-          exit-address-family
-         exit
-        end
-    """
+        interface lo
+        ip address 10.10.10.2/32
+        ip address 10.30.30.2/32
+        exit
+        ip route 10.20.20.2/32 Null0
+        """
+    )
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "network": [{"prefix": "10.30.30.2/32"}],
+                                    "redistribute": [
+                                        {"protocol": "connected"},
+                                        {"protocol": "static"},
+                                    ],
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Configure graceful-shutdown towards R3 (IBGP) only")
-    r2.vtysh_cmd(
-        """
-        configure terminal
-            router bgp
-                neighbor 192.168.2.2 graceful-shutdown
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.2.2", "graceful-shutdown": True}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Check R2 originated routes at R3 (IBGP with gshut) have LOCAL_PREF=0")
@@ -189,24 +231,31 @@ def test_bgp_peer_graceful_shutdown_originated_routes():
     assert result is None, "R2 originated routes at R1 incorrectly have gshut"
 
     step("Cleanup: Remove originated routes config and graceful-shutdown")
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.2.2']/graceful-shutdown",
+                None,
+            ),
+        ],
+    )
     r2.vtysh_cmd(
         """
         configure terminal
-         router bgp 65002
-          no neighbor 192.168.2.2 graceful-shutdown
-          address-family ipv4 unicast
-           no network 10.30.30.2/32
-           no redistribute connected
-           no redistribute static
-          exit-address-family
-         exit
-         no ip route 10.20.20.2/32 Null0
-         interface lo
-          no ip address 10.10.10.2/32
-          no ip address 10.30.30.2/32
-         exit
+        no ip route 10.20.20.2/32 Null0
+        interface lo
+        no ip address 10.10.10.2/32
+        no ip address 10.30.30.2/32
+        exit
         end
-    """
+        """
     )
 
 

@@ -10,6 +10,17 @@ module frr-services {
   import ietf-yang-types {
     prefix yang;
   }
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-vpn-types {
+    prefix frr-vpn-types;
+  }
+  import frr-route-map {
+    prefix frr-route-map;
+  }
+
+  frr-cli:model-driven;
 
   organization
     "FRRouting";
@@ -17,23 +28,29 @@ module frr-services {
     "FRR Users List: <mailto:frog@lists.frrouting.org>
      FRR Development List: <mailto:dev@lists.frrouting.org>";
   description
-    "Per-node service model: domains and tenants (l3vpn) with their
-     bridge domains (vpls), IRB interfaces and first-hop gateways.
+    "Per-node service model: domains and routing instances (l3vpn: the
+     tenants, and the default VRF as the l3vpn named 'default') with
+     their bridge domains (vpls), IRB interfaces and first-hop gateways.
 
-     This revision holds the part that is implemented: bridge domains
-     in VXLAN domains and their IRB with unique and anycast addresses. Route
-     distinguishers, route targets, the L3VNI, endpoints, access ports
-     and Ethernet segments follow in later revisions as compatible
-     additions.
+     Implemented: one VXLAN domain, bridge domains in it with their VNI
+     and MAC/IP advertisement, the extended community settings, and
+     their IRB with unique and anycast addresses. The other EVPN
+     settings (route distinguishers, route targets, the L3VNI and the
+     rest of the 2026-12-05 revision) are in the schema, and the
+     services validation refuses each one by its path until a daemon
+     applies it: no setting is taken and ignored. Endpoints, access
+     ports and Ethernet segments follow in later revisions as
+     compatible additions.
 
      Rules: admin-state is an operational shutdown that keeps the
      configuration, so it never appears in a 'when'. Uniqueness of
      derived values runs in the candidate validation, which shares the
      derivation with the implementation, not in 'unique' or 'must',
-     which can only compare configured values: the VNI per domain, the
-     effective VRF name across tenants and the effective MACs per
-     IRB. Address types keep host bits and carry no zone, so they
-     read back exactly as configured.
+     which can only compare configured values: one domain, a VNI per
+     domain over bridge domains and L3VNIs, the effective VRF name
+     across tenants and the effective MACs per IRB. Address types keep
+     host bits and carry no zone, so they read back exactly as
+     configured.
 
      Copyright (c) 2026 Robin Christ for partimus GmbH
 
@@ -60,6 +77,42 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-09 {
+    description
+      "domain/underlay-l3vpn: the l3vpn whose BGP instance carries the
+       domain's EVPN, the default one or one non-default l3vpn.";
+  }
+  revision 2026-12-08 {
+    description
+      "A domain's transport is one container with exactly one kind, the
+       vxlan presence container, which holds the VXLAN settings. The
+       l3vpn named 'default' is the default VRF and takes no vrf.";
+  }
+  revision 2026-12-06 {
+    description
+      "The address of advertise-primary-ip takes either address family,
+       of the tenant's VXLAN local endpoint; an address of the other
+       family is not applied, and an unspecified, loopback, multicast or
+       link-local one is refused.";
+  }
+  revision 2026-12-05 {
+    description
+      "The EVPN service parts that were BGP configuration: route
+       distinguishers and route targets of tenants and bridge domains,
+       the L3VNI, IP prefix routes, the primary IP, rt2-irb-model,
+       flooding, duplicate address detection, multihoming and gateway
+       IP resolution of a domain. Until a daemon applies one of them,
+       the services validation refuses it by its path. One domain, and
+       a VNI once per domain over bridge domains and L3VNIs. The auto
+       case of a route distinguisher (auto-index); the unset values of
+       the primary IP and MAC, readvertise-evpn-routes, the MAC-VRF site
+       of origin, head-end replication and the rfc8365 route target
+       format as the implementation derives them.";
+  }
+  revision 2026-12-04 {
+    description
+      "Model-driven: configured in the MD-CLI only.";
+  }
   revision 2026-12-03 {
     description
       "arp-nd-community/receive-immutable-flag and the receive-state
@@ -146,6 +199,15 @@ module frr-services {
     }
     description
       "VXLAN network identifier.";
+  }
+
+  typedef route-map-ref {
+    type leafref {
+      path "/frr-route-map:lib/frr-route-map:route-map/frr-route-map:name";
+    }
+    description
+      "An existing route-map: a missing one is refused, and a map that
+       a leaf of this type names cannot be deleted.";
   }
 
   typedef admin-state {
@@ -617,6 +679,241 @@ module frr-services {
       "Where an operational value comes from.";
   }
 
+  typedef rt2-irb-send {
+    type enumeration {
+      enum prefer-symmetric {
+        description
+          "While the tenant has an L3VNI, the MAC/IP routes this node
+           originates for the hosts of the tenant's bridge domains carry
+           the L3 attributes (RFC 9135 section 5.1): Label2 = the L3VNI,
+           the tenant's route targets and the Router's MAC extended
+           community. Peers then route to the hosts through the tenant
+           (symmetric IRB). Without an L3VNI the routes go out without
+           them.";
+      }
+      enum asymmetric-only {
+        description
+          "The MAC/IP routes never carry the L3 attributes. Peers reach
+           the hosts through the bridge domain (asymmetric IRB, RFC 9135
+           section 4), and the tenant's other prefixes through IP prefix
+           routes, which still carry the L3VNI. Interop: for fabrics with
+           asymmetric IRB only, and to keep host routes out of the
+           peers' tenant tables. Upstream FRR calls it
+           'prefix-routes-only'.";
+      }
+    }
+    description
+      "Which IRB model the MAC/IP routes (RT-2) this node sends follow.
+       IP prefix routes (RT-5) are not affected.";
+  }
+
+  typedef flooding {
+    type enumeration {
+      enum head-end-replication {
+        description
+          "BUM traffic is copied to every remote VTEP of the bridge
+           domain (ingress replication, RFC 8365 section 8.3). A bridge
+           domain whose VXLAN device has a multicast group floods
+           through the group instead (PIM-SM) and sends no Inclusive
+           Multicast route.";
+      }
+      enum disable {
+        description
+          "BUM traffic is not sent to remote VTEPs, and no Inclusive
+           Multicast route is advertised.";
+      }
+    }
+    description
+      "How broadcast, unknown unicast and multicast traffic of a bridge
+       domain reaches remote VTEPs.";
+  }
+
+  typedef auto-route-target {
+    type enumeration {
+      enum always {
+        description
+          "The automatic route target is added to the configured ones.";
+      }
+      enum if-no-manual {
+        description
+          "The automatic route target is used only when none is
+           configured.";
+      }
+      enum never {
+        description
+          "No automatic route target.";
+      }
+    }
+    description
+      "When the automatic route target, derived from the AS and the VNI,
+       is used.";
+  }
+
+  typedef auto-route-target-format {
+    type enumeration {
+      enum as-vni {
+        description
+          "'<low 16 bits of the AS>:<VNI>'.";
+      }
+      enum rfc8365 {
+        description
+          "RFC 8365 section 5.1.2.1: the global administrator is the
+           low 16 bits of the AS, as in as-vni, the local administrator
+           carries the VNI with type 1 (VXLAN) in its high bits, so
+           routers of different vendors derive the same value.";
+      }
+    }
+    description
+      "Encoding of the automatic route target.";
+  }
+
+  grouping evpn-route-distinguisher {
+    description
+      "Route distinguisher of an EVPN instance.";
+    container rd {
+      frr-cli:compact-form "route-distinguisher";
+      description
+        "RD of the routes this instance originates. Unset: automatic,
+         '<router ID of l3vpn default>:<VNI>', the L3VNI for a
+         tenant; a VNI above 65535 does not fit the assigned number of
+         a type 1 RD and is refused: set auto-index or an RD. Two
+         instances of this node must not use the same RD (RFC 7432
+         section 7.9, RFC 4364 section 4.2). An ipv4 RD that is the
+         automatic RD of another instance is refused where l3vpn
+         default writes its router-id. With the router ID zebra gives,
+         it is taken, and its instance originates nothing while the
+         automatic RD has the index (an RD conflict, shown with the RD
+         and its holder by show bgp l2vpn evpn vni). The compact form
+         covers the as2, ipv4 and as4 cases; auto-index is a leaf of
+         its own.";
+      uses frr-vpn-types:route-distinguisher {
+        refine "type" {
+          mandatory false;
+        }
+        augment "type" {
+          description
+            "An automatic RD with an index chosen here.";
+          case auto {
+            description
+              "'<router ID of l3vpn default>:<auto-index>' (type 1,
+               RFC 7432 section 7.9).";
+            leaf auto-index {
+              type uint16 {
+                range "1..65535";
+              }
+              description
+                "The assigned number of the automatic RD. Two instances
+                 of this node must not use the same index.";
+            }
+          }
+        }
+      }
+    }
+  }
+
+  grouping evpn-route-targets {
+    description
+      "Route targets of an EVPN instance.";
+    container route-target {
+      description
+        "Route targets the instance imports and exports.";
+      container import {
+        frr-cli:compact-form "import-route-target";
+        description
+          "A received route carrying one of these is imported.";
+        uses frr-vpn-types:import-route-target-set;
+        leaf auto-route-target {
+          type auto-route-target;
+          description
+            "Unset: if-no-manual.";
+        }
+        leaf auto-route-target-format {
+          type auto-route-target-format;
+          description
+            "Unset: the domain's evpn/auto-route-target-format.";
+        }
+      }
+      container export {
+        frr-cli:compact-form "route-target";
+        description
+          "Routes the instance originates carry these.";
+        uses frr-vpn-types:route-target-set;
+        leaf auto-route-target {
+          type auto-route-target;
+          description
+            "Unset: if-no-manual.";
+        }
+        leaf auto-route-target-format {
+          type auto-route-target-format;
+          description
+            "Unset: the domain's evpn/auto-route-target-format.";
+        }
+      }
+    }
+  }
+
+  grouping rt2-irb-model {
+    description
+      "IRB model of originated MAC/IP routes at one level.";
+    container rt2-irb-model {
+      description
+        "IRB model of the MAC/IP routes this node originates. The value
+         comes from the most specific level that sets it: the tenant in
+         one domain (l3vpn/domain/evpn), the tenant (l3vpn/evpn), the
+         domain (domain/evpn), the node (services/evpn).";
+      leaf send {
+        type rt2-irb-send;
+        description
+          "What sent MAC/IP routes carry.";
+      }
+    }
+  }
+
+  grouping ip-prefix-route-family {
+    description
+      "IP prefix routes of one family of a tenant.";
+    leaf advertise {
+      type enable-disable;
+      description
+        "The tenant's routes of this family are advertised as IP prefix
+         routes (RT-5, RFC 9136). Unset: disable.";
+    }
+    leaf export-route-map {
+      type route-map-ref;
+      description
+        "Applied to each route of the family before it is advertised:
+         a denied route is not advertised (one advertised before is
+         withdrawn), the set clauses change the attributes the IP
+         prefix route carries. The next hop and the Router's MAC are
+         this VTEP's whatever the map sets, a next hop the map sets is
+         the gateway IP under gateway-ip enable. A change of the map
+         reaches the advertised routes. Needs advertise enable. Unset:
+         every route is advertised as it is.";
+    }
+    leaf gateway-ip {
+      type enable-disable;
+      description
+        "The routes carry their next hop as gateway IP overlay index
+         (RFC 9136 section 3.2) instead of only the Router's MAC. Unset:
+         disable.";
+    }
+    leaf readvertise-evpn-routes {
+      type enable-disable;
+      description
+        "Routes that the tenant imported directly from EVPN are never
+         advertised again. This leaf governs routes leaked into the
+         tenant from another VRF that imported them from EVPN: enable
+         advertises them as this node's prefix routes, disable does
+         not. Unset: enable.";
+    }
+    leaf originate-default-route {
+      type enable-disable;
+      description
+        "A default route of this family is originated as an IP prefix
+         route, while the tenant has an L3VNI. Unset: disable.";
+    }
+  }
+
   container services {
     description
       "All services of this node and the domains they use.";
@@ -626,12 +923,25 @@ module frr-services {
         "EVPN settings of this node, the least specific level: a domain
          and a bridge domain in a domain may override them.";
       uses evpn-community-settings;
+      container rt2-irb-model {
+        description
+          "See the rt2-irb-model of a tenant.";
+        leaf send {
+          type rt2-irb-send;
+          default "prefer-symmetric";
+          description
+            "What sent MAC/IP routes carry, where no domain or tenant
+             sets it.";
+        }
+      }
     }
 
     list domain {
       key "name";
       description
-        "A network region and its transport.";
+        "A network region and its transport. There are no per domain
+         EVPN instances, so only one domain is supported: the services
+         validation refuses a commit with a second domain.";
 
       leaf name {
         type name-type;
@@ -639,30 +949,48 @@ module frr-services {
           "Domain name.";
       }
 
-      leaf-list transport {
-        type enumeration {
-          enum vxlan {
+      container transport {
+        description
+          "The transport of this domain: exactly one, the case of kind
+           that is present.";
+        choice kind {
+          mandatory true;
+          description
+            "The kind of transport. A new kind is a new case.";
+          container vxlan {
+            presence "The domain's data plane is VXLAN.";
             description
-              "VXLAN data plane.";
+              "VXLAN transport.";
+            leaf admin-state {
+              type admin-state;
+              default "enable";
+              description
+                "Operational shutdown of the transport.";
+            }
           }
         }
-        min-elements 1;
-        max-elements 1;
-        description
-          "Transports of this domain. One for now; lifting max-elements
-           later is a compatible change (RFC 7950 section 11).";
       }
 
-      container vxlan {
-        when "../transport = 'vxlan'";
-        description
-          "VXLAN transport.";
-        leaf admin-state {
-          type admin-state;
-          default "enable";
-          description
-            "Operational shutdown of the transport.";
+      leaf underlay-l3vpn {
+        type leafref {
+          path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
         }
+        description
+          "The l3vpn of the domain's underlay: its VRF carries the VXLAN
+           tunnels and its BGP instance is the EVPN instance of the
+           domain. The l2vpn-evpn family and the session setting domain
+           are taken in that instance and refused in every other one.
+           EVPN is on while the instance runs with an autonomous system.
+           With a non-default l3vpn, neither it nor the l3vpn named
+           'default' declares an l3vni. Unset: 'default', the default
+           VRF.
+
+           A change at run time ends EVPN in the old underlay and starts
+           it in the new one: the routes the old instance originated are
+           withdrawn, its EVPN sessions go with the commit that moves
+           them, and the new instance reads the VNIs from zebra and
+           originates again. The instance or the VRF of the underlay
+           that ends takes EVPN with it until it comes back.";
       }
 
       container evpn {
@@ -672,13 +1000,131 @@ module frr-services {
            the defaults live here, over the node's, and a bridge domain
            may override them.";
         uses evpn-community-settings;
+        uses rt2-irb-model;
+        leaf flooding {
+          type flooding;
+          description
+            "Flooding of the bridge domains that do not set their own.
+             Unset: head-end-replication.";
+        }
+        leaf auto-route-target-format {
+          type auto-route-target-format;
+          description
+            "Format of the automatic route targets of the instances that
+             do not set their own. Unset: as-vni.";
+        }
+        container mac-vrf-site-of-origin {
+          frr-cli:compact-form "route-origin";
+          description
+            "Route origin added to the MAC/IP routes (RT-2) and the
+             Inclusive Multicast routes (RT-3) of the domain's bridge
+             domains. A received RT-2 or RT-3 route that carries it is
+             not imported: the VTEPs of one anycast group do not learn
+             each other's hosts. Unset: none.";
+          uses frr-vpn-types:route-origin {
+            refine "type" {
+              mandatory false;
+            }
+          }
+        }
+        leaf resolve-gateway-ip {
+          type enable-disable;
+          description
+            "The gateway IP overlay index of received IP prefix routes is
+             resolved recursively (RFC 9136 section 3.2) and the route
+             installed through it. Unset: disable.";
+        }
+        container duplicate-address-detection {
+          description
+            "Detection of a MAC or IP address that moves between VTEPs
+             too often (RFC 7432 section 15.1).";
+          leaf detect {
+            type enable-disable;
+            description
+              "Unset: enable.";
+          }
+          leaf max-moves {
+            type uint16 {
+              range "2..1000";
+            }
+            description
+              "Moves within detection-time that mark the address
+               duplicate. Unset: 5.";
+          }
+          leaf detection-time {
+            type uint16 {
+              range "2..1800";
+            }
+            units "seconds";
+            description
+              "Unset: 180.";
+          }
+          leaf freeze {
+            type union {
+              type uint16 {
+                range "30..3600";
+              }
+              type enumeration {
+                enum permanent {
+                  description
+                    "Until cleared.";
+                }
+              }
+            }
+            description
+              "A duplicate address keeps its location this long and
+               later moves are ignored. Unset: not frozen, only
+               reported.";
+          }
+        }
+        container multihoming {
+          description
+            "EVPN multihoming (RFC 7432 section 8) in the domain.";
+          leaf ead-es-route-evi-limit {
+            type uint16 {
+              range "1..1000";
+            }
+            description
+              "EVIs listed in one Ethernet A-D per ES route; more EVIs
+               give more routes (RFC 7432 section 8.2). Unset: 128.";
+          }
+          container ead-es-route-target {
+            frr-cli:compact-form "route-target";
+            description
+              "Route targets of the Ethernet A-D per ES routes this node
+               sends. Empty: the route targets of the EVIs.";
+            uses frr-vpn-types:route-target-set;
+          }
+          leaf es-host-routes-use-nexthop-group {
+            type enable-disable;
+            description
+              "Host routes behind a remote Ethernet segment share one
+               next hop group per segment, so a change of the segment's
+               VTEPs updates them all at once. Unset: enable.";
+          }
+          leaf ead-evi-receive {
+            type enable-disable;
+            description
+              "A remote VTEP of a segment is used for an EVI only after
+               its Ethernet A-D per EVI route arrived. disable: the A-D
+               per ES route suffices, for peers that send no per EVI
+               routes. Unset: enable.";
+          }
+          leaf ead-evi-send {
+            type enable-disable;
+            description
+              "This node sends Ethernet A-D per EVI routes for its
+               segments. Unset: enable.";
+          }
+        }
       }
     }
 
     list l3vpn {
       key "name";
       description
-        "A tenant routing instance.";
+        "A routing instance: a tenant in its VRF, or the default VRF as
+         the l3vpn named 'default'.";
 
       must "vrf or string-length(name) <= 15" {
         error-message
@@ -687,16 +1133,19 @@ module frr-services {
 
       leaf name {
         type name-type;
-        must ". != 'default'" {
-          error-message "'default' is reserved (it names the default VRF).";
-        }
         description
-          "Long, stable service name.";
+          "Long, stable service name. 'default' names the default VRF:
+           that l3vpn takes no vrf.";
       }
       leaf vrf {
         type linux-ifname;
         must ". != 'default'" {
-          error-message "'default' is reserved.";
+          error-message
+            "The default VRF is the l3vpn named 'default'.";
+        }
+        must "../name != 'default'" {
+          error-message
+            "The l3vpn named 'default' is the default VRF and takes no vrf.";
         }
         description
           "FRR/Linux VRF name. Unset: the l3vpn name.";
@@ -712,6 +1161,98 @@ module frr-services {
         type value-origin;
         description
           "Where oper-vrf comes from.";
+      }
+
+      container evpn {
+        description
+          "EVPN settings of the tenant for all its domains.";
+        uses rt2-irb-model;
+      }
+
+      list domain {
+        key "name";
+        description
+          "How this tenant appears in one domain: its IP-VRF (RFC 9135).";
+
+        leaf name {
+          type leafref {
+            path "/frr-svc:services/frr-svc:domain/frr-svc:name";
+          }
+          description
+            "The domain.";
+        }
+
+        container evpn {
+          description
+            "EVPN of the tenant in this domain.";
+          leaf l3vni {
+            when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
+               + "/frr-svc:transport/frr-svc:vxlan";
+            type vni;
+            description
+              "L3VNI of the tenant (VXLAN domains). Unset: no symmetric
+               IRB and no IP prefix routes.";
+          }
+          uses evpn-route-distinguisher;
+          uses evpn-route-targets;
+          container ip-prefix-routes {
+            description
+              "IP prefix routes (RT-5, RFC 9136) of the tenant.";
+            container ipv4 {
+              description
+                "IPv4 routes.";
+              uses ip-prefix-route-family;
+            }
+            container ipv6 {
+              description
+                "IPv6 routes.";
+              uses ip-prefix-route-family;
+            }
+          }
+          container advertise-primary-ip {
+            description
+              "IP prefix routes and the MAC/IP routes with L3 attributes
+               carry this VTEP's own address and router MAC as next hop
+               and Router's MAC, not the anycast VTEP address of a
+               multihomed pair, so peers reach the prefixes of this node
+               only through it. It acts only while the tenant's Router's
+               MAC is an anycast (VRR) MAC: otherwise the own address
+               and MAC are advertised anyway.";
+            leaf advertise {
+              type enable-disable;
+              description
+                "Unset: enable.";
+            }
+            leaf address {
+              type inet:ip-address-no-zone;
+              description
+                "Own address, of the family of the tenant's VXLAN local
+                 endpoint (tunnel source): remote VTEPs encapsulate
+                 towards it. Unset: for an IPv4 local endpoint the router
+                 ID of l3vpn default, for an IPv6 one a global IPv6
+                 address of a loopback device of the default VRF other
+                 than the local endpoint. The family of the local endpoint
+                 is known once the L3VNI's VXLAN device exists, and it
+                 changes with the device. While it is not the family of
+                 this address, the address is not applied: the routes
+                 carry what they carry with the leaf unset, and bgpd shows
+                 the address as not applied with the reason and logs it
+                 once per change. An unspecified, limited broadcast,
+                 loopback, multicast or link-local address is refused.";
+            }
+            leaf mac {
+              type yang:mac-address;
+              must "../address" {
+                error-message "mac needs address.";
+              }
+              description
+                "Own router MAC. Unset: the MAC of the SVI of the
+                 tenant's L3VNI. Applied together with address: while
+                 address is not applied, neither is the MAC.";
+            }
+          }
+          uses rt2-irb-model;
+        }
       }
 
       list vpls {
@@ -743,7 +1284,7 @@ module frr-services {
               "EVPN parameters in this domain.";
             leaf vni {
               when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
-                 + "/frr-svc:transport = 'vxlan'";
+                 + "/frr-svc:transport/frr-svc:vxlan";
               type vni;
               mandatory true;
               description
@@ -855,6 +1396,20 @@ module frr-services {
                   }
                 }
               }
+            }
+            uses evpn-route-distinguisher;
+            uses evpn-route-targets;
+            leaf flooding {
+              type flooding;
+              description
+                "Unset: the domain's evpn/flooding.";
+            }
+            leaf advertise-subnet-prefix-route {
+              type enable-disable;
+              description
+                "The subnets of the bridge domain's SVI are advertised as
+                 IP prefix routes of the tenant, for peers without an
+                 IRB in this bridge domain. Unset: disable.";
             }
             container receive-state {
               config false;

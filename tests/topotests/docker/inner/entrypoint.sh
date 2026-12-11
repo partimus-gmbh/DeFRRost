@@ -9,6 +9,13 @@ CDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 set -e
 
+# The daemons run as frr and open files below /tmp/topotests that the
+# tests wrote as root. A runner that starts this script with a tight
+# umask (the QEMU guest agent: 077) makes those files unreadable for
+# them, and a daemon that reopens its log file then loses it.
+log_info "umask was $(umask), set to 022"
+umask 022
+
 #
 # Script begin
 #
