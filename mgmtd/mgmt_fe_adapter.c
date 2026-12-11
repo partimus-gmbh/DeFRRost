@@ -857,12 +857,23 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 	src_ds_ctx = mgmt_ds_get_ctx_by_id(mm, msg->source);
 	dst_ds_ctx = mgmt_ds_get_ctx_by_id(mm, msg->target);
 
+	/*
+	 * Also for a validate-only commit, which needs no lock on running: the
+	 * transaction lock on running is held by a commit or by the first
+	 * configurations of backends (mgmt_txn_cfg.c, txn_init_hold()).
+	 */
 	if (mgmt_ds_is_txn_locked(src_ds_ctx, &txn_id) ||
 	    mgmt_ds_is_txn_locked(dst_ds_ctx, &txn_id)) {
 		fe_session_refuse_implicit(session, msg);
-		fe_session_send_error(session, msg->req_id, false, EBUSY,
-				      "source/target datastore is locked by another transaction txn-id: %" PRIu64,
-				      txn_id);
+		if (mgmt_txn_is_init_lock(txn_id))
+			fe_session_send_error(
+				session, msg->req_id, false, EBUSY,
+				"running is held by mgmtd for the initial configuration of a backend, try again");
+		else
+			fe_session_send_error(
+				session, msg->req_id, false, EBUSY,
+				"source/target datastore is locked by another transaction txn-id: %" PRIu64,
+				txn_id);
 		return;
 	}
 
@@ -990,8 +1001,7 @@ static void fe_session_handle_lock(struct mgmt_fe_session_ctx *session, void *_m
 
 	lock_session = txn_id = 0;
 	held = lock && mgmt_ds_is_locked(ds_ctx, engine, &lock_session, &txn_id);
-	if (held && lock_session == MGMTD_SESSION_ID_NONE && !txn_id) {
-		/* only txn_cfg_be_client_connect() locks without a session */
+	if (held && lock_session == MGMTD_SESSION_ID_NONE && mgmt_txn_is_init_lock(txn_id)) {
 		fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
 				      "Lock of the %s on datastore %s held by mgmtd for the initial configuration of a backend",
 				      cli_engine_name(engine), mgmt_ds_id2name(datastore));
@@ -1434,9 +1444,14 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	/* If committing, make sure no other txn has locks on the datastores */
 	if (commit &&
 	    (mgmt_ds_is_txn_locked(can_ds, &txn_id) || mgmt_ds_is_txn_locked(run_ds, &txn_id))) {
-		fe_session_send_error(session, msg->req_id, false, -EBUSY,
-				      "datastores are locked by another transaction txn-id: %" PRIu64,
-				      txn_id);
+		if (mgmt_txn_is_init_lock(txn_id))
+			fe_session_send_error(
+				session, msg->req_id, false, -EBUSY,
+				"running is held by mgmtd for the initial configuration of a backend, try again");
+		else
+			fe_session_send_error(session, msg->req_id, false, -EBUSY,
+					      "datastores are locked by another transaction txn-id: %" PRIu64,
+					      txn_id);
 		return;
 	}
 

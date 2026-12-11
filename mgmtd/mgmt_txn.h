@@ -98,6 +98,11 @@ extern void mgmt_txn_status_write(struct vty *vty);
 /* ---------------------------------------- */
 
 extern bool mgmt_txn_config_in_progress(void);
+/*
+ * txn_id is the transaction lock on running that the first configurations
+ * of backends hold (mgmt_txn_cfg.c, txn_init_hold()): a refusal names them.
+ */
+extern bool mgmt_txn_is_init_lock(uint64_t txn_id);
 extern uint64_t mgmt_txn_get_session_id(uint64_t txn_id);
 extern uint64_t mgmt_create_txn(uint64_t session_id, enum mgmt_txn_type type);
 extern void mgmt_destroy_txn(uint64_t *txn_id);
