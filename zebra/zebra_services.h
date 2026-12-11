@@ -30,7 +30,8 @@ enum zsvc_unique_on {
  *
  * zsvc_l3vpn_vrf(): the VRF name in use, the configured vrf or the l3vpn
  * name. zsvc_anycast_mac(): an anycast set's MAC for one address family,
- * the configured mac or the RFC 9135 auto MAC. Returns true if configured.
+ * the configured mac, the VRRP MAC of a vrrp set or the RFC 9135 auto MAC.
+ * Returns true if configured.
  * zsvc_anycast_has_af(): whether the set has addresses of the family.
  * zsvc_link_local(): a set's ipv6/link-local (af is the ipv6 node, may be
  * NULL). Returns true and fills ll for an address, sets is_auto for auto.

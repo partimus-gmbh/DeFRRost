@@ -206,6 +206,9 @@ struct zsvc_anycast {
 	struct ethaddr mac4, mac6; /* MAC per address family */
 	bool has4, has6;	   /* addresses of the family configured */
 	enum zsvc_redundancy redundancy;
+	/* redundancy-mode vrrp: vrrp/ipv4/version or vrrp/version */
+	uint8_t vrrp_version4;
+	bool vrrp_ipv4_over_ipv6; /* vrrp/ipv4/advertisement-family ipv6 */
 	enum zsvc_routes routes;
 	uint8_t override;      /* advertise/override-flag, as zsvc_settings */
 	struct in_addr *addr4; /* darr */
@@ -1074,15 +1077,37 @@ static void zsvc_part_addr(const struct zsvc_adv_part *part, uint i, struct ipad
 	}
 }
 
+/* vrrp/ipv4-state, vrrp/ipv6-state */
+enum zsvc_vrrp_state {
+	ZSVC_VRRP_INITIALIZE,
+	ZSVC_VRRP_BACKUP,
+	ZSVC_VRRP_MASTER,
+};
+
+static const char *const zsvc_vrrp_state_names[] = {
+	[ZSVC_VRRP_INITIALIZE] = "initialize",
+	[ZSVC_VRRP_BACKUP] = "backup",
+	[ZSVC_VRRP_MASTER] = "master",
+};
+
 /*
- * Whether vrrpd reported master for the VRRP instance of a vrrp set's
- * family, else why not into why. zebra learns no state from vrrpd yet, so
- * no family of a vrrp set is master: the set serves on no node.
+ * The state of the VRRP instance that elects for a vrrp set's family, with
+ * why it is in initialize into why. With vrrp/ipv4/advertisement-family
+ * ipv6 the IPv6 instance elects for both families. zebra learns no state
+ * from vrrpd yet, so every instance is in initialize: the set serves on no
+ * node.
  */
-static bool zsvc_vrrp_master(const struct zsvc_anycast *set, int family, char *why, size_t whylen)
+static enum zsvc_vrrp_state zsvc_vrrp_state(const struct zsvc_anycast *set, int family, char *why,
+					    size_t whylen)
 {
 	snprintfrr(why, whylen, "vrrpd is not connected");
-	return false;
+	return ZSVC_VRRP_INITIALIZE;
+}
+
+/* Whether this node is the VRRP master of a vrrp set's family. */
+static bool zsvc_vrrp_master(const struct zsvc_anycast *set, int family, char *why, size_t whylen)
+{
+	return zsvc_vrrp_state(set, family, why, whylen) == ZSVC_VRRP_MASTER;
 }
 
 /*
@@ -2632,6 +2657,14 @@ static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node
 	set->has6 = zsvc_anycast_has_af(anode, true);
 	set->redundancy = zsvc_get_redundancy(anode);
 	if (set->redundancy == ZSVC_VRRP) {
+		const char *version = yang_dnode_exists(anode, "vrrp/ipv4/version")
+					      ? yang_dnode_get_string(anode, "vrrp/ipv4/version")
+					      : yang_dnode_get_string(anode, "vrrp/version");
+
+		set->vrrp_version4 = strmatch(version, "2") ? 2 : 3;
+		set->vrrp_ipv4_over_ipv6 =
+			strmatch(yang_dnode_get_string(anode, "vrrp/ipv4/advertisement-family"),
+				 "ipv6");
 		vpls->vrrp_sets++;
 		zsvc_vrrp_count++;
 	}
@@ -3114,6 +3147,58 @@ static struct yang_data *zsvc_anycast_oper_mac_ipv6_get_elem(struct nb_cb_get_el
 	if (!set->has6)
 		return NULL;
 	return yang_data_new_mac(args->xpath, &set->mac6);
+}
+
+static struct yang_data *zsvc_vrrp_state_elem(struct nb_cb_get_elem_args *args, bool ipv6)
+{
+	const struct zsvc_anycast *set = args->list_entry;
+	char why[160];
+
+	if (set->redundancy != ZSVC_VRRP || !(ipv6 ? set->has6 : set->has4))
+		return NULL;
+	return yang_data_new_string(args->xpath,
+				    zsvc_vrrp_state_names[zsvc_vrrp_state(set,
+									  ipv6 ? AF_INET6 : AF_INET,
+									  why, sizeof(why))]);
+}
+
+static struct yang_data *zsvc_anycast_vrrp_ipv4_state_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_vrrp_state_elem(args, false);
+}
+
+static struct yang_data *zsvc_anycast_vrrp_ipv6_state_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_vrrp_state_elem(args, true);
+}
+
+static struct yang_data *zsvc_anycast_vrrp_ipv4_version_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct zsvc_anycast *set = args->list_entry;
+
+	if (set->redundancy != ZSVC_VRRP || !set->has4 || set->vrrp_ipv4_over_ipv6)
+		return NULL;
+	return yang_data_new_uint8(args->xpath, set->vrrp_version4);
+}
+
+/* Why the first family of the set in initialize is there, if one is. */
+static struct yang_data *zsvc_anycast_vrrp_state_detail_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct zsvc_anycast *set = args->list_entry;
+	char why[160];
+
+	if (set->redundancy != ZSVC_VRRP)
+		return NULL;
+	for (int ipv6 = 0; ipv6 < 2; ipv6++) {
+		if (!(ipv6 ? set->has6 : set->has4))
+			continue;
+		why[0] = '\0';
+		if (zsvc_vrrp_state(set, ipv6 ? AF_INET6 : AF_INET, why, sizeof(why)) ==
+			    ZSVC_VRRP_INITIALIZE &&
+		    why[0])
+			return yang_data_new_string(args->xpath, why);
+	}
+	return NULL;
 }
 
 static struct yang_data *zsvc_anycast_mac_origin_get_elem(struct nb_cb_get_elem_args *args)
@@ -3799,6 +3884,22 @@ const struct frr_yang_module_info frr_services_info = {
 		{
 			.xpath = SVC "/l3vpn/vpls/irb/anycast/advertise-detail",
 			.cbs.get_elem = zsvc_anycast_advertise_detail_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/irb/anycast/vrrp/ipv4-state",
+			.cbs.get_elem = zsvc_anycast_vrrp_ipv4_state_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/irb/anycast/vrrp/ipv6-state",
+			.cbs.get_elem = zsvc_anycast_vrrp_ipv6_state_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/irb/anycast/vrrp/ipv4-version",
+			.cbs.get_elem = zsvc_anycast_vrrp_ipv4_version_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/irb/anycast/vrrp/state-detail",
+			.cbs.get_elem = zsvc_anycast_vrrp_state_detail_get_elem,
 		},
 		{
 			.xpath = SVC "/l3vpn/vpls/irb/anycast/peer",
