@@ -811,13 +811,13 @@ static void fe_client_set_vty_callbacks(bool connected)
 		/* only call when connected */
 		vty_config_enter_mgmt_cb = vty_config_enter_mgmt;
 		vty_config_node_exit_mgmt_cb = vty_config_node_exit_mgmt;
-		cmd_init_config_callbacks(NULL, vty_end_config_mgmt);
+		cmd_init_config_callbacks(NULL, vty_end_config_mgmt, NULL);
 		nb_cli_apply_changes_mgmt_cb = nb_cli_apply_changes_mgmt;
 		nb_cli_rpc_mgmt_cb = nb_cli_rpc_mgmt;
 	} else {
 		vty_config_enter_mgmt_cb = NULL;
 		vty_config_node_exit_mgmt_cb = NULL;
-		cmd_init_config_callbacks(NULL, NULL);
+		cmd_init_config_callbacks(NULL, NULL, NULL);
 		nb_cli_apply_changes_mgmt_cb = NULL;
 		nb_cli_rpc_mgmt_cb = NULL;
 	}
