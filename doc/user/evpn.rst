@@ -691,25 +691,215 @@ IPv6 hosts and router advertisements
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 IPv6 hosts learn their default router only from router advertisements.
-frr-services does not send them yet. Configure zebra's router
-advertisements on the device that carries the IPv6 anycast set, on every
-node: the macvlan in mode 2, the SVI in modes 1 and 4. The RAs then come
-from the shared link-local and the shared MAC everywhere, so a host has
-one default router whichever node it is attached to, and keeps it when it
-moves or a node stops sending:
+``router-advertisement`` in the IRB sends them. One address set is the
+source: its MAC is the source MAC and its link-local the source address.
+A node sends while the device of that set is up and has the address, the
+same rule as for the set's routes, but without waiting for BGP.
 
-.. code-block:: frr
+.. code-block:: json
 
-   interface gw100v6 vrf t10
-    no ipv6 nd suppress-ra
-    ipv6 nd prefix 2001:db8:100::/64
+   {
+     "irb": {
+       "advertise-router-flag": "enable",
+       "unique": {"ipv6": {"address": ["2001:db8:100::11/64"]}},
+       "anycast": [
+         {
+           "name": "gw",
+           "ipv6": {"link-local": "fe80::1", "address": ["2001:db8:100::1"]}
+         }
+       ],
+       "router-advertisement": {}
+     }
+   }
 
-Never send RAs from the device carrying the unique set (the SVI in mode
-2): every node would become a separate default router, and a host would
-keep using a node's unique MAC after moving away from it. The device
-needs a link-local to send RAs: configure one, or keep the kernel's
-(``link-local auto``, no ``addrgenmode none`` on that macvlan). With
-``redundancy-mode external-vrrp``, only the active node should send RAs.
+``source anycast <set>`` (the default with one anycast set)
+   Every node that serves the set sends the same advertisements, so a
+   host has one default router wherever it is attached, and keeps it when
+   it moves or a node stops sending. Configure every node alike. With
+   ``redundancy-mode external-vrrp`` only the node whose device has one
+   of the set's configured IPv6 addresses sends, the same rule as for the
+   set's routes. The others read ``standby``, also while their device
+   keeps a link-local of its own (``link-local auto``).
+
+   No node announces that it stops, whether by ``admin-state disable``,
+   by losing the device or by zebra stopping: the other nodes still serve
+   the router, and a final advertisement would take it from every host of
+   the bridge domain. Hosts therefore keep the default route and every
+   ``route`` through the router for their lifetimes, a ``route`` with
+   lifetime ``infinite`` for ever.
+
+   The nodes share no record of what they advertised. What is to be
+   taken from hosts for certain is therefore said by the configuration
+   of every node, which whichever node sends then advertises, also after
+   a handover:
+
+   1. On every node, set the lifetime to 0 and keep the entry
+      configured. For the whole router that is ``router-lifetime 0``
+      and lifetime 0 for every ``route``, every prefix and ``dns``. For
+      one ``route`` or prefix it is that entry's lifetime alone, with
+      ``router-lifetime`` and everything else unchanged. DNS servers and
+      search domains have one lifetime (``dns lifetime``) and can only
+      be retired together.
+   2. Wait until every node that reads ``send-state sending`` has sent
+      three more advertisements to all nodes (``sent-to-all-nodes``).
+      ``sent`` is no measure: it also counts the answers to single hosts
+      and every packet of an advertisement that took several. While no
+      node reads ``sending``, nothing is told, so keep waiting.
+   3. Only then take the entries out, or switch the advertisements off
+      (``admin-state disable`` or remove ``router-advertisement``).
+
+   An entry taken straight out of the configuration is withdrawn only by
+   a node that advertised it and still sends on the bridge domain. That
+   is enough while all nodes send and get the same commit. It is not
+   when the same commit also stops the router or moves it to another
+   bridge domain, and not with ``redundancy-mode external-vrrp``: a
+   standby node is silent, and a node that takes over knows only what it
+   advertised itself. Hosts would keep an entry the former active node
+   advertised. ``pending-withdrawals`` is each node's own count and says
+   nothing of what hosts heard from another node. On a node that does
+   not send it stays as it is.
+
+``source unique``
+   Every node sends from its own MAC and link-local, so hosts see one
+   router per node, and a host keeps using a node after moving away from
+   it. For a single-node gateway, or with ``router-lifetime 0`` to hand
+   out prefixes and DNS while another router is the default router. A
+   node that stops sending tells the hosts with a final advertisement
+   (RFC 4861 section 6.2.5), whatever the reason: ``admin-state
+   disable``, the configuration gone or changed so that the router has
+   another address or bridge domain, zebra stopping, ``shutdown`` on the
+   interface, or the source address taken off the device. It has router
+   lifetime 0, and lifetime 0 for every route hosts have through the
+   router and for whatever else the node still owed them a withdrawal
+   of, in as many packets as that takes. It comes from the address hosts
+   know the router by and carries nothing of the configuration: prefixes
+   and DNS entries the configuration still has stay with the link.
+
+   The final advertisement needs a device that can carry it at that
+   moment. If the router's own device is down or gone and the SVI of the
+   bridge domain is up, it goes out through the SVI. If the bridge
+   domain is down, the router says nothing, also not later: hosts keep
+   the default route for ``router-lifetime`` and a ``route`` for its
+   lifetime. If the node advertises that router again, it goes on where
+   it stopped and withdraws what commits took out meanwhile. If it
+   advertises another router on the same bridge domain instead, with
+   another source address, the old one says goodbye first.
+
+The source address is the set's ``link-local``. With ``auto`` it is the
+lowest link-local the device has. The one the kernel derives from a
+shared MAC is the same on every node, a macvlan with ``addrgenmode none``
+has none and reads ``no-source-address``.
+
+``advertise-router-flag enable`` is required unless ``router-lifetime``
+is 0 (commit check): a leaf that answers a neighbor solicitation for the
+router from its EVPN table would otherwise say that the address is no
+router, and the host would drop it.
+
+What the advertisements carry:
+
+- ``max-interval`` (600 s) and ``min-interval`` (a third of it): each
+  advertisement follows the last after a random time between the two.
+  ``router-lifetime`` (3 times ``max-interval``), ``router-preference``,
+  ``current-hop-limit`` (64), ``reachable-time``, ``retransmit-time``,
+  ``mtu``, ``managed-configuration`` and ``other-configuration``.
+- Prefixes: with ``auto-prefixes`` (the default) the prefix of every
+  IPv6 address of the unique set, on-link and autonomous. ``prefix``
+  lists further ones or replaces the flags and lifetimes of an automatic
+  one. An IRB without unique addresses lists its prefixes.
+- ``route``: more-specific routes through this router (RFC 4191). Not
+  ``::/0``, which is refused: the default route is the router itself and
+  has one lifetime, ``router-lifetime``.
+- ``dns``: DNS servers and search domains (RFC 8106).
+
+A node withdraws what hosts have of its advertisements and the
+configuration no longer has: the default route when ``router-lifetime``
+becomes 0, a route, a DNS server, a search domain, and of a prefix what it
+meant to hosts, on-link or a source of addresses, also when only
+``on-link`` or ``autonomous`` is switched off (a cleared flag alone says
+nothing to a host). Each goes out with lifetime 0 in three
+advertisements, 3 seconds apart: behind what the configuration has while
+it fits one packet, otherwise in packets of its own right behind that
+one (RFC 4861 section 6.2.3). What the configuration has is in every
+advertisement and keeps its interval, so nothing hosts are to keep waits
+for what they are to drop. Hosts then drop a route, a DNS entry and an
+on-link prefix at once. An address a host formed from the prefix is
+deprecated at once and stays valid for up to two hours (RFC 4862 section
+5.5.3). With an anycast source the other nodes advertise an entry until
+they get the same commit.
+
+A node tells hosts to drop something only while it advertises on their
+bridge domain. What counts is what the node sent, not the configuration
+before a commit: a node that cannot send keeps owing hosts the
+withdrawal through any number of commits and withdraws when it sends on
+the bridge domain again. ``pending-withdrawals`` counts what is owed.
+The record lives with the ``router-advertisement`` configuration:
+removing it, restarting zebra or deleting the SVI forgets what hosts
+hold, and they keep it for its lifetime. Lifetimes are what bounds
+that. Give what must not outlive the router a lifetime other than
+``infinite``, or set its lifetime to 0 as described for ``source
+anycast`` before taking it out.
+
+Advertisements of one router to all nodes are at least 3 seconds apart
+(RFC 4861 section 6.2.6), also the first ones after a commit. The final
+advertisement of a router that stops does not wait for that.
+
+The values in the header have no such end: with ``current-hop-limit``,
+``reachable-time`` or ``retransmit-time`` at 0 (unspecified) and without
+``mtu`` hosts keep what they were last told.
+
+The same search domain in two spellings (case, a final dot) is refused.
+
+Everything must fit one advertisement of 1240 octets, the smallest IPv6
+MTU less the IPv6 header: 24 octets, 32 for each prefix, 8 to 24 for each
+route, 24 for each DNS server, 8 for the MTU option and 8 plus its length
+rounded up to 8 for each search domain. A commit beyond that is refused.
+
+A host's router solicitation is answered at once and to that host alone.
+
+A bridge domain has one router configuration. While its IRB has
+``router-advertisement``, ``ipv6 nd`` advertises nothing on the SVI of
+the bridge domain and on the macvlan interfaces on it, which are the
+devices the address sets live on, whatever ``send-state`` reads. That
+also holds for a final advertisement when zebra stops. zebra logs it.
+``show interface`` says on each of those devices that the link's router
+advertisements are an IRB's, and that the interface's own settings rest
+if it has any. ``clear ipv6 nd prefix`` is refused there.
+Removing ``router-advertisement`` hands those devices back to ``ipv6
+nd``, ``admin-state disable`` does not. Other interfaces stacked on the
+SVI are not touched: a tunnel with the SVI as transport, a macvtap, a
+VLAN on it. Do not configure ``ipv6 nd`` advertisements on one that
+shares the bridge domain's hosts.
+
+That holds from when zebra has matched the bridge domain to its SVI,
+also when that SVI goes down and comes up again. ``ipv6 nd``
+advertisements on the SVI or a macvlan of a bridge domain whose IRB has
+``router-advertisement`` are a configuration error that zebra contains,
+not a second way to configure the router. Before zebra has matched the
+interface it may send advertisements of its own, final advertisements
+included, for example three of them for a link-local address that left:
+with a commit that sets both, when the bridge or the VLAN changes under
+them, and when the kernel reports the interface for the first time and
+already up. Take ``ipv6 nd`` advertisements off the interface before
+giving the IRB ``router-advertisement``.
+
+``send-state`` of ``router-advertisement`` reads ``sending``, or why not:
+``disabled``, ``not-bound`` (no SVI), ``device-down``, ``standby``,
+``no-device``, ``wrong-vrf`` or ``no-source-address``, with
+the device or address in ``send-detail``. ``oper-device``,
+``oper-source-address`` and ``oper-source-mac`` name where the
+advertisements come from, ``sent``, ``sent-to-all-nodes``, ``last-sent``,
+``solicits-received`` and ``advertisements-received`` count them. With an anycast source the
+advertisements received are those of the other nodes.
+``pending-withdrawals`` counts what this node is still to tell hosts to
+drop.
+
+Interop: SR OS configures router advertisements per IP interface.
+``use-virtual-mac true`` on a passive VRRP instance is ``source
+anycast``, ``false`` is ``source unique``.
+
+Not done: the content of the other nodes' advertisements is not compared
+with this node's, and the NAT64 prefix option (RFC 8781) is only
+available per interface (``ipv6 nd nat64``).
 
 Shared MACs
 ^^^^^^^^^^^

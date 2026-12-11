@@ -22,6 +22,7 @@
 #include "lib_errors.h"
 #include "wheel.h"
 #include "network.h"
+#include "darr.h"
 
 #include "zebra/interface.h"
 #include "zebra/rtadv.h"
@@ -142,6 +143,48 @@ static void rtadv_event(struct zebra_vrf *, enum rtadv_event, int);
 
 static int if_join_all_router(int, struct interface *);
 static int if_leave_all_router(int, struct interface *);
+static void rtadv_sender_rx(struct rtadv_sender *sender, uint8_t type, const struct in6_addr *from);
+static void rtadv_sender_depart(struct rtadv_sender *sender, uint times);
+static int rtadv_conf_holds(const struct rtadvconf *conf, const struct rtadv_held *held);
+
+/* zebra stops: no sender takes a device any more. */
+static bool rtadv_stopping;
+
+/* Every sender there is (darr), see rtadv_if_rests() and rtadv_if_gone(). */
+static struct rtadv_sender **rtadv_senders;
+
+/*
+ * Whether the hosts of link hear ifp: it is the interface that names the
+ * link, or a macvlan on it. A tunnel that uses the link as its transport
+ * also has it as link_ifindex, and has hosts of its own.
+ */
+static bool rtadv_if_on_link(const struct interface *ifp, ifindex_t link)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	return ifp->ifindex == link ||
+	       (zif->zif_type == ZEBRA_IF_MACVLAN && zif->link_ifindex == link);
+}
+
+/*
+ * A link has one router configuration. While a sender is bound to a link,
+ * or holds this very device, the "ipv6 nd" configuration of the link's
+ * own interface and of every macvlan on it rests: it advertises nothing,
+ * whether the sender sends or not.
+ */
+static bool rtadv_if_rests(const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	struct rtadv_sender **sender;
+
+	if (zif->ra_sender)
+		return true;
+	darr_foreach_p (rtadv_senders, sender) {
+		if ((*sender)->link && rtadv_if_on_link(ifp, (*sender)->link))
+			return true;
+	}
+	return false;
+}
 
 static struct zebra_vrf *rtadv_interface_get_zvrf(const struct interface *ifp)
 {
@@ -265,6 +308,14 @@ static void rtadv_flush_consume(struct zebra_if *zif, uint16_t sent)
 	zif->rtadv.flush_count = keep;
 }
 
+/* The length of a route's information option [RFC 4191 2.3]. */
+static size_t rtadv_route_opt_len(uint8_t prefixlen)
+{
+	if (prefixlen > 64)
+		return 24;
+	return prefixlen ? 16 : 8;
+}
+
 /* The L, A and R bits of a prefix's information option. */
 static uint8_t rtadv_prefix_flags(const struct rtadv_prefix *rprefix)
 {
@@ -281,52 +332,235 @@ static uint8_t rtadv_prefix_flags(const struct rtadv_prefix *rprefix)
 }
 
 /*
- * Send router advertisement packet.  Returns the flush entries whose option
- * went out in it, none if the send failed.
+ * Write the option that tells hosts to drop held: the same option with
+ * lifetime 0. Returns its length, 0 if it does not fit in room. The
+ * default route has no option, the header ends it.
  */
-static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
-				  enum ipv6_nd_suppress_ra_status stop)
+static size_t rtadv_put_held(uint8_t *buf, size_t room, const struct rtadv_held *held)
 {
+	struct nd_opt_prefix_info *pinfo;
+	struct nd_opt_rdnss *rdnss;
+	struct nd_opt_dnssl *dnssl;
+	size_t len;
+
+	switch (held->kind) {
+	case RTADV_HELD_ROUTER:
+		return 0;
+	case RTADV_HELD_PREFIX_ONLINK:
+	case RTADV_HELD_PREFIX_AUTO:
+		len = sizeof(*pinfo);
+		if (len > room)
+			return 0;
+		pinfo = (struct nd_opt_prefix_info *)buf;
+		memset(pinfo, 0, len);
+		pinfo->nd_opt_pi_type = ND_OPT_PREFIX_INFORMATION;
+		pinfo->nd_opt_pi_len = 4;
+		pinfo->nd_opt_pi_prefix_len = held->prefixlen;
+		/* each of the two on its own: a host takes them apart anyway */
+		pinfo->nd_opt_pi_flags_reserved = held->kind == RTADV_HELD_PREFIX_ONLINK
+							  ? ND_OPT_PI_FLAG_ONLINK
+							  : ND_OPT_PI_FLAG_AUTO;
+		IPV6_ADDR_COPY(&pinfo->nd_opt_pi_prefix, &held->addr);
+		return len;
+	case RTADV_HELD_ROUTE:
+		len = rtadv_route_opt_len(held->prefixlen);
+		if (len > room)
+			return 0;
+		memset(buf, 0, len);
+		buf[0] = ND_OPT_ROUTE_INFORMATION;
+		buf[1] = len / 8;
+		buf[2] = held->prefixlen;
+		memcpy(buf + 8, &held->addr, len - 8);
+		return len;
+	case RTADV_HELD_RDNSS:
+		len = sizeof(*rdnss) + sizeof(struct in6_addr);
+		if (len > room)
+			return 0;
+		rdnss = (struct nd_opt_rdnss *)buf;
+		memset(rdnss, 0, sizeof(*rdnss));
+		rdnss->nd_opt_rdnss_type = ND_OPT_RDNSS;
+		rdnss->nd_opt_rdnss_len = len / 8;
+		IPV6_ADDR_COPY(buf + sizeof(*rdnss), &held->addr);
+		return len;
+	case RTADV_HELD_DNSSL:
+		len = sizeof(*dnssl) + ((held->encoded_len + 7) & ~7);
+		if (len > room)
+			return 0;
+		memset(buf, 0, len);
+		dnssl = (struct nd_opt_dnssl *)buf;
+		dnssl->nd_opt_dnssl_type = ND_OPT_DNSSL;
+		dnssl->nd_opt_dnssl_len = len / 8;
+		memcpy(buf + sizeof(*dnssl), held->encoded_name, held->encoded_len);
+		return len;
+	}
+	return 0;
+}
+
+/* The routes through a router, which end when it leaves. */
+static bool rtadv_held_of_router(const struct rtadv_held *held)
+{
+	return held->kind == RTADV_HELD_ROUTER || held->kind == RTADV_HELD_ROUTE;
+}
+
+/* What an advertisement is made of. All but the first are a sender's. */
+enum rtadv_part {
+	/* What the configuration has. */
+	RTADV_PART_CONF,
+	/* That, and of what hosts are to drop as much as fits behind it. */
+	RTADV_PART_ALL,
+	/* The header, and of what hosts are to drop as much as fits. */
+	RTADV_PART_WITHDRAWN,
+};
+
+/*
+ * Write the options that tell hosts to drop what is due and no packet of
+ * this advertisement said yet, as many as fit in room, and mark what the
+ * packet says in_packet. The header speaks for the default route. said:
+ * the configuration whose own options the packet has, some of which may
+ * say lifetime 0 themselves. Returns the octets written.
+ */
+static size_t rtadv_put_due(uint8_t *buf, size_t room, struct rtadv_held *all,
+			    const struct rtadvconf *said)
+{
+	struct rtadv_held *held;
+	size_t len = 0;
+	size_t put;
+
+	darr_foreach_p (all, held) {
+		if (!held->due || held->told)
+			continue;
+		if (held->kind != RTADV_HELD_ROUTER &&
+		    !(said && rtadv_conf_holds(said, held) == 0)) {
+			put = rtadv_put_held(buf + len, room - len, held);
+			if (!put)
+				continue;
+			len += put;
+		}
+		held->in_packet = true;
+	}
+	return len;
+}
+
+/*
+ * The packet in the making went out, or did not. Returns how many of all
+ * it told hosts to drop.
+ */
+static uint rtadv_held_packet_done(struct rtadv_held *all, bool sent)
+{
+	struct rtadv_held *held;
+	uint told = 0;
+
+	darr_foreach_p (all, held) {
+		if (held->in_packet && sent) {
+			held->told = true;
+			told++;
+		}
+		held->in_packet = false;
+	}
+	return told;
+}
+
+/*
+ * Send the router advertisement in buf out of ifp: to dst or to all nodes,
+ * from src or from the link-local the kernel picks.
+ */
+static bool rtadv_tx(int sock, struct interface *ifp, const struct in6_addr *src,
+		     const struct in6_addr *dst, uint8_t *buf, size_t len)
+{
+	const uint8_t all_nodes_addr[] = { 0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+	struct zebra_if *zif = ifp->info;
+	struct sockaddr_in6 addr = { 0 };
+	char adata[RTADV_ADATA_SIZE] = { 0 };
 	struct msghdr msg = { 0 };
 	struct iovec iov = { 0 };
 	struct cmsghdr *cmsgptr;
 	struct in6_pktinfo *pkt;
-	struct sockaddr_in6 addr = { 0 };
+
+	addr.sin6_family = AF_INET6;
+#ifdef SIN6_LEN
+	addr.sin6_len = sizeof(struct sockaddr_in6);
+#endif /* SIN6_LEN */
+	addr.sin6_port = htons(IPPROTO_ICMPV6);
+	if (dst)
+		IPV6_ADDR_COPY(&addr.sin6_addr, dst);
+	else
+		IPV6_ADDR_COPY(&addr.sin6_addr, all_nodes_addr);
+
+	msg.msg_name = (void *)&addr;
+	msg.msg_namelen = sizeof(struct sockaddr_in6);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = (void *)adata;
+	msg.msg_controllen = CMSG_SPACE(sizeof(struct in6_pktinfo));
+	msg.msg_flags = 0;
+	iov.iov_base = buf;
+	iov.iov_len = len;
+
+	cmsgptr = CMSG_FIRSTHDR(&msg);
+	cmsgptr->cmsg_len = CMSG_LEN(sizeof(struct in6_pktinfo));
+	cmsgptr->cmsg_level = IPPROTO_IPV6;
+	cmsgptr->cmsg_type = IPV6_PKTINFO;
+
+	pkt = (struct in6_pktinfo *)CMSG_DATA(cmsgptr);
+	if (src)
+		IPV6_ADDR_COPY(&pkt->ipi6_addr, src);
+	else
+		memset(&pkt->ipi6_addr, 0, sizeof(struct in6_addr));
+	pkt->ipi6_ifindex = ifp->ifindex;
+
+	if (sendmsg(sock, &msg, 0) < 0) {
+		flog_err_sys(EC_LIB_SOCKET, "%s(%u): Tx RA failed, socket %u error %d (%s)",
+			     ifp->name, ifp->ifindex, sock, errno, safe_strerror(errno));
+		return false;
+	}
+	zif->ra_sent++;
+	return true;
+}
+
+/*
+ * Send a router advertisement of ra from ifp: to dst or to all nodes, from
+ * src or from the link-local the kernel picks. Returns whether it went out,
+ * and in flushed the flush entries whose option it carried. The flush and
+ * retract state belongs to the interface's own configuration and only
+ * goes into its advertisements.
+ *
+ * holds (NULL: the interface's own configuration) and part: see enum
+ * rtadv_part. What the advertisement tells hosts to drop of holds is
+ * marked in_packet there. RFC 4861 6.2.3 lets a router spread its options
+ * over advertisements.
+ */
+static bool rtadv_send(int sock, struct interface *ifp, struct rtadvconf *ra,
+		       const struct in6_addr *src, const struct in6_addr *dst,
+		       enum ipv6_nd_suppress_ra_status stop, uint16_t *flushed,
+		       struct rtadv_holding *holds, enum rtadv_part part)
+{
 	unsigned char buf[RTADV_MSG_SIZE] = { 0 };
-	char adata[RTADV_ADATA_SIZE] = { 0 };
 
 	struct nd_router_advert *rtadv;
-	int ret;
+	bool sent;
 	int len = 0;
 	struct zebra_if *zif;
 	struct rtadv_prefix *rprefix;
-	uint8_t all_nodes_addr[] = {0xff, 0x02, 0, 0, 0, 0, 0, 0,
-				    0,    0,    0, 0, 0, 0, 0, 1};
 	struct listnode *node;
-	uint16_t pkt_RouterLifetime;
+	uint16_t pkt_RouterLifetime, out_RouterLifetime;
 	/* Which flush entries got a prefix option into this packet. */
 	uint16_t flush_done = 0;
 	uint8_t fidx;
+	bool own;
+	/* the options of the configuration, as opposed to what hosts are to drop */
+	bool live = part <= RTADV_PART_ALL;
 
 	/* Logging of packet. */
 	if (IS_ZEBRA_DEBUG_PACKET)
 		zlog_debug("%s(%s:%u): Tx RA, socket %u", ifp->name,
 			   ifp->vrf->name, ifp->ifindex, sock);
 
-	/* Fill in sockaddr_in6. */
-	memset(&addr, 0, sizeof(struct sockaddr_in6));
-	addr.sin6_family = AF_INET6;
-#ifdef SIN6_LEN
-	addr.sin6_len = sizeof(struct sockaddr_in6);
-#endif /* SIN6_LEN */
-	addr.sin6_port = htons(IPPROTO_ICMPV6);
-	IPV6_ADDR_COPY(&addr.sin6_addr, all_nodes_addr);
-
 	/* Fetch interface information. */
 	zif = ifp->info;
+	own = ra == &zif->rtadv;
 
 	/* Flush a deferred LL retraction (link is up now). */
-	if (!IN6_IS_ADDR_UNSPECIFIED(&zif->rtadv.retract_ll)) {
+	if (own && !IN6_IS_ADDR_UNSPECIFIED(&zif->rtadv.retract_ll)) {
 		struct in6_addr ll = zif->rtadv.retract_ll;
 
 		memset(&zif->rtadv.retract_ll, 0, sizeof(ll));
@@ -340,20 +574,7 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 	rtadv->nd_ra_code = 0;
 	rtadv->nd_ra_cksum = 0;
 
-	rtadv->nd_ra_curhoplimit = zif->rtadv.AdvCurHopLimit;
-
-	/* RFC4191: Default Router Preference is 0 if Router Lifetime is 0. */
-	rtadv->nd_ra_flags_reserved = zif->rtadv.AdvDefaultLifetime == 0
-					      ? 0
-					      : zif->rtadv.DefaultPreference;
-	rtadv->nd_ra_flags_reserved <<= 3;
-
-	if (zif->rtadv.AdvManagedFlag)
-		rtadv->nd_ra_flags_reserved |= ND_RA_FLAG_MANAGED;
-	if (zif->rtadv.AdvOtherConfigFlag)
-		rtadv->nd_ra_flags_reserved |= ND_RA_FLAG_OTHER;
-	if (zif->rtadv.AdvHomeAgentFlag)
-		rtadv->nd_ra_flags_reserved |= ND_RA_FLAG_HOME_AGENT;
+	rtadv->nd_ra_curhoplimit = ra->AdvCurHopLimit;
 	/* Note that according to Neighbor Discovery (RFC 4861 [18]),
 	 * AdvDefaultLifetime is by default based on the value of
 	 * MaxRtrAdvInterval.  AdvDefaultLifetime is used in the Router Lifetime
@@ -362,16 +583,28 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 	 * value for this field.  To prevent this, routers SHOULD keep
 	 * AdvDefaultLifetime in at least one second, even if the use of
 	 * MaxRtrAdvInterval would result in a smaller value. -- RFC6275, 7.5 */
-	pkt_RouterLifetime =
-		zif->rtadv.AdvDefaultLifetime != -1
-			? zif->rtadv.AdvDefaultLifetime
-			: MAX(1, 0.003 * zif->rtadv.MaxRtrAdvInterval);
+	pkt_RouterLifetime = ra->AdvDefaultLifetime != -1 ? ra->AdvDefaultLifetime
+							  : MAX(1, 0.003 * ra->MaxRtrAdvInterval);
 
 	/* send RA lifetime of 0 before stopping. rfc4861/6.2.5 */
-	rtadv->nd_ra_router_lifetime =
-		(stop == RA_SUPPRESS) ? htons(0) : htons(pkt_RouterLifetime);
-	rtadv->nd_ra_reachable = htonl(zif->rtadv.AdvReachableTime);
-	rtadv->nd_ra_retransmit = htonl(zif->rtadv.AdvRetransTimer);
+	out_RouterLifetime = (stop == RA_SUPPRESS) ? 0 : pkt_RouterLifetime;
+	rtadv->nd_ra_router_lifetime = htons(out_RouterLifetime);
+
+	/*
+	 * RFC4191: Default Router Preference is 0 if Router Lifetime is 0,
+	 * the one that goes out.
+	 */
+	rtadv->nd_ra_flags_reserved = out_RouterLifetime == 0 ? 0 : ra->DefaultPreference;
+	rtadv->nd_ra_flags_reserved <<= 3;
+
+	if (ra->AdvManagedFlag)
+		rtadv->nd_ra_flags_reserved |= ND_RA_FLAG_MANAGED;
+	if (ra->AdvOtherConfigFlag)
+		rtadv->nd_ra_flags_reserved |= ND_RA_FLAG_OTHER;
+	if (ra->AdvHomeAgentFlag)
+		rtadv->nd_ra_flags_reserved |= ND_RA_FLAG_HOME_AGENT;
+	rtadv->nd_ra_reachable = htonl(ra->AdvReachableTime);
+	rtadv->nd_ra_retransmit = htonl(ra->AdvRetransTimer);
 
 	len = sizeof(struct nd_router_advert);
 
@@ -379,16 +612,13 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 	 * their default values specified above, this option SHOULD NOT be
 	 * included in the Router Advertisement messages sent by this home
 	 * agent. -- RFC6275, 7.4 */
-	if (zif->rtadv.AdvHomeAgentFlag
-	    && (zif->rtadv.HomeAgentPreference
-		|| zif->rtadv.HomeAgentLifetime != -1)) {
+	if (ra->AdvHomeAgentFlag && (ra->HomeAgentPreference || ra->HomeAgentLifetime != -1)) {
 		struct nd_opt_homeagent_info *ndopt_hai =
 			(struct nd_opt_homeagent_info *)(buf + len);
 		ndopt_hai->nd_opt_hai_type = ND_OPT_HA_INFORMATION;
 		ndopt_hai->nd_opt_hai_len = 1;
 		ndopt_hai->nd_opt_hai_reserved = 0;
-		ndopt_hai->nd_opt_hai_preference =
-			htons(zif->rtadv.HomeAgentPreference);
+		ndopt_hai->nd_opt_hai_preference = htons(ra->HomeAgentPreference);
 		/* 16-bit unsigned integer.  The lifetime associated with the
 		 * home
 		 * agent in units of seconds.  The default value is the same as
@@ -397,25 +627,20 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 		 * Advertisement.  The maximum value corresponds to 18.2 hours.
 		 * A
 		 * value of 0 MUST NOT be used. -- RFC6275, 7.5 */
-		ndopt_hai->nd_opt_hai_lifetime =
-			htons(zif->rtadv.HomeAgentLifetime != -1
-				      ? zif->rtadv.HomeAgentLifetime
-				      : MAX(1, pkt_RouterLifetime) /* 0 is OK
-								      for RL,
-								      but not
-								      for HAL*/
-			      );
+		/* 0 is OK for the router lifetime, but not for this one */
+		ndopt_hai->nd_opt_hai_lifetime = htons(ra->HomeAgentLifetime != -1
+							       ? ra->HomeAgentLifetime
+							       : MAX(1, pkt_RouterLifetime));
 		len += sizeof(struct nd_opt_homeagent_info);
 	}
 
-	if (zif->rtadv.AdvIntervalOption) {
+	if (ra->AdvIntervalOption) {
 		struct nd_opt_adv_interval *ndopt_adv =
 			(struct nd_opt_adv_interval *)(buf + len);
 		ndopt_adv->nd_opt_ai_type = ND_OPT_ADV_INTERVAL;
 		ndopt_adv->nd_opt_ai_len = 1;
 		ndopt_adv->nd_opt_ai_reserved = 0;
-		ndopt_adv->nd_opt_ai_interval =
-			htonl(zif->rtadv.MaxRtrAdvInterval);
+		ndopt_adv->nd_opt_ai_interval = htonl(ra->MaxRtrAdvInterval);
 		len += sizeof(struct nd_opt_adv_interval);
 	}
 
@@ -446,7 +671,7 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 	 * values, so the config stays authoritative and there is nothing to
 	 * restore afterwards.
 	 */
-	for (fidx = 0; fidx < zif->rtadv.flush_count; fidx++) {
+	for (fidx = 0; own && live && fidx < zif->rtadv.flush_count; fidx++) {
 		struct rtadv_flush *flush = &zif->rtadv.flush[fidx];
 		struct rtadv_prefix ref = {};
 		struct nd_opt_prefix_info *pinfo;
@@ -487,11 +712,14 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 	}
 
 	/* Fill in prefix. */
-	frr_each (rtadv_prefixes, zif->rtadv.prefixes, rprefix) {
+	frr_each (rtadv_prefixes, ra->prefixes, rprefix) {
 		struct nd_opt_prefix_info *pinfo;
 
+		if (!live)
+			break;
+
 		/* Already went in above, with the flush lifetimes. */
-		if (rtadv_flush_find(zif, &rprefix->prefix))
+		if (own && rtadv_flush_find(zif, &rprefix->prefix))
 			continue;
 
 		/* Flush options go in first, so the prefixes can run out of room too. */
@@ -521,7 +749,7 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 		len += sizeof(struct nd_opt_prefix_info);
 	}
 
-	/* Hardware address. */
+	/* Hardware address */
 	if (ifp->hw_addr_len != 0) {
 		size_t opt_len = ((ifp->hw_addr_len + 9) >> 3) << 3;
 
@@ -546,7 +774,7 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 	}
 
 	/* MTU */
-	if (zif->rtadv.AdvLinkMTU) {
+	if (live && ra->AdvLinkMTU) {
 		struct nd_opt_mtu *opt = (struct nd_opt_mtu *)(buf + len);
 
 		if (len + sizeof(*opt) > max_len) {
@@ -558,16 +786,19 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 		opt->nd_opt_mtu_type = ND_OPT_MTU;
 		opt->nd_opt_mtu_len = 1;
 		opt->nd_opt_mtu_reserved = 0;
-		opt->nd_opt_mtu_mtu = htonl(zif->rtadv.AdvLinkMTU);
+		opt->nd_opt_mtu_mtu = htonl(ra->AdvLinkMTU);
 		len += sizeof(struct nd_opt_mtu);
 	}
 
 	/* Recursive DNS servers */
 	struct rtadv_rdnss *rdnss;
 
-	for (ALL_LIST_ELEMENTS_RO(zif->rtadv.AdvRDNSSList, node, rdnss)) {
+	for (ALL_LIST_ELEMENTS_RO(ra->AdvRDNSSList, node, rdnss)) {
 		size_t opt_len =
 			sizeof(struct nd_opt_rdnss) + sizeof(struct in6_addr);
+
+		if (!live)
+			break;
 
 		if (len + opt_len > max_len) {
 			zlog_warn(
@@ -580,10 +811,9 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 		opt->nd_opt_rdnss_type = ND_OPT_RDNSS;
 		opt->nd_opt_rdnss_len = opt_len / 8;
 		opt->nd_opt_rdnss_reserved = 0;
-		opt->nd_opt_rdnss_lifetime = htonl(
-			rdnss->lifetime_set
-				? rdnss->lifetime
-				: MAX(1, 0.003 * zif->rtadv.MaxRtrAdvInterval));
+		opt->nd_opt_rdnss_lifetime =
+			htonl(rdnss->lifetime_set ? rdnss->lifetime
+						  : MAX(1, 0.003 * ra->MaxRtrAdvInterval));
 
 		len += sizeof(struct nd_opt_rdnss);
 
@@ -594,9 +824,12 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 	/* DNS search list */
 	struct rtadv_dnssl *dnssl;
 
-	for (ALL_LIST_ELEMENTS_RO(zif->rtadv.AdvDNSSLList, node, dnssl)) {
+	for (ALL_LIST_ELEMENTS_RO(ra->AdvDNSSLList, node, dnssl)) {
 		size_t opt_len = sizeof(struct nd_opt_dnssl)
 				 + ((dnssl->encoded_len + 7) & ~7);
+
+		if (!live)
+			break;
 
 		if (len + opt_len > max_len) {
 			zlog_warn(
@@ -609,10 +842,9 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 		opt->nd_opt_dnssl_type = ND_OPT_DNSSL;
 		opt->nd_opt_dnssl_len = opt_len / 8;
 		opt->nd_opt_dnssl_reserved = 0;
-		opt->nd_opt_dnssl_lifetime = htonl(
-			dnssl->lifetime_set
-				? dnssl->lifetime
-				: MAX(1, 0.003 * zif->rtadv.MaxRtrAdvInterval));
+		opt->nd_opt_dnssl_lifetime =
+			htonl(dnssl->lifetime_set ? dnssl->lifetime
+						  : MAX(1, 0.003 * ra->MaxRtrAdvInterval));
 
 		len += sizeof(struct nd_opt_dnssl);
 
@@ -624,12 +856,51 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 			buf[len++] = '\0';
 	}
 
+	/* Routes through this router [RFC 4191 2.3] */
+	struct rtadv_route *route;
+
+	darr_foreach_p (ra->AdvRoutes, route) {
+		size_t opt_len = rtadv_route_opt_len(route->prefix.prefixlen);
+		uint32_t lifetime;
+
+		if (!live)
+			break;
+
+		if (len + opt_len > max_len) {
+			zlog_warn("%s(%s:%u): Tx RA: route %pFX would exceed MTU, omitting it and the rest",
+				  ifp->name, ifp->vrf->name, ifp->ifindex,
+				  (const struct prefix *)&route->prefix);
+			goto no_more_opts;
+		}
+
+		/* a router that leaves takes its routes along */
+		if (stop == RA_SUPPRESS)
+			lifetime = 0;
+		else if (route->lifetime_set)
+			lifetime = route->lifetime;
+		else
+			lifetime = MAX(1, 0.003 * ra->MaxRtrAdvInterval);
+
+		memset(buf + len, 0, opt_len);
+		buf[len] = ND_OPT_ROUTE_INFORMATION;
+		buf[len + 1] = opt_len / 8;
+		buf[len + 2] = route->prefix.prefixlen;
+		buf[len + 3] = (route->preference & 0x3) << 3;
+		lifetime = htonl(lifetime);
+		memcpy(buf + len + 4, &lifetime, sizeof(lifetime));
+		memcpy(buf + len + 8, &route->prefix.prefix, opt_len - 8);
+		len += opt_len;
+	}
+
 	struct pref64_adv *pref64_adv;
 
-	frr_each (pref64_advs, zif->rtadv.pref64_advs, pref64_adv) {
+	frr_each (pref64_advs, ra->pref64_advs, pref64_adv) {
 		struct nd_opt_pref64__frr *opt;
 		size_t opt_len = sizeof(*opt);
 		uint16_t lifetime_plc;
+
+		if (!live)
+			break;
 
 		if (len + opt_len > max_len) {
 			zlog_warn("%s(%u): Tx RA: NAT64 option would exceed MTU, omitting it",
@@ -641,7 +912,7 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 			/* starting in msec, so won't fit in 16bit */
 			unsigned lifetime;
 
-			lifetime = zif->rtadv.MaxRtrAdvInterval * 3;
+			lifetime = ra->MaxRtrAdvInterval * 3;
 			lifetime += 999;
 			lifetime /= 1000;
 
@@ -668,37 +939,34 @@ static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
 		len += opt_len;
 	}
 
+	/* What hosts are to drop, with lifetime 0. */
+	if (holds && part != RTADV_PART_CONF)
+		len += rtadv_put_due(buf + len, max_len - len, holds->held, live ? ra : NULL);
+
 no_more_opts:
 
-	msg.msg_name = (void *)&addr;
-	msg.msg_namelen = sizeof(struct sockaddr_in6);
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	msg.msg_control = (void *)adata;
-	msg.msg_controllen = CMSG_SPACE(sizeof(struct in6_pktinfo));
-	msg.msg_flags = 0;
-	iov.iov_base = buf;
-	iov.iov_len = len;
+	sent = rtadv_tx(sock, ifp, src, dst, buf, len);
+	if (flushed)
+		*flushed = sent ? flush_done : 0;
+	return sent;
+}
 
-	cmsgptr = CMSG_FIRSTHDR(&msg);
-	cmsgptr->cmsg_len = CMSG_LEN(sizeof(struct in6_pktinfo));
-	cmsgptr->cmsg_level = IPPROTO_IPV6;
-	cmsgptr->cmsg_type = IPV6_PKTINFO;
+/*
+ * An advertisement of the interface's own configuration. A device a sender
+ * claimed sends none. Every path of that configuration ends here, but for
+ * the retraction of a link-local that left, which sends by itself and asks
+ * the same question (rtadv_retract_router()).
+ */
+static uint16_t rtadv_send_packet(int sock, struct interface *ifp,
+				  enum ipv6_nd_suppress_ra_status stop)
+{
+	struct zebra_if *zif = ifp->info;
+	uint16_t flushed = 0;
 
-	pkt = (struct in6_pktinfo *)CMSG_DATA(cmsgptr);
-	memset(&pkt->ipi6_addr, 0, sizeof(struct in6_addr));
-	pkt->ipi6_ifindex = ifp->ifindex;
-
-	ret = sendmsg(sock, &msg, 0);
-	if (ret < 0) {
-		flog_err_sys(EC_LIB_SOCKET,
-			     "%s(%u): Tx RA failed, socket %u error %d (%s)",
-			     ifp->name, ifp->ifindex, sock, errno,
-			     safe_strerror(errno));
-	} else
-		zif->ra_sent++;
-
-	return ret < 0 ? 0 : flush_done;
+	if (rtadv_if_rests(ifp))
+		return 0;
+	rtadv_send(sock, ifp, &zif->rtadv, NULL, NULL, stop, &flushed, NULL, RTADV_PART_CONF);
+	return flushed;
 }
 
 static void rtadv_flush_timer(struct event *event);
@@ -868,6 +1136,32 @@ static void rtadv_flush_cancel(struct zebra_if *zif, const struct prefix_ipv6 *p
 #define RTADV_MAX_FINAL_RTR_ADVERTS 3
 
 /*
+ * A socket that sends from an address ifp no longer has: FREEBIND and a
+ * bind to the device, on a throwaway socket so that neither disturbs the
+ * shared RA socket. -1: none.
+ */
+static int rtadv_retract_socket(const struct interface *ifp)
+{
+	int sock = -1;
+	int err = 0;
+
+	frr_with_privs (&zserv_privs) {
+		sock = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+		err = errno;
+		if (sock >= 0) {
+			setsockopt_ipv6_multicast_hops(sock, 255);
+			setsockopt_ipv6_multicast_loop(sock, 0);
+			setsockopt_ipv6_freebind(sock, 1);
+			setsockopt_so_bindtodevice(sock, ifp->name);
+		}
+	}
+	if (sock < 0)
+		flog_err_sys(EC_LIB_SOCKET, "%s(%u): retract RA socket: %s", ifp->name,
+			     ifp->ifindex, safe_strerror(err));
+	return sock;
+}
+
+/*
  * Withdraw the default router we advertised from a just-removed link-local
  * (e.g. MAC changed to the anycast gateway): send final Router-Lifetime-0 RAs
  * sourced from the old LL (RFC 4861 6.2.5). The LL is already gone, so the send
@@ -885,15 +1179,26 @@ void rtadv_retract_router(struct zebra_if *zif, const struct in6_addr *lladdr)
 	struct iovec iov;
 	char adata[RTADV_ADATA_SIZE] = { 0 };
 	uint8_t all_nodes_addr[] = { 0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+	struct rtadv_sender *sender = zif->ra_sender;
 	struct zebra_vrf *zvrf;
-	int sock = -1;
-	int err = 0;
+	int sock;
 	int txerr = 0;
 	int sent = 0;
 	int i;
 
+	if (sender) {
+		/*
+		 * The router of a sender leaves with its address, unless
+		 * other nodes serve it too. The interface's own configuration
+		 * rests, whatever address goes.
+		 */
+		if (!sender->shared && IPV6_ADDR_SAME(&sender->src, lladdr))
+			rtadv_sender_depart(sender, RTADV_MAX_FINAL_RTR_ADVERTS);
+		return;
+	}
+
 	/* Only interfaces advertising a router send RAs (RFC 4861 6). */
-	if (!zif->rtadv.AdvSendAdvertisements)
+	if (!zif->rtadv.AdvSendAdvertisements || rtadv_if_rests(ifp))
 		return;
 
 	/* Link down (mid MAC-flip): defer to the next RA once it is up. */
@@ -906,22 +1211,9 @@ void rtadv_retract_router(struct zebra_if *zif, const struct in6_addr *lladdr)
 	if (!zvrf)
 		return;
 
-	/* Throwaway socket: keep FREEBIND + bind off the shared RA socket. */
-	frr_with_privs (&zserv_privs) {
-		sock = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
-		err = errno;
-		if (sock >= 0) {
-			setsockopt_ipv6_multicast_hops(sock, 255);
-			setsockopt_ipv6_multicast_loop(sock, 0);
-			setsockopt_ipv6_freebind(sock, 1);
-			setsockopt_so_bindtodevice(sock, ifp->name);
-		}
-	}
-	if (sock < 0) {
-		flog_err_sys(EC_LIB_SOCKET, "%s(%u): retract RA socket: %s", ifp->name,
-			     ifp->ifindex, safe_strerror(err));
+	sock = rtadv_retract_socket(ifp);
+	if (sock < 0)
 		return;
-	}
 
 	ra.nd_ra_type = ND_ROUTER_ADVERT;
 	ra.nd_ra_curhoplimit = zif->rtadv.AdvCurHopLimit;
@@ -1365,7 +1657,7 @@ static void rtadv_process_packet(uint8_t *buf, unsigned int len,
 
 	/* Check interface configuration. */
 	zif = ifp->info;
-	if (!zif->rtadv.AdvSendAdvertisements)
+	if (!zif->rtadv.AdvSendAdvertisements && !zif->ra_sender)
 		return;
 
 	/* ICMP message length check. */
@@ -1391,6 +1683,11 @@ static void rtadv_process_packet(uint8_t *buf, unsigned int len,
 	if (hoplimit >= 0 && hoplimit != 255) {
 		zlog_debug("%s(%s:%u): Rx RA - Invalid hoplimit %d", ifp->name,
 			   ifp->vrf->name, ifp->ifindex, hoplimit);
+		return;
+	}
+
+	if (zif->ra_sender) {
+		rtadv_sender_rx(zif->ra_sender, icmph->icmp6_type, &from->sin6_addr);
 		return;
 	}
 
@@ -1868,12 +2165,13 @@ static void rtadv_prefix_reset(struct zebra_if *zif, struct rtadv_prefix *rp,
 		 * entry below has been freed.
 		 *
 		 * Only on a link that is advertising and operationally up,
+		 * and whose own configuration does not rest for an IRB,
 		 * since nothing else can carry the burst.  Skipped on global
 		 * RA cease (deprecate=false), which already signals
 		 * router-lifetime 0 per RFC 4861 6.2.5.
 		 */
 		if (deprecate && zif->rtadv.AdvSendAdvertisements && if_is_operative(zif->ifp) &&
-		    rprefix->AdvAutonomousFlag &&
+		    !rtadv_if_rests(zif->ifp) && rprefix->AdvAutonomousFlag &&
 		    !rtadv_flush_enqueue(zif, &rprefix->prefix, 0, 0, RTADV_MAX_FINAL_RTR_ADVERTS,
 					 true))
 			zlog_warn("%s(%s:%u): no room to deprecate %pFX before removal",
@@ -2022,24 +2320,26 @@ void rtadv_delete_prefix(struct zebra_if *zif, const struct prefix *p)
 	rtadv_prefix_reset(zif, &rp, NULL, true);
 }
 
-static void rtadv_start_interface_events(struct zebra_vrf *zvrf,
-					 struct zebra_if *zif)
+/*
+ * Both the interface's configuration and a sender want to advertise. The
+ * interface sends nothing from here on, so a withdrawal burst of its own
+ * cannot make progress: it would sit in "show interface" until it expires.
+ */
+static void rtadv_rests_warn(const struct interface *ifp)
 {
-	struct adv_if *adv_if = NULL;
+	zlog_warn("%s(%s:%u): an IRB has the router advertisements of this link, the interface's own \"ipv6 nd\" configuration rests",
+		  ifp->name, ifp->vrf->name, ifp->ifindex);
+	rtadv_flush_clear(ifp->info);
+}
 
-	if (zif->ifp->ifindex == IFINDEX_INTERNAL) {
-		if (IS_ZEBRA_DEBUG_EVENT)
-			zlog_debug(
-				"%s(%s) has not configured an ifindex yet, delaying until we have one",
-				zif->ifp->name, zvrf->vrf->name);
-		return;
-	}
-
-	adv_if = adv_if_add(zvrf, zif->ifp->name);
-	if (adv_if != NULL) {
-		rtadv_send_packet(zvrf->rtadv.sock, zif->ifp, RA_ENABLE);
+/*
+ * Receive the solicitations on an interface, for its own configuration or
+ * for a sender. Both may ask, in any order.
+ */
+static void rtadv_listen(struct zebra_vrf *zvrf, struct zebra_if *zif)
+{
+	if (adv_if_add(zvrf, zif->ifp->name))
 		return; /* Already added */
-	}
 
 	if (if_join_all_router(zvrf->rtadv.sock, zif->ifp)) {
 		/*Failed to join on 1st attempt, wait random amount of time between 1 ms 
@@ -2051,9 +2351,39 @@ static void rtadv_start_interface_events(struct zebra_vrf *zvrf,
 
 	if (adv_if_list_count(&zvrf->rtadv.adv_if) == 1)
 		rtadv_event(zvrf, RTADV_START, 0);
+}
 
+/* Stop receiving them. The caller knows that nothing needs them any more. */
+static void rtadv_unlisten(struct zebra_vrf *zvrf, struct zebra_if *zif)
+{
+	struct adv_if *adv_if = adv_if_del(zvrf, zif->ifp->name);
+
+	if (adv_if == NULL)
+		return; /* Nothing to delete */
+
+	adv_if_free(adv_if);
+	event_cancel(&zif->icmpv6_join_timer);
+	if_leave_all_router(zvrf->rtadv.sock, zif->ifp);
+
+	if (adv_if_list_count(&zvrf->rtadv.adv_if) == 0)
+		rtadv_event(zvrf, RTADV_STOP, 0);
+}
+
+static void rtadv_start_interface_events(struct zebra_vrf *zvrf, struct zebra_if *zif)
+{
+	if (zif->ifp->ifindex == IFINDEX_INTERNAL) {
+		if (IS_ZEBRA_DEBUG_EVENT)
+			zlog_debug("%s(%s) has not configured an ifindex yet, delaying until we have one",
+				   zif->ifp->name, zvrf->vrf->name);
+		return;
+	}
+
+	rtadv_listen(zvrf, zif);
 	rtadv_send_packet(zvrf->rtadv.sock, zif->ifp, RA_ENABLE);
-	wheel_add_item(zrouter.ra_wheel, zif->ifp);
+	if (!zif->rtadv.in_wheel) {
+		wheel_add_item(zrouter.ra_wheel, zif->ifp);
+		zif->rtadv.in_wheel = true;
+	}
 }
 
 void ipv6_nd_suppress_ra_set(struct interface *ifp,
@@ -2061,7 +2391,6 @@ void ipv6_nd_suppress_ra_set(struct interface *ifp,
 {
 	struct zebra_if *zif;
 	struct zebra_vrf *zvrf;
-	struct adv_if *adv_if = NULL;
 
 	zif = ifp->info;
 
@@ -2072,6 +2401,7 @@ void ipv6_nd_suppress_ra_set(struct interface *ifp,
 		if (zif->rtadv.AdvSendAdvertisements) {
 			/* Try to delete from the ra wheel */
 			wheel_remove_item(zrouter.ra_wheel, ifp);
+			zif->rtadv.in_wheel = false;
 			rtadv_send_packet(zvrf->rtadv.sock, ifp, RA_SUPPRESS);
 			/*
 			 * Cleared after the suppress RA, which still carries
@@ -2083,16 +2413,9 @@ void ipv6_nd_suppress_ra_set(struct interface *ifp,
 			zif->rtadv.AdvSendAdvertisements = 0;
 			zif->rtadv.AdvIntervalTimer = 0;
 
-			adv_if = adv_if_del(zvrf, ifp->name);
-			if (adv_if == NULL)
-				return; /* Nothing to delete */
-
-			adv_if_free(adv_if);
-
-			if_leave_all_router(zvrf->rtadv.sock, ifp);
-
-			if (adv_if_list_count(&zvrf->rtadv.adv_if) == 0)
-				rtadv_event(zvrf, RTADV_STOP, 0);
+			/* a sender still answers the solicitations */
+			if (!zif->ra_sender)
+				rtadv_unlisten(zvrf, zif);
 		}
 	} else {
 		if (!zif->rtadv.AdvSendAdvertisements) {
@@ -2109,6 +2432,8 @@ void ipv6_nd_suppress_ra_set(struct interface *ifp,
 					RTADV_NUM_FAST_REXMITS;
 			}
 
+			if (rtadv_if_rests(ifp))
+				rtadv_rests_warn(ifp);
 			rtadv_start_interface_events(zvrf, zif);
 		}
 	}
@@ -2229,6 +2554,7 @@ void rtadv_stop_ra(struct interface *ifp, bool if_down_event)
 	wheel_remove_item(zrouter.ra_wheel, ifp);
 
 	zif = ifp->info;
+	zif->rtadv.in_wheel = false;
 	zvrf = rtadv_interface_get_zvrf(ifp);
 	adv_if = adv_if_del(zvrf, ifp->name);
 	if (adv_if != NULL)
@@ -2236,6 +2562,14 @@ void rtadv_stop_ra(struct interface *ifp, bool if_down_event)
 
 	/*Turn off event for ICMPv6 join*/
 	event_cancel(&zif->icmpv6_join_timer);
+
+	/*
+	 * The device stops by configuration or with zebra, and can still
+	 * send: whoever advertises from it says so, once. A sender keeps its
+	 * claim, so the interface's own configuration below stays silent.
+	 */
+	if (zif->ra_sender && !if_down_event)
+		rtadv_sender_depart(zif->ra_sender, 1);
 
 	if (if_down_event) {
 		/* No further RA can go out, so abandon any in-flight flush. */
@@ -2271,6 +2605,8 @@ void rtadv_stop_ra_all(void)
 	struct interface *ifp;
 	struct zebra_if *zif;
 	struct rtadv_prefix *rprefix;
+
+	rtadv_stopping = true;
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name)
 		FOR_ALL_INTERFACES (vrf, ifp) {
@@ -2469,6 +2805,22 @@ static int nd_dump_vty(struct vty *vty, json_object *json_if, struct interface *
 
 	zif = (struct zebra_if *)ifp->info;
 	rtadv = &zif->rtadv;
+
+	if (zif->ra_sender) {
+		if (json_if)
+			json_object_string_addf(json_if, "ndRouterAdvertisementsOfIrbFrom", "%pI6",
+						&zif->ra_sender->src);
+		else
+			vty_out(vty,
+				"  ND router advertisements are sent for an IRB, from %pI6. The interface's own settings rest.\n",
+				&zif->ra_sender->src);
+	} else if (!json_if && rtadv_if_rests(ifp)) {
+		/* with settings of its own, what follows reads as if it advertised */
+		vty_out(vty, "  ND router advertisements of this link are an IRB's.%s\n",
+			rtadv->AdvSendAdvertisements ? " The interface's own settings rest." : "");
+	}
+	if (json_if && rtadv_if_rests(ifp))
+		json_object_boolean_true_add(json_if, "ndRouterAdvertisementsOfIrb");
 
 	if (!json_if && rtadv->AdvSendAdvertisements) {
 		vty_out(vty,
@@ -2694,15 +3046,23 @@ void rtadv_if_up(struct zebra_if *zif)
 	 */
 	if (zif->rtadv.AdvSendAdvertisements)
 		rtadv_start_interface_events(zvrf, zif);
+	else if (zif->ra_sender)
+		rtadv_listen(zvrf, zif); /* the way down forgot it, the claim stayed */
 }
 
-void rtadv_if_init(struct zebra_if *zif)
+static void rtadv_rdnss_del(void *rdnss)
+{
+	rtadv_rdnss_free(rdnss);
+}
+
+static void rtadv_dnssl_del(void *dnssl)
+{
+	rtadv_dnssl_free(dnssl);
+}
+
+void rtadv_conf_init(struct rtadvconf *rtadv)
 {
 	/* Set default router advertise values. */
-	struct rtadvconf *rtadv;
-
-	rtadv = &zif->rtadv;
-
 	rtadv->AdvSendAdvertisements = 0;
 	rtadv->MaxRtrAdvInterval = RTADV_MAX_RTR_ADV_INTERVAL;
 	rtadv->MinRtrAdvInterval = RTADV_MIN_RTR_ADV_INTERVAL;
@@ -2737,23 +3097,16 @@ void rtadv_if_init(struct zebra_if *zif)
 	rtadv_prefixes_init(rtadv->prefixes);
 
 	rtadv->AdvRDNSSList = list_new();
+	rtadv->AdvRDNSSList->del = rtadv_rdnss_del;
 	rtadv->AdvDNSSLList = list_new();
+	rtadv->AdvDNSSLList->del = rtadv_dnssl_del;
+	rtadv->AdvRoutes = NULL;
 }
 
-void rtadv_if_fini(struct zebra_if *zif)
+void rtadv_conf_fini(struct rtadvconf *rtadv)
 {
-	struct rtadvconf *rtadv;
 	struct rtadv_prefix *rp;
 	struct pref64_adv *pref64_adv;
-
-	rtadv = &zif->rtadv;
-
-	/*
-	 * Must come first: the flush timer holds this interface as its argument
-	 * and rtadv_if_fini() runs from the interface-delete hook, just before
-	 * the interface is freed.
-	 */
-	rtadv_flush_clear(zif);
 
 	while ((rp = rtadv_prefixes_pop(rtadv->prefixes)))
 		rtadv_prefix_free(rp);
@@ -2763,6 +3116,815 @@ void rtadv_if_fini(struct zebra_if *zif)
 
 	list_delete(&rtadv->AdvRDNSSList);
 	list_delete(&rtadv->AdvDNSSLList);
+	darr_free(rtadv->AdvRoutes);
+}
+
+void rtadv_conf_add_prefix(struct rtadvconf *conf, const struct rtadv_prefix *rp)
+{
+	struct prefix_ipv6 p = rp->prefix;
+	struct rtadv_prefix *rprefix;
+
+	apply_mask_ipv6(&p);
+	rprefix = rtadv_prefix_get(conf->prefixes, &p);
+	rprefix->AdvPrefixCreate = PREFIX_SRC_MANUAL;
+	rprefix->AdvOnLinkFlag = rp->AdvOnLinkFlag;
+	rprefix->AdvAutonomousFlag = rp->AdvAutonomousFlag;
+	rprefix->AdvRouterAddressFlag = rp->AdvRouterAddressFlag;
+	rprefix->AdvValidLifetime = rp->AdvValidLifetime;
+	rprefix->AdvPreferredLifetime = rp->AdvPreferredLifetime;
+	rprefix->AdvLifetimeSet = true;
+}
+
+void rtadv_conf_add_rdnss(struct rtadvconf *conf, const struct rtadv_rdnss *rdnss)
+{
+	struct rtadv_rdnss *p = rtadv_rdnss_new();
+
+	*p = *rdnss;
+	listnode_add(conf->AdvRDNSSList, p);
+}
+
+bool rtadv_conf_add_dnssl(struct rtadvconf *conf, const char *name, bool lifetime_set,
+			  uint32_t lifetime)
+{
+	struct rtadv_dnssl dnssl = {}, *p;
+	int len;
+
+	if (strlcpy(dnssl.name, name, sizeof(dnssl.name)) >= sizeof(dnssl.name))
+		return false;
+	len = rtadv_dnssl_encode(dnssl.encoded_name, dnssl.name);
+	if (len < 0)
+		return false;
+	dnssl.encoded_len = len;
+	dnssl.lifetime = lifetime;
+	dnssl.lifetime_set = lifetime_set;
+
+	p = rtadv_dnssl_new();
+	*p = dnssl;
+	listnode_add(conf->AdvDNSSLList, p);
+	return true;
+}
+
+/* The same search domain: DNS names compare without case (RFC 4343). */
+static bool rtadv_dnssl_same(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen)
+{
+	if (alen != blen)
+		return false;
+	/* a length octet is below 64 and has no other case */
+	for (size_t i = 0; i < alen; i++) {
+		if (tolower(a[i]) != tolower(b[i]))
+			return false;
+	}
+	return true;
+}
+
+/* The Router Lifetime the advertisements of conf carry. */
+static uint16_t rtadv_conf_router_lifetime(const struct rtadvconf *conf)
+{
+	if (conf->AdvDefaultLifetime != -1)
+		return conf->AdvDefaultLifetime;
+	return MAX(1, 0.003 * conf->MaxRtrAdvInterval);
+}
+
+/*
+ * What conf says about something hosts hold: 1 it advertises it, 0 it
+ * advertises it with lifetime 0, -1 it does not name it.
+ */
+static int rtadv_conf_holds(const struct rtadvconf *conf, const struct rtadv_held *held)
+{
+	struct rtadv_prefix ref = {};
+	const struct rtadv_prefix *rprefix;
+	const struct rtadv_route *route;
+	struct rtadv_rdnss *rdnss;
+	struct rtadv_dnssl *dnssl;
+	struct listnode *node;
+
+	switch (held->kind) {
+	case RTADV_HELD_ROUTER:
+		return rtadv_conf_router_lifetime(conf) ? 1 : 0;
+	case RTADV_HELD_ROUTE:
+		darr_foreach_p (conf->AdvRoutes, route) {
+			if (route->prefix.prefixlen == held->prefixlen &&
+			    IPV6_ADDR_SAME(&route->prefix.prefix, &held->addr))
+				return !route->lifetime_set || route->lifetime;
+		}
+		return -1;
+	case RTADV_HELD_PREFIX_ONLINK:
+	case RTADV_HELD_PREFIX_AUTO:
+		ref.prefix.family = AF_INET6;
+		ref.prefix.prefixlen = held->prefixlen;
+		ref.prefix.prefix = held->addr;
+		rprefix = rtadv_prefixes_const_find(conf->prefixes, &ref);
+		if (!rprefix ||
+		    !(held->kind == RTADV_HELD_PREFIX_ONLINK ? rprefix->AdvOnLinkFlag
+							     : rprefix->AdvAutonomousFlag))
+			return -1;
+		return rprefix->AdvValidLifetime ? 1 : 0;
+	case RTADV_HELD_RDNSS:
+		for (ALL_LIST_ELEMENTS_RO(conf->AdvRDNSSList, node, rdnss)) {
+			if (IPV6_ADDR_SAME(&rdnss->addr, &held->addr))
+				return !rdnss->lifetime_set || rdnss->lifetime;
+		}
+		return -1;
+	case RTADV_HELD_DNSSL:
+		for (ALL_LIST_ELEMENTS_RO(conf->AdvDNSSLList, node, dnssl)) {
+			if (rtadv_dnssl_same(dnssl->encoded_name, dnssl->encoded_len,
+					     held->encoded_name, held->encoded_len))
+				return !dnssl->lifetime_set || dnssl->lifetime;
+		}
+		return -1;
+	}
+	return -1;
+}
+
+void rtadv_if_init(struct zebra_if *zif)
+{
+	rtadv_conf_init(&zif->rtadv);
+}
+
+void rtadv_if_fini(struct zebra_if *zif)
+{
+	struct rtadv_sender *sender = zif->ra_sender;
+
+	/* The claim ends with the interface: its sender has no device again. */
+	if (sender) {
+		event_cancel(&sender->t_send);
+		sender->ifp = NULL;
+		zif->ra_sender = NULL;
+	}
+
+	/*
+	 * Must come first: the flush timer holds this interface as its argument
+	 * and rtadv_if_fini() runs from the interface-delete hook, just before
+	 * the interface is freed.
+	 */
+	rtadv_flush_clear(zif);
+
+	rtadv_conf_fini(&zif->rtadv);
+}
+
+/*
+ * Senders: a router advertised from a device its owner claimed, see struct
+ * rtadv_sender.
+ */
+
+/* RFC 4861 10: MAX_INITIAL_RTR_ADVERTISEMENTS and their longest interval. */
+#define RTADV_MAX_INITIAL_RTR_ADVERTS	      3
+#define RTADV_MAX_INITIAL_RTR_ADVERT_INTERVAL 16000
+/* RFC 4861 10: MAX_RA_DELAY_TIME */
+#define RTADV_MAX_RA_DELAY_TIME 500
+
+/*
+ * Whether two entries are the same thing to a host. Each kind is named by
+ * its own part of the entry, see struct rtadv_held.
+ */
+static bool rtadv_held_same(const struct rtadv_held *a, const struct rtadv_held *b)
+{
+	if (a->kind != b->kind)
+		return false;
+	switch (a->kind) {
+	case RTADV_HELD_ROUTER:
+		/* a router is one default route */
+		return true;
+	case RTADV_HELD_ROUTE:
+	case RTADV_HELD_PREFIX_ONLINK:
+	case RTADV_HELD_PREFIX_AUTO:
+		return a->prefixlen == b->prefixlen && IPV6_ADDR_SAME(&a->addr, &b->addr);
+	case RTADV_HELD_RDNSS:
+		return IPV6_ADDR_SAME(&a->addr, &b->addr);
+	case RTADV_HELD_DNSSL:
+		return rtadv_dnssl_same(a->encoded_name, a->encoded_len, b->encoded_name,
+					b->encoded_len);
+	}
+	return false;
+}
+
+/* The one entry of holds for what key names, made from key if hosts held none. */
+static struct rtadv_held *rtadv_holding_get(struct rtadv_holding *holds,
+					    const struct rtadv_held *key)
+{
+	struct rtadv_held *held;
+
+	darr_foreach_p (holds->held, held) {
+		if (rtadv_held_same(held, key))
+			return held;
+	}
+	held = darr_append(holds->held);
+	*held = *key;
+	held->due = held->in_packet = held->told = false;
+	return held;
+}
+
+static bool rtadv_holding_is(const struct rtadv_holding *holds, ifindex_t link,
+			     const struct in6_addr *src)
+{
+	return holds->link == link && IPV6_ADDR_SAME(&holds->src, src);
+}
+
+/*
+ * The devices the hosts of holds hear: the one they last heard the router
+ * through, then the link's own. Returns the one after *at (start with
+ * NULL) that looks able to send, NULL: no more.
+ */
+static struct interface *rtadv_holding_device(const struct rtadv_holding *holds,
+					      const struct interface *at)
+{
+	const ifindex_t through[] = { holds->ifindex, holds->link };
+	struct interface *ifp;
+	uint i = 0;
+
+	if (at)
+		i = at->ifindex == holds->ifindex ? 1 : array_size(through);
+	for (; i < array_size(through); i++) {
+		if (i && through[i] == through[0])
+			continue;
+		ifp = if_lookup_by_index_per_ns(zebra_ns_get(), through[i]);
+		if (ifp && ifp->info && if_is_operative(ifp))
+			return ifp;
+	}
+	return NULL;
+}
+
+/*
+ * One packet of a final advertisement of the router of holds [RFC 4861
+ * 6.2.5]: its default route ends, and what else is due, as far as it fits.
+ * It teaches hosts nothing: no numbers and no link-layer address, the two
+ * flags as they last heard them, and nothing of any configuration, which
+ * may be that of another router by now.
+ */
+static bool rtadv_send_final(int sock, struct interface *ifp, struct rtadv_holding *holds)
+{
+	uint8_t buf[RTADV_MSG_SIZE] = { 0 };
+	struct nd_router_advert *rtadv = (struct nd_router_advert *)buf;
+	size_t max_len = MIN(ifp->mtu6 - 40, sizeof(buf));
+	size_t len = sizeof(*rtadv);
+
+	rtadv->nd_ra_type = ND_ROUTER_ADVERT;
+	rtadv->nd_ra_flags_reserved = holds->flags;
+	len += rtadv_put_due(buf + len, max_len - len, holds->held, NULL);
+
+	return rtadv_tx(sock, ifp, &holds->src, NULL, buf, len);
+}
+
+/*
+ * Say goodbye for the router of holds: times final advertisements, each as
+ * many packets as it takes to end everything in holds that is marked due.
+ * They go out through a device the hosts hear, from the router's address,
+ * whether that device has the address or not. The first device that
+ * carries one whole does: zebra may not have heard yet that a device went
+ * down. They are not paced: the device or the address may be gone a moment
+ * later. Returns whether one advertisement went out whole, and in packets
+ * how many packets went out.
+ */
+static bool rtadv_holding_tell(struct rtadv_holding *holds, uint times, uint *packets)
+{
+	struct interface *ifp = NULL;
+	struct rtadv_held *held;
+	bool whole = false;
+	bool sent;
+	uint left, told;
+	int sock;
+
+	*packets = 0;
+	while (!whole && (ifp = rtadv_holding_device(holds, ifp))) {
+		sock = rtadv_retract_socket(ifp);
+		if (sock < 0)
+			continue;
+
+		for (uint i = 0; i < times; i++) {
+			left = 0;
+			darr_foreach_p (holds->held, held) {
+				held->told = false;
+				left += held->due;
+			}
+			do {
+				sent = rtadv_send_final(sock, ifp, holds);
+				told = rtadv_held_packet_done(holds->held, sent);
+				*packets += sent;
+				left -= told;
+			} while (told && left);
+			if (left)
+				break;
+			whole = true;
+		}
+		close(sock);
+	}
+	return whole;
+}
+
+void rtadv_sender_init(struct rtadv_sender *sender)
+{
+	memset(sender, 0, sizeof(*sender));
+	rtadv_conf_init(&sender->conf);
+	sender->conf.AdvSendAdvertisements = 1;
+	*darr_append(rtadv_senders) = sender;
+}
+
+/*
+ * Who advertises on link changed: the own configuration of its interface
+ * and of the macvlans on it rests from now, which is logged, or is its own
+ * again and advertises without delay.
+ */
+static void rtadv_link_rests_changed(ifindex_t link)
+{
+	struct interface *ifp;
+	struct zebra_if *zif;
+	struct vrf *vrf;
+
+	if (!link)
+		return;
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		FOR_ALL_INTERFACES (vrf, ifp) {
+			zif = ifp->info;
+			if (!zif || !zif->rtadv.AdvSendAdvertisements ||
+			    !rtadv_if_on_link(ifp, link))
+				continue;
+			if (rtadv_if_rests(ifp))
+				rtadv_rests_warn(ifp);
+			else
+				zif->rtadv.AdvIntervalTimer = 0;
+		}
+	}
+}
+
+void rtadv_sender_bind(struct rtadv_sender *sender, ifindex_t link)
+{
+	ifindex_t old = sender->link;
+
+	if (old == link)
+		return;
+	sender->link = link;
+	rtadv_link_rests_changed(old);
+	rtadv_link_rests_changed(link);
+}
+
+void rtadv_if_gone(const struct interface *ifp)
+{
+	struct rtadv_sender **at;
+	struct rtadv_sender *sender;
+
+	darr_foreach_p (rtadv_senders, at) {
+		sender = *at;
+		/* the hosts of a link that is gone hear nobody: nothing is owed them */
+		if (sender->holds.link == ifp->ifindex) {
+			darr_free(sender->holds.held);
+			sender->holds.link = 0;
+			sender->recorded = false;
+		}
+		if (sender->link == ifp->ifindex)
+			sender->link = 0;
+	}
+}
+
+/* Hosts hold it, and the configuration no longer teaches it to them. */
+static bool rtadv_sender_owes(const struct rtadv_sender *sender, const struct rtadv_held *held)
+{
+	return held->remaining && rtadv_conf_holds(&sender->conf, held) != 1;
+}
+
+/* The advertisements that taught hosts these are no more: they are to drop them. */
+static void rtadv_sender_mark(struct rtadv_sender *sender)
+{
+	struct rtadv_held *held;
+
+	darr_foreach_p (sender->holds.held, held) {
+		if (!held->remaining && rtadv_conf_holds(&sender->conf, held) != 1)
+			held->remaining = RTADV_MAX_FINAL_RTR_ADVERTS;
+	}
+}
+
+/* An advertisement taught hosts what key names: they hold it now. */
+static void rtadv_sender_taught(struct rtadv_sender *sender, const struct rtadv_held *key)
+{
+	if (rtadv_conf_holds(&sender->conf, key) == 1)
+		rtadv_holding_get(&sender->holds, key)->remaining = 0;
+}
+
+/*
+ * An advertisement with what the configuration has went out: hosts hold
+ * all of it that has a lifetime.
+ */
+static void rtadv_sender_record(struct rtadv_sender *sender)
+{
+	const struct rtadvconf *conf = &sender->conf;
+	const struct rtadv_prefix *rprefix;
+	const struct rtadv_route *route;
+	struct rtadv_rdnss *rdnss;
+	struct rtadv_dnssl *dnssl;
+	struct listnode *node;
+	struct rtadv_held key = {};
+
+	if (sender->recorded)
+		return;
+	sender->recorded = true;
+	sender->holds.flags = (conf->AdvManagedFlag ? ND_RA_FLAG_MANAGED : 0) |
+			      (conf->AdvOtherConfigFlag ? ND_RA_FLAG_OTHER : 0);
+
+	key.kind = RTADV_HELD_ROUTER;
+	rtadv_sender_taught(sender, &key);
+
+	frr_each (rtadv_prefixes_const, conf->prefixes, rprefix) {
+		key.prefixlen = rprefix->prefix.prefixlen;
+		key.addr = rprefix->prefix.prefix;
+		key.kind = RTADV_HELD_PREFIX_ONLINK;
+		rtadv_sender_taught(sender, &key);
+		key.kind = RTADV_HELD_PREFIX_AUTO;
+		rtadv_sender_taught(sender, &key);
+	}
+
+	key.kind = RTADV_HELD_ROUTE;
+	darr_foreach_p (conf->AdvRoutes, route) {
+		key.prefixlen = route->prefix.prefixlen;
+		key.addr = route->prefix.prefix;
+		rtadv_sender_taught(sender, &key);
+	}
+
+	key.kind = RTADV_HELD_RDNSS;
+	key.prefixlen = 0;
+	for (ALL_LIST_ELEMENTS_RO(conf->AdvRDNSSList, node, rdnss)) {
+		key.addr = rdnss->addr;
+		rtadv_sender_taught(sender, &key);
+	}
+
+	key.kind = RTADV_HELD_DNSSL;
+	memset(&key.addr, 0, sizeof(key.addr));
+	for (ALL_LIST_ELEMENTS_RO(conf->AdvDNSSLList, node, dnssl)) {
+		memcpy(key.encoded_name, dnssl->encoded_name, dnssl->encoded_len);
+		key.encoded_len = dnssl->encoded_len;
+		rtadv_sender_taught(sender, &key);
+	}
+}
+
+uint rtadv_sender_pending(const struct rtadv_sender *sender)
+{
+	const struct rtadv_held *held;
+	uint pending = 0;
+
+	darr_foreach_p (sender->holds.held, held) {
+		if (rtadv_sender_owes(sender, held))
+			pending++;
+	}
+	return pending;
+}
+
+static void rtadv_sender_multicast_soon(struct rtadv_sender *sender, uint32_t wait);
+
+void rtadv_sender_set_conf(struct rtadv_sender *sender, struct rtadvconf *conf)
+{
+	rtadv_conf_fini(&sender->conf);
+	sender->conf = *conf;
+	sender->recorded = false;
+	rtadv_sender_mark(sender);
+
+	if (sender->ifp && !sender->departed)
+		rtadv_sender_multicast_soon(sender, 0);
+}
+
+/* One packet of the claimed router, made of part: to dst or to all nodes. */
+static bool rtadv_sender_tx(struct rtadv_sender *sender, int sock, const struct in6_addr *dst,
+			    enum rtadv_part part)
+{
+	if (!rtadv_send(sock, sender->ifp, &sender->conf, &sender->src, dst, RA_ENABLE, NULL,
+			&sender->holds, part))
+		return false;
+	sender->sent++;
+	sender->last_sent = time(NULL);
+	return true;
+}
+
+/*
+ * The advertisement to all nodes of a turn. Its first packet has what the
+ * configuration has, in every turn: nothing hosts are to keep waits for
+ * what they are to drop. That follows behind it as far as it fits and in
+ * packets of its own for the rest, in the same turn: an advertisement is
+ * as many packets as its options take [RFC 4861 6.2.3]. What a packet that
+ * went out told hosts to drop is counted, and forgotten once
+ * RTADV_MAX_FINAL_RTR_ADVERTS turns said so. Turns are
+ * MIN_DELAY_BETWEEN_RAS apart at least, see rtadv_sender_multicast_soon().
+ */
+static void rtadv_sender_multicast(struct rtadv_sender *sender)
+{
+	struct zebra_vrf *zvrf = rtadv_interface_get_zvrf(sender->ifp);
+	enum rtadv_part part = RTADV_PART_ALL;
+	struct rtadv_held *held;
+	bool taught = false;
+	bool sent;
+	uint left = 0;
+	uint told;
+
+	if (!zvrf || zvrf->rtadv.sock < 0 || !if_is_operative(sender->ifp))
+		return;
+
+	darr_foreach_p (sender->holds.held, held) {
+		held->told = false;
+		held->due = rtadv_sender_owes(sender, held);
+		left += held->due;
+	}
+
+	for (;;) {
+		sent = rtadv_sender_tx(sender, zvrf->rtadv.sock, NULL, part);
+		told = rtadv_held_packet_done(sender->holds.held, sent);
+		left -= told;
+		if (part == RTADV_PART_ALL)
+			taught = sent;
+		/* the first packet may be full of the configuration, a later one is not */
+		if (!sent || !left || (part == RTADV_PART_WITHDRAWN && !told))
+			break;
+		part = RTADV_PART_WITHDRAWN;
+	}
+
+	for (uint i = 0; i < darr_len(sender->holds.held);) {
+		held = &sender->holds.held[i];
+		if (held->told && !--held->remaining) {
+			darr_remove(sender->holds.held, i);
+			continue;
+		}
+		held->due = held->told = false;
+		i++;
+	}
+
+	if (taught) {
+		/* the pace is that of a router that runs, see rtadv_sender_multicast_soon() */
+		monotime(&sender->last_multicast);
+		sender->multicasts++;
+		rtadv_sender_record(sender);
+	}
+}
+
+/*
+ * The router hosts know of the sender stops [RFC 4861 6.2.5]. They are
+ * told now, times over, if a device can carry it now: the default route
+ * and the routes they hold through the router end, and so does what else
+ * they were still to drop. Then hosts hold none of that any more. If no
+ * device can carry it, nothing is said, now or later, and holds stays as
+ * it is: a sender only speaks to hosts while it advertises on their link.
+ * Should it advertise this router again it goes on where it stopped, and
+ * should it advertise another one on this link the old one ends first, see
+ * rtadv_sender_move(). What hosts hold otherwise is the link's: it stays
+ * theirs for its lifetime, and stays in holds for the next router the
+ * sender advertises there.
+ *
+ * Nothing is said for a shared router, which other nodes still serve.
+ * Nobody else on this node advertises the router's address on its link:
+ * a link has one sender, and the interfaces' own configuration rests
+ * there, see rtadv_if_rests(). Returns whether hosts hold nothing of the
+ * router any more.
+ */
+static bool rtadv_sender_leave(struct rtadv_sender *sender, uint times)
+{
+	struct rtadv_held *held;
+	uint packets = 0;
+	uint due = 0;
+	bool whole;
+
+	if (sender->shared || !sender->holds.link)
+		return false;
+
+	darr_foreach_p (sender->holds.held, held) {
+		held->due = rtadv_held_of_router(held) || rtadv_sender_owes(sender, held);
+		due += held->due;
+	}
+	if (!due)
+		return true;
+
+	whole = rtadv_holding_tell(&sender->holds, times, &packets);
+	if (packets) {
+		sender->sent += packets;
+		sender->last_sent = time(NULL);
+	}
+	for (uint i = 0; i < darr_len(sender->holds.held);) {
+		held = &sender->holds.held[i];
+		if (whole && held->due) {
+			darr_remove(sender->holds.held, i);
+			continue;
+		}
+		held->due = held->told = false;
+		i++;
+	}
+	if (whole)
+		sender->recorded = false;
+	return whole;
+}
+
+/*
+ * The sender is about to advertise another router than the one hosts know
+ * of it: at another address, or on the link named (0: nowhere, it ends).
+ * The old one is gone for good. On the same link, where the sender is
+ * about to speak, a router that could not say goodbye when it stopped
+ * does so first, and hosts go on holding what is the link's. Hosts of
+ * another link keep what they hold for its lifetime: they hear the sender
+ * no more.
+ */
+static void rtadv_sender_move(struct rtadv_sender *sender, ifindex_t link)
+{
+	if (!sender->holds.link)
+		return;
+
+	if (link == sender->holds.link)
+		rtadv_sender_leave(sender, 1);
+	for (uint i = 0; i < darr_len(sender->holds.held);) {
+		if (link != sender->holds.link || rtadv_held_of_router(&sender->holds.held[i]))
+			darr_remove(sender->holds.held, i);
+		else
+			i++;
+	}
+	sender->recorded = false;
+	sender->holds.link = 0;
+}
+
+void rtadv_sender_fini(struct rtadv_sender *sender)
+{
+	rtadv_sender_release(sender);
+	rtadv_sender_bind(sender, 0);
+	for (uint i = 0; i < darr_len(rtadv_senders); i++) {
+		if (rtadv_senders[i] == sender) {
+			darr_remove(rtadv_senders, i);
+			break;
+		}
+	}
+	if (!darr_len(rtadv_senders))
+		darr_free(rtadv_senders);
+	darr_free(sender->holds.held);
+	rtadv_conf_fini(&sender->conf);
+}
+
+static void rtadv_sender_timer(struct event *event);
+
+/*
+ * The next unsolicited advertisement: after a random time between the two
+ * intervals, and no later than 16 seconds for the first ones (RFC 4861
+ * 6.2.4).
+ */
+static void rtadv_sender_schedule(struct rtadv_sender *sender)
+{
+	uint32_t min = sender->conf.MinRtrAdvInterval;
+	uint32_t max = sender->conf.MaxRtrAdvInterval;
+	uint32_t delay = max;
+
+	if (min < max)
+		delay = min + frr_weak_random() % (max - min + 1);
+	if (sender->initial) {
+		sender->initial--;
+		delay = MIN(delay, RTADV_MAX_INITIAL_RTR_ADVERT_INTERVAL);
+	}
+	/* hosts drop what the configuration no longer has without delay */
+	if (rtadv_sender_pending(sender))
+		delay = MIN(delay, MIN_DELAY_BETWEEN_RAS);
+	event_cancel(&sender->t_send);
+	event_add_timer_msec(zrouter.master, rtadv_sender_timer, sender, delay, &sender->t_send);
+}
+
+static void rtadv_sender_timer(struct event *event)
+{
+	struct rtadv_sender *sender = EVENT_ARG(event);
+
+	rtadv_sender_multicast(sender);
+	rtadv_sender_schedule(sender);
+}
+
+/*
+ * An advertisement to all nodes ahead of the schedule, at least wait ms
+ * from now and MIN_DELAY_BETWEEN_RAS after the last one of this router
+ * (RFC 4861 6.2.6). Every advertisement to all nodes comes from the timer
+ * this arms, a final one aside.
+ */
+static void rtadv_sender_multicast_soon(struct rtadv_sender *sender, uint32_t wait)
+{
+	int64_t since;
+
+	if (sender->last_multicast.tv_sec || sender->last_multicast.tv_usec) {
+		since = monotime_since(&sender->last_multicast, NULL) / 1000;
+		if (since < MIN_DELAY_BETWEEN_RAS)
+			wait = MAX(wait, MIN_DELAY_BETWEEN_RAS - since);
+	}
+	if (event_is_scheduled(sender->t_send) && event_timer_remain_msec(sender->t_send) <= wait)
+		return;
+	event_cancel(&sender->t_send);
+	event_add_timer_msec(zrouter.master, rtadv_sender_timer, sender, wait, &sender->t_send);
+}
+
+/*
+ * A solicitation or an advertisement arrived on the claimed device. A host
+ * that names its address gets the answer alone. The advertisements are
+ * those of the other nodes of a shared router, or of another router.
+ */
+static void rtadv_sender_rx(struct rtadv_sender *sender, uint8_t type, const struct in6_addr *from)
+{
+	struct zebra_vrf *zvrf;
+
+	if (type == ND_ROUTER_ADVERT) {
+		sender->adverts_rcvd++;
+		return;
+	}
+
+	sender->solicits_rcvd++;
+	if (sender->departed)
+		return;
+	if (IN6_IS_ADDR_UNSPECIFIED(from)) {
+		rtadv_sender_multicast_soon(sender, frr_weak_random() % RTADV_MAX_RA_DELAY_TIME);
+		return;
+	}
+	zvrf = rtadv_interface_get_zvrf(sender->ifp);
+	if (zvrf && zvrf->rtadv.sock >= 0 && if_is_operative(sender->ifp) &&
+	    rtadv_sender_tx(sender, zvrf->rtadv.sock, from, RTADV_PART_CONF))
+		rtadv_sender_record(sender);
+}
+
+/* The claim ends: the device is its own again. */
+static void rtadv_sender_unclaim(struct rtadv_sender *sender)
+{
+	struct interface *ifp = sender->ifp;
+	struct zebra_if *zif;
+	struct zebra_vrf *zvrf;
+
+	if (!ifp)
+		return;
+	zif = ifp->info;
+	zvrf = rtadv_interface_get_zvrf(ifp);
+
+	event_cancel(&sender->t_send);
+	sender->departed = false;
+	sender->ifp = NULL;
+	memset(&sender->src, 0, sizeof(sender->src));
+	zif->ra_sender = NULL;
+
+	if (zif->rtadv.AdvSendAdvertisements)
+		zif->rtadv.AdvIntervalTimer = 0; /* the interface's own again, now */
+	else if (zvrf)
+		rtadv_unlisten(zvrf, zif);
+}
+
+void rtadv_sender_claim(struct rtadv_sender *sender, struct interface *ifp,
+			const struct in6_addr *src, ifindex_t link, bool shared)
+{
+	struct zebra_if *zif = ifp->info;
+	struct zebra_vrf *zvrf = rtadv_interface_get_zvrf(ifp);
+	bool known;
+
+	if (rtadv_stopping || !zif || !zvrf)
+		return;
+
+	/* hosts know a router by its link and its address */
+	known = rtadv_holding_is(&sender->holds, link, src);
+	if (known && sender->ifp == ifp && IPV6_ADDR_SAME(&sender->src, src)) {
+		sender->shared = shared;
+		if (!sender->departed)
+			return;
+		/* the router is back where it stopped */
+	} else {
+		/* the same router from another device goes on, any other one leaves */
+		if (known)
+			rtadv_sender_unclaim(sender);
+		else
+			rtadv_sender_release(sender);
+		/* one device has one sender */
+		if (zif->ra_sender)
+			rtadv_sender_release(zif->ra_sender);
+		/* shared is still what the router hosts hold was */
+		if (!known)
+			rtadv_sender_move(sender, link);
+		sender->shared = shared;
+
+		sender->ifp = ifp;
+		sender->src = *src;
+		zif->ra_sender = sender;
+		sender->holds.link = link;
+		sender->holds.ifindex = ifp->ifindex;
+		sender->holds.src = *src;
+		/* a router hosts never heard of owes them no pause */
+		if (!known)
+			memset(&sender->last_multicast, 0, sizeof(sender->last_multicast));
+
+		if (zif->rtadv.AdvSendAdvertisements)
+			rtadv_rests_warn(ifp);
+	}
+
+	rtadv_listen(zvrf, zif);
+
+	sender->departed = false;
+	/* the first comes from the timer too, and counts */
+	sender->initial = RTADV_MAX_INITIAL_RTR_ADVERTS - 1;
+	rtadv_sender_multicast_soon(sender, 0);
+}
+
+/*
+ * The router at the claimed address stops, the claim stays. Hosts are
+ * told, see rtadv_sender_leave().
+ */
+static void rtadv_sender_depart(struct rtadv_sender *sender, uint times)
+{
+	if (sender->departed)
+		return;
+	rtadv_sender_leave(sender, times);
+	sender->departed = true;
+	event_cancel(&sender->t_send);
+}
+
+void rtadv_sender_release(struct rtadv_sender *sender)
+{
+	if (!sender->ifp)
+		return;
+	rtadv_sender_depart(sender, 1);
+	rtadv_sender_unclaim(sender);
 }
 
 void rtadv_vrf_init(struct zebra_vrf *zvrf)
@@ -2843,6 +4005,14 @@ DEFPY(clear_ipv6_nd_prefix, clear_ipv6_nd_prefix_cmd,
 	 */
 	if (ifp->ifindex == IFINDEX_INTERNAL || !if_is_operative(ifp)) {
 		vty_out(vty, "%% Interface %s is not operationally up\n", ifp->name);
+		return CMD_WARNING;
+	}
+
+	/* asked first: the link has advertisements, they are not the interface's */
+	if (rtadv_if_rests(ifp)) {
+		vty_out(vty,
+			"%% An IRB has the router advertisements of %s, retire the prefix in its router-advertisement configuration\n",
+			ifp->name);
 		return CMD_WARNING;
 	}
 

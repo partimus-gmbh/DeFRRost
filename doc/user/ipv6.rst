@@ -47,6 +47,11 @@ Router Advertisement
    and at most 16 prefixes can be in flight on an interface at a time. While
    the burst is in progress, ``show interface`` lists the prefix being flushed.
 
+   The command is refused on an interface of a bridge domain whose IRB has
+   the router advertisements (see :ref:`evpn`), whether the interface has
+   advertisements of its own configured or not. Retire the prefix in the
+   IRB's ``router-advertisement`` configuration there.
+
    Note that RFC 4862 section 5.5.3 does not let a host lower the stored valid
    lifetime of an address below two hours, so the address is deprecated at once
    but only removed after that window.
