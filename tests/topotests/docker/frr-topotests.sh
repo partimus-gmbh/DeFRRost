@@ -53,6 +53,10 @@ if [[ "$1" = "-h" ]] || [[ "$1" = "--help" ]]; then
 	                        path> -- this is required, since it cannot be
 	                        reliably resolved from inside the container.
 
+	TOPOTEST_IMAGE          Docker image to run the tests in. Defaults to
+	                        frr/topotests:libyang-6.4.13, which
+	                        tests/topotests/docker/build.sh builds.
+
 	TOPOTEST_SANITIZER      Controls whether to use the address sanitizer.
 	                        Enabled by default, set to 0 to disable.
 
@@ -153,7 +157,7 @@ set -- --rm -i \
         $SCREEN_OPTINS \
         $TMUX_OPTIONS \
 	$TOPOTEST_OPTIONS \
-	frrouting/topotests:latest "$@"
+	"${TOPOTEST_IMAGE:-frr/topotests:libyang-6.4.13}" "$@"
 
 if [ -t 0 ]; then
 	set -- -t "$@"

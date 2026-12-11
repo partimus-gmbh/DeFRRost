@@ -79,8 +79,7 @@ int nb_db_transaction_save(const struct nb_transaction *transaction,
 	 * values too, as this covers the case where defaults may change.
 	 */
 	if (lyd_print_mem(&config_str, transaction->config->dnode, LYD_XML,
-			  LYD_PRINT_WITHSIBLINGS | LYD_PRINT_WD_ALL)
-	    != 0)
+			  LYD_PRINT_SIBLINGS | LYD_PRINT_WD_ALL) != 0)
 		goto exit;
 
 	if (db_bindf(ss, "%s%s%s", client_name, strlen(client_name),
