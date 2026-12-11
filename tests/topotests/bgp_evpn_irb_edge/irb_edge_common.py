@@ -286,15 +286,16 @@ def add_bridge(leaf):
     leaf.cmd_raises("ip link set bridge up")
 
 
-def base_dataplane(leaf, vnis=(100, 200)):
-    "VRF t10, the VLAN-aware bridge and the VXLAN device carrying the VNIs."
-    name = leaf.name
+def base_dataplane(leaf, vnis=(100, 200), local=None):
+    """VRF t10, the VLAN-aware bridge and the VXLAN device carrying the
+    VNIs, with local (the leaf's loopback unless given) as local address."""
+    local = local or LEAF_LO[leaf.name]
     leaf.cmd_raises("ip link add t10 type vrf table 10")
     leaf.cmd_raises("ip link set t10 up")
     add_bridge(leaf)
     leaf.cmd_raises(
         "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
-        % LEAF_LO[name]
+        % local
     )
     leaf.cmd_raises("ip link set vxlan0 master bridge addrgenmode none")
     leaf.cmd_raises("bridge link set dev vxlan0 vlan_tunnel on")
