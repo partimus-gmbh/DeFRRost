@@ -36,6 +36,12 @@ module frr-test-config {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-11-28 {
+    description
+      "Add test objects that are reconciled as a whole.";
+    reference "placeholder for lint";
+  }
+
   revision 2026-11-27 {
     description
       "Add a leaf and a leaf-list with default values.";
@@ -66,6 +72,31 @@ module frr-test-config {
       default "ipv4";
       default "ipv6";
       description "A test leaf-list with default values";
+    }
+
+    list test-object {
+      key "name";
+      description "A test object reconciled as a whole";
+      leaf name {
+        type string;
+        description "Object name";
+      }
+      leaf value {
+        type string;
+        description "Object value";
+      }
+      list child {
+        key "id";
+        description "A nested test object";
+        leaf id {
+          type uint32;
+          description "Child id";
+        }
+        leaf value {
+          type string;
+          description "Child value";
+        }
+      }
     }
   }
 }
