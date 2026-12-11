@@ -863,9 +863,22 @@ int netlink_tclass_change(struct nlmsghdr *h, int startup, void *arg)
 	return 0;
 }
 
+/* The place of a filter seen in the kernel on its device. */
+static enum tc_filter_parent tc_filter_parent_of(uint32_t handle)
+{
+	if (handle == tc_filter_parent_handle(TC_FILTER_PARENT_CLSACT_INGRESS))
+		return TC_FILTER_PARENT_CLSACT_INGRESS;
+	if (handle == tc_filter_parent_handle(TC_FILTER_PARENT_ZEBRA_HTB))
+		return TC_FILTER_PARENT_ZEBRA_HTB;
+
+	return TC_FILTER_PARENT_OTHER;
+}
+
 int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct tcmsg *tcm;
+	struct tc_filter filter = {};
+	uint32_t chain = 0;
 
 	int len;
 	struct rtattr *tb[TCA_MAX + 1];
@@ -883,6 +896,35 @@ int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 
 	tcm = NLMSG_DATA(h);
 	netlink_parse_rtattr(tb, TCA_MAX, TCA_RTA(tcm), len);
+
+	/* a filter of a shared block names no device */
+	if ((uint32_t)tcm->tcm_ifindex == TCM_IFINDEX_MAGIC_BLOCK)
+		return 0;
+
+	filter.ifindex = tcm->tcm_ifindex;
+	filter.parent = tc_filter_parent_of(tcm->tcm_parent);
+	filter.priority = TC_H_MAJ(tcm->tcm_info) >> 16;
+	filter.protocol = ntohs(TC_H_MIN(tcm->tcm_info));
+	filter.handle = tcm->tcm_handle;
+	if (tb[TCA_KIND])
+		filter.kind = tc_filter_str2kind((const char *)RTA_DATA(tb[TCA_KIND]));
+	if (tb[TCA_CHAIN] && RTA_PAYLOAD(tb[TCA_CHAIN]) >= sizeof(uint32_t))
+		chain = *(uint32_t *)RTA_DATA(tb[TCA_CHAIN]);
+
+	if (filter.kind == TC_FILTER_FLOWER && tb[TCA_OPTIONS]) {
+		struct rtattr *opts[TCA_FLOWER_MAX + 1];
+
+		netlink_parse_rtattr_nested(opts, TCA_FLOWER_MAX, tb[TCA_OPTIONS]);
+		if (opts[TCA_FLOWER_KEY_ETH_DST] &&
+		    RTA_PAYLOAD(opts[TCA_FLOWER_KEY_ETH_DST]) >= ETH_ALEN) {
+			memcpy(&filter.u.flower.dst_mac, RTA_DATA(opts[TCA_FLOWER_KEY_ETH_DST]),
+			       ETH_ALEN);
+			filter.u.flower.filter_bm |= TC_FLOWER_DST_MAC;
+		}
+	}
+
+	/* decoded only: what an event means is decided in the main thread */
+	dplane_tc_filter_notify_enqueue(h->nlmsg_type == RTM_DELTFILTER, !!startup, chain, &filter);
 
 	return 0;
 }

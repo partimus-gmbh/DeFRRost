@@ -459,6 +459,12 @@ struct dplane_neigh_read_info {
  * The 'startup' indication uses the generic dplane ctx 'zd_startup'
  * field; see dplane_ctx_set_startup()/dplane_ctx_get_startup().
  */
+struct dplane_tc_filter_notify_info {
+	bool deleted;
+	uint32_t chain;
+	struct tc_filter filter;
+};
+
 struct dplane_tc_qdisc_notify_info {
 	int kind; /* enum tc_qdisc_kind */
 	ifindex_t ifindex;
@@ -570,6 +576,7 @@ struct zebra_dplane_ctx {
 		struct dplane_macfdb_read_info macfdb_read;
 		struct dplane_neigh_read_info neigh_read;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
+		struct dplane_tc_filter_notify_info tc_filter_notify;
 		struct dplane_tunnel_notify_info tunnel_notify;
 	} u;
 
@@ -1039,6 +1046,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
+	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		break;
 	}
@@ -1374,6 +1382,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "TC_QDISC_READ";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
+	case DPLANE_OP_TC_FILTER_NOTIFY:
+		return "TC_FILTER_NOTIFY";
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		return "TUNNEL_NOTIFY";
 	}
@@ -4130,6 +4140,27 @@ uint32_t dplane_ctx_tc_qdisc_notify_get_major_handle(const struct zebra_dplane_c
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.tc_qdisc_notify.major_handle;
+}
+
+bool dplane_ctx_tc_filter_notify_is_deleted(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_filter_notify.deleted;
+}
+
+uint32_t dplane_ctx_tc_filter_notify_get_chain(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_filter_notify.chain;
+}
+
+const struct tc_filter *dplane_ctx_tc_filter_notify_get_filter(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.tc_filter_notify.filter;
 }
 
 enum dplane_tc_qdisc_notify_e dplane_ctx_tc_qdisc_notify_get_type(const struct zebra_dplane_ctx *ctx)
@@ -7074,6 +7105,25 @@ enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_not
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
+enum zebra_dplane_result dplane_tc_filter_notify_enqueue(bool deleted, bool startup, uint32_t chain,
+							 const struct tc_filter *filter)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_TC_FILTER_NOTIFY;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	dplane_ctx_set_startup(ctx, startup);
+
+	ctx->u.tc_filter_notify.deleted = deleted;
+	ctx->u.tc_filter_notify.chain = chain;
+	ctx->u.tc_filter_notify.filter = *filter;
+
+	dplane_provider_enqueue_to_zebra(ctx);
+
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
 enum zebra_dplane_result
 dplane_tunnel_notify_enqueue(enum dplane_tunnel_notify_e notify_type, bool startup, uint8_t family,
 			     ifindex_t ifindex, vni_t vni_start, vni_t vni_end,
@@ -7856,6 +7906,15 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   dplane_ctx_tc_qdisc_notify_get_major_handle(ctx),
 			   dplane_ctx_get_startup(ctx));
 		break;
+	case DPLANE_OP_TC_FILTER_NOTIFY: {
+		const struct tc_filter *f = dplane_ctx_tc_filter_notify_get_filter(ctx);
+
+		zlog_debug("Dplane %s, ifindex %u, %s, priority %u, handle 0x%08x",
+			   dplane_op2str(dplane_ctx_get_op(ctx)), f->ifindex,
+			   dplane_ctx_tc_filter_notify_is_deleted(ctx) ? "del" : "new",
+			   f->priority, f->handle);
+		break;
+	}
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, family %u, vni %u-%u, %s, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -8060,6 +8119,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
+	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		break;
 	}

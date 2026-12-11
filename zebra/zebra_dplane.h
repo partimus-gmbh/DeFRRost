@@ -222,6 +222,8 @@ enum dplane_op_e {
 	/* Traffic control qdisc read */
 	DPLANE_OP_TC_QDISC_READ,
 	DPLANE_OP_TC_QDISC_NOTIFY,
+	/* a filter added or deleted in the kernel */
+	DPLANE_OP_TC_FILTER_NOTIFY,
 
 	/* Incoming kernel tunnel (VXLAN VNI filter) events */
 	DPLANE_OP_TUNNEL_NOTIFY,
@@ -645,6 +647,10 @@ ifindex_t dplane_ctx_tc_qdisc_notify_get_ifindex(const struct zebra_dplane_ctx *
 uint32_t dplane_ctx_tc_qdisc_notify_get_major_handle(const struct zebra_dplane_ctx *ctx);
 enum dplane_tc_qdisc_notify_e
 dplane_ctx_tc_qdisc_notify_get_type(const struct zebra_dplane_ctx *ctx);
+bool dplane_ctx_tc_filter_notify_is_deleted(const struct zebra_dplane_ctx *ctx);
+uint32_t dplane_ctx_tc_filter_notify_get_chain(const struct zebra_dplane_ctx *ctx);
+/* ifindex, parent, priority, protocol, handle, kind and a flower's dst_mac */
+const struct tc_filter *dplane_ctx_tc_filter_notify_get_filter(const struct zebra_dplane_ctx *ctx);
 /*
  * For the 'startup' indication on the notification ctx, use the
  * generic dplane_ctx_get_startup() / dplane_ctx_set_startup() pair.
@@ -1106,6 +1112,14 @@ dplane_tc_filter_update(struct zebra_tc_filter *filter);
 enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
 							uint32_t major_handle);
+
+/*
+ * Enqueue a kernel TC filter notification, decoded by the dplane, to the
+ * zebra master thread. A deleted filter of handle 0 stands for every
+ * filter of its preference and protocol.
+ */
+enum zebra_dplane_result dplane_tc_filter_notify_enqueue(bool deleted, bool startup, uint32_t chain,
+							 const struct tc_filter *filter);
 
 /*
  * Enqueue a kernel tunnel (VXLAN VNI filter) notification from the dplane

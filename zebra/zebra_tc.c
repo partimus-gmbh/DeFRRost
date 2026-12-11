@@ -21,6 +21,9 @@ DEFINE_MTYPE_STATIC(ZEBRA, TC_QDISC, "TC queue discipline");
 DEFINE_MTYPE_STATIC(ZEBRA, TC_CLASS, "TC class");
 DEFINE_MTYPE_STATIC(ZEBRA, TC_FILTER, "TC filter");
 
+DEFINE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
+DEFINE_HOOK(zebra_tc_clsact_deleted, (ifindex_t ifindex), (ifindex));
+
 const struct message tc_qdisc_kinds[] = {
 	{ TC_QDISC_HTB, "htb" },
 	{ TC_QDISC_NOQUEUE, "noqueue" },
@@ -346,7 +349,7 @@ const char *tc_filter_kind2str(uint32_t type)
 	return lookup_msg(tc_filter_kinds, type, "Unrecognized TFILTER Type");
 }
 
-enum tc_qdisc_kind tc_filter_str2kind(const char *type)
+enum tc_filter_kind tc_filter_str2kind(const char *type)
 {
 	return lookup_key(tc_filter_kinds, type, TC_FILTER_UNSPEC);
 }
@@ -490,6 +493,13 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 			   notify_type == DPLANE_TC_QDISC_NOTIFY_NEW ? "new" : "del", ifindex,
 			   major, tc_qdisc_kind2str(kind), startup);
 
+	if (notify_type == DPLANE_TC_QDISC_NOTIFY_DEL && kind == TC_QDISC_CLSACT) {
+		if (IS_ZEBRA_DEBUG_TC)
+			zlog_debug("%s: tc clsact deleted: ifindex %d", __func__, ifindex);
+		hook_call(zebra_tc_clsact_deleted, ifindex);
+		return;
+	}
+
 	/*
 	 * Only act on new-qdisc notifications observed during the
 	 * startup read: if the kernel still has a qdisc whose major
@@ -505,4 +515,46 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 	qdisc.qdisc.kind = kind;
 
 	dplane_tc_qdisc_uninstall(&qdisc);
+}
+
+static const char *tc_filter_parent2str(enum tc_filter_parent parent)
+{
+	switch (parent) {
+	case TC_FILTER_PARENT_ZEBRA_HTB:
+		return "zebra-htb";
+	case TC_FILTER_PARENT_CLSACT_INGRESS:
+		return "clsact-ingress";
+	case TC_FILTER_PARENT_OTHER:
+		break;
+	}
+
+	return "other";
+}
+
+/*
+ * Decision-side handler for TC filter kernel notifications, decoded by the
+ * dplane thread. The consumers of the hook decide what an event means.
+ */
+void zebra_tc_filter_handle_notify(struct zebra_dplane_ctx *ctx)
+{
+	const struct tc_filter *filter = dplane_ctx_tc_filter_notify_get_filter(ctx);
+	struct zebra_tc_filter_event event = {
+		.deleted = dplane_ctx_tc_filter_notify_is_deleted(ctx),
+		.chain = dplane_ctx_tc_filter_notify_get_chain(ctx),
+		.filter = filter,
+	};
+
+	if (IS_ZEBRA_DEBUG_TC) {
+		char mac[ETHER_ADDR_STRLEN + 16] = "";
+
+		if (filter->kind == TC_FILTER_FLOWER &&
+		    CHECK_FLAG(filter->u.flower.filter_bm, TC_FLOWER_DST_MAC))
+			snprintfrr(mac, sizeof(mac), " dst-mac %pEA", &filter->u.flower.dst_mac);
+		zlog_debug("%s: tc filter event: %s ifindex %d parent %s chain %u preference %u protocol 0x%04x handle 0x%08x kind %s%s",
+			   __func__, event.deleted ? "deleted" : "new", filter->ifindex,
+			   tc_filter_parent2str(filter->parent), event.chain, filter->priority,
+			   filter->protocol, filter->handle, tc_filter_kind2str(filter->kind), mac);
+	}
+
+	hook_call(zebra_tc_filter_event, &event);
 }

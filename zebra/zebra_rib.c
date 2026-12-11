@@ -5666,6 +5666,10 @@ static void rib_process_dplane_results(struct event *event)
 				zebra_tc_qdisc_handle_notify(ctx);
 				break;
 
+			case DPLANE_OP_TC_FILTER_NOTIFY:
+				zebra_tc_filter_handle_notify(ctx);
+				break;
+
 			/* Some op codes not handled here */
 			case DPLANE_OP_ADDR_INSTALL:
 			case DPLANE_OP_ADDR_UNINSTALL:

@@ -12,6 +12,7 @@
 #include <zebra.h>
 #include "rt.h"
 #include "tc.h"
+#include "hook.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,7 +60,7 @@ void zebra_tc_class_delete(struct zebra_tc_class *class);
 void zebra_tc_class_free(struct zebra_tc_class *class);
 
 const char *tc_filter_kind2str(uint32_t type);
-enum tc_qdisc_kind tc_filter_str2kind(const char *type);
+enum tc_filter_kind tc_filter_str2kind(const char *type);
 void zebra_tc_filter_add(struct zebra_tc_filter *filter);
 void zebra_tc_filter_delete(struct zebra_tc_filter *filter);
 void zebra_tc_filter_free(struct zebra_tc_filter *filter);
@@ -74,6 +75,27 @@ bool zebra_tc_filter_hash_equal(const void *arg1, const void *arg2);
  */
 struct zebra_dplane_ctx;
 void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx);
+
+/* the same for TC filter notifications (DPLANE_OP_TC_FILTER_NOTIFY ctx) */
+void zebra_tc_filter_handle_notify(struct zebra_dplane_ctx *ctx);
+
+/*
+ * A filter added to or deleted from a device in the kernel, by anyone,
+ * zebra included. filter carries ifindex, parent, priority, protocol,
+ * handle, kind and for a flower filter with a destination MAC key the
+ * MAC (TC_FLOWER_DST_MAC in u.flower.filter_bm). A deleted filter of
+ * handle 0 stands for every filter of its priority and protocol.
+ */
+struct zebra_tc_filter_event {
+	bool deleted;
+	uint32_t chain;
+	const struct tc_filter *filter;
+};
+
+DECLARE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
+
+/* The clsact qdisc of a device was deleted, and its filters with it. */
+DECLARE_HOOK(zebra_tc_clsact_deleted, (ifindex_t ifindex), (ifindex));
 
 #ifdef __cplusplus
 }
