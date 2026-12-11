@@ -153,6 +153,7 @@ enum zebra_log_refs {
 	EC_ZEBRA_SVC_IRB_MISMATCH,
 	EC_ZEBRA_EVPN_RECEIVE_CONFLICT,
 	EC_ZEBRA_SVC_IRB_PEER_MISMATCH,
+	EC_ZEBRA_SVC_ARP_ND_NONE_ROUTER,
 };
 
 void zebra_error_init(void);

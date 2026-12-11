@@ -790,6 +790,12 @@ static struct log_ref ferr_zebra_err[] = {
 		.suggestion = "Configure the same anycast set on every node. The set's peer list shows the differences per peer.",
 	},
 	{
+		.code = EC_ZEBRA_SVC_ARP_ND_NONE_ROUTER,
+		.title = "A default router's routes carry no ARP/ND community",
+		.description = "A frr-services bridge domain advertises a default router (router-advertisement with a router-lifetime other than 0) while evpn arp-nd-community send is none in one of its domains. A node that answers neighbor solicitations for the router from its EVPN table then answers with its own default router flag, and with R 0 hosts drop the router from their default router list (RFC 4861 section 7.2.5).",
+		.suggestion = "Set evpn arp-nd-community send to gateway-only or always for the bridge domain, unless no node of the domain suppresses neighbor discovery. The IRB's router-advertisement warning leaf shows the case.",
+	},
+	{
 		.code = EC_ZEBRA_FPM_ENCODE_FAIL,
 		.title = "FPM message encoding failed",
 		.description = "Zebra FPM module failed to encode netlink message for forwarding plane (route multipath, MAC FDB, nexthop, LSP, or prefix encoding)",

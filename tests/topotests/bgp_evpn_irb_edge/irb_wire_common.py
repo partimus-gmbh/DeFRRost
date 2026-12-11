@@ -231,24 +231,25 @@ def macip_want(
     ip,
     static=True,
     seq=0,
-    router=False,
     l3=None,
     esi=wire.ZERO_ESI,
     proxy=False,
+    nd=None,
 ):
     """{route key: (NLRI octets, sorted extended communities, None)} of one
     MAC/IP route: one MAC Mobility community when the route is static or
-    its sequence number is not 0 (RFC 7432 7.7), one ARP/ND community with
-    the router flag when router (RFC 9047 2) and the proxy flag when proxy
-    (draft-rbickhart-evpn-ip-mac-proxy-adv-02 4). l3 is (L3VNI, Router's
-    MAC) when the route carries the IP-VRF's Label2, Route Target and
-    Router's MAC (RFC 9135 5.1, 8.1). esi is the ESI's 10 octets."""
+    its sequence number is not 0 (RFC 7432 7.7), one ARP/ND community
+    with the flags octet nd (see arp_nd()) unless nd is None, the proxy
+    flag added when proxy (draft-rbickhart-evpn-ip-mac-proxy-adv-02 4). A
+    proxy route carries one in any case, the only carrier of that flag. l3
+    is (L3VNI, Router's MAC) when the route carries the IP-VRF's Label2,
+    Route Target and Router's MAC (RFC 9135 5.1, 8.1). esi is the ESI's 10
+    octets."""
     more = []
     if static or seq:
         more.append(wire.mm_ec(seq, static=static))
-    nd = (wire.ND_ROUTER if router else 0) | (wire.ND_PROXY if proxy else 0)
-    if nd:
-        more.append(wire.arp_nd_ec(nd))
+    if nd is not None or proxy:
+        more.append(wire.arp_nd_ec((nd or 0) | (wire.ND_PROXY if proxy else 0)))
     label2 = None
     if l3:
         label2 = l3[0]
@@ -259,6 +260,30 @@ def macip_want(
     }
 
 
+def arp_nd(ip, kind, mode="always", router=False, override=True):
+    """The flags octet of the ARP/ND community (RFC 9047 2) of a MAC/IP
+    route of kind (unique, anycast or host) with ip, None when the route
+    carries none. mode is evpn/arp-nd-community/send. none: no route
+    carries one. gateway-only: the IRB routes. always: the IRB routes and
+    a host's IPv6 routes (RFC 9047 3.1 MUST for IPv6, MAY for IPv4). An
+    IRB route is a configured binding: I set (3.1), on IPv6 R as router
+    and O as override, on IPv4 R and O 0 (3.1 SHOULD). A host's IPv6
+    route: R as router (from its NAs), O 1, I 0. A MAC-only route never
+    carries one."""
+    if not ip or mode == "none":
+        return None
+    v6 = ":" in ip
+    if kind == "host":
+        if mode != "always" or not v6:
+            return None
+        return (wire.ND_ROUTER if router else 0) | wire.ND_OVERRIDE
+    flags = wire.ND_IMMUTABLE
+    if v6:
+        flags |= wire.ND_ROUTER if router else 0
+        flags |= wire.ND_OVERRIDE if override else 0
+    return flags
+
+
 def expected(leaf, router_flag=None, unique=None, anycast=None, l3=None):
     """{route key: (NLRI octets, sorted extended communities, PMSI tunnel
     fields or None)} of everything leaf must send. l3(set, ip) is the
@@ -267,11 +292,9 @@ def expected(leaf, router_flag=None, unique=None, anycast=None, l3=None):
     want = {}
     rds = {vni: rd_of(leaf, vni) for vni in VNIS}
     for vni, mac, ip, kind in macip_routes(leaf, router_flag, unique, anycast):
-        router = router_flag == "enable" and bool(ip) and ":" in ip
+        nd = arp_nd(ip, kind, router=router_flag == "enable")
         want.update(
-            macip_want(
-                rds[vni], vni, mac, ip, router=router, l3=l3(kind, ip) if l3 else None
-            )
+            macip_want(rds[vni], vni, mac, ip, nd=nd, l3=l3(kind, ip) if l3 else None)
         )
     for vni in VNIS:
         vtep = LEAF_LO[leaf]

@@ -71,7 +71,8 @@ struct zsvc_adv_entry {
 	bool export; /* to BGP; else the node only holds the address */
 	bool unique; /* the unique set, else an anycast set */
 	bool anycast;
-	bool router; /* IPv6 router flag */
+	bool router;	/* IPv6 router flag */
+	uint8_t arp_nd; /* ZEBRA_MACIP_ARP_ND_* of the route */
 };
 typedef void (*zsvc_adv_cb)(const struct zsvc_adv_entry *e, void *arg);
 
@@ -93,7 +94,10 @@ extern long zsvc_adv_warn_delay(void);
  * zsvc_adv_peers_check(): after a reconcile pass of the EVPN, compare the
  * peers advertising its anycast sets with the sets and report a lasting
  * difference. zsvc_vni_default_gateway_as_static(): whether a received Default
- * Gateway community counts as the static flag in the VNI's bridge domain.
+ * Gateway community counts as the static flag in the VNI's bridge domain
+ * (evpn/default-gateway-community/receive of the bridge domain in its
+ * domain, the domain or the node, the node's for a VNI no single bridge
+ * domain uses).
  */
 extern void zsvc_adv_peers_check(vni_t vni);
 
@@ -110,6 +114,18 @@ extern void zsvc_ra_schedule(void);
  */
 extern void zsvc_ra_sync(void);
 extern bool zsvc_vni_default_gateway_as_static(vni_t vni);
+/*
+ * Whether the learned hosts' IPv6 routes of the VNI carry the ARP/ND
+ * community: evpn/arp-nd-community/send always (the node's value for a
+ * VNI no single bridge domain uses).
+ */
+extern bool zsvc_vni_arp_nd_hosts(vni_t vni);
+/*
+ * Whether a peer's IPv6 route without an ARP/ND community makes a router
+ * in the VNI: evpn/arp-nd-community/default-router-flag router (the
+ * node's value for a VNI no single bridge domain uses).
+ */
+extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
 
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);

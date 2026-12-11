@@ -39,9 +39,10 @@ What a route must be, per RFC:
 - Extended communities, exactly: the bridge domain's RT, the BGP
   Encapsulation community for VXLAN (RFC 9012 4.1, RFC 8365 5.1.3), one
   MAC Mobility community with the static flag and sequence 0 (RFC 7432
-  7.7, 15.2), never the Default Gateway community, the ARP/ND community
-  (RFC 9047 2) with only the router flag on IPv6 MAC/IP routes when
-  advertise-router-flag is enable, and none otherwise.
+  7.7, 15.2), never the Default Gateway community, and on every MAC/IP
+  route one ARP/ND community (RFC 9047 2 and 3.1, arp-nd-community send
+  unset is always): I set, on IPv6 O set and R as advertise-router-flag
+  says, on IPv4 R and O 0. None on a MAC-only route.
 - RT-3 (RFC 7432 7.3, RFC 8365 5.1.3): originator the VTEP, Ethernet Tag
   0, PMSI tunnel ingress replication (type 6) with the VNI as label and
   the VTEP as tunnel identifier (RFC 6514 5).
@@ -123,16 +124,16 @@ def test_evpn_convergence():
 
 def test_router_flag_unset():
     """advertise-router-flag unset: every IRB route as RFC 7432 and RFC
-    8365 say, static, no ARP/ND community, and the IMET routes."""
+    8365 say, static, the ARP/ND community without R, and the IMET
+    routes."""
     _tgen()
     apply()
     check_state()
 
 
 def test_router_flag_enable():
-    """advertise-router-flag enable: the IPv6 MAC/IP routes carry the
-    ARP/ND community with only the router flag (RFC 9047 2), the IPv4
-    ones none."""
+    """advertise-router-flag enable: the ARP/ND community of the IPv6
+    MAC/IP routes has R set (RFC 9047 2), that of the IPv4 ones not."""
     _tgen()
     apply("enable")
     check_state("enable")
@@ -147,8 +148,9 @@ def test_router_flag_disable():
 
 def test_unique_mac_only():
     """advertise routes mac on the unique set: one MAC-only route for its
-    MAC, static, the MAC/IP routes withdrawn. The router flag never goes
-    on a route without an IP (RFC 9047 3.2), the anycast routes keep it."""
+    MAC, static, the MAC/IP routes withdrawn. The ARP/ND community never
+    goes on a route without an IP (RFC 9047 3.1), the anycast routes keep
+    it."""
     _tgen()
     apply("enable", unique="mac")
     check_state("enable", unique="mac")
@@ -159,7 +161,7 @@ def test_unique_mac_only():
 def test_anycast_mac_only():
     """advertise routes mac on the anycast sets: one MAC-only route per
     MAC in use (IPv4 and IPv6 MAC of the mode 2 set, the shared MAC of
-    the mode 1 set), the unique routes keep the router flag."""
+    the mode 1 set), the unique routes keep their ARP/ND community."""
     _tgen()
     apply("enable", anycast="mac")
     check_state("enable", anycast="mac")
