@@ -11,6 +11,7 @@
 #include "libfrr.h"
 #include "log.h"
 #include "lib_errors.h"
+#include "mgmt_be_client.h"
 #include "model_driven.h"
 #include "hash.h"
 #include "command.h"
@@ -2017,17 +2018,20 @@ int nb_candidate_validate(struct nb_context *context,
 }
 
 /*
- * A model-driven module (lib/model_driven.h) is mgmtd's: a northbound of
- * the daemon's own (gRPC, sysrepo, PCEP) does not change it past mgmtd, as
- * the legacy CLI does not (nb_cli_refuse_model_driven()). True when changes
- * hold a change of one, with errmsg set.
+ * A model-driven module (lib/model_driven.h) is mgmtd's, and in a backend of
+ * mgmtd what it takes from mgmtd (mgmt_be_client_owns_xpath()): a northbound
+ * of the daemon's own (gRPC, sysrepo, PCEP) does not change it past mgmtd,
+ * as the legacy CLI does not (nb_cli_refuse_mgmtd_owned()). True when
+ * changes hold a change of one, with errmsg set.
  */
-static bool nb_changes_refuse_model_driven(enum nb_client client,
-					   const struct nb_config_cbs *changes, char *errmsg,
-					   size_t errmsg_len)
+static bool nb_changes_refuse_mgmtd_owned(enum nb_client client,
+					  const struct nb_config_cbs *changes, char *errmsg,
+					  size_t errmsg_len)
 {
 	const struct nb_config_cb *cb;
 	const struct lyd_node *top;
+	char *xpath;
+	bool owned;
 
 	switch (client) {
 	case NB_CLIENT_GRPC:
@@ -2041,7 +2045,17 @@ static bool nb_changes_refuse_model_driven(enum nb_client client,
 		return false;
 	}
 	RB_FOREACH (cb, nb_config_cbs, changes) {
-		if (!cb->dnode || yang_dnode_engine(cb->dnode) != CLI_ENGINE_MD)
+		if (!cb->dnode)
+			continue;
+		xpath = lyd_path(cb->dnode, LYD_PATH_STD, NULL, 0);
+		owned = xpath && mgmt_be_client_owns_xpath(xpath);
+		if (owned)
+			snprintfrr(errmsg, errmsg_len,
+				   "%s is configured through mgmtd, not in this daemon", xpath);
+		free(xpath);
+		if (owned)
+			return true;
+		if (yang_dnode_engine(cb->dnode) != CLI_ENGINE_MD)
 			continue;
 		for (top = cb->dnode; lyd_parent(top); top = lyd_parent(top))
 			;
@@ -2076,7 +2090,7 @@ int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *can
 		return NB_ERR_NO_CHANGES;
 	}
 
-	if (nb_changes_refuse_model_driven(context.client, &changes, errmsg, errmsg_len)) {
+	if (nb_changes_refuse_mgmtd_owned(context.client, &changes, errmsg, errmsg_len)) {
 		nb_config_diff_del_changes(&changes);
 		return NB_ERR_VALIDATION;
 	}

@@ -754,9 +754,8 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
  * a candidate without what mgmtd sent would take it all away at the next
  * local command. After every commit of mgmtd the client's subtrees (its drop
  * paths) of the shared candidate are made those of running. The vty does not
- * write them: a model-driven module is refused there, and a module that mgmtd
- * sends has its commands in mgmtd. So the commands the vty has not committed
- * yet are in other subtrees and stay.
+ * write them, it refuses a change there (mgmt_be_client_owns_xpath()). So the
+ * commands the vty has not committed yet are in other subtrees and stay.
  *
  * The apply made running a version newer, and a vty takes a candidate older
  * than running for stale and replaces it with running before its next
@@ -1853,6 +1852,52 @@ static void config_xpaths_lib(struct mgmt_be_client *client)
 		*darr_append(client->config_xpaths) = FRR_DEFAULTS_XPATH;
 	client->cbs.config_xpaths = client->config_xpaths;
 	client->cbs.nconfig_xpaths = darr_len(client->config_xpaths);
+}
+
+/* Past the predicates that start at xpath, quoted values included. */
+static const char *xpath_skip_predicates(const char *xpath)
+{
+	char quote = 0;
+
+	while (*xpath == '[') {
+		for (xpath++; *xpath && (quote || *xpath != ']'); xpath++) {
+			if (quote && *xpath == quote)
+				quote = 0;
+			else if (!quote && (*xpath == '\'' || *xpath == '"'))
+				quote = *xpath;
+		}
+		if (*xpath)
+			xpath++;
+	}
+	return xpath;
+}
+
+/* xpath, a data path with or without predicates, is at or below path, a schema path. */
+static bool xpath_at_or_below(const char *xpath, const char *path)
+{
+	if (!strcmp(path, "/"))
+		return true;
+	while (*path) {
+		xpath = xpath_skip_predicates(xpath);
+		if (*xpath != *path)
+			return false;
+		xpath++;
+		path++;
+	}
+	xpath = xpath_skip_predicates(xpath);
+	return *xpath == '\0' || *xpath == '/';
+}
+
+bool mgmt_be_client_owns_xpath(const char *xpath)
+{
+	char **path;
+
+	if (!__be_client)
+		return false;
+	darr_foreach_p (__be_client->drop_xpaths, path)
+		if (xpath_at_or_below(xpath, *path))
+			return true;
+	return false;
 }
 
 static bool be_client_drop_xpath_has(struct mgmt_be_client *client, const char *path)

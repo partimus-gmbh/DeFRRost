@@ -335,6 +335,9 @@ outside a load leave it so: a later load that is applied brings it into
 sync. A backend that holds nothing gets running when the startup
 configuration is complete, at the latest after the 60 seconds.
 
+A backend's own vty, its configuration file and its gRPC, sysrepo or PCEP
+northbound refuse a change under what the backend takes from MGMTd.
+
 MGMTd logs when it starts waiting for the load and when the backends get
 their configuration, ``show mgmt backend-adapter all`` shows the state
 (``Startup-Config``), whether running is whole (``Running-Config``), and for
