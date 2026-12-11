@@ -1,14 +1,21 @@
 # util_pcap.py
-import re, time, shlex
+import re
+import shlex
+import signal
+import time
 from pathlib import Path
 
+from lib.topolog import logger
+
 OSPFV2_FILTER = "ip proto 89"
+
 
 class PerInterfacePcapManager:
     def __init__(self, outdir="pcaps", tag="ospf4"):
         self.outdir = Path(outdir)
         self.tag = tag
-        self.pids = {}   # (router, ifname) -> pid
+        # (router, ifname) -> the tcpdump process, held
+        self.procs = {}
 
     def _list_ifaces(self, router):
         txt = router.cmd("ip -o link show")
@@ -27,7 +34,20 @@ class PerInterfacePcapManager:
                 ifaces.append((ifn, up))
         return ifaces
 
-    def start_all(self, tgen):
+    @staticmethod
+    def _claim_tcpdump(router, pid):
+        "The tcpdump of pid on router, held, or None when it did not start."
+        # the background shell has to exec nohup, which execs tcpdump
+        for _ in range(100):
+            proc = router.claim_process(pid, "tcpdump")
+            if proc is not None:
+                return proc
+            time.sleep(0.05)
+        return None
+
+    def start_all(self, tgen, only=None):
+        """Capture on every interface but lo of the routers named in only, or
+        of every router."""
         if tgen is None or not tgen.routers():
             raise RuntimeError("Call start_all() only after tgen.start_router()")
 
@@ -46,51 +66,44 @@ class PerInterfacePcapManager:
                 pass
 
         for rname, router in tgen.routers().items():
+            if only is not None and rname not in only:
+                continue
             for ifn, up in self._list_ifaces(router):
                 if ifn == "lo":
                     continue
-                # If you only want 'UP' links, uncomment:
-                # if not up: continue
 
                 pcap_path = self.outdir / f"{rname}-{ifn}-{self.tag}.pcap"
                 cmd = (
                     f"nohup tcpdump -i {shlex.quote(ifn)} -U -s 0 "
-                    #f"-w {shlex.quote(str(pcap_path))} {OSPFV2_FILTER} "
                     f"-w {shlex.quote(str(pcap_path))}"
                     f">/dev/null 2>&1 & echo $!"
                 )
                 pid = router.cmd(cmd).strip()
-                # Basic sanity: numeric PID?
-                try:
-                    self.pids[(rname, ifn)] = int(pid)
-                except ValueError:
-                    # tcpdump might be missing; surface the router's error
+                proc = self._claim_tcpdump(router, pid)
+                if proc is None:
+                    # tcpdump is missing in some images, the captures only
+                    # help to debug
                     out = router.cmd("which tcpdump || true")
-                    raise RuntimeError(
-                        f"Failed to start tcpdump on {rname}:{ifn} "
-                        f"(got PID '{pid}'). tcpdump path: {out}"
+                    logger.warning(
+                        "no capture on %s:%s, tcpdump (pid %r) did not start, "
+                        "tcpdump path: %s",
+                        rname,
+                        ifn,
+                        pid,
+                        out.strip(),
                     )
+                    continue
+                self.procs[(rname, ifn)] = proc
 
         # Small settle to ensure files are created
         time.sleep(0.3)
 
-    def stop_all(self, tgen=None):
-        # Best-effort terminate inside each router
-        if not self.pids:
-            return
-        # If tgen wasn't passed, try to get it (optional)
-        routers = {}
-        if tgen is not None and tgen.routers():
-            routers = tgen.routers()
-
-        for (rname, ifn), pid in list(self.pids.items()):
-            router = routers.get(rname)
-            if router:
-                router.cmd(f"kill -TERM {pid} >/dev/null 2>&1 || true")
-        time.sleep(0.3)
-        for (rname, ifn), pid in list(self.pids.items()):
-            router = routers.get(rname)
-            if router:
-                router.cmd(f"kill -KILL {pid} >/dev/null 2>&1 || true")
-        self.pids.clear()
-# util_pcap.py
+    def stop_all(self):
+        "Stop every capture: SIGTERM, then SIGKILL what has not exited."
+        for proc in self.procs.values():
+            proc.signal(signal.SIGTERM)
+        for proc in self.procs.values():
+            if not proc.wait(0.3):
+                proc.signal(signal.SIGKILL)
+            proc.close()
+        self.procs.clear()

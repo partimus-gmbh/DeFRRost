@@ -36,6 +36,7 @@ Scenario:
 """
 
 import os
+import signal
 import sys
 import json
 import functools
@@ -80,41 +81,31 @@ def teardown_module(mod):
 
 
 def _bgp_converge(r2):
-    output = json.loads(
-        r2.vtysh_cmd("show bgp ipv4 neighbors 192.168.255.1 json")
-    )
+    output = json.loads(r2.vtysh_cmd("show bgp ipv4 neighbors 192.168.255.1 json"))
     expected = {
         "192.168.255.1": {
             "bgpState": "Established",
-            "addressFamilyInfo": {
-                "ipv4Unicast": {"acceptedPrefixCounter": 2}
-            },
+            "addressFamilyInfo": {"ipv4Unicast": {"acceptedPrefixCounter": 2}},
         }
     }
     return topotest.json_cmp(output, expected)
 
 
 def _bgp_prefix_present(r2, prefix):
-    output = json.loads(
-        r2.vtysh_cmd("show bgp ipv4 unicast {} json".format(prefix))
-    )
+    output = json.loads(r2.vtysh_cmd("show bgp ipv4 unicast {} json".format(prefix)))
     if not output or "paths" not in output or not output["paths"]:
         return "{} not present".format(prefix)
     return None
 
 
 def _bgp_prefix_stale(r2, prefix):
-    output = json.loads(
-        r2.vtysh_cmd("show bgp ipv4 unicast {} json".format(prefix))
-    )
+    output = json.loads(r2.vtysh_cmd("show bgp ipv4 unicast {} json".format(prefix)))
     expected = {"paths": [{"stale": True}]}
     return topotest.json_cmp(output, expected)
 
 
 def _bgp_prefix_absent(r2, prefix):
-    output = json.loads(
-        r2.vtysh_cmd("show bgp ipv4 unicast {} json".format(prefix))
-    )
+    output = json.loads(r2.vtysh_cmd("show bgp ipv4 unicast {} json".format(prefix)))
     if not output or "paths" not in output or not output["paths"]:
         return None
     return "{} still present: {}".format(prefix, output)
@@ -136,9 +127,9 @@ def test_bgp_gr_clear_stale_after_eor():
 
     step("Confirm both prefixes are live (not stale) on r2")
     for prefix in ("172.16.255.1/32", "172.16.255.2/32"):
-        assert _bgp_prefix_present(r2, prefix) is None, (
-            "Prefix {} missing on r2 before restart".format(prefix)
-        )
+        assert (
+            _bgp_prefix_present(r2, prefix) is None
+        ), "Prefix {} missing on r2 before restart".format(prefix)
 
     step("Kill bgpd on r1 (write memory persists current config)")
     # NOTE: We deliberately bypass kill_router_daemons() here because in this
@@ -148,15 +139,13 @@ def test_bgp_gr_clear_stale_after_eor():
     # pid-file cleanup is sufficient for our purposes; the only requirement
     # is that bgpd is no longer accepting BGP messages from r2.
     r1.vtysh_cmd("write memory")
-    r1.run("kill -KILL $(cat /var/run/frr/bgpd.pid 2>/dev/null) 2>/dev/null || true")
+    r1.signal_locked_pidfile("/var/run/frr/bgpd.pid", signal.SIGKILL)
     r1.run("rm -f /var/run/frr/bgpd.pid /var/run/frr/bgpd.vty")
 
     step("Wait for r2 to mark 172.16.255.2/32 as stale")
     test_func = functools.partial(_bgp_prefix_stale, r2, "172.16.255.2/32")
     _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
-    assert result is None, "r2 did not mark 172.16.255.2/32 stale: {}".format(
-        result
-    )
+    assert result is None, "r2 did not mark 172.16.255.2/32 stale: {}".format(result)
 
     step(
         "Rewrite r1 unified frr.conf to drop both the static route and the "
@@ -178,33 +167,25 @@ def test_bgp_gr_clear_stale_after_eor():
     step("Wait for r2 to see the session re-established and 1 prefix accepted")
 
     def _bgp_one_prefix(r2):
-        output = json.loads(
-            r2.vtysh_cmd("show bgp ipv4 neighbors 192.168.255.1 json")
-        )
+        output = json.loads(r2.vtysh_cmd("show bgp ipv4 neighbors 192.168.255.1 json"))
         expected = {
             "192.168.255.1": {
                 "bgpState": "Established",
-                "addressFamilyInfo": {
-                    "ipv4Unicast": {"acceptedPrefixCounter": 1}
-                },
+                "addressFamilyInfo": {"ipv4Unicast": {"acceptedPrefixCounter": 1}},
             }
         }
         return topotest.json_cmp(output, expected)
 
     test_func = functools.partial(_bgp_one_prefix, r2)
     _, result = topotest.run_and_expect(test_func, None, count=120, wait=0.5)
-    assert result is None, "r2 did not see post-restart convergence: {}".format(
-        result
-    )
+    assert result is None, "r2 did not see post-restart convergence: {}".format(result)
 
     step(
         "Assert 172.16.255.2/32 is removed from r2's BGP table (stalepath "
         "cleared promptly after EOR rather than waiting for the 600s "
         "stalepath timer)"
     )
-    test_func = functools.partial(
-        _bgp_prefix_absent, r2, "172.16.255.2/32"
-    )
+    test_func = functools.partial(_bgp_prefix_absent, r2, "172.16.255.2/32")
     _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result is None, (
         "Stale 172.16.255.2/32 still present on r2 after r1 EOR; "

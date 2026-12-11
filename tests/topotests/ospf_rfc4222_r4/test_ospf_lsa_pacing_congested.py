@@ -189,15 +189,7 @@ def _setup_topology(test_name):
 
     global PM
     PM = PerInterfacePcapManager(outdir="pcaps", tag="congested")
-    PM.start_all(tgen)
-
-    for (rname, ifn), pid in list(PM.pids.items()):
-        if rname != "r1":
-            router = tgen.routers().get(rname)
-            if router:
-                router.cmd(f"kill -TERM {pid} >/dev/null 2>&1 || true")
-                router.cmd(f"kill -KILL {pid} >/dev/null 2>&1 || true")
-            PM.pids.pop((rname, ifn), None)
+    PM.start_all(tgen, only=("r1",))
 
     # Wait for adjacency to form (hello=1s, dead=4s)
     time.sleep(12)
@@ -208,7 +200,7 @@ def _teardown_topology():
     tgen = get_topogen()
     global PM
     if PM:
-        PM.stop_all(tgen)
+        PM.stop_all()
         PM = None
     tgen.stop_topology()
 

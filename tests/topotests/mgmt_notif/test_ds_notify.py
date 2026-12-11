@@ -190,6 +190,7 @@ def test_frontend_datastore_notification(tgen):
 
     finally:
         p.kill()
+        p.wait()
         r1.cmd_raises("ip link set r1-eth0 mtu 1500")
 
 
@@ -229,6 +230,7 @@ def test_backend_datastore_update(tgen):
         )
     finally:
         p.kill()
+        p.wait()
         r1.cmd_raises("ip link set r1-eth0 mtu 1500")
 
 
@@ -297,6 +299,7 @@ def test_backend_datastore_add_delete(tgen):
         wait_op_json(p.stdout, "DELETE", '/frr-vrf:lib/vrf[name="red"]')
     finally:
         p.kill()
+        p.wait()
         r1.cmd_status('vtysh -c "conf t" -c "no vrf red"', warn=False)
         r1.cmd_status("ip link del red", warn=False)
 
@@ -389,6 +392,7 @@ def test_backend_datastore_router_id(tgen):
         # )
     finally:
         p.kill()
+        p.wait()
         r1.cmd_status('vtysh -c "conf t" -c "no ipv6 router-id"', warn=False)
         r1.cmd_status('vtysh -c "conf t" -c "no router-id"', warn=False)
 
@@ -457,11 +461,13 @@ def test_datastore_backend_filters(tgen):
 
         step("Kill BE client and verify only FE notify selector present in zebra")
         p2.kill()
+        p2.wait()
         p2 = None
         check_filters(r1, ["/frr-interface:lib/interface/state"])
 
         step("Kill FE client and verify no notify selectors present in zebra")
         p.kill()
+        p.wait()
         p = None
         check_filters(r1, [])
     except Exception as error:
@@ -470,5 +476,7 @@ def test_datastore_backend_filters(tgen):
     finally:
         if p2:
             p2.kill()
+            p2.wait()
         if p:
             p.kill()
+            p.wait()

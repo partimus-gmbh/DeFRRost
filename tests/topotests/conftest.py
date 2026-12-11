@@ -757,8 +757,8 @@ def session_autouse():
     if is_main:
         cleanup_previous()
     yield
-    # Reap munet/mutini children on xdist workers too; otherwise a few stuck
-    # workers with zombie mutini block the controller until the session is killed.
+    # Stop what is left of this worker's munet processes on xdist workers
+    # too, their owners reap them
     cleanup_current()
     logger.debug("After the run (is_main: %s)", is_main)
 

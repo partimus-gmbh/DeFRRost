@@ -183,11 +183,11 @@ class ArpCapture:
             get_topogen().logdir, "arp-%s-%d.pcap" % (node.name, ArpCapture.count)
         )
         bpf = "udp port 4789" if underlay else "arp"
-        self.pid = start_capture(node, iface, self.path, bpf)
+        self.proc = start_capture(node, iface, self.path, bpf)
 
     def stop(self):
         "End the capture: [Arp] of every ARP seen, in the order seen."
-        stop_capture(self.node, self.pid, self.path)
+        stop_capture(self.node, self.proc, self.path)
         out = []
         for p in rdpcap(self.path):
             if not p.haslayer(ARP):

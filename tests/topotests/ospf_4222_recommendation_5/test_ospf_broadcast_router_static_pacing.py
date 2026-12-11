@@ -70,15 +70,15 @@ def setup_module(mod):
     tgen.start_topology()
 
     r1 = tgen.gears["r1"]
-    r1.cmd("tc qdisc add dev r1-eth0 root handle 1: tbf rate 10kbit burst 10kb latency 50ms")
+    r1.cmd(
+        "tc qdisc add dev r1-eth0 root handle 1: tbf rate 10kbit burst 10kb latency 50ms"
+    )
     r1.cmd("tc qdisc add dev r1-eth0 parent 1:1 handle 10: netem loss 1% delay 5ms")
 
     router_list = tgen.routers()
     for rname, router in router_list.items():
         if rname == "r1":
-            router.load_frr_config(
-                os.path.join(CWD, "r1_broadcast_static", "frr.conf")
-            )
+            router.load_frr_config(os.path.join(CWD, "r1_broadcast_static", "frr.conf"))
         elif rname == "r2":
             router.load_frr_config(os.path.join(CWD, "r2_broadcast", "frr.conf"))
         elif rname == "r3":
@@ -96,21 +96,14 @@ def setup_module(mod):
 
     global PM
     PM = PerInterfacePcapManager(outdir="pcaps", tag="ospf4-static")
-    PM.start_all(tgen)
-    for (rname, ifn), pid in list(PM.pids.items()):
-        if rname != "r1":
-            router = tgen.routers().get(rname)
-            if router:
-                router.cmd(f"kill -TERM {pid} >/dev/null 2>&1 || true")
-                router.cmd(f"kill -KILL {pid} >/dev/null 2>&1 || true")
-            PM.pids.pop((rname, ifn), None)
+    PM.start_all(tgen, only=("r1",))
 
 
 def teardown_module():
     tgen = get_topogen()
     global PM
     if PM:
-        PM.stop_all(tgen)
+        PM.stop_all()
     tgen.stop_topology()
 
 
@@ -204,9 +197,9 @@ def verify_adjacency_static_pacing(tgen, router, ifname, limit):
     cmd = (
         f"vtysh -c 'show running ospfd' | "
         f"awk -v ifname='{ifname}' "
-        "'($1==\"interface\" && $2==ifname){f=1} "
-        "($1==\"interface\" && $2!=ifname){f=0} "
-        "($1==\"exit\" || $1==\"!\"){f=0} "
+        '\'($1=="interface" && $2==ifname){f=1} '
+        '($1=="interface" && $2!=ifname){f=0} '
+        '($1=="exit" || $1=="!"){f=0} '
         "f{print}' | "
         f"grep -q 'ip ospf adjacency-pacing static {limit}'"
     )
