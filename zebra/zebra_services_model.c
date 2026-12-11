@@ -401,6 +401,36 @@ static int svc_check_ra_size(const char *vpls_name, const struct lyd_node *irb, 
  * has exactly one MAC, so a dual-stack anycast set on the SVI needs an
  * explicit one: the auto MACs differ per family.
  */
+/*
+ * Two vrrp sets of one IRB with one group-id: vrrpd keys a virtual router
+ * by its parent, the SVI here, and its VRID. Sets of other families have
+ * other MACs, so the MAC check does not see it.
+ */
+static int svc_check_irb_vrrp(const char *vpls_name, const struct lyd_node *irb, char *errmsg,
+			      size_t errmsg_len)
+{
+	struct svc_use *uses = NULL;
+	const struct lyd_node *set;
+	int dup, ret = NB_OK;
+
+	LY_LIST_FOR (lyd_child(irb), set) {
+		if (strcmp(set->schema->name, "anycast") ||
+		    !strmatch(yang_dnode_get_string(set, "redundancy-mode"), "vrrp"))
+			continue;
+		svc_use_add(&uses, "", yang_dnode_get_uint8(set, "vrrp/group-id"),
+			    yang_dnode_get_string(set, "name"));
+	}
+	dup = svc_find_duplicate(uses);
+	if (dup > 0) {
+		snprintfrr(errmsg, errmsg_len,
+			   "Anycast sets %s and %s of %s both use VRRP group-id %u",
+			   uses[dup - 1].what, uses[dup].what, vpls_name, uses[dup].num);
+		ret = NB_ERR_VALIDATION;
+	}
+	darr_free(uses);
+	return ret;
+}
+
 static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, char *errmsg,
 			 size_t errmsg_len)
 {
@@ -419,6 +449,10 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 		yang_str2mac(yang_dnode_get_string(irb, "unique/mac"), &umac);
 		unique_mac = true;
 	}
+
+	ret = svc_check_irb_vrrp(vpls_name, irb, errmsg, errmsg_len);
+	if (ret != NB_OK)
+		return ret;
 
 	on_svi = zsvc_irb_svi_anycast(irb);
 	if (on_svi && zsvc_anycast_has_af(on_svi, false) && zsvc_anycast_has_af(on_svi, true) &&
