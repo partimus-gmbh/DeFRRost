@@ -38,6 +38,11 @@ R2_RESTART_TIME, the test enables it, which starts the window again with
 that time, and r1 is restarted only after the window is over. After each
 restart r1 shows that r2's OPEN carried no Restart State bit.
 
+r1 becomes a graceful restarter only after its session to r2 is up and
+r2's window is over: the change of mode resets the session in r1's own
+startup window, after the selection deferral of that window is over, and
+no wait opens for r2's routes any more.
+
 The tests run in order and each starts from the state the one before left.
 """
 
@@ -563,16 +568,45 @@ def r2_sends_all(tgen):
     )
 
 
+def r1_sessions(r1):
+    "How often r1's session to r2 came up, while it is up; else None."
+    out = show(r1, "show bgp neighbors 192.168.1.2 json").get("192.168.1.2", {})
+    if out.get("bgpState") != "Established":
+        return None
+    return out.get("connectionsEstablished", 0)
+
+
+def r1_session_again(r1, before):
+    """A check: r1's session to r2 came up again after it came up before
+    times, and r2's OPEN carried no Restart State bit."""
+    up = r1_session_without_r_bit(r1)
+
+    def check():
+        if (r1_sessions(r1) or 0) <= before:
+            return "r1's session to r2 did not come up again"
+        return up()
+
+    return check
+
+
 def test_start(tgen):
-    """r1 with default's and RED's IP-VRF, a graceful restarter whose EVPN
-    wait lasts SELECT_DEFER without End-of-RIB: it holds r2's RT-5s in both
-    VRFs and r2's VTEP and MACs."""
+    """r1 with default's and RED's IP-VRF, its session to r2 up, becomes a
+    graceful restarter whose EVPN wait lasts SELECT_DEFER without
+    End-of-RIB. The change resets the session, and r1 selects r2's RT-5s
+    in both VRFs at once and holds them, r2's VTEP and MACs."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     expect(lambda: check_backend(r1), "no backends", count=90)
     expect(lambda: check_backend(r2), "no backends at r2", count=90)
     # starts r2's startup window again, with R2_RESTART_TIME
     edit_ok(r2, "remove", R2_BGP + "/admin-state")
     edit_ok(r1, "replace", ROOT, SERVICES)
+    expect(lambda: check_session(tgen), "no session", count=90)
+    expect(
+        lambda: None if r1_sessions(r1) else "r1 to r2 is not up", "no session at r1"
+    )
+    expect(r2_startup_over(r2), "r2 says it restarted itself", count=30)
+    before = r1_sessions(r1)
+    assert before, "r1's session to r2 went down"
     edit_ok(
         r1,
         "merge",
@@ -588,7 +622,13 @@ def test_start(tgen):
             }
         },
     )
-    expect(lambda: check_session(tgen), "no session", count=90)
+    expect(r1_session_again(r1, before), "r1's session after the change", count=30)
+    for vrf in VRFS:
+        expect(
+            selected_in(r1, vrf, KEPT[vrf]),
+            "r2's RT-5 in %s not selected after the change" % vrf,
+            count=30,
+        )
     r2_sends_all(tgen)
 
 
