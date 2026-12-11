@@ -80,12 +80,6 @@ static const char *zebra_neigh_state2str(uint32_t state, char *buf, size_t bufle
 static int zebra_neigh_rb_cmp(const struct zebra_neigh_ent *n1,
 			      const struct zebra_neigh_ent *n2)
 {
-	if (n1->ns_id < n2->ns_id)
-		return -1;
-
-	if (n1->ns_id > n2->ns_id)
-		return 1;
-
 	if (n1->ifindex < n2->ifindex)
 		return -1;
 
@@ -112,24 +106,22 @@ static int zebra_neigh_rb_cmp(const struct zebra_neigh_ent *n1,
 }
 RB_GENERATE(zebra_neigh_rb_head, zebra_neigh_ent, rb_node, zebra_neigh_rb_cmp);
 
-static struct zebra_neigh_ent *zebra_neigh_find(ns_id_t ns_id, ifindex_t ifindex, struct ipaddr *ip)
+static struct zebra_neigh_ent *zebra_neigh_find(ifindex_t ifindex, struct ipaddr *ip)
 {
 	struct zebra_neigh_ent tmp;
 
-	tmp.ns_id = ns_id;
 	tmp.ifindex = ifindex;
 	memcpy(&tmp.ip, ip, sizeof(*ip));
 	return RB_FIND(zebra_neigh_rb_head, &zneigh_info->neigh_rb_tree, &tmp);
 }
 
-static struct zebra_neigh_ent *zebra_neigh_new(ns_id_t ns_id, ifindex_t ifindex, struct ipaddr *ip,
+static struct zebra_neigh_ent *zebra_neigh_new(ifindex_t ifindex, struct ipaddr *ip,
 					       struct ethaddr *mac, uint32_t ndm_state)
 {
 	struct zebra_neigh_ent *n;
 
 	n = XCALLOC(MTYPE_ZNEIGH_ENT, sizeof(struct zebra_neigh_ent));
 
-	n->ns_id = ns_id;
 	memcpy(&n->ip, ip, sizeof(*ip));
 	n->ifindex = ifindex;
 	if (mac) {
@@ -191,7 +183,7 @@ static void zebra_neigh_free(struct zebra_neigh_ent *n)
 }
 
 /* kernel neigh del */
-void zebra_neigh_del(ns_id_t ns_id, struct interface *ifp, struct ipaddr *ip)
+void zebra_neigh_del(struct interface *ifp, struct ipaddr *ip)
 {
 	struct zebra_neigh_ent *n;
 
@@ -199,7 +191,7 @@ void zebra_neigh_del(ns_id_t ns_id, struct interface *ifp, struct ipaddr *ip)
 		zlog_debug("zebra neigh del if %s/%d %pIA", ifp->name,
 			   ifp->ifindex, ip);
 
-	n = zebra_neigh_find(ns_id, ifp->ifindex, ip);
+	n = zebra_neigh_find(ifp->ifindex, ip);
 	if (!n)
 		return;
 	zebra_neigh_free(n);
@@ -209,22 +201,20 @@ void zebra_neigh_del(ns_id_t ns_id, struct interface *ifp, struct ipaddr *ip)
 void zebra_neigh_del_all(struct interface *ifp)
 {
 	struct zebra_neigh_ent *n, *next;
-	struct zebra_ns *zns = zebra_ns_lookup(ifp->vrf->vrf_id);
 	struct zebra_neigh_ent lookup = {};
 
 	if (IS_ZEBRA_DEBUG_NEIGH)
 		zlog_debug("zebra neigh delete all for interface %s/%d",
 			   ifp->name, ifp->ifindex);
 
-	/* The tree is ordered on ns_id then ifindex, so this interface's
+	/* The tree is ordered on ifindex first, so this interface's
 	 * entries are contiguous. Seek to the first one and stop at the end of
 	 * the run rather than walking the whole tree.
 	 */
-	lookup.ns_id = zns->ns_id;
 	lookup.ifindex = ifp->ifindex;
 
 	for (n = RB_NFIND(zebra_neigh_rb_head, &zneigh_info->neigh_rb_tree, &lookup);
-	     n && n->ns_id == zns->ns_id && n->ifindex == ifp->ifindex; n = next) {
+	     n && n->ifindex == ifp->ifindex; n = next) {
 		/* zebra_neigh_free() may remove n from the tree */
 		next = RB_NEXT(zebra_neigh_rb_head, n);
 		zebra_neigh_free(n);
@@ -232,7 +222,7 @@ void zebra_neigh_del_all(struct interface *ifp)
 }
 
 /* kernel neigh add */
-void zebra_neigh_add(ns_id_t ns_id, struct interface *ifp, struct ipaddr *ip, struct ethaddr *mac,
+void zebra_neigh_add(struct interface *ifp, struct ipaddr *ip, struct ethaddr *mac,
 		     uint16_t ndm_state)
 {
 	struct zebra_neigh_ent *n;
@@ -240,13 +230,12 @@ void zebra_neigh_add(ns_id_t ns_id, struct interface *ifp, struct ipaddr *ip, st
 	if (IS_ZEBRA_DEBUG_NEIGH) {
 		char state_buf[180];
 
-		zlog_debug("zebra neigh add ns: %u if %s/%d %pIA %pEA %s %u", ns_id, ifp->name,
-			   ifp->ifindex, ip, mac,
-			   zebra_neigh_state2str(ndm_state, state_buf, sizeof(state_buf)),
+		zlog_debug("zebra neigh add if %s/%d %pIA %pEA %s %u", ifp->name, ifp->ifindex, ip,
+			   mac, zebra_neigh_state2str(ndm_state, state_buf, sizeof(state_buf)),
 			   ndm_state);
 	}
 
-	n = zebra_neigh_find(ns_id, ifp->ifindex, ip);
+	n = zebra_neigh_find(ifp->ifindex, ip);
 	if (n) {
 		n->neigh_state = ndm_state;
 
@@ -259,7 +248,7 @@ void zebra_neigh_add(ns_id_t ns_id, struct interface *ifp, struct ipaddr *ip, st
 		/* update rules linked to the neigh */
 		zebra_neigh_pbr_rules_update(n);
 	} else {
-		zebra_neigh_new(ns_id, ifp->ifindex, ip, mac, ndm_state);
+		zebra_neigh_new(ifp->ifindex, ip, mac, ndm_state);
 	}
 }
 
@@ -278,7 +267,7 @@ void zebra_neigh_deref(struct zebra_pbr_rule *rule)
 		zebra_neigh_free(n);
 }
 
-void zebra_neigh_ref(ns_id_t ns_id, int ifindex, struct ipaddr *ip, struct zebra_pbr_rule *rule)
+void zebra_neigh_ref(int ifindex, struct ipaddr *ip, struct zebra_pbr_rule *rule)
 {
 	struct zebra_neigh_ent *n;
 
@@ -286,9 +275,9 @@ void zebra_neigh_ref(ns_id_t ns_id, int ifindex, struct ipaddr *ip, struct zebra
 		zlog_debug("zebra neigh ref if %d %pIA by pbr rule %u", ifindex,
 			   ip, rule->rule.seq);
 
-	n = zebra_neigh_find(ns_id, ifindex, ip);
+	n = zebra_neigh_find(ifindex, ip);
 	if (!n)
-		n = zebra_neigh_new(ns_id, ifindex, ip, NULL, 0);
+		n = zebra_neigh_new(ifindex, ip, NULL, 0);
 
 	/* link the pbr entry to the neigh */
 	if (rule->action.neigh == n)
@@ -310,7 +299,7 @@ static void zebra_neigh_show_one(struct vty *vty, struct zebra_neigh_ent *n,
 	char state_buf[180];
 	struct interface *ifp;
 
-	ifp = if_lookup_by_index_per_ns(zebra_ns_lookup(n->ns_id), n->ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), n->ifindex);
 	ipaddr2str(&n->ip, ip_buf, sizeof(ip_buf));
 	prefix_mac2str(&n->mac, mac_buf, sizeof(mac_buf));
 
@@ -456,7 +445,6 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 {
 	enum dplane_op_e op;
 	struct ipaddr ip;
-	ns_id_t ns_id;
 	int32_t ndm_ifindex;
 	struct interface *ifp;
 	struct zebra_if *zif;
@@ -474,11 +462,10 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 
 	op = dplane_ctx_get_op(ctx);
 	ip = *dplane_ctx_neigh_get_ipaddr(ctx);
-	ns_id = dplane_ctx_get_ns_id(ctx);
 	ndm_ifindex = dplane_ctx_get_ifindex(ctx);
 
 	/* The interface should exist. */
-	ifp = if_lookup_by_index_per_ns(zebra_ns_lookup(ns_id), ndm_ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ndm_ifindex);
 	if (!ifp || !ifp->info)
 		return;
 
@@ -539,7 +526,7 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 	 * itself
 	 */
 	if (IS_ZEBRA_IF_VLAN(ifp)) {
-		link_if = if_lookup_by_index_per_ns(zebra_ns_lookup(ns_id), zif->link_ifindex);
+		link_if = if_lookup_by_index_per_ns(zebra_ns_get(), zif->link_ifindex);
 		if (!link_if)
 			return;
 	} else if (IS_ZEBRA_IF_BRIDGE(ifp))
@@ -567,9 +554,9 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 		if (ndm_state & ZEBRA_NUD_VALID) {
 			/* Add local neighbors to the l3 interface database */
 			if (is_own)
-				zebra_neigh_del(ns_id, ifp, &ip);
+				zebra_neigh_del(ifp, &ip);
 			else
-				zebra_neigh_add(ns_id, ifp, &ip, &mac, ndm_state);
+				zebra_neigh_add(ifp, &ip, &mac, ndm_state);
 
 			if (link_if)
 				zebra_vxlan_handle_kernel_neigh_update(ifp, link_if, &ip, &mac,
@@ -578,7 +565,7 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 			return;
 		}
 
-		zebra_neigh_del(ns_id, ifp, &ip);
+		zebra_neigh_del(ifp, &ip);
 		if (link_if)
 			zebra_vxlan_handle_kernel_neigh_del(ifp, link_if, &ip);
 		return;
@@ -592,14 +579,13 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 	/* Process the delete - it may result in re-adding the neighbor if it is
 	 * a valid "remote" neighbor.
 	 */
-	zebra_neigh_del(ns_id, ifp, &ip);
+	zebra_neigh_del(ifp, &ip);
 	if (link_if)
 		zebra_vxlan_handle_kernel_neigh_del(ifp, link_if, &ip);
 }
 
 static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 {
-	ns_id_t ns_id;
 	ifindex_t ndm_ifindex;
 	struct interface *ifp;
 	bool vni_mcast_grp;
@@ -623,11 +609,10 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	if (!is_evpn_enabled())
 		return;
 
-	ns_id = dplane_ctx_get_ns_id(ctx);
 	ndm_ifindex = dplane_ctx_get_ifindex(ctx);
 
 	/* The interface should exist. */
-	ifp = if_lookup_by_index_per_ns(zebra_ns_lookup(ns_id), ndm_ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ndm_ifindex);
 	if (!ifp || !ifp->info)
 		return;
 

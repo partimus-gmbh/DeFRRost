@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: ISC
 
 #
-# test_ospf_netns_vrf.py
+# test_ospf_topo1_vrf.py
 # Part of NetDEF Topology Tests
 #
 # Copyright (c) 2017 by
@@ -10,7 +10,7 @@
 #
 
 """
-test_ospf_netns_vrf.py: Test OSPF with Network Namespace VRFs.
+test_ospf_topo1_vrf.py: Test OSPF in VRFs.
 """
 
 import os
@@ -69,28 +69,16 @@ def setup_module(mod):
 
     router_list = tgen.routers()
 
-    # check for zebra capability
-    for router in router_list.values():
-        if router.check_capability(TopoRouter.RD_ZEBRA, "--vrfwnetns") == False:
-            return pytest.skip(
-                "Skipping OSPF VRF NETNS feature. VRF NETNS backend not available on FRR"
+    for rname, router in router_list.items():
+        # create VRF rx-ospf-cust1 and put rx-eth{0,1} in it
+        vrf = "{}-ospf-cust1".format(rname)
+        router.net.cmd_raises("ip link add {} type vrf table 10".format(vrf))
+        router.net.cmd_raises("ip link set {} up".format(vrf))
+        for intf in ("eth0", "eth1"):
+            router.net.cmd_raises(
+                "ip link set {}-{} master {}".format(rname, intf, vrf)
             )
 
-    if os.system("ip netns list") != 0:
-        return pytest.skip(
-            "Skipping OSPF VRF NETNS Test. NETNS not available on System"
-        )
-
-    logger.info("Testing with VRF Namespace support")
-
-    for rname, router in router_list.items():
-        # create VRF rx-ospf-cust1 and link rx-eth{0,1} to rx-ospf-cust1
-        ns = "{}-ospf-cust1".format(rname)
-        router.net.add_netns(ns)
-        router.net.set_intf_netns(rname + "-eth0", ns, up=True)
-        router.net.set_intf_netns(rname + "-eth1", ns, up=True)
-
-        router.use_netns_vrf()
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
@@ -109,12 +97,6 @@ def teardown_module():
     "Teardown the pytest environment"
     tgen = get_topogen()
 
-    # Move interfaces out of vrf namespace and delete the namespace
-    router_list = tgen.routers()
-    for rname, _ in router_list.items():
-        tgen.net[rname].reset_intf_netns(rname + "-eth0")
-        tgen.net[rname].reset_intf_netns(rname + "-eth1")
-        tgen.net[rname].delete_netns(rname + "-ospf-cust1")
     tgen.stop_topology()
 
 

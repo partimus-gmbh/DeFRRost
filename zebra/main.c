@@ -40,7 +40,6 @@
 #include "zebra/redistribute.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/label_manager.h"
-#include "zebra/zebra_netns_notify.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_vxlan.h"
@@ -93,7 +92,6 @@ const struct option longopts[] = {
 	{ "v6-with-v4-nexthops", no_argument, NULL, OPTION_V6_WITH_V4_NEXTHOP },
 	{ "nexthop-weight-16-bit", no_argument, NULL, OPTION_NEXTHOP_WEIGHT_16_BIT },
 #ifdef HAVE_NETLINK
-	{ "vrfwnetns", no_argument, NULL, 'n' },
 	{ "nl-bufsize", required_argument, NULL, 's' },
 	{ "v6-rr-semantics", no_argument, NULL, OPTION_V6_RR_SEMANTICS },
 #endif /* HAVE_NETLINK */
@@ -235,11 +233,10 @@ void zebra_finalize(struct event *dummy)
 	 */
 	zebra_dplane_shutdown();
 
-	ns_walk_func(zebra_ns_early_shutdown, NULL, NULL);
-	zebra_ns_notify_close();
+	zebra_ns_early_shutdown();
 
-	/* Final shutdown of ns resources */
-	ns_walk_func(zebra_ns_kernel_shutdown, NULL, NULL);
+	/* Close the remaining kernel sockets */
+	zebra_ns_kernel_shutdown();
 
 	zebra_rib_terminate();
 	zebra_router_terminate();
@@ -256,9 +253,7 @@ void zebra_finalize(struct event *dummy)
 
 	affinity_map_terminate();
 
-	ns_walk_func(zebra_ns_final_shutdown, NULL, NULL);
-
-	ns_terminate();
+	zebra_ns_final_shutdown();
 
 	zserv_client_list_fini(&zrouter.client_list);
 	zserv_stale_client_list_fini(&zrouter.stale_client_list);
@@ -402,12 +397,7 @@ int main(int argc, char **argv)
 
 	frr_preinit(&zebra_di, argc, argv);
 
-	frr_opt_add("baz:e:rK:s:R:"
-#ifdef HAVE_NETLINK
-		    "n"
-#endif
-		    ,
-		    longopts,
+	frr_opt_add("baz:e:rK:s:R:", longopts,
 		    "  -b, --batch                 Runs in batch mode\n"
 		    "  -a, --allow_delete          Allow other processes to delete zebra routes\n"
 		    "  -z, --socket                Set path of zebra socket\n"
@@ -418,7 +408,6 @@ int main(int argc, char **argv)
 		    "      --nexthop-weight-16-bit Use 16 bit nexthop weights instead of 8\n"
 #ifdef HAVE_NETLINK
 		    "  -s, --nl-bufsize            Set netlink receive buffer size\n"
-		    "  -n, --vrfwnetns             Use NetNS as VRF backend (deprecated, use -w)\n"
 		    "      --v6-rr-semantics       Use v6 RR semantics\n"
 #else
 		    "  -s,                         Set kernel socket receive buffer size\n"
@@ -478,11 +467,6 @@ int main(int argc, char **argv)
 			rt_table_main_id = atoi(optarg);
 			break;
 #ifdef HAVE_NETLINK
-		case 'n':
-			fprintf(stderr,
-				"The -n option is deprecated, please use global -w option instead.\n");
-			vrf_configure_backend(VRF_BACKEND_NETNS);
-			break;
 		case OPTION_V6_RR_SEMANTICS:
 			zrouter.zav.v6_rr_semantics = true;
 			break;
@@ -519,8 +503,8 @@ int main(int argc, char **argv)
 	zserv_open(zserv_path);
 
 	/*
-	 * Initialize NS( and implicitly the VRF module), and make kernel
-	 * routing socket. */
+	 * Initialize the namespace (and implicitly the VRF module), and make
+	 * kernel routing socket. */
 	zebra_ns_init();
 	router_id_cmd_init();
 	zebra_vty_init();

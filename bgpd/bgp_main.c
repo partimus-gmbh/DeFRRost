@@ -25,7 +25,6 @@
 #include "vrf.h"
 #include "bfd.h"
 #include "libfrr.h"
-#include "ns.h"
 #include "libagentx.h"
 
 #include "bgpd/bgpd.h"

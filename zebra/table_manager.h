@@ -10,7 +10,6 @@
 
 #include "lib/linklist.h"
 #include "frrevent.h"
-#include "lib/ns.h"
 
 #include "zebra/zserv.h"
 

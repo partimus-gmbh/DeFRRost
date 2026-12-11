@@ -3028,19 +3028,10 @@ void bfd_vrf_terminate(void)
 
 struct bfd_vrf_global *bfd_vrf_look_by_session(struct bfd_session *bfd)
 {
-	struct vrf *vrf;
+	/* The sockets of all VRFs live in the default VRF's context. */
+	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
 
-	if (!vrf_is_backend_netns()) {
-		vrf = vrf_lookup_by_id(VRF_DEFAULT);
-		if (vrf)
-			return (struct bfd_vrf_global *)vrf->info;
-		return NULL;
-	}
-	if (!bfd)
-		return NULL;
-	if (!bfd->vrf)
-		return NULL;
-	return bfd->vrf->info;
+	return vrf ? (struct bfd_vrf_global *)vrf->info : NULL;
 }
 
 unsigned long bfd_get_session_count(void)
