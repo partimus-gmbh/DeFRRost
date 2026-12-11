@@ -150,18 +150,25 @@ def test_vrf_context_delete_not_trimmed(reload):
     assert calls == [["configure", "no vrf blue"]]
 
 
-def test_vrf_context_delete_active_vrf_skipped(reload):
-    """VRF device still up: not a reload failure, and no trimmed retry."""
+def test_interface_context_delete_not_trimmed(reload):
+    """Never shorten "no interface NAME"; a refusal is a reload failure."""
+    ok, calls = _delete(reload, [], ("interface eth0",), None)
+    assert not ok
+    assert calls == [["configure", "no interface eth0"]]
+
+
+def test_vrf_context_delete_refused_fails(reload):
+    """A refused "no vrf NAME" is a reload failure, not skipped."""
     calls = []
 
     def vtysh(command, stdouts=None):
         calls.append(list(command))
-        raise reload.VtyshException(reload.VRF_DELETE_SKIP_ERRS[0])
+        raise reload.VtyshException("% Configuration failed.")
 
     logging.disable(logging.CRITICAL)
     try:
         ok = reload.delete_line_with_vtysh(vtysh, ("vrf blue",), None)
     finally:
         logging.disable(logging.NOTSET)
-    assert ok
+    assert not ok
     assert calls == [["configure", "no vrf blue"]]
