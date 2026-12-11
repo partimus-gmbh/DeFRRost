@@ -372,8 +372,12 @@ static void zebra_evpn_adv_run(struct event *ev)
 		replay = zevpn->adv.replay;
 		zevpn->adv.pending = false;
 		zevpn->adv.replay = false;
+		/* the SVI's addresses may have changed */
+		zebra_evpn_subnets_sync(zevpn);
 		zebra_evpn_adv_reconcile(zevpn, replay);
 	}
+
+	zebra_vxlan_evpn_replay_sync_flush();
 
 	/* Evaluate again when the earliest waiting disagreement is due. */
 	delay = zsvc_adv_warn_delay();
@@ -395,6 +399,11 @@ void zebra_evpn_adv_schedule(struct zebra_evpn *zevpn, bool replay)
 		zebra_evpn_adv_pending_add_tail(&adv_pending, zevpn);
 	}
 	event_add_event(zrouter.master, zebra_evpn_adv_run, NULL, 0, &adv_run_ev);
+}
+
+bool zebra_evpn_adv_idle(void)
+{
+	return !zebra_evpn_adv_pending_count(&adv_pending);
 }
 
 bool zebra_evpn_adv_vni_ready(vni_t vni)

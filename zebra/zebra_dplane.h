@@ -39,7 +39,7 @@ uint32_t zebra_dplane_get_work_limit(void);
 struct zebra_dplane_info {
 #if defined(HAVE_NETLINK)
 	int sock;
-	int seq;
+	uint32_t seq; /* reserved for a context, 0: none (netlink_seq_reserve()) */
 	bool is_cmd;
 #endif
 };
@@ -51,13 +51,12 @@ zebra_dplane_info_from_zns(struct zebra_dplane_info *zns_info,
 {
 #if defined(HAVE_NETLINK)
 	zns_info->is_cmd = is_cmd;
-	if (is_cmd) {
+	if (is_cmd)
 		zns_info->sock = zns->netlink_cmd.sock;
-		zns_info->seq = zns->netlink_cmd.seq;
-	} else {
+	else
 		zns_info->sock = zns->netlink_dplane_in.sock;
-		zns_info->seq = zns->netlink_dplane_in.seq;
-	}
+	/* no number reserved, a request takes its own (netlink_read_next()) */
+	zns_info->seq = 0;
 #endif /* NETLINK */
 }
 
@@ -209,6 +208,7 @@ enum dplane_op_e {
 
 	/* VLAN update */
 	DPLANE_OP_VLAN_INSTALL,
+	DPLANE_OP_VLAN_DELETE,
 
 	/* Startup Control */
 	DPLANE_OP_STARTUP_STAGE,
@@ -368,6 +368,9 @@ uint32_t dplane_ctx_list_append_count_max(struct dplane_ctx_list_head *to_list,
 /* Dequeue a context block from the head of caller's tailq */
 struct zebra_dplane_ctx *dplane_ctx_dequeue(struct dplane_ctx_list_head *q);
 struct zebra_dplane_ctx *dplane_ctx_get_head(struct dplane_ctx_list_head *q);
+/* The context after ctx on q, NULL at the end. */
+struct zebra_dplane_ctx *dplane_ctx_get_next(struct dplane_ctx_list_head *q,
+					     struct zebra_dplane_ctx *ctx);
 
 /* Init a list of contexts */
 void dplane_ctx_q_init(struct dplane_ctx_list_head *q);
@@ -501,15 +504,6 @@ struct zebra_dplane_bridge_vlan_info {
 	uint16_t flags;
 	uint16_t vid;
 };
-void dplane_ctx_set_ifp_no_afspec(struct zebra_dplane_ctx *ctx);
-bool dplane_ctx_get_ifp_no_afspec(const struct zebra_dplane_ctx *ctx);
-void dplane_ctx_set_ifp_no_bridge_vlan_info(struct zebra_dplane_ctx *ctx);
-bool dplane_ctx_get_ifp_no_bridge_vlan_info(struct zebra_dplane_ctx *ctx);
-void dplane_ctx_set_ifp_bridge_vlan_info(
-	struct zebra_dplane_ctx *ctx,
-	struct zebra_dplane_bridge_vlan_info *bvinfo);
-const struct zebra_dplane_bridge_vlan_info *
-dplane_ctx_get_ifp_bridge_vlan_info(const struct zebra_dplane_ctx *ctx);
 
 struct zebra_dplane_bridge_vlan_info_array {
 	int count;
@@ -537,6 +531,12 @@ const struct prefix *dplane_ctx_get_src(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_src(struct zebra_dplane_ctx *ctx, const struct prefix *src);
 
 bool dplane_ctx_is_update(const struct zebra_dplane_ctx *ctx);
+/*
+ * The sequence number of the next message ctx sends: its reserved numbers
+ * one after the other (two for an update), 0 once they are used up or if
+ * none were reserved.
+ */
+uint32_t dplane_ctx_next_seq(struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_old_seq(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_vrf(struct zebra_dplane_ctx *ctx, vrf_id_t vrf);
@@ -1239,8 +1239,35 @@ enum zebra_dplane_result dplane_srv6_encap_srcaddr_set(const struct in6_addr *ad
 /*
  * Enqueue EVPN FDB read requests for the dataplane.
  */
-enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns);
-enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns);
+/*
+ * A full read of the FDB or the neighbors. evpn_replay marks the reads of
+ * the EVPN replay to BGP, see dplane_ctx_is_evpn_replay_read().
+ */
+enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, bool evpn_replay);
+enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, bool evpn_replay);
+bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
+/*
+ * An errno (positive) of a read from the kernel that can pass: the kernel
+ * could not answer now (no buffer, no memory, another dump on the socket)
+ * or the answer was lost or cut. Asking again can help. Any other errno
+ * is the kernel's answer: an entry or a device that is not there, a
+ * request it does not know.
+ */
+bool dplane_read_errno_can_pass(int err);
+/*
+ * A read context came back from the kernel (dplane pthread). Returns true
+ * if it is taken to be asked again: the read failed for an errno that can
+ * pass and nobody else asks again for it (the startup read stops zebra,
+ * the EVPN replay asks itself). zebra then never sees the failed context,
+ * it gets the read's entries and its context once the kernel answered:
+ * a VNI that came up on a bridge with hosts gets to know them.
+ */
+bool dplane_ctx_read_again(struct zebra_dplane_ctx *ctx);
+/*
+ * The full neighbor read of zebra's startup, dplane_neigh_read() without
+ * evpn_replay: zebra does not start without it (netlink_startup_stop()).
+ */
+bool dplane_ctx_is_startup_read(const struct zebra_dplane_ctx *ctx);
 enum zebra_dplane_result dplane_fdb_read_for_bridge(struct zebra_ns *zns,
 						    const struct interface *ifp,
 						    const struct interface *br_ifp, vlanid_t vid);

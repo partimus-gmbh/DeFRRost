@@ -57,6 +57,8 @@ struct mgmt_be_client_txn_ctx {
 struct mgmt_be_client_cbs {
 	void (*client_connect_notify)(struct mgmt_be_client *client, uintptr_t usr_data,
 				      bool connected);
+	/* the initial configuration is applied, see struct mgmt_msg_cfg_init_done */
+	void (*config_init_done)(struct mgmt_be_client *client, uintptr_t usr_data);
 	const char *const *config_xpaths;
 	uint nconfig_xpaths;
 	const char *const *oper_xpaths;
