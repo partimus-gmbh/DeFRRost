@@ -56,6 +56,10 @@ sbin_PROGRAMS += mgmtd/mgmtd
 if MGMTD_TESTC
 sbin_PROGRAMS += mgmtd/mgmtd_testc
 mgmtd_mgmtd_testc_SOURCES = mgmtd/mgmt_testc.c
+nodist_mgmtd_mgmtd_testc_SOURCES = \
+	yang/ietf/ietf-netconf.yang.c \
+	yang/ietf/ietf-netconf-with-defaults.yang.c \
+	# end
 mgmtd_mgmtd_testc_LDADD = lib/libfrr.la
 endif
 
