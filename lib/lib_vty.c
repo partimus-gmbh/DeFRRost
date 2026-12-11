@@ -286,8 +286,28 @@ static struct call_back {
 
 	void (*start_config)(struct vty *vty);
 	void (*end_config)(struct vty *vty);
+	void (*abandon_config)(struct vty *vty);
 } callback;
 
+void cmd_config_load_begin(struct vty *vty)
+{
+	if (vty->config_load)
+		return;
+	vty->config_load = true;
+	if (callback.start_config)
+		(*callback.start_config)(vty);
+}
+
+void cmd_config_load_abandon(struct vty *vty)
+{
+	if (!vty->config_load)
+		return;
+	vty->config_load = false;
+	zlog_warn("vty[%d]@%s: closed in a load of configuration, the load ends here", vty->fd,
+		  vty->address);
+	if (callback.abandon_config)
+		(*callback.abandon_config)(vty);
+}
 
 DEFUN_NOSH(start_config, start_config_cmd, "XFRR_start_configuration",
 	   "The Beginning of Configuration\n")
@@ -296,8 +316,7 @@ DEFUN_NOSH(start_config, start_config_cmd, "XFRR_start_configuration",
 
 	vty->pending_allowed = 1;
 
-	if (callback.start_config)
-		(*callback.start_config)(vty);
+	cmd_config_load_begin(vty);
 
 	return CMD_SUCCESS;
 }
@@ -318,6 +337,7 @@ DEFUN_NOSH(end_config, end_config_cmd, "XFRR_end_configuration",
 	zlog_debug("%s: VTY:%p, pending SET-CFG: %u", __func__, vty,
 		   (uint32_t)vty->mgmt_num_pending_setcfg);
 
+	vty->config_load = false;
 	if (callback.end_config)
 		(*callback.end_config)(vty);
 
@@ -326,22 +346,26 @@ DEFUN_NOSH(end_config, end_config_cmd, "XFRR_end_configuration",
 
 /*
  * Sent by a vtysh load before it locks mgmtd's datastores ("configure
- * terminal file-lock"). It does nothing: its answer waits, in a backend that
- * asked mgmtd for its first configuration, until that configuration is
- * applied (lib/vty.c, vtysh_nb_wait()). Later, under the lock of the load,
- * mgmtd could not send it.
+ * terminal file-lock"). Its answer waits, in a backend that asked mgmtd for
+ * its first configuration, until that configuration is applied (lib/vty.c,
+ * vtysh_nb_wait()). Later, under the lock of the load, mgmtd could not send
+ * it. The load begins with it, in a vtysh session already when the line
+ * comes in, before the wait (cmd_config_load_begin()).
  */
 DEFUN_NOSH(await_config, await_config_cmd, "XFRR_await_configuration",
 	   "Wait for the first configuration from mgmtd\n")
 {
+	cmd_config_load_begin(vty);
 	return CMD_SUCCESS;
 }
 
 void cmd_init_config_callbacks(void (*start_config_cb)(struct vty *vty),
-			       void (*end_config_cb)(struct vty *vty))
+			       void (*end_config_cb)(struct vty *vty),
+			       void (*abandon_config_cb)(struct vty *vty))
 {
 	callback.start_config = start_config_cb;
 	callback.end_config = end_config_cb;
+	callback.abandon_config = abandon_config_cb;
 }
 
 

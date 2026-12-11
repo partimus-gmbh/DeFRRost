@@ -152,9 +152,15 @@ def established(router, address):
     return check
 
 
-def notifications(router, address):
-    "The NOTIFICATIONs router received from address, None where it did not show it."
-    return counter(router, address, "notificationsRecv")
+def drops(router, address):
+    """How often router's Established session to address went down, None
+    where router did not show address. A reset is counted once: the Cease
+    of a connection collision on the connection that comes up after it is
+    a NOTIFICATION too, but no Established session goes down with it."""
+    peer = neighbor(router, address)
+    if peer is None:
+        return None
+    return peer.get("connectionsDropped")
 
 
 def counter(router, address, key):
@@ -513,15 +519,15 @@ def policy_edit(tgen, model):
         return None if got and got > updates else "r1 got no UPDATE again from r2"
 
     wait_for(refilled, "keep-pre-policy-routes")
-    notes = notifications(r2, "192.0.2.1")
-    assert notes is not None, "r2 did not show r1"
+    downs = drops(r2, "192.0.2.1")
+    assert downs is not None, "r2 did not show r1"
     for weight in (100, 200):
         step(tgen, model, weight=weight)
         wait_for(
             is_now(lambda: r1_selected(r1, LEARNED), (R2, weight), "r1"),
             "weight %d on the path r1 has" % weight,
         )
-    assert notifications(r2, "192.0.2.1") == notes, "r2's session was reset"
+    assert drops(r2, "192.0.2.1") == downs, "r2's session was reset"
     assert zebra_next_hop(r1, LEARNED) == R2, "zebra lost the route"
     assert r3_aspaths(r3, LEARNED) == ["65001 65002"], "r3 lost the route"
 
@@ -553,14 +559,14 @@ def origination_withdrawn(tgen, model):
     assert r1_selected(r1, LEARNED) == (R2, 200), "r1's path"
 
 
-def reset_once_more(r2, notes):
-    """A check: r2 received one NOTIFICATION from r1 more than notes and its
-    session is Established again."""
+def reset_once_more(r2, downs):
+    """A check: r2's session to r1 went down once more than downs and is
+    Established again."""
 
     def check():
-        got = notifications(r2, "192.0.2.1")
-        if got != notes + 1:
-            return "r2 received %s NOTIFICATIONs, not %s" % (got, notes + 1)
+        got = drops(r2, "192.0.2.1")
+        if got != downs + 1:
+            return "r2's session went down %s times, not %s" % (got, downs + 1)
         state = (neighbor(r2, "192.0.2.1") or {}).get("bgpState")
         if state != "Established":
             return "r2's session is %s" % state
@@ -576,10 +582,10 @@ def deactivation(tgen, model):
     unicast go from r1's RIB, its zebra and r3. Enabled again, the session
     is reset once more and they come back."""
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
-    notes = notifications(r2, "192.0.2.1")
-    assert notes is not None, "r2 did not show r1"
+    downs = drops(r2, "192.0.2.1")
+    assert downs is not None, "r2 did not show r1"
     step(tgen, model, lu=False)
-    wait_for(reset_once_more(r2, notes), "one reset at the deactivation")
+    wait_for(reset_once_more(r2, downs), "one reset at the deactivation")
     wait_for(
         is_now(lambda: r1_path_from(r1, LEARNED, R2), None, "r1"), "r1's path gone"
     )
@@ -588,9 +594,9 @@ def deactivation(tgen, model):
     wait_for(
         is_now(lambda: count_of(r1_paths(r1, SHARED)), 2, "r1"), "r2's SHARED gone"
     )
-    notes = notifications(r2, "192.0.2.1")
+    downs = drops(r2, "192.0.2.1")
     step(tgen, model, lu=True)
-    wait_for(reset_once_more(r2, notes), "one reset at the activation")
+    wait_for(reset_once_more(r2, downs), "one reset at the activation")
     wait_for(is_now(lambda: r1_selected(r1, LEARNED), (R2, 200), "r1"), "back at r1")
     wait_for(is_now(lambda: zebra_next_hop(r1, LEARNED), R2, "zebra"), "back in zebra")
     wait_for(

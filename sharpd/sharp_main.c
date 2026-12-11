@@ -198,8 +198,7 @@ int main(int argc, char **argv, char **envp)
 
 	master = frr_init();
 
-	cmd_init_config_callbacks(sharp_start_configuration,
-				  sharp_end_configuration);
+	cmd_init_config_callbacks(sharp_start_configuration, sharp_end_configuration, NULL);
 	sharp_global_init();
 
 	sharp_nhgroup_init();

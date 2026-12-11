@@ -274,6 +274,59 @@ Following is a list of message types supported on the MGMT Backend Interface:
 Please refer to the MGMT Backend Client Developers Reference and Guide
 (coming soon) for more details.
 
+The First Configuration of a Backend
+------------------------------------
+
+A backend that connects gets its configuration from MGMTd as a whole, and
+replaces what it holds of the profile of defaults, the access- and
+prefix-lists and the route-maps by it. MGMTd sends it only once its startup
+configuration is complete, so that a backend never runs on part of it, and
+one that outlived a restart of MGMTd alone keeps its lists, route-maps and
+profile instead of losing them until the configuration is loaded again:
+
+- MGMTd has read its own configuration files, and
+- when the integrated configuration file (:file:`frr.conf`) exists at
+  MGMTd's start, a load of a configuration file has ended: the first
+  ``vtysh -b`` or ``vtysh -f`` (also through :ref:`frr-reload`) after the
+  start. A load that fails, or whose vtysh goes away, ends it as well.
+
+When neither happens, MGMTd sends the backends the configuration it holds
+60 seconds after its start and logs a warning. A backend waits as long for
+its first configuration from MGMTd before it goes on without it, and every
+backend starts after MGMTd. While it waits, a backend is connected and runs
+on what it holds: nothing when it is new, its previous configuration when it
+outlived MGMTd. Commits meanwhile are part of the configuration it gets, and
+it validates each commit that changes a path it subscribed to: MGMTd sends it
+the whole configuration the commit would give it, the backend checks it as
+any commit and does not apply it. When it refuses it, the commit is refused
+as by any other backend: the load fails with the backend's reason, a refused
+YANG section is kept in :file:`FILE.yang-rejected` (:ref:`md-cli`), and
+running stays as it was.
+
+What a backend has a say in is narrower than every commit:
+
+- A commit that changes none of its paths is not sent to it, and neither is
+  one that leaves it no configuration at all.
+- A backend that subscribes after a commit was sent is not part of that
+  commit. Its first configuration is read when the commit has ended and
+  carries it, without a say in it, as a backend started later always did.
+- While the first configuration of a backend is sent and applied, MGMTd
+  refuses every commit as busy, a validation alone included, as it refuses
+  a commit while another one runs.
+- This holds for a backend that asks for its whole configuration before any
+  commit, which every backend of FRR that takes configuration does. A client
+  that subscribes without asking gets ordinary commits as they come, also
+  while its first configuration is held.
+
+MGMTd tells by the integrated file alone whether a load is coming: started
+with ``-f FILE`` on a system where :file:`frr.conf` exists, it waits the 60
+seconds for a load of a configuration file that may never come.
+
+MGMTd logs when it starts waiting for the load and when the backends get
+their configuration, ``show mgmt backend-adapter all`` shows the state
+(``Startup-Config``) and for each backend whether its first configuration is
+held (``Initial-Config``).
+
 MGMTD Transaction Engine
 ========================
 
@@ -353,7 +406,12 @@ MGMT Show commands
 .. clicmd:: show mgmt backend-adapter all
 
     This command shows the backend adapter information and the clients/daemons
-    connected to the adapters.
+    connected to the adapters: first the state of MGMTd's startup
+    configuration (``Startup-Config``: whether MGMTd still reads its files or
+    waits for a load of :file:`frr.conf`, with the seconds left, or why it is
+    complete), then for each backend whether its first configuration is
+    ``held`` for it, ``sending`` or ``sent``. MGMTd's own client gets no
+    configuration from it and shows ``none``.
 
 .. clicmd:: show mgmt backend-yang-xpath-registry
 

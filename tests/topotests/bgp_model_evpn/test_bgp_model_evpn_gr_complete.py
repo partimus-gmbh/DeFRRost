@@ -30,6 +30,19 @@ wait, what r2 no longer sends is gone. The wait ends by r2's End-of-RIB
 held back and sent late, by r1's timer without it, or by an End-of-RIB at
 once.
 
+r1 waits only for a peer that does not say it restarted itself (RFC 4724
+section 4.1): r2 sets the Restart State bit in its OPEN while its own
+startup window (its restart time from the start of its instance) runs. So
+r2's default instance starts shut down with a restart time of
+R2_RESTART_TIME, the test enables it, which starts the window again with
+that time, and r1 is restarted only after the window is over. After each
+restart r1 shows that r2's OPEN carried no Restart State bit.
+
+r1 becomes a graceful restarter only after its session to r2 is up and
+r2's window is over: the change of mode resets the session in r1's own
+startup window, after the selection deferral of that window is over, and
+no wait opens for r2's routes any more.
+
 The tests run in order and each starts from the state the one before left.
 """
 
@@ -67,6 +80,9 @@ VTEP_MAC = "00:00:00:00:00:00"
 SELECT_DEFER = 60
 # How long the checks watch r1 inside its EVPN wait
 WAIT_SEEN = 20
+# r2's restart time (gr_complete/r2/frr.conf): the length of its startup
+# window, in which its OPEN carries the Restart State bit
+R2_RESTART_TIME = 2
 
 BGP = {
     "autonomous-system": 65000,
@@ -207,9 +223,41 @@ def session_down(tgen):
     return None if state != "Established" else "r2 to r1 still Established"
 
 
-def check_backend(r1):
-    out = r1.vtysh_cmd("show mgmt backend-adapter all")
+def check_backend(router):
+    out = router.vtysh_cmd("show mgmt backend-adapter all")
     return None if "bgpd" in out and "zebra" in out else "backends: %s" % out
+
+
+def r2_startup_over(r2):
+    """A check: r2's default instance ended its startup window, so its
+    OPEN no longer carries the Restart State bit (bgpd logs the end with
+    debug bgp graceful-restart, it shows it nowhere else)."""
+
+    def check():
+        log = r2.run("cat %s/bgpd.log" % r2.gearlogdir)
+        if "VRF default: Startup timer expired" in log:
+            return None
+        return "r2's startup window still runs"
+
+    return check
+
+
+def r1_session_without_r_bit(r1):
+    """A check: r1's session to r2 is up with graceful restart negotiated.
+    The answer says so when r2's OPEN carried the Restart State bit."""
+
+    def check():
+        out = show(r1, "show bgp neighbors 192.168.1.2 json").get("192.168.1.2", {})
+        if out.get("bgpState") != "Established":
+            return "r1 to r2: %s" % out.get("bgpState")
+        caps = out.get("neighborCapabilities", {})
+        if caps.get("gracefulRestart") != "advertisedAndReceived":
+            return "no graceful restart negotiated: %s" % caps.get("gracefulRestart")
+        if caps.get("rBitReceived"):
+            return "r2's OPEN carries the Restart State bit"
+        return None
+
+    return check
 
 
 #
@@ -462,6 +510,7 @@ def restart_r1(tgen, end):
     its add, and where the wait is held open, everything of r2 during it.
     After the wait, GONE and MAC_GONE are gone and KEPT is installed."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    expect(r2_startup_over(r2), "r2 says it restarted itself", count=30)
     if end != "at once":
         r2_end_of_rib(r2, False)
     routes, fdb = monitors(tgen)
@@ -476,6 +525,7 @@ def restart_r1(tgen, end):
         assert not error, "starting bgpd: %s" % error
         expect(lambda: check_backend(r1), "bgpd is no backend again", count=90)
         expect(lambda: check_session(tgen), "no session after the restart", count=90)
+        expect(r1_session_without_r_bit(r1), "r1 is to wait for r2", count=10)
         if end != "at once":
             expect(r1_received(r1), "r2's routes at r1 after the restart", count=30)
             observe_wait(tgen, routes, fdb)
@@ -518,13 +568,45 @@ def r2_sends_all(tgen):
     )
 
 
+def r1_sessions(r1):
+    "How often r1's session to r2 came up, while it is up; else None."
+    out = show(r1, "show bgp neighbors 192.168.1.2 json").get("192.168.1.2", {})
+    if out.get("bgpState") != "Established":
+        return None
+    return out.get("connectionsEstablished", 0)
+
+
+def r1_session_again(r1, before):
+    """A check: r1's session to r2 came up again after it came up before
+    times, and r2's OPEN carried no Restart State bit."""
+    up = r1_session_without_r_bit(r1)
+
+    def check():
+        if (r1_sessions(r1) or 0) <= before:
+            return "r1's session to r2 did not come up again"
+        return up()
+
+    return check
+
+
 def test_start(tgen):
-    """r1 with default's and RED's IP-VRF, a graceful restarter whose EVPN
-    wait lasts SELECT_DEFER without End-of-RIB: it holds r2's RT-5s in both
-    VRFs and r2's VTEP and MACs."""
-    r1 = tgen.gears["r1"]
+    """r1 with default's and RED's IP-VRF, its session to r2 up, becomes a
+    graceful restarter whose EVPN wait lasts SELECT_DEFER without
+    End-of-RIB. The change resets the session, and r1 selects r2's RT-5s
+    in both VRFs at once and holds them, r2's VTEP and MACs."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     expect(lambda: check_backend(r1), "no backends", count=90)
+    expect(lambda: check_backend(r2), "no backends at r2", count=90)
+    # starts r2's startup window again, with R2_RESTART_TIME
+    edit_ok(r2, "remove", R2_BGP + "/admin-state")
     edit_ok(r1, "replace", ROOT, SERVICES)
+    expect(lambda: check_session(tgen), "no session", count=90)
+    expect(
+        lambda: None if r1_sessions(r1) else "r1 to r2 is not up", "no session at r1"
+    )
+    expect(r2_startup_over(r2), "r2 says it restarted itself", count=30)
+    before = r1_sessions(r1)
+    assert before, "r1's session to r2 went down"
     edit_ok(
         r1,
         "merge",
@@ -540,7 +622,13 @@ def test_start(tgen):
             }
         },
     )
-    expect(lambda: check_session(tgen), "no session", count=90)
+    expect(r1_session_again(r1, before), "r1's session after the change", count=30)
+    for vrf in VRFS:
+        expect(
+            selected_in(r1, vrf, KEPT[vrf]),
+            "r2's RT-5 in %s not selected after the change" % vrf,
+            count=30,
+        )
     r2_sends_all(tgen)
 
 

@@ -270,7 +270,7 @@ int main(int argc, char *argv[], char *envp[])
 	ospf6_init(master);
 
 	/* Configuration processing callback initialization. */
-	cmd_init_config_callbacks(ospf6_config_start, ospf6_config_end);
+	cmd_init_config_callbacks(ospf6_config_start, ospf6_config_end, ospf6_config_end);
 
 	frr_config_fork();
 	frr_run(master);
