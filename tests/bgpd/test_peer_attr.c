@@ -23,10 +23,6 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_ecommunity.h"
 
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/rfapi_backend.h"
-#endif
-
 #define OUT_SYMBOL_INFO "\u25ba"
 #define OUT_SYMBOL_OK "\u2714"
 #define OUT_SYMBOL_NOK "\u2716"
@@ -1440,9 +1436,6 @@ static void bgp_shutdown(void)
 	prefix_list_reset();
 	community_list_terminate(bgp_clist);
 	vrf_terminate();
-#ifdef ENABLE_BGP_VNC
-	vnc_zebra_destroy();
-#endif
 	bgp_zebra_destroy();
 
 	bf_free(bm->rd_idspace);

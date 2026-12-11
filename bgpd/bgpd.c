@@ -53,10 +53,6 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_mplsvpn.h"
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/bgp_rfapi_cfg.h"
-#include "bgpd/rfapi/rfapi_backend.h"
-#endif
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_network.h"
@@ -4179,14 +4175,6 @@ peer_init:
 	bgp->llgr_stale_time = BGP_DEFAULT_LLGR_STALE_TIME;
 	bgp->rmap_def_originate_eval_timer = 0;
 
-#ifdef ENABLE_BGP_VNC
-	if (inst_type != BGP_INSTANCE_TYPE_VRF && !hidden) {
-		bgp->rfapi = bgp_rfapi_new(bgp);
-		assert(bgp->rfapi);
-		assert(bgp->rfapi_cfg);
-	}
-#endif /* ENABLE_BGP_VNC */
-
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		bgp->vpn_policy[afi].bgp = bgp;
 		bgp->vpn_policy[afi].afi = afi;
@@ -4947,11 +4935,6 @@ int bgp_delete(struct bgp *bgp)
 		bgp_clearing_batch_completed(cinfo);
 
 /* TODO - Other memory may need to be freed - e.g., NHT */
-
-#ifdef ENABLE_BGP_VNC
-	if (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating)
-		rfapi_delete(bgp);
-#endif
 
 	/* Free memory allocated with aggregate address configuration. */
 	FOREACH_AFI_SAFI (afi, safi) {
@@ -8274,9 +8257,6 @@ static void peer_distribute_update(struct access_list *access)
 				}
 			}
 		}
-#ifdef ENABLE_BGP_VNC
-		vnc_prefix_list_update(bgp);
-#endif
 	}
 }
 
@@ -9954,10 +9934,6 @@ void bgp_init(unsigned short instance)
 	/* Init zebra. */
 	bgp_zebra_init(bm->master, instance);
 
-#ifdef ENABLE_BGP_VNC
-	vnc_zebra_init(bm->master);
-#endif
-
 	/* BGP VTY commands installation.  */
 	bgp_vty_init();
 
@@ -9971,9 +9947,6 @@ void bgp_init(unsigned short instance)
 	bgp_route_map_init();
 	bgp_scan_vty_init();
 	bgp_mplsvpn_init();
-#ifdef ENABLE_BGP_VNC
-	rfapi_init();
-#endif
 	bgp_ethernetvpn_init();
 	bgp_flowspec_vty_init();
 
@@ -10048,9 +10021,6 @@ void bgp_terminate(void)
 	event_cancel(&bm->t_bgp_zebra_l2_vni);
 
 	bgp_mac_finish();
-#ifdef ENABLE_BGP_VNC
-	rfapi_terminate();
-#endif
 }
 
 /*

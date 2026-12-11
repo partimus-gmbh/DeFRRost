@@ -992,11 +992,6 @@ struct bgp {
 
 	struct bgp_addpath_bgp_data tx_addpath;
 
-#ifdef ENABLE_BGP_VNC
-	struct rfapi_cfg *rfapi_cfg;
-	struct rfapi *rfapi;
-#endif
-
 	/* EVPN related information */
 
 	/* EVI hash table */
@@ -1903,7 +1898,6 @@ struct peer {
 #define PEER_FLAG_DYNAMIC_NEIGHBOR          (1ULL << 12) /* dynamic neighbor */
 #define PEER_FLAG_CAPABILITY_ENHE           (1ULL << 13) /* Extended next-hop (rfc 5549)*/
 #define PEER_FLAG_IFPEER_V6ONLY             (1ULL << 14) /* if-based peer is v6 only */
-#define PEER_FLAG_IS_RFAPI_HD               (1ULL << 15) /* attached to rfapi HD */
 #define PEER_FLAG_ENFORCE_FIRST_AS          (1ULL << 16) /* enforce-first-as */
 #define PEER_FLAG_ROUTEADV                  (1ULL << 17) /* route advertise */
 #define PEER_FLAG_TIMER                     (1ULL << 18) /* keepalive & holdtime */
@@ -2503,9 +2497,6 @@ struct bgp_nlri {
 #define BGP_ATTR_OTC                            35
 #define BGP_ATTR_NHC                            39
 #define BGP_ATTR_PREFIX_SID                     40
-#ifdef ENABLE_BGP_VNC_ATTR
-#define BGP_ATTR_VNC                           255
-#endif
 
 /* BGP update origin.  */
 #define BGP_ORIGIN_IGP                           0
@@ -3498,7 +3489,6 @@ static inline bool bgp_gr_supported_for_afi_safi(afi_t afi, safi_t safi)
 	FOREACH_AFI_SAFI_NSF (afi, safi)                                                          \
 		if (bgp_gr_supported_for_afi_safi(afi, safi))
 
-/* For benefit of rfapi */
 extern struct peer *peer_new(struct bgp *bgp, union sockunion *su, enum connection_direction dir);
 
 extern struct peer *peer_lookup_in_view(struct vty *vty, struct bgp *bgp,

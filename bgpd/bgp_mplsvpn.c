@@ -36,10 +36,6 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_aspath.h"
 
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/rfapi_backend.h"
-#endif
-
 DEFINE_MTYPE_STATIC(BGPD, MPLSVPN_NH_LABEL_BIND_CACHE,
 		    "BGP MPLSVPN nexthop label bind cache");
 
@@ -210,11 +206,6 @@ int bgp_nlri_parse_vpn(struct peer *peer, struct attr *attr,
 		case RD_TYPE_IP:
 			decode_rd_ip(&prd.val[2], &rd_ip);
 			break;
-
-#ifdef ENABLE_BGP_VNC
-		case RD_TYPE_VNC_ETH:
-			break;
-#endif
 
 		default:
 			flog_err(EC_BGP_UPDATE_RCV, "Unknown RD type %d", type);
@@ -1948,7 +1939,6 @@ static void _vpn_leak_from_vrf_update_leak_attr(struct attr *static_attr, struct
 		bgp_dest_unlock_node(bn);
 }
 
-/* cf vnc_import_bgp_add_route_mode_nvegroup() and add_vnc_route() */
 void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 			      struct bgp *from_bgp,	   /* from */
 			      struct bgp_path_info *path_vrf) /* route */
@@ -2860,14 +2850,6 @@ void vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 		zlog_debug("%s: start (path_vpn=%p)", __func__, path_vpn);
 
 	if (!path_vpn->net) {
-#ifdef ENABLE_BGP_VNC
-		/* BGP_ROUTE_RFP routes do not have path_vpn->net set (yet) */
-		if (path_vpn->type == ZEBRA_ROUTE_BGP
-		    && path_vpn->sub_type == BGP_ROUTE_RFP) {
-
-			return;
-		}
-#endif
 		if (debug)
 			zlog_debug(
 				"%s: path_vpn->net unexpectedly NULL, no prefix, bailing",

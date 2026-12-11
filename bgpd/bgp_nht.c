@@ -1510,14 +1510,10 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		     path->sub_type == BGP_ROUTE_IMPORTED))
 			/* evaluate the path */
 			;
-		else if (path->sub_type == BGP_ROUTE_REDISTRIBUTE) {
-			/* evaluate the path for redistributed routes
-			 * except those from VNC
-			 */
-			if ((path->type == ZEBRA_ROUTE_VNC) ||
-			    (path->type == ZEBRA_ROUTE_VNC_DIRECT))
-				continue;
-		} else
+		else if (path->sub_type == BGP_ROUTE_REDISTRIBUTE)
+			/* evaluate the path for redistributed routes */
+			;
+		else
 			/* don't evaluate the path */
 			continue;
 

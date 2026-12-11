@@ -28,7 +28,6 @@ Protocols
    ripngd
    sharp
    static
-   vnc
    vrrp
    bmp
    watchfrr
