@@ -198,3 +198,12 @@ void vrrp_zebra_init(void)
 
 	zlog_notice("%s: zclient socket initialized", __func__);
 }
+
+void vrrp_zebra_terminate(void)
+{
+	if (!vrrp_zclient)
+		return;
+	zclient_stop(vrrp_zclient);
+	zclient_free(vrrp_zclient);
+	vrrp_zclient = NULL;
+}

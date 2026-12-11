@@ -70,6 +70,8 @@ static void __attribute__((noreturn)) sigint(void)
 	zlog_notice("Terminating on signal");
 
 	vrrp_fini();
+	vrrp_zebra_terminate();
+	vrf_terminate();
 
 	frr_fini();
 
