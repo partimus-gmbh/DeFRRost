@@ -5621,11 +5621,15 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_INTF_INSTALL:
 			case DPLANE_OP_INTF_UPDATE:
 			case DPLANE_OP_INTF_DELETE:
+				zebra_if_dplane_result(ctx);
+				/* the links and addresses the IRBs are bound to */
+				zsvc_ra_schedule();
+				break;
+
 			case DPLANE_OP_INTF_NETCONFIG:
 			case DPLANE_OP_INTF_SPEED_GET:
+				/* no binding reads a netconf setting or a speed */
 				zebra_if_dplane_result(ctx);
-				/* the devices the IRBs are bound to */
-				zsvc_ra_schedule();
 				break;
 
 			case DPLANE_OP_TC_QDISC_INSTALL:

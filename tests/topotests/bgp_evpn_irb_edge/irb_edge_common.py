@@ -28,6 +28,7 @@ import ipaddress
 import json
 import os
 import re
+import time
 from functools import partial
 
 from lib import topotest
@@ -138,8 +139,20 @@ def start(mod, dataplane):
         if rname != "spine":
             dataplane(router)
         router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+    keep_learned_neighbors(tgen)
     tgen.start_router()
     return tgen
+
+
+def keep_learned_neighbors(tgen):
+    """No periodic GC of the neighbors the nodes learn while a module
+    runs, whatever else runs on the machine (topotest.neigh_gc_stale_time),
+    and a confirmed neighbor goes STALE after the kernel's default time
+    wherever the module runs (topotest.neigh_reachable_time). add_svi()
+    and add_macvlan() do the same for the devices they make."""
+    for gear in tgen.gears.values():
+        topotest.neigh_gc_stale_time(gear)
+        topotest.neigh_reachable_time(gear)
 
 
 #
@@ -193,6 +206,8 @@ def add_svi(leaf, vni, mac, vrf="t10", up=True, addrgen=True):
     if vrf:
         leaf.cmd_raises("ip link set %s master %s" % (dev, vrf))
     leaf.cmd_raises("sysctl -w net.ipv4.conf.%s.arp_ignore=1" % dev)
+    topotest.neigh_gc_stale_time(leaf, devs=[dev])
+    topotest.neigh_reachable_time(leaf, devs=[dev])
     if up:
         leaf.cmd_raises("ip link set %s up" % dev)
     return dev
@@ -205,6 +220,8 @@ def add_macvlan(leaf, name, link, mac, up=True):
     leaf.cmd_raises("ip link set %s address %s addrgenmode none" % (name, mac))
     leaf.cmd_raises("ip link set %s master t10" % name)
     leaf.cmd_raises("sysctl -w net.ipv4.conf.%s.arp_ignore=1" % name)
+    topotest.neigh_gc_stale_time(leaf, devs=[name])
+    topotest.neigh_reachable_time(leaf, devs=[name])
     if up:
         leaf.cmd_raises("ip link set %s up" % name)
     return name
@@ -334,6 +351,19 @@ def expect(fn, *args, count=30, wait=1, **kwargs):
         partial(fn, *args, **kwargs), None, count=count, wait=wait
     )
     assert result is None, result
+
+
+def holds(fn, *args, seconds, **kwargs):
+    """fn(*args, **kwargs) is None at every look for seconds, one look a
+    second. Not run_and_expect(): it turns a window under 15 s into 20
+    looks 3 s apart, a hold of 5 s took 60 s."""
+    end = time.monotonic() + seconds
+    while True:
+        result = fn(*args, **kwargs)
+        assert result is None, result
+        if time.monotonic() >= end:
+            return
+        time.sleep(1)
 
 
 def vni_rd(leaf, vni):
@@ -556,6 +586,33 @@ def ping(host, target, vrf=None):
         cmd = "ip vrf exec %s %s" % (vrf, cmd)
     out = host.run(cmd)
     return None if " 0% packet loss" in out else out
+
+
+def host_speaks(host, leaf, vni, ip, mac, target):
+    """host pings target from ip until a reply comes back, at most 5 pings
+    that wait up to 1 s each, and leaf's zebra has ip as a local neighbor
+    on mac. For a check of a neighbor leaf learned from host earlier: the
+    forced neighbor GC can delete an
+    unreferenced entry not updated for 5 s when an entry is created while
+    the machine's table is above gc_thresh2
+    (topotest.neigh_gc_stale_time). The reply shows that target got the
+    request and answered ip, which updates a STALE entry and brings back
+    one the kernel deleted. A ping without a reply fails: an entry from
+    before would pass the check without host having spoken."""
+    for _ in range(5):
+        out = host.run("ping -c 1 -W 1 -I %s %s" % (ip, target))
+        if " 0% packet loss" in out:
+            break
+    else:
+        assert False, "%s: no reply from %s to 5 pings: %s" % (host.name, target, out)
+
+    def learned():
+        n = zebra_neigh(leaf, vni, ip)
+        if not n or n.get("type") != "local" or n.get("mac") != mac:
+            return "%s vni %d %s: %s, expected local %s" % (leaf.name, vni, ip, n, mac)
+        return None
+
+    expect(learned)
 
 
 def mem_current(leaf, mtype, daemon="zebra"):
