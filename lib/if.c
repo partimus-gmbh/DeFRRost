@@ -1266,7 +1266,7 @@ DEFPY_YANG (no_interface,
        no_interface_cmd,
        "no interface IFNAME [vrf NAME$vrf_name]",
        NO_STR
-       "Delete a pseudo interface's configuration\n"
+       "Delete an interface's configuration\n"
        "Interface's name\n"
        VRF_CMD_HELP_STR)
 {
@@ -1452,34 +1452,31 @@ static int lib_interface_create(struct nb_cb_create_args *args)
 	return NB_OK;
 }
 
+/*
+ * The entry goes, the interface the kernel has stays: what was configured
+ * below the entry has gone before, each node by its own destroy
+ * (F_NB_CB_DESTROY_RECURSE), and the object is left as for an interface
+ * that was never configured. It is freed when it leaves the kernel
+ * (if_destroy_via_zapi(), zebra's if_delete_update()). An interface the
+ * kernel does not have goes with its entry.
+ */
 static int lib_interface_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 	struct vrf *vrf;
 
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-		ifp = nb_running_get_entry(args->dnode, NULL, true);
-		if (CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "only inactive interfaces can be deleted");
-			return NB_ERR_VALIDATION;
-		}
-		break;
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		ifp = nb_running_unset_entry(args->dnode);
-		vrf = ifp->vrf;
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
 
-		ifp->configured = false;
-		if_delete(&ifp);
+	ifp = nb_running_unset_entry(args->dnode);
+	ifp->configured = false;
+	if (CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))
+		return NB_OK;
 
-		if (!vrf_is_enabled(vrf))
-			vrf_delete(vrf);
-		break;
-	}
+	vrf = ifp->vrf;
+	if_delete(&ifp);
+	if (!vrf_is_enabled(vrf))
+		vrf_delete(vrf);
 
 	return NB_OK;
 }
@@ -1603,6 +1600,8 @@ const struct frr_yang_module_info frr_interface_info = {
 		{
 			.xpath = "/frr-interface:lib/interface",
 			.cbs = {
+				/* what is configured below goes node by node */
+				.flags = F_NB_CB_DESTROY_RECURSE,
 				.create = lib_interface_create,
 				.destroy = lib_interface_destroy,
 				.cli_show = cli_show_interface,

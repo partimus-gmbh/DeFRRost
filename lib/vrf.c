@@ -850,40 +850,24 @@ static int lib_vrf_destroy(struct nb_cb_destroy_args *args)
 {
 	struct vrf *vrfp;
 
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-		vrfp = nb_running_get_entry(args->dnode, NULL, true);
-		/* Kernel-backed VRFs are unconfigured in APPLY, not rejected
-		 * here. Reject only the default VRF: it is always active and
-		 * vrf_delete() must not run against it.
-		 */
-		if (vrfp && strcmp(vrfp->name, VRF_DEFAULT_NAME) == 0) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Default VRF cannot be deleted");
-			return NB_ERR_VALIDATION;
-		}
-		break;
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		vrfp = nb_running_unset_entry(args->dnode);
-		if (!vrfp)
-			return NB_OK;
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
 
-		UNSET_FLAG(vrfp->status, VRF_CONFIGURED);
-		/* vrf_delete() calls vrf_disable() when the VRF is enabled.
-		 * That must not run while the kernel device is still up:
-		 * drop FRR configuration only and leave the object in place.
-		 */
-		if (CHECK_FLAG(vrfp->status, VRF_ACTIVE) ||
-		    vrf_is_enabled(vrfp))
-			return NB_OK;
+	vrfp = nb_running_unset_entry(args->dnode);
+	if (!vrfp)
+		return NB_OK;
 
-		vrf_delete(vrfp);
-		break;
-	}
+	UNSET_FLAG(vrfp->status, VRF_CONFIGURED);
+	/*
+	 * What was configured below the entry has gone before, node by node
+	 * (F_NB_CB_DESTROY_RECURSE). A VRF that is enabled (the default VRF,
+	 * a kernel VRF whose device is up) stays: vrf_delete() would disable
+	 * it.
+	 */
+	if (CHECK_FLAG(vrfp->status, VRF_ACTIVE) || vrf_is_enabled(vrfp))
+		return NB_OK;
 
+	vrf_delete(vrfp);
 	return NB_OK;
 }
 

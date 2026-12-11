@@ -141,6 +141,14 @@ Standard Commands
 
 .. clicmd:: interface IFNAME
 
+   Configure an interface. ``no interface IFNAME`` removes everything
+   configured for the interface, in every daemon, as if each of its
+   commands were removed on its own: an address FRR configured leaves the
+   kernel, a setting returns to its default. An interface the kernel has
+   stays and keeps working without that configuration, and FRR forgets it
+   when it leaves the kernel. An interface the kernel does not have is
+   removed. Configuration a daemon keeps outside of the YANG model (the
+   interface commands of ospfd, ospf6d, babeld, nhrpd and pbrd) stays.
 
 .. clicmd:: interface IFNAME vrf VRF
 
@@ -561,6 +569,12 @@ Some commands in relationship to VRF:
    *Zebra* does not create Linux VRF.
    The network administrator can however decide to provision this command in
    configuration file to provide more clarity about the intended configuration.
+
+   ``no vrf VRF`` removes everything configured for the VRF and for the
+   interface of the same name, as if each command were removed on its own. A
+   VRF the kernel has stays, and so does the default VRF: ``no vrf default``
+   removes what is configured for the default VRF, such as
+   ``ip nht resolve-via-default``.
 
 .. clicmd:: show vrf [json]
 
