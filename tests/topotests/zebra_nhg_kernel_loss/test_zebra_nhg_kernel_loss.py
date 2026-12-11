@@ -24,7 +24,11 @@ same group, and the route must then be in the kernel through it.
 
 Not promised: zebra does not by itself put back a route the kernel dropped
 with its group. Until the route's owner sends it again, the route is not
-in the kernel, and zebra can still show it as installed.
+in the kernel, and zebra can show it as installed or as not installed:
+where the kernel tells zebra of the deletion, zebra tries to install the
+route again at once, which fails while the group is neither installed nor
+queued again. So before the routes are sent again the test requires only
+the groups back in the kernel and nothing queued.
 """
 
 import json
@@ -166,21 +170,22 @@ def _groups(router):
 
 
 def _group_state(router, family, prefix):
-    "zebra's view of a route and whether the kernel has its group."
+    """Whether zebra has the route queued and whether the kernel has its
+    group. Whether zebra holds it as installed is not part of it: until the
+    owner sends the route again that is not promised either way."""
     zebra = _zebra_route(router, family, prefix)
     if not zebra:
         return None
     return {
-        "installed": zebra["installed"],
         "queued": zebra["queued"],
         "group in the kernel": _kernel_has_nexthop(router, zebra["group"]),
     }
 
 
 def _expect_groups_back(routers, what):
-    """zebra holds every route as installed and the kernel holds its group
-    again, as zebra installed it again."""
-    expected = {"installed": True, "queued": False, "group in the kernel": True}
+    """zebra has every route and nothing of it queued, and the kernel holds
+    its group again, as zebra installed it again."""
+    expected = {"queued": False, "group in the kernel": True}
     missing = {}
     for router in routers:
         for family, prefix in ROUTES:
@@ -324,8 +329,9 @@ def test_sent_again_after_group_deleted():
 
 def test_sent_again_after_device_flap():
     """The device of every route's next hops goes down and at once up again.
-    Once zebra installed the groups again and the owners sent the routes
-    again, every route is in the kernel through zebra's group."""
+    zebra installs the groups again; a route may then be installed or not.
+    Once the owners sent the routes again, every route is installed and in
+    the kernel through zebra's group."""
     routers = _routers()
     for router in routers:
         router.cmd_raises(
