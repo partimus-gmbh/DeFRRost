@@ -687,18 +687,21 @@ void bgp_cluster_id_unset(struct bgp *bgp)
 	}
 }
 
-/* BGP timer configuration.  */
-void bgp_timers_set(struct vty *vty, struct bgp *bgp, uint32_t keepalive,
-		    uint32_t holdtime, uint32_t connect_retry,
-		    uint32_t delayopen)
+/*
+ * BGP timer configuration. A keepalive above a third of the holdtime is
+ * stored as that third: out, when there is one, gets the text that says
+ * so, before anything is stored.
+ */
+void bgp_timers_set(struct bgp_cfg_out *out, struct bgp *bgp, uint32_t keepalive,
+		    uint32_t holdtime, uint32_t connect_retry, uint32_t delayopen)
 {
 	uint32_t default_keepalive = holdtime / 3;
 
 	if (keepalive > default_keepalive) {
-		if (vty)
-			vty_out(vty,
-				"%% keepalive value %u is larger than 1/3 of the holdtime, setting to %u\n",
-				keepalive, default_keepalive);
+		if (out)
+			bgp_cfg_out_add(out,
+					"%% keepalive value %u is larger than 1/3 of the holdtime, setting to %u\n",
+					keepalive, default_keepalive);
 	} else {
 		default_keepalive = keepalive;
 	}

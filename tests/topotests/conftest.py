@@ -255,6 +255,12 @@ def pytest_addoption(parser):
     )
 
     parser.addoption(
+        "--vty-record",
+        action="store_true",
+        help="Write the tables of lib/vty_recorder.py into the log directory instead of comparing with them",
+    )
+
+    parser.addoption(
         "--vtysh",
         metavar="ROUTER[,ROUTER...]",
         help="Comma-separated list of routers to spawn vtysh on, or 'all'",

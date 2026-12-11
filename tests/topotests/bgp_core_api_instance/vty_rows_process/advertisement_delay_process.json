@@ -1,0 +1,43 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "vrf RED"],
+  [[], "exit-vrf"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "neighbor 192.0.2.2 remote-as 65002"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001 vrf RED"], "neighbor 192.0.2.6 remote-as 65002"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 5", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [], "added": [[[], "bgp advertisement-delay 5"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 5", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 1", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp advertisement-delay 5"]], "added": [[[], "bgp advertisement-delay 1"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 3600", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp advertisement-delay 1"]], "added": [[[], "bgp advertisement-delay 3600"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 0", "output": "% [BGP] Unknown command: bgp advertisement-delay 0\n", "code": 2, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 3601", "output": "% [BGP] Unknown command: bgp advertisement-delay 3601\n", "code": 2, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay", "output": "% Command incomplete.\n", "code": 4, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp advertisement-delay", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp advertisement-delay 3600"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp advertisement-delay", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 7", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [], "added": [[[], "bgp advertisement-delay 7"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp advertisement-delay 99", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp advertisement-delay 7"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 7", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [], "added": [[[], "bgp advertisement-delay 7"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp advertisement-delay 3601", "output": "% [BGP] Unknown command: no bgp advertisement-delay 3601\n", "code": 2, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp advertisement-delay 0", "output": "% [BGP] Unknown command: no bgp advertisement-delay 0\n", "code": 2, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp advertisement-delay 7", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp advertisement-delay 7"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "advertisement-delay 9", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [], "added": [[["router bgp 65001"], "advertisement-delay 9"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 5", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [], "added": [[[], "bgp advertisement-delay 5"]]}, {"at": 6, "removed": [[["router bgp 65001"], "advertisement-delay 9"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "advertisement-delay 9", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 11, "removed": [], "added": [[["router bgp 65001 vrf RED"], "advertisement-delay 9"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp advertisement-delay 9", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp advertisement-delay 5"]], "added": [[[], "bgp advertisement-delay 9"]]}, {"at": 11, "removed": [[["router bgp 65001 vrf RED"], "advertisement-delay 9"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "advertisement-delay 12", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 7, "removed": [], "added": [[["router bgp 65001"], "advertisement-delay 12"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp advertisement-delay", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp advertisement-delay 9"]], "added": []}, {"at": 7, "removed": [[["router bgp 65001"], "advertisement-delay 12"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "advertisement-delay 12", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 10, "removed": [], "added": [[["router bgp 65001 vrf RED"], "advertisement-delay 12"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp advertisement-delay", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 10, "removed": [[["router bgp 65001 vrf RED"], "advertisement-delay 12"]], "added": []}], "close_delta": []}
+ ]
+}
