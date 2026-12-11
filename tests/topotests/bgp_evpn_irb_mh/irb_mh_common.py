@@ -105,6 +105,7 @@ from irb_edge_common import (
     services,
     set_leaf,
     set_state,
+    stop_checked,
     type2,
     unique_ip,
     unique_ip6,
@@ -943,4 +944,4 @@ def stop(tgen):
         topotest.run_and_expect(released, None, count=60, wait=1)
     except Exception as e:  # pylint: disable=broad-except
         logger.warning("ES release before shutdown failed: %s", e)
-    tgen.stop_topology()
+    stop_checked(tgen)

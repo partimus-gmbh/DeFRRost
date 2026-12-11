@@ -5,8 +5,9 @@
 #
 
 """
-ExaBGP 6 as EVPN speaker: announce MAC/IP and IP Prefix routes from a JSON
-file that ExaBGP's configuration language cannot express.
+ExaBGP 6 as EVPN speaker: announce Ethernet A-D, MAC/IP, Ethernet Segment
+and IP Prefix routes from a JSON file that ExaBGP's configuration language
+cannot express.
 
 ExaBGP 6 encodes and decodes EVPN NLRI, but neither its configuration nor
 its API has an EVPN route statement. This launcher runs ExaBGP's own
@@ -28,7 +29,19 @@ routes.json is a list of objects, MAC/IP Advertisement routes (type 2)
      "static": true, "seq": 0, "default_gateway": false,
      "rmac": (optional), "esi": "03:44:38:39:ff:ff:01:00:00:01" (optional),
      "arp_nd": [flags octets] (optional), "rmacs": [MACs] (optional),
-     "nexthop": "10.20.1.9"}
+     "mm": [[seq, sticky], ...] (optional), "nexthop": "10.20.1.9"}
+
+Ethernet A-D routes (type 1, RFC 7432 7.1), per EVI with "etag": 0 and
+the VNI, per ES with "etag": 4294967295 and "vni": 0
+
+    {"type": 1, "rd": "10.20.1.9:100", "esi": "03:44:38:39:ff:ff:01:00:00:01",
+     "etag": 0, "vni": 100, "rt": "65000:100", "nexthop": "10.20.1.9"}
+
+Ethernet Segment routes (type 4, RFC 7432 7.4)
+
+    {"type": 4, "rd": "10.20.1.9:5", "esi": "03:44:38:39:ff:ff:01:00:00:01",
+     "ip": "10.20.1.9", "es_import": "44:38:39:ff:ff:01",
+     "df": [[alg, preference], ...] (optional), "nexthop": "10.20.1.9"}
 
 or IP Prefix routes (type 5, RFC 9136)
 
@@ -63,8 +76,10 @@ from exabgp.bgp.message.update.attribute.community.extended.rt import (
 )
 from exabgp.bgp.message.update.attribute.localpref import LocalPreference
 from exabgp.bgp.message.update.attribute.origin import Origin
+from exabgp.bgp.message.update.nlri.evpn.ethernetad import EthernetAD
 from exabgp.bgp.message.update.nlri.evpn.mac import MAC
 from exabgp.bgp.message.update.nlri.evpn.prefix import Prefix
+from exabgp.bgp.message.update.nlri.evpn.segment import EthernetSegment
 from exabgp.bgp.message.update.nlri.qualifier.esi import ESI
 from exabgp.bgp.message.update.nlri.qualifier.etag import EthernetTag
 from exabgp.bgp.message.update.nlri.qualifier.labels import Labels
@@ -90,18 +105,27 @@ def raw_community(type_, subtype, value):
     return ExtendedCommunity.from_packet(struct.pack("!BB", type_, subtype) + value)
 
 
+def mac_octets(mac):
+    return bytes(int(b, 16) for b in mac.split(":"))
+
+
 def communities(r):
-    """RT (RFC 4360), encapsulation (RFC 9012), MAC Mobility and default
-    gateway (RFC 7432 sections 7.7 and 7.8), Router's MAC (RFC 9135), one
-    ARP/ND community (RFC 9047 2) per flags octet in r["arp_nd"] and one
-    Router's MAC community per MAC in r["rmacs"]. Those of the two lists
-    go last and in the order given: RFC 9047 3.2 and RFC 9135 8.1 name the
-    first one on the list, and ExaBGP's own constructor sorts."""
-    asn, num = r["rt"].split(":")
-    ecs = [
-        RouteTargetASN2Number.make_route_target(int(asn), int(num)),
-        Encapsulation.make_encapsulation(VXLAN),
-    ]
+    """RT (RFC 4360, when r has one), encapsulation (RFC 9012), MAC
+    Mobility and default gateway (RFC 7432 sections 7.7 and 7.8), Router's
+    MAC (RFC 9135), ES-Import Route Target (RFC 7432 7.6, r["es_import"]),
+    one MAC Mobility community per [seq, sticky] in r["mm"], one DF
+    Election community (RFC 8584 2.2, RFC 9785 3) per [alg, preference] in
+    r["df"], one ARP/ND community (RFC 9047 2) per flags octet in
+    r["arp_nd"] and one Router's MAC community per MAC in r["rmacs"].
+    Those of the lists go last and in the order given: the RFCs name the
+    first one on the list or count them, and ExaBGP's own constructor
+    sorts."""
+    ecs = [Encapsulation.make_encapsulation(VXLAN)]
+    if r.get("rt"):
+        asn, num = r["rt"].split(":")
+        ecs.append(RouteTargetASN2Number.make_route_target(int(asn), int(num)))
+    if r.get("es_import"):
+        ecs.append(raw_community(0x06, 0x02, mac_octets(r["es_import"])))
     if r.get("static") or r.get("seq"):
         ecs.append(
             MacMobility.make_mac_mobility(r.get("seq", 0), bool(r.get("static")))
@@ -112,6 +136,14 @@ def communities(r):
         mac = bytes(int(b, 16) for b in r["rmac"].split(":"))
         ecs.append(raw_community(0x06, 0x03, mac))
     nds = [
+        raw_community(0x06, 0x00, struct.pack("!BBI", 1 if sticky else 0, 0, seq))
+        for seq, sticky in r.get("mm", ())
+    ]
+    nds += [
+        raw_community(0x06, 0x06, struct.pack("!BHBH", alg & 0x1F, 0, 0, pref))
+        for alg, pref in r.get("df", ())
+    ]
+    nds += [
         raw_community(0x06, 0x08, bytes([f]) + bytes(5)) for f in r.get("arp_nd", ())
     ]
     nds += [
@@ -133,7 +165,19 @@ def build(r):
     "One ExaBGP Route from a route of the JSON file."
     admin, num = r["rd"].split(":")
     rd = RouteDistinguisher.make_from_elements(admin, int(num))
-    if r.get("type") == 5:
+    if r.get("type") == 1:
+        nlri = EthernetAD.make_ethernetad(
+            rd,
+            esi(r),
+            EthernetTag.make_etag(r["etag"]),
+            vni_label(r["vni"]),
+            Action.ANNOUNCE,
+        )
+    elif r.get("type") == 4:
+        nlri = EthernetSegment.make_ethernetsegment(
+            rd, esi(r), IP.from_string(r["ip"]), Action.ANNOUNCE
+        )
+    elif r.get("type") == 5:
         net = ipaddress.ip_network(r["prefix"])
         zero = "0.0.0.0" if net.version == 4 else "::"
         nlri = Prefix.make_prefix(
