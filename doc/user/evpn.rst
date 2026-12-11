@@ -992,7 +992,8 @@ IRB device, the kernel's neighbors with it are not learned.
 
 ``domain <name> evpn receive-state`` of a bridge domain
    Counters per reason (``unique-mac``, ``irb-address``, ``device-mac``,
-   ``local-irb-address``, ``local-remote-static``, ``local-irb-mac``) and
+   ``local-irb-address``, ``local-remote-static``, ``local-irb-mac``,
+   ``local-remote-immutable``) and
    the ``last`` refusal with its MAC, address, VTEP and time. Each refusal
    is also logged (``EC_ZEBRA_EVPN_RECEIVE_CONFLICT``), at most once a
    minute per reason and bridge domain.
@@ -1049,10 +1050,35 @@ section 3.2). Its R is the R of the remote neighbor, also of the sync
 entry of a local Ethernet segment. A route without one is a router if it
 carries the Default Gateway community (RFC 7432 section 7.8), else it
 takes ``default-router-flag``. A received O is not used: the Linux
-bridge answers with O 1 always. A received I is not used either. IPv4
-routes never make a router.
+bridge answers with O 1 always. IPv4 routes never make a router.
 
-Three settings in ``evpn arp-nd-community``, at the node
+A received I, on an IPv4 or IPv6 route, makes the binding immutable
+(RFC 9047 section 3.2) with ``receive-immutable-flag honor``, the
+default:
+
+- A host of this node does not take the address with another MAC. The
+  kernel already keeps the NOARP entry zebra installs for a peer's
+  binding against a host's ARP and neighbor advertisements, a learn that
+  still reaches zebra is refused (``local-remote-immutable`` in
+  ``receive-state``) and the kernel gets the binding back. The host's
+  MAC is learned and advertised as usual.
+- The binding is no address move for duplicate address detection (RFC
+  9161 section 3.7). An address that is a duplicate already stays one
+  until it recovers or is cleared: an EVPN-learned entry does not update
+  an entry in duplicate state (section 3.7 c.1).
+- Two peer routes with I for one address and different MACs (RFC 9047
+  section 3.2 asks for the latest and an alert): BGP selects one per
+  address, by MAC Mobility sequence first, and zebra installs that one.
+  When the selection moves the address from one such route to the other,
+  zebra logs ``EC_ZEBRA_EVPN_IMMUTABLE_CONFLICT`` with the address, both
+  MACs and VTEPs, at most once a minute per bridge domain, the next
+  message counting those left out. A route that loses the selection is
+  not reported. A peer that changes its binding withdraws the old route
+  first, which is no conflict.
+
+``ignore`` reads I as 0. A route without an address ignores I.
+
+Four settings in ``evpn arp-nd-community``, at the node
 (``/services/evpn``), a domain and a bridge domain in a domain. A bridge
 domain's value overrides its domain's, a domain's the node's, and a VNI
 that no single bridge domain uses takes the node's:
@@ -1068,6 +1094,12 @@ that no single bridge domain uses takes the node's:
    decides for. There is no default for O: RFC 9047 section 3.2 asks for
    O 1, which is what the Linux bridge answers anyway.
 
+``receive-immutable-flag``
+   ``honor`` (unset) or ``ignore``: what a received I means, see above.
+   A change applies at once: ``honor`` gives the peers' bindings with I
+   back the addresses a host took while BGP still had the peer's route
+   selected.
+
 ``anycast-override-flag``
    O of the IPv6 routes of the IRB's anycast sets. ``auto`` (unset) is O
    1 for every anycast set: a set has the same MAC on every node (RFC
@@ -1078,7 +1110,8 @@ that no single bridge domain uses takes the node's:
    learned hosts always send O 1.
 
 The bridge domain in its domain shows the values in use: ``oper-send``,
-``oper-default-router-flag`` and ``oper-anycast-override-flag``, each
+``oper-default-router-flag``, ``oper-receive-immutable-flag`` and
+``oper-anycast-override-flag``, each
 with its ``-origin`` (``bridge-domain``, ``domain``, ``global`` or
 ``default``), and the list ``anycast`` with the O each set sends
 (``oper-override-flag``) and where it comes from (``anycast-set`` or a
@@ -1103,6 +1136,20 @@ Caveats:
 - With ``none`` on a multihomed segment, the peer's sync entries of the
   segment's hosts take the peer's ``default-router-flag``, and so does
   the R of the peer's proxy routes.
+- zebra keeps one binding per address, the one of the peer route it
+  received last. A peer's route with I 0 for an address and another MAC
+  therefore still replaces a binding with I 1, though RFC 9047 section
+  3.2 asks to keep the binding and to install only the MAC of the I 0
+  route.
+- BGP selects between a host's binding of this node and a peer's binding
+  of one address by MAC Mobility sequence and does not read I. A host
+  that has the address with another MAC and a higher sequence keeps it
+  against a peer's route with I, though RFC 9161 section 3.7 does not
+  let a dynamic entry override a static one, a received binding with I
+  among them. This happens when a host learns the address while the
+  peer's route is away, for example during a session reset.
+- A sync route from the peer of a local Ethernet segment does not make
+  its entry immutable: the entry is the segment's own host.
 
 State and warnings
 ^^^^^^^^^^^^^^^^^^
@@ -1177,6 +1224,14 @@ Keeping the local static route
    gateway, whose routes carry no community, this node answers for the
    gateway's address with R 0 unless the value is ``router``, which makes
    every host of that peer a router as well.
+
+``evpn arp-nd-community receive-immutable-flag``
+   ``honor`` by default, as RFC 9047 section 3.2 asks (SHOULD). Upstream
+   FRR reads I nowhere, ``ignore`` reads it the same way.
+   It is for a peer that sets I on bindings a host may still take with
+   another MAC, such as a virtual machine that comes back with a new MAC
+   and keeps its address while the peer still advertises the old
+   binding. This node sends I on its IRB routes only.
 
 ``evpn arp-nd-community anycast-override-flag``
    ``disable`` is for peers that serve a shared address with their own

@@ -177,13 +177,15 @@ struct attr_extra {
 #define ATTR_ES_L3_NHG_ACTIVE (1 << 6)
 #define ATTR_ES_L3_NHG	      (ATTR_ES_L3_NHG_USE | ATTR_ES_L3_NHG_ACTIVE)
 	/* An ES peer's path is static (MAC Mobility sticky), carries the
-	 * Default Gateway community or the ARP/ND community - only applicable
-	 * if ATTR_ES_PEER_ACTIVE or ATTR_ES_PEER_PROXY is set: zebra decides
-	 * what that means for the sync entry, as for the peer's own route
+	 * Default Gateway community or the ARP/ND community, the latter with
+	 * I - only applicable if ATTR_ES_PEER_ACTIVE or ATTR_ES_PEER_PROXY is
+	 * set: zebra decides what that means for the sync entry, as for the
+	 * peer's own route
 	 */
 #define ATTR_ES_PEER_STICKY	(1 << 7)
 #define ATTR_ES_PEER_DEFAULT_GW (1 << 8)
 #define ATTR_ES_PEER_ARP_ND	(1 << 9)
+#define ATTR_ES_PEER_IMMUTABLE	(1 << 10)
 
 	uint8_t df_alg;
 

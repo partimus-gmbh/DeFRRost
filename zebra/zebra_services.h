@@ -127,6 +127,12 @@ extern bool zsvc_vni_arp_nd_hosts(vni_t vni);
  * node's value for a VNI no single bridge domain uses).
  */
 extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
+/*
+ * Whether a peer's binding with the ARP/ND community's I flag is immutable
+ * in the VNI: evpn/arp-nd-community/receive-immutable-flag honor (the
+ * node's value for a VNI no single bridge domain uses).
+ */
+extern bool zsvc_vni_arp_nd_honor_immutable(vni_t vni);
 
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);
