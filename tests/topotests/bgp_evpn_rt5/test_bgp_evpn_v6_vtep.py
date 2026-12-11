@@ -473,25 +473,33 @@ def test_evpn_ping_again():
 
 def _test_wait_for_multipath_convergence(router):
     """
-    Wait for multipath convergence on R2
+    Wait for multipath convergence on R2: bgpd has two paths of
+    192.168.102.21/32, both through the VTEP 192:168:100::21, and zebra has
+    one next hop for them, as paths that forward the same way are one next
+    hop.
     """
-    expected = {
-        "192.168.102.21/32": [
-            {"nexthops": [{"ip": "192:168:100::21"}, {"ip": "192:168:100::21"}]}
-        ]
-    }
-    # Using router_json_cmp instead of verify_fib_routes, because we need to check for
-    # two next-hops with the same IP address.
-    test_func = partial(
-        topotest.router_json_cmp,
-        router,
-        "show ip route vrf r2-vrf-101 192.168.102.21/32 json",
-        expected,
-    )
-    _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
-    assert (
-        result is None
-    ), "R2 does not have two next-hops for 192.168.102.21/32 JSON output mismatches"
+    expected = {"paths": 2, "nexthops": ["192:168:100::21"]}
+
+    def test_func():
+        bgp = router.vtysh_cmd(
+            "show bgp vrf r2-vrf-101 ipv4 unicast 192.168.102.21/32 json",
+            isjson=True,
+        )
+        rib = router.vtysh_cmd(
+            "show ip route vrf r2-vrf-101 192.168.102.21/32 json", isjson=True
+        )
+        return {
+            "paths": len(bgp.get("paths", [])),
+            "nexthops": [
+                nh.get("ip")
+                for route in rib.get("192.168.102.21/32", [])
+                if route.get("selected")
+                for nh in route.get("nexthops", [])
+            ],
+        }
+
+    _, result = topotest.run_and_expect(test_func, expected, count=20, wait=1)
+    assert result == expected, f"R2 192.168.102.21/32: {result}, expected {expected}"
 
 
 def _test_rmac_present(router):

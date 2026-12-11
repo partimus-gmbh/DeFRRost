@@ -1090,7 +1090,15 @@ static int zapi_nexthop_labels_cmp(const struct zapi_nexthop *next1,
 	if (next1->label_num < next2->label_num)
 		return -1;
 
-	return memcmp(next1->labels, next2->labels, next1->label_num);
+	if (next1->label_type != next2->label_type)
+		return next1->label_type < next2->label_type ? -1 : 1;
+
+	/*
+	 * the array at most: the route encoder sorts before it refuses a
+	 * nexthop whose count is beyond it
+	 */
+	return memcmp(next1->labels, next2->labels,
+		      MIN(next1->label_num, array_size(next1->labels)) * sizeof(next1->labels[0]));
 }
 
 static int zapi_nexthop_srv6_cmp(const struct zapi_nexthop *next1,
@@ -1216,7 +1224,7 @@ static int zapi_nexthop_cmp_no_labels(const struct zapi_nexthop *next1,
 	return 0;
 }
 
-static int zapi_nexthop_cmp(const void *item1, const void *item2)
+int zapi_nexthop_cmp(const void *item1, const void *item2)
 {
 	int ret = 0;
 

@@ -130,6 +130,27 @@ void vrf_unimport_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char 
  * at once, imported again at the release.
  */
 extern void vrf_import_source_changed(struct bgp *from_bgp, afi_t afi);
+/*
+ * Both modes. The forwarding to_bgp gives the copies it imports from
+ * other instances in afi changed (bgp_vrf_import_evpn_direct_set(),
+ * bgp_vpn_import_evpn_direct_set()):
+ * every VPN path is imported into to_bgp again at the release of a leak
+ * hold of its own (nested in the caller's), nothing is withdrawn first,
+ * so a copy whose forwarding stays is not sent again.
+ */
+extern void vrf_import_forwarding_changed(struct bgp *to_bgp, afi_t afi);
+/*
+ * Whether to_bgp leaks the EVPN routes of the instance of src_name in afi
+ * by their own EVPN forwarding (evpn-route-next-hop direct), else through
+ * the VRF device of that instance; and the value as the model spells it.
+ * A named import (import vrf) takes the value of its entry for src_name
+ * (a name of its import_vrf list), an import by route target (import vpn)
+ * the family's for every source (bgp_vpn_import_evpn_next_hop_str()).
+ */
+extern bool vrf_import_evpn_direct(const struct bgp *to_bgp, afi_t afi, const char *src_name);
+extern const char *bgp_vrf_import_evpn_next_hop_str(const struct bgp *to_bgp, afi_t afi,
+						    const char *src_name);
+extern const char *bgp_vpn_import_evpn_next_hop_str(const struct bgp *to_bgp, afi_t afi);
 extern void vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
 				const struct prefix_rd *new_rd);
 /* The instance of a name of an import_vrf or export_vrf list */
@@ -402,6 +423,23 @@ static inline void vpn_leak_postchange(enum vpn_policy_direction direction,
 	}
 }
 
+/*
+ * Whether the next hop of pi, a path leaked from another instance, is the
+ * interface attr->nh_ifindex of that instance's VRF alone, without an
+ * address: what bgpd installs as an interface next hop (the VRF device of
+ * the source, or a connected route's interface).
+ */
+static inline bool vpn_leak_nexthop_is_interface(const struct bgp_path_info *pi)
+{
+	const struct attr *attr = pi->attr;
+
+	if (!pi->extra || !pi->extra->vrfleak || !pi->extra->vrfleak->bgp_orig || !attr->nh_ifindex)
+		return false;
+	if (BGP_ATTR_MP_NEXTHOP_LEN_IP6(attr))
+		return IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_global);
+	return attr->nexthop.s_addr == INADDR_ANY;
+}
+
 /* Flag if the route is injectable into VPN. This would be either a
  * non-imported route or a non-VPN imported route.
  */
@@ -426,6 +464,12 @@ static inline bool is_route_injectable_into_vpn(struct bgp_path_info *pi)
 		return false;
 	return true;
 }
+
+/*
+ * Whether the labels of the path are those of an L3VPN, which its next hop
+ * must carry (bgp_mplsvpn.c).
+ */
+extern bool bgp_path_has_l3vpn_labels(const struct bgp_path_info *path);
 
 /* Flag if the route path's family is VPN. */
 static inline bool is_pi_family_vpn(const struct bgp_path_info *pi)

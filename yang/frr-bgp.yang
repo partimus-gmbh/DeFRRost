@@ -105,6 +105,12 @@ module frr-bgp {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-10 {
+    description
+      "How a leaked EVPN route is forwarded,
+       vpn-leaking/evpn-route-next-hop of a family and of an
+       import-from-instance entry.";
+  }
   revision 2026-12-09 {
     description
       "The list that the classic CLI calls peer-group, and the leaves that
@@ -237,6 +243,41 @@ module frr-bgp {
     }
     description
       "An MPLS label value.";
+  }
+
+  typedef evpn-route-next-hop {
+    type enumeration {
+      enum source-instance {
+        description
+          "The leaked route has the VRF device of the instance it is
+           leaked from as its next hop, without a next hop address, a
+           VNI or a router MAC. Its traffic is looked up again in that
+           instance's table, which holds the route with its EVPN
+           forwarding, and passes that instance's interfaces: a filter
+           there sees it in both directions. The VNI on the wire is the
+           route's own.";
+      }
+      enum direct {
+        description
+          "The leaked route takes the route's own EVPN forwarding: a
+           route with the L3VNI of the instance it is leaked from goes
+           to the remote VTEP on that instance's L3VNI interface with
+           the route's router MAC, a route with another VNI (a
+           downstream VNI) is installed with the VXLAN encapsulation of
+           that VNI on the VXLAN device, also in an instance without an
+           L3VNI. Its traffic leaves the importing instance without
+           passing the VRF device of the instance it is leaked from.";
+      }
+    }
+    description
+      "How a route leaked between two instances of this router is
+       forwarded when it is an EVPN IP prefix or MAC/IP route of the
+       instance it is leaked from, with that instance's L3VNI or with
+       another VNI. Every other leaked route is forwarded as before,
+       whatever the value: a static, connected or redistributed route
+       through the source's VRF device, a route learned from a BGP
+       peer by its next hop. A source in the default VRF has no VRF
+       device: its EVPN routes are leaked direct.";
   }
 
   /* ------------------------------------------------------------------ */
@@ -2279,6 +2320,31 @@ module frr-bgp {
           description
             "The instance: an l3vpn.";
         }
+        leaf evpn-route-next-hop {
+          type evpn-route-next-hop;
+          description
+            "How the EVPN routes imported from this instance are
+             forwarded. Unset: the family's
+             evpn-route-next-hop. A family with an entry imports nothing
+             by route target, so the value of the entry governs every
+             route of its instance.";
+        }
+      }
+      leaf evpn-route-next-hop {
+        type evpn-route-next-hop;
+        default "source-instance";
+        description
+          "How the EVPN routes imported from other instances of this
+           router are forwarded: for every import-from-instance entry
+           that does not set its own, and for every route that the
+           family imports from the VPN by route target (import-from-vpn)
+           and that another instance of this router exported to the VPN.
+           Such an import names no source, so this value governs it for
+           every source. A route from the default instance is forwarded
+           direct whatever the value is. A change imports the routes of
+           this family from those instances again, no session is reset.
+           It does nothing in a family that imports neither from an
+           instance nor from the VPN.";
       }
     }
   }

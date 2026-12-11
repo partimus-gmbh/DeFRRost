@@ -655,23 +655,31 @@ def _test_epoch_after_clear(router, peer, last_established_epoch):
 
 def _test_wait_for_multipath_convergence(router, expected_paths=1):
     """
-    Wait for multipath convergence on R2
+    Wait for multipath convergence on R2: bgpd has expected_paths paths of
+    10.0.101.1/32, all through the VTEP 192.168.1.1, and zebra has one next
+    hop for them, as paths that forward the same way are one next hop.
     """
-    expected = {
-        "10.0.101.1/32": [{"nexthops": [{"ip": "192.168.1.1"}] * expected_paths}]
-    }
-    # Using router_json_cmp instead of verify_fib_routes, because we need to check for
-    # two next-hops with the same IP address.
-    test_func = partial(
-        topotest.router_json_cmp,
-        router,
-        "show ip route vrf vrf-101 10.0.101.1/32 json",
-        expected,
-    )
-    _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
-    assert (
-        result is None
-    ), f"R2 does not have {expected_paths} next-hops for 10.0.101.1/32 JSON output mismatches"
+    expected = {"paths": expected_paths, "nexthops": ["192.168.1.1"]}
+
+    def test_func():
+        bgp = router.vtysh_cmd(
+            "show bgp vrf vrf-101 ipv4 unicast 10.0.101.1/32 json", isjson=True
+        )
+        rib = router.vtysh_cmd(
+            "show ip route vrf vrf-101 10.0.101.1/32 json", isjson=True
+        )
+        return {
+            "paths": len(bgp.get("paths", [])),
+            "nexthops": [
+                nh.get("ip")
+                for route in rib.get("10.0.101.1/32", [])
+                if route.get("selected")
+                for nh in route.get("nexthops", [])
+            ],
+        }
+
+    _, result = topotest.run_and_expect(test_func, expected, count=20, wait=1)
+    assert result == expected, f"R2 10.0.101.1/32: {result}, expected {expected}"
 
 
 def _test_rmac_present(router):
@@ -759,7 +767,8 @@ configure terminal
         _test_epoch_after_clear(r2, rr_addr, last_established_epoch)
         _test_wait_for_multipath_convergence(r2, expected_paths=2)
         _test_rmac_present(r2)
-        _test_router_check_evpn_next_hop(expected_paths=2)
+        # one next hop for both paths: zebra counts it once
+        _test_router_check_evpn_next_hop()
 
     # Check for MAC_DELETE or NEIGH_DELETE in zebra log
     log = r2.net.getLog("log", "zebra")
