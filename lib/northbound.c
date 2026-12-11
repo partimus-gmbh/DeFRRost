@@ -1376,6 +1376,35 @@ int nb_candidate_validate_yang(struct nb_config *candidate, bool no_state,
 }
 
 /* Perform code-level validation using the northbound callbacks. */
+static bool nb_changes_touch_module(const struct nb_config_cbs *changes,
+				    const struct lys_module *module)
+{
+	struct nb_config_cb *cb;
+
+	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
+		if (cb->dnode->schema->module == module)
+			return true;
+	return false;
+}
+
+int nb_candidate_validate_modules(const struct nb_config *candidate,
+				  const struct nb_config_cbs *changes, char *errmsg,
+				  size_t errmsg_len)
+{
+	struct yang_module *module;
+
+	RB_FOREACH (module, yang_modules, &yang_modules) {
+		if (!module->frr_info || !module->frr_info->validate_candidate)
+			continue;
+		if (!nb_changes_touch_module(changes, module->info))
+			continue;
+		if (module->frr_info->validate_candidate(candidate, changes, errmsg, errmsg_len) !=
+		    NB_OK)
+			return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
 int nb_candidate_validate_code(struct nb_context *context,
 			       struct nb_config *candidate,
 			       struct nb_config_cbs *changes, char *errmsg,
@@ -1384,6 +1413,9 @@ int nb_candidate_validate_code(struct nb_context *context,
 	struct nb_config_cb *cb;
 	struct lyd_node *root, *child;
 	int ret;
+
+	if (nb_candidate_validate_modules(candidate, changes, errmsg, errmsg_len) != NB_OK)
+		return NB_ERR_VALIDATION;
 
 	/* First validate the candidate as a whole. */
 	LY_LIST_FOR (candidate->dnode, root) {
