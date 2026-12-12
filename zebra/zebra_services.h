@@ -135,6 +135,19 @@ typedef void (*zsvc_adv_cb)(const struct zsvc_adv_entry *e, void *arg);
  */
 extern bool zsvc_vni_mac_ip_advertise(vni_t vni);
 
+/*
+ * The local delivery of a MAC in the bridge domain of a VNI: none (no set
+ * with a standby has a device of the MAC here), serving, or not serving.
+ * The receive classifier refuses a peer's route for a MAC this node serves
+ * quietly, and installs one for a MAC it does not serve.
+ */
+enum zsvc_mac_delivery {
+	ZSVC_MAC_NOT_DELIVERED,
+	ZSVC_MAC_SERVING,
+	ZSVC_MAC_NOT_SERVING,
+};
+extern enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *mac);
+
 extern void zsvc_adv_begin(bool all, bool commit);
 extern bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg);
 extern long zsvc_adv_warn_delay(void);

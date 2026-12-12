@@ -1037,6 +1037,13 @@ Local delivery of a set's MAC
    preference 16 with another protocol keeps zebra's filter out: zebra
    logs it and that node routes for the MAC.
 
+   A node that does not serve installs the serving node's routes for the
+   MAC, a sticky remote MAC toward it and its MAC/IP routes as remote
+   neighbors: its own device with the MAC does not count as a local
+   device for them, and hosts behind it reach the gateway through the
+   serving node. A node that serves refuses them quietly, as the routes
+   of a peer that serves the same set.
+
 Received routes
 ^^^^^^^^^^^^^^^
 
@@ -1053,7 +1060,8 @@ zebra decides what one means. zebra installs none of these:
   to zebra, which shows it in the set's ``peer`` or ``conflict`` list.
 - A peer's route for the MAC of a local device (the bridge, a port, any
   interface) while the kernel has the device, up or down. Installing it
-  would move the bridge's local FDB entry to the VXLAN port.
+  would move the bridge's local FDB entry to the VXLAN port. Not the MAC
+  of a set this node does not serve, see "Local delivery of a set's MAC".
 
 The same holds for sync routes of a local Ethernet segment. An address
 counts as this node's while a device of its set has it, whatever the set

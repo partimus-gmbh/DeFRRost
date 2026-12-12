@@ -2842,7 +2842,10 @@ struct zsvc_delivery {
 	ifindex_t svi_ifindex;
 	ifindex_t br_ifindex;
 	vlanid_t vid;
+	vni_t vni; /* the EVPN instance whose received routes it decides */
 	uint32_t handle;
+	/* the received routes of the MAC are classified anew after the pass */
+	bool changed;
 	/* the local entry goes once the device is held (zsvc_delivery_finish()) */
 	bool entry_out;
 	/* the kernel refused the filter, for this errno; 0 if not */
@@ -2968,6 +2971,8 @@ static void zsvc_delivery_undo(struct zsvc_delivery *d)
 		zsvc_tc_filter_out(d->svi_ifindex, d->handle);
 	else if (d->state == ZSVC_DELIVERY_SERVING)
 		zsvc_delivery_entry(d, false);
+	if (d->state != ZSVC_DELIVERY_NONE)
+		d->changed = true;
 	d->state = ZSVC_DELIVERY_NONE;
 	d->entry_out = false;
 	d->refused = 0;
@@ -3024,8 +3029,10 @@ static void zsvc_delivery_step(struct zsvc_delivery *d, const struct zsvc_vpls *
 	d->svi_ifindex = b->svi_ifindex;
 	d->br_ifindex = b->br_ifindex;
 	d->vid = b->vid;
+	d->vni = darr_len(vpls->domains) ? vpls->domains[0].vni : 0;
 	if (d->state == want)
 		return;
+	d->changed = true;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("frr-services: vpls %s: delivery of %pEA %s -> %s", vpls->name, &d->mac,
 			   zsvc_delivery_state_names[d->state], zsvc_delivery_state_names[want]);
@@ -3091,17 +3098,59 @@ static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 			zsvc_delivery_step(*i, vpls);
 }
 
-/* The last step of leaving serving, once the devices are held: the local entry out. */
+/*
+ * The received routes of d's MAC, classified anew once its delivery
+ * changed: the serving node's install on a node that does not serve, and
+ * are refused quietly on one that serves.
+ */
+static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
+{
+	struct zebra_evpn *zevpn = d->vni ? zebra_evpn_lookup(d->vni) : NULL;
+
+	if (!d->changed)
+		return;
+	d->changed = false;
+	if (zevpn)
+		zebra_evpn_rcv_owner_changed(zevpn, &d->mac, NULL);
+}
+
+/*
+ * The last steps, once the devices are held: the local entry of what left
+ * serving out, then the received routes of every MAC whose delivery
+ * changed.
+ */
 static void zsvc_delivery_finish(const struct zsvc_vpls *vpls)
 {
 	struct zsvc_delivery **i;
 
 	darr_foreach_p (zsvc_deliveries, i) {
-		if (!zsvc_delivery_of(*i, vpls) || !(*i)->entry_out)
+		if (!zsvc_delivery_of(*i, vpls))
 			continue;
-		zsvc_delivery_entry(*i, false);
-		(*i)->entry_out = false;
+		if ((*i)->entry_out) {
+			zsvc_delivery_entry(*i, false);
+			(*i)->entry_out = false;
+		}
+		zsvc_delivery_reclassify(*i);
 	}
+}
+
+enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *mac)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i) {
+		if ((*i)->vni != vni || memcmp(&(*i)->mac, mac, ETH_ALEN))
+			continue;
+		switch ((*i)->state) {
+		case ZSVC_DELIVERY_SERVING:
+			return ZSVC_MAC_SERVING;
+		case ZSVC_DELIVERY_NOT_SERVING:
+			return ZSVC_MAC_NOT_SERVING;
+		case ZSVC_DELIVERY_NONE:
+			break;
+		}
+	}
+	return ZSVC_MAC_NOT_DELIVERED;
 }
 
 /* Whether a filter of zebra's is one that a delivery that is not serving wants. */
@@ -3177,8 +3226,10 @@ static void zsvc_delivery_sweep(void)
 			continue;
 		}
 		zsvc_delivery_undo(d);
-		XFREE(MTYPE_ZSVC_DELIVERY, d);
 		darr_remove(zsvc_deliveries, i);
+		/* gone: the classifier goes by the device rule again */
+		zsvc_delivery_reclassify(d);
+		XFREE(MTYPE_ZSVC_DELIVERY, d);
 	}
 }
 
