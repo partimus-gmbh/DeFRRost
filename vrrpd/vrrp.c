@@ -347,6 +347,9 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	/* Must have a macvlan interface */
 	start = start && (r->mvl_ifp != NULL);
 	whynot = (!start && !whynot) ? "No VRRP interface" : whynot;
+	/* A services router sends from the base interface's link-local */
+	start = start && (!vr->services || connected_get_linklocal(vr->ifp));
+	whynot = (!start && !whynot) ? "No IPv6 link-local on the base interface" : whynot;
 #if 0
 	/* Macvlan interface must be admin up */
 	start = start && CHECK_FLAG(r->mvl_ifp->flags, IFF_UP);
@@ -726,12 +729,25 @@ static void vrrp_master_down_timer_expire(struct event *event);
 static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 {
 	struct interface *ifp;
+	/* the address is on the macvlan, else the kernel takes it as foreign */
+	bool foreign = false;
 
 	/*
 	 * A slight quirk: the RFC specifies that advertisements under IPv6 must
-	 * be transmitted using the link local address of the source interface
+	 * be transmitted using the link local address of the source interface.
+	 *
+	 * A services router sends them from the parent's link-local through the
+	 * macvlan: the macvlans of all nodes of a set carry the same addresses,
+	 * the set's, so only the parents' link-locals tell the nodes apart when
+	 * equal priorities elect by the source address.
 	 */
-	ifp = r->family == AF_INET ? r->vr->ifp : r->mvl_ifp;
+	if (r->family == AF_INET)
+		ifp = r->vr->ifp;
+	else if (r->vr->services) {
+		ifp = r->vr->ifp;
+		foreign = true;
+	} else
+		ifp = r->mvl_ifp;
 
 	struct connected *c = NULL;
 
@@ -766,14 +782,23 @@ static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 		r->src.ipa_type = IPADDR_V6;
 		r->src.ipaddr_v6 = c->address->u.prefix6;
 		su.sin6.sin6_family = AF_INET6;
-		su.sin6.sin6_scope_id = ifp->ifindex;
+		/* the packets leave through the macvlan, with its MAC */
+		su.sin6.sin6_scope_id = r->mvl_ifp->ifindex;
 		su.sin6.sin6_addr = c->address->u.prefix6;
 		break;
 	}
 
 	int ret = 0;
+	int on = 1;
 
 	sockopt_reuseaddr(r->sock_tx);
+	if (foreign && setsockopt(r->sock_tx, IPPROTO_IPV6, IPV6_FREEBIND, &on, sizeof(on)) < 0) {
+		zlog_err(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+			 "Failed to let the Tx socket bind to %pFX of %s: %s",
+			 r->vr->vrid, family2str(r->family), c->address, ifp->name,
+			 safe_strerror(errno));
+		return -1;
+	}
 	if (bind(r->sock_tx, (const struct sockaddr *)&su, sizeof(su)) < 0) {
 		zlog_err(
 			VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
