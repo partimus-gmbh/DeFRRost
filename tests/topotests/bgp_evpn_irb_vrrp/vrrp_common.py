@@ -519,15 +519,19 @@ FAMILY_DEV = {"ipv4": VRRP_DEV4, "ipv6": VRRP_DEV6}
 FAMILY_MAC = {"ipv4": VRRP_MAC4, "ipv6": VRRP_MAC6}
 
 
-def check_master(tgen, master, families=FAMILIES):
+def check_master(tgen, master, families=FAMILIES, extra=None):
     """master (a gateway, or {family: gateway}) serves each family of the
     set, the other gateway stands by in it: roles, devices, and exactly
-    the masters' routes of the set's MACs at the spine, static."""
+    the masters' routes of the set's MACs at the spine, static. extra
+    ({gateway: {vni: [MAC, ...]}}) names the MACs of further sets a
+    gateway advertises."""
     spine = tgen.gears["spine"]
     masters = master_of(master, families)
     for gw in GATEWAYS:
         node = tgen.gears[gw]
         macs = {ROUTED_VNI: [VMAC4_200]}
+        for vni, more in (extra or {}).get(gw, {}).items():
+            macs.setdefault(vni, []).extend(more)
         for fam, m in masters.items():
             r = check_role(node, "master" if gw == m else "backup", (fam,))
             if r:
