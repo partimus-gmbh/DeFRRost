@@ -2275,12 +2275,12 @@ static void zsvc_vrrp_set_down(struct zsvc_vpls *vpls, ifindex_t ifindex, bool d
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("frr-services: vpls %s: %s %s for its vrrp sets", vpls->name,
 			   down ? "holding" : "releasing", ifp->name);
-	zebra_if_protodown_reason(ifp, ZEBRA_PROTODOWN_VRRP, down);
+	zebra_if_protodown_reason(ifp, ZEBRA_PROTODOWN_SERVICES, down);
 }
 
 /*
- * zebra owns the protodown flag (reason VRRP) of the devices of a vrrp set:
- * the device of each family that this node does not serve as VRRP master
+ * zebra owns the protodown flag of the devices of a vrrp set, by a reason
+ * of its own (ZEBRA_PROTODOWN_SERVICES): the device of each family that this node does not serve as VRRP master
  * is protodown, so the kernel neither answers ARP and ND for the set's
  * addresses nor delivers frames for its MAC there. It holds the devices
  * the binding names now, and those it held before whose MAC still names
