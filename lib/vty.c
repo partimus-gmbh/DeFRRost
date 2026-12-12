@@ -141,14 +141,16 @@ void vty_resume_response(struct vty *vty, int ret)
 {
 	uint8_t header[4] = {0, 0, 0, 0};
 
+	/*
+	 * A client lost while the command ran shows here, as the answer cannot
+	 * be written: no read waits for the session, so it is closed below,
+	 * with what it holds (the locks of a load among it).
+	 */
 	if (vty->type != VTY_FILE) {
 		header[3] = ret;
 		buffer_put(vty->obuf, header, 4);
-		if (!event_is_scheduled(vty->t_write) && (vtysh_flush(vty) < 0)) {
-			zlog_err("failed to vtysh_flush");
-			/* Try to flush results; exit if a write error occurs */
-			return;
-		}
+		if (!event_is_scheduled(vty->t_write) && (vtysh_flush(vty) < 0))
+			zlog_err("failed to vtysh_flush, closing the session");
 	}
 
 	if (vty->status == VTY_CLOSE)
