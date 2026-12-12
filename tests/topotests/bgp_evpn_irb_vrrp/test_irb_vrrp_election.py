@@ -45,7 +45,6 @@ from vrrp_common import (
     MODULE,
     ROOT,
     ROUTED_VNI,
-    VMAC4_200,
     VNI,
     VPLS,
     VRRP_DEV4,
@@ -54,12 +53,15 @@ from vrrp_common import (
     VRRP_MAC6,
     VLL,
     VRRP_MODE,
+    SVI,
+    check_master,
+    check_role,
+    vrrpd_router,
     add_macvlan,
     addr,
     bd,
     check_held,
     check_mem,
-    check_routes,
     check_standby,
     check_type2,
     check_vteps,
@@ -86,7 +88,6 @@ VRRPD_PATHS = {L3VPN + "/vrf", L3VPN + "/vpls/irb"}
 # a classic virtual router of vrrpd next to the set, on the SVI of VNI 200
 CLASSIC_VRID = 5
 CLASSIC_IF = "vlan%d" % ROUTED_VNI
-SVI = "vlan%d" % VNI
 
 PRIORITY = {"gw1": 150, "gw2": 100}
 PRIO_PATH = "irb/anycast[name=gw]/vrrp/priority"
@@ -200,62 +201,6 @@ def check_backend(node):
 def services(gw):
     "The gateway's services, its vrrp set with the gateway's priority."
     return gateway_services(gw, sets=[vrrp_set({"priority": PRIORITY[gw]})])
-
-
-def vrrpd_router(node, vrid=GROUP_ID, ifname=SVI):
-    "vrrpd's virtual router vrid on ifname (show vrrp json), None without one."
-    for vr in node.vtysh_cmd("show vrrp json", isjson=True):
-        if vr.get("vrid") == vrid and vr.get("interface") == ifname:
-            return vr
-    return None
-
-
-def check_role(node, role, families=("ipv4", "ipv6")):
-    """The set's VRRP instances of families are in role (master, backup)
-    on node: in zebra's oper state and in vrrpd's own."""
-    oper = vrrp_oper(node)
-    vr = vrrpd_router(node)
-    for fam in families:
-        if oper.get("%s-state" % fam) != role:
-            return "%s: %s-state %s, expected %s (%s)" % (
-                node.name,
-                fam,
-                oper.get("%s-state" % fam),
-                role,
-                oper,
-            )
-        status = (vr or {}).get("v4" if fam == "ipv4" else "v6", {}).get("status")
-        if status != role.capitalize():
-            return "%s: vrrpd %s status %s, expected %s" % (
-                node.name,
-                fam,
-                status,
-                role.capitalize(),
-            )
-    return None
-
-
-def check_master(tgen, master):
-    """master serves the set, the other gateway stands by: roles, devices,
-    and exactly the master's routes of the set's MACs at the spine, static."""
-    spine = tgen.gears["spine"]
-    for gw in GATEWAYS:
-        node = tgen.gears[gw]
-        r = check_role(node, "master" if gw == master else "backup")
-        if r:
-            return r
-        r = check_held(node, down=gw != master)
-        if r:
-            return r
-        macs = {ROUTED_VNI: [VMAC4_200]}
-        if gw == master:
-            macs[VNI] = [VRRP_MAC4, VRRP_MAC6]
-        r = check_routes(spine, node, macs)
-        if r:
-            return r
-    return check_type2(
-        spine, tgen.gears[master], VNI, present=[(VRRP_MAC4, vip(VNI))], static=True
-    )
 
 
 #

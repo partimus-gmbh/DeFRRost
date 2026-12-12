@@ -28,7 +28,13 @@ edit command, with the helpers of bgp_evpn_irb_edge/irb_edge_common.py.
 
 import json
 import os
+import socket
 import sys
+
+from scapy.all import rdpcap
+from scapy.layers.inet import IP
+from scapy.layers.inet6 import IPv6
+from scapy.layers.l2 import Ether
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
@@ -64,7 +70,8 @@ from irb_edge_common import (
     vpls_merge,
 )
 from lib.evpn import evpn_verify_vni_remote_vteps
-from lib.topogen import Topogen
+from lib.scapy_capture import start_capture, stop_capture
+from lib.topogen import Topogen, get_topogen
 
 GATEWAYS = ("gw1", "gw2")
 NODES = ("gw1", "gw2", "leaf3")
@@ -85,6 +92,8 @@ VMAC4_200 = "00:00:5e:00:01:01"
 VLL = "fe80::1"
 VRRP_DEV4 = "vr%d" % VNI
 VRRP_DEV6 = "vr%dv6" % VNI
+SVI = "vlan%d" % VNI
+FAMILIES = ("ipv4", "ipv6")
 
 HOSTS = {
     "h1": {"node": "gw1", "vni": VNI, "ip": "10.0.100.21"},
@@ -413,3 +422,230 @@ def check_held(node, devs=(VRRP_DEV4, VRRP_DEV6), down=True):
         if r:
             return r
     return None
+
+
+#
+# the VRRP roles
+#
+
+
+def vrrpd_router(node, vrid=GROUP_ID, ifname=SVI):
+    "vrrpd's virtual router vrid on ifname (show vrrp json), None without one."
+    for vr in node.vtysh_cmd("show vrrp json", isjson=True):
+        if vr.get("vrid") == vrid and vr.get("interface") == ifname:
+            return vr
+    return None
+
+
+def vrrpd_instance(node, family, vrid=GROUP_ID, ifname=SVI):
+    "The v4 or v6 part of vrrpd's virtual router, {} without one."
+    return (vrrpd_router(node, vrid, ifname) or {}).get(
+        "v4" if family == "ipv4" else "v6", {}
+    )
+
+
+def check_role(node, role, families=FAMILIES):
+    """The set's VRRP instances of families are in role (master, backup)
+    on node: in zebra's oper state and in vrrpd's own."""
+    oper = vrrp_oper(node)
+    for fam in families:
+        if oper.get("%s-state" % fam) != role:
+            return "%s: %s-state %s, expected %s (%s)" % (
+                node.name,
+                fam,
+                oper.get("%s-state" % fam),
+                role,
+                oper,
+            )
+        status = vrrpd_instance(node, fam).get("status")
+        if status != role.capitalize():
+            return "%s: vrrpd %s status %s, expected %s" % (
+                node.name,
+                fam,
+                status,
+                role.capitalize(),
+            )
+    return None
+
+
+def master_of(master, families=FAMILIES):
+    "{family: gateway}: master names one gateway for all families or is such a dict."
+    if isinstance(master, dict):
+        return master
+    return {fam: master for fam in families}
+
+
+FAMILY_DEV = {"ipv4": VRRP_DEV4, "ipv6": VRRP_DEV6}
+FAMILY_MAC = {"ipv4": VRRP_MAC4, "ipv6": VRRP_MAC6}
+
+
+def check_master(tgen, master, families=FAMILIES):
+    """master (a gateway, or {family: gateway}) serves each family of the
+    set, the other gateway stands by in it: roles, devices, and exactly
+    the masters' routes of the set's MACs at the spine, static."""
+    spine = tgen.gears["spine"]
+    masters = master_of(master, families)
+    for gw in GATEWAYS:
+        node = tgen.gears[gw]
+        macs = {ROUTED_VNI: [VMAC4_200]}
+        for fam, m in masters.items():
+            r = check_role(node, "master" if gw == m else "backup", (fam,))
+            if r:
+                return r
+            r = check_protodown(node, FAMILY_DEV[fam], gw != m)
+            if r:
+                return r
+            if gw == m:
+                macs.setdefault(VNI, []).append(FAMILY_MAC[fam])
+        r = check_routes(spine, node, macs)
+        if r:
+            return r
+    if "ipv4" in masters:
+        return check_type2(
+            spine,
+            tgen.gears[masters["ipv4"]],
+            VNI,
+            present=[(VRRP_MAC4, vip(VNI))],
+            static=True,
+        )
+    return check_type2(
+        spine,
+        tgen.gears[masters["ipv6"]],
+        VNI,
+        present=[(VRRP_MAC6, vip6(VNI))],
+        static=True,
+    )
+
+
+#
+# VRRP advertisements on the wire
+#
+
+
+def link_local(node, dev=SVI):
+    "The kernel's link-local addresses of dev, in its order."
+    out = json.loads(node.cmd_raises("ip -6 -j addr show dev %s scope link" % dev))
+    # iproute2 lists the addresses the filter skips as empty entries
+    return [a["local"] for i in out for a in i.get("addr_info", []) if "local" in a]
+
+
+def decode_vrrp(pkt):
+    """One VRRP advertisement as a dict (family, src, mac, version, vrid,
+    priority, interval in centiseconds, addrs, checksum, payload, time of
+    capture in seconds), None for another packet."""
+    if IP in pkt and pkt[IP].proto == 112:
+        fam, src, size, raw = "ipv4", pkt[IP].src, 4, bytes(pkt[IP].payload)
+    elif IPv6 in pkt and pkt[IPv6].nh == 112:
+        fam, src, size, raw = "ipv6", pkt[IPv6].src, 16, bytes(pkt[IPv6].payload)
+    else:
+        return None
+    version = raw[0] >> 4
+    if version == 3:
+        interval = ((raw[4] & 0x0F) << 8) | raw[5]
+    else:
+        interval = raw[5] * 100
+    count = raw[3]
+    addrs = []
+    for i in range(count):
+        a = raw[8 + i * size : 8 + (i + 1) * size]
+        addrs.append(
+            socket.inet_ntop(socket.AF_INET if fam == "ipv4" else socket.AF_INET6, a)
+        )
+    return {
+        "family": fam,
+        "src": src,
+        "mac": pkt[Ether].src,
+        "version": version,
+        "vrid": raw[1],
+        "priority": raw[2],
+        "interval": interval,
+        "addrs": addrs,
+        "checksum": int.from_bytes(raw[6:8], "big"),
+        "payload": raw[: 8 + count * size],
+        "time": float(pkt.time),
+    }
+
+
+def checksum(data):
+    "The internet checksum of data (RFC 1071)."
+    if len(data) % 2:
+        data += b"\0"
+    total = sum(int.from_bytes(data[i : i + 2], "big") for i in range(0, len(data), 2))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return ~total & 0xFFFF
+
+
+def ipv4_checksums(adv):
+    """(without, with) the IPv4 pseudo-header: the checksum an IPv4
+    advertisement carries in each reading of RFC 5798 section 5.2.8."""
+    body = adv["payload"][:6] + b"\0\0" + adv["payload"][8:]
+    pseudo = (
+        socket.inet_aton(adv["src"])
+        + socket.inet_aton("224.0.0.18")
+        + bytes([0, 112])
+        + len(body).to_bytes(2, "big")
+    )
+    return checksum(body), checksum(pseudo + body)
+
+
+def adver_tx(tgen, family):
+    "The advertisements both gateways sent of family, by show vrrp json."
+    return sum(
+        vrrpd_instance(tgen.gears[gw], family).get("stats", {}).get("adverTx", 0)
+        for gw in GATEWAYS
+    )
+
+
+class VrrpCapture:
+    """The VRRP advertisements seen on an interface, from now until
+    stop(). The capture on h1 sees the bridge domain's flood: the
+    advertisements of both gateways."""
+
+    count = 0
+
+    def __init__(self, node, iface):
+        VrrpCapture.count += 1
+        self.node = node
+        self.path = os.path.join(
+            get_topogen().logdir, "vrrp-%s-%d.pcap" % (node.name, VrrpCapture.count)
+        )
+        self.proc = start_capture(
+            node, iface, self.path, "ip proto 112 or ip6 proto 112"
+        )
+
+    def stop(self):
+        "End the capture: its advertisements in the order seen."
+        stop_capture(self.node, self.proc, self.path)
+        return [a for a in (decode_vrrp(p) for p in rdpcap(self.path)) if a]
+
+
+def capture_adverts(tgen, families=FAMILIES, count=4, node="h1", iface="h1-eth0"):
+    """The advertisements on h1 while the gateways send count more of each
+    family of families (by their counters, no fixed wait)."""
+    before = {fam: adver_tx(tgen, fam) for fam in families}
+    cap = VrrpCapture(tgen.gears[node], iface)
+
+    def sent():
+        for fam in families:
+            if adver_tx(tgen, fam) < before[fam] + count:
+                return "%s: %d advertisements sent since the start" % (
+                    fam,
+                    adver_tx(tgen, fam) - before[fam],
+                )
+        return None
+
+    try:
+        expect(sent, count=count * 5 + 10)
+    finally:
+        adverts = cap.stop()
+    return adverts
+
+
+def senders(adverts, family):
+    "{source address: [advertisement, ...]} of family."
+    out = {}
+    for a in adverts:
+        if a["family"] == family:
+            out.setdefault(a["src"], []).append(a)
+    return out
