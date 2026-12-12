@@ -345,6 +345,11 @@ struct zsvc_vpls {
 	 * commit replaces the sets, not what the kernel holds.
 	 */
 	ifindex_t *vrrp_down;
+	/*
+	 * Every device of its vrrp sets, held or not (darr of ifindexes): zebra
+	 * alone sets their protodown, a client's request for one is ignored.
+	 */
+	ifindex_t *vrrp_owned;
 	uint vrrp_sets; /* its anycast sets with redundancy-mode vrrp */
 };
 
@@ -2602,6 +2607,37 @@ static void zsvc_vrrp_set_down(struct zsvc_vpls *vpls, ifindex_t ifindex, bool d
 }
 
 /*
+ * dev is a device of a vrrp set of vpls: zebra owns its protodown. A hold
+ * a client left on it (vrrpd's classic virtual router with the set's VRID,
+ * which found the device by its MAC) goes, or the device would stay down
+ * while the set serves.
+ */
+static void zsvc_vrrp_own(struct zsvc_vpls *vpls, struct interface *dev)
+{
+	struct zebra_if *zif = dev->info;
+
+	if (!zsvc_ifindex_in(vpls->vrrp_owned, dev->ifindex))
+		*darr_append(vpls->vrrp_owned) = dev->ifindex;
+	if (zif && CHECK_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_VRRP)) {
+		zlog_info("frr-services: vpls %s: %s belongs to a vrrp set, dropping vrrpd's protodown of it",
+			  vpls->name, dev->name);
+		zebra_if_protodown_reason(dev, ZEBRA_PROTODOWN_VRRP, false);
+	}
+}
+
+bool zebra_services_vrrp_owns(const struct interface *ifp)
+{
+	struct zsvc_l3vpn *l3vpn;
+	struct zsvc_vpls *vpls;
+
+	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn)
+		frr_each (zsvc_vplss, &l3vpn->vplss, vpls)
+			if (zsvc_ifindex_in(vpls->vrrp_owned, ifp->ifindex))
+				return true;
+	return false;
+}
+
+/*
  * zebra owns the protodown flag of the devices of a vrrp set, by a reason
  * of its own (ZEBRA_PROTODOWN_SERVICES): the device of each family that this node does not serve as VRRP master
  * is protodown, so the kernel neither answers ARP and ND for the set's
@@ -2636,17 +2672,21 @@ static void zsvc_vrrp_apply(struct zsvc_vpls *vpls)
 		zsvc_vrrp_set_down(vpls, *i, false);
 	}
 
+	darr_reset(vpls->vrrp_owned);
 	darr_foreach_p (vpls->anycasts, set) {
 		for (int ipv6 = 0; svi && set->redundancy == ZSVC_VRRP && ipv6 < 2; ipv6++) {
 			const struct ethaddr *mac = ipv6 ? &set->mac6 : &set->mac4;
 			struct interface *dev;
 
-			if (!(ipv6 ? set->has6 : set->has4) ||
-			    zsvc_vrrp_master(set, ipv6 ? AF_INET6 : AF_INET, why, sizeof(why)))
+			if (!(ipv6 ? set->has6 : set->has4))
 				continue;
 			/* a vrrp set is never on the SVI (YANG must) */
 			dev = zsvc_set_device(svi, false, mac);
-			if (dev && !zsvc_ifindex_in(want, dev->ifindex))
+			if (!dev)
+				continue;
+			zsvc_vrrp_own(vpls, dev);
+			if (!zsvc_vrrp_master(set, ipv6 ? AF_INET6 : AF_INET, why, sizeof(why)) &&
+			    !zsvc_ifindex_in(want, dev->ifindex))
 				*darr_append(want) = dev->ifindex;
 		}
 	}
@@ -2668,6 +2708,7 @@ static void zsvc_vrrp_release(struct zsvc_vpls *vpls)
 		zsvc_vrrp_set_down(vpls, *i, false);
 	zsvc_vrrp_held -= darr_len(vpls->vrrp_down);
 	darr_free(vpls->vrrp_down);
+	darr_free(vpls->vrrp_owned);
 }
 
 /*
@@ -2696,7 +2737,8 @@ static void zsvc_irb_devices_run(struct event *ev)
 		zsvc_snapshot_refresh("IRB devices after a device change");
 	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn) {
 		frr_each (zsvc_vplss, &l3vpn->vplss, vpls) {
-			if (!vpls->ra.configured && !vpls->vrrp_sets && !darr_len(vpls->vrrp_down))
+			if (!vpls->ra.configured && !vpls->vrrp_sets &&
+			    !darr_len(vpls->vrrp_down) && !darr_len(vpls->vrrp_owned))
 				continue;
 			zsvc_vpls_resolve(vpls);
 			if (vpls->ra.configured)

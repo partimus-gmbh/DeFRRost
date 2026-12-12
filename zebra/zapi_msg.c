@@ -1650,6 +1650,14 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
+	if (zebra_services_vrrp_owns(ifp)) {
+		if (IS_ZEBRA_DEBUG_EVENT)
+			zlog_debug("Ignoring protodown %s for interface %s from %s: it belongs to a vrrp set of frr-services",
+				   down ? "on" : "off", ifp->name,
+				   zebra_route_string(client->proto));
+		return;
+	}
+
 	zebra_if_protodown_reason(ifp, reason, down);
 
 stream_failure:

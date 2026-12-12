@@ -183,6 +183,12 @@ extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
  */
 extern bool zsvc_vni_arp_nd_honor_immutable(vni_t vni);
 
+/*
+ * Whether ifp is a device of a vrrp set: zebra alone sets its protodown,
+ * a client's protodown request for it is ignored.
+ */
+extern bool zebra_services_vrrp_owns(const struct interface *ifp);
+
 /* Set up what frr-services needs of zebra's clients (zebra_router_init()). */
 extern void zebra_services_init(void);
 /* Free all frr-services objects at shutdown. */
