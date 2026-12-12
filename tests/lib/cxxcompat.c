@@ -41,7 +41,6 @@
 #include "lib/log.h"
 #include "lib/md5.h"
 #include "lib/memory.h"
-#include "lib/mlag.h"
 #include "lib/module.h"
 #include "lib/monotime.h"
 #include "lib/mpls.h"

@@ -2054,10 +2054,6 @@ Debugging
 
    PBR (policy-based routing) events.
 
-.. clicmd:: debug zebra mlag
-
-   MLAG events.
-
 .. clicmd:: debug zebra evpn mh <es|mac|neigh|nh>
 
    EVPN multi-hop events.

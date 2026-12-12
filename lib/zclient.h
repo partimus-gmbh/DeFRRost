@@ -26,7 +26,6 @@ struct zclient;
 /* For union pw_protocol_fields */
 #include "pw.h"
 
-#include "mlag.h"
 #include "srte.h"
 #include "srv6.h"
 
@@ -192,12 +191,12 @@ typedef enum {
 	ZEBRA_VXLAN_SG_ADD,
 	ZEBRA_VXLAN_SG_DEL,
 	ZEBRA_VXLAN_SG_REPLAY,
-	ZEBRA_MLAG_PROCESS_UP,
-	ZEBRA_MLAG_PROCESS_DOWN,
-	ZEBRA_MLAG_CLIENT_REGISTER,
-	ZEBRA_MLAG_CLIENT_UNREGISTER,
-	ZEBRA_MLAG_FORWARD_MSG,
-	ZEBRA_NHG_ADD,
+	/*
+	 * 101 to 105 were MLAG_PROCESS_UP, MLAG_PROCESS_DOWN,
+	 * MLAG_CLIENT_REGISTER, MLAG_CLIENT_UNREGISTER and MLAG_FORWARD_MSG of
+	 * the MLAG relay, which was removed: retired, never reuse them.
+	 */
+	ZEBRA_NHG_ADD = 106,
 	ZEBRA_NHG_DEL,
 	ZEBRA_NHG_NOTIFY_OWNER,
 	ZEBRA_EVPN_REMOTE_NH_ADD,
@@ -353,7 +352,6 @@ struct redist_instance {
 struct zclient_capabilities {
 	uint32_t ecmp;
 	bool mpls_enabled;
-	enum mlag_role role;
 	bool v6_with_v4_nexthop;
 };
 
@@ -1397,14 +1395,6 @@ static inline void zapi_route_set_nhg_id(struct zapi_route *api,
 	if (api->nhgid)
 		SET_FLAG(api->message, ZAPI_MESSAGE_NHG);
 };
-
-extern enum zclient_send_status
-zclient_send_mlag_register(struct zclient *client, uint32_t bit_map);
-extern enum zclient_send_status
-zclient_send_mlag_deregister(struct zclient *client);
-
-extern enum zclient_send_status zclient_send_mlag_data(struct zclient *client,
-						       struct stream *client_s);
 
 /*
  * Send an OPAQUE message, contents opaque to zebra - but note that
