@@ -26,6 +26,7 @@ The bridge domains are configured as frr-services JSON through the MD-CLI's
 edit command, with the helpers of bgp_evpn_irb_edge/irb_edge_common.py.
 """
 
+import functools
 import json
 import os
 import socket
@@ -101,6 +102,9 @@ HOSTS = {
     "h3": {"node": "leaf3", "vni": VNI, "ip": "10.0.100.23"},
 }
 
+# a host in the routed bridge domain, for the modules that route to it
+ROUTED_HOST = {"h4": {"node": "leaf3", "vni": ROUTED_VNI, "ip": "10.0.200.24"}}
+
 
 def unique_mac(node, vni):
     return "02:be:ef:00:%02x:%02x" % (NODE_IDX[node], vni & 0xFF)
@@ -131,24 +135,25 @@ def vip6(vni):
 #
 
 
-def build_topo(tgen):
-    "The nodes and the spine on s1, a host behind each node."
+def build_topo(tgen, hosts=None):
+    """The nodes and the spine on s1, a host behind each node, each host of
+    hosts (HOSTS unless given) on its own switch to its node."""
     switch = tgen.add_switch("s1")
     for name in NODES + ("spine",):
         tgen.add_router(name)
         switch.add_link(tgen.gears[name])
-    for i, (host, h) in enumerate(sorted(HOSTS.items())):
+    for i, (host, h) in enumerate(sorted((hosts or HOSTS).items())):
         tgen.add_host(host, "%s/24" % h["ip"], "via %s" % vip(h["vni"]))
         switch = tgen.add_switch("s%d" % (i + 2))
         switch.add_link(tgen.gears[h["node"]])
         switch.add_link(tgen.gears[host])
 
 
-def start(mod, dataplane, vrrpd=()):
-    """Start the topology, run dataplane(node) on each node but the spine,
-    load frr.conf and start the daemons, bgpd in model mode, vrrpd on the
-    nodes named in vrrpd."""
-    tgen = Topogen(build_topo, mod.__name__)
+def start(mod, dataplane, vrrpd=(), hosts=None):
+    """Start the topology with the hosts of hosts (HOSTS unless given), run
+    dataplane(node) on each node but the spine, load frr.conf and start
+    the daemons, bgpd in model mode, vrrpd on the nodes named in vrrpd."""
+    tgen = Topogen(functools.partial(build_topo, hosts=hosts), mod.__name__)
     tgen.start_topology()
     for rname, router in tgen.routers().items():
         if rname != "spine":

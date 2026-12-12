@@ -34,8 +34,12 @@ import re
 import time
 from functools import partial
 
+from scapy.all import rdpcap
+from scapy.layers.l2 import Ether
+
 from lib import topotest
 from lib.evpn import evpn_verify_vni_remote_vteps
+from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import Topogen
 
 # pylint: disable=W0611
@@ -735,6 +739,31 @@ def ping(host, target, vrf=None):
         cmd = "ip vrf exec %s %s" % (vrf, cmd)
     out = host.run(cmd)
     return None if " 0% packet loss" in out else out
+
+
+ECHO_CAPTURES = [0]
+
+
+def echo_routers(tgen, src, target, dst, count=5):
+    """{source MAC: count} of the echo requests host dst receives on its
+    port while host src sends count of them to target, dst's address. A
+    routed request carries the MAC of the SVI that routed it as source, so
+    this names the nodes that routed. src must reach target already (a
+    reply came back), so that no request waits for a neighbor entry."""
+    ECHO_CAPTURES[0] += 1
+    node = tgen.gears[dst]
+    path = os.path.join(tgen.logdir, "echo-%s-%d.pcap" % (dst, ECHO_CAPTURES[0]))
+    proc = start_capture(
+        node, "%s-eth0" % dst, path, "icmp[icmptype] == icmp-echo and dst %s" % target
+    )
+    try:
+        tgen.gears[src].run("ping -c %d -i 0.2 -W 1 %s" % (count, target))
+    finally:
+        stop_capture(node, proc, path)
+    out = {}
+    for pkt in rdpcap(path):
+        out[pkt[Ether].src] = out.get(pkt[Ether].src, 0) + 1
+    return out
 
 
 def host_speaks(host, leaf, vni, ip, mac, target):
