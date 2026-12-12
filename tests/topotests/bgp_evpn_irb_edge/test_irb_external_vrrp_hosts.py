@@ -29,8 +29,10 @@ the set's MAC (no refusal as a device MAC, a remote MAC toward leaf2) and
 routes nothing: every request reaches h2 through the holder.
 """
 
+import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -40,8 +42,17 @@ sys.path.append(CWD)
 
 from lib import topotest
 from lib.topogen import get_topogen
+from lib.topolog import logger
 
 from irb_edge_common import (
+    EchoCapture,
+    NetlinkWatch,
+    Pinger,
+    check_kernel_neigh,
+    delivery_handle,
+    echo_by_mac,
+    echo_duplicates,
+    loss_window,
     HOSTS,
     LEAF_LO,
     LEAVES,
@@ -110,8 +121,15 @@ def setup_module(mod):
     start(mod, dataplane)
 
 
+MEASURED = {}
+
+
 def teardown_module(_mod):
-    get_topogen().stop_topology()
+    tgen = get_topogen()
+    if MEASURED:
+        with open(os.path.join(tgen.logdir, "transition-steps.json"), "w") as f:
+            json.dump(MEASURED, f, indent=1, sort_keys=True)
+    tgen.stop_topology()
 
 
 def _tgen():
@@ -266,6 +284,165 @@ def test_standby_without_device():
     finally:
         add_macvlan(standby, "gw%d" % VNI, "vlan%d" % VNI, VMAC4)
     expect(check_roles, tgen)
+
+
+#
+# through a move of the address
+#
+
+# zebra reacts to the address event: a margin for its event handling
+MOVE_BOUND = 2.0
+
+
+def moved_steps(watches, t0, frm, to):
+    """The steps on both leaves after the address left frm at t0 and came
+    to to: frm's filter in before its entry out, to's entry in before its
+    filter out. Times relative to t0, in milliseconds."""
+    svi = "vlan%d" % VNI
+    handle = delivery_handle(VMAC4)
+    w_frm, w_to = watches[frm], watches[to]
+    rel = lambda t: None if t is None else round((t - t0) * 1000, 3)
+    rec = {
+        "leaving %s"
+        % frm: {
+            "filter in": rel(w_frm.first("filter", "new", svi, handle)),
+            "entry out": rel(w_frm.first("fdb", "del", "bridge", VMAC4, VNI)),
+        },
+        "becoming %s"
+        % to: {
+            "entry in": rel(w_to.first("fdb", "new", "bridge", VMAC4, VNI)),
+            "filter out": rel(w_to.first("filter", "del", svi, handle)),
+        },
+    }
+    leaving, becoming = rec["leaving %s" % frm], rec["becoming %s" % to]
+    assert None not in leaving.values(), "%s: %s, events %s" % (
+        frm,
+        rec,
+        w_frm.events,
+    )
+    assert None not in becoming.values(), "%s: %s, events %s" % (
+        to,
+        rec,
+        w_to.events,
+    )
+    assert leaving["filter in"] <= leaving["entry out"], rec
+    assert becoming["entry in"] <= becoming["filter out"], rec
+    return rec
+
+
+def through_move(tgen, name, frm, to):
+    """h1 pings h2 every 50 ms while the address moves from frm to to: h1's
+    longest loss within MOVE_BOUND. Recorded, not asserted: the time from
+    the move until the old holder's filter is in (the window in which it
+    still routes a copy) and the requests that reached h2 twice."""
+    expect(ping, tgen.gears["h1"], H2)
+    watches = {name_: NetlinkWatch(tgen.gears[name_]) for name_ in LEAVES}
+    cap = EchoCapture(tgen, "h2", H2)
+    pinger = Pinger(tgen.gears["h1"], H2)
+    try:
+        t0 = time.monotonic()
+        move_address(tgen, frm, to)
+        expect(check_roles, tgen, to)
+        expect(ping, tgen.gears["h1"], H2)
+    finally:
+        res = pinger.stop()
+        requests = cap.stop()
+        for w in watches.values():
+            w.stop()
+    loss = loss_window(res)
+    rec = moved_steps(watches, t0, frm, to)
+    rec["h1"] = loss
+    rec["routed by"] = echo_by_mac(requests)
+    rec["requests at h2 twice"] = len(echo_duplicates(requests))
+    MEASURED[name] = rec
+    logger.info("%s: %s", name, json.dumps(rec, sort_keys=True))
+    assert loss["replied"], "%s: h1 got no reply: %s" % (name, loss)
+    assert loss["window"] <= MOVE_BOUND, "%s: h1 lost %.2f s: %s" % (
+        name,
+        loss["window"],
+        rec,
+    )
+
+
+def test_failover_loss_window():
+    """The address moves to the standby leaf1 and back while h1 pings h2:
+    h1's loss is within MOVE_BOUND each way, the leaving node's filter is
+    in before its entry goes, the new holder's entry is in before its
+    filter goes. The window until the old holder's filter is in is
+    recorded in transition-steps.json."""
+    tgen = _tgen()
+    try:
+        through_move(tgen, "address to leaf1", HOLDER, STANDBY)
+    finally:
+        through_move(tgen, "address back to leaf2", STANDBY, HOLDER)
+    expect(check_roles, tgen)
+
+
+def set_suppress(tgen, value):
+    for name in LEAVES:
+        tgen.gears[name].cmd_raises(
+            "bridge link set dev vxlan0 neigh_suppress %s" % value
+        )
+
+
+def check_resolves(tgen, holder):
+    """h1 forgets its gateway's neighbor entry and pings h2: it resolves the
+    gateway to the set's MAC, and holder routes every request."""
+    h1 = tgen.gears["h1"]
+    h1.run("ip neigh flush dev h1-eth0")
+    expect(ping, h1, H2)
+    r = check_kernel_neigh(h1, "h1-eth0", vip(VNI), VMAC4)
+    assert r is None, r
+    got = echo_routers(tgen, "h1", H2, "h2")
+    other = [n for n in LEAVES if n != holder][0]
+    assert not got.get(unique_mac(other, ROUTED_VNI)), "%s routed: %s" % (other, got)
+    assert got.get(unique_mac(holder, ROUTED_VNI)), "%s routed none: %s" % (
+        holder,
+        got,
+    )
+
+
+@pytest.mark.parametrize("suppress", ["off", "on"])
+def test_new_master_resolves_for_hosts(suppress):
+    """neigh_suppress at suppress on both VXLAN ports. The address moves to
+    leaf1: h1 resolves the gateway again and reaches h2 through leaf1 only.
+    Back to leaf2: through leaf2 only."""
+    tgen = _tgen()
+    set_suppress(tgen, suppress)
+    try:
+        move_address(tgen, HOLDER, STANDBY)
+        try:
+            expect(check_roles, tgen, STANDBY)
+            check_resolves(tgen, STANDBY)
+        finally:
+            move_address(tgen, STANDBY, HOLDER)
+        expect(check_roles, tgen)
+        check_resolves(tgen, HOLDER)
+    finally:
+        set_suppress(tgen, "off")
+
+
+def test_reconcile_filter_deleted_on_standby():
+    """zebra's filter deleted by hand on the standby comes back, and the
+    standby still routes nothing."""
+    tgen = _tgen()
+    standby = tgen.gears[STANDBY]
+    standby.cmd_raises(
+        "tc filter del dev vlan%d ingress pref 16 protocol all handle 0x%x flower"
+        % (VNI, delivery_handle(VMAC4))
+    )
+    expect(check_roles, tgen)
+    test_forwarding_only_via_holder()
+
+
+def test_operator_entry_while_standby():
+    """The operator adds the bridge's `self local` entry for the set's MAC
+    on the standby while zebra runs: zebra removes it, and the standby
+    still routes nothing."""
+    tgen = _tgen()
+    local_fdb(tgen.gears[STANDBY], VMAC4, VNI)
+    expect(check_roles, tgen)
+    test_forwarding_only_via_holder()
 
 
 if __name__ == "__main__":
