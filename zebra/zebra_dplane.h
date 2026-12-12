@@ -222,6 +222,8 @@ enum dplane_op_e {
 
 	/* Traffic control qdisc read */
 	DPLANE_OP_TC_QDISC_READ,
+	/* the ingress filters of one device (a clsact's or an ingress qdisc's) */
+	DPLANE_OP_TC_FILTER_READ,
 	DPLANE_OP_TC_QDISC_NOTIFY,
 	/* a filter added or deleted in the kernel */
 	DPLANE_OP_TC_FILTER_NOTIFY,
@@ -1276,6 +1278,12 @@ enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
  * Enqueue a traffic control qdisc read request for the dataplane.
  */
 enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns);
+/*
+ * Read the ingress filters of a device: each comes as a
+ * DPLANE_OP_TC_FILTER_NOTIFY with startup set, then the read itself as
+ * DPLANE_OP_TC_FILTER_READ with its status.
+ */
+enum zebra_dplane_result dplane_tc_filter_read(ifindex_t ifindex);
 
 /* Forward ref of zebra_pbr_rule */
 struct zebra_pbr_rule;

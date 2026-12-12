@@ -1052,6 +1052,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_FDB_READ:
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
+	case DPLANE_OP_TC_FILTER_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
@@ -1387,6 +1388,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "NEIGH_READ";
 	case DPLANE_OP_TC_QDISC_READ:
 		return "TC_QDISC_READ";
+	case DPLANE_OP_TC_FILTER_READ:
+		return "TC_FILTER_READ";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
 	case DPLANE_OP_TC_FILTER_NOTIFY:
@@ -7141,6 +7144,26 @@ enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
 	return result;
 }
 
+enum zebra_dplane_result dplane_tc_filter_read(ifindex_t ifindex)
+{
+	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
+	struct zebra_dplane_ctx *ctx;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_TC_FILTER_READ;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_ifindex = ifindex;
+
+	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
+
+	if (dplane_update_enqueue(ctx) == AOK)
+		result = ZEBRA_DPLANE_REQUEST_QUEUED;
+	else
+		dplane_ctx_free(&ctx);
+
+	return result;
+}
+
 enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
 							uint32_t major_handle)
@@ -7953,6 +7976,10 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_TC_QDISC_READ:
 		zlog_debug("Dplane %s", dplane_op2str(dplane_ctx_get_op(ctx)));
 		break;
+	case DPLANE_OP_TC_FILTER_READ:
+		zlog_debug("Dplane %s ifindex %d", dplane_op2str(dplane_ctx_get_op(ctx)),
+			   dplane_ctx_get_ifindex(ctx));
+		break;
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, %s, major 0x%x, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -8175,6 +8202,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_FDB_READ:
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
+	case DPLANE_OP_TC_FILTER_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
@@ -8218,6 +8246,13 @@ static void kernel_dplane_process_neigh_read(struct zebra_dplane_provider *prov,
 	kernel_read_neigh(ctx);
 	if (!dplane_ctx_read_again(ctx))
 		dplane_provider_enqueue_out_ctx(prov, ctx);
+}
+
+static void kernel_dplane_process_tc_filter_read(struct zebra_dplane_provider *prov,
+						 struct zebra_dplane_ctx *ctx)
+{
+	kernel_read_tc_filters(ctx);
+	dplane_provider_enqueue_out_ctx(prov, ctx);
 }
 
 static void kernel_dplane_process_tc_qdisc_read(struct zebra_dplane_provider *prov,
@@ -8287,6 +8322,8 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_process_neigh_read(prov, ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_QDISC_READ)
 			kernel_dplane_process_tc_qdisc_read(prov, ctx);
+		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_FILTER_READ)
+			kernel_dplane_process_tc_filter_read(prov, ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
 		else

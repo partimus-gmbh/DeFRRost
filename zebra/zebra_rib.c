@@ -5714,6 +5714,9 @@ static void rib_process_dplane_results(struct event *event)
 				break;
 			case DPLANE_OP_TC_QDISC_READ:
 				break;
+			case DPLANE_OP_TC_FILTER_READ:
+				zebra_tc_filter_read_result(ctx);
+				break;
 			} /* Dispatch by op code */
 
 			dplane_ctx_fini(&ctx);

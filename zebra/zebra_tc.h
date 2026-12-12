@@ -91,12 +91,24 @@ void zebra_tc_filter_handle_notify(struct zebra_dplane_ctx *ctx);
  * handle 0 stands for every filter of its priority and protocol.
  */
 struct zebra_tc_filter_event {
+	/* an entry of a read of the device's filters, not a change */
+	bool read;
 	bool deleted;
 	uint32_t chain;
 	const struct tc_filter *filter;
 };
 
 DECLARE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
+
+/*
+ * The read of a device's ingress filters ended: each filter it found came
+ * before as an event with read set. done false: the read failed, and the
+ * filters it found are not all there are.
+ */
+DECLARE_HOOK(zebra_tc_filter_read_done, (ifindex_t ifindex, bool done), (ifindex, done));
+
+/* master pthread: the end of a read of a device's filters */
+void zebra_tc_filter_read_result(struct zebra_dplane_ctx *ctx);
 
 /*
  * The result of a tc operation (DPLANE_OP_TC_QDISC_INSTALL to

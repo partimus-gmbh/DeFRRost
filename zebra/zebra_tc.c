@@ -25,6 +25,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, TC_FILTER, "TC filter");
 DEFINE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
 DEFINE_HOOK(zebra_tc_ingress_deleted, (ifindex_t ifindex), (ifindex));
 DEFINE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
+DEFINE_HOOK(zebra_tc_filter_read_done, (ifindex_t ifindex, bool done), (ifindex, done));
 
 const struct message tc_qdisc_kinds[] = {
 	{ TC_QDISC_HTB, "htb" },
@@ -505,6 +506,13 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 		return;
 	}
 
+	/* the filters of a device that holds ingress filters, for their users */
+	if (notify_type == DPLANE_TC_QDISC_NOTIFY_NEW && startup &&
+	    (kind == TC_QDISC_CLSACT || kind == TC_QDISC_INGRESS)) {
+		dplane_tc_filter_read(ifindex);
+		return;
+	}
+
 	/*
 	 * Only act on new-qdisc notifications observed during the
 	 * startup read: if the kernel still has a qdisc whose major
@@ -544,6 +552,7 @@ void zebra_tc_filter_handle_notify(struct zebra_dplane_ctx *ctx)
 {
 	const struct tc_filter *filter = dplane_ctx_tc_filter_notify_get_filter(ctx);
 	struct zebra_tc_filter_event event = {
+		.read = dplane_ctx_get_startup(ctx),
 		.deleted = dplane_ctx_tc_filter_notify_is_deleted(ctx),
 		.chain = dplane_ctx_tc_filter_notify_get_chain(ctx),
 		.filter = filter,
@@ -551,14 +560,18 @@ void zebra_tc_filter_handle_notify(struct zebra_dplane_ctx *ctx)
 
 	if (IS_ZEBRA_DEBUG_TC) {
 		char mac[ETHER_ADDR_STRLEN + 16] = "";
+		const char *what = event.deleted ? "deleted" : "new";
+
+		if (event.read)
+			what = "read";
 
 		if (filter->kind == TC_FILTER_FLOWER &&
 		    CHECK_FLAG(filter->u.flower.filter_bm, TC_FLOWER_DST_MAC))
 			snprintfrr(mac, sizeof(mac), " dst-mac %pEA", &filter->u.flower.dst_mac);
 		zlog_debug("%s: tc filter event: %s ifindex %d parent %s chain %u preference %u protocol 0x%04x handle 0x%08x kind %s%s",
-			   __func__, event.deleted ? "deleted" : "new", filter->ifindex,
-			   tc_filter_parent2str(filter->parent), event.chain, filter->priority,
-			   filter->protocol, filter->handle, tc_filter_kind2str(filter->kind), mac);
+			   __func__, what, filter->ifindex, tc_filter_parent2str(filter->parent),
+			   event.chain, filter->priority, filter->protocol, filter->handle,
+			   tc_filter_kind2str(filter->kind), mac);
 	}
 
 	hook_call(zebra_tc_filter_event, &event);
@@ -646,4 +659,16 @@ void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx)
 	}
 
 	hook_call(zebra_tc_result, &result);
+}
+
+void zebra_tc_filter_read_result(struct zebra_dplane_ctx *ctx)
+{
+	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
+	bool done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS;
+
+	if (IS_ZEBRA_DEBUG_TC)
+		zlog_debug("%s: tc filter read: ifindex %d: %s", __func__, ifindex,
+			   done ? "done" : safe_strerror(dplane_ctx_get_errno(ctx)));
+
+	hook_call(zebra_tc_filter_read_done, ifindex, done);
 }

@@ -790,6 +790,25 @@ static int netlink_request_qdiscs(const struct netlink_table *t, struct netlink_
 	return netlink_request(t->nl, &req, rd);
 }
 
+/* Request the ingress filters of the device t->arg */
+static int netlink_request_filters(const struct netlink_table *t, struct netlink_read *rd)
+{
+	struct {
+		struct nlmsghdr n;
+		struct tcmsg tc;
+	} req;
+
+	memset(&req, 0, sizeof(req));
+	req.n.nlmsg_type = t->type;
+	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
+	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tcmsg));
+	req.tc.tcm_family = t->family;
+	req.tc.tcm_ifindex = t->arg;
+	req.tc.tcm_parent = tc_filter_parent_handle(TC_FILTER_PARENT_CLSACT_INGRESS);
+
+	return netlink_request(t->nl, &req, rd);
+}
+
 int netlink_qdisc_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct tcmsg *tcm;
@@ -931,6 +950,39 @@ int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 	dplane_tc_filter_notify_enqueue(h->nlmsg_type == RTM_DELTFILTER, !!startup, chain, &filter);
 
 	return 0;
+}
+
+void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx)
+{
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct netlink_table t = {
+		.what = "tc filters",
+		.dp_info = dp_info,
+		.seq = dp_info->seq,
+		.request = netlink_request_filters,
+		.family = AF_UNSPEC,
+		.type = RTM_GETTFILTER,
+		.arg = dplane_ctx_get_ifindex(ctx),
+		.filter = netlink_tfilter_change,
+		.startup = true,
+	};
+	struct nlsock *nl;
+	int nl_err;
+
+	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+	if (!nl) {
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+		return;
+	}
+
+	t.nl = nl;
+	nl_err = netlink_table_read(&t);
+	if (nl_err)
+		dplane_ctx_set_errno(ctx, -nl_err);
+
+	/* a read that did not get the whole dump failed, and passed no filter on */
+	dplane_ctx_set_status(ctx, nl_err ? ZEBRA_DPLANE_REQUEST_FAILURE
+					  : ZEBRA_DPLANE_REQUEST_SUCCESS);
 }
 
 void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
