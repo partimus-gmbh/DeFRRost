@@ -471,8 +471,10 @@ int vrrp_del_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
 		return 0;
 
 	for (ALL_LIST_ELEMENTS(r->addrs, ln, nn, iter))
-		if (!ipaddr_cmp(iter, ip))
+		if (!ipaddr_cmp(iter, ip)) {
 			list_delete_node(r->addrs, ln);
+			XFREE(MTYPE_VRRP_IP, iter);
+		}
 
 	/*
 	 * NB: Deleting the last address and then issuing a shutdown will cause
