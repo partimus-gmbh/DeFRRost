@@ -893,6 +893,59 @@ stream_failure:
 	return;
 }
 
+/* the ZAPI command of the request a tc operation carries out */
+static uint16_t tc_request_command(enum dplane_op_e op)
+{
+	switch (op) {
+	case DPLANE_OP_TC_QDISC_INSTALL:
+		return ZEBRA_TC_QDISC_INSTALL;
+	case DPLANE_OP_TC_QDISC_UNINSTALL:
+		return ZEBRA_TC_QDISC_UNINSTALL;
+	case DPLANE_OP_TC_CLASS_ADD:
+	case DPLANE_OP_TC_CLASS_UPDATE:
+		return ZEBRA_TC_CLASS_ADD;
+	case DPLANE_OP_TC_CLASS_DELETE:
+		return ZEBRA_TC_CLASS_DELETE;
+	case DPLANE_OP_TC_FILTER_ADD:
+	case DPLANE_OP_TC_FILTER_UPDATE:
+		return ZEBRA_TC_FILTER_ADD;
+	case DPLANE_OP_TC_FILTER_DELETE:
+		return ZEBRA_TC_FILTER_DELETE;
+	default:
+		return 0;
+	}
+}
+
+void zsend_tc_notify_owner(const struct zebra_tc_result *result)
+{
+	struct zapi_tc_notify note = {
+		.request = tc_request_command(result->op),
+		.done = result->done,
+		.error = result->error,
+		.ifindex = result->ifindex,
+		.handle = result->class_handle,
+	};
+	struct zserv *client;
+	struct stream *s;
+
+	frr_each (zserv_client_list, &zrouter.client_list, client) {
+		if (client->sock == result->sock)
+			break;
+	}
+	if (!client)
+		return;
+
+	if (result->filter) {
+		note.handle = result->filter->handle;
+		note.priority = result->filter->priority;
+		note.protocol = result->filter->protocol;
+	}
+
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	zapi_tc_notify_encode(s, &note);
+	zserv_send_message(client, s);
+}
+
 void zsend_rule_notify_owner(const struct zebra_dplane_ctx *ctx,
 			     enum zapi_rule_notify_owner note)
 {

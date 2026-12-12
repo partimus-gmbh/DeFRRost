@@ -10,6 +10,7 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <linux/filter.h>
+#include <linux/pkt_sched.h>
 
 #include "linklist.h"
 #include "if.h"
@@ -879,9 +880,19 @@ static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlms
 		case RTM_NEWQDISC:
 			/* a create only where none is (a clsact) found one */
 			return -errnum == EEXIST && (req->nlmsg_flags & NLM_F_EXCL);
-		case RTM_DELTFILTER:
+		case RTM_DELTFILTER: {
+			const struct tcmsg *t = NLMSG_DATA(req);
+
 			/* the filter is not there, which the delete asked for */
-			return -errnum == ENOENT;
+			if (-errnum == ENOENT)
+				return true;
+			/*
+			 * The clsact is gone and its filters with it: the kernel
+			 * answers that the parent is not there.
+			 */
+			return -errnum == EINVAL && req->nlmsg_len >= NLMSG_LENGTH(sizeof(*t)) &&
+			       t->tcm_parent == TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_INGRESS);
+		}
 		default:
 			return false;
 		}

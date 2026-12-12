@@ -383,12 +383,18 @@ struct dplane_netconf_info {
 	enum dplane_netconf_status_e linkdown_val;
 };
 
+/*
+ * The tc operations carry the socket of the ZAPI client that asked, so
+ * that the result goes back to it. ZEBRA_TC_OWNER_ZEBRA: zebra asked.
+ */
 struct dplane_tc_qdisc_info {
+	int sock;
 	enum tc_qdisc_kind kind;
 	const char *kind_str;
 };
 
 struct dplane_tc_class_info {
+	int sock;
 	uint32_t handle;
 	enum tc_qdisc_kind kind;
 	const char *kind_str;
@@ -397,6 +403,7 @@ struct dplane_tc_class_info {
 };
 
 struct dplane_tc_filter_info {
+	int sock;
 	enum tc_filter_parent parent;
 	uint32_t handle;
 	uint16_t priority;
@@ -2244,6 +2251,53 @@ void dplane_ctx_set_route_gw(struct zebra_dplane_ctx *ctx, const struct ipaddr *
 		ctx->u.rinfo.zd_gateway = *gw;
 	else
 		memset(&ctx->u.rinfo.zd_gateway, 0, sizeof(ctx->u.rinfo.zd_gateway));
+}
+
+int dplane_ctx_tc_get_sock(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	switch (ctx->zd_op) {
+	case DPLANE_OP_TC_QDISC_INSTALL:
+	case DPLANE_OP_TC_QDISC_UNINSTALL:
+		return ctx->u.tc_qdisc.sock;
+	case DPLANE_OP_TC_CLASS_ADD:
+	case DPLANE_OP_TC_CLASS_DELETE:
+	case DPLANE_OP_TC_CLASS_UPDATE:
+		return ctx->u.tc_class.sock;
+	case DPLANE_OP_TC_FILTER_ADD:
+	case DPLANE_OP_TC_FILTER_DELETE:
+	case DPLANE_OP_TC_FILTER_UPDATE:
+		return ctx->u.tc_filter.sock;
+	default:
+		return ZEBRA_TC_OWNER_ZEBRA;
+	}
+}
+
+void dplane_ctx_tc_filter_get_filter(const struct zebra_dplane_ctx *ctx, struct tc_filter *filter)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	memset(filter, 0, sizeof(*filter));
+	filter->ifindex = ctx->zd_ifindex;
+	filter->parent = ctx->u.tc_filter.parent;
+	filter->handle = ctx->u.tc_filter.handle;
+	filter->priority = ctx->u.tc_filter.priority;
+	filter->protocol = ctx->u.tc_filter.eth_proto;
+	filter->kind = ctx->u.tc_filter.kind;
+	filter->u.flower.filter_bm = ctx->u.tc_filter.filter_bm;
+	filter->u.flower.ip_proto = ctx->u.tc_filter.ip_proto;
+	prefix_copy(&filter->u.flower.src_ip, &ctx->u.tc_filter.src_ip);
+	prefix_copy(&filter->u.flower.dst_ip, &ctx->u.tc_filter.dst_ip);
+	filter->u.flower.src_port_min = ctx->u.tc_filter.src_port_min;
+	filter->u.flower.src_port_max = ctx->u.tc_filter.src_port_max;
+	filter->u.flower.dst_port_min = ctx->u.tc_filter.dst_port_min;
+	filter->u.flower.dst_port_max = ctx->u.tc_filter.dst_port_max;
+	filter->u.flower.dsfield = ctx->u.tc_filter.dsfield;
+	filter->u.flower.dsfield_mask = ctx->u.tc_filter.dsfield_mask;
+	filter->u.flower.dst_mac = ctx->u.tc_filter.dst_mac;
+	filter->u.flower.action = ctx->u.tc_filter.action;
+	filter->u.flower.classid = ctx->u.tc_filter.classid;
 }
 
 int dplane_ctx_tc_qdisc_get_kind(const struct zebra_dplane_ctx *ctx)
@@ -4543,6 +4597,7 @@ static int dplane_ctx_tc_qdisc_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = qdisc->qdisc.ifindex;
+	ctx->u.tc_qdisc.sock = qdisc->sock;
 	ctx->u.tc_qdisc.kind = qdisc->qdisc.kind;
 	ctx->u.tc_qdisc.kind_str = tc_qdisc_kind2str(qdisc->qdisc.kind);
 
@@ -4564,6 +4619,7 @@ static int dplane_ctx_tc_class_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = class->class.ifindex;
 
+	ctx->u.tc_class.sock = class->sock;
 	ctx->u.tc_class.handle = class->class.handle;
 	ctx->u.tc_class.kind = class->class.kind;
 	ctx->u.tc_class.kind_str = tc_qdisc_kind2str(class->class.kind);
@@ -4587,6 +4643,7 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = filter->filter.ifindex;
 
+	ctx->u.tc_filter.sock = filter->sock;
 	ctx->u.tc_filter.eth_proto = filter->filter.protocol;
 	ctx->u.tc_filter.ip_proto = filter->filter.u.flower.ip_proto;
 

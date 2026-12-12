@@ -13,6 +13,7 @@
 #include "rt.h"
 #include "tc.h"
 #include "hook.h"
+#include "zebra/zebra_dplane.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,9 @@ extern "C" {
  * (so that it can be cleaned up at startup).
  */
 #define TC_QDISC_MAJOR_ZEBRA (0xbeef0000u)
+
+/* the sock of a tc object that zebra asks for itself, not a ZAPI client */
+#define ZEBRA_TC_OWNER_ZEBRA (-1)
 
 struct zebra_tc_qdisc {
 	int sock;
@@ -93,6 +97,31 @@ struct zebra_tc_filter_event {
 };
 
 DECLARE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
+
+/*
+ * The result of a tc operation (DPLANE_OP_TC_QDISC_INSTALL to
+ * DPLANE_OP_TC_FILTER_UPDATE). A ZAPI client that asked gets it as
+ * ZEBRA_TC_NOTIFY_OWNER, the hook gets every result: a user takes those
+ * of sock ZEBRA_TC_OWNER_ZEBRA that it recognizes as its own.
+ */
+struct zebra_tc_result {
+	enum dplane_op_e op;
+	int sock;
+	/* false: the kernel refused it, for the reason in error (an errno) */
+	bool done;
+	int error;
+
+	ifindex_t ifindex;
+	/* a qdisc's kind, a class's handle, a filter */
+	int qdisc_kind;
+	uint32_t class_handle;
+	const struct tc_filter *filter;
+};
+
+DECLARE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
+
+/* master pthread: the result of a tc operation */
+void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx);
 
 /* The clsact qdisc of a device was deleted, and its filters with it. */
 DECLARE_HOOK(zebra_tc_clsact_deleted, (ifindex_t ifindex), (ifindex));

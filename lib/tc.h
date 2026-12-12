@@ -157,6 +157,25 @@ struct tc_filter {
 	} u;
 };
 
+/*
+ * The result of a tc request (ZEBRA_TC_NOTIFY_OWNER), sent to the client
+ * that asked for it.
+ */
+struct zapi_tc_notify {
+	/* the command of the request: ZEBRA_TC_QDISC_INSTALL, ... */
+	uint16_t request;
+	/* false: the kernel refused it, for the reason in error (an errno) */
+	bool done;
+	uint32_t error;
+
+	ifindex_t ifindex;
+	/* the class or the filter, 0 for a qdisc */
+	uint32_t handle;
+	/* a filter's preference and protocol, 0 for a qdisc or a class */
+	uint32_t priority;
+	uint16_t protocol;
+};
+
 extern int tc_getrate(const char *str, uint64_t *rate);
 
 extern int zapi_tc_qdisc_encode(uint8_t cmd, struct stream *s,
@@ -165,6 +184,8 @@ extern int zapi_tc_class_encode(uint8_t cmd, struct stream *s,
 				struct tc_class *class);
 extern int zapi_tc_filter_encode(uint8_t cmd, struct stream *s,
 				 struct tc_filter *filter);
+extern void zapi_tc_notify_encode(struct stream *s, const struct zapi_tc_notify *note);
+extern bool zapi_tc_notify_decode(struct stream *s, struct zapi_tc_notify *note);
 
 #ifdef __cplusplus
 }

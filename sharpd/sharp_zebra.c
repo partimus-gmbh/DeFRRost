@@ -967,6 +967,25 @@ void sharp_zebra_send_arp(const struct interface *ifp, const struct prefix *p)
 	zclient_send_neigh_discovery_req(g_zclient, ifp, p);
 }
 
+/* The result of a tc request of ours, logged for the tests. */
+static int sharp_tc_notify(ZAPI_CALLBACK_ARGS)
+{
+	struct zapi_tc_notify note;
+
+	if (!zapi_tc_notify_decode(zclient->ibuf, &note))
+		return -1;
+
+	if (note.done)
+		zlog_info("tc result: %s ifindex %u handle 0x%08x preference %u protocol 0x%04x: done",
+			  zserv_command_string(note.request), note.ifindex, note.handle,
+			  note.priority, note.protocol);
+	else
+		zlog_info("tc result: %s ifindex %u handle 0x%08x preference %u protocol 0x%04x: refused (%s)",
+			  zserv_command_string(note.request), note.ifindex, note.handle,
+			  note.priority, note.protocol, safe_strerror(note.error));
+	return 0;
+}
+
 static int nhg_notify_owner(ZAPI_CALLBACK_ARGS)
 {
 	enum zapi_nhg_notify_owner note;
@@ -1204,6 +1223,7 @@ static zclient_handler *const sharp_handlers[] = {
 		sharp_zebra_process_srv6_locator_chunk,
 	[ZEBRA_NEIGH_ADDED] = sharp_zebra_process_neigh,
 	[ZEBRA_NEIGH_REMOVED] = sharp_zebra_process_neigh,
+	[ZEBRA_TC_NOTIFY_OWNER] = sharp_tc_notify,
 };
 
 void sharp_zebra_init(void)

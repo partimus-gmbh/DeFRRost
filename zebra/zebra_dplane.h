@@ -13,6 +13,7 @@
 #include "lib/nexthop_group.h"
 #include "lib/pbr.h"
 #include "lib/vlan.h"
+#include "lib/tc.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/rib.h"
 #include "zebra/zserv.h"
@@ -601,6 +602,10 @@ const struct ipaddr *dplane_ctx_get_route_gw(const struct zebra_dplane_ctx *ctx)
 void dplane_ctx_set_route_gw(struct zebra_dplane_ctx *ctx, const struct ipaddr *gw);
 
 /* Accessors for traffic control context */
+/* the ZAPI client that asked for a tc operation, ZEBRA_TC_OWNER_ZEBRA: zebra */
+int dplane_ctx_tc_get_sock(const struct zebra_dplane_ctx *ctx);
+/* the filter of a tc filter operation */
+void dplane_ctx_tc_filter_get_filter(const struct zebra_dplane_ctx *ctx, struct tc_filter *filter);
 int dplane_ctx_tc_qdisc_get_kind(const struct zebra_dplane_ctx *ctx);
 const char *
 dplane_ctx_tc_qdisc_get_kind_str(const struct zebra_dplane_ctx *ctx);

@@ -2241,6 +2241,39 @@ stream_failure:
 	return false;
 }
 
+void zapi_tc_notify_encode(struct stream *s, const struct zapi_tc_notify *note)
+{
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_TC_NOTIFY_OWNER, VRF_DEFAULT);
+
+	stream_putw(s, note->request);
+	stream_putc(s, note->done);
+	stream_putl(s, note->error);
+	stream_putl(s, note->ifindex);
+	stream_putl(s, note->handle);
+	stream_putl(s, note->priority);
+	stream_putw(s, note->protocol);
+
+	stream_putw_at(s, 0, stream_get_endp(s));
+}
+
+bool zapi_tc_notify_decode(struct stream *s, struct zapi_tc_notify *note)
+{
+	uint8_t done;
+	uint32_t ifindex;
+
+	memset(note, 0, sizeof(*note));
+	if (!stream_getw2(s, &note->request) || !stream_getc2(s, &done) ||
+	    !stream_getl2(s, &note->error) || !stream_getl2(s, &ifindex) ||
+	    !stream_getl2(s, &note->handle) || !stream_getl2(s, &note->priority) ||
+	    !stream_getw2(s, &note->protocol))
+		return false;
+
+	note->done = done;
+	note->ifindex = ifindex;
+	return true;
+}
+
 int zapi_tc_qdisc_encode(uint8_t cmd, struct stream *s, struct tc_qdisc *qdisc)
 {
 	stream_reset(s);

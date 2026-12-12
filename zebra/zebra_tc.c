@@ -16,6 +16,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_tc.h"
 #include "zebra/debug.h"
+#include "zebra/zapi_msg.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, TC_QDISC, "TC queue discipline");
 DEFINE_MTYPE_STATIC(ZEBRA, TC_CLASS, "TC class");
@@ -23,6 +24,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, TC_FILTER, "TC filter");
 
 DEFINE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
 DEFINE_HOOK(zebra_tc_clsact_deleted, (ifindex_t ifindex), (ifindex));
+DEFINE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
 
 const struct message tc_qdisc_kinds[] = {
 	{ TC_QDISC_HTB, "htb" },
@@ -557,4 +559,88 @@ void zebra_tc_filter_handle_notify(struct zebra_dplane_ctx *ctx)
 	}
 
 	hook_call(zebra_tc_filter_event, &event);
+}
+
+/*
+ * A ZAPI client's add the kernel refused left nothing in the kernel:
+ * its entry leaves the client's table, so that the table holds what is
+ * installed.
+ */
+static void tc_result_release(const struct zebra_tc_result *result)
+{
+	switch (result->op) {
+	case DPLANE_OP_TC_QDISC_INSTALL: {
+		struct zebra_tc_qdisc qdisc = {
+			.qdisc.ifindex = result->ifindex,
+			.qdisc.kind = result->qdisc_kind,
+		};
+
+		tc_qdisc_release(&qdisc, true);
+		break;
+	}
+	case DPLANE_OP_TC_CLASS_ADD: {
+		struct zebra_tc_class class = {
+			.class.ifindex = result->ifindex,
+			.class.handle = result->class_handle,
+		};
+
+		tc_class_release(&class, true);
+		break;
+	}
+	case DPLANE_OP_TC_FILTER_ADD: {
+		struct zebra_tc_filter filter = { .filter = *result->filter };
+
+		tc_filter_release(&filter, true);
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx)
+{
+	struct tc_filter filter;
+	struct zebra_tc_result result = {
+		.op = dplane_ctx_get_op(ctx),
+		.sock = dplane_ctx_tc_get_sock(ctx),
+		.done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS,
+		.ifindex = dplane_ctx_get_ifindex(ctx),
+	};
+
+	if (!result.done)
+		result.error = dplane_ctx_get_errno(ctx);
+
+	switch (result.op) {
+	case DPLANE_OP_TC_QDISC_INSTALL:
+	case DPLANE_OP_TC_QDISC_UNINSTALL:
+		result.qdisc_kind = dplane_ctx_tc_qdisc_get_kind(ctx);
+		break;
+	case DPLANE_OP_TC_CLASS_ADD:
+	case DPLANE_OP_TC_CLASS_DELETE:
+	case DPLANE_OP_TC_CLASS_UPDATE:
+		result.class_handle = dplane_ctx_tc_class_get_handle(ctx);
+		break;
+	case DPLANE_OP_TC_FILTER_ADD:
+	case DPLANE_OP_TC_FILTER_DELETE:
+	case DPLANE_OP_TC_FILTER_UPDATE:
+		dplane_ctx_tc_filter_get_filter(ctx, &filter);
+		result.filter = &filter;
+		break;
+	default:
+		return;
+	}
+
+	if (IS_ZEBRA_DEBUG_TC)
+		zlog_debug("%s: tc result: %s ifindex %d sock %d: %s", __func__,
+			   dplane_op2str(result.op), result.ifindex, result.sock,
+			   result.done ? "done" : safe_strerror(result.error));
+
+	if (result.sock != ZEBRA_TC_OWNER_ZEBRA) {
+		if (!result.done)
+			tc_result_release(&result);
+		zsend_tc_notify_owner(&result);
+	}
+
+	hook_call(zebra_tc_result, &result);
 }
