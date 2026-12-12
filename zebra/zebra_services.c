@@ -355,6 +355,8 @@ struct zsvc_vpls {
 	 */
 	ifindex_t *vrrp_owned;
 	uint vrrp_sets; /* its anycast sets with redundancy-mode vrrp */
+	/* its anycast sets with redundancy-mode external-vrrp */
+	uint external_sets;
 };
 
 struct zsvc_l3vpn {
@@ -529,6 +531,9 @@ static uint zsvc_ra_count;   /* bridge domains with router-advertisement */
 static uint zsvc_vrrp_count; /* anycast sets with redundancy-mode vrrp */
 static uint zsvc_vrrp_held;  /* devices held protodown for them */
 
+/* anycast sets with redundancy-mode external-vrrp */
+static uint zsvc_external_count;
+
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VRRP_INST, "frr-services VRRP instance");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DELIVERY, "frr-services local delivery of a MAC");
 
@@ -542,8 +547,8 @@ static struct tc_filter *zsvc_tc_pending; /* darr */
 /* Whether the pass over the IRB devices has anything to look at. */
 static bool zsvc_irb_devices_used(void)
 {
-	return zsvc_ra_count || zsvc_vrrp_count || zsvc_vrrp_held || darr_len(zsvc_vrrp_insts) ||
-	       darr_len(zsvc_deliveries) || darr_len(zsvc_tc_pending);
+	return zsvc_ra_count || zsvc_vrrp_count || zsvc_external_count || zsvc_vrrp_held ||
+	       darr_len(zsvc_vrrp_insts) || darr_len(zsvc_deliveries) || darr_len(zsvc_tc_pending);
 }
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
@@ -558,6 +563,8 @@ static void zsvc_irb_clear(struct zsvc_vpls *vpls)
 	darr_free(vpls->anycasts);
 	zsvc_vrrp_count -= vpls->vrrp_sets;
 	vpls->vrrp_sets = 0;
+	zsvc_external_count -= vpls->external_sets;
+	vpls->external_sets = 0;
 	darr_free(vpls->unique.addr4);
 	darr_free(vpls->unique.addr6);
 	zsvc_peers_free(&vpls->unique.conflicts);
@@ -1528,7 +1535,8 @@ static bool zsvc_vrrp_master(const struct zsvc_anycast *set, int family, char *w
  * has at least one of the family's addresses. ZSVC_ADV_ADVERTISED if so.
  * The device (also when it is down) and how many of the configured
  * addresses it has are handed back. The routes of a set and the router
- * advertisements of an IRB both go by this one rule.
+ * advertisements of an IRB and the local delivery of a set's MAC go by this
+ * one rule.
  */
 static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct zsvc_adv_part *part,
 					   struct interface **devp, uint *presentp, char *why,
@@ -3060,7 +3068,8 @@ static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 		struct zsvc_adv_part part = {};
 		enum zsvc_adv_state state6;
 
-		if (set->redundancy != ZSVC_VRRP)
+		/* every node serves an all-active set: nothing to hold off */
+		if (set->redundancy == ZSVC_ALL_ACTIVE)
 			continue;
 		part.on_svi = vpls->svi_anycast == (int)idx;
 		part.redundancy = set->redundancy;
@@ -3284,7 +3293,7 @@ static void zsvc_irb_devices_run(struct event *ev)
 		zsvc_snapshot_refresh("IRB devices after a device change");
 	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn) {
 		frr_each (zsvc_vplss, &l3vpn->vplss, vpls) {
-			if (!vpls->ra.configured && !vpls->vrrp_sets &&
+			if (!vpls->ra.configured && !vpls->vrrp_sets && !vpls->external_sets &&
 			    !darr_len(vpls->vrrp_down) && !darr_len(vpls->vrrp_owned))
 				continue;
 			zsvc_vpls_resolve(vpls);
@@ -3585,6 +3594,9 @@ static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node
 				 "ipv6");
 		vpls->vrrp_sets++;
 		zsvc_vrrp_count++;
+	} else if (set->redundancy == ZSVC_EXTERNAL_VRRP) {
+		vpls->external_sets++;
+		zsvc_external_count++;
 	}
 	set->routes = zsvc_get_routes(anode);
 	set->override = zsvc_get_value(anode, &zsvc_setting_info[ZSVC_SET_ND_ANYCAST_OVERRIDE],
