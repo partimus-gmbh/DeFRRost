@@ -9,8 +9,7 @@ that were removed and name no route type any more.
 
 - A ZAPI client that adds routes with a reserved number gets none of them
   into the RIB, and the routes it sends afterwards are still processed.
-  LDP (17) and Babel (23), the neighbours of the reserved numbers, are the
-  controls.
+  LDP (17) and SHARP (24) are the controls.
 - The per protocol route-map displays have a row for every route type and
   none for a reserved number.
 """
@@ -34,10 +33,10 @@ ZCLIENT_H = os.path.join(CWD, "../../../lib/zclient.h")
 ZAPI_SOCKET = "/var/run/frr/zserv.api"
 
 ROUTE_LDP = 17
-ROUTE_BABEL = 23
+ROUTE_SHARP = 24
 RESERVED = [18, 19, 20, 21, 22]
 
-CONTROLS = {"192.0.2.17/32": "ldp", "192.0.2.23/32": "babel"}
+CONTROLS = {"192.0.2.17/32": "ldp", "192.0.2.24/32": "sharp"}
 RESERVED_PREFIXES = {"192.0.2.{}/32".format(num): num for num in RESERVED}
 MARKER = "192.0.2.100/32"
 
@@ -126,7 +125,7 @@ def nhg_subqueue(r1):
 @pytest.fixture(scope="module")
 def control_routes():
     """
-    The router with the LDP (17) and Babel (23) control routes of a raw
+    The router with the LDP (17) and SHARP (24) control routes of a raw
     client in the RIB. Every test that needs them gets them from here, so
     each of the tests can run alone.
     """
@@ -138,7 +137,7 @@ def control_routes():
     start_client(
         r1,
         ROUTE_LDP,
-        [(ROUTE_LDP, "192.0.2.17/32"), (ROUTE_BABEL, "192.0.2.23/32")],
+        [(ROUTE_LDP, "192.0.2.17/32"), (ROUTE_SHARP, "192.0.2.24/32")],
     )
 
     _, result = topotest.run_and_expect(
@@ -149,7 +148,7 @@ def control_routes():
 
 
 def test_neighbour_route_types_accepted(control_routes):
-    "Routes of LDP (17) and Babel (23) from a raw client enter the RIB"
+    "Routes of LDP (17) and SHARP (24) from a raw client enter the RIB"
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -171,10 +170,10 @@ def test_reserved_route_types_rejected(control_routes):
     # zebra handles the messages of one client in order: once the marker
     # route is in the RIB, the routes before it have been handled.
     routes = [(num, prefix) for prefix, num in RESERVED_PREFIXES.items()]
-    start_client(r1, ROUTE_BABEL, routes + [(ROUTE_BABEL, MARKER)])
+    start_client(r1, ROUTE_SHARP, routes + [(ROUTE_SHARP, MARKER)])
 
     expected = dict(CONTROLS)
-    expected[MARKER] = "babel"
+    expected[MARKER] = "sharp"
     _, result = topotest.run_and_expect(
         partial(rib_protocols, r1, expected), None, count=30, wait=1
     )
@@ -212,8 +211,8 @@ def protocol_rows(output):
 
 
 def check_protocol_names(names, what):
-    "LDP and Babel are listed, a reserved number is not"
-    assert "ldp" in names and "babel" in names, "{}: {}".format(what, names)
+    "LDP and SHARP are listed, a reserved number is not"
+    assert "ldp" in names and "sharp" in names, "{}: {}".format(what, names)
     assert "unknown" not in names, "{} lists a reserved route type: {}".format(
         what, names
     )

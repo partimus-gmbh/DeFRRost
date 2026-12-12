@@ -33,13 +33,13 @@ ZCLIENT_H = os.path.join(CWD, "../../../lib/zclient.h")
 ZAPI_SOCKET = "/var/run/frr/zserv.api"
 
 ROUTE_LDP = 17
-ROUTE_BABEL = 23
+ROUTE_SHARP = 24
 RESERVED = [18, 19, 20, 21, 22]
 
 # Identities that are not the one of an LDP session with instance 0.
 OTHER_IDENTITIES = {
     "reserved-protocol": (18, 0),
-    "other-protocol": (ROUTE_BABEL, 0),
+    "other-protocol": (ROUTE_SHARP, 0),
     "other-instance": (ROUTE_LDP, 5),
 }
 
@@ -493,10 +493,10 @@ def test_ftn_route_node_released():
     run_session(
         r1,
         [
-            hello(ROUTE_BABEL),
-            route_add(ROUTE_BABEL, prefix),
-            labels("MPLS_LABELS_ADD", 1400, (prefix, ROUTE_BABEL), 2400),
-            labels("MPLS_LABELS_DELETE", 1400, (prefix, ROUTE_BABEL)),
+            hello(ROUTE_SHARP),
+            route_add(ROUTE_SHARP, prefix),
+            labels("MPLS_LABELS_ADD", 1400, (prefix, ROUTE_SHARP), 2400),
+            labels("MPLS_LABELS_DELETE", 1400, (prefix, ROUTE_SHARP)),
             labels("MPLS_LABELS_ADD", 1410, None, 2410),
         ],
         hold=True,
@@ -601,7 +601,7 @@ def test_ftn_uninstall_same_instance_removes_labels():
 # to hear about such a client. zebra stores no registration for a
 # protocol that names no route type and announces none.
 
-SUBSCRIBER = (ROUTE_BABEL, 0, 0)
+SUBSCRIBER = (ROUTE_SHARP, 0, 0)
 PRODUCER = (ROUTE_LDP, 0, 0)
 OPAQUE_MEMORY = "ZAPI Opaque Information"
 
@@ -633,7 +633,7 @@ def subscriber_sync():
     not read from a session that closes, and the answer to a request
     shows that it read the messages before.
     """
-    return [get_chunk(ROUTE_BABEL, 0, 0, 1), recv("GET_LABEL_CHUNK")]
+    return [get_chunk(ROUTE_SHARP, 0, 0, 1), recv("GET_LABEL_CHUNK")]
 
 
 def wait_for_opaque_memory(r1, expected, what):
@@ -655,7 +655,7 @@ def test_opaque_registration_valid():
     results = run_session(
         r1,
         [
-            hello(ROUTE_BABEL),
+            hello(ROUTE_SHARP),
             opaque_notify(True, msg_type, SUBSCRIBER),
             opaque_register("OPAQUE_REGISTER", msg_type, PRODUCER),
             recv("OPAQUE_NOTIFY"),
@@ -668,7 +668,7 @@ def test_opaque_registration_valid():
     run_session(
         r1,
         [
-            hello(ROUTE_BABEL),
+            hello(ROUTE_SHARP),
             opaque_register("OPAQUE_UNREGISTER", msg_type, PRODUCER),
             opaque_notify(False, msg_type, SUBSCRIBER),
         ]
@@ -685,7 +685,7 @@ def test_opaque_reserved_producer_refused():
 
     # A subscriber hears about a producer that registered before it. The
     # first notification must be the one of the LDP producer.
-    steps = [hello(ROUTE_BABEL)]
+    steps = [hello(ROUTE_SHARP)]
     for num in RESERVED:
         steps.append(opaque_register("OPAQUE_REGISTER", msg_type, (num, 0, 0)))
     steps += [
@@ -709,7 +709,7 @@ def test_opaque_reserved_subscriber_refused():
     msg_type = 0x70000003
     before = memory_count(r1, OPAQUE_MEMORY)
 
-    steps = [hello(ROUTE_BABEL)]
+    steps = [hello(ROUTE_SHARP)]
     for num in RESERVED:
         steps.append(opaque_notify(True, msg_type, (num, 0, 0)))
     steps += [
