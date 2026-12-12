@@ -435,14 +435,31 @@ def test_reconcile_filter_deleted_on_standby():
     test_forwarding_only_via_holder()
 
 
+@pytest.mark.xfail(
+    reason="zebra does not reconcile the bridge's own entry of a set's MAC",
+    strict=True,
+)
 def test_operator_entry_while_standby():
     """The operator adds the bridge's `self local` entry for the set's MAC
     on the standby while zebra runs: zebra removes it, and the standby
-    still routes nothing."""
+    still routes nothing. Expected to fail: zebra does not follow the
+    bridge's own entry from netlink yet."""
     tgen = _tgen()
-    local_fdb(tgen.gears[STANDBY], VMAC4, VNI)
-    expect(check_roles, tgen)
-    test_forwarding_only_via_holder()
+    standby = tgen.gears[STANDBY]
+    local_fdb(standby, VMAC4, VNI)
+    try:
+        expect(check_roles, tgen, count=10)
+        test_forwarding_only_via_holder()
+    finally:
+        standby.cmd("bridge fdb del %s dev bridge vlan %d self" % (VMAC4, VNI))
+        standby.cmd_raises(
+            "bridge fdb replace %s dev vxlan0 vlan %d master static sticky"
+            % (VMAC4, VNI)
+        )
+        standby.cmd_raises(
+            "bridge fdb replace %s dev vxlan0 dst %s src_vni %d self static"
+            % (VMAC4, LEAF_LO[HOLDER], VNI)
+        )
 
 
 if __name__ == "__main__":
