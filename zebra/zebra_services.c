@@ -3311,6 +3311,35 @@ static int zsvc_tc_result(const struct zebra_tc_result *r)
 	return 0;
 }
 
+/*
+ * Whether the kernel refused the drop filter of a delivery of the set's
+ * MACs, described into buf: the node routes for that MAC.
+ */
+static bool zsvc_delivery_refusal(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
+				  char *buf, size_t len)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i) {
+		const struct zsvc_delivery *d = *i;
+		struct interface *svi;
+
+		if (!zsvc_delivery_of(d, vpls) || d->state != ZSVC_DELIVERY_NOT_SERVING ||
+		    !d->refused)
+			continue;
+		if ((!set->has4 || memcmp(&d->mac, &set->mac4, ETH_ALEN)) &&
+		    (!set->has6 || memcmp(&d->mac, &set->mac6, ETH_ALEN)))
+			continue;
+		svi = zsvc_if_lookup(d->svi_ifindex);
+		snprintfrr(buf, len,
+			   "the kernel refused the drop filter for %pEA on %s (%s): a filter of another holds preference %u, this node routes for the MAC",
+			   &d->mac, svi ? svi->name : "the SVI", safe_strerror(d->refused),
+			   ZSVC_TC_PREF);
+		return true;
+	}
+	return false;
+}
+
 /* mgmtd applied the configuration: the filters found before it are judged. */
 void zebra_services_config_ready(void)
 {
@@ -4042,13 +4071,16 @@ static struct yang_data *zsvc_set_state_elem(struct nb_cb_get_elem_args *args,
 					     const struct zsvc_vpls *vpls, int idx, bool detail)
 {
 	enum zsvc_adv_state state;
-	char why[160];
+	char why[256];
 
 	if (!vpls->has_irb)
 		return NULL;
 	state = zsvc_set_eval(vpls, idx, NULL, NULL, why, sizeof(why));
 	if (!detail)
 		return yang_data_new_string(args->xpath, zsvc_adv_state_names[state]);
+	/* a node that does not serve, but routes for the MAC: the first thing to know */
+	if (idx >= 0 && zsvc_delivery_refusal(vpls, &vpls->anycasts[idx], why, sizeof(why)))
+		return yang_data_new_string(args->xpath, why);
 	if (!zsvc_adv_state_is_mismatch(state) || !why[0])
 		return NULL;
 	return yang_data_new_string(args->xpath, why);
