@@ -1281,19 +1281,6 @@ static void zsvc_vrrp_sweep(void)
 	}
 }
 
-/* vrrpd went: the next one subscribes again. */
-static int zsvc_vrrp_client_close(struct zserv *client)
-{
-	struct zsvc_vrrp_inst **i;
-
-	if (client != zsvc_vrrp_client)
-		return 0;
-	zsvc_vrrp_client = NULL;
-	darr_foreach_p (zsvc_vrrp_insts, i)
-		(*i)->sent = false;
-	return 0;
-}
-
 /* ZEBRA_SVC_VRRP_SUBSCRIBE: vrrpd connected, every binding is sent again. */
 void zsvc_vrrp_subscribe(struct zserv *client)
 {
@@ -1320,17 +1307,97 @@ static const char *const zsvc_vrrp_state_names[] = {
 	[ZSVC_VRRP_MASTER] = "master",
 };
 
+/* The family of the VRRP instance that elects for a family of a set. */
+static int zsvc_vrrp_inst_family(const struct zsvc_anycast *set, int family)
+{
+	return set->vrrp_ipv4_over_ipv6 ? AF_INET6 : family;
+}
+
+/* ZEBRA_SVC_VRRP_STATE: vrrpd reports the state of an instance. */
+void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st)
+{
+	struct zsvc_vrrp_inst *inst;
+	struct zsvc_l3vpn *l3vpn;
+	struct zsvc_vpls *vpls;
+
+	if (client != zsvc_vrrp_client) {
+		zlog_warn("frr-services: VRRP state of %s/%s/%s from %s, which did not subscribe, ignored",
+			  st->key.l3vpn, st->key.vpls, st->key.set,
+			  zebra_route_string(client->proto));
+		return;
+	}
+	inst = zsvc_vrrp_inst_get(&st->key);
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("frr-services: l3vpn %s vpls %s set %s: VRRP %s instance %s%s%s",
+			   st->key.l3vpn, st->key.vpls, st->key.set,
+			   st->key.family == AF_INET6 ? "IPv6" : "IPv4",
+			   zsvc_vrrp_state_names[st->state], st->reason[0] ? ": " : "", st->reason);
+	inst->reported = true;
+	inst->state = *st;
+	l3vpn = zsvc_l3vpn_find(st->key.l3vpn);
+	vpls = l3vpn ? zsvc_vpls_find(l3vpn, st->key.vpls) : NULL;
+	if (vpls)
+		zsvc_vpls_schedule(vpls);
+}
+
+/* vrrpd went: no instance has a state, every set stands by. */
+static int zsvc_vrrp_client_close(struct zserv *client)
+{
+	struct zsvc_vrrp_inst **i;
+	struct zsvc_l3vpn *l3vpn;
+	struct zsvc_vpls *vpls;
+
+	if (client != zsvc_vrrp_client)
+		return 0;
+	zsvc_vrrp_client = NULL;
+	darr_foreach_p (zsvc_vrrp_insts, i) {
+		(*i)->reported = false;
+		(*i)->sent = false;
+	}
+	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn)
+		frr_each (zsvc_vplss, &l3vpn->vplss, vpls)
+			if (vpls->vrrp_sets)
+				zsvc_vpls_schedule(vpls);
+	return 0;
+}
+
 /*
  * The state of the VRRP instance that elects for a vrrp set's family, with
  * why it is in initialize into why. With vrrp/ipv4/advertisement-family
- * ipv6 the IPv6 instance elects for both families. zebra learns no state
- * from vrrpd yet, so every instance is in initialize: the set serves on no
- * node.
+ * ipv6 the IPv6 instance elects for both families. Only what a connected
+ * vrrpd reported counts: without it, or without a binding, the instance is
+ * in initialize and the set serves on no node.
  */
 static enum zsvc_vrrp_state zsvc_vrrp_state(const struct zsvc_anycast *set, int family, char *why,
 					    size_t whylen)
 {
-	snprintfrr(why, whylen, "vrrpd is not connected");
+	struct zapi_svc_vrrp_key key;
+	const struct zsvc_vrrp_inst *inst;
+
+	why[0] = '\0';
+	if (!zsvc_vrrp_client) {
+		snprintfrr(why, whylen, "vrrpd is not connected");
+		return ZSVC_VRRP_INITIALIZE;
+	}
+	zsvc_vrrp_key(&key, set, zsvc_vrrp_inst_family(set, family));
+	inst = zsvc_vrrp_inst_find(&key);
+	if (inst && inst->sent && !inst->bind.bound) {
+		snprintfrr(why, whylen, "%s", inst->bind.reason);
+		return ZSVC_VRRP_INITIALIZE;
+	}
+	if (!inst || !inst->reported) {
+		snprintfrr(why, whylen, "vrrpd reported no state");
+		return ZSVC_VRRP_INITIALIZE;
+	}
+	switch (inst->state.state) {
+	case ZAPI_SVC_VRRP_MASTER:
+		return ZSVC_VRRP_MASTER;
+	case ZAPI_SVC_VRRP_BACKUP:
+		return ZSVC_VRRP_BACKUP;
+	case ZAPI_SVC_VRRP_INITIALIZE:
+		break;
+	}
+	snprintfrr(why, whylen, "%s", inst->state.reason[0] ? inst->state.reason : "initialize");
 	return ZSVC_VRRP_INITIALIZE;
 }
 

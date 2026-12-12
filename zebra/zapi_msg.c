@@ -1662,6 +1662,19 @@ static void zread_svc_vrrp_subscribe(ZAPI_HANDLER_ARGS)
 	zsvc_vrrp_subscribe(client);
 }
 
+/* ZEBRA_SVC_VRRP_STATE: vrrpd reports the state of a VRRP instance of a vrrp set. */
+static void zread_svc_vrrp_state(ZAPI_HANDLER_ARGS)
+{
+	struct zapi_svc_vrrp_state st;
+
+	if (zapi_svc_vrrp_state_decode(msg, &st) < 0) {
+		zlog_warn("%s: malformed VRRP state from %s", __func__,
+			  zebra_route_string(client->proto));
+		return;
+	}
+	zsvc_vrrp_state_report(client, &st);
+}
+
 bool zserv_nexthop_num_warn(const char *caller, const struct prefix *p,
 			    const unsigned int nexthop_num)
 {
@@ -4120,6 +4133,7 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 	[ZEBRA_SRV6_MANAGER_GET_SRV6_SID] = zread_srv6_manager_request,
 	[ZEBRA_SRV6_MANAGER_RELEASE_SRV6_SID] = zread_srv6_manager_request,
 	[ZEBRA_SVC_VRRP_SUBSCRIBE] = zread_svc_vrrp_subscribe,
+	[ZEBRA_SVC_VRRP_STATE] = zread_svc_vrrp_state,
 	[ZEBRA_SRV6_MANAGER_GET_LOCATOR] = zread_srv6_manager_request,
 	[ZEBRA_CLIENT_CAPABILITIES] = zread_client_capabilities,
 	[ZEBRA_NEIGH_DISCOVER] = zread_neigh_discover,

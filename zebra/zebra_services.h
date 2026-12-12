@@ -194,6 +194,13 @@ struct zserv;
  * instances of the vrrp sets, all of them now and every change.
  */
 extern void zsvc_vrrp_subscribe(struct zserv *client);
+/*
+ * ZEBRA_SVC_VRRP_STATE: the state of a VRRP instance, from the client that
+ * subscribed. zebra serves a family of a vrrp set only while it reports
+ * master, and drops every state when the client goes.
+ */
+struct zapi_svc_vrrp_state;
+extern void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st);
 
 /*
  * L3VNIs: who may own the L3VNI of a VRF, by VRF name. ZSVC_L3_LEGACY is
