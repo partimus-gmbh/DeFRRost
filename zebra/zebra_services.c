@@ -620,7 +620,7 @@ static int zsvc_bgp_client_change(struct zserv *client);
 void zebra_services_init(void)
 {
 	hook_register(zserv_client_close, zsvc_vrrp_client_close);
-	hook_register(zserv_client_connect, zsvc_bgp_client_change);
+	hook_register(zserv_client_hello, zsvc_bgp_client_change);
 	hook_register(zserv_client_close, zsvc_bgp_client_change);
 }
 
@@ -637,6 +637,8 @@ void zebra_services_terminate(void)
 		zsvc_vrrp_inst_free(0);
 	darr_free(zsvc_vrrp_insts);
 	hook_unregister(zserv_client_close, zsvc_vrrp_client_close);
+	hook_unregister(zserv_client_hello, zsvc_bgp_client_change);
+	hook_unregister(zserv_client_close, zsvc_bgp_client_change);
 	event_cancel(&zsvc_irb_devices_ev);
 	darr_free(zsvc_vni_devs);
 	darr_free(zsvc_vlan_svis);
