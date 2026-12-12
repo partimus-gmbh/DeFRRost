@@ -195,7 +195,6 @@ include tools/subdir.am
 include mgmtd/subdir.am
 
 include bgpd/subdir.am
-include ripd/subdir.am
 include ripngd/subdir.am
 include ospfd/subdir.am
 include ospf6d/subdir.am
@@ -227,7 +226,6 @@ rc_SCRIPTS = \
 	pkgsrc/bgpd.sh \
 	pkgsrc/ospf6d.sh \
 	pkgsrc/ospfd.sh \
-	pkgsrc/ripd.sh \
 	pkgsrc/ripngd.sh \
 	pkgsrc/zebra.sh \
 	pkgsrc/mgmtd.sh \
@@ -291,7 +289,6 @@ EXTRA_DIST += \
 	pbrd/Makefile \
 	pimd/Makefile \
 	qpb/Makefile \
-	ripd/Makefile \
 	ripngd/Makefile \
 	staticd/Makefile \
 	tests/Makefile \
@@ -348,7 +345,7 @@ redistclean:
 	$(MAKE) distclean CONFIG_CLEAN_FILES="$(filter-out $(EXTRA_DIST), $(CONFIG_CLEAN_FILES))"
 
 indent:
-	tools/indent.py `find sharpd bgpd mgmtd eigrpd include isisd lib nhrpd ospf6d ospfd pimd qpb ripd vtysh zebra -name '*.[ch]' | grep -v include/linux`
+	tools/indent.py `find sharpd bgpd mgmtd eigrpd include isisd lib nhrpd ospf6d ospfd pimd qpb vtysh zebra -name '*.[ch]' | grep -v include/linux`
 
 if HAVE_GCOV
 

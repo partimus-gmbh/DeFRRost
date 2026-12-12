@@ -166,14 +166,14 @@ def test_policy_text_leaves_every_daemon_file(tmp_path):
     assert sres.ok, sres.refusals
     files = {
         rel: sres.outputs.get(rel) or (root / rel).read_text()
-        for rel in ("r1/bgpd.conf", "r1/ripd.conf", "r1/ripngd.conf", "r1/zebra.conf")
+        for rel in ("r1/bgpd.conf", "r1/ripngd.conf", "r1/zebra.conf")
     }
-    for rel in ("r1/bgpd.conf", "r1/ripd.conf", "r1/ripngd.conf"):
+    for rel in ("r1/bgpd.conf", "r1/ripngd.conf"):
         assert "route-map" not in files[rel], rel
         assert "prefix-list" not in files[rel], rel
     zebra = files["r1/zebra.conf"].split("\nyang-config json\n")[0]
     assert "route-map" not in zebra
-    assert "router rip" in files["r1/ripd.conf"]
+    assert "router ripng" in files["r1/ripngd.conf"]
 
 
 def test_the_same_name_defined_differently_stops_the_conversion(tmp_path):

@@ -14,7 +14,6 @@ struct event_loop;
 extern struct event_loop *master;
 
 #define VTYSH_ZEBRA     0x00001
-#define VTYSH_RIPD      0x00002
 #define VTYSH_RIPNGD    0x00004
 #define VTYSH_OSPFD     0x00008
 #define VTYSH_OSPF6D    0x00010
@@ -46,7 +45,7 @@ extern struct event_loop *master;
  * run on it (logging & co. should stay in a fixed/frozen config, and
  * things like prefix lists are not even initialised) */
 #define VTYSH_ALL                                                                                 \
-	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_LDPD |       \
+	VTYSH_ZEBRA | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_LDPD |       \
 		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_NHRPD |               \
 		VTYSH_EIGRPD | VTYSH_BABELD | VTYSH_SHARPD | VTYSH_PBRD | VTYSH_STATICD |         \
 		VTYSH_BFDD | VTYSH_FABRICD | VTYSH_VRRPD | VTYSH_PATHD | VTYSH_MGMTD
@@ -54,18 +53,18 @@ extern struct event_loop *master;
 	VTYSH_BABELD | VTYSH_BGPD | VTYSH_EIGRPD | VTYSH_ISISD |  \
 		VTYSH_FABRICD | VTYSH_LDPD | VTYSH_NHRPD | VTYSH_OSPF6D |      \
 		VTYSH_OSPFD | VTYSH_PBRD | VTYSH_PIMD | VTYSH_PIM6D |          \
-		VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_VRRPD | VTYSH_ZEBRA
+		VTYSH_RIPNGD | VTYSH_VRRPD | VTYSH_ZEBRA
 
 #define VTYSH_AFFMAP VTYSH_ISISD | VTYSH_MGMTD
 #define VTYSH_RMAP_SHOW                                                        \
-	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
+	VTYSH_ZEBRA | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
 		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D |          \
 		VTYSH_EIGRPD | VTYSH_FABRICD
 #define VTYSH_ACCESS_LIST_SHOW                                                                    \
-	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
+	VTYSH_ZEBRA | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
 		VTYSH_ISISD | VTYSH_PIMD | VTYSH_EIGRPD | VTYSH_FABRICD | VTYSH_BABELD
 #define VTYSH_PREFIX_LIST_SHOW                                                                    \
-	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
+	VTYSH_ZEBRA | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
 		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_EIGRPD | VTYSH_FABRICD |           \
 		VTYSH_BABELD
 #define VTYSH_INTERFACE_SUBSET                                                 \
@@ -87,7 +86,7 @@ extern struct event_loop *master;
  * keeps the host and logging commands of its own.
  */
 #define VTYSH_MGMT_BACKEND                                                     \
-	VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_STATICD | VTYSH_ZEBRA
+	VTYSH_RIPNGD | VTYSH_STATICD | VTYSH_ZEBRA
 #define VTYSH_MGMT_FRONTEND VTYSH_MGMTD
 
 #define VTYSH_NON_MGMTD ((VTYSH_ALL) & ~(VTYSH_MGMT_BACKEND))
@@ -201,6 +200,7 @@ struct vtysh_client {
 	uint32_t lost_msgs;
 };
 
-extern struct vtysh_client vtysh_client[22];
+extern struct vtysh_client vtysh_client[];
+extern const unsigned int vtysh_client_count;
 
 #endif /* VTYSH_H */

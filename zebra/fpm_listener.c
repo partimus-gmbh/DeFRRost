@@ -361,9 +361,6 @@ netlink_prot_to_s(unsigned char prot)
 	case RTPROT_OSPF:
 		return "OSPF";
 
-	case RTPROT_RIP:
-		return "RIP";
-
 	case RTPROT_RIPNG:
 		return "RIPNG";
 

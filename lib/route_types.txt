@@ -51,7 +51,8 @@ ZEBRA_ROUTE_KERNEL,     kernel,    zebra,  'K', 1, 1, 1,     "kernel route",  ze
 ZEBRA_ROUTE_CONNECT,    connected, zebra,  'C', 1, 1, 1,     "connected",     zebra
 ZEBRA_ROUTE_LOCAL,      local,     zebra,  'L', 1, 1, 1,     "local",         zebra
 ZEBRA_ROUTE_STATIC,     static,    zebra,  'S', 1, 1, 1,     "static",        zebra
-ZEBRA_ROUTE_RIP,        rip,       ripd,   'R', 1, 0, 1,     "RIP",           ripd
+# Number 5 belonged to RIP, which was removed: retired, never reuse it.
+reserved
 ZEBRA_ROUTE_RIPNG,      ripng,     ripngd, 'R', 0, 1, 1,     "RIPng",         ripngd
 ZEBRA_ROUTE_OSPF,       ospf,      ospfd,  'O', 1, 0, 1,     "OSPF",          ospfd
 ZEBRA_ROUTE_OSPF6,      ospf6,     ospf6d, 'O', 0, 1, 1,     "OSPFv3",        ospf6d
@@ -97,7 +98,6 @@ ZEBRA_ROUTE_KERNEL, "Kernel routes (not installed via the zebra RIB)"
 ZEBRA_ROUTE_CONNECT,"Connected routes (directly attached subnet or host)"
 ZEBRA_ROUTE_LOCAL,  "Local routes (directly attached host route)"
 ZEBRA_ROUTE_STATIC, "Statically configured routes"
-ZEBRA_ROUTE_RIP,    "Routing Information Protocol (RIP)"
 ZEBRA_ROUTE_RIPNG,  "Routing Information Protocol next-generation (IPv6) (RIPng)"
 ZEBRA_ROUTE_OSPF,   "Open Shortest Path First (OSPFv2)"
 ZEBRA_ROUTE_OSPF6,  "Open Shortest Path First (IPv6) (OSPFv3)"

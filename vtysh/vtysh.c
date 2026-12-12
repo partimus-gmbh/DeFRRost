@@ -113,14 +113,9 @@ static void vtysh_pager_envdef(bool fallback)
 
 /* --- */
 
-/*
- * When updating this array, remember to change the array size here and in
- * vtysh.h
- */
 struct vtysh_client vtysh_client[] = {
 	{.name = "mgmtd", .flag = VTYSH_MGMTD},
 	{.name = "zebra", .flag = VTYSH_ZEBRA},
-	{.name = "ripd", .flag = VTYSH_RIPD},
 	{.name = "ripngd", .flag = VTYSH_RIPNGD},
 	{.name = "ospfd", .flag = VTYSH_OSPFD},
 	{.name = "ospf6d", .flag = VTYSH_OSPF6D},
@@ -141,6 +136,8 @@ struct vtysh_client vtysh_client[] = {
 	{.name = "pim6d", .flag = VTYSH_PIM6D},
 	{.name = "watchfrr", .flag = VTYSH_WATCHFRR},
 };
+
+const unsigned int vtysh_client_count = array_size(vtysh_client);
 
 /* Searches for client by name, returns index */
 static int vtysh_client_lookup(const char *name)
@@ -1328,13 +1325,6 @@ static char **new_completion(const char *text, int start, int end)
 }
 
 /* Vty node structures. */
-static struct cmd_node rip_node = {
-	.name = "rip",
-	.node = RIP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
 static struct cmd_node isis_node = {
 	.name = "isis",
 	.node = ISIS_NODE,
@@ -1801,15 +1791,6 @@ DEFUNSH(VTYSH_KEYS, key, key_cmd, "key (0-2147483647)",
 	vty->node = KEYCHAIN_KEY_NODE;
 	return CMD_SUCCESS;
 }
-
-#ifdef HAVE_RIPD
-DEFUNSH(VTYSH_MGMTD, router_rip, router_rip_cmd, "router rip [vrf NAME]",
-	ROUTER_STR "RIP\n" VRF_CMD_HELP_STR)
-{
-	vty->node = RIP_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* HAVE_RIPD */
 
 #ifdef HAVE_RIPNGD
 DEFUNSH(VTYSH_MGMTD, router_ripng, router_ripng_cmd, "router ripng [vrf NAME]",
@@ -2378,20 +2359,6 @@ DEFUNSH(VTYSH_ZEBRA, exit_srv6_sid_format, exit_srv6_sid_format_cmd,
 		vty->node = SRV6_SID_FORMATS_NODE;
 	return CMD_SUCCESS;
 }
-
-#ifdef HAVE_RIPD
-DEFUNSH(VTYSH_MGMTD, vtysh_exit_ripd, vtysh_exit_ripd_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_MGMTD, vtysh_quit_ripd, vtysh_quit_ripd_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit_ripd(self, vty, argc, argv);
-}
-#endif /* HAVE_RIPD */
 
 #ifdef HAVE_RIPNGD
 DEFUNSH(VTYSH_MGMTD, vtysh_exit_ripngd, vtysh_exit_ripngd_cmd, "exit",
@@ -5115,7 +5082,6 @@ void vtysh_init_vty(void)
 	cmd_variable_handler_register(vtysh_var_handler);
 
 	install_node(&babel_node);
-	install_node(&rip_node);
 	install_node(&ripng_node);
 	install_node(&ospf_node);
 	install_node(&ospf6_node);
@@ -5167,14 +5133,6 @@ void vtysh_init_vty(void)
 	install_node(&srv6_sid_format_uncompressed_f4024_node);
 
 	vtysh_init_cmd();
-
-	/* ripd */
-#ifdef HAVE_RIPD
-	install_element(CONFIG_NODE, &router_rip_cmd);
-	install_element(RIP_NODE, &vtysh_exit_ripd_cmd);
-	install_element(RIP_NODE, &vtysh_quit_ripd_cmd);
-	install_element(RIP_NODE, &vtysh_end_all_cmd);
-#endif /* HAVE_RIPD */
 
 	/* ripngd */
 #ifdef HAVE_RIPNGD

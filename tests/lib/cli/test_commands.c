@@ -43,13 +43,6 @@ static struct cmd_node bgp_node = {
 	.prompt = "%s(config-router)# ",
 };
 
-static struct cmd_node rip_node = {
-	.name = "rip",
-	.node = RIP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
 static struct cmd_node isis_node = {
 	.name = "isis",
 	.node = ISIS_NODE,
@@ -200,7 +193,6 @@ static void test_init(void)
 	nb_init(master, NULL, 0, false);
 
 	install_node(&bgp_node);
-	install_node(&rip_node);
 	install_node(&interface_node);
 	install_node(&rmap_node);
 	install_node(&zebra_node);

@@ -15,7 +15,7 @@ import pytest
 from lib.common_config import retry
 from lib.topogen import Topogen
 
-pytestmark = [pytest.mark.ripd, pytest.mark.mgmtd]
+pytestmark = [pytest.mark.mgmtd]
 
 
 @pytest.fixture(scope="module")

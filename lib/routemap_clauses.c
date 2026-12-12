@@ -50,7 +50,6 @@
 #define D_OSPF6 ROUTEMAP_DAEMON_OSPF6D
 #define D_ISIS	(ROUTEMAP_DAEMON_ISISD | ROUTEMAP_DAEMON_FABRICD)
 #define D_PIM	(ROUTEMAP_DAEMON_PIMD | ROUTEMAP_DAEMON_PIM6D)
-#define D_RIP	ROUTEMAP_DAEMON_RIPD
 #define D_RIPNG ROUTEMAP_DAEMON_RIPNGD
 
 #define L_ACCESS(t) .list = ROUTEMAP_LIST_ACCESS, .list_type = ROUTEMAP_LIST_TYPE_##t
@@ -69,22 +68,22 @@
 const struct routemap_clause routemap_clauses[] = {
 	/* frr-route-map: handed to the daemon by the hooks of lib/routemap_northbound.c */
 	{ MOD_RM, "interface", CL_MATCH, "interface",
-	  D_BGP | D_ZEBRA | D_OSPF | D_OSPF6 | D_RIP | D_RIPNG, HOOK(MATCH_INTERFACE),
+	  D_BGP | D_ZEBRA | D_OSPF | D_OSPF6 | D_RIPNG, HOOK(MATCH_INTERFACE),
 	  OPS("interface") },
 	{ MOD_RM, "ipv4-address-list", CL_MATCH, "ip address",
-	  D_BGP | D_ZEBRA | D_OSPF | D_ISIS | D_RIP, L_ACCESS(IPV4), HOOK(MATCH_IP_ADDRESS),
+	  D_BGP | D_ZEBRA | D_OSPF | D_ISIS, L_ACCESS(IPV4), HOOK(MATCH_IP_ADDRESS),
 	  OPS("list-name") },
 	{ MOD_RM, "ipv4-prefix-list", CL_MATCH, "ip address prefix-list",
-	  D_BGP | D_ZEBRA | D_OSPF | D_ISIS | D_RIP, L_PREFIX(IPV4),
+	  D_BGP | D_ZEBRA | D_OSPF | D_ISIS, L_PREFIX(IPV4),
 	  HOOK(MATCH_IP_ADDRESS_PREFIX_LIST), OPS("list-name") },
 	{ MOD_RM, "ipv4-next-hop-list", CL_MATCH, "ip next-hop",
-	  D_BGP | D_ZEBRA | D_OSPF | D_RIP, L_ACCESS(IPV4), HOOK(MATCH_IP_NEXT_HOP),
+	  D_BGP | D_ZEBRA | D_OSPF, L_ACCESS(IPV4), HOOK(MATCH_IP_NEXT_HOP),
 	  OPS("list-name") },
 	{ MOD_RM, "ipv4-next-hop-prefix-list", CL_MATCH, "ip next-hop prefix-list",
-	  D_BGP | D_ZEBRA | D_OSPF | D_RIP, L_PREFIX(IPV4), HOOK(MATCH_IP_NEXT_HOP_PREFIX_LIST),
+	  D_BGP | D_ZEBRA | D_OSPF, L_PREFIX(IPV4), HOOK(MATCH_IP_NEXT_HOP_PREFIX_LIST),
 	  OPS("list-name") },
 	{ MOD_RM, "ipv4-next-hop-type", CL_MATCH, "ip next-hop type",
-	  D_BGP | D_ZEBRA | D_OSPF | D_RIP, HOOK(MATCH_IP_NEXT_HOP_TYPE),
+	  D_BGP | D_ZEBRA | D_OSPF, HOOK(MATCH_IP_NEXT_HOP_TYPE),
 	  OPS("ipv4-next-hop-type") },
 	{ MOD_RM, "ipv6-address-list", CL_MATCH, "ipv6 address",
 	  D_BGP | D_ZEBRA | D_ISIS | D_RIPNG, L_ACCESS(IPV6), HOOK(MATCH_IPV6_ADDRESS),
@@ -99,18 +98,18 @@ const struct routemap_clause routemap_clauses[] = {
 	{ MOD_RM, "ipv6-next-hop-type", CL_MATCH, "ipv6 next-hop type",
 	  D_BGP | D_ZEBRA, HOOK(MATCH_IPV6_NEXT_HOP_TYPE), OPS("ipv6-next-hop-type") },
 	{ MOD_RM, "match-metric", CL_MATCH, "metric",
-	  D_BGP | D_RIP | D_RIPNG, HOOK(MATCH_METRIC), OPS("metric") },
+	  D_BGP | D_RIPNG, HOOK(MATCH_METRIC), OPS("metric") },
 	{ MOD_RM, "match-tag", CL_MATCH, "tag",
-	  D_BGP | D_ZEBRA | D_OSPF | D_OSPF6 | D_ISIS | D_RIP | D_RIPNG, HOOK(MATCH_TAG),
+	  D_BGP | D_ZEBRA | D_OSPF | D_OSPF6 | D_ISIS | D_RIPNG, HOOK(MATCH_TAG),
 	  OPS("tag") },
 	{ MOD_RM, "ipv4-next-hop", CL_SET, "ip next-hop",
-	  D_BGP | D_RIP, HOOK(SET_IP_NEXTHOP), OPS("ipv4-address"), RANK(REPLACE, "next-hop"),
+	  D_BGP, HOOK(SET_IP_NEXTHOP), OPS("ipv4-address"), RANK(REPLACE, "next-hop"),
 	  .flags = F_RIB },
 	{ MOD_RM, "ipv6-next-hop", CL_SET, "ipv6 next-hop local",
 	  D_BGP | D_RIPNG, HOOK(SET_IPV6_NEXTHOP_LOCAL), OPS("ipv6-address"),
 	  RANK(REPLACE, "ipv6-next-hop-local"), .flags = F_RIB },
 	{ MOD_RM, "set-metric", CL_SET, "metric",
-	  D_BGP | D_OSPF | D_OSPF6 | D_ISIS | D_RIP | D_RIPNG, HOOK(SET_METRIC),
+	  D_BGP | D_OSPF | D_OSPF6 | D_ISIS | D_RIPNG, HOOK(SET_METRIC),
 	  OPS("value|add-metric|subtract-metric|use-round-trip-time|add-round-trip-time|"
 	      "subtract-round-trip-time|use-igp|use-aigp"),
 	  RANK(REPLACE, "metric"), .flags = F_RIB },
@@ -120,7 +119,7 @@ const struct routemap_clause routemap_clauses[] = {
 	{ MOD_RM, "set-max-metric", CL_SET, "max-metric", D_OSPF, HOOK(SET_MAX_METRIC),
 	  OPS("max-metric"), RANK(ADD, "metric") },
 	{ MOD_RM, "set-tag", CL_SET, "tag",
-	  D_BGP | D_OSPF | D_OSPF6 | D_RIP | D_RIPNG, HOOK(SET_TAG), OPS("tag"),
+	  D_BGP | D_OSPF | D_OSPF6 | D_RIPNG, HOOK(SET_TAG), OPS("tag"),
 	  RANK(REPLACE, "tag"), .flags = F_RIB },
 	{ MOD_RM, "set-sr-te-color", CL_SET, "sr-te color", D_BGP, HOOK(SET_SRTE_COLOR),
 	  OPS("policy"), RANK(REPLACE, "sr-te-color") },
@@ -383,8 +382,6 @@ const char *routemap_daemon_name(unsigned int daemon)
 		return "pimd";
 	case ROUTEMAP_DAEMON_PIM6D:
 		return "pim6d";
-	case ROUTEMAP_DAEMON_RIPD:
-		return "ripd";
 	case ROUTEMAP_DAEMON_RIPNGD:
 		return "ripngd";
 	}
@@ -591,8 +588,6 @@ const struct routemap_context_info routemap_contexts[ROUTEMAP_CTX_END] = {
 					      "zebra/zebra_routemap.c zebra_import_table_route_map_check" },
 	[ROUTEMAP_CTX_ZEBRA_NHT] = { "zebra-nht", D_ZEBRA, ROUTEMAP_SETS_NONE,
 				     "zebra/zebra_routemap.c zebra_nht_route_map_check" },
-	[ROUTEMAP_CTX_RIPD_REDISTRIBUTE] = { "ripd-redistribute", D_RIP, ROUTEMAP_SETS_ALL,
-					     "ripd/ripd.c rip_output_process" },
 	[ROUTEMAP_CTX_RIPNGD_REDISTRIBUTE] = { "ripngd-redistribute", D_RIPNG, ROUTEMAP_SETS_ALL,
 					       "ripngd/ripngd.c ripng_output_process" },
 };
@@ -718,10 +713,6 @@ const struct routemap_reader routemap_readers[] = {
 	  M_NONE },
 	{ "eigrpd", R_ACL, "distribute-list", "eigrpd/eigrp_filter.c",
 	  "eigrp_distribute_update", M_NONE },
-	{ "ripd", R_ACL, "distribute-list", "ripd/ripd.c", "rip_filter", M_NONE },
-	{ "ripd", R_ACL, "offset-list", "ripd/rip_offset.c", "rip_offset_list_apply_in",
-	  M_NONE },
-	{ "ripd", R_MAP, "redistribute route-map", "ripd/ripd.c", "rip_output_process", M_DENY },
 	{ "ripngd", R_ACL, "distribute-list", "ripngd/ripngd.c", "ripng_filter", M_NONE },
 	{ "ripngd", R_MAP, "redistribute route-map", "ripngd/ripngd.c", "ripng_output_process",
 	  M_DENY },
@@ -785,8 +776,6 @@ const struct routemap_process routemap_processes[] = {
 	{ "zebra", D_ZEBRA, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO, "zebra/main.c" },
 	{ "bgpd", D_BGP, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO,
 	  "bgpd/bgp_main.c bgpd/bgpd.c" },
-	{ "ripd", D_RIP, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO,
-	  "ripd/rip_main.c ripd/ripd.c" },
 	{ "ripngd", D_RIPNG, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO,
 	  "ripngd/ripng_main.c ripngd/ripngd.c" },
 	{ "ospfd", D_OSPF, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO |

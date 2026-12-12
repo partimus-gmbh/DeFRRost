@@ -2063,10 +2063,6 @@ module frr-bgp {
               "OSPFv2 (IPv4) or OSPFv3 (IPv6), the instance without a
                number.";
           }
-          enum rip {
-            description
-              "RIP (IPv4) or RIPng (IPv6).";
-          }
           enum sharp {
             description
               "sharpd test routes.";

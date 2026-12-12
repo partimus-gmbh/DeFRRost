@@ -34,7 +34,6 @@ user_RSTFILES = \
 	doc/user/pathd.rst \
 	doc/user/pim.rst \
 	doc/user/pimv6.rst \
-	doc/user/ripd.rst \
 	doc/user/pbr.rst \
 	doc/user/ripngd.rst \
 	doc/user/routemap.rst \

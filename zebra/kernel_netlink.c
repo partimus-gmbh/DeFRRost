@@ -138,7 +138,6 @@ static const struct message rtproto_str[] = {
 	{RTPROT_BGP, "BGP"},
 	{RTPROT_OSPF, "OSPF"},
 	{RTPROT_ISIS, "IS-IS"},
-	{RTPROT_RIP, "RIP"},
 	{RTPROT_RIPNG, "RIPNG"},
 	{RTPROT_ZSTATIC, "static"},
 	{0}};

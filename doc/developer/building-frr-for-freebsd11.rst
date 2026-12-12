@@ -112,7 +112,6 @@ For individual config files:
    sudo touch /usr/local/etc/frr/ospfd.conf
    sudo touch /usr/local/etc/frr/pbrd.conf
    sudo touch /usr/local/etc/frr/pimd.conf
-   sudo touch /usr/local/etc/frr/ripd.conf
    sudo touch /usr/local/etc/frr/ripngd.conf
    sudo touch /usr/local/etc/frr/staticd.conf
    sudo touch /usr/local/etc/frr/zebra.conf

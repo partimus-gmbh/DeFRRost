@@ -640,9 +640,6 @@ endif
 if PIMD
 rt_enabled += --enabled pimd
 endif
-if RIPD
-rt_enabled += --enabled ripd
-endif
 if RIPNGD
 rt_enabled += --enabled ripngd
 endif

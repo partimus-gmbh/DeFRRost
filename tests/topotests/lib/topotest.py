@@ -1103,7 +1103,6 @@ def proto_name_to_number(protocol):
         "bgp": "186",
         "isis": "187",
         "ospf": "188",
-        "rip": "189",
         "ripng": "190",
         "nhrp": "191",
         "eigrp": "192",
@@ -1777,7 +1776,6 @@ class Router(Node):
                     "zebra",
                     "bfdd",
                     "bgpd",
-                    "ripd",
                     "ripngd",
                     "ospfd",
                     "ospf6d",
@@ -1855,7 +1853,6 @@ class Router(Node):
         self.skip_remove_ips = False
         self.daemons = {
             "zebra": 0,
-            "ripd": 0,
             "ripngd": 0,
             "ospfd": 0,
             "ospf6d": 0,
@@ -2811,12 +2808,7 @@ class Router(Node):
             return daemon in output
 
         def _check_connected_to_mgmtd(self, daemon):
-            if (
-                daemon == "staticd"
-                or daemon == "zebra"
-                or daemon == "ripd"
-                or daemon == "ripngd"
-            ):
+            if daemon == "staticd" or daemon == "zebra" or daemon == "ripngd":
                 output = self.cmd("vtysh -c 'show mgmt backend-adapter all'")
                 return daemon in output
             else:

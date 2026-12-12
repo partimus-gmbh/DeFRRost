@@ -465,8 +465,6 @@ the same distances that other routing suites have chosen.
 +------------+-----------+
 | OPENFABRIC | 115       |
 +------------+-----------+
-| RIP        | 120       |
-+------------+-----------+
 | Table      | 150       |
 +------------+-----------+
 | SHARP      | 150       |
@@ -651,7 +649,7 @@ ECMP can be inspected in zebra by doing a ``show ip route X`` command.
 .. code-block:: shell
 
    eva# show ip route 4.4.4.4/32
-   Codes: K - kernel route, C - connected, S - static, R - RIP,
+   Codes: K - kernel route, C - connected, S - static,
           O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
           T - Table, A - Babel, D - SHARP,
           F - PBR, f - OpenFabric,
@@ -790,7 +788,7 @@ in routing entry, and can be configured like a route:
 
       zebra(configure)# ip route 1.1.1.1/32 10.0.1.1 label 777
       zebra# show ip route
-      Codes: K - kernel route, C - connected, S - static, R - RIP,
+      Codes: K - kernel route, C - connected, S - static,
       O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
       T - Table, A - Babel, D - SHARP,
       F - PBR,
@@ -1276,7 +1274,6 @@ kernel.
    - openfabric,
    - ospf,
    - ospf6,
-   - rip,
    - sharp,
    - static,
    - ripng,
@@ -1295,7 +1292,7 @@ kernel.
 
 The following creates a prefix-list that matches all addresses, a route-map
 that sets the preferred source address, and applies the route-map to all
-*rip* routes.
+*ospf* routes.
 
 .. code-block:: frr
 
@@ -1304,7 +1301,7 @@ that sets the preferred source address, and applies the route-map to all
      match ip address prefix-list ANY
      set src 10.0.0.1
 
-   ip protocol rip route-map RM1
+   ip protocol ospf route-map RM1
 
 IPv6 example for OSPFv3.
 
@@ -1619,7 +1616,7 @@ zebra Terminal Mode Commands
 
     Router# show ip route
     Codes: K - kernel route, C - connected, L - local, S - static,
-           R - RIP, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
+           O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
            T - Table, A - Babel, D - SHARP,
            F - PBR, f - OpenFabric, t - Table-Direct,
            > - selected route, * - FIB route, q - queued, r - rejected, b - backup
@@ -1768,7 +1765,7 @@ zebra Terminal Mode Commands
 
       Router# show ip route failed
       Codes: K - kernel route, C - connected, L - local, S - static,
-             R - RIP, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
+             O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
              T - Table, A - Babel, F - PBR,
              f - OpenFabric, t - Table-Direct,
              > - selected route, * - FIB route, q - queued, r - rejected, b - backup

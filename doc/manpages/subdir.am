@@ -20,7 +20,6 @@ man_RSTFILES = \
 	doc/manpages/frr-ospfd.rst \
 	doc/manpages/frr-pbrd.rst \
 	doc/manpages/frr-pimd.rst \
-	doc/manpages/frr-ripd.rst \
 	doc/manpages/frr-ripngd.rst \
 	doc/manpages/frr-sharpd.rst \
 	doc/manpages/frr-staticd.rst \

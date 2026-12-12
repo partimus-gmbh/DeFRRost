@@ -111,7 +111,6 @@ These following options control the daemon's VTY (interactive command line) inte
    Default ports are:::
 
       zebra           2601
-      ripd            2602
       ripngd          2603
       ospfd           2604
       bgpd            2605

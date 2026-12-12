@@ -194,7 +194,7 @@ struct route_entry {
  * sub-queue 4: connected
  * sub-queue 5: kernel
  * sub-queue 6: static
- * sub-queue 7: RIP, RIPng, OSPF, OSPF6, IS-IS, EIGRP, NHRP
+ * sub-queue 7: RIPng, OSPF, OSPF6, IS-IS, EIGRP, NHRP
  * sub-queue 8: iBGP, eBGP
  * sub-queue 9: any other origin (if any) typically those that
  *              don't generate routes

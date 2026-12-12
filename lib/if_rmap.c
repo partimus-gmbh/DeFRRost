@@ -179,35 +179,6 @@ static int if_route_map_handler(struct vty *vty, bool no, const char *dir,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-DEFPY_YANG(if_ipv4_route_map, if_ipv4_route_map_cmd,
-	   "route-map ROUTE-MAP <in$in|out> IFNAME",
-	   "Route map set\n"
-	   "Route map name\n"
-	   "Route map set for input filtering\n"
-	   "Route map set for output filtering\n" INTERFACE_STR)
-{
-	const char *dir = in ? "in" : "out";
-	const char *other_dir = in ? "out" : "in";
-
-	return if_route_map_handler(vty, false, dir, other_dir, ifname,
-				    route_map);
-}
-
-DEFPY_YANG(no_if_ipv4_route_map, no_if_ipv4_route_map_cmd,
-	   "no route-map [ROUTE-MAP] <in$in|out> IFNAME",
-	   NO_STR
-	   "Route map set\n"
-	   "Route map name\n"
-	   "Route map set for input filtering\n"
-	   "Route map set for output filtering\n" INTERFACE_STR)
-{
-	const char *dir = in ? "in" : "out";
-	const char *other_dir = in ? "out" : "in";
-
-	return if_route_map_handler(vty, true, dir, other_dir, ifname,
-				    route_map);
-}
-
 /*
  * CLI infra requires new handlers for ripngd
  */
@@ -298,10 +269,7 @@ struct if_rmap_ctx *if_rmap_ctx_create(const char *name)
 
 void if_rmap_init(int node)
 {
-	if (node == RIP_NODE) {
-		install_element(RIP_NODE, &if_ipv4_route_map_cmd);
-		install_element(RIP_NODE, &no_if_ipv4_route_map_cmd);
-	} else if (node == RIPNG_NODE) {
+	if (node == RIPNG_NODE) {
 		install_element(RIPNG_NODE, &if_ipv6_route_map_cmd);
 		install_element(RIPNG_NODE, &no_if_ipv6_route_map_cmd);
 	}

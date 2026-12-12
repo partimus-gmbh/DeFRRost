@@ -99,8 +99,8 @@ enum node_type {
 	INTERFACE_NODE,		 /* Interface mode node. */
 	NH_GROUP_NODE,		 /* Nexthop-Group mode node. */
 	ZEBRA_NODE,		 /* zebra connection node. */
-	RIP_NODE,		 /* RIP protocol mode node. */
-	RIPNG_NODE,		 /* RIPng protocol mode node. */
+	/* ZEBRA_NODE + 1 belonged to RIP: retired, never reuse it */
+	RIPNG_NODE = ZEBRA_NODE + 2, /* RIPng protocol mode node. */
 	BABEL_NODE,		 /* BABEL protocol mode node. */
 	EIGRP_NODE,		 /* EIGRP protocol mode node. */
 	BGP_NODE,		 /* BGP protocol mode which includes BGP4+ */
@@ -407,7 +407,6 @@ struct cmd_node {
 #define IGNORED_IN_NO_STR "Ignored value in no form\n"
 #define REDIST_STR "Redistribute information from another routing protocol\n"
 #define CLEAR_STR "Reset functions\n"
-#define RIP_STR "RIP information\n"
 #define EIGRP_STR "EIGRP information\n"
 #define BGP_STR "BGP information\n"
 #define BGP_SOFT_STR "Soft reconfig inbound and outbound updates\n"

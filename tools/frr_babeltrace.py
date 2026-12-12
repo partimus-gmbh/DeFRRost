@@ -149,7 +149,6 @@ def zebra_route_string(proto_val):
         2: "connected",  # ZEBRA_ROUTE_CONNECT
         3: "local",  # ZEBRA_ROUTE_LOCAL
         4: "static",  # ZEBRA_ROUTE_STATIC
-        5: "rip",  # ZEBRA_ROUTE_RIP
         6: "ripng",  # ZEBRA_ROUTE_RIPNG
         7: "ospf",  # ZEBRA_ROUTE_OSPF
         8: "ospf6",  # ZEBRA_ROUTE_OSPF6

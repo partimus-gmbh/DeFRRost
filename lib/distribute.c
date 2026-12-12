@@ -453,7 +453,7 @@ int group_distribute_list_create_helper(
 }
 
 /*
- * XPath: /frr-ripd:ripd/instance/distribute-lists/distribute-list/{in,out}/{access,prefix}-list
+ * XPath: /frr-ripngd:ripngd/instance/distribute-lists/distribute-list/{in,out}/{access,prefix}-list
  */
 
 static int distribute_list_leaf_update(const struct lyd_node *dnode,

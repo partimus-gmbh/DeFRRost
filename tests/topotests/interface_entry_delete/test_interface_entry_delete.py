@@ -11,7 +11,7 @@ kernel where it had an effect, as when each node is deleted on its own. An
 interface or a VRF the kernel has stays and works on, one it does not have
 goes with the entry.
 
-r1 and r2 share s1 and run RIP over it. r1's address on r1-eth0, its
+r1 and r2 share s1, r2 reaches r1 over it. r1's address on r1-eth0, its
 loopback address and its VRF red come from the kernel, not from FRR. The
 tests run in order, each from the state the one before left.
 """
@@ -28,7 +28,7 @@ from lib.topogen import Topogen
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
-pytestmark = [pytest.mark.ripd, pytest.mark.mgmtd]
+pytestmark = [pytest.mark.mgmtd]
 
 LOOPBACK = "10.254.1.1/32"
 EXTRA = "10.9.9.1/24"
@@ -41,9 +41,6 @@ R1_ETH0 = [
     " ip address %s" % EXTRA,
     " no link-detect",
     " bandwidth 1000",
-    " ip rip receive version 1",
-    " ip rip split-horizon poisoned-reverse",
-    " ip rip authentication key-chain KC",
     "exit",
 ]
 
@@ -100,27 +97,16 @@ def kernel_addresses(router, ifname):
     return sorted(line.split()[3] for line in out.splitlines() if line.strip())
 
 
-def rip_interface(router, ifname):
-    "ripd's send and receive versions and key chain of ifname, joined."
-    out = router.vtysh_cmd("show ip rip status")
-    for line in out.splitlines():
-        words = line.split()
-        if words and words[0] == ifname:
-            return " ".join(words[1:])
-    return None
-
-
 def running(router):
     return router.vtysh_cmd("show running-config")
 
 
-def r2_learns_loopback(r2):
+def r2_reaches_r1(r2):
     def check():
-        out = json.loads(r2.vtysh_cmd("show ip route %s json" % LOOPBACK) or "{}")
-        protocols = [route.get("protocol") for route in out.get(LOOPBACK, [])]
-        return None if "rip" in protocols else "r2 routes: %s" % out
+        status, out, _ = r2.net.cmd_status("ping -c 1 -W 1 192.168.10.1", warn=False)
+        return None if status == 0 else "r2 cannot reach r1: %s" % out
 
-    expect(check, "r2 learns r1's loopback over RIP")
+    expect(check, "r2 reaches r1 over s1")
 
 
 def r1_eth0_configured(r1):
@@ -135,8 +121,6 @@ def r1_eth0_configured(r1):
             wrong.append("bandwidth %s" % got.get("bandwidth"))
         if EXTRA not in kernel_addresses(r1, "r1-eth0"):
             wrong.append("no %s in the kernel" % EXTRA)
-        if rip_interface(r1, "r1-eth0") != "2 1 KC":
-            wrong.append("ripd: %s" % rip_interface(r1, "r1-eth0"))
         return ", ".join(wrong) or None
 
     expect(check, "r1-eth0 configured")
@@ -156,22 +140,20 @@ def r1_eth0_unconfigured(r1):
         addresses = kernel_addresses(r1, "r1-eth0")
         if addresses != ["192.168.10.1/24"]:
             wrong.append("kernel addresses %s" % addresses)
-        if rip_interface(r1, "r1-eth0") != "2 1 2":
-            wrong.append("ripd: %s" % rip_interface(r1, "r1-eth0"))
         return ", ".join(wrong) or None
 
     expect(check, "r1-eth0 unconfigured")
 
 
-def test_rip_runs(tgen):
+def test_link_works(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r2_learns_loopback(tgen.gears["r2"])
+    r2_reaches_r1(tgen.gears["r2"])
 
 
 def test_live_interface_unconfigured(tgen):
-    """The entry of r1-eth0 goes in one commit: what zebra and ripd had
-    below it goes, r1-eth0 stays up and RIP runs on over it."""
+    """The entry of r1-eth0 goes in one commit: what zebra had below it
+    goes, r1-eth0 stays up and r2 reaches r1 over it."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -181,9 +163,9 @@ def test_live_interface_unconfigured(tgen):
     configure(r1, ["no interface r1-eth0"])
     r1_eth0_unconfigured(r1)
     assert "interface r1-eth0" not in running(r1)
-    for daemon in ("zebra", "ripd"):
+    for daemon in ("zebra",):
         assert "r1-eth0" in oper_interfaces(r1, daemon), daemon
-    r2_learns_loopback(tgen.gears["r2"])
+    r2_reaches_r1(tgen.gears["r2"])
 
 
 def test_live_interface_configured_again(tgen):
@@ -192,7 +174,7 @@ def test_live_interface_configured_again(tgen):
     r1 = tgen.gears["r1"]
     configure(r1, R1_ETH0)
     r1_eth0_configured(r1)
-    r2_learns_loopback(tgen.gears["r2"])
+    r2_reaches_r1(tgen.gears["r2"])
     configure(r1, ["no interface r1-eth0"])
     r1_eth0_unconfigured(r1)
 
@@ -207,15 +189,14 @@ def test_interface_not_in_the_kernel_goes(tgen):
             "interface %s" % GHOST,
             " description nowhere",
             " ip address 10.7.7.1/24",
-            " ip rip receive version 1",
             "exit",
         ],
     )
-    for daemon in ("zebra", "ripd"):
+    for daemon in ("zebra",):
         assert GHOST in oper_interfaces(r1, daemon), daemon
 
     configure(r1, ["no interface %s" % GHOST])
-    for daemon in ("zebra", "ripd"):
+    for daemon in ("zebra",):
         assert GHOST not in oper_interfaces(r1, daemon), daemon
     assert GHOST not in zebra_interfaces(r1)
     assert "interface %s" % GHOST not in running(r1)
@@ -235,7 +216,6 @@ def test_unconfigured_interface_leaves_the_kernel(tgen):
             "interface %s" % DUMMY,
             " description short-lived",
             " ip address 10.6.6.1/24",
-            " ip rip receive version 1",
             "exit",
         ],
     )
@@ -252,13 +232,13 @@ def test_unconfigured_interface_leaves_the_kernel(tgen):
         else "addresses %s" % kernel_addresses(r1, DUMMY),
         "%s without addresses" % DUMMY,
     )
-    for daemon in ("zebra", "ripd"):
+    for daemon in ("zebra",):
         assert DUMMY in oper_interfaces(r1, daemon), daemon
 
     r1.cmd_raises("ip link del %s" % DUMMY)
 
     def gone():
-        left = [d for d in ("zebra", "ripd") if DUMMY in oper_interfaces(r1, d)]
+        left = [d for d in ("zebra",) if DUMMY in oper_interfaces(r1, d)]
         return "%s still has %s" % (left, DUMMY) if left else None
 
     expect(gone, "%s gone from the daemons" % DUMMY)
@@ -334,7 +314,7 @@ def test_default_vrf_unconfigured(tgen):
         "the default VRF unconfigured",
     )
     assert "ip nht resolve-via-default" not in running(r1)
-    r2_learns_loopback(tgen.gears["r2"])
+    r2_reaches_r1(tgen.gears["r2"])
 
 
 def test_memory_leak(tgen):

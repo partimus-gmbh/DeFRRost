@@ -111,8 +111,6 @@ struct ferr {
 #define PBR_FERR_END        0x0AFFFFFF
 #define PIM_FERR_START      0x0B000001
 #define PIM_FERR_STOP       0x0BFFFFFF
-#define RIP_FERR_START      0x0C000001
-#define RIP_FERR_STOP       0x0CFFFFFF
 #define RIPNG_FERR_START    0x0D000001
 #define RIPNG_FERR_STOP     0x0DFFFFFF
 #define SHARP_FERR_START    0x0E000001

@@ -70,10 +70,6 @@ module frr-route-types {
         value 4;
         description "Static route";
       }
-      enum rip {
-        value 5;
-        description "RIP route";
-      }
       enum ospf {
         value 7;
         description "OSPF route";

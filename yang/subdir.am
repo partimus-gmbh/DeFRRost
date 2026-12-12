@@ -8,10 +8,10 @@ EXTRA_DIST += yang/embedmodel.py
 
 # use .yang.c files like this:
 #
-# ripd_ripd_SOURCES = \
+# staticd_staticd_SOURCES = \
 #	...
-# nodist_ripd_ripd_SOURCES = \
-#	yang/frr-ripd.yang.c \
+# nodist_staticd_staticd_SOURCES = \
+#	yang/frr-staticd.yang.c \
 #	# end
 #
 # Note that putting the .yang.c file into a static library.a will NOT work
@@ -57,10 +57,6 @@ endif
 
 if EIGRPD
 dist_yangmodels_DATA += yang/frr-eigrpd.yang
-endif
-
-if RIPD
-dist_yangmodels_DATA += yang/frr-ripd.yang
 endif
 
 if RIPNGD

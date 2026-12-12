@@ -1295,8 +1295,6 @@ REDIST = {
     "kernel": "kernel",
     "connected": "connected",
     "static": "static",
-    "rip": "rip",
-    "ripng": "rip",
     "ospf": "ospf",
     "ospf6": "ospf",
     "isis": "isis",
@@ -1307,8 +1305,8 @@ REDIST = {
     "nhrp": "nhrp",
     "local": "local",
 }
-REDIST_V4_ONLY = {"rip", "ospf", "eigrp"}
-REDIST_V6_ONLY = {"ripng", "ospf6"}
+REDIST_V4_ONLY = {"ospf", "eigrp"}
+REDIST_V6_ONLY = {"ospf6"}
 
 
 class Reader:

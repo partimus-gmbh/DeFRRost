@@ -973,7 +973,6 @@ static const struct {
 	{ "nhrp", { [AFI_IP] = ZEBRA_ROUTE_NHRP, [AFI_IP6] = ZEBRA_ROUTE_NHRP } },
 	{ "openfabric", { [AFI_IP] = ZEBRA_ROUTE_OPENFABRIC, [AFI_IP6] = ZEBRA_ROUTE_OPENFABRIC } },
 	{ "ospf", { [AFI_IP] = ZEBRA_ROUTE_OSPF, [AFI_IP6] = ZEBRA_ROUTE_OSPF6 } },
-	{ "rip", { [AFI_IP] = ZEBRA_ROUTE_RIP, [AFI_IP6] = ZEBRA_ROUTE_RIPNG } },
 	{ "sharp", { [AFI_IP] = ZEBRA_ROUTE_SHARP, [AFI_IP6] = ZEBRA_ROUTE_SHARP } },
 	{ "static", { [AFI_IP] = ZEBRA_ROUTE_STATIC, [AFI_IP6] = ZEBRA_ROUTE_STATIC } },
 };

@@ -109,7 +109,7 @@ How to Announce EIGRP route
 
 Redistribute routes into EIGRP:
 
-.. clicmd:: redistribute <babel|bgp|connected|isis|kernel|openfabric|ospf|rip|sharp|static|table> [metric (1-4294967295) (0-4294967295) (0-255) (1-255) (1-65535)]
+.. clicmd:: redistribute <babel|bgp|connected|isis|kernel|openfabric|ospf|sharp|static|table> [metric (1-4294967295) (0-4294967295) (0-255) (1-255) (1-65535)]
 
    The ``redistribute`` family of commands imports routing information from
    other sources into EIGRP's tables. Redistribution may be disabled with the

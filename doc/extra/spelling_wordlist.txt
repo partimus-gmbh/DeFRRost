@@ -176,8 +176,6 @@ Reservable
 rfc
 RFP
 RIBs
-ripd
-Ripd
 ripng
 ripngd
 Roughan

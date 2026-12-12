@@ -17,7 +17,6 @@
 #include "log_vty.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_ds.h"
-#include "ripd/rip_nb.h"
 #include "ripngd/ripng_nb.h"
 #include "routemap.h"
 #include "routing_nb.h"
@@ -230,9 +229,6 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&ietf_key_chain_deviation_info,
 	&ietf_srv6_types_info,
 
-#ifdef HAVE_RIPD
-	&frr_ripd_cli_info,
-#endif
 #ifdef HAVE_RIPNGD
 	&frr_ripngd_cli_info,
 #endif

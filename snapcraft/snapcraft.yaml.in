@@ -1,7 +1,7 @@
 name: frr
 version: '@VERSION@'
-summary: FRRouting BGP/OSPFv2/OSPFv3/ISIS/RIP/RIPng/PIM/LDP/EIGRP/BFD routing daemon
-description: BGP/OSPFv2/OSPFv3/ISIS/RIP/RIPng/PIM/LDP/EIGRP/BFD routing daemon
+summary: FRRouting BGP/OSPFv2/OSPFv3/ISIS/RIPng/PIM/LDP/EIGRP/BFD routing daemon
+description: BGP/OSPFv2/OSPFv3/ISIS/RIPng/PIM/LDP/EIGRP/BFD routing daemon
  FRRouting (FRR) is free software which manages TCP/IP based routing
  protocols. It supports BGP4, BGP4+, OSPFv2, OSPFv3, IS-IS, RIPv1, RIPv2,
  RIPng, PIM, LDP, Babel, EIGRP, PBR (Policy-based routing), PATHD (Segment
@@ -53,13 +53,6 @@ apps:
             - network-control
     isisd:
         command: bin/isisd-service
-        daemon: simple
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    ripd:
-        command: bin/ripd-service
         daemon: simple
         plugs:
             - network
@@ -184,12 +177,6 @@ apps:
             - network-control
     isisd-debug:
         command: sbin/isisd -f $SNAP_DATA/isisd.conf --pid_file $SNAP_DATA/isisd.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    ripd-debug:
-        command: sbin/ripd -f $SNAP_DATA/ripd.conf --pid_file $SNAP_DATA/ripd.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
         plugs:
             - network
             - network-bind
@@ -395,7 +382,6 @@ parts:
             ospfd.conf.default: etc/frr/ospfd.conf.default
             pimd.conf.default: etc/frr/pimd.conf.default
             pim6d.conf.default: etc/frr/pim6d.conf.default
-            ripd.conf.default: etc/frr/ripd.conf.default
             ripngd.conf.default: etc/frr/ripngd.conf.default
             ldpd.conf.default: etc/frr/ldpd.conf.default
             nhrpd.conf.default: etc/frr/nhrpd.conf.default

@@ -89,7 +89,6 @@ module frr-eigrpd {
     type enumeration {
       enum connected;
       enum static;
-      enum rip;
       enum ospf;
       enum isis;
       enum bgp;

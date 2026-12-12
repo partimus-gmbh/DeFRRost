@@ -51,10 +51,12 @@ extern "C" {
 #define ROUTEMAP_DAEMON_FABRICD 0x0020
 #define ROUTEMAP_DAEMON_PIMD	0x0040
 #define ROUTEMAP_DAEMON_PIM6D	0x0080
-#define ROUTEMAP_DAEMON_RIPD	0x0100
+/* 0x0100 belonged to ripd: retired, never reuse it */
 #define ROUTEMAP_DAEMON_RIPNGD	0x0200
 /* every bit above: the first bit that is not a daemon */
 #define ROUTEMAP_DAEMON_END 0x0400
+/* the bits below ROUTEMAP_DAEMON_END that no daemon has */
+#define ROUTEMAP_DAEMON_RETIRED 0x0100
 
 enum routemap_clause_kind {
 	ROUTEMAP_CLAUSE_MATCH,
@@ -244,7 +246,7 @@ extern bool routemap_clauses_share_rule(const struct routemap_clause *a,
 
 /*
  * The bindings that apply a route-map and that mgmtd sees: the consumer
- * kinds of bgpd, and the maps of zebra, ripd and ripngd.
+ * kinds of bgpd, and the maps of zebra and ripngd.
  */
 enum routemap_context {
 	/* a neighbor's import and export map */
@@ -279,9 +281,9 @@ enum routemap_context {
 	ROUTEMAP_CTX_ZEBRA_PROTOCOL,
 	ROUTEMAP_CTX_ZEBRA_IMPORT_TABLE,
 	ROUTEMAP_CTX_ZEBRA_NHT,
-	/* the redistribute maps of ripd and ripngd */
-	ROUTEMAP_CTX_RIPD_REDISTRIBUTE,
-	ROUTEMAP_CTX_RIPNGD_REDISTRIBUTE,
+	/* ROUTEMAP_CTX_ZEBRA_NHT + 1 belonged to ripd: retired, never reuse it */
+	/* the redistribute map of ripngd */
+	ROUTEMAP_CTX_RIPNGD_REDISTRIBUTE = ROUTEMAP_CTX_ZEBRA_NHT + 2,
 	/* the first value that is not a context */
 	ROUTEMAP_CTX_END,
 };

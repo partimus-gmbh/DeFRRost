@@ -33,7 +33,7 @@ frr_top_src = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 # not quite obvious...
 
 daemon_flags = {
-    "lib/libagentx.c": "VTYSH_ISISD|VTYSH_RIPD|VTYSH_OSPFD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA",
+    "lib/libagentx.c": "VTYSH_ISISD|VTYSH_OSPFD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA",
     "lib/filter.c": "VTYSH_ACL_SHOW",
     "lib/host_cli.c": "VTYSH_NON_MGMTD",
     "lib/if.c": "VTYSH_INTERFACE",
@@ -121,11 +121,23 @@ class NodeDict(defaultdict):
         text = nodes.group(1)
         text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
         text = re.sub(r"//.*?$", "", text, flags=re.M)
-        text = text.replace(",", " ")
-        text = text.split()
-
-        for i, name in enumerate(text):
-            cls.nodenames[i] = name
+        values = {}
+        nodeid = 0
+        for entry in text.split(","):
+            entry = entry.split("=")
+            name = entry[0].strip()
+            if not name:
+                continue
+            if len(entry) > 1:
+                # "NAME = OTHER + N" leaves a gap for a retired node
+                expr = entry[1].split("+")
+                nodeid = sum(
+                    values[term.strip()] if term.strip() in values else int(term, 0)
+                    for term in expr
+                )
+            values[name] = nodeid
+            cls.nodenames[nodeid] = name
+            nodeid += 1
 
 
 class CommandEntry:
@@ -226,7 +238,7 @@ class CommandEntry:
                 }
             else:
                 return {
-                    "VTYSH_RIPD|VTYSH_OSPFD|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIMD|VTYSH_EIGRPD|VTYSH_BABELD|VTYSH_ISISD|VTYSH_FABRICD"
+                    "VTYSH_OSPFD|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIMD|VTYSH_EIGRPD|VTYSH_BABELD|VTYSH_ISISD|VTYSH_FABRICD"
                 }
 
         if defun_file == "lib/if_rmap.c":

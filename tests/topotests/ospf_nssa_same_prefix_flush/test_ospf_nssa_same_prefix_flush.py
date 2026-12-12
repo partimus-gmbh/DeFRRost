@@ -50,7 +50,7 @@ def tgen(request):
 
     # For all routers arrange for:
     # - starting zebra using config file from <rtrname>/zebra.conf
-    # - starting ripd using an empty config file.
+    # - starting ospfd and staticd using an empty config file.
     # - loading frr config file from <rtrname>/frr.conf
     for router in router_list.values():
         router.load_config(TopoRouter.RD_ZEBRA)
