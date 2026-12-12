@@ -15,9 +15,11 @@
 #include "lib/termtable.h"
 #include "lib/vty.h"
 #include "lib/vrf.h"
+#include "lib/zclient.h"
 
 #include "vrrp.h"
 #include "vrrp_debug.h"
+#include "vrrp_services.h"
 #include "vrrp_vty.h"
 #include "vrrp_zebra.h"
 #include "vrrpd/vrrp_vty_clippy.c"
@@ -395,6 +397,15 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 	prefix_mac2str(&vr->v6->vmac, ethstr6, sizeof(ethstr6));
 
 	json_object_int_add(j, "vrid", vr->vrid);
+	if (vr->services) {
+		const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
+		struct json_object *set = json_object_new_object();
+
+		json_object_string_add(set, "l3vpn", key->l3vpn);
+		json_object_string_add(set, "vpls", key->vpls);
+		json_object_string_add(set, "anycast", key->set);
+		json_object_object_add(j, "servicesSet", set);
+	}
 	json_object_int_add(j, "version", vr->version);
 	json_object_boolean_add(j, "autoconfigured", vr->autoconf);
 	json_object_boolean_add(j, "shutdown", vr->shutdown);
@@ -503,6 +514,12 @@ static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 	struct ttable *tt = ttable_new(&ttable_styles[TTSTYLE_BLANK]);
 
 	ttable_add_row(tt, "%s|%u", "Virtual Router ID", vr->vrid);
+	if (vr->services) {
+		const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
+
+		ttable_add_row(tt, "%s|l3vpn %s vpls %s anycast %s", "Services Set", key->l3vpn,
+			       key->vpls, key->set);
+	}
 	if (vr->services)
 		ttable_add_row(tt, "%s|IPv4 %hhu, IPv6 %hhu", "Protocol Version", vr->v4->version,
 			       vr->v6->version);

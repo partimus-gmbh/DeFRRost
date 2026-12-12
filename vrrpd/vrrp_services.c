@@ -368,6 +368,11 @@ void vrrp_services_if_change(void)
 }
 
 /* A classic virtual router went: a set waiting for its VRID may run. */
+const struct zapi_svc_vrrp_key *vrrp_services_key(const struct vrrp_vrouter *vr)
+{
+	return vr->services ? &vr->services->key : NULL;
+}
+
 void vrrp_services_vrid_released(void)
 {
 	struct vrrp_svc_set **i;

@@ -23,7 +23,9 @@ extern const struct frr_yang_module_info frr_services_vrrpd_info;
 #define VRRP_SERVICES_CONFIG_XPATHS VRRP_SERVICES_L3VPN "/vrf", VRRP_SERVICES_L3VPN "/vpls/irb"
 
 struct vrrp_router;
+struct vrrp_vrouter;
 struct zapi_svc_vrrp_binding;
+struct zapi_svc_vrrp_key;
 
 /* An instance changed its state: a services instance reports it to zebra. */
 extern void vrrp_services_state_changed(struct vrrp_router *r);
@@ -37,5 +39,7 @@ extern void vrrp_services_if_change(void);
 extern void vrrp_services_vrid_released(void);
 /* Free the sets and their virtual routers (vrrp_fini()). */
 extern void vrrp_services_fini(void);
+/* The set vr runs for (key.family unused), NULL for a classic router. */
+extern const struct zapi_svc_vrrp_key *vrrp_services_key(const struct vrrp_vrouter *vr);
 
 #endif /* __VRRP_SERVICES_H__ */
