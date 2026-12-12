@@ -23,7 +23,6 @@ extern struct event_loop *master;
 #define VTYSH_WATCHFRR  0x00200
 #define VTYSH_NHRPD     0x00400
 #define VTYSH_EIGRPD    0x00800
-#define VTYSH_BABELD    0x01000
 #define VTYSH_SHARPD    0x02000
 #define VTYSH_PBRD      0x04000
 #define VTYSH_STATICD   0x08000
@@ -46,10 +45,10 @@ extern struct event_loop *master;
 #define VTYSH_ALL                                                                                 \
 	VTYSH_ZEBRA | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_LDPD |       \
 		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_NHRPD |               \
-		VTYSH_EIGRPD | VTYSH_BABELD | VTYSH_SHARPD | VTYSH_PBRD | VTYSH_STATICD |         \
+		VTYSH_EIGRPD | VTYSH_SHARPD | VTYSH_PBRD | VTYSH_STATICD |         \
 		VTYSH_BFDD | VTYSH_FABRICD | VTYSH_VRRPD | VTYSH_PATHD | VTYSH_MGMTD
 #define VTYSH_ACL_SHOW                                                         \
-	VTYSH_BABELD | VTYSH_BGPD | VTYSH_EIGRPD | VTYSH_ISISD |  \
+	VTYSH_BGPD | VTYSH_EIGRPD | VTYSH_ISISD |  \
 		VTYSH_FABRICD | VTYSH_LDPD | VTYSH_NHRPD | VTYSH_OSPF6D |      \
 		VTYSH_OSPFD | VTYSH_PBRD | VTYSH_PIMD | VTYSH_PIM6D |          \
 		VTYSH_VRRPD | VTYSH_ZEBRA
@@ -61,15 +60,14 @@ extern struct event_loop *master;
 		VTYSH_EIGRPD | VTYSH_FABRICD
 #define VTYSH_ACCESS_LIST_SHOW                                                                    \
 	VTYSH_ZEBRA | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
-		VTYSH_ISISD | VTYSH_PIMD | VTYSH_EIGRPD | VTYSH_FABRICD | VTYSH_BABELD
+		VTYSH_ISISD | VTYSH_PIMD | VTYSH_EIGRPD | VTYSH_FABRICD
 #define VTYSH_PREFIX_LIST_SHOW                                                                    \
 	VTYSH_ZEBRA | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_BGPD |       \
-		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_EIGRPD | VTYSH_FABRICD |           \
-		VTYSH_BABELD
+		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_EIGRPD | VTYSH_FABRICD
 #define VTYSH_INTERFACE_SUBSET                                                 \
 	VTYSH_OSPFD | VTYSH_OSPF6D | \
 		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_NHRPD |         \
-		VTYSH_EIGRPD | VTYSH_BABELD | VTYSH_PBRD | VTYSH_FABRICD |     \
+		VTYSH_EIGRPD | VTYSH_PBRD | VTYSH_FABRICD |     \
 		VTYSH_VRRPD | VTYSH_MGMTD
 #define VTYSH_INTERFACE VTYSH_INTERFACE_SUBSET | VTYSH_BGPD
 #define VTYSH_VRF	VTYSH_INTERFACE_SUBSET | VTYSH_BGPD

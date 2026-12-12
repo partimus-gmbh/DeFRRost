@@ -964,7 +964,6 @@ static const struct {
 	const char *name;
 	int type[AFI_MAX];
 } protocols[] = {
-	{ "babel", { [AFI_IP] = ZEBRA_ROUTE_BABEL, [AFI_IP6] = ZEBRA_ROUTE_BABEL } },
 	{ "connected", { [AFI_IP] = ZEBRA_ROUTE_CONNECT, [AFI_IP6] = ZEBRA_ROUTE_CONNECT } },
 	{ "eigrp", { [AFI_IP] = ZEBRA_ROUTE_EIGRP, [AFI_IP6] = ZEBRA_ROUTE_MAX } },
 	{ "isis", { [AFI_IP] = ZEBRA_ROUTE_ISIS, [AFI_IP6] = ZEBRA_ROUTE_ISIS } },

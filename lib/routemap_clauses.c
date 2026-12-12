@@ -702,9 +702,6 @@ const struct routemap_reader routemap_readers[] = {
 	  "rlfa_pq_node_rtr_id", M_NONE },
 
 	/* the distribute-lists and offset-lists of the distance-vector daemons */
-	{ "babeld", R_ACL, "distribute-list", "babeld/babel_filter.c", "babel_filter", M_NONE },
-	{ "babeld", R_PLIST, "distribute-list prefix", "babeld/babel_filter.c", "babel_filter",
-	  M_NONE },
 	{ "eigrpd", R_ACL, "distribute-list", "eigrpd/eigrp_filter.c",
 	  "eigrp_distribute_update", M_NONE },
 
@@ -785,7 +782,6 @@ const struct routemap_process routemap_processes[] = {
 	{ "ldpd", 0, P_FILTER | P_LISTS | P_FINFO, "ldpd/ldpd.c", "the parent process only" },
 	/* loads frr-route-map, compiles no rule (eigrp_routemap.c is not built): unloads it */
 	{ "eigrpd", 0, P_FILTER | P_LISTS | P_FINFO | P_RINFO, "eigrpd/eigrp_main.c" },
-	{ "babeld", 0, P_FILTER | P_LISTS | P_FINFO, "babeld/babel_main.c babeld/babeld.c" },
 	{ "nhrpd", 0, P_FILTER | P_LISTS | P_FINFO, "nhrpd/nhrp_main.c nhrpd/nhrp_vty.c" },
 	/* reads no map, unloads frr-route-map; its access-class never filters */
 	{ "sharpd", 0, P_FILTER | P_FINFO | P_RINFO, "sharpd/sharp_main.c" },

@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Route type numbers 18 to 22 are reserved: they belonged to route types
+Route type numbers 18 to 23 are reserved: they belonged to route types
 that were removed and name no route type any more.
 
 - A ZAPI client that adds routes with a reserved number gets none of them
@@ -34,7 +34,7 @@ ZAPI_SOCKET = "/var/run/frr/zserv.api"
 
 ROUTE_LDP = 17
 ROUTE_SHARP = 24
-RESERVED = [18, 19, 20, 21, 22]
+RESERVED = [18, 19, 20, 21, 22, 23]
 
 CONTROLS = {"192.0.2.17/32": "ldp", "192.0.2.24/32": "sharp"}
 RESERVED_PREFIXES = {"192.0.2.{}/32".format(num): num for num in RESERVED}

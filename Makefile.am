@@ -201,7 +201,6 @@ include ospfclient/subdir.am
 include isisd/subdir.am
 include nhrpd/subdir.am
 include ldpd/subdir.am
-include babeld/subdir.am
 include eigrpd/subdir.am
 include sharpd/subdir.am
 include pimd/subdir.am
@@ -267,7 +266,6 @@ EXTRA_DIST += \
 	snapcraft/defaults \
 	snapcraft/helpers \
 	snapcraft/snap \
-	babeld/Makefile \
 	mgmtd/Makefile \
 	bgpd/Makefile \
 	doc/Makefile \

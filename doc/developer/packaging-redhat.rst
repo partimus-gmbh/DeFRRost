@@ -67,7 +67,6 @@ Tested on CentOS 6, CentOS 7, Rocky 8 and Fedora 24.
 
       ############### FRRouting (FRR) configure options #################
       # with-feature options
-      %{!?with_babeld:        %global  with_babeld        1 }
       %{!?with_bfdd:          %global  with_bfdd          1 }
       %{!?with_cumulus:       %global  with_cumulus       0 }
       %{!?with_eigrpd:        %global  with_eigrpd        1 }

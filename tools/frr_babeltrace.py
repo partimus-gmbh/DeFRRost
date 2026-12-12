@@ -161,7 +161,6 @@ def zebra_route_string(proto_val):
         16: "table",  # ZEBRA_ROUTE_TABLE
         17: "ldp",  # ZEBRA_ROUTE_LDP
         # 18 to 22 are reserved (removed VNC types)
-        23: "babel",  # ZEBRA_ROUTE_BABEL
         24: "sharp",  # ZEBRA_ROUTE_SHARP
         25: "pbr",  # ZEBRA_ROUTE_PBR
         26: "bfd",  # ZEBRA_ROUTE_BFD

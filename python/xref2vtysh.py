@@ -234,11 +234,11 @@ class CommandEntry:
         if defun_file == "lib/plist.c":
             if v6_cmd:
                 return {
-                    "VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIM6D|VTYSH_BABELD|VTYSH_ISISD|VTYSH_FABRICD"
+                    "VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIM6D|VTYSH_ISISD|VTYSH_FABRICD"
                 }
             else:
                 return {
-                    "VTYSH_OSPFD|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIMD|VTYSH_EIGRPD|VTYSH_BABELD|VTYSH_ISISD|VTYSH_FABRICD"
+                    "VTYSH_OSPFD|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIMD|VTYSH_EIGRPD|VTYSH_ISISD|VTYSH_FABRICD"
                 }
 
         if defun_file == "lib/if_rmap.c":

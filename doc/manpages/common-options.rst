@@ -115,7 +115,6 @@ These following options control the daemon's VTY (interactive command line) inte
       bgpd            2605
       ospf6d          2606
       isisd           2608
-      babeld          2609
       nhrpd           2610
       pimd            2611
       ldpd            2612

@@ -98,7 +98,6 @@ DECLARE_DLIST(log_args, struct log_arg, itm);
 #define OSPF_API_SYNC_PORT 2607
 
 #define ISISD_VTY_PORT 2608
-#define BABEL_VTY_PORT 2609
 #define NHRP_VTY_PORT 2610
 #define PIMD_VTY_PORT 2611
 #define LDP_VTY_PORT 2612

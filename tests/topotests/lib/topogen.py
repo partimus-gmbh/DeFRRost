@@ -919,7 +919,6 @@ class TopoRouter(TopoGear):
     RD_STATIC = 12
     RD_BFD = 13
     RD_SHARP = 14
-    RD_BABEL = 15
     RD_PBRD = 16
     RD_PATH = 17
     RD_SNMP = 18
@@ -943,7 +942,6 @@ class TopoRouter(TopoGear):
         RD_STATIC: "staticd",
         RD_BFD: "bfdd",
         RD_SHARP: "sharpd",
-        RD_BABEL: "babeld",
         RD_PBRD: "pbrd",
         RD_PATH: "pathd",
         RD_SNMP: "snmpd",

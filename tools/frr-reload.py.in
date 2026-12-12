@@ -797,7 +797,6 @@ ctx_keywords = {
     "router ospf": {},
     "router ospf6": {},
     "router eigrp ": {},
-    "router babel": {},
     "router pim": {},
     "router pim6": {},
     "mpls ldp": {"address-family ": {"interface ": {}}},
@@ -1687,7 +1686,6 @@ YANG_SECTION_ROUTE_MAP_DAEMONS = (
     "zebra",
 )
 YANG_SECTION_FILTER_DAEMONS = YANG_SECTION_ROUTE_MAP_DAEMONS + (
-    "babeld",
     "bfdd",
     "ldpd",
     "nhrpd",
@@ -2693,7 +2691,6 @@ if __name__ == "__main__":
         "bgpd",
         "fabricd",
         "isisd",
-        "babeld",
         "ospf6d",
         "ospfd",
         "pbrd",

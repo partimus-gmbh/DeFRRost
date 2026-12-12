@@ -408,9 +408,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 		else if (strncmp(line, "router eigrp", strlen("router eigrp"))
 			 == 0)
 			config = config_get(EIGRP_NODE, line);
-		else if (strncmp(line, "router babel", strlen("router babel"))
-			 == 0)
-			config = config_get(BABEL_NODE, line);
 		else if (strncmp(line, "router ospf", strlen("router ospf"))
 			 == 0)
 			config = config_get(OSPF_NODE, line);

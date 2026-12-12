@@ -34,7 +34,7 @@ ZAPI_SOCKET = "/var/run/frr/zserv.api"
 
 ROUTE_LDP = 17
 ROUTE_SHARP = 24
-RESERVED = [18, 19, 20, 21, 22]
+RESERVED = [18, 19, 20, 21, 22, 23]
 
 # Identities that are not the one of an LDP session with instance 0.
 OTHER_IDENTITIES = {

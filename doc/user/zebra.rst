@@ -148,7 +148,7 @@ Standard Commands
    stays and keeps working without that configuration, and FRR forgets it
    when it leaves the kernel. An interface the kernel does not have is
    removed. Configuration a daemon keeps outside of the YANG model (the
-   interface commands of ospfd, ospf6d, babeld, nhrpd and pbrd) stays.
+   interface commands of ospfd, ospf6d, nhrpd and pbrd) stays.
 
 .. clicmd:: interface IFNAME vrf VRF
 
@@ -457,8 +457,6 @@ the same distances that other routing suites have chosen.
 +------------+-----------+
 | EIGRP      | 90        |
 +------------+-----------+
-| BABEL      | 100       |
-+------------+-----------+
 | OSPF       | 110       |
 +------------+-----------+
 | ISIS       | 115       |
@@ -651,7 +649,7 @@ ECMP can be inspected in zebra by doing a ``show ip route X`` command.
    eva# show ip route 4.4.4.4/32
    Codes: K - kernel route, C - connected, S - static,
           O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-          T - Table, A - Babel, D - SHARP,
+          T - Table, D - SHARP,
           F - PBR, f - OpenFabric,
           > - selected route, * - FIB route, q - queued, r - rejected, b - backup
           t - trapped, o - offload failure
@@ -790,7 +788,7 @@ in routing entry, and can be configured like a route:
       zebra# show ip route
       Codes: K - kernel route, C - connected, S - static,
       O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-      T - Table, A - Babel, D - SHARP,
+      T - Table, D - SHARP,
       F - PBR,
       > - selected route, * - FIB route
 
@@ -1266,7 +1264,6 @@ kernel.
    be:
 
    - any,
-   - babel,
    - bgp,
    - eigrp,
    - isis,
@@ -1616,7 +1613,7 @@ zebra Terminal Mode Commands
     Router# show ip route
     Codes: K - kernel route, C - connected, L - local, S - static,
            O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-           T - Table, A - Babel, D - SHARP,
+           T - Table, D - SHARP,
            F - PBR, f - OpenFabric, t - Table-Direct,
            > - selected route, * - FIB route, q - queued, r - rejected, b - backup
            t - trapped, o - offload failure
@@ -1765,7 +1762,7 @@ zebra Terminal Mode Commands
       Router# show ip route failed
       Codes: K - kernel route, C - connected, L - local, S - static,
              O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-             T - Table, A - Babel, F - PBR,
+             T - Table, F - PBR,
              f - OpenFabric, t - Table-Direct,
              > - selected route, * - FIB route, q - queued, r - rejected, b - backup
              t - trapped, o - offload failure

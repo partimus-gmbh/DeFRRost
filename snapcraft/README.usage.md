@@ -18,7 +18,7 @@ ie for `ospf6d` (OSPFv3):
     systemctl enable snap.frr.ospf6d.service
 
 The daemons are: `ospfd`, `ospf6d`, `isisd`, `bgpd`, 
-`pimd`, `pim6d`, `ldpd`, `eigrpd`, `babeld`, `nhrpd`, `bfdd`, `vrrpd`,
+`pimd`, `pim6d`, `ldpd`, `eigrpd`, `nhrpd`, `bfdd`, `vrrpd`,
 `pbrd`, `pathd`, `fabricd`, `staticd`, `zebra`
 
 Commands defined by this snap
@@ -55,8 +55,6 @@ depend on them). These are mainly intended to debug the Snap
         Starts ldpd daemon in foreground
 - `frr.nhrpd-debug`:
         Starts nhrpd daemon in foreground
-- `frr.babeld-debug`:
-        Starts babeld daemon in foreground
 - `frr.eigrpd-debug`:
         Starts eigrpd daemon in foreground
 - `frr.pbrd-debug`:

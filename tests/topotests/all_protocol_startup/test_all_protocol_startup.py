@@ -23,7 +23,6 @@ from time import sleep
 from lib.topolog import logger
 
 pytestmark = [
-    pytest.mark.babeld,
     pytest.mark.bgpd,
     pytest.mark.isisd,
     pytest.mark.ldpd,
@@ -113,7 +112,6 @@ def setup_module(module):
             net["r{}".format(i)].loadConf("ldpd", "{}/r{}/ldpd.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("sharpd")
         net["r{}".format(i)].loadConf("nhrpd", "{}/r{}/nhrpd.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("babeld", "{}/r{}/babeld.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("pbrd", "{}/r{}/pbrd.conf".format(thisDir, i))
         tgen.gears["r{}".format(i)].start()
 
@@ -261,11 +259,6 @@ def test_error_messages_daemons():
         log = re.sub(r".*YANG model.*not embedded.*", "", log).rstrip()
         if log:
             error_logs += "r{} NHRPd StdErr Output:\n".format(i)
-            error_logs += log
-
-        log = net["r1"].getStdErr("babeld")
-        if log:
-            error_logs += "r{} BABELd StdErr Output:\n".format(i)
             error_logs += log
 
         log = net["r1"].getStdErr("pbrd")
@@ -2028,10 +2021,6 @@ def test_shutdown_check_stderr():
     log = net["r1"].getStdErr("pbrd")
     if log:
         print("\nPBRd StdErr Log:\n" + log)
-
-    log = net["r1"].getStdErr("babeld")
-    if log:
-        print("\nBABELd StdErr Log:\n" + log)
 
     if net["r1"].daemon_available("ldpd"):
         log = net["r1"].getStdErr("ldpd")

@@ -2026,10 +2026,6 @@ module frr-bgp {
          container.";
       leaf protocol {
         type enumeration {
-          enum babel {
-            description
-              "Babel.";
-          }
           enum connected {
             description
               "Connected subnets.";

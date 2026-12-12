@@ -1231,12 +1231,6 @@ BSD coding style applies to:
 
 -  ``ldpd/``
 
-``babeld`` uses, approximately, the following style:
-
--  K&R style braces
--  Indents are 4 spaces
--  Function return types are on their own line
-
 For ``stable/3.0`` and ``stable/2.0``:
 
 GNU coding style apply to the following parts:

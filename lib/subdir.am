@@ -603,9 +603,6 @@ DISTCLEANFILES += lib/command_lex.h \
 
 rt_enabled =
 
-if BABELD
-rt_enabled += --enabled babeld
-endif
 if BFDD
 rt_enabled += --enabled bfdd
 endif

@@ -24,7 +24,6 @@ FRR currently supports the following protocols:
 * PIM (SM, DM, SSM, MSDP)
 * LDP
 * BFD
-* Babel
 * PBR
 * OpenFabric
 * VRRP

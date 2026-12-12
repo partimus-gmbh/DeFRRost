@@ -6,7 +6,6 @@ Markers
 To allow for automated selective testing on large scale continuous integration
 systems, all tests must be marked with at least one of the following markers:
 
-* babeld
 * bfdd
 * bgpd
 * eigrpd
@@ -47,7 +46,6 @@ The Registration of new markers takes place in the file
     [pytest]
     ...
     markers =
-        babeld: Tests that run against BABELD
         bfdd: Tests that run against BFDD
         ...
         vrrpd: Tests that run against VRRPD

@@ -94,10 +94,6 @@ module frr-route-types {
         value 16;
         description "Table route";
       }
-      enum babel {
-        value 23;
-        description "Babel route";
-      }
       enum sharp {
         value 24;
         description "SHARP route";
@@ -151,10 +147,6 @@ module frr-route-types {
       enum table {
         value 16;
         description "Table route";
-      }
-      enum babel {
-        value 23;
-        description "Babel route";
       }
       enum sharp {
         value 24;

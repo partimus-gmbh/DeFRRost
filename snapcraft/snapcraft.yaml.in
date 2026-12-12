@@ -86,13 +86,6 @@ apps:
             - network
             - network-bind
             - network-control
-    babeld:
-        command: bin/babeld-service
-        daemon: simple
-        plugs:
-            - network
-            - network-bind
-            - network-control
     eigrpd:
         command: bin/eigrpd-service
         daemon: simple
@@ -194,12 +187,6 @@ apps:
             - network-control
     nhrpd-debug:
         command: sbin/nhrpd -f $SNAP_DATA/nhrpd.conf --pid_file $SNAP_DATA/nhrpd.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
-        plugs:
-            - network
-            - network-bind
-            - network-control
-    babeld-debug:
-        command: sbin/babeld -f $SNAP_DATA/babeld.conf --pid_file $SNAP_DATA/babeld.pid --socket $SNAP_DATA/zsock --vty_socket $SNAP_DATA
         plugs:
             - network
             - network-bind
@@ -371,7 +358,6 @@ parts:
             pim6d.conf.default: etc/frr/pim6d.conf.default
             ldpd.conf.default: etc/frr/ldpd.conf.default
             nhrpd.conf.default: etc/frr/nhrpd.conf.default
-            babeld.conf.default: etc/frr/babeld.conf.default
             eigrpd.conf.default: etc/frr/eigrpd.conf.default
             pbrd.conf.default: etc/frr/pbrd.conf.default
             bfdd.conf.default: etc/frr/bfdd.conf.default

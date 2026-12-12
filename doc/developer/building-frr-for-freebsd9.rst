@@ -106,7 +106,6 @@ For individual config files:
 
 .. code-block:: shell
 
-   sudo touch /usr/local/etc/frr/babeld.conf
    sudo touch /usr/local/etc/frr/bfdd.conf
    sudo touch /usr/local/etc/frr/bgpd.conf
    sudo touch /usr/local/etc/frr/eigrpd.conf

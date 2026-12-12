@@ -124,7 +124,6 @@ struct vtysh_client vtysh_client[] = {
 	{.name = "pimd", .flag = VTYSH_PIMD},
 	{.name = "nhrpd", .flag = VTYSH_NHRPD},
 	{.name = "eigrpd", .flag = VTYSH_EIGRPD},
-	{.name = "babeld", .flag = VTYSH_BABELD},
 	{.name = "sharpd", .flag = VTYSH_SHARPD},
 	{.name = "fabricd", .flag = VTYSH_FABRICD},
 	{.name = "pbrd", .flag = VTYSH_PBRD},
@@ -1539,13 +1538,6 @@ static struct cmd_node eigrp_node = {
 	.prompt = "%s(config-router)# ",
 };
 
-static struct cmd_node babel_node = {
-	.name = "babel",
-	.node = BABEL_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
 static struct cmd_node ospf6_node = {
 	.name = "ospf6",
 	.node = OSPF6_NODE,
@@ -1811,15 +1803,6 @@ DEFUNSH(VTYSH_EIGRPD, router_eigrp, router_eigrp_cmd,
 }
 #endif /* HAVE_EIGRPD */
 
-#ifdef HAVE_BABELD
-DEFUNSH(VTYSH_BABELD, router_babel, router_babel_cmd, "router babel",
-	"Enable a routing process\n"
-	"Make Babel instance command\n")
-{
-	vty->node = BABEL_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* HAVE_BABELD */
 
 #ifdef HAVE_OSPF6D
 DEFUNSH(VTYSH_OSPF6D, router_ospf6, router_ospf6_cmd, "router ospf6 [vrf NAME]",
@@ -2385,19 +2368,6 @@ DEFUNSH(VTYSH_EIGRPD, vtysh_quit_eigrpd, vtysh_quit_eigrpd_cmd, "quit",
 }
 #endif /* HAVE_EIGRPD */
 
-#ifdef HAVE_BABELD
-DEFUNSH(VTYSH_BABELD, vtysh_exit_babeld, vtysh_exit_babeld_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_BABELD, vtysh_quit_babeld, vtysh_quit_babeld_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-#endif /* HAVE_BABELD */
 
 #ifdef HAVE_OSPF6D
 DEFUNSH(VTYSH_OSPF6D, vtysh_exit_ospf6d, vtysh_exit_ospf6d_cmd, "exit",
@@ -5050,7 +5020,6 @@ void vtysh_init_vty(void)
 	cmd_init(0);
 	cmd_variable_handler_register(vtysh_var_handler);
 
-	install_node(&babel_node);
 	install_node(&ospf_node);
 	install_node(&ospf6_node);
 	install_node(&ldp_node);
@@ -5169,14 +5138,6 @@ void vtysh_init_vty(void)
 	install_element(EIGRP_NODE, &vtysh_quit_eigrpd_cmd);
 	install_element(EIGRP_NODE, &vtysh_end_all_cmd);
 #endif /* HAVE_EIGRPD */
-
-	/* babeld */
-#ifdef HAVE_BABELD
-	install_element(CONFIG_NODE, &router_babel_cmd);
-	install_element(BABEL_NODE, &vtysh_exit_babeld_cmd);
-	install_element(BABEL_NODE, &vtysh_quit_babeld_cmd);
-	install_element(BABEL_NODE, &vtysh_end_all_cmd);
-#endif /* HAVE_BABELD */
 
 	/* isisd */
 #ifdef HAVE_ISISD

@@ -270,16 +270,6 @@ Files: nhrpd/nhrp_protocol.h
 License: MIT
 Copyright: Copyright (c) 2007-2012 Timo Teräs <timo.teras@iki.fi>
 
-Files: babeld/*
-License: MIT
-Copyright:
- Copyright 2011 by Matthieu Boutier and Juliusz Chroboczek
- Copyright 2007, 2008 by Grégoire Henry, Julien Cristau and Juliusz Chroboczek
-
-Files: babeld/babel_errors.*
-License: GPL-2+
-Copyright: Copyright (C) 2017-2018 Donald Sharp, Cumulus Networks, Inc.
-
 Files: ldpd/*
 License: ISC
 Copyright:

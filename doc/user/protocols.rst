@@ -11,7 +11,6 @@ Protocols
    bfd
    sbfd
    bgp
-   babeld
    fabricd
    ldpd
    eigrpd

@@ -131,10 +131,6 @@ options from the list below.
 
    Do not build eigrpd.
 
-.. option:: --disable-babeld
-
-   Do not build babeld.
-
 .. option:: --disable-watchfrr
 
    Do not build watchfrr.  Watchfrr is used to integrate daemons into startup/shutdown

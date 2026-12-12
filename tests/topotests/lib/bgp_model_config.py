@@ -160,7 +160,6 @@ REDIST = {
     "ospf": "ospf",
     "ospf6": "ospf",
     "isis": "isis",
-    "babel": "babel",
     "eigrp": "eigrp",
     "sharp": "sharp",
     "openfabric": "openfabric",
