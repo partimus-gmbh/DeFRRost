@@ -71,6 +71,7 @@ from vrrp_common import (
     VRRP_MAC4,
     VRRP_MAC6,
     access_port,
+    anycast_oper,
     check_held,
     check_master,
     check_protodown,
@@ -518,6 +519,48 @@ def test_backup_zebra_restart():
     expect(check_ingress, gw2, backup_ingress(), count=60)
     expect(check_master, tgen, "gw1", count=60)
     expect(check_held, gw2)
+
+
+# a filter of another at zebra's preference, with another protocol
+FOREIGN = (DELIVERY_PREF, "ip", 0x1, "02:00:00:00:99:04")
+
+
+def check_refused(node):
+    """zebra's filters are kept out by FOREIGN: the SVI has the operator's
+    filter and FOREIGN, and advertise-detail of the set names the refusal."""
+    pref, proto, handle, mac = FOREIGN
+    r = check_ingress(node, [operator_filter(), (pref, proto, handle, mac, 0)])
+    if r:
+        return r
+    detail = anycast_oper(node, VNI).get("advertise-detail", "")
+    if "refused the drop filter" not in detail:
+        return "%s: advertise-detail %r names no refused filter" % (node.name, detail)
+    return None
+
+
+def test_foreign_filter_at_zebras_preference():
+    """A filter of another at zebra's preference with another protocol is on
+    the backup's SVI when zebra starts: the kernel refuses zebra's filters,
+    zebra leaves the foreign one and advertise-detail names the refusal.
+    The foreign filter removed, zebra's go in."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    pref, proto, handle, mac = FOREIGN
+    kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
+    try:
+        gw2.cmd_raises("tc filter del dev %s ingress pref %d" % (SVI, pref))
+        gw2.cmd_raises(
+            "tc filter add dev %s ingress pref %d protocol %s handle 0x%x flower "
+            "dst_mac %s action pass" % (SVI, pref, proto, handle, mac)
+        )
+    finally:
+        start_router_daemons(tgen, "gw2", ["zebra"])
+    try:
+        expect(check_refused, gw2, count=60)
+    finally:
+        gw2.cmd_raises("tc filter del dev %s ingress pref %d" % (SVI, pref))
+    expect(check_ingress, gw2, backup_ingress())
+    expect(check_master, tgen, "gw1", count=60)
 
 
 def test_delivery_follows_master():
