@@ -416,7 +416,7 @@ def test_new_master_resolves_for_hosts(suppress):
             check_resolves(tgen, "gw2")
         finally:
             set_priority(tgen, "gw1", PRIORITY["gw1"])
-        expect(check_master, tgen, "gw1", count=60)
+            expect(check_master, tgen, "gw1", count=60)
         check_resolves(tgen, "gw1")
     finally:
         set_suppress(tgen, "off")
@@ -428,6 +428,7 @@ def test_backup_zebra_restart_routes_nothing():
     after the restart, and gw1 routes them."""
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
+    expect(check_master, tgen, "gw1", count=60)
     expect(check_reach, tgen, ("h2",))
     cap = EchoCapture(tgen, "h4", H4)
     pinger = Pinger(tgen.gears["h2"], H4)
