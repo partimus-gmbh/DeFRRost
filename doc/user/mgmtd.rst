@@ -325,15 +325,35 @@ seconds for a load of a configuration file that may never come.
 A backend's first configuration replaces everything it holds under the paths
 it subscribed: what MGMTd deleted while the backend was not connected to it
 goes. A backend that outlives MGMTd and holds configuration therefore gets
-its first configuration only once running is whole: MGMTd has read its own
-files and no :file:`frr.conf` exists, or a load of a configuration file
-(``vtysh -b``, ``vtysh -f``, frr-reload.py) ended with every command and
-commit applied. Until then it keeps what it holds and forwards on it, checks
-each commit as above without applying it, and is shown ``not in sync``. A
-load that fails, a load that never comes (the 60 seconds pass) and a command
-outside a load leave it so: a later load that is applied brings it into
-sync. A backend that holds nothing gets running when the startup
-configuration is complete, at the latest after the 60 seconds.
+its first configuration only once running is whole, and running is whole
+only once a complete configuration was applied:
+
+- no :file:`frr.conf` exists and MGMTd opened, read and committed every one
+  of its own files that exists, their YANG sections included, without an
+  error. A file that is absent is fine, a file that exists and cannot be
+  read is not, nor is a line MGMTd does not know or a YANG section it
+  refuses; or
+- ``vtysh -b`` read the whole of :file:`frr.conf` without an error of its
+  own and every command and commit of it succeeded: it says so to MGMTd at
+  the end of its load, or
+- ``frr-reload.py --reload`` of a whole file (without ``--daemon``)
+  applied all of its batches: it says so to MGMTd at the end.
+
+A load that fails, ``vtysh -b`` that ends before its end, a load of a part
+of the configuration (``vtysh -f FILE``, one batch of frr-reload.py), a
+load that never comes and a command outside a load never make running
+whole. Each may come after the 60 seconds: a complete read or load then
+still makes running whole.
+
+Until then the backend keeps what it holds and forwards on it, checks each
+commit as above without applying it, and is shown ``not in sync``. To bring
+it into sync, fix what failed (``show mgmt backend-adapter all`` and the log
+of MGMTd tell what it waits for) and load the complete configuration again:
+``vtysh -b``, or ``frr-reload.py --reload`` of the whole file. Without
+:file:`frr.conf`, restart MGMTd once its own files read. The backend then
+gets running as its first configuration and drops everything it held that
+running does not have. A backend that holds nothing gets running when the
+startup configuration is complete, at the latest after the 60 seconds.
 
 A backend's own vty, its configuration file and its gRPC, sysrepo or PCEP
 northbound refuse a change under what the backend takes from MGMTd.

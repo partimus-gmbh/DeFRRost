@@ -4663,6 +4663,43 @@ static int yang_section_send(struct vtysh_client *mgmtd, const char *data, size_
 	return ret;
 }
 
+/*
+ * Tell mgmtd, in the locked session of a load, that the load is the complete
+ * configuration and all of it applied (XFRR_load_complete,
+ * mgmtd/mgmt_startup.h). On the connection of the load only: a new one is no
+ * load. Without mgmtd there is nobody to tell.
+ */
+int vtysh_load_complete(void)
+{
+	struct vtysh_client *mgmtd;
+	int idx, ret;
+
+	idx = vtysh_client_lookup("mgmtd");
+	if (idx < 0 || vtysh_client[idx].fd == -1)
+		return CMD_SUCCESS;
+	mgmtd = &vtysh_client[idx];
+
+	mgmtd->held = true;
+	ret = vtysh_client_execute(mgmtd, "XFRR_load_complete");
+	if (mgmtd->fd < 0) {
+		fprintf(stderr,
+			"%% The connection to mgmtd was lost before it took the end of the load\n");
+		ret = CMD_WARNING_CONFIG_FAILED;
+	}
+	mgmtd->held = false;
+	return ret;
+}
+
+/*
+ * The same as a line of a file: frr-reload.py ends a reload that applied all
+ * of its batches with it.
+ */
+DEFUN_HIDDEN(vtysh_xfrr_load_complete, vtysh_xfrr_load_complete_cmd, "XFRR_load_complete",
+	     "The load is the complete configuration, all of it applied\n")
+{
+	return vtysh_load_complete();
+}
+
 int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace)
 {
 	struct vtysh_client *mgmtd;
@@ -5496,6 +5533,7 @@ void vtysh_init_vty(void)
 
 	install_element(CONFIG_NODE, &start_config_cmd);
 	install_element(CONFIG_NODE, &end_config_cmd);
+	install_element(CONFIG_NODE, &vtysh_xfrr_load_complete_cmd);
 	install_element(ENABLE_NODE, &await_config_cmd);
 
 	install_element(CONFIG_NODE, &vtysh_terminal_paginate_cmd);

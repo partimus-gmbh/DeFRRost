@@ -12,7 +12,8 @@
  * before its startup configuration is complete:
  *
  * - mgmtd has read its own files (mgmtd/mgmt_vty_frontend.c), and
- * - when the integrated file exists at mgmtd's start, the test by which the
+ * - when the integrated file exists at mgmtd's start (or a stat() of it
+ *   fails for another cause than its absence), the test by which the
  *   service script runs `vtysh -b` (tools/frrcommon.sh.in, vtysh_b), a load
  *   of a configuration file has ended: the first session that entered the
  *   configuration mode with file-lock (vtysh -b, vtysh -f, frr-reload.py)
@@ -22,12 +23,27 @@
  * It is complete at the latest MGMTD_STARTUP_WAIT_SEC after mgmtd's start,
  * whatever came: a backend that holds nothing never waits longer.
  *
- * Running is whole once it holds a startup configuration that was applied
- * as a whole: mgmtd's own files when no integrated file exists, or a load
- * of a file (configuration mode with file-lock) in which every command and
- * commit succeeded, the first load or any later one. A load that failed, a
- * load that never came and a command outside a load leave running as it
- * was. A backend that holds configuration (struct mgmt_msg_subscribe,
+ * Running is whole only on positive evidence that a complete configuration
+ * was applied:
+ *
+ * - no integrated file exists (a stat() that proves it absent), and mgmtd
+ *   opened, read and committed every one of its own files that exists, the
+ *   YANG sections included, or
+ * - the loader of a complete configuration declared its load complete in
+ *   the load's own locked session (XFRR_load_complete), after all of it
+ *   applied and before it left the configuration mode: `vtysh -b` once it
+ *   read the whole file without an error of its own and every command and
+ *   commit succeeded, frr-reload.py once all of its batches applied. mgmtd
+ *   takes the word only while no command or commit of the session failed
+ *   and nothing of it is left uncommitted.
+ *
+ * A session that ends without the word (closed, exited, its vtysh gone), a
+ * failure that only the loader saw, a load of a part (`vtysh -f`, a batch
+ * of frr-reload.py), a load that never came and a command outside a load
+ * never supply it. The bound does not either way: a complete read or load
+ * after it still makes running whole.
+ *
+ * A backend that holds configuration (struct mgmt_msg_subscribe,
  * holds_config) gets its first configuration only from a whole running:
  * from a partial one it would lose what the startup configuration was to
  * give it again. Until then it keeps what it holds and forwards on it, and
@@ -68,15 +84,18 @@ struct json_object;
 extern void mgmt_startup_init(struct event_loop *loop);
 extern void mgmt_startup_terminate(void);
 
-/* mgmtd has read its own files, whether there were any or not. */
-extern void mgmt_startup_files_read(void);
+/*
+ * mgmtd has read its own files, whether there were any or not. complete:
+ * every file that exists was opened, read and committed without an error.
+ */
+extern void mgmt_startup_files_read(bool complete);
 
 /*
- * vty entered the configuration mode with file-lock, or left it: applied,
- * every command and commit of the load succeeded.
+ * vty entered the configuration mode with file-lock, or left it. complete:
+ * the loader declared the load complete and nothing of it failed.
  */
 extern void mgmt_startup_load_begin(struct vty *vty);
-extern void mgmt_startup_load_end(struct vty *vty, bool applied);
+extern void mgmt_startup_load_end(struct vty *vty, bool complete);
 
 /* Whether the backends that hold nothing may get their first configuration. */
 extern bool mgmt_startup_complete(void);

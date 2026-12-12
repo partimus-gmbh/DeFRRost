@@ -56,6 +56,10 @@ def timing_print(msg):
 YANG_SECTION_DIVIDER = "yang-config json"
 YANG_SECTION_REPLACE = YANG_SECTION_DIVIDER + " replace"
 
+# The line by which a load tells mgmtd that it is the complete configuration
+# and all of it applied (vtysh/vtysh.c, vtysh_load_complete()).
+LOAD_COMPLETE = "XFRR_load_complete"
+
 
 def unique_members(pairs):
     """A JSON object whose members have unique names: Python would keep the
@@ -3054,6 +3058,21 @@ if __name__ == "__main__":
                 finally:
                     if os.path.exists(rejected):
                         os.unlink(rejected)
+
+        # All batches applied: running is the file, as this reload promises.
+        # mgmtd takes running as a complete configuration only on this word,
+        # in a load of its own (mgmtd/mgmt_startup.h): a backend that kept
+        # configuration through a restart of mgmtd gets running then. A reload
+        # of one daemon is no complete configuration.
+        if reload_ok and not args.daemon:
+            with reload_file(
+                args.rundir, "reload-complete-", LOAD_COMPLETE + "\n", False
+            ) as filename:
+                try:
+                    vtysh.exec_file(filename)
+                except VtyshException as e:
+                    log.warning(f"frr-reload.py could not end the load as complete\n{e}")
+                    reload_ok = False
 
         # Make these changes persistent
         target = str(args.confdir + "/frr.conf")

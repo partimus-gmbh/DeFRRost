@@ -161,6 +161,7 @@ void vtysh_config_discard(void);
  * behind that divider.
  */
 int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace);
+int vtysh_load_complete(void);
 
 void vtysh_config_init(void);
 

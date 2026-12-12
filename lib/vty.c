@@ -2781,10 +2781,15 @@ void vty_read_file(struct nb_config *config, FILE *confp)
 	vty_read_file_finish(vty, config);
 }
 
-void vty_read_file_finish(struct vty *vty, struct nb_config *config)
+/*
+ * Log the errors of a file read into vty and, with config NULL, commit what
+ * it read. Whether the commit succeeded (true without one).
+ */
+bool vty_read_file_finish(struct vty *vty, struct nb_config *config)
 {
 	struct vty_error *ve;
 	struct listnode *node;
+	bool committed = true;
 
 	/* Flush any previous errors before printing messages below */
 	buffer_flush_all(vty->obuf, vty->wfd);
@@ -2843,13 +2848,16 @@ void vty_read_file_finish(struct vty *vty, struct nb_config *config)
 		context.client = NB_CLIENT_CLI;
 		context.user = vty;
 		ret = nb_candidate_commit(context, vty->candidate_config, errmsg, sizeof(errmsg));
-		if (ret != NB_OK && ret != NB_ERR_NO_CHANGES)
+		if (ret != NB_OK && ret != NB_ERR_NO_CHANGES) {
 			zlog_err(
 				"%s: failed to read configuration file: %s (%s)",
 				__func__, nb_err_name(ret), errmsg);
+			committed = false;
+		}
 	}
 
 	vty_close(vty);
+	return committed;
 }
 
 /* write() may take a part of the data: go on until all of it is written. */
