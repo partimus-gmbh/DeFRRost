@@ -185,6 +185,11 @@ Standard Commands
    behind the other end of the link (or even on the link in Point-to-Multipoint
    setups), though generally /32s are used.
 
+Both IPv4 forms take ``label LINE``, the label of the address in the kernel.
+The kernel keeps the label of an address for its life: adding, changing or
+removing the label of an address the interface has takes the address out
+of the kernel and puts it in again with the new label.
+
 
 .. clicmd:: description DESCRIPTION ...
 

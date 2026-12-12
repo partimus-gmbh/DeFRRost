@@ -4126,6 +4126,84 @@ void if_ip_address_uninstall(struct interface *ifp, struct prefix *prefix,
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
 }
 
+/*
+ * The other configured addresses in the kernel of the subnet whose primary
+ * address is ifc, in a new list (empty when ifc is no primary). Linux takes
+ * them out with their primary unless promote_secondaries is set.
+ */
+static struct list *if_subnet_secondaries(struct interface *ifp, struct connected *ifc)
+{
+	struct zebra_if *zebra_if = ifp->info;
+	struct list *secondaries = list_new();
+	struct connected *other;
+	struct route_node *rn;
+	struct listnode *node;
+	struct prefix cp;
+
+	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL) || CHECK_FLAG(ifc->flags, ZEBRA_IFA_SECONDARY))
+		return secondaries;
+
+	cp = *CONNECTED_PREFIX(ifc);
+	apply_mask(&cp);
+	rn = route_node_lookup(zebra_if->ipv4_subnets, &cp);
+	if (!rn)
+		return secondaries;
+	route_unlock_node(rn);
+
+	for (ALL_LIST_ELEMENTS_RO((struct list *)rn->info, node, other))
+		if (other != ifc && CHECK_FLAG(other->conf, ZEBRA_IFC_CONFIGURED) &&
+		    CHECK_FLAG(other->conf, ZEBRA_IFC_QUEUED))
+			listnode_add(secondaries, other);
+	return secondaries;
+}
+
+/*
+ * A configured IPv4 address gets label (NULL: none). The kernel keeps the
+ * label of an address for its life: the address goes out and comes in again
+ * with the new one. Nothing to do when it has that label already.
+ *
+ * On a primary address the configured secondaries of its subnet go out before
+ * it and come in again after it, so that they are back whether the kernel
+ * takes them out with their primary or promotes one of them.
+ */
+void if_ip_address_relabel(struct interface *ifp, struct prefix *prefix, const char *label,
+			   struct prefix *pp)
+{
+	struct list *secondaries = NULL;
+	struct connected *ifc, *other;
+	struct listnode *node;
+
+	ifc = connected_check_ptp(ifp, prefix, pp);
+	if (ifc && !strcmp(ifc->label ?: "", label ?: ""))
+		return;
+	if (ifc && CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))
+		secondaries = if_subnet_secondaries(ifp, ifc);
+
+	/* queued and active: the uninstall keeps them, only the kernel's word frees them */
+	if (secondaries)
+		for (ALL_LIST_ELEMENTS_RO(secondaries, node, other))
+			if_ip_address_uninstall(ifp, other->address,
+						CONNECTED_PEER(other) ? other->destination : NULL);
+	if (ifc)
+		if_ip_address_uninstall(ifp, prefix, pp);
+
+	/* still there while the kernel has not taken it out */
+	ifc = connected_check_ptp(ifp, prefix, pp);
+	if (ifc) {
+		XFREE(MTYPE_CONNECTED_LABEL, ifc->label);
+		if (label)
+			ifc->label = XSTRDUP(MTYPE_CONNECTED_LABEL, label);
+	}
+	if_ip_address_install(ifp, prefix, label, pp);
+
+	if (secondaries) {
+		for (ALL_LIST_ELEMENTS_RO(secondaries, node, other))
+			if_ip_address_install(ifp, other->address, other->label,
+					      CONNECTED_PEER(other) ? other->destination : NULL);
+		list_delete(&secondaries);
+	}
+}
+
 void if_ipv6_address_install(struct interface *ifp, struct prefix *prefix)
 {
 	struct zebra_if *if_data;
