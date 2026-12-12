@@ -306,11 +306,13 @@ extern void cli_show_affinity_mode(struct vty *vty,
 extern void cli_show_affinity(struct vty *vty, const struct lyd_node *dnode,
 			      bool show_defaults);
 
-/**
- * Set protodown with single reason.
+/*
+ * Add (hold true) or drop one reason of the interface's protodown. The
+ * interface is protodown while any reason holds it: dropping one leaves
+ * it down for the others.
  */
-extern int zebra_if_set_protodown(struct interface *ifp, bool down,
-				  enum protodown_reasons new_reason);
+extern int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason,
+				     bool hold);
 extern void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 				  const char *label, struct prefix *pp);
 extern void if_ip_address_uninstall(struct interface *ifp,

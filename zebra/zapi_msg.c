@@ -1643,11 +1643,13 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 		reason = ZEBRA_PROTODOWN_SHARP;
 		break;
 	default:
-		reason = 0;
-		break;
+		/* protodown is held by reasons: a client without one holds nothing */
+		zlog_warn("Ignoring protodown %s for interface %s from %s: it has no protodown reason",
+			  down ? "on" : "off", ifp->name, zebra_route_string(client->proto));
+		return;
 	}
 
-	zebra_if_set_protodown(ifp, down, reason);
+	zebra_if_protodown_reason(ifp, reason, down);
 
 stream_failure:
 	return;

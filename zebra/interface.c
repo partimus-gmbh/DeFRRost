@@ -1282,20 +1282,17 @@ int zebra_if_update_protodown_rc(struct interface *ifp, bool new_down,
 	return 0;
 }
 
-int zebra_if_set_protodown(struct interface *ifp, bool new_down,
-			   enum protodown_reasons new_reason)
+int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason, bool hold)
 {
-	struct zebra_if *zif;
+	struct zebra_if *zif = ifp->info;
 	uint32_t new_protodown_rc;
 
-	zif = ifp->info;
-
-	if (new_down)
-		new_protodown_rc = zif->protodown_rc | new_reason;
+	if (hold)
+		new_protodown_rc = zif->protodown_rc | reason;
 	else
-		new_protodown_rc = zif->protodown_rc & ~new_reason;
+		new_protodown_rc = zif->protodown_rc & ~reason;
 
-	return zebra_if_update_protodown_rc(ifp, new_down, new_protodown_rc);
+	return zebra_if_update_protodown_rc(ifp, new_protodown_rc != 0, new_protodown_rc);
 }
 
 /*

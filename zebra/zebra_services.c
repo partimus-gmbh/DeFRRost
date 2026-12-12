@@ -2275,7 +2275,7 @@ static void zsvc_vrrp_set_down(struct zsvc_vpls *vpls, ifindex_t ifindex, bool d
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("frr-services: vpls %s: %s %s for its vrrp sets", vpls->name,
 			   down ? "holding" : "releasing", ifp->name);
-	zebra_if_set_protodown(ifp, down, ZEBRA_PROTODOWN_VRRP);
+	zebra_if_protodown_reason(ifp, ZEBRA_PROTODOWN_VRRP, down);
 }
 
 /*
