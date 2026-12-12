@@ -123,8 +123,12 @@ DECLARE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
 /* master pthread: the result of a tc operation */
 void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx);
 
-/* The clsact qdisc of a device was deleted, and its filters with it. */
-DECLARE_HOOK(zebra_tc_clsact_deleted, (ifindex_t ifindex), (ifindex));
+/*
+ * The qdisc that held the ingress filters of a device (a clsact, or an
+ * operator's plain ingress qdisc) was deleted, and its filters with it.
+ * The kernel sends no delete event per filter.
+ */
+DECLARE_HOOK(zebra_tc_ingress_deleted, (ifindex_t ifindex), (ifindex));
 
 #ifdef __cplusplus
 }

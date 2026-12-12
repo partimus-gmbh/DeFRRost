@@ -23,13 +23,14 @@ DEFINE_MTYPE_STATIC(ZEBRA, TC_CLASS, "TC class");
 DEFINE_MTYPE_STATIC(ZEBRA, TC_FILTER, "TC filter");
 
 DEFINE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
-DEFINE_HOOK(zebra_tc_clsact_deleted, (ifindex_t ifindex), (ifindex));
+DEFINE_HOOK(zebra_tc_ingress_deleted, (ifindex_t ifindex), (ifindex));
 DEFINE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
 
 const struct message tc_qdisc_kinds[] = {
 	{ TC_QDISC_HTB, "htb" },
 	{ TC_QDISC_NOQUEUE, "noqueue" },
 	{ TC_QDISC_CLSACT, "clsact" },
+	{ TC_QDISC_INGRESS, "ingress" },
 	{ 0 },
 };
 
@@ -75,7 +76,7 @@ enum tc_qdisc_kind tc_qdisc_str2kind(const char *type)
  */
 static bool tc_qdisc_in_clsact(const struct zebra_tc_qdisc *qdisc)
 {
-	return qdisc->qdisc.kind == TC_QDISC_CLSACT;
+	return qdisc->qdisc.kind == TC_QDISC_CLSACT || qdisc->qdisc.kind == TC_QDISC_INGRESS;
 }
 
 uint32_t zebra_tc_qdisc_hash_key(const void *arg)
@@ -495,10 +496,12 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 			   notify_type == DPLANE_TC_QDISC_NOTIFY_NEW ? "new" : "del", ifindex,
 			   major, tc_qdisc_kind2str(kind), startup);
 
-	if (notify_type == DPLANE_TC_QDISC_NOTIFY_DEL && kind == TC_QDISC_CLSACT) {
+	if (notify_type == DPLANE_TC_QDISC_NOTIFY_DEL &&
+	    (kind == TC_QDISC_CLSACT || kind == TC_QDISC_INGRESS)) {
 		if (IS_ZEBRA_DEBUG_TC)
-			zlog_debug("%s: tc clsact deleted: ifindex %d", __func__, ifindex);
-		hook_call(zebra_tc_clsact_deleted, ifindex);
+			zlog_debug("%s: tc ingress qdisc deleted: ifindex %d kind %s", __func__,
+				   ifindex, tc_qdisc_kind2str(kind));
+		hook_call(zebra_tc_ingress_deleted, ifindex);
 		return;
 	}
 

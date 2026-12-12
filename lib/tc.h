@@ -31,6 +31,12 @@ enum tc_qdisc_kind {
 	 * where none exists and never deletes one.
 	 */
 	TC_QDISC_CLSACT,
+	/*
+	 * An operator's plain ingress qdisc, at the place of a clsact: it
+	 * holds the ingress filters as a clsact does and zebra shares it in
+	 * the same way. zebra decodes it, never creates or deletes one.
+	 */
+	TC_QDISC_INGRESS,
 };
 
 struct tc_qdisc_htb {

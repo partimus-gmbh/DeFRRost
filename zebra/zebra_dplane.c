@@ -5428,10 +5428,10 @@ enum zebra_dplane_result dplane_tc_qdisc_uninstall(struct zebra_tc_qdisc *qdisc)
 	 * Every clsact has the handle ffff:, an operator's as well as one
 	 * zebra created, and its filters go with it: zebra never deletes one.
 	 */
-	if (qdisc->qdisc.kind == TC_QDISC_CLSACT) {
+	if (qdisc->qdisc.kind == TC_QDISC_CLSACT || qdisc->qdisc.kind == TC_QDISC_INGRESS) {
 		if (IS_ZEBRA_DEBUG_DPLANE)
-			zlog_debug("%s: ifindex %d: a clsact is never deleted", __func__,
-				   qdisc->qdisc.ifindex);
+			zlog_debug("%s: ifindex %d: a %s is never deleted", __func__,
+				   qdisc->qdisc.ifindex, tc_qdisc_kind2str(qdisc->qdisc.kind));
 		return ZEBRA_DPLANE_REQUEST_FAILURE;
 	}
 

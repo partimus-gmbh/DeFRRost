@@ -203,6 +203,10 @@ static ssize_t netlink_qdisc_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 	req->t.tcm_handle = 0;
 	req->t.tcm_parent = TC_H_ROOT;
 
+	/* an operator's, decoded only: zebra never creates one */
+	if (dplane_ctx_tc_qdisc_get_kind(ctx) == TC_QDISC_INGRESS)
+		return 0;
+
 	if (dplane_ctx_tc_qdisc_get_kind(ctx) == TC_QDISC_CLSACT) {
 		/*
 		 * Shared with the operator's: an existing clsact answers
