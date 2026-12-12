@@ -729,6 +729,35 @@ class TopoGear(object):
     def net(self):
         return self.tgen.net[self.name]
 
+    def _log_commands(self, daemons):
+        """Turn on command logging with microsecond timestamps in each of
+        daemons that runs. Nothing here names a log target: every daemon logs
+        to the file it was started with (--log file:), and the logging model
+        is one for the whole router. A "log file" or "clear log
+        cmdline-targets" sent to mgmtd reaches every daemon that subscribes
+        to /frr-logging, so it would move their logs into mgmtd's file."""
+        nrouter = self.net
+        if nrouter.unified_config:
+            return
+        for daemon in daemons:
+            if not nrouter.daemons.get(daemon) or daemon in (
+                "snmpd",
+                "snmptrapd",
+                "fpm_listener",
+                "bfd_dplane_listener",
+            ):
+                continue
+            self.vtysh_cmd(
+                "\n".join(
+                    [
+                        "conf t",
+                        "log commands",
+                        "log timestamp precision 6",
+                    ]
+                ),
+                daemon=daemon,
+            )
+
     def start(self):
         "Basic start function that just reports equipment start"
         logger.info('starting "{}"'.format(self.name))
@@ -1073,35 +1102,13 @@ class TopoRouter(TopoGear):
         * Clean up files
         * Configure interfaces
         * Start daemons (e.g. FRR)
-        * Configure daemon logging files
+        * Enable command logging
         """
 
         nrouter = self.net
         result = nrouter.startRouter(self.tgen)
 
-        # Enable command logging
-
-        # Enable all daemon command logging, logging files
-        # and set them to the start dir.
-        for daemon, enabled in nrouter.daemons.items():
-            if (
-                enabled
-                and not self.net.unified_config
-                and daemon != "snmpd"
-                and daemon != "snmptrapd"
-                and daemon != "fpm_listener"
-                and daemon != "bfd_dplane_listener"
-            ):
-                self.vtysh_cmd(
-                    "\n".join(
-                        [
-                            "conf t",
-                            "log commands",
-                            "log timestamp precision 6",
-                        ]
-                    ),
-                    daemon=daemon,
-                )
+        self._log_commands(nrouter.daemons.keys())
 
         if result != "":
             self.tgen.set_error(result)
@@ -1151,7 +1158,7 @@ class TopoRouter(TopoGear):
         """
         Start Daemons: to start specific daemon(user defined daemon only)
         * Start daemons (e.g. FRR)
-        * Configure daemon logging files
+        * Enable command logging
         """
         self.logger.debug("starting")
         nrouter = self.net
@@ -1159,35 +1166,7 @@ class TopoRouter(TopoGear):
 
         if daemons is None:
             daemons = nrouter.daemons.keys()
-
-        # Enable all daemon command logging, logging files
-        # and set them to the start dir.
-        for daemon in daemons:
-            enabled = nrouter.daemons[daemon]
-            if (
-                enabled
-                and not self.net.unified_config
-                and daemon != "snmpd"
-                and daemon != "snmptrapd"
-                and daemon != "fpm_listener"
-                and daemon != "bfd_dplane_listener"
-            ):
-                self.vtysh_cmd(
-                    "\n".join(
-                        [
-                            "clear log cmdline-targets",
-                            "conf t",
-                            "log file {}.log debug".format(daemon),
-                            "log commands",
-                            "log timestamp precision 6",
-                        ]
-                    ),
-                    daemon=daemon,
-                )
-                # where its instances log now is not known: no file check
-                for dfname in list(nrouter.file_logs):
-                    if dfname.startswith(daemon + "-"):
-                        del nrouter.file_logs[dfname]
+        self._log_commands(daemons)
 
         if result != "":
             self.tgen.set_error(result)
