@@ -13,6 +13,14 @@ the address out of the kernel and puts it in again with the new label.
 - A change of the label of the primary address of a subnet: Linux takes
   the secondaries of the subnet out with it or, with promote_secondaries,
   makes one of them the primary. Both addresses are there afterwards.
+- A secondary added in the same commit as a change of its primary's
+  label is there afterwards.
+- Two label changes in one commit on an interface that is shut down: the
+  addresses wait for the interface, zebra keeps nothing it freed.
+- A label longer than 15 bytes is refused at its commit, one of 15 bytes
+  is taken.
+- 192.0.2.1/24 and 192.0.2.1/32: a change of the label of the /32 and its
+  removal touch the /32 only.
 - In a first configuration that replaces what zebra holds: zebra holds
   both addresses with labels, mgmtd restarts alone, and `vtysh -b` loads a
   file that has the plain address without its label and the
@@ -216,6 +224,132 @@ def test_relabel_keeps_the_secondaries(tgen, promote):
     configure(r1, ["no ip address " + SECOND])
     labels_ok(r1, {PLAIN_KEY: B, P2P_KEY: None})
     r1.cmd_raises("sysctl -w net.ipv4.conf.%s.promote_secondaries=0" % IFNAME)
+
+
+def load_file(router, lines):
+    "lines under interface IFNAME in one commit (vtysh -f), which must succeed."
+    path = "/tmp/address-label-%d.conf" % os.getpid()
+    write_daemon_file(
+        router,
+        path,
+        "interface %s\n%sexit\n" % (IFNAME, "".join(" %s\n" % l for l in lines)),
+    )
+    status, out, err = router.net.cmd_status("vtysh -f " + path, warn=False)
+    assert status == 0, "%s refused (%d): %s%s" % (lines, status, out, err)
+
+
+def zebra_ok(router, want):
+    "zebra has the IPv4 addresses of want on IFNAME and no other."
+    want = sorted(want)
+
+    def check():
+        got = zebra_addresses(router)
+        return None if got == want else "zebra has %s, want %s" % (got, want)
+
+    ok, why = topotest.run_and_expect(check, None, count=40, wait=0.5)
+    assert ok, why
+
+
+@pytest.mark.parametrize("added", ["192.0.2.3/24", "192.0.2.7/24"])
+def test_secondary_added_with_a_relabel(tgen, added):
+    """A secondary of the plain address's subnet comes in the same commit as
+    the change of the primary's label, below or above the primary: Linux
+    would take it out with the primary, it is there afterwards."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("sysctl -w net.ipv4.conf.%s.promote_secondaries=0" % IFNAME)
+    start_from(r1, A, None)
+    load_file(r1, [plain_line(B), "ip address " + added])
+    labels_ok(r1, {PLAIN_KEY: B, P2P_KEY: None, added: None})
+    zebra_ok(r1, [PLAIN, P2P + "/32", added])
+    configure(r1, ["no ip address " + added])
+    labels_ok(r1, {PLAIN_KEY: B, P2P_KEY: None})
+
+
+def test_relabel_twice_on_a_shut_down_interface(tgen):
+    """The primary and a secondary of a subnet both get another label in one
+    commit while the interface is shut down: both go out of the kernel and
+    wait for the interface, `show interface` walks what zebra keeps, and
+    both come back with their new labels when the interface comes up."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("sysctl -w net.ipv4.conf.%s.promote_secondaries=0" % IFNAME)
+    start_from(r1, A, None)
+    configure(r1, ["ip address %s label %s" % (SECOND, A)])
+    labels_ok(r1, {PLAIN_KEY: A, P2P_KEY: None, SECOND: A})
+    configure(r1, ["shutdown"])
+
+    load_file(r1, [plain_line(B), "ip address %s label %s" % (SECOND, B)])
+    labels_ok(r1, {P2P_KEY: None})
+    for _ in range(3):
+        r1.vtysh_cmd("show interface %s" % IFNAME)
+        r1.vtysh_cmd("show interface %s json" % IFNAME)
+    assert not tgen.routers_have_failure(), tgen.errors
+
+    configure(r1, ["no shutdown"])
+    labels_ok(r1, {PLAIN_KEY: B, P2P_KEY: None, SECOND: B})
+    zebra_ok(r1, [PLAIN, P2P + "/32", SECOND])
+    configure(r1, ["no ip address %s label %s" % (SECOND, B)])
+    labels_ok(r1, {PLAIN_KEY: B, P2P_KEY: None})
+
+
+LONGEST = IFNAME + ":abcdefg"
+
+
+def test_label_length(tgen):
+    """A label of 15 bytes, the kernel's limit, is taken. One of 16 bytes is
+    refused at its commit: the address keeps the label it has."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert len(LONGEST) == 15
+    start_from(r1, A, None)
+    configure(r1, [plain_line(LONGEST)])
+    labels_ok(r1, {PLAIN_KEY: LONGEST, P2P_KEY: None})
+
+    for line in (plain_line(LONGEST + "h"), p2p_line(LONGEST + "h")):
+        status, out, err = r1.net.cmd_status(
+            "vtysh -c 'configure terminal' -c 'interface %s' -c %s"
+            % (IFNAME, shlex.quote(line)),
+            warn=False,
+        )
+        assert status != 0 or "failed" in (out + err).lower(), "%s was taken: %s%s" % (
+            line,
+            out,
+            err,
+        )
+    labels_ok(r1, {PLAIN_KEY: LONGEST, P2P_KEY: None})
+    running = r1.vtysh_cmd("show running-config")
+    assert LONGEST + "h" not in running, "running has the long label:\n%s" % running
+
+
+SAME_LOCAL_24 = "192.0.2.1/24"
+SAME_LOCAL_32 = "192.0.2.1/32"
+
+
+def test_same_local_address(tgen):
+    """192.0.2.1/24 and 192.0.2.1/32 have the same local address: a change of
+    the label of the /32 and the removal of the /32 leave the /24 as it is."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    start_from(r1, None, None)
+    configure(r1, ["no " + plain_line(), "no " + p2p_line()])
+    labels_ok(r1, {})
+    configure(r1, ["ip address " + SAME_LOCAL_24, "ip address " + SAME_LOCAL_32])
+    labels_ok(r1, {SAME_LOCAL_24: None, SAME_LOCAL_32: None})
+
+    configure(r1, ["ip address %s label %s" % (SAME_LOCAL_32, A)])
+    labels_ok(r1, {SAME_LOCAL_24: None, SAME_LOCAL_32: A})
+    zebra_ok(r1, [SAME_LOCAL_24, SAME_LOCAL_32])
+
+    configure(r1, ["no ip address %s label %s" % (SAME_LOCAL_32, A)])
+    labels_ok(r1, {SAME_LOCAL_24: None})
+    zebra_ok(r1, [SAME_LOCAL_24])
+    configure(r1, ["no ip address " + SAME_LOCAL_24])
+    labels_ok(r1, {})
 
 
 def zebra_initial_config(router):
