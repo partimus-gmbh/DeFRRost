@@ -1016,10 +1016,28 @@ static void ipv4_address_label_apply(const struct lyd_node *addr, const char *la
 }
 
 /*
+ * The kernel takes a label of at most IFNAMSIZ - 1 bytes: a longer one is
+ * refused here, so that its install cannot fail for a cause known at commit.
+ */
+static int ipv4_address_label_validate(struct nb_cb_modify_args *args)
+{
+	const char *label = yang_dnode_get_string(args->dnode, NULL);
+
+	if (strlen(label) < IFNAMSIZ)
+		return NB_OK;
+	snprintfrr(args->errmsg, args->errmsg_len,
+		   "the label %s is longer than %d bytes, which the kernel takes at most", label,
+		   IFNAMSIZ - 1);
+	return NB_ERR_VALIDATION;
+}
+
+/*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/ipv4-addrs/label
  */
 int lib_interface_zebra_ipv4_addrs_label_modify(struct nb_cb_modify_args *args)
 {
+	if (args->event == NB_EV_VALIDATE)
+		return ipv4_address_label_validate(args);
 	if (args->event == NB_EV_APPLY)
 		ipv4_address_label_apply(lyd_parent(args->dnode),
 					 yang_dnode_get_string(args->dnode, NULL));
@@ -1105,6 +1123,8 @@ int lib_interface_zebra_ipv4_p2p_addrs_destroy(struct nb_cb_destroy_args *args)
  */
 int lib_interface_zebra_ipv4_p2p_addrs_label_modify(struct nb_cb_modify_args *args)
 {
+	if (args->event == NB_EV_VALIDATE)
+		return ipv4_address_label_validate(args);
 	if (args->event == NB_EV_APPLY)
 		ipv4_address_label_apply(lyd_parent(args->dnode),
 					 yang_dnode_get_string(args->dnode, NULL));
