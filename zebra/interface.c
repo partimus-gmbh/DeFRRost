@@ -4102,28 +4102,39 @@ void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 	}
 }
 
-void if_ip_address_uninstall(struct interface *ifp, struct prefix *prefix,
-			     struct prefix *pp)
+/*
+ * A configured address ifc of ifp is no longer configured. One that is in the
+ * kernel (REAL) is in the subnet list and its clients know it: it goes with
+ * the kernel's word only (connected_withdraw()), also when its delete is on
+ * its way already. One that is neither there nor on its way is freed here.
+ */
+static void if_address_uninstall(struct interface *ifp, struct connected *ifc)
 {
-	struct connected *ifc;
-
-	ifc = connected_check_ptp(ifp, prefix, pp);
-	assert(ifc);
-
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
 
-	/* This is not real address or interface is not active. */
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)
-	    || !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
+	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL) &&
+	    (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED) ||
+	     !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))) {
 		if_connected_del(ifp->connected, ifc);
 		connected_free(&ifc);
 		return;
 	}
 
-	/* This is real route. */
-	dplane_intf_addr_unset(ifp, ifc);
+	/* not queued: its delete was sent already */
+	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED))
+		return;
 
+	dplane_intf_addr_unset(ifp, ifc);
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
+}
+
+void if_ip_address_uninstall(struct interface *ifp, struct prefix *prefix, struct prefix *pp)
+{
+	struct connected *ifc;
+
+	ifc = connected_check_ptp(ifp, prefix, pp);
+	assert(ifc);
+	if_address_uninstall(ifp, ifc);
 }
 
 /*
@@ -4253,21 +4264,7 @@ void if_ipv6_address_uninstall(struct interface *ifp, struct prefix *prefix)
 
 	ifc = connected_check(ifp, prefix);
 	assert(ifc);
-
-	UNSET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
-
-	/* This is not real address or interface is not active. */
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)
-	    || !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
-		if_connected_del(ifp->connected, ifc);
-		connected_free(&ifc);
-		return;
-	}
-
-	/* This is real route. */
-	dplane_intf_addr_unset(ifp, ifc);
-
-	UNSET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
+	if_address_uninstall(ifp, ifc);
 }
 
 /* Allocate and initialize interface vector. */
