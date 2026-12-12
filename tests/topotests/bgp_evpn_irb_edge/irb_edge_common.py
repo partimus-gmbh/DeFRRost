@@ -923,14 +923,17 @@ class Pinger:
         )
 
     def stop(self):
-        """{"interval", "sent": [(seq, time)], "replies": [seq]}; requests
-        sent in the last second are left out, their replies may be on the
-        way."""
+        """{"interval", "sent": [(seq, time)], "replies": [seq]}; the
+        unanswered requests at the end that were sent in the last second
+        are left out, their replies may be on the way."""
         out, err = self.proc.communicate(timeout=30)
         assert self.proc.returncode == 0, "pinger %s: %s" % (self.name, err)
         res = json.loads(out)
-        end = res["sent"][-1][1] - 1.0 if res["sent"] else 0
-        res["sent"] = [(s, t) for s, t in res["sent"] if t <= end]
+        got = set(res["replies"])
+        sent = res["sent"]
+        end = sent[-1][1] - 1.0 if sent else 0
+        while sent and sent[-1][0] not in got and sent[-1][1] > end:
+            sent.pop()
         return res
 
 

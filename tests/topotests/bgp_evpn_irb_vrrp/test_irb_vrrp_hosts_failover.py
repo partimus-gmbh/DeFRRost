@@ -27,7 +27,10 @@ that gateway's SVI vlan200 as source.
 - The new master resolves for the hosts: after a failover each host that
   forgets the gateway's neighbor entry resolves it to the set's MAC again
   and reaches h4 through the new master only, with neighbor suppression
-  on the VXLAN ports off and on.
+  on the VXLAN ports off and on. The cell with suppression on is expected
+  to fail (strict xfail): the backup's bridge takes the set's addresses on
+  its protodown devices for its own, so the request of a host behind it
+  is neither answered nor sent to the fabric.
 - zebra restarts on the backup while h2 pings h4: no request is routed by
   the backup at any moment of the restart.
 - The operator's `self local` entry for the set's MAC that appears on the
@@ -389,7 +392,17 @@ def check_resolves(tgen, master):
         )
 
 
-@pytest.mark.parametrize("suppress", ["off", "on"])
+# The set's addresses stay on the backup's protodown devices, which are
+# upper devices of the SVI: the bridge takes them for its own addresses,
+# answers no request for them and sends none to a port with neighbor
+# suppression. A host behind the backup cannot resolve the gateway then.
+SUPPRESSED = pytest.mark.xfail(
+    reason="the backup's bridge suppresses requests for the set's addresses",
+    strict=True,
+)
+
+
+@pytest.mark.parametrize("suppress", ["off", pytest.param("on", marks=SUPPRESSED)])
 def test_new_master_resolves_for_hosts(suppress):
     """neigh_suppress at suppress on the VXLAN port of every node. gw1 at a
     priority below gw2's: every host resolves the gateway again and reaches
