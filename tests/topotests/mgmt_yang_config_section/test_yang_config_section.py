@@ -539,6 +539,160 @@ def test_section_of_legacy_module(tgen):
     )
 
 
+PROFILE = "/frr-defaults:defaults/profile"
+DEFAULT_TAG = {"ietf-netconf-with-defaults:default": True}
+VIEW = {
+    "frr-bgp:bgp": {
+        "view": [
+            {
+                "name": "v1",
+                "autonomous-system": 65100,
+                "neighbor": [{"address": "192.0.2.3", "remote-as": 65003}],
+            }
+        ]
+    }
+}
+
+
+def default_refused(path):
+    "The refusal of a section that holds a node marked as a default."
+    return "holds the default of %s, which is not configuration" % path
+
+
+def canonical(node, section):
+    "XFRR_yang_section_canonical of section: (exit status, output)."
+    fname = topotest.get_file(section)
+    try:
+        return vtysh_status(node, "-c 'XFRR_yang_section_canonical %s'" % fname)
+    finally:
+        os.unlink(fname)
+
+
+def test_section_with_a_default_annotation(tgen):
+    """A section whose profile carries the annotation of a default value
+    (RFC 6243) is refused whole, by the load and by the canonical form
+    frr-reload compares in: the leaf would be datacenter to mgmtd and a
+    reset to its backends."""
+    section = copy(EXPECTED)
+    section["frr-defaults:defaults"] = {
+        "profile": "frr-defaults:datacenter",
+        "@profile": DEFAULT_TAG,
+    }
+    section = json.dumps(section, indent=2) + "\n"
+    # vtysh -c exits 0 on a command's warning: frr-reload tells the refusal
+    # by the canonical form it does not get, as here
+    _, out = canonical(tgen.gears["r1"], section)
+    assert default_refused(PROFILE) in out, out
+    assert "{" not in out, out
+    refused_section(tgen, section, default_refused(PROFILE))
+
+
+def tagged(node, xpath):
+    "The configuration under xpath with the defaults, tagged (RFC 6243)."
+    return json.loads(
+        node.vtysh_cmd(
+            "show mgmt get-data %s datastore running only-config"
+            " with-defaults all-tag json" % xpath
+        )
+    )
+
+
+def tagged_paths(data, path=""):
+    "The paths (keys left out) of the members of data tagged as defaults."
+    found = []
+    if isinstance(data, list):
+        for entry in data:
+            found += tagged_paths(entry, path)
+    elif isinstance(data, dict):
+        for name, value in data.items():
+            if name.startswith("@"):
+                if isinstance(value, dict) and value.get(
+                    "ietf-netconf-with-defaults:default"
+                ):
+                    found.append("%s/%s" % (path, name[1:]))
+                continue
+            found += tagged_paths(value, "%s/%s" % (path, name))
+    return found
+
+
+def unset_profile_leaves_file(node):
+    "A file with the services, datacenter and a view with no profile leaf set."
+    section = copy(EXPECTED)
+    section.update(copy(DATACENTER))
+    section.update(copy(VIEW))
+    return with_section(text_part(node), section), section
+
+
+def test_tagged_output_loaded_back(tgen):
+    """The output of get-data with the defaults tagged, loaded back as a
+    section, is refused naming a node: a value shown for an unset profile
+    leaf never becomes configuration."""
+    r1 = tgen.gears["r1"]
+    path = "/tmp/tagged.conf"
+    conf, section = unset_profile_leaves_file(r1)
+    try:
+        write_daemon_file(r1, path, conf)
+        status, out = vtysh_status(r1, "-f " + path)
+        assert status == 0, out
+        before = datastore(r1, "running", "/frr-bgp:bgp")
+        shown = tagged(r1, "/frr-bgp:bgp")
+        paths = tagged_paths(shown)
+        assert "/frr-bgp:bgp/view/ebgp-requires-policy" in paths, shown
+
+        section = copy(EXPECTED)
+        section.update(copy(DATACENTER))
+        section.update(shown)
+        r1.cmd("rm -f %s.yang-rejected" % path)
+        write_daemon_file(r1, path, with_section(text_part(r1), section))
+        status, out = vtysh_status(r1, "-f " + path)
+        assert status != 0, out
+        assert "holds the default of /frr-bgp:bgp/" in out, out
+        assert datastore(r1, "running", "/frr-bgp:bgp") == before
+    finally:
+        r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
+
+
+def test_saved_unset_profile_leaves_load_back(tgen):
+    """Saving a configuration whose profile leaves are unset under
+    datacenter writes no default annotation, and the saved file loads back
+    unrefused at the start and through frr-reload, to the same running
+    configuration."""
+    r1 = tgen.gears["r1"]
+    conf, section = unset_profile_leaves_file(r1)
+    text = text_part(r1)
+    try:
+        write_daemon_file(r1, CONF, conf)
+        restart(tgen)
+        assert "[OK]" in r1.vtysh_cmd("write memory")
+        saved = r1.cmd_raises("cat " + CONF)
+        assert "ietf-netconf-with-defaults" not in saved, saved
+        head, data = split(saved)
+        # write names an identity of the leaf's own module without its
+        # prefix (RFC 7951, 6.8)
+        written = copy(section)
+        written["frr-defaults:defaults"] = {"profile": "datacenter"}
+        assert data == written, data
+        before = running_config(r1)
+
+        r1.cmd("rm -f " + REJECTED)
+        restart(tgen)
+        assert r1.cmd("ls %s 2>/dev/null" % REJECTED).strip() == ""
+        assert running_config(r1) == before
+
+        status, out, err = r1.net.cmd_status(
+            "%s --reload %s" % (RELOAD, CONF), warn=False
+        )
+        assert status == 0, out + err
+        assert "ietf-netconf-with-defaults" not in out + err
+        assert r1.cmd("ls %s 2>/dev/null" % REJECTED).strip() == ""
+        assert running_config(r1) == before
+    finally:
+        r1.cmd("rm -f " + REJECTED)
+        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
+    restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
 def test_section_restored(tgen):
     "The good section loads into the running daemons with vtysh -f."
     r1 = tgen.gears["r1"]
@@ -2619,6 +2773,64 @@ def test_service_script_profile_choice(tgen):
     finally:
         r1.cmd("rm -rf %s" % confdir)
     assert not problems, problems
+
+
+PROFILE_REFUSED = "no longer selects the profile of defaults"
+
+
+def service_script(node, space, args, cwd="/"):
+    "frrinit.sh with args in the path space: (exit status, output)."
+    status, out, err = node.net.cmd_status(
+        "cd %s && /usr/lib/frr/frrinit.sh %s" % (cwd, args), warn=False
+    )
+    return status, out + err
+
+
+def test_service_script_profile_check_first(tgen):
+    """A setting that used to choose the profile fails start, restart and
+    reload before anything is stopped, while the daemons are still listed
+    for status and stop, which do not fail on it."""
+    r1 = tgen.gears["r1"]
+    space = "profile-check"
+    confdir = "/etc/frr/" + space
+    workdir = "/tmp/" + space
+    common = "/usr/lib/frr/frrcommon.sh"
+    try:
+        r1.cmd_raises("rm -rf %s %s; mkdir -p %s %s" % ((confdir, workdir) * 2))
+        write_daemon_file(r1, confdir + "/daemons", "frr_profile=datacenter\n")
+        # reload takes its second word as the path space and as the file
+        # to load, relative to the working directory
+        write_daemon_file(r1, "%s/%s" % (workdir, space), "!\n")
+
+        status, out, err = r1.net.cmd_status(
+            [
+                "bash",
+                "-c",
+                'FRR_PATHSPACE=%s; . %s; daemon_list on off; echo "$on"'
+                % (space, common),
+            ],
+            warn=False,
+        )
+        listed = out.split()
+        assert status == 0 and {"mgmtd", "zebra", "staticd"} <= set(listed), (
+            status,
+            out,
+            err,
+        )
+
+        for command in ("start", "restart", "reload"):
+            status, out = service_script(r1, space, "%s %s" % (command, space), workdir)
+            assert status != 0, (command, out)
+            assert PROFILE_REFUSED in out, (command, out)
+            assert "Cannot stop" not in out and "Stopped" not in out, (command, out)
+
+        status, out = service_script(r1, space, "status " + space)
+        assert "Status of zebra" in out and "Status of mgmtd" in out, out
+        status, out = service_script(r1, space, "stop " + space)
+        assert status == 0, out
+        assert PROFILE_REFUSED not in out, out
+    finally:
+        r1.cmd("rm -rf %s %s /var/run/frr/%s" % (confdir, workdir, space))
 
 
 def test_mgmtd_own_file(tgen):

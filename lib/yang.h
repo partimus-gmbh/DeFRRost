@@ -653,6 +653,26 @@ extern LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, co
 				   uint32_t options, struct lyd_node **new_node);
 extern LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t options);
 
+/*
+ * Whether the configuration tree, freshly parsed with LYD_PARSE_ONLY from
+ * what a client or a file gives, holds a value marked as a default. RFC
+ * 6243's annotation, which the parser turns into libyang's default flag,
+ * marks what the schema or the profile gives where nothing is set, as
+ * get-data with tagged defaults shows it: no configuration. Taken, it would
+ * be a value to mgmtd and a reset to its backends, and a value shown for an
+ * unset profile leaf would stay when the profile changes. Every parse of
+ * configuration that goes into a datastore without validation refuses such
+ * a tree: true, with "<what> holds the default of <path>, which is not
+ * configuration" in errmsg for the first such value. Only a value counts:
+ * libyang marks a non-presence container whose children are all defaults
+ * too, an empty one among them.
+ *
+ * Not for a tree that validation or lyd_new_implicit_all() completed: its
+ * implicit defaults carry the same flag.
+ */
+extern bool yang_config_holds_default(const struct lyd_node *tree, const char *what, char *errmsg,
+				      size_t errmsg_len);
+
 extern struct yang_data *yang_data_new(const char *xpath, const char *value);
 
 /*

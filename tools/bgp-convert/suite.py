@@ -35,7 +35,9 @@ UNPAIRED_POLICY = (
 UNPAIRED_PROFILE = (
     "frr lines in a per-daemon file whose pairing with mgmtd's file is not known"
 )
-PROFILES_DIFFER = "the files of the router choose different profiles of defaults"
+PROFILES_DIFFER = (
+    "the daemon files of the router run with different profiles of defaults"
+)
 POLICY_START = "router %s has policy in two files: its start policy is not known"
 PROGRAM_PARSE = "the test program does not parse"
 MIXED_MODES = (
@@ -364,10 +366,12 @@ def _split(res, rel, text):
 def _read_router(res, files, texts, bgp_lists, reads=()):
     """The policy and the profile of a router's files: (objects, the new
     text of the files that held policy or frr lines, the profile they
-    choose: (its name, the defaults container of the section) or None),
-    the refusals to res. A file chooses by its section's leaf, which
-    follows the file's lines, else by its last frr defaults line: the
-    choices of the files must agree. reads holds files read already."""
+    choose: (its name, the defaults container of the section) or None,
+    whether a file has policy lines to convert), the refusals to res. A file chooses by its section's leaf, which
+    follows the file's lines, else by its last frr defaults line. A
+    classic daemon runs with the profile of its own file, traditional
+    where the file chooses none, and the router gets one profile: every
+    file must run with the same one. reads holds files read already."""
     known = {r.path: r for r in reads}
     reads = [known.get(rel) or policy.read(texts[rel], rel, bgp_lists) for rel in files]
     for read in reads:
@@ -379,6 +383,7 @@ def _read_router(res, files, texts, bgp_lists, reads=()):
         res.refuse(*refusal)
     drop = {r.path: set(r.lines) for r in reads}
     profile = None
+    runs = {}
     for rel in files:
         chosen = None
         for lineno, text, choice, note, refusal in conffile.frr_lines(texts[rel]):
@@ -404,16 +409,26 @@ def _read_router(res, files, texts, bgp_lists, reads=()):
                 classic.DIVIDER,
                 (conffile.profile_name(container), container),
             )
-        if chosen and profile and chosen[2][0] != profile[0]:
-            res.refuse(rel, chosen[0], chosen[1], PROFILES_DIFFER)
-        elif chosen:
+        runs[rel] = (chosen, chosen[2][0] if chosen else "traditional")
+        if chosen:
             profile = chosen[2]
+    if len(set(run for _, run in runs.values())) > 1:
+        order = sorted(runs)
+        rel = next(r for r in order if runs[r][1] != runs[order[0]][1])
+        chosen = runs[rel][0]
+        res.refuse(
+            rel,
+            chosen[0] if chosen else 0,
+            chosen[1] if chosen else "",
+            "%s: %s"
+            % (PROFILES_DIFFER, ", ".join("%s %s" % (r, runs[r][1]) for r in order)),
+        )
     new = {
         rel: policy.without_lines(texts[rel], lines)
         for rel, lines in drop.items()
         if lines
     }
-    return objects, new, profile
+    return objects, new, profile, any(read.lines for read in reads)
 
 
 def _line_container(name):
@@ -433,7 +448,7 @@ def _with_profile(doc, profile):
 def _policy_router(res, section, files, texts, bgp_lists):
     """A router without BGP to convert: its policy and its profile into
     its section."""
-    objects, new, profile = _read_router(res, files, texts, bgp_lists)
+    objects, new, profile, converts = _read_router(res, files, texts, bgp_lists)
     _start_policy(res, section, objects)
     if not new:
         return
@@ -442,6 +457,14 @@ def _policy_router(res, section, files, texts, bgp_lists):
             res.refuse(sorted(new)[0], 0, "", NO_ZEBRA_CONF)
         else:
             res.outputs.update(new)
+        return
+    # no policy line to convert: the section stays as it is but for the
+    # profile, what it holds is not read back through the policy reader
+    if not converts:
+        res.outputs.update(new)
+        res.outputs[section] = conffile.with_profile_in_place(
+            new.get(section, texts[section]), profile[1] if profile else None
+        )
         return
     # the objects hold those of the section already
     head, doc = _split(res, section, new.get(section, texts[section]))
@@ -580,7 +603,7 @@ def _router_policy(sres, rel, fres, classic_texts):
         if os.path.dirname(other) == folder
         and DAEMON_FILE.fullmatch(os.path.basename(other))
     ]
-    objects, texts, profile = _read_router(
+    objects, texts, profile, _ = _read_router(
         sres, files, classic_texts, True, [fres.policy]
     )
     # bgpd.conf's kept text is its FileResult's

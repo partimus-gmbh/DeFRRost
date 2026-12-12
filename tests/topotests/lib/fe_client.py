@@ -412,10 +412,10 @@ class Session:
         logging.debug("Received GET: %s: %s", mfixed, mdata)
         return result
 
-    def edit(self, op, xpath, data=None, candidate=False):
+    def edit(self, op, xpath, data=None, candidate=False, fmt=MSG_FORMAT_JSON):
         """Edit the running datastore with one native EDIT, committed by
-        mgmtd at once: op (a key of EDIT_OPS) at xpath with data, JSON
-        text (None for remove and delete). An edit of the root "/" may
+        mgmtd at once: op (a key of EDIT_OPS) at xpath with data, text of
+        fmt (None for remove and delete). An edit of the root "/" may
         change the modules of every engine in one commit. With candidate,
         edit the candidate only, commit() commits it.
 
@@ -433,7 +433,7 @@ class Session:
         )
         mdata += struct.pack(
             MSG_FMT_EDIT,
-            MSG_FORMAT_JSON,
+            fmt,
             0 if candidate else EDIT_FLAG_IMPLICIT_COMMIT,
             CANDIDATE_DS if candidate else RUNNING_DS,
             EDIT_OPS[op],
@@ -538,7 +538,13 @@ def __parse_args():
         help="edit running at XPATH, committed at once: " + "|".join(EDIT_OPS),
     )
     parser.add_argument(
-        "--data", metavar="FILE", help="the JSON data of --edit, read from FILE"
+        "--data", metavar="FILE", help="the data of --edit, read from FILE"
+    )
+    parser.add_argument(
+        "--format",
+        choices=["json", "xml"],
+        default="json",
+        help="the format of the data of --edit",
     )
     parser.add_argument(
         "-l", "--listen", nargs="*", metavar="XPATH", help="xpath[s] to listen for"
@@ -633,7 +639,8 @@ def __main():
         op, xpath = args.edit
         data = Path(args.data).read_text(encoding="utf-8") if args.data else None
         try:
-            changed = sess.edit(op, xpath, data)
+            fmt = MSG_FORMAT_XML if args.format == "xml" else MSG_FORMAT_JSON
+            changed = sess.edit(op, xpath, data, fmt=fmt)
         except NativeMessageError as error:
             # the refusal on stdout, for the caller to read
             print("REFUSED %s: %s" % (error.error, error.errstr.decode("utf-8")))
