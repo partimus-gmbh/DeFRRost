@@ -151,9 +151,10 @@ extern long zsvc_adv_warn_delay(void);
 extern void zsvc_adv_peers_check(vni_t vni);
 
 /*
- * A device, an address, a bridge VLAN or a tunnel may have changed: the
- * IRBs look again where their router advertisements come from and which
- * devices of their vrrp sets are protodown. Cheap without any.
+ * A device, an address, a bridge VLAN or a tunnel may have changed, or
+ * whether EVPN is ready for a VNI: the IRBs look again where their router
+ * advertisements come from, which vrrp sets can serve and which devices
+ * of them are protodown. Cheap without any.
  */
 extern void zsvc_irb_devices_schedule(void);
 /*

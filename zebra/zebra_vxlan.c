@@ -41,6 +41,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_evpn_full.h"
@@ -6969,6 +6970,7 @@ static void zevpn_model_defaults(struct zebra_vrf *zvrf)
 {
 	zvrf->advertise_all_vni = 0;
 	zevpn_flag_client = NULL;
+	zsvc_irb_devices_schedule();
 }
 
 /*
@@ -7380,6 +7382,8 @@ void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 	}
 
 	zvrf->advertise_all_vni = advertise;
+	/* whether the vrrp sets can serve follows EVPN */
+	zsvc_irb_devices_schedule();
 	if (zvrf->advertise_all_vni) {
 		zrouter.evpn_vrf = zvrf;
 		zevpn_flag_client = client;
@@ -7872,6 +7876,7 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 	if (!stale_cleanup) {
 		zvrf->advertise_all_vni = 0;
 		zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
+		zsvc_irb_devices_schedule();
 	}
 
 	wctx.gr_stale_cleanup = stale_cleanup;

@@ -615,10 +615,13 @@ static void zsvc_l3vpn_free(struct zsvc_l3vpn *l3vpn)
 }
 
 static int zsvc_vrrp_client_close(struct zserv *client);
+static int zsvc_bgp_client_change(struct zserv *client);
 
 void zebra_services_init(void)
 {
 	hook_register(zserv_client_close, zsvc_vrrp_client_close);
+	hook_register(zserv_client_connect, zsvc_bgp_client_change);
+	hook_register(zserv_client_close, zsvc_bgp_client_change);
 }
 
 void zebra_services_terminate(void)
@@ -1183,6 +1186,25 @@ static bool zsvc_macvlan_isolated(const struct interface *dev)
 }
 
 /*
+ * Whether the sets of a bridge domain can serve at all: its domain is up,
+ * it has an SVI and EVPN is ready for its VNI. dom is the bridge domain's
+ * domain entry.
+ */
+static enum zsvc_adv_state zsvc_vpls_gate(const struct zsvc_vpls *vpls,
+					  const struct zsvc_vpls_domain *dom)
+{
+	const struct zsvc_domain *domain = zsvc_domain_find(dom->name);
+
+	if (!domain || !domain->enabled)
+		return ZSVC_ADV_DOMAIN_DOWN;
+	if (!zsvc_vpls_svi(vpls))
+		return ZSVC_ADV_NOT_BOUND;
+	if (!zebra_evpn_adv_vni_ready(dom->vni))
+		return ZSVC_ADV_EVPN_NOT_READY;
+	return ZSVC_ADV_ADVERTISED;
+}
+
+/*
  * The binding of a VRRP instance of a set: the SVI, the device the
  * instance advertises from and, for an IPv6 instance that carries the
  * IPv4 addresses, the IPv4 device. Each device has its family's MAC, is
@@ -1196,12 +1218,36 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 	ifindex_t devs[2] = {};
 	uint n = 0;
 
+	const struct zsvc_vpls *vpls = set->vpls;
+	const struct zsvc_vpls_domain *dom = darr_len(vpls->domains) ? &vpls->domains[0] : NULL;
+
 	b->bound = false;
 	b->parent = b->device = b->device4 = 0;
 	b->reason[0] = '\0';
-	if (!svi) {
+	/*
+	 * A set that cannot serve has no instance: a master would keep the
+	 * role from a node that can.
+	 */
+	switch (dom ? zsvc_vpls_gate(vpls, dom) : ZSVC_ADV_DISABLED) {
+	case ZSVC_ADV_ADVERTISED:
+		/* in model mode EVPN is ready without bgpd, nothing is advertised */
+		if (!zserv_find_client(ZEBRA_ROUTE_BGP, 0)) {
+			strlcpy(b->reason, "bgpd is not connected", sizeof(b->reason));
+			return;
+		}
+		break;
+	case ZSVC_ADV_DOMAIN_DOWN:
+		snprintfrr(b->reason, sizeof(b->reason), "domain %s is down", dom->name);
+		return;
+	case ZSVC_ADV_NOT_BOUND:
 		snprintfrr(b->reason, sizeof(b->reason), "the bridge domain has no SVI (%s)",
-			   zsvc_svi_state_names[set->vpls->binding.state]);
+			   zsvc_svi_state_names[vpls->binding.state]);
+		return;
+	case ZSVC_ADV_EVPN_NOT_READY:
+		strlcpy(b->reason, "EVPN is not ready", sizeof(b->reason));
+		return;
+	default:
+		strlcpy(b->reason, "the bridge domain is in no domain", sizeof(b->reason));
 		return;
 	}
 	macs[n++] = inst_family == AF_INET6 ? &set->mac6 : &set->mac4;
@@ -1369,6 +1415,14 @@ void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_sta
 	vpls = l3vpn ? zsvc_vpls_find(l3vpn, st->key.vpls) : NULL;
 	if (vpls)
 		zsvc_vpls_schedule(vpls);
+}
+
+/* bgpd's EVPN session came or went: whether the vrrp sets can serve follows */
+static int zsvc_bgp_client_change(struct zserv *client)
+{
+	if (client->proto == ZEBRA_ROUTE_BGP && !client->synchronous && !client->instance)
+		zsvc_irb_devices_schedule();
+	return 0;
 }
 
 /* vrrpd went: no instance has a state, every set stands by. */
@@ -1664,7 +1718,6 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 					 void *arg, char *why, size_t whylen)
 {
 	const struct zsvc_vpls_domain *dom = darr_len(vpls->domains) ? &vpls->domains[0] : NULL;
-	const struct zsvc_domain *domain;
 	struct interface *svi;
 	struct zsvc_adv_part part = {};
 	enum zsvc_adv_state state = ZSVC_ADV_ADVERTISED, state6;
@@ -1676,14 +1729,10 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 	hold = dom->mac_ip_advertise == ZSVC_DISABLE;
 	if (hold && !cb)
 		return ZSVC_ADV_DISABLED;
-	domain = zsvc_domain_find(dom->name);
-	if (!domain || !domain->enabled)
-		return ZSVC_ADV_DOMAIN_DOWN;
+	state = zsvc_vpls_gate(vpls, dom);
+	if (state != ZSVC_ADV_ADVERTISED)
+		return state;
 	svi = zsvc_vpls_svi(vpls);
-	if (!svi)
-		return ZSVC_ADV_NOT_BOUND;
-	if (!zebra_evpn_adv_vni_ready(dom->vni))
-		return ZSVC_ADV_EVPN_NOT_READY;
 
 	/* gateway-only and always both send it on the IRB's routes */
 	part.nd_send = zsvc_setting(dom, ZSVC_SET_ND_SEND, NULL) != ZSVC_ND_SEND_NONE;
