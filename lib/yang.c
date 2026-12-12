@@ -867,6 +867,30 @@ LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t o
 	return lyd_merge_siblings(dst, src, options);
 }
 
+bool yang_config_holds_default(const struct lyd_node *tree, const char *what, char *errmsg,
+			       size_t errmsg_len)
+{
+	const struct lyd_node *top, *node;
+	char xpath[XPATH_MAXLEN];
+
+	LY_LIST_FOR (tree, top) {
+		LYD_TREE_DFS_BEGIN (top, node) {
+			if (node->schema && (node->schema->nodetype & LYD_NODE_TERM) &&
+			    (CHECK_FLAG(node->flags, LYD_DEFAULT) ||
+			     lyd_find_meta(node->meta, NULL,
+					   "ietf-netconf-with-defaults:default"))) {
+				snprintfrr(errmsg, errmsg_len,
+					   "%s holds the default of %s, which is not configuration",
+					   what,
+					   lyd_path(node, LYD_PATH_STD, xpath, sizeof(xpath)));
+				return true;
+			}
+			LYD_TREE_DFS_END(top, node);
+		}
+	}
+	return false;
+}
+
 struct yang_data *yang_data_new(const char *xpath, const char *value)
 {
 	struct yang_data *data;

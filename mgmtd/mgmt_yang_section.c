@@ -79,32 +79,6 @@ static int yang_section_write(struct vty *vty)
 	return 0;
 }
 
-/*
- * A value marked as a default (RFC 6243's annotation, which the parser
- * turns into libyang's default flag) is what the schema or the profile
- * gives where nothing is set, as get-data with tagged defaults shows it: no
- * configuration. Taken, it would be a value to mgmtd and a reset to its
- * backends, and a value shown for an unset profile leaf would stay when the
- * profile changes. The first such value of tree, NULL where there is none.
- * Only a value counts: libyang marks a non-presence container whose
- * children are all defaults too, an empty one among them.
- */
-static const struct lyd_node *default_marked(const struct lyd_node *tree)
-{
-	const struct lyd_node *top, *node;
-
-	LY_LIST_FOR (tree, top) {
-		LYD_TREE_DFS_BEGIN (top, node) {
-			if ((node->schema->nodetype & LYD_NODE_TERM) &&
-			    ((node->flags & LYD_DEFAULT) ||
-			     lyd_find_meta(node->meta, NULL, "ietf-netconf-with-defaults:default")))
-				return node;
-			LYD_TREE_DFS_END(top, node);
-		}
-	}
-	return NULL;
-}
-
 int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct lyd_node **tree,
 			 char *errmsg, size_t errmsg_len)
 {
@@ -142,11 +116,7 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 		return -1;
 	}
 
-	node = default_marked(*tree);
-	if (node) {
-		snprintfrr(errmsg, errmsg_len,
-			   "%s holds the default of %s, which is not configuration", what,
-			   lyd_path(node, LYD_PATH_STD, buf, sizeof(buf)));
+	if (yang_config_holds_default(*tree, what, errmsg, errmsg_len)) {
 		lyd_free_all(*tree);
 		*tree = NULL;
 		return -1;
