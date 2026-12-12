@@ -109,6 +109,12 @@ struct vrrp_router {
 	int family;
 
 	/*
+	 * VRRP version this instance speaks, 2 or 3. A classic virtual
+	 * router sets both instances from its own version.
+	 */
+	uint8_t version;
+
+	/*
 	 * Virtual Router this VRRP Router is participating in.
 	 */
 	struct vrrp_vrouter *vr;
@@ -239,7 +245,7 @@ struct vrrp_vrouter {
 	/* Interface */
 	struct interface *ifp;
 
-	/* Version */
+	/* Configured version; each instance speaks its own (r->version) */
 	uint8_t version;
 
 	/* Virtual Router Identifier */
@@ -325,6 +331,12 @@ struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t
 
 
 /* Configuration controllers ----------------------------------------------- */
+
+/*
+ * Set the version of a classic Virtual Router: both instances speak it.
+ * Running instances are not restarted.
+ */
+void vrrp_set_version(struct vrrp_vrouter *vr, uint8_t version);
 
 /*
  * Check if a Virtual Router ought to be started, and if so, start it.

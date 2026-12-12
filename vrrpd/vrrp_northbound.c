@@ -146,7 +146,7 @@ lib_interface_vrrp_vrrp_group_version_modify(struct nb_cb_modify_args *args)
 	vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
 	vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
 	version = yang_dnode_get_enum(args->dnode, NULL);
-	vr->version = version;
+	vrrp_set_version(vr, version);
 
 	vrrp_check_start(vr);
 

@@ -87,9 +87,9 @@ static void vrrp_mac_set(struct ethaddr *mac, bool v6, uint8_t vrid)
  */
 static void vrrp_recalculate_timers(struct vrrp_router *r)
 {
-	uint16_t mdiadv = r->vr->version == 3 ? r->master_adver_interval
-					      : r->vr->advertisement_interval;
-	uint16_t skm = (r->vr->version == 3) ? r->master_adver_interval : 100;
+	uint16_t mdiadv = r->version == 3 ? r->master_adver_interval
+					  : r->vr->advertisement_interval;
+	uint16_t skm = (r->version == 3) ? r->master_adver_interval : 100;
 
 	r->skew_time = ((256 - r->vr->priority) * skm) / 256;
 	r->master_down_interval = 3 * mdiadv;
@@ -334,7 +334,7 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 		r->idle_reason = NULL;
 	whynot = (!start && !whynot) ? "Already running" : whynot;
 	/* Must not be v2 */
-	start = start && vr->version != 2;
+	start = start && r->version != 2;
 	whynot = (!start && !whynot) ? "VRRPv2 does not support v6" : whynot;
 	/* Must have a parent interface */
 	start = start && (vr->ifp != NULL);
@@ -377,6 +377,13 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 			  vr->vrid, family2str(r->family), whynot);
 }
 
+void vrrp_set_version(struct vrrp_vrouter *vr, uint8_t version)
+{
+	vr->version = version;
+	vr->v4->version = version;
+	vr->v6->version = version;
+}
+
 void vrrp_set_priority(struct vrrp_vrouter *vr, uint8_t priority)
 {
 	vr->priority = priority;
@@ -414,7 +421,7 @@ int vrrp_add_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
 	int af = r->family;
 
 	assert(r->family == af);
-	assert(!(r->vr->version == 2 && ip->ipa_type == IPADDR_V6));
+	assert(!(r->version == 2 && ip->ipa_type == IPADDR_V6));
 
 	if (vrrp_has_ip(r->vr, ip))
 		return 0;
@@ -460,7 +467,7 @@ int vrrp_add_ipv4(struct vrrp_vrouter *vr, struct in_addr v4)
 
 int vrrp_add_ipv6(struct vrrp_vrouter *vr, struct in6_addr v6)
 {
-	assert(vr->version != 2);
+	assert(vr->v6->version != 2);
 
 	struct ipaddr ip;
 
@@ -608,6 +615,7 @@ static struct vrrp_router *vrrp_router_create(struct vrrp_vrouter *vr,
 	r->addrs = list_new();
 	r->addrs->del = vrrp_router_addr_list_del_cb;
 	r->priority = vr->priority;
+	r->version = vr->version;
 	r->fsm.state = VRRP_STATE_INITIALIZE;
 	vrrp_mac_set(&r->vmac, family == AF_INET6, vr->vrid);
 
@@ -836,9 +844,9 @@ static void vrrp_send_advertisement(struct vrrp_router *r)
 
 	list_to_array(r->addrs, (void **)addrs, r->addrs->count);
 
-	pktsz = vrrp_pkt_adver_build(&pkt, &r->src, r->vr->version, r->vr->vrid,
-				     r->priority, r->vr->advertisement_interval,
-				     r->addrs->count, (struct ipaddr **)&addrs,
+	pktsz = vrrp_pkt_adver_build(&pkt, &r->src, r->version, r->vr->vrid, r->priority,
+				     r->vr->advertisement_interval, r->addrs->count,
+				     (struct ipaddr **)&addrs,
 				     r->vr->checksum_with_ipv4_pseudoheader);
 
 	if (DEBUG_MODE_CHECK(&vrrp_dbg_pkt, DEBUG_MODE_ALL))
@@ -928,7 +936,7 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 	/* If v2, verify that adver time matches ours */
 	bool adveq = (pkt->hdr.v2.adver_int
 		      == MAX(r->vr->advertisement_interval / 100, 1));
-	if (r->vr->version == 2 && !adveq) {
+	if (r->version == 2 && !adveq) {
 		DEBUGD(&vrrp_dbg_proto,
 		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 		       "Datagram invalid: Received advertisement with advertisement interval %hhu unequal to our configured value %u",
@@ -971,7 +979,7 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 				r->vr->vrid, family2str(r->family), sipstr,
 				pkt->hdr.priority);
 			event_cancel(&r->t_adver_timer);
-			if (r->vr->version == 3) {
+			if (r->version == 3) {
 				r->master_adver_interval =
 					htons(pkt->hdr.v3.adver_int);
 				/* Limit to 12 bits */
@@ -1001,7 +1009,7 @@ static int vrrp_recv_advertisement(struct vrrp_router *r, struct ipaddr *src,
 				r->skew_time * CS2MS, &r->t_master_down_timer);
 		} else if (!r->vr->preempt_mode
 			   || pkt->hdr.priority >= r->priority) {
-			if (r->vr->version == 3) {
+			if (r->version == 3) {
 				r->master_adver_interval =
 					ntohs(pkt->hdr.v3.adver_int);
 				/* Limit to 12 bits */
@@ -1081,10 +1089,9 @@ static void vrrp_read(struct event *event)
 		zlog_hexdump(r->ibuf, nbytes);
 	}
 
-	pktsize = vrrp_pkt_parse_datagram(
-		r->family, r->vr->version,
-		r->vr->checksum_with_ipv4_pseudoheader, &m, nbytes, &src, &pkt,
-		errbuf, sizeof(errbuf));
+	pktsize = vrrp_pkt_parse_datagram(r->family, r->version,
+					  r->vr->checksum_with_ipv4_pseudoheader, &m, nbytes, &src,
+					  &pkt, errbuf, sizeof(errbuf));
 
 	if (pktsize < 0)
 		DEBUGD(&vrrp_dbg_pkt,
@@ -1811,7 +1818,7 @@ static void vrrp_autoconfig_autoaddrupdate(struct vrrp_router *r)
 			       r->vr->vrid, family2str(r->family), c->address);
 			if (r->family == AF_INET)
 				vrrp_add_ipv4(r->vr, c->address->u.prefix4);
-			else if (r->vr->version == 3)
+			else if (r->version == 3)
 				vrrp_add_ipv6(r->vr, c->address->u.prefix6);
 		}
 	}
