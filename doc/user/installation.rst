@@ -127,10 +127,6 @@ options from the list below.
 
    Do not build nhrpd.
 
-.. option:: --disable-eigrpd
-
-   Do not build eigrpd.
-
 .. option:: --disable-watchfrr
 
    Do not build watchfrr.  Watchfrr is used to integrate daemons into startup/shutdown

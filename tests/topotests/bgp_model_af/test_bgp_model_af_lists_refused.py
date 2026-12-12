@@ -10,7 +10,7 @@ commit with bgpd running and with bgpd stopped, by the path of the entry.
 
 Refused: redistribute-table-direct of table 254 (and 255 in IPv6), the
 network fe80::/64, an IPv6 network in IPv4 unicast, an aggregate of a host
-route, eigrp in IPv6, label-index 0. Each refused commit leaves running,
+route, label-index 0. Each refused commit leaves running,
 candidate, what bgpd holds and r2's session as they were; bgpd started
 again takes mgmtd's running in full.
 """
@@ -29,7 +29,6 @@ from af_lib import (
     INIT_FAILED,
     INSTANCE,
     MODULE,
-    NOT_OF_FAMILY,
     R1,
     backend,
     peer,
@@ -92,13 +91,6 @@ CASES = [
         "aggregate[prefix='192.0.2.1/32']",
         HOST,
         "host-aggregate",
-    ),
-    (
-        "ipv6-unicast",
-        {"redistribute": [{"protocol": "eigrp"}]},
-        "redistribute[protocol='eigrp']",
-        NOT_OF_FAMILY,
-        "eigrp-in-ipv6",
     ),
     (
         "ipv4-labeled-unicast",

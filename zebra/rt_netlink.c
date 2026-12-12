@@ -229,7 +229,7 @@ static inline bool is_selfroute(int proto)
 	if ((proto == RTPROT_BGP) || (proto == RTPROT_OSPF)
 	    || (proto == RTPROT_ZSTATIC) || (proto == RTPROT_ZEBRA)
 	    || (proto == RTPROT_ISIS)
-	    || (proto == RTPROT_NHRP) || (proto == RTPROT_EIGRP)
+	    || (proto == RTPROT_NHRP)
 	    || (proto == RTPROT_LDP)
 	    || (proto == RTPROT_SHARP)
 	    || (proto == RTPROT_PBR) || (proto == RTPROT_OPENFABRIC)
@@ -258,9 +258,6 @@ int zebra2proto(int proto)
 		break;
 	case ZEBRA_ROUTE_NHRP:
 		proto = RTPROT_NHRP;
-		break;
-	case ZEBRA_ROUTE_EIGRP:
-		proto = RTPROT_EIGRP;
 		break;
 	case ZEBRA_ROUTE_LDP:
 		proto = RTPROT_LDP;
@@ -318,9 +315,6 @@ static inline int proto2zebra(int proto, int family, bool is_nexthop)
 		break;
 	case RTPROT_NHRP:
 		proto = ZEBRA_ROUTE_NHRP;
-		break;
-	case RTPROT_EIGRP:
-		proto = ZEBRA_ROUTE_EIGRP;
 		break;
 	case RTPROT_LDP:
 		proto = ZEBRA_ROUTE_LDP;

@@ -1298,13 +1298,12 @@ REDIST = {
     "ospf": "ospf",
     "ospf6": "ospf",
     "isis": "isis",
-    "eigrp": "eigrp",
     "sharp": "sharp",
     "openfabric": "openfabric",
     "nhrp": "nhrp",
     "local": "local",
 }
-REDIST_V4_ONLY = {"ospf", "eigrp"}
+REDIST_V4_ONLY = {"ospf"}
 REDIST_V6_ONLY = {"ospf6"}
 
 

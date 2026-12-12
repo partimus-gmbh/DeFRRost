@@ -101,7 +101,6 @@ DECLARE_DLIST(log_args, struct log_arg, itm);
 #define NHRP_VTY_PORT 2610
 #define PIMD_VTY_PORT 2611
 #define LDP_VTY_PORT 2612
-#define EIGRP_VTY_PORT 2613
 #define SHARP_VTY_PORT 2614
 #define PBR_VTY_PORT 2615
 #define STATIC_VTY_PORT 2616

@@ -154,7 +154,6 @@ def zebra_route_string(proto_val):
         9: "isis",  # ZEBRA_ROUTE_ISIS
         10: "bgp",  # ZEBRA_ROUTE_BGP
         11: "pim",  # ZEBRA_ROUTE_PIM
-        12: "eigrp",  # ZEBRA_ROUTE_EIGRP
         13: "nhrp",  # ZEBRA_ROUTE_NHRP
         14: "hsls",  # ZEBRA_ROUTE_HSLS
         15: "olsr",  # ZEBRA_ROUTE_OLSR

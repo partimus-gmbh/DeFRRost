@@ -12,7 +12,6 @@
 # with-feature options
 %{!?with_bfdd:          %global  with_bfdd          1 }
 %{!?with_cumulus:       %global  with_cumulus       0 }
-%{!?with_eigrpd:        %global  with_eigrpd        1 }
 %{!?with_fpm:           %global  with_fpm           1 }
 %{!?with_mgmtd_test_be_client: %global with_mgmtd_test_be_client 0 }
 %{!?with_ldpd:          %global  with_ldpd          1 }
@@ -124,12 +123,6 @@
     %define daemon_nhrpd ""
 %endif
 
-%if %{with_eigrpd}
-    %define daemon_eigrpd eigrpd
-%else
-    %define daemon_eigrpd ""
-%endif
-
 %if %{with_vrrpd}
     %define daemon_vrrpd vrrpd
 %else
@@ -154,7 +147,7 @@
     %define daemon_pathd ""
 %endif
 
-%define all_daemons %{daemon_list} %{daemon_ldpd} %{daemon_pimd} %{daemon_pim6d} %{daemon_nhrpd} %{daemon_eigrpd} %{daemon_watchfrr} %{daemon_pbrd} %{daemon_bfdd} %{daemon_vrrpd} %{daemon_pathd}
+%define all_daemons %{daemon_list} %{daemon_ldpd} %{daemon_pimd} %{daemon_pim6d} %{daemon_nhrpd} %{daemon_watchfrr} %{daemon_pbrd} %{daemon_bfdd} %{daemon_vrrpd} %{daemon_pathd}
 
 #release sub-revision (the two digits after the CONFDATE)
 %{!?release_rev:        %global  release_rev        01 }
@@ -242,7 +235,7 @@ protocol. It takes multi-server and multi-thread approach to resolve
 the current complexity of the Internet.
 
 FRRouting supports BGP4, OSPFv2, OSPFv3, ISIS, PIM, LDP
-NHRP, PBR, EIGRP and BFD.
+NHRP, PBR and BFD.
 
 FRRouting is a fork of Quagga.
 
@@ -379,11 +372,6 @@ CFLAGS="%{optflags} -DINET_NTOP_NO_OVERRIDE"
     --enable-nhrpd \
 %else
     --disable-nhrpd \
-%endif
-%if %{with_eigrpd}
-    --enable-eigrpd \
-%else
-    --disable-eigrpd \
 %endif
 %if %{with_vrrpd}
     --enable-vrrpd \
@@ -569,9 +557,6 @@ zebra_spec_add_service isisd    2608/tcp "ISISd vty"
 %if %{with_ldpd}
     zebra_spec_add_service ldpd     2612/tcp "LDPd vty"
 %endif
-%if %{with_eigrpd}
-    zebra_spec_add_service eigrpd   2613/tcp "EIGRPd vty"
-%endif
 %if %{with_bfdd}
     zebra_spec_add_service bfdd     2617/tcp "BFDd vty"
 %endif
@@ -725,9 +710,6 @@ fi
 %{_sbindir}/fabricd
 %if %{with_ldpd}
     %{_sbindir}/ldpd
-%endif
-%if %{with_eigrpd}
-    %{_sbindir}/eigrpd
 %endif
 %if %{with_nhrpd}
     %{_sbindir}/nhrpd

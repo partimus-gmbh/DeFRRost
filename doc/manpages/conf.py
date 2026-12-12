@@ -310,7 +310,6 @@ fwfrr = "{0} routing engine for use with FRRouting."
 man_pages = [
     ("frr-bfdd", "frr-bfdd", fwfrr.format("a bfd"), [], 8),
     ("frr-bgpd", "frr-bgpd", fwfrr.format("a BGPv4, BGPv4+, BGPv4-"), [], 8),
-    ("frr-eigrpd", "frr-eigrpd", fwfrr.format("an EIGRP"), [], 8),
     ("frr-fabricd", "frr-fabricd", fwfrr.format("an OpenFabric"), [], 8),
     ("frr-isisd", "frr-isisd", fwfrr.format("an IS-IS"), [], 8),
     ("frr-ldpd", "frr-ldpd", fwfrr.format("an LDP"), [], 8),

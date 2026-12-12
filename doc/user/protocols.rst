@@ -13,7 +13,6 @@ Protocols
    bgp
    fabricd
    ldpd
-   eigrpd
    evpn
    isisd
    nhrpd

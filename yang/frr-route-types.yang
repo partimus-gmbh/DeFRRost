@@ -82,10 +82,6 @@ module frr-route-types {
         value 10;
         description "BGP route";
       }
-      enum eigrp {
-        value 12;
-        description "EIGRP route";
-      }
       enum nhrp {
         value 13;
         description "NHRP route";

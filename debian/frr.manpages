@@ -1,5 +1,4 @@
 build/doc/manpages/_build/man/frr-bgpd.8
-build/doc/manpages/_build/man/frr-eigrpd.8
 build/doc/manpages/_build/man/frr-fabricd.8
 build/doc/manpages/_build/man/frr-isisd.8
 build/doc/manpages/_build/man/frr-ldpd.8

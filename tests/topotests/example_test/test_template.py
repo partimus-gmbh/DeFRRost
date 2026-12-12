@@ -24,7 +24,6 @@ from lib.topolog import logger
 pytestmark = [
     # pytest.mark.bfdd,
     # pytest.mark.bgpd,
-    # pytest.mark.eigrpd,
     # pytest.mark.isisd,
     # pytest.mark.ldpd,
     # pytest.mark.nhrpd,

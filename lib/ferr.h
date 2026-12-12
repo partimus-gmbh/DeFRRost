@@ -91,8 +91,6 @@ struct ferr {
 /* Numeric ranges assigned to daemons for use as error codes. */
 #define BGP_FERR_START      0x02000001
 #define BGP_FERR_END        0x02FFFFFF
-#define EIGRP_FERR_START    0x03000001
-#define EIGRP_FERR_END      0x03FFFFFF
 #define ISIS_FERR_START     0x04000001
 #define ISIS_FERR_END       0x04FFFFFF
 #define LDP_FERR_START      0x05000001

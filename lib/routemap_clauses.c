@@ -15,9 +15,7 @@
  * - the daemons: those whose route-map init installs the rule and, for a
  *   clause of frr-route-map, registers the hook (bgp_route_map_init(),
  *   zebra_route_map_init(), ospf_route_map_init(), ospf6_routemap_init(),
- *   isis_route_map_init(), pim_route_map_init()). eigrpd loads frr-route-map but compiles no
- *   rule (eigrpd/eigrp_routemap.c is not in eigrpd/subdir.am): it applies
- *   no clause. pimd registers no hook of `match interface` (it has no rule
+ *   isis_route_map_init(), pim_route_map_init()). pimd registers no hook of `match interface` (it has no rule
  *   "interface") and does not apply that clause.
  * - the operands, the leaves of the row's case in the schema; the rank and
  *   attribute of a set (the order in which the sets of one entry run, the
@@ -701,10 +699,6 @@ const struct routemap_reader routemap_readers[] = {
 	{ "isisd", R_PLIST, "fast-reroute remote-lfa prefix-list", "isisd/isis_lfa.c",
 	  "rlfa_pq_node_rtr_id", M_NONE },
 
-	/* the distribute-lists and offset-lists of the distance-vector daemons */
-	{ "eigrpd", R_ACL, "distribute-list", "eigrpd/eigrp_filter.c",
-	  "eigrp_distribute_update", M_NONE },
-
 	/* ldpd: the parent process answers its children's checks */
 	{ "ldpd", R_ACL, "the ACLs of ldpd (parent process)", "ldpd/ldpd.c", "ldp_acl_reply",
 	  M_DENY },
@@ -780,8 +774,6 @@ const struct routemap_process routemap_processes[] = {
 	  "pimd/pim6_main.c" },
 	/* the parent reads and tells lde and ldpe the name (ldp_zebra.c) */
 	{ "ldpd", 0, P_FILTER | P_LISTS | P_FINFO, "ldpd/ldpd.c", "the parent process only" },
-	/* loads frr-route-map, compiles no rule (eigrp_routemap.c is not built): unloads it */
-	{ "eigrpd", 0, P_FILTER | P_LISTS | P_FINFO | P_RINFO, "eigrpd/eigrp_main.c" },
 	{ "nhrpd", 0, P_FILTER | P_LISTS | P_FINFO, "nhrpd/nhrp_main.c nhrpd/nhrp_vty.c" },
 	/* reads no map, unloads frr-route-map; its access-class never filters */
 	{ "sharpd", 0, P_FILTER | P_FINFO | P_RINFO, "sharpd/sharp_main.c" },

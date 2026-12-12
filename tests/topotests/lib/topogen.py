@@ -914,7 +914,6 @@ class TopoRouter(TopoGear):
     RD_BGP = 7
     RD_LDP = 8
     RD_PIM = 9
-    RD_EIGRP = 10
     RD_NHRP = 11
     RD_STATIC = 12
     RD_BFD = 13
@@ -937,7 +936,6 @@ class TopoRouter(TopoGear):
         RD_PIM: "pimd",
         RD_PIM6: "pim6d",
         RD_LDP: "ldpd",
-        RD_EIGRP: "eigrpd",
         RD_NHRP: "nhrpd",
         RD_STATIC: "staticd",
         RD_BFD: "bfdd",

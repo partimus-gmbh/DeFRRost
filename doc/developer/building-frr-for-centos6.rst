@@ -200,7 +200,6 @@ For individual config files:
 
    sudo touch /etc/frr/bfdd.conf
    sudo touch /etc/frr/bgpd.conf
-   sudo touch /etc/frr/eigrpd.conf
    sudo touch /etc/frr/isisd.conf
    sudo touch /etc/frr/ldpd.conf
    sudo touch /etc/frr/nhrpd.conf

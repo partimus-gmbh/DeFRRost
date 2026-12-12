@@ -37,7 +37,6 @@ DAEMONS = [
     "isisd",
     "pimd",
     "pim6d",
-    "eigrpd",
     "pbrd",
     "nhrpd",
     "pathd",

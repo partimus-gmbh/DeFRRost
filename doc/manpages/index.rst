@@ -9,7 +9,6 @@
    frr
    frr-bfdd
    frr-bgpd
-   frr-eigrpd
    frr-isisd
    frr-fabricd
    frr-ldpd

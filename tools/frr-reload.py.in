@@ -796,7 +796,6 @@ ctx_keywords = {
     "router openfabric ": {},
     "router ospf": {},
     "router ospf6": {},
-    "router eigrp ": {},
     "router pim": {},
     "router pim6": {},
     "mpls ldp": {"address-family ": {"interface ": {}}},
@@ -1676,7 +1675,6 @@ def yang_section_handled(daemon):
 # module, through its policy client (lib/mgmt_be_policy.c).
 YANG_SECTION_ROUTE_MAP_DAEMONS = (
     "bgpd",
-    "eigrpd",
     "fabricd",
     "isisd",
     "ospf6d",
@@ -2703,7 +2701,6 @@ if __name__ == "__main__":
         "nhrpd",
         "pathd",
         "bfdd",
-        "eigrpd",
         "mgmtd",
     ]:
         msg = "Daemon %s is not a valid option for 'show running-config'" % args.daemon

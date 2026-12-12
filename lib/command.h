@@ -99,9 +99,8 @@ enum node_type {
 	INTERFACE_NODE,		 /* Interface mode node. */
 	NH_GROUP_NODE,		 /* Nexthop-Group mode node. */
 	ZEBRA_NODE,		 /* zebra connection node. */
-	/* ZEBRA_NODE + 1 to + 3 belonged to RIP, RIPng and Babel: retired, never reuse them */
-	EIGRP_NODE = ZEBRA_NODE + 4, /* EIGRP protocol mode node. */
-	BGP_NODE,		 /* BGP protocol mode which includes BGP4+ */
+	/* ZEBRA_NODE + 1 to + 4 belonged to RIP, RIPng, Babel and EIGRP: retired, never reuse them */
+	BGP_NODE = ZEBRA_NODE + 5, /* BGP protocol mode which includes BGP4+ */
 	BGP_VPNV4_NODE,		 /* BGP MPLS-VPN PE exchange. */
 	BGP_VPNV6_NODE,		 /* BGP MPLS-VPN PE exchange. */
 	BGP_IPV4_NODE,		 /* BGP IPv4 unicast address family.  */
@@ -405,7 +404,6 @@ struct cmd_node {
 #define IGNORED_IN_NO_STR "Ignored value in no form\n"
 #define REDIST_STR "Redistribute information from another routing protocol\n"
 #define CLEAR_STR "Reset functions\n"
-#define EIGRP_STR "EIGRP information\n"
 #define BGP_STR "BGP information\n"
 #define BGP_SOFT_STR "Soft reconfig inbound and outbound updates\n"
 #define BGP_SOFT_IN_STR "Send route-refresh unless using 'soft-reconfiguration inbound'\n"

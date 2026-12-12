@@ -53,7 +53,6 @@ def main(argv):
     chnglist = []
     daemons = [
         "bgp",
-        "eigrp",
         "nhrp",
         "ospf",
         "ospf6",

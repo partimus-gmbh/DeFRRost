@@ -235,8 +235,6 @@ static int proto_trans(int type)
 		return 1; /* shouldn't happen */
 	case ZEBRA_ROUTE_BGP:
 		return 14; /* bgp */
-	case ZEBRA_ROUTE_EIGRP:
-		return 16;
 	default:
 		return 1; /* other */
 	}

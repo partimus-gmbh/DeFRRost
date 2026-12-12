@@ -37,8 +37,6 @@ dev
 distincts
 dstmask
 eBGP
-eigrp
-eigrpd
 EOR
 eth
 ethernet

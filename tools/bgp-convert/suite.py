@@ -51,7 +51,7 @@ MODEL_START = "router %s has BGP in the sections of two files: its start is not 
 DAEMON_FILE = re.compile(r"([a-z0-9]+d|zebra)\.conf")
 DAEMON_WORD = re.compile(
     r"(?:^|[^a-z0-9])(zebra|mgmtd|bgpd|ospfd|ospf6d|isisd|fabricd|"
-    r"pimd|pim6d|ldpd|staticd|bfdd|sharpd|pbrd|vrrpd|pathd|eigrpd|nhrpd)"
+    r"pimd|pim6d|ldpd|staticd|bfdd|sharpd|pbrd|vrrpd|pathd|nhrpd)"
     r"(?:[^a-z0-9]|$)"
 )
 

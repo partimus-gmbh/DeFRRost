@@ -1104,7 +1104,6 @@ def proto_name_to_number(protocol):
         "isis": "187",
         "ospf": "188",
         "nhrp": "191",
-        "eigrp": "192",
         "ldp": "193",
         "sharp": "194",
         "pbr": "195",
@@ -1782,7 +1781,6 @@ class Router(Node):
                     "pim6d",
                     "ldpd",
                     "nhrpd",
-                    "eigrpd",
                     "sharpd",
                     "pbrd",
                     "staticd",
@@ -1857,7 +1855,6 @@ class Router(Node):
             "pimd": 0,
             "pim6d": 0,
             "ldpd": 0,
-            "eigrpd": 0,
             "nhrpd": 0,
             "staticd": 0,
             "bfdd": 0,
@@ -2283,12 +2280,6 @@ class Router(Node):
 
         if g_pytest_config.name_in_option_list(self.name, "--shell"):
             self.run_in_window(os.getenv("SHELL", "bash"), title="sh-%s" % self.name)
-
-        if self.daemons["eigrpd"] == 1:
-            eigrpd_path = os.path.join(self.daemondir, "eigrpd")
-            if not os.path.isfile(eigrpd_path):
-                logger.info("EIGRP Test, but no eigrpd compiled or installed")
-                return "EIGRP Test, but no eigrpd compiled or installed"
 
         if self.daemons["bfdd"] == 1:
             bfdd_path = os.path.join(self.daemondir, "bfdd")

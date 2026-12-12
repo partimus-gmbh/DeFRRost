@@ -238,7 +238,7 @@ class CommandEntry:
                 }
             else:
                 return {
-                    "VTYSH_OSPFD|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIMD|VTYSH_EIGRPD|VTYSH_ISISD|VTYSH_FABRICD"
+                    "VTYSH_OSPFD|VTYSH_BGPD|VTYSH_ZEBRA|VTYSH_PIMD|VTYSH_ISISD|VTYSH_FABRICD"
                 }
 
         if defun_file == "lib/if_rmap.c":

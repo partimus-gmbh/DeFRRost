@@ -8,7 +8,6 @@ systems, all tests must be marked with at least one of the following markers:
 
 * bfdd
 * bgpd
-* eigrpd
 * isisd
 * ldpd
 * mgmtd

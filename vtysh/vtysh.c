@@ -123,7 +123,6 @@ struct vtysh_client vtysh_client[] = {
 	{.name = "isisd", .flag = VTYSH_ISISD},
 	{.name = "pimd", .flag = VTYSH_PIMD},
 	{.name = "nhrpd", .flag = VTYSH_NHRPD},
-	{.name = "eigrpd", .flag = VTYSH_EIGRPD},
 	{.name = "sharpd", .flag = VTYSH_SHARPD},
 	{.name = "fabricd", .flag = VTYSH_FABRICD},
 	{.name = "pbrd", .flag = VTYSH_PBRD},
@@ -1531,13 +1530,6 @@ static struct cmd_node ospf_node = {
 	.prompt = "%s(config-router)# ",
 };
 
-static struct cmd_node eigrp_node = {
-	.name = "eigrp",
-	.node = EIGRP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
 static struct cmd_node ospf6_node = {
 	.name = "ospf6",
 	.node = OSPF6_NODE,
@@ -1789,19 +1781,6 @@ DEFUNSH(VTYSH_OSPFD, router_ospf, router_ospf_cmd,
 }
 #endif /* HAVE_OSPFD */
 
-#ifdef HAVE_EIGRPD
-DEFUNSH(VTYSH_EIGRPD, router_eigrp, router_eigrp_cmd,
-	"router eigrp <(1-65535)|WORD> [vrf NAME]",
-	"Enable a routing process\n"
-	"Start EIGRP configuration\n"
-	"AS number to use\n"
-	"EIGRP named-mode instance name\n"
-	VRF_CMD_HELP_STR)
-{
-	vty->node = EIGRP_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* HAVE_EIGRPD */
 
 
 #ifdef HAVE_OSPF6D
@@ -2354,19 +2333,6 @@ DEFUNSH(VTYSH_OSPFD, vtysh_quit_ospfd, vtysh_quit_ospfd_cmd, "quit",
 }
 #endif /* HAVE_OSPFD */
 
-#ifdef HAVE_EIGRPD
-DEFUNSH(VTYSH_EIGRPD, vtysh_exit_eigrpd, vtysh_exit_eigrpd_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_EIGRPD, vtysh_quit_eigrpd, vtysh_quit_eigrpd_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-#endif /* HAVE_EIGRPD */
 
 
 #ifdef HAVE_OSPF6D
@@ -5029,7 +4995,6 @@ void vtysh_init_vty(void)
 	install_node(&ldp_ipv6_iface_node);
 	install_node(&ldp_l2vpn_node);
 	install_node(&ldp_pseudowire_node);
-	install_node(&eigrp_node);
 	install_node(&isis_node);
 	install_node(&isis_flex_algo_node);
 	install_node(&isis_srv6_node);
@@ -5126,18 +5091,6 @@ void vtysh_init_vty(void)
 	install_element(LDP_PSEUDOWIRE_NODE, &vtysh_quit_ldpd_cmd);
 	install_element(LDP_PSEUDOWIRE_NODE, &vtysh_end_all_cmd);
 #endif
-
-	/* eigrpd */
-#ifdef HAVE_EIGRPD
-	install_element(CONFIG_NODE, &router_eigrp_cmd);
-	/* Allow `router eigrp ...` to re-enter global router mode directly from
-	 * any EIGRP submode.  The daemon owns the XPath/context rewind.
-	 */
-	install_element(EIGRP_NODE, &router_eigrp_cmd);
-	install_element(EIGRP_NODE, &vtysh_exit_eigrpd_cmd);
-	install_element(EIGRP_NODE, &vtysh_quit_eigrpd_cmd);
-	install_element(EIGRP_NODE, &vtysh_end_all_cmd);
-#endif /* HAVE_EIGRPD */
 
 	/* isisd */
 #ifdef HAVE_ISISD

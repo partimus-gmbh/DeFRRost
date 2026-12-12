@@ -2030,10 +2030,6 @@ module frr-bgp {
             description
               "Connected subnets.";
           }
-          enum eigrp {
-            description
-              "EIGRP.";
-          }
           enum isis {
             description
               "IS-IS.";

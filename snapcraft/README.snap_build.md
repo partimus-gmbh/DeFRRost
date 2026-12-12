@@ -91,7 +91,6 @@ All the commands are prefixed with frr.
     frr.ldp-debug
     frr.zebra-debug
     frr.nhrpd-debug
-    frr.eigrpd-debug
     frr.pbrd-debug
     frr.staticd-debug
     frr.bfdd-debug

@@ -736,8 +736,6 @@ AC_ARG_ENABLE([ldpd],
   AS_HELP_STRING([--disable-ldpd], [do not build ldpd]))
 AC_ARG_ENABLE([nhrpd],
   AS_HELP_STRING([--disable-nhrpd], [do not build nhrpd]))
-AC_ARG_ENABLE([eigrpd],
-  AS_HELP_STRING([--disable-eigrpd], [do not build eigrpd]))
 AC_ARG_ENABLE([watchfrr],
   AS_HELP_STRING([--disable-watchfrr], [do not build watchfrr]))
 AC_ARG_ENABLE([isisd],
@@ -1836,10 +1834,6 @@ AS_IF([test "$enable_nhrpd" != "no"], [
   AC_DEFINE([HAVE_NHRPD], [1], [nhrpd])
 ])
 
-AS_IF([test "$enable_eigrpd" != "no"], [
-  AC_DEFINE([HAVE_EIGRPD], [1], [eigrpd])
-])
-
 AS_IF([test "$enable_isisd" != "no"], [
   AC_DEFINE([HAVE_ISISD], [1], [isisd])
 ])
@@ -2784,7 +2778,6 @@ AM_CONDITIONAL([OSPFD], [test "$enable_ospfd" != "no"])
 AM_CONDITIONAL([LDPD], [test "$enable_ldpd" != "no"])
 AM_CONDITIONAL([BFDD], [test "$BFDD" = "bfdd"])
 AM_CONDITIONAL([NHRPD], [test "$NHRPD" = "nhrpd"])
-AM_CONDITIONAL([EIGRPD], [test "$enable_eigrpd" != "no"])
 AM_CONDITIONAL([WATCHFRR], [test "$WATCHFRR" = "watchfrr"])
 AM_CONDITIONAL([OSPFCLIENT], [test "$OSPFCLIENT" = "ospfclient"])
 AM_CONDITIONAL([OSPF6D], [test "$enable_ospf6d" != "no"])
@@ -2820,8 +2813,7 @@ AC_CONFIG_FILES([
 	  lib/config_paths.h
 	  tests/lib/cli/test_cli.refout pkgsrc/mgmtd.sh
 	  pkgsrc/bgpd.sh pkgsrc/ospf6d.sh pkgsrc/ospfd.sh
-	  pkgsrc/zebra.sh
-	  pkgsrc/eigrpd.sh])
+	  pkgsrc/zebra.sh])
 
 AC_CONFIG_FILES([tools/frr], [chmod +x tools/frr])
 AC_CONFIG_FILES([tools/watchfrr.sh], [chmod +x tools/watchfrr.sh])

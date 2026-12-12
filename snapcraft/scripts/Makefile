@@ -11,7 +11,6 @@ install:
 	install -D -m 0755 pim6d-service $(DESTDIR)/bin/
 	install -D -m 0755 ldpd-service $(DESTDIR)/bin/
 	install -D -m 0755 nhrpd-service $(DESTDIR)/bin/
-	install -D -m 0755 eigrpd-service $(DESTDIR)/bin/
 	install -D -m 0755 pbrd-service $(DESTDIR)/bin/
 	install -D -m 0755 staticd-service $(DESTDIR)/bin/
 	install -D -m 0755 bfdd-service $(DESTDIR)/bin/

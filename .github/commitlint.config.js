@@ -12,7 +12,6 @@ module.exports = {
 				'build',
 				'doc',
 				'docker',
-				'eigrpd',
 				'fpm',
 				'isisd',
 				'ldpd',

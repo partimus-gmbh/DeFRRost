@@ -27,7 +27,6 @@ FRR currently supports the following protocols:
 * PBR
 * OpenFabric
 * VRRP
-* EIGRP (alpha)
 * NHRP (alpha)
 
 Not every protocol or feature is available on every platform; see the

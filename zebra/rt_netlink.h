@@ -34,7 +34,7 @@ extern "C" {
 /* 189 belonged to RIP: retired, never reuse it */
 /* 190 belonged to RIPng: retired, never reuse it */
 #define RTPROT_NHRP        191
-#define RTPROT_EIGRP       192
+/* 192 belonged to EIGRP: retired, never reuse it */
 #define RTPROT_LDP         193
 #define RTPROT_SHARP       194
 #define RTPROT_PBR         195

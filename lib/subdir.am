@@ -609,9 +609,6 @@ endif
 if BGPD
 rt_enabled += --enabled bgpd
 endif
-if EIGRPD
-rt_enabled += --enabled eigrpd
-endif
 if ISISD
 rt_enabled += --enabled isisd
 endif

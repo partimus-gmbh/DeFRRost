@@ -118,7 +118,6 @@ These following options control the daemon's VTY (interactive command line) inte
       nhrpd           2610
       pimd            2611
       ldpd            2612
-      eigrpd          2613
       pbrd            2615
       staticd         2616
       bfdd            2617
