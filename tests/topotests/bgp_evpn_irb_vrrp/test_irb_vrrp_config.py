@@ -14,9 +14,9 @@ with it. They go to a bridge domain bd300 of gw1 that no device carries,
 and a refused one leaves the running configuration and what gw1
 advertises as they were.
 
-Then the gateway pair with its vrrp set in VNI 100. vrrpd does not run on
-gw1, and it runs on gw2 without being told about the set. Neither node
-serves the set: its devices are protodown for VRRP, it reads standby with
+Then the gateway pair with its vrrp set in VNI 100. vrrpd runs on
+neither gateway, so neither serves the set: its devices are protodown
+for the services engine, it reads standby with
 both families in initialize, and only the unique routes reach the spine.
 Next to it an all-active set and an external-vrrp set serve as before.
 A change of the mode, the set's removal and a device made after the
@@ -47,16 +47,19 @@ from vrrp_common import (
     VNI,
     VPLS,
     VRRP_DEV4,
-    VRRP_DEV6,
     VRRP_MAC4,
     VRRP_MAC6,
+    VRRP_MODE,
     add_macvlan,
     addr,
     anycast_oper,
     bd,
-    check_protodown,
+    check_held,
+    check_routes,
     check_set_state,
-    check_type2,
+    check_standby,
+    check_std,
+    check_std_all,
     check_vteps,
     datastore,
     edit_ok,
@@ -68,19 +71,17 @@ from vrrp_common import (
     node_dataplane,
     set_leaf,
     start,
-    type2,
-    unique_ip,
-    unique_ip6,
-    unique_mac,
     vip,
+    vrrp_oper,
     vpls,
     vpls_merge,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# gw2 runs a vrrpd that knows nothing of the set
-VRRPD = ("gw2",)
+# no gateway runs vrrpd: no node elects the set (test_irb_vrrp_election.py
+# runs it on both)
+VRRPD = ()
 
 MODEL_VNI = 300
 MODEL_BD = VPLS.format(bd(MODEL_VNI))
@@ -111,105 +112,6 @@ def _tgen():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     return tgen
-
-
-#
-# what the gateways advertise
-#
-
-
-def unique_routes(gw, vni=VNI):
-    "The routes of gw's unique set in vni, without its auto link-local."
-    if vni == VNI:
-        return [
-            (unique_mac(gw, vni), unique_ip(gw, vni)),
-            (unique_mac(gw, vni), unique_ip6(gw, vni)),
-        ]
-    return [(unique_mac(gw, vni), unique_ip(gw, vni))]
-
-
-def check_routes(spine, gw, vni_macs):
-    """The spine has gw's unique routes in both VNIs, and of the VRRP and
-    auto MACs (00:00:5e:00:...) exactly those of vni_macs ({vni: [MAC, ...]})."""
-    for vni in (VNI, ROUTED_VNI):
-        r = check_type2(spine, gw, vni, present=unique_routes(gw.name, vni))
-        if r:
-            return r
-        # the VRRP and auto MACs, not the hosts the node learned
-        got = {
-            k[0]
-            for k in (type2(spine, gw, vni) or {})
-            if k[0].startswith("00:00:5e:00:")
-        }
-        want = set(vni_macs.get(vni, ()))
-        if got != want:
-            return "%s vni %d: anycast MACs %s, expected %s" % (
-                gw.name,
-                vni,
-                sorted(got),
-                sorted(want),
-            )
-    return None
-
-
-# routes of the standard state: the vrrp set serves nowhere, the
-# all-active set of the routed bridge domain everywhere
-STD = {ROUTED_VNI: [VMAC4_200]}
-
-
-def check_std(tgen, gw):
-    return check_routes(tgen.gears["spine"], tgen.gears[gw], STD)
-
-
-def check_std_all(tgen):
-    for gw in GATEWAYS:
-        r = check_std(tgen, gw)
-        if r:
-            return r
-    return None
-
-
-def vrrp_oper(node, vni=VNI, name="gw"):
-    return anycast_oper(node, vni, name).get("vrrp", {})
-
-
-def check_standby(
-    node, vni=VNI, name="gw", families=("ipv4", "ipv6"), detail="vrrpd is not connected"
-):
-    """The vrrp set name stands by on node: advertise-state standby, every
-    family of families in initialize, state-detail detail."""
-    r = check_set_state(node, vni, "standby", "anycast", name)
-    if r:
-        return r
-    oper = vrrp_oper(node, vni, name)
-    for fam in ("ipv4", "ipv6"):
-        want = "initialize" if fam in families else None
-        if oper.get("%s-state" % fam) != want:
-            return "%s %s %s: %s-state %s, expected %s" % (
-                node.name,
-                bd(vni),
-                name,
-                fam,
-                oper.get("%s-state" % fam),
-                want,
-            )
-    if oper.get("state-detail") != detail:
-        return "%s %s %s: state-detail %r, expected %r" % (
-            node.name,
-            bd(vni),
-            name,
-            oper.get("state-detail"),
-            detail,
-        )
-    return None
-
-
-def check_held(node, devs=(VRRP_DEV4, VRRP_DEV6), down=True):
-    for dev in devs:
-        r = check_protodown(node, dev, down)
-        if r:
-            return r
-    return None
 
 
 #
@@ -311,12 +213,11 @@ def test_evpn_convergence():
     expect(check_vteps, tgen, count=60)
 
 
-def test_vrrpd_runs():
-    "vrrpd answers on gw2, which has no classic virtual router, and runs nowhere else."
+def test_vrrpd_runs_nowhere():
+    "vrrpd runs on neither gateway."
     tgen = _tgen()
-    out = tgen.gears["gw2"].vtysh_cmd("show vrrp json", isjson=True)
-    assert out == [], out
-    assert "vrrpd" not in tgen.gears["gw1"].vtysh_cmd("show daemons"), "vrrpd on gw1"
+    for gw in GATEWAYS:
+        assert "vrrpd" not in tgen.gears[gw].vtysh_cmd("show daemons"), "vrrpd on " + gw
 
 
 def test_config():
@@ -328,9 +229,9 @@ def test_config():
 
 
 def test_no_vrrpd_serves_nothing():
-    """No node serves the vrrp set: without vrrpd (gw1) and with a vrrpd
-    that was told nothing (gw2). The set's macvlans are protodown for
-    VRRP in the kernel and in zebra, the set reads standby with both
+    """No node serves the vrrp set without vrrpd. The set's macvlans are
+    protodown for the services engine in the kernel and in zebra, the set
+    reads standby with both
     families in initialize and the detail "vrrpd is not connected", the
     spine has the unique routes of VNI 100 and no route for a VRRP MAC.
     The MACs of the set are those of its group-id, the IPv4 version 3."""
@@ -424,7 +325,7 @@ def test_device_after_config():
     gw1 = tgen.gears["gw1"]
     gw1.cmd_raises("ip link del %s" % VRRP_DEV4)
     expect(check_set_state, gw1, VNI, "no-device", "anycast")
-    add_macvlan(gw1, VRRP_DEV4, "vlan%d" % VNI, VRRP_MAC4)
+    add_macvlan(gw1, VRRP_DEV4, "vlan%d" % VNI, VRRP_MAC4, mode=VRRP_MODE)
     addr(gw1, VRRP_DEV4, vip(VNI) + "/32")
     expect(check_held, gw1)
     expect(check_standby, gw1)

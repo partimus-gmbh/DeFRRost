@@ -337,9 +337,10 @@ def add_svi(leaf, vni, mac, vrf="t10", up=True, addrgen=True):
     return dev
 
 
-def add_macvlan(leaf, name, link, mac, up=True):
+def add_macvlan(leaf, name, link, mac, up=True, mode="private"):
+    "A macvlan name on link with mac in VRF t10, in mode (private, bridge, ...)."
     leaf.cmd_raises(
-        "ip link add link %s name %s type macvlan mode private" % (link, name)
+        "ip link add link %s name %s type macvlan mode %s" % (link, name, mode)
     )
     leaf.cmd_raises("ip link set %s address %s addrgenmode none" % (name, mac))
     leaf.cmd_raises("ip link set %s master t10" % name)

@@ -44,6 +44,7 @@ from irb_edge_common import (
     addr,
     base_dataplane,
     bd,
+    check_mem,
     check_set_state,
     check_type2,
     datastore,
@@ -172,18 +173,23 @@ def node_dataplane(node):
     host_ports(node)
 
 
+# vrrpd listens on the SVI: the macvlans of a vrrp set are in mode bridge
+VRRP_MODE = "bridge"
+
+
 def vrrp_devices(node, vni=VNI):
     """The SVI with the node's unique MAC and addresses, and a macvlan per
-    family of the vrrp set with its VRRP MAC and addresses. No local FDB
-    entry for the VRRP MACs: zebra owns the bridge's handling of them."""
+    family of the vrrp set with its VRRP MAC and addresses, in mode
+    bridge. No local FDB entry for the VRRP MACs: zebra owns the bridge's
+    handling of them."""
     name = node.name
     svi = add_svi(node, vni, unique_mac(name, vni))
     addr(node, svi, unique_ip(name, vni) + "/24")
     addr(node, svi, unique_ip6(name, vni) + "/64")
     local_fdb(node, unique_mac(name, vni), vni)
-    dev4 = add_macvlan(node, VRRP_DEV4, svi, VRRP_MAC4)
+    dev4 = add_macvlan(node, VRRP_DEV4, svi, VRRP_MAC4, mode=VRRP_MODE)
     addr(node, dev4, vip(vni) + "/32")
-    dev6 = add_macvlan(node, VRRP_DEV6, svi, VRRP_MAC6)
+    dev6 = add_macvlan(node, VRRP_DEV6, svi, VRRP_MAC6, mode=VRRP_MODE)
     addr(node, dev6, VLL + "/64")
     addr(node, dev6, vip6(vni) + "/128")
 
@@ -288,11 +294,11 @@ def protodown(node, dev):
 
 
 def check_protodown(node, dev, down=True):
-    """dev is protodown with zebra's VRRP reason in the kernel and in zebra,
-    or (down False) not protodown at all."""
+    """dev is protodown with the reason of zebra's services engine in the
+    kernel and in zebra, or (down False) not protodown at all."""
     kernel, zebra, reason = protodown(node, dev)
-    if down and (not kernel or zebra != "on" or "vrrp" not in (reason or "")):
-        return "%s %s: kernel %s, zebra %s %s, expected protodown for VRRP" % (
+    if down and (not kernel or zebra != "on" or "services" not in (reason or "")):
+        return "%s %s: kernel %s, zebra %s %s, expected protodown for the set" % (
             node.name,
             dev,
             kernel,
@@ -307,4 +313,103 @@ def check_protodown(node, dev, down=True):
             zebra,
             reason,
         )
+    return None
+
+
+#
+# what the gateways advertise
+#
+
+
+def unique_routes(gw, vni=VNI):
+    "The routes of gw's unique set in vni, without its auto link-local."
+    if vni == VNI:
+        return [
+            (unique_mac(gw, vni), unique_ip(gw, vni)),
+            (unique_mac(gw, vni), unique_ip6(gw, vni)),
+        ]
+    return [(unique_mac(gw, vni), unique_ip(gw, vni))]
+
+
+def check_routes(spine, gw, vni_macs):
+    """The spine has gw's unique routes in both VNIs, and of the VRRP and
+    auto MACs (00:00:5e:00:...) exactly those of vni_macs ({vni: [MAC, ...]})."""
+    for vni in (VNI, ROUTED_VNI):
+        r = check_type2(spine, gw, vni, present=unique_routes(gw.name, vni))
+        if r:
+            return r
+        # the VRRP and auto MACs, not the hosts the node learned
+        got = {
+            k[0]
+            for k in (type2(spine, gw, vni) or {})
+            if k[0].startswith("00:00:5e:00:")
+        }
+        want = set(vni_macs.get(vni, ()))
+        if got != want:
+            return "%s vni %d: anycast MACs %s, expected %s" % (
+                gw.name,
+                vni,
+                sorted(got),
+                sorted(want),
+            )
+    return None
+
+
+# routes of the standard state: the vrrp set serves nowhere, the
+# all-active set of the routed bridge domain everywhere
+STD = {ROUTED_VNI: [VMAC4_200]}
+
+
+def check_std(tgen, gw):
+    return check_routes(tgen.gears["spine"], tgen.gears[gw], STD)
+
+
+def check_std_all(tgen):
+    for gw in GATEWAYS:
+        r = check_std(tgen, gw)
+        if r:
+            return r
+    return None
+
+
+def vrrp_oper(node, vni=VNI, name="gw"):
+    return anycast_oper(node, vni, name).get("vrrp", {})
+
+
+def check_standby(
+    node, vni=VNI, name="gw", families=("ipv4", "ipv6"), detail="vrrpd is not connected"
+):
+    """The vrrp set name stands by on node: advertise-state standby, every
+    family of families in initialize, state-detail detail."""
+    r = check_set_state(node, vni, "standby", "anycast", name)
+    if r:
+        return r
+    oper = vrrp_oper(node, vni, name)
+    for fam in ("ipv4", "ipv6"):
+        want = "initialize" if fam in families else None
+        if oper.get("%s-state" % fam) != want:
+            return "%s %s %s: %s-state %s, expected %s" % (
+                node.name,
+                bd(vni),
+                name,
+                fam,
+                oper.get("%s-state" % fam),
+                want,
+            )
+    if oper.get("state-detail") != detail:
+        return "%s %s %s: state-detail %r, expected %r" % (
+            node.name,
+            bd(vni),
+            name,
+            oper.get("state-detail"),
+            detail,
+        )
+    return None
+
+
+def check_held(node, devs=(VRRP_DEV4, VRRP_DEV6), down=True):
+    for dev in devs:
+        r = check_protodown(node, dev, down)
+        if r:
+            return r
     return None
