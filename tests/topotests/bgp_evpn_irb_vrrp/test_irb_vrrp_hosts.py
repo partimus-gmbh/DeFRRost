@@ -16,6 +16,16 @@ through the backup is nothing, in each state the backup's bridge can hold
 for the set's IPv4 MAC: no entry, the operator's `self local` entry, and a
 sticky static entry toward the master (the install of the master's route).
 
+zebra owns the local delivery of the set's MACs: the master has the
+bridge's own entry for each and none of zebra's drop filters, the backup
+has zebra's drop filter for each on the SVI's clsact ingress (preference
+16, handle 0x5e0001VV and 0x5e0002VV) and no entry. The operator's clsact
+and filter on the backup's SVI stay, zebra creates a clsact where none is
+and never removes one. A filter of zebra's deleted by hand, a clsact
+deleted by hand, a filter in zebra's range on the master and one left
+while zebra was down: zebra restores what its sets want and removes the
+others. A failover moves the entries and the filters.
+
 Two kernel facts the backup's dataplane rests on, each seen in a capture
 on an underlay port:
 
@@ -47,30 +57,38 @@ from scapy.layers.l2 import ARP, Ether
 from scapy.layers.vxlan import VXLAN
 
 from vrrp_common import (
+    DELIVERY_PREF,
     GATEWAYS,
     HOSTS,
     NODE_LO,
     ROOT,
     ROUTED_HOST,
     ROUTED_VNI,
+    SVI,
     VNI,
     VRRP_DEV4,
+    VRRP_DEV6,
     VRRP_MAC4,
+    VRRP_MAC6,
     access_port,
     check_held,
     check_master,
+    check_protodown,
     check_vteps,
     edit_ok,
     expect,
     gateway_dataplane,
     gateway_services,
+    ingress_filters,
     local_fdb,
     node_dataplane,
     start,
     unique_mac,
     vip,
     vrrp_set,
+    zebra_filter,
 )
+from lib.common_config import kill_router_daemons, start_router_daemons
 from irb_edge_common import echo_routers, ping
 from lib.scapy_capture import start_capture, stop_capture
 
@@ -81,6 +99,10 @@ H4 = ROUTED_HOST["h4"]["ip"]
 # a MAC no node has, for the split horizon check
 STRAY_MAC = "02:00:00:00:99:01"
 STRAY_ETHERTYPE = "88b5"
+# the operator's filter on gw2's SVI, at a preference before zebra's
+OPERATOR = (1, "all", 0x1, "02:00:00:00:99:03")
+# a filter in zebra's range at its preference that no set of gw2 wants
+LEFTOVER = (DELIVERY_PREF, "all", 0x5F000009, STRAY_MAC)
 
 SEND = r"""
 import socket, sys
@@ -99,10 +121,21 @@ for _ in range(int(count)):
 def dataplane(node):
     if node.name in GATEWAYS:
         gateway_dataplane(node)
+        if node.name == "gw2":
+            # the operator's clsact and filter on the backup's SVI
+            node.cmd_raises("tc qdisc add dev %s clsact" % SVI)
+            add_operator_filter(node)
     else:
         # leaf3: h3 on leaf3-eth1, h4 on leaf3-eth2
         node_dataplane(node)
         access_port(node, "leaf3-eth2", ROUTED_VNI)
+
+
+def add_operator_filter(node):
+    node.cmd_raises(
+        "tc filter add dev %s ingress pref %d protocol all handle 0x%x flower "
+        "dst_mac %s action pass" % (SVI, OPERATOR[0], OPERATOR[2], OPERATOR[3])
+    )
 
 
 def setup_module(mod):
@@ -315,7 +348,11 @@ def check_backup_routes_nothing(tgen, state):
     """In FDB state of gw2 for the set's IPv4 MAC, h2's requests to h4 are
     routed by gw1, none by gw2."""
     gw2 = tgen.gears["gw2"]
-    assert check_held(gw2) is None, check_held(gw2)
+    for dev in (VRRP_DEV4, VRRP_DEV6):
+        r = check_protodown(gw2, dev)
+        assert r is None, r
+    r = check_ingress(gw2, backup_ingress())
+    assert r is None, r
     r = check_fdb_state(gw2, VRRP_MAC4, state)
     assert r is None, r
     expect(ping, tgen.gears["h2"], H4)
@@ -338,15 +375,19 @@ def test_forwarding_only_via_master_no_entry():
 
 
 def test_forwarding_only_via_master_self_local():
-    """The operator added a `self local` entry for the set's IPv4 MAC on
-    the backup: it still routes nothing."""
+    """The operator's `self local` entry for the set's IPv4 MAC is on the
+    backup when its zebra starts: zebra removes it, the backup routes
+    nothing."""
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
-    local_fdb(gw2, VRRP_MAC4, VNI)
+    kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
     try:
-        check_backup_routes_nothing(tgen, "local")
+        local_fdb(gw2, VRRP_MAC4, VNI)
+        assert check_fdb_state(gw2, VRRP_MAC4, "local") is None
     finally:
-        fdb_clear(gw2, VRRP_MAC4)
+        start_router_daemons(tgen, "gw2", ["zebra"])
+    expect(check_master, tgen, "gw1", count=60)
+    check_backup_routes_nothing(tgen, "none")
 
 
 def test_forwarding_only_via_master_sticky():
@@ -359,6 +400,138 @@ def test_forwarding_only_via_master_sticky():
         check_backup_routes_nothing(tgen, "sticky")
     finally:
         fdb_clear(gw2, VRRP_MAC4)
+
+
+#
+# the local delivery of the set's MACs: zebra's filters and entries
+#
+
+
+def operator_filter():
+    pref, proto, handle, mac = OPERATOR
+    return (pref, proto, handle, mac, 0)
+
+
+def check_ingress(node, want):
+    got = ingress_filters(node)
+    if got == sorted(want):
+        return None
+    return "%s %s ingress: %s, expected %s" % (node.name, SVI, got, sorted(want))
+
+
+def backup_ingress():
+    "gw2's SVI ingress as the backup: the operator's filter and zebra's two."
+    return [operator_filter(), zebra_filter(VRRP_MAC4), zebra_filter(VRRP_MAC6)]
+
+
+def qdiscs(node, dev=SVI):
+    return [
+        q["kind"] for q in json.loads(node.cmd_raises("tc -j qdisc show dev " + dev))
+    ]
+
+
+def test_delivery_beside_operator_filter():
+    """gw2 had a clsact with the operator's filter before zebra started:
+    zebra's two drop filters went into it, the operator's stays. gw1 had
+    no clsact: zebra created one while it stood by, it stays while gw1
+    serves, without zebra's filters."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    expect(check_ingress, gw2, backup_ingress())
+    assert qdiscs(gw2).count("clsact") == 1, qdiscs(gw2)
+    assert "clsact" in qdiscs(gw1), qdiscs(gw1)
+    expect(check_ingress, gw1, [])
+
+
+def test_reconcile_filter_deleted():
+    "zebra's filter deleted by hand on the backup comes back."
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises(
+        "tc filter del dev %s ingress pref %d protocol all handle 0x%x flower"
+        % (SVI, DELIVERY_PREF, zebra_filter(VRRP_MAC4)[2])
+    )
+    expect(check_ingress, gw2, backup_ingress())
+    expect(check_master, tgen, "gw1")
+
+
+def test_reconcile_clsact_deleted():
+    """The clsact deleted by hand on the backup: zebra creates it again with
+    its filters (the operator's went with it and is added back by hand)."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("tc qdisc del dev %s clsact" % SVI)
+    try:
+        expect(check_ingress, gw2, backup_ingress()[1:])
+    finally:
+        add_operator_filter(gw2)
+    expect(check_ingress, gw2, backup_ingress())
+    expect(check_master, tgen, "gw1")
+
+
+def test_reconcile_zebra_filter_while_serving():
+    """A drop filter in zebra's range at its preference on the master, for
+    the set's MAC and for another one: zebra removes both, the master
+    serves."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    for handle, mac in ((zebra_filter(VRRP_MAC4)[2], VRRP_MAC4), LEFTOVER[2:]):
+        gw1.cmd_raises(
+            "tc filter add dev %s ingress pref %d protocol all handle 0x%x flower "
+            "dst_mac %s action drop" % (SVI, DELIVERY_PREF, handle, mac)
+        )
+    expect(check_ingress, gw1, [])
+    expect(check_master, tgen, "gw1")
+
+
+def test_backup_zebra_restart():
+    """zebra restarts on the backup: the kernel keeps zebra's filters while
+    it is down. A filter in zebra's range that no set wants, added while
+    zebra is down, is removed once zebra is up again, zebra's own stay
+    exactly once and the backup's devices are held again."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
+    try:
+        assert check_ingress(gw2, backup_ingress()) is None
+        gw2.cmd_raises(
+            "tc filter add dev %s ingress pref %d protocol all handle 0x%x flower "
+            "dst_mac %s action drop" % (SVI, DELIVERY_PREF, LEFTOVER[2], LEFTOVER[3])
+        )
+    finally:
+        start_router_daemons(tgen, "gw2", ["zebra"])
+    expect(check_ingress, gw2, backup_ingress(), count=60)
+    expect(check_master, tgen, "gw1", count=60)
+    expect(check_held, gw2)
+
+
+def test_delivery_follows_master():
+    """gw1 at a priority below gw2's: gw2 serves, its entries in and its
+    filters out, gw1 stands by with zebra's filters and no entries. gw1
+    back at its priority takes over again. The operator's filter on gw2
+    stays through both."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    edit_ok(
+        gw1,
+        "merge",
+        ROOT,
+        gateway_services("gw1", sets=[vrrp_set({"priority": 50})]),
+    )
+    try:
+        expect(check_master, tgen, "gw2", count=60)
+        expect(check_ingress, gw2, [operator_filter()])
+        expect(check_ingress, gw1, [zebra_filter(VRRP_MAC4), zebra_filter(VRRP_MAC6)])
+    finally:
+        edit_ok(
+            gw1,
+            "merge",
+            ROOT,
+            gateway_services("gw1", sets=[vrrp_set({"priority": PRIORITY["gw1"]})]),
+        )
+    expect(check_master, tgen, "gw1", count=60)
+    expect(check_ingress, gw2, backup_ingress())
+    expect(check_ingress, gw1, [])
 
 
 if __name__ == "__main__":
