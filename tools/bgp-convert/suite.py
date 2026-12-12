@@ -366,8 +366,8 @@ def _split(res, rel, text):
 def _read_router(res, files, texts, bgp_lists, reads=()):
     """The policy and the profile of a router's files: (objects, the new
     text of the files that held policy or frr lines, the profile they
-    choose: (its name, the defaults container of the section) or None),
-    the refusals to res. A file chooses by its section's leaf, which
+    choose: (its name, the defaults container of the section) or None,
+    whether a file has policy lines to convert), the refusals to res. A file chooses by its section's leaf, which
     follows the file's lines, else by its last frr defaults line. A
     classic daemon runs with the profile of its own file, traditional
     where the file chooses none, and the router gets one profile: every
@@ -428,7 +428,7 @@ def _read_router(res, files, texts, bgp_lists, reads=()):
         for rel, lines in drop.items()
         if lines
     }
-    return objects, new, profile
+    return objects, new, profile, any(read.lines for read in reads)
 
 
 def _line_container(name):
@@ -448,7 +448,7 @@ def _with_profile(doc, profile):
 def _policy_router(res, section, files, texts, bgp_lists):
     """A router without BGP to convert: its policy and its profile into
     its section."""
-    objects, new, profile = _read_router(res, files, texts, bgp_lists)
+    objects, new, profile, converts = _read_router(res, files, texts, bgp_lists)
     _start_policy(res, section, objects)
     if not new:
         return
@@ -457,6 +457,14 @@ def _policy_router(res, section, files, texts, bgp_lists):
             res.refuse(sorted(new)[0], 0, "", NO_ZEBRA_CONF)
         else:
             res.outputs.update(new)
+        return
+    # no policy line to convert: the section stays as it is but for the
+    # profile, what it holds is not read back through the policy reader
+    if not converts:
+        res.outputs.update(new)
+        res.outputs[section] = conffile.with_profile_in_place(
+            new.get(section, texts[section]), profile[1] if profile else None
+        )
         return
     # the objects hold those of the section already
     head, doc = _split(res, section, new.get(section, texts[section]))
@@ -595,7 +603,7 @@ def _router_policy(sres, rel, fres, classic_texts):
         if os.path.dirname(other) == folder
         and DAEMON_FILE.fullmatch(os.path.basename(other))
     ]
-    objects, texts, profile = _read_router(
+    objects, texts, profile, _ = _read_router(
         sres, files, classic_texts, True, [fres.policy]
     )
     # bgpd.conf's kept text is its FileResult's
