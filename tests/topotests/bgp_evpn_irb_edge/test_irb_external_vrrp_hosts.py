@@ -134,6 +134,22 @@ def check_roles(tgen, holder=HOLDER, holder_state="advertised"):
         r = check_delivery(tgen.gears[name], VMAC4, serving, VNI)
         if r:
             return r
+        if holder_state == "advertised" and name != holder:
+            r = check_remote_mac(tgen.gears[name], holder)
+            if r:
+                return r
+    return None
+
+
+def check_remote_mac(leaf, holder):
+    m = zebra_mac(leaf, VNI, VMAC4)
+    if not m or m.get("type") != "remote" or m.get("remoteVtep") != LEAF_LO[holder]:
+        return "%s: %s is %s, expected remote toward %s" % (
+            leaf.name,
+            VMAC4,
+            m,
+            LEAF_LO[holder],
+        )
     return None
 
 
@@ -176,15 +192,7 @@ def check_holder_route(leaf):
             refused,
             receive_state(leaf, VNI),
         )
-    m = zebra_mac(leaf, VNI, VMAC4)
-    if not m or m.get("type") != "remote" or m.get("remoteVtep") != LEAF_LO[HOLDER]:
-        return "%s: %s is %s, expected remote toward %s" % (
-            leaf.name,
-            VMAC4,
-            m,
-            LEAF_LO[HOLDER],
-        )
-    return None
+    return check_remote_mac(leaf, HOLDER)
 
 
 def test_standby_takes_holders_route():

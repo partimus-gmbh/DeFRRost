@@ -74,6 +74,7 @@ from vrrp_common import (
     check_held,
     check_master,
     check_protodown,
+    check_remote_mac,
     check_vteps,
     edit_ok,
     expect,
@@ -90,6 +91,7 @@ from vrrp_common import (
 )
 from lib.common_config import kill_router_daemons, start_router_daemons
 from irb_edge_common import echo_routers, ping
+from irb_receive_common import receive_state
 from lib.scapy_capture import start_capture, stop_capture
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -344,17 +346,29 @@ def test_kernel_neigh_suppress_garp():
     assert not on, "neigh_suppress on: %s" % on
 
 
+def test_backup_takes_masters_route():
+    """The backup gw2 installs the master's routes for the set's MACs as
+    remote MACs toward gw1 and counts no refusal for them."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    for mac in (VRRP_MAC4, VRRP_MAC6):
+        expect(check_remote_mac, gw2, mac, "gw1")
+    state = receive_state(gw2, VNI)
+    assert not state.get("device-mac", 0), "gw2 refused as device-mac: %s" % state
+
+
 def check_backup_routes_nothing(tgen, state):
-    """In FDB state of gw2 for the set's IPv4 MAC, h2's requests to h4 are
-    routed by gw1, none by gw2."""
+    """In FDB state of gw2 for the set's IPv4 MAC (one of several states),
+    h2's requests to h4 are routed by gw1, none by gw2."""
     gw2 = tgen.gears["gw2"]
     for dev in (VRRP_DEV4, VRRP_DEV6):
         r = check_protodown(gw2, dev)
         assert r is None, r
     r = check_ingress(gw2, backup_ingress())
     assert r is None, r
-    r = check_fdb_state(gw2, VRRP_MAC4, state)
-    assert r is None, r
+    states = state if isinstance(state, tuple) else (state,)
+    errors = [check_fdb_state(gw2, VRRP_MAC4, st) for st in states]
+    assert None in errors, errors
     expect(ping, tgen.gears["h2"], H4)
     got = echo_routers(tgen, "h2", H4, "h4")
     by_master = got.get(unique_mac("gw1", ROUTED_VNI), 0)
@@ -368,10 +382,11 @@ def check_backup_routes_nothing(tgen, state):
 
 
 def test_forwarding_only_via_master_no_entry():
-    "The backup has no entry for the set's IPv4 MAC and routes nothing."
+    """The backup's entries for the set's IPv4 MAC deleted by hand: it
+    routes nothing, whether or not zebra put the master's back already."""
     tgen = _tgen()
     fdb_clear(tgen.gears["gw2"], VRRP_MAC4)
-    check_backup_routes_nothing(tgen, "none")
+    check_backup_routes_nothing(tgen, ("none", "sticky"))
 
 
 def test_forwarding_only_via_master_self_local():
@@ -387,7 +402,7 @@ def test_forwarding_only_via_master_self_local():
     finally:
         start_router_daemons(tgen, "gw2", ["zebra"])
     expect(check_master, tgen, "gw1", count=60)
-    check_backup_routes_nothing(tgen, "none")
+    check_backup_routes_nothing(tgen, ("none", "sticky"))
 
 
 def test_forwarding_only_via_master_sticky():

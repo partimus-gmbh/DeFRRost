@@ -73,6 +73,7 @@ from irb_edge_common import (
     vpls,
     vpls_merge,
     zebra_filter,
+    zebra_mac,
 )
 from irb_edge_common import check_delivery as _check_delivery
 from irb_edge_common import ingress_filters as _ingress_filters
@@ -345,6 +346,19 @@ def check_delivery(node, mac, serving, vni=VNI, dev=SVI):
     return _check_delivery(node, mac, serving, vni, dev)
 
 
+def check_remote_mac(node, mac, master, vni=VNI):
+    "node has the master's route for mac installed: a remote MAC toward it."
+    m = zebra_mac(node, vni, mac)
+    if not m or m.get("type") != "remote" or m.get("remoteVtep") != NODE_LO[master]:
+        return "%s: %s is %s, expected remote toward %s" % (
+            node.name,
+            mac,
+            m,
+            master,
+        )
+    return None
+
+
 #
 # what the gateways advertise
 #
@@ -524,6 +538,10 @@ def check_master(tgen, master, families=FAMILIES):
             r = check_delivery(node, FAMILY_MAC[fam], gw == m)
             if r:
                 return r
+            if gw != m:
+                r = check_remote_mac(node, FAMILY_MAC[fam], m)
+                if r:
+                    return r
             if gw == m:
                 macs.setdefault(VNI, []).append(FAMILY_MAC[fam])
         r = check_routes(spine, node, macs)
