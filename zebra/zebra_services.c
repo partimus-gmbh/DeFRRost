@@ -36,6 +36,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zserv.h"
 #include "jhash.h"
 #include "lib_errors.h"
 
@@ -519,10 +520,16 @@ static uint zsvc_ra_count;   /* bridge domains with router-advertisement */
 static uint zsvc_vrrp_count; /* anycast sets with redundancy-mode vrrp */
 static uint zsvc_vrrp_held;  /* devices held protodown for them */
 
+DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VRRP_INST, "frr-services VRRP instance");
+
+/* the VRRP instances of the vrrp sets, see zsvc_vrrp_bindings() */
+static struct zsvc_vrrp_inst **zsvc_vrrp_insts; /* darr */
+static void zsvc_vrrp_inst_free(uint idx);
+
 /* Whether the pass over the IRB devices has anything to look at. */
 static bool zsvc_irb_devices_used(void)
 {
-	return zsvc_ra_count || zsvc_vrrp_count || zsvc_vrrp_held;
+	return zsvc_ra_count || zsvc_vrrp_count || zsvc_vrrp_held || darr_len(zsvc_vrrp_insts);
 }
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
@@ -602,6 +609,13 @@ static void zsvc_l3vpn_free(struct zsvc_l3vpn *l3vpn)
 	XFREE(MTYPE_ZSVC_L3VPN, l3vpn);
 }
 
+static int zsvc_vrrp_client_close(struct zserv *client);
+
+void zebra_services_init(void)
+{
+	hook_register(zserv_client_close, zsvc_vrrp_client_close);
+}
+
 void zebra_services_terminate(void)
 {
 	struct zsvc_l3vpn *l3vpn;
@@ -611,6 +625,10 @@ void zebra_services_terminate(void)
 		zsvc_l3vpn_free(l3vpn);
 	while ((dom = zsvc_domains_pop(&zsvc_domains)))
 		XFREE(MTYPE_ZSVC_DOMAIN, dom);
+	while (darr_len(zsvc_vrrp_insts))
+		zsvc_vrrp_inst_free(0);
+	darr_free(zsvc_vrrp_insts);
+	hook_unregister(zserv_client_close, zsvc_vrrp_client_close);
 	event_cancel(&zsvc_irb_devices_ev);
 	darr_free(zsvc_vni_devs);
 	darr_free(zsvc_vlan_svis);
@@ -1075,6 +1093,218 @@ static void zsvc_part_addr(const struct zsvc_adv_part *part, uint i, struct ipad
 	} else {
 		ip->ipaddr_v6 = part->a6[i];
 	}
+}
+
+/* ------------------------------------------------------------------ */
+/* vrrpd: the binding and the state of each VRRP instance              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A VRRP instance of a vrrp set, by its model key (struct
+ * zapi_svc_vrrp_key): the binding zebra sent vrrpd last and the state
+ * vrrpd reported. Kept apart from the sets, which a commit replaces.
+ */
+struct zsvc_vrrp_inst {
+	struct zapi_svc_vrrp_key key;
+	bool sent;			   /* binding was sent to the vrrpd client */
+	struct zapi_svc_vrrp_binding bind; /* the binding as of the last pass */
+	bool reported;			   /* vrrpd reported a state */
+	struct zapi_svc_vrrp_state state;
+	bool seen; /* a vrrp set had it in the pass that runs */
+};
+
+/* the vrrpd that asked for the bindings (ZEBRA_SVC_VRRP_SUBSCRIBE) */
+static struct zserv *zsvc_vrrp_client;
+
+static void zsvc_vrrp_key(struct zapi_svc_vrrp_key *key, const struct zsvc_anycast *set, int family)
+{
+	memset(key, 0, sizeof(*key));
+	strlcpy(key->l3vpn, set->vpls->l3vpn->name, sizeof(key->l3vpn));
+	strlcpy(key->vpls, set->vpls->name, sizeof(key->vpls));
+	strlcpy(key->set, set->name, sizeof(key->set));
+	key->family = family;
+}
+
+static struct zsvc_vrrp_inst *zsvc_vrrp_inst_find(const struct zapi_svc_vrrp_key *key)
+{
+	struct zsvc_vrrp_inst **i;
+
+	darr_foreach_p (zsvc_vrrp_insts, i)
+		if (zapi_svc_vrrp_key_same(&(*i)->key, key))
+			return *i;
+	return NULL;
+}
+
+static struct zsvc_vrrp_inst *zsvc_vrrp_inst_get(const struct zapi_svc_vrrp_key *key)
+{
+	struct zsvc_vrrp_inst *inst = zsvc_vrrp_inst_find(key);
+
+	if (inst)
+		return inst;
+	inst = XCALLOC(MTYPE_ZSVC_VRRP_INST, sizeof(*inst));
+	inst->key = *key;
+	inst->bind.key = *key;
+	*darr_append(zsvc_vrrp_insts) = inst;
+	return inst;
+}
+
+static void zsvc_vrrp_inst_free(uint idx)
+{
+	XFREE(MTYPE_ZSVC_VRRP_INST, zsvc_vrrp_insts[idx]);
+	darr_remove(zsvc_vrrp_insts, idx);
+}
+
+static void zsvc_vrrp_send(struct zsvc_vrrp_inst *inst)
+{
+	struct stream *s;
+
+	if (!zsvc_vrrp_client)
+		return;
+	s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	zapi_svc_vrrp_binding_encode(s, &inst->bind);
+	zserv_send_message(zsvc_vrrp_client, s);
+	inst->sent = true;
+}
+
+/*
+ * The binding of a VRRP instance of a set: the SVI, the device the
+ * instance advertises from and, for an IPv6 instance that carries the
+ * IPv4 addresses, the IPv4 device. Each device has its family's MAC, is
+ * stacked on the SVI and is in the SVI's VRF.
+ */
+static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi, int inst_family,
+			   struct zapi_svc_vrrp_binding *b)
+{
+	const struct ethaddr *macs[2];
+	ifindex_t devs[2] = {};
+	uint n = 0;
+
+	b->bound = false;
+	b->parent = b->device = b->device4 = 0;
+	b->reason[0] = '\0';
+	if (!svi) {
+		snprintfrr(b->reason, sizeof(b->reason), "the bridge domain has no SVI (%s)",
+			   zsvc_svi_state_names[set->vpls->binding.state]);
+		return;
+	}
+	macs[n++] = inst_family == AF_INET6 ? &set->mac6 : &set->mac4;
+	if (inst_family == AF_INET6 && set->vrrp_ipv4_over_ipv6 && set->has4)
+		macs[n++] = &set->mac4;
+	for (uint i = 0; i < n; i++) {
+		struct interface *dev = zsvc_set_device(svi, false, macs[i]);
+
+		if (!dev) {
+			snprintfrr(b->reason, sizeof(b->reason),
+				   "no device with MAC %pEA is stacked on %s", macs[i], svi->name);
+			return;
+		}
+		if (dev->vrf != svi->vrf) {
+			snprintfrr(b->reason, sizeof(b->reason), "%s is in VRF %s, %s in %s",
+				   dev->name, dev->vrf->name, svi->name, svi->vrf->name);
+			return;
+		}
+		devs[i] = dev->ifindex;
+	}
+	b->bound = true;
+	b->parent = svi->ifindex;
+	b->device = devs[0];
+	b->device4 = devs[1];
+}
+
+/*
+ * The bindings of a bridge domain's vrrp sets, after the pass resolved the
+ * bridge domain: each instance whose binding changed is sent to vrrpd.
+ */
+static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
+{
+	struct interface *svi = zsvc_vpls_svi(vpls);
+	const struct zsvc_anycast *set;
+
+	darr_foreach_p (vpls->anycasts, set) {
+		bool fams[2] = { false, false };
+
+		if (set->redundancy != ZSVC_VRRP)
+			continue;
+		if (set->vrrp_ipv4_over_ipv6)
+			fams[1] = true;
+		else {
+			fams[0] = set->has4;
+			fams[1] = set->has6;
+		}
+		for (int ipv6 = 0; ipv6 < 2; ipv6++) {
+			struct zapi_svc_vrrp_key key;
+			struct zapi_svc_vrrp_binding b;
+			struct zsvc_vrrp_inst *inst;
+
+			if (!fams[ipv6])
+				continue;
+			zsvc_vrrp_key(&key, set, ipv6 ? AF_INET6 : AF_INET);
+			inst = zsvc_vrrp_inst_get(&key);
+			inst->seen = true;
+			b.key = key;
+			zsvc_vrrp_bind(set, svi, key.family, &b);
+			if (inst->sent && b.bound == inst->bind.bound &&
+			    b.parent == inst->bind.parent && b.device == inst->bind.device &&
+			    b.device4 == inst->bind.device4 && !strcmp(b.reason, inst->bind.reason))
+				continue;
+			inst->bind = b;
+			if (IS_ZEBRA_DEBUG_VXLAN)
+				zlog_debug("frr-services: vpls %s set %s: VRRP %s instance %s%s",
+					   vpls->name, set->name, ipv6 ? "IPv6" : "IPv4",
+					   b.bound ? "bound" : "not bound: ", b.reason);
+			zsvc_vrrp_send(inst);
+		}
+	}
+}
+
+/*
+ * After a pass over every IRB: the instances no vrrp set has any longer
+ * go, vrrpd learns that their binding is gone.
+ */
+static void zsvc_vrrp_sweep(void)
+{
+	for (uint i = 0; i < darr_len(zsvc_vrrp_insts);) {
+		struct zsvc_vrrp_inst *inst = zsvc_vrrp_insts[i];
+
+		if (inst->seen) {
+			inst->seen = false;
+			i++;
+			continue;
+		}
+		if (inst->sent && inst->bind.bound) {
+			inst->bind.bound = false;
+			strlcpy(inst->bind.reason, "the set is not configured",
+				sizeof(inst->bind.reason));
+			zsvc_vrrp_send(inst);
+		}
+		zsvc_vrrp_inst_free(i);
+	}
+}
+
+/* vrrpd went: the next one subscribes again. */
+static int zsvc_vrrp_client_close(struct zserv *client)
+{
+	struct zsvc_vrrp_inst **i;
+
+	if (client != zsvc_vrrp_client)
+		return 0;
+	zsvc_vrrp_client = NULL;
+	darr_foreach_p (zsvc_vrrp_insts, i)
+		(*i)->sent = false;
+	return 0;
+}
+
+/* ZEBRA_SVC_VRRP_SUBSCRIBE: vrrpd connected, every binding is sent again. */
+void zsvc_vrrp_subscribe(struct zserv *client)
+{
+	struct zsvc_vrrp_inst **i;
+
+	if (zsvc_vrrp_client && zsvc_vrrp_client != client)
+		zlog_warn("frr-services: %s takes the VRRP bindings over from another client",
+			  zebra_route_string(client->proto));
+	zsvc_vrrp_client = client;
+	darr_foreach_p (zsvc_vrrp_insts, i)
+		zsvc_vrrp_send(*i);
 }
 
 /* vrrp/ipv4-state, vrrp/ipv6-state */
@@ -2378,9 +2608,11 @@ static void zsvc_irb_devices_run(struct event *ev)
 			zsvc_vpls_resolve(vpls);
 			if (vpls->ra.configured)
 				zsvc_ra_apply(vpls);
+			zsvc_vrrp_bindings(vpls);
 			zsvc_vrrp_apply(vpls);
 		}
 	}
+	zsvc_vrrp_sweep();
 }
 
 static void zsvc_irb_devices_schedule_run(void)

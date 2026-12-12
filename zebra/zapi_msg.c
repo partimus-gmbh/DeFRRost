@@ -48,6 +48,7 @@
 #include "zebra/zebra_tc.h"
 #include "zebra/table_manager.h"
 #include "zebra/zapi_msg.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/connected.h"
 #include "zebra/zebra_opaque.h"
@@ -1653,6 +1654,12 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 
 stream_failure:
 	return;
+}
+
+/* ZEBRA_SVC_VRRP_SUBSCRIBE: vrrpd takes the bindings of the vrrp sets. */
+static void zread_svc_vrrp_subscribe(ZAPI_HANDLER_ARGS)
+{
+	zsvc_vrrp_subscribe(client);
 }
 
 bool zserv_nexthop_num_warn(const char *caller, const struct prefix *p,
@@ -4112,6 +4119,7 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 	[ZEBRA_SRV6_MANAGER_RELEASE_LOCATOR_CHUNK] = zread_srv6_manager_request,
 	[ZEBRA_SRV6_MANAGER_GET_SRV6_SID] = zread_srv6_manager_request,
 	[ZEBRA_SRV6_MANAGER_RELEASE_SRV6_SID] = zread_srv6_manager_request,
+	[ZEBRA_SVC_VRRP_SUBSCRIBE] = zread_svc_vrrp_subscribe,
 	[ZEBRA_SRV6_MANAGER_GET_LOCATOR] = zread_srv6_manager_request,
 	[ZEBRA_CLIENT_CAPABILITIES] = zread_client_capabilities,
 	[ZEBRA_NEIGH_DISCOVER] = zread_neigh_discover,

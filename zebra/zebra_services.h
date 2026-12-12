@@ -183,8 +183,17 @@ extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
  */
 extern bool zsvc_vni_arp_nd_honor_immutable(vni_t vni);
 
+/* Set up what frr-services needs of zebra's clients (zebra_router_init()). */
+extern void zebra_services_init(void);
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);
+
+struct zserv;
+/*
+ * ZEBRA_SVC_VRRP_SUBSCRIBE: client (vrrpd) takes the bindings of the VRRP
+ * instances of the vrrp sets, all of them now and every change.
+ */
+extern void zsvc_vrrp_subscribe(struct zserv *client);
 
 /*
  * L3VNIs: who may own the L3VNI of a VRF, by VRF name. ZSVC_L3_LEGACY is
