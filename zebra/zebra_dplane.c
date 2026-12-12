@@ -6374,6 +6374,17 @@ dplane_local_mac_del(const struct interface *ifp,
 				   false, 0, 0);
 	return result;
 }
+
+enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
+							const struct interface *br_ifp,
+							vlanid_t vid, const struct ethaddr *mac)
+{
+	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
+
+	return mac_update_common(op, br_ifp, br_ifp, vid, mac, 0, &vtep_ip, false, 0,
+				 DPLANE_MAC_BRIDGE_LOCAL);
+}
+
 /*
  * Public api to init an empty context - either newly-allocated or
  * reset/cleared - for a MAC update.

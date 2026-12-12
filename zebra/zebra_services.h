@@ -157,6 +157,8 @@ extern void zsvc_adv_peers_check(vni_t vni);
  * of them are protodown. Cheap without any.
  */
 extern void zsvc_irb_devices_schedule(void);
+/* mgmtd applied the initial configuration */
+extern void zebra_services_config_ready(void);
 /*
  * The same look, now: for the one caller that must know the answer before
  * it goes on, an interface that came up and is about to advertise for

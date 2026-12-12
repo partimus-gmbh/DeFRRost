@@ -270,6 +270,11 @@ enum dplane_op_e {
 #define DPLANE_MAC_SET_INACTIVE (1 << 3)
 /* Address the VXLAN device's own FDB only (NTF_SELF), not the bridge's */
 #define DPLANE_MAC_SELF_ONLY (1 << 4)
+/*
+ * The bridge's own local entry (NTF_SELF on the bridge, permanent): the
+ * bridge hands frames for the MAC up its own stack and floods them nowhere
+ */
+#define DPLANE_MAC_BRIDGE_LOCAL (1 << 5)
 
 /* Neigh update flags - dplane_neigh_info.update_flags */
 #define DPLANE_NEIGH_REMOTE       (1 << 0)
@@ -1160,6 +1165,11 @@ enum zebra_dplane_result
 dplane_local_mac_del(const struct interface *ifp,
 		     const struct interface *bridge_ifp, vlanid_t vid,
 		     const struct ethaddr *mac);
+
+/* The bridge's own local entry of mac in VLAN vid (0: none), added or deleted */
+enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
+							const struct interface *br_ifp,
+							vlanid_t vid, const struct ethaddr *mac);
 
 enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
 					    const struct interface *bridge_ifp, vlanid_t vid,
