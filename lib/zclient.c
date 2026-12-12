@@ -2850,6 +2850,137 @@ stream_failure:
 	return -1;
 }
 
+bool zapi_svc_vrrp_key_same(const struct zapi_svc_vrrp_key *a, const struct zapi_svc_vrrp_key *b)
+{
+	return a->family == b->family && !strcmp(a->l3vpn, b->l3vpn) &&
+	       !strcmp(a->vpls, b->vpls) && !strcmp(a->set, b->set);
+}
+
+/* A string as its length (one byte) and its bytes. */
+static void zapi_svc_put_name(struct stream *s, const char *name, size_t size)
+{
+	size_t len = strnlen(name, size - 1);
+
+	stream_putc(s, len);
+	stream_put(s, name, len);
+}
+
+static int zapi_svc_get_name(struct stream *s, char *name, size_t size)
+{
+	uint8_t len;
+
+	STREAM_GETC(s, len);
+	if (len >= size)
+		return -1;
+	STREAM_GET(name, s, len);
+	name[len] = '\0';
+	return 0;
+
+stream_failure:
+	return -1;
+}
+
+static void zapi_svc_vrrp_key_put(struct stream *s, const struct zapi_svc_vrrp_key *k)
+{
+	zapi_svc_put_name(s, k->l3vpn, sizeof(k->l3vpn));
+	zapi_svc_put_name(s, k->vpls, sizeof(k->vpls));
+	zapi_svc_put_name(s, k->set, sizeof(k->set));
+	stream_putc(s, k->family);
+}
+
+static int zapi_svc_vrrp_key_get(struct stream *s, struct zapi_svc_vrrp_key *k)
+{
+	if (zapi_svc_get_name(s, k->l3vpn, sizeof(k->l3vpn)) ||
+	    zapi_svc_get_name(s, k->vpls, sizeof(k->vpls)) ||
+	    zapi_svc_get_name(s, k->set, sizeof(k->set)))
+		return -1;
+	STREAM_GETC(s, k->family);
+	if (k->family != AF_INET && k->family != AF_INET6)
+		return -1;
+	return 0;
+
+stream_failure:
+	return -1;
+}
+
+enum zclient_send_status zapi_svc_vrrp_subscribe_send(struct zclient *zclient)
+{
+	struct stream *s = zclient->obuf;
+
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_SVC_VRRP_SUBSCRIBE, VRF_DEFAULT);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	return zclient_send_message(zclient);
+}
+
+int zapi_svc_vrrp_binding_encode(struct stream *s, const struct zapi_svc_vrrp_binding *b)
+{
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_SVC_VRRP_BINDING, VRF_DEFAULT);
+	zapi_svc_vrrp_key_put(s, &b->key);
+	stream_putc(s, b->bound);
+	if (b->bound) {
+		stream_putl(s, b->parent);
+		stream_putl(s, b->device);
+		stream_putl(s, b->device4);
+	} else
+		zapi_svc_put_name(s, b->reason, sizeof(b->reason));
+	stream_putw_at(s, 0, stream_get_endp(s));
+	return 0;
+}
+
+int zapi_svc_vrrp_binding_decode(struct stream *s, struct zapi_svc_vrrp_binding *b)
+{
+	uint8_t bound;
+
+	memset(b, 0, sizeof(*b));
+	if (zapi_svc_vrrp_key_get(s, &b->key))
+		return -1;
+	STREAM_GETC(s, bound);
+	b->bound = !!bound;
+	if (b->bound) {
+		STREAM_GETL(s, b->parent);
+		STREAM_GETL(s, b->device);
+		STREAM_GETL(s, b->device4);
+		return 0;
+	}
+	return zapi_svc_get_name(s, b->reason, sizeof(b->reason));
+
+stream_failure:
+	return -1;
+}
+
+enum zclient_send_status zapi_svc_vrrp_state_send(struct zclient *zclient,
+						  const struct zapi_svc_vrrp_state *st)
+{
+	struct stream *s = zclient->obuf;
+
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_SVC_VRRP_STATE, VRF_DEFAULT);
+	zapi_svc_vrrp_key_put(s, &st->key);
+	stream_putc(s, st->state);
+	zapi_svc_put_name(s, st->reason, sizeof(st->reason));
+	stream_putw_at(s, 0, stream_get_endp(s));
+	return zclient_send_message(zclient);
+}
+
+int zapi_svc_vrrp_state_decode(struct stream *s, struct zapi_svc_vrrp_state *st)
+{
+	uint8_t state;
+
+	memset(st, 0, sizeof(*st));
+	if (zapi_svc_vrrp_key_get(s, &st->key))
+		return -1;
+	STREAM_GETC(s, state);
+	if (state > ZAPI_SVC_VRRP_MASTER)
+		return -1;
+	st->state = state;
+	return zapi_svc_get_name(s, st->reason, sizeof(st->reason));
+
+stream_failure:
+	return -1;
+}
+
 enum zclient_send_status
 zebra_redistribute_default_send(int command, struct zclient *zclient, afi_t afi,
 				vrf_id_t vrf_id)
