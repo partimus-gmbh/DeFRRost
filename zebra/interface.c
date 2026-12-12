@@ -4138,33 +4138,35 @@ void if_ip_address_uninstall(struct interface *ifp, struct prefix *prefix, struc
 }
 
 /*
- * The other configured addresses in the kernel of the subnet whose primary
- * address is ifc, in a new list (empty when ifc is no primary). Linux takes
- * them out with their primary unless promote_secondaries is set.
+ * The other configured IPv4 addresses of ifp in the subnet whose primary
+ * address may be ifc, in the kernel or on their way there, in a new list
+ * (empty when ifc is a secondary or neither in the kernel nor on its way).
+ * Linux takes them out with their primary unless promote_secondaries is set.
+ * They are taken from what is configured: the subnet list holds an address
+ * only once the kernel announced it.
  */
 static struct list *if_subnet_secondaries(struct interface *ifp, struct connected *ifc)
 {
-	struct zebra_if *zebra_if = ifp->info;
 	struct list *secondaries = list_new();
 	struct connected *other;
-	struct route_node *rn;
-	struct listnode *node;
-	struct prefix cp;
+	struct prefix cp, op;
 
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL) || CHECK_FLAG(ifc->flags, ZEBRA_IFA_SECONDARY))
+	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_SECONDARY) ||
+	    !CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL | ZEBRA_IFC_QUEUED))
 		return secondaries;
 
 	cp = *CONNECTED_PREFIX(ifc);
 	apply_mask(&cp);
-	rn = route_node_lookup(zebra_if->ipv4_subnets, &cp);
-	if (!rn)
-		return secondaries;
-	route_unlock_node(rn);
-
-	for (ALL_LIST_ELEMENTS_RO((struct list *)rn->info, node, other))
-		if (other != ifc && CHECK_FLAG(other->conf, ZEBRA_IFC_CONFIGURED) &&
-		    CHECK_FLAG(other->conf, ZEBRA_IFC_QUEUED))
+	frr_each (if_connected, ifp->connected, other) {
+		if (other == ifc || other->address->family != AF_INET ||
+		    !CHECK_FLAG(other->conf, ZEBRA_IFC_CONFIGURED) ||
+		    !CHECK_FLAG(other->conf, ZEBRA_IFC_QUEUED))
+			continue;
+		op = *CONNECTED_PREFIX(other);
+		apply_mask(&op);
+		if (prefix_same(&op, &cp))
 			listnode_add(secondaries, other);
+	}
 	return secondaries;
 }
 
