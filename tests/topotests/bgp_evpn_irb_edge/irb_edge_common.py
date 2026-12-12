@@ -31,6 +31,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 import time
 from functools import partial
 
@@ -850,6 +851,256 @@ def echo_routers(tgen, src, target, dst, count=5):
     for pkt in rdpcap(path):
         out[pkt[Ether].src] = out.get(pkt[Ether].src, 0) + 1
     return out
+
+
+#
+# traffic and netlink events through a transition
+#
+
+# Echo requests every interval seconds to target until stdin closes, then
+# {"interval", "sent": [[seq, time], ...], "replies": [seq, ...]} as JSON.
+PINGER = r"""
+import json, os, select, socket, struct, sys, time
+
+target, interval = sys.argv[1], float(sys.argv[2])
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+ident = os.getpid() & 0xFFFF
+
+
+def csum(b):
+    t = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+    t = (t >> 16) + (t & 0xFFFF)
+    return ~(t + (t >> 16)) & 0xFFFF
+
+
+sent, replies, seq, nxt = [], set(), 0, time.monotonic()
+print("ready", flush=True)
+while True:
+    now = time.monotonic()
+    if now >= nxt:
+        seq += 1
+        body = b"frr-pinger-body!"
+        hdr = struct.pack("!BBHHH", 8, 0, 0, ident, seq)
+        pkt = struct.pack("!BBHHH", 8, 0, csum(hdr + body), ident, seq) + body
+        try:
+            s.sendto(pkt, (target, 0))
+        except OSError:
+            pass
+        sent.append((seq, now))
+        nxt += interval
+        continue
+    r, _, _ = select.select([s, sys.stdin], [], [], nxt - now)
+    if sys.stdin in r and not sys.stdin.readline():
+        break
+    if s in r:
+        data = s.recv(2048)
+        ihl = (data[0] & 0xF) * 4
+        typ, _, _, rid, rseq = struct.unpack("!BBHHH", data[ihl : ihl + 8])
+        if typ == 0 and rid == ident:
+            replies.add(rseq)
+print(json.dumps({"interval": interval, "sent": sent, "replies": sorted(replies)}))
+"""
+
+
+class Pinger:
+    """Echo requests from host to target every interval seconds, from now
+    until stop(). Sequence numbers start at 1."""
+
+    def __init__(self, host, target, interval=0.05):
+        self.name = "%s->%s" % (host.name, target)
+        self.proc = host.popen(
+            ["python3", "-I", "-S", "-c", PINGER, target, str(interval)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        line = self.proc.stdout.readline().strip()
+        assert line == "ready", "pinger %s: %s %s" % (
+            self.name,
+            line,
+            self.proc.stderr.read(),
+        )
+
+    def stop(self):
+        """{"interval", "sent": [(seq, time)], "replies": [seq]}; requests
+        sent in the last second are left out, their replies may be on the
+        way."""
+        out, err = self.proc.communicate(timeout=30)
+        assert self.proc.returncode == 0, "pinger %s: %s" % (self.name, err)
+        res = json.loads(out)
+        end = res["sent"][-1][1] - 1.0 if res["sent"] else 0
+        res["sent"] = [(s, t) for s, t in res["sent"] if t <= end]
+        return res
+
+
+def loss_window(res):
+    """(seconds, requests) of the longest run of requests without a reply
+    in a Pinger result, and the total number of requests and replies."""
+    got = set(res["replies"])
+    longest = run = 0
+    for seq, _ in res["sent"]:
+        run = 0 if seq in got else run + 1
+        longest = max(longest, run)
+    replied = sum(1 for seq, _ in res["sent"] if seq in got)
+    return {
+        "window": round(longest * res["interval"], 3),
+        "lost": longest,
+        "sent": len(res["sent"]),
+        "replied": replied,
+    }
+
+
+class EchoCapture:
+    """The echo requests to target that host dst receives on its port, from
+    now until stop(): a request routed by a node carries the MAC of that
+    node's SVI as source."""
+
+    def __init__(self, tgen, dst, target):
+        ECHO_CAPTURES[0] += 1
+        self.node = tgen.gears[dst]
+        self.path = os.path.join(
+            tgen.logdir, "echo-%s-%d.pcap" % (dst, ECHO_CAPTURES[0])
+        )
+        self.proc = start_capture(
+            self.node,
+            "%s-eth0" % dst,
+            self.path,
+            "icmp[icmptype] == icmp-echo and dst %s" % target,
+        )
+
+    def stop(self):
+        """[(source MAC, source address, ICMP id, ICMP sequence, time)] in
+        the order received."""
+        stop_capture(self.node, self.proc, self.path)
+        out = []
+        for pkt in rdpcap(self.path):
+            ip = pkt.payload
+            icmp = ip.payload
+            out.append((pkt[Ether].src, ip.src, icmp.id, icmp.seq, float(pkt.time)))
+        return out
+
+
+def echo_duplicates(requests):
+    "The (source address, id, sequence) that arrived more than once, with their MACs."
+    seen = {}
+    for mac, src, ident, seq, _ in requests:
+        seen.setdefault((src, ident, seq), []).append(mac)
+    return {k: v for k, v in seen.items() if len(v) > 1}
+
+
+def echo_by_mac(requests):
+    "{source MAC: count} of captured echo requests."
+    out = {}
+    for mac, _, _, _, _ in requests:
+        out[mac] = out.get(mac, 0) + 1
+    return out
+
+
+# The node's link (protodown), bridge FDB and tc filter notifications until
+# stdin closes, then a JSON list of [time, kind, ...]:
+# [t, "link", ifindex, proto_down], [t, "fdb", "new"|"del", ifindex, mac,
+# vlan, ndm_flags], [t, "filter", "new"|"del", ifindex, handle, preference].
+NETLINK_WATCH = r"""
+import json, select, socket, struct, sys, time
+
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
+s.bind((0, 0x1 | 0x4 | 0x8))
+
+
+def attrs(b):
+    out = {}
+    while len(b) >= 4:
+        ln, typ = struct.unpack("HH", b[:4])
+        if ln < 4:
+            break
+        out[typ & 0x3FFF] = b[4:ln]
+        b = b[(ln + 3) & ~3 :]
+    return out
+
+
+events, protodown = [], {}
+print("ready", flush=True)
+while True:
+    r, _, _ = select.select([s, sys.stdin], [], [])
+    if sys.stdin in r and not sys.stdin.readline():
+        break
+    if s not in r:
+        continue
+    try:
+        data = s.recv(1 << 20)
+    except OSError as e:
+        events.append([time.monotonic(), "overrun", str(e)])
+        continue
+    t = time.monotonic()
+    while len(data) >= 16:
+        ln, typ = struct.unpack("IH", data[:6])
+        msg = data[16:ln]
+        if typ == 16 and len(msg) >= 16:
+            idx = struct.unpack("i", msg[4:8])[0]
+            a = attrs(msg[16:])
+            if 39 in a and protodown.get(idx) != a[39][0]:
+                protodown[idx] = a[39][0]
+                events.append([t, "link", idx, a[39][0]])
+        elif typ in (28, 29) and len(msg) >= 12 and msg[0] == 7:
+            idx = struct.unpack("i", msg[4:8])[0]
+            a = attrs(msg[12:])
+            if 2 in a:
+                mac = ":".join("%02x" % c for c in a[2])
+                vlan = struct.unpack("H", a[5][:2])[0] if 5 in a else 0
+                kind = "new" if typ == 28 else "del"
+                events.append([t, "fdb", kind, idx, mac, vlan, msg[10]])
+        elif typ in (44, 45) and len(msg) >= 20:
+            idx, handle, _, info = struct.unpack("iIII", msg[4:20])
+            kind = "new" if typ == 44 else "del"
+            events.append([t, "filter", kind, idx, handle, info >> 16])
+        data = data[(ln + 3) & ~3 :]
+print(json.dumps(events))
+"""
+
+
+class NetlinkWatch:
+    """The protodown changes, bridge FDB entries and tc filters the kernel
+    of node reports, from now until stop()."""
+
+    def __init__(self, node):
+        self.node = node
+        self.ifindex = {
+            l["ifname"]: l["ifindex"]
+            for l in json.loads(node.cmd_raises("ip -j link show"))
+        }
+        self.proc = node.popen(
+            ["python3", "-I", "-S", "-c", NETLINK_WATCH],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        line = self.proc.stdout.readline().strip()
+        assert line == "ready", "netlink watch on %s: %s %s" % (
+            node.name,
+            line,
+            self.proc.stderr.read(),
+        )
+
+    def stop(self):
+        out, err = self.proc.communicate(timeout=30)
+        assert self.proc.returncode == 0, "netlink watch on %s: %s" % (
+            self.node.name,
+            err,
+        )
+        self.events = json.loads(out)
+        return self.events
+
+    def first(self, *match, after=None):
+        """The time of the first event whose leading fields are match (names
+        of devices given as such), after the time after; None if none."""
+        want = [self.ifindex.get(m, m) if isinstance(m, str) else m for m in match]
+        for ev in self.events:
+            if ev[1 : 1 + len(want)] == want and (after is None or ev[0] >= after):
+                return ev[0]
+        return None
 
 
 def host_speaks(host, leaf, vni, ip, mac, target):
