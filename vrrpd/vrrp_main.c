@@ -26,6 +26,7 @@
 
 #include "vrrp.h"
 #include "vrrp_debug.h"
+#include "vrrp_services.h"
 #include "vrrp_vty.h"
 #include "vrrp_zebra.h"
 
@@ -108,6 +109,12 @@ static const struct frr_yang_module_info *const vrrp_yang_modules[] = {
 	&frr_vrf_info,
 	&frr_interface_info,
 	&frr_vrrpd_info,
+	&frr_services_vrrpd_info,
+};
+
+/* the sets of redundancy-mode vrrp, besides the policy roots */
+static const char *const vrrp_mgmt_config_xpaths[] = {
+	VRRP_SERVICES_CONFIG_XPATHS,
 };
 
 /* clang-format off */
@@ -123,7 +130,10 @@ FRR_DAEMON_INFO(vrrpd, VRRP,
 	.yang_modules = vrrp_yang_modules,
 	.n_yang_modules = array_size(vrrp_yang_modules),
 
-	/* the access- and prefix-lists come from mgmtd */
+	.mgmt_config_xpaths = vrrp_mgmt_config_xpaths,
+	.n_mgmt_config_xpaths = array_size(vrrp_mgmt_config_xpaths),
+
+	/* the access- and prefix-lists and the vrrp sets come from mgmtd */
 	.flags = FRR_POLICY_BACKEND,
 );
 /* clang-format on */
