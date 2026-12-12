@@ -123,10 +123,9 @@ extern struct interface *if_lookup_by_ipv6_exact(struct in6_addr *addr, ifindex_
 
 extern int bgp_zebra_num_connects(void);
 
-extern bool bgp_zebra_nexthop_set(union sockunion *local,
-				  union sockunion *remote,
-				  struct bgp_nexthop *nexthop,
-				  struct peer *peer);
+extern bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local,
+			       union sockunion *remote, const struct bgp_nexthop *live,
+			       struct bgp_nexthop *nexthop);
 struct bgp_pbr_action;
 struct bgp_pbr_match;
 struct bgp_pbr_rule;
