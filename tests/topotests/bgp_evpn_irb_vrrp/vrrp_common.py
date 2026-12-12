@@ -50,7 +50,9 @@ from irb_edge_common import (
     add_svi,
     addr,
     base_dataplane,
+    DELIVERY_PREF,
     bd,
+    bridge_local,
     check_mem,
     check_set_state,
     check_type2,
@@ -59,6 +61,7 @@ from irb_edge_common import (
     edit_refused,
     edits_ok,
     expect,
+    delivery_handle,
     holds,
     keep_learned_neighbors,
     local_fdb,
@@ -69,7 +72,10 @@ from irb_edge_common import (
     type2,
     vpls,
     vpls_merge,
+    zebra_filter,
 )
+from irb_edge_common import check_delivery as _check_delivery
+from irb_edge_common import ingress_filters as _ingress_filters
 from lib.evpn import evpn_verify_vni_remote_vteps
 from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import Topogen, get_topogen
@@ -331,90 +337,12 @@ def check_protodown(node, dev, down=True):
     return None
 
 
-#
-# the local delivery of a set's MAC: the bridge's own entry while the node
-# serves, zebra's drop filter on the SVI's clsact ingress while it does not
-#
-
-# zebra's preference on the SVI's clsact ingress
-DELIVERY_PREF = 16
-
-
-def delivery_handle(mac):
-    "zebra's handle of the drop filter of a VRRP MAC: 0x5e0001VV, 0x5e0002VV."
-    octets = [int(x, 16) for x in mac.split(":")]
-    return 0x5E000000 | (octets[4] << 8) | octets[5]
-
-
 def ingress_filters(node, dev=SVI):
-    """The filters of dev's clsact ingress: a sorted list of (preference,
-    protocol, handle, dst_mac, gact drop actions)."""
-    raw = node.cmd_raises("tc -j filter show dev %s ingress" % dev).strip()
-    found = []
-    for f in json.loads(raw or "[]"):
-        opts = f.get("options")
-        if not opts or "handle" not in opts:
-            continue
-        handle = opts["handle"]
-        if isinstance(handle, str):
-            handle = int(handle, 0)
-        drops = [
-            a
-            for a in opts.get("actions", [])
-            if a.get("kind") == "gact"
-            and a.get("control_action", {}).get("type") == "drop"
-        ]
-        found.append(
-            (
-                f.get("pref"),
-                f.get("protocol"),
-                handle,
-                opts.get("keys", {}).get("dst_mac"),
-                len(drops),
-            )
-        )
-    return sorted(found)
-
-
-def zebra_filter(mac):
-    "The ingress_filters() entry of zebra's drop filter for mac."
-    return (DELIVERY_PREF, "all", delivery_handle(mac), mac, 1)
-
-
-def bridge_local(node, mac, vid=VNI):
-    "The bridge's own entries of mac on vid."
-    out = json.loads(node.cmd_raises("bridge -j fdb show br bridge") or "[]")
-    return [
-        e
-        for e in out
-        if e.get("mac") == mac and e.get("vlan") == vid and e.get("ifname") == "bridge"
-    ]
+    return _ingress_filters(node, dev)
 
 
 def check_delivery(node, mac, serving, vni=VNI, dev=SVI):
-    """The local delivery of mac on node: serving, the bridge's own entry
-    and no filter of zebra's for it; not serving, zebra's drop filter on
-    the SVI's clsact ingress, exactly once, and no entry of the bridge."""
-    filters = [f for f in ingress_filters(node, dev) if f[3] == mac]
-    local = bridge_local(node, mac, vni)
-    if serving:
-        if not local or filters:
-            return "%s %s: serving, but local entry %s, filters %s" % (
-                node.name,
-                mac,
-                local,
-                filters,
-            )
-        return None
-    if filters != [zebra_filter(mac)] or local:
-        return "%s %s: not serving, but filters %s (expected %s), local entry %s" % (
-            node.name,
-            mac,
-            filters,
-            [zebra_filter(mac)],
-            local,
-        )
-    return None
+    return _check_delivery(node, mac, serving, vni, dev)
 
 
 #
