@@ -50,8 +50,10 @@ from lib.topogen import get_topogen
 from vrrp_common import (
     FAMILIES,
     GATEWAYS,
+    GROUP_ID,
     ROOT,
     ROUTED_VNI,
+    SVI,
     VNI,
     VPLS,
     VrrpCapture,
@@ -406,6 +408,29 @@ def test_classic_version():
     config(gw1, "configure terminal\ninterface %s\n no vrrp 7\n" % ifname)
     assert vrrpd_router(gw1, 7, ifname) is None
     expect(check_master, tgen, "gw1")
+
+
+def test_show_vrrp_marks_the_set():
+    """show vrrp names the set a virtual router runs for, in JSON and in
+    text; a classic virtual router carries no such mark."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    want = {"l3vpn": "T10", "vpls": bd(VNI), "anycast": "gw"}
+    vr = vrrpd_router(gw1)
+    assert vr and vr.get("servicesSet") == want, vr
+    text = gw1.vtysh_cmd("show vrrp interface %s %d" % (SVI, GROUP_ID))
+    line = "l3vpn T10 vpls %s anycast gw" % bd(VNI)
+    assert any("Services Set" in ln and line in ln for ln in text.splitlines()), text
+
+    ifname = "vlan%d" % ROUTED_VNI
+    config(gw1, "configure terminal\ninterface %s\n vrrp 7\n" % ifname)
+    try:
+        vr = vrrpd_router(gw1, 7, ifname)
+        assert vr and "servicesSet" not in vr, vr
+        text = gw1.vtysh_cmd("show vrrp interface %s 7" % ifname)
+        assert "Services Set" not in text, text
+    finally:
+        config(gw1, "configure terminal\ninterface %s\n no vrrp 7\n" % ifname)
 
 
 #
