@@ -1681,9 +1681,11 @@ static void interface_update_l2info(struct zebra_dplane_ctx *ctx, struct interfa
 		if (gre_info->ifindex_link)
 			zebra_if_update_link(ifp, gre_info->ifindex_link);
 		break;
+	case ZEBRA_IF_MACVLAN:
+		((struct zebra_if *)ifp->info)->l2info.mvl = *dplane_ctx_get_ifp_macvlan_info(ctx);
+		break;
 	case ZEBRA_IF_OTHER:
 	case ZEBRA_IF_VRF:
-	case ZEBRA_IF_MACVLAN:
 	case ZEBRA_IF_VETH:
 	case ZEBRA_IF_BOND:
 	case ZEBRA_IF_DUMMY:

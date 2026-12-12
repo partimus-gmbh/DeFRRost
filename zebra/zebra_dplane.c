@@ -258,6 +258,7 @@ struct dplane_intf_info {
 
 	struct zebra_l2info_bridge binfo;
 	struct zebra_l2info_vlan vinfo;
+	struct zebra_l2info_macvlan mvlinfo;
 	struct zebra_l2info_vxlan vxinfo;
 	struct zebra_l2info_gre grinfo;
 
@@ -1824,6 +1825,22 @@ dplane_ctx_get_ifp_vlan_info(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return &ctx->u.intf.vinfo;
+}
+
+void dplane_ctx_set_ifp_macvlan_info(struct zebra_dplane_ctx *ctx,
+				     const struct zebra_l2info_macvlan *info)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.intf.mvlinfo = *info;
+}
+
+const struct zebra_l2info_macvlan *
+dplane_ctx_get_ifp_macvlan_info(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.intf.mvlinfo;
 }
 
 void dplane_ctx_set_ifp_bridge_info(struct zebra_dplane_ctx *ctx,

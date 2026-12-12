@@ -1166,11 +1166,23 @@ static void zsvc_vrrp_send(struct zsvc_vrrp_inst *inst)
 	inst->sent = true;
 }
 
+/* A macvlan in a mode that keeps the frames for its MAC from the SVI. */
+static bool zsvc_macvlan_isolated(const struct interface *dev)
+{
+	const struct zebra_if *zif = dev->info;
+
+	if (!zif || zif->zif_type != ZEBRA_IF_MACVLAN)
+		return false;
+	return zif->l2info.mvl.mode == ZEBRA_MACVLAN_MODE_PRIVATE ||
+	       zif->l2info.mvl.mode == ZEBRA_MACVLAN_MODE_SOURCE;
+}
+
 /*
  * The binding of a VRRP instance of a set: the SVI, the device the
  * instance advertises from and, for an IPv6 instance that carries the
  * IPv4 addresses, the IPv4 device. Each device has its family's MAC, is
- * stacked on the SVI and is in the SVI's VRF.
+ * stacked on the SVI, is in the SVI's VRF and is no macvlan in mode private
+ * or source.
  */
 static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi, int inst_family,
 			   struct zapi_svc_vrrp_binding *b)
@@ -1201,6 +1213,20 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 		if (dev->vrf != svi->vrf) {
 			snprintfrr(b->reason, sizeof(b->reason), "%s is in VRF %s, %s in %s",
 				   dev->name, dev->vrf->name, svi->name, svi->vrf->name);
+			return;
+		}
+		/*
+		 * vrrpd listens on the SVI: a macvlan in mode private or source
+		 * takes the master's advertisements for itself. zebra changes no
+		 * setting of the operator's device.
+		 */
+		if (zsvc_macvlan_isolated(dev)) {
+			snprintfrr(b->reason, sizeof(b->reason),
+				   "%s is a macvlan in mode %s, %s cannot receive the master's advertisements",
+				   dev->name,
+				   zebra_macvlan_mode_str(
+					   ((struct zebra_if *)dev->info)->l2info.mvl.mode),
+				   svi->name);
 			return;
 		}
 		devs[i] = dev->ifindex;

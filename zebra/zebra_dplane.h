@@ -423,6 +423,11 @@ void dplane_ctx_set_ifp_bridge_info(struct zebra_dplane_ctx *ctx,
 const struct zebra_l2info_bridge *
 dplane_ctx_get_ifp_bridge_info(const struct zebra_dplane_ctx *ctx);
 struct zebra_l2info_vlan;
+struct zebra_l2info_macvlan;
+void dplane_ctx_set_ifp_macvlan_info(struct zebra_dplane_ctx *ctx,
+				     const struct zebra_l2info_macvlan *info);
+const struct zebra_l2info_macvlan *
+dplane_ctx_get_ifp_macvlan_info(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_ifp_vlan_info(struct zebra_dplane_ctx *ctx,
 				  struct zebra_l2info_vlan *vinfo);
 const struct zebra_l2info_vlan *
