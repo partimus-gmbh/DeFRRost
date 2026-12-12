@@ -181,6 +181,9 @@ struct vrrp_router {
 		int state;
 	} fsm;
 
+	/* why vrrp_check_start() left it in initialize, NULL when it started */
+	const char *idle_reason;
+
 	struct {
 		/* Total number of advertisements sent and received */
 		uint32_t adver_tx_cnt;
@@ -216,9 +219,19 @@ struct vrrp_router {
  * v6 instances. This corresponds to the choice made by other industrial
  * implementations.
  */
+struct vrrp_svc_set;
+
 struct vrrp_vrouter {
 	/* Whether this instance was automatically configured */
 	bool autoconf;
+
+	/*
+	 * The redundancy-mode vrrp set of frr-services this virtual router
+	 * runs for, NULL for a classic one (vrrp_services.c). Its macvlans
+	 * come from zebra's binding, it asks zebra for no protodown and no
+	 * router advertisements and reports its states instead.
+	 */
+	struct vrrp_svc_set *services;
 
 	/* Whether this VRRP router is in administrative shutdown */
 	bool shutdown;
@@ -301,6 +314,14 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
  * If there are any running VRRP instances, these are stopped and destroyed.
  */
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
+
+/*
+ * Create the virtual router of a vrrp set of frr-services on ifp (the
+ * SVI). NULL if version is not 2 or 3, or ifp has a virtual router with
+ * vrid already.
+ */
+struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t vrid,
+						  uint8_t version, struct vrrp_svc_set *set);
 
 
 /* Configuration controllers ----------------------------------------------- */

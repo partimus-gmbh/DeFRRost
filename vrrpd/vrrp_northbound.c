@@ -42,6 +42,12 @@ static int lib_interface_vrrp_vrrp_group_create(struct nb_cb_create_args *args)
 					vrid, ifp->name);
 				return NB_ERR_VALIDATION;
 			}
+			if (vr && vr->services) {
+				snprintfrr(args->errmsg, args->errmsg_len,
+					   "Virtual Router with ID %d already exists on interface '%s'; it runs for an anycast set of frr-services",
+					   vrid, ifp->name);
+				return NB_ERR_VALIDATION;
+			}
 		}
 		return NB_OK;
 	case NB_EV_PREPARE:

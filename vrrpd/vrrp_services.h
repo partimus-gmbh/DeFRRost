@@ -22,4 +22,20 @@ extern const struct frr_yang_module_info frr_services_vrrpd_info;
  */
 #define VRRP_SERVICES_CONFIG_XPATHS VRRP_SERVICES_L3VPN "/vrf", VRRP_SERVICES_L3VPN "/vpls/irb"
 
+struct vrrp_router;
+struct zapi_svc_vrrp_binding;
+
+/* An instance changed its state: a services instance reports it to zebra. */
+extern void vrrp_services_state_changed(struct vrrp_router *r);
+/* ZEBRA_SVC_VRRP_BINDING from zebra */
+extern void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b);
+/* The connection to zebra is up: subscribe, every state is sent again. */
+extern void vrrp_services_zebra_connected(void);
+/* An interface came or changed: a binding may name it. */
+extern void vrrp_services_if_change(void);
+/* A classic virtual router went: a set may take its VRID. */
+extern void vrrp_services_vrid_released(void);
+/* Free the sets and their virtual routers (vrrp_fini()). */
+extern void vrrp_services_fini(void);
+
 #endif /* __VRRP_SERVICES_H__ */

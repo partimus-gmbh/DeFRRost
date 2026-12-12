@@ -21,6 +21,7 @@
 #include "vrrp.h"
 #include "vrrp_arp.h"
 #include "vrrp_debug.h"
+#include "vrrp_services.h"
 #include "vrrp_ndisc.h"
 #include "vrrp_packet.h"
 #include "vrrp_zebra.h"
@@ -290,6 +291,8 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	r = vr->v4;
 	/* Must not already be started */
 	start = r->fsm.state == VRRP_STATE_INITIALIZE;
+	if (!start)
+		r->idle_reason = NULL;
 	whynot = (!start && !whynot) ? "Already running" : whynot;
 	/* Must have a parent interface */
 	start = start && (vr->ifp != NULL);
@@ -314,6 +317,7 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	start = start && r->addrs->count > 0;
 	whynot = (!start && !whynot) ? "No Virtual IP address configured"
 				     : whynot;
+	r->idle_reason = start ? NULL : whynot;
 	if (start)
 		vrrp_event(r, VRRP_EVENT_STARTUP);
 	else if (whynot)
@@ -326,6 +330,8 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	r = vr->v6;
 	/* Must not already be started */
 	start = r->fsm.state == VRRP_STATE_INITIALIZE;
+	if (!start)
+		r->idle_reason = NULL;
 	whynot = (!start && !whynot) ? "Already running" : whynot;
 	/* Must not be v2 */
 	start = start && vr->version != 2;
@@ -359,6 +365,7 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	start = start && r->addrs->count > 0;
 	whynot =
 		(!start && !whynot) ? "No Virtual IP address configured" : whynot;
+	r->idle_reason = start ? NULL : whynot;
 	if (start)
 		vrrp_event(r, VRRP_EVENT_STARTUP);
 	else if (whynot)
@@ -531,6 +538,10 @@ static bool vrrp_attach_interface(struct vrrp_router *r)
 	/* Search for existing interface with computed MAC address */
 	struct interface **ifps;
 
+	/* zebra's binding names the macvlan of a services instance */
+	if (r->vr->services)
+		return !!r->mvl_ifp;
+
 	size_t ifps_cnt =
 		if_lookup_by_hwaddr(r->vmac.octet, sizeof(r->vmac.octet), &ifps,
 				    r->vr->ifp->vrf->vrf_id);
@@ -617,19 +628,17 @@ static void vrrp_router_destroy(struct vrrp_router *r)
 	XFREE(MTYPE_VRRP_RTR, r);
 }
 
-struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
-					 uint8_t version)
+static struct vrrp_vrouter *vrrp_vrouter_new(struct interface *ifp, uint8_t vrid, uint8_t version,
+					     struct vrrp_svc_set *set)
 {
-	struct vrrp_vrouter *vr = vrrp_lookup(ifp, vrid);
-
-	if (vr)
-		return vr;
+	struct vrrp_vrouter *vr;
 
 	if (version != 2 && version != 3)
 		return NULL;
 
 	vr = XCALLOC(MTYPE_VRRP_RTR, sizeof(struct vrrp_vrouter));
 
+	vr->services = set;
 	vr->ifp = ifp;
 	vr->version = version;
 	vr->vrid = vrid;
@@ -650,12 +659,34 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
 	return vr;
 }
 
+struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid, uint8_t version)
+{
+	struct vrrp_vrouter *vr = vrrp_lookup(ifp, vrid);
+
+	if (vr)
+		return vr;
+	return vrrp_vrouter_new(ifp, vrid, version, NULL);
+}
+
+struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t vrid,
+						  uint8_t version, struct vrrp_svc_set *set)
+{
+	if (vrrp_lookup(ifp, vrid))
+		return NULL;
+	return vrrp_vrouter_new(ifp, vrid, version, set);
+}
+
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr)
 {
+	bool classic = !vr->services;
+
 	vrrp_router_destroy(vr->v4);
 	vrrp_router_destroy(vr->v6);
 	hash_release(vrrp_vrouters_hash, vr);
 	XFREE(MTYPE_VRRP_RTR, vr);
+	/* a set may wait for the VRID */
+	if (classic)
+		vrrp_services_vrid_released();
 }
 
 struct vrrp_vrouter *vrrp_lookup(const struct interface *ifp, uint8_t vrid)
@@ -1383,12 +1414,15 @@ DEFINE_HOOK(vrrp_change_state_hook, (struct vrrp_router *r, int to), (r, to));
  */
 static void vrrp_change_state_master(struct vrrp_router *r)
 {
-	/* Enable ND Router Advertisements */
-	if (r->family == AF_INET6)
-		vrrp_zebra_radv_set(r, true);
+	/* zebra holds a services router's devices by its state reports */
+	if (!r->vr->services) {
+		/* Enable ND Router Advertisements */
+		if (r->family == AF_INET6)
+			vrrp_zebra_radv_set(r, true);
 
-	/* Set protodown off */
-	vrrp_zclient_send_interface_protodown(r->mvl_ifp, false);
+		/* Set protodown off */
+		vrrp_zclient_send_interface_protodown(r->mvl_ifp, false);
+	}
 
 	/*
 	 * If protodown is already off, we can send our stuff, otherwise we
@@ -1433,7 +1467,7 @@ static void vrrp_change_state_master(struct vrrp_router *r)
 static void vrrp_change_state_backup(struct vrrp_router *r)
 {
 	/* Disable ND Router Advertisements */
-	if (r->family == AF_INET6)
+	if (r->family == AF_INET6 && !r->vr->services)
 		vrrp_zebra_radv_set(r, false);
 
 	/* Disable Adver_Timer */
@@ -1444,7 +1478,8 @@ static void vrrp_change_state_backup(struct vrrp_router *r)
 	r->ndisc_pending = false;
 	memset(&r->src, 0x00, sizeof(r->src));
 
-	vrrp_zclient_send_interface_protodown(r->mvl_ifp, true);
+	if (!r->vr->services)
+		vrrp_zclient_send_interface_protodown(r->mvl_ifp, true);
 }
 
 /*
@@ -1466,7 +1501,7 @@ static void vrrp_change_state_initialize(struct vrrp_router *r)
 	r->ndisc_pending = false;
 
 	/* Disable ND Router Advertisements */
-	if (r->family == AF_INET6 && r->mvl_ifp)
+	if (r->family == AF_INET6 && r->mvl_ifp && !r->vr->services)
 		vrrp_zebra_radv_set(r, false);
 }
 
@@ -1500,6 +1535,8 @@ static void vrrp_change_state(struct vrrp_router *r, int to)
 	r->fsm.state = to;
 
 	++r->stats.trans_cnt;
+
+	vrrp_services_state_changed(r);
 }
 
 /*
@@ -1670,7 +1707,7 @@ static int vrrp_shutdown(struct vrrp_router *r)
 	event_cancel(&r->t_write);
 
 	/* Protodown macvlan */
-	if (r->mvl_ifp)
+	if (r->mvl_ifp && !r->vr->services)
 		vrrp_zclient_send_interface_protodown(r->mvl_ifp, true);
 
 	/* Throw away our source address */
@@ -1778,6 +1815,10 @@ vrrp_autoconfig_autocreate(struct interface *mvl_ifp)
 
 	uint8_t vrid = mvl_ifp->hw_addr[5];
 	uint8_t fam = mvl_ifp->hw_addr[4];
+
+	vr = vrrp_lookup(p, vrid);
+	if (vr && vr->services)
+		return NULL;
 
 	DEBUGD(&vrrp_dbg_auto,
 	       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
@@ -2218,6 +2259,7 @@ void vrrp_if_add(struct interface *ifp)
 		vrrp_if_up(ifp);
 
 	vrrp_autoconfig_if_add(ifp);
+	vrrp_services_if_change();
 }
 
 void vrrp_if_del(struct interface *ifp)
@@ -2431,6 +2473,8 @@ void vrrp_init(void)
 
 void vrrp_fini(void)
 {
+	vrrp_services_fini();
+
 	/* Destroy all instances */
 	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
 
