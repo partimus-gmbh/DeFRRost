@@ -31,6 +31,8 @@ with HELD, mgmtd restarted alone after that, no load yet.
 - frr-reload.py after a refused startup load: refused, staticd stays not
   in sync, until `vtysh -b` of the file.
 - A complete load after the bound.
+- A loader lost while mgmtd commits its text: its session ends and gives
+  its locks back, a load after it goes through.
 """
 
 import os
@@ -70,6 +72,7 @@ P_LATE = "10.1.4.0/24"
 STATICD = ["staticd"]
 OK = vty_recorder.CMD_SUCCESS
 FAILED = vty_recorder.CMD_WARNING_CONFIG_FAILED
+LOST = vty_recorder.LOST
 DECLARE = "XFRR_load_complete"
 
 
@@ -404,3 +407,27 @@ def test_complete_load_after_the_bound(tgen):
     load_ok(r1, statics(P_LATE))
     in_sync_ok(r1, STATICD)
     routes_ok(r1, present=[P_LATE], absent=[P_HELD])
+
+
+def test_loader_lost_while_its_commit_runs(tgen):
+    """The loader sends the end of its text and is lost before mgmtd
+    answers: mgmtd ends the session when the answer cannot go out, its
+    locks with it. A load after it goes through and is complete."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    held_by_staticd(r1)
+    lines = ["ip route 10.2.%d.0/24 Null0" % i for i in range(50)]
+    steps = [
+        ["a", "mgmtd", "enable", OK],
+        ["a", "mgmtd", "configure terminal file-lock", OK],
+        ["a", "mgmtd", "XFRR_start_configuration", OK],
+    ]
+    steps += [["a", "mgmtd", line, OK] for line in lines]
+    steps.append(["a", "mgmtd", "XFRR_end_configuration", LOST])
+    replies = vty_recorder.run_steps(r1, steps)
+    assert len(replies) == len(steps), "the session stopped early: %s" % replies
+
+    load_ok(r1, statics(P_FINAL), "timeout 60 vtysh -b")
+    in_sync_ok(r1, STATICD)
+    routes_ok(r1, present=[P_FINAL], absent=[P_HELD])
