@@ -317,8 +317,10 @@ def restart_r1(tgen, neighbor_up=False):
     """r1's bgpd restarts with its default instance a shut down helper
     (its neighbor shut down too unless neighbor_up), while r2 holds back
     the End-of-RIB of both its instances. RED's deferral opens: r2's
-    NET_RED is deferred. Returns r1's bgpd and zebra logs from before the
-    restart on."""
+    NET_RED is deferred. Returns once bgpd's load of its configuration has
+    ended, where each instance starts the deferrals of its families: a test
+    that changes an instance's mode after the return changes it after that
+    start. Returns r1's bgpd and zebra logs from before the restart on."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     r1_default_mode(r1, None)
     r1_neighbor_mode(r1, None)
@@ -349,6 +351,12 @@ def restart_r1(tgen, neighbor_up=False):
         count=90,
     )
     expect(deferred_in(r1, "RED", NET_RED), "RED defers r2's route", count=30)
+    for vrf in ("default", "RED"):
+        expect(
+            logs["bgpd"].has("GR peer_unshut_after_cfg: All peers in VRF %s " % vrf),
+            "bgpd's load of its configuration does not end for %s" % vrf,
+            count=30,
+        )
     return logs
 
 
