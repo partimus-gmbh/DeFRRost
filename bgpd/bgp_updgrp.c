@@ -1719,11 +1719,17 @@ void update_group_retry_merges(struct bgp *bgp)
  * Helper function that clones the adj out (state about advertised
  * routes) from one subgroup to another. It assumes that the adj out
  * of the target subgroup is empty.
+ *
+ * What was sent is copied, and so is a withdrawal that waits to be sent:
+ * the refresh of dest walks the selected paths and cannot find a prefix
+ * that has none any more. A pending announcement is not copied, the
+ * refresh makes it again.
  */
 static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 					 struct update_subgroup *dest)
 {
 	struct bgp_adj_out *aout, *aout_copy;
+	struct bgp_advertise *adv;
 
 	SUBGRP_FOREACH_ADJ (source, aout) {
 		/*
@@ -1735,6 +1741,13 @@ static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 			aout->attr ? bgp_attr_intern(aout->attr) : NULL;
 		/* the packed tuple whole, its labels too */
 		aout_copy->labels = bgp_labels_intern(aout->labels);
+
+		if (aout->adv && !aout->adv->baa && aout_copy->attr) {
+			adv = bgp_advertise_new();
+			adv->adj = aout_copy;
+			aout_copy->adv = adv;
+			bgp_adv_fifo_add_tail(&dest->sync->withdraw, adv);
+		}
 	}
 
 	dest->scount = source->scount;
@@ -2093,6 +2106,10 @@ void update_subgroup_split_peer(struct peer_af *paf,
 	update_subgroup_remove_peer(paf->subgroup, paf);
 
 	update_subgroup_add_peer(subgrp, paf, 1);
+
+	/* the withdrawals carried over go out at the peer's next write */
+	if (bgp_adv_fifo_count(&subgrp->sync->withdraw))
+		bgp_adjust_routeadv(paf->peer);
 }
 
 void update_bgp_group_init(struct bgp *bgp)
