@@ -11,6 +11,7 @@ per-daemon files. No FRR, no daemon.
 import ast
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1393,3 +1394,65 @@ def test_frr_lines_in_a_file_whose_pairing_is_not_known_are_refused(tmp_path):
     assert [r[:2] + r[3:4] for r in sres.policy_only.refusals] == [
         ("r1/ospfd_v2.conf", 0, suite.UNPAIRED_PROFILE)
     ]
+
+
+# A section that a reader of policy does not take whole: a member named
+# with its module and a list keyed by its components.
+KEPT_SECTION = """{
+  "frr-route-map:lib": {
+    "frr-route-map:route-map": [
+      {"name":"R","entry":[{"sequence":10,"action":"permit"}]}
+    ]
+  },
+  "frr-bgp-policy:bgp-policy": {
+    "community-alias": [
+      {"global-admin":65001,"local-admin":7,"alias":"BLUE"}
+    ]
+  }
+}
+"""
+
+
+PROFILE_MEMBER = re.compile(r'\s*"frr-defaults:defaults"\s*:\s*\{[^{}]*\}\s*,?')
+
+
+def _profile_set_in_place(old_body, new_text):
+    """The section of new_text is old_body with only the profile leaf set:
+    without their defaults member both are the same text, and the member
+    of new_text sets datacenter."""
+    _, new_body, _ = suite.conffile.split_text(new_text)
+    assert new_body is not None, new_text
+    assert PROFILE_MEMBER.sub("", new_body) == PROFILE_MEMBER.sub("", old_body), (
+        old_body,
+        new_body,
+    )
+    assert json.loads(new_body).get("frr-defaults:defaults") == DATACENTER, new_body
+
+
+def test_a_section_only_given_the_profile_keeps_its_modules(tmp_path):
+    """A router without BGP whose only conversion is its frr defaults line:
+    the section is not read back through the policy reader, every byte of
+    it stays and the profile leaf is set in place, in an integrated and in
+    a per-daemon file, with and without an empty defaults container."""
+    empty = KEPT_SECTION.replace("{\n", '{\n  "frr-defaults:defaults": {},\n', 1)
+    for n, body in enumerate((KEPT_SECTION, empty)):
+        text = "frr defaults datacenter\nhostname r1\n!\nyang-config json\n" + body
+        sres = _tree(
+            tmp_path / ("i%d" % n), {"r1/frr.conf": text}, START_PROGRAM + "    pass\n"
+        )
+        assert sres.policy_only.refusals == [] and sres.refusals == [], sres.refusals
+        out = sres.written["r1/frr.conf"]
+        assert out.startswith("hostname r1\n") and "frr " not in out, out
+        _profile_set_in_place(body, out)
+
+        sres = _tree(
+            tmp_path / ("d%d" % n),
+            {
+                "r1/zebra.conf": text.replace("hostname", "interface"),
+                "r1/ospfd.conf": "frr defaults datacenter\nrouter ospf\n",
+            },
+        )
+        assert sres.policy_only.refusals == [], sres.policy_only.refusals
+        out = sres.written["r1/zebra.conf"]
+        assert "frr " not in out, out
+        _profile_set_in_place(body, out)
