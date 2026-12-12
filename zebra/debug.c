@@ -411,15 +411,21 @@ DEFPY (debug_zebra_neigh,
 	return CMD_SUCCESS;
 }
 
-DEFUN (debug_zebra_tc,
+DEFPY (debug_zebra_tc,
        debug_zebra_tc_cmd,
-       "debug zebra tc",
+       "[no$no] debug zebra tc",
+       NO_STR
        DEBUG_STR
        "Zebra configuration\n"
        "Debug zebra tc events\n")
 {
-	SET_FLAG(zebra_debug_tc, ZEBRA_DEBUG_TC);
-	vty_out(vty, "Zebra TC debugging is on\n");
+	if (no) {
+		UNSET_FLAG(zebra_debug_tc, ZEBRA_DEBUG_TC);
+		vty_out(vty, "Zebra TC debugging is off\n");
+	} else {
+		SET_FLAG(zebra_debug_tc, ZEBRA_DEBUG_TC);
+		vty_out(vty, "Zebra TC debugging is on\n");
+	}
 	return CMD_SUCCESS;
 }
 
@@ -797,6 +803,10 @@ static int config_write_debug(struct vty *vty)
 		vty_out(vty, "debug zebra pseudowires\n");
 		write++;
 	}
+	if (IS_ZEBRA_DEBUG_TC) {
+		vty_out(vty, "debug zebra tc\n");
+		write++;
+	}
 
 	if (CHECK_FLAG(zebra_debug_dplane, ZEBRA_DEBUG_DPLANE_DETAILED)) {
 		vty_out(vty, "debug zebra dplane detailed\n");
@@ -882,6 +892,7 @@ void zebra_debug_init(void)
 	install_element(ENABLE_NODE, &debug_zebra_pbr_cmd);
 	install_element(ENABLE_NODE, &debug_zebra_neigh_cmd);
 	install_element(ENABLE_NODE, &debug_zebra_tc_cmd);
+	install_element(CONFIG_NODE, &debug_zebra_tc_cmd);
 	install_element(ENABLE_NODE, &debug_zebra_dplane_dpdk_cmd);
 	install_element(ENABLE_NODE, &no_debug_zebra_events_cmd);
 	install_element(ENABLE_NODE, &no_debug_zebra_nht_cmd);
