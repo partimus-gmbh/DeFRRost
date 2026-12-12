@@ -13,7 +13,6 @@ man_RSTFILES = \
 	doc/manpages/frr-fabricd.rst \
 	doc/manpages/frr-isisd.rst \
 	doc/manpages/frr-ldpd.rst \
-	doc/manpages/frr-nhrpd.rst \
 	doc/manpages/frr-ospf6d.rst \
 	doc/manpages/frr-ospfclient.rst \
 	doc/manpages/frr-ospfd.rst \

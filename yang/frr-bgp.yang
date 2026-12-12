@@ -2042,10 +2042,6 @@ module frr-bgp {
             description
               "Local host addresses.";
           }
-          enum nhrp {
-            description
-              "NHRP.";
-          }
           enum openfabric {
             description
               "OpenFabric.";

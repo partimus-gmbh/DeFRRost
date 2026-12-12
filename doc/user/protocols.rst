@@ -15,7 +15,6 @@ Protocols
    ldpd
    evpn
    isisd
-   nhrpd
    ospfd
    ospf6d
    pathd

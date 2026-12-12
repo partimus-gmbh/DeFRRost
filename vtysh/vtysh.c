@@ -122,7 +122,6 @@ struct vtysh_client vtysh_client[] = {
 	{.name = "bgpd", .flag = VTYSH_BGPD},
 	{.name = "isisd", .flag = VTYSH_ISISD},
 	{.name = "pimd", .flag = VTYSH_PIMD},
-	{.name = "nhrpd", .flag = VTYSH_NHRPD},
 	{.name = "sharpd", .flag = VTYSH_SHARPD},
 	{.name = "fabricd", .flag = VTYSH_FABRICD},
 	{.name = "pbrd", .flag = VTYSH_PBRD},

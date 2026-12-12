@@ -449,12 +449,6 @@ static const struct zebra_desc_table command_types[] = {
 	DESC_ENTRY(ZEBRA_NEIGH_GET),
 	DESC_ENTRY(ZEBRA_NEIGH_REGISTER),
 	DESC_ENTRY(ZEBRA_NEIGH_UNREGISTER),
-	DESC_ENTRY(ZEBRA_NEIGH_IP_ADD),
-	DESC_ENTRY(ZEBRA_NEIGH_IP_DEL),
-	DESC_ENTRY(ZEBRA_CONFIGURE_ARP),
-	DESC_ENTRY(ZEBRA_GRE_GET),
-	DESC_ENTRY(ZEBRA_GRE_UPDATE),
-	DESC_ENTRY(ZEBRA_GRE_SOURCE_SET),
 	DESC_ENTRY(ZEBRA_TC_QDISC_INSTALL),
 	DESC_ENTRY(ZEBRA_TC_QDISC_UNINSTALL),
 	DESC_ENTRY(ZEBRA_TC_CLASS_ADD),
@@ -520,7 +514,7 @@ char zebra_route_char(unsigned int zroute)
 
 const char *zserv_command_string(unsigned int command)
 {
-	if (command >= array_size(command_types)) {
+	if (command >= array_size(command_types) || !command_types[command].string) {
 		flog_err(EC_LIB_DEVELOPMENT, "unknown zserv command type: %u",
 			 command);
 		return unknown.string;
@@ -580,8 +574,6 @@ uint8_t proto_redistnum(int afi, const char *s)
 			return ZEBRA_ROUTE_BGP;
 		else if (strmatch(s, "table"))
 			return ZEBRA_ROUTE_TABLE;
-		else if (strmatch(s, "nhrp"))
-			return ZEBRA_ROUTE_NHRP;
 		else if (strmatch(s, "sharp"))
 			return ZEBRA_ROUTE_SHARP;
 		else if (strmatch(s, "openfabric"))
@@ -606,8 +598,6 @@ uint8_t proto_redistnum(int afi, const char *s)
 			return ZEBRA_ROUTE_BGP;
 		else if (strmatch(s, "table"))
 			return ZEBRA_ROUTE_TABLE;
-		else if (strmatch(s, "nhrp"))
-			return ZEBRA_ROUTE_NHRP;
 		else if (strmatch(s, "sharp"))
 			return ZEBRA_ROUTE_SHARP;
 		else if (strmatch(s, "openfabric"))

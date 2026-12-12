@@ -97,8 +97,6 @@ struct ferr {
 #define LDP_FERR_END        0x05FFFFFF
 #define LIB_FERR_START      0x06000001
 #define LIB_FERR_END        0x06FFFFFF
-#define NHRP_FERR_START     0x07000001
-#define NHRP_FERR_END       0x07FFFFFF
 #define OSPF_FERR_START     0x08000001
 #define OSPF_FERR_END       0x08FFFFFF
 #define OSPFV3_FERR_START   0x09000001

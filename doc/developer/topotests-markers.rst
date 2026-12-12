@@ -11,7 +11,6 @@ systems, all tests must be marked with at least one of the following markers:
 * isisd
 * ldpd
 * mgmtd
-* nhrpd
 * ospf6d
 * ospfd
 * pathd
@@ -100,7 +99,7 @@ Selecting by multiple markers:
 
 .. code:: bash
 
-    pytest -v -m "isisd or ldpd or nhrpd"
+    pytest -v -m "isisd or ldpd"
 
 
 Further Information

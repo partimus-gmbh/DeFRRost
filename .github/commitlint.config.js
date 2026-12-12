@@ -18,7 +18,6 @@ module.exports = {
 				'lib',
 				'mgmtd',
 				'multi',
-				'nhrpd',
 				'ospf6d',
 				'ospfd',
 				'pathd',

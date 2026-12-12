@@ -135,8 +135,6 @@ static const struct {
 			     META_QUEUE_BGP},
 	[ZEBRA_ROUTE_PIM] = {ZEBRA_ROUTE_PIM, ZEBRA_MAX_DISTANCE_DEFAULT,
 			     META_QUEUE_OTHER},
-	[ZEBRA_ROUTE_NHRP] = {ZEBRA_ROUTE_NHRP, ZEBRA_NHRP_DISTANCE_DEFAULT,
-			      META_QUEUE_NOTBGP},
 	[ZEBRA_ROUTE_HSLS] = {ZEBRA_ROUTE_HSLS, ZEBRA_MAX_DISTANCE_DEFAULT,
 			      META_QUEUE_OTHER},
 	[ZEBRA_ROUTE_OLSR] = {ZEBRA_ROUTE_OLSR, ZEBRA_MAX_DISTANCE_DEFAULT,
@@ -253,7 +251,7 @@ static const char *subqueue2str(enum meta_queue_indexes index)
 	case META_QUEUE_STATIC:
 		return "Static Routes";
 	case META_QUEUE_NOTBGP:
-		return "OSPF/ISIS/NHRP Routes";
+		return "OSPF/ISIS Routes";
 	case META_QUEUE_BGP:
 		return "BGP Routes";
 	case META_QUEUE_OTHER:

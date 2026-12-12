@@ -12,7 +12,6 @@
    frr-isisd
    frr-fabricd
    frr-ldpd
-   frr-nhrpd
    frr-ospf6d
    frr-ospfclient
    frr-ospfd

@@ -21,7 +21,6 @@ extern struct event_loop *master;
 #define VTYSH_PIMD      0x00080
 #define VTYSH_LDPD      0x00100
 #define VTYSH_WATCHFRR  0x00200
-#define VTYSH_NHRPD     0x00400
 #define VTYSH_SHARPD    0x02000
 #define VTYSH_PBRD      0x04000
 #define VTYSH_STATICD   0x08000
@@ -43,12 +42,12 @@ extern struct event_loop *master;
  * things like prefix lists are not even initialised) */
 #define VTYSH_ALL                                                                                 \
 	VTYSH_ZEBRA | VTYSH_OSPFD | VTYSH_OSPF6D | VTYSH_LDPD |       \
-		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_NHRPD |               \
+		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D |               \
 		VTYSH_SHARPD | VTYSH_PBRD | VTYSH_STATICD |         \
 		VTYSH_BFDD | VTYSH_FABRICD | VTYSH_VRRPD | VTYSH_PATHD | VTYSH_MGMTD
 #define VTYSH_ACL_SHOW                                                         \
 	VTYSH_BGPD | VTYSH_ISISD |  \
-		VTYSH_FABRICD | VTYSH_LDPD | VTYSH_NHRPD | VTYSH_OSPF6D |      \
+		VTYSH_FABRICD | VTYSH_LDPD | VTYSH_OSPF6D |      \
 		VTYSH_OSPFD | VTYSH_PBRD | VTYSH_PIMD | VTYSH_PIM6D |          \
 		VTYSH_VRRPD | VTYSH_ZEBRA
 
@@ -65,7 +64,7 @@ extern struct event_loop *master;
 		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_FABRICD
 #define VTYSH_INTERFACE_SUBSET                                                 \
 	VTYSH_OSPFD | VTYSH_OSPF6D | \
-		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D | VTYSH_NHRPD |         \
+		VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D |         \
 		VTYSH_PBRD | VTYSH_FABRICD |     \
 		VTYSH_VRRPD | VTYSH_MGMTD
 #define VTYSH_INTERFACE VTYSH_INTERFACE_SUBSET | VTYSH_BGPD

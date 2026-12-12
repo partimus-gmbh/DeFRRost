@@ -162,7 +162,6 @@ REDIST = {
     "isis": "isis",
     "sharp": "sharp",
     "openfabric": "openfabric",
-    "nhrp": "nhrp",
     "local": "local",
 }
 REDIST_V4_ONLY = {"ospf"}

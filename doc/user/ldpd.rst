@@ -328,7 +328,7 @@ that traffic to that destination will be applied.
 
    north-vm# show ip route
    Codes: K - kernel route, C - connected, S - static,
-          O - OSPF, I - IS-IS, B - BGP, N - NHRP,
+          O - OSPF, I - IS-IS, B - BGP,
           T - Table, D - SHARP,
           F - PBR,
           > - selected route, * - FIB route

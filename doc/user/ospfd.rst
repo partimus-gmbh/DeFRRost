@@ -1072,7 +1072,7 @@ Redistribution
 
 .. _ospf-distribute-list:
 
-.. clicmd:: distribute-list NAME out <kernel|connected|static|isis|bgp|nhrp|table|openfabric>
+.. clicmd:: distribute-list NAME out <kernel|connected|static|isis|bgp|table|openfabric>
 
    Apply the access-list filter, NAME, to redistributed routes of the given
    type before allowing the routes to be redistributed into OSPF

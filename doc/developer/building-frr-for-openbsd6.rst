@@ -103,7 +103,6 @@ Create empty FRR configuration files
     doas touch /etc/frr/isisd.conf
     doas touch /etc/frr/pimd.conf
     doas touch /etc/frr/ldpd.conf
-    doas touch /etc/frr/nhrpd.conf
     doas chown -R _frr:_frr /etc/frr
     doas touch /etc/frr/vtysh.conf
     doas chown -R _frr:_frrvty /etc/frr/vtysh.conf

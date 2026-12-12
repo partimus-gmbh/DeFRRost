@@ -618,9 +618,6 @@ endif
 if LDPD
 rt_enabled += --enabled ldpd
 endif
-if NHRPD
-rt_enabled += --enabled nhrpd
-endif
 if OSPFD
 rt_enabled += --enabled ospfd
 endif

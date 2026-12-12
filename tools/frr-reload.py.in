@@ -1686,7 +1686,6 @@ YANG_SECTION_ROUTE_MAP_DAEMONS = (
 YANG_SECTION_FILTER_DAEMONS = YANG_SECTION_ROUTE_MAP_DAEMONS + (
     "bfdd",
     "ldpd",
-    "nhrpd",
     "pathd",
     "pbrd",
     "staticd",
@@ -2698,7 +2697,6 @@ if __name__ == "__main__":
         "staticd",
         "vrrpd",
         "ldpd",
-        "nhrpd",
         "pathd",
         "bfdd",
         "mgmtd",

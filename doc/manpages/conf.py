@@ -313,7 +313,6 @@ man_pages = [
     ("frr-fabricd", "frr-fabricd", fwfrr.format("an OpenFabric"), [], 8),
     ("frr-isisd", "frr-isisd", fwfrr.format("an IS-IS"), [], 8),
     ("frr-ldpd", "frr-ldpd", fwfrr.format("an LDP"), [], 8),
-    ("frr-nhrpd", "frr-nhrpd", fwfrr.format("a Next Hop Routing Protocol"), [], 8),
     ("frr-ospf6d", "frr-ospf6d", fwfrr.format("an OSPFv3"), [], 8),
     ("frr-ospfclient", "frr-ospfclient", "an example ospf-api client", [], 8),
     ("frr-ospfd", "frr-ospfd", fwfrr.format("an OSPFv2"), [], 8),

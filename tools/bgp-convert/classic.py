@@ -257,7 +257,6 @@ TOP_WORDS = {
     "nexthop-group",
     "l2vpn",
     "allow-reserved-ranges",
-    "nhrp",
     "domainname",
     "allow-external-route-update",
     "zebra",
@@ -1300,7 +1299,6 @@ REDIST = {
     "isis": "isis",
     "sharp": "sharp",
     "openfabric": "openfabric",
-    "nhrp": "nhrp",
     "local": "local",
 }
 REDIST_V4_ONLY = {"ospf"}

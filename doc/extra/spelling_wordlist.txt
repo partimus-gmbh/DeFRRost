@@ -129,16 +129,12 @@ netmasks
 nexthop
 nexthops
 nflog
-nhrp
-NHRP
-nhrpd
 noauth
 noninterfering
 Noninterfering
 nopassword
 nve
 NVE
-opennhrp
 optimisation
 optimisations
 ospf

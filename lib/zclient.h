@@ -222,13 +222,12 @@ typedef enum {
 	ZEBRA_NEIGH_GET,
 	ZEBRA_NEIGH_REGISTER,
 	ZEBRA_NEIGH_UNREGISTER,
-	ZEBRA_NEIGH_IP_ADD,
-	ZEBRA_NEIGH_IP_DEL,
-	ZEBRA_CONFIGURE_ARP,
-	ZEBRA_GRE_GET,
-	ZEBRA_GRE_UPDATE,
-	ZEBRA_GRE_SOURCE_SET,
-	ZEBRA_TC_QDISC_INSTALL,
+	/*
+	 * 131 to 136 were NEIGH_IP_ADD, NEIGH_IP_DEL, CONFIGURE_ARP, GRE_GET,
+	 * GRE_UPDATE and GRE_SOURCE_SET of nhrpd, which was removed: retired,
+	 * never reuse them.
+	 */
+	ZEBRA_TC_QDISC_INSTALL = 137,
 	ZEBRA_TC_QDISC_UNINSTALL,
 	ZEBRA_TC_CLASS_ADD,
 	ZEBRA_TC_CLASS_DELETE,
@@ -1567,8 +1566,6 @@ struct zapi_client_close_info {
 extern int zapi_client_close_notify_decode(struct stream *s,
 					   struct zapi_client_close_info *info);
 
-extern int zclient_send_zebra_gre_request(struct zclient *client,
-					  struct interface *ifp);
 #ifdef __cplusplus
 }
 #endif

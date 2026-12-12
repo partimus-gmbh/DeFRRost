@@ -156,7 +156,7 @@ elif test "$host" != "$build"; then
       fi
     done
     cd hosttools
-    "${abssrc}/configure" "--host=$build" "--build=$build" "--enable-clippy-only" "--disable-nhrpd" "--disable-vtysh"
+    "${abssrc}/configure" "--host=$build" "--build=$build" "--enable-clippy-only" "--disable-vtysh"
   ) || exit 1
 
   AC_MSG_NOTICE([...])
@@ -734,8 +734,6 @@ AC_ARG_ENABLE([ospf6d],
   AS_HELP_STRING([--disable-ospf6d], [do not build ospf6d]))
 AC_ARG_ENABLE([ldpd],
   AS_HELP_STRING([--disable-ldpd], [do not build ldpd]))
-AC_ARG_ENABLE([nhrpd],
-  AS_HELP_STRING([--disable-nhrpd], [do not build nhrpd]))
 AC_ARG_ENABLE([watchfrr],
   AS_HELP_STRING([--disable-watchfrr], [do not build watchfrr]))
 AC_ARG_ENABLE([isisd],
@@ -1830,10 +1828,6 @@ AS_IF([test "$enable_ldpd" != "no"], [
   AC_DEFINE([HAVE_LDPD], [1], [ldpd])
 ])
 
-AS_IF([test "$enable_nhrpd" != "no"], [
-  AC_DEFINE([HAVE_NHRPD], [1], [nhrpd])
-])
-
 AS_IF([test "$enable_isisd" != "no"], [
   AC_DEFINE([HAVE_ISISD], [1], [isisd])
 ])
@@ -1891,34 +1885,6 @@ AS_IF([test "$enable_pathd" != "no"], [
 if test "$ac_cv_lib_json_c_json_object_get" = "no" -a "$BFDD" = "bfdd"; then
   AC_MSG_ERROR(["you must use json-c library to use bfdd"])
 fi
-
-NHRPD=""
-case "$host_os" in
-  linux*)
-    case "${enable_nhrpd}" in
-      no)
-        ;;
-      yes)
-	if test "$enable_clippy_only" != "yes"; then
-        if test "$c_ares_found" != "true" ; then
-          AC_MSG_ERROR([nhrpd requires libcares.  Please install c-ares and its -dev headers.])
-        fi
-	fi
-        NHRPD="nhrpd"
-        ;;
-      *)
-        if test "$c_ares_found" = "true" ; then
-          NHRPD="nhrpd"
-        fi
-        ;;
-    esac
-    ;;
-  *)
-    if test "$enable_nhrpd" = "yes"; then
-      AC_MSG_ERROR([nhrpd requires kernel APIs that are only present on Linux.])
-    fi
-    ;;
-esac
 
 if test "$enable_watchfrr" = "no";then
   WATCHFRR=""
@@ -2777,7 +2743,6 @@ AM_CONDITIONAL([FPM_LISTENER], [test "enable_fpm_listener" = "yes"])
 AM_CONDITIONAL([OSPFD], [test "$enable_ospfd" != "no"])
 AM_CONDITIONAL([LDPD], [test "$enable_ldpd" != "no"])
 AM_CONDITIONAL([BFDD], [test "$BFDD" = "bfdd"])
-AM_CONDITIONAL([NHRPD], [test "$NHRPD" = "nhrpd"])
 AM_CONDITIONAL([WATCHFRR], [test "$WATCHFRR" = "watchfrr"])
 AM_CONDITIONAL([OSPFCLIENT], [test "$OSPFCLIENT" = "ospfclient"])
 AM_CONDITIONAL([OSPF6D], [test "$enable_ospf6d" != "no"])

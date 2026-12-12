@@ -41,7 +41,6 @@ systemd. The file initially looks like this:
    isisd=no
    pimd=no
    ldpd=no
-   nhrpd=no
    sharpd=no
    staticd=no
    pbrd=no
@@ -61,7 +60,6 @@ systemd. The file initially looks like this:
    isisd_options="  --daemon -A 127.0.0.1"
    pimd_options="  --daemon -A 127.0.0.1"
    ldpd_options="  --daemon -A 127.0.0.1"
-   nhrpd_options="  --daemon -A 127.0.0.1"
    sharpd_options="  --daemon -A 127.0.0.1"
    staticd_options="  --daemon -A 127.0.0.1"
    pbrd_options="  --daemon -A 127.0.0.1"
@@ -167,7 +165,6 @@ add the following entries to :file:`/etc/services`.
    ospf6d        2606/tcp		  # OSPF6d vty
    ospfapi       2607/tcp		  # ospfapi
    isisd         2608/tcp		  # ISISd vty
-   nhrpd         2610/tcp		  # nhrpd vty
    pimd          2611/tcp		  # PIMd vty
    ldpd          2612/tcp                 # LDPd vty
    bfdd          2617/tcp                 # bfdd vty

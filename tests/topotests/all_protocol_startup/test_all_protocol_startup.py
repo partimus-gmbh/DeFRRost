@@ -27,7 +27,6 @@ pytestmark = [
     pytest.mark.isisd,
     pytest.mark.ldpd,
     pytest.mark.mgmtd,
-    pytest.mark.nhrpd,
     pytest.mark.ospf6d,
     pytest.mark.ospfd,
     pytest.mark.pbrd,
@@ -111,7 +110,6 @@ def setup_module(module):
             # Only test LDPd if it's installed and Kernel >= 4.5
             net["r{}".format(i)].loadConf("ldpd", "{}/r{}/ldpd.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("sharpd")
-        net["r{}".format(i)].loadConf("nhrpd", "{}/r{}/nhrpd.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("pbrd", "{}/r{}/pbrd.conf".format(thisDir, i))
         tgen.gears["r{}".format(i)].start()
 
@@ -252,14 +250,6 @@ def test_error_messages_daemons():
             if log:
                 error_logs += "r{} LDPd StdErr Output:\n".format(i)
                 error_logs += log
-
-        log = net["r1"].getStdErr("nhrpd")
-        # NHRPD shows YANG model not embedded messages
-        # Ignore these
-        log = re.sub(r".*YANG model.*not embedded.*", "", log).rstrip()
-        if log:
-            error_logs += "r{} NHRPd StdErr Output:\n".format(i)
-            error_logs += log
 
         log = net["r1"].getStdErr("pbrd")
         if log:
@@ -2013,10 +2003,6 @@ def test_shutdown_check_stderr():
     log = net["r1"].getStdErr("bgpd")
     if log:
         print("\nBGPd StdErr Log:\n" + log)
-
-    log = net["r1"].getStdErr("nhrpd")
-    if log:
-        print("\nNHRPd StdErr Log:\n" + log)
 
     log = net["r1"].getStdErr("pbrd")
     if log:

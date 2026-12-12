@@ -4,8 +4,8 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Route type numbers 18 to 23 are reserved: they belonged to route types
-that were removed and name no route type any more.
+Route type numbers 5, 6, 12, 13 and 18 to 23 are reserved: they belonged
+to route types that were removed and name no route type any more.
 
 - A ZAPI client that adds routes with a reserved number gets none of them
   into the RIB, and the routes it sends afterwards are still processed.
@@ -34,7 +34,7 @@ ZAPI_SOCKET = "/var/run/frr/zserv.api"
 
 ROUTE_LDP = 17
 ROUTE_SHARP = 24
-RESERVED = [18, 19, 20, 21, 22, 23]
+RESERVED = [5, 6, 12, 13, 18, 19, 20, 21, 22, 23]
 
 CONTROLS = {"192.0.2.17/32": "ldp", "192.0.2.24/32": "sharp"}
 RESERVED_PREFIXES = {"192.0.2.{}/32".format(num): num for num in RESERVED}
@@ -77,9 +77,15 @@ def zapi_numbers():
     version = int(re.search(r"#define ZSERV_VERSION\s+(\d+)", text).group(1))
     enum = re.search(r"typedef enum \{(.*?)\} zebra_message_types_t;", text, re.S)
     body = re.sub(r"/\*.*?\*/", "", enum.group(1), flags=re.S)
-    names = [name.strip() for name in body.split(",") if name.strip()]
-    assert all(re.fullmatch(r"ZEBRA_\w+", name) for name in names), names
-    return version, names.index("ZEBRA_HELLO"), names.index("ZEBRA_ROUTE_ADD")
+    # a retired number leaves a gap: the entry after it names its value
+    numbers = {}
+    number = -1
+    for entry in (entry.strip() for entry in body.split(",") if entry.strip()):
+        match = re.fullmatch(r"(ZEBRA_\w+)(?:\s*=\s*(\d+))?", entry)
+        assert match, entry
+        number = int(match.group(2)) if match.group(2) else number + 1
+        numbers[match.group(1)] = number
+    return version, numbers["ZEBRA_HELLO"], numbers["ZEBRA_ROUTE_ADD"]
 
 
 def start_client(r1, proto, routes):

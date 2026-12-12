@@ -38,7 +38,6 @@ DAEMONS = [
     "pimd",
     "pim6d",
     "pbrd",
-    "nhrpd",
     "pathd",
 ]
 # bgpd runs as a model bgpd.

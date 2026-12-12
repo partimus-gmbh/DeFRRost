@@ -365,8 +365,6 @@ netlink_prot_to_s(unsigned char prot)
 	case RTPROT_BABEL:
 		return "BABEL";
 
-	case RTPROT_NHRP:
-		return "NHRP";
 
 	case RTPROT_EIGRP:
 		return "EIGRP";

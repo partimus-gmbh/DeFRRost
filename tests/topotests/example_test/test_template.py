@@ -26,7 +26,6 @@ pytestmark = [
     # pytest.mark.bgpd,
     # pytest.mark.isisd,
     # pytest.mark.ldpd,
-    # pytest.mark.nhrpd,
     # pytest.mark.ospf6d,
     pytest.mark.ospfd,
     # pytest.mark.pathd,

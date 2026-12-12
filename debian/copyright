@@ -266,10 +266,6 @@ Files: lib/qobj.h lib/monotime.h lib/memory.* lib/hook.* lib/frratomic.h lib/fer
 License: ISC
 Copyright: Copyright (c) 2015-18  David Lamparter, for NetDEF, Inc.
 
-Files: nhrpd/nhrp_protocol.h
-License: MIT
-Copyright: Copyright (c) 2007-2012 Timo Teräs <timo.teras@iki.fi>
-
 Files: ldpd/*
 License: ISC
 Copyright:

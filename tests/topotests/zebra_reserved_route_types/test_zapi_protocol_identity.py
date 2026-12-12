@@ -34,7 +34,7 @@ ZAPI_SOCKET = "/var/run/frr/zserv.api"
 
 ROUTE_LDP = 17
 ROUTE_SHARP = 24
-RESERVED = [18, 19, 20, 21, 22, 23]
+RESERVED = [5, 6, 12, 13, 18, 19, 20, 21, 22, 23]
 
 # Identities that are not the one of an LDP session with instance 0.
 OTHER_IDENTITIES = {
@@ -88,9 +88,15 @@ def zapi_numbers():
     version = int(re.search(r"#define ZSERV_VERSION\s+(\d+)", text).group(1))
     enum = re.search(r"typedef enum \{(.*?)\} zebra_message_types_t;", text, re.S)
     body = re.sub(r"/\*.*?\*/", "", enum.group(1), flags=re.S)
-    names = [name.strip() for name in body.split(",") if name.strip()]
-    assert all(re.fullmatch(r"ZEBRA_\w+", name) for name in names), names
-    return version, {name: number for number, name in enumerate(names)}
+    # a retired number leaves a gap: the entry after it names its value
+    numbers = {}
+    number = -1
+    for entry in (entry.strip() for entry in body.split(",") if entry.strip()):
+        match = re.fullmatch(r"(ZEBRA_\w+)(?:\s*=\s*(\d+))?", entry)
+        assert match, entry
+        number = int(match.group(2)) if match.group(2) else number + 1
+        numbers[match.group(1)] = number
+    return version, numbers
 
 
 def send(command, body):

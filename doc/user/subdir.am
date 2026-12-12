@@ -23,7 +23,6 @@ user_RSTFILES = \
 	doc/user/isisd.rst \
 	doc/user/kernel.rst \
 	doc/user/nexthop_groups.rst \
-	doc/user/nhrpd.rst \
 	doc/user/ospf6d.rst \
 	doc/user/ospfd.rst \
 	doc/user/ospf_fundamentals.rst \

@@ -1003,8 +1003,6 @@ rather than falling back to the old code.
 
 In order of likelihood of removal, these are the old containers:
 
-- :file:`nhrpd/list.*`, ``hlist_*`` ⇒ ``DECLARE_LIST``
-- :file:`nhrpd/list.*`, ``list_*`` ⇒ ``DECLARE_DLIST``
 - :file:`lib/skiplist.*`, ``skiplist_*`` ⇒ ``DECLARE_SKIPLIST``
 - :file:`lib/*_queue.h` (BSD), ``SLIST_*`` ⇒ ``DECLARE_LIST``
 - :file:`lib/*_queue.h` (BSD), ``LIST_*`` ⇒ ``DECLARE_DLIST``
