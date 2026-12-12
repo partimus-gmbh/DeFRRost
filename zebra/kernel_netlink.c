@@ -851,12 +851,14 @@ static int netlink_recv_msg(struct nlsock *nl, struct msghdr *msg)
 /*
  * Errors that occur because of races in link handling or because a type or
  * operation is not supported by the kernel (or by a given device). These are
- * expected and are only logged when kernel debugging is enabled.
+ * expected and are only logged when kernel debugging is enabled. hdr is the
+ * header of the request the kernel echoes, req the whole request as it was
+ * sent, NULL if not known: the echo carries no more than the header.
  */
-static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlmsghdr *req,
-				      int errnum, bool is_cmd)
+static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlmsghdr *hdr,
+				      const struct nlmsghdr *req, int errnum, bool is_cmd)
 {
-	int msg_type = req->nlmsg_type;
+	int msg_type = hdr->nlmsg_type;
 
 	if (!is_cmd)
 		return false;
@@ -879,9 +881,9 @@ static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlms
 			return -errnum == EOPNOTSUPP;
 		case RTM_NEWQDISC:
 			/* a create only where none is (a clsact) found one */
-			return -errnum == EEXIST && (req->nlmsg_flags & NLM_F_EXCL);
+			return -errnum == EEXIST && (hdr->nlmsg_flags & NLM_F_EXCL);
 		case RTM_DELTFILTER: {
-			const struct tcmsg *t = NLMSG_DATA(req);
+			const struct tcmsg *t;
 
 			/* the filter is not there, which the delete asked for */
 			if (-errnum == ENOENT)
@@ -890,7 +892,10 @@ static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlms
 			 * The clsact is gone and its filters with it: the kernel
 			 * answers that the parent is not there.
 			 */
-			return -errnum == EINVAL && req->nlmsg_len >= NLMSG_LENGTH(sizeof(*t)) &&
+			if (!req || req->nlmsg_len < NLMSG_LENGTH(sizeof(*t)))
+				return false;
+			t = NLMSG_DATA(req);
+			return -errnum == EINVAL &&
 			       t->tcm_parent == TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_INGRESS);
 		}
 		default:
@@ -917,13 +922,16 @@ static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlms
  * Returns 1 if this message is acknowledgement, 0 if this error should be
  * ignored, -1 otherwise.
  *
+ * req is the request as it was sent, NULL if not known: whether an error is
+ * expected can depend on more than the header the kernel echoes.
+ *
  * If nl_errno is not NULL it is set to the errno (a positive value) reported
  * in the message, or 0 if the message is an ACK or could not be parsed. It is
  * set regardless of the return value, so callers can see the errno for errors
  * that are ignored as well.
  */
-static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h, bool is_cmd,
-			       bool startup, int *nl_errno)
+static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
+			       const struct nlmsghdr *req, bool is_cmd, bool startup, int *nl_errno)
 {
 	struct nlmsgerr *err = (struct nlmsgerr *)NLMSG_DATA(h);
 	int errnum = err->error;
@@ -947,7 +955,7 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h, bool
 	 * Parse the extended information before we actually handle it. At this
 	 * point in time we do not do anything other than report the issue.
 	 */
-	expected = errnum && netlink_error_is_expected(nl, &err->msg, errnum, is_cmd);
+	expected = errnum && netlink_error_is_expected(nl, &err->msg, req, errnum, is_cmd);
 
 	if (h->nlmsg_flags & NLM_F_ACK_TLVS)
 		netlink_parse_extended_ack(h, nl->proto, expected);
@@ -1024,7 +1032,7 @@ static int netlink_reply_error(void *arg, struct nlmsghdr *h, bool startup, int 
 {
 	const struct netlink_parse_error_arg *e = arg;
 
-	return netlink_parse_error(e->nl, h, e->is_cmd, startup, nl_errno);
+	return netlink_parse_error(e->nl, h, NULL, e->is_cmd, startup, nl_errno);
 }
 
 /*
@@ -1407,7 +1415,8 @@ static void nl_batch_reply(struct nl_batch *bth, struct nlsock *nl, struct nlmsg
 		return;
 	}
 
-	err = netlink_parse_error(nl, h, bth->zns->is_cmd, false, &nl_errno);
+	err = netlink_parse_error(nl, h, (const struct nlmsghdr *)((char *)bth->buf + m->offset),
+				  bth->zns->is_cmd, false, &nl_errno);
 	if (!m->counts) {
 		/* still decoded, for the operator to understand what is going on */
 		zlog_debug("%s: netlink error message seq=%u %d, not counted", __func__,
@@ -1623,6 +1632,7 @@ enum netlink_msg_status netlink_batch_add_msg(
 	m->seq = seq;
 	m->owner = ctx;
 	m->counts = !ignore_res;
+	m->offset = bth->curlen;
 
 	bth->zns = dplane_ctx_get_ns(ctx);
 	bth->buf_head = ((char *)bth->buf_head) + size;
