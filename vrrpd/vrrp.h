@@ -323,8 +323,8 @@ void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
 
 /*
  * Create the virtual router of a vrrp set of frr-services on ifp (the
- * SVI). NULL if version is not 2 or 3, or ifp has a virtual router with
- * vrid already.
+ * SVI). version is the IPv4 instance's, the IPv6 instance speaks 3. NULL
+ * if version is not 2 or 3, or ifp has a virtual router with vrid already.
  */
 struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t vrid,
 						  uint8_t version, struct vrrp_svc_set *set);

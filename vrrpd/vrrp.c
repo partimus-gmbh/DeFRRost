@@ -682,9 +682,15 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid, ui
 struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t vrid,
 						  uint8_t version, struct vrrp_svc_set *set)
 {
+	struct vrrp_vrouter *vr;
+
 	if (vrrp_lookup(ifp, vrid))
 		return NULL;
-	return vrrp_vrouter_new(ifp, vrid, version, set);
+	vr = vrrp_vrouter_new(ifp, vrid, version, set);
+	/* version is the IPv4 instance's: VRRP for IPv6 exists as version 3 only */
+	if (vr)
+		vr->v6->version = 3;
+	return vr;
 }
 
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr)

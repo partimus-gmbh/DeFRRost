@@ -283,8 +283,7 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 	vrrp_svc_device(s->vr->v4, devs[0]);
 	vrrp_svc_device(s->vr->v6, devs[1]);
 	vrrp_svc_addrs(s->vr, s->vr->v4, s->cfg.addrs[0]);
-	if (s->cfg.version == 3)
-		vrrp_svc_addrs(s->vr, s->vr->v6, s->cfg.addrs[1]);
+	vrrp_svc_addrs(s->vr, s->vr->v6, s->cfg.addrs[1]);
 
 	if (!s->cfg.enabled) {
 		s->vr->shutdown = true;
