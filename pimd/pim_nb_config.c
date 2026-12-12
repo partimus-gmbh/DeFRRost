@@ -5448,6 +5448,48 @@ int lib_interface_gmp_address_family_proxy_modify(struct nb_cb_modify_args *args
 /*
  * XPath: /frr-interface:lib/interface/frr-gmp:gmp/address-family/join-group
  */
+/*
+ * What a static join and a static group both refuse: a group on an
+ * interface without multicast, an address that is no multicast group and
+ * a group of the reserved range. The YANG type of the group restricts it
+ * to multicast with a pattern, but libyang's own plugin for the IP address
+ * types does not apply the pattern of a type derived from them, so the
+ * address is checked here.
+ */
+static int gm_group_validate(struct nb_cb_create_args *args)
+{
+	const struct lyd_node *if_dnode;
+	pim_addr group_addr;
+
+	if_dnode = yang_dnode_get_parent(args->dnode, "interface");
+	if (!is_pim_interface(if_dnode)) {
+		snprintf(args->errmsg, args->errmsg_len, "multicast not enabled on interface %s",
+			 yang_dnode_get_string(if_dnode, "name"));
+		return NB_ERR_VALIDATION;
+	}
+
+	yang_dnode_get_pimaddr(&group_addr, args->dnode, "./group-addr");
+	if (!pim_addr_is_multicast(group_addr)) {
+		snprintfrr(args->errmsg, args->errmsg_len, "%pPA is no multicast group address",
+			   &group_addr);
+		return NB_ERR_VALIDATION;
+	}
+#if PIM_IPV == 4
+	if (pim_is_group_224_0_0_0_24(group_addr)) {
+		snprintf(args->errmsg, args->errmsg_len,
+			 "Groups within 224.0.0.0/24 are reserved and cannot be joined");
+		return NB_ERR_VALIDATION;
+	}
+#else
+	if (ipv6_mcast_reserved(&group_addr)) {
+		snprintf(args->errmsg, args->errmsg_len,
+			 "Groups within ffx2::/16 are reserved and cannot be joined");
+		return NB_ERR_VALIDATION;
+	}
+#endif
+	return NB_OK;
+}
+
 int lib_interface_gmp_address_family_join_group_create(
 	struct nb_cb_create_args *args)
 {
@@ -5455,38 +5497,10 @@ int lib_interface_gmp_address_family_join_group_create(
 	pim_addr source_addr;
 	pim_addr group_addr;
 	int result;
-	const char *ifp_name;
-	const struct lyd_node *if_dnode;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if_dnode =  yang_dnode_get_parent(args->dnode, "interface");
-		if (!is_pim_interface(if_dnode)) {
-			ifp_name = yang_dnode_get_string(if_dnode, "name");
-			snprintf(args->errmsg, args->errmsg_len,
-				 "multicast not enabled on interface %s",
-				 ifp_name);
-			return NB_ERR_VALIDATION;
-		}
-
-		yang_dnode_get_pimaddr(&group_addr, args->dnode,
-				       "./group-addr");
-#if PIM_IPV == 4
-		if (pim_is_group_224_0_0_0_24(group_addr)) {
-			snprintf(
-				args->errmsg, args->errmsg_len,
-				"Groups within 224.0.0.0/24 are reserved and cannot be joined");
-			return NB_ERR_VALIDATION;
-		}
-#else
-		if (ipv6_mcast_reserved(&group_addr)) {
-			snprintf(
-				args->errmsg, args->errmsg_len,
-				"Groups within ffx2::/16 are reserved and cannot be joined");
-			return NB_ERR_VALIDATION;
-		}
-#endif
-		break;
+		return gm_group_validate(args);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
@@ -5553,35 +5567,10 @@ int lib_interface_gmp_address_family_static_group_create(
 	pim_addr source_addr;
 	pim_addr group_addr;
 	int result;
-	const char *ifp_name;
-	const struct lyd_node *if_dnode;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if_dnode = yang_dnode_get_parent(args->dnode, "interface");
-		if (!is_pim_interface(if_dnode)) {
-			ifp_name = yang_dnode_get_string(if_dnode, "name");
-			snprintf(args->errmsg, args->errmsg_len,
-				 "multicast not enabled on interface %s",
-				 ifp_name);
-			return NB_ERR_VALIDATION;
-		}
-
-		yang_dnode_get_pimaddr(&group_addr, args->dnode, "./group-addr");
-#if PIM_IPV == 4
-		if (pim_is_group_224_0_0_0_24(group_addr)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Groups within 224.0.0.0/24 are reserved and cannot be joined");
-			return NB_ERR_VALIDATION;
-		}
-#else
-		if (ipv6_mcast_reserved(&group_addr)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Groups within ffx2::/16 are reserved and cannot be joined");
-			return NB_ERR_VALIDATION;
-		}
-#endif
-		break;
+		return gm_group_validate(args);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
