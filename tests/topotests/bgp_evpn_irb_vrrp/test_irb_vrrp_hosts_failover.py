@@ -519,8 +519,9 @@ def operator_filter():
 
 def check_removed(node):
     """The set is gone from node: its devices are not protodown, no entry
-    of the bridge for the set's MACs, the clsact is there and holds the
-    operator's filter only."""
+    of the bridge for the set's MACs in the set's VLAN (the kernel keeps
+    one without VLAN for a macvlan that is up), the clsact is there and
+    holds the operator's filter only."""
     for dev in (VRRP_DEV4, VRRP_DEV6):
         r = check_protodown(node, dev, down=False)
         if r:
@@ -529,7 +530,9 @@ def check_removed(node):
         entries = [
             e
             for e in json.loads(node.cmd_raises("bridge -j fdb show br bridge"))
-            if e.get("mac") == mac and e.get("ifname") == "bridge"
+            if e.get("mac") == mac
+            and e.get("ifname") == "bridge"
+            and e.get("vlan") == VNI
         ]
         if entries:
             return "%s: entries of %s: %s" % (node.name, mac, entries)
