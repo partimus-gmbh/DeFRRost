@@ -189,25 +189,38 @@ static void vrrp_svc_vr_destroy(struct vrrp_svc_set *s)
 	vrrp_vrouter_destroy(vr);
 }
 
-/* r's addresses become want (a darr), in that order for new ones. */
+/* r's addresses become want (a darr): a running instance restarts on a change */
 static void vrrp_svc_addrs(struct vrrp_vrouter *vr, struct vrrp_router *r, struct ipaddr *want)
 {
-	struct listnode *ln, *nn;
+	struct listnode *ln;
 	struct ipaddr *ip;
+	bool same = listcount(r->addrs) == darr_len(want);
+	uint i = 0;
 
-	for (ALL_LIST_ELEMENTS(r->addrs, ln, nn, ip)) {
-		bool keep = false;
+	for (ALL_LIST_ELEMENTS_RO(r->addrs, ln, ip))
+		same = same && !ipaddr_cmp(ip, &want[i++]);
+	if (same)
+		return;
+	if (r->is_active)
+		vrrp_event(r, VRRP_EVENT_SHUTDOWN);
+	while (listcount(r->addrs)) {
+		struct ipaddr gone = *(struct ipaddr *)listnode_head(r->addrs);
 
-		for (uint i = 0; i < darr_len(want) && !keep; i++)
-			keep = !ipaddr_cmp(ip, &want[i]);
-		if (!keep) {
-			struct ipaddr gone = *ip;
-
-			vrrp_del_ip(vr, &gone);
-		}
+		vrrp_del_ip(vr, &gone);
 	}
-	for (uint i = 0; i < darr_len(want); i++)
+	for (i = 0; i < darr_len(want); i++)
 		vrrp_add_ip(vr, &want[i]);
+}
+
+/* the version of the IPv4 instance becomes version: it restarts on a change */
+static void vrrp_svc_version(struct vrrp_vrouter *vr, uint8_t version)
+{
+	if (vr->v4->version == version)
+		return;
+	if (vr->v4->is_active)
+		vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
+	vr->version = version;
+	vr->v4->version = version;
 }
 
 /* the macvlan of an instance becomes dev, a running instance restarts on a change */
@@ -249,8 +262,7 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 	}
 
 	if (!s->configured || !parent ||
-	    (s->vr && (s->vr->ifp != parent || s->vr->vrid != s->cfg.vrid ||
-		       s->vr->version != s->cfg.version)))
+	    (s->vr && (s->vr->ifp != parent || s->vr->vrid != s->cfg.vrid)))
 		vrrp_svc_vr_destroy(s);
 	if (!s->configured || !parent) {
 		vrrp_svc_report_all(s);
@@ -276,6 +288,11 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 		       s->key.l3vpn, s->key.vpls, s->key.set, s->cfg.vrid, parent->name);
 	}
 
+	/*
+	 * A change of the version, the device or the addresses restarts the
+	 * instance it concerns, the other options apply in place.
+	 */
+	vrrp_svc_version(s->vr, s->cfg.version);
 	vrrp_set_priority(s->vr, s->cfg.priority);
 	vrrp_set_advertisement_interval(s->vr, s->cfg.interval);
 	s->vr->preempt_mode = s->cfg.preempt;
