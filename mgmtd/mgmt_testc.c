@@ -116,24 +116,6 @@ static const struct frr_yang_module_info frr_if_info = {
 	}
 };
 
-static const struct frr_yang_module_info frr_ripd_info = {
-	.name = "frr-ripd",
-	.ignore_cfg_cbs = true,
-	.nodes = {
-		{
-			.xpath = "/frr-ripd:authentication-failure",
-			.cbs.notify = async_notification,
-		},
-		{
-			.xpath = "/frr-ripd:clear-rip-route",
-			.cbs.rpc = rpc_callback,
-		},
-		{
-			.xpath = NULL,
-		}
-	}
-};
-
 static const struct frr_yang_module_info frr_vrf_info = {
 	.name = "frr-vrf",
 	.ignore_cfg_cbs = true,
@@ -216,6 +198,14 @@ static const struct frr_yang_module_info frr_test_config_info = {
 			.cbs.destroy = test_stub_destroy,
 		},
 		{
+			.xpath = "/frr-test-config:test-rpc",
+			.cbs.rpc = rpc_callback,
+		},
+		{
+			.xpath = "/frr-test-config:test-notification",
+			.cbs.notify = async_notification,
+		},
+		{
 			.xpath = NULL,
 		}
 	}
@@ -224,7 +214,6 @@ static const struct frr_yang_module_info frr_test_config_info = {
 static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_backend_info,
 	&frr_if_info,
-	&frr_ripd_info,
 	&frr_routing_info,
 	&frr_test_config_info,
 	&frr_vrf_info,
@@ -257,6 +246,7 @@ struct mgmt_be_client_cbs _client_cbs = {};
 struct event *event_timeout;
 
 int f_datastore;
+int f_listen;
 int o_notif_count = 1;
 int o_timeout;
 
@@ -371,6 +361,8 @@ static void _ds_notification(struct nb_cb_notify_args *args)
 
 static void _notification(struct nb_cb_notify_args *args)
 {
+	char *output;
+
 	zlog_notice("Received YANG notification: %s: xpath: %s", notify_op_name(args->op),
 		    args->xpath);
 
@@ -379,9 +371,10 @@ static void _notification(struct nb_cb_notify_args *args)
 		return;
 	}
 
-	/* bogus, we should print the actual data */
-	printf("{\"frr-ripd:authentication-failure\": {\"interface-name\": \"%s\"}}\n",
-	       yang_dnode_get_string(args->dnode, "interface-name"));
+	output = (char *)yang_print_tree(args->dnode, LYD_JSON, LYD_PRINT_SHRINK);
+	printfrr("%s\n", output ?: "");
+	fflush(stdout);
+	darr_free(output);
 
 	if (o_notif_count && !--o_notif_count)
 		quit(0);
@@ -503,26 +496,42 @@ static void test_object_finish(struct nb_cb_apply_finish_args *args)
 	fflush(stdout);
 }
 
+/*
+ * test-rpc: send test-notification with the RPC's data. Without --listen
+ * print the RPC's input and exit a second later; with --listen the
+ * notification ends the run once it comes back.
+ */
 static int rpc_callback(struct nb_cb_rpc_args *args)
 {
-	const char *vrf = NULL;
+	const char *xpath = "/frr-test-config:test-notification";
+	char xpath_arg[XPATH_MAXLEN];
+	const char *data = "";
+	struct list *arguments;
 
 	zlog_notice("Received YANG RPC");
 
-	if (yang_dnode_exists(args->input, "vrf"))
-		vrf = yang_dnode_get_string(args->input, "vrf");
+	if (yang_dnode_exists(args->input, "data"))
+		data = yang_dnode_get_string(args->input, "data");
 
-	printf("{\"frr-ripd:clear-rip-route\": {\"vrf\": \"%s\"}}\n", vrf);
+	arguments = yang_data_list_new();
+	snprintfrr(xpath_arg, sizeof(xpath_arg), "%s/data", xpath);
+	listnode_add(arguments, yang_data_new_string(xpath_arg, data));
+	nb_notification_send(xpath, arguments);
+
+	if (f_listen)
+		return NB_OK;
+
+	printfrr("{\"frr-test-config:test-rpc\": {\"data\": \"%s\"}}\n", data);
+	fflush(stdout);
 
 	event_cancel(&event_timeout);
 	event_add_timer(master, success, NULL, 1, NULL);
 
-	return 0;
+	return NB_OK;
 }
 
 int main(int argc, char **argv)
 {
-	int f_listen = 0;
 	int i;
 
 	frr_preinit(&mgmtd_testc_di, argc, argv);
@@ -588,7 +597,7 @@ int main(int argc, char **argv)
 	_client_cbs.oper_xpaths = _oper_xpaths;
 	_client_cbs.noper_xpaths = darr_len(_oper_xpaths);
 
-	darr_push(_rpc_xpaths, "/frr-ripd:clear-rip-route");
+	darr_push(_rpc_xpaths, "/frr-test-config:test-rpc");
 	_client_cbs.rpc_xpaths = _rpc_xpaths;
 	_client_cbs.nrpc_xpaths = darr_len(_rpc_xpaths);
 
