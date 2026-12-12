@@ -602,8 +602,6 @@ uint8_t proto_redistnum(int afi, const char *s)
 			return ZEBRA_ROUTE_LOCAL;
 		else if (strmatch(s, "static"))
 			return ZEBRA_ROUTE_STATIC;
-		else if (strmatch(s, "ripng"))
-			return ZEBRA_ROUTE_RIPNG;
 		else if (strmatch(s, "ospf6"))
 			return ZEBRA_ROUTE_OSPF6;
 		else if (strmatch(s, "isis"))

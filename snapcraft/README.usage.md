@@ -17,7 +17,7 @@ ie for `ospf6d` (OSPFv3):
     systemctl disable snap.frr.ospf6d.service
     systemctl enable snap.frr.ospf6d.service
 
-The daemons are: `ripngd`, `ospfd`, `ospf6d`, `isisd`, `bgpd`, 
+The daemons are: `ospfd`, `ospf6d`, `isisd`, `bgpd`, 
 `pimd`, `pim6d`, `ldpd`, `eigrpd`, `babeld`, `nhrpd`, `bfdd`, `vrrpd`,
 `pbrd`, `pathd`, `fabricd`, `staticd`, `zebra`
 
@@ -39,8 +39,6 @@ depend on them). These are mainly intended to debug the Snap
 
 - `frr.zebra-debug`:
 	Starts zebra daemon in foreground
-- `frr.ripngd-debug`:
-	Starts ripng daemon in foreground
 - `frr.ospfd-debug`:
 	Starts ospfd daemon in foreground
 - `frr.ospf6d-debug`:

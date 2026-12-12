@@ -93,7 +93,7 @@
 %{!?frr_gid:            %global  frr_gid            92 }
 %{!?vty_gid:            %global  vty_gid            85 }
 
-%define daemon_list zebra ospfd bgpd isisd ripngd ospf6d pbrd staticd bfdd fabricd pathd
+%define daemon_list zebra ospfd bgpd isisd ospf6d pbrd staticd bfdd fabricd pathd
 
 %if %{with_ldpd}
     %define daemon_ldpd ldpd
@@ -248,7 +248,7 @@ FRRouting is a free software that manages TCP/IP based routing
 protocol. It takes multi-server and multi-thread approach to resolve
 the current complexity of the Internet.
 
-FRRouting supports BGP4, OSPFv2, OSPFv3, ISIS, RIPng, PIM, LDP
+FRRouting supports BGP4, OSPFv2, OSPFv3, ISIS, PIM, LDP
 NHRP, Babel, PBR, EIGRP and BFD.
 
 FRRouting is a fork of Quagga.
@@ -562,7 +562,6 @@ zebra_spec_add_service ()
 zebra_spec_add_service zebrasrv 2600/tcp "zebra service"
 zebra_spec_add_service zebra    2601/tcp "zebra vty"
 zebra_spec_add_service staticd  2616/tcp "staticd vty"
-zebra_spec_add_service ripngd   2603/tcp "RIPngd vty"
 zebra_spec_add_service ospfd    2604/tcp "OSPFd vty"
 zebra_spec_add_service bgpd     2605/tcp "BGPd vty"
 zebra_spec_add_service ospf6d   2606/tcp "OSPF6d vty"
@@ -724,7 +723,6 @@ fi
 %if %{with_watchfrr}
     %{_sbindir}/watchfrr
 %endif
-%{_sbindir}/ripngd
 %{_sbindir}/ospf6d
 %if %{with_pimd}
     %{_sbindir}/pimd

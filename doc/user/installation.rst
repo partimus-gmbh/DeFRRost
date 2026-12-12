@@ -107,10 +107,6 @@ options from the list below.
    Do not build zebra daemon.  This generally only be useful in a scenario where
    you are building bgp as a standalone server.
 
-.. option:: --disable-ripngd
-
-   Do not build ripngd.
-
 .. option:: --disable-ospfd
 
    Do not build ospfd.

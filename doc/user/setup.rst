@@ -38,7 +38,6 @@ systemd. The file initially looks like this:
    bgpd=no
    ospfd=no
    ospf6d=no
-   ripngd=no
    isisd=no
    pimd=no
    ldpd=no
@@ -61,7 +60,6 @@ systemd. The file initially looks like this:
    bgpd_options="   --daemon -A 127.0.0.1"
    ospfd_options="  --daemon -A 127.0.0.1"
    ospf6d_options=" --daemon -A ::1"
-   ripngd_options=" --daemon -A ::1"
    isisd_options="  --daemon -A 127.0.0.1"
    pimd_options="  --daemon -A 127.0.0.1"
    ldpd_options="  --daemon -A 127.0.0.1"
@@ -168,7 +166,6 @@ add the following entries to :file:`/etc/services`.
 
    zebrasrv      2600/tcp		  # zebra service
    zebra         2601/tcp		  # zebra vty
-   ripngd        2603/tcp		  # RIPngd vty
    ospfd         2604/tcp		  # OSPFd vty
    bgpd          2605/tcp		  # BGPd vty
    ospf6d        2606/tcp		  # OSPF6d vty

@@ -87,7 +87,6 @@ Create empty FRR configuration files
     sudo touch /etc/frr/ospfd.conf
     sudo touch /etc/frr/ospf6d.conf
     sudo touch /etc/frr/isisd.conf
-    sudo touch /etc/frr/ripngd.conf
     sudo touch /etc/frr/pimd.conf
     sudo touch /etc/frr/nhrpd.conf
     sudo touch /etc/frr/eigrpd.conf

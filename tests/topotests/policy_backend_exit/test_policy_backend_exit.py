@@ -32,7 +32,6 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 # lists from mgmtd, as zebra does.
 DAEMONS = [
     "bgpd",
-    "ripngd",
     "ospfd",
     "ospf6d",
     "isisd",

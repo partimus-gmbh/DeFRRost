@@ -19,7 +19,6 @@
    frr-ospfd
    frr-pimd
    frr-pbrd
-   frr-ripngd
    frr-sharpd
    frr-staticd
    frr-watchfrr

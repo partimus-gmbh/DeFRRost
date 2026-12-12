@@ -132,10 +132,6 @@ module frr-route-types {
         value 4;
         description "Static route";
       }
-      enum ripng {
-        value 6;
-        description "RIPng route";
-      }
       enum ospf6 {
         value 8;
         description "OSPFv3 route";

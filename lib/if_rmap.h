@@ -40,7 +40,6 @@ struct if_rmap_ctx {
 
 extern struct if_rmap_ctx *if_rmap_ctx_create(const char *name);
 extern void if_rmap_ctx_delete(struct if_rmap_ctx *ctx);
-extern void if_rmap_init(int node);
 extern void if_rmap_terminate(void);
 void if_rmap_hook_add(struct if_rmap_ctx *ctx,
 		      void (*func)(struct if_rmap_ctx *ctx,

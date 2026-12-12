@@ -60,7 +60,6 @@ def main(argv):
         "ospf6",
         "pbr",
         "pim",
-        "ripng",
         "sharp",
         "vrrp",
         "zebra",

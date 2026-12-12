@@ -728,8 +728,6 @@ AC_ARG_ENABLE([mgmtd_test_be_client],
   AS_HELP_STRING([--enable-mgmtd-test-be-client], [build test backend client]))
 AC_ARG_ENABLE([fpm_listener],
   AS_HELP_STRING([--enable-fpm-listener], [build fpm listener test program]))
-AC_ARG_ENABLE([ripngd],
-  AS_HELP_STRING([--disable-ripngd], [do not build ripngd]))
 AC_ARG_ENABLE([ospfd],
   AS_HELP_STRING([--disable-ospfd], [do not build ospfd]))
 AC_ARG_ENABLE([ospf6d],
@@ -1824,10 +1822,6 @@ AS_IF([test "$enable_fpm_listener" = "yes"], [
   AC_DEFINE([HAVE_FPM_LISTENER], [1], [fpm_listener])
 ])
 
-AS_IF([test "$enable_ripngd" != "no"], [
-  AC_DEFINE([HAVE_RIPNGD], [1], [ripngd])
-])
-
 AS_IF([test "$enable_ospfd" != "no"], [
   AC_DEFINE([HAVE_OSPFD], [1], [ospfd])
 ])
@@ -2799,7 +2793,6 @@ AM_CONDITIONAL([NHRPD], [test "$NHRPD" = "nhrpd"])
 AM_CONDITIONAL([EIGRPD], [test "$enable_eigrpd" != "no"])
 AM_CONDITIONAL([WATCHFRR], [test "$WATCHFRR" = "watchfrr"])
 AM_CONDITIONAL([OSPFCLIENT], [test "$OSPFCLIENT" = "ospfclient"])
-AM_CONDITIONAL([RIPNGD], [test "$enable_ripngd" != "no"])
 AM_CONDITIONAL([BABELD], [test "$enable_babeld" != "no"])
 AM_CONDITIONAL([OSPF6D], [test "$enable_ospf6d" != "no"])
 AM_CONDITIONAL([ISISD], [test "$enable_isisd" != "no"])
@@ -2834,7 +2827,7 @@ AC_CONFIG_FILES([
 	  lib/config_paths.h
 	  tests/lib/cli/test_cli.refout pkgsrc/mgmtd.sh
 	  pkgsrc/bgpd.sh pkgsrc/ospf6d.sh pkgsrc/ospfd.sh
-	  pkgsrc/ripngd.sh pkgsrc/zebra.sh
+	  pkgsrc/zebra.sh
 	  pkgsrc/eigrpd.sh])
 
 AC_CONFIG_FILES([tools/frr], [chmod +x tools/frr])

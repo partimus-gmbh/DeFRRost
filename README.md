@@ -20,7 +20,6 @@ FRR currently supports the following protocols:
 * OSPFv3
 * RIPv1
 * RIPv2
-* RIPng
 * IS-IS
 * PIM (SM, DM, SSM, MSDP)
 * LDP

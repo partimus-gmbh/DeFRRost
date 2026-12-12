@@ -88,7 +88,6 @@ DECLARE_DLIST(log_args, struct log_arg, itm);
 #define ZEBRA_TCP_PORT 2600
 
 #define ZEBRA_VTY_PORT 2601
-#define RIPNG_VTY_PORT 2603
 #define OSPF_VTY_PORT 2604
 #define BGP_VTY_PORT 2605
 #define OSPF6_VTY_PORT 2606

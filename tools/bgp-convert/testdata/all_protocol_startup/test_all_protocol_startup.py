@@ -12,7 +12,6 @@ def setup_module(module):
     for i in range(1, 2):
         net["r{}".format(i)].loadConf("mgmtd", "{}/r{}/zebra.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("zebra", "{}/r{}/zebra.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("ripngd", "{}/r{}/ripngd.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("ospfd", "{}/r{}/ospfd.conf".format(thisDir, i))
         if net["r1"].checkRouterVersion("<", "4.0"):
             net["r{}".format(i)].loadConf(

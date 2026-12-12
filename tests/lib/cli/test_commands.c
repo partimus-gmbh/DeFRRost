@@ -113,13 +113,6 @@ static struct cmd_node ospf_node = {
 	.prompt = "%s(config-router)# ",
 };
 
-static struct cmd_node ripng_node = {
-	.name = "ripng",
-	.node = RIPNG_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
 static struct cmd_node ospf6_node = {
 	.name = "ospf6",
 	.node = OSPF6_NODE,
@@ -202,7 +195,6 @@ static void test_init(void)
 	install_node(&bgp_ipv6_node);
 	install_node(&bgp_ipv6m_node);
 	install_node(&ospf_node);
-	install_node(&ripng_node);
 	install_node(&ospf6_node);
 	install_node(&keychain_node);
 	install_node(&keychain_key_node);

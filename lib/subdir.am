@@ -189,7 +189,6 @@ clippy_scan += \
 	lib/affinitymap_cli.c \
 	lib/host_cli.c \
 	lib/if.c \
-	lib/if_rmap.c \
 	lib/keychain_cli.c \
 	lib/log_cli.c \
 	lib/log_vty.c \
@@ -639,9 +638,6 @@ rt_enabled += --enabled pbrd
 endif
 if PIMD
 rt_enabled += --enabled pimd
-endif
-if RIPNGD
-rt_enabled += --enabled ripngd
 endif
 if SHARPD
 rt_enabled += --enabled sharpd

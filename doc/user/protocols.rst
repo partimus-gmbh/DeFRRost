@@ -24,7 +24,6 @@ Protocols
    pim
    pimv6
    pbr
-   ripngd
    sharp
    static
    vrrp

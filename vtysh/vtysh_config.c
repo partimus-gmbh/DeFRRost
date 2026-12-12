@@ -405,9 +405,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			config = config_get(NH_GROUP_NODE, line);
 		else if (strncmp(line, "router-id", strlen("router-id")) == 0)
 			config = config_get(ZEBRA_NODE, line);
-		else if (strncmp(line, "router ripng", strlen("router ripng"))
-			 == 0)
-			config = config_get(RIPNG_NODE, line);
 		else if (strncmp(line, "router eigrp", strlen("router eigrp"))
 			 == 0)
 			config = config_get(EIGRP_NODE, line);

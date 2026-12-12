@@ -1276,7 +1276,6 @@ kernel.
    - ospf6,
    - sharp,
    - static,
-   - ripng,
    - table.
 
    If you choose any as the option that will cause all protocols that are sending

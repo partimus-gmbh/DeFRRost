@@ -7,7 +7,6 @@ build/doc/manpages/_build/man/frr-nhrpd.8
 build/doc/manpages/_build/man/frr-ospf6d.8
 build/doc/manpages/_build/man/frr-ospfd.8
 build/doc/manpages/_build/man/frr-pimd.8
-build/doc/manpages/_build/man/frr-ripngd.8
 build/doc/manpages/_build/man/frr-watchfrr.8
 build/doc/manpages/_build/man/frr-zebra.8
 build/doc/manpages/_build/man/frr.1

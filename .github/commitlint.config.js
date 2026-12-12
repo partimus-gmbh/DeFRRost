@@ -27,7 +27,6 @@ module.exports = {
 				'pbrd',
 				'pimd',
 				'pim6d',
-				'ripngd',
 				'sharpd',
 				'staticd',
 				'tests',

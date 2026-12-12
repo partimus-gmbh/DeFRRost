@@ -34,7 +34,6 @@ pytestmark = [
     # pytest.mark.pathd,
     # pytest.mark.pbrd,
     # pytest.mark.pimd,
-    # pytest.mark.ripngd,
     # pytest.mark.sharpd,
     # pytest.mark.staticd,
     # pytest.mark.vrrpd,

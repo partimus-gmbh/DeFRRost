@@ -64,7 +64,6 @@ EOF
 		-o -f /etc/frr/bgpd.conf \
 		-o -f /etc/frr/ospfd.conf \
 		-o -f /etc/frr/ospf6d.conf \
-		-o -f /etc/frr/ripngd.conf \
 		-o -f /etc/frr/isisd.conf \
 		-o -f /etc/frr/pimd.conf \
 		-o -f /etc/frr/ldpd.conf \

@@ -99,9 +99,8 @@ enum node_type {
 	INTERFACE_NODE,		 /* Interface mode node. */
 	NH_GROUP_NODE,		 /* Nexthop-Group mode node. */
 	ZEBRA_NODE,		 /* zebra connection node. */
-	/* ZEBRA_NODE + 1 belonged to RIP: retired, never reuse it */
-	RIPNG_NODE = ZEBRA_NODE + 2, /* RIPng protocol mode node. */
-	BABEL_NODE,		 /* BABEL protocol mode node. */
+	/* ZEBRA_NODE + 1 and + 2 belonged to RIP and RIPng: retired, never reuse them */
+	BABEL_NODE = ZEBRA_NODE + 3, /* BABEL protocol mode node. */
 	EIGRP_NODE,		 /* EIGRP protocol mode node. */
 	BGP_NODE,		 /* BGP protocol mode which includes BGP4+ */
 	BGP_VPNV4_NODE,		 /* BGP MPLS-VPN PE exchange. */

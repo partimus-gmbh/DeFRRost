@@ -101,7 +101,6 @@ Create empty FRR configuration files
     doas touch /etc/frr/ospfd.conf
     doas touch /etc/frr/ospf6d.conf
     doas touch /etc/frr/isisd.conf
-    doas touch /etc/frr/ripngd.conf
     doas touch /etc/frr/pimd.conf
     doas touch /etc/frr/ldpd.conf
     doas touch /etc/frr/nhrpd.conf
@@ -175,6 +174,5 @@ Enable FRR processes
     echo "frr_ospfd=YES" >> /etc/rc.conf
     echo "frr_ospf6d=YES" >> /etc/rc.conf
     echo "frr_isisd=YES" >> /etc/rc.conf
-    echo "frr_ripngd=YES" >> /etc/rc.conf
     echo "frr_pimd=YES" >> /etc/rc.conf
     echo "frr_ldpd=YES" >> /etc/rc.conf

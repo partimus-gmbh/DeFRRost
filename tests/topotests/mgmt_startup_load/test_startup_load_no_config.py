@@ -29,7 +29,6 @@ MGMTD_READS = [
     "mgmtd.conf",
     "zebra.conf",
     "staticd.conf",
-    "ripngd.conf",
 ]
 
 

@@ -788,7 +788,6 @@ def get_normalized_static_route_line(line):
 # commands inside a multi-line context or as single-line contexts. This
 # dictionary should be updated whenever a new node is added to FRR.
 ctx_keywords = {
-    "router ripng": {},
     "router isis ": {
         "segment-routing srv6": {
             "node-msd": {},
@@ -1685,7 +1684,6 @@ YANG_SECTION_ROUTE_MAP_DAEMONS = (
     "ospfd",
     "pim6d",
     "pimd",
-    "ripngd",
     "zebra",
 )
 YANG_SECTION_FILTER_DAEMONS = YANG_SECTION_ROUTE_MAP_DAEMONS + (
@@ -2701,7 +2699,6 @@ if __name__ == "__main__":
         "pbrd",
         "pimd",
         "pim6d",
-        "ripngd",
         "sharpd",
         "staticd",
         "vrrpd",

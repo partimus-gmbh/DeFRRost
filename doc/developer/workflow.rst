@@ -1247,7 +1247,6 @@ GNU coding style apply to the following parts:
 -  ``ospfd/``
 -  ``ospf6d/``
 -  ``isisd/``
--  ``ripngd/``
 -  ``vtysh/``
 
 BSD coding style applies to:

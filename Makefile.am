@@ -195,7 +195,6 @@ include tools/subdir.am
 include mgmtd/subdir.am
 
 include bgpd/subdir.am
-include ripngd/subdir.am
 include ospfd/subdir.am
 include ospf6d/subdir.am
 include ospfclient/subdir.am
@@ -226,7 +225,6 @@ rc_SCRIPTS = \
 	pkgsrc/bgpd.sh \
 	pkgsrc/ospf6d.sh \
 	pkgsrc/ospfd.sh \
-	pkgsrc/ripngd.sh \
 	pkgsrc/zebra.sh \
 	pkgsrc/mgmtd.sh \
 	# end
@@ -289,7 +287,6 @@ EXTRA_DIST += \
 	pbrd/Makefile \
 	pimd/Makefile \
 	qpb/Makefile \
-	ripngd/Makefile \
 	staticd/Makefile \
 	tests/Makefile \
 	tools/Makefile \
