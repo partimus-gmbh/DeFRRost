@@ -1407,11 +1407,6 @@ def test_the_forms_the_schema_does_not_hold_are_refused():
         assert res.refusals and res.refusals[0][2].startswith(policy.UNMAPPED), text
 
 
-def test_a_route_map_binding_of_rip_is_no_policy_line():
-    res = policy.read("router ripng\n route-map R in r1-eth0\n", "f")
-    assert res.refusals == [] and res.objects == {} and res.lines == set()
-
-
 def test_a_list_a_set_clause_deletes_from_is_an_extended_community_list():
     res = policy.read("route-map M permit 10\n set extended-comm-list E delete\n", "f")
     (obj,) = res.objects.values()

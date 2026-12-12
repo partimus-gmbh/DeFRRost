@@ -40,10 +40,8 @@ Fully Converted To MGMTD
 """"""""""""""""""""""""
 
 - lib/affinitymap
-- lib/distribute
 - lib/filter
 - lib/if
-- lib/if_rmap
 - lib/keychain
 - lib/log_vty
 - lib/routemap
