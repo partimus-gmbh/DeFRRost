@@ -987,6 +987,7 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 	int retcode = CMD_SUCCESS;
 	char *vty_buf_copy = XCALLOC(MTYPE_VTYSH_CMD, VTY_BUFSIZ);
 	char *vty_buf_trimmed = NULL;
+	bool rest;
 
 	*section = false;
 	*replace = false;
@@ -1009,10 +1010,17 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 		if (strmatch(vty_buf_trimmed, "end"))
 			continue;
 
-		if (strmatch(vty_buf_trimmed, "exit") &&
-		    vty->node == CONFIG_NODE) {
-			fprintf(stderr, "line %d: Warning[%d]...: %s\n", lineno,
-				vty->node, "early exit from config file");
+		/*
+		 * "exit" or "quit" at the top level ends the read: with lines
+		 * behind it, the read is not complete and fails.
+		 */
+		if (config_file_read_ends(vty->node, vty->buf, fp, &rest)) {
+			if (rest) {
+				fprintf(stderr,
+					"line %d: %s ends the read, the lines behind it are not read\n",
+					lineno, vty_buf_trimmed);
+				retcode = CMD_WARNING_CONFIG_FAILED;
+			}
 			break;
 		}
 
@@ -4664,10 +4672,12 @@ static int yang_section_send(struct vtysh_client *mgmtd, const char *data, size_
 }
 
 /*
- * Tell mgmtd, in the locked session of a load, that the load is the complete
- * configuration and all of it applied (XFRR_load_complete,
- * mgmtd/mgmt_startup.h). On the connection of the load only: a new one is no
- * load. Without mgmtd there is nobody to tell.
+ * Tell mgmtd, in the locked session of the startup load, that the load is the
+ * complete configuration and all of it applied (XFRR_load_complete,
+ * mgmtd/mgmt_startup.h). On the connection of the load only, right before the
+ * end of its session: a new one is no load, and mgmtd takes the word only from
+ * the command before that end. No file can say it: vtysh has no such command.
+ * Without mgmtd there is nobody to tell.
  */
 int vtysh_load_complete(void)
 {
@@ -4688,16 +4698,6 @@ int vtysh_load_complete(void)
 	}
 	mgmtd->held = false;
 	return ret;
-}
-
-/*
- * The same as a line of a file: frr-reload.py ends a reload that applied all
- * of its batches with it.
- */
-DEFUN_HIDDEN(vtysh_xfrr_load_complete, vtysh_xfrr_load_complete_cmd, "XFRR_load_complete",
-	     "The load is the complete configuration, all of it applied\n")
-{
-	return vtysh_load_complete();
 }
 
 int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace)
@@ -5533,7 +5533,6 @@ void vtysh_init_vty(void)
 
 	install_element(CONFIG_NODE, &start_config_cmd);
 	install_element(CONFIG_NODE, &end_config_cmd);
-	install_element(CONFIG_NODE, &vtysh_xfrr_load_complete_cmd);
 	install_element(ENABLE_NODE, &await_config_cmd);
 
 	install_element(CONFIG_NODE, &vtysh_terminal_paginate_cmd);

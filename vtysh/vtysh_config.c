@@ -838,8 +838,9 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 	/*
 	 * Only this word makes mgmtd's running whole (mgmtd/mgmt_startup.h): a
 	 * file vtysh failed on, also on its own side (a line it does not know,
-	 * a read error), never sends it. Under the lock of the load, before
-	 * "end".
+	 * a read error, a read that stopped early), never sends it. Under the
+	 * lock of the load, right before "end": mgmtd takes it only from the
+	 * command before the end of the session.
 	 */
 	if (!dry_run && replace_section && yang_section_owner && saved_ret == CMD_SUCCESS)
 		saved_ret = vtysh_load_complete();

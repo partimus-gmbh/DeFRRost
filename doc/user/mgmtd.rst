@@ -328,32 +328,51 @@ goes. A backend that outlives MGMTd and holds configuration therefore gets
 its first configuration only once running is whole, and running is whole
 only once a complete configuration was applied:
 
-- no :file:`frr.conf` exists and MGMTd opened, read and committed every one
-  of its own files that exists, their YANG sections included, without an
-  error. A file that is absent is fine, a file that exists and cannot be
-  read is not, nor is a line MGMTd does not know or a YANG section it
-  refuses; or
+- no :file:`frr.conf` exists and MGMTd opened, read to its end and
+  committed every one of its own files that exists, their YANG sections
+  included, without an error. A file that is absent is fine, a file that
+  exists and cannot be read is not, nor is a line MGMTd does not know, a
+  YANG section it refuses, a group of lines whose commit it refused on the
+  way, or an ``exit`` or ``quit`` at the top level with more lines behind
+  it; or
 - ``vtysh -b`` read the whole of :file:`frr.conf` without an error of its
   own and every command and commit of it succeeded: it says so to MGMTd at
-  the end of its load, or
-- ``frr-reload.py --reload`` of a whole file (without ``--daemon``)
-  applied all of its batches: it says so to MGMTd at the end.
+  the end of its load. An ``exit`` or ``quit`` at the top level with more
+  lines behind it is such an error: the rest would not be read. An ``end``
+  is skipped, the read goes on behind it.
 
-A load that fails, ``vtysh -b`` that ends before its end, a load of a part
-of the configuration (``vtysh -f FILE``, one batch of frr-reload.py), a
-load that never comes and a command outside a load never make running
-whole. Each may come after the 60 seconds: a complete read or load then
-still makes running whole.
+Only ``vtysh -b`` says so, at the very end of its session. No line of a
+file can say it, and neither can ``vtysh -f FILE`` or frr-reload.py: a load
+of a part, a reload applied in several batches and a load that never comes
+never make running whole, nor do a load that fails, ``vtysh -b`` that ends
+before its end and a command outside a load. Each may come after the 60
+seconds: a complete read or load then still makes running whole.
 
 Until then the backend keeps what it holds and forwards on it, checks each
 commit as above without applying it, and is shown ``not in sync``. To bring
 it into sync, fix what failed (``show mgmt backend-adapter all`` and the log
-of MGMTd tell what it waits for) and load the complete configuration again:
-``vtysh -b``, or ``frr-reload.py --reload`` of the whole file. Without
-:file:`frr.conf`, restart MGMTd once its own files read. The backend then
-gets running as its first configuration and drops everything it held that
-running does not have. A backend that holds nothing gets running when the
-startup configuration is complete, at the latest after the 60 seconds.
+of MGMTd tell what it waits for) and load the complete configuration again
+with ``vtysh -b``. Without :file:`frr.conf`, restart MGMTd once its own
+files read. The backend then gets running as its first configuration and
+drops everything it held that running does not have. A backend that holds
+nothing gets running when the startup configuration is complete, at the
+latest after the 60 seconds.
+
+While a backend is not in sync, ``frr-reload.py --reload`` refuses to run. It
+names the backends that are not in sync and tells to run ``vtysh -b``
+first: a reload would change running, but such a backend takes no change
+until the complete configuration is loaded.
+
+What a complete load does not promise:
+
+- It adds to what running holds. What an earlier load committed before it
+  failed stays in running, and the backend gets it with the rest, until it
+  is removed by hand or MGMTd restarts.
+- It speaks for MGMTd's share of the file. ``vtysh -b`` loads each daemon's
+  part in a process of its own, and another daemon's part of the same load
+  may still fail after MGMTd took the load as complete.
+- Another writer that commits between the load and its end, and a loader
+  that says the load is complete when it is not, are not detected.
 
 A backend's own vty, its configuration file and its gRPC, sysrepo or PCEP
 northbound refuse a change under what the backend takes from MGMTd.

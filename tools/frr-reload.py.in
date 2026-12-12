@@ -56,9 +56,46 @@ def timing_print(msg):
 YANG_SECTION_DIVIDER = "yang-config json"
 YANG_SECTION_REPLACE = YANG_SECTION_DIVIDER + " replace"
 
-# The line by which a load tells mgmtd that it is the complete configuration
-# and all of it applied (vtysh/vtysh.c, vtysh_load_complete()).
-LOAD_COMPLETE = "XFRR_load_complete"
+
+def backends_not_in_sync(vtysh):
+    """The names of the backends that mgmtd shows not in sync, from `show mgmt
+    backend-adapter all json`. Empty when mgmtd does not answer: then there
+    is nothing it holds back."""
+    try:
+        out = vtysh("show mgmt backend-adapter all json")
+        adapters = json.loads(out).get("adapters", [])
+    except (VtyshException, ValueError, AttributeError):
+        return []
+    return [
+        a.get("name", "?")
+        for a in adapters
+        if isinstance(a, dict) and a.get("initialConfig") == "not in sync"
+    ]
+
+
+def refuse_backends_not_in_sync(vtysh):
+    """A backend that is not in sync with mgmtd keeps what it held before mgmtd
+    started and takes no change until the complete configuration is loaded
+    (`vtysh -b`): a reload would change running, not the backend, so it is
+    refused until then."""
+    names = backends_not_in_sync(vtysh)
+    if not names:
+        return
+    msg = (
+        "frr-reload.py does not run while a backend is not in sync with mgmtd: %s."
+        " %s the configuration %s held before mgmtd started and %s no change"
+        " until the complete configuration is loaded. Run `vtysh -b` to load it,"
+        " then reload."
+        % (
+            ", ".join(names),
+            "It keeps" if len(names) == 1 else "They keep",
+            "it" if len(names) == 1 else "they",
+            "takes" if len(names) == 1 else "take",
+        )
+    )
+    print(msg, file=sys.stderr)
+    log.error(msg)
+    sys.exit(1)
 
 
 def unique_members(pairs):
@@ -2672,6 +2709,9 @@ if __name__ == "__main__":
 
     vtysh = Vtysh(args.bindir, args.confdir, args.vty_socket, args.pathspace)
 
+    if args.reload:
+        refuse_backends_not_in_sync(vtysh)
+
     # Verify that 'service integrated-vtysh-config' is configured
     if args.pathspace:
         vtysh_filename = args.confdir + "/" + args.pathspace + "/vtysh.conf"
@@ -3058,21 +3098,6 @@ if __name__ == "__main__":
                 finally:
                     if os.path.exists(rejected):
                         os.unlink(rejected)
-
-        # All batches applied: running is the file, as this reload promises.
-        # mgmtd takes running as a complete configuration only on this word,
-        # in a load of its own (mgmtd/mgmt_startup.h): a backend that kept
-        # configuration through a restart of mgmtd gets running then. A reload
-        # of one daemon is no complete configuration.
-        if reload_ok and not args.daemon:
-            with reload_file(
-                args.rundir, "reload-complete-", LOAD_COMPLETE + "\n", False
-            ) as filename:
-                try:
-                    vtysh.exec_file(filename)
-                except VtyshException as e:
-                    log.warning(f"frr-reload.py could not end the load as complete\n{e}")
-                    reload_ok = False
 
         # Make these changes persistent
         target = str(args.confdir + "/frr.conf")

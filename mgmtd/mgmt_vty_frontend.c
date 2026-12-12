@@ -756,6 +756,7 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 	/* a load of a file: the first one may be the startup configuration */
 	vty->mgmt_load = true;
 	vty->mgmt_load_failed = false;
+	vty->mgmt_load_declared = false;
 	vty->mgmt_load_complete = false;
 	mgmt_startup_load_begin(vty);
 
@@ -784,7 +785,12 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 	/* after the unlock: a backend's first configuration takes the locks */
 	if (vty->mgmt_load) {
 		vty->mgmt_load = false;
-		mgmt_startup_load_end(vty, vty->mgmt_load_complete && !vty->mgmt_load_failed);
+		/*
+		 * complete only when the command that ends the session came
+		 * right after the declaration: not on a session that is lost
+		 */
+		mgmt_startup_load_end(vty, vty->mgmt_load_after_complete && !vty->mgmt_load_failed);
+		vty->mgmt_load_declared = false;
 		vty->mgmt_load_complete = false;
 	}
 }
@@ -792,21 +798,29 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 /*
  * The loader of a complete configuration declares, in the locked session of
  * its load and after all of it applied, that running now is that
- * configuration (mgmt_startup.h). Taken only while nothing of the load failed
- * and nothing of it waits uncommitted; the load counts as complete when the
- * session leaves the configuration mode.
+ * configuration (mgmt_startup.h). Taken once per load, only while nothing of
+ * the load failed and nothing of it waits uncommitted, and never from a file:
+ * it is the loader's word, no line of a configuration. The load counts as
+ * complete only if the next command ends the session: any other command
+ * withdraws the word (vty_command()).
  */
 DEFUN_NOSH(mgmt_load_complete, mgmt_load_complete_cmd, "XFRR_load_complete",
 	   "The load is the complete configuration, all of it applied\n")
 {
 	const char *why = NULL;
 
-	if (!vty->mgmt_load)
+	if (vty->type == VTY_FILE)
+		why = "the loader says so, it is no line of a file";
+	else if (!vty->mgmt_load)
 		why = "the session is no load of a file (configure terminal file-lock)";
+	else if (vty->mgmt_load_declared)
+		why = "the load said so already, it is taken once";
 	else if (vty->mgmt_load_failed)
 		why = "a command or a commit of the load failed";
 	else if (vty->mgmt_num_pending_setcfg || vty->mgmt_yang_section)
 		why = "a part of the load is not committed";
+	if (vty->mgmt_load)
+		vty->mgmt_load_declared = true;
 	if (why) {
 		vty_out(vty, "%% The load is not complete: %s\n", why);
 		return CMD_WARNING_CONFIG_FAILED;

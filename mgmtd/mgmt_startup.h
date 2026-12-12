@@ -27,21 +27,30 @@
  * was applied:
  *
  * - no integrated file exists (a stat() that proves it absent), and mgmtd
- *   opened, read and committed every one of its own files that exists, the
- *   YANG sections included, or
- * - the loader of a complete configuration declared its load complete in
- *   the load's own locked session (XFRR_load_complete), after all of it
- *   applied and before it left the configuration mode: `vtysh -b` once it
+ *   opened, read to its end and committed every one of its own files that
+ *   exists, the YANG sections and every batch committed during the read
+ *   included, or
+ * - the loader of the startup configuration (`vtysh -b`) declared its load
+ *   complete in the load's own locked session (XFRR_load_complete), after it
  *   read the whole file without an error of its own and every command and
- *   commit succeeded, frr-reload.py once all of its batches applied. mgmtd
- *   takes the word only while no command or commit of the session failed
- *   and nothing of it is left uncommitted.
+ *   commit succeeded, and ended the session with the next command. mgmtd
+ *   takes the word once per load, only while no command or commit of the
+ *   session failed and nothing of it is left uncommitted, never as a line
+ *   of a file, and any command after it but the end of the session
+ *   withdraws it.
  *
- * A session that ends without the word (closed, exited, its vtysh gone), a
- * failure that only the loader saw, a load of a part (`vtysh -f`, a batch
- * of frr-reload.py), a load that never came and a command outside a load
- * never supply it. The bound does not either way: a complete read or load
- * after it still makes running whole.
+ * A session that ends without the word or is lost after it, a failure that
+ * only the loader saw, a read that stops early (`exit` or `quit` at the top
+ * level with lines behind it), a load of a part (`vtysh -f`), frr-reload.py,
+ * a load that never came and a command outside a load never supply it. The
+ * bound does not either way: a complete read or load after it still makes
+ * running whole.
+ *
+ * What the word does not cover: a complete load adds to what running holds,
+ * so what an earlier failed load committed stays; it speaks for mgmtd's
+ * share of the file, another daemon's part of the same load may still fail;
+ * another writer between the load and the word, and a loader that says it
+ * falsely.
  *
  * A backend that holds configuration (struct mgmt_msg_subscribe,
  * holds_config) gets its first configuration only from a whole running:

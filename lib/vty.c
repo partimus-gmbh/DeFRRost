@@ -614,7 +614,15 @@ static int vty_command(struct vty *vty, char *buf)
 
 	GETRUSAGE(&before);
 
+	/*
+	 * A declaration that the load is complete holds for the command right
+	 * after it, any command: only the end of the session may come then,
+	 * and every other command withdraws it.
+	 */
+	vty->mgmt_load_after_complete = vty->mgmt_load_complete;
+	vty->mgmt_load_complete = false;
 	ret = cmd_execute(vty, buf, NULL, 0);
+	vty->mgmt_load_after_complete = false;
 	/* a command that answers later tells it in vty_mgmt_resume_response() */
 	if (vty->mgmt_load && ret != CMD_SUCCESS && ret != CMD_SUSPEND)
 		vty->mgmt_load_failed = true;
@@ -2783,7 +2791,8 @@ void vty_read_file(struct nb_config *config, FILE *confp)
 
 /*
  * Log the errors of a file read into vty and, with config NULL, commit what
- * it read. Whether the commit succeeded (true without one).
+ * it read. Whether every commit of the read succeeded: this one (true without
+ * one) and each batch committed before it.
  */
 bool vty_read_file_finish(struct vty *vty, struct nb_config *config)
 {
@@ -2854,6 +2863,12 @@ bool vty_read_file_finish(struct vty *vty, struct nb_config *config)
 				__func__, nb_err_name(ret), errmsg);
 			committed = false;
 		}
+	}
+
+	/* a batch of the read whose commit failed before this one */
+	if (vty->pending_commit_failed) {
+		vty->pending_commit_failed = false;
+		committed = false;
 	}
 
 	vty_close(vty);
