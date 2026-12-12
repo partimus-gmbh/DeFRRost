@@ -5,11 +5,13 @@
 #
 """
 Running is whole only once a complete configuration was applied: the
-loader of the complete file (`vtysh -b`) says so to mgmtd at the end of
-its load, after all of the file applied, and frr-reload.py says so after
-all of its batches applied. A session that ends without that word, a
-file vtysh failed on and a load of a part never make running whole: a
-backend that outlived mgmtd with configuration keeps it, not in sync.
+loader of the complete file (`vtysh -b`) says so to mgmtd in the locked
+session of its load, after all of the file applied, and ends the session
+right after. A session that ends without that word, a file vtysh failed
+on, a read that stopped early, a load of a part and the word as a line of
+a file never make running whole: a backend that outlived mgmtd with
+configuration keeps it, not in sync. frr-reload.py refuses to run while a
+backend is not in sync and tells to run `vtysh -b`.
 
 r1 runs mgmtd, zebra and staticd. Each test starts from staticd in sync
 with HELD, mgmtd restarted alone after that, no load yet.
@@ -20,8 +22,14 @@ with HELD, mgmtd restarted alone after that, no load yet.
   section.
 - A file with an unknown command after a valid route: vtysh fails it.
 - A load of a part (`vtysh -f`) after a refused startup load.
-- frr-reload.py of a file after a refused startup load brings staticd
-  into sync with the file.
+- The word as a line of a file, of `vtysh -f` and of `vtysh -b`.
+- The word in a load's session, followed by the end of the session (the
+  load is complete), by another command, by the word again, or by the
+  loss of the session (it is not).
+- `exit` or `quit` at the top level with lines behind it, `exit` with
+  nothing behind it and `end` with lines behind it.
+- frr-reload.py after a refused startup load: refused, staticd stays not
+  in sync, until `vtysh -b` of the file.
 - A complete load after the bound.
 """
 
@@ -61,6 +69,8 @@ P_FINAL = "10.1.5.0/24"
 P_LATE = "10.1.4.0/24"
 STATICD = ["staticd"]
 OK = vty_recorder.CMD_SUCCESS
+FAILED = vty_recorder.CMD_WARNING_CONFIG_FAILED
+DECLARE = "XFRR_load_complete"
 
 
 def statics(*prefixes):
@@ -224,10 +234,10 @@ def test_part_after_a_refused_load(tgen):
     kept_ok(r1, absent=[P_NEW, P_FRAG])
 
 
-def test_reload_brings_into_sync(tgen):
-    """After a refused startup load, frr-reload.py of a file, all of it
-    applied, makes running the file: staticd gets it and drops what it
-    held."""
+def test_reload_refused_while_not_in_sync(tgen):
+    """After a refused startup load frr-reload.py refuses to run: it names
+    staticd and tells to run `vtysh -b`. staticd keeps HELD, not in sync.
+    `vtysh -b` of the file brings it into sync, a reload runs after it."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -235,13 +245,148 @@ def test_reload_brings_into_sync(tgen):
     status, out = load(r1, REFUSED, "vtysh -b -d mgmtd")
     assert status != 0, "vtysh -b accepted the file:\n%s" % out
     kept_ok(r1, absent=[P_NEW])
-    write_daemon_file(r1, FRR_CONF, statics(P_FINAL))
-    status, out, err = r1.net.cmd_status(
-        "%s --reload %s" % (RELOAD, FRR_CONF), warn=False
-    )
-    assert status == 0, "frr-reload exited %d:\n%s%s" % (status, out, err)
+
+    reload = "%s --reload %s" % (RELOAD, FRR_CONF)
+    status, out = load(r1, statics(P_FINAL), reload)
+    assert status != 0, "frr-reload ran with staticd not in sync:\n%s" % out
+    for word in ("not in sync", "staticd", "vtysh -b"):
+        assert word in out, "frr-reload's refusal lacks %r:\n%s" % (word, out)
+    kept_ok(r1, absent=[P_NEW, P_FINAL])
+
+    # the refused load committed its text: a complete load adds to it
+    load_ok(r1, statics(P_FINAL))
     in_sync_ok(r1, STATICD)
-    routes_ok(r1, present=[P_FINAL], absent=[P_HELD, P_NEW])
+    routes_ok(r1, present=[P_FINAL, P_NEW], absent=[P_HELD])
+    status, out = load(r1, statics(P_LATE), reload)
+    assert status == 0, "frr-reload exited %d:\n%s" % (status, out)
+    routes_ok(r1, present=[P_LATE], absent=[P_FINAL, P_NEW])
+
+
+def test_declaration_in_a_file(tgen):
+    """The word is no line of a file: vtysh -f of a file with only the word,
+    and vtysh -b of a file with a route and the word, fail and leave staticd
+    not in sync."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    held_by_staticd(r1)
+    part = "/tmp/declaration-%d.conf" % os.getpid()
+    write_daemon_file(r1, part, DECLARE + "\n")
+    status, out, err = r1.net.cmd_status("vtysh -f " + part, warn=False)
+    assert status != 0, "vtysh -f took the word:\n%s%s" % (out, err)
+    status, out = load(r1, statics(P_NEW) + DECLARE + "\n", "vtysh -b")
+    assert status != 0, "vtysh -b took the word:\n%s" % out
+    gate_loaded(r1)
+    kept_ok(r1, absent=[P_NEW])
+
+
+def declared_steps(*after):
+    "A load's session that commits P_NEW and declares it complete, then after."
+    return [
+        ["a", "mgmtd", "enable", OK],
+        ["a", "mgmtd", "configure terminal file-lock", OK],
+        ["a", "mgmtd", "XFRR_start_configuration", OK],
+        ["a", "mgmtd", "ip route %s Null0" % P_NEW, OK],
+        ["a", "mgmtd", "XFRR_end_configuration", OK],
+        ["a", "mgmtd", DECLARE, OK],
+    ] + list(after)
+
+
+def run_declared(router, *after):
+    steps = declared_steps(*after)
+    replies = vty_recorder.run_steps(router, steps)
+    assert len(replies) == len(steps), "the session stopped early: %s" % replies
+    return replies
+
+
+def test_declaration_then_end(tgen):
+    "The word and then the end of the session: running is whole."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    held_by_staticd(r1)
+    run_declared(r1, ["a", "mgmtd", "end", OK], ["a", "mgmtd", None])
+    gate_loaded(r1)
+    in_sync_ok(r1, STATICD)
+    routes_ok(r1, present=[P_NEW], absent=[P_HELD])
+
+
+def test_declaration_then_a_command(tgen):
+    "Another command after the word withdraws it."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    held_by_staticd(r1)
+    run_declared(
+        r1,
+        ["a", "mgmtd", "ip route %s Null0" % P_FRAG],
+        ["a", "mgmtd", "end", OK],
+        ["a", "mgmtd", None],
+    )
+    gate_loaded(r1)
+    kept_ok(r1, absent=[P_NEW, P_FRAG])
+
+
+def test_declaration_twice(tgen):
+    "The word is taken once per session: the second one fails and withdraws it."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    held_by_staticd(r1)
+    run_declared(
+        r1,
+        ["a", "mgmtd", DECLARE, FAILED],
+        ["a", "mgmtd", "end", OK],
+        ["a", "mgmtd", None],
+    )
+    gate_loaded(r1)
+    kept_ok(r1, absent=[P_NEW])
+
+
+def test_declaration_then_session_lost(tgen):
+    "The session ends after the word without leaving the configuration mode."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    held_by_staticd(r1)
+    run_declared(r1, ["a", "mgmtd", None])
+    gate_loaded(r1)
+    kept_ok(r1, absent=[P_NEW])
+
+
+@pytest.mark.parametrize("word", ["exit", "quit"])
+def test_early_exit(tgen, word):
+    "word at the top level with a route behind it: the read is not complete."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    held_by_staticd(r1)
+    status, out = load(r1, statics(P_NEW) + word + "\n" + statics(P_FRAG), "vtysh -b")
+    assert status != 0, "vtysh -b took the file with %s inside:\n%s" % (word, out)
+    gate_loaded(r1)
+    kept_ok(r1, absent=[P_NEW, P_FRAG])
+
+
+def test_exit_at_the_end(tgen):
+    "exit with nothing but a comment behind it: the read is complete."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    held_by_staticd(r1)
+    load_ok(r1, statics(P_NEW) + "exit\n!\n", "vtysh -b")
+    in_sync_ok(r1, STATICD)
+    routes_ok(r1, present=[P_NEW], absent=[P_HELD])
+
+
+def test_end_inside(tgen):
+    "end with a route behind it: vtysh reads on, the read is complete."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    held_by_staticd(r1)
+    load_ok(r1, statics(P_NEW) + "end\n" + statics(P_FRAG), "vtysh -b")
+    in_sync_ok(r1, STATICD)
+    routes_ok(r1, present=[P_NEW, P_FRAG], absent=[P_HELD])
 
 
 def test_complete_load_after_the_bound(tgen):

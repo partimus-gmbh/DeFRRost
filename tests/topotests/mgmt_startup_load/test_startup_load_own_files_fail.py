@@ -6,7 +6,10 @@
 """
 No frr.conf: running is whole once mgmtd read and committed every file of
 its own that exists. A file that exists and cannot be read, a line it
-does not know and a YANG section it refuses leave running not whole:
+does not know, a YANG section it refuses, a batch of lines refused at its
+commit before the end of the read, the line that declares a load
+complete, and a read that stops early (`exit` or `quit` at the top level
+with lines behind it) leave running not whole:
 zebra and staticd, which outlived mgmtd with the configuration of the
 files before, keep it, not in sync. Files that read again bring them into
 sync at the next start of mgmtd.
@@ -46,6 +49,11 @@ P_OTHER = "10.1.3.0/24"
 OTHER = "ip route %s Null0\n" % P_OTHER
 
 
+def own_conf():
+    with open(os.path.join(CWD, "r1/mgmtd.conf")) as conf:
+        return conf.read()
+
+
 @pytest.fixture(scope="module")
 def tgen(request):
     tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
@@ -77,8 +85,7 @@ def kept_ok(router):
 def put_back(router):
     "The files as at the start: mgmtd reads them and all are in sync."
     router.cmd("rm -rf %s" % STATICD_CONF)
-    with open(os.path.join(CWD, "r1/mgmtd.conf")) as conf:
-        write_daemon_file(router, MGMTD_CONF, conf.read())
+    write_daemon_file(router, MGMTD_CONF, own_conf())
     restart_mgmtd(router)
     in_sync_ok(router)
     route_ok(router)
@@ -130,6 +137,74 @@ def test_refused_section(tgen):
     )
     try:
         write_daemon_file(r1, MGMTD_CONF, OTHER + section)
+        restart_mgmtd(r1)
+        kept_ok(r1)
+    finally:
+        put_back(r1)
+
+
+@pytest.mark.parametrize("word", ["exit", "quit"])
+def test_early_exit(tgen, word):
+    """The file has word at the top level after its first line, the rest of
+    it behind: the read stops there and is not complete."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    first, rest = own_conf().split("\n", 1)
+    try:
+        write_daemon_file(r1, MGMTD_CONF, first + "\n" + word + "\n" + OTHER + rest)
+        restart_mgmtd(r1)
+        kept_ok(r1)
+    finally:
+        put_back(r1)
+
+
+def test_exit_at_the_end(tgen):
+    "An exit with nothing but comments behind it ends a complete read."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    try:
+        write_daemon_file(r1, STATICD_CONF, OTHER + "exit\n!\n")
+        restart_mgmtd(r1)
+        in_sync_ok(r1)
+        route_ok(r1)
+        assert has_route(r1, P_OTHER), "staticd did not get staticd.conf"
+    finally:
+        put_back(r1)
+
+
+def test_batch_refused_before_the_end(tgen):
+    """A batch of lines that its commit refuses before the end of the read:
+    the router lifetime of the interface is below its advertisement
+    interval. A command that is no YANG command commits the batch, the
+    commit at the end of the read has nothing left: the read is not
+    complete."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    refused = (
+        "interface r1-eth0\n"
+        " ipv6 nd ra-interval 600\n"
+        " ipv6 nd ra-lifetime 10\n"
+        "exit\n"
+        "hostname r1\n"
+    )
+    try:
+        write_daemon_file(r1, MGMTD_CONF, OTHER + refused + "!\n")
+        restart_mgmtd(r1)
+        kept_ok(r1)
+    finally:
+        put_back(r1)
+
+
+def test_declaration_in_a_file(tgen):
+    "The line that declares a load complete is no line of a file."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    try:
+        write_daemon_file(r1, MGMTD_CONF, OTHER + "XFRR_load_complete\n")
         restart_mgmtd(r1)
         kept_ok(r1)
     finally:
