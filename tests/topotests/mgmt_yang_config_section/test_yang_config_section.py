@@ -2621,6 +2621,64 @@ def test_service_script_profile_choice(tgen):
     assert not problems, problems
 
 
+PROFILE_REFUSED = "no longer selects the profile of defaults"
+
+
+def service_script(node, space, args, cwd="/"):
+    "frrinit.sh with args in the path space: (exit status, output)."
+    status, out, err = node.net.cmd_status(
+        "cd %s && /usr/lib/frr/frrinit.sh %s" % (cwd, args), warn=False
+    )
+    return status, out + err
+
+
+def test_service_script_profile_check_first(tgen):
+    """A setting that used to choose the profile fails start, restart and
+    reload before anything is stopped, while the daemons are still listed
+    for status and stop, which do not fail on it."""
+    r1 = tgen.gears["r1"]
+    space = "profile-check"
+    confdir = "/etc/frr/" + space
+    workdir = "/tmp/" + space
+    common = "/usr/lib/frr/frrcommon.sh"
+    try:
+        r1.cmd_raises("rm -rf %s %s; mkdir -p %s %s" % ((confdir, workdir) * 2))
+        write_daemon_file(r1, confdir + "/daemons", "frr_profile=datacenter\n")
+        # reload takes its second word as the path space and as the file
+        # to load, relative to the working directory
+        write_daemon_file(r1, "%s/%s" % (workdir, space), "!\n")
+
+        status, out, err = r1.net.cmd_status(
+            [
+                "bash",
+                "-c",
+                'FRR_PATHSPACE=%s; . %s; daemon_list on off; echo "$on"'
+                % (space, common),
+            ],
+            warn=False,
+        )
+        listed = out.split()
+        assert status == 0 and {"mgmtd", "zebra", "staticd"} <= set(listed), (
+            status,
+            out,
+            err,
+        )
+
+        for command in ("start", "restart", "reload"):
+            status, out = service_script(r1, space, "%s %s" % (command, space), workdir)
+            assert status != 0, (command, out)
+            assert PROFILE_REFUSED in out, (command, out)
+            assert "Cannot stop" not in out and "Stopped" not in out, (command, out)
+
+        status, out = service_script(r1, space, "status " + space)
+        assert "Status of zebra" in out and "Status of mgmtd" in out, out
+        status, out = service_script(r1, space, "stop " + space)
+        assert status == 0, out
+        assert PROFILE_REFUSED not in out, out
+    finally:
+        r1.cmd("rm -rf %s %s /var/run/frr/%s" % (confdir, workdir, space))
+
+
 def test_mgmtd_own_file(tgen):
     """The per-daemon configuration: mgmtd's own file may hold a section
     too. mgmtd loads it at startup with the text part of its files, and
