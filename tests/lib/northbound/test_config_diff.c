@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * nb_config_diff() on lists and leaf-lists the user orders.
+ * nb_config_diff() on lists and leaf-lists the user orders, and on an entry
+ * whose nodes go with it one by one (F_NB_CB_DESTROY_RECURSE).
  *
  * Each case prints the changes of the diff between two configurations in
  * the order a transaction processes them, then applies them to a copy of
@@ -64,6 +65,36 @@ static const char test_module[] =
 	"      }\n"
 	"    }\n"
 	"  }\n"
+	"  list unit {\n"
+	"    key \"name\";\n"
+	"    leaf name {\n"
+	"      type string;\n"
+	"    }\n"
+	"    leaf plain {\n"
+	"      type string;\n"
+	"    }\n"
+	"    leaf defaulted {\n"
+	"      type string;\n"
+	"      default \"d\";\n"
+	"    }\n"
+	"    container inner {\n"
+	"      leaf deep {\n"
+	"        type string;\n"
+	"        default \"dd\";\n"
+	"      }\n"
+	"      leaf untouched {\n"
+	"        type string;\n"
+	"        default \"u\";\n"
+	"      }\n"
+	"    }\n"
+	"    container held {\n"
+	"      presence \"its own destroy takes what is in it\";\n"
+	"      leaf in-held {\n"
+	"        type string;\n"
+	"        default \"h\";\n"
+	"      }\n"
+	"    }\n"
+	"  }\n"
 	"}\n";
 
 static struct yang_module_embed test_embed = {
@@ -76,7 +107,15 @@ static struct yang_module_embed test_embed = {
 static const struct frr_yang_module_info frr_test_ordered_info = {
 	.name = "frr-test-ordered",
 	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
+	.nodes = {
+		{
+			.xpath = "/frr-test-ordered:unit",
+			.cbs = {
+				.flags = F_NB_CB_DESTROY_RECURSE,
+			},
+		},
+		{ .xpath = NULL },
+	},
 };
 /* clang-format on */
 
@@ -152,6 +191,9 @@ static void run(const char *name, const char *from, const char *to)
 }
 
 #define C(body) "{\"frr-test-ordered:c\":{" body "}}"
+#define U(entries) "{\"frr-test-ordered:unit\":[" entries "]}"
+#define U1	   "{\"name\":\"u1\""
+#define HELD	   ",\"held\":{\"in-held\":\"q\"}}"
 
 int main(int argc, char **argv)
 {
@@ -191,6 +233,12 @@ int main(int argc, char **argv)
 	    C("\"plain\":[\"a\"],\"defaulted\":[\"x\",\"y\"]"));
 	run("a default value set explicitly, in another order", C("\"plain\":[\"a\"]"),
 	    C("\"plain\":[\"a\"],\"defaulted\":[\"second\",\"first\"]"));
+	run("an entry goes with its nodes: leaves set explicitly get their defaults first",
+	    U(U1 ",\"plain\":\"p\",\"defaulted\":\"x\",\"inner\":{\"deep\":\"z\"}" HELD
+		 ",{\"name\":\"u2\"}"),
+	    U("{\"name\":\"u2\"}"));
+	run("a default value set explicitly goes with its entry", U(U1 ",\"defaulted\":\"d\"}"),
+	    "{}");
 
 	printf("end.\n");
 

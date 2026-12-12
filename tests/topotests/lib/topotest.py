@@ -1842,7 +1842,7 @@ class Router(Node):
         # Individual tests can override this flag (e.g., to drive config via
         # tools/frr-reload.py instead).
         self.skip_unified_vtysh = False
-        # (exit status, output) of every "vtysh -f /etc/frr/frr.conf" the
+        # (exit status, output) of every load of /etc/frr/frr.conf the
         # start of daemons ran, in order. Nothing here fails on a status
         # other than 0: a suite that requires a clean load checks the list
         # (lib/mgmt_edit.py, config_loads_ok()).
@@ -2327,7 +2327,8 @@ class Router(Node):
     def startRouterDaemons(self, daemons=None, tgen=None, replay_config=True):
         """Starts FRR daemons for this router. With a unified config the
         start then waits until no datastore is locked and loads
-        /etc/frr/frr.conf ("vtysh -f", see skip_unified_vtysh).
+        /etc/frr/frr.conf ("vtysh -f", "vtysh -b" when mgmtd is among
+        daemons, see skip_unified_vtysh).
         replay_config=False skips both: the daemons started take only what
         mgmtd sends them, and a lock that a test holds on purpose does not
         hold up the start."""
@@ -2397,10 +2398,12 @@ class Router(Node):
                 logd_options[daemon] = ["all"]
 
         # If `daemons` was specified then some upper API called us with
-        # specific daemons, otherwise just use our own configuration.
+        # specific daemons, otherwise just use our own configuration. A copy:
+        # the start takes daemons out of daemons_list, the caller's list and
+        # the choice of the loader below need them all.
         daemons_list = []
         if daemons is not None:
-            daemons_list = daemons
+            daemons_list = list(daemons)
         else:
             # Append all daemons configured.
             for daemon in self.daemons:
@@ -2981,10 +2984,18 @@ class Router(Node):
             # Tests that want to drive config via frr-reload.py (or other
             # mechanisms) can set skip_unified_vtysh = True on the router
             # instance before calling start_router().
+            #
+            # mgmtd started under daemons that run on (daemons named): the
+            # file is mgmtd's complete configuration, loaded as the service
+            # script loads it ("vtysh -b"). Only that load makes mgmtd's
+            # running whole for the daemons that kept configuration
+            # (mgmtd/mgmt_startup.h); "vtysh -f" loads a part.
             if not self.skip_unified_vtysh:
-                status, out, _ = self.cmd_status(
-                    "vtysh -f /etc/frr/frr.conf", stderr=subprocess.STDOUT
-                )
+                if daemons is not None and "mgmtd" in daemons:
+                    loader = "vtysh -b"
+                else:
+                    loader = "vtysh -f /etc/frr/frr.conf"
+                status, out, _ = self.cmd_status(loader, stderr=subprocess.STDOUT)
                 self.config_loads.append((status, out))
             else:
                 logger.info(

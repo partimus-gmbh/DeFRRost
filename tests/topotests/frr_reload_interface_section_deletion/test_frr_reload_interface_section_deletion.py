@@ -15,10 +15,12 @@ test frr-reload.py on 'interface' section deletion.
 2. Add virtual interface pair.
 3. Configure IP address with peer.
 4. Save configuration to 'frr-with-interface.conf'
-5. Use frr-reload.py to load 'frr-clean.conf' - check there is no IP.
+5. Use frr-reload.py to load 'frr-clean.conf' - check there is no IP and no
+   'interface veth0' block, and that the interface stays.
 6. Use frr-reload.py to load 'frr-with-interface.conf' - check there is IP.
 7. Delete virtual interface pair.
-8. Use frr-reload.py to load 'frr-clean.conf'. No errors should be issued.
+8. Use frr-reload.py to load 'frr-clean.conf'. No errors should be issued,
+   and FRR no longer knows the interface.
 """
 
 import os
@@ -36,6 +38,7 @@ from lib.topogen import Topogen, get_topogen
 
 def build_topo(tgen):
     r1 = tgen.add_router("r1")
+
 
 def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
@@ -66,8 +69,8 @@ def test_frr_reload_interface_section_deletion():
             "veth0": {
                 "ipAddresses": [
                     {
-                        "address":"10.0.0.5/32",
-                        "peer":"10.0.0.6/32",
+                        "address": "10.0.0.5/32",
+                        "peer": "10.0.0.6/32",
                     },
                 ],
             },
@@ -78,8 +81,7 @@ def test_frr_reload_interface_section_deletion():
         output = json.loads(r1.vtysh_cmd(f"show interface veth0 json"))
         expected = {
             "veth0": {
-                "ipAddresses": [
-                ],
+                "ipAddresses": [],
             },
         }
         res = topotest.json_cmp(output, expected)
@@ -90,47 +92,45 @@ def test_frr_reload_interface_section_deletion():
             return "IP addresses not empty!"
         return None
 
+    def test_unconfigured_converge():
+        if "interface veth0" in r1.vtysh_cmd("show running-config"):
+            return "running-config still has interface veth0"
+        return test_have_no_ip_converge()
+
     def test_deleted_interface_converge():
-        output = json.loads(r1.vtysh_cmd(f"show interface veth0 json"))
-        expected = {
-            "veth0": {
-                "ipAddresses": None,
-            },
-        }
-        return topotest.json_cmp(output, expected)
+        output = json.loads(r1.vtysh_cmd("show interface json"))
+        return "zebra still has veth0" if "veth0" in output else None
 
     frrdir = tgen.config.get(tgen.CONFIG_SECTION, "frrdir")
-    frrreload = frrdir + '/frr-reload.py --reload'
+    frrreload = frrdir + "/frr-reload.py --reload"
     r1.cmd_raises("vtysh -c 'write terminal no-header' > frr-clean.conf")
     r1.cmd_raises("sudo ip link add veth0 type veth peer name veth1")
-    r1.vtysh_cmd("configure terminal\ninterface veth0\nip address 10.0.0.5 peer 10.0.0.6/32\n")
+    r1.vtysh_cmd(
+        "configure terminal\ninterface veth0\nip address 10.0.0.5 peer 10.0.0.6/32\n"
+    )
     r1.cmd_raises("vtysh -c 'write terminal no-header' > frr-with-interface.conf")
 
     _, result = topotest.run_and_expect(test_have_ip_converge, None, count=30, wait=1)
-    assert (
-        result is None
-    ), "No IP after initial configuration"
+    assert result is None, "No IP after initial configuration"
 
     r1.cmd_raises(f"{frrreload} frr-clean.conf")
-    _, result = topotest.run_and_expect(test_have_no_ip_converge, None, count=30, wait=1)
-    assert (
-        result is None
-    ), "Has IP address after reload to clean"
+    _, result = topotest.run_and_expect(
+        test_unconfigured_converge, None, count=30, wait=1
+    )
+    assert result is None, "After reload to clean: %s" % result
 
     r1.cmd_raises(f"{frrreload} frr-with-interface.conf")
     _, result = topotest.run_and_expect(test_have_ip_converge, None, count=30, wait=1)
-    assert (
-        result is None
-    ), "No IP address after reload to configuration with interface"
+    assert result is None, "No IP address after reload to configuration with interface"
 
     # Now delete the interface pair
     r1.cmd_raises("sudo ip link delete veth0")
     r1.cmd_raises(f"{frrreload} frr-clean.conf")
 
-    _, result = topotest.run_and_expect(test_deleted_interface_converge, None, count=30, wait=1)
-    assert (
-        result is None
-    ), "Has ipAddresses field interface deletion and reload to clean"
+    _, result = topotest.run_and_expect(
+        test_deleted_interface_converge, None, count=30, wait=1
+    )
+    assert result is None, "After interface deletion and reload to clean: %s" % result
 
 
 def test_memory_leak():
