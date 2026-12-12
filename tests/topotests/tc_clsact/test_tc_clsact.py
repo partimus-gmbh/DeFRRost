@@ -29,6 +29,9 @@ gets an operator's plain ingress qdisc before they start, r1-eth5 nothing.
   preference deleted, a filter at another preference, and the clsact
   deleted are logged decoded with their device, parent, preference,
   protocol and handle.
+- Startup: zebra reads the ingress filters of each device that has a
+  clsact or an ingress qdisc, each filter as an event of the read, and
+  logs the end of each read. A device without one is not read.
 - Results: sharpd learns the result of each of its requests, done or
   refused with the kernel's reason: the filter the foreign one keeps out
   is refused, a remove of what is not there is done, and so is a remove
@@ -66,6 +69,7 @@ MAC1, HANDLE1 = "00:00:5e:00:01:02", 0x5E000102
 MAC2, HANDLE2 = "00:00:5e:00:02:02", 0x5E000202
 FOREIGN1 = (1, "all", 0x1, "02:00:00:00:99:01")
 FOREIGN2 = (PREF, "ip", 0x1, "02:00:00:00:99:02")
+PROTO = {"all": 0x0003, "ip": 0x0800}
 
 
 def build_topo(tgen):
@@ -91,7 +95,7 @@ def tgen(request):
     r1.cmd_raises("tc qdisc add dev r1-eth2 clsact")
     add_by_hand(r1, "r1-eth2", *FOREIGN2)
     r1.cmd_raises("tc qdisc add dev r1-eth4 ingress")
-    r1.load_config(TopoRouter.RD_ZEBRA)
+    r1.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
     r1.load_config(TopoRouter.RD_SHARP)
     tgen.start_router()
     out = r1.vtysh_cmd("debug zebra tc")
@@ -176,6 +180,26 @@ def netlink_errors(text, msg_type):
 
 def ifindex(r1, dev):
     return json.loads(r1.cmd_raises("ip -j link show dev " + dev))[0]["ifindex"]
+
+
+def test_startup_read(tgen):
+    """zebra read the operator's filters of r1-eth1 and r1-eth2 at startup,
+    and r1-eth4 (an ingress qdisc, no filter): each read ended. r1-eth0
+    has no clsact and was not read."""
+    r1 = tgen.gears["r1"]
+    for dev, foreign in (("r1-eth1", FOREIGN1), ("r1-eth2", FOREIGN2)):
+        pref, proto, handle, mac = foreign
+        expect_log(
+            r1,
+            0,
+            filter_event("read", ifindex(r1, dev), pref, PROTO[proto], handle)
+            + r" dst-mac %s" % mac,
+        )
+    for dev in ("r1-eth1", "r1-eth2", "r1-eth4"):
+        expect_log(r1, 0, r"tc filter read: ifindex %d: done" % ifindex(r1, dev))
+    assert not re.search(
+        r"tc filter read: ifindex %d:" % ifindex(r1, "r1-eth0"), log_since(r1, 0)
+    ), "r1-eth0 was read"
 
 
 def test_clsact_created_when_absent(tgen):
