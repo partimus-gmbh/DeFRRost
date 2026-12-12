@@ -40,7 +40,6 @@
 #include "pim_nht.h"
 #include "pim_ssm.h"
 #include "pim_vxlan.h"
-#include "pim_mlag.h"
 #include "pim_state_refresh.h"
 #include "pim_dm.h"
 
@@ -130,18 +129,6 @@ static struct pim_upstream *pim_upstream_find_parent(struct pim_instance *pim,
 		if (up)
 			listnode_add(up->sources, child);
 
-		/*
-		 * In case parent is MLAG entry copy the data to child
-		 */
-		if (up && PIM_UPSTREAM_FLAG_TEST_MLAG_INTERFACE(up->flags)) {
-			PIM_UPSTREAM_FLAG_SET_MLAG_INTERFACE(child->flags);
-			if (PIM_UPSTREAM_FLAG_TEST_MLAG_NON_DF(up->flags))
-				PIM_UPSTREAM_FLAG_SET_MLAG_NON_DF(child->flags);
-			else
-				PIM_UPSTREAM_FLAG_UNSET_MLAG_NON_DF(
-					child->flags);
-		}
-
 		return up;
 	}
 
@@ -214,9 +201,6 @@ struct pim_upstream *pim_upstream_del(struct pim_instance *pim,
 	if (PIM_DEBUG_TRACE)
 		zlog_debug("pim_upstream free vrf:%s (%s:%u:%u)%s flags 0x%x", pim->vrf->name,
 			   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str, up->flags);
-
-	if (pim_up_mlag_is_local(up))
-		pim_mlag_up_local_del(pim, up);
 
 	pim_upstream_timers_stop(up);
 
@@ -1303,21 +1287,8 @@ static struct pim_upstream *pim_upstream_new(struct pim_instance *pim,
 	up->ifchannels = list_new();
 	up->ifchannels->cmp = (int (*)(void *, void *))pim_ifchannel_compare;
 
-	if (!pim_addr_is_any(up->sg.src)) {
+	if (!pim_addr_is_any(up->sg.src))
 		wheel_add_item(pim->upstream_sg_wheel, up);
-
-		/* Inherit the DF role from the parent (*, G) entry for
-		 * VxLAN BUM groups
-		 */
-		if (up->parent
-		    && PIM_UPSTREAM_FLAG_TEST_MLAG_VXLAN(up->parent->flags)
-		    && PIM_UPSTREAM_FLAG_TEST_MLAG_NON_DF(up->parent->flags)) {
-			PIM_UPSTREAM_FLAG_SET_MLAG_NON_DF(up->flags);
-			if (PIM_DEBUG_VXLAN)
-				zlog_debug("upstream (%s:%u:%u)%s inherited mlag non-df flag from parent",
-					   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
-		}
-	}
 
 	if (PIM_UPSTREAM_FLAG_TEST_STATIC_IIF(up->flags)
 	    || PIM_UPSTREAM_FLAG_TEST_SRC_NOCACHE(up->flags)) {
@@ -1362,14 +1333,6 @@ static struct pim_upstream *pim_upstream_new(struct pim_instance *pim,
 		}
 	}
 
-	/* send the entry to the MLAG peer */
-	/* XXX - duplicate send is possible here if pim_rpf_update
-	 * successfully resolved the nexthop
-	 */
-	if (pim_up_mlag_is_local(up)
-	    || PIM_UPSTREAM_FLAG_TEST_MLAG_INTERFACE(up->flags))
-		pim_mlag_up_local_add(pim, up);
-
 	if (PIM_DEBUG_PIM_TRACE) {
 		zlog_debug("%s: Created Upstream (%s:%u:%u)%s upstream_addr %pPAs ref count %d increment",
 			   __func__, PIM_DEBUG_VRF(up->pim->vrf), up->sg_str, &up->upstream_addr,
@@ -1377,31 +1340,6 @@ static struct pim_upstream *pim_upstream_new(struct pim_instance *pim,
 	}
 
 	return up;
-}
-
-uint32_t pim_up_mlag_local_cost(struct pim_upstream *up)
-{
-	if (!(pim_up_mlag_is_local(up))
-	    && !(up->flags & PIM_UPSTREAM_FLAG_MASK_MLAG_INTERFACE))
-		return router->infinite_assert_metric.route_metric;
-
-	if ((up->rpf.source_nexthop.interface ==
-				up->pim->vxlan.peerlink_rif) &&
-			(up->rpf.source_nexthop.mrib_route_metric <
-			 (router->infinite_assert_metric.route_metric -
-			  PIM_UPSTREAM_MLAG_PEERLINK_PLUS_METRIC)))
-		return up->rpf.source_nexthop.mrib_route_metric +
-			PIM_UPSTREAM_MLAG_PEERLINK_PLUS_METRIC;
-
-	return up->rpf.source_nexthop.mrib_route_metric;
-}
-
-uint32_t pim_up_mlag_peer_cost(struct pim_upstream *up)
-{
-	if (!(up->flags & PIM_UPSTREAM_FLAG_MASK_MLAG_PEER))
-		return router->infinite_assert_metric.route_metric;
-
-	return up->mlag.peer_mrib_metric;
 }
 
 struct pim_upstream *pim_upstream_find(struct pim_instance *pim, pim_sgaddr *sg)
@@ -1416,15 +1354,6 @@ struct pim_upstream *pim_upstream_find(struct pim_instance *pim, pim_sgaddr *sg)
 
 void pim_upstream_ref(struct pim_upstream *up, int flags, const char *name)
 {
-	/* if a local MLAG reference is being created we need to send the mroute
-	 * to the peer
-	 */
-	if (!PIM_UPSTREAM_FLAG_TEST_MLAG_VXLAN(up->flags) &&
-			PIM_UPSTREAM_FLAG_TEST_MLAG_VXLAN(flags)) {
-		PIM_UPSTREAM_FLAG_SET_MLAG_VXLAN(up->flags);
-		pim_mlag_up_local_add(up->pim, up);
-	}
-
 	/* when we go from non-FHR to FHR we need to re-eval traffic
 	 * forwarding path
 	 */
@@ -2228,7 +2157,6 @@ int pim_upstream_inherited_olist_decide(struct pim_instance *pim,
 				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str);
 
 	FOR_ALL_INTERFACES (pim->vrf, ifp) {
-		struct pim_interface *pim_ifp;
 		if (!ifp->info)
 			continue;
 
@@ -2241,12 +2169,6 @@ int pim_upstream_inherited_olist_decide(struct pim_instance *pim,
 		if (!ch && !starch)
 			continue;
 
-		pim_ifp = ifp->info;
-		if (PIM_I_am_DualActive(pim_ifp)
-		    && PIM_UPSTREAM_FLAG_TEST_MLAG_INTERFACE(up->flags)
-		    && (PIM_UPSTREAM_FLAG_TEST_MLAG_NON_DF(up->flags)
-			|| !PIM_UPSTREAM_FLAG_TEST_MLAG_PEER(up->flags)))
-			continue;
 		if (pim_upstream_evaluate_join_desired_interface(up, ch, chrpt, starch)) {
 			int flag = 0;
 

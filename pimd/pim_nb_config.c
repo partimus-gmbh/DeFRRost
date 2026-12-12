@@ -14,7 +14,6 @@
 #include "pim_neighbor.h"
 #include "pim_nht.h"
 #include "pim_pim.h"
-#include "pim_mlag.h"
 #include "pim_bfd.h"
 #include "pim_msdp_socket.h"
 #include "pimd/pim_rp.h"
@@ -1945,9 +1944,7 @@ int routing_control_plane_protocols_control_plane_protocol_pim_address_family_ml
 		break;
 	case NB_EV_APPLY:
 		addr.s_addr = 0;
-		pim_vxlan_mlag_update(true/*mlag_enable*/,
-				false/*peer_state*/, MLAG_ROLE_NONE,
-				NULL/*peerlink*/, &addr);
+		pim_vxlan_mlag_update(true /*mlag_enable*/, NULL /*peerlink*/, &addr);
 	}
 
 	return NB_OK;
@@ -1961,8 +1958,6 @@ void routing_control_plane_protocols_control_plane_protocol_pim_address_family_m
 	struct nb_cb_apply_finish_args *args)
 {
 	const char *ifname;
-	uint32_t role;
-	bool peer_state;
 	struct interface *ifp;
 	struct ipaddr reg_addr;
 
@@ -1973,12 +1968,9 @@ void routing_control_plane_protocols_control_plane_protocol_pim_address_family_m
 			 "No such interface name %s", ifname);
 		return;
 	}
-	role = yang_dnode_get_enum(args->dnode, "my-role");
-	peer_state = yang_dnode_get_bool(args->dnode, "peer-state");
 	yang_dnode_get_ip(&reg_addr, args->dnode, "reg-address");
 
-	pim_vxlan_mlag_update(true, peer_state, role, ifp,
-			&reg_addr.ip._v4_addr);
+	pim_vxlan_mlag_update(true, ifp, &reg_addr.ip._v4_addr);
 }
 
 
@@ -2950,44 +2942,6 @@ int lib_interface_pim_address_family_unicast_bsm_modify(
 	}
 
 	return NB_OK;
-}
-
-/*
- * XPath: /frr-interface:lib/interface/frr-pim:pim/address-family/active-active
- */
-int lib_interface_pim_address_family_active_active_modify(
-	struct nb_cb_modify_args *args)
-{
-	struct interface *ifp;
-	struct pim_interface *pim_ifp;
-
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		ifp = nb_running_get_entry(args->dnode, NULL, true);
-		pim_ifp = ifp->info;
-		if (yang_dnode_get_bool(args->dnode, NULL)) {
-			if (PIM_DEBUG_MLAG)
-				zlog_debug(
-					"Configuring PIM active-active on Interface: %s",
-					ifp->name);
-			pim_if_configure_mlag_dualactive(pim_ifp);
-		} else {
-			if (PIM_DEBUG_MLAG)
-				zlog_debug(
-					"UnConfiguring PIM active-active on Interface: %s",
-					ifp->name);
-			pim_if_unconfigure_mlag_dualactive(pim_ifp);
-		}
-
-		break;
-	}
-
-	return NB_OK;
-
 }
 
 /*

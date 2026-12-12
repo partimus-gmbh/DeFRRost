@@ -448,23 +448,11 @@ define dump_pim_upstream_flags
   if $_flags & 0x8000
     printf "SRC_VXLAN_TERM "
   end
-  if $_flags & 0x10000
-    printf "MLAG_VXLAN "
-  end
-  if $_flags & 0x20000
-    printf "MLAG_NON_DF "
-  end
-  if $_flags & 0x40000
-    printf "MLAG_PEER "
-  end
   if $_flags & 0x80000
     printf "SRC_NOCACHE "
   end
   if $_flags & 0x100000
     printf "USE_RPT "
-  end
-  if $_flags & 0x200000
-    printf "MLAG_INTERFACE "
   end
   if $_flags & 0x400000
     printf "DM_INTERFACE "
