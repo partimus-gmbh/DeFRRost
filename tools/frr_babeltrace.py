@@ -1257,8 +1257,6 @@ def dplane_op2str(field_val):
         35: "DPLANE_OP_IPSET_ENTRY_DELETE",
         36: "DPLANE_OP_NEIGH_IP_INSTALL",
         37: "DPLANE_OP_NEIGH_IP_DELETE",
-        38: "DPLANE_OP_NEIGH_TABLE_UPDATE",
-        39: "DPLANE_OP_GRE_SET",
         40: "DPLANE_OP_INTF_ADDR_ADD",
         41: "DPLANE_OP_INTF_ADDR_DEL",
         42: "DPLANE_OP_INTF_NETCONFIG",

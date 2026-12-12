@@ -4755,55 +4755,6 @@ static ssize_t netlink_neigh_update_ctx(const struct zebra_dplane_ctx *ctx,
 		ext_flags, buf, buflen, proto);
 }
 
-static int netlink_neigh_table_update_ctx(const struct zebra_dplane_ctx *ctx,
-					  void *data, size_t datalen)
-{
-	struct {
-		struct nlmsghdr n;
-		struct ndtmsg ndtm;
-		char buf[];
-	} *req = data;
-	const char *name;
-	struct rtattr *nest;
-	uint8_t family;
-	ifindex_t idx;
-	uint32_t val;
-
-	if (datalen < sizeof(*req))
-		return 0;
-	memset(req, 0, sizeof(*req));
-	family = dplane_ctx_neightable_get_family(ctx);
-	idx = dplane_ctx_get_ifindex(ctx);
-
-	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndtmsg));
-	req->n.nlmsg_flags = NLM_F_REQUEST | NLM_F_REPLACE;
-	req->n.nlmsg_type = RTM_SETNEIGHTBL;
-	req->ndtm.ndtm_family = family;
-
-	name = family == AF_INET ? "arp_cache" : "ndisc_cache";
-	if (!nl_attr_put(&req->n, datalen, NDTA_NAME, name, strlen(name) + 1))
-		return 0;
-	nest = nl_attr_nest(&req->n, datalen, NDTA_PARMS);
-	if (nest == NULL)
-		return 0;
-	if (!nl_attr_put(&req->n, datalen, NDTPA_IFINDEX, &idx, sizeof(idx)))
-		return 0;
-	val = dplane_ctx_neightable_get_app_probes(ctx);
-	if (!nl_attr_put(&req->n, datalen, NDTPA_APP_PROBES, &val, sizeof(val)))
-		return 0;
-	val = dplane_ctx_neightable_get_mcast_probes(ctx);
-	if (!nl_attr_put(&req->n, datalen, NDTPA_MCAST_PROBES, &val,
-			 sizeof(val)))
-		return 0;
-	val = dplane_ctx_neightable_get_ucast_probes(ctx);
-	if (!nl_attr_put(&req->n, datalen, NDTPA_UCAST_PROBES, &val,
-			 sizeof(val)))
-		return 0;
-	nl_attr_nest_end(&req->n, nest);
-
-	return NLMSG_ALIGN(req->n.nlmsg_len);
-}
-
 static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
 					 void *buf, size_t buflen)
 {
@@ -4822,8 +4773,6 @@ static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
 	else if (op == DPLANE_OP_VTEP_DELETE)
 		ret = netlink_vxlan_flood_update_ctx(ctx, RTM_DELNEIGH, buf,
 						     buflen);
-	else if (op == DPLANE_OP_NEIGH_TABLE_UPDATE)
-		ret = netlink_neigh_table_update_ctx(ctx, buf, buflen);
 	else
 		ret = -1;
 

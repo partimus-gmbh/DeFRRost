@@ -2223,18 +2223,6 @@ const struct zebra_dplane_ctx
      * integer flags
      * integer backup_nhg_id
 
-   * table neightable (if zd_op is DPLANE_OP_NEIGH_TABLE_UPDATE)
-
-     * integer family
-     * integer app_probes
-     * integer ucast_probes
-     * integer mcast_probes
-
-   * table gre (if zd_op is DPLANE_OP_GRE_SET)**
-
-     * integer link_ifindex
-     * integer mtu
-
 
 .. _const-struct-nh-grp:
 
