@@ -153,7 +153,6 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 		src->addpath_paths_limit[afi][safi];
 	dst->local_as = src->local_as;
 	dst->change_local_as = src->change_local_as;
-	dst->shared_network = src->shared_network;
 	dst->local_role = src->local_role;
 
 	if (src->soo[afi][safi]) {
@@ -444,9 +443,8 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	 * non-shared-network peers (nexthop encoded with 32 bytes vs 16
 	 * bytes). We create different update groups to take care of that.
 	 */
-	key = jhash_1word(
-		(peer->shared_network && peer_afi_active_nego(peer, AFI_IP6)),
-		key);
+	key = jhash_1word((peer->nexthop.shared_network && peer_afi_active_nego(peer, AFI_IP6)),
+			  key);
 	/*
 	 * There are certain peers that must get their own update-group:
 	 * - lonesoul peers
@@ -539,14 +537,11 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			ADVERTISE_MAP_NAME(filter) ? ADVERTISE_MAP_NAME(filter)
 						   : "(NONE)",
 			filter->advmap.update_type);
-		zlog_debug(
-			"%pBP Update Group Hash: default rmap: %s shared network and afi active network: %d",
-			peer,
-			peer->default_rmap[afi][safi].name
-				? peer->default_rmap[afi][safi].name
-				: "(NONE)",
-			peer->shared_network &&
-				peer_afi_active_nego(peer, AFI_IP6));
+		zlog_debug("%pBP Update Group Hash: default rmap: %s shared network and afi active network: %d",
+			   peer,
+			   peer->default_rmap[afi][safi].name ? peer->default_rmap[afi][safi].name
+							      : "(NONE)",
+			   peer->nexthop.shared_network && peer_afi_active_nego(peer, AFI_IP6));
 		zlog_debug("%pBP Update Group Hash: Lonesoul: %d ORF prefix: %u max prefix out: %ju",
 			   peer, !!CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL),
 			   CHECK_FLAG(peer->af_cap[afi][safi],
@@ -717,7 +712,7 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 			  pe2->default_rmap[afi][safi].name)))
 		return false;
 
-	if ((afi == AFI_IP6) && (pe1->shared_network != pe2->shared_network))
+	if ((afi == AFI_IP6) && (pe1->nexthop.shared_network != pe2->nexthop.shared_network))
 		return false;
 
 	if (CHECK_FLAG(pe1->flags, PEER_FLAG_LONESOUL)

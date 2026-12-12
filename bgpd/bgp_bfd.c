@@ -461,7 +461,7 @@ static bool bgp_peer_bfd_sync(struct peer *p)
 	 *
 	 * Two cases:
 	 * - We detected that the peer is a hop away from us (remove multi hop).
-	 *   (this happens when `p->shared_network` is set to `true`)
+	 *   (this happens when `p->nexthop.shared_network` is set to `true`)
 	 * - eBGP multi hop / TTL security changed.
 	 */
 	if (!PEER_IS_MULTIHOP(p) && bfd_sess_hop_count(session) > 1) {

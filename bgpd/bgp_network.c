@@ -1280,9 +1280,16 @@ enum connect_result bgp_connect(struct peer_connection *connection)
 int bgp_getsockname(struct peer_connection *connection)
 {
 	struct peer *peer = connection->peer;
+	bool shared_network = peer->nexthop.shared_network;
+	bool usable;
 
-	if (!bgp_zebra_nexthop_set(connection->su_local, connection->su_remote, &peer->nexthop,
-				   peer)) {
+	/* A new connection: its next hops owe nothing to the last one's. */
+	usable = bgp_nexthop_derive(peer, connection->su_local, connection->su_remote, NULL,
+				    &peer->nexthop);
+	if (shared_network != peer->nexthop.shared_network)
+		bgp_peer_bfd_update_source(peer);
+
+	if (!usable) {
 		/* no nexthop, but the admin has enforced the source address with an ip-transparent mode
 		 * so let's honor the configuration.
 		 */
