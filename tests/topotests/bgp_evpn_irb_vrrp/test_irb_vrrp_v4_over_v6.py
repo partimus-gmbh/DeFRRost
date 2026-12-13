@@ -27,7 +27,8 @@ advertisement and no IPv6 type-2 route is advertised for it.
 
 The matrix of ipv4/advertisement-family: unset, ipv4 and ipv6 on an IPv4
 only set, ipv6 on a dual stack set, the two gateways at different values,
-a change on a running set, and ipv6 against advertise/routes (mac-ip, mac,
+a change on a running set (also while each gateway is master of one
+family, preempt false), and ipv6 against advertise/routes (mac-ip, mac,
 none), against a router-advertisement container (none, another set as the
 source, the set as the source), against preempt (true, false) and next to
 an all-active and an external-vrrp set.
@@ -69,6 +70,9 @@ from vrrp_common import (
     access_port,
     add_macvlan,
     addr,
+    sample_roles,
+    two_masters,
+    zebra_status,
     anycast_oper,
     bridge_local,
     capture_adverts,
@@ -737,6 +741,60 @@ def test_change_on_a_running_set():
     configure_all(tgen, af="ipv6")
     expect(check_over6, tgen, "gw1", count=60)
     expect(check_entries_kept, tgen)
+
+
+def settled(sample):
+    "Each family has one master and one backup in zebra."
+    return all(
+        sorted(sample[gw][fam] for gw in GATEWAYS) == ["Backup", "Master"]
+        for fam in ("ipv4", "ipv6")
+    )
+
+
+def test_change_with_split_roles():
+    """preempt false, gw1 master of IPv6 and backup of IPv4, gw2 the other
+    way round (gw1's IPv4 device made again). ipv4/advertisement-family
+    ipv6 set on gw1, then on gw2: once each commit is in, each family has
+    one master again, and at no sample does zebra on either gateway hold
+    IPv4 as served while the other does, longer than one hand-over. Which
+    of the commit and zebra's new binding vrrpd hears first is not
+    steered: a binding that disagrees with the configuration starts
+    nothing in either order."""
+    tgen = _tgen()
+    layout(tgen, v6=True, svi4=True)
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    kw = {"vrrp": {"preempt": False}}
+    try:
+        configure_all(tgen, af="ipv4", **kw)
+        expect(check_classic, tgen, "gw1", count=60)
+        gw1.cmd_raises("ip link del %s" % VRRP_DEV4)
+        expect(
+            lambda: None
+            if zebra_status(gw2)["ipv4"] == "Master"
+            else "gw2: %s" % zebra_status(gw2),
+            count=60,
+        )
+        add_macvlan(gw1, VRRP_DEV4, SVI, VRRP_MAC4, mode=VRRP_MODE)
+        addr(gw1, VRRP_DEV4, vip(VNI) + "/32")
+        split = {"gw1": {"ipv4": "Backup", "ipv6": "Master"}}
+        split["gw2"] = {"ipv4": "Master", "ipv6": "Backup"}
+
+        def check_split():
+            got = {gw: zebra_status(tgen.gears[gw]) for gw in GATEWAYS}
+            return None if got == split else "zebra %s, expected %s" % (got, split)
+
+        expect(check_split, count=60)
+        for gw in GATEWAYS:
+            configure(tgen, gw, af="ipv6", **kw)
+            samples = sample_roles(tgen, settled, read=zebra_status)
+            assert settled(samples[-1]), "%s: not settled: %s" % (gw, samples[-1])
+            assert not two_masters(samples, ("ipv4",)), "%s: two IPv4 masters: %s" % (
+                gw,
+                two_masters(samples, ("ipv4",)),
+            )
+    finally:
+        configure_all(tgen, af="ipv6")
+    expect(check_over6, tgen, "gw1", count=60)
 
 
 DEVICE = {

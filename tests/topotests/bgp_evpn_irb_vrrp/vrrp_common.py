@@ -520,13 +520,22 @@ def vrrpd_status(node, families=FAMILIES):
     }
 
 
-def sample_roles(tgen, done, count=200, families=FAMILIES):
-    """Samples of the set's vrrpd status on both gateways, each
-    {gateway: {family: status}}, taken one after the other until done(sample)
-    is true or count samples are taken."""
+def zebra_status(node, families=FAMILIES):
+    """{family: state} of the set in zebra's oper state, capitalized as
+    vrrpd's status (Master, Backup, Initialize), None without one."""
+    oper = vrrp_oper(node)
+    return {
+        fam: (oper.get("%s-state" % fam) or "").capitalize() or None for fam in families
+    }
+
+
+def sample_roles(tgen, done, count=200, families=FAMILIES, read=vrrpd_status):
+    """Samples of the set's status on both gateways, each {gateway:
+    {family: status}}, as read() gives it (vrrpd's unless given), taken one
+    after the other until done(sample) is true or count samples are taken."""
     samples = []
     for _ in range(count):
-        sample = {gw: vrrpd_status(tgen.gears[gw], families) for gw in GATEWAYS}
+        sample = {gw: read(tgen.gears[gw], families) for gw in GATEWAYS}
         samples.append(sample)
         if done(sample):
             break
