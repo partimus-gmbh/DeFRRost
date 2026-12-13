@@ -1270,7 +1270,16 @@ that elects for the family, as zebra knows it from vrrpd:
    - "group-id 2 in use on vlan100": a classic ``vrrp 2`` on the SVI holds
      the VRID.
    - "No primary IPv4 address", "No IPv6 link-local on the base interface":
-     the SVI lacks the source address of the instance.
+     the SVI lacks the source address of the instance. An instance runs
+     only while the address it sends from is on the SVI: when that address
+     goes, the instance stops (a master sends priority 0) and starts again
+     from another address of the SVI once there is one.
+   - "zebra connected anew": vrrpd met a new zebra, which has not bound the
+     instance yet.
+   - "the IPv6 binding has the IPv4 addresses' device", "vr100 is not the
+     device of group-id 3", "the IPv4 and IPv6 bindings name different
+     SVIs": zebra's binding and the configuration vrrpd holds do not agree
+     yet. vrrpd runs nothing for the set until they do.
 
 ``advertise-state`` of a vrrp set reads ``standby`` while this node is not
 the master of a family of the set, and ``send-state`` of the router
@@ -1283,8 +1292,11 @@ While zebra is down the kernel keeps what zebra put there: the protodown
 flags, the bridge's entries and zebra's filters. A zebra restarted on the
 backup holds the devices again once it has loaded the set, and the backup
 routes nothing at any moment of the restart. A zebra restarted on the master
-binds the set again and learns vrrpd's state, and the node is master again.
-The restart on the master is no hitless one.
+binds the set again. vrrpd ends the set's virtual routers with the zebra
+session that bound them: the master sends priority 0 when vrrpd meets the
+new zebra, the other node takes over, and this node returns by its
+priority and ``preempt`` once the new zebra has bound the set. The restart
+on the master is no hitless one.
 
 IPv4 addresses over the IPv6 instance
 """""""""""""""""""""""""""""""""""""
@@ -1393,6 +1405,9 @@ Out of scope:
   master drops it (split horizon). Bounded by the BGP hold time. RFC 9135
   has no active and standby model, so no spec text covers it.
 - Hitless zebra restart on the master.
+- A device of a vrrp set set administratively down by hand. Keep the
+  devices of a set administratively up: a node whose device is down by
+  hand can become master without sending.
 - Coupling the two instances of a set.
 - For ``external-vrrp``: any state of the VRRP program other than the
   addresses on the device. A program that keeps the addresses on two
