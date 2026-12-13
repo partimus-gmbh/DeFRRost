@@ -1884,7 +1884,7 @@ static enum zsvc_adv_state zsvc_set_eval_part6(const struct zsvc_vpls *vpls, str
 					       void *arg, int state4, char *why, size_t whylen)
 {
 	enum zsvc_adv_state state6;
-	char why6[256];
+	char why6[256] = "";
 
 	state6 = zsvc_part_eval(vpls, svi, part, cb, arg, why6, sizeof(why6));
 	if (state4 >= 0 && (int)state6 <= state4)
