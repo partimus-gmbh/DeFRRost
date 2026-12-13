@@ -3162,11 +3162,10 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 			if (!o->op_want && o->seen_len)
 				p.prefixlen = o->seen_len;
 			tmp.address = &p;
-			if (o->op_want && p.family == AF_INET6)
-				SET_FLAG(tmp.flags, ZEBRA_IFA_NODAD);
 			c = &tmp;
 		}
-		(void)dplane_intf_addr_request(ifp, c, o->op_want, o->op);
+		(void)dplane_intf_addr_request(ifp, c, o->op_want, o->addr.family == AF_INET6,
+					       o->op);
 		break;
 	case ZSVC_KP:
 		o->op_rc = zsvc_p_rc(o, ifp->info, o->want);

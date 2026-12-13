@@ -473,7 +473,7 @@ struct connected {
 #define ZEBRA_IFA_NOPREFIXROUTE (1 << 3)
 #define ZEBRA_IFA_TENTATIVE     (1 << 4)
 #define ZEBRA_IFA_DADFAILED     (1 << 5)
-/* an IPv6 address to add without duplicate address detection */
+/* the kernel holds the IPv6 address without duplicate address detection */
 #define ZEBRA_IFA_NODAD (1 << 6)
 
 	/* N.B. the ZEBRA_IFA_PEER flag should be set if and only if

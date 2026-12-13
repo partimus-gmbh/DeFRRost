@@ -814,7 +814,8 @@ static enum zebra_dplane_result pw_update_internal(struct zebra_pw *pw,
 						   enum dplane_op_e op);
 static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
 							  const struct connected *ifc,
-							  enum dplane_op_e op, uint32_t req_id);
+							  enum dplane_op_e op, uint32_t req_id,
+							  bool nodad);
 static enum zebra_dplane_result
 mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct interface *br_ifp,
 		  vlanid_t vid, const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
@@ -6092,7 +6093,7 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 	}
 #endif
 
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0, false);
 }
 
 /*
@@ -6101,23 +6102,31 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc)
 {
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0, false);
 }
 
-/* An address in or out for a requester that knows its result by req_id. */
+/*
+ * An address in or out for a requester that knows its result by req_id.
+ * nodad: an IPv6 address goes in without duplicate address detection.
+ */
 enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 						  const struct connected *ifc, bool install,
-						  uint32_t req_id)
+						  bool nodad, uint32_t req_id)
 {
 	return intf_addr_update_internal(ifp, ifc,
 					 install ? DPLANE_OP_ADDR_INSTALL
 						 : DPLANE_OP_ADDR_UNINSTALL,
-					 req_id);
+					 req_id, install && nodad);
 }
 
+/*
+ * ifc's flags are what zebra knows of the address: what the kernel
+ * reported of it is no request. nodad is asked for by the caller alone.
+ */
 static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
 							  const struct connected *ifc,
-							  enum dplane_op_e op, uint32_t req_id)
+							  enum dplane_op_e op, uint32_t req_id,
+							  bool nodad)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret = EINVAL;
@@ -6156,7 +6165,7 @@ static enum zebra_dplane_result intf_addr_update_internal(const struct interface
 	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_SECONDARY))
 		ctx->u.intf.flags |= DPLANE_INTF_SECONDARY;
 
-	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_NODAD))
+	if (nodad)
 		ctx->u.intf.flags |= DPLANE_INTF_NODAD;
 
 	if (ifc->label) {

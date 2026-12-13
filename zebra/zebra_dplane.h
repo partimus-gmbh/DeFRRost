@@ -1093,10 +1093,13 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 					      const struct connected *ifc);
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc);
-/* as the two above, req_id comes back with the result */
+/*
+ * As the two above, req_id comes back with the result. nodad: an IPv6
+ * address goes in without duplicate address detection.
+ */
 enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 						  const struct connected *ifc, bool install,
-						  uint32_t req_id);
+						  bool nodad, uint32_t req_id);
 
 /*
  * Enqueue interface link changes for the dataplane.
