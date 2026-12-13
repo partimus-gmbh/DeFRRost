@@ -26,6 +26,10 @@ zebra made is neither done nor answered for that long.
 - sharpd holds gw2's IPv4 device protodown while the set holds it, the set
   is removed on gw2, and sharpd lets go while the device's release is
   outstanding: in the end the device is not protodown.
+- sharpd asks for a device's protodown and for the opposite while the
+  first request is outstanding: the second request decides.
+- gw2 goes master, backup and master again while zebra's steps for each
+  flip are outstanding: in the end it serves, its devices not protodown.
 - The SVI under the sets, which no configuration names, deleted on the
   master and, in a second case, on the backup while zebra's main thread
   is slow: vrrpd keeps running, the set names why it does
@@ -402,6 +406,102 @@ def test_client_cancels_during_release():
         gw2.vtysh_cmd("no sharp interface %s protodown" % VRRP_DEV4)
         configure(tgen, "gw2")
     expect(check_gw, tgen, "gw1", count=60)
+
+
+# a device of gw2 that no set names (a macvlan: protodown needs a
+# device that supports it), and the device it is stacked on
+PLAIN = "pd0"
+LOWER = "pd1"
+
+
+def check_sharp_hold(node, dev):
+    "dev is protodown for sharpd alone: in the kernel, its reasons, and in zebra."
+    kernel, zebra, reason = protodown(node, dev)
+    k = json.loads(node.cmd_raises("ip -d -j link show dev %s" % dev))[0]
+    if not kernel or zebra != "on" or reason != "(sharp)":
+        return "%s %s: kernel %s %s, zebra %s %s, expected protodown for sharp" % (
+            node.name,
+            dev,
+            kernel,
+            k.get("proto_down_reason"),
+            zebra,
+            reason,
+        )
+    return None
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_opposite_requests_last_decides(held):
+    """sharpd asks for the protodown of a device of gw2 that no set names,
+    and for the opposite right after, both requests outstanding: the
+    second one decides, in the kernel and in zebra. First from a device
+    that is up (protodown, then not), then from one sharpd holds (not,
+    then protodown again)."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("ip link add %s type dummy" % LOWER)
+    gw2.cmd_raises(
+        "ip link add link %s name %s type macvlan mode bridge" % (LOWER, PLAIN)
+    )
+    gw2.cmd_raises("ip link set %s up" % LOWER)
+    gw2.cmd_raises("ip link set %s up" % PLAIN)
+    try:
+        if held:
+            gw2.vtysh_cmd("sharp interface %s protodown" % PLAIN)
+            expect(check_sharp_hold, gw2, PLAIN, count=30)
+        else:
+            expect(check_released, gw2, PLAIN, count=30)
+        slow = SlowDataplane(gw2)
+        try:
+            if held:
+                gw2.vtysh_cmd("no sharp interface %s protodown" % PLAIN)
+                gw2.vtysh_cmd("sharp interface %s protodown" % PLAIN)
+            else:
+                gw2.vtysh_cmd("sharp interface %s protodown" % PLAIN)
+                gw2.vtysh_cmd("no sharp interface %s protodown" % PLAIN)
+            # both requests done and answered
+            time.sleep(3 * DELAY)
+        finally:
+            slow.stop()
+        check = check_sharp_hold if held else check_released
+        expect(check, gw2, PLAIN, count=30)
+        holds(check, gw2, PLAIN, seconds=3)
+    finally:
+        gw2.vtysh_cmd("no sharp interface %s protodown" % PLAIN)
+        gw2.cmd("ip link del %s" % LOWER)
+
+
+def vrrpd_role(node, role):
+    "Whether vrrpd of node has the role for both families of the set."
+    out = node.vtysh_cmd("show vrrp json", isjson=True, daemon="vrrpd")
+    status = [vr.get(f, {}).get("status") for vr in out for f in ("v4", "v6")]
+    return bool(status) and all(s == role for s in status)
+
+
+def test_flips_faster_than_the_kernel():
+    """gw2 goes master, backup, master again by its priority (200, 100,
+    200) while each of zebra's kernel requests waits: every flip lands
+    before the kernel answered the steps of the one before. In the end gw2
+    is master and its devices are not protodown. Priority back, gw1 is
+    master."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    slow = SlowDataplane(gw2)
+    try:
+        configure(tgen, "gw2", priority=200)
+        wait_for(lambda: vrrpd_role(gw2, "Master"), seconds=60)
+        configure(tgen, "gw2")
+        wait_for(lambda: vrrpd_role(gw2, "Backup"), seconds=60)
+        configure(tgen, "gw2", priority=200)
+        wait_for(lambda: vrrpd_role(gw2, "Master"), seconds=60)
+    finally:
+        slow.stop()
+    try:
+        expect(check_gw, tgen, "gw2", count=90)
+        holds(check_gw, tgen, "gw2", seconds=3)
+    finally:
+        configure(tgen, "gw2")
+    expect(check_gw, tgen, "gw1", count=90)
 
 
 def check_vrrpd_without_svi(node):

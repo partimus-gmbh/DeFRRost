@@ -47,6 +47,11 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
   holds it: the node becoming master takes zebra's reason off, the device
   stays down for the other reason with no refusal named, and serves once
   that program lets go.
+- A device no set names, protodown by zebra's reason when zebra starts
+  (alone or with another program's reason): zebra takes its reason off
+  and the flag follows the reasons left.
+- zebra stopped while sharpd holds such a device: the kernel keeps the
+  flag with zebra's reason, zebra started releases both.
 """
 
 import json
@@ -745,6 +750,138 @@ def test_reason_released_under_another_reason():
     finally:
         set_priority(tgen, "gw2", PRIORITY["gw2"])
     expect(check_master, tgen, "gw1", count=60)
+
+
+# a device of gw2 that no set names (a macvlan: protodown needs a
+# device that supports it), and the device it is stacked on
+PLAIN = "pd0"
+LOWER = "pd1"
+
+
+def daemon_gone(node, daemon):
+    out = node.cmd("vtysh -d %s -c 'show version' 2>&1" % daemon)
+    return None if "is not running" in out or "Exiting" in out else out
+
+
+def stop_daemon(node, daemon):
+    "End daemon on node with SIGTERM, as an operator stops it."
+    assert node.signal_locked_pidfile("/var/run/frr/%s.pid" % daemon, signal.SIGTERM)
+    expect(daemon_gone, node, daemon)
+
+
+def kernel_protodown(node, dev):
+    "(flag, reasons) of dev as the kernel reports them."
+    k = json.loads(node.cmd_raises("ip -d -j link show dev %s" % dev))[0]
+    return k.get("proto_down", False), {str(r) for r in k.get("proto_down_reason", [])}
+
+
+def check_kernel_protodown(node, dev, flag, reasons):
+    got = kernel_protodown(node, dev)
+    if got != (flag, set(reasons)):
+        return (
+            "%s %s: the kernel reports protodown %s for the reasons %s, expected %s %s"
+            % (
+                node.name,
+                dev,
+                got[0],
+                sorted(got[1]),
+                flag,
+                sorted(reasons),
+            )
+        )
+    return None
+
+
+def check_plain(node, flag, reasons, zebra_reason):
+    """PLAIN as the kernel has it (flag, reasons) and as zebra has it: on
+    with zebra_reason in its reasons, or off if zebra_reason is None."""
+    r = check_kernel_protodown(node, PLAIN, flag, reasons)
+    if r:
+        return r
+    _, zebra, reason = protodown(node, PLAIN)
+    if zebra_reason is None and zebra != "off":
+        return "%s %s: zebra protodown %s %s, expected off" % (
+            node.name,
+            PLAIN,
+            zebra,
+            reason,
+        )
+    if zebra_reason and (zebra != "on" or zebra_reason not in (reason or "")):
+        return "%s %s: zebra protodown %s %s, expected on for %s" % (
+            node.name,
+            PLAIN,
+            zebra,
+            reason,
+            zebra_reason,
+        )
+    return None
+
+
+@pytest.mark.parametrize(
+    "other, after",
+    [(False, (False, (), None)), (True, (True, (OTHER_REASON,), "external"))],
+)
+def test_startup_sweep_leaves_flag_with_reasons(other, after):
+    """A device of gw2 that no set names is protodown by zebra's reason, as
+    an earlier zebra left it, and (other) by another program's reason
+    too. zebra started takes its reason off: the flag goes with it, or
+    stays for the other program's reason alone."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("ip link add %s type dummy" % LOWER)
+    gw2.cmd_raises(
+        "ip link add link %s name %s type macvlan mode bridge" % (LOWER, PLAIN)
+    )
+    gw2.cmd_raises("ip link set %s up" % LOWER)
+    gw2.cmd_raises("ip link set %s up" % PLAIN)
+    try:
+        kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
+        reasons = [FRR_REASON] + ([OTHER_REASON] if other else [])
+        for r in reasons:
+            gw2.cmd_raises("ip link set %s protodown_reason %s on" % (PLAIN, r))
+        gw2.cmd_raises("ip link set %s protodown on" % PLAIN)
+        start_router_daemons(tgen, "gw2", ["zebra"])
+        expect(check_plain, gw2, *after, count=30)
+        holds(check_plain, gw2, *after, seconds=3)
+    finally:
+        gw2.cmd(
+            "ip link set %s protodown_reason %s off protodown off"
+            % (PLAIN, OTHER_REASON)
+        )
+        gw2.cmd("ip link del %s" % LOWER)
+    expect(check_master, tgen, "gw1", count=60)
+    expect(check_held, gw2)
+
+
+def test_exit_leaves_flag_with_reasons():
+    """sharpd holds a device of gw2 that no set names protodown. zebra
+    stopped: the kernel keeps the device down with zebra's reason, flag
+    and reason together. zebra started again, sharpd's hold is not in
+    the new run: the device is protodown for no one."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("ip link add %s type dummy" % LOWER)
+    gw2.cmd_raises(
+        "ip link add link %s name %s type macvlan mode bridge" % (LOWER, PLAIN)
+    )
+    gw2.cmd_raises("ip link set %s up" % LOWER)
+    gw2.cmd_raises("ip link set %s up" % PLAIN)
+    try:
+        gw2.vtysh_cmd("sharp interface %s protodown" % PLAIN)
+        expect(check_plain, gw2, True, (FRR_REASON,), "sharp", count=30)
+        stop_daemon(gw2, "zebra")
+        try:
+            down = check_kernel_protodown(gw2, PLAIN, True, (FRR_REASON,))
+        finally:
+            start_router_daemons(tgen, "gw2", ["zebra"])
+        assert down is None, down
+        expect(check_plain, gw2, False, (), None, count=30)
+        holds(check_plain, gw2, False, (), None, seconds=3)
+    finally:
+        gw2.vtysh_cmd("no sharp interface %s protodown" % PLAIN)
+        gw2.cmd("ip link del %s" % LOWER)
+    expect(check_master, tgen, "gw1", count=60)
+    expect(check_held, gw2)
 
 
 if __name__ == "__main__":
