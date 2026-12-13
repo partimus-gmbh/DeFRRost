@@ -6,7 +6,8 @@
 # The tests of the tools of tools/fork/: each check refuses its file that
 # must fail, with the file and the line, and passes its file that must pass.
 # Over a commit range a check looks at the lines the range adds to the
-# files of the list, in a repository made for the test.
+# files of the list, in a repository made for the test. The size report
+# marks what is over its limits and never fails.
 #
 # usage: run.sh
 # Exit: 0 all passed, 1 one failed.
@@ -67,5 +68,18 @@ check check-xpath-key.sh xpath-key-fails.c.test 1 "4 5 6"
 check check-xpath-key.sh xpath-key-passes.c.test 0 ""
 range check-xpath-key.sh xpath-key-fails.c.test "fork.c:5 fork.c:6 fork.c:7"
 range check-xpath-key.sh xpath-key-passes.c.test ""
+
+# the size report marks the function over a complexity of 15, and is
+# advisory: its exit is 0
+out=$("$fork/report-size.py" --files "$here/size-sample.c.test")
+rc=$?
+if [ $rc = 0 ] && printf '%s\n' "$out" | grep -qE '^! +[0-9]+ +23 .* branchy\(\)$' &&
+	printf '%s\n' "$out" | grep -qE '^ +[0-9]+ +2 .* small\(\)$'; then
+	echo "report-size.py size-sample.c.test: OK"
+else
+	echo "report-size.py size-sample.c.test: exit $rc: failed"
+	printf '%s\n' "$out"
+	fail=1
+fi
 
 exit $fail
