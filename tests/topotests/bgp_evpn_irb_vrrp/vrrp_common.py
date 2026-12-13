@@ -511,6 +511,40 @@ def check_role(node, role, families=FAMILIES):
     return None
 
 
+def vrrpd_status(node, families=FAMILIES):
+    "{family: status} of the set's instances in vrrpd, None without a router."
+    vr = vrrpd_router(node) or {}
+    return {
+        fam: vr.get("v4" if fam == "ipv4" else "v6", {}).get("status")
+        for fam in families
+    }
+
+
+def sample_roles(tgen, done, count=200, families=FAMILIES):
+    """Samples of the set's vrrpd status on both gateways, each
+    {gateway: {family: status}}, taken one after the other until done(sample)
+    is true or count samples are taken."""
+    samples = []
+    for _ in range(count):
+        sample = {gw: vrrpd_status(tgen.gears[gw], families) for gw in GATEWAYS}
+        samples.append(sample)
+        if done(sample):
+            break
+    return samples
+
+
+def two_masters(samples, families=FAMILIES):
+    """The samples at which both gateways are master of a family and still
+    are at the next sample: the hand-over to a preempting node takes one
+    advertisement, which two samples one after the other can straddle."""
+    both = [
+        i
+        for i, s in enumerate(samples)
+        if any(all(s[gw][fam] == "Master" for gw in GATEWAYS) for fam in families)
+    ]
+    return [(i, samples[i]) for i in both if i + 1 in both]
+
+
 def master_of(master, families=FAMILIES):
     "{family: gateway}: master names one gateway for all families or is such a dict."
     if isinstance(master, dict):

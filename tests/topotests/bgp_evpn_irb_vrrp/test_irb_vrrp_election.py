@@ -18,13 +18,18 @@ families, gw2 backup, in the set's oper state and in "show vrrp json".
 Only the master's devices are out of protodown and only its routes of
 the set's MACs reach the spine, static (sticky, sequence 0). The master
 role moves with a priority change, with the master's device gone and
-back, and with the master's vrrpd stopped and started again. A classic
+back, and with the master's vrrpd stopped and started again. A zebra
+restart on the master ends gw1's virtual router with the zebra session
+that bound it: gw2 takes over and gw1 comes back by preempt. A set removed
+and a device made again under its name while zebra is down leave nothing
+of the old binding. A classic
 virtual router with the set's VRID on the SVI keeps the set in
 initialize, its devices held by the services engine whatever the classic
 router asks for. The macvlan mode is read: private and source get no
 binding. The new memory types return to zero with the set gone.
 """
 
+import json
 import os
 import sys
 
@@ -40,6 +45,7 @@ from lib.mgmt_edit import config, config_loads_ok, config_subscribers
 from lib.topogen import get_topogen
 
 from vrrp_common import (
+    FAMILIES,
     GATEWAYS,
     GROUP_ID,
     MODULE,
@@ -72,8 +78,10 @@ from vrrp_common import (
     holds,
     node_dataplane,
     protodown,
+    sample_roles,
     set_leaf,
     start,
+    two_masters,
     vip,
     vip6,
     vrrp_oper,
@@ -347,15 +355,97 @@ def test_master_vrrpd_stopped_and_started():
     expect(check_classic, gw1, 60)
 
 
+def gw1_back(sample):
+    "gw1 is master of both families in vrrpd, gw2 backup."
+    return all(sample["gw1"][f] == "Master" for f in FAMILIES) and all(
+        sample["gw2"][f] == "Backup" for f in FAMILIES
+    )
+
+
 def test_master_zebra_restart():
-    """zebra restarts on the master: the new zebra takes the set from
-    mgmtd, binds it again and learns vrrpd's states, gw1 is master again."""
+    """zebra restarts on the master gw1: gw1's virtual router ends with the
+    zebra session that bound it (priority 0), so gw2 is master of both
+    families right after. The new zebra binds the set again and gw1 takes
+    over by its priority and preempt. One master per family at every
+    sample."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
+    expect(check_master, tgen, "gw1", count=60)
     gw1.net.killRouterDaemons(["zebra"])
     error = gw1.net.startRouterDaemons(["zebra"])
     assert error == "", error
+    taken = []
+
+    def back(sample):
+        if all(sample["gw2"][f] == "Master" for f in FAMILIES):
+            taken.append(sample)
+        return bool(taken) and gw1_back(sample)
+
+    # vrrpd may meet the new zebra after the first samples
+    samples = sample_roles(tgen, back, count=400)
+    assert taken, "gw2 never master of both families after the restart: %s" % (samples)
+    assert gw1_back(samples[-1]), "gw1 not master again: %s" % samples[-1]
+    assert not two_masters(samples), "two masters: %s" % two_masters(samples)
     expect(check_master, tgen, "gw1", count=60)
+
+
+def stop_zebra(tgen, gw):
+    tgen.gears[gw].net.killRouterDaemons(["zebra"])
+
+
+def start_zebra(tgen, gw):
+    error = tgen.gears[gw].net.startRouterDaemons(["zebra"])
+    assert error == "", error
+
+
+def test_set_removed_while_zebra_down():
+    """zebra stopped on gw1, the set removed through mgmtd, zebra started:
+    the binding of the old zebra does not keep the set in vrrpd, vrrpd
+    holds no set. Back, gw1 is master again."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    stop_zebra(tgen, "gw1")
+    try:
+        edit_ok(gw1, "remove", VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']")
+    finally:
+        start_zebra(tgen, "gw1")
+    expect(check_mem, gw1, MEM_ZEBRA, 0)
+    expect(check_mem, gw1, MEM_VRRPD, 0, daemon="vrrpd")
+    assert vrrpd_router(gw1) is None, vrrpd_router(gw1)
+    expect(check_role, tgen.gears["gw2"], "master")
+    edit_ok(gw1, "merge", ROOT, services("gw1"))
+    expect(check_master, tgen, "gw1", count=60)
+
+
+PLACEHOLDER = "vrhold"
+
+
+def ifindex(node, dev):
+    return json.loads(node.cmd_raises("ip -j link show dev %s" % dev))[0]["ifindex"]
+
+
+def test_device_replaced_while_zebra_down():
+    """zebra stopped on the master gw1, its IPv4 device deleted and made
+    again under its name: the new zebra binds the instance to the new
+    device and vrrpd makes the virtual router anew on it. gw1 sends from
+    the new device and is master again, gw2 backup."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    expect(check_master, tgen, "gw1", count=60)
+    old = ifindex(gw1, VRRP_DEV4)
+    stop_zebra(tgen, "gw1")
+    try:
+        gw1.cmd_raises("ip link del %s" % VRRP_DEV4)
+        # the kernel may give a new device the index just freed
+        gw1.cmd_raises("ip link add %s type dummy" % PLACEHOLDER)
+        add_macvlan(gw1, VRRP_DEV4, SVI, VRRP_MAC4, mode=VRRP_MODE)
+        addr(gw1, VRRP_DEV4, vip(VNI) + "/32")
+        gw1.cmd_raises("ip link del %s" % PLACEHOLDER)
+    finally:
+        start_zebra(tgen, "gw1")
+    assert ifindex(gw1, VRRP_DEV4) != old, "%s keeps index %d" % (VRRP_DEV4, old)
+    expect(check_master, tgen, "gw1", count=60)
+    holds(check_master, tgen, "gw1", seconds=5)
 
 
 def test_devices_appear_after_the_config():
