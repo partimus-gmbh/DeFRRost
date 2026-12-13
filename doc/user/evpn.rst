@@ -1157,8 +1157,9 @@ Refused at commit:
 The devices of a vrrp set
 """""""""""""""""""""""""
 
-The operator builds the devices and puts the addresses on them, as for every
-set: zebra creates no devices and installs no addresses.
+The operator builds the devices, as for every set: zebra creates no devices.
+Unlike other sets, zebra puts the set's addresses on its macvlans and takes
+them off, see below.
 
 - The SVI carries the node's unique MAC and addresses
   (``unique-on-interface svi``). The IPv4 instance sends its advertisements
@@ -1169,7 +1170,8 @@ set: zebra creates no devices and installs no addresses.
 - Each family of the set is a macvlan on the SVI, in the SVI's VRF, with the
   VRRP MAC of the family: ``00:00:5e:00:01:<group-id>`` with the IPv4
   addresses, ``00:00:5e:00:02:<group-id>`` with the IPv6 link-local and
-  addresses. The addresses stay on the macvlans in every VRRP state.
+  addresses. zebra takes the addresses off the macvlans of a node that
+  does not serve, see below.
 - The macvlans are in mode ``bridge``. vrrpd listens on the SVI, and a
   macvlan in mode ``private`` or ``source`` takes the master's
   advertisements for itself, so the SVI never sees them. zebra reads the
@@ -1404,6 +1406,42 @@ Out of scope:
 - A foreign tc filter at zebra's preference that keeps zebra's filter out:
   the standby routes on that node, reported in ``advertise-detail``.
 - More than two nodes are not excluded, and tested with two.
+- A kernel that refuses the drop filter on the node that stops serving,
+  while the other node takes over: both nodes route for the MAC until a
+  retry of zebra's succeeds, and the node that stops keeps announcing the
+  MAC until then. zebra retries, and ``advertise-detail`` of the set names
+  the refused step. VRRP has no acknowledgement between the two nodes, so
+  the new master does not wait for the old one. Promise 9 holds where the
+  kernel takes the filter.
+- A change made while zebra is not running, or while the set's bridge
+  domain does not resolve (for example its VNI mapping removed), is
+  followed once zebra runs and the bridge domain resolves again, not
+  before. Until then the kernel keeps what it has. A node that was master
+  when its zebra stopped, and whose bridge domain does not resolve when
+  zebra starts, keeps its local entry and the set's addresses and routes
+  for the MAC beside the new master. A set removed while its bridge domain
+  does not resolve keeps its node held as a standby for its MAC. A set
+  removed while zebra is not running leaves the bridge's local entry for
+  its MAC in place. Change or remove the set first, while zebra runs and
+  the bridge domain resolves, then change the bridge domain.
+- The bridge's rows for the MAC of a vrrp or ``external-vrrp`` set are
+  zebra's. zebra corrects the bridge's own local entry when it is deleted
+  on the serving node or added on a node that does not serve. Any other
+  row for the MAC put in or replaced by hand is not kept in step: a
+  forwarding row on a port that replaces the serving node's local entry,
+  or a local entry that replaces the sticky remote entry toward the
+  serving node, which zebra then removes without putting the remote entry
+  back. Hosts behind that node can lose the gateway. Leave these rows to
+  zebra.
+- Switching the bridge between VLAN-aware and not VLAN-aware under a set:
+  zebra can remove the new local entry for the MAC while it takes the old
+  one out. Remove the set first, switch the bridge, then add the set
+  again.
+- Addresses of the operator's own on a vrrp set's macvlan. The macvlan
+  carries the set's addresses only. An address put there besides them can
+  go when zebra takes the set's addresses off: an IPv4 secondary of a set
+  address goes with it when ``promote_secondaries`` is off. Put such an
+  address on another device.
 
 Limits of this version
 """"""""""""""""""""""
