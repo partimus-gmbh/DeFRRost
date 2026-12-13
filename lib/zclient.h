@@ -1179,6 +1179,12 @@ struct zapi_svc_vrrp_key {
  */
 struct zapi_svc_vrrp_binding {
 	struct zapi_svc_vrrp_key key;
+	/*
+	 * zebra's number of this binding, new for every change of it and for
+	 * every new subscriber. vrrpd echoes it in its state reports: zebra
+	 * takes a report only for the binding it sent last.
+	 */
+	uint32_t generation;
 	bool bound;
 	ifindex_t parent;
 	ifindex_t device;
@@ -1195,6 +1201,7 @@ enum zapi_svc_vrrp_fsm {
 
 struct zapi_svc_vrrp_state {
 	struct zapi_svc_vrrp_key key;
+	uint32_t generation; /* of the binding the instance runs on */
 	enum zapi_svc_vrrp_fsm state;
 	/* why the instance is in initialize, "" otherwise */
 	char reason[ZAPI_SVC_REASON_SIZE];

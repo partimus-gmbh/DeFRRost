@@ -1140,6 +1140,8 @@ struct zsvc_vrrp_inst {
 
 /* the vrrpd that asked for the bindings (ZEBRA_SVC_VRRP_SUBSCRIBE) */
 static struct zserv *zsvc_vrrp_client;
+/* the generation of the last binding sent, see struct zapi_svc_vrrp_binding */
+static uint32_t zsvc_vrrp_generation;
 
 static void zsvc_vrrp_key(struct zapi_svc_vrrp_key *key, const struct zsvc_anycast *set, int family)
 {
@@ -1373,7 +1375,10 @@ static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
 			    b.parent == inst->bind.parent && b.device == inst->bind.device &&
 			    b.device4 == inst->bind.device4 && !strcmp(b.reason, inst->bind.reason))
 				continue;
+			/* a new binding: what vrrpd reported was of the old one */
+			b.generation = ++zsvc_vrrp_generation;
 			inst->bind = b;
+			inst->reported = false;
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug("frr-services: vpls %s set %s: VRRP %s instance %s%s",
 					   vpls->name, set->name, ipv6 ? "IPv6" : "IPv4",
@@ -1398,6 +1403,7 @@ static void zsvc_vrrp_sweep(void)
 			continue;
 		}
 		if (inst->sent && inst->bind.bound) {
+			inst->bind.generation = ++zsvc_vrrp_generation;
 			inst->bind.bound = false;
 			strlcpy(inst->bind.reason, "the set is not configured",
 				sizeof(inst->bind.reason));
@@ -1407,17 +1413,34 @@ static void zsvc_vrrp_sweep(void)
 	}
 }
 
-/* ZEBRA_SVC_VRRP_SUBSCRIBE: vrrpd connected, every binding is sent again. */
+/*
+ * ZEBRA_SVC_VRRP_SUBSCRIBE: vrrpd connected, every binding is sent again,
+ * as a new generation: no state of an earlier client counts.
+ */
 void zsvc_vrrp_subscribe(struct zserv *client)
 {
 	struct zsvc_vrrp_inst **i;
+	struct zsvc_l3vpn *l3vpn;
+	struct zsvc_vpls *vpls;
 
+	if (client->proto != ZEBRA_ROUTE_VRRP) {
+		zlog_warn("frr-services: %s asks for the VRRP bindings, which are vrrpd's: ignored",
+			  zebra_route_string(client->proto));
+		return;
+	}
 	if (zsvc_vrrp_client && zsvc_vrrp_client != client)
 		zlog_warn("frr-services: %s takes the VRRP bindings over from another client",
 			  zebra_route_string(client->proto));
 	zsvc_vrrp_client = client;
-	darr_foreach_p (zsvc_vrrp_insts, i)
+	darr_foreach_p (zsvc_vrrp_insts, i) {
+		(*i)->reported = false;
+		(*i)->bind.generation = ++zsvc_vrrp_generation;
 		zsvc_vrrp_send(*i);
+	}
+	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn)
+		frr_each (zsvc_vplss, &l3vpn->vplss, vpls)
+			if (vpls->vrrp_sets)
+				zsvc_vpls_schedule(vpls);
 }
 
 /* vrrp/ipv4-state, vrrp/ipv6-state */
@@ -1452,7 +1475,17 @@ void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_sta
 			  zebra_route_string(client->proto));
 		return;
 	}
-	inst = zsvc_vrrp_inst_get(&st->key);
+	/* a report counts only for the binding zebra sent last */
+	inst = zsvc_vrrp_inst_find(&st->key);
+	if (!inst || !inst->sent || !inst->bind.bound || st->generation != inst->bind.generation) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("frr-services: l3vpn %s vpls %s set %s: VRRP %s state of binding %u ignored, the binding is %u%s",
+				   st->key.l3vpn, st->key.vpls, st->key.set,
+				   st->key.family == AF_INET6 ? "IPv6" : "IPv4", st->generation,
+				   inst ? inst->bind.generation : 0,
+				   inst && inst->sent && !inst->bind.bound ? " and not bound" : "");
+		return;
+	}
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("frr-services: l3vpn %s vpls %s set %s: VRRP %s instance %s%s%s",
 			   st->key.l3vpn, st->key.vpls, st->key.set,

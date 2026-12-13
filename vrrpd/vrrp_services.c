@@ -126,6 +126,8 @@ static void vrrp_svc_report(struct vrrp_svc_set *s, int family)
 
 	st.key = s->key;
 	st.key.family = family;
+	/* the state is of the binding zebra sent last: zebra takes no other */
+	st.generation = s->bind[idx].generation;
 	if (s->vr)
 		r = family == AF_INET6 ? s->vr->v6 : s->vr->v4;
 	if (r && r->fsm.state == VRRP_STATE_MASTER)
@@ -150,7 +152,7 @@ static void vrrp_svc_report(struct vrrp_svc_set *s, int family)
 			strlcpy(st.reason, "not started", sizeof(st.reason));
 	}
 	if (s->sent[idx] && s->state[idx].state == st.state &&
-	    !strcmp(s->state[idx].reason, st.reason))
+	    s->state[idx].generation == st.generation && !strcmp(s->state[idx].reason, st.reason))
 		return;
 	if (vrrp_zebra_svc_state_send(&st) != 0)
 		return;

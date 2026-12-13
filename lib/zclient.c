@@ -2957,6 +2957,7 @@ int zapi_svc_vrrp_binding_encode(struct stream *s, const struct zapi_svc_vrrp_bi
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_SVC_VRRP_BINDING, VRF_DEFAULT);
 	zapi_svc_vrrp_key_put(s, &b->key);
+	stream_putl(s, b->generation);
 	stream_putc(s, b->bound);
 	if (b->bound) {
 		stream_putl(s, b->parent);
@@ -2975,6 +2976,7 @@ int zapi_svc_vrrp_binding_decode(struct stream *s, struct zapi_svc_vrrp_binding 
 	memset(b, 0, sizeof(*b));
 	if (zapi_svc_vrrp_key_get(s, &b->key))
 		return -1;
+	STREAM_GETL(s, b->generation);
 	STREAM_GETC(s, bound);
 	b->bound = !!bound;
 	if (b->bound) {
@@ -2997,6 +2999,7 @@ enum zclient_send_status zapi_svc_vrrp_state_send(struct zclient *zclient,
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_SVC_VRRP_STATE, VRF_DEFAULT);
 	zapi_svc_vrrp_key_put(s, &st->key);
+	stream_putl(s, st->generation);
 	stream_putc(s, st->state);
 	zapi_svc_put_name(s, st->reason, sizeof(st->reason));
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -3010,6 +3013,7 @@ int zapi_svc_vrrp_state_decode(struct stream *s, struct zapi_svc_vrrp_state *st)
 	memset(st, 0, sizeof(*st));
 	if (zapi_svc_vrrp_key_get(s, &st->key))
 		return -1;
+	STREAM_GETL(s, st->generation);
 	STREAM_GETC(s, state);
 	if (state > ZAPI_SVC_VRRP_MASTER)
 		return -1;
