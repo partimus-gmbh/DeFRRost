@@ -11,7 +11,9 @@
 #
 #   r2  iBGP between the addresses of src0 (routed over r1-eth0), IPv4 and
 #       IPv6 unicast, BFD. r1's src0 has no IPv6 address at all, so r1
-#       sends its IPv4 address as IPv4-mapped IPv6 next hop.
+#       sends its IPv4 address as IPv4-mapped IPv6 next hop. A route-map
+#       sets the IPv6 next hop of 2001:db8:100::2/128, and r3's
+#       2001:db8:300::1/128 keeps r3's next hop.
 #   r3  eBGP multihop over IPv6 global addresses (r1-eth1), IPv4 unicast
 #       with extended next hop and IPv6 unicast.
 #   r4  iBGP between the addresses of src0 (routed over r1-eth2), IPv4
@@ -39,6 +41,11 @@ from lib.topolog import logger
 
 PREFIX4 = "10.100.0.1/32"
 PREFIX6 = "2001:db8:100::1/128"
+# r1 sends PREFIX6_SET to r2 with the IPv6 next hop SET_NEXT_HOP (route-map
+# TO-R2). PREFIX6_R3 is r3's, r1 passes it on to r2 with r3's next hop.
+PREFIX6_SET = "2001:db8:100::2/128"
+SET_NEXT_HOP = "2001:db8:42::1"
+PREFIX6_R3 = "2001:db8:300::1/128"
 
 R1_SRC = "10.0.1.1"
 R2_SRC = "10.0.2.2"
@@ -262,6 +269,29 @@ def test_mapped_next_hop_unrelated_address_added():
         _unchanged(r1, R2_SRC, before, "unrelated address added")
     finally:
         _restore(r1, R2_SRC, ["ip addr del 192.0.2.1/32 dev spare0"], True)
+
+
+def test_ipv6_next_hops_kept_without_ipv6_address():
+    # The mapped address stands in for the session's own address only: an
+    # IPv6 next hop that r1 passes on unchanged or that a route-map sets
+    # reaches r2 as it is.
+    _start()
+    r2 = get_topogen().gears["r2"]
+    for prefix, expected in (
+        (PREFIX6_R3, [(R3_ETH0_V6, "global")]),
+        (PREFIX6_SET, [(SET_NEXT_HOP, "global")]),
+    ):
+
+        def _held_as(prefix, expected):
+            held = _held(r2, prefix)
+            return None if held == expected else held
+
+        _, result = topotest.run_and_expect(
+            functools.partial(_held_as, prefix, expected), None, count=20, wait=0.5
+        )
+        assert result is None, "r2 does not hold {} via {}: {}".format(
+            prefix, expected, result
+        )
 
 
 # r4: an iBGP session between addresses that are not on a link of r1, so
