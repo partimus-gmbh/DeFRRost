@@ -1013,7 +1013,7 @@ Redundancy
    VRRP outside FRR (e.g. keepalived) makes one node active and moves the
    addresses to its device. A node advertises the addresses while its
    device has them. A standby node without them reads ``standby`` and
-   raises no warning.
+   raises no warning. See :ref:`evpn-irb-keepalived`.
 
 ``redundancy-mode vrrp``
    FRR's vrrpd elects the node that serves the set, with the settings of
@@ -1523,6 +1523,186 @@ zebra's filters
 
 The filters need the kernel's ``sch_ingress`` (for ``clsact``),
 ``cls_flower`` and ``act_gact`` modules.
+
+.. _evpn-irb-keepalived:
+
+External VRRP and keepalived
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With ``redundancy-mode external-vrrp`` a VRRP program outside FRR decides
+which node serves the set, and zebra takes that decision from one fact only:
+a node serves a family of the set while its device with the family's MAC
+holds one of the family's addresses. zebra reads no other state of the
+program. A standby, a node with such a device but without the addresses,
+advertises nothing for the set and bridges frames for the set's MAC to the
+holder. Its hosts reach the gateway through the holder. zebra owns the local
+delivery of the MAC on every node (:ref:`evpn-irb-standby`): the operator
+adds no local FDB entry for it. The mode 2 layout above adds that entry for
+an all-active set only.
+
+The tests run keepalived 2.4.3. What follows is its behaviour there.
+
+``use_vmac`` makes the device
+"""""""""""""""""""""""""""""
+
+zebra needs a device with the set's MAC. keepalived makes one only with
+``use_vmac``: a macvlan on the instance's interface, in mode ``private``,
+with the VRRP MAC of the instance's family, in the SVI's VRF. A backup's vmac
+exists and is up, without the virtual addresses. A stopped keepalived
+removes its vmacs. zebra sets no protodown on a vmac and changes nothing on
+it, and it does not check the mode of an ``external-vrrp`` set's device.
+
+Without ``use_vmac`` no device of any node has the set's MAC: the set never
+serves (``no-device`` on every node, nothing advertised, no filter). VRRP
+still elects and moves the addresses between the SVIs, and hosts resolve
+them to the master's own SVI MAC.
+
+The set's MACs are those of the VRID when ``auto-mac-id`` is the VRID. A
+dual-stack set for VRID 2, on the SVI ``vlan100``:
+
+.. code-block:: json
+
+   {"frr-services:services":{
+     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
+     "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
+       "domain":[{"name":"dc","evpn":{"vni":100}}],
+       "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
+              "unique":{"ipv4":{"address":["10.0.100.11/24"]},
+                        "ipv6":{"address":["2001:db8:100::11/64"]}},
+              "anycast":[{"name":"gw","redundancy-mode":"external-vrrp",
+                          "auto-mac-id":2,
+                          "ipv4":["10.0.100.1"],
+                          "ipv6":{"link-local":"fe80::1",
+                                  "address":["2001:db8:100::1"]}}]}}]}]}}
+
+and keepalived on the same node, the other node with its own priority:
+
+.. code-block:: none
+
+   vrrp_sync_group gw {
+       group {
+           ka4
+           ka6
+       }
+   }
+   vrrp_instance ka4 {
+       state BACKUP
+       interface vlan100
+       virtual_router_id 2
+       priority 200
+       version 3
+       advert_int 1
+       use_vmac ka4
+       virtual_ipaddress {
+           10.0.100.1/32
+       }
+   }
+   vrrp_instance ka6 {
+       state BACKUP
+       interface vlan100
+       virtual_router_id 2
+       priority 200
+       version 3
+       advert_int 1
+       use_vmac ka6
+       virtual_ipaddress {
+           fe80::1/64
+           2001:db8:100::1/128
+       }
+   }
+
+keepalived on a standby still receives the holder's advertisements on its
+vmac: zebra's drop filter on the SVI stops only the routed copy.
+
+The two families move together
+""""""""""""""""""""""""""""""
+
+Run the instances of the two families of a set in one ``vrrp_sync_group``,
+as above, so that one node holds both. This is a must when the two families
+share one MAC (an explicit ``mac`` on the set): zebra delivers that MAC
+locally while either family serves on the node, so a node that holds the
+addresses of one family only routes for the MAC of both.
+
+The IPv4 address over the IPv6 instance
+"""""""""""""""""""""""""""""""""""""""
+
+keepalived runs VRRP for IPv4 addresses over IPv6 with ``native_ipv6``,
+``no_virtual_ipaddress`` and the IPv4 address in
+``virtual_ipaddress_excluded``. It then sends IPv6 VRRP version 3 from the
+SVI's link-local with an address count of 0, and no IPv4 VRRP. An excluded
+address goes on the instance's interface with that interface's MAC, also
+with ``use_vmac`` on the instance. Only with ``use_vmac`` written on the
+address itself does it go on a vmac of its own, named ``vrrp.<VRID>``, with
+``00:00:5e:00:01:<VRID>``. That is the form in which a set can hold it:
+
+.. code-block:: none
+
+   vrrp_instance ka6 {
+       state BACKUP
+       interface vlan100
+       virtual_router_id 2
+       priority 200
+       version 3
+       advert_int 1
+       native_ipv6
+       use_vmac ka6
+       no_virtual_ipaddress
+       virtual_ipaddress_excluded {
+           192.0.2.1/24 use_vmac
+       }
+   }
+
+with the set
+
+.. code-block:: json
+
+   "anycast":[{"name":"gw","redundancy-mode":"external-vrrp",
+               "auto-mac-id":2,"ipv4":["192.0.2.1"]}]
+
+Written without ``use_vmac`` on the address, the address sits on the
+master's SVI with that node's own MAC, which differs per node. VRRP still
+elects one master and the address moves, but no node has a device with the
+set's MAC, and the set never serves on a keepalived node.
+
+The same form pairs keepalived on one gateway with vrrpd on the other: the
+vrrp set with ``vrrp ipv4 advertisement-family ipv6`` and no IPv6 address
+(:ref:`evpn-irb-vrrp`), keepalived as above. Both nodes hold the address
+with ``00:00:5e:00:01:<VRID>``, one master is elected across the two, and
+each hears the other's advertisements as backup. Against keepalived without
+``use_vmac`` on the address, one master is elected, but only the vrrpd
+node's set ever serves: hosts resolve the address to
+``00:00:5e:00:01:<VRID>`` while the vrrpd node is master and to the
+keepalived node's SVI MAC while that one is. A vrrp set with
+``advertisement-family ipv4`` against this keepalived form never hears it:
+both are master.
+
+vrrpd and keepalived in one virtual router
+""""""""""""""""""""""""""""""""""""""""""
+
+A vrrp set on one gateway and an ``external-vrrp`` set for keepalived on the
+other form one virtual router when they have the same VRID and the same
+MACs, and keepalived has ``use_vmac``. Each node sees the other's routes
+through the standby rule. Tested for IPv4 at version 3 with a failover each
+way, for IPv4 at version 2, for IPv6, and for the IPv4 address over the IPv6
+instance with a failover each way.
+
+A killed keepalived
+"""""""""""""""""""
+
+A keepalived that is killed (SIGKILL) sends no priority 0, and leaves its
+vmac up with the addresses. The other node becomes master after its master
+down interval and takes the addresses too, so both nodes serve the set: two
+holders, until keepalived is started again and takes its vmac back. zebra
+does not heal this: by its one rule a device with the addresses serves.
+Stop keepalived instead (SIGTERM): it removes its vmacs, and the other node
+takes over.
+
+``rp_filter`` on a standby
+""""""""""""""""""""""""""
+
+On a keepalived standby the vmac has no address. ``rp_filter`` 1 or 2 on such
+a device stops IPv4 forwarding through it by accident. zebra does not check
+``rp_filter``, and its drop filter does not depend on it.
 
 Received routes
 ^^^^^^^^^^^^^^^
@@ -2068,8 +2248,8 @@ Keeping the local static route
 ``vrrp ipv4 advertisement-family ipv6``
    For keepalived with ``native_ipv6``, ``no_virtual_ipaddress`` and
    ``virtual_ipaddress_excluded``: VRRP over the IPv6 link-local, without an
-   IPv4 address per node on the link. Tested against keepalived 2.4.3.
-   Without IPv6 addresses the advertisements
+   IPv4 address per node on the link. Tested against keepalived 2.4.3
+   (see :ref:`evpn-irb-keepalived`). Without IPv6 addresses the advertisements
    carry an address count of 0, against RFC 9568 section 5.2.5, as
    keepalived sends them in that form: a VRRP router that follows the RFC
    ignores them. Not in RFC 5798, not offered by SR OS.
