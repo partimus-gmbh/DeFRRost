@@ -2614,11 +2614,16 @@ module frr-services {
                         "No IPv4 instance. The IPv6 instance (version 3)
                          elects for the IPv4 addresses too and its
                          advertisements leave from the SVI's IPv6
-                         link-local, so the SVI needs no IPv4 address.
-                         One macvlan with 00:00:5e:00:02:<group-id>
-                         carries the IPv4 and IPv6 addresses. Interop:
-                         keepalived with native_ipv6 and
-                         virtual_ipaddress_excluded.";
+                         link-local, so the SVI needs no IPv4 address. The
+                         devices do not change: the IPv4 addresses keep
+                         their macvlan with 00:00:5e:00:01:<group-id>, the
+                         advertisements leave through the macvlan with
+                         00:00:5e:00:02:<group-id>, which a set without
+                         IPv6 addresses needs as well, for them alone.
+                         Without IPv6 addresses an advertisement lists
+                         none, against RFC 9568 section 5.2.5: only a
+                         node in this mode hears it. Interop: keepalived
+                         with native_ipv6 and virtual_ipaddress_excluded.";
                     }
                   }
                   default "ipv4";

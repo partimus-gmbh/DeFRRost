@@ -54,18 +54,14 @@ bool zsvc_anycast_mac(const struct lyd_node *anycast, bool ipv6, struct ethaddr 
 
 	/*
 	 * RFC 9135 section 4.1: 00:00:5e:00:01:<id> (IPv4), :02:<id> (IPv6).
-	 * A vrrp set has the VRRP MACs of its group-id (RFC 5798 section 7.3),
-	 * and with ipv4/advertisement-family ipv6 its IPv4 addresses are on the
-	 * IPv6 instance's device.
+	 * A vrrp set has the VRRP MACs of its group-id (RFC 9568 section 7.3),
+	 * also with ipv4/advertisement-family ipv6: its IPv4 addresses keep
+	 * their MAC whichever instance elects for them.
 	 */
-	if (strmatch(yang_dnode_get_string(anycast, "redundancy-mode"), "vrrp")) {
+	if (strmatch(yang_dnode_get_string(anycast, "redundancy-mode"), "vrrp"))
 		id = yang_dnode_get_uint8(anycast, "vrrp/group-id");
-		ipv6 = ipv6 ||
-		       strmatch(yang_dnode_get_string(anycast, "vrrp/ipv4/advertisement-family"),
-				"ipv6");
-	} else {
+	else
 		id = yang_dnode_get_uint8(anycast, "auto-mac-id");
-	}
 	*mac = (struct ethaddr){
 		.octet = { 0x00, 0x00, 0x5e, 0x00, ipv6 ? 0x02 : 0x01, id },
 	};
