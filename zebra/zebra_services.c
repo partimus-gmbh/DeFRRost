@@ -1240,19 +1240,58 @@ static enum zsvc_adv_state zsvc_vpls_gate(const struct zsvc_vpls *vpls,
 	return ZSVC_ADV_ADVERTISED;
 }
 
+/* A VRRP instance of a vrrp set and the MACs of the devices it holds. */
+struct zsvc_vrrp_devs {
+	int family; /* of the instance */
+	uint n;
+	const struct ethaddr *macs[2]; /* the device it advertises from first */
+};
+
 /*
- * The binding of a VRRP instance of a set: the SVI, the device the
- * instance advertises from and, for an IPv6 instance that carries the
- * IPv4 addresses, the IPv4 device. Each device has its family's MAC, is
- * stacked on the SVI, is in the SVI's VRF and is no macvlan in mode private
- * or source.
+ * The VRRP instances of a vrrp set and their devices: the IPv4 instance
+ * holds the IPv4 macvlan, the IPv6 instance the IPv6 macvlan and, with
+ * vrrp/ipv4/advertisement-family ipv6, the IPv4 macvlan as well. Then the
+ * IPv6 macvlan exists also for a set without IPv6 addresses, as the
+ * carrier of the advertisements: such a set has no IPv6 part, so that
+ * device has no routes, no router advertisement and no delivery. The
+ * binding, the protodown of the devices and the MACs zebra holds all go
+ * by this list. Returns the number of instances in insts.
  */
-static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi, int inst_family,
-			   struct zapi_svc_vrrp_binding *b)
+static uint zsvc_vrrp_instances(const struct zsvc_anycast *set, struct zsvc_vrrp_devs insts[2])
 {
-	const struct ethaddr *macs[2];
-	ifindex_t devs[2] = {};
 	uint n = 0;
+
+	if (set->has4 && !set->vrrp_ipv4_over_ipv6)
+		insts[n++] = (struct zsvc_vrrp_devs){
+			.family = AF_INET,
+			.n = 1,
+			.macs = { &set->mac4 },
+		};
+	if (set->has6 || set->vrrp_ipv4_over_ipv6) {
+		struct zsvc_vrrp_devs *d = &insts[n++];
+
+		*d = (struct zsvc_vrrp_devs){
+			.family = AF_INET6,
+			.n = 1,
+			.macs = { &set->mac6 },
+		};
+		if (set->vrrp_ipv4_over_ipv6 && set->has4)
+			d->macs[d->n++] = &set->mac4;
+	}
+	return n;
+}
+
+/*
+ * The binding of a VRRP instance of a set: the SVI and the devices of the
+ * instance (zsvc_vrrp_instances()), the one it advertises from and, for an
+ * IPv6 instance that elects for the IPv4 addresses, the IPv4 device. Each
+ * device is stacked on the SVI, is in the SVI's VRF and is no macvlan in
+ * mode private or source.
+ */
+static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi,
+			   const struct zsvc_vrrp_devs *inst, struct zapi_svc_vrrp_binding *b)
+{
+	ifindex_t devs[2] = {};
 
 	const struct zsvc_vpls *vpls = set->vpls;
 	const struct zsvc_vpls_domain *dom = darr_len(vpls->domains) ? &vpls->domains[0] : NULL;
@@ -1286,15 +1325,13 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 		strlcpy(b->reason, "the bridge domain is in no domain", sizeof(b->reason));
 		return;
 	}
-	macs[n++] = inst_family == AF_INET6 ? &set->mac6 : &set->mac4;
-	if (inst_family == AF_INET6 && set->vrrp_ipv4_over_ipv6 && set->has4)
-		macs[n++] = &set->mac4;
-	for (uint i = 0; i < n; i++) {
-		struct interface *dev = zsvc_set_device(svi, false, macs[i]);
+	for (uint i = 0; i < inst->n; i++) {
+		struct interface *dev = zsvc_set_device(svi, false, inst->macs[i]);
 
 		if (!dev) {
 			snprintfrr(b->reason, sizeof(b->reason),
-				   "no device with MAC %pEA is stacked on %s", macs[i], svi->name);
+				   "no device with MAC %pEA is stacked on %s", inst->macs[i],
+				   svi->name);
 			return;
 		}
 		if (dev->vrf != svi->vrf) {
@@ -1334,28 +1371,23 @@ static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
 	const struct zsvc_anycast *set;
 
 	darr_foreach_p (vpls->anycasts, set) {
-		bool fams[2] = { false, false };
+		struct zsvc_vrrp_devs insts[2];
+		uint n;
 
 		if (set->redundancy != ZSVC_VRRP)
 			continue;
-		if (set->vrrp_ipv4_over_ipv6)
-			fams[1] = true;
-		else {
-			fams[0] = set->has4;
-			fams[1] = set->has6;
-		}
-		for (int ipv6 = 0; ipv6 < 2; ipv6++) {
+		n = zsvc_vrrp_instances(set, insts);
+		for (uint i = 0; i < n; i++) {
+			bool ipv6 = insts[i].family == AF_INET6;
 			struct zapi_svc_vrrp_key key;
 			struct zapi_svc_vrrp_binding b;
 			struct zsvc_vrrp_inst *inst;
 
-			if (!fams[ipv6])
-				continue;
-			zsvc_vrrp_key(&key, set, ipv6 ? AF_INET6 : AF_INET);
+			zsvc_vrrp_key(&key, set, insts[i].family);
 			inst = zsvc_vrrp_inst_get(&key);
 			inst->seen = true;
 			b.key = key;
-			zsvc_vrrp_bind(set, svi, key.family, &b);
+			zsvc_vrrp_bind(set, svi, &insts[i], &b);
 			if (inst->sent && b.bound == inst->bind.bound &&
 			    b.parent == inst->bind.parent && b.device == inst->bind.device &&
 			    b.device4 == inst->bind.device4 && !strcmp(b.reason, inst->bind.reason))
@@ -2659,8 +2691,8 @@ static bool zsvc_ifindex_in(const ifindex_t *ifindexes, ifindex_t ifindex)
 
 /*
  * Whether a device with mac is one zebra holds protodown for a vrrp set of
- * the bridge domain: mac is the MAC of a family that this node does not
- * serve as VRRP master.
+ * the bridge domain: mac is the MAC of a device of a VRRP instance that is
+ * not master on this node.
  */
 static bool zsvc_vrrp_holds_mac(const struct zsvc_vpls *vpls, const struct ethaddr *mac)
 {
@@ -2668,14 +2700,17 @@ static bool zsvc_vrrp_holds_mac(const struct zsvc_vpls *vpls, const struct ethad
 	char why[160];
 
 	darr_foreach_p (vpls->anycasts, set) {
+		struct zsvc_vrrp_devs insts[2];
+		uint n;
+
 		if (set->redundancy != ZSVC_VRRP)
 			continue;
-		if (set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN) &&
-		    !zsvc_vrrp_master(set, AF_INET, why, sizeof(why)))
-			return true;
-		if (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN) &&
-		    !zsvc_vrrp_master(set, AF_INET6, why, sizeof(why)))
-			return true;
+		n = zsvc_vrrp_instances(set, insts);
+		for (uint i = 0; i < n; i++)
+			for (uint j = 0; j < insts[i].n; j++)
+				if (!memcmp(mac, insts[i].macs[j], ETH_ALEN) &&
+				    !zsvc_vrrp_master(set, insts[i].family, why, sizeof(why)))
+					return true;
 	}
 	return false;
 }
@@ -2725,8 +2760,9 @@ bool zebra_services_vrrp_owns(const struct interface *ifp)
 
 /*
  * zebra owns the protodown flag of the devices of a vrrp set, by a reason
- * of its own (ZEBRA_PROTODOWN_SERVICES): the device of each family that this node does not serve as VRRP master
- * is protodown, so the kernel neither answers ARP and ND for the set's
+ * of its own (ZEBRA_PROTODOWN_SERVICES): the devices of each VRRP instance
+ * of the set (zsvc_vrrp_instances()) that is not master on this node are
+ * protodown, so the kernel neither answers ARP and ND for the set's
  * addresses nor delivers frames for its MAC there. It holds the devices
  * the binding names now, and those it held before whose MAC still names
  * such a family: a bridge domain that loses its binding for a moment keeps
@@ -2760,20 +2796,26 @@ static void zsvc_vrrp_apply(struct zsvc_vpls *vpls)
 
 	darr_reset(vpls->vrrp_owned);
 	darr_foreach_p (vpls->anycasts, set) {
-		for (int ipv6 = 0; svi && set->redundancy == ZSVC_VRRP && ipv6 < 2; ipv6++) {
-			const struct ethaddr *mac = ipv6 ? &set->mac6 : &set->mac4;
-			struct interface *dev;
+		struct zsvc_vrrp_devs insts[2];
+		uint n;
 
-			if (!(ipv6 ? set->has6 : set->has4))
-				continue;
-			/* a vrrp set is never on the SVI (YANG must) */
-			dev = zsvc_set_device(svi, false, mac);
-			if (!dev)
-				continue;
-			zsvc_vrrp_own(vpls, dev);
-			if (!zsvc_vrrp_master(set, ipv6 ? AF_INET6 : AF_INET, why, sizeof(why)) &&
-			    !zsvc_ifindex_in(want, dev->ifindex))
-				*darr_append(want) = dev->ifindex;
+		if (!svi || set->redundancy != ZSVC_VRRP)
+			continue;
+		n = zsvc_vrrp_instances(set, insts);
+		for (uint i = 0; i < n; i++) {
+			bool master = zsvc_vrrp_master(set, insts[i].family, why, sizeof(why));
+
+			for (uint j = 0; j < insts[i].n; j++) {
+				/* a vrrp set is never on the SVI (YANG must) */
+				struct interface *dev = zsvc_set_device(svi, false,
+									insts[i].macs[j]);
+
+				if (!dev)
+					continue;
+				zsvc_vrrp_own(vpls, dev);
+				if (!master && !zsvc_ifindex_in(want, dev->ifindex))
+					*darr_append(want) = dev->ifindex;
+			}
 		}
 	}
 
