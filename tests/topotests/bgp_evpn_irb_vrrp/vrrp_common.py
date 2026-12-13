@@ -157,10 +157,11 @@ def build_topo(tgen, hosts=None):
         switch.add_link(tgen.gears[host])
 
 
-def start(mod, dataplane, vrrpd=(), hosts=None):
+def start(mod, dataplane, vrrpd=(), hosts=None, sharpd=()):
     """Start the topology with the hosts of hosts (HOSTS unless given), run
     dataplane(node) on each node but the spine, load frr.conf and start
-    the daemons, bgpd in model mode, vrrpd on the nodes named in vrrpd."""
+    the daemons, bgpd in model mode, vrrpd on the nodes named in vrrpd,
+    sharpd on those named in sharpd."""
     tgen = Topogen(functools.partial(build_topo, hosts=hosts), mod.__name__)
     tgen.start_topology()
     for rname, router in tgen.routers().items():
@@ -169,6 +170,8 @@ def start(mod, dataplane, vrrpd=(), hosts=None):
         extra = [("bgpd", "--model")]
         if rname in vrrpd:
             extra.append("vrrpd")
+        if rname in sharpd:
+            extra.append("sharpd")
         router.load_frr_config(
             os.path.join(CWD, "%s/frr.conf" % rname), extra_daemons=extra
         )

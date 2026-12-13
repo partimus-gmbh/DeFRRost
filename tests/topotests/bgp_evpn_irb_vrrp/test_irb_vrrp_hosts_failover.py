@@ -36,8 +36,7 @@ that gateway's SVI vlan200 as source.
 - The operator's `self local` entry for the set's MAC that appears on the
   backup while it does not serve: zebra removes it and the backup's hosts
   still reach h4 through the master; and the master's entry deleted by
-  hand comes back. Both are expected to fail (strict xfail): zebra does
-  not follow the bridge's own entry from netlink yet.
+  hand comes back.
 - The set removed: the clsact zebra created stays, an operator's filter in
   it stays, zebra's filters go and the devices are given back.
 """
@@ -450,14 +449,6 @@ def test_backup_zebra_restart_routes_nothing():
     expect(check_held, gw2)
 
 
-# zebra does not follow the bridge's own entry of a set's MAC from netlink:
-# an entry that appears or goes while zebra runs stays as it is.
-UNRECONCILED = pytest.mark.xfail(
-    reason="zebra does not reconcile the bridge's own entry of a set's MAC",
-    strict=True,
-)
-
-
 def restore_remote(node, mac, master):
     """Put the master's remote entry for mac back on node by hand, as zebra
     installed it: the bridge's static sticky entry on vxlan0 and vxlan0's
@@ -472,7 +463,6 @@ def restore_remote(node, mac, master):
     )
 
 
-@UNRECONCILED
 def test_operator_entry_while_not_serving():
     """The operator adds the bridge's `self local` entry for the set's IPv4
     MAC on the backup gw2 while zebra runs: zebra removes it, gw2's filter
@@ -491,7 +481,6 @@ def test_operator_entry_while_not_serving():
         restore_remote(gw2, VRRP_MAC4, "gw1")
 
 
-@UNRECONCILED
 def test_operator_entry_removed_while_serving():
     """The operator deletes the bridge's own entry for the set's IPv4 MAC
     on the master gw1: zebra puts it back, h1 reaches h4 through gw1."""

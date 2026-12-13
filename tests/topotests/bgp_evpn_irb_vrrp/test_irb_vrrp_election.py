@@ -71,6 +71,7 @@ from vrrp_common import (
     gateway_services,
     holds,
     node_dataplane,
+    protodown,
     set_leaf,
     start,
     vip,
@@ -399,7 +400,8 @@ def test_classic_router_on_the_set_vrid():
     requests for the same devices never release them, and zebra never
     asks the kernel for protodown off while a reason holds a device. The
     classic router gone, the set runs again: the protodown its shutdown
-    asked for does not outlive it on the set's devices."""
+    asked for is recorded for the time the set lets the devices go, and
+    does not hold the master's devices."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     out = gw1.run(
@@ -488,15 +490,30 @@ def test_running_config_has_no_line_of_the_set():
     ], lines
 
 
+def check_released(node, devs=(VRRP_DEV4, VRRP_DEV6)):
+    """No device of the set has the reason of zebra's services engine: what
+    holds it now is what a client asked for (the classic router's shutdown
+    above)."""
+    for dev in devs:
+        _, _, reason = protodown(node, dev)
+        if "services" in (reason or ""):
+            return "%s %s: reasons %s, expected none of the set's" % (
+                node.name,
+                dev,
+                reason,
+            )
+    return None
+
+
 def test_memory_returns_to_zero():
-    """The set gone from gw1: no VRRP instance in zebra, no set in vrrpd.
-    Back, gw1 is master again."""
+    """The set gone from gw1: no VRRP instance in zebra, no set in vrrpd,
+    its devices released. Back, gw1 is master again."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     edit_ok(gw1, "remove", VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']")
     expect(check_mem, gw1, MEM_ZEBRA, 0)
     expect(check_mem, gw1, MEM_VRRPD, 0, daemon="vrrpd")
-    expect(check_held, gw1, down=False)
+    expect(check_released, gw1)
     edit_ok(gw1, "merge", ROOT, services("gw1"))
     expect(check_master, tgen, "gw1", count=60)
 

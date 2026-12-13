@@ -27,6 +27,10 @@ h2 with the MAC of that leaf's SVI vlan200 as source, so a capture on h2
 names the leaves that routed it. The standby takes the holder's route for
 the set's MAC (no refusal as a device MAC, a remote MAC toward leaf2) and
 routes nothing: every request reaches h2 through the holder.
+
+A standby whose zebra restarts while its SVI is down and the address
+moves to it: the drop filter zebra finds at startup is kept until the SVI
+is back, and then removed, as the node now serves.
 """
 
 import json
@@ -41,6 +45,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
@@ -422,6 +427,29 @@ def test_new_master_resolves_for_hosts(suppress):
         set_suppress(tgen, "off")
 
 
+def test_startup_filter_of_new_holder():
+    """zebra stops on the standby, its SVI goes down and the address moves
+    to it. zebra starts and applies its configuration while the SVI is
+    down. The SVI up again: the node serves, the filter zebra found at
+    startup is gone and the bridge's own entry is in."""
+    tgen = _tgen()
+    standby = tgen.gears[STANDBY]
+    kill_router_daemons(tgen, STANDBY, ["zebra"], save_config=False)
+    try:
+        standby.cmd_raises("ip link set vlan%d down" % VNI)
+        move_address(tgen, HOLDER, STANDBY)
+    finally:
+        start_router_daemons(tgen, STANDBY, ["zebra"])
+    try:
+        expect(check_set_state, standby, VNI, "not-bound", "anycast", "gw", count=60)
+        standby.cmd_raises("ip link set vlan%d up" % VNI)
+        expect(check_roles, tgen, STANDBY, count=30)
+    finally:
+        standby.cmd("ip link set vlan%d up" % VNI)
+        move_address(tgen, STANDBY, HOLDER)
+    expect(check_roles, tgen)
+
+
 def test_reconcile_filter_deleted_on_standby():
     """zebra's filter deleted by hand on the standby comes back, and the
     standby still routes nothing."""
@@ -435,15 +463,10 @@ def test_reconcile_filter_deleted_on_standby():
     test_forwarding_only_via_holder()
 
 
-@pytest.mark.xfail(
-    reason="zebra does not reconcile the bridge's own entry of a set's MAC",
-    strict=True,
-)
 def test_operator_entry_while_standby():
     """The operator adds the bridge's `self local` entry for the set's MAC
     on the standby while zebra runs: zebra removes it, and the standby
-    still routes nothing. Expected to fail: zebra does not follow the
-    bridge's own entry from netlink yet."""
+    still routes nothing."""
     tgen = _tgen()
     standby = tgen.gears[STANDBY]
     local_fdb(standby, VMAC4, VNI)

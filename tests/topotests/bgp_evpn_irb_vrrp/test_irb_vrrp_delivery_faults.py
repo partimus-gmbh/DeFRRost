@@ -1,0 +1,383 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The local delivery of a vrrp set's MAC when the kernel refuses a step,
+when something changes under it, and across a zebra restart. gw1 at
+priority 150 is master, gw2 at 100 backup, vrrpd on both.
+
+- zebra restarts on the backup: its drop filters are adopted as they are,
+  the kernel reports no deletion of them.
+- The kernel refuses the bridge's own entry on the node becoming master
+  (the bridge itself has no VLAN of the bridge domain): the node keeps its
+  drop filter and stays held, its set names the refusal, and once the VLAN
+  is back the node serves without any other event.
+- The kernel refuses the drop filter on the node leaving master (a filter
+  of another at zebra's preference with another protocol): the node keeps
+  the bridge's own entry until the filter is in, and its set names the
+  refusal. The foreign filter removed, the node is held.
+- The master's VNI leaves its VXLAN device, its SVI, bridge and devices
+  stay: the old realization is withdrawn, the node holds its devices and
+  its drop filters instead of serving on. The VNI back, it is master again.
+- The bridge domain renamed in one commit, VNI, SVI and devices the same:
+  the backup's drop filters stay, the kernel reports no deletion of them.
+- A protodown hold of another client (sharpd) on the backup's device while
+  the set holds it is kept when the set lets the device go, and the set
+  takes the device over from it again: the kernel never reports the
+  device out of protodown in between.
+"""
+
+import json
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.topogen import get_topogen
+from lib import topotest
+
+from vrrp_common import (
+    GATEWAYS,
+    HOSTS,
+    ROOT,
+    ROUTED_HOST,
+    ROUTED_VNI,
+    SVI,
+    VNI,
+    VRRP_DEV4,
+    VRRP_MAC4,
+    VRRP_MAC6,
+    access_port,
+    anycast_oper,
+    check_delivery,
+    check_held,
+    check_master,
+    check_role,
+    check_vteps,
+    delivery_handle,
+    edit_ok,
+    expect,
+    gateway_dataplane,
+    gateway_services,
+    ingress_filters,
+    irb_routed,
+    irb_vrrp,
+    local_fdb,
+    node_dataplane,
+    protodown,
+    start,
+    unique_mac,
+    vrrp_set,
+)
+from irb_edge_common import (
+    MODULE,
+    VPLS,
+    NetlinkWatch,
+    bridge_local,
+    bd,
+    holds,
+    keep_bgp,
+    vni_map,
+    vpls,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+PRIORITY = {"gw1": 150, "gw2": 100}
+MACS = (VRRP_MAC4, VRRP_MAC6)
+# a filter of another at zebra's preference, with another protocol
+FOREIGN = (16, "ip", 0x1, "02:00:00:00:99:04")
+
+
+def dataplane(node):
+    if node.name in GATEWAYS:
+        gateway_dataplane(node)
+    else:
+        node_dataplane(node)
+        access_port(node, "leaf3-eth2", ROUTED_VNI)
+
+
+def setup_module(mod):
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    start(
+        mod,
+        dataplane,
+        vrrpd=GATEWAYS,
+        hosts=dict(HOSTS, **ROUTED_HOST),
+        sharpd=("gw2",),
+    )
+
+
+def teardown_module(_mod):
+    get_topogen().stop_topology()
+
+
+def _tgen():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    return tgen
+
+
+def set_priority(tgen, gw, priority):
+    edit_ok(
+        tgen.gears[gw],
+        "merge",
+        ROOT,
+        gateway_services(gw, sets=[vrrp_set({"priority": priority})]),
+    )
+
+
+def filter_deleted(watch, mac):
+    "The time the kernel reported zebra's filter of mac deleted, None if never."
+    return watch.first("filter", "del", SVI, delivery_handle(mac))
+
+
+def check_detail(node, text):
+    detail = anycast_oper(node, VNI).get("advertise-detail", "")
+    if text not in detail:
+        return "%s: advertise-detail %r, expected %r in it" % (node.name, detail, text)
+    return None
+
+
+def test_evpn_convergence():
+    "Every node sees the other two as remote VTEPs on both VNIs."
+    tgen = _tgen()
+    expect(check_vteps, tgen, count=60)
+
+
+def test_config():
+    "Both gateways take the set, gw1 is master of both families."
+    tgen = _tgen()
+    for gw in GATEWAYS:
+        set_priority(tgen, gw, PRIORITY[gw])
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def test_backup_restart_adopts_filters():
+    """zebra killed and started again on the backup gw2: the kernel reports
+    no deletion of zebra's filters, gw2 is held again."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    watch = NetlinkWatch(gw2)
+    try:
+        kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
+        start_router_daemons(tgen, "gw2", ["zebra"])
+        expect(check_master, tgen, "gw1", count=60)
+        expect(check_held, gw2)
+    finally:
+        watch.stop()
+    for mac in MACS:
+        assert filter_deleted(watch, mac) is None, "%s: filter of %s deleted: %s" % (
+            gw2.name,
+            mac,
+            watch.events,
+        )
+
+
+def check_entry_refused(node):
+    """node is master of both families, but the kernel refuses the bridge's
+    own entry: its filters are in, its devices held, the set names it."""
+    r = check_role(node, "master")
+    if r:
+        return r
+    r = check_held(node)
+    if r:
+        return r
+    return check_detail(node, "refused the bridge's own entry")
+
+
+def test_entry_refused_keeps_node_held():
+    """The bridge of gw2 loses the bridge domain's VLAN, gw1 drops its
+    priority below gw2's: gw2 becomes master, the kernel refuses its entry,
+    gw2 keeps its filters and devices held. The VLAN back, gw2 serves."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("bridge vlan del vid %d dev bridge self" % VNI)
+    try:
+        set_priority(tgen, "gw1", 50)
+        expect(check_entry_refused, gw2, count=60)
+        holds(check_entry_refused, gw2, seconds=5)
+    finally:
+        gw2.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
+        local_fdb(gw2, unique_mac("gw2", VNI), VNI)
+    try:
+        for mac in MACS:
+            expect(check_delivery, gw2, mac, True, count=30)
+    finally:
+        set_priority(tgen, "gw1", PRIORITY["gw1"])
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def check_filter_refused(node):
+    """node is backup and its devices are protodown, the kernel refuses its
+    drop filters: the bridge's own entries stay, the set names it."""
+    r = check_role(node, "backup")
+    if r:
+        return r
+    for mac in MACS:
+        if not bridge_local(node, mac, VNI):
+            return "%s: the entry of %s went before the filter was in" % (
+                node.name,
+                mac,
+            )
+    return check_detail(node, "refused the drop filter")
+
+
+def test_filter_refused_keeps_entry():
+    """A filter of another at zebra's preference with another protocol on
+    the master gw1, gw1 drops its priority below gw2's: gw1 becomes backup,
+    the kernel refuses its filters, the bridge's own entries stay. The
+    foreign filter removed, gw1 is held."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    pref, proto, handle, mac = FOREIGN
+    gw1.cmd_raises(
+        "tc filter add dev %s ingress pref %d protocol %s handle 0x%x flower "
+        "dst_mac %s action pass" % (SVI, pref, proto, handle, mac)
+    )
+    try:
+        set_priority(tgen, "gw1", 50)
+        # gw1 is not held while its filters are refused: no check_master()
+        expect(check_role, tgen.gears["gw2"], "master", count=60)
+        expect(check_filter_refused, gw1, count=30)
+    finally:
+        gw1.cmd_raises("tc filter del dev %s ingress pref %d" % (SVI, pref))
+    expect(check_held, gw1, count=30)
+    set_priority(tgen, "gw1", PRIORITY["gw1"])
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def test_master_loses_vni():
+    """VNI 100 leaves vxlan0 of the master gw1, its SVI, bridge and devices
+    stay: gw1 holds its devices and its drop filters, gw2 becomes master.
+    The VNI back, gw1 is master again."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    vni_map(gw1, VNI, add=False)
+    try:
+        expect(check_held, gw1, count=30)
+        for mac in MACS:
+            r = check_delivery(gw1, mac, False)
+            assert r is None, r
+    finally:
+        vni_map(gw1, VNI)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def renamed(node, name):
+    """The whole services configuration of node with the vrrp bridge domain
+    named name."""
+    v = vpls(
+        VNI, irb_vrrp(node.name, sets=[vrrp_set({"priority": PRIORITY[node.name]})])
+    )
+    v["name"] = name
+    data = {
+        MODULE: {
+            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
+            "l3vpn": [
+                {
+                    "name": "T10",
+                    "vrf": "t10",
+                    "vpls": [v, vpls(ROUTED_VNI, irb_routed(node.name))],
+                }
+            ],
+        }
+    }
+    return keep_bgp(node, data)
+
+
+def zebra_filters(node):
+    return [f for f in ingress_filters(node) if f[0] == 16]
+
+
+def test_bridge_domain_renamed():
+    """The backup's bridge domain renamed in one commit: zebra's filters of
+    both MACs stay, the kernel reports no deletion of them."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    before = zebra_filters(gw2)
+    assert len(before) == 2, before
+    watch = NetlinkWatch(gw2)
+    try:
+        edit_ok(gw2, "replace", ROOT, renamed(gw2, "bd100-renamed"))
+        holds(
+            lambda: None if zebra_filters(gw2) == before else zebra_filters(gw2),
+            seconds=5,
+        )
+    finally:
+        watch.stop()
+        edit_ok(gw2, "replace", ROOT, renamed(gw2, "bd%d" % VNI))
+    for mac in MACS:
+        assert filter_deleted(watch, mac) is None, "filter of %s deleted: %s" % (
+            mac,
+            json.dumps(watch.events),
+        )
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def check_client_hold(node, dev, services):
+    """dev is protodown in the kernel and in zebra: for the set (services),
+    whose reason masks the others' while it holds the device, or else for
+    sharpd alone."""
+    kernel, zebra, reason = protodown(node, dev)
+    reason = reason or ""
+    want = "services" if services else "sharp"
+    other = "sharp" if services else "services"
+    if not kernel or zebra != "on" or want not in reason or other in reason:
+        return "%s %s: kernel %s, zebra %s %s, expected protodown for %s alone" % (
+            node.name,
+            dev,
+            kernel,
+            zebra,
+            reason,
+            want,
+        )
+    return None
+
+
+def test_client_hold_kept_across_set():
+    """sharpd holds the backup gw2's IPv4 device while the set holds it.
+    The set removed on gw2: the device stays protodown for sharpd. The set
+    back: it takes the device over. sharpd lets go: the set still holds
+    it. The kernel reports the device out of protodown at no time."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    anycast = VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']"
+    watch = NetlinkWatch(gw2)
+    try:
+        gw2.vtysh_cmd("sharp interface %s protodown" % VRRP_DEV4)
+        expect(check_client_hold, gw2, VRRP_DEV4, True)
+        edit_ok(gw2, "remove", anycast)
+        expect(check_client_hold, gw2, VRRP_DEV4, False)
+        set_priority(tgen, "gw2", PRIORITY["gw2"])
+        expect(check_client_hold, gw2, VRRP_DEV4, True)
+        gw2.vtysh_cmd("no sharp interface %s protodown" % VRRP_DEV4)
+        expect(check_held, gw2)
+    finally:
+        watch.stop()
+        gw2.vtysh_cmd("no sharp interface %s protodown" % VRRP_DEV4)
+        set_priority(tgen, "gw2", PRIORITY["gw2"])
+    released = watch.first("link", VRRP_DEV4, 0)
+    assert released is None, "%s %s: out of protodown at %s: %s" % (
+        gw2.name,
+        VRRP_DEV4,
+        released,
+        watch.events,
+    )
+    expect(check_master, tgen, "gw1", count=60)
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
