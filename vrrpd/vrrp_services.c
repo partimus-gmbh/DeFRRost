@@ -18,6 +18,7 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "frrevent.h"
 #include "if.h"
 #include "memory.h"
 #include "northbound.h"
@@ -66,6 +67,8 @@ struct vrrp_svc_set {
 };
 
 static struct vrrp_svc_set **vrrp_svc_sets; /* darr */
+/* applies the sets that wait, after a virtual router went */
+static struct event *vrrp_svc_t_wake;
 
 static struct vrrp_svc_set *vrrp_svc_find(const char *l3vpn, const char *vpls, const char *set)
 {
@@ -257,16 +260,17 @@ static void vrrp_svc_v4_on_v6(struct vrrp_vrouter *vr, bool on)
 }
 
 /*
- * Bring the set's virtual router in line with its configuration and its
- * bindings: none without a configuration, without a binding or while a
- * classic virtual router holds the VRID on the SVI.
+ * The interfaces the set's bindings name: the SVI, returned, the device of
+ * each bound family and the IPv4 addresses' device of an IPv6 instance
+ * that elects for them. NULL with s->why saying what is missing.
  */
-static void vrrp_svc_apply(struct vrrp_svc_set *s)
+static struct interface *vrrp_svc_resolve(struct vrrp_svc_set *s, struct interface *devs[2],
+					  struct interface **dev4)
 {
-	struct interface *parent = NULL, *devs[2] = {}, *dev4 = NULL;
-	struct vrrp_vrouter *other;
+	struct interface *parent = NULL;
 
 	s->why[0] = '\0';
+	devs[0] = devs[1] = *dev4 = NULL;
 	for (int idx = 0; idx < 2; idx++) {
 		const struct zapi_svc_vrrp_binding *b = &s->bind[idx];
 		struct interface *p, *d4 = NULL;
@@ -287,15 +291,42 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 			continue;
 		}
 		if (idx)
-			dev4 = d4;
+			*dev4 = d4;
 		if (!parent)
 			parent = p;
 	}
+	return parent;
+}
+
+/*
+ * The set's virtual router goes when it no longer fits the configuration
+ * and the bindings. Returns the SVI the set runs on, NULL when it does not
+ * run.
+ */
+static struct interface *vrrp_svc_release(struct vrrp_svc_set *s, struct interface *devs[2],
+					  struct interface **dev4)
+{
+	struct interface *parent = vrrp_svc_resolve(s, devs, dev4);
 
 	if (!s->configured || !parent ||
 	    (s->vr && (s->vr->ifp != parent || s->vr->vrid != s->cfg.vrid)))
 		vrrp_svc_vr_destroy(s);
-	if (!s->configured || !parent) {
+	return s->configured ? parent : NULL;
+}
+
+/*
+ * Bring the set's virtual router in line with its configuration and its
+ * bindings: none without a configuration, without a binding or while
+ * another virtual router holds the VRID on the SVI. The set lets go of
+ * what it no longer holds before it takes anything.
+ */
+static void vrrp_svc_apply(struct vrrp_svc_set *s)
+{
+	struct interface *parent, *devs[2], *dev4;
+	struct vrrp_vrouter *other;
+
+	parent = vrrp_svc_release(s, devs, &dev4);
+	if (!parent) {
 		vrrp_svc_report_all(s);
 		return;
 	}
@@ -444,19 +475,31 @@ void vrrp_services_if_deleted(struct interface *ifp)
 	}
 }
 
-/* A classic virtual router went: a set waiting for its VRID may run. */
 const struct zapi_svc_vrrp_key *vrrp_services_key(const struct vrrp_vrouter *vr)
 {
 	return vr->services ? &vr->services->key : NULL;
 }
 
-void vrrp_services_vrid_released(void)
+/* The sets without a virtual router try again. */
+static void vrrp_svc_wake(struct event *event)
 {
 	struct vrrp_svc_set **i;
 
 	darr_foreach_p (vrrp_svc_sets, i)
 		if (!(*i)->vr && (*i)->why[0])
 			vrrp_svc_apply(*i);
+}
+
+/*
+ * A virtual router went, a set's or a classic one: a set waiting for its
+ * VRID may run. It tries from the event loop, never inside the
+ * destruction, while an interface on its way out may still be found.
+ */
+void vrrp_services_vrid_released(void)
+{
+	/* no set, none waits: also the classic routers' end at vrrp_fini() */
+	if (darr_len(vrrp_svc_sets))
+		event_add_event(master, vrrp_svc_wake, NULL, 0, &vrrp_svc_t_wake);
 }
 
 /* ------------------------------------------------------------------ */
@@ -532,7 +575,7 @@ static void vrrp_services_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 {
 	const char *l3vpn = yang_dnode_get_string(args->dnode, "name");
 	const struct lyd_node *vpls, *set;
-	struct vrrp_svc_set **i;
+	struct vrrp_svc_set **i, **changed = NULL;
 
 	DEBUGD(&vrrp_dbg_proto, "[services] l3vpn %s %s", l3vpn,
 	       args->deleted ? "deleted" : "applied");
@@ -560,7 +603,7 @@ static void vrrp_services_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 			vrrp_svc_config_clear(&s->cfg);
 			s->cfg = cfg;
 			s->configured = true;
-			vrrp_svc_apply(s);
+			*darr_append(changed) = s;
 		}
 	}
 
@@ -569,8 +612,21 @@ static void vrrp_services_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 			continue;
 		(*i)->configured = false;
 		vrrp_svc_config_clear(&(*i)->cfg);
-		vrrp_svc_apply(*i);
+		*darr_append(changed) = *i;
 	}
+
+	/*
+	 * Every changed set lets go of what it no longer holds before any
+	 * takes: sets that exchange their group-ids find them free.
+	 */
+	darr_foreach_p (changed, i) {
+		struct interface *devs[2], *dev4;
+
+		vrrp_svc_release(*i, devs, &dev4);
+	}
+	darr_foreach_p (changed, i)
+		vrrp_svc_apply(*i);
+	darr_free(changed);
 	vrrp_svc_gc();
 }
 
@@ -584,6 +640,7 @@ void vrrp_services_fini(void)
 		XFREE(MTYPE_VRRP_SVC_SET, *i);
 	}
 	darr_free(vrrp_svc_sets);
+	event_cancel(&vrrp_svc_t_wake);
 }
 
 /*

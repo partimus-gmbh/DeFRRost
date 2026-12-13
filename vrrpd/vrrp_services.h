@@ -38,7 +38,10 @@ extern void vrrp_services_zebra_connected(void);
 extern void vrrp_services_if_change(void);
 /* ifp is deleted: the sets' virtual routers on it go. */
 extern void vrrp_services_if_deleted(struct interface *ifp);
-/* A classic virtual router went: a set may take its VRID. */
+/*
+ * A virtual router went, a set's or a classic one: the sets that wait try
+ * again from the event loop.
+ */
 extern void vrrp_services_vrid_released(void);
 /* Free the sets and their virtual routers (vrrp_fini()). */
 extern void vrrp_services_fini(void);

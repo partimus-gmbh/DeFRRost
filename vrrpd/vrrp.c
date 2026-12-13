@@ -722,15 +722,12 @@ struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t
 
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr)
 {
-	bool classic = !vr->services;
-
 	vrrp_router_destroy(vr->v4);
 	vrrp_router_destroy(vr->v6);
 	hash_release(vrrp_vrouters_hash, vr);
 	XFREE(MTYPE_VRRP_RTR, vr);
 	/* a set may wait for the VRID */
-	if (classic)
-		vrrp_services_vrid_released();
+	vrrp_services_vrid_released();
 }
 
 struct vrrp_vrouter *vrrp_lookup(const struct interface *ifp, uint8_t vrid)
