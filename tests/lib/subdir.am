@@ -267,6 +267,14 @@ tests_lib_test_frrstr_xpath_SOURCES = tests/lib/test_frrstr_xpath.c
 EXTRA_DIST += tests/lib/test_frrstr_xpath.py
 
 
+check_PROGRAMS += tests/lib/test_yang_enum
+tests_lib_test_yang_enum_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_yang_enum_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_yang_enum_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_yang_enum_SOURCES = tests/lib/test_yang_enum.c
+EXTRA_DIST += tests/lib/test_yang_enum.py
+
+
 check_PROGRAMS += tests/lib/test_graph
 tests_lib_test_graph_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_graph_CPPFLAGS = $(TESTS_CPPFLAGS)
