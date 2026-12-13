@@ -286,6 +286,7 @@ struct dplane_intf_info {
 #define DPLANE_INTF_NOPREFIXROUTE (1 << 5)
 #define DPLANE_INTF_TENTATIVE   (1 << 6) /* IPv6 address is tentative (DAD) */
 #define DPLANE_INTF_DADFAILED   (1 << 7)
+#define DPLANE_INTF_NODAD	  (1 << 8) /* add without DAD */
 
 	/* Interface address/prefix */
 	struct prefix prefix;
@@ -3069,6 +3070,13 @@ bool dplane_ctx_intf_is_noprefixroute(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return (ctx->u.intf.flags & DPLANE_INTF_NOPREFIXROUTE);
+}
+
+bool dplane_ctx_intf_is_nodad(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return (ctx->u.intf.flags & DPLANE_INTF_NODAD);
 }
 
 bool dplane_ctx_intf_is_secondary(const struct zebra_dplane_ctx *ctx)
@@ -6132,6 +6140,9 @@ static enum zebra_dplane_result intf_addr_update_internal(
 
 	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_SECONDARY))
 		ctx->u.intf.flags |= DPLANE_INTF_SECONDARY;
+
+	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_NODAD))
+		ctx->u.intf.flags |= DPLANE_INTF_NODAD;
 
 	if (ifc->label) {
 		size_t len;

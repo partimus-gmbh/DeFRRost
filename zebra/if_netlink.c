@@ -911,6 +911,9 @@ static ssize_t netlink_address_msg_encoder(struct zebra_dplane_ctx *ctx,
 	if (dplane_ctx_intf_is_secondary(ctx))
 		SET_FLAG(req->ifa.ifa_flags, IFA_F_SECONDARY);
 
+	if (cmd == RTM_NEWADDR && p->family == AF_INET6 && dplane_ctx_intf_is_nodad(ctx))
+		SET_FLAG(req->ifa.ifa_flags, IFA_F_NODAD);
+
 	if (dplane_ctx_intf_has_label(ctx)) {
 		label = dplane_ctx_get_intf_label(ctx);
 		if (!nl_attr_put(&req->n, buflen, IFA_LABEL, label,
