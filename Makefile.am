@@ -23,6 +23,19 @@ AM_CXXFLAGS = \
 	$(WERROR) \
 	# end
 
+# The fork's C files (tools/fork/files.txt) compile with -Werror in the
+# development build, but those whose warnings wait. Upstream's files keep
+# their warnings. $< is the source of a
+# compile; in a link it is an object, which is no fork file.
+if DEV_BUILD
+FORK_WERROR = -Werror
+endif
+#AUTODERP# fork_files_txt := $(top_srcdir)/tools/fork/files.txt
+#AUTODERP# fork_c_files := $(filter %.c,$(shell sed -e '/^\# warnings wait$$/,$$d' -e 's/[[:space:]]*\#.*//' "$(fork_files_txt)"))
+#AUTODERP# fork_c_waiting := $(shell sed -e '1,/^\# warnings wait$$/d' -e 's/[[:space:]]*\#.*//' "$(fork_files_txt)")
+#AUTODERP# fork_werror_c := $(filter-out $(fork_c_waiting),$(fork_c_files))
+#AUTODERP# override CFLAGS += $(if $(filter $(fork_werror_c),$(patsubst $(top_srcdir)/%,%,$<)),$(FORK_WERROR))
+
 # CPPFLAGS_BASE does not contain the include path for overriding assert.h,
 # therefore should be used in tools that do *not* link libfrr or do not want
 # assert() overridden
