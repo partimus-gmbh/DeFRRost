@@ -1662,7 +1662,7 @@ static void qdisc_read(void)
 
 		qdisc_interrupts = interrupts[i];
 		fk_clear(qdisc_interrupted);
-		dplane_tc_qdisc_read(zebra_ns_get());
+		dplane_tc_qdisc_read(zebra_ns_get(), true);
 		dplane_tc_filter_add(&c);
 		take_results(r, 3);
 		for (int j = 0; j < 3; j++) {

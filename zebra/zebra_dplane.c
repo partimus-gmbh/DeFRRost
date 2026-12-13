@@ -7129,7 +7129,7 @@ enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
 	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, ip, false);
 }
 
-enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
+enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns, bool startup)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -7138,6 +7138,7 @@ enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
 	ctx = dplane_ctx_alloc();
 	ctx->zd_op = DPLANE_OP_TC_QDISC_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	dplane_ctx_set_startup(ctx, startup);
 
 	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
 

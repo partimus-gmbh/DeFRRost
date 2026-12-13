@@ -1303,9 +1303,10 @@ enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
 						       const struct interface *vlan_ifp);
 
 /*
- * Enqueue a traffic control qdisc read request for the dataplane.
+ * Enqueue a traffic control qdisc read request for the dataplane. startup:
+ * the read zebra starts with, whose end ends zebra's startup reads.
  */
-enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns);
+enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns, bool startup);
 /*
  * Read the ingress filters of a device: each comes as a
  * DPLANE_OP_TC_FILTER_NOTIFY with startup set, then the read itself as
