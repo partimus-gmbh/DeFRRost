@@ -60,6 +60,8 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
   flag with zebra's reason, zebra started releases both.
 - The IPv6 addresses zebra adds for a takeover carry no duplicate address
   detection.
+- An ordinary configured IPv6 address of leaf3, which the kernel held with
+  nodad, comes back without nodad when zebra installs it again.
 """
 
 import json
@@ -1086,6 +1088,63 @@ def test_takeover_addresses_without_dad():
     expect(check_master, tgen, "gw1", count=60)
     for ip in (vip6(VNI), VLL):
         expect(check_addr_nodad, tgen.gears["gw1"], VRRP_DEV6, ip, count=5)
+
+
+PLAIN_ADDR = "2001:db8:77::1"
+
+
+def check_plain_addr(node, dev, nodad):
+    """dev of node has PLAIN_ADDR in the kernel, with nodad or without, and
+    zebra has it on dev too."""
+    flags = addr6_flags(node, dev, PLAIN_ADDR)
+    if flags is None or ("nodad" in flags) != nodad:
+        return "%s %s: %s has the flags %s, expected nodad %s" % (
+            node.name,
+            dev,
+            PLAIN_ADDR,
+            flags,
+            nodad,
+        )
+    z = node.vtysh_cmd("show interface %s json" % dev, isjson=True).get(dev, {})
+    have = [a.get("address") for a in z.get("ipAddresses", [])]
+    if "%s/64" % PLAIN_ADDR not in have:
+        return "%s %s: zebra has the addresses %s" % (node.name, dev, have)
+    return None
+
+
+def test_plain_address_takes_no_nodad():
+    """leaf3, which has no gateway set, holds an IPv6 address with nodad
+    that zebra's configuration names too. The device goes down, the
+    address is deleted, and the device up again: zebra installs the address
+    from its configuration without nodad. What the kernel reported of an
+    address is no setting of zebra's."""
+    tgen = _tgen()
+    leaf3 = tgen.gears["leaf3"]
+    dev = "plain6"
+    leaf3.cmd_raises("ip link add %s type dummy" % dev)
+    leaf3.cmd_raises("ip link set %s up" % dev)
+    leaf3.cmd_raises("ip -6 addr add %s/64 dev %s nodad" % (PLAIN_ADDR, dev))
+    try:
+        leaf3.vtysh_cmd(
+            "configure terminal\ninterface %s\nipv6 address %s/64" % (dev, PLAIN_ADDR)
+        )
+        expect(check_plain_addr, leaf3, dev, True, count=30)
+        leaf3.cmd_raises("ip link set %s down" % dev)
+        leaf3.cmd("ip -6 addr del %s/64 dev %s" % (PLAIN_ADDR, dev))
+        expect(
+            lambda: None
+            if addr6_flags(leaf3, dev, PLAIN_ADDR) is None
+            else "%s still has %s" % (dev, PLAIN_ADDR),
+            count=30,
+        )
+        leaf3.cmd_raises("ip link set %s up" % dev)
+        expect(check_plain_addr, leaf3, dev, False, count=30)
+    finally:
+        leaf3.vtysh_cmd(
+            "configure terminal\ninterface %s\nno ipv6 address %s/64"
+            % (dev, PLAIN_ADDR)
+        )
+        leaf3.cmd("ip link del %s" % dev)
 
 
 if __name__ == "__main__":
