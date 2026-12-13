@@ -2799,9 +2799,6 @@ def test_service_script_profile_check_first(tgen):
     try:
         r1.cmd_raises("rm -rf %s %s; mkdir -p %s %s" % ((confdir, workdir) * 2))
         write_daemon_file(r1, confdir + "/daemons", "frr_profile=datacenter\n")
-        # reload takes its second word as the path space and as the file
-        # to load, relative to the working directory
-        write_daemon_file(r1, "%s/%s" % (workdir, space), "!\n")
 
         status, out, err = r1.net.cmd_status(
             [
@@ -2915,9 +2912,6 @@ def test_service_script_reload_status(tgen):
     space = "reload-status"
     with fake_service(r1, space) as workdir:
         tool = workdir + "/reload"
-        # reload takes its second word as the path space and as the file
-        # to load, relative to the working directory
-        write_daemon_file(r1, "%s/%s" % (workdir, space), "!\n")
 
         status, out = service_script(r1, space, "start " + space, workdir)
         assert status == 0, out
@@ -2955,6 +2949,31 @@ def test_service_script_reload_status(tgen):
         status, out, err = init_script(r1, "reload", workdir)
         assert status != 0, "frr reload without its tool exits 0: %s" % (out + err)
         assert "frr-pythontools" in err, (out, err)
+
+
+def test_service_script_reload_file(tgen):
+    """A reload of the service scripts loads frr.conf of the configuration
+    directory, the one of the path space for frrinit.sh: the second word is
+    the path space of frrinit.sh and a daemon to the init script frr, no
+    file."""
+    r1 = tgen.gears["r1"]
+    space = "reload-file"
+    with fake_service(r1, space) as workdir:
+        status, out = service_script(r1, space, "start " + space)
+        assert status == 0, out
+        fake_reload_tool(r1, workdir, 0)
+        status, out = service_script(r1, space, "reload " + space)
+        assert status == 0, out
+        args = r1.cmd_raises("cat %s/reload.args" % workdir).split()
+        assert "/etc/frr/%s/frr.conf" % space in args, args
+        assert args[-2:] == ["-N", space], args
+
+        for words in ("reload", "reload staticd"):
+            fake_reload_tool(r1, workdir, 0)
+            status, out, err = init_script(r1, words)
+            assert status == 0, (words, out + err)
+            args = r1.cmd_raises("cat %s/reload.args" % workdir).split()
+            assert args[-1] == "/etc/frr/frr.conf", (words, args)
 
 
 def test_mgmtd_own_file(tgen):
