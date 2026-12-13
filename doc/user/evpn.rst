@@ -1492,14 +1492,26 @@ both nodes route for the MAC:
   takes the local entry and the set's addresses out, then withdraws the
   routes.
 
-Each step waits for the kernel's answer to the one before. A step the kernel
+EVPN follows the kernel's confirmed steps in both directions. A node
+announces the set's MAC, and refuses the peer's routes for it, only once its
+local entry is confirmed in. A node that leaves keeps announcing the MAC,
+and installs the peer's routes again, only once its drop filter is confirmed
+in. So a node whose kernel refuses the local entry keeps the peer's route
+and attracts no traffic it would drop.
+
+Each step waits for the kernel's answer to the one before. An answer that
+does not come within 10 s counts as lost: zebra reads the filter or the
+entry back from the kernel and asks again. A step the kernel
 refuses is sent again after 0.2 s, doubling up to 10 s, for as long as it is
 wanted; the transition does not go past it, and ``advertise-detail`` of the
 set names the step, the device and the error. A filter, an entry or an
 address removed by hand comes back by the same rule. A protodown that a
 client (classic vrrpd, sharpd) asks for on a device of the set is recorded
 while the set holds the device and applies when the set lets it go, in one
-update: the device is never released in between.
+update: the device is never released in between. A client's cancellation
+while the set lets the device go is kept. zebra confirms its own protodown
+reason by that reason, not by the device's protodown flag: another program's
+reason that keeps the device down is no refusal of zebra's.
 
 Frames for the MAC that arrive between the two steps of a node are dropped
 there, none is routed. An ``external-vrrp`` set follows its VRRP program: the
@@ -1516,9 +1528,12 @@ zebra's filters
 - The handle names the MAC: 0x5e0001VV for the VRRP MAC 00:00:5e:00:01:VV and
   0x5e0002VV for 00:00:5e:00:02:VV, VV being the VRID, so ``tc filter show``
   reads 0x5e000102 for 00:00:5e:00:01:02. Any other MAC, that of an
-  ``external-vrrp`` set with its own ``mac``, gets the next free handle of
-  the SVI from 0x5f000001 up. All of zebra's handles lie in 0x5e000000 to
-  0x5fffffff.
+  ``external-vrrp`` set with its own ``mac``, keeps the handle that a filter
+  of zebra's with that MAC has on the SVI, also across a restart of zebra,
+  else gets the next free handle of the SVI from 0x5f000001 up that no
+  filter in the kernel uses. All of zebra's handles lie in 0x5e000000 to
+  0x5fffffff. At its start zebra chooses handles, and removes filters,
+  only once it has read the kernel's filters.
 - zebra shares an existing ``clsact`` of the SVI, the operator's included,
   and creates one only where none is. It never deletes a ``clsact``, also
   not one it created, also not after its last filter on the SVI is gone. The
@@ -1526,9 +1541,16 @@ zebra's filters
 - zebra removes only a flower filter at preference 16 of the SVI's
   ``clsact`` ingress with a handle in its range: one it no longer wants, and
   at its start, once the configuration is applied, one that no set wants.
+  Such a filter goes only after the filter that replaces it for its MAC is
+  confirmed in, and a refused delete is retried with the same backoff.
   While zebra is down the kernel keeps its filters and entries, so a standby
   stays closed across a restart of zebra. A filter zebra finds at its start
   that is the one it wants is kept as it is, never deleted and added again.
+  A filter at zebra's preference and handle counts as zebra's only if it
+  drops every frame to the whole MAC, protocol ``all``, and matches nothing
+  else. Any other filter there (one that passes, matches a part of the MAC
+  or has another key) is deleted and zebra's added: in between the node
+  routes for the MAC, as it did under the filter found.
 - A tc client of zebra's ZAPI is refused at preference 16 of ``clsact``
   ingress and at zebra's handles.
 - A filter of zebra's that someone deletes on a node that does not serve is
