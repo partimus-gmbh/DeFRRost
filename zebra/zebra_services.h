@@ -136,15 +136,27 @@ typedef void (*zsvc_adv_cb)(const struct zsvc_adv_entry *e, void *arg);
 extern bool zsvc_vni_mac_ip_advertise(vni_t vni);
 
 /*
- * The local delivery of a MAC in the bridge domain of a VNI: none (no set
- * with a standby has a device of the MAC here), serving, or not serving.
- * The receive classifier refuses a peer's route for a MAC this node serves
- * quietly, and installs one for a MAC it does not serve.
+ * What this node established of the local delivery of a MAC in the bridge
+ * domain of a VNI, from the kernel's confirmed state:
+ *
+ * NOT_DELIVERED: no set with a standby has a device of the MAC here.
+ * PENDING: a set wants the delivery, which is not bound yet: nothing is
+ *   established, the node attracts nothing.
+ * HELD: the bridge's own entry of the MAC is not in, or zebra's drop
+ *   filter is: the node attracts nothing, a peer's route installs.
+ * ENTRY: the bridge's own entry is in and the drop filter is not, but the
+ *   node is not ready to route for the MAC: nothing is advertised, and a
+ *   peer's route is refused quietly, as installing it replaces the entry.
+ * READY: the entry in, the filter confirmed out, the device up and not
+ *   protodown: the node advertises the MAC and refuses a peer's route
+ *   quietly.
  */
 enum zsvc_mac_delivery {
 	ZSVC_MAC_NOT_DELIVERED,
-	ZSVC_MAC_SERVING,
-	ZSVC_MAC_NOT_SERVING,
+	ZSVC_MAC_PENDING,
+	ZSVC_MAC_HELD,
+	ZSVC_MAC_ENTRY,
+	ZSVC_MAC_READY,
 };
 extern enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *mac);
 

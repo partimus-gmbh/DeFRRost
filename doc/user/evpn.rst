@@ -1438,8 +1438,9 @@ Out of scope:
 - More than two nodes are not excluded, and tested with two.
 - A kernel that refuses the drop filter on the node that stops serving,
   while the other node takes over: both nodes route for the MAC until a
-  retry of zebra's succeeds, and the node that stops keeps announcing the
-  MAC until then. zebra retries, and ``advertise-detail`` of the set names
+  retry of zebra's succeeds. The node that stops withdraws the MAC at once
+  and refuses the new master's routes for it until then, as its local
+  entry stays. zebra retries, and ``advertise-detail`` of the set names
   the refused step. VRRP has no acknowledgement between the two nodes, so
   the new master does not wait for the old one. Promise 9 holds where the
   kernel takes the filter.
@@ -1561,18 +1562,25 @@ both nodes route for the MAC:
   routes.
 
 EVPN follows the kernel's confirmed steps in both directions. A node
-announces the set's MAC, and refuses the peer's routes for it, only once its
-local entry is confirmed in. A node that leaves keeps announcing the MAC,
-and installs the peer's routes again, only once its drop filter is confirmed
-in. So a node whose kernel refuses the local entry keeps the peer's route
-and attracts no traffic it would drop.
+announces the set's MAC and its addresses only while it can route for the
+MAC: its local entry confirmed in, its drop filter confirmed out, and its
+device up and not protodown, also not for another program's reason. A node
+that leaves withdraws them at once. A node that loses its local entry
+withdraws them until the entry is back. A node refuses the peer's routes for
+the MAC while its local entry is in and its drop filter is not: installing
+them would replace the entry. So a node whose kernel refuses the local entry
+keeps the peer's route, and a node attracts no traffic it would drop. While
+zebra has not read the kernel's filters yet, a set whose MAC needs a handle
+from that read advertises nothing.
 
 Each step waits for the kernel's answer to the one before. An answer that
 does not come within 10 s counts as lost: zebra reads the filter or the
 entry back from the kernel and asks again. A step the kernel
 refuses is sent again after 0.2 s, doubling up to 10 s, for as long as it is
 wanted; the transition does not go past it, and ``advertise-detail`` of the
-set names the step, the device and the error. A filter, an entry or an
+set names the step, the device and the error. A step that waits for an
+earlier one sends nothing meanwhile, also no retry of its own refused
+request: it goes once the earlier step is confirmed. A filter, an entry or an
 address removed by hand comes back by the same rule. A protodown that a
 client (classic vrrpd, sharpd) asks for on a device of the set is recorded
 while the set holds the device and applies when the set lets it go, in one

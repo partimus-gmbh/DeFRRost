@@ -1666,7 +1666,38 @@ static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct z
 	return ZSVC_ADV_ADVERTISED;
 }
 
-static int zsvc_delivery_live(const struct zsvc_vpls *vpls, const struct ethaddr *mac);
+static enum zsvc_mac_delivery zsvc_delivery_lookup(const struct zsvc_vpls *vpls,
+						   const struct ethaddr *mac);
+
+/*
+ * Whether a part of a set with a standby may advertise: only while the
+ * delivery of its MAC is ready (zsvc_delivery_state()). A delivery the
+ * pass has not made or bound yet is not. Else why says what it waits for.
+ */
+static bool zsvc_part_ready(const struct zsvc_vpls *vpls, const struct zsvc_adv_part *part,
+			    char *why, size_t whylen)
+{
+	if (part->redundancy != ZSVC_VRRP && part->redundancy != ZSVC_EXTERNAL_VRRP)
+		return true;
+	switch (zsvc_delivery_lookup(vpls, &part->mac)) {
+	case ZSVC_MAC_READY:
+		return true;
+	case ZSVC_MAC_NOT_DELIVERED:
+	case ZSVC_MAC_PENDING:
+		snprintfrr(why, whylen, "the local delivery of %pEA is not bound yet", &part->mac);
+		break;
+	case ZSVC_MAC_HELD:
+		snprintfrr(why, whylen,
+			   "the bridge's own entry for %pEA is not confirmed in, or the drop filter is in",
+			   &part->mac);
+		break;
+	case ZSVC_MAC_ENTRY:
+		snprintfrr(why, whylen, "the drop filter for %pEA is not confirmed out yet",
+			   &part->mac);
+		break;
+	}
+	return false;
+}
 
 /*
  * Evaluate one family's part and hand its routes to cb (if not NULL). A
@@ -1682,23 +1713,13 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 	enum zsvc_adv_state owned;
 	struct zsvc_adv_entry e;
 	struct interface *dev;
-	int live;
 
 	owned = zsvc_part_owned(svi, part, &dev, &present, why, whylen);
-	/*
-	 * A MAC delivered locally is advertised by the delivery's confirmed
-	 * steps: from its bridge entry confirmed in until its drop filter is.
-	 */
-	live = zsvc_delivery_live(vpls, &part->mac);
-	if (live == 0 && owned == ZSVC_ADV_ADVERTISED) {
-		snprintfrr(why, whylen, "the bridge's own entry for %pEA is not confirmed yet",
-			   &part->mac);
-		return ZSVC_ADV_STANDBY;
-	}
-	if (live == 1 && dev && dev->vrf == svi->vrf)
-		owned = ZSVC_ADV_ADVERTISED;
 	if (owned != ZSVC_ADV_ADVERTISED)
 		return owned;
+	/* a MAC delivered locally is advertised only while the node can route for it */
+	if (!zsvc_part_ready(vpls, part, why, whylen))
+		return ZSVC_ADV_STANDBY;
 
 	memset(&e, 0, sizeof(e));
 	e.ifindex = dev->ifindex;
@@ -3162,20 +3183,24 @@ static void zsvc_kobj_push(struct zsvc_kobj *o, struct interface *ifp)
 }
 
 /*
- * A realization wants o to be want (-1: as it was wanted before, nothing
- * if it never was): the first to say so in a pass decides it. True once
- * the kernel is confirmed to hold it. Otherwise the operation for it goes,
- * if none is outstanding and no refusal's backoff runs.
+ * A realization wants o to be want: the first to say so in a pass decides
+ * it. True once the kernel is confirmed to hold it. Otherwise the
+ * operation for it goes, if none is outstanding and no refusal's backoff
+ * runs. want -1: a step that waits for the one before it. It keeps what
+ * was wanted before (nothing if nothing was) and sends nothing, neither a
+ * new request nor the retry of a refused one: what is known of an
+ * outstanding operation stays, and its result is taken when it comes.
  */
 static bool zsvc_kobj_want(struct zsvc_kobj *o, int want)
 {
 	struct interface *ifp = zsvc_if_lookup(o->ifindex);
+	bool wait = want < 0;
 
-	if (want < 0 && !o->claimed) {
+	if (wait && !o->claimed) {
 		o->asked = true;
 		return false;
 	}
-	if (want < 0)
+	if (wait)
 		want = o->want;
 	if (o->asked && o->want != want)
 		return false;
@@ -3189,7 +3214,8 @@ static bool zsvc_kobj_want(struct zsvc_kobj *o, int want)
 		o->backoff = 0;
 		return true;
 	}
-	zsvc_kobj_push(o, ifp);
+	if (!wait)
+		zsvc_kobj_push(o, ifp);
 	return false;
 }
 
@@ -3301,14 +3327,8 @@ struct zsvc_delivery {
 	vni_t vni;		   /* the EVPN instance whose received routes it decides */
 	/* the received routes of the MAC are classified anew after the pass */
 	bool changed;
-	/* what the receive classifier is told, see zsvc_delivery_class() */
+	/* the state EVPN was last told of, see zsvc_delivery_state() */
 	enum zsvc_mac_delivery class;
-	/*
-	 * EVPN counts the node as serving the MAC: from cur's bridge entry
-	 * confirmed in while serving until cur's filter is confirmed in while
-	 * not; false again for a new realization.
-	 */
-	bool live;
 
 	/* the pass that runs: a part with the MAC wants it, one serves */
 	bool seen;
@@ -3676,7 +3696,8 @@ static bool zsvc_p_drive(struct zsvc_delivery *d, struct zsvc_real *r, int goal,
 /*
  * Drive a realization: serving or not. A step that adds protection goes at
  * once, one that removes protection waits until the steps before it are
- * confirmed, and meanwhile keeps what it wanted before. Becoming serving:
+ * confirmed: meanwhile it keeps what it wanted before and sends nothing
+ * (zsvc_kobj_want()). Becoming serving:
  * the set's addresses on the device, then the entry in, then the filter
  * out, then protodown off. Leaving: the filter in and protodown on at
  * once, then the entry and the addresses out once the filter is in. True
@@ -3732,7 +3753,6 @@ static void zsvc_delivery_retire(struct zsvc_delivery *d)
 	*darr_append(d->retired) = d->cur;
 	memset(&d->cur, 0, sizeof(d->cur));
 	d->bound = false;
-	d->live = false;
 	d->changed = true;
 }
 
@@ -4020,46 +4040,54 @@ static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
 }
 
 /*
- * What the receive classifier is told of d. Installing the serving node's
- * route replaces the bridge's own entry (one FDB entry per MAC and VLAN):
- * it is the step "entry out", so it waits, as that step does, until the
- * drop filter is confirmed in. Until then the node counts as serving and
- * the route stays refused quietly.
+ * What this node established of d (enum zsvc_mac_delivery), from the
+ * confirmed objects of its current realization and the device's state:
+ * the one answer to whether the node attracts traffic for the MAC. The
+ * advertisement of the MAC and its addresses and the refusal of a peer's
+ * route follow it. A peer's route is refused while the bridge's own entry
+ * is in and the filter is not: installing it replaces the entry (one FDB
+ * entry per MAC and VLAN), so it is the step "entry out", which waits
+ * until the filter is in. The node is ready only while it serves, the
+ * entry is in, the filter is confirmed out and the device is up and not
+ * protodown, for zebra's reason or another's. Losing the entry ends it.
  */
-static enum zsvc_mac_delivery zsvc_delivery_class(struct zsvc_delivery *d)
+static enum zsvc_mac_delivery zsvc_delivery_state(const struct zsvc_delivery *d)
 {
 	const struct zsvc_kobj *f, *e;
-	bool f_in;
+	struct interface *dev;
+	bool f_out;
 
-	if (!d->bound || !d->cur.routes) {
-		d->live = false;
+	if (!d->bound)
+		return d->pass_routes ? ZSVC_MAC_PENDING : ZSVC_MAC_NOT_DELIVERED;
+	if (!d->cur.routes)
 		return ZSVC_MAC_NOT_DELIVERED;
-	}
 	f = zsvc_real_f(&d->cur);
 	e = zsvc_real_e(&d->cur, &d->mac);
-	f_in = f && f->want && zsvc_kobj_confirmed(f);
-	if (d->serving && e && e->want && zsvc_kobj_confirmed(e))
-		d->live = true;
-	else if (!d->serving && f_in)
-		d->live = false;
-	if (!d->live && f_in)
-		return ZSVC_MAC_NOT_SERVING;
-	return ZSVC_MAC_SERVING;
+	if (!e || !e->want || !zsvc_kobj_confirmed(e))
+		return ZSVC_MAC_HELD;
+	if (f && f->want && zsvc_kobj_confirmed(f))
+		return ZSVC_MAC_HELD;
+	f_out = f && !f->want && zsvc_kobj_confirmed(f);
+	dev = d->cur.dev ? zsvc_if_lookup(d->cur.dev) : NULL;
+	if (d->serving && f_out && dev && zsvc_if_up(dev))
+		return ZSVC_MAC_READY;
+	return ZSVC_MAC_ENTRY;
 }
 
 /*
- * Whether EVPN counts this node as serving mac in vpls: -1 if no delivery
- * of it routes here, else its delivery's live.
+ * The state of the delivery of mac in vpls. NOT_DELIVERED if there is
+ * none: for a set with a standby that has a device of the MAC, the pass
+ * that makes it has not run yet.
  */
-static int zsvc_delivery_live(const struct zsvc_vpls *vpls, const struct ethaddr *mac)
+static enum zsvc_mac_delivery zsvc_delivery_lookup(const struct zsvc_vpls *vpls,
+						   const struct ethaddr *mac)
 {
 	struct zsvc_delivery **i;
 
 	darr_foreach_p (zsvc_deliveries, i)
-		if (zsvc_delivery_of(*i, vpls) && !memcmp(&(*i)->mac, mac, ETH_ALEN) &&
-		    (*i)->bound && (*i)->cur.routes)
-			return (*i)->live;
-	return -1;
+		if (zsvc_delivery_of(*i, vpls) && !memcmp(&(*i)->mac, mac, ETH_ALEN))
+			return zsvc_delivery_state(*i);
+	return ZSVC_MAC_NOT_DELIVERED;
 }
 
 enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *mac)
@@ -4067,10 +4095,13 @@ enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *ma
 	struct zsvc_delivery **i;
 
 	darr_foreach_p (zsvc_deliveries, i) {
+		enum zsvc_mac_delivery st;
+
 		if ((*i)->vni != vni || memcmp(&(*i)->mac, mac, ETH_ALEN))
 			continue;
-		if ((*i)->class != ZSVC_MAC_NOT_DELIVERED)
-			return (*i)->class;
+		st = zsvc_delivery_state(*i);
+		if (st != ZSVC_MAC_NOT_DELIVERED)
+			return st;
 	}
 	return ZSVC_MAC_NOT_DELIVERED;
 }
@@ -4236,7 +4267,6 @@ static void zsvc_delivery_sweep(void)
 	for (uint idx = 0; idx < darr_len(zsvc_deliveries); idx++) {
 		struct zsvc_delivery *d = zsvc_deliveries[idx];
 		enum zsvc_mac_delivery class;
-		bool live;
 
 		if (d->bound)
 			zsvc_real_drive(d, &d->cur, d->serving, true);
@@ -4249,9 +4279,8 @@ static void zsvc_delivery_sweep(void)
 			} else
 				r++;
 		}
-		live = d->live;
-		class = zsvc_delivery_class(d);
-		if (class != d->class || live != d->live) {
+		class = zsvc_delivery_state(d);
+		if (class != d->class) {
 			d->class = class;
 			d->changed = true;
 		}
