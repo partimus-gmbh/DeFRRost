@@ -96,6 +96,13 @@ struct vrrp_router {
 	/* macvlan interface */
 	struct interface *mvl_ifp;
 
+	/*
+	 * An IPv6 router that elects for the IPv4 addresses too
+	 * (vr->v4_on_v6): the macvlan of those addresses, which their
+	 * gratuitous ARP leaves from. NULL otherwise.
+	 */
+	struct interface *mvl_ifp4;
+
 	/* Source address for advertisements */
 	struct ipaddr src;
 
@@ -136,10 +143,10 @@ struct vrrp_router {
 	bool advert_pending;
 
 	/*
-	 * If this is an IPv4 VRRP router, this flag says whether we are
-	 * waiting on an interface up notification from Zebra before we send
-	 * gratuitous ARP packets for all our addresses. Should never be true
-	 * if family == AF_INET6.
+	 * Whether we are waiting on an interface up notification from Zebra
+	 * before we send gratuitous ARP packets for the IPv4 addresses this
+	 * router elects for: an IPv4 router's own, or those of an IPv6
+	 * router with vr->v4_on_v6.
 	 */
 	bool garp_pending;
 	/*
@@ -241,6 +248,13 @@ struct vrrp_vrouter {
 
 	/* Whether this VRRP router is in administrative shutdown */
 	bool shutdown;
+
+	/*
+	 * The IPv6 instance elects for the IPv4 addresses (v4->addrs) too and
+	 * the IPv4 instance never starts: a services set with
+	 * vrrp/ipv4/advertisement-family ipv6.
+	 */
+	bool v4_on_v6;
 
 	/* Interface */
 	struct interface *ifp;

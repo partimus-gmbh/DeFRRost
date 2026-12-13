@@ -4,7 +4,9 @@
  *
  * mgmtd sends the sets (their key, group-id, options and addresses), zebra
  * sends where each VRRP instance of a set runs (ZEBRA_SVC_VRRP_BINDING:
- * the SVI and the macvlan by ifindex). A set with a binding has a virtual
+ * the SVI and the macvlan by ifindex, and for an IPv6 instance that elects
+ * for the IPv4 addresses too, with ipv4/advertisement-family ipv6, the
+ * macvlan of those). A set with a binding has a virtual
  * router on the SVI, marked as the set's (vr->services). Its instances
  * report every state to zebra (ZEBRA_SVC_VRRP_STATE) instead of asking
  * for protodown and router advertisements: zebra holds the set's devices
@@ -44,7 +46,8 @@ struct vrrp_svc_config {
 	uint16_t interval; /* centiseconds */
 	bool checksum;
 	bool enabled;
-	struct ipaddr *addrs[2]; /* darr per instance family, the link-local first */
+	bool v4_on_v6;		 /* ipv4/advertisement-family ipv6 */
+	struct ipaddr *addrs[2]; /* darr per address family, the link-local first */
 };
 
 struct vrrp_svc_set {
@@ -223,14 +226,32 @@ static void vrrp_svc_version(struct vrrp_vrouter *vr, uint8_t version)
 	vr->v4->version = version;
 }
 
-/* the macvlan of an instance becomes dev, a running instance restarts on a change */
-static void vrrp_svc_device(struct vrrp_router *r, struct interface *dev)
+/*
+ * The macvlans of an instance become dev and, for an IPv6 instance that
+ * elects for the IPv4 addresses too, dev4: a running instance restarts on
+ * a change.
+ */
+static void vrrp_svc_device(struct vrrp_router *r, struct interface *dev, struct interface *dev4)
 {
-	if (r->mvl_ifp == dev)
+	if (r->mvl_ifp == dev && r->mvl_ifp4 == dev4)
 		return;
 	if (r->is_active)
 		vrrp_event(r, VRRP_EVENT_SHUTDOWN);
 	r->mvl_ifp = dev;
+	r->mvl_ifp4 = dev4;
+}
+
+/*
+ * Whether the IPv6 instance elects for the IPv4 addresses becomes on: both
+ * instances restart on a change.
+ */
+static void vrrp_svc_v4_on_v6(struct vrrp_vrouter *vr, bool on)
+{
+	if (vr->v4_on_v6 == on)
+		return;
+	vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
+	vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
+	vr->v4_on_v6 = on;
 }
 
 /*
@@ -240,23 +261,31 @@ static void vrrp_svc_device(struct vrrp_router *r, struct interface *dev)
  */
 static void vrrp_svc_apply(struct vrrp_svc_set *s)
 {
-	struct interface *parent = NULL, *devs[2] = {};
+	struct interface *parent = NULL, *devs[2] = {}, *dev4 = NULL;
 	struct vrrp_vrouter *other;
 
 	s->why[0] = '\0';
 	for (int idx = 0; idx < 2; idx++) {
-		struct interface *p;
+		const struct zapi_svc_vrrp_binding *b = &s->bind[idx];
+		struct interface *p, *d4 = NULL;
 
 		if (!s->bound[idx])
 			continue;
-		p = vrrp_svc_if(s->bind[idx].parent);
-		devs[idx] = vrrp_svc_if(s->bind[idx].device);
-		if (!p || !devs[idx]) {
+		p = vrrp_svc_if(b->parent);
+		devs[idx] = vrrp_svc_if(b->device);
+		/* the IPv4 addresses' macvlan, of an IPv6 instance that elects for them */
+		if (b->device4)
+			d4 = vrrp_svc_if(b->device4);
+		if (!p || !devs[idx] || (b->device4 && !d4)) {
 			snprintfrr(s->why, sizeof(s->why), "vrrpd does not know interface %u yet",
-				   p ? s->bind[idx].device : s->bind[idx].parent);
+				   !p		? b->parent
+				   : !devs[idx] ? b->device
+						: b->device4);
 			devs[idx] = NULL;
 			continue;
 		}
+		if (idx)
+			dev4 = d4;
 		if (!parent)
 			parent = p;
 	}
@@ -297,8 +326,9 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 	vrrp_set_advertisement_interval(s->vr, s->cfg.interval);
 	s->vr->preempt_mode = s->cfg.preempt;
 	s->vr->checksum_with_ipv4_pseudoheader = s->cfg.checksum;
-	vrrp_svc_device(s->vr->v4, devs[0]);
-	vrrp_svc_device(s->vr->v6, devs[1]);
+	vrrp_svc_v4_on_v6(s->vr, s->cfg.v4_on_v6);
+	vrrp_svc_device(s->vr->v4, devs[0], NULL);
+	vrrp_svc_device(s->vr->v6, devs[1], s->cfg.v4_on_v6 ? dev4 : NULL);
 	vrrp_svc_addrs(s->vr, s->vr->v4, s->cfg.addrs[0]);
 	vrrp_svc_addrs(s->vr, s->vr->v6, s->cfg.addrs[1]);
 
@@ -403,6 +433,7 @@ static void vrrp_svc_read(struct vrrp_svc_config *cfg, const struct lyd_node *se
 	cfg->interval = yang_dnode_get_uint16(vrrp, "advertisement-interval");
 	cfg->checksum = yang_dnode_get_bool(vrrp, "checksum-ipv4-pseudo-header");
 	cfg->enabled = strmatch(yang_dnode_get_string(vrrp, "admin-state"), "enable");
+	cfg->v4_on_v6 = strmatch(yang_dnode_get_string(vrrp, "ipv4/advertisement-family"), "ipv6");
 
 	LY_LIST_FOR (lyd_child(set), n) {
 		if (strcmp(n->schema->name, "ipv4"))
@@ -434,7 +465,7 @@ static bool vrrp_svc_config_same(const struct vrrp_svc_config *a, const struct v
 {
 	if (a->vrid != b->vrid || a->version != b->version || a->priority != b->priority ||
 	    a->preempt != b->preempt || a->interval != b->interval || a->checksum != b->checksum ||
-	    a->enabled != b->enabled)
+	    a->enabled != b->enabled || a->v4_on_v6 != b->v4_on_v6)
 		return false;
 	for (int idx = 0; idx < 2; idx++) {
 		if (darr_len(a->addrs[idx]) != darr_len(b->addrs[idx]))

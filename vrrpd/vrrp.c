@@ -294,6 +294,9 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	if (!start)
 		r->idle_reason = NULL;
 	whynot = (!start && !whynot) ? "Already running" : whynot;
+	/* The IPv6 instance may elect for the IPv4 addresses */
+	start = start && !vr->v4_on_v6;
+	whynot = (!start && !whynot) ? "The IPv6 instance elects for the IPv4 addresses" : whynot;
 	/* Must have a parent interface */
 	start = start && (vr->ifp != NULL);
 	whynot = (!start && !whynot) ? "No base interface" : whynot;
@@ -320,7 +323,7 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	r->idle_reason = start ? NULL : whynot;
 	if (start)
 		vrrp_event(r, VRRP_EVENT_STARTUP);
-	else if (whynot)
+	else if (whynot && !vr->v4_on_v6)
 		zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 			  "Refusing to start Virtual Router: %s",
 			  vr->vrid, family2str(r->family), whynot);
@@ -364,8 +367,11 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 			 ? "No Virtual IPv6 address configured on macvlan device"
 			 : whynot;
 #endif
-	/* Must have at least one VIP configured */
-	start = start && r->addrs->count > 0;
+	/* The IPv4 addresses it elects for need their macvlan */
+	start = start && (!vr->v4_on_v6 || r->mvl_ifp4 != NULL);
+	whynot = (!start && !whynot) ? "No VRRP interface for the IPv4 addresses" : whynot;
+	/* Must have at least one VIP configured, of either family */
+	start = start && (r->addrs->count > 0 || (vr->v4_on_v6 && vr->v4->addrs->count > 0));
 	whynot =
 		(!start && !whynot) ? "No Virtual IP address configured" : whynot;
 	r->idle_reason = start ? NULL : whynot;
@@ -400,6 +406,23 @@ void vrrp_set_advertisement_interval(struct vrrp_vrouter *vr,
 	vr->advertisement_interval = advertisement_interval;
 	vrrp_recalculate_timers(vr->v4);
 	vrrp_recalculate_timers(vr->v6);
+}
+
+/*
+ * The macvlan that holds the IPv4 addresses r elects for, the device of its
+ * gratuitous ARP. NULL for a router that elects for none.
+ */
+static struct interface *vrrp_arp_ifp(const struct vrrp_router *r)
+{
+	if (r->family == AF_INET)
+		return r->vr->v4_on_v6 ? NULL : r->mvl_ifp;
+	return r->vr->v4_on_v6 ? r->mvl_ifp4 : NULL;
+}
+
+/* The IPv4 addresses r elects for: the IPv4 router holds them for either. */
+static struct list *vrrp_arp_addrs(const struct vrrp_router *r)
+{
+	return r->vr->v4->addrs;
 }
 
 static bool vrrp_has_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
@@ -442,10 +465,14 @@ int vrrp_add_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
 	*new = *ip;
 	listnode_add(r->addrs, new);
 
-	if (r->fsm.state == VRRP_STATE_MASTER) {
+	/* the router that elects for the address announces it */
+	struct vrrp_router *e = (r->family == AF_INET && vr->v4_on_v6) ? vr->v6 : r;
+
+	if (e->fsm.state == VRRP_STATE_MASTER) {
 		switch (r->family) {
 		case AF_INET:
-			vrrp_garp_send(r, r->mvl_ifp, &new->ipaddr_v4);
+			if (vrrp_arp_ifp(e))
+				vrrp_garp_send(e, vrrp_arp_ifp(e), &new->ipaddr_v4);
 			break;
 		case AF_INET6:
 			vrrp_ndisc_una_send(r, new);
@@ -1445,21 +1472,6 @@ done:
 /* State machine ----------------------------------------------------------- */
 
 /*
- * The macvlan that holds the IPv4 addresses r elects for, the device of its
- * gratuitous ARP. NULL for a router that elects for none.
- */
-static struct interface *vrrp_arp_ifp(const struct vrrp_router *r)
-{
-	return r->family == AF_INET ? r->mvl_ifp : NULL;
-}
-
-/* The IPv4 addresses r elects for. */
-static struct list *vrrp_arp_addrs(const struct vrrp_router *r)
-{
-	return r->addrs;
-}
-
-/*
  * The announcements of a router that became master, each from its own
  * device: the advertisement and the unsolicited neighbor advertisements
  * from mvl_ifp, the gratuitous ARP from the IPv4 addresses' macvlan. One
@@ -1708,7 +1720,7 @@ static int vrrp_startup(struct vrrp_router *r)
 	}
 
 	/* Initialize global gratuitous ARP socket if necessary */
-	if (r->family == AF_INET && !vrrp_garp_is_init())
+	if (vrrp_arp_ifp(r) && !vrrp_garp_is_init())
 		vrrp_garp_init();
 	if (r->family == AF_INET6 && !vrrp_ndisc_is_init())
 		vrrp_ndisc_init();
@@ -2371,6 +2383,11 @@ void vrrp_if_del(struct interface *ifp)
 			 * this function, so we need to lose the reference
 			 */
 			vr->v6->mvl_ifp = NULL;
+		}
+		/* the IPv4 addresses' macvlan of an IPv6 router that elects for them */
+		if (ifp == vr->v6->mvl_ifp4) {
+			vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
+			vr->v6->mvl_ifp4 = NULL;
 		}
 	}
 
