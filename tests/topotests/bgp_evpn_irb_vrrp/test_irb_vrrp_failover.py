@@ -18,7 +18,11 @@ node advertises the set's MACs, the master. The old master's withdraw held
 at the spine across a failover: the spine has both routes for a moment,
 then only the new master's. The advertisements dropped both ways: both
 gateways are master of both families and advertise, released: one master.
-The causes covered by the election module (vrrpd killed and started, zebra
+The SVI's link-locals deleted on the backup and on the master: that
+node's IPv6 instance stops and names it, the other node is IPv6 master,
+the link-locals back, gw1 is master again. The master's SVI IPv4 address
+changed: one IPv4 master at every sample, gw1 master again from the new
+address. The causes covered by the election module (vrrpd killed and started, zebra
 restarted on the master, a device gone) are not repeated here.
 """
 
@@ -42,6 +46,7 @@ from vrrp_common import (
     NODE_LO,
     ROOT,
     ROUTED_VNI,
+    SVI,
     VMAC4_200,
     VNI,
     VRRP_MAC4,
@@ -56,14 +61,23 @@ from vrrp_common import (
     edit_ok,
     expect,
     gateway_dataplane,
+    capture_adverts,
     gateway_services,
+    link_local,
     node_dataplane,
+    sample_roles,
+    senders,
     set_leaf,
     start,
+    two_masters,
+    unique_ip,
     vip,
     vrrp_oper,
     vrrp_set,
+    vrrpd_instance,
+    vrrpd_status,
 )
+from irb_edge_common import holds
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -277,6 +291,111 @@ def test_failover_with_held_withdraw():
         count=60,
     )
     set_leaf(gw1, VNI, path, "enable")
+    expect(check_master, tgen, "gw1", count=60)
+
+
+#
+# the source address of an instance
+#
+
+
+def drop_link_locals(node):
+    "Delete the SVI's link-locals on node: those deleted, in order."
+    lls = link_local(node)
+    assert lls, "%s: %s has no link-local" % (node.name, SVI)
+    for ll in lls:
+        node.cmd_raises("ip -6 addr del %s/64 dev %s" % (ll, SVI))
+    return lls
+
+
+def add_link_locals(node, lls):
+    for ll in lls:
+        node.cmd("ip -6 addr add %s/64 dev %s" % (ll, SVI))
+
+
+def check_v6_down(node, other):
+    """node's IPv6 instance is in initialize in vrrpd and in zebra, which
+    names the missing link-local, and other is IPv6 master. node stays IPv4
+    master or backup as it was: gw1 master."""
+    status = vrrpd_status(node)["ipv6"]
+    oper = vrrp_oper(node)
+    if status != "Initialize" or oper.get("ipv6-state") != "initialize":
+        return "%s: vrrpd IPv6 %s, zebra %s" % (node.name, status, oper)
+    if "link-local" not in oper.get("state-detail", ""):
+        return "%s: state-detail %r names no link-local" % (
+            node.name,
+            oper.get("state-detail"),
+        )
+    return check_role(other, "master", ("ipv6",)) or check_role(
+        node if node.name == "gw1" else other, "master", ("ipv4",)
+    )
+
+
+@pytest.mark.parametrize("gw, other", [("gw2", "gw1"), ("gw1", "gw2")])
+def test_svi_link_local_deleted(gw, other):
+    """The SVI's link-locals deleted on gw (the backup gw2, then the master
+    gw1): gw's IPv6 instance stops and names the missing link-local, it is
+    never master while it has none, other is IPv6 master. The link-locals
+    back, gw1 is master of both families again."""
+    tgen = _tgen()
+    node = tgen.gears[gw]
+    expect(check_master, tgen, "gw1", count=60)
+    lls = drop_link_locals(node)
+    try:
+        expect(check_v6_down, node, tgen.gears[other], count=30)
+        # longer than the master down interval of about 3.6 s
+        holds(check_v6_down, node, tgen.gears[other], seconds=5)
+    finally:
+        add_link_locals(node, lls)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+NEW_IP4 = "10.0.%d.41" % VNI
+
+
+def svi_ipv4(node, new, old):
+    """The SVI's IPv4 address of node moves from old to new by hand, new
+    first: the kernel promotes it when old goes."""
+    node.cmd_raises("sysctl -w net.ipv4.conf.%s.promote_secondaries=1" % SVI)
+    node.cmd_raises("ip addr add %s/24 dev %s" % (new, SVI))
+    node.cmd_raises("ip addr del %s/24 dev %s" % (old, SVI))
+
+
+def test_master_svi_ipv4_changed():
+    """The SVI's IPv4 address of the master gw1 changed by hand: its IPv4 instance
+    restarts from the new address, one IPv4 master at every sample, gw1
+    master again, and its advertisements leave from the new address. Back
+    at the old address, the same."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    expect(check_master, tgen, "gw1", count=60)
+    old = unique_ip("gw1", VNI)
+    try:
+        for address, before in ((NEW_IP4, old), (old, NEW_IP4)):
+            svi_ipv4(gw1, address, before)
+
+            def done(sample):
+                src = vrrpd_instance(gw1, "ipv4").get("primaryAddress")
+                return (
+                    sample["gw1"]["ipv4"] == "Master"
+                    and sample["gw2"]["ipv4"] == "Backup"
+                    and src == address
+                )
+
+            samples = sample_roles(tgen, done, families=("ipv4",))
+            assert done(samples[-1]), "%s: gw1 not master from it: %s %s" % (
+                address,
+                samples[-1],
+                vrrpd_instance(gw1, "ipv4").get("primaryAddress"),
+            )
+            assert not two_masters(samples, ("ipv4",)), "two IPv4 masters: %s" % (
+                two_masters(samples, ("ipv4",))
+            )
+            adverts = capture_adverts(tgen, families=("ipv4",))
+            assert set(senders(adverts, "ipv4")) == {address}, adverts
+    finally:
+        gw1.cmd("ip addr add %s/24 dev %s" % (old, SVI))
+        gw1.cmd("ip addr del %s/24 dev %s" % (NEW_IP4, SVI))
     expect(check_master, tgen, "gw1", count=60)
 
 
