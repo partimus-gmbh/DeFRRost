@@ -142,11 +142,13 @@ extern bool zsvc_vni_mac_ip_advertise(vni_t vni);
  * NOT_DELIVERED: no set with a standby has a device of the MAC here.
  * PENDING: a set wants the delivery, which is not bound yet: nothing is
  *   established, the node attracts nothing.
- * HELD: the bridge's own entry of the MAC is not in, or zebra's drop
- *   filter is: the node attracts nothing, a peer's route installs.
- * ENTRY: the bridge's own entry is in and the drop filter is not, but the
- *   node is not ready to route for the MAC: nothing is advertised, and a
- *   peer's route is refused quietly, as installing it replaces the entry.
+ * HELD: no add of the bridge's own entry of the MAC is outstanding, and
+ *   the entry is not in or zebra's drop filter is: the node attracts
+ *   nothing, a peer's route installs.
+ * ENTRY: the bridge's own entry is in and the drop filter is not, or an
+ *   add of the entry is outstanding, but the node is not ready to route for
+ *   the MAC: nothing is advertised, and a peer's route is refused quietly,
+ *   as installing it replaces the entry.
  * READY: the entry in, the filter confirmed out, the device up and not
  *   protodown: the node advertises the MAC and refuses a peer's route
  *   quietly.

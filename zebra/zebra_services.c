@@ -1708,7 +1708,8 @@ static bool zsvc_part_ready(const struct zsvc_vpls *vpls, const struct zsvc_adv_
 			   &part->mac);
 		break;
 	case ZSVC_MAC_ENTRY:
-		snprintfrr(why, whylen, "the drop filter for %pEA is not confirmed out yet",
+		snprintfrr(why, whylen,
+			   "the bridge's own entry for %pEA is asked of the kernel, or the drop filter is not confirmed out yet",
 			   &part->mac);
 		break;
 	}
@@ -4055,7 +4056,9 @@ static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
  * route follow it. A peer's route is refused while the bridge's own entry
  * is in and the filter is not: installing it replaces the entry (one FDB
  * entry per MAC and VLAN), so it is the step "entry out", which waits
- * until the filter is in. The node is ready only while it serves, the
+ * until the filter is in. It is refused as well while an add of the entry
+ * is outstanding: written after it, the peer's route would replace it. A
+ * refused add holds no entry. The node is ready only while it serves, the
  * entry is in, the filter is confirmed out and the device is up and not
  * protodown, for zebra's reason or another's. Losing the entry ends it.
  */
@@ -4071,6 +4074,9 @@ static enum zsvc_mac_delivery zsvc_delivery_state(const struct zsvc_delivery *d)
 		return ZSVC_MAC_NOT_DELIVERED;
 	f = zsvc_real_f(&d->cur);
 	e = zsvc_real_e(&d->cur, &d->mac);
+	/* the kernel may hold an entry whose add has no result yet */
+	if (e && e->op && e->op_want)
+		return ZSVC_MAC_ENTRY;
 	if (!e || !e->want || !zsvc_kobj_confirmed(e))
 		return ZSVC_MAC_HELD;
 	if (f && f->want && zsvc_kobj_confirmed(f))
