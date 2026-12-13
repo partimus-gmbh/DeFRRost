@@ -26,3 +26,7 @@ TestYangEnum.okfail("str2enum: a type without values is refused")
 TestYangEnum.okfail("data_new_enum: a type without values is refused")
 TestYangEnum.okfail("default: a type with values gives the value")
 TestYangEnum.okfail("default: a type without values is refused")
+TestYangEnum.okfail("check: the twins of the test module are not known")
+TestYangEnum.okfail(
+    "check: the kind of number of every enumeration of the models is known"
+)

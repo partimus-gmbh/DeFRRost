@@ -13,6 +13,7 @@
 #include "lib_errors.h"
 #include "defaults_yang.h"
 #include "yang.h"
+#include "yang_enum.h"
 #include "yang_translator.h"
 #include <libyang/version.h>
 #include "northbound.h"
@@ -1359,6 +1360,7 @@ void yang_terminate(void)
 	struct yang_module *module;
 
 	yang_translator_terminate();
+	yang_enum_terminate();
 	/* it holds nodes of the context */
 	frr_profile_unload();
 

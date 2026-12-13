@@ -21,6 +21,7 @@
 #include "policy_hold.h"
 #include "northbound_cli.h"
 #include "frrstr.h"
+#include "yang_enum.h"
 
 DEFINE_MTYPE_STATIC(LIB, NB_NODE, "Northbound Node");
 DEFINE_MTYPE_STATIC(LIB, NB_NODE_XPATH, "NB XPath");
@@ -3570,6 +3571,18 @@ static size_t nb_load_policy_augments(const char *root,
 	return n;
 }
 
+static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type *type,
+			    enum yang_enum_numbers numbers, void *arg)
+{
+	char path[XPATH_MAXLEN];
+
+	if (numbers != YANG_ENUM_UNKNOWN)
+		return;
+	lysc_path(leaf, LYSC_PATH_DATA, path, sizeof(path));
+	flog_err(EC_LIB_YANG_MODULE_LOAD,
+		 "%s: the enums of %s match definitions with and without values", __func__, path);
+}
+
 void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
 	     size_t nmodules, bool load_library)
 {
@@ -3627,6 +3640,12 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 
 	if (explicit_compile)
 		yang_init_loading_complete();
+
+	/* the getters of an enum's number rely on it */
+	if (yang_enum_check(ly_native_ctx, nb_enum_unknown, NULL))
+		flog_err(EC_LIB_YANG_MODULE_LOAD,
+			 "%s: an enumeration's numbers are not known, its getters refuse it",
+			 __func__);
 
 	/* the profile blocks of every loaded module and the daemon's keys */
 	if (frr_profile_load(NULL, NULL)) {

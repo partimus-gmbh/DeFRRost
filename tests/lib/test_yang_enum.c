@@ -6,7 +6,8 @@
  * The number getters of an enumeration. An enum without a value statement
  * has libyang's count as its number, which no C constant can be relied on to
  * match: every getter refuses such a type (it aborts, a child process here
- * shows it) and returns the value statement's number otherwise.
+ * shows it) and returns the value statement's number otherwise. Then every
+ * enumeration of the fork's models is checked: its kind of number is known.
  */
 #include <zebra.h>
 
@@ -14,6 +15,7 @@
 
 #include "northbound.h"
 #include "yang.h"
+#include "yang_enum.h"
 #include "yang_wrappers.h"
 
 /* clang-format off */
@@ -136,6 +138,79 @@ static void value(const char *name, int got, int want)
 	result(name, got == want);
 }
 
+/* every module the daemons embed, ietf-syslog-types first for frr-logging */
+static const char *const models[] = {
+	"ietf-syslog-types",
+	"frr-affinity-map",
+	"frr-backend",
+	"frr-bfdd",
+	"frr-bgp",
+	"frr-bgp-bmp",
+	"frr-bgp-filter",
+	"frr-bgp-policy",
+	"frr-bgp-route-map",
+	"frr-bgp-rpki",
+	"frr-bgp-types",
+	"frr-cli",
+	"frr-defaults",
+	"frr-filter",
+	"frr-gmp",
+	"frr-host",
+	"frr-interface",
+	"frr-isisd",
+	"frr-logging",
+	"frr-nexthop",
+	"frr-ospf-route-map",
+	"frr-ospf6-route-map",
+	"frr-pathd",
+	"frr-pim",
+	"frr-pim-candidate",
+	"frr-pim-route-map",
+	"frr-pim-rp",
+	"frr-route-map",
+	"frr-route-types",
+	"frr-routing",
+	"frr-services",
+	"frr-staticd",
+	"frr-vpn-types",
+	"frr-vrf",
+	"frr-vrrpd",
+	"frr-zebra",
+	"frr-zebra-route-map",
+	"ietf-bgp-types",
+	"ietf-interfaces",
+	"ietf-key-chain",
+	"ietf-netconf",
+	"ietf-netconf-acm",
+	"ietf-netconf-with-defaults",
+	"ietf-routing-types",
+	"ietf-srv6-types",
+};
+
+static void report(const struct lysc_node *leaf, const struct lysc_type *type,
+		   enum yang_enum_numbers numbers, void *arg)
+{
+	char path[XPATH_MAXLEN];
+
+	lysc_path(leaf, LYSC_PATH_DATA, path, sizeof(path));
+	printf("   %s: %s\n", yang_enum_numbers_name(numbers), path);
+}
+
+/* the enumerations without values of all models, none unknown */
+static void check_models(void)
+{
+	static const char *const all_features[] = { "*", NULL };
+	unsigned int unknown;
+
+	yang_init(true, false, false);
+	for (size_t i = 0; i < array_size(models); i++)
+		yang_module_load(models[i], (const char **)all_features);
+	unknown = yang_enum_check(ly_native_ctx, report, NULL);
+	result("check: the kind of number of every enumeration of the models is known",
+	       unknown == 0);
+	yang_terminate();
+}
+
 int main(int argc, char **argv)
 {
 	yang_init(true, false, false);
@@ -185,7 +260,12 @@ int main(int argc, char **argv)
 	refused("default: a type without values is refused", get_default,
 		"/frr-test-enum:c/inline-counted");
 
+	result("check: the twins of the test module are not known",
+	       yang_enum_check(ly_native_ctx, NULL, NULL) == 2);
+
 	lyd_free_all(tree);
 	yang_terminate();
+
+	check_models();
 	return fail;
 }

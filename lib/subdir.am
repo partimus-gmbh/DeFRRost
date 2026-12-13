@@ -130,6 +130,7 @@ lib_libfrr_la_SOURCES = \
 	lib/workqueue.c \
 	lib/xref.c \
 	lib/yang.c \
+	lib/yang_enum.c \
 	lib/yang_translator.c \
 	lib/yang_wrappers.c \
 	lib/zclient.c \
@@ -326,6 +327,7 @@ nobase_pkginclude_HEADERS += \
 	lib/workqueue.h \
 	lib/xref.h \
 	lib/yang.h \
+	lib/yang_enum.h \
 	lib/yang_translator.h \
 	lib/yang_wrappers.h \
 	lib/zclient.h \

@@ -4897,7 +4897,7 @@ static struct zebra_evpn_bd_decl *zsvc_bd_decls(const struct lyd_node *services)
 static bool zsvc_domain_enabled(const struct lyd_node *dom)
 {
 	return !yang_dnode_exists(dom, "transport/vxlan") ||
-	       yang_dnode_get_enum(dom, "transport/vxlan/admin-state") == 0;
+	       !strcmp(yang_dnode_get_string(dom, "transport/vxlan/admin-state"), "enable");
 }
 
 /*
