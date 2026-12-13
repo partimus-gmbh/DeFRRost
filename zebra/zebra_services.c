@@ -1649,6 +1649,8 @@ static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct z
 	return ZSVC_ADV_ADVERTISED;
 }
 
+static int zsvc_delivery_live(const struct zsvc_vpls *vpls, const struct ethaddr *mac);
+
 /*
  * Evaluate one family's part and hand its routes to cb (if not NULL). A
  * part with addresses advertises those its device has; a MAC-only part
@@ -1663,8 +1665,21 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 	enum zsvc_adv_state owned;
 	struct zsvc_adv_entry e;
 	struct interface *dev;
+	int live;
 
 	owned = zsvc_part_owned(svi, part, &dev, &present, why, whylen);
+	/*
+	 * A MAC delivered locally is advertised by the delivery's confirmed
+	 * steps: from its bridge entry confirmed in until its drop filter is.
+	 */
+	live = zsvc_delivery_live(vpls, &part->mac);
+	if (live == 0 && owned == ZSVC_ADV_ADVERTISED) {
+		snprintfrr(why, whylen, "the bridge's own entry for %pEA is not confirmed yet",
+			   &part->mac);
+		return ZSVC_ADV_STANDBY;
+	}
+	if (live == 1 && dev && dev->vrf == svi->vrf)
+		owned = ZSVC_ADV_ADVERTISED;
 	if (owned != ZSVC_ADV_ADVERTISED)
 		return owned;
 
@@ -3206,6 +3221,12 @@ struct zsvc_delivery {
 	bool changed;
 	/* what the receive classifier is told, see zsvc_delivery_class() */
 	enum zsvc_mac_delivery class;
+	/*
+	 * EVPN counts the node as serving the MAC: from cur's bridge entry
+	 * confirmed in while serving until cur's filter is confirmed in while
+	 * not; false again for a new realization.
+	 */
+	bool live;
 
 	/* the pass that runs: a part with the MAC wants it, one serves */
 	bool seen;
@@ -3629,6 +3650,7 @@ static void zsvc_delivery_retire(struct zsvc_delivery *d)
 	*darr_append(d->retired) = d->cur;
 	memset(&d->cur, 0, sizeof(d->cur));
 	d->bound = false;
+	d->live = false;
 	d->changed = true;
 }
 
@@ -3910,6 +3932,9 @@ static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
 	d->changed = false;
 	if (zevpn)
 		zebra_evpn_rcv_owner_changed(zevpn, &d->mac, NULL);
+	/* what is advertised of the MAC follows the same steps */
+	if (d->vni)
+		zebra_evpn_adv_schedule_vni(d->vni, true);
 }
 
 /*
@@ -3919,16 +3944,40 @@ static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
  * drop filter is confirmed in. Until then the node counts as serving and
  * the route stays refused quietly.
  */
-static enum zsvc_mac_delivery zsvc_delivery_class(const struct zsvc_delivery *d)
+static enum zsvc_mac_delivery zsvc_delivery_class(struct zsvc_delivery *d)
 {
-	const struct zsvc_kobj *f;
+	const struct zsvc_kobj *f, *e;
+	bool f_in;
 
-	if (!d->bound || !d->cur.routes)
+	if (!d->bound || !d->cur.routes) {
+		d->live = false;
 		return ZSVC_MAC_NOT_DELIVERED;
+	}
 	f = zsvc_real_f(&d->cur);
-	if (!d->serving && f && f->want && zsvc_kobj_confirmed(f))
+	e = zsvc_real_e(&d->cur, &d->mac);
+	f_in = f && f->want && zsvc_kobj_confirmed(f);
+	if (d->serving && e && e->want && zsvc_kobj_confirmed(e))
+		d->live = true;
+	else if (!d->serving && f_in)
+		d->live = false;
+	if (!d->live && f_in)
 		return ZSVC_MAC_NOT_SERVING;
 	return ZSVC_MAC_SERVING;
+}
+
+/*
+ * Whether EVPN counts this node as serving mac in vpls: -1 if no delivery
+ * of it routes here, else its delivery's live.
+ */
+static int zsvc_delivery_live(const struct zsvc_vpls *vpls, const struct ethaddr *mac)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if (zsvc_delivery_of(*i, vpls) && !memcmp(&(*i)->mac, mac, ETH_ALEN) &&
+		    (*i)->bound && (*i)->cur.routes)
+			return (*i)->live;
+	return -1;
 }
 
 enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *mac)
@@ -4105,6 +4154,7 @@ static void zsvc_delivery_sweep(void)
 	for (uint idx = 0; idx < darr_len(zsvc_deliveries); idx++) {
 		struct zsvc_delivery *d = zsvc_deliveries[idx];
 		enum zsvc_mac_delivery class;
+		bool live;
 
 		if (d->bound)
 			zsvc_real_drive(d, &d->cur, d->serving, true);
@@ -4117,8 +4167,9 @@ static void zsvc_delivery_sweep(void)
 			} else
 				r++;
 		}
+		live = d->live;
 		class = zsvc_delivery_class(d);
-		if (class != d->class) {
+		if (class != d->class || live != d->live) {
 			d->class = class;
 			d->changed = true;
 		}
