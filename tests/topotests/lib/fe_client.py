@@ -420,11 +420,14 @@ class Session:
         edit the candidate only, commit() commits it.
 
         Returns:
-            bool: Whether the edit changed the configuration.
+            bool: Whether the edit changed the configuration. The notes of
+            the answer (what a backend could not apply, a backend that went
+            during the commit) are in self.edit_notes, "" when it has none.
 
         Raises:
             NativeMessageError: mgmtd refused the edit or its commit.
         """
+        self.edit_notes = ""
         req_id = self.get_next_req_id()
         xdata = xpath.encode("utf-8") + b"\x00"
         # vsplit: the length of the xpath with its NUL, the data follows it
@@ -444,9 +447,12 @@ class Session:
         self.send_native_msg(mdata)
         logging.debug("Sent EDIT %s %s", op, xpath)
 
-        mhdr, mfixed, _ = self.recv_native_msg()
+        mhdr, mfixed, rdata = self.recv_native_msg()
         assert mhdr[HDR_FIELD_REQ_ID] == req_id
         assert mhdr[HDR_FIELD_CODE] == MSG_CODE_EDIT_REPLY
+        # the xpath of what the edit created, then the notes, each with its NUL
+        notes = rdata[mhdr[HDR_FIELD_VSPLIT] :]
+        self.edit_notes = notes.split(b"\x00", 1)[0].decode("utf-8", "replace")
         return bool(mfixed[EDIT_REPLY_FIELD_CHANGED])
 
     def commit(self, action=COMMIT_ACTION_APPLY):
@@ -646,6 +652,8 @@ def __main():
             print("REFUSED %s: %s" % (error.error, error.errstr.decode("utf-8")))
             sys.exit(3)
         print("CHANGED" if changed else "UNCHANGED")
+        if sess.edit_notes:
+            print("NOTES %s" % sess.edit_notes)
 
     if args.query:
         # Performa an xpath query
