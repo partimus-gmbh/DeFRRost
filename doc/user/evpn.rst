@@ -1207,8 +1207,23 @@ The kernel layout of the example, on a bridge ``bridge`` with the SVI
    # the unique MAC only: zebra owns the local delivery of the VRRP MACs
    bridge fdb add <vlan100 MAC> dev bridge self local vlan 100
 
-The SVI keeps the IPv6 link-local the kernel gives it. Neighbor suppression
-on the VXLAN port is not part of this layout, see the limits below.
+The SVI keeps the IPv6 link-local the kernel gives it.
+
+The set's addresses are on its macvlans only while the node serves: zebra
+puts them on the node becoming master and takes them off a node that is
+not, also off one that just started. An address that is on the macvlan
+already, as above, is adopted with its prefix length. One zebra adds gets
+the length of the subnet that holds it: from a unique address of the
+bridge domain, else from an address on the SVI, else the length zebra saw
+on the macvlan before, else ``/32`` or ``/128``, which ``advertise-detail``
+names, as the master then has no route to the subnet from that address.
+IPv6 addresses go on without duplicate address detection. vrrpd needs none
+of them on a backup: its advertisements leave from the SVI's addresses and
+``show vrrp`` lists the configured ones. With the addresses off a backup,
+its bridge answers a host behind it from the master's route, also with
+neighbor suppression on the VXLAN port. A router flag in that answer
+follows the master's ARP/ND community, or the backup's
+``default-router-flag`` where the route carries none.
 
 The states of a vrrp set
 """"""""""""""""""""""""
@@ -1393,21 +1408,13 @@ Out of scope:
 Limits of this version
 """"""""""""""""""""""
 
-- Neighbor suppression: with ``neigh_suppress`` on the VXLAN port of a node
-  that is VRRP backup, a host behind that node cannot resolve the set's
-  addresses, IPv4 by ARP and IPv6 by neighbor discovery, the virtual
-  link-local included. The backup's bridge takes the addresses on its
-  protodown macvlans for its own, answers no request for them and sends
-  none to the fabric. The host resolves them with suppression off on that
-  node's VXLAN port.
 - An IPv4 only set with ``ipv4 advertisement-family ipv6`` sends
   advertisements with an address count of 0, which RFC 9568 section 5.2.5
   tells a receiver to ignore. It pairs with another node of this mode and
   with keepalived's ``native_ipv6`` and ``no_virtual_ipaddress`` form, not
   with a peer that follows the RFC.
-- zebra does not follow the bridge's own entry of a set's MAC while it runs:
-  an entry that the operator adds or deletes then stays as it is. Do not add
-  one.
+- An address removed from a set's configuration stays on the device as it
+  is, and a set that goes leaves its devices' addresses as they are.
 - A vrrp set takes the first domain of its bridge domain. A bridge domain
   in two domains (a DC gateway) is not tested with a vrrp set, nor is a
   third gateway node.
@@ -1465,8 +1472,10 @@ serves refuses them quietly, as the routes of a peer that serves the same set.
 
 The operator adds no local FDB entry for the MAC of a vrrp or an
 ``external-vrrp`` set: zebra owns that entry. One that is there when zebra
-starts on a node that does not serve is removed. zebra does not follow the
-entry while it runs, see the limits in :ref:`evpn-irb-vrrp`.
+starts on a node that does not serve, or that appears there while zebra
+runs, is removed, and one deleted on the serving node comes back. On a
+bridge that is not VLAN-aware the entry has no VLAN, whatever PVID the
+VXLAN port has.
 
 The order of a transition
 """""""""""""""""""""""""
@@ -1474,11 +1483,23 @@ The order of a transition
 A vrrp set moves between the nodes in an order that leaves no moment in which
 both nodes route for the MAC:
 
-- The node becoming master puts the bridge's local entry in, which replaces
-  the sticky remote entry, then takes the filter out, then clears protodown.
-  Then vrrpd advertises and zebra announces the routes.
+- The node becoming master puts the set's addresses on its devices, then
+  the bridge's local entry in, which replaces the sticky remote entry, then
+  takes the filter out, then clears protodown. Then vrrpd advertises, sends
+  its gratuitous ARP and unsolicited neighbor advertisements, and zebra
+  announces the routes.
 - The node leaving master puts the filter in and the device protodown, then
-  takes the local entry out, then withdraws the routes.
+  takes the local entry and the set's addresses out, then withdraws the
+  routes.
+
+Each step waits for the kernel's answer to the one before. A step the kernel
+refuses is sent again after 0.2 s, doubling up to 10 s, for as long as it is
+wanted; the transition does not go past it, and ``advertise-detail`` of the
+set names the step, the device and the error. A filter, an entry or an
+address removed by hand comes back by the same rule. A protodown that a
+client (classic vrrpd, sharpd) asks for on a device of the set is recorded
+while the set holds the device and applies when the set lets it go, in one
+update: the device is never released in between.
 
 Frames for the MAC that arrive between the two steps of a node are dropped
 there, none is routed. An ``external-vrrp`` set follows its VRRP program: the
@@ -1506,7 +1527,10 @@ zebra's filters
   ``clsact`` ingress with a handle in its range: one it no longer wants, and
   at its start, once the configuration is applied, one that no set wants.
   While zebra is down the kernel keeps its filters and entries, so a standby
-  stays closed across a restart of zebra.
+  stays closed across a restart of zebra. A filter zebra finds at its start
+  that is the one it wants is kept as it is, never deleted and added again.
+- A tc client of zebra's ZAPI is refused at preference 16 of ``clsact``
+  ingress and at zebra's handles.
 - A filter of zebra's that someone deletes on a node that does not serve is
   added again. A deleted ``clsact`` is created again with zebra's filters:
   the operator's filters that went with it are the operator's to add again.
