@@ -30,6 +30,8 @@ zebra made is neither done nor answered for that long.
   first request is outstanding: the second request decides.
 - gw2 goes master, backup and master again while zebra's steps for each
   flip are outstanding: in the end it serves, its devices not protodown.
+- gw2 becomes master while each step is outstanding: it advertises a MAC
+  only once zebra's filter of it is out and its device is not protodown.
 - An IPv6 address of the set put on gw2's device by hand as gw2 becomes
   master, before zebra's add of it is done: the kernel would test it at
   the link up, also with a duplicate on the segment. zebra adds it again
@@ -77,6 +79,7 @@ from vrrp_common import (
     delivery_handle,
     edit_ok,
     expect,
+    ingress_filters,
     protodown,
     gateway_dataplane,
     irb_routed,
@@ -97,6 +100,7 @@ from irb_edge_common import (
     holds,
     keep_bgp,
     services,
+    type2,
     vpls,
 )
 
@@ -505,6 +509,45 @@ def test_flips_faster_than_the_kernel():
     try:
         expect(check_gw, tgen, "gw2", count=90)
         holds(check_gw, tgen, "gw2", seconds=3)
+    finally:
+        configure(tgen, "gw2")
+    expect(check_gw, tgen, "gw1", count=90)
+
+
+def kernel_protodown(node, dev):
+    "Whether the kernel of node holds dev protodown."
+    return json.loads(node.cmd_raises("ip -j link show dev %s" % dev))[0].get(
+        "proto_down", False
+    )
+
+
+def test_promotion_advertises_once_ready():
+    """gw2 at priority 200 becomes master while each of zebra's kernel
+    requests waits. At no look does the spine have a route of gw2 for a
+    set's MAC while gw2's kernel still has zebra's drop filter of the MAC
+    or holds the MAC's device protodown: the routes come after the last
+    step. In the end gw2 serves. Priority back, gw1 is master."""
+    tgen = _tgen()
+    gw2, spine = tgen.gears["gw2"], tgen.gears["spine"]
+    early = []
+    slow = SlowDataplane(gw2)
+    try:
+        configure(tgen, "gw2", priority=200)
+        end = time.monotonic() + 120
+        while check_gw(tgen, "gw2"):
+            assert time.monotonic() < end, check_gw(tgen, "gw2")
+            # the routes first: a route seen came before the kernel state read after it
+            routes = {k[0] for k in type2(spine, gw2, VNI) or {}}
+            filters = {f[3] for f in ingress_filters(gw2) if f[0] == 16}
+            for mac, dev in ((VRRP_MAC4, VRRP_DEV4), (VRRP_MAC6, VRRP_DEV6)):
+                held = kernel_protodown(gw2, dev)
+                if mac in routes and (mac in filters or held):
+                    early.append((mac, mac in filters, held))
+            time.sleep(0.2)
+    finally:
+        slow.stop()
+    try:
+        assert not early, "gw2: routes of (MAC, filter in, protodown) %s" % early
     finally:
         configure(tgen, "gw2")
     expect(check_gw, tgen, "gw1", count=90)
