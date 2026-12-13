@@ -731,7 +731,9 @@ static bool bgp_remote_on_link(const union sockunion *remote, vrf_id_t vrf_id)
  * link-local address.
  *
  * Returns false when the result cannot carry the session: no interface, or
- * no link-local address where one is needed.
+ * no link-local address where one is needed. The interface (when found),
+ * the shared network and the family in nexthop are valid all the same, its
+ * addresses are not.
  */
 bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union sockunion *remote,
 			const struct bgp_nexthop *live, struct bgp_nexthop *nexthop)

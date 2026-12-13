@@ -395,12 +395,21 @@ static void bgp_peer_nexthop_refresh(struct peer *peer)
 	if (!connection || !connection->su_local || !connection->su_remote)
 		return;
 
-	/* A result that cannot carry the session leaves what it has. */
-	if (!bgp_nexthop_derive(peer, connection->su_local, connection->su_remote, &peer->nexthop,
-				&nexthop))
-		return;
-
 	old = peer->nexthop;
+	if (!bgp_nexthop_derive(peer, connection->su_local, connection->su_remote, &peer->nexthop,
+				&nexthop)) {
+		/*
+		 * Addresses that cannot carry the session are not taken, it
+		 * keeps sending its own. Its interface and reachability, where
+		 * the result found them, hold all the same.
+		 */
+		if (!nexthop.ifp)
+			return;
+		nexthop.v4 = old.v4;
+		nexthop.v6_global = old.v6_global;
+		nexthop.v6_local = old.v6_local;
+	}
+
 	addr_changed = !IPV4_ADDR_SAME(&old.v4, &nexthop.v4) ||
 		       !IPV6_ADDR_SAME(&old.v6_global, &nexthop.v6_global) ||
 		       !IPV6_ADDR_SAME(&old.v6_local, &nexthop.v6_local);
