@@ -1011,41 +1011,45 @@ Redundancy
    device has them. A standby node without them reads ``standby`` and
    raises no warning. VRRP run by FRR itself follows later.
 
+.. _evpn-irb-standby:
+
 Local delivery of a set's MAC
-   A bridge passes frames for every MAC up to its SVI, so a node that
-   does not serve a set with ``redundancy-mode external-vrrp`` would
-   still route the frames that reach it for the set's MAC. zebra owns
-   their delivery on every node with a device of the set's MAC, by the
-   same rule as the set's routes:
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-   - Serving: the bridge's own local FDB entry for the MAC in the SVI's
-     VLAN, ``bridge fdb add MAC dev BRIDGE self local vlan VID``.
-   - Not serving: no local entry, and a drop filter on the SVI's
-     ``clsact`` ingress, ``protocol all flower dst_mac MAC action drop``
-     at preference 16. The copy the bridge forwards toward the serving
-     node is not touched, nor is the device: it may belong to another
-     program.
+A bridge passes frames for every MAC up to its SVI, so a node that
+does not serve a set with ``redundancy-mode external-vrrp`` would
+still route the frames that reach it for the set's MAC. zebra owns
+their delivery on every node with a device of the set's MAC, by the
+same rule as the set's routes:
 
-   The operator adds no local entry for such a MAC: one added anyway is
-   zebra's and goes while the node does not serve. zebra uses an
-   existing ``clsact`` (or ``ingress``) qdisc and creates one where none
-   is, but never deletes one. Its filters have preference 16 and a
-   handle in 0x5e000000 to 0x5fffffff: 0x5e0001VV and 0x5e0002VV for
-   the VRRP MACs 00:00:5e:00:01:VV and 00:00:5e:00:02:VV, the next free
-   one from 0x5f000001 for any other MAC. zebra removes only such
-   filters on an SVI: one it no longer wants right away, one found at
-   startup once the configuration is applied, so that a restart leaves
-   the kernel's filters in place. A filter of the operator's at a lower
-   preference that ends classification acts before zebra's. One at
-   preference 16 with another protocol keeps zebra's filter out: zebra
-   logs it and that node routes for the MAC.
+- Serving: the bridge's own local FDB entry for the MAC in the SVI's
+  VLAN, ``bridge fdb add MAC dev BRIDGE self local vlan VID``.
+- Not serving: no local entry, and a drop filter on the SVI's
+  ``clsact`` ingress, ``protocol all flower dst_mac MAC action drop``
+  at preference 16. The copy the bridge forwards toward the serving
+  node is not touched, nor is the device: it may belong to another
+  program.
 
-   A node that does not serve installs the serving node's routes for the
-   MAC, a sticky remote MAC toward it and its MAC/IP routes as remote
-   neighbors: its own device with the MAC does not count as a local
-   device for them, and hosts behind it reach the gateway through the
-   serving node. A node that serves refuses them quietly, as the routes
-   of a peer that serves the same set.
+The operator adds no local entry for such a MAC: one added anyway is
+zebra's and goes while the node does not serve. zebra uses an
+existing ``clsact`` (or ``ingress``) qdisc and creates one where none
+is, but never deletes one. Its filters have preference 16 and a
+handle in 0x5e000000 to 0x5fffffff: 0x5e0001VV and 0x5e0002VV for
+the VRRP MACs 00:00:5e:00:01:VV and 00:00:5e:00:02:VV, the next free
+one from 0x5f000001 for any other MAC. zebra removes only such
+filters on an SVI: one it no longer wants right away, one found at
+startup once the configuration is applied, so that a restart leaves
+the kernel's filters in place. A filter of the operator's at a lower
+preference that ends classification acts before zebra's. One at
+preference 16 with another protocol keeps zebra's filter out: zebra
+logs it and that node routes for the MAC.
+
+A node that does not serve installs the serving node's routes for the
+MAC, a sticky remote MAC toward it and its MAC/IP routes as remote
+neighbors: its own device with the MAC does not count as a local
+device for them, and hosts behind it reach the gateway through the
+serving node. A node that serves refuses them quietly, as the routes
+of a peer that serves the same set.
 
 Received routes
 ^^^^^^^^^^^^^^^
