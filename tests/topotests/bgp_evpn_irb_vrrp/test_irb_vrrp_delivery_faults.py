@@ -11,6 +11,9 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
 
 - zebra restarts on the backup: its drop filters are adopted as they are,
   the kernel reports no deletion of them.
+- Two external-vrrp sets with MACs that are not VRRP MACs on the backup,
+  the first removed, zebra restarted: the second keeps the filter found at
+  its handle, none is deleted or added for it.
 - The kernel refuses the bridge's own entry on the node becoming master
   (the bridge itself has no VLAN of the bridge domain): the node keeps its
   drop filter and stays held, its set names the refusal, and once the VLAN
@@ -203,6 +206,79 @@ def test_backup_restart_adopts_filters():
             mac,
             watch.events,
         )
+
+
+# two external-vrrp sets on the backup with MACs that are not VRRP MACs
+EXT = (
+    ("exa", "exa%d" % VNI, "02:00:00:00:a6:01", "10.0.%d.5" % VNI),
+    ("exb", "exb%d" % VNI, "02:00:00:00:a6:02", "10.0.%d.6" % VNI),
+)
+
+
+def ext_set(name, mac, ip):
+    return {"name": name, "redundancy-mode": "external-vrrp", "mac": mac, "ipv4": [ip]}
+
+
+def filter_handles(node, mac):
+    "The handles of zebra's filters of mac on the SVI."
+    return [f[2] for f in zebra_filters(node) if f[3] == mac]
+
+
+def test_restart_keeps_found_handle():
+    """The backup gw2 has two external-vrrp sets whose MACs are not VRRP
+    MACs, it serves neither: a filter for each. The first set removed,
+    zebra killed and started again: the second set keeps the filter found
+    at its handle, the kernel reports no deletion of it and no filter of
+    its MAC at another handle."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    for _name, dev, mac, _ip in EXT:
+        add_macvlan(gw2, dev, SVI, mac, mode=VRRP_MODE)
+    sets = [vrrp_set({"priority": PRIORITY["gw2"]})]
+    sets += [ext_set(name, mac, ip) for name, _dev, mac, ip in EXT]
+    first, second = EXT[0][2], EXT[1][2]
+    watch = None
+    try:
+        edit_ok(gw2, "merge", ROOT, gateway_services("gw2", sets=sets))
+        for _name, _dev, mac, _ip in EXT:
+            expect(
+                lambda: None if len(filter_handles(gw2, mac)) == 1 else mac, count=30
+            )
+        handle = filter_handles(gw2, second)[0]
+        edit_ok(gw2, "remove", VPLS.format(bd(VNI)) + "/irb/anycast[name='exa']")
+        expect(lambda: filter_handles(gw2, first) or None, count=30)
+        watch = NetlinkWatch(gw2)
+        kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
+        start_router_daemons(tgen, "gw2", ["zebra"])
+        expect(check_master, tgen, "gw1", count=60)
+        holds(
+            lambda: None
+            if filter_handles(gw2, second) == [handle]
+            else filter_handles(gw2, second),
+            seconds=5,
+        )
+    finally:
+        if watch:
+            watch.stop()
+        edit_ok(gw2, "remove", VPLS.format(bd(VNI)) + "/irb/anycast[name='exb']")
+        for _name, dev, _mac, _ip in EXT:
+            gw2.cmd("ip link del %s" % dev)
+    svi = watch.ifindex[SVI]
+    moved = [
+        ev
+        for ev in watch.events
+        if ev[1] == "filter"
+        and ev[3] == svi
+        and (ev[2] == "del" and ev[4] == handle or ev[2] == "new" and ev[4] != handle)
+        and ev[4] >= 0x5F000000
+    ]
+    assert not moved, "%s: the filter of %s at 0x%x moved: %s" % (
+        gw2.name,
+        second,
+        handle,
+        moved,
+    )
+    expect(check_master, tgen, "gw1", count=60)
 
 
 def check_entry_refused(node):
