@@ -22,6 +22,7 @@ extern const struct frr_yang_module_info frr_services_vrrpd_info;
  */
 #define VRRP_SERVICES_CONFIG_XPATHS VRRP_SERVICES_L3VPN "/vrf", VRRP_SERVICES_L3VPN "/vpls/irb"
 
+struct interface;
 struct vrrp_router;
 struct vrrp_vrouter;
 struct zapi_svc_vrrp_binding;
@@ -35,6 +36,8 @@ extern void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b);
 extern void vrrp_services_zebra_connected(void);
 /* An interface came or changed: a binding may name it. */
 extern void vrrp_services_if_change(void);
+/* ifp is deleted: the sets' virtual routers on it go. */
+extern void vrrp_services_if_deleted(struct interface *ifp);
 /* A classic virtual router went: a set may take its VRID. */
 extern void vrrp_services_vrid_released(void);
 /* Free the sets and their virtual routers (vrrp_fini()). */

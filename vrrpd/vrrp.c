@@ -2347,7 +2347,12 @@ void vrrp_if_del(struct interface *ifp)
 	 * Since we need to actually NULL out pointers in this function to
 	 * avoid a UAF - since the caller will (might) free ifp after we return
 	 * - we need to look up based on pointers.
+	 *
+	 * A services set's parent is learned from zebra, not configured: its
+	 * virtual router goes with it.
 	 */
+	vrrp_services_if_deleted(ifp);
+
 	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
 
 	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
@@ -2362,9 +2367,10 @@ void vrrp_if_del(struct interface *ifp)
 			vr->v6->mvl_ifp = NULL;
 			/*
 			 * We shouldn't need to lose the reference if it's the
-			 * primary interface, because that was configured
-			 * explicitly in our config, and thus will be kept as a
-			 * stub; to avoid stupid bugs, double check that
+			 * primary interface of a classic router, because that
+			 * was configured explicitly in our config, and thus
+			 * will be kept as a stub; to avoid stupid bugs, double
+			 * check that
 			 */
 			assert(ifp->configured);
 		} else if (ifp == vr->v4->mvl_ifp) {

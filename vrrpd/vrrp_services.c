@@ -399,6 +399,28 @@ void vrrp_services_if_change(void)
 			vrrp_svc_apply(*i);
 }
 
+/*
+ * ifp is deleted: a set's virtual router on it goes now, while ifp is
+ * still there to leave. ifp is no configured interface that lives on: a
+ * set's parent is the SVI zebra bound it to. The set runs again once zebra
+ * binds it to an interface vrrpd knows.
+ */
+void vrrp_services_if_deleted(struct interface *ifp)
+{
+	struct vrrp_svc_set **i;
+
+	darr_foreach_p (vrrp_svc_sets, i) {
+		struct vrrp_svc_set *s = *i;
+
+		if (!s->vr || s->vr->ifp != ifp)
+			continue;
+		vrrp_svc_vr_destroy(s);
+		snprintfrr(s->why, sizeof(s->why), "vrrpd does not know interface %u yet",
+			   ifp->ifindex);
+		vrrp_svc_report_all(s);
+	}
+}
+
 /* A classic virtual router went: a set waiting for its VRID may run. */
 const struct zapi_svc_vrrp_key *vrrp_services_key(const struct vrrp_vrouter *vr)
 {
