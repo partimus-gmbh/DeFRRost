@@ -113,6 +113,20 @@ DECLARE_HOOK(zebra_tc_filter_read_done, (ifindex_t ifindex, bool done), (ifindex
 void zebra_tc_filter_read_result(struct zebra_dplane_ctx *ctx);
 
 /*
+ * The reads of the kernel's qdiscs (at startup, which reads the filters of
+ * each device with ingress filters) and of a device's filters. While one
+ * has not ended, the filters zebra knows are not all there are: zebra
+ * knows them all again when zebra_tc_reads_done is called.
+ */
+void zebra_tc_qdisc_read(struct zebra_ns *zns);
+void zebra_tc_filter_read(ifindex_t ifindex);
+bool zebra_tc_filters_known(void);
+DECLARE_HOOK(zebra_tc_reads_done, (), ());
+
+/* master pthread: the end of the read of the kernel's qdiscs */
+void zebra_tc_qdisc_read_result(struct zebra_dplane_ctx *ctx);
+
+/*
  * The result of a tc operation (DPLANE_OP_TC_QDISC_INSTALL to
  * DPLANE_OP_TC_FILTER_UPDATE). A ZAPI client that asked gets it as
  * ZEBRA_TC_NOTIFY_OWNER, the hook gets every result: a user takes those

@@ -622,6 +622,7 @@ static int zsvc_bgp_client_change(struct zserv *client);
 static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev);
 static int zsvc_tc_ingress_deleted(ifindex_t ifindex);
 static int zsvc_tc_result(const struct zebra_tc_result *r);
+static int zsvc_tc_reads_done(void);
 static void zsvc_delivery_terminate(void);
 
 void zebra_services_init(void)
@@ -629,6 +630,7 @@ void zebra_services_init(void)
 	hook_register(zebra_tc_filter_event, zsvc_tc_filter_event);
 	hook_register(zebra_tc_ingress_deleted, zsvc_tc_ingress_deleted);
 	hook_register(zebra_tc_result, zsvc_tc_result);
+	hook_register(zebra_tc_reads_done, zsvc_tc_reads_done);
 	hook_register(zserv_client_close, zsvc_vrrp_client_close);
 	hook_register(zserv_client_hello, zsvc_bgp_client_change);
 	hook_register(zserv_client_close, zsvc_bgp_client_change);
@@ -3050,6 +3052,23 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 }
 
 /*
+ * Send o's operation unless one is outstanding or a refusal's backoff runs.
+ * A filter that is not known waits until the kernel's filters are read.
+ */
+static void zsvc_kobj_push(struct zsvc_kobj *o, struct interface *ifp)
+{
+	if (zsvc_kobj_confirmed(o) || o->op)
+		return;
+	if (o->kind == ZSVC_KF && o->seen == ZSVC_K_UNKNOWN && !zebra_tc_filters_known())
+		return;
+	if (o->error && zsvc_now_ms() < o->retry_at) {
+		zsvc_retry_arm(o->retry_at);
+		return;
+	}
+	zsvc_kobj_send(o, ifp);
+}
+
+/*
  * A realization wants o to be want (-1: as it was wanted before, nothing
  * if it never was): the first to say so in a pass decides it. True once
  * the kernel is confirmed to hold it. Otherwise the operation for it goes,
@@ -3077,13 +3096,7 @@ static bool zsvc_kobj_want(struct zsvc_kobj *o, int want)
 		o->backoff = 0;
 		return true;
 	}
-	if (o->op)
-		return false;
-	if (o->error && zsvc_now_ms() < o->retry_at) {
-		zsvc_retry_arm(o->retry_at);
-		return false;
-	}
-	zsvc_kobj_send(o, ifp);
+	zsvc_kobj_push(o, ifp);
 	return false;
 }
 
@@ -3346,30 +3359,60 @@ bool zebra_services_protodown_client(struct interface *ifp, uint32_t reason, boo
 	return true;
 }
 
-/* The handle of d's filter on the SVI svi. */
+/* Whether mac is a VRRP MAC: its filter's handle follows from it. */
+static bool zsvc_mac_vrrp(const struct ethaddr *mac)
+{
+	const uint8_t *o = mac->octet;
+
+	return !o[0] && !o[1] && o[2] == 0x5e && !o[3] && (o[4] == 1 || o[4] == 2);
+}
+
+/* Whether a realization of a delivery other than d has the handle h on svi. */
+static bool zsvc_handle_real(const struct zsvc_delivery *d, ifindex_t svi, uint32_t h)
+{
+	struct zsvc_delivery **i;
+	struct zsvc_real *r;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if (*i != d)
+			for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r))
+				if (r->svi == svi && r->handle == h)
+					return true;
+	return false;
+}
+
+/*
+ * The handle of d's filter on the SVI svi: a VRRP MAC's own; else the one
+ * d has there already, the one of a filter found there with d's MAC, the
+ * lowest one that no realization and no filter zebra knows of uses. Only
+ * once the kernel's filters are all read.
+ */
 static uint32_t zsvc_delivery_handle(struct zsvc_delivery *d, ifindex_t svi)
 {
 	const uint8_t *o = d->mac.octet;
-	struct zsvc_delivery **i;
+	struct zsvc_kobj **k;
 	struct zsvc_real *r;
-	uint32_t h = ZSVC_TC_HANDLE_OTHER;
-	bool used = true;
+	uint32_t h;
 
-	if (!o[0] && !o[1] && o[2] == 0x5e && !o[3] && (o[4] == 1 || o[4] == 2))
+	if (zsvc_mac_vrrp(&d->mac))
 		return ZSVC_TC_HANDLE_MIN | (o[4] << 8) | o[5];
-	/* the handle it has on that SVI already */
 	for (r = zsvc_real_next(d, NULL); r; r = zsvc_real_next(d, r))
 		if (r->svi == svi && r->handle)
 			return r->handle;
-	while (used) {
-		used = false;
-		darr_foreach_p (zsvc_deliveries, i)
-			if (*i != d)
-				for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r))
-					if (r->svi == svi && r->handle == h)
-						used = true;
-		if (used)
-			h++;
+	darr_foreach_p (zsvc_kobjs, k)
+		if ((*k)->kind == ZSVC_KF && (*k)->ifindex == svi && (*k)->seen == ZSVC_K_IN &&
+		    !memcmp(&(*k)->seen_mac, &d->mac, ETH_ALEN) &&
+		    (*k)->handle >= ZSVC_TC_HANDLE_OTHER && !zsvc_handle_real(d, svi, (*k)->handle))
+			return (*k)->handle;
+	for (h = ZSVC_TC_HANDLE_OTHER; h < ZSVC_TC_HANDLE_MAX; h++) {
+		struct zsvc_kobj key = { .kind = ZSVC_KF, .ifindex = svi, .handle = h };
+		struct zsvc_kobj *f = zsvc_kobj_find(&key);
+
+		if (zsvc_handle_real(d, svi, h))
+			continue;
+		if (f && (f->op || f->seen != ZSVC_K_OUT))
+			continue;
+		break;
 	}
 	return h;
 }
@@ -3723,6 +3766,9 @@ static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *
 		back = true;
 	}
 	if (!back) {
+		/* a handle chosen before the filters are known could take another's */
+		if (want.routes && !zsvc_mac_vrrp(&d->mac) && !zebra_tc_filters_known())
+			return;
 		want.handle = want.routes ? zsvc_delivery_handle(d, want.svi) : 0;
 		d->cur = want;
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -3913,23 +3959,28 @@ static bool zsvc_tc_on_svi(ifindex_t ifindex)
 	return false;
 }
 
-/* Send o's operation unless one is outstanding or a refusal's backoff runs. */
-static void zsvc_kobj_push(struct zsvc_kobj *o, struct interface *ifp)
+/*
+ * Whether another filter zebra wants in on o's SVI drops o's MAC and is
+ * not confirmed in yet: o is the protection until it is.
+ */
+static bool zsvc_tc_replacing(const struct zsvc_kobj *o)
 {
-	if (zsvc_kobj_confirmed(o) || o->op)
-		return;
-	if (o->error && zsvc_now_ms() < o->retry_at) {
-		zsvc_retry_arm(o->retry_at);
-		return;
-	}
-	zsvc_kobj_send(o, ifp);
+	struct zsvc_kobj **i;
+
+	darr_foreach_p (zsvc_kobjs, i)
+		if (*i != o && (*i)->kind == ZSVC_KF && (*i)->ifindex == o->ifindex &&
+		    (*i)->claimed && (*i)->want && !memcmp(&(*i)->mac, &o->seen_mac, ETH_ALEN) &&
+		    !zsvc_kobj_confirmed(*i))
+			return true;
+	return false;
 }
 
 /*
  * A filter of zebra's that no delivery wanted in this run, found in the
- * kernel: it goes once the configuration is applied and it sits on the SVI
- * of a bridge domain. One elsewhere is kept until it is judged there.
- * False once nothing of it is left to know.
+ * kernel: it goes once the configuration is applied, the kernel's filters
+ * are all read and it sits on the SVI of a bridge domain, and only once a
+ * filter that replaces it for its MAC is confirmed in. One elsewhere is
+ * kept until it is judged there. False once nothing of it is left to know.
  */
 static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 {
@@ -3937,7 +3988,8 @@ static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 		return true;
 	if (o->seen == ZSVC_K_UNKNOWN || o->seen == ZSVC_K_OUT)
 		return false;
-	if (!zrouter.mgmt_config_ready || !zsvc_tc_on_svi(o->ifindex))
+	if (!zrouter.mgmt_config_ready || !zebra_tc_filters_known() ||
+	    !zsvc_tc_on_svi(o->ifindex) || zsvc_tc_replacing(o))
 		return true;
 	if (IS_ZEBRA_DEBUG_VXLAN && !o->error)
 		zlog_debug("frr-services: removing filter 0x%08x of %pEA at preference %u of %s, no set wants it",
@@ -4003,7 +4055,7 @@ static void zsvc_kobj_deadlines(void)
 		o->seen = ZSVC_K_UNKNOWN;
 		ifp = zsvc_if_lookup(o->ifindex);
 		if (o->kind == ZSVC_KF)
-			(void)dplane_tc_filter_read(o->ifindex);
+			zebra_tc_filter_read(o->ifindex);
 		else if (o->kind == ZSVC_KE && ifp && ifp->info)
 			(void)dplane_fdb_read_specific_mac(zebra_ns_get(), ifp, &o->mac, o->vid);
 	}
@@ -4129,6 +4181,13 @@ static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev)
 }
 
 /* The clsact of an SVI was deleted, its filters with it. */
+/* The kernel's filters are all read: what waited for them goes on. */
+static int zsvc_tc_reads_done(void)
+{
+	zsvc_irb_devices_schedule();
+	return 0;
+}
+
 static int zsvc_tc_ingress_deleted(ifindex_t ifindex)
 {
 	struct zsvc_kobj **i;

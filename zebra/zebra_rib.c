@@ -5716,6 +5716,7 @@ static void rib_process_dplane_results(struct event *event)
 				zebra_vxlan_evpn_replay_read_done(ctx);
 				break;
 			case DPLANE_OP_TC_QDISC_READ:
+				zebra_tc_qdisc_read_result(ctx);
 				break;
 			case DPLANE_OP_TC_FILTER_READ:
 				zebra_tc_filter_read_result(ctx);

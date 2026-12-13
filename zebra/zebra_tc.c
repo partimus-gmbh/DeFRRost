@@ -26,6 +26,15 @@ DEFINE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), 
 DEFINE_HOOK(zebra_tc_ingress_deleted, (ifindex_t ifindex), (ifindex));
 DEFINE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
 DEFINE_HOOK(zebra_tc_filter_read_done, (ifindex_t ifindex, bool done), (ifindex, done));
+DEFINE_HOOK(zebra_tc_reads_done, (), ());
+
+/*
+ * The reads of qdiscs and filters zebra asked for that have not ended,
+ * from the start on: the read of the qdiscs at startup is counted before
+ * it is asked for.
+ */
+static unsigned int zebra_tc_reads = 1;
+static bool zebra_tc_startup_read = true;
 
 const struct message tc_qdisc_kinds[] = {
 	{ TC_QDISC_HTB, "htb" },
@@ -509,7 +518,7 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 	/* the filters of a device that holds ingress filters, for their users */
 	if (notify_type == DPLANE_TC_QDISC_NOTIFY_NEW && startup &&
 	    (kind == TC_QDISC_CLSACT || kind == TC_QDISC_INGRESS)) {
-		dplane_tc_filter_read(ifindex);
+		zebra_tc_filter_read(ifindex);
 		return;
 	}
 
@@ -662,6 +671,41 @@ void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx)
 	hook_call(zebra_tc_result, &result);
 }
 
+static void zebra_tc_read_ended(void)
+{
+	if (zebra_tc_reads && !--zebra_tc_reads)
+		hook_call(zebra_tc_reads_done);
+}
+
+void zebra_tc_qdisc_read(struct zebra_ns *zns)
+{
+	bool startup = zebra_tc_startup_read;
+
+	zebra_tc_startup_read = false;
+	if (dplane_tc_qdisc_read(zns) == ZEBRA_DPLANE_REQUEST_QUEUED) {
+		if (!startup)
+			zebra_tc_reads++;
+	} else if (startup) {
+		zebra_tc_read_ended();
+	}
+}
+
+void zebra_tc_filter_read(ifindex_t ifindex)
+{
+	if (dplane_tc_filter_read(ifindex) == ZEBRA_DPLANE_REQUEST_QUEUED)
+		zebra_tc_reads++;
+}
+
+bool zebra_tc_filters_known(void)
+{
+	return !zebra_tc_reads;
+}
+
+void zebra_tc_qdisc_read_result(struct zebra_dplane_ctx *ctx)
+{
+	zebra_tc_read_ended();
+}
+
 void zebra_tc_filter_read_result(struct zebra_dplane_ctx *ctx)
 {
 	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
@@ -672,4 +716,5 @@ void zebra_tc_filter_read_result(struct zebra_dplane_ctx *ctx)
 			   done ? "done" : safe_strerror(dplane_ctx_get_errno(ctx)));
 
 	hook_call(zebra_tc_filter_read_done, ifindex, done);
+	zebra_tc_read_ended();
 }
