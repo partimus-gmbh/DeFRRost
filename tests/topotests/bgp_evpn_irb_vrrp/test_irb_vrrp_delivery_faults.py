@@ -22,6 +22,9 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
   of another at zebra's preference with another protocol): the node keeps
   the bridge's own entry until the filter is in, and its set names the
   refusal. The foreign filter removed, the node is held.
+- gw2 takes over an external-vrrp set that gw1 serves while the kernel
+  refuses gw2's bridge entry: gw2 keeps gw1's route of the MAC and does
+  not advertise it until the entry is in.
 - The master's VNI leaves its VXLAN device, its SVI, bridge and devices
   stay: the old realization is withdrawn, the node holds its devices and
   its drop filters instead of serving on. The VNI back, it is master again.
@@ -75,13 +78,16 @@ from vrrp_common import (
     VRRP_MAC4,
     VRRP_MAC6,
     VRRP_MODE,
+    VMAC4_200,
     access_port,
     anycast_oper,
     check_delivery,
     check_held,
     check_master,
     check_protodown,
+    check_remote_mac,
     check_role,
+    check_routes,
     check_vteps,
     delivery_handle,
     edit_ok,
@@ -351,6 +357,69 @@ def test_filter_refused_keeps_entry():
         gw1.cmd_raises("tc filter del dev %s ingress pref %d" % (SVI, pref))
     expect(check_held, gw1, count=30)
     set_priority(tgen, "gw1", PRIORITY["gw1"])
+    expect(check_master, tgen, "gw1", count=60)
+
+
+# an external-vrrp set that gw1 serves
+EXC_ID = 30
+EXC_MAC = "00:00:5e:00:01:%02x" % EXC_ID
+EXC_DEV = "exc%d" % VNI
+EXC_IP = "10.0.%d.7" % VNI
+EXC_SET = {
+    "name": "exc",
+    "redundancy-mode": "external-vrrp",
+    "auto-mac-id": EXC_ID,
+    "ipv4": [EXC_IP],
+}
+
+
+def check_takeover_unconfirmed(tgen, node):
+    """node has the set exc's address but the kernel refuses its bridge
+    entry: node keeps gw1's route of the MAC installed and advertises
+    none of the set's MACs."""
+    detail = anycast_oper(node, VNI, name="exc").get("advertise-detail", "")
+    if "refused the bridge's own entry" not in detail:
+        return "%s: advertise-detail of exc %r, expected the refused entry" % (
+            node.name,
+            detail,
+        )
+    r = check_remote_mac(node, EXC_MAC, "gw1")
+    if r:
+        return r
+    return check_routes(tgen.gears["spine"], node, {ROUTED_VNI: [VMAC4_200]})
+
+
+def test_takeover_waits_for_entry():
+    """gw1 serves the external-vrrp set exc, gw2 has gw1's route of its MAC
+    installed. gw2's bridge loses the bridge domain's VLAN and the outside
+    program puts the address on gw2: the kernel refuses gw2's entry, so
+    gw2 keeps gw1's route and does not advertise the MAC. The VLAN back,
+    gw2 serves exc too."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    for gw in GATEWAYS:
+        node = tgen.gears[gw]
+        add_macvlan(node, EXC_DEV, SVI, EXC_MAC, mode=VRRP_MODE)
+        if gw == "gw1":
+            addr(node, EXC_DEV, EXC_IP + "/32")
+        sets = [vrrp_set({"priority": PRIORITY[gw]}), EXC_SET]
+        edit_ok(node, "merge", ROOT, gateway_services(gw, sets=sets))
+    anycast = VPLS.format(bd(VNI)) + "/irb/anycast[name='exc']"
+    try:
+        expect(check_remote_mac, gw2, EXC_MAC, "gw1", count=60)
+        gw2.cmd_raises("bridge vlan del vid %d dev bridge self" % VNI)
+        try:
+            addr(gw2, EXC_DEV, EXC_IP + "/32")
+            expect(check_takeover_unconfirmed, tgen, gw2, count=30)
+            holds(check_takeover_unconfirmed, tgen, gw2, seconds=5)
+        finally:
+            gw2.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
+            local_fdb(gw2, unique_mac("gw2", VNI), VNI)
+        expect(check_delivery, gw2, EXC_MAC, True, count=30)
+    finally:
+        for gw in GATEWAYS:
+            edit_ok(tgen.gears[gw], "remove", anycast)
+            tgen.gears[gw].cmd("ip link del %s" % EXC_DEV)
     expect(check_master, tgen, "gw1", count=60)
 
 
