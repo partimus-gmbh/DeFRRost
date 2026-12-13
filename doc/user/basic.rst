@@ -320,7 +320,7 @@ Basic Config Commands
    running on the same router.
 
    Another example is when you need to announce a reserved range via
-   RIP protocol.
+   a routing protocol.
 
    ``240.0.0.0/4`` is a reserved range too, but it's allowed by default,
    because it's already widely used in private networks
@@ -832,8 +832,8 @@ The SNMP Module
 ---------------
 
 If SNMP is enabled during compile-time and installed as part of the package,
-the ``snmp`` module can be loaded for the *Zebra*, *bgpd*, *ospfd*, *ospf6d*
-and *ripd* daemons.
+the ``snmp`` module can be loaded for the *Zebra*, *bgpd*, *ospfd* and *ospf6d*
+daemons.
 
 The module ignores any options passed to it. Refer to :ref:`snmp-support` for
 information on its usage.

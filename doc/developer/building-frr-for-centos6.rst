@@ -198,19 +198,14 @@ For individual config files:
 
 .. code-block:: shell
 
-   sudo touch /etc/frr/babeld.conf
    sudo touch /etc/frr/bfdd.conf
    sudo touch /etc/frr/bgpd.conf
-   sudo touch /etc/frr/eigrpd.conf
    sudo touch /etc/frr/isisd.conf
    sudo touch /etc/frr/ldpd.conf
-   sudo touch /etc/frr/nhrpd.conf
    sudo touch /etc/frr/ospf6d.conf
    sudo touch /etc/frr/ospfd.conf
    sudo touch /etc/frr/pbrd.conf
    sudo touch /etc/frr/pimd.conf
-   sudo touch /etc/frr/ripd.conf
-   sudo touch /etc/frr/ripngd.conf
    sudo touch /etc/frr/staticd.conf
    sudo touch /etc/frr/zebra.conf
    sudo chown -R frr:frr /etc/frr/

@@ -6,6 +6,7 @@
 
 import datetime
 import functools
+import ipaddress
 import json
 import os
 import re
@@ -4480,6 +4481,75 @@ def verify_local_igmp_groups(tgen, dut, interface, group_addresses):
         )
 
     logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
+    return True
+
+
+def verify_igmp_group_refused(tgen, dut, interface, command, group):
+    """
+    Give "<command> <group>" under an interface of the router as one
+    command of its own and check that it is refused: a group in
+    224.0.0.0/24 with the message of a reserved group, an address that is
+    no multicast group with pimd's message or with the failed edit of its
+    YANG type (a libyang that applies the type's pattern refuses it
+    before pimd sees it). Afterwards the running configuration of the
+    interface does not hold the line.
+
+    A configuration file is no way to test this: its lines are committed
+    in batches, and the refusal takes every other line of the batch with
+    it.
+
+    Parameters
+    ----------
+    * `tgen`: topogen object
+    * `dut`: device under test
+    * `interface`: interface the command is given under
+    * `command`: "ip igmp join" or "ip igmp static-group"
+    * `group`: IPv4 address of the group
+
+    Returns
+    -------
+    errormsg(str) or True
+    """
+
+    rnode = tgen.routers()[dut]
+    line = "{} {}".format(command, group)
+    answer = rnode.cmd(
+        "vtysh -c 'configure terminal' -c 'interface {}' -c '{}' 2>&1".format(
+            interface, line
+        )
+    )
+    if ipaddress.ip_address(group) in ipaddress.ip_network("224.0.0.0/24"):
+        refusals = ["Groups within 224.0.0.0/24 are reserved and cannot be joined"]
+    else:
+        refusals = [
+            "{} is no multicast group address".format(group),
+            "% Failed to edit configuration",
+        ]
+    if not any(refusal in answer for refusal in refusals):
+        return "[DUT %s]: %r on %s not refused with one of %r: %r" % (
+            dut,
+            line,
+            interface,
+            refusals,
+            answer,
+        )
+
+    running = rnode.vtysh_cmd("show running-config")
+    section = re.search(
+        r"^interface {}\n(.*?)^exit$".format(re.escape(interface)),
+        running,
+        re.M | re.S,
+    )
+    if section and re.search(
+        r"^\s*{}$".format(re.escape(line)), section.group(1), re.M
+    ):
+        return "[DUT %s]: %r refused but in the configuration of %s" % (
+            dut,
+            line,
+            interface,
+        )
+
+    logger.info("[DUT %s]: %r on %s refused [PASSED]", dut, line, interface)
     return True
 
 

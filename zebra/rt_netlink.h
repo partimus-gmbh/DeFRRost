@@ -31,13 +31,10 @@ extern "C" {
 #define RTPROT_BGP         186
 #define RTPROT_ISIS        187
 #define RTPROT_OSPF        188
-#define RTPROT_RIP         189
-#define RTPROT_RIPNG       190
-#if !defined(RTPROT_BABEL)
-#define RTPROT_BABEL        42
-#endif
-#define RTPROT_NHRP        191
-#define RTPROT_EIGRP       192
+/* 189 belonged to RIP: retired, never reuse it */
+/* 190 belonged to RIPng: retired, never reuse it */
+/* 191 belonged to NHRP: retired, never reuse it */
+/* 192 belonged to EIGRP: retired, never reuse it */
 #define RTPROT_LDP         193
 #define RTPROT_SHARP       194
 #define RTPROT_PBR         195

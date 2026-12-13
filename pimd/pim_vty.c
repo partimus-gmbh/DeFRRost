@@ -114,11 +114,6 @@ int pim_debug_config_write(struct vty *vty)
 		++writes;
 	}
 
-	if (PIM_DEBUG_MLAG) {
-		vty_out(vty, "debug pim mlag\n");
-		++writes;
-	}
-
 	if (PIM_DEBUG_BSM) {
 		vty_out(vty, "debug " PIM_AF_DBG " bsm\n");
 		++writes;
@@ -619,9 +614,6 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 		vty_out(vty, "\n");
 		++writes;
 	}
-
-	if (pim_ifp->activeactive)
-		vty_out(vty, " " PIM_AF_NAME " pim active-active\n");
 
 	/* boundary */
 	if (pim_ifp->boundary_oil_plist) {

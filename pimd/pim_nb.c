@@ -437,12 +437,6 @@ const struct frr_yang_module_info frr_pim_info = {
 			}
 		},
 		{
-			.xpath = "/frr-interface:lib/interface/frr-pim:pim/address-family/active-active",
-			.cbs = {
-				.modify = lib_interface_pim_address_family_active_active_modify,
-			}
-		},
-		{
 			.xpath = "/frr-interface:lib/interface/frr-pim:pim/address-family/allow-rp",
 			.cbs = {
 				.modify = lib_interface_pim_address_family_allow_rp_modify,

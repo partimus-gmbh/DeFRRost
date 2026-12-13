@@ -13,10 +13,6 @@ digraph climodes {
 	AUTH_NODE -> VIEW_NODE -> ENABLE_NODE;
 	VIEW_NODE -> AUTH_ENABLE_NODE -> ENABLE_NODE;
 	ENABLE_NODE -> CONFIG_NODE [ label="configure terminal" ];
-	CONFIG_NODE -> RIP_NODE [ label="router rip" ];
-	CONFIG_NODE -> RIPNG_NODE [ label="router ripng" ];
-	CONFIG_NODE -> BABEL_NODE [ label="router babel" ];
-	CONFIG_NODE -> EIGRP_NODE [ label="router eigrp (1-65535)" ];
 	CONFIG_NODE -> BGP_NODE [ label="router bgp ASN" ];
 	subgraph cluster0 {
 		BGP_NODE -> BGP_VPNV4_NODE [ label="address-family vpnv4 [unicast]" ];

@@ -12,9 +12,6 @@ endif
 if FPM
 module_LTLIBRARIES += zebra/zebra_fpm.la
 endif
-if LINUX
-module_LTLIBRARIES += zebra/zebra_cumulus_mlag.la
-endif
 
 #if FPM_LISTENER
 sbin_PROGRAMS += zebra/fpm_listener
@@ -32,10 +29,6 @@ man8 += $(MANBUILD)/frr-zebra.8
 endif
 
 zebra_zebra_LDADD = lib/libfrr.la $(LIBCAP) $(LIBYANG_LIBS) $(UST_LIBS)
-if HAVE_PROTOBUF3
-zebra_zebra_LDADD += mlag/libmlag_pb.la $(PROTOBUF_C_LIBS)
-zebra/zebra_mlag.$(OBJEXT): mlag/mlag.pb-c.h
-endif
 zebra_zebra_SOURCES = \
 	zebra/connected.c \
 	zebra/debug.c \
@@ -82,8 +75,6 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_rcv.c \
 	zebra/zebra_evpn_mac.c \
 	zebra/zebra_evpn_neigh.c \
-	zebra/zebra_mlag.c \
-	zebra/zebra_mlag_vty.c \
 	zebra/zebra_mpls.c \
 	zebra/zebra_mpls_netlink.c \
 	zebra/zebra_mpls_openbsd.c \
@@ -127,7 +118,6 @@ clippy_scan += \
 	zebra/dplane_fpm_nl.c \
 	zebra/interface.c \
 	zebra/rtadv.c \
-	zebra/zebra_mlag_vty.c \
 	zebra/zebra_routemap.c \
 	zebra/zebra_vty.c \
 	zebra/zebra_srv6_vty.c \
@@ -175,8 +165,6 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_vxlan.h \
 	zebra/zebra_fpm_private.h \
 	zebra/zebra_l2.h \
-	zebra/zebra_mlag.h \
-	zebra/zebra_mlag_vty.h \
 	zebra/zebra_mpls.h \
 	zebra/zebra_srv6.h \
 	zebra/zebra_srv6_vty.h \
@@ -243,9 +231,6 @@ nodist_zebra_zebra_SOURCES = \
 	yang/frr-services.yang.c \
 	yang/frr-zebra.yang.c \
 	# end
-
-zebra_zebra_cumulus_mlag_la_SOURCES = zebra/zebra_mlag_private.c
-zebra_zebra_cumulus_mlag_la_LDFLAGS = $(MODULE_LDFLAGS)
 
 if LINUX
 module_LTLIBRARIES += zebra/dplane_fpm_nl.la

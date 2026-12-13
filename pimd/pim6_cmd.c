@@ -1018,17 +1018,6 @@ DEFPY_YANG(if_ipv6_pim_joinprune_time,
 	return nb_cli_apply_changes(vty, FRR_PIM_INTERFACE_XPATH, FRR_PIM_AF_XPATH_VAL);
 }
 
-DEFPY (interface_ipv6_pim_activeactive,
-       interface_ipv6_pim_activeactive_cmd,
-       "[no] ipv6 pim active-active",
-       NO_STR
-       IPV6_STR
-       PIM_STR
-       "Mark interface as Active-Active for MLAG operations\n")
-{
-	return pim_process_ip_pim_activeactive_cmd(vty, no);
-}
-
 DEFPY (interface_ipv6_pim_allowrp,
        interface_ipv6_pim_allowrp_cmd,
        "[no] ipv6 pim allow-rp [rp-list PLIST]",
@@ -2333,8 +2322,7 @@ DEFPY (show_ipv6_pim_interface,
        "interface name\n"
        JSON_STR)
 {
-	return pim_show_interface_cmd_helper(vrf, vty, !!json, false,
-					     interface);
+	return pim_show_interface_cmd_helper(vrf, vty, !!json, interface);
 }
 
 DEFPY (show_ipv6_pim_interface_vrf_all,
@@ -2349,8 +2337,7 @@ DEFPY (show_ipv6_pim_interface_vrf_all,
        "interface name\n"
        JSON_STR)
 {
-	return pim_show_interface_vrf_all_cmd_helper(vty, !!json, false,
-						     interface);
+	return pim_show_interface_vrf_all_cmd_helper(vty, !!json, interface);
 }
 
 DEFPY (show_ipv6_pim_join,
@@ -3279,7 +3266,6 @@ void pim_cmd_init(void)
 	install_element(INTERFACE_NODE, &interface_ipv6_pim_hello_cmd);
 	install_element(INTERFACE_NODE, &interface_no_ipv6_pim_hello_cmd);
 	install_element(INTERFACE_NODE, &if_ipv6_pim_joinprune_time_cmd);
-	install_element(INTERFACE_NODE, &interface_ipv6_pim_activeactive_cmd);
 	install_element(INTERFACE_NODE, &interface_ipv6_pim_allowrp_cmd);
 	install_element(INTERFACE_NODE, &interface_ipv6_pim_boundary_oil_cmd);
 	install_element(INTERFACE_NODE, &interface_no_ipv6_pim_boundary_oil_cmd);

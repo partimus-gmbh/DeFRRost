@@ -3,6 +3,11 @@
 Advanced Topics
 ===============
 
+.. note::
+
+   Some examples on this page come from *ripd*, which is not part of this
+   tree any more. The page stays for the topics it discusses.
+
 .. contents:: Table of contents
     :local:
     :backlinks: entry

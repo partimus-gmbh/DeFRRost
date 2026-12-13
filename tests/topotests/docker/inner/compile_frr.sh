@@ -74,9 +74,16 @@ done
 
 log_info "Building FRR..."
 
-if [ ! -e configure ]; then
+# configure is generated and stays in the build cache. One made from another
+# tree's configure.ac can name inputs this tree does not have, so it is made
+# again whenever its sources differ from the ones it was made from.
+BOOTSTRAP_STAMP="$(cat configure.ac m4/*.m4 2>/dev/null | sha256sum | cut -d' ' -f1)"
+BOOTSTRAPPED=
+if [ ! -e configure ] || [ "$(cat .topotest-bootstrap 2>/dev/null)" != "${BOOTSTRAP_STAMP}" ]; then
 	bash bootstrap.sh >&3 || \
 		log_fatal "failed to bootstrap configuration"
+	printf '%s' "${BOOTSTRAP_STAMP}" > .topotest-bootstrap
+	BOOTSTRAPPED=1
 fi
 
 if [ "${TOPOTEST_DOC}" != "0" ]; then
@@ -114,7 +121,7 @@ CONFIGURE_ARGS=(
 # changed option list never runs with the binaries of the old one.
 CONFIGURE_STAMP="$(printf '%s\n' "${CONFIGURE_ARGS[@]}" "CC=${CC}" "CFLAGS=${CFLAGS}" "LDFLAGS=${LDFLAGS}" "usr-local=${USR_LOCAL}")"
 
-if [ ! -e Makefile ] || [ "$(cat .topotest-configure 2>/dev/null)" != "${CONFIGURE_STAMP}" ]; then
+if [ ! -e Makefile ] || [ -n "${BOOTSTRAPPED}" ] || [ "$(cat .topotest-configure 2>/dev/null)" != "${CONFIGURE_STAMP}" ]; then
 	if [ "${TOPOTEST_SANITIZER}" != "0" ]; then
 		touch .address_sanitizer
 	else

@@ -897,37 +897,6 @@ int zebra_debugs_debug_dplane_detail_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/debugs/debug-mlag
- */
-int zebra_debugs_debug_mlag_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_mlag_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/ipv4-addrs
  */
 int lib_interface_zebra_ipv4_addrs_create(struct nb_cb_create_args *args)

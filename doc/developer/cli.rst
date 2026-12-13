@@ -954,7 +954,7 @@ Examples:
    }
 
 
-``ripd_whatever.c``
+``daemon_whatever.c``
 
 .. code-block:: c
 

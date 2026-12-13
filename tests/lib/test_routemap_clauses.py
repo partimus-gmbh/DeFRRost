@@ -94,8 +94,6 @@ DAEMON_SOURCES = {
     "fabricd": ["isisd/isis_routemap.c"],
     "pimd": ["pimd/pim_routemap.c"],
     "pim6d": ["pimd/pim_routemap.c"],
-    "ripd": ["ripd/rip_routemap.c"],
-    "ripngd": ["ripngd/ripng_routemap.c"],
 }
 
 RE_DEFINE = re.compile(r'#define\s+(\w+)\s+"([^"]*)"')

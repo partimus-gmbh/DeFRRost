@@ -98,28 +98,6 @@ mgmtd_mgmtd_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la lib/libfrr.la $(LIBC
 
 if STATICD
 nodist_mgmtd_mgmtd_SOURCES += yang/frr-bfdd.yang.c
-else
-if RIPD
-nodist_mgmtd_mgmtd_SOURCES += yang/frr-bfdd.yang.c
-endif
-endif
-
-if RIPD
-nodist_mgmtd_mgmtd_SOURCES += \
-	yang/frr-ripd.yang.c \
-	# end
-mgmtd_libmgmt_be_nb_la_SOURCES += \
-	ripd/rip_cli.c \
-	# end
-endif
-
-if RIPNGD
-nodist_mgmtd_mgmtd_SOURCES += \
-	yang/frr-ripngd.yang.c \
-	# end
-mgmtd_libmgmt_be_nb_la_SOURCES += \
-	ripngd/ripng_cli.c \
-	# end
 endif
 
 if STATICD

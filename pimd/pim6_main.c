@@ -178,7 +178,6 @@ int main(int argc, char **argv, char **envp)
 	pim_zebra_init();
 #if 0
 	pim_bfd_init();
-	pim_mlag_init();
 #endif
 
 	hook_register(routing_conf_event,

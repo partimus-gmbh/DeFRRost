@@ -128,6 +128,4 @@ Enable FRR processes
     echo "ospfd=YES" >> /etc/rc.conf
     echo "ospf6d=YES" >> /etc/rc.conf
     echo "isisd=YES" >> /etc/rc.conf
-    echo "ripngd=YES" >> /etc/rc.conf
-    echo "ripd=YES" >> /etc/rc.conf
     echo "pimd=YES" >> /etc/rc.conf
