@@ -256,7 +256,7 @@ static enum backend_edit edit_in_backend(const char *condition)
 	char xpath[XPATH_MAXLEN];
 
 	snprintfrr(xpath, sizeof(xpath),
-		   "/frr-route-map:lib/route-map[name='M']/entry[sequence='10']/match-condition[condition='%s']",
+		   "/frr-route-map:lib/route-map[name='M']/entry[sequence='10']/match-condition[condition=%pSX]",
 		   condition);
 	result = nb_candidate_edit_config_change(candidate, NB_OP_CREATE, xpath, NULL, true);
 	if (result != NB_CHANGE_OK)

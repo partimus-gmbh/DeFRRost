@@ -37,7 +37,7 @@ void zsvc_underlay_vrf(const struct lyd_node *domain, char *vrf, size_t size)
 
 	if (domain && yang_dnode_exists(domain, "underlay-l3vpn"))
 		/* a name-type has no quote; the leafref has the entry */
-		l3vpn = yang_dnode_getf(domain, "/frr-services:services/l3vpn[name='%s']",
+		l3vpn = yang_dnode_getf(domain, "/frr-services:services/l3vpn[name=%pSX]",
 					yang_dnode_get_string(domain, "underlay-l3vpn"));
 	strlcpy(vrf, l3vpn ? zsvc_l3vpn_vrf(l3vpn, NULL) : VRF_DEFAULT_NAME, size);
 }

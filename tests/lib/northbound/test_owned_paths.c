@@ -96,7 +96,7 @@ DEFUN_YANG (test_item,
 {
 	char xpath[XPATH_MAXLEN];
 
-	snprintfrr(xpath, sizeof(xpath), "/frr-test-owned:owned/item[name='%s']/v", argv[1]->arg);
+	snprintfrr(xpath, sizeof(xpath), "/frr-test-owned:owned/item[name=%pSX]/v", argv[1]->arg);
 	nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, "1");
 	return nb_cli_apply_changes(vty, NULL);
 }
