@@ -631,6 +631,7 @@ void zebra_services_init(void)
 	hook_register(zebra_tc_ingress_deleted, zsvc_tc_ingress_deleted);
 	hook_register(zebra_tc_result, zsvc_tc_result);
 	hook_register(zebra_tc_reads_done, zsvc_tc_reads_done);
+	hook_register(zebra_tc_read_ended, zsvc_tc_reads_done);
 	hook_register(zserv_client_close, zsvc_vrrp_client_close);
 	hook_register(zserv_client_hello, zsvc_bgp_client_change);
 	hook_register(zserv_client_close, zsvc_bgp_client_change);
@@ -3177,13 +3178,14 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 
 /*
  * Send o's operation unless one is outstanding or a refusal's backoff runs.
- * A filter that is not known waits until the kernel's filters are read.
+ * A filter that is not known waits until the filters of its SVI are read.
  */
 static void zsvc_kobj_push(struct zsvc_kobj *o, struct interface *ifp)
 {
 	if (zsvc_kobj_confirmed(o) || o->op)
 		return;
-	if (o->kind == ZSVC_KF && o->seen == ZSVC_K_UNKNOWN && !zebra_tc_filters_known())
+	if (o->kind == ZSVC_KF && o->seen == ZSVC_K_UNKNOWN &&
+	    !zebra_tc_filters_known_on(o->ifindex))
 		return;
 	if (o->error && zsvc_now_ms() < o->retry_at) {
 		zsvc_retry_arm(o->retry_at);
@@ -3900,7 +3902,7 @@ static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *
 	}
 	if (!back) {
 		/* a handle chosen before the filters are known could take another's */
-		if (want.routes && !zsvc_mac_vrrp(&d->mac) && !zebra_tc_filters_known())
+		if (want.routes && !zsvc_mac_vrrp(&d->mac) && !zebra_tc_filters_known_on(want.svi))
 			return;
 		want.handle = want.routes ? zsvc_delivery_handle(d, want.svi) : 0;
 		d->cur = want;
@@ -4357,7 +4359,10 @@ static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev)
 }
 
 /* The clsact of an SVI was deleted, its filters with it. */
-/* The kernel's filters are all read: what waited for them goes on. */
+/*
+ * A read of the kernel's filters ended, or all are read: what waited for
+ * the filters of a device, or of all, goes on.
+ */
 static int zsvc_tc_reads_done(void)
 {
 	zsvc_irb_devices_schedule();

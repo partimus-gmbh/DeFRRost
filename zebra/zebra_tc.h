@@ -122,7 +122,11 @@ void zebra_tc_filter_read_result(struct zebra_dplane_ctx *ctx);
 void zebra_tc_qdisc_read(struct zebra_ns *zns);
 void zebra_tc_filter_read(ifindex_t ifindex);
 bool zebra_tc_filters_known(void);
+/* The filters of ifindex are known: the qdiscs are, no read of it is out or failed. */
+bool zebra_tc_filters_known_on(ifindex_t ifindex);
 DECLARE_HOOK(zebra_tc_reads_done, (), ());
+/* A read ended or was dropped: the filters of a device may be known now. */
+DECLARE_HOOK(zebra_tc_read_ended, (), ());
 void zebra_tc_reads_terminate(void);
 
 /* master pthread: the end of the read of the kernel's qdiscs */

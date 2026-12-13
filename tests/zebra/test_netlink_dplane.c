@@ -1731,6 +1731,7 @@ static void run_main_until(bool (*done)(void))
  * it is read again by itself, and once that read succeeded zebra knows
  * them. A device's filter read that failed is none either, until it is
  * read again: here the device is gone, so nothing is left to read.
+ * Another device's filters are known meanwhile, those of all are not.
  */
 static void tc_reads_known(void)
 {
@@ -1747,6 +1748,7 @@ static void tc_reads_known(void)
 		}
 	free_results(r, 2);
 	assert(!zebra_tc_filters_known());
+	assert(!zebra_tc_filters_known_on(4343));
 
 	/* read again, whole: no second end of the startup reads */
 	qdisc_interrupts = 0;
@@ -1759,15 +1761,20 @@ static void tc_reads_known(void)
 	free_results(r, 1);
 	assert(zebra_tc_filters_known());
 
+	assert(zebra_tc_filters_known_on(4242) && zebra_tc_filters_known_on(4343));
+
 	fk_clear(tfilter_interrupted);
 	zebra_tc_filter_read(4242);
 	assert(!zebra_tc_filters_known());
+	assert(!zebra_tc_filters_known_on(4242) && zebra_tc_filters_known_on(4343));
 	take_results(r, 1);
 	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_FAILURE);
 	zebra_tc_filter_read_result(r[0]);
 	free_results(r, 1);
 	assert(!zebra_tc_filters_known());
+	assert(!zebra_tc_filters_known_on(4242) && zebra_tc_filters_known_on(4343));
 	run_main_until(zebra_tc_filters_known);
+	assert(zebra_tc_filters_known_on(4242));
 	assert(count_type(&fk[FK_OUT], RTM_GETTFILTER) == NETLINK_TABLE_TRIES);
 }
 
