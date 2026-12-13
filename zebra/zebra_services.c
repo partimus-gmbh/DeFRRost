@@ -3195,13 +3195,24 @@ static void zsvc_kobj_push(struct zsvc_kobj *o, struct interface *ifp)
 }
 
 /*
+ * Whether what o wants is protection: a drop filter in, a device held
+ * protodown. Kept by a waiting step, it is enforced all the same.
+ */
+static bool zsvc_kobj_protects(const struct zsvc_kobj *o)
+{
+	return (o->kind == ZSVC_KF && o->want) || (o->kind == ZSVC_KP && o->want == ZSVC_P_HOLD);
+}
+
+/*
  * A realization wants o to be want: the first to say so in a pass decides
  * it. True once the kernel is confirmed to hold it. Otherwise the
  * operation for it goes, if none is outstanding and no refusal's backoff
  * runs. want -1: a step that waits for the one before it. It keeps what
  * was wanted before (nothing if nothing was) and sends nothing, neither a
- * new request nor the retry of a refused one: what is known of an
- * outstanding operation stays, and its result is taken when it comes.
+ * new request nor the retry of a refused one, unless what it keeps is
+ * protection: a step that would advance or reverse the transition waits,
+ * protection that went is put back. What is known of an outstanding
+ * operation stays, and its result is taken when it comes.
  */
 static bool zsvc_kobj_want(struct zsvc_kobj *o, int want)
 {
@@ -3226,7 +3237,7 @@ static bool zsvc_kobj_want(struct zsvc_kobj *o, int want)
 		o->backoff = 0;
 		return true;
 	}
-	if (!wait)
+	if (!wait || zsvc_kobj_protects(o))
 		zsvc_kobj_push(o, ifp);
 	return false;
 }
@@ -3707,8 +3718,8 @@ static bool zsvc_p_drive(struct zsvc_delivery *d, struct zsvc_real *r, int goal,
 /*
  * Drive a realization: serving or not. A step that adds protection goes at
  * once, one that removes protection waits until the steps before it are
- * confirmed: meanwhile it keeps what it wanted before and sends nothing
- * (zsvc_kobj_want()). Becoming serving:
+ * confirmed: meanwhile it keeps what it wanted before and sends nothing,
+ * except to put back protection it keeps (zsvc_kobj_want()). Becoming serving:
  * the set's addresses on the device, then the entry in, then the filter
  * out, then protodown off. Leaving: the filter in and protodown on at
  * once, then the entry and the addresses out once the filter is in. True
