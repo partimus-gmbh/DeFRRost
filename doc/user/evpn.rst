@@ -1153,6 +1153,9 @@ Refused at commit:
   IPv4 version at 2.
 - The ``vrrp`` container on a set of another mode, and a vrrp set without
   ``group-id``.
+- More than 255 IPv4 addresses, or more than 255 IPv6 addresses with the
+  virtual link-local: an advertisement counts a family's addresses in 8
+  bits.
 
 The devices of a vrrp set
 """""""""""""""""""""""""

@@ -2342,6 +2342,16 @@ module frr-services {
                + " or ipv6/link-local[. != 'auto' and . != 'none']" {
               error-message "VRRPv3 needs an IPv6 link-local for further IPv6 addresses.";
             }
+            must "redundancy-mode != 'vrrp' or count(ipv4) <= 255" {
+              error-message
+                "A vrrp set has at most 255 IPv4 addresses: an advertisement counts them in 8 bits.";
+            }
+            must "redundancy-mode != 'vrrp'"
+               + " or count(ipv6/address)"
+               + " + count(ipv6/link-local[. != 'auto' and . != 'none']) <= 255" {
+              error-message
+                "A vrrp set has at most 255 IPv6 addresses, the link-local included: an advertisement counts them in 8 bits.";
+            }
             must "redundancy-mode != 'vrrp' or mac = 'auto'" {
               error-message
                 "redundancy-mode vrrp uses the VRRP MAC of its group-id: leave mac at auto.";
