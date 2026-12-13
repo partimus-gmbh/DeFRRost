@@ -27,6 +27,10 @@
 #       r6's src0 (routed, r1-eth4 has a link-local address), and from an
 #       IPv6 address of r1's lo (no link-local address) to r6's address on
 #       the link.
+#   r7  eBGP over a point-to-point address of r1-eth5: r1's 198.51.100.1
+#       with r7's 10.0.15.200 as the peer address, inside the prefix of
+#       r1-eth3. r1 sends r7 the third-party route of r5 with its own
+#       address: the next hop is on r1-eth3, r7 on r1-eth5.
 #
 # r1 also has the dummy interfaces spare0 (up) and down0 (down). Every case
 # restores what it changed and resets its session at its end, and runs even
@@ -63,6 +67,8 @@ R5_ETH0 = "10.0.15.5"
 R6_SRC = "10.0.6.6"
 R6_ETH0_V6 = "2001:db8:16::6"
 R1_LO_V6 = "2001:db8:1::1"
+R1_ETH5 = "198.51.100.1"
+R7_ETH0 = "10.0.15.200"
 THIRD_PARTY_PREFIX = "10.200.0.1/32"
 THIRD_PARTY_NEXT_HOP = "10.0.15.6"
 R1_ETH1_V6 = "2001:db8:13::1"
@@ -70,9 +76,16 @@ R3_ETH0_V6 = "2001:db8:13::3"
 
 
 def build_topo(tgen):
-    for rname in ("r1", "r2", "r3", "r4", "r5", "r6"):
+    for rname in ("r1", "r2", "r3", "r4", "r5", "r6", "r7"):
         tgen.add_router(rname)
-    for index, peer in ((2, "r2"), (3, "r3"), (4, "r4"), (5, "r5"), (6, "r6")):
+    for index, peer in (
+        (2, "r2"),
+        (3, "r3"),
+        (4, "r4"),
+        (5, "r5"),
+        (6, "r6"),
+        (7, "r7"),
+    ):
         switch = tgen.add_switch("s{}".format(index))
         switch.add_link(tgen.gears["r1"])
         switch.add_link(tgen.gears[peer])
@@ -274,6 +287,7 @@ def test_sessions_up():
         (R4_SRC, True),
         (R5_ETH0, None),
         (R6_SRC, None),
+        (R7_ETH0, None),
     ):
         result = _wait_session(r1, key, multihop, "initial")
         assert result is None, "session {} never came up: {}".format(key, result)
@@ -588,6 +602,21 @@ def test_third_party_next_hop_follows_peer_link():
                 ),
             ],
         )
+
+
+def test_third_party_next_hop_off_point_to_point_peer_link():
+    # r7's address is in the prefix of r1-eth3, but r7 is on the link of
+    # r1-eth5's point-to-point address: the next hop on r1-eth3 is not on
+    # r7's link.
+    r1 = _start()
+    r7 = get_topogen().gears["r7"]
+    result = _wait_session(r1, R7_ETH0, what="point-to-point peer")
+    assert result is None, "session {} is not up: {}".format(R7_ETH0, result)
+    result = _held_via(r7, THIRD_PARTY_PREFIX, R1_ETH5)
+    logger.info("point-to-point peer: %s", _neighbor(r1, R7_ETH0).get("nexthop"))
+    assert result is None, "r7 does not hold {} via {}: {}".format(
+        THIRD_PARTY_PREFIX, R1_ETH5, result
+    )
 
 
 # r6: the update group of a peer that takes a link-local next hop alone
