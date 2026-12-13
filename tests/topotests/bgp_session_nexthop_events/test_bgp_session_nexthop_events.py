@@ -20,7 +20,7 @@
 #       unicast only, BFD. r1 has r4's update-source as an address, r2's as
 #       an interface.
 #   r5  eBGP multihop from r1's src0 to r5's address on r1-eth3, IPv4
-#       unicast. r1 redistributes a kernel route with a gateway on that
+#       unicast, BFD. r1 redistributes a kernel route with a gateway on that
 #       link, which r1 sends on to r5 as a third-party next hop.
 #   r6  two iBGP sessions with IPv6 unicast and the link-local next hop
 #       capability, both over r1-eth4: from r1-eth4's IPv4 address to
@@ -49,6 +49,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -72,6 +73,7 @@ R7_ETH0 = "10.0.15.200"
 THIRD_PARTY_PREFIX = "10.200.0.1/32"
 THIRD_PARTY_NEXT_HOP = "10.0.15.6"
 R1_ETH1_V6 = "2001:db8:13::1"
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 R3_ETH0_V6 = "2001:db8:13::3"
 
 
@@ -285,7 +287,7 @@ def test_sessions_up():
         (R2_SRC, True),
         (R3_ETH0_V6, None),
         (R4_SRC, True),
-        (R5_ETH0, None),
+        (R5_ETH0, True),
         (R6_SRC, None),
         (R7_ETH0, None),
     ):
@@ -617,6 +619,76 @@ def test_third_party_next_hop_off_point_to_point_peer_link():
     assert result is None, "r7 does not hold {} via {}: {}".format(
         THIRD_PARTY_PREFIX, R1_ETH5, result
     )
+
+
+# A change of the hop count or of the source resets the session and the
+# BFD session with it. The BGP session comes back with BFD.
+
+
+def _neighbor_edit(address, data):
+    entry = dict(data)
+    entry["address"] = address
+    return ("merge", BGP, {"frr-bgp:bgp": {"neighbor": [entry]}})
+
+
+def _back_with_bfd(r1, key, before, multihop):
+    def _back():
+        state = _session(r1, key)
+        ok = (
+            state["state"] == "Established"
+            and state["established"] > before["established"]
+            and [(e["status"], e["multihop"]) for e in state["bfd"]]
+            == [("up", multihop)]
+        )
+        return None if ok else state
+
+    _, result = topotest.run_and_expect(_back, None, count=60, wait=1)
+    logger.info("back %s: %s", key, _session(r1, key))
+    return result
+
+
+def test_bfd_back_after_multihop_change():
+    r1 = _start()
+    before = _session(r1, R5_ETH0)
+    try:
+        # Up and down again.
+        for hops in (3, 2):
+            edit_ok(r1, *_neighbor_edit(R5_ETH0, {"ebgp-multihop": hops}))
+            result = _back_with_bfd(r1, R5_ETH0, before, True)
+            assert result is None, "r5 is not back with BFD at {} hops: {}".format(
+                hops, result
+            )
+            before = _session(r1, R5_ETH0)
+    finally:
+        edit_ok(r1, *_neighbor_edit(R5_ETH0, {"ebgp-multihop": 2}))
+        _restore(r1, R5_ETH0, [], True)
+
+
+def test_bfd_back_after_source_change():
+    # From the address of src0 to src0 itself: the session keeps its
+    # addresses.
+    r1 = _start()
+    before = _session(r1, R4_SRC)
+    neighbor = "{}/neighbor[address='{}']".format(BGP, R4_SRC)
+    try:
+        edits_ok(
+            r1,
+            [
+                ("remove", neighbor + "/transport/source-address", None),
+                _neighbor_edit(R4_SRC, {"transport": {"source-interface": "src0"}}),
+            ],
+        )
+        result = _back_with_bfd(r1, R4_SRC, before, True)
+        assert result is None, "r4 is not back with BFD: {}".format(result)
+    finally:
+        edits_ok(
+            r1,
+            [
+                ("remove", neighbor + "/transport/source-interface", None),
+                _neighbor_edit(R4_SRC, {"transport": {"source-address": R1_SRC}}),
+            ],
+        )
+        _restore(r1, R4_SRC, [], True)
 
 
 # r6: the update group of a peer that takes a link-local next hop alone
