@@ -4272,15 +4272,55 @@ static void zsvc_kobj_refusal(const struct zsvc_kobj *o, char *buf, size_t len)
 	if (o->kind == ZSVC_KF)
 		leaves = o->error_want ? ": this node routes for the MAC"
 				       : ": this node drops the frames for the MAC";
+	else if (o->kind == ZSVC_KE && o->error_want)
+		leaves = ": the bridge does not deliver the MAC to this node";
 	snprintfrr(buf, len, "the kernel refused %s (%s), retrying%s",
 		   zsvc_kobj_str(o, o->error_want, what, sizeof(what)), safe_strerror(o->error),
 		   leaves);
 }
 
+/* Whether mac is one of set's: a part's, or a device's of its VRRP instances. */
+static bool zsvc_set_has_mac(const struct zsvc_anycast *set, const struct ethaddr *mac)
+{
+	struct zsvc_vrrp_devs insts[2];
+	uint n;
+
+	if ((set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN)) ||
+	    (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN)))
+		return true;
+	if (set->redundancy != ZSVC_VRRP)
+		return false;
+	n = zsvc_vrrp_instances(set, insts);
+	for (uint i = 0; i < n; i++)
+		for (uint j = 0; j < insts[i].n; j++)
+			if (!memcmp(mac, insts[i].macs[j], ETH_ALEN))
+				return true;
+	return false;
+}
+
+/* The first refused or lost operation of r's objects, NULL if none. */
+static const struct zsvc_kobj *zsvc_real_refused(const struct zsvc_delivery *d,
+						 const struct zsvc_real *r)
+{
+	const struct zsvc_kobj *o = r->routes ? zsvc_real_f(r) : NULL;
+
+	if (!o || !o->error)
+		o = r->routes ? zsvc_real_e(r, &d->mac) : NULL;
+	if ((!o || !o->error) && r->vrrp)
+		o = zsvc_dev_p(r->dev);
+	for (uint k = 0; (!o || !o->error) && k < darr_len(r->a); k++) {
+		struct zsvc_kobj key = { .kind = ZSVC_KA, .ifindex = r->dev, .addr = r->a[k].p };
+
+		o = zsvc_kobj_find(&key);
+	}
+	return o && o->error ? o : NULL;
+}
+
 /*
  * What a delivery of the set's MACs has to tell, described into buf: a
- * step the kernel refused, or else an address added as a host address for
- * want of a subnet that holds it.
+ * step the kernel refused, of the current realization, of a retired one
+ * or of the address-less carrier, and what it leaves; or else an address
+ * added as a host address for want of a subnet that holds it.
  */
 static bool zsvc_delivery_detail(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
 				 char *buf, size_t len)
@@ -4291,37 +4331,24 @@ static bool zsvc_delivery_detail(const struct zsvc_vpls *vpls, const struct zsvc
 
 	darr_foreach_p (zsvc_deliveries, i) {
 		struct zsvc_delivery *d = *i;
-		struct zsvc_real *r = &d->cur;
-		const struct zsvc_kobj *o;
+		struct zsvc_real *r;
 
-		if (!zsvc_delivery_of(d, vpls) || !d->bound)
+		if (!zsvc_delivery_of(d, vpls) || !zsvc_set_has_mac(set, &d->mac))
 			continue;
-		if ((!set->has4 || memcmp(&d->mac, &set->mac4, ETH_ALEN)) &&
-		    (!set->has6 || memcmp(&d->mac, &set->mac6, ETH_ALEN)))
-			continue;
-		o = zsvc_real_f(r);
-		if (!o || !o->error)
-			o = zsvc_real_e(r, &d->mac);
-		if (!o || !o->error)
-			o = r->vrrp ? zsvc_dev_p(r->dev) : NULL;
-		if (o && o->error) {
-			zsvc_kobj_refusal(o, buf, len);
-			return true;
-		}
-		for (uint k = 0; k < darr_len(r->a); k++) {
-			struct zsvc_kobj key = { .kind = ZSVC_KA,
-						 .ifindex = r->dev,
-						 .addr = r->a[k].p };
+		for (r = zsvc_real_next(d, NULL); r; r = zsvc_real_next(d, r)) {
+			const struct zsvc_kobj *o = zsvc_real_refused(d, r);
 
-			o = zsvc_kobj_find(&key);
-			if (o && o->error) {
+			if (o) {
 				zsvc_kobj_refusal(o, buf, len);
 				return true;
 			}
-			if (r->a[k].full && d->serving && !host) {
-				host = &r->a[k];
-				host_dev = zsvc_if_lookup(r->dev);
-			}
+			if (r != &d->cur || !d->serving || host)
+				continue;
+			for (uint k = 0; k < darr_len(r->a) && !host; k++)
+				if (r->a[k].full) {
+					host = &r->a[k];
+					host_dev = zsvc_if_lookup(r->dev);
+				}
 		}
 	}
 	if (host) {
