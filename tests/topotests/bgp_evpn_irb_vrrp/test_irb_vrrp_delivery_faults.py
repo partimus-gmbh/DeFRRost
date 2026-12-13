@@ -31,6 +31,9 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
   refuses gw2's bridge entry: gw2 keeps gw1's route of the MAC and does
   not advertise it until the entry is in. Also when gw2 takes the set
   while it holds the address already, with no drop filter before.
+- gw2 takes the set exc while it holds the address already and the kernel
+  takes its bridge entry: gw1's route of the MAC, received while the
+  entry is asked of the kernel, is not installed over it.
 - The master's VNI leaves its VXLAN device, its SVI, bridge and devices
   stay: the old realization is withdrawn, the node holds its devices and
   its drop filters instead of serving on. The VNI back, it is master again.
@@ -123,6 +126,7 @@ from vrrp_common import (
     vip,
     vip6,
     vrrp_set,
+    zebra_mac,
 )
 from irb_edge_common import (
     MODULE,
@@ -572,6 +576,45 @@ def test_first_takeover_keeps_peer_route():
             gw2.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
             local_fdb(gw2, unique_mac("gw2", VNI), VNI)
         expect(check_delivery, gw2, EXC_MAC, True, count=30)
+    finally:
+        for node in (gw1, gw2):
+            edit_ok(node, "remove", anycast)
+            node.cmd("ip link del %s" % EXC_DEV)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def check_takeover_entry(tgen, node):
+    """node serves exc: its bridge holds its own entry of the MAC, no
+    drop filter, and it keeps no route of gw1 for the MAC."""
+    r = check_delivery(node, EXC_MAC, True)
+    if r:
+        return r
+    m = zebra_mac(node, VNI, EXC_MAC)
+    if m and m.get("type") == "remote":
+        return "%s: %s is %s, expected no remote MAC" % (node.name, EXC_MAC, m)
+    return None
+
+
+def test_first_takeover_keeps_own_entry():
+    """gw1 serves the external-vrrp set exc, which gw2 does not have yet.
+    The outside program puts the address on gw2's device, and only
+    then gw2 takes the set: its first delivery of the MAC serves at once,
+    while its bridge entry is asked of the kernel. gw1's route is not
+    installed over it: gw2's bridge keeps its own entry."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    for node in (gw1, gw2):
+        add_macvlan(node, EXC_DEV, SVI, EXC_MAC, mode=VRRP_MODE)
+    addr(gw1, EXC_DEV, EXC_IP + "/32")
+    sets = {gw: [vrrp_set({"priority": PRIORITY[gw]}), EXC_SET] for gw in GATEWAYS}
+    anycast = VPLS.format(bd(VNI)) + "/irb/anycast[name='exc']"
+    try:
+        edit_ok(gw1, "merge", ROOT, gateway_services("gw1", sets=sets["gw1"]))
+        expect(check_delivery, gw1, EXC_MAC, True, count=30)
+        addr(gw2, EXC_DEV, EXC_IP + "/32")
+        edit_ok(gw2, "merge", ROOT, gateway_services("gw2", sets=sets["gw2"]))
+        expect(check_takeover_entry, tgen, gw2, count=30)
+        holds(check_takeover_entry, tgen, gw2, seconds=5)
     finally:
         for node in (gw1, gw2):
             edit_ok(node, "remove", anycast)
