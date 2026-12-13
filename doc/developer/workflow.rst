@@ -430,8 +430,6 @@ Example good commit titles:
 
       lib,bgpd: clean up clang warnings
 
-      babeld: convert all code to use our code formatting rules
-
       doc: add commit message guidelines to the dev guide`
 
 

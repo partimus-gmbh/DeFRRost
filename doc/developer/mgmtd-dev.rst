@@ -46,8 +46,6 @@ Fully Converted To MGMTD
 - lib/log_vty
 - lib/routemap
 - lib/vrf
-- ripd
-- ripngd
 - staticd
 - zebra
 
@@ -60,18 +58,15 @@ Converted To Northbound
 
 Converted To Northbound With Issues
 """""""""""""""""""""""""""""""""""
-- eigrp
 - isisd
 
 Unconverted
 """""""""""
-- babel
 - bgpd
 - ldpd
 - lib/event
 - lib/nexthop_group
 - lib/zlog_5424_cli
-- nhrpd
 - ospfd
 - ospf6d
 - pceplib
