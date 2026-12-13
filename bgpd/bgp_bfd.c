@@ -534,7 +534,13 @@ void bgp_peer_bfd_update_source(struct peer *p)
 	if (CHECK_FLAG(p->sflags, PEER_STATUS_GROUP))
 		return;
 
-	if (bgp_peer_bfd_sync(p) || p->bfd_config->install_pending)
+	/*
+	 * Equal parameters do not tell the session is installed: whoever
+	 * uninstalled it (bgp_stop() at a source or hop count change), the
+	 * next synchronisation installs it again.
+	 */
+	if (bgp_peer_bfd_sync(p) || p->bfd_config->install_pending ||
+	    !bfd_sess_install_requested(p->bfd_config->session))
 		bgp_peer_bfd_install(p);
 }
 
