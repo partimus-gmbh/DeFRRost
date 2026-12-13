@@ -188,6 +188,14 @@ struct zebra_if {
 	 * physical device.
 	 */
 	uint32_t protodown_rc;
+	/*
+	 * The reasons clients asked for while a vrrp set of frr-services owns
+	 * the device (zebra_services_vrrp_owns()): masked from protodown_rc,
+	 * applied when the set lets the device go.
+	 */
+	uint32_t protodown_rc_clients;
+	/* the errno of the last refused protodown request, 0 if none */
+	int protodown_error;
 
 	/* list of zebra_mac entries using this interface as destination */
 	struct list *mac_list;

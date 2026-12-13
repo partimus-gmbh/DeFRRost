@@ -343,17 +343,6 @@ struct zsvc_vpls {
 	/* Last binding, refreshed once per operational read of the entry. */
 	struct zsvc_binding binding;
 
-	/*
-	 * The devices zebra holds protodown for the bridge domain's vrrp sets
-	 * (darr of ifindexes), see zsvc_vrrp_apply(). Kept over commits: a
-	 * commit replaces the sets, not what the kernel holds.
-	 */
-	ifindex_t *vrrp_down;
-	/*
-	 * Every device of its vrrp sets, held or not (darr of ifindexes): zebra
-	 * alone sets their protodown, a client's request for one is ignored.
-	 */
-	ifindex_t *vrrp_owned;
 	uint vrrp_sets; /* its anycast sets with redundancy-mode vrrp */
 	/* its anycast sets with redundancy-mode external-vrrp */
 	uint external_sets;
@@ -529,7 +518,6 @@ static void zsvc_irb_devices_schedule_run(void);
 static bool zsvc_irb_devices_commit;
 static uint zsvc_ra_count;   /* bridge domains with router-advertisement */
 static uint zsvc_vrrp_count; /* anycast sets with redundancy-mode vrrp */
-static uint zsvc_vrrp_held;  /* devices held protodown for them */
 
 /* anycast sets with redundancy-mode external-vrrp */
 static uint zsvc_external_count;
@@ -541,14 +529,14 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DELIVERY, "frr-services local delivery of a MAC"
 static struct zsvc_vrrp_inst **zsvc_vrrp_insts; /* darr */
 static void zsvc_vrrp_inst_free(uint idx);
 static struct zsvc_delivery **zsvc_deliveries; /* darr, see struct zsvc_delivery */
-/* filters of zebra's found in the kernel, judged after a pass (zsvc_tc_pending_flush()) */
-static struct tc_filter *zsvc_tc_pending; /* darr */
+/* filters of zebra's the kernel holds, see struct zsvc_tc_seen */
+static uint zsvc_tc_seen_present(void);
 
 /* Whether the pass over the IRB devices has anything to look at. */
 static bool zsvc_irb_devices_used(void)
 {
-	return zsvc_ra_count || zsvc_vrrp_count || zsvc_external_count || zsvc_vrrp_held ||
-	       darr_len(zsvc_vrrp_insts) || darr_len(zsvc_deliveries) || darr_len(zsvc_tc_pending);
+	return zsvc_ra_count || zsvc_vrrp_count || zsvc_external_count ||
+	       darr_len(zsvc_vrrp_insts) || darr_len(zsvc_deliveries) || zsvc_tc_seen_present();
 }
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
@@ -607,14 +595,12 @@ static void zsvc_vpls_schedule(const struct zsvc_vpls *vpls)
 }
 
 static void zsvc_ra_unload(struct zsvc_vpls *vpls);
-static void zsvc_vrrp_release(struct zsvc_vpls *vpls);
 
 static void zsvc_vpls_free(struct zsvc_vpls *vpls)
 {
 	zsvc_vpls_schedule(vpls);
 	zsvc_vplss_del(&vpls->l3vpn->vplss, vpls);
 	zsvc_ra_unload(vpls);
-	zsvc_vrrp_release(vpls);
 	zsvc_vpls_clear(vpls);
 	XFREE(MTYPE_ZSVC_VPLS, vpls);
 }
@@ -635,6 +621,7 @@ static int zsvc_bgp_client_change(struct zserv *client);
 static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev);
 static int zsvc_tc_ingress_deleted(ifindex_t ifindex);
 static int zsvc_tc_result(const struct zebra_tc_result *r);
+static void zsvc_delivery_terminate(void);
 
 void zebra_services_init(void)
 {
@@ -658,13 +645,7 @@ void zebra_services_terminate(void)
 	while (darr_len(zsvc_vrrp_insts))
 		zsvc_vrrp_inst_free(0);
 	darr_free(zsvc_vrrp_insts);
-	/* the kernel keeps the deliveries' entries and filters */
-	while (darr_len(zsvc_deliveries)) {
-		XFREE(MTYPE_ZSVC_DELIVERY, zsvc_deliveries[0]);
-		darr_remove(zsvc_deliveries, 0);
-	}
-	darr_free(zsvc_deliveries);
-	darr_free(zsvc_tc_pending);
+	zsvc_delivery_terminate();
 	hook_unregister(zebra_tc_filter_event, zsvc_tc_filter_event);
 	hook_unregister(zebra_tc_ingress_deleted, zsvc_tc_ingress_deleted);
 	hook_unregister(zebra_tc_result, zsvc_tc_result);
@@ -2676,170 +2657,6 @@ static void zsvc_ra_apply(struct zsvc_vpls *vpls)
 }
 
 /* ------------------------------------------------------------------ */
-/* the devices of the vrrp sets                                        */
-/* ------------------------------------------------------------------ */
-
-static bool zsvc_ifindex_in(const ifindex_t *ifindexes, ifindex_t ifindex)
-{
-	const ifindex_t *i;
-
-	darr_foreach_p (ifindexes, i)
-		if (*i == ifindex)
-			return true;
-	return false;
-}
-
-/*
- * Whether a device with mac is one zebra holds protodown for a vrrp set of
- * the bridge domain: mac is the MAC of a device of a VRRP instance that is
- * not master on this node.
- */
-static bool zsvc_vrrp_holds_mac(const struct zsvc_vpls *vpls, const struct ethaddr *mac)
-{
-	const struct zsvc_anycast *set;
-	char why[160];
-
-	darr_foreach_p (vpls->anycasts, set) {
-		struct zsvc_vrrp_devs insts[2];
-		uint n;
-
-		if (set->redundancy != ZSVC_VRRP)
-			continue;
-		n = zsvc_vrrp_instances(set, insts);
-		for (uint i = 0; i < n; i++)
-			for (uint j = 0; j < insts[i].n; j++)
-				if (!memcmp(mac, insts[i].macs[j], ETH_ALEN) &&
-				    !zsvc_vrrp_master(set, insts[i].family, why, sizeof(why)))
-					return true;
-	}
-	return false;
-}
-
-static void zsvc_vrrp_set_down(struct zsvc_vpls *vpls, ifindex_t ifindex, bool down)
-{
-	struct interface *ifp = zsvc_if_lookup(ifindex);
-
-	if (!ifp || !ifp->info)
-		return;
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: vpls %s: %s %s for its vrrp sets", vpls->name,
-			   down ? "holding" : "releasing", ifp->name);
-	zebra_if_protodown_reason(ifp, ZEBRA_PROTODOWN_SERVICES, down);
-}
-
-/*
- * dev is a device of a vrrp set of vpls: zebra owns its protodown. A hold
- * a client left on it (vrrpd's classic virtual router with the set's VRID,
- * which found the device by its MAC) goes, or the device would stay down
- * while the set serves.
- */
-static void zsvc_vrrp_own(struct zsvc_vpls *vpls, struct interface *dev)
-{
-	struct zebra_if *zif = dev->info;
-
-	if (!zsvc_ifindex_in(vpls->vrrp_owned, dev->ifindex))
-		*darr_append(vpls->vrrp_owned) = dev->ifindex;
-	if (zif && CHECK_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_VRRP)) {
-		zlog_info("frr-services: vpls %s: %s belongs to a vrrp set, dropping vrrpd's protodown of it",
-			  vpls->name, dev->name);
-		zebra_if_protodown_reason(dev, ZEBRA_PROTODOWN_VRRP, false);
-	}
-}
-
-bool zebra_services_vrrp_owns(const struct interface *ifp)
-{
-	struct zsvc_l3vpn *l3vpn;
-	struct zsvc_vpls *vpls;
-
-	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn)
-		frr_each (zsvc_vplss, &l3vpn->vplss, vpls)
-			if (zsvc_ifindex_in(vpls->vrrp_owned, ifp->ifindex))
-				return true;
-	return false;
-}
-
-/*
- * zebra owns the protodown flag of the devices of a vrrp set, by a reason
- * of its own (ZEBRA_PROTODOWN_SERVICES): the devices of each VRRP instance
- * of the set (zsvc_vrrp_instances()) that is not master on this node are
- * protodown, so the kernel neither answers ARP and ND for the set's
- * addresses nor delivers frames for its MAC there. It holds the devices
- * the binding names now, and those it held before whose MAC still names
- * such a family: a bridge domain that loses its binding for a moment keeps
- * them down. It gives back what no vrrp set holds any longer: a master, a
- * set that changed mode or went, a device with another MAC.
- */
-static void zsvc_vrrp_apply(struct zsvc_vpls *vpls)
-{
-	struct interface *svi = zsvc_vpls_svi(vpls);
-	const struct zsvc_anycast *set;
-	ifindex_t *want = NULL;
-	const ifindex_t *i;
-	char why[160];
-
-	darr_foreach_p (vpls->vrrp_down, i) {
-		struct interface *ifp = zsvc_if_lookup(*i);
-		struct ethaddr mac;
-
-		/* gone: the kernel took the flag with the device */
-		if (!ifp)
-			continue;
-		if (ifp->hw_addr_len == ETH_ALEN) {
-			memcpy(mac.octet, ifp->hw_addr, ETH_ALEN);
-			if (zsvc_vrrp_holds_mac(vpls, &mac)) {
-				*darr_append(want) = *i;
-				continue;
-			}
-		}
-		zsvc_vrrp_set_down(vpls, *i, false);
-	}
-
-	darr_reset(vpls->vrrp_owned);
-	darr_foreach_p (vpls->anycasts, set) {
-		struct zsvc_vrrp_devs insts[2];
-		uint n;
-
-		if (!svi || set->redundancy != ZSVC_VRRP)
-			continue;
-		n = zsvc_vrrp_instances(set, insts);
-		for (uint i = 0; i < n; i++) {
-			bool master = zsvc_vrrp_master(set, insts[i].family, why, sizeof(why));
-
-			for (uint j = 0; j < insts[i].n; j++) {
-				/* a vrrp set is never on the SVI (YANG must) */
-				struct interface *dev = zsvc_set_device(svi, false,
-									insts[i].macs[j]);
-
-				if (!dev)
-					continue;
-				zsvc_vrrp_own(vpls, dev);
-				if (!master && !zsvc_ifindex_in(want, dev->ifindex))
-					*darr_append(want) = dev->ifindex;
-			}
-		}
-	}
-
-	darr_foreach_p (want, i)
-		zsvc_vrrp_set_down(vpls, *i, true);
-	zsvc_vrrp_held -= darr_len(vpls->vrrp_down);
-	zsvc_vrrp_held += darr_len(want);
-	darr_free(vpls->vrrp_down);
-	vpls->vrrp_down = want;
-}
-
-/* Give back every device held for the vrrp sets of a bridge domain that goes. */
-static void zsvc_vrrp_release(struct zsvc_vpls *vpls)
-{
-	const ifindex_t *i;
-
-	darr_foreach_p (vpls->vrrp_down, i)
-		zsvc_vrrp_set_down(vpls, *i, false);
-	zsvc_vrrp_held -= darr_len(vpls->vrrp_down);
-	darr_free(vpls->vrrp_down);
-	darr_free(vpls->vrrp_owned);
-}
-
-/* ------------------------------------------------------------------ */
 /* the local delivery of a set's MAC                                   */
 /* ------------------------------------------------------------------ */
 
@@ -2855,48 +2672,222 @@ static void zsvc_vrrp_release(struct zsvc_vpls *vpls)
 #define ZSVC_TC_HANDLE_MAX   0x5fffffffu
 #define ZSVC_TC_HANDLE_OTHER 0x5f000001u
 
-enum zsvc_delivery_state {
-	ZSVC_DELIVERY_NONE,	   /* nothing sent to the kernel yet */
-	ZSVC_DELIVERY_SERVING,	   /* the bridge's local entry, no drop filter */
-	ZSVC_DELIVERY_NOT_SERVING, /* the drop filter, no local entry */
+/* a refused request is sent again after this, doubling up to the second */
+#define ZSVC_RETRY_MIN_MS 200
+#define ZSVC_RETRY_MAX_MS 10000
+
+/* the protodown reasons of the clients, which a vrrp set's ownership masks */
+#define ZSVC_PROTODOWN_CLIENTS (ZEBRA_PROTODOWN_VRRP | ZEBRA_PROTODOWN_SHARP)
+
+/* what the kernel holds of an object, as far as zebra knows */
+enum zsvc_kstate {
+	ZSVC_K_UNKNOWN,
+	ZSVC_K_OUT,
+	ZSVC_K_IN,
+	ZSVC_K_OTHER, /* a filter of zebra's with another MAC at the key */
 };
 
-static const char *const zsvc_delivery_state_names[] = {
-	[ZSVC_DELIVERY_NONE] = "none",
-	[ZSVC_DELIVERY_SERVING] = "serving",
-	[ZSVC_DELIVERY_NOT_SERVING] = "not serving",
+/*
+ * zebra's requests for one kernel object: at most one is outstanding, its
+ * result is matched by the object's kernel key. A refused one is sent again
+ * after a backoff while what is wanted stands.
+ */
+struct zsvc_kreq {
+	bool outstanding;
+	int error;	  /* errno of the last refused request, 0 if none */
+	int64_t retry_at; /* monotonic ms */
+	uint32_t backoff; /* ms */
+};
+
+/*
+ * A realization of a delivery: the SVI of the filter, the bridge and VLAN
+ * of the entry (VLAN 0 on a bridge that is not VLAN-aware), the device with
+ * the MAC. routes: the MAC is a part's, it has the entry and the filter.
+ * vrrp: the device is a vrrp set's, zebra holds its protodown.
+ */
+struct zsvc_real {
+	ifindex_t svi, br, dev;
+	vlanid_t vid;
+	uint32_t handle;
+	bool routes, vrrp;
+	struct zsvc_kreq f, e, p;
 };
 
 /*
  * The local delivery of a set's MAC in its bridge domain, keyed by the
- * bridge domain's model key and the MAC. The SVI, the bridge and the VLAN
- * are its realization, not its key: they move with the binding. Kept
- * apart from the sets, which a commit replaces, as the kernel keeps what
- * was sent for it.
+ * bridge domain's model key and the MAC. Its current realization follows
+ * the binding. One it had before is retired: held as not serving until its
+ * devices are gone or the delivery goes, never kept serving. A delivery no
+ * part wants any longer gives back what it holds, then goes.
  */
 struct zsvc_delivery {
 	char l3vpn[ZSVC_NAMSIZ];
 	char vpls[ZSVC_NAMSIZ];
 	struct ethaddr mac;
 
-	enum zsvc_delivery_state state;
-	/* the realization: the SVI of the filter, the bridge and VLAN of the entry */
-	ifindex_t svi_ifindex;
-	ifindex_t br_ifindex;
-	vlanid_t vid;
-	vni_t vni; /* the EVPN instance whose received routes it decides */
-	uint32_t handle;
+	bool bound; /* cur is valid */
+	struct zsvc_real cur;
+	struct zsvc_real *retired; /* darr */
+	bool serving;		   /* what cur is driven to */
+	bool gone;		   /* no part wants it: it gives back what it holds */
+	vni_t vni;		   /* the EVPN instance whose received routes it decides */
 	/* the received routes of the MAC are classified anew after the pass */
 	bool changed;
-	/* the local entry goes once the device is held (zsvc_delivery_finish()) */
-	bool entry_out;
-	/* the kernel refused the filter, for this errno; 0 if not */
-	int refused;
+	/* what the receive classifier is told, see zsvc_delivery_class() */
+	enum zsvc_mac_delivery class;
 
-	/* the pass that runs: a part with the MAC wants it, and one serves */
+	/* the pass that runs: a part with the MAC wants it, one serves */
 	bool seen;
-	bool serving;
+	bool pass_serving, pass_routes, pass_vrrp;
+	ifindex_t pass_dev;
 };
+
+/*
+ * What the kernel holds at a key of zebra's, from the startup read, the
+ * kernel's events and the results of zebra's own requests. A key not in a
+ * list is unknown.
+ */
+struct zsvc_tc_seen {
+	ifindex_t ifindex;
+	uint32_t handle;
+	bool present;
+	struct ethaddr mac;
+	bool deleting; /* zebra removes it, no delivery owns it */
+};
+
+struct zsvc_fdb_seen {
+	ifindex_t br;
+	vlanid_t vid;
+	struct ethaddr mac;
+	bool present;
+};
+
+static struct zsvc_tc_seen *zsvc_tc_seen;   /* darr */
+static struct zsvc_fdb_seen *zsvc_fdb_seen; /* darr */
+static struct event *zsvc_retry_ev;
+static int64_t zsvc_retry_at;
+
+static int64_t zsvc_now_ms(void)
+{
+	struct timeval tv;
+
+	monotime(&tv);
+	return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+static void zsvc_retry_run(struct event *ev)
+{
+	zsvc_retry_at = 0;
+	zsvc_irb_devices_schedule_run();
+}
+
+/* A pass runs at the monotonic time at, or earlier. */
+static void zsvc_retry_arm(int64_t at)
+{
+	int64_t now = zsvc_now_ms();
+
+	if (zsvc_retry_ev && zsvc_retry_at <= at)
+		return;
+	event_cancel(&zsvc_retry_ev);
+	zsvc_retry_at = at;
+	event_add_timer_msec(zrouter.master, zsvc_retry_run, NULL, at > now ? at - now : 0,
+			     &zsvc_retry_ev);
+}
+
+/* Whether a request for q's object may go now. */
+static bool zsvc_kreq_may_send(struct zsvc_kreq *q)
+{
+	if (q->outstanding)
+		return false;
+	if (q->error && zsvc_now_ms() < q->retry_at) {
+		zsvc_retry_arm(q->retry_at);
+		return false;
+	}
+	return true;
+}
+
+/* The object is as wanted: what was refused before is over. */
+static void zsvc_kreq_ok(struct zsvc_kreq *q)
+{
+	q->error = 0;
+	q->backoff = 0;
+}
+
+/* The result of q's request: error 0, done, else refused for that errno. */
+static void zsvc_kreq_result(struct zsvc_kreq *q, int error)
+{
+	q->outstanding = false;
+	if (!error) {
+		zsvc_kreq_ok(q);
+		return;
+	}
+	q->error = error;
+	q->backoff = q->backoff ? MIN(q->backoff * 2, ZSVC_RETRY_MAX_MS) : ZSVC_RETRY_MIN_MS;
+	q->retry_at = zsvc_now_ms() + q->backoff;
+	zsvc_retry_arm(q->retry_at);
+}
+
+static struct zsvc_tc_seen *zsvc_tc_seen_find(ifindex_t ifindex, uint32_t handle)
+{
+	struct zsvc_tc_seen *s;
+
+	darr_foreach_p (zsvc_tc_seen, s)
+		if (s->ifindex == ifindex && s->handle == handle)
+			return s;
+	return NULL;
+}
+
+static void zsvc_tc_seen_set(ifindex_t ifindex, uint32_t handle, const struct ethaddr *mac)
+{
+	struct zsvc_tc_seen *s = zsvc_tc_seen_find(ifindex, handle);
+
+	if (!s) {
+		s = darr_append(zsvc_tc_seen);
+		memset(s, 0, sizeof(*s));
+		s->ifindex = ifindex;
+		s->handle = handle;
+	}
+	s->present = !!mac;
+	if (mac)
+		s->mac = *mac;
+	else
+		memset(&s->mac, 0, sizeof(s->mac));
+}
+
+static struct zsvc_fdb_seen *zsvc_fdb_seen_find(ifindex_t br, vlanid_t vid,
+						const struct ethaddr *mac)
+{
+	struct zsvc_fdb_seen *s;
+
+	darr_foreach_p (zsvc_fdb_seen, s)
+		if (s->br == br && s->vid == vid && !memcmp(&s->mac, mac, ETH_ALEN))
+			return s;
+	return NULL;
+}
+
+static void zsvc_fdb_seen_set(ifindex_t br, vlanid_t vid, const struct ethaddr *mac, bool present)
+{
+	struct zsvc_fdb_seen *s = zsvc_fdb_seen_find(br, vid, mac);
+
+	if (!s) {
+		s = darr_append(zsvc_fdb_seen);
+		s->br = br;
+		s->vid = vid;
+		s->mac = *mac;
+	}
+	s->present = present;
+}
+
+/* d's realizations, the current one first: from NULL on, NULL after the last. */
+static struct zsvc_real *zsvc_real_next(struct zsvc_delivery *d, struct zsvc_real *r)
+{
+	if (!r)
+		return d->bound ? &d->cur : (darr_len(d->retired) ? &d->retired[0] : NULL);
+	if (r == &d->cur)
+		return darr_len(d->retired) ? &d->retired[0] : NULL;
+	r++;
+	return r < d->retired + darr_len(d->retired) ? r : NULL;
+}
 
 static bool zsvc_delivery_of(const struct zsvc_delivery *d, const struct zsvc_vpls *vpls)
 {
@@ -2919,22 +2910,99 @@ static struct zsvc_delivery *zsvc_delivery_get(const struct zsvc_vpls *vpls,
 	return d;
 }
 
+static void zsvc_delivery_free(struct zsvc_delivery *d)
+{
+	darr_free(d->retired);
+	XFREE(MTYPE_ZSVC_DELIVERY, d);
+}
+
+/*
+ * Who owns a kernel key: the current realization of a delivery that is not
+ * gone. Such an owner decides the object; any other realization leaves it.
+ */
+static bool zsvc_owner_f(ifindex_t svi, uint32_t handle)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if ((*i)->bound && !(*i)->gone && (*i)->cur.routes && (*i)->cur.svi == svi &&
+		    (*i)->cur.handle == handle)
+			return true;
+	return false;
+}
+
+static bool zsvc_owner_e(ifindex_t br, vlanid_t vid, const struct ethaddr *mac)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if ((*i)->bound && !(*i)->gone && (*i)->cur.routes && (*i)->cur.br == br &&
+		    (*i)->cur.vid == vid && !memcmp(&(*i)->mac, mac, ETH_ALEN))
+			return true;
+	return false;
+}
+
+/*
+ * Who decides a device: a vrrp set's current realization holds its
+ * protodown; one of another part (an external-vrrp set's) has the device
+ * free of the set's reason; with neither, a retired realization keeps
+ * holding it.
+ */
+enum zsvc_dev_owner {
+	ZSVC_DEV_NONE,
+	ZSVC_DEV_VRRP,
+	ZSVC_DEV_OTHER,
+};
+
+static enum zsvc_dev_owner zsvc_owner_dev(ifindex_t dev)
+{
+	enum zsvc_dev_owner owner = ZSVC_DEV_NONE;
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i) {
+		if (!(*i)->bound || (*i)->gone || (*i)->cur.dev != dev)
+			continue;
+		if ((*i)->cur.vrrp)
+			return ZSVC_DEV_VRRP;
+		owner = ZSVC_DEV_OTHER;
+	}
+	return owner;
+}
+
+bool zebra_services_vrrp_owns(const struct interface *ifp)
+{
+	struct zsvc_delivery **i;
+	struct zsvc_real *r;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r))
+			if (r->vrrp && r->dev == ifp->ifindex)
+				return true;
+	return false;
+}
+
 /* The handle of d's filter on the SVI svi. */
-static uint32_t zsvc_delivery_handle(const struct zsvc_delivery *d, ifindex_t svi)
+static uint32_t zsvc_delivery_handle(struct zsvc_delivery *d, ifindex_t svi)
 {
 	const uint8_t *o = d->mac.octet;
 	struct zsvc_delivery **i;
+	struct zsvc_real *r;
 	uint32_t h = ZSVC_TC_HANDLE_OTHER;
 	bool used = true;
 
 	if (!o[0] && !o[1] && o[2] == 0x5e && !o[3] && (o[4] == 1 || o[4] == 2))
 		return ZSVC_TC_HANDLE_MIN | (o[4] << 8) | o[5];
+	/* the handle it has on that SVI already */
+	for (r = zsvc_real_next(d, NULL); r; r = zsvc_real_next(d, r))
+		if (r->svi == svi && r->handle)
+			return r->handle;
 	while (used) {
 		used = false;
 		darr_foreach_p (zsvc_deliveries, i)
-			if (*i != d && (*i)->state == ZSVC_DELIVERY_NOT_SERVING &&
-			    (*i)->svi_ifindex == svi && (*i)->handle == h)
-				used = true;
+			if (*i != d)
+				for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r))
+					if (r->svi == svi && r->handle == h)
+						used = true;
 		if (used)
 			h++;
 	}
@@ -2967,72 +3035,334 @@ static void zsvc_tc_filter_init(struct zebra_tc_filter *f, ifindex_t svi, uint32
 }
 
 /*
- * d's drop filter in: a clsact first where none is (an existing one, the
- * operator's included, is shared), then the filter as a replace, which
- * takes over a filter of zebra's left at the handle.
+ * A drop filter in: a clsact first where none is (an existing one, the
+ * operator's included, is shared), then the filter as one RTM_NEWTFILTER
+ * without NLM_F_EXCL, which changes a filter of zebra's at the handle in
+ * place: nothing is deleted before it.
  */
-static void zsvc_delivery_filter_in(struct zsvc_delivery *d)
+static void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac)
 {
 	struct zebra_tc_qdisc q = {
 		.sock = ZEBRA_TC_OWNER_ZEBRA,
-		.qdisc = { .ifindex = d->svi_ifindex, .kind = TC_QDISC_CLSACT },
+		.qdisc = { .ifindex = svi, .kind = TC_QDISC_CLSACT },
 	};
 	struct zebra_tc_filter f;
 
-	if (!zsvc_if_lookup(d->svi_ifindex))
-		return;
 	(void)dplane_tc_qdisc_install(&q);
-	zsvc_tc_filter_init(&f, d->svi_ifindex, d->handle, &d->mac);
-	(void)dplane_tc_filter_update(&f);
+	zsvc_tc_filter_init(&f, svi, handle, mac);
+	(void)dplane_tc_filter_add(&f);
 }
 
 static void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle)
 {
 	struct zebra_tc_filter f;
 
-	if (!zsvc_if_lookup(svi))
-		return;
 	zsvc_tc_filter_init(&f, svi, handle, NULL);
 	(void)dplane_tc_filter_delete(&f);
 }
 
-static void zsvc_delivery_entry(const struct zsvc_delivery *d, bool in)
+static enum zsvc_kstate zsvc_f_state(const struct zsvc_real *r, const struct ethaddr *mac)
 {
-	struct interface *br = zsvc_if_lookup(d->br_ifindex);
+	const struct zsvc_tc_seen *s = zsvc_tc_seen_find(r->svi, r->handle);
 
-	if (!br)
-		return;
-	(void)dplane_bridge_local_mac_update(in ? DPLANE_OP_MAC_INSTALL : DPLANE_OP_MAC_DELETE, br,
-					     d->vid, &d->mac);
+	if (!s)
+		return ZSVC_K_UNKNOWN;
+	if (!s->present)
+		return ZSVC_K_OUT;
+	return memcmp(&s->mac, mac, ETH_ALEN) ? ZSVC_K_OTHER : ZSVC_K_IN;
 }
 
-/* Take back what d holds in the kernel. */
-static void zsvc_delivery_undo(struct zsvc_delivery *d)
+static enum zsvc_kstate zsvc_e_state(const struct zsvc_real *r, const struct ethaddr *mac)
 {
-	if (d->state == ZSVC_DELIVERY_NOT_SERVING)
-		zsvc_tc_filter_out(d->svi_ifindex, d->handle);
-	else if (d->state == ZSVC_DELIVERY_SERVING)
-		zsvc_delivery_entry(d, false);
-	if (d->state != ZSVC_DELIVERY_NONE)
-		d->changed = true;
-	d->state = ZSVC_DELIVERY_NONE;
-	d->entry_out = false;
-	d->refused = 0;
+	const struct zsvc_fdb_seen *s = zsvc_fdb_seen_find(r->br, r->vid, mac);
+
+	if (!s)
+		return ZSVC_K_UNKNOWN;
+	return s->present ? ZSVC_K_IN : ZSVC_K_OUT;
 }
 
 /*
- * dev of a vrrp part is down only by zebra's own hold, which the pass gives
- * back from a master after its delivery serves.
+ * One step of a realization: its drop filter in or out. True once the
+ * kernel holds it so, or the SVI is gone, or another delivery owns the key
+ * (own false: r is not a current realization).
  */
-static bool zsvc_vrrp_held_only(const struct interface *dev)
+static bool zsvc_f_drive(struct zsvc_delivery *d, struct zsvc_real *r, bool in, bool own)
 {
-	const struct zebra_if *zif = dev->info;
+	enum zsvc_kstate st;
 
-	return zif && if_is_up(dev) && zif->protodown_rc == ZEBRA_PROTODOWN_SERVICES;
+	if (!r->routes || !r->svi || !zsvc_if_lookup(r->svi))
+		return true;
+	if (!own && zsvc_owner_f(r->svi, r->handle))
+		return true;
+	/* the MAC on the same SVI is no part's now: it has no filter */
+	if (!own && d->bound && !d->cur.routes && d->cur.svi == r->svi)
+		in = false;
+	st = zsvc_f_state(r, &d->mac);
+	if (in ? st == ZSVC_K_IN : st == ZSVC_K_OUT) {
+		zsvc_kreq_ok(&r->f);
+		return true;
+	}
+	if (!zsvc_kreq_may_send(&r->f))
+		return false;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("frr-services: vpls %s: drop filter of %pEA %s on ifindex %d", d->vpls,
+			   &d->mac, in ? "in" : "out", r->svi);
+	if (in)
+		zsvc_tc_filter_in(r->svi, r->handle, &d->mac);
+	else
+		zsvc_tc_filter_out(r->svi, r->handle);
+	r->f.outstanding = true;
+	return false;
+}
+
+/* The bridge's own entry of the MAC in or out, as zsvc_f_drive(). */
+static bool zsvc_e_drive(struct zsvc_delivery *d, struct zsvc_real *r, bool in, bool own)
+{
+	struct interface *br;
+	enum zsvc_kstate st;
+
+	if (!r->routes || !r->br)
+		return true;
+	br = zsvc_if_lookup(r->br);
+	if (!br)
+		return true;
+	if (!own && zsvc_owner_e(r->br, r->vid, &d->mac))
+		return true;
+	st = zsvc_e_state(r, &d->mac);
+	if (in ? st == ZSVC_K_IN : st == ZSVC_K_OUT) {
+		zsvc_kreq_ok(&r->e);
+		return true;
+	}
+	if (!zsvc_kreq_may_send(&r->e))
+		return false;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("frr-services: vpls %s: the bridge's own entry of %pEA %s on %s vlan %u",
+			   d->vpls, &d->mac, in ? "in" : "out", br->name, r->vid);
+	(void)dplane_bridge_local_mac_update(in ? DPLANE_OP_MAC_INSTALL : DPLANE_OP_MAC_DELETE, br,
+					     r->vid, &d->mac);
+	r->e.outstanding = true;
+	return false;
+}
+
+enum zsvc_p_goal {
+	ZSVC_P_HOLD,	/* the reason services on, the clients' masked */
+	ZSVC_P_FREE,	/* no reason of a client or of services: the set serves */
+	ZSVC_P_RELEASE, /* the set lets go: the clients' recorded reasons are back */
+};
+
+/*
+ * The protodown of a vrrp set's device: every change of its reasons is one
+ * update of the whole bitfield. The interface tracks the request: its
+ * reason bits are what was asked, ZIF_FLAG_PROTODOWN what the kernel holds,
+ * ZIF_FLAG_SET/UNSET_PROTODOWN a request without a result.
+ */
+static bool zsvc_p_drive(struct zsvc_delivery *d, struct zsvc_real *r, enum zsvc_p_goal goal,
+			 bool own)
+{
+	struct interface *ifp;
+	struct zebra_if *zif;
+	uint32_t rc, want;
+	bool pending, kernel;
+
+	if (!r->vrrp || !r->dev)
+		return true;
+	ifp = zsvc_if_lookup(r->dev);
+	zif = ifp ? ifp->info : NULL;
+	if (!zif)
+		return true;
+	if (!own) {
+		switch (zsvc_owner_dev(r->dev)) {
+		case ZSVC_DEV_VRRP:
+			return true;
+		case ZSVC_DEV_OTHER:
+			goal = ZSVC_P_RELEASE;
+			break;
+		case ZSVC_DEV_NONE:
+			break;
+		}
+	}
+	rc = zif->protodown_rc;
+	pending = CHECK_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN | ZIF_FLAG_UNSET_PROTODOWN);
+	kernel = !!ZEBRA_IF_IS_PROTODOWN(zif);
+	if (r->p.outstanding && !pending)
+		zsvc_kreq_result(&r->p, kernel == (rc != 0) ? 0 : (zif->protodown_error ?: EIO));
+	/* taking the device: a client's reasons are recorded, then masked */
+	if (goal != ZSVC_P_RELEASE)
+		zif->protodown_rc_clients |= rc & ZSVC_PROTODOWN_CLIENTS;
+	switch (goal) {
+	case ZSVC_P_HOLD:
+		want = (rc & ~ZSVC_PROTODOWN_CLIENTS) | ZEBRA_PROTODOWN_SERVICES;
+		break;
+	case ZSVC_P_FREE:
+		want = rc & ~(ZSVC_PROTODOWN_CLIENTS | ZEBRA_PROTODOWN_SERVICES);
+		break;
+	case ZSVC_P_RELEASE:
+	default:
+		want = (rc & ~ZEBRA_PROTODOWN_SERVICES) | zif->protodown_rc_clients;
+		break;
+	}
+	if (!pending && rc == want && kernel == (want != 0)) {
+		if (goal == ZSVC_P_RELEASE)
+			zif->protodown_rc_clients = 0;
+		zsvc_kreq_ok(&r->p);
+		return true;
+	}
+	if (pending || !zsvc_kreq_may_send(&r->p))
+		return false;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("frr-services: vpls %s: %s %s for its vrrp sets", d->vpls,
+			   goal == ZSVC_P_HOLD	 ? "holding"
+			   : goal == ZSVC_P_FREE ? "freeing"
+						 : "releasing",
+			   ifp->name);
+	zif->protodown_error = 0;
+	zebra_if_update_protodown_rc(ifp, want != 0, want);
+	r->p.outstanding = true;
+	return false;
+}
+
+enum zsvc_goal {
+	ZSVC_GOAL_SERVING,
+	ZSVC_GOAL_NOT_SERVING,
+	ZSVC_GOAL_RELEASE,
+};
+
+/*
+ * Drive a realization toward goal. A step that adds protection goes at
+ * once, one that removes protection waits until the steps before it are
+ * confirmed. Becoming serving: the entry in, then the filter out, then
+ * protodown off. Leaving: the filter in and protodown on at once, then the
+ * entry out once the filter is in. True once every object is as goal says.
+ */
+static bool zsvc_real_drive(struct zsvc_delivery *d, struct zsvc_real *r, enum zsvc_goal goal,
+			    bool own)
+{
+	bool f, e, p;
+
+	switch (goal) {
+	case ZSVC_GOAL_NOT_SERVING:
+		f = zsvc_f_drive(d, r, true, own);
+		p = zsvc_p_drive(d, r, ZSVC_P_HOLD, own);
+		e = f && zsvc_e_drive(d, r, false, own);
+		return f && p && e;
+	case ZSVC_GOAL_SERVING:
+		e = zsvc_e_drive(d, r, true, own);
+		f = e && zsvc_f_drive(d, r, false, own);
+		p = f && zsvc_p_drive(d, r, ZSVC_P_FREE, own);
+		return e && f && p;
+	case ZSVC_GOAL_RELEASE:
+		break;
+	}
+	f = zsvc_f_drive(d, r, false, own);
+	e = zsvc_e_drive(d, r, false, own);
+	p = zsvc_p_drive(d, r, ZSVC_P_RELEASE, own);
+	return f && e && p;
+}
+
+/* Whether the set's reason is off a device another part decides now. */
+static bool zsvc_dev_released(ifindex_t dev)
+{
+	struct interface *ifp = zsvc_if_lookup(dev);
+	struct zebra_if *zif = ifp ? ifp->info : NULL;
+
+	return zsvc_owner_dev(dev) == ZSVC_DEV_OTHER && zif &&
+	       !CHECK_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_SERVICES) &&
+	       !CHECK_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN | ZIF_FLAG_UNSET_PROTODOWN);
+}
+
+/* Whether a retired realization holds nothing beyond the current ones. */
+static bool zsvc_real_empty(const struct zsvc_delivery *d, const struct zsvc_real *r)
+{
+	bool svi = !r->routes || !zsvc_if_lookup(r->svi) ||
+		   (d->bound && d->cur.svi == r->svi &&
+		    (d->cur.routes || zsvc_f_state(r, &d->mac) == ZSVC_K_OUT));
+	bool dev = !r->vrrp || !zsvc_if_lookup(r->dev) ||
+		   zsvc_owner_dev(r->dev) == ZSVC_DEV_VRRP || zsvc_dev_released(r->dev);
+	bool br = !r->routes || !zsvc_if_lookup(r->br) || zsvc_e_state(r, &d->mac) == ZSVC_K_OUT ||
+		  (d->bound && d->cur.routes && d->cur.br == r->br && d->cur.vid == r->vid);
+
+	return svi && dev && br;
+}
+
+static bool zsvc_real_same(const struct zsvc_real *a, const struct zsvc_real *b)
+{
+	return a->svi == b->svi && a->br == b->br && a->vid == b->vid && a->dev == b->dev &&
+	       a->routes == b->routes && a->vrrp == b->vrrp;
+}
+
+/* d's current realization is retired: it stops serving there. */
+static void zsvc_delivery_retire(struct zsvc_delivery *d)
+{
+	if (!d->bound)
+		return;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("frr-services: vpls %s: delivery of %pEA leaves SVI %d bridge %d vlan %u device %d",
+			   d->vpls, &d->mac, d->cur.svi, d->cur.br, d->cur.vid, d->cur.dev);
+	*darr_append(d->retired) = d->cur;
+	memset(&d->cur, 0, sizeof(d->cur));
+	d->bound = false;
+	d->changed = true;
 }
 
 /*
- * One part of a set whose MAC zebra delivers: serving or not by the rule of
+ * A part or a device of a vrrp instance with d's MAC wants it in this pass:
+ * dev carries the MAC, routes says it is a part's (entry and filter), vrrp
+ * a vrrp set's device (protodown). A MAC two parts share is delivered while
+ * either serves.
+ */
+static void zsvc_delivery_want(struct zsvc_delivery *d, struct interface *dev, bool routes,
+			       bool vrrp, bool serving)
+{
+	if (!d->seen) {
+		d->pass_serving = d->pass_routes = d->pass_vrrp = false;
+		d->pass_dev = 0;
+	}
+	d->seen = true;
+	d->pass_serving = d->pass_serving || serving;
+	d->pass_routes = d->pass_routes || routes;
+	d->pass_vrrp = d->pass_vrrp || vrrp;
+	d->pass_dev = dev->ifindex;
+}
+
+/* d's realization for this pass on the bridge domain's binding. */
+static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *vpls)
+{
+	const struct zsvc_binding *b = &vpls->binding;
+	struct zsvc_real want = {
+		.svi = b->svi_ifindex,
+		.br = b->br_ifindex,
+		.vid = b->vid,
+		.dev = d->pass_dev,
+		.routes = d->pass_routes,
+		.vrrp = d->pass_vrrp,
+	};
+
+	d->vni = darr_len(vpls->domains) ? vpls->domains[0].vni : 0;
+	if (d->serving != d->pass_serving)
+		d->changed = true;
+	d->serving = d->pass_serving;
+	if (d->bound && zsvc_real_same(&d->cur, &want))
+		return;
+	zsvc_delivery_retire(d);
+	/* one it retired before comes back with its state */
+	for (uint i = 0; i < darr_len(d->retired); i++) {
+		if (!zsvc_real_same(&d->retired[i], &want))
+			continue;
+		d->cur = d->retired[i];
+		darr_remove(d->retired, i);
+		d->bound = true;
+		return;
+	}
+	want.handle = want.routes ? zsvc_delivery_handle(d, want.svi) : 0;
+	d->cur = want;
+	d->bound = true;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("frr-services: vpls %s: delivery of %pEA on SVI %d bridge %d vlan %u device %d",
+			   vpls->name, &d->mac, want.svi, want.br, want.vid, want.dev);
+}
+
+/*
+ * One part of an external-vrrp set: serving or not by the rule of
  * zsvc_part_owned(). A part with no device of its MAC has nothing to hold
  * off and wants no delivery.
  */
@@ -3040,66 +3370,53 @@ static void zsvc_delivery_part(const struct zsvc_vpls *vpls, struct interface *s
 			       const struct zsvc_adv_part *part)
 {
 	enum zsvc_adv_state owned;
-	struct zsvc_delivery *d;
 	struct interface *dev;
 	char why[160];
 	uint present;
-	bool serving;
 
 	owned = zsvc_part_owned(svi, part, &dev, &present, why, sizeof(why));
 	if (owned == ZSVC_ADV_NO_DEVICE)
 		return;
-	serving = owned == ZSVC_ADV_ADVERTISED ||
-		  (owned == ZSVC_ADV_DEVICE_DOWN && part->redundancy == ZSVC_VRRP &&
-		   zsvc_vrrp_held_only(dev));
-	d = zsvc_delivery_get(vpls, &part->mac);
-	/* a MAC two parts share is delivered while either serves */
-	d->serving = (d->seen && d->serving) || serving;
-	d->seen = true;
-}
-
-/* d into its state for this pass, on the bridge domain's current binding. */
-static void zsvc_delivery_step(struct zsvc_delivery *d, const struct zsvc_vpls *vpls)
-{
-	const struct zsvc_binding *b = &vpls->binding;
-	enum zsvc_delivery_state want = d->serving ? ZSVC_DELIVERY_SERVING
-						   : ZSVC_DELIVERY_NOT_SERVING;
-
-	if (d->state != ZSVC_DELIVERY_NONE && (d->svi_ifindex != b->svi_ifindex ||
-					       d->br_ifindex != b->br_ifindex || d->vid != b->vid))
-		zsvc_delivery_undo(d);
-	d->svi_ifindex = b->svi_ifindex;
-	d->br_ifindex = b->br_ifindex;
-	d->vid = b->vid;
-	d->vni = darr_len(vpls->domains) ? vpls->domains[0].vni : 0;
-	if (d->state == want)
-		return;
-	d->changed = true;
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: vpls %s: delivery of %pEA %s -> %s", vpls->name, &d->mac,
-			   zsvc_delivery_state_names[d->state], zsvc_delivery_state_names[want]);
-	if (want == ZSVC_DELIVERY_SERVING) {
-		/* the local entry in, replacing a remote one, then the filter out */
-		zsvc_delivery_entry(d, true);
-		if (d->state == ZSVC_DELIVERY_NOT_SERVING)
-			zsvc_tc_filter_out(d->svi_ifindex, d->handle);
-		d->entry_out = false;
-		d->refused = 0;
-	} else {
-		/* the filter in; the local entry goes after the device is held */
-		d->handle = zsvc_delivery_handle(d, d->svi_ifindex);
-		zsvc_delivery_filter_in(d);
-		d->entry_out = true;
-	}
-	d->state = want;
+	zsvc_delivery_want(zsvc_delivery_get(vpls, &part->mac), dev, true, false,
+			   owned == ZSVC_ADV_ADVERTISED);
 }
 
 /*
- * The first steps of the delivery of the bridge domain's MACs, before the
- * devices of its vrrp sets are held or given back (zsvc_vrrp_apply()):
- * becoming serving puts the local entry in and the filter out, leaving
- * serving puts the filter in. A bridge domain without binding keeps what it
- * has: the kernel drops the filter with its SVI.
+ * The devices of a vrrp set's instances: each is held while its instance
+ * is not master. A device that carries a part's MAC has the entry and the
+ * filter too; the address-less carrier of the advertisements (3.11) only
+ * protodown. Serving is the master's report alone, with the device up by
+ * the operator and in the SVI's VRF: no state of protodown decides it.
+ */
+static void zsvc_delivery_vrrp(const struct zsvc_vpls *vpls, struct interface *svi,
+			       const struct zsvc_anycast *set)
+{
+	struct zsvc_vrrp_devs insts[2];
+	uint n = zsvc_vrrp_instances(set, insts);
+	char why[160];
+
+	for (uint i = 0; i < n; i++) {
+		bool master = zsvc_vrrp_master(set, insts[i].family, why, sizeof(why));
+
+		for (uint j = 0; j < insts[i].n; j++) {
+			const struct ethaddr *mac = insts[i].macs[j];
+			/* a vrrp set is never on the SVI (YANG must) */
+			struct interface *dev = zsvc_set_device(svi, false, mac);
+			bool part = (set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN)) ||
+				    (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN));
+
+			if (!dev)
+				continue;
+			zsvc_delivery_want(zsvc_delivery_get(vpls, mac), dev, part, true,
+					   master && if_is_up(dev) && dev->vrf == svi->vrf);
+		}
+	}
+}
+
+/*
+ * What the bridge domain's MACs want in this pass. A bridge domain without
+ * binding retires its deliveries' realizations: they stop serving where
+ * they were.
  */
 static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 {
@@ -3107,9 +3424,15 @@ static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 	struct zsvc_delivery **i;
 
 	if (!svi) {
-		darr_foreach_p (zsvc_deliveries, i)
-			if (zsvc_delivery_of(*i, vpls))
-				(*i)->seen = true;
+		darr_foreach_p (zsvc_deliveries, i) {
+			if (!zsvc_delivery_of(*i, vpls))
+				continue;
+			(*i)->seen = true;
+			if ((*i)->serving)
+				(*i)->changed = true;
+			(*i)->serving = false;
+			zsvc_delivery_retire(*i);
+		}
 		return;
 	}
 	for (uint idx = 0; idx < darr_len(vpls->anycasts); idx++) {
@@ -3120,6 +3443,10 @@ static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 		/* every node serves an all-active set: nothing to hold off */
 		if (set->redundancy == ZSVC_ALL_ACTIVE)
 			continue;
+		if (set->redundancy == ZSVC_VRRP) {
+			zsvc_delivery_vrrp(vpls, svi, set);
+			continue;
+		}
 		part.on_svi = vpls->svi_anycast == (int)idx;
 		part.redundancy = set->redundancy;
 		part.set = set;
@@ -3137,7 +3464,7 @@ static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 	}
 	darr_foreach_p (zsvc_deliveries, i)
 		if (zsvc_delivery_of(*i, vpls) && (*i)->seen)
-			zsvc_delivery_step(*i, vpls);
+			zsvc_delivery_bind(*i, vpls);
 }
 
 /*
@@ -3157,23 +3484,19 @@ static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
 }
 
 /*
- * The last steps, once the devices are held: the local entry of what left
- * serving out, then the received routes of every MAC whose delivery
- * changed.
+ * What the receive classifier is told of d. Installing the serving node's
+ * route replaces the bridge's own entry (one FDB entry per MAC and VLAN):
+ * it is the step "entry out", so it waits, as that step does, until the
+ * drop filter is confirmed in. Until then the node counts as serving and
+ * the route stays refused quietly.
  */
-static void zsvc_delivery_finish(const struct zsvc_vpls *vpls)
+static enum zsvc_mac_delivery zsvc_delivery_class(const struct zsvc_delivery *d)
 {
-	struct zsvc_delivery **i;
-
-	darr_foreach_p (zsvc_deliveries, i) {
-		if (!zsvc_delivery_of(*i, vpls))
-			continue;
-		if ((*i)->entry_out) {
-			zsvc_delivery_entry(*i, false);
-			(*i)->entry_out = false;
-		}
-		zsvc_delivery_reclassify(*i);
-	}
+	if (!d->bound || d->gone || !d->cur.routes)
+		return ZSVC_MAC_NOT_DELIVERED;
+	if (!d->serving && zsvc_f_state(&d->cur, &d->mac) == ZSVC_K_IN)
+		return ZSVC_MAC_NOT_SERVING;
+	return ZSVC_MAC_SERVING;
 }
 
 enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *mac)
@@ -3183,30 +3506,10 @@ enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *ma
 	darr_foreach_p (zsvc_deliveries, i) {
 		if ((*i)->vni != vni || memcmp(&(*i)->mac, mac, ETH_ALEN))
 			continue;
-		switch ((*i)->state) {
-		case ZSVC_DELIVERY_SERVING:
-			return ZSVC_MAC_SERVING;
-		case ZSVC_DELIVERY_NOT_SERVING:
-			return ZSVC_MAC_NOT_SERVING;
-		case ZSVC_DELIVERY_NONE:
-			break;
-		}
+		if ((*i)->class != ZSVC_MAC_NOT_DELIVERED)
+			return (*i)->class;
 	}
 	return ZSVC_MAC_NOT_DELIVERED;
-}
-
-/* Whether a filter of zebra's is one that a delivery that is not serving wants. */
-static bool zsvc_tc_filter_wanted(const struct tc_filter *f)
-{
-	struct zsvc_delivery **i;
-
-	darr_foreach_p (zsvc_deliveries, i)
-		if ((*i)->state == ZSVC_DELIVERY_NOT_SERVING && (*i)->svi_ifindex == f->ifindex &&
-		    (*i)->handle == f->handle &&
-		    CHECK_FLAG(f->u.flower.filter_bm, TC_FLOWER_DST_MAC) &&
-		    !memcmp(&(*i)->mac, &f->u.flower.dst_mac, ETH_ALEN))
-			return true;
-	return false;
 }
 
 /* Whether ifindex is the SVI of a bridge domain: zebra's filters there are its own. */
@@ -3223,139 +3526,307 @@ static bool zsvc_tc_on_svi(ifindex_t ifindex)
 	return false;
 }
 
-/*
- * A filter of zebra's is in the kernel, found by the startup read or by an
- * event. Whether a delivery wants it is known after the next pass, and
- * only once mgmtd applied the configuration (zsvc_tc_pending_flush()).
- */
-static void zsvc_tc_filter_found(const struct tc_filter *f)
+/* Whether a realization of any delivery has the filter key with that MAC. */
+static bool zsvc_tc_claimed(const struct zsvc_tc_seen *s)
 {
-	*darr_append(zsvc_tc_pending) = *f;
-	zsvc_irb_devices_schedule_run();
+	struct zsvc_delivery **i;
+	struct zsvc_real *r;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r))
+			if (r->routes && r->svi == s->ifindex && r->handle == s->handle &&
+			    (!s->present || !memcmp(&(*i)->mac, &s->mac, ETH_ALEN)))
+				return true;
+	return false;
 }
 
 /*
- * After a pass with the configuration applied: a filter of zebra's that
- * waited goes if it is on an SVI and no delivery that is not serving wants
- * it.
+ * After a pass with the configuration applied: a filter of zebra's that no
+ * realization claims with its MAC goes, once it sits on the SVI of a bridge
+ * domain. One elsewhere is kept until it is judged there. What is known to
+ * be absent is forgotten once nothing claims the key.
  */
-static void zsvc_tc_pending_flush(void)
+static void zsvc_tc_orphans(void)
 {
-	const struct tc_filter *f;
+	for (uint i = 0; i < darr_len(zsvc_tc_seen);) {
+		struct zsvc_tc_seen *s = &zsvc_tc_seen[i];
 
-	if (!zrouter.mgmt_config_ready)
-		return;
-	darr_foreach_p (zsvc_tc_pending, f) {
-		if (zsvc_tc_filter_wanted(f) || !zsvc_tc_on_svi(f->ifindex))
-			continue;
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("frr-services: removing filter 0x%08x at preference %u of ifindex %d, no set wants it",
-				   f->handle, f->priority, f->ifindex);
-		zsvc_tc_filter_out(f->ifindex, f->handle);
-	}
-	darr_reset(zsvc_tc_pending);
-}
-
-/* After a pass: the deliveries no part wanted go, and take back what they hold. */
-static void zsvc_delivery_sweep(void)
-{
-	for (uint i = 0; i < darr_len(zsvc_deliveries);) {
-		struct zsvc_delivery *d = zsvc_deliveries[i];
-
-		if (d->seen) {
-			d->seen = false;
+		if (zsvc_tc_claimed(s)) {
 			i++;
 			continue;
 		}
-		zsvc_delivery_undo(d);
-		darr_remove(zsvc_deliveries, i);
-		/* gone: the classifier goes by the device rule again */
-		zsvc_delivery_reclassify(d);
-		XFREE(MTYPE_ZSVC_DELIVERY, d);
+		if (!s->present) {
+			darr_remove(zsvc_tc_seen, i);
+			continue;
+		}
+		i++;
+		if (s->deleting || !zrouter.mgmt_config_ready || !zsvc_tc_on_svi(s->ifindex))
+			continue;
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("frr-services: removing filter 0x%08x of %pEA at preference %u of ifindex %d, no set wants it",
+				   s->handle, &s->mac, ZSVC_TC_PREF, s->ifindex);
+		zsvc_tc_filter_out(s->ifindex, s->handle);
+		s->deleting = true;
 	}
 }
 
+static uint zsvc_tc_seen_present(void)
+{
+	const struct zsvc_tc_seen *s;
+	uint n = 0;
+
+	darr_foreach_p (zsvc_tc_seen, s)
+		n += s->present;
+	return n;
+}
+
 /*
- * A filter event: the filter of a delivery that is not serving was deleted,
- * or one at zebra's preference went that kept it out: it goes in again. A
- * filter of zebra's appeared: see zsvc_tc_filter_found().
+ * After a pass over every bridge domain: a delivery no part wanted gives
+ * back what it holds, every delivery drives its realizations, a retired
+ * one that holds nothing more and a delivery that gave everything back go.
+ */
+static void zsvc_delivery_sweep(void)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i) {
+		struct zsvc_delivery *d = *i;
+
+		if (d->seen) {
+			d->seen = false;
+			d->gone = false;
+			continue;
+		}
+		if (!d->gone) {
+			d->gone = true;
+			d->changed = true;
+		}
+	}
+	darr_foreach_p (zsvc_deliveries, i) {
+		struct zsvc_delivery *d = *i;
+
+		if (d->bound)
+			zsvc_real_drive(d, &d->cur,
+					d->gone	     ? ZSVC_GOAL_RELEASE
+					: d->serving ? ZSVC_GOAL_SERVING
+						     : ZSVC_GOAL_NOT_SERVING,
+					!d->gone);
+		for (uint r = 0; r < darr_len(d->retired); r++)
+			zsvc_real_drive(d, &d->retired[r],
+					d->gone ? ZSVC_GOAL_RELEASE : ZSVC_GOAL_NOT_SERVING, false);
+	}
+	for (uint idx = 0; idx < darr_len(zsvc_deliveries);) {
+		struct zsvc_delivery *d = zsvc_deliveries[idx];
+		enum zsvc_mac_delivery class = zsvc_delivery_class(d);
+		bool released = true;
+
+		if (class != d->class) {
+			d->class = class;
+			d->changed = true;
+		}
+		zsvc_delivery_reclassify(d);
+		for (uint r = 0; r < darr_len(d->retired);) {
+			struct zsvc_real *rr = &d->retired[r];
+
+			if (d->gone) {
+				released = released &&
+					   zsvc_real_drive(d, rr, ZSVC_GOAL_RELEASE, false);
+				r++;
+			} else if (zsvc_real_empty(d, rr) && !rr->f.outstanding &&
+				   !rr->e.outstanding && !rr->p.outstanding)
+				darr_remove(d->retired, r);
+			else
+				r++;
+		}
+		if (d->gone && d->bound)
+			released = released &&
+				   zsvc_real_drive(d, &d->cur, ZSVC_GOAL_RELEASE, false);
+		if (!d->gone || !released) {
+			idx++;
+			continue;
+		}
+		darr_remove(zsvc_deliveries, idx);
+		/* gone: the classifier goes by the device rule again */
+		zsvc_delivery_free(d);
+	}
+}
+
+/* Every realization of every delivery with a pending request for a filter key. */
+static void zsvc_tc_kreq_result(ifindex_t ifindex, uint32_t handle, int error)
+{
+	struct zsvc_delivery **i;
+	struct zsvc_real *r;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r))
+			if (r->f.outstanding && r->svi == ifindex && r->handle == handle) {
+				if (error && error != r->f.error)
+					zlog_warn("frr-services: vpls %s: the kernel refused the drop filter for %pEA at preference %u handle 0x%08x (%s), retrying",
+						  (*i)->vpls, &(*i)->mac, ZSVC_TC_PREF, r->handle,
+						  safe_strerror(error));
+				zsvc_kreq_result(&r->f, error);
+			}
+}
+
+/*
+ * A filter event: what the kernel holds at a key of zebra's. A filter
+ * deleted at zebra's preference that kept zebra's out lets a refused
+ * request go again at once.
  */
 static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev)
 {
 	const struct tc_filter *f = ev->filter;
 	struct zsvc_delivery **i;
+	struct zsvc_real *r;
 
 	if (f->parent != TC_FILTER_PARENT_CLSACT_INGRESS || f->priority != ZSVC_TC_PREF ||
 	    ev->chain)
 		return 0;
 	if (!ev->deleted) {
-		if (zsvc_tc_filter_zebras(f))
-			zsvc_tc_filter_found(f);
+		if (!zsvc_tc_filter_zebras(f))
+			return 0;
+		zsvc_tc_seen_set(f->ifindex, f->handle,
+				 CHECK_FLAG(f->u.flower.filter_bm, TC_FLOWER_DST_MAC)
+					 ? &f->u.flower.dst_mac
+					 : &(struct ethaddr){});
+		zsvc_irb_devices_schedule_run();
 		return 0;
 	}
 	/* handle 0: every filter of the preference and protocol */
-	darr_foreach_p (zsvc_deliveries, i) {
-		struct zsvc_delivery *d = *i;
-
-		if (d->state != ZSVC_DELIVERY_NOT_SERVING || d->svi_ifindex != f->ifindex)
-			continue;
-		if (f->handle && f->handle != d->handle && !d->refused)
-			continue;
-		d->refused = 0;
-		zsvc_delivery_filter_in(d);
-	}
+	for (uint s = 0; s < darr_len(zsvc_tc_seen); s++)
+		if (zsvc_tc_seen[s].ifindex == f->ifindex &&
+		    (!f->handle || zsvc_tc_seen[s].handle == f->handle)) {
+			zsvc_tc_seen[s].present = false;
+			zsvc_tc_seen[s].deleting = false;
+		}
+	darr_foreach_p (zsvc_deliveries, i)
+		for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r))
+			if (r->svi == f->ifindex && r->f.error)
+				r->f.retry_at = 0;
+	if (zsvc_tc_filter_zebras(f))
+		zsvc_tc_seen_set(f->ifindex, f->handle, NULL);
+	zsvc_irb_devices_schedule_run();
 	return 0;
 }
 
-/* The clsact of an SVI was deleted, its filters with it: zebra's go in again. */
+/* The clsact of an SVI was deleted, its filters with it. */
 static int zsvc_tc_ingress_deleted(ifindex_t ifindex)
 {
-	struct zsvc_delivery **i;
+	struct zsvc_tc_seen *s;
 
-	darr_foreach_p (zsvc_deliveries, i) {
-		if ((*i)->state != ZSVC_DELIVERY_NOT_SERVING || (*i)->svi_ifindex != ifindex)
-			continue;
-		(*i)->refused = 0;
-		zsvc_delivery_filter_in(*i);
-	}
+	darr_foreach_p (zsvc_tc_seen, s)
+		if (s->ifindex == ifindex) {
+			s->present = false;
+			s->deleting = false;
+		}
+	zsvc_irb_devices_schedule_run();
 	return 0;
 }
 
-/*
- * The kernel's answer to a delivery's filter. A refusal is a filter of
- * another at zebra's preference: it stays, the node routes for the MAC,
- * logged once.
- */
+/* The kernel's answer to one of zebra's filter requests. */
 static int zsvc_tc_result(const struct zebra_tc_result *r)
+{
+	const struct tc_filter *f = r->filter;
+	struct zsvc_tc_seen *s;
+	int error = r->done ? 0 : r->error;
+
+	if (r->sock != ZEBRA_TC_OWNER_ZEBRA || !f ||
+	    (r->op != DPLANE_OP_TC_FILTER_ADD && r->op != DPLANE_OP_TC_FILTER_DELETE) ||
+	    !zsvc_tc_filter_zebras(f))
+		return 0;
+	if (r->op == DPLANE_OP_TC_FILTER_DELETE && error == ENOENT)
+		error = 0;
+	if (!error)
+		zsvc_tc_seen_set(r->ifindex, f->handle,
+				 r->op == DPLANE_OP_TC_FILTER_ADD ? &f->u.flower.dst_mac : NULL);
+	s = zsvc_tc_seen_find(r->ifindex, f->handle);
+	if (s)
+		s->deleting = false;
+	zsvc_tc_kreq_result(r->ifindex, f->handle, error);
+	zsvc_irb_devices_schedule_run();
+	return 0;
+}
+
+void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx)
+{
+	enum dplane_op_e op = dplane_ctx_get_op(ctx);
+	const struct ethaddr *mac = dplane_ctx_mac_get_addr(ctx);
+	ifindex_t br = dplane_ctx_get_ifindex(ctx);
+	vlanid_t vid = dplane_ctx_mac_get_vlan(ctx);
+	int error = 0;
+	struct zsvc_delivery **i;
+	struct zsvc_real *r;
+
+	if (!CHECK_FLAG(dplane_ctx_mac_get_update_flags(ctx), DPLANE_MAC_BRIDGE_LOCAL))
+		return;
+	if (dplane_ctx_get_status(ctx) != ZEBRA_DPLANE_REQUEST_SUCCESS) {
+		error = dplane_ctx_get_errno(ctx) ?: EIO;
+		if (op == DPLANE_OP_MAC_DELETE && error == ENOENT)
+			error = 0;
+	}
+	if (!error)
+		zsvc_fdb_seen_set(br, vid, mac, op == DPLANE_OP_MAC_INSTALL);
+	darr_foreach_p (zsvc_deliveries, i) {
+		if (memcmp(&(*i)->mac, mac, ETH_ALEN))
+			continue;
+		for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r))
+			if (r->e.outstanding && r->br == br && r->vid == vid) {
+				if (error && error != r->e.error)
+					zlog_warn("frr-services: vpls %s: the kernel refused the bridge's own entry for %pEA vlan %u (%s), retrying",
+						  (*i)->vpls, mac, vid, safe_strerror(error));
+				zsvc_kreq_result(&r->e, error);
+			}
+	}
+	zsvc_irb_devices_schedule();
+}
+
+void zebra_services_bridge_local_seen(ifindex_t br, vlanid_t vid, const struct ethaddr *mac,
+				      bool present)
 {
 	struct zsvc_delivery **i;
 
-	if (r->sock != ZEBRA_TC_OWNER_ZEBRA || r->op != DPLANE_OP_TC_FILTER_UPDATE || !r->filter)
-		return 0;
-	darr_foreach_p (zsvc_deliveries, i) {
-		struct zsvc_delivery *d = *i;
-
-		if (d->state != ZSVC_DELIVERY_NOT_SERVING || d->svi_ifindex != r->ifindex ||
-		    d->handle != r->filter->handle)
-			continue;
-		if (r->done) {
-			if (d->refused)
-				zlog_info("frr-services: vpls %s: the drop filter for %pEA is in",
-					  d->vpls, &d->mac);
-			d->refused = 0;
-		} else if (d->refused != r->error) {
-			d->refused = r->error;
-			zlog_warn("frr-services: vpls %s: the kernel refused the drop filter for %pEA at preference %u handle 0x%08x (%s), another filter holds the preference: this node routes for the MAC",
-				  d->vpls, &d->mac, ZSVC_TC_PREF, d->handle,
-				  safe_strerror(r->error));
+	zsvc_fdb_seen_set(br, vid, mac, present);
+	darr_foreach_p (zsvc_deliveries, i)
+		if (!memcmp(&(*i)->mac, mac, ETH_ALEN)) {
+			zsvc_irb_devices_schedule_run();
+			break;
 		}
-	}
-	return 0;
+}
+
+void zebra_services_if_gone(struct interface *ifp)
+{
+	ifindex_t ifindex = ifp->ifindex;
+	struct zsvc_delivery **i;
+	struct zsvc_real *r;
+
+	if (ifindex == IFINDEX_INTERNAL)
+		return;
+	darr_foreach_p (zsvc_deliveries, i)
+		for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r)) {
+			/* the kernel took what was on it with it */
+			if (r->svi == ifindex)
+				r->svi = 0;
+			if (r->br == ifindex)
+				r->br = 0;
+			if (r->dev == ifindex)
+				r->dev = 0;
+		}
+	for (uint s = 0; s < darr_len(zsvc_tc_seen);)
+		if (zsvc_tc_seen[s].ifindex == ifindex)
+			darr_remove(zsvc_tc_seen, s);
+		else
+			s++;
+	for (uint s = 0; s < darr_len(zsvc_fdb_seen);)
+		if (zsvc_fdb_seen[s].br == ifindex)
+			darr_remove(zsvc_fdb_seen, s);
+		else
+			s++;
+	zsvc_irb_devices_schedule();
 }
 
 /*
- * Whether the kernel refused the drop filter of a delivery of the set's
- * MACs, described into buf: the node routes for that MAC.
+ * Whether the kernel refused a step of a delivery of the set's MACs,
+ * described into buf: the transition waits there.
  */
 static bool zsvc_delivery_refusal(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
 				  char *buf, size_t len)
@@ -3364,37 +3835,67 @@ static bool zsvc_delivery_refusal(const struct zsvc_vpls *vpls, const struct zsv
 
 	darr_foreach_p (zsvc_deliveries, i) {
 		const struct zsvc_delivery *d = *i;
-		struct interface *svi;
+		const struct zsvc_real *r = &d->cur;
+		struct interface *ifp;
 
-		if (!zsvc_delivery_of(d, vpls) || d->state != ZSVC_DELIVERY_NOT_SERVING ||
-		    !d->refused)
+		if (!zsvc_delivery_of(d, vpls) || !d->bound || d->gone)
 			continue;
 		if ((!set->has4 || memcmp(&d->mac, &set->mac4, ETH_ALEN)) &&
 		    (!set->has6 || memcmp(&d->mac, &set->mac6, ETH_ALEN)))
 			continue;
-		svi = zsvc_if_lookup(d->svi_ifindex);
-		snprintfrr(buf, len,
-			   "the kernel refused the drop filter for %pEA on %s (%s): a filter of another holds preference %u, this node routes for the MAC",
-			   &d->mac, svi ? svi->name : "the SVI", safe_strerror(d->refused),
-			   ZSVC_TC_PREF);
-		return true;
+		if (r->f.error) {
+			ifp = zsvc_if_lookup(r->svi);
+			snprintfrr(buf, len,
+				   "the kernel refused the drop filter for %pEA on %s (%s), retrying: this node routes for the MAC",
+				   &d->mac, ifp ? ifp->name : "the SVI", safe_strerror(r->f.error));
+			return true;
+		}
+		if (r->e.error) {
+			ifp = zsvc_if_lookup(r->br);
+			snprintfrr(buf, len,
+				   "the kernel refused the bridge's own entry for %pEA on %s vlan %u (%s), retrying",
+				   &d->mac, ifp ? ifp->name : "the bridge", r->vid,
+				   safe_strerror(r->e.error));
+			return true;
+		}
+		if (r->p.error) {
+			ifp = zsvc_if_lookup(r->dev);
+			snprintfrr(buf, len, "the kernel refused protodown %s of %s (%s), retrying",
+				   d->serving ? "off" : "on", ifp ? ifp->name : "the device",
+				   safe_strerror(r->p.error));
+			return true;
+		}
 	}
 	return false;
+}
+
+/* zebra stops: the kernel keeps the deliveries' entries, filters and holds */
+static void zsvc_delivery_terminate(void)
+{
+	while (darr_len(zsvc_deliveries)) {
+		zsvc_delivery_free(zsvc_deliveries[0]);
+		darr_remove(zsvc_deliveries, 0);
+	}
+	darr_free(zsvc_deliveries);
+	darr_free(zsvc_tc_seen);
+	darr_free(zsvc_fdb_seen);
+	event_cancel(&zsvc_retry_ev);
 }
 
 /* mgmtd applied the configuration: the filters found before it are judged. */
 void zebra_services_config_ready(void)
 {
-	if (darr_len(zsvc_tc_pending))
+	if (zsvc_tc_seen_present())
 		zsvc_irb_devices_schedule_run();
 }
 
 /*
  * The pass over the devices of every IRB: who sends its router
- * advertisements, and which devices of its vrrp sets are protodown. It
- * runs after anything that can move them: a commit of a bridge domain or
- * its tenant, and any link, address, bridge VLAN or tunnel notification of
- * the kernel (rib_process_dplane_results()). EVPN has no part in it.
+ * advertisements, and what the deliveries of its sets' MACs drive the
+ * kernel to. It runs after anything that can move them: a commit of a
+ * bridge domain or its tenant, any link, address, bridge VLAN or tunnel
+ * notification of the kernel (rib_process_dplane_results()), the result
+ * of a request of a delivery, and a retry. EVPN has no part in it.
  */
 static void zsvc_irb_devices_run(struct event *ev)
 {
@@ -3415,21 +3916,18 @@ static void zsvc_irb_devices_run(struct event *ev)
 		zsvc_snapshot_refresh("IRB devices after a device change");
 	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn) {
 		frr_each (zsvc_vplss, &l3vpn->vplss, vpls) {
-			if (!vpls->ra.configured && !vpls->vrrp_sets && !vpls->external_sets &&
-			    !darr_len(vpls->vrrp_down) && !darr_len(vpls->vrrp_owned))
+			if (!vpls->ra.configured && !vpls->vrrp_sets && !vpls->external_sets)
 				continue;
 			zsvc_vpls_resolve(vpls);
 			if (vpls->ra.configured)
 				zsvc_ra_apply(vpls);
 			zsvc_vrrp_bindings(vpls);
 			zsvc_delivery_eval(vpls);
-			zsvc_vrrp_apply(vpls);
-			zsvc_delivery_finish(vpls);
 		}
 	}
 	zsvc_vrrp_sweep();
 	zsvc_delivery_sweep();
-	zsvc_tc_pending_flush();
+	zsvc_tc_orphans();
 }
 
 static void zsvc_irb_devices_schedule_run(void)

@@ -766,6 +766,8 @@ void if_delete_update(struct interface **pifp)
 	zebra_evpn_rcv_if_update(ifp);
 	/* and with it what a sender of router advertisements knew of its hosts */
 	rtadv_if_gone(ifp);
+	/* and what zebra delivered on it for the sets of frr-services */
+	zebra_services_if_gone(ifp);
 
 	/* An IRB set may have lost the device carrying it. */
 	zebra_evpn_adv_schedule_if(ifp);
@@ -1439,6 +1441,7 @@ static void zebra_if_update_ctx(struct zebra_dplane_ctx *ctx,
 		frrtrace(5, frr_zebra, if_upd_ctx_dplane_result, ifp, down, pd_reason_val,
 			 dplane_ctx_get_op(ctx), 2);
 
+		zif->protodown_error = dplane_ctx_get_errno(ctx) ?: EIO;
 		goto done;
 	}
 
@@ -1452,6 +1455,9 @@ done:
 	/* Clear our dplane flags */
 	UNSET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN);
 	UNSET_FLAG(zif->flags, ZIF_FLAG_UNSET_PROTODOWN);
+	/* a vrrp set's delivery waits for this result */
+	if (zebra_services_vrrp_owns(ifp))
+		zsvc_irb_devices_schedule();
 }
 
 /*

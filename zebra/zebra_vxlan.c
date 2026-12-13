@@ -8023,7 +8023,8 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
  */
 extern void zebra_vxlan_handle_result(struct zebra_dplane_ctx *ctx)
 {
-	return;
+	/* the bridge's own entries of the sets of frr-services wait for theirs */
+	zebra_services_bridge_local_result(ctx);
 }
 
 

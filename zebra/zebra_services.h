@@ -200,10 +200,20 @@ extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
 extern bool zsvc_vni_arp_nd_honor_immutable(vni_t vni);
 
 /*
- * Whether ifp is a device of a vrrp set: zebra alone sets its protodown,
- * a client's protodown request for it is ignored.
+ * Whether ifp is a device of a vrrp set: zebra alone sets its protodown. A
+ * client's protodown request for it is recorded in the interface's
+ * protodown_rc_clients and applied when the set lets the device go.
  */
 extern bool zebra_services_vrrp_owns(const struct interface *ifp);
+
+struct zebra_dplane_ctx;
+/* The result of a request for the bridge's own entry of a MAC (DPLANE_MAC_BRIDGE_LOCAL). */
+extern void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx);
+/* The kernel holds, or no longer holds, the bridge's own entry of mac on vid. */
+extern void zebra_services_bridge_local_seen(ifindex_t br, uint16_t vid, const struct ethaddr *mac,
+					     bool present);
+/* ifp left the kernel, and what the kernel had on it went with it. */
+extern void zebra_services_if_gone(struct interface *ifp);
 
 /* Set up what frr-services needs of zebra's clients (zebra_router_init()). */
 extern void zebra_services_init(void);
