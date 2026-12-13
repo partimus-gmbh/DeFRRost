@@ -445,7 +445,7 @@ int vrrp_add_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
 	if (r->fsm.state == VRRP_STATE_MASTER) {
 		switch (r->family) {
 		case AF_INET:
-			vrrp_garp_send(r, &new->ipaddr_v4);
+			vrrp_garp_send(r, r->mvl_ifp, &new->ipaddr_v4);
 			break;
 		case AF_INET6:
 			vrrp_ndisc_una_send(r, new);
@@ -1472,7 +1472,7 @@ static void vrrp_change_state_master(struct vrrp_router *r)
 		vrrp_send_advertisement(r);
 
 		if (r->family == AF_INET)
-			vrrp_garp_send_all(r);
+			vrrp_garp_send_all(r, r->mvl_ifp, r->addrs);
 		else if (r->family == AF_INET6)
 			vrrp_ndisc_una_send_all(r);
 	} else {
@@ -2233,7 +2233,7 @@ void vrrp_if_up(struct interface *ifp)
 					       VRRP_LOGPFX_FAM
 				       "Interface up; sending pending gratuitous ARP",
 				       vr->vrid, family2str(vr->v4->family));
-				vrrp_garp_send_all(vr->v4);
+				vrrp_garp_send_all(vr->v4, vr->v4->mvl_ifp, vr->v4->addrs);
 				vr->v4->garp_pending = false;
 			}
 		}
