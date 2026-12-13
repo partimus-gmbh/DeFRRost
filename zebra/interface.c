@@ -1290,7 +1290,8 @@ void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req
 
 	zlog_info("Setting protodown %s - interface %s (%u): reason bitfield change from 0x%x --> 0x%x",
 		  rc ? "on" : "off", ifp->name, ifp->ifindex, zif->protodown_rc, rc);
-	zif->protodown_rc = rc;
+	/* another program's reason stays as the kernel was seen to hold it */
+	zif->protodown_rc = rc | (zif->protodown_rc & ZEBRA_PROTODOWN_EXTERNAL);
 	UNSET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN | ZIF_FLAG_UNSET_PROTODOWN);
 	SET_FLAG(zif->flags, rc ? ZIF_FLAG_SET_PROTODOWN : ZIF_FLAG_UNSET_PROTODOWN);
 #ifdef HAVE_NETLINK

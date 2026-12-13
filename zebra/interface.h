@@ -312,8 +312,10 @@ extern void cli_show_affinity(struct vty *vty, const struct lyd_node *dnode,
  * it down for the others.
  */
 /*
- * Ask the kernel for the reason bitfield rc, whatever zebra believes the
- * kernel holds: req_id comes back with the result.
+ * Ask the kernel for FRR's reason bitfield rc (no ZEBRA_PROTODOWN_EXTERNAL),
+ * whatever zebra believes the kernel holds: req_id comes back with the
+ * result. The flag is asked for as rc says; another program's reason, as
+ * zebra last saw it, stays recorded.
  */
 extern void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req_id);
 extern int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason,

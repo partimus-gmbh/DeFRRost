@@ -2966,10 +2966,15 @@ static const char *zsvc_kobj_str(const struct zsvc_kobj *o, int want, char *buf,
 	return buf;
 }
 
-/* The reason bitfield a device's protodown wants for goal. */
+/*
+ * The reason bitfield a device's protodown wants for goal: FRR's reasons
+ * only. The reason of another program (ZEBRA_PROTODOWN_EXTERNAL) is what
+ * the kernel was seen to hold, nothing zebra asks for.
+ */
 static uint32_t zsvc_p_rc(const struct zsvc_kobj *o, const struct zebra_if *zif, int goal)
 {
-	uint32_t rc = zif->protodown_rc & ~(ZSVC_PROTODOWN_CLIENTS | ZEBRA_PROTODOWN_SERVICES);
+	uint32_t rc = zif->protodown_rc & ~(ZSVC_PROTODOWN_CLIENTS | ZEBRA_PROTODOWN_SERVICES |
+					    ZEBRA_PROTODOWN_EXTERNAL);
 
 	switch ((enum zsvc_p_goal)goal) {
 	case ZSVC_P_HOLD:
@@ -3003,7 +3008,8 @@ static bool zsvc_kobj_confirmed(const struct zsvc_kobj *o)
 		if (!ifp || !ifp->info)
 			return false;
 		rc = zsvc_p_rc(o, ifp->info, o->want);
-		return ((struct zebra_if *)ifp->info)->protodown_rc == rc &&
+		return (((struct zebra_if *)ifp->info)->protodown_rc &
+			~ZEBRA_PROTODOWN_EXTERNAL) == rc &&
 		       o->seen == (rc ? ZSVC_K_IN : ZSVC_K_OUT);
 	}
 	return false;
