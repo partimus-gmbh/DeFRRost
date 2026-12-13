@@ -141,6 +141,17 @@ def _held(router, prefix):
     ]
 
 
+def _link_local(router, ifname):
+    output = json.loads(
+        router.cmd_raises("ip -6 -j address show dev {} scope link".format(ifname))
+    )
+    for entry in output:
+        for addr in entry.get("addr_info", []):
+            if "local" in addr:
+                return addr["local"]
+    assert False, "no link-local address on {}: {}".format(ifname, output)
+
+
 def _session(r1, key):
     nbr = _neighbor(r1, key)
     bfd = _bfd_entries(r1, key)
@@ -323,3 +334,94 @@ def test_peer_on_shared_network_without_link_local():
         assert result is None, "BFD with r2 is not single hop: {}".format(result)
     finally:
         _restore(r1, R2_SRC, ["ip addr del 10.0.2.1/24 dev r1-eth0"], True)
+
+
+# r3: IPv4 routes with IPv6 next hops. On a shared network r1 sends its
+# global and its link-local address, else its global address alone. r3
+# takes a second address that is not link-local for none, so what r1 sent
+# shows in r3's log only (debug bgp updates in).
+
+
+def _second_address_not_link_local(router):
+    log = router.run("cat {}/bgpd.log".format(router.gearlogdir))
+    return log.count("Ignoring non-LL value")
+
+
+def test_extended_next_hop_peer_leaves_shared_network():
+    r1 = _start()
+    r3 = get_topogen().gears["r3"]
+    link_local = _link_local(r1, "r1-eth1")
+    both = [(R1_ETH1_V6, "global"), (link_local, "link-local")]
+
+    def _holds(expected):
+        held = _held(r3, PREFIX4)
+        return None if held == expected else held
+
+    _, result = topotest.run_and_expect(
+        functools.partial(_holds, both), None, count=20, wait=0.5
+    )
+    assert result is None, "r3 does not hold {} via {}: {}".format(
+        PREFIX4, both, result
+    )
+    before = _session(r1, R3_ETH0_V6)
+    assert before["connection"] == "sharedNetwork", before
+    malformed = _second_address_not_link_local(r3)
+    # r1 keeps its address and its route to r3, but r3's address is on no
+    # link of r1 any more.
+    r1.cmd_raises("ip -6 route add {}/128 dev r1-eth1".format(R3_ETH0_V6))
+    r1.cmd_raises(
+        "ip -6 addr del {0}/64 dev r1-eth1 && "
+        "ip -6 addr add {0}/128 dev r1-eth1 nodad".format(R1_ETH1_V6)
+    )
+    try:
+
+        def _not_shared():
+            return (
+                None
+                if _session(r1, R3_ETH0_V6)["connection"] == "nonSharedNetwork"
+                else False
+            )
+
+        _, result = topotest.run_and_expect(_not_shared, None, count=20, wait=0.5)
+        assert result is None, "r3 is still on a shared network: {}".format(
+            _session(r1, R3_ETH0_V6)
+        )
+        _, result = topotest.run_and_expect(
+            functools.partial(_holds, [(R1_ETH1_V6, "global")]),
+            None,
+            count=20,
+            wait=0.5,
+        )
+        logger.info("not shared: %s", _session(r1, R3_ETH0_V6))
+        assert result is None, "r3 does not hold {} via {} alone: {}".format(
+            PREFIX4, R1_ETH1_V6, result
+        )
+        assert (
+            _session(r1, R3_ETH0_V6)["established"] == before["established"]
+        ), "the session was reset, the run does not show the case"
+        assert _second_address_not_link_local(r3) == malformed, (
+            "r1 sent {} with a second address that is not link-local, "
+            "see r3's bgpd.log".format(PREFIX4)
+        )
+
+        # Back on a shared network: the link-local address again.
+        r1.cmd_raises(
+            "ip -6 addr del {0}/128 dev r1-eth1 && "
+            "ip -6 addr add {0}/64 dev r1-eth1 nodad".format(R1_ETH1_V6)
+        )
+        _, result = topotest.run_and_expect(
+            functools.partial(_holds, both), None, count=20, wait=0.5
+        )
+        assert result is None, "r3 does not hold {} via {} again: {}".format(
+            PREFIX4, both, result
+        )
+    finally:
+        _restore(
+            r1,
+            R3_ETH0_V6,
+            [
+                "ip -6 addr del {}/128 dev r1-eth1".format(R1_ETH1_V6),
+                "ip -6 addr add {}/64 dev r1-eth1 nodad".format(R1_ETH1_V6),
+                "ip -6 route del {}/128 dev r1-eth1".format(R3_ETH0_V6),
+            ],
+        )
