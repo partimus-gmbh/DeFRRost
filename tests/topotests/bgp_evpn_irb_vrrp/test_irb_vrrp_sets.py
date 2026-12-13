@@ -27,8 +27,11 @@ Matrix:
   2 speaks version 3 in both families and group 3 version 2. gwb's master
   moved to gw1 by priority and back, gw stays with gw1 and both keep their
   versions.
+- The SVI under the sets deleted on the backup gw2, then on the master
+  gw1: vrrpd of each keeps running and has no virtual router left on it.
 """
 
+import json
 import os
 import sys
 
@@ -75,7 +78,7 @@ from vrrp_common import (
     vrrp_set,
     vrrpd_router,
 )
-from irb_edge_common import echo_routers, keep_bgp, ping, services, vpls
+from irb_edge_common import echo_routers, holds, keep_bgp, ping, services, vpls
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -354,6 +357,33 @@ def test_version2_next_to_version3():
         got = versions(tgen)
         assert got == WANT_VERSIONS, "versions %s, expected %s" % (got, WANT_VERSIONS)
         check_routed_by(tgen, "h3", VIP_B, master)
+
+
+def check_vrrpd_without_svi(node):
+    """vrrpd of node answers and has no virtual router of a set on SVI,
+    which is gone."""
+    out = node.vtysh_cmd("show vrrp json", isjson=False, daemon="vrrpd")
+    try:
+        routers = json.loads(out)
+    except ValueError:
+        return "%s: vrrpd does not answer: %r" % (node.name, out)
+    left = [vr for vr in routers if vr.get("interface") == SVI]
+    if left:
+        return "%s: virtual routers on the deleted %s: %s" % (node.name, SVI, left)
+    return None
+
+
+def test_svi_deleted_under_sets():
+    """The SVI under the sets is deleted on the backup gw2, then on the
+    master gw1: vrrpd of each keeps running, with no virtual router left on
+    the SVI. The last test of the module: nothing is made again."""
+    tgen = _tgen()
+    for gw in ("gw2", "gw1"):
+        node = tgen.gears[gw]
+        node.cmd_raises("ip link del %s" % SVI)
+        expect(check_vrrpd_without_svi, node, count=30)
+        holds(check_vrrpd_without_svi, node, seconds=3)
+    assert not tgen.routers_have_failure(), tgen.errors
 
 
 if __name__ == "__main__":
