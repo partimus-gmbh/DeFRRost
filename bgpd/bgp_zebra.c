@@ -679,25 +679,27 @@ static int if_get_ipv4_address(struct interface *ifp, struct in_addr *addr)
 
 
 /*
- * Whether remote is on a link of this node: in the prefix of an address of
- * an operative interface of vrf_id (a link-local prefix only on the
- * interface of remote's scope). An interface that is not operative carries
- * no traffic, its addresses put no peer on a link.
+ * The address that puts remote on a link of this node: of the addresses of
+ * the operative interfaces of vrf_id whose prefix covers remote (a
+ * link-local prefix only on the interface of remote's scope), the one with
+ * the longest prefix. NULL when there is none. An interface that is not
+ * operative carries no traffic, its addresses put no peer on a link.
  */
-static bool bgp_remote_on_link(const union sockunion *remote, vrf_id_t vrf_id)
+static const struct connected *bgp_remote_link(const union sockunion *remote, vrf_id_t vrf_id)
 {
 	struct vrf *vrf;
 	struct interface *ifp;
 	struct connected *connected;
+	const struct connected *found = NULL;
 	struct prefix p;
 	struct prefix *cp;
 
 	vrf = vrf_lookup_by_id(vrf_id);
 	if (!vrf)
-		return false;
+		return NULL;
 
 	if (!sockunion2hostprefix(remote, &p))
-		return false;
+		return NULL;
 
 	FOR_ALL_INTERFACES (vrf, ifp) {
 		if (!if_is_operative(ifp))
@@ -710,10 +712,11 @@ static bool bgp_remote_on_link(const union sockunion *remote, vrf_id_t vrf_id)
 			if (cp->family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&cp->u.prefix6) &&
 			    remote->sin6.sin6_scope_id != ifp->ifindex)
 				continue;
-			return true;
+			if (!found || cp->prefixlen > found->address->prefixlen)
+				found = connected;
 		}
 	}
-	return false;
+	return found;
 }
 
 /*
@@ -739,6 +742,7 @@ bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union s
 			const struct bgp_nexthop *live, struct bgp_nexthop *nexthop)
 {
 	struct interface *ifp = NULL;
+	const struct connected *link;
 	bool v6_ll_avail = true;
 	bool own_address = true;
 	bool address_gone;
@@ -819,14 +823,19 @@ bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union s
 
 	nexthop->ifp = ifp;
 
-	/* Whether the remote address is on a link of this node. */
-	if (address_gone)
+	/* The link of this node the remote address is on. */
+	if (address_gone) {
 		nexthop->shared_network = live->shared_network;
-	else if (local->sa.sa_family == AF_INET)
-		nexthop->shared_network = bgp_remote_on_link(remote, vrf_id);
-	else
-		nexthop->shared_network = IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr) ||
-					  bgp_remote_on_link(remote, vrf_id);
+		nexthop->link = live->link;
+	} else {
+		link = bgp_remote_link(remote, vrf_id);
+		if (link) {
+			prefix_copy(&nexthop->link, link->address);
+			apply_mask(&nexthop->link);
+		}
+		nexthop->shared_network = link || (local->sa.sa_family == AF_INET6 &&
+						   IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr));
+	}
 
 	/* IPv4 connection, fetch and store IPv6 local address(es) if any. */
 	if (local->sa.sa_family == AF_INET) {

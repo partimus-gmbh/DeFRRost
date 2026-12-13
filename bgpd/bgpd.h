@@ -1381,8 +1381,19 @@ struct bgp_nexthop {
 	 * else IPv4 (an unnumbered session too).
 	 */
 	afi_t afi;
-	/* The remote address is on a link of this node. */
+	/*
+	 * The remote address is on a link of this node: it is covered by an
+	 * address of an operative interface, or the session runs between
+	 * link-local addresses.
+	 */
 	bool shared_network;
+	/*
+	 * The prefix of the address of an operative interface that covers
+	 * the remote address most specifically, family 0 where none does. A
+	 * next hop the connected table finds on this prefix is on the
+	 * peer's link (bgp_multiaccess_check_v4()).
+	 */
+	struct prefix link;
 };
 
 /*
