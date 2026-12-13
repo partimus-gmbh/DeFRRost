@@ -11,6 +11,11 @@
 MGMTD Development
 =================
 
+.. note::
+
+   The back-end client examples on this page come from *ripd*, which is not
+   part of this tree any more. The page stays for the method it shows.
+
 Overview
 --------
 
