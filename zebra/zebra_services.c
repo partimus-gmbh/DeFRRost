@@ -3371,10 +3371,10 @@ static bool zsvc_tc_filter_zebras(const struct tc_filter *f)
 	       f->handle <= ZSVC_TC_HANDLE_MAX;
 }
 
-bool zebra_services_tc_reserved(const struct tc_filter *f)
+bool zebra_services_tc_reserved(const struct tc_filter *f, bool delete)
 {
 	return f->parent == TC_FILTER_PARENT_CLSACT_INGRESS &&
-	       (f->priority == ZSVC_TC_PREF ||
+	       (f->priority == ZSVC_TC_PREF || (delete && !f->priority) ||
 		(f->handle >= ZSVC_TC_HANDLE_MIN && f->handle <= ZSVC_TC_HANDLE_MAX));
 }
 
