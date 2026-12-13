@@ -30,6 +30,9 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
 - The master's IPv4 device deleted and made again while its vrrpd is
   stopped: the new device is held, the report vrrpd gave for the old
   device does not carry over to the new binding.
+- zebra's filter on the backup replaced by hand while zebra is down with
+  one at its key that is no protection (it passes, matches part of the
+  MAC, or has another key): zebra started puts its drop filter back.
 - A protodown hold of another client (sharpd) on the backup's device while
   the set holds it is kept when the set lets the device go, and the set
   takes the device over from it again: the kernel never reports the
@@ -336,6 +339,45 @@ def test_bridge_domain_renamed():
             mac,
             json.dumps(watch.events),
         )
+    expect(check_master, tgen, "gw1", count=60)
+
+
+@pytest.mark.parametrize(
+    "what, match",
+    [
+        ("action pass", "dst_mac %s action pass"),
+        ("a part of the MAC", "dst_mac %s/ff:ff:ff:ff:ff:00 action drop"),
+        ("another key", "dst_mac %s src_mac 02:00:00:00:99:05 action drop"),
+    ],
+)
+def test_filter_not_protection_replaced(what, match):
+    """zebra on the backup gw2 stopped, its filter of the IPv4 MAC replaced
+    by hand with one at its key that is no protection (what), zebra
+    started: it puts its drop filter back in place, gw2 is held. The
+    kernel takes no other mask or key in place of a filter, so the hand's
+    filter goes in after a delete, while zebra is down."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    handle = delivery_handle(VRRP_MAC4)
+    kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
+    try:
+        gw2.cmd_raises(
+            "tc filter del dev %s ingress pref 16 handle 0x%x protocol all flower"
+            % (SVI, handle)
+        )
+        gw2.cmd_raises(
+            "tc filter add dev %s ingress pref 16 handle 0x%x protocol all flower %s"
+            % (SVI, handle, match % VRRP_MAC4)
+        )
+    finally:
+        start_router_daemons(tgen, "gw2", ["zebra"])
+
+    def restored():
+        want = (16, "all", handle, VRRP_MAC4, 1)
+        got = [f for f in zebra_filters(gw2) if f[2] == handle]
+        return None if got == [want] else "%s: %s, expected %s" % (what, got, want)
+
+    expect(restored, count=60)
     expect(check_master, tgen, "gw1", count=60)
 
 
