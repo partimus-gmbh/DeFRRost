@@ -24,6 +24,12 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
   its drop filters instead of serving on. The VNI back, it is master again.
 - The bridge domain renamed in one commit, VNI, SVI and devices the same:
   the backup's drop filters stay, the kernel reports no deletion of them.
+- The master's group-id changed to one whose devices exist: the new
+  devices are held until vrrpd reports master for the new binding, the
+  report of the old instance does not carry over.
+- The master's IPv4 device deleted and made again while its vrrpd is
+  stopped: the new device is held, the report vrrpd gave for the old
+  device does not carry over to the new binding.
 - A protodown hold of another client (sharpd) on the backup's device while
   the set holds it is kept when the set lets the device go, and the set
   takes the device over from it again: the kernel never reports the
@@ -32,6 +38,7 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
 
 import json
 import os
+import signal
 import sys
 
 import pytest
@@ -47,6 +54,7 @@ from lib import topotest
 
 from vrrp_common import (
     GATEWAYS,
+    GROUP_ID,
     HOSTS,
     ROOT,
     ROUTED_HOST,
@@ -56,11 +64,13 @@ from vrrp_common import (
     VRRP_DEV4,
     VRRP_MAC4,
     VRRP_MAC6,
+    VRRP_MODE,
     access_port,
     anycast_oper,
     check_delivery,
     check_held,
     check_master,
+    check_protodown,
     check_role,
     check_vteps,
     delivery_handle,
@@ -76,14 +86,17 @@ from vrrp_common import (
     protodown,
     start,
     unique_mac,
+    vip,
     vrrp_set,
 )
 from irb_edge_common import (
     MODULE,
     VPLS,
-    NetlinkWatch,
-    bridge_local,
+    addr,
     bd,
+    NetlinkWatch,
+    add_macvlan,
+    bridge_local,
     holds,
     keep_bgp,
     vni_map,
@@ -323,6 +336,108 @@ def test_bridge_domain_renamed():
             mac,
             json.dumps(watch.events),
         )
+    expect(check_master, tgen, "gw1", count=60)
+
+
+NEW_GROUP = 3
+NEW_DEVS = {
+    "vr3": "00:00:5e:00:01:%02x" % NEW_GROUP,
+    "vr3v6": "00:00:5e:00:02:%02x" % NEW_GROUP,
+}
+
+
+def check_new_held(node):
+    "The devices of NEW_GROUP are protodown for the set, their MACs not delivered."
+    for dev, mac in NEW_DEVS.items():
+        r = check_protodown(node, dev) or check_delivery(node, mac, False)
+        if r:
+            return r
+    return None
+
+
+def test_group_id_change_starts_unserved():
+    """The master gw1's set moves to group-id 3, whose devices exist on
+    vlan100: they are held, vrrpd's master report of group-id 2 does not
+    make them serve. Back at group-id 2, gw1 is master again."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    for dev, mac in NEW_DEVS.items():
+        add_macvlan(gw1, dev, SVI, mac, mode=VRRP_MODE)
+    try:
+        edit_ok(
+            gw1,
+            "merge",
+            ROOT,
+            gateway_services(
+                "gw1",
+                sets=[vrrp_set({"group-id": NEW_GROUP, "priority": PRIORITY["gw1"]})],
+            ),
+        )
+        # the new instance's master down interval is about 3.4 s: the
+        # looks end well before it
+        expect(check_new_held, gw1, count=5, wait=0.2)
+        holds(check_new_held, gw1, seconds=1)
+    finally:
+        set_priority(tgen, "gw1", PRIORITY["gw1"])
+        edit_ok(
+            gw1,
+            "merge",
+            ROOT,
+            gateway_services(
+                "gw1",
+                sets=[vrrp_set({"group-id": GROUP_ID, "priority": PRIORITY["gw1"]})],
+            ),
+        )
+        for dev in NEW_DEVS:
+            gw1.cmd("ip link del %s" % dev)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+VRRPD_PID = "/var/run/frr/vrrpd.pid"
+
+
+def check_held_by_zebra(node, dev, mac):
+    """dev is protodown for the set in the kernel and in zebra, its MAC not
+    delivered. Asks zebra alone: a vtysh that greets every daemon waits on
+    a stopped one."""
+    k = json.loads(node.cmd_raises("ip -d -j link show dev %s" % dev))[0]
+    z = node.vtysh_cmd("show interface %s json" % dev, isjson=True, daemon="zebra")
+    z = z.get(dev, {})
+    reason = z.get("protodownReason") or ""
+    if (
+        not k.get("proto_down")
+        or z.get("protodown") != "on"
+        or "services" not in reason
+    ):
+        return "%s %s: kernel %s, zebra %s %s, expected protodown for the set" % (
+            node.name,
+            dev,
+            k.get("proto_down"),
+            z.get("protodown"),
+            reason,
+        )
+    return check_delivery(node, mac, False)
+
+
+def test_device_made_again_starts_unserved():
+    """vrrpd on the master gw1 stopped, its IPv4 device deleted and made
+    again: zebra binds the instance to the new device, which is held, the
+    master report vrrpd gave for the old device does not make it serve.
+    vrrpd continued, gw1 is master again."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    assert gw1.signal_locked_pidfile(
+        VRRPD_PID, signal.SIGSTOP
+    ), "gw1: vrrpd not stopped"
+    try:
+        gw1.cmd_raises("ip link del %s" % VRRP_DEV4)
+        add_macvlan(gw1, VRRP_DEV4, SVI, VRRP_MAC4, mode=VRRP_MODE)
+        addr(gw1, VRRP_DEV4, vip(VNI) + "/32")
+        # well inside the master down interval of gw2 (about 3.6 s)
+        expect(check_held_by_zebra, gw1, VRRP_DEV4, VRRP_MAC4, count=5, wait=0.2)
+        holds(check_held_by_zebra, gw1, VRRP_DEV4, VRRP_MAC4, seconds=1)
+    finally:
+        gw1.signal_locked_pidfile(VRRPD_PID, signal.SIGCONT)
     expect(check_master, tgen, "gw1", count=60)
 
 
