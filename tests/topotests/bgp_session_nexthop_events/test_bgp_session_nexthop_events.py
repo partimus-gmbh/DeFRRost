@@ -3,7 +3,7 @@
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
-# r1 announces 10.100.0.1/32 and 2001:db8:100::1/128 to four peers. Every
+# r1 announces 10.100.0.1/32 and 2001:db8:100::1/128 to five peers. Every
 # case changes the addresses or the state of r1's interfaces while the
 # sessions run and checks what r1 derives for the session (its next hops,
 # whether the peer is on a shared network) and what follows from that: the
@@ -22,6 +22,11 @@
 #   r5  eBGP multihop from r1's src0 to r5's address on r1-eth3, IPv4
 #       unicast. r1 redistributes a kernel route with a gateway on that
 #       link, which r1 sends on to r5 as a third-party next hop.
+#   r6  two iBGP sessions with IPv6 unicast and the link-local next hop
+#       capability, both over r1-eth4: from r1-eth4's IPv4 address to
+#       r6's src0 (routed, r1-eth4 has a link-local address), and from an
+#       IPv6 address of r1's lo (no link-local address) to r6's address on
+#       the link.
 #
 # r1 also has the dummy interfaces spare0 (up) and down0 (down). Every case
 # restores what it changed and resets its session at its end, and runs even
@@ -55,6 +60,9 @@ R1_SRC = "10.0.1.1"
 R2_SRC = "10.0.2.2"
 R4_SRC = "10.0.4.4"
 R5_ETH0 = "10.0.15.5"
+R6_SRC = "10.0.6.6"
+R6_ETH0_V6 = "2001:db8:16::6"
+R1_LO_V6 = "2001:db8:1::1"
 THIRD_PARTY_PREFIX = "10.200.0.1/32"
 THIRD_PARTY_NEXT_HOP = "10.0.15.6"
 R1_ETH1_V6 = "2001:db8:13::1"
@@ -62,9 +70,9 @@ R3_ETH0_V6 = "2001:db8:13::3"
 
 
 def build_topo(tgen):
-    for rname in ("r1", "r2", "r3", "r4", "r5"):
+    for rname in ("r1", "r2", "r3", "r4", "r5", "r6"):
         tgen.add_router(rname)
-    for index, peer in ((2, "r2"), (3, "r3"), (4, "r4"), (5, "r5")):
+    for index, peer in ((2, "r2"), (3, "r3"), (4, "r4"), (5, "r5"), (6, "r6")):
         switch = tgen.add_switch("s{}".format(index))
         switch.add_link(tgen.gears["r1"])
         switch.add_link(tgen.gears[peer])
@@ -81,7 +89,7 @@ def setup_module(mod):
     )
     r1.cmd_raises("ip link add spare0 type dummy && ip link set spare0 up")
     r1.cmd_raises("ip link add down0 type dummy")
-    for rname in ("r2", "r4"):
+    for rname in ("r2", "r4", "r6"):
         tgen.gears[rname].cmd_raises(
             "ip link add src0 type dummy && ip link set src0 up"
         )
@@ -104,6 +112,10 @@ def setup_module(mod):
     tgen.gears["r2"].cmd_raises("ip route add {}/32 via 10.0.12.1".format(R1_SRC))
     tgen.gears["r4"].cmd_raises("ip route add {}/32 via 10.0.14.1".format(R1_SRC))
     tgen.gears["r5"].cmd_raises("ip route add {}/32 via 10.0.15.1".format(R1_SRC))
+    r1.cmd_raises("ip route add {}/32 via 10.0.16.6".format(R6_SRC))
+    tgen.gears["r6"].cmd_raises(
+        "ip -6 route add {}/128 via 2001:db8:16::1".format(R1_LO_V6)
+    )
     r1.cmd_raises(
         "ip route add {} via {} dev r1-eth3 onlink".format(
             THIRD_PARTY_PREFIX, THIRD_PARTY_NEXT_HOP
@@ -261,6 +273,7 @@ def test_sessions_up():
         (R3_ETH0_V6, None),
         (R4_SRC, True),
         (R5_ETH0, None),
+        (R6_SRC, None),
     ):
         result = _wait_session(r1, key, multihop, "initial")
         assert result is None, "session {} never came up: {}".format(key, result)
@@ -575,3 +588,47 @@ def test_third_party_next_hop_follows_peer_link():
                 ),
             ],
         )
+
+
+# r6: the update group of a peer that takes a link-local next hop alone
+# sends 16 bytes of next hop that only such peers can use.
+
+
+def _held_from(router, prefix, peer):
+    afi = "ipv6" if ":" in prefix else "ipv4"
+    output = json.loads(
+        router.vtysh_cmd("show bgp {} unicast {} json".format(afi, prefix))
+    )
+    return [
+        (nh.get("ip"), nh.get("scope"))
+        for path in output.get("paths", [])
+        if path.get("peer", {}).get("peerId") == peer
+        for nh in path.get("nexthops", [])
+    ]
+
+
+def test_peers_with_and_without_link_local_next_hop_only():
+    # The session to r6's src0 takes link-local next hops alone, the one
+    # from lo cannot: it gets the next hop r3 gave, on a shared network
+    # without a link-local address of its own.
+    r1 = _start()
+    r6 = get_topogen().gears["r6"]
+    result = _wait_session(r1, R6_SRC, what="link-local next hop only")
+    assert result is None, "session {} is not up: {}".format(R6_SRC, result)
+    # The session from lo comes up second, to the group the first made.
+    r1.cmd_raises("ip -6 addr add {}/128 dev lo".format(R1_LO_V6))
+    try:
+        result = _wait_session(r1, R6_ETH0_V6, what="global next hop")
+        assert result is None, "session {} never came up: {}".format(R6_ETH0_V6, result)
+        expected = [(R3_ETH0_V6, "global")]
+
+        def _held_as_expected():
+            held = _held_from(r6, PREFIX6_R3, R1_LO_V6)
+            return None if held == expected else held
+
+        _, result = topotest.run_and_expect(_held_as_expected, None, count=20, wait=0.5)
+        assert result is None, "r6 does not hold {} from {} via {}: {}".format(
+            PREFIX6_R3, R1_LO_V6, expected, result
+        )
+    finally:
+        r1.cmd("ip -6 addr del {}/128 dev lo 2>/dev/null; true".format(R1_LO_V6))
