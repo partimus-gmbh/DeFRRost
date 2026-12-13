@@ -2551,6 +2551,87 @@ def test_frr_reload_bad_section(tgen):
     expect(check_text_config, r1)
 
 
+# A vtysh for frr-reload's --bindir that refuses what REFUSE names, the
+# real one for everything else: "adds", the file of the lines a reload
+# adds (exit 13, as for a refused line), "configure", the check that the
+# configuration is available, "write", the save at the end.
+REFUSING = r"""#!/usr/bin/env python3
+import os, re, sys
+
+args = sys.argv[1:]
+refuse = REFUSE
+if refuse == "adds" and "-f" in args:
+    name = os.path.basename(args[args.index("-f") + 1])
+    if re.fullmatch(r"reload-[a-z0-9_]+\.txt", name):
+        sys.stderr.write("line 1: %% refused for the test: %s\n" % name)
+        sys.exit(13)
+if refuse in ("configure", "write") and args[-2:] == ["-c", refuse]:
+    sys.stderr.write("%% refused for the test: %s\n" % refuse)
+    sys.exit(1)
+os.execv(VTYSH, [VTYSH] + args)
+"""
+
+
+def test_frr_reload_failed_step_not_saved(tgen):
+    """A reload of a file other than frr.conf saves running into frr.conf
+    only when every step succeeded. When vtysh refuses the lines to add
+    after the lines to delete were applied, frr.conf stays as it was and
+    the reload fails. A vtysh that fails the check that the configuration
+    is available, or the save, ends the reload with a message and status
+    1, no traceback, frr.conf as it was."""
+    r1 = tgen.gears["r1"]
+    wrapdir = "/tmp/vtysh-refusing"
+    path = "/tmp/failed-step.conf"
+    text = text_part(r1)
+    route = "ip route 192.0.2.0/24 blackhole"
+    added = "ip route 198.51.100.0/24 blackhole"
+    assert route + "\n" in text, text
+    new_text = text.replace(route + "\n", added + "\n", 1)
+    saved = r1.cmd_raises("cat " + CONF)
+
+    def reload(refuse):
+        bindir(r1, wrapdir, REFUSING.replace("REFUSE", repr(refuse)))
+        write_daemon_file(r1, path, with_section(new_text, EXPECTED))
+        status, out, err = r1.net.cmd_status(
+            "%s --reload --bindir %s %s" % (RELOAD, wrapdir, path), warn=False
+        )
+        logger.info("reload, vtysh refuses %s: %d\n%s%s", refuse, status, out, err)
+        return status, out + err
+
+    def running():
+        return [
+            line.strip() for line in r1.vtysh_cmd("show running-config").splitlines()
+        ]
+
+    def restore():
+        r1.vtysh_cmd("configure terminal\n%s\nno %s" % (route, added))
+        write_daemon_file(r1, CONF, saved)
+
+    try:
+        status, out = reload("adds")
+        assert route not in running() and added not in running(), out
+        now = r1.cmd_raises("cat " + CONF)
+        assert now == saved, "a reload whose lines to add were refused saved:\n" + now
+        assert status != 0, out
+
+        for refuse in ("configure", "write"):
+            restore()
+            status, out = reload(refuse)
+            assert status == 1, (refuse, out)
+            assert "Traceback" not in out, (refuse, out)
+            assert refuse in out, (refuse, out)
+            assert r1.cmd_raises("cat " + CONF) == saved, refuse
+
+        status, out = reload(None)
+        assert status == 0, out
+        now = r1.cmd_raises("cat " + CONF).splitlines()
+        assert added in now and route not in now, now
+    finally:
+        restore()
+        r1.cmd("rm -rf %s %s" % (wrapdir, path))
+    expect(check_text_config, r1)
+
+
 def test_frr_reload_daemon_mgmtd(tgen):
     """frr-reload --daemon mgmtd reaches the YANG section: --test shows a
     changed one, --reload loads it. The text is the whole configuration."""
