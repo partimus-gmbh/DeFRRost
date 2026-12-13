@@ -760,6 +760,11 @@ void bfd_sess_uninstall(struct bfd_session_params *bsp)
 	event_add_event(bsglobal.tm, _bfd_sess_send, bsp, 0, &bsp->installev);
 }
 
+bool bfd_sess_install_requested(const struct bfd_session_params *bsp)
+{
+	return bsp->lastev != BSE_UNINSTALL;
+}
+
 enum bfd_session_state bfd_sess_status(const struct bfd_session_params *bsp)
 {
 	return bsp->bss.state;

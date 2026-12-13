@@ -1381,9 +1381,35 @@ struct bgp_nexthop {
 	 * else IPv4 (an unnumbered session too).
 	 */
 	afi_t afi;
-	/* The remote address is on a link of this node. */
+	/*
+	 * The remote address is on a link of this node: it is covered by a
+	 * prefix of an operative interface, or the session runs between
+	 * link-local addresses.
+	 */
 	bool shared_network;
+	/*
+	 * The prefix of the connected table (bgp_connected_prefix()) of an
+	 * operative interface that covers the remote address most
+	 * specifically, family 0 where none does. A next hop the connected
+	 * table finds on this prefix is on the peer's link
+	 * (bgp_multiaccess_check_v4()).
+	 */
+	struct prefix link;
+	/*
+	 * The interface of that address, or of the link-local addresses of
+	 * the session. NULL where the peer is on no link of this node.
+	 */
+	struct interface *link_ifp;
 };
+
+/*
+ * Whether a session with next hops nh sends a link-local address with its
+ * IPv6 next hops: on a shared network, with a link-local address of its own.
+ */
+static inline bool bgp_nexthop_has_link_local(const struct bgp_nexthop *nh)
+{
+	return nh->shared_network && IN6_IS_ADDR_LINKLOCAL(&nh->v6_local);
+}
 
 /* BGP addpath values */
 #define BGP_ADDPATH_RX     1

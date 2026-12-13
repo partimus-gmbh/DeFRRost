@@ -215,9 +215,12 @@ static int bgp_ifp_destroy(struct interface *ifp)
 	 * the default VRF's interfaces without being its vrf->info.
 	 */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, nbgp))
-		for (ALL_LIST_ELEMENTS_RO(nbgp->peer, node, peer))
+		for (ALL_LIST_ELEMENTS_RO(nbgp->peer, node, peer)) {
 			if (peer->nexthop.ifp == ifp)
 				peer->nexthop.ifp = NULL;
+			if (peer->nexthop.link_ifp == ifp)
+				peer->nexthop.link_ifp = NULL;
+		}
 
 	if (bgp) {
 		bgp_update_interface_nbrs(bgp, ifp, NULL);
@@ -317,6 +320,14 @@ static int bgp_ifp_down(struct interface *ifp)
 			}
 		}
 	}
+
+	/*
+	 * The sessions keep the next hops they derived. A peer on this link
+	 * goes down (above, by BFD or by its hold time), and a BFD session that
+	 * reports the link down must not be registered again with another hop
+	 * count now. The next address event or the interface coming up derives
+	 * them again.
+	 */
 
 	hook_call(bgp_vrf_status_changed, bgp, ifp);
 	bgp_nht_ifp_down(ifp);
@@ -566,34 +577,6 @@ static int zebra_read_route(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
-struct interface *if_lookup_by_ipv4(struct in_addr *addr, vrf_id_t vrf_id)
-{
-	struct vrf *vrf;
-	struct interface *ifp;
-	struct connected *connected;
-	struct prefix_ipv4 p;
-	struct prefix *cp;
-
-	vrf = vrf_lookup_by_id(vrf_id);
-	if (!vrf)
-		return NULL;
-
-	p.family = AF_INET;
-	p.prefix = *addr;
-	p.prefixlen = IPV4_MAX_BITLEN;
-
-	FOR_ALL_INTERFACES (vrf, ifp) {
-		frr_each (if_connected, ifp->connected, connected) {
-			cp = connected->address;
-
-			if (cp->family == AF_INET)
-				if (prefix_match(cp, (struct prefix *)&p))
-					return ifp;
-		}
-	}
-	return NULL;
-}
-
 struct interface *if_lookup_by_ipv4_exact(struct in_addr *addr, vrf_id_t vrf_id)
 {
 	struct vrf *vrf;
@@ -612,41 +595,6 @@ struct interface *if_lookup_by_ipv4_exact(struct in_addr *addr, vrf_id_t vrf_id)
 			if (cp->family == AF_INET)
 				if (IPV4_ADDR_SAME(&cp->u.prefix4, addr))
 					return ifp;
-		}
-	}
-	return NULL;
-}
-
-struct interface *if_lookup_by_ipv6(struct in6_addr *addr, ifindex_t ifindex,
-				    vrf_id_t vrf_id)
-{
-	struct vrf *vrf;
-	struct interface *ifp;
-	struct connected *connected;
-	struct prefix_ipv6 p;
-	struct prefix *cp;
-
-	vrf = vrf_lookup_by_id(vrf_id);
-	if (!vrf)
-		return NULL;
-
-	p.family = AF_INET6;
-	p.prefix = *addr;
-	p.prefixlen = IPV6_MAX_BITLEN;
-
-	FOR_ALL_INTERFACES (vrf, ifp) {
-		frr_each (if_connected, ifp->connected, connected) {
-			cp = connected->address;
-
-			if (cp->family == AF_INET6)
-				if (prefix_match(cp, (struct prefix *)&p)) {
-					if (IN6_IS_ADDR_LINKLOCAL(
-						    &cp->u.prefix6)) {
-						if (ifindex == ifp->ifindex)
-							return ifp;
-					} else
-						return ifp;
-				}
 		}
 	}
 	return NULL;
@@ -734,6 +682,57 @@ static int if_get_ipv4_address(struct interface *ifp, struct in_addr *addr)
 
 
 /*
+ * The link of this node remote is on, into link, and its interface: of the
+ * prefixes the connected table holds for the addresses of the operative
+ * interfaces of vrf_id (bgp_connected_prefix()), the longest that covers
+ * remote, or for a link-local remote the link-local prefix of the
+ * interface of its scope. NULL when there is none. The connected table
+ * holds the addresses of operative interfaces only, an interface that is
+ * not operative carries no traffic.
+ */
+static struct interface *bgp_remote_link(const union sockunion *remote, vrf_id_t vrf_id,
+					 struct prefix *link)
+{
+	struct vrf *vrf;
+	struct interface *ifp;
+	struct interface *found = NULL;
+	struct connected *connected;
+	struct prefix p;
+	struct prefix cp;
+
+	vrf = vrf_lookup_by_id(vrf_id);
+	if (!vrf)
+		return NULL;
+
+	if (!sockunion2hostprefix(remote, &p))
+		return NULL;
+
+	FOR_ALL_INTERFACES (vrf, ifp) {
+		if (!if_is_operative(ifp))
+			continue;
+		frr_each (if_connected, ifp->connected, connected) {
+			if (connected->address->family != p.family)
+				continue;
+			if (!bgp_connected_prefix(connected, &cp)) {
+				if (p.family != AF_INET6 ||
+				    !IN6_IS_ADDR_LINKLOCAL(&connected->address->u.prefix6) ||
+				    (ifindex_t)remote->sin6.sin6_scope_id != ifp->ifindex)
+					continue;
+				prefix_copy(&cp, connected->address);
+				apply_mask(&cp);
+			}
+			if (!prefix_match(&cp, &p))
+				continue;
+			if (!found || cp.prefixlen > link->prefixlen) {
+				prefix_copy(link, &cp);
+				found = ifp;
+			}
+		}
+	}
+	return found;
+}
+
+/*
  * Derive the next hops of peer's session into nexthop: from the connection
  * (local and remote address), the peer's configuration (update-source,
  * interface) and the addresses of the interfaces as bgpd knows them now.
@@ -748,7 +747,9 @@ static int if_get_ipv4_address(struct interface *ifp, struct in_addr *addr)
  * link-local address.
  *
  * Returns false when the result cannot carry the session: no interface, or
- * no link-local address where one is needed.
+ * no link-local address where one is needed. The interface (when found),
+ * the shared network and the family in nexthop are valid all the same, its
+ * addresses are not.
  */
 bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union sockunion *remote,
 			const struct bgp_nexthop *live, struct bgp_nexthop *nexthop)
@@ -834,15 +835,18 @@ bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union s
 
 	nexthop->ifp = ifp;
 
-	/* Whether the remote address is on a link of this node. */
-	if (address_gone)
+	/* The link of this node the remote address is on. */
+	if (address_gone) {
 		nexthop->shared_network = live->shared_network;
-	else if (local->sa.sa_family == AF_INET)
-		nexthop->shared_network = !!if_lookup_by_ipv4(&remote->sin.sin_addr, vrf_id);
-	else
-		nexthop->shared_network = IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr) ||
-					  if_lookup_by_ipv6(&remote->sin6.sin6_addr,
-							    remote->sin6.sin6_scope_id, vrf_id);
+		nexthop->link = live->link;
+		nexthop->link_ifp = live->link_ifp;
+	} else {
+		nexthop->link_ifp = bgp_remote_link(remote, vrf_id, &nexthop->link);
+		if (!nexthop->link_ifp && local->sa.sa_family == AF_INET6 &&
+		    IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr))
+			nexthop->link_ifp = ifp;
+		nexthop->shared_network = !!nexthop->link_ifp;
+	}
 
 	/* IPv4 connection, fetch and store IPv6 local address(es) if any. */
 	if (local->sa.sa_family == AF_INET) {

@@ -26,6 +26,7 @@ the per-daemon configuration. vtysh -C, vtysh -m and frr-reload.py know the
 section too.
 """
 
+import contextlib
 import json
 import os
 import signal
@@ -2550,6 +2551,87 @@ def test_frr_reload_bad_section(tgen):
     expect(check_text_config, r1)
 
 
+# A vtysh for frr-reload's --bindir that refuses what REFUSE names, the
+# real one for everything else: "adds", the file of the lines a reload
+# adds (exit 13, as for a refused line), "configure", the check that the
+# configuration is available, "write", the save at the end.
+REFUSING = r"""#!/usr/bin/env python3
+import os, re, sys
+
+args = sys.argv[1:]
+refuse = REFUSE
+if refuse == "adds" and "-f" in args:
+    name = os.path.basename(args[args.index("-f") + 1])
+    if re.fullmatch(r"reload-[a-z0-9_]+\.txt", name):
+        sys.stderr.write("line 1: %% refused for the test: %s\n" % name)
+        sys.exit(13)
+if refuse in ("configure", "write") and args[-2:] == ["-c", refuse]:
+    sys.stderr.write("%% refused for the test: %s\n" % refuse)
+    sys.exit(1)
+os.execv(VTYSH, [VTYSH] + args)
+"""
+
+
+def test_frr_reload_failed_step_not_saved(tgen):
+    """A reload of a file other than frr.conf saves running into frr.conf
+    only when every step succeeded. When vtysh refuses the lines to add
+    after the lines to delete were applied, frr.conf stays as it was and
+    the reload fails. A vtysh that fails the check that the configuration
+    is available, or the save, ends the reload with a message and status
+    1, no traceback, frr.conf as it was."""
+    r1 = tgen.gears["r1"]
+    wrapdir = "/tmp/vtysh-refusing"
+    path = "/tmp/failed-step.conf"
+    text = text_part(r1)
+    route = "ip route 192.0.2.0/24 blackhole"
+    added = "ip route 198.51.100.0/24 blackhole"
+    assert route + "\n" in text, text
+    new_text = text.replace(route + "\n", added + "\n", 1)
+    saved = r1.cmd_raises("cat " + CONF)
+
+    def reload(refuse):
+        bindir(r1, wrapdir, REFUSING.replace("REFUSE", repr(refuse)))
+        write_daemon_file(r1, path, with_section(new_text, EXPECTED))
+        status, out, err = r1.net.cmd_status(
+            "%s --reload --bindir %s %s" % (RELOAD, wrapdir, path), warn=False
+        )
+        logger.info("reload, vtysh refuses %s: %d\n%s%s", refuse, status, out, err)
+        return status, out + err
+
+    def running():
+        return [
+            line.strip() for line in r1.vtysh_cmd("show running-config").splitlines()
+        ]
+
+    def restore():
+        r1.vtysh_cmd("configure terminal\n%s\nno %s" % (route, added))
+        write_daemon_file(r1, CONF, saved)
+
+    try:
+        status, out = reload("adds")
+        assert route not in running() and added not in running(), out
+        now = r1.cmd_raises("cat " + CONF)
+        assert now == saved, "a reload whose lines to add were refused saved:\n" + now
+        assert status != 0, out
+
+        for refuse in ("configure", "write"):
+            restore()
+            status, out = reload(refuse)
+            assert status == 1, (refuse, out)
+            assert "Traceback" not in out, (refuse, out)
+            assert refuse in out, (refuse, out)
+            assert r1.cmd_raises("cat " + CONF) == saved, refuse
+
+        status, out = reload(None)
+        assert status == 0, out
+        now = r1.cmd_raises("cat " + CONF).splitlines()
+        assert added in now and route not in now, now
+    finally:
+        restore()
+        r1.cmd("rm -rf %s %s" % (wrapdir, path))
+    expect(check_text_config, r1)
+
+
 def test_frr_reload_daemon_mgmtd(tgen):
     """frr-reload --daemon mgmtd reaches the YANG section: --test shows a
     changed one, --reload loads it. The text is the whole configuration."""
@@ -2798,9 +2880,6 @@ def test_service_script_profile_check_first(tgen):
     try:
         r1.cmd_raises("rm -rf %s %s; mkdir -p %s %s" % ((confdir, workdir) * 2))
         write_daemon_file(r1, confdir + "/daemons", "frr_profile=datacenter\n")
-        # reload takes its second word as the path space and as the file
-        # to load, relative to the working directory
-        write_daemon_file(r1, "%s/%s" % (workdir, space), "!\n")
 
         status, out, err = r1.net.cmd_status(
             [
@@ -2831,6 +2910,151 @@ def test_service_script_profile_check_first(tgen):
         assert PROFILE_REFUSED not in out, out
     finally:
         r1.cmd("rm -rf %s %s /var/run/frr/%s" % (confdir, workdir, space))
+
+
+# watchfrr for the service script (watchfrr_wrap of the daemons file): a
+# process that the signal of a stop (INT, which a background job of sh
+# ignores) or of a reload (USR1) ends, named in watchfrr's pidfile
+FAKE_WATCHFRR = r"""#!/bin/sh
+python3 -c 'import signal, time
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+time.sleep(300)' < /dev/null > /dev/null 2>&1 &
+echo $! > RUNDIR/watchfrr.pid
+"""
+
+# the reload tool of the service scripts (RELOAD_SCRIPT of the daemons
+# file): it keeps its arguments and exits with the status its file holds
+FAKE_RELOAD = r"""#!/bin/sh
+echo "$@" > WORKDIR/reload.args
+exit $(cat WORKDIR/reload.status)
+"""
+
+
+def fake_reload_tool(node, workdir, status):
+    "Make FAKE_RELOAD in workdir exit with status, its arguments unset."
+    write_daemon_file(node, workdir + "/reload.status", "%d\n" % status)
+    node.cmd_raises("rm -f %s/reload.args" % workdir)
+
+
+INIT_SCRIPT = "/usr/lib/frr/frr"
+INIT_DAEMONS = "/etc/frr/daemons"
+
+
+@contextlib.contextmanager
+def fake_service(node, space):
+    """The path space space, whose daemons file makes frrinit.sh start
+    FAKE_WATCHFRR for watchfrr and run FAKE_RELOAD for the reload tool.
+    Yields the directory of the two (the tool is its reload). /etc/frr/daemons
+    makes the init script frr run the tool too: the init script knows no
+    path space. Everything is stopped and removed after the block."""
+    confdir = "/etc/frr/" + space
+    workdir = "/tmp/" + space
+    rundir = "/var/run/frr/" + space
+    tool = workdir + "/reload"
+    had_daemons = node.cmd("test -e %s && echo yes" % INIT_DAEMONS).strip() == "yes"
+    saved_daemons = node.cmd("cat %s 2>/dev/null" % INIT_DAEMONS)
+    try:
+        node.cmd_raises(
+            "rm -rf %s %s %s; mkdir -p %s %s"
+            % ((confdir, workdir, rundir) + (confdir, workdir))
+        )
+        for name, script in (("watchfrr", FAKE_WATCHFRR), ("reload", FAKE_RELOAD)):
+            text = script.replace("RUNDIR", rundir).replace("WORKDIR", workdir)
+            write_daemon_file(node, "%s/%s" % (workdir, name), text, mode=0o755)
+        write_daemon_file(
+            node,
+            confdir + "/daemons",
+            "watchfrr_wrap=%s/watchfrr\nRELOAD_SCRIPT=%s\n" % (workdir, tool),
+        )
+        write_daemon_file(node, confdir + "/frr.conf", "!\n")
+        write_daemon_file(node, INIT_DAEMONS, "RELOAD_SCRIPT=%s\n" % tool)
+        assert node.cmd("test -x %s && echo yes" % INIT_SCRIPT).strip() == "yes"
+        yield workdir
+    finally:
+        service_script(node, space, "stop " + space, workdir)
+        if had_daemons:
+            write_daemon_file(node, INIT_DAEMONS, saved_daemons)
+        else:
+            node.cmd("rm -f %s" % INIT_DAEMONS)
+        node.cmd("rm -rf %s %s %s" % (confdir, workdir, rundir))
+
+
+def init_script(node, args, cwd="/"):
+    "The init script frr with args: (exit status, output, error output)."
+    return node.net.cmd_status("cd %s && %s %s" % (cwd, INIT_SCRIPT, args), warn=False)
+
+
+def test_service_script_reload_status(tgen):
+    """A reload of the service scripts (frrinit.sh, which the systemd units
+    run for a reload, and the init script frr) exits with the status of the
+    reload tool. It fails when the tool is missing, and frrinit.sh fails
+    when it cannot restart watchfrr."""
+    r1 = tgen.gears["r1"]
+    space = "reload-status"
+    with fake_service(r1, space) as workdir:
+        tool = workdir + "/reload"
+
+        status, out = service_script(r1, space, "start " + space, workdir)
+        assert status == 0, out
+        fake_reload_tool(r1, workdir, 0)
+        status, out = service_script(r1, space, "reload " + space, workdir)
+        assert status == 0, out
+        assert r1.cmd("cat %s/reload.args" % workdir).strip(), out
+
+        fake_reload_tool(r1, workdir, 3)
+        status, out = service_script(r1, space, "reload " + space, workdir)
+        assert status == 3, "a failed reload tool, frrinit.sh exits %d: %s" % (
+            status,
+            out,
+        )
+
+        # watchfrr is not running: the reload cannot restart it
+        status, out = service_script(r1, space, "stop " + space, workdir)
+        assert status == 0, out
+        fake_reload_tool(r1, workdir, 0)
+        status, out = service_script(r1, space, "reload " + space, workdir)
+        assert status != 0, out
+        assert "Cannot stop watchfrr" in out, out
+
+        r1.cmd_raises("mv %s %s.gone" % (tool, tool))
+        status, out = service_script(r1, space, "reload " + space, workdir)
+        assert status != 0, out
+        r1.cmd_raises("mv %s.gone %s" % (tool, tool))
+
+        for want in (0, 3):
+            fake_reload_tool(r1, workdir, want)
+            status, out, err = init_script(r1, "reload", workdir)
+            assert status == want, (want, status, out + err)
+            assert r1.cmd("cat %s/reload.args" % workdir).strip(), out + err
+        write_daemon_file(r1, INIT_DAEMONS, "RELOAD_SCRIPT=%s.gone\n" % tool)
+        status, out, err = init_script(r1, "reload", workdir)
+        assert status != 0, "frr reload without its tool exits 0: %s" % (out + err)
+        assert "frr-pythontools" in err, (out, err)
+
+
+def test_service_script_reload_file(tgen):
+    """A reload of the service scripts loads frr.conf of the configuration
+    directory, the one of the path space for frrinit.sh: the second word is
+    the path space of frrinit.sh and a daemon to the init script frr, no
+    file."""
+    r1 = tgen.gears["r1"]
+    space = "reload-file"
+    with fake_service(r1, space) as workdir:
+        status, out = service_script(r1, space, "start " + space)
+        assert status == 0, out
+        fake_reload_tool(r1, workdir, 0)
+        status, out = service_script(r1, space, "reload " + space)
+        assert status == 0, out
+        args = r1.cmd_raises("cat %s/reload.args" % workdir).split()
+        assert "/etc/frr/%s/frr.conf" % space in args, args
+        assert args[-2:] == ["-N", space], args
+
+        for words in ("reload", "reload staticd"):
+            fake_reload_tool(r1, workdir, 0)
+            status, out, err = init_script(r1, words)
+            assert status == 0, (words, out + err)
+            args = r1.cmd_raises("cat %s/reload.args" % workdir).split()
+            assert args[-1] == "/etc/frr/frr.conf", (words, args)
 
 
 def test_mgmtd_own_file(tgen):
