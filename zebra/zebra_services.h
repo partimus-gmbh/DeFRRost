@@ -212,6 +212,13 @@ extern void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx);
 /* The kernel holds, or no longer holds, the bridge's own entry of mac on vid. */
 extern void zebra_services_bridge_local_seen(ifindex_t br, uint16_t vid, const struct ethaddr *mac,
 					     bool present);
+struct tc_filter;
+/*
+ * Whether a filter is at a key zebra keeps for its own drop filters: a
+ * clsact ingress at preference 16, or a handle in 0x5e000000 to 0x5fffffff.
+ * A ZAPI client's request there is refused.
+ */
+extern bool zebra_services_tc_reserved(const struct tc_filter *f);
 /* ifp left the kernel, and what the kernel had on it went with it. */
 extern void zebra_services_if_gone(struct interface *ifp);
 

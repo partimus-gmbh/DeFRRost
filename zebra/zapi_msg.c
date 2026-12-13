@@ -3824,6 +3824,25 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 			break;
 		}
 
+		/* zebra's own drop filters are no client's to add or remove */
+		if (zebra_services_tc_reserved(&filter.filter)) {
+			struct zebra_tc_result refused = {
+				.op = hdr->command == ZEBRA_TC_FILTER_ADD
+					      ? DPLANE_OP_TC_FILTER_ADD
+					      : DPLANE_OP_TC_FILTER_DELETE,
+				.sock = client->sock,
+				.error = EPERM,
+				.ifindex = filter.filter.ifindex,
+				.filter = &filter.filter,
+			};
+
+			zlog_warn("%s: tc filter %s from %s refused: preference %u handle 0x%08x of ifindex %d is zebra's",
+				  __func__, hdr->command == ZEBRA_TC_FILTER_ADD ? "add" : "delete",
+				  zebra_route_string(client->proto), filter.filter.priority,
+				  filter.filter.handle, filter.filter.ifindex);
+			zsend_tc_notify_owner(&refused);
+			continue;
+		}
 		if (hdr->command == ZEBRA_TC_FILTER_ADD)
 			zebra_tc_filter_add(&filter);
 		else

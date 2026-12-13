@@ -3017,6 +3017,13 @@ static bool zsvc_tc_filter_zebras(const struct tc_filter *f)
 	       f->handle <= ZSVC_TC_HANDLE_MAX;
 }
 
+bool zebra_services_tc_reserved(const struct tc_filter *f)
+{
+	return f->parent == TC_FILTER_PARENT_CLSACT_INGRESS &&
+	       (f->priority == ZSVC_TC_PREF ||
+		(f->handle >= ZSVC_TC_HANDLE_MIN && f->handle <= ZSVC_TC_HANDLE_MAX));
+}
+
 static void zsvc_tc_filter_init(struct zebra_tc_filter *f, ifindex_t svi, uint32_t handle,
 				const struct ethaddr *mac)
 {
