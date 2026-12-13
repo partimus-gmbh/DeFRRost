@@ -736,6 +736,24 @@ def test_group_id_against_auto_mac_id():
     model_refused(model_irb([a, b]), "both use MAC %s" % VRRP_MAC4)
 
 
+def test_carrier_against_auto_mac_id():
+    """An IPv4-only vrrp set with group-id 2 that advertises over IPv6 has
+    the IPv6 MAC of group 2 on its carrier device. An external-vrrp IPv6
+    set with auto-mac-id 2 next to it shares that MAC: refused."""
+    a = model_set({"ipv4": {"advertisement-family": "ipv6"}}, "4", name="a")
+    b = {
+        "name": "b",
+        "redundancy-mode": "external-vrrp",
+        "auto-mac-id": GROUP_ID,
+        "ipv6": {"link-local": "fe80::30:2", "address": ["2001:db8:30::2"]},
+    }
+    model_refused(
+        model_irb([a, b]),
+        "Anycast sets a and b of l3vpn T10 vpls %s both use MAC %s"
+        % (bd(MODEL_VNI), VRRP_MAC6),
+    )
+
+
 def test_refused_leaves_state():
     "After all refusals the gateways still hold the set and serve nothing of it."
     tgen = _tgen()
