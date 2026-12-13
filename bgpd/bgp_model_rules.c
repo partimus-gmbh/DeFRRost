@@ -1726,7 +1726,8 @@ static void entry_label(const struct lyd_node *entry, char *buf, size_t size)
 		key = "name";
 	else if (bgp_model_is_interface_neighbor(entry))
 		key = "interface";
-	snprintfrr(buf, size, "%s %s", entry->schema->name, yang_dnode_get_string(entry, key));
+	snprintfrr(buf, size, "%s %s", entry->schema->name,
+		   yang_dnode_get_string(entry, "%s", key));
 }
 
 bool bgp_model_extended_next_hop_unset(bool interface)
@@ -4700,7 +4701,7 @@ static const char *const policy_modules[] = {
  */
 static bool policy_changes_only(const struct nb_config_cbs *changes)
 {
-	const struct nb_config_cb *cb;
+	struct nb_config_cb *cb;
 	const char *module;
 	size_t at;
 

@@ -377,35 +377,6 @@ static bool called_with(int first, const char *callee, uintptr_t a0)
 	return false;
 }
 
-/* A route-target list of the values given, as bgpd parses them. */
-static struct ecommunity *rts(const char *const *values, size_t n)
-{
-	struct ecommunity *ecom = NULL, *add;
-	size_t i;
-
-	for (i = 0; i < n; i++) {
-		add = ecommunity_str2com(values[i], ECOMMUNITY_ROUTE_TARGET, 0);
-		assert(add);
-		if (!ecom) {
-			ecom = add;
-			continue;
-		}
-		ecommunity_merge(ecom, add);
-		ecommunity_free(&add);
-	}
-	return ecom;
-}
-
-/* list holds exactly the values given, in their order. */
-static bool rts_are(const struct ecommunity *list, const char *const *values, size_t n)
-{
-	struct ecommunity *want = rts(values, n);
-	bool same = list && ecommunity_cmp(list, want);
-
-	ecommunity_free(&want);
-	return same;
-}
-
 /* The RD and the value both read as the same eight bytes. */
 static bool rd_is(const struct prefix_rd *rd, const char *value)
 {
