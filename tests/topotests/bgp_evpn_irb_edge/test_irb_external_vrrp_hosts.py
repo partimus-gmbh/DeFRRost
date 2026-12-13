@@ -31,6 +31,10 @@ routes nothing: every request reaches h2 through the holder.
 A standby whose zebra restarts while its SVI is down and the address
 moves to it: the drop filter zebra finds at startup is kept until the SVI
 is back, and then removed, as the node now serves.
+
+A set on a bridge that is not VLAN-aware (br250 on leaf1, its own VXLAN
+device for VNI 250 with PVID 250 on the port): the bridge's own entry of
+the set's MAC has no VLAN, as the bridge looks up its entries.
 """
 
 import json
@@ -63,10 +67,12 @@ from irb_edge_common import (
     LEAVES,
     ROOT,
     VMAC4,
+    VPLS,
     add_macvlan,
     add_svi,
     addr,
     base_dataplane,
+    bd,
     check_delivery,
     check_set_state,
     check_vteps,
@@ -85,6 +91,7 @@ from irb_edge_common import (
     unique_mac,
     vip,
     vpls,
+    zebra_filter,
     zebra_mac,
 )
 from irb_receive_common import receive_state
@@ -483,6 +490,107 @@ def test_operator_entry_while_standby():
             "bridge fdb replace %s dev vxlan0 dst %s src_vni %d self static"
             % (VMAC4, LEAF_LO[HOLDER], VNI)
         )
+
+
+#
+# a bridge that is not VLAN-aware
+#
+
+UNAWARE_VNI = 250
+UNAWARE_BR = "br%d" % UNAWARE_VNI
+UNAWARE_MAC = "00:00:5e:00:01:03"
+
+
+def unaware_devices(leaf):
+    """The bridge br250 without VLAN filtering, its own VXLAN device for
+    VNI 250 with PVID 250 on the port, br250 as SVI in t10 with the unique
+    MAC and address, the macvlan gw250 with the set's MAC and address."""
+    vni = UNAWARE_VNI
+    leaf.cmd_raises(
+        "ip link add %s type bridge stp_state 0 vlan_filtering 0" % UNAWARE_BR
+    )
+    leaf.cmd_raises(
+        "ip link set %s address %s" % (UNAWARE_BR, unique_mac(leaf.name, vni))
+    )
+    leaf.cmd_raises("ip link set %s addrgenmode none master t10" % UNAWARE_BR)
+    leaf.cmd_raises(
+        "ip link add vxlan%d type vxlan id %d dstport 4790 local %s nolearning"
+        % (vni, vni, LEAF_LO[leaf.name])
+    )
+    leaf.cmd_raises(
+        "ip link set vxlan%d master %s addrgenmode none" % (vni, UNAWARE_BR)
+    )
+    leaf.cmd_raises("bridge vlan add vid %d dev vxlan%d pvid untagged" % (vni, vni))
+    addr(leaf, UNAWARE_BR, unique_ip(leaf.name, vni) + "/24")
+    leaf.cmd_raises("ip link set %s up" % UNAWARE_BR)
+    leaf.cmd_raises("ip link set vxlan%d up" % vni)
+    gw = add_macvlan(leaf, "gw%d" % vni, UNAWARE_BR, UNAWARE_MAC)
+    addr(leaf, gw, vip(vni) + "/32")
+
+
+def unaware_entries(leaf):
+    """The VLANs (0: none) of the entries of the set's MAC in br250's
+    forwarding database. Not the device's own unicast address list, which
+    the bridge lists as "self" entries: the macvlan puts its MAC there.
+    An entry added without a VLAN goes to every VLAN of the bridge as well."""
+    out = json.loads(leaf.cmd_raises("bridge -j fdb show br %s" % UNAWARE_BR) or "[]")
+    return sorted(
+        (e.get("vlan") or 0)
+        for e in out
+        if e.get("mac") == UNAWARE_MAC and e.get("master") == UNAWARE_BR
+    )
+
+
+def check_unaware(leaf, serving):
+    """Serving: the bridge's own entry of the set's MAC without a VLAN, as
+    the bridge looks it up, and no drop filter of zebra's on br250. Not
+    serving: zebra's filter and no entry of the bridge on any VLAN."""
+    state = "advertised" if serving else "standby"
+    r = check_set_state(leaf, UNAWARE_VNI, state, "anycast", "gw")
+    if r:
+        return r
+    entries = unaware_entries(leaf)
+    filters = [f for f in ingress_filters(leaf, UNAWARE_BR) if f[3] == UNAWARE_MAC]
+    want_filters = [] if serving else [zebra_filter(UNAWARE_MAC)]
+    if (
+        (0 in entries) != serving
+        or (entries and not serving)
+        or filters != want_filters
+    ):
+        return "%s %s: entries on VLANs %s (expected %s), filters %s (expected %s)" % (
+            leaf.name,
+            UNAWARE_MAC,
+            entries,
+            "one without a VLAN" if serving else "none",
+            filters,
+            want_filters,
+        )
+    return None
+
+
+def test_vlan_unaware_bridge():
+    """An external-vrrp set on a bridge that is not VLAN-aware, whose VXLAN
+    port has PVID 250: the bridge's own entry of the set's MAC carries no
+    VLAN while the node serves, and the node that stops serving has the
+    drop filter and no entry on any VLAN. Back to serving, the entry
+    without a VLAN is back."""
+    tgen = _tgen()
+    leaf = tgen.gears[STANDBY]
+    unaware_devices(leaf)
+    irb = irb_mode2(STANDBY, UNAWARE_VNI, **dict(EXTERNAL, **{"auto-mac-id": 3}))
+    try:
+        edit_ok(leaf, "merge", ROOT, services(vpls(UNAWARE_VNI, irb)))
+        expect(check_unaware, leaf, True)
+        addr(leaf, "gw%d" % UNAWARE_VNI, vip(UNAWARE_VNI) + "/32", add=False)
+        expect(check_unaware, leaf, False)
+        addr(leaf, "gw%d" % UNAWARE_VNI, vip(UNAWARE_VNI) + "/32")
+        expect(check_unaware, leaf, True)
+    finally:
+        edit_ok(leaf, "remove", VPLS.format(bd(UNAWARE_VNI)))
+        leaf.cmd("ip link del gw%d" % UNAWARE_VNI)
+        leaf.cmd("ip link del vxlan%d" % UNAWARE_VNI)
+        leaf.cmd("ip link del %s" % UNAWARE_BR)
+    expect(check_roles, tgen)
 
 
 if __name__ == "__main__":
