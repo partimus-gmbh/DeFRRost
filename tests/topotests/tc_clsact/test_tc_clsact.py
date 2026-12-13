@@ -10,7 +10,7 @@ asked for by sharpd over ZAPI, and the tc events zebra decodes.
 
 r1 runs zebra and sharpd. Before they start, r1-eth1 gets an operator's
 clsact with a foreign filter at preference 1, and r1-eth2 an operator's
-clsact with a foreign filter at preference 16 for protocol ip. r1-eth0
+clsact with a foreign filter at preference 20 for protocol ip. r1-eth0
 has no clsact. r1-eth3 is changed by hand only, for the events. r1-eth4
 gets an operator's plain ingress qdisc before they start, r1-eth5 nothing.
 
@@ -42,6 +42,10 @@ gets an operator's plain ingress qdisc before they start, r1-eth5 nothing.
   request finds it and counts as done, zebra's filter goes into it, the
   qdisc stays an ingress qdisc. Its deletion is the loss of the ingress
   filters, as a clsact's.
+- zebra's own preference and handles: a client's filter at preference 16
+  of a clsact ingress, or with a handle of zebra's at any preference, is
+  refused and reaches no kernel. A client's removal of a filter there is
+  refused and the filter stays.
 - Order: requests sent back to back (a clsact, a filter added, removed,
   another added) reach the kernel in their order, their results come
   back in it.
@@ -64,9 +68,14 @@ from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.sharpd]
 
-PREF = 16
-MAC1, HANDLE1 = "00:00:5e:00:01:02", 0x5E000102
-MAC2, HANDLE2 = "00:00:5e:00:02:02", 0x5E000202
+# a client's preference and handles, outside those zebra keeps for itself
+PREF = 20
+MAC1, HANDLE1 = "00:00:5e:00:01:02", 0x102
+MAC2, HANDLE2 = "00:00:5e:00:02:02", 0x202
+# zebra's own drop filters: preference 16 of a clsact ingress, handles
+# 0x5e000000 to 0x5fffffff
+ZEBRA_PREF = 16
+ZEBRA_HANDLE = 0x5E000101
 FOREIGN1 = (1, "all", 0x1, "02:00:00:00:99:01")
 FOREIGN2 = (PREF, "ip", 0x1, "02:00:00:00:99:02")
 PROTO = {"all": 0x0003, "ip": 0x0800}
@@ -364,22 +373,21 @@ def test_filter_events_decoded(tgen):
     r1.cmd_raises("tc qdisc add dev r1-eth3 clsact")
 
     mark = log_mark(r1)
-    add_by_hand(r1, "r1-eth3", PREF, "all", 0x5E000303, "00:00:5e:00:03:03")
+    add_by_hand(r1, "r1-eth3", PREF, "all", 0x303, "00:00:5e:00:03:03")
     expect_log(
         r1,
         mark,
-        filter_event("new", idx, PREF, 0x0003, 0x5E000303)
-        + r" dst-mac 00:00:5e:00:03:03",
+        filter_event("new", idx, PREF, 0x0003, 0x303) + r" dst-mac 00:00:5e:00:03:03",
     )
 
     mark = log_mark(r1)
     r1.cmd_raises(
-        "tc filter del dev r1-eth3 ingress pref %d handle 0x5e000303"
+        "tc filter del dev r1-eth3 ingress pref %d handle 0x303"
         " protocol all flower" % PREF
     )
-    expect_log(r1, mark, filter_event("deleted", idx, PREF, 0x0003, 0x5E000303))
+    expect_log(r1, mark, filter_event("deleted", idx, PREF, 0x0003, 0x303))
 
-    add_by_hand(r1, "r1-eth3", PREF, "all", 0x5E000303, "00:00:5e:00:03:03")
+    add_by_hand(r1, "r1-eth3", PREF, "all", 0x303, "00:00:5e:00:03:03")
     add_by_hand(r1, "r1-eth3", 2, "ip", 0x7, "02:00:00:00:99:03")
     mark = log_mark(r1)
     r1.cmd_raises("tc filter del dev r1-eth3 ingress pref %d" % PREF)
@@ -407,7 +415,7 @@ def test_clsact_deletion_no_filter_events(tgen):
     r1 = tgen.gears["r1"]
     idx = ifindex(r1, "r1-eth3")
     r1.cmd_raises("tc qdisc replace dev r1-eth3 clsact")
-    add_by_hand(r1, "r1-eth3", PREF, "all", 0x5E000303, "00:00:5e:00:03:03")
+    add_by_hand(r1, "r1-eth3", PREF, "all", 0x303, "00:00:5e:00:03:03")
     add_by_hand(r1, "r1-eth3", 2, "ip", 0x7, "02:00:00:00:99:03")
     mark = log_mark(r1)
     r1.cmd_raises("tc qdisc del dev r1-eth3 clsact")
@@ -509,6 +517,52 @@ def test_order_of_requests(tgen):
         result_line("ZEBRA_TC_FILTER_ADD", idx, HANDLE2, PREF, 3),
     ]
     expect_log(r1, mark, r"(?s)" + r".*".join(want), "sharpd")
+
+
+def test_reserved_for_zebra_refused(tgen):
+    """sharpd's filter at zebra's preference and at another preference with a
+    handle of zebra's on r1-eth3: both refused, neither in the kernel. sharpd
+    removes a filter at zebra's preference and handle: refused, it stays."""
+    r1 = tgen.gears["r1"]
+    idx = ifindex(r1, "r1-eth3")
+    sharp(r1, "dev r1-eth3 clsact")
+    for pref, handle in ((ZEBRA_PREF, HANDLE1), (PREF, ZEBRA_HANDLE)):
+        mark = log_mark(r1, "sharpd")
+        sharp(
+            r1,
+            "dev r1-eth3 ingress preference %d handle %d dst-mac %s drop"
+            % (pref, handle, MAC1),
+        )
+        expect_log(
+            r1,
+            mark,
+            result_line("ZEBRA_TC_FILTER_ADD", idx, handle, pref, 3, "refused"),
+            "sharpd",
+        )
+        got = [f for f in ingress(r1, "r1-eth3") if f[0] == pref and f[2] == handle]
+        assert got == [], "a refused filter is in the kernel: %s" % got
+    mine = (ZEBRA_PREF, "all", ZEBRA_HANDLE, MAC1)
+    # an earlier test deleted r1-eth3's clsact by hand
+    r1.cmd_raises("tc qdisc replace dev r1-eth3 clsact")
+    add_by_hand(r1, "r1-eth3", *mine)
+    try:
+        mark = log_mark(r1, "sharpd")
+        sharp(
+            r1,
+            "dev r1-eth3 ingress preference %d handle %d remove"
+            % (ZEBRA_PREF, ZEBRA_HANDLE),
+        )
+        expect_log(
+            r1,
+            mark,
+            result_line(
+                "ZEBRA_TC_FILTER_DELETE", idx, ZEBRA_HANDLE, ZEBRA_PREF, 3, "refused"
+            ),
+            "sharpd",
+        )
+        assert hand(mine) in ingress(r1, "r1-eth3"), ingress(r1, "r1-eth3")
+    finally:
+        r1.cmd("tc filter del dev r1-eth3 ingress pref %d" % ZEBRA_PREF)
 
 
 if __name__ == "__main__":
