@@ -818,6 +818,7 @@ void dplane_ctx_set_intf_metric(struct zebra_dplane_ctx *ctx, uint32_t metric);
 uint32_t dplane_ctx_get_intf_pd_reason_val(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_intf_pd_reason_val(struct zebra_dplane_ctx *ctx, bool val);
 bool dplane_ctx_intf_is_protodown(const struct zebra_dplane_ctx *ctx);
+uint32_t dplane_ctx_get_intf_pd_seq(const struct zebra_dplane_ctx *ctx);
 /* Is interface addr p2p? */
 bool dplane_ctx_intf_is_connected(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_intf_set_connected(struct zebra_dplane_ctx *ctx);
@@ -1099,10 +1100,13 @@ enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 /*
  * Enqueue interface link changes for the dataplane.
  */
-enum zebra_dplane_result dplane_intf_add(const struct interface *ifp);
-enum zebra_dplane_result dplane_intf_update(const struct interface *ifp);
-/* as dplane_intf_update(), req_id comes back with the result */
-enum zebra_dplane_result dplane_intf_update_request(const struct interface *ifp, uint32_t req_id);
+/*
+ * Ask for the interface's protodown flag down and FRR's reason bit
+ * frr_reason. seq is the interface's identity of the request, req_id the
+ * requester's: both come back with the result.
+ */
+enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
+					       bool frr_reason, uint32_t seq, uint32_t req_id);
 enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp);
 
 /*
