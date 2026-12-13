@@ -30,6 +30,10 @@ zebra made is neither done nor answered for that long.
   first request is outstanding: the second request decides.
 - gw2 goes master, backup and master again while zebra's steps for each
   flip are outstanding: in the end it serves, its devices not protodown.
+- An IPv6 address of the set put on gw2's device by hand as gw2 becomes
+  master, before zebra's add of it is done: the kernel would test it at
+  the link up, also with a duplicate on the segment. zebra adds it again
+  without detection, gw2 serves with it usable.
 - The SVI under the sets, which no configuration names, deleted on the
   master and, in a second case, on the backup while zebra's main thread
   is slow: vrrpd keeps running, the set names why it does
@@ -61,6 +65,7 @@ from vrrp_common import (
     SVI,
     VNI,
     VRRP_DEV4,
+    VRRP_DEV6,
     VRRP_MAC4,
     VRRP_MAC6,
     VRRP_MODE,
@@ -79,6 +84,7 @@ from vrrp_common import (
     node_dataplane,
     start,
     vrrp_devices,
+    vip6,
     vrrp_set,
 )
 from irb_edge_common import (
@@ -499,6 +505,66 @@ def test_flips_faster_than_the_kernel():
     try:
         expect(check_gw, tgen, "gw2", count=90)
         holds(check_gw, tgen, "gw2", seconds=3)
+    finally:
+        configure(tgen, "gw2")
+    expect(check_gw, tgen, "gw1", count=90)
+
+
+def addr6_flags(node, dev, ip):
+    """The flags the kernel reports for the address ip on dev (nodad,
+    tentative, dadfailed), None if dev does not have it."""
+    out = json.loads(node.cmd_raises("ip -6 -j addr show dev %s" % dev))
+    for a in out[0].get("addr_info", []) if out else []:
+        if a.get("local") == ip:
+            return {f for f in ("nodad", "tentative", "dadfailed") if a.get(f)}
+    return None
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_hand_address_at_takeover(duplicate):
+    """gw2 at priority 200 becomes master. As soon as its vrrpd is master,
+    while zebra's add of the set's IPv6 address waits, the address is put
+    on gw2's IPv6 device by hand without nodad: protodown, the kernel
+    tests it only once the device is up, and zebra's add finds it there. With duplicate, h2 behind
+    gw2 has the address too. zebra does not count the address as in: it adds it again without
+    detection before it lets the device up. In the end gw2 serves with the
+    address usable and added without detection. Priority back, gw1 is
+    master."""
+    tgen = _tgen()
+    gw2, h2 = tgen.gears["gw2"], tgen.gears["h2"]
+    ip = vip6(VNI)
+    if duplicate:
+        h2.cmd_raises("ip -6 addr add %s/64 dev h2-eth0 nodad" % ip)
+    gw2.cmd_raises("sysctl -qw net.ipv6.conf.%s.accept_dad=1" % VRRP_DEV6)
+    slow = SlowDataplane(gw2)
+    try:
+        configure(tgen, "gw2", priority=200)
+
+        def vrrpd_master6():
+            out = gw2.vtysh_cmd("show vrrp json", isjson=True, daemon="vrrpd")
+            return any(vr.get("v6", {}).get("status") == "Master" for vr in out)
+
+        wait_for(vrrpd_master6, seconds=90)
+        gw2.cmd_raises("ip -6 addr add %s/128 dev %s" % (ip, VRRP_DEV6))
+        # every step done and answered
+        time.sleep(8 * DELAY)
+    finally:
+        slow.stop()
+        if duplicate:
+            h2.cmd("ip -6 addr del %s/64 dev h2-eth0" % ip)
+    try:
+
+        def check():
+            flags = addr6_flags(gw2, VRRP_DEV6, ip)
+            if flags != {"nodad"}:
+                return "gw2 %s: %s has the flags %s, expected nodad alone" % (
+                    VRRP_DEV6,
+                    ip,
+                    flags,
+                )
+            return check_gw(tgen, "gw2")
+
+        expect(check, count=60)
     finally:
         configure(tgen, "gw2")
     expect(check_gw, tgen, "gw1", count=90)

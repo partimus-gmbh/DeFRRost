@@ -52,6 +52,8 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
   and the flag follows the reasons left.
 - zebra stopped while sharpd holds such a device: the kernel keeps the
   flag with zebra's reason, zebra started releases both.
+- The IPv6 addresses zebra adds for a takeover carry no duplicate address
+  detection.
 """
 
 import json
@@ -78,8 +80,10 @@ from vrrp_common import (
     ROUTED_HOST,
     ROUTED_VNI,
     SVI,
+    VLL,
     VNI,
     VRRP_DEV4,
+    VRRP_DEV6,
     VRRP_MAC4,
     VRRP_MAC6,
     VRRP_MODE,
@@ -108,6 +112,7 @@ from vrrp_common import (
     start,
     unique_mac,
     vip,
+    vip6,
     vrrp_set,
 )
 from irb_edge_common import (
@@ -882,6 +887,46 @@ def test_exit_leaves_flag_with_reasons():
         gw2.cmd("ip link del %s" % LOWER)
     expect(check_master, tgen, "gw1", count=60)
     expect(check_held, gw2)
+
+
+def addr6_flags(node, dev, ip):
+    """The flags the kernel reports for the address ip on dev (nodad,
+    tentative, dadfailed), None if dev does not have it."""
+    out = json.loads(node.cmd_raises("ip -6 -j addr show dev %s" % dev))
+    for a in out[0].get("addr_info", []) if out else []:
+        if a.get("local") == ip:
+            return {f for f in ("nodad", "tentative", "dadfailed") if a.get(f)}
+    return None
+
+
+def check_addr_nodad(node, dev, ip):
+    "ip is on dev, added without duplicate address detection and usable."
+    flags = addr6_flags(node, dev, ip)
+    if flags != {"nodad"}:
+        return "%s %s: %s has the flags %s, expected nodad alone" % (
+            node.name,
+            dev,
+            ip,
+            flags,
+        )
+    return None
+
+
+def test_takeover_addresses_without_dad():
+    """gw2 at priority 200 takes over, then gw1 again: each time the new
+    master's IPv6 addresses of the set, the virtual link-local too, are
+    added without duplicate address detection, none is tentative."""
+    tgen = _tgen()
+    try:
+        set_priority(tgen, "gw2", 200)
+        expect(check_master, tgen, "gw2", count=60)
+        for ip in (vip6(VNI), VLL):
+            expect(check_addr_nodad, tgen.gears["gw2"], VRRP_DEV6, ip, count=5)
+    finally:
+        set_priority(tgen, "gw2", PRIORITY["gw2"])
+    expect(check_master, tgen, "gw1", count=60)
+    for ip in (vip6(VNI), VLL):
+        expect(check_addr_nodad, tgen.gears["gw1"], VRRP_DEV6, ip, count=5)
 
 
 if __name__ == "__main__":
