@@ -1577,11 +1577,19 @@ module frr-services {
               "With several anycast sets and 'unique-on-interface macvlan',
                anycast-on-svi names the set on the SVI.";
           }
-          must "dataplane/linux/unique-on-interface != 'svi' or not(anycast/ipv4)"
+          must "dataplane/linux/unique-on-interface != 'svi'"
+             + " or not(anycast[not(redundancy-mode = 'vrrp'"
+             + " and vrrp/ipv4/advertisement-family = 'ipv6')]/ipv4)"
              + " or unique/ipv4/address" {
             error-message
               "With 'unique-on-interface svi',
                IPv4 anycast addresses need a unique IPv4 address.";
+            description
+              "This node resolves hosts from its unique address. A vrrp set
+               with ipv4/advertisement-family ipv6 needs none: its IPv4
+               addresses are on their macvlan with the subnet's prefix, so
+               the master resolves hosts from there, the SVI needs no IPv4
+               address.";
           }
           must "dataplane/linux/unique-on-interface != 'svi'"
              + " or not(anycast/ipv6/link-local[. != 'auto' and . != 'none']"

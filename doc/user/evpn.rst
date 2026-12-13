@@ -663,7 +663,10 @@ with the set's MAC stacked on the SVI. zebra finds a macvlan by its MAC.
 ``dataplane linux unique-on-interface svi``
    The SVI carries the unique set, each anycast set is a macvlan. This
    node resolves hosts from its unique address and MAC, so every anycast
-   family needs a unique address of the same family.
+   family needs a unique address of the same family. A vrrp set with
+   ``vrrp ipv4 advertisement-family ipv6`` is the exception for IPv4: put
+   its IPv4 addresses on their macvlan with the subnet's prefix, the
+   master resolves hosts from there and the SVI needs no IPv4 address.
 
 Without anycast sets the unique set is on the SVI. Without unique
 addresses an anycast set is. This gives three layouts:
