@@ -2399,6 +2399,72 @@ void vrrp_if_del(struct interface *ifp)
 	vrrp_autoconfig_if_del(ifp);
 }
 
+/* addr is an address of ifp. */
+static bool vrrp_if_has_addr(struct interface *ifp, const struct ipaddr *addr)
+{
+	struct connected *c;
+
+	frr_each (if_connected, ifp->connected, c) {
+		if (addr->ipa_type == IPADDR_V4 && c->address->family == AF_INET &&
+		    IPV4_ADDR_SAME(&c->address->u.prefix4, &addr->ipaddr_v4))
+			return true;
+		if (addr->ipa_type == IPADDR_V6 && c->address->family == AF_INET6 &&
+		    IPV6_ADDR_SAME(&c->address->u.prefix6, &addr->ipaddr_v6))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * The base interface still has r's source: the address r chose, or before
+ * r has sent, an address it can choose (vrrp_bind_to_primary_connected()).
+ */
+static bool vrrp_has_source(struct vrrp_router *r)
+{
+	struct interface *ifp = r->vr->ifp;
+
+	if (r->src.ipa_type != IPADDR_NONE)
+		return vrrp_if_has_addr(ifp, &r->src);
+	if (r->family == AF_INET)
+		return connected_count_by_family(ifp, AF_INET) > 0;
+	return connected_get_linklocal(ifp) != NULL;
+}
+
+/*
+ * An address of ifp came or went. An instance of a services router on ifp
+ * runs only while its source address is on ifp: one whose source went
+ * shuts down, and starts again once ifp has a source for it. A
+ * classic router keeps its source until it restarts.
+ */
+static void vrrp_services_check_sources(struct interface *ifp)
+{
+	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
+	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
+		struct vrrp_router *rs[] = { vr->v4, vr->v6 };
+
+		if (!vr->services || vr->ifp != ifp)
+			continue;
+		for (uint i = 0; i < array_size(rs); i++) {
+			struct vrrp_router *r = rs[i];
+
+			if (!r->is_active || vrrp_has_source(r))
+				continue;
+			zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+				  "No source address on %s any longer",
+				  vr->vrid, family2str(r->family), ifp->name);
+			vrrp_event(r, VRRP_EVENT_SHUTDOWN);
+		}
+		vrrp_check_start(vr);
+		/* the reason an instance did not start again, for the report */
+		vrrp_services_state_changed(vr->v4);
+		vrrp_services_state_changed(vr->v6);
+	}
+	list_delete(&vrs);
+}
+
 void vrrp_if_address_add(struct interface *ifp)
 {
 	struct vrrp_vrouter *vr;
@@ -2419,6 +2485,7 @@ void vrrp_if_address_add(struct interface *ifp)
 
 	list_delete(&vrs);
 
+	vrrp_services_check_sources(ifp);
 	vrrp_autoconfig_if_address_add(ifp);
 }
 
@@ -2457,6 +2524,7 @@ void vrrp_if_address_del(struct interface *ifp)
 	 * in this function should be protected by a check that the interface
 	 * is up.
 	 */
+	vrrp_services_check_sources(ifp);
 	if (if_is_operative(ifp))
 		vrrp_autoconfig_if_address_del(ifp);
 }
