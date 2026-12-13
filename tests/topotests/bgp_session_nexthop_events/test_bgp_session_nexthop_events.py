@@ -294,3 +294,32 @@ def test_interface_with_covering_address_comes_up():
             ["ip addr del 10.0.4.1/24 dev down0", "ip link set down0 down"],
             True,
         )
+
+
+# r2 again: a session whose next hops cannot all be derived still learns
+# that its peer is on a shared network.
+
+
+def test_peer_on_shared_network_without_link_local():
+    # The address puts r2 on a link of r1. On a shared network an IPv4
+    # session that carries IPv6 needs a link-local address of src0, which
+    # has none: the next hops cannot be derived, but the peer is on a
+    # shared network all the same, and BFD turns single hop.
+    r1 = _start()
+    before = _session(r1, R2_SRC)
+    assert before["connection"] == "nonSharedNetwork", before
+    try:
+        _add_address(r1, "r1-eth0", "10.0.2.1/24")
+
+        def _shared():
+            state = _session(r1, R2_SRC)
+            # BFD turns single hop at once. The BGP session may reset when
+            # the peer's BFD session goes down, so only BFD is looked at.
+            ok = [e["multihop"] for e in state["bfd"]] == [False]
+            return None if ok else state
+
+        _, result = topotest.run_and_expect(_shared, None, count=20, wait=0.5)
+        logger.info("covering address added: %s", _session(r1, R2_SRC))
+        assert result is None, "BFD with r2 is not single hop: {}".format(result)
+    finally:
+        _restore(r1, R2_SRC, ["ip addr del 10.0.2.1/24 dev r1-eth0"], True)
