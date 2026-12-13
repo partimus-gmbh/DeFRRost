@@ -36,6 +36,9 @@ zebra made is neither done nor answered for that long.
   master, before zebra's add of it is done: the kernel would test it at
   the link up, also with a duplicate on the segment. zebra adds it again
   without detection, gw2 serves with it usable.
+- The set's IPv6 address on the master changed by hand to one with
+  duplicate address detection: while zebra adds it again without
+  detection, the set does not count the address as the master's.
 - The SVI under the sets, which no configuration names, deleted on the
   master and, in a second case, on the backup while zebra's main thread
   is slow: vrrpd keeps running, the set names why it does
@@ -72,11 +75,13 @@ from vrrp_common import (
     VRRP_MAC6,
     VRRP_MODE,
     access_port,
+    anycast_oper,
     check_master,
     check_role,
     check_set_state,
     check_vteps,
     delivery_handle,
+    device_addrs,
     edit_ok,
     expect,
     ingress_filters,
@@ -611,6 +616,49 @@ def test_hand_address_at_takeover(duplicate):
     finally:
         configure(tgen, "gw2")
     expect(check_gw, tgen, "gw1", count=90)
+
+
+def test_master_address_changed_by_hand():
+    """The set's IPv6 address on the master gw1 changed by hand to one with
+    duplicate address detection, while each of zebra's kernel requests
+    waits: zebra adds it again without detection, and while it does the
+    set does not count the address as gw1's: whenever advertise-detail
+    names it, advertise-state is not advertised. In the end the address
+    has nodad again and gw1 serves."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    ip = vip6(VNI)
+    plen = device_addrs(gw1, VRRP_DEV6)[ip]
+    states = []
+    slow = SlowDataplane(gw1)
+    try:
+        gw1.cmd_raises("ip -6 addr change %s/%d dev %s" % (ip, plen, VRRP_DEV6))
+
+        def named():
+            oper = anycast_oper(gw1, VNI)
+            if "adds it again" not in (oper.get("advertise-detail") or ""):
+                return "gw1: advertise-detail %r" % oper.get("advertise-detail")
+            states.append(oper.get("advertise-state"))
+            return None
+
+        expect(named, count=30, wait=0.2)
+    finally:
+        slow.stop()
+    assert states[-1] != "advertised", (
+        "gw1: advertise-state advertised while zebra adds %s again" % ip
+    )
+
+    def check():
+        flags = addr6_flags(gw1, VRRP_DEV6, ip)
+        if flags != {"nodad"}:
+            return "gw1 %s: %s has the flags %s, expected nodad alone" % (
+                VRRP_DEV6,
+                ip,
+                flags,
+            )
+        return check_gw(tgen, "gw1")
+
+    expect(check, count=60)
 
 
 def check_vrrpd_without_svi(node):
