@@ -1050,11 +1050,26 @@ static bool zsvc_if_up(struct interface *ifp)
 }
 
 /*
- * Whether ifp carries the address; plen 0 matches any prefix length. An
- * IPv6 address still in duplicate address detection, or one that failed
- * it, is not usable: another node may own it.
+ * Whether the kernel uses an address with the flags seen: not tentative,
+ * no failed duplicate address detection (another node may own it). An
+ * address zebra owns, one of a vrrp set's on its device (owned), must
+ * also keep being used: IPv6 added without detection, which the kernel
+ * repeats at every link up otherwise, so a takeover would wait for it and
+ * could fail it. The advertisement and the delivery go by this one rule.
  */
-static bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr, uint8_t plen)
+static bool zsvc_addr_usable(const struct prefix *p, uint32_t flags, bool owned)
+{
+	if (CHECK_FLAG(flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED))
+		return false;
+	return !owned || p->family != AF_INET6 || CHECK_FLAG(flags, ZEBRA_IFA_NODAD);
+}
+
+/*
+ * Whether ifp carries the address, usable (zsvc_addr_usable(), owned: a
+ * vrrp set's); plen 0 matches any prefix length.
+ */
+static bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr, uint8_t plen,
+			     bool owned)
 {
 	struct connected *c;
 
@@ -1063,7 +1078,7 @@ static bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr
 
 		if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) || p->family != family)
 			continue;
-		if (CHECK_FLAG(c->flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED))
+		if (!zsvc_addr_usable(p, c->flags, owned))
 			continue;
 		if (plen && p->prefixlen != plen)
 			continue;
@@ -1645,7 +1660,8 @@ static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct z
 		uint8_t plen;
 
 		zsvc_part_addr(part, i, &ip, &plen);
-		if (zsvc_if_has_addr(dev, part->family, &ip.ip.addr, plen))
+		if (zsvc_if_has_addr(dev, part->family, &ip.ip.addr, plen,
+				     part->redundancy == ZSVC_VRRP))
 			present++;
 		else if (part->redundancy != ZSVC_EXTERNAL_VRRP)
 			snprintfrr(why, whylen, "%pIA is not on %s, or tentative there", &ip,
@@ -1745,7 +1761,8 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 		uint8_t plen;
 
 		zsvc_part_addr(part, i, &e.ip, &plen);
-		if (zsvc_if_has_addr(dev, part->family, &e.ip.ip.addr, plen))
+		if (zsvc_if_has_addr(dev, part->family, &e.ip.ip.addr, plen,
+				     part->redundancy == ZSVC_VRRP))
 			cb(&e, arg);
 	}
 
@@ -1762,7 +1779,7 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 
 			if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) || p->family != AF_INET6 ||
 			    !IN6_IS_ADDR_LINKLOCAL(&p->u.prefix6) ||
-			    CHECK_FLAG(c->flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED))
+			    !zsvc_addr_usable(p, c->flags, false))
 				continue;
 			e.ip.ipa_type = IPADDR_V6;
 			e.ip.ipaddr_v6 = p->u.prefix6;
@@ -2685,7 +2702,7 @@ static enum zsvc_ra_state zsvc_ra_eval(const struct zsvc_vpls *vpls, struct inte
 	/* The node serves the set. Now the source address of its advertisements. */
 	why[0] = '\0';
 	if (part.ll) {
-		if (!zsvc_if_has_addr(dev, AF_INET6, part.ll, 0)) {
+		if (!zsvc_if_has_addr(dev, AF_INET6, part.ll, 0, part.redundancy == ZSVC_VRRP)) {
 			snprintfrr(why, whylen, "%pI6 is not on %s, or tentative there", part.ll,
 				   dev->name);
 			return ZSVC_RA_NO_SOURCE_ADDRESS;
@@ -2701,7 +2718,7 @@ static enum zsvc_ra_state zsvc_ra_eval(const struct zsvc_vpls *vpls, struct inte
 
 			if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) || p->family != AF_INET6 ||
 			    !IN6_IS_ADDR_LINKLOCAL(&p->u.prefix6) ||
-			    CHECK_FLAG(c->flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED))
+			    !zsvc_addr_usable(p, c->flags, false))
 				continue;
 			if (!found || IPV6_ADDR_CMP(&p->u.prefix6, src) < 0)
 				*src = p->u.prefix6;
@@ -2862,18 +2879,10 @@ static struct zsvc_kobj **zsvc_kobjs; /* darr */
 /* the flags of an address that tell whether the kernel uses it */
 #define ZSVC_ADDR_FLAGS (ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED | ZEBRA_IFA_NODAD)
 
-/*
- * Whether an address of a vrrp set with the flags seen is one the kernel
- * uses and keeps using: not tentative, no failed duplicate address
- * detection, and for IPv6 added without detection, which the kernel
- * repeats at every link up otherwise, so a takeover would wait for it and
- * could fail it.
- */
-static bool zsvc_addr_usable(const struct prefix *p, uint32_t flags)
+/* What zebra's add of a set's address sets of ZSVC_ADDR_FLAGS: nodad on IPv6. */
+static uint32_t zsvc_addr_added_flags(const struct prefix *p)
 {
-	if (CHECK_FLAG(flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED))
-		return false;
-	return p->family != AF_INET6 || CHECK_FLAG(flags, ZEBRA_IFA_NODAD);
+	return p->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0;
 }
 static void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac,
 			      uint32_t req_id);
@@ -3082,7 +3091,8 @@ static bool zsvc_kobj_confirmed(const struct zsvc_kobj *o)
 	case ZSVC_KA:
 		/* an address the kernel does not use yet, or never will, is not in */
 		if (o->want)
-			return o->seen == ZSVC_K_IN && zsvc_addr_usable(&o->addr, o->seen_flags);
+			return o->seen == ZSVC_K_IN &&
+			       zsvc_addr_usable(&o->addr, o->seen_flags, true);
 		return o->seen == ZSVC_K_OUT;
 	case ZSVC_KP:
 		ifp = zsvc_if_lookup(o->ifindex);
@@ -3119,7 +3129,7 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 	 * again without it once the delete is confirmed.
 	 */
 	if (o->kind == ZSVC_KA && o->want && o->seen == ZSVC_K_IN &&
-	    !zsvc_addr_usable(&o->addr, o->seen_flags))
+	    !zsvc_addr_usable(&o->addr, o->seen_flags, true))
 		o->op_want = 0;
 	o->op_contradicted = false;
 	o->op_deadline = zsvc_now_ms() + ZSVC_OP_DEADLINE_MS;
@@ -3258,8 +3268,7 @@ static void zsvc_kobj_result(struct zsvc_kobj *o, int error)
 		if (o->kind == ZSVC_KA && !o->op_contradicted) {
 			if (in)
 				o->seen_len = o->addr.prefixlen;
-			/* zebra adds an IPv6 address without detection */
-			o->seen_flags = in && o->addr.family == AF_INET6 ? ZEBRA_IFA_NODAD : 0;
+			o->seen_flags = in ? zsvc_addr_added_flags(&o->addr) : 0;
 		}
 	}
 	o->op_contradicted = false;
@@ -4423,14 +4432,18 @@ void zebra_services_addr_result(struct zebra_dplane_ctx *ctx)
 	zsvc_kobj_result(o, error);
 	/*
 	 * An address that was there already has the flags the kernel gave
-	 * it. One zebra has not heard of yet has flags nobody knows: it is
-	 * taken as unusable, so it is added again without detection.
+	 * it. An IPv6 one zebra has not heard of yet has flags nobody knows:
+	 * it is taken as unusable, so it is added again without detection. An
+	 * IPv4 address has no detection to know of.
 	 */
 	if (present && !contradicted) {
 		struct interface *ifp = zsvc_if_lookup(o->ifindex);
 		struct connected *c = ifp ? zsvc_if_addr_find(ifp, &o->addr) : NULL;
 
-		o->seen_flags = c ? c->flags & ZSVC_ADDR_FLAGS : ZEBRA_IFA_TENTATIVE;
+		if (c)
+			o->seen_flags = c->flags & ZSVC_ADDR_FLAGS;
+		else
+			o->seen_flags = o->addr.family == AF_INET6 ? ZEBRA_IFA_TENTATIVE : 0;
 	}
 }
 
@@ -4473,6 +4486,14 @@ void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, boo
 
 	if (!o)
 		return;
+	/*
+	 * An add outstanding is contradicted by the address with other flags
+	 * than the add gives it, also when the address is there: the result
+	 * of the add then tells nothing of its flags.
+	 */
+	if (o->op && o->op_want && present &&
+	    (flags & ZSVC_ADDR_FLAGS) != zsvc_addr_added_flags(&o->addr))
+		o->op_contradicted = true;
 	zsvc_kobj_seen(o, present ? ZSVC_K_IN : ZSVC_K_OUT, NULL);
 	o->seen_flags = present ? flags & ZSVC_ADDR_FLAGS : 0;
 	if (present)
@@ -4596,7 +4617,7 @@ static const struct zsvc_kobj *zsvc_real_unusable(const struct zsvc_real *r)
 		const struct zsvc_kobj *o = zsvc_kobj_find(&key);
 
 		if (o && o->want && o->seen == ZSVC_K_IN &&
-		    !zsvc_addr_usable(&o->addr, o->seen_flags))
+		    !zsvc_addr_usable(&o->addr, o->seen_flags, true))
 			return o;
 	}
 	return NULL;
