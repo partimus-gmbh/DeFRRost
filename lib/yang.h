@@ -921,6 +921,13 @@ bool yang_is_last_list_dnode(const struct lyd_node *dnode);
 /* API to check if the given node is last node in the data tree level */
 bool yang_is_last_level_dnode(const struct lyd_node *dnode);
 
+/*
+ * Whether a list of tree (the root and its siblings, with all below them)
+ * has a key that holds a quote, which ends a path built from the key by a
+ * format string. errmsg names the list and the key.
+ */
+extern bool yang_dnode_quoted_key(const struct lyd_node *tree, char *errmsg, size_t errmsg_len);
+
 /* Create a YANG predicate string based on the keys */
 extern int yang_get_key_preds(char *s, const struct lysc_node *snode,
 			      const struct yang_list_keys *keys, ssize_t space);

@@ -1825,6 +1825,10 @@ int nb_candidate_validate_yang(struct nb_config *candidate, bool no_state,
 		return NB_ERR_VALIDATION;
 	}
 
+	/* every commit of a daemon and of mgmtd passes here */
+	if (yang_dnode_quoted_key(candidate->dnode, errmsg, errmsg_len))
+		return NB_ERR_VALIDATION;
+
 	return NB_OK;
 }
 
@@ -1946,8 +1950,7 @@ int nb_candidate_diff_and_validate_yang(struct nb_context *context,
 					struct nb_config_cbs *changes,
 					char *errmsg, size_t errmsg_len)
 {
-	if (nb_candidate_validate_yang(candidate, true, errmsg,
-				       sizeof(errmsg_len)) != NB_OK)
+	if (nb_candidate_validate_yang(candidate, true, errmsg, errmsg_len) != NB_OK)
 		return NB_ERR_VALIDATION;
 
 	RB_INIT(nb_config_cbs, changes);
