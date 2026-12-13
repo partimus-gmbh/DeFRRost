@@ -1385,6 +1385,15 @@ struct bgp_nexthop {
 	bool shared_network;
 };
 
+/*
+ * Whether a session with next hops nh sends a link-local address with its
+ * IPv6 next hops: on a shared network, with a link-local address of its own.
+ */
+static inline bool bgp_nexthop_has_link_local(const struct bgp_nexthop *nh)
+{
+	return nh->shared_network && IN6_IS_ADDR_LINKLOCAL(&nh->v6_local);
+}
+
 /* BGP addpath values */
 #define BGP_ADDPATH_RX     1
 #define BGP_ADDPATH_TX     2

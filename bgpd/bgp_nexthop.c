@@ -429,10 +429,10 @@ static void bgp_peer_nexthop_refresh(struct peer *peer)
 	if (!peer_established(connection))
 		return;
 
-	/* A shared network is part of the update group's identity. */
-	if (old.shared_network != nexthop.shared_network)
-		update_group_adjust_peer_afs(peer);
-	else if (!addr_changed)
+	/* The update groups are told apart by parts of the next hops. */
+	update_group_adjust_peer_afs(peer);
+	if (!addr_changed &&
+	    bgp_nexthop_has_link_local(&old) == bgp_nexthop_has_link_local(&nexthop))
 		return;
 
 	FOREACH_AFI_SAFI (afi, safi)

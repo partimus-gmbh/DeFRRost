@@ -327,6 +327,24 @@ static void *updgrp_hash_alloc(void *p)
  *             peer address).
  *      )
  */
+/*
+ * Whether the next hops a group of afi and safi sends to peer can be IPv6
+ * next hops: their encoding depends on the session's link-local next hop
+ * (subgroup_announce_check()).
+ */
+static bool updgrp_nexthop_can_be_ipv6(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return afi == AFI_IP6 || CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ENHE_AF_NEGO) ||
+	       safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP;
+}
+
+/* The part of peer's next hops that tells its update group apart. */
+static bool updgrp_nexthop_link_local(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return updgrp_nexthop_can_be_ipv6(peer, afi, safi) &&
+	       bgp_nexthop_has_link_local(&peer->nexthop);
+}
+
 static unsigned int updgrp_hash_key_make(const void *p)
 {
 	const struct update_group *updgrp;
@@ -438,13 +456,11 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			      SEED1),
 			key);
 
-	/* If peer is on a shared network and is exchanging IPv6 prefixes,
-	 * it needs to include link-local address. That's different from
-	 * non-shared-network peers (nexthop encoded with 32 bytes vs 16
-	 * bytes). We create different update groups to take care of that.
+	/*
+	 * An IPv6 next hop with a link-local address is encoded with 32 bytes,
+	 * one without with 16: the peers of a group agree on it.
 	 */
-	key = jhash_1word((peer->nexthop.shared_network && peer_afi_active_nego(peer, AFI_IP6)),
-			  key);
+	key = jhash_1word(updgrp_nexthop_link_local(peer, afi, safi), key);
 	/*
 	 * There are certain peers that must get their own update-group:
 	 * - lonesoul peers
@@ -537,11 +553,10 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			ADVERTISE_MAP_NAME(filter) ? ADVERTISE_MAP_NAME(filter)
 						   : "(NONE)",
 			filter->advmap.update_type);
-		zlog_debug("%pBP Update Group Hash: default rmap: %s shared network and afi active network: %d",
-			   peer,
+		zlog_debug("%pBP Update Group Hash: default rmap: %s link-local next hop: %d", peer,
 			   peer->default_rmap[afi][safi].name ? peer->default_rmap[afi][safi].name
 							      : "(NONE)",
-			   peer->nexthop.shared_network && peer_afi_active_nego(peer, AFI_IP6));
+			   updgrp_nexthop_link_local(peer, afi, safi));
 		zlog_debug("%pBP Update Group Hash: Lonesoul: %d ORF prefix: %u max prefix out: %ju",
 			   peer, !!CHECK_FLAG(peer->flags, PEER_FLAG_LONESOUL),
 			   CHECK_FLAG(peer->af_cap[afi][safi],
@@ -712,7 +727,7 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 			  pe2->default_rmap[afi][safi].name)))
 		return false;
 
-	if ((afi == AFI_IP6) && (pe1->nexthop.shared_network != pe2->nexthop.shared_network))
+	if (updgrp_nexthop_link_local(pe1, afi, safi) != updgrp_nexthop_link_local(pe2, afi, safi))
 		return false;
 
 	if (CHECK_FLAG(pe1->flags, PEER_FLAG_LONESOUL)
