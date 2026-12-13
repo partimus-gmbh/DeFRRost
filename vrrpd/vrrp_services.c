@@ -379,13 +379,36 @@ void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b)
 	vrrp_svc_gc();
 }
 
+/*
+ * A zebra session came up: the bindings of an earlier one end here. zebra
+ * counts generations anew in every run and sends its bindings once its
+ * configuration is in, so the sets' virtual routers go now (a master says
+ * so with priority 0) and are made anew at the new zebra's bindings, from
+ * the interfaces it names. While zebra was away they ran on: the kernel
+ * kept serving with what zebra had put there.
+ */
 void vrrp_services_zebra_connected(void)
 {
 	struct vrrp_svc_set **i;
 
-	/* a new zebra knows no state: every state is sent again */
-	darr_foreach_p (vrrp_svc_sets, i)
-		(*i)->sent[0] = (*i)->sent[1] = false;
+	darr_foreach_p (vrrp_svc_sets, i) {
+		struct vrrp_svc_set *s = *i;
+
+		vrrp_svc_vr_destroy(s);
+		s->why[0] = '\0';
+		for (int idx = 0; idx < 2; idx++) {
+			s->bound[idx] = false;
+			s->bind[idx].bound = false;
+			s->bind[idx].generation = 0;
+			s->bind[idx].parent = s->bind[idx].device = s->bind[idx].device4 = 0;
+			strlcpy(s->bind[idx].reason, "zebra connected anew",
+				sizeof(s->bind[idx].reason));
+			/* the new zebra knows no state of this node */
+			s->sent[idx] = false;
+		}
+	}
+	/* a set mgmtd removed while zebra was away goes */
+	vrrp_svc_gc();
 	vrrp_zebra_svc_subscribe();
 }
 
