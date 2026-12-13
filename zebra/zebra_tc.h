@@ -44,6 +44,8 @@ struct zebra_tc_class {
 
 struct zebra_tc_filter {
 	int sock;
+	/* the requester's identity of the operation, in its result: 0 none */
+	uint32_t req_id;
 
 	struct tc_filter filter;
 };
@@ -119,6 +121,7 @@ void zebra_tc_filter_read_result(struct zebra_dplane_ctx *ctx);
 struct zebra_tc_result {
 	enum dplane_op_e op;
 	int sock;
+	uint32_t req_id; /* the filter's req_id */
 	/* false: the kernel refused it, for the reason in error (an errno) */
 	bool done;
 	int error;

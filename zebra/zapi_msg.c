@@ -1703,17 +1703,11 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
-	if (zebra_services_vrrp_owns(ifp)) {
-		struct zebra_if *zif = ifp->info;
-
+	if (zebra_services_protodown_client(ifp, reason, down)) {
 		if (IS_ZEBRA_DEBUG_EVENT)
 			zlog_debug("Recording protodown %s for interface %s from %s: it belongs to a vrrp set of frr-services, which lets it apply when it lets the device go",
 				   down ? "on" : "off", ifp->name,
 				   zebra_route_string(client->proto));
-		if (down)
-			SET_FLAG(zif->protodown_rc_clients, reason);
-		else
-			UNSET_FLAG(zif->protodown_rc_clients, reason);
 		return;
 	}
 

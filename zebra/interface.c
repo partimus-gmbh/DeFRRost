@@ -1284,6 +1284,22 @@ int zebra_if_update_protodown_rc(struct interface *ifp, bool new_down,
 	return 0;
 }
 
+void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req_id)
+{
+	struct zebra_if *zif = ifp->info;
+
+	zlog_info("Setting protodown %s - interface %s (%u): reason bitfield change from 0x%x --> 0x%x",
+		  rc ? "on" : "off", ifp->name, ifp->ifindex, zif->protodown_rc, rc);
+	zif->protodown_rc = rc;
+	UNSET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN | ZIF_FLAG_UNSET_PROTODOWN);
+	SET_FLAG(zif->flags, rc ? ZIF_FLAG_SET_PROTODOWN : ZIF_FLAG_UNSET_PROTODOWN);
+#ifdef HAVE_NETLINK
+	dplane_intf_update_request(ifp, req_id);
+#else
+	zlog_warn("Protodown is not supported on this platform");
+#endif
+}
+
 int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason, bool hold)
 {
 	struct zebra_if *zif = ifp->info;
@@ -1394,6 +1410,8 @@ static void zebra_if_addr_update_ctx(struct zebra_dplane_ctx *ctx,
 	if (op != DPLANE_OP_INTF_ADDR_ADD && addr->family == AF_INET &&
 	    !if_has_connected_with_family(ifp, AF_INET))
 		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
+
+	zebra_services_addr_seen(ifp, addr, op == DPLANE_OP_INTF_ADDR_ADD);
 }
 
 static void zebra_if_update_ctx(struct zebra_dplane_ctx *ctx,
@@ -1441,7 +1459,6 @@ static void zebra_if_update_ctx(struct zebra_dplane_ctx *ctx,
 		frrtrace(5, frr_zebra, if_upd_ctx_dplane_result, ifp, down, pd_reason_val,
 			 dplane_ctx_get_op(ctx), 2);
 
-		zif->protodown_error = dplane_ctx_get_errno(ctx) ?: EIO;
 		goto done;
 	}
 
@@ -1455,9 +1472,8 @@ done:
 	/* Clear our dplane flags */
 	UNSET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN);
 	UNSET_FLAG(zif->flags, ZIF_FLAG_UNSET_PROTODOWN);
-	/* a vrrp set's delivery waits for this result */
-	if (zebra_services_vrrp_owns(ifp))
-		zsvc_irb_devices_schedule();
+	if (dplane_ctx_get_req_id(ctx))
+		zebra_services_protodown_result(ifp, ctx);
 }
 
 /*
@@ -1722,6 +1738,9 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 	COND_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_EXTERNAL,
 		  protodown && rc_bitfield &&
 			  !is_if_protodown_reason_only_frr(rc_bitfield));
+	zebra_services_protodown_seen(ifp,
+				      !!(rc_bitfield &
+					 (((uint32_t)1) << if_netlink_get_frr_protodown_r_bit())));
 
 
 	old_protodown = !!ZEBRA_IF_IS_PROTODOWN(zif);

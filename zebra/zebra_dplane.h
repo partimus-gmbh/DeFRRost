@@ -398,6 +398,8 @@ void dplane_ctx_set_status(struct zebra_dplane_ctx *ctx,
  * errno (positive, 0 == none) associated with the result of the request.
  */
 int dplane_ctx_get_errno(const struct zebra_dplane_ctx *ctx);
+/* the identity the requester gave the operation, 0 for none */
+uint32_t dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_errno(struct zebra_dplane_ctx *ctx, int err);
 
 const char *dplane_res2str(enum zebra_dplane_result res);
@@ -1089,12 +1091,18 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 					      const struct connected *ifc);
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc);
+/* as the two above, req_id comes back with the result */
+enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
+						  const struct connected *ifc, bool install,
+						  uint32_t req_id);
 
 /*
  * Enqueue interface link changes for the dataplane.
  */
 enum zebra_dplane_result dplane_intf_add(const struct interface *ifp);
 enum zebra_dplane_result dplane_intf_update(const struct interface *ifp);
+/* as dplane_intf_update(), req_id comes back with the result */
+enum zebra_dplane_result dplane_intf_update_request(const struct interface *ifp, uint32_t req_id);
 enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp);
 
 /*
@@ -1167,10 +1175,14 @@ dplane_local_mac_del(const struct interface *ifp,
 		     const struct interface *bridge_ifp, vlanid_t vid,
 		     const struct ethaddr *mac);
 
-/* The bridge's own local entry of mac in VLAN vid (0: none), added or deleted */
+/*
+ * The bridge's own local entry of mac in VLAN vid (0: none), added or
+ * deleted. req_id comes back with the result (dplane_ctx_get_req_id()).
+ */
 enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 							const struct interface *br_ifp,
-							vlanid_t vid, const struct ethaddr *mac);
+							vlanid_t vid, const struct ethaddr *mac,
+							uint32_t req_id);
 
 enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
 					    const struct interface *bridge_ifp, vlanid_t vid,

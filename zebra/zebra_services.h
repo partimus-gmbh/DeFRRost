@@ -200,17 +200,23 @@ extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
 extern bool zsvc_vni_arp_nd_honor_immutable(vni_t vni);
 
 /*
- * Whether ifp is a device of a vrrp set: zebra alone sets its protodown. A
- * client's protodown request for it is recorded in the interface's
- * protodown_rc_clients and applied when the set lets the device go.
+ * A client's protodown request for ifp (reason on or off): true if a vrrp
+ * set holds the device's protodown, which records the request and applies
+ * it when it lets the device go. false: the request is the client's to make.
  */
-extern bool zebra_services_vrrp_owns(const struct interface *ifp);
+extern bool zebra_services_protodown_client(struct interface *ifp, uint32_t reason, bool on);
+/* The kernel reports whether FRR's protodown reason is set on ifp. */
+extern void zebra_services_protodown_seen(struct interface *ifp, bool frr_reason);
 
 struct zebra_dplane_ctx;
 /* The result of a request for the bridge's own entry of a MAC (DPLANE_MAC_BRIDGE_LOCAL). */
 extern void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx);
 /* The result of an address request (DPLANE_OP_ADDR_INSTALL or _UNINSTALL). */
 extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);
+/* The result of a protodown request made with a request id. */
+extern void zebra_services_protodown_result(struct interface *ifp, struct zebra_dplane_ctx *ctx);
+/* The kernel added (present) or deleted the address p of ifp. */
+extern void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present);
 /* The kernel holds, or no longer holds, the bridge's own entry of mac on vid. */
 extern void zebra_services_bridge_local_seen(ifindex_t br, uint16_t vid, const struct ethaddr *mac,
 					     bool present);

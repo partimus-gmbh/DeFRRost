@@ -527,6 +527,12 @@ struct zebra_dplane_ctx {
 	 */
 	int zd_errno;
 
+	/*
+	 * The requester's identity of the operation, handed back with its
+	 * result: 0 for none.
+	 */
+	uint32_t zd_req_id;
+
 	/* Dplane provider id */
 	uint32_t zd_provider;
 
@@ -805,14 +811,13 @@ static enum zebra_dplane_result lsp_update_internal(struct zebra_lsp *lsp,
 						    enum dplane_op_e op);
 static enum zebra_dplane_result pw_update_internal(struct zebra_pw *pw,
 						   enum dplane_op_e op);
-static enum zebra_dplane_result intf_addr_update_internal(
-	const struct interface *ifp, const struct connected *ifc,
-	enum dplane_op_e op);
-static enum zebra_dplane_result mac_update_common(enum dplane_op_e op, const struct interface *ifp,
-						  const struct interface *br_ifp, vlanid_t vid,
-						  const struct ethaddr *mac, vni_t vni,
-						  const struct ipaddr *vtep_ip, bool sticky,
-						  uint32_t nhg_id, uint32_t update_flags);
+static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
+							  const struct connected *ifc,
+							  enum dplane_op_e op, uint32_t req_id);
+static enum zebra_dplane_result
+mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct interface *br_ifp,
+		  vlanid_t vid, const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
+		  bool sticky, uint32_t nhg_id, uint32_t update_flags, uint32_t req_id);
 static enum zebra_dplane_result
 neigh_update_internal(enum dplane_op_e op, const struct interface *ifp,
 		      const void *link, int link_family,
@@ -1193,6 +1198,13 @@ int dplane_ctx_get_errno(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->zd_errno;
+}
+
+uint32_t dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->zd_req_id;
 }
 
 void dplane_ctx_set_errno(struct zebra_dplane_ctx *ctx, int err)
@@ -4655,6 +4667,7 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_ifindex = filter->filter.ifindex;
 
 	ctx->u.tc_filter.sock = filter->sock;
+	ctx->zd_req_id = filter->req_id;
 	ctx->u.tc_filter.eth_proto = filter->filter.protocol;
 	ctx->u.tc_filter.ip_proto = filter->filter.u.flower.ip_proto;
 
@@ -6089,7 +6102,7 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 	}
 #endif
 
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0);
 }
 
 /*
@@ -6098,12 +6111,23 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc)
 {
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0);
 }
 
-static enum zebra_dplane_result intf_addr_update_internal(
-	const struct interface *ifp, const struct connected *ifc,
-	enum dplane_op_e op)
+/* An address in or out for a requester that knows its result by req_id. */
+enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
+						  const struct connected *ifc, bool install,
+						  uint32_t req_id)
+{
+	return intf_addr_update_internal(ifp, ifc,
+					 install ? DPLANE_OP_ADDR_INSTALL
+						 : DPLANE_OP_ADDR_UNINSTALL,
+					 req_id);
+}
+
+static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
+							  const struct connected *ifc,
+							  enum dplane_op_e op, uint32_t req_id)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret = EINVAL;
@@ -6119,6 +6143,7 @@ static enum zebra_dplane_result intf_addr_update_internal(
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
+	ctx->zd_req_id = req_id;
 
 	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
@@ -6187,8 +6212,8 @@ static enum zebra_dplane_result intf_addr_update_internal(
  *
  * Return:	Result of the change
  */
-static enum zebra_dplane_result
-dplane_intf_update_internal(const struct interface *ifp, enum dplane_op_e op)
+static enum zebra_dplane_result dplane_intf_update_internal(const struct interface *ifp,
+							    enum dplane_op_e op, uint32_t req_id)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret;
@@ -6198,6 +6223,7 @@ dplane_intf_update_internal(const struct interface *ifp, enum dplane_op_e op)
 	ctx = dplane_ctx_alloc();
 
 	ret = dplane_ctx_intf_init(ctx, op, ifp);
+	ctx->zd_req_id = req_id;
 	if (ret == AOK)
 		ret = dplane_update_enqueue(ctx);
 
@@ -6225,7 +6251,7 @@ enum zebra_dplane_result dplane_intf_add(const struct interface *ifp)
 	enum zebra_dplane_result ret = ZEBRA_DPLANE_REQUEST_FAILURE;
 
 	if (ifp)
-		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_INSTALL);
+		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_INSTALL, 0);
 	return ret;
 }
 
@@ -6237,8 +6263,14 @@ enum zebra_dplane_result dplane_intf_update(const struct interface *ifp)
 	enum zebra_dplane_result ret = ZEBRA_DPLANE_REQUEST_FAILURE;
 
 	if (ifp)
-		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_UPDATE);
+		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_UPDATE, 0);
 	return ret;
+}
+
+/* An interface update for a requester that knows its result by req_id. */
+enum zebra_dplane_result dplane_intf_update_request(const struct interface *ifp, uint32_t req_id)
+{
+	return dplane_intf_update_internal(ifp, DPLANE_OP_INTF_UPDATE, req_id);
 }
 
 /*
@@ -6301,9 +6333,8 @@ enum zebra_dplane_result dplane_rem_mac_add(const struct interface *ifp,
 		update_flags |= DPLANE_MAC_WAS_STATIC;
 
 	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid,
-				   mac, vni, vtep_ip, sticky, nhg_id,
-				   update_flags);
+	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid, mac, vni, vtep_ip,
+				   sticky, nhg_id, update_flags, 0);
 	return result;
 }
 
@@ -6321,8 +6352,8 @@ enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
 	update_flags |= DPLANE_MAC_REMOTE;
 
 	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid,
-				   mac, vni, vtep_ip, false, 0, update_flags);
+	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid, mac, vni, vtep_ip,
+				   false, 0, update_flags, 0);
 	return result;
 }
 
@@ -6339,7 +6370,7 @@ enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 	uint32_t update_flags = DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY;
 
 	return mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, 0, mac, vni, vtep_ip,
-				 false, 0, update_flags);
+				 false, 0, update_flags, 0);
 }
 
 /*
@@ -6365,7 +6396,7 @@ enum zebra_dplane_result dplane_local_mac_add(const struct interface *ifp,
 
 	/* Use common helper api */
 	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid, mac, 0, &vtep_ip,
-				   sticky, 0, update_flags);
+				   sticky, 0, update_flags, 0);
 	return result;
 }
 
@@ -6382,18 +6413,19 @@ dplane_local_mac_del(const struct interface *ifp,
 
 	/* Use common helper api */
 	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid, mac, 0, &vtep_ip,
-				   false, 0, 0);
+				   false, 0, 0, 0);
 	return result;
 }
 
 enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 							const struct interface *br_ifp,
-							vlanid_t vid, const struct ethaddr *mac)
+							vlanid_t vid, const struct ethaddr *mac,
+							uint32_t req_id)
 {
 	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
 
 	return mac_update_common(op, br_ifp, br_ifp, vid, mac, 0, &vtep_ip, false, 0,
-				 DPLANE_MAC_BRIDGE_LOCAL);
+				 DPLANE_MAC_BRIDGE_LOCAL, req_id);
 }
 
 /*
@@ -6429,11 +6461,10 @@ void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
 /*
  * Common helper api for MAC address/vxlan updates
  */
-static enum zebra_dplane_result mac_update_common(enum dplane_op_e op, const struct interface *ifp,
-						  const struct interface *br_ifp, vlanid_t vid,
-						  const struct ethaddr *mac, vni_t vni,
-						  const struct ipaddr *vtep_ip, bool sticky,
-						  uint32_t nhg_id, uint32_t update_flags)
+static enum zebra_dplane_result
+mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct interface *br_ifp,
+		  vlanid_t vid, const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
+		  bool sticky, uint32_t nhg_id, uint32_t update_flags, uint32_t req_id)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret;
@@ -6445,6 +6476,7 @@ static enum zebra_dplane_result mac_update_common(enum dplane_op_e op, const str
 
 	ctx = dplane_ctx_alloc();
 	ctx->zd_op = op;
+	ctx->zd_req_id = req_id;
 
 	/* Common init for the ctx */
 	dplane_mac_init(ctx, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky,

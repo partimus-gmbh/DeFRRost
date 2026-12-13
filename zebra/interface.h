@@ -188,14 +188,6 @@ struct zebra_if {
 	 * physical device.
 	 */
 	uint32_t protodown_rc;
-	/*
-	 * The reasons clients asked for while a vrrp set of frr-services owns
-	 * the device (zebra_services_vrrp_owns()): masked from protodown_rc,
-	 * applied when the set lets the device go.
-	 */
-	uint32_t protodown_rc_clients;
-	/* the errno of the last refused protodown request, 0 if none */
-	int protodown_error;
 
 	/* list of zebra_mac entries using this interface as destination */
 	struct list *mac_list;
@@ -319,6 +311,11 @@ extern void cli_show_affinity(struct vty *vty, const struct lyd_node *dnode,
  * interface is protodown while any reason holds it: dropping one leaves
  * it down for the others.
  */
+/*
+ * Ask the kernel for the reason bitfield rc, whatever zebra believes the
+ * kernel holds: req_id comes back with the result.
+ */
+extern void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req_id);
 extern int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason,
 				     bool hold);
 extern void if_ip_address_install(struct interface *ifp, struct prefix *prefix,

@@ -620,6 +620,7 @@ void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx)
 	struct zebra_tc_result result = {
 		.op = dplane_ctx_get_op(ctx),
 		.sock = dplane_ctx_tc_get_sock(ctx),
+		.req_id = dplane_ctx_get_req_id(ctx),
 		.done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS,
 		.ifindex = dplane_ctx_get_ifindex(ctx),
 	};
