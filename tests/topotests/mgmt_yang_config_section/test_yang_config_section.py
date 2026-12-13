@@ -26,6 +26,7 @@ the per-daemon configuration. vtysh -C, vtysh -m and frr-reload.py know the
 section too.
 """
 
+import contextlib
 import json
 import os
 import signal
@@ -2831,6 +2832,129 @@ def test_service_script_profile_check_first(tgen):
         assert PROFILE_REFUSED not in out, out
     finally:
         r1.cmd("rm -rf %s %s /var/run/frr/%s" % (confdir, workdir, space))
+
+
+# watchfrr for the service script (watchfrr_wrap of the daemons file): a
+# process that the signal of a stop (INT, which a background job of sh
+# ignores) or of a reload (USR1) ends, named in watchfrr's pidfile
+FAKE_WATCHFRR = r"""#!/bin/sh
+python3 -c 'import signal, time
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+time.sleep(300)' < /dev/null > /dev/null 2>&1 &
+echo $! > RUNDIR/watchfrr.pid
+"""
+
+# the reload tool of the service scripts (RELOAD_SCRIPT of the daemons
+# file): it keeps its arguments and exits with the status its file holds
+FAKE_RELOAD = r"""#!/bin/sh
+echo "$@" > WORKDIR/reload.args
+exit $(cat WORKDIR/reload.status)
+"""
+
+
+def fake_reload_tool(node, workdir, status):
+    "Make FAKE_RELOAD in workdir exit with status, its arguments unset."
+    write_daemon_file(node, workdir + "/reload.status", "%d\n" % status)
+    node.cmd_raises("rm -f %s/reload.args" % workdir)
+
+
+INIT_SCRIPT = "/usr/lib/frr/frr"
+INIT_DAEMONS = "/etc/frr/daemons"
+
+
+@contextlib.contextmanager
+def fake_service(node, space):
+    """The path space space, whose daemons file makes frrinit.sh start
+    FAKE_WATCHFRR for watchfrr and run FAKE_RELOAD for the reload tool.
+    Yields the directory of the two (the tool is its reload). /etc/frr/daemons
+    makes the init script frr run the tool too: the init script knows no
+    path space. Everything is stopped and removed after the block."""
+    confdir = "/etc/frr/" + space
+    workdir = "/tmp/" + space
+    rundir = "/var/run/frr/" + space
+    tool = workdir + "/reload"
+    had_daemons = node.cmd("test -e %s && echo yes" % INIT_DAEMONS).strip() == "yes"
+    saved_daemons = node.cmd("cat %s 2>/dev/null" % INIT_DAEMONS)
+    try:
+        node.cmd_raises(
+            "rm -rf %s %s %s; mkdir -p %s %s"
+            % ((confdir, workdir, rundir) + (confdir, workdir))
+        )
+        for name, script in (("watchfrr", FAKE_WATCHFRR), ("reload", FAKE_RELOAD)):
+            text = script.replace("RUNDIR", rundir).replace("WORKDIR", workdir)
+            write_daemon_file(node, "%s/%s" % (workdir, name), text, mode=0o755)
+        write_daemon_file(
+            node,
+            confdir + "/daemons",
+            "watchfrr_wrap=%s/watchfrr\nRELOAD_SCRIPT=%s\n" % (workdir, tool),
+        )
+        write_daemon_file(node, confdir + "/frr.conf", "!\n")
+        write_daemon_file(node, INIT_DAEMONS, "RELOAD_SCRIPT=%s\n" % tool)
+        assert node.cmd("test -x %s && echo yes" % INIT_SCRIPT).strip() == "yes"
+        yield workdir
+    finally:
+        service_script(node, space, "stop " + space, workdir)
+        if had_daemons:
+            write_daemon_file(node, INIT_DAEMONS, saved_daemons)
+        else:
+            node.cmd("rm -f %s" % INIT_DAEMONS)
+        node.cmd("rm -rf %s %s %s" % (confdir, workdir, rundir))
+
+
+def init_script(node, args, cwd="/"):
+    "The init script frr with args: (exit status, output, error output)."
+    return node.net.cmd_status("cd %s && %s %s" % (cwd, INIT_SCRIPT, args), warn=False)
+
+
+def test_service_script_reload_status(tgen):
+    """A reload of the service scripts (frrinit.sh, which the systemd units
+    run for a reload, and the init script frr) exits with the status of the
+    reload tool. It fails when the tool is missing, and frrinit.sh fails
+    when it cannot restart watchfrr."""
+    r1 = tgen.gears["r1"]
+    space = "reload-status"
+    with fake_service(r1, space) as workdir:
+        tool = workdir + "/reload"
+        # reload takes its second word as the path space and as the file
+        # to load, relative to the working directory
+        write_daemon_file(r1, "%s/%s" % (workdir, space), "!\n")
+
+        status, out = service_script(r1, space, "start " + space, workdir)
+        assert status == 0, out
+        fake_reload_tool(r1, workdir, 0)
+        status, out = service_script(r1, space, "reload " + space, workdir)
+        assert status == 0, out
+        assert r1.cmd("cat %s/reload.args" % workdir).strip(), out
+
+        fake_reload_tool(r1, workdir, 3)
+        status, out = service_script(r1, space, "reload " + space, workdir)
+        assert status == 3, "a failed reload tool, frrinit.sh exits %d: %s" % (
+            status,
+            out,
+        )
+
+        # watchfrr is not running: the reload cannot restart it
+        status, out = service_script(r1, space, "stop " + space, workdir)
+        assert status == 0, out
+        fake_reload_tool(r1, workdir, 0)
+        status, out = service_script(r1, space, "reload " + space, workdir)
+        assert status != 0, out
+        assert "Cannot stop watchfrr" in out, out
+
+        r1.cmd_raises("mv %s %s.gone" % (tool, tool))
+        status, out = service_script(r1, space, "reload " + space, workdir)
+        assert status != 0, out
+        r1.cmd_raises("mv %s.gone %s" % (tool, tool))
+
+        for want in (0, 3):
+            fake_reload_tool(r1, workdir, want)
+            status, out, err = init_script(r1, "reload", workdir)
+            assert status == want, (want, status, out + err)
+            assert r1.cmd("cat %s/reload.args" % workdir).strip(), out + err
+        write_daemon_file(r1, INIT_DAEMONS, "RELOAD_SCRIPT=%s.gone\n" % tool)
+        status, out, err = init_script(r1, "reload", workdir)
+        assert status != 0, "frr reload without its tool exits 0: %s" % (out + err)
+        assert "frr-pythontools" in err, (out, err)
 
 
 def test_mgmtd_own_file(tgen):
