@@ -47,6 +47,8 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZNEIGH_ENT, "Zebra neigh entry");
 #define ZEBRA_NUD_NOARP	      0x40
 #define ZEBRA_NUD_PERMANENT   0x80
 #define ZEBRA_NUD_NONE	      0x00
+/* the kernel's ndm_flags of a row of a device's own table (NTF_SELF) */
+#define ZEBRA_NTF_SELF 0x02
 
 #define ZEBRA_NTF_EXT_LEARNED 0x10
 
@@ -613,12 +615,18 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	/*
 	 * The bridge's own entry of a MAC (bridge fdb ... dev BRIDGE self
 	 * local): the local delivery of an frr-services set's MAC owns it,
-	 * EVPN or not.
+	 * EVPN or not. The kernel sends a row of the bridge's forwarding
+	 * database without NTF_SELF (and with NDA_MASTER); a dump of the
+	 * bridge also lists the device's unicast and multicast address lists
+	 * as permanent NTF_SELF rows, which a macvlan above the bridge fills:
+	 * those are no entry.
 	 */
 	if (ifp && ifp->info && IS_ZEBRA_IF_BRIDGE(ifp)) {
 		bool present = op == DPLANE_OP_NEIGH_INSTALL &&
 			       (dplane_ctx_mac_get_ndm_state(ctx) & ZEBRA_NUD_PERMANENT);
 
+		if (dplane_ctx_mac_get_ndm_flags(ctx) & ZEBRA_NTF_SELF)
+			return;
 		if (op == DPLANE_OP_NEIGH_INSTALL || op == DPLANE_OP_NEIGH_DELETE)
 			zebra_services_bridge_local_seen(ifp->ifindex, dplane_ctx_mac_get_vlan(ctx),
 							 dplane_ctx_mac_get_addr(ctx), present);
