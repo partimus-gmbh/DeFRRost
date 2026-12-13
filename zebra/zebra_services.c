@@ -1137,6 +1137,8 @@ struct zsvc_vrrp_inst {
 	bool reported;			   /* vrrpd reported a state */
 	struct zapi_svc_vrrp_state state;
 	bool seen; /* a vrrp set had it in the pass that runs */
+	/* a device of its binding went: bound anew in the next pass, no report counts */
+	bool stale;
 };
 
 /* the vrrpd that asked for the bindings (ZEBRA_SVC_VRRP_SUBSCRIBE) */
@@ -1372,7 +1374,7 @@ static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
 			inst->seen = true;
 			b.key = key;
 			zsvc_vrrp_bind(set, svi, &insts[i], &b);
-			if (inst->sent && b.bound == inst->bind.bound &&
+			if (inst->sent && !inst->stale && b.bound == inst->bind.bound &&
 			    b.parent == inst->bind.parent && b.device == inst->bind.device &&
 			    b.device4 == inst->bind.device4 && !strcmp(b.reason, inst->bind.reason))
 				continue;
@@ -1380,6 +1382,7 @@ static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
 			b.generation = ++zsvc_vrrp_generation;
 			inst->bind = b;
 			inst->reported = false;
+			inst->stale = false;
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug("frr-services: vpls %s set %s: VRRP %s instance %s%s",
 					   vpls->name, set->name, ipv6 ? "IPv6" : "IPv4",
@@ -1478,7 +1481,8 @@ void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_sta
 	}
 	/* a report counts only for the binding zebra sent last */
 	inst = zsvc_vrrp_inst_find(&st->key);
-	if (!inst || !inst->sent || !inst->bind.bound || st->generation != inst->bind.generation) {
+	if (!inst || !inst->sent || inst->stale || !inst->bind.bound ||
+	    st->generation != inst->bind.generation) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("frr-services: l3vpn %s vpls %s set %s: VRRP %s state of binding %u ignored, the binding is %u%s",
 				   st->key.l3vpn, st->key.vpls, st->key.set,
@@ -4241,6 +4245,7 @@ void zebra_services_protodown_seen(struct interface *ifp, bool frr_reason)
 void zebra_services_if_gone(struct interface *ifp)
 {
 	ifindex_t ifindex = ifp->ifindex;
+	struct zsvc_vrrp_inst **v;
 	struct zsvc_delivery **i;
 	struct zsvc_real *r;
 
@@ -4260,6 +4265,17 @@ void zebra_services_if_gone(struct interface *ifp)
 			zsvc_kobj_free(k);
 		else
 			k++;
+	/*
+	 * A binding of the interface is of a device that is gone: the next
+	 * pass binds anew with a new generation, also to a device made again
+	 * at the same ifindex, and vrrpd's report of the old one is void.
+	 */
+	darr_foreach_p (zsvc_vrrp_insts, v)
+		if ((*v)->bind.parent == ifindex || (*v)->bind.device == ifindex ||
+		    (*v)->bind.device4 == ifindex) {
+			(*v)->stale = true;
+			(*v)->reported = false;
+		}
 	zsvc_irb_devices_schedule();
 }
 
