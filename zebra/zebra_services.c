@@ -2818,6 +2818,7 @@ struct zsvc_kobj {
 	enum zsvc_kstate seen;
 	struct ethaddr seen_mac; /* F: the MAC of the filter seen in */
 	uint8_t seen_len;	 /* A: the length the device last had it with */
+	uint32_t seen_flags;	 /* A: ZSVC_ADDR_FLAGS of the address seen in */
 
 	/* the outstanding operation: its identity (0: none), what it asks */
 	uint32_t op;
@@ -2836,6 +2837,23 @@ struct zsvc_kobj {
 };
 
 static struct zsvc_kobj **zsvc_kobjs; /* darr */
+
+/* the flags of an address that tell whether the kernel uses it */
+#define ZSVC_ADDR_FLAGS (ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED | ZEBRA_IFA_NODAD)
+
+/*
+ * Whether an address of a vrrp set with the flags seen is one the kernel
+ * uses and keeps using: not tentative, no failed duplicate address
+ * detection, and for IPv6 added without detection, which the kernel
+ * repeats at every link up otherwise, so a takeover would wait for it and
+ * could fail it.
+ */
+static bool zsvc_addr_usable(const struct prefix *p, uint32_t flags)
+{
+	if (CHECK_FLAG(flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED))
+		return false;
+	return p->family != AF_INET6 || CHECK_FLAG(flags, ZEBRA_IFA_NODAD);
+}
 static void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac,
 			      uint32_t req_id);
 static void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id);
@@ -2945,8 +2963,10 @@ static struct zsvc_kobj *zsvc_kobj_get(const struct zsvc_kobj *key)
 		struct connected *c = zsvc_if_addr_find(ifp, &o->addr);
 
 		o->seen = c ? ZSVC_K_IN : ZSVC_K_OUT;
-		if (c)
+		if (c) {
 			o->seen_len = c->address->prefixlen;
+			o->seen_flags = c->flags & ZSVC_ADDR_FLAGS;
+		}
 	}
 	/* taking the device: the clients' reasons are recorded, then masked */
 	if (ifp && ifp->info && o->kind == ZSVC_KP)
@@ -3037,8 +3057,12 @@ static bool zsvc_kobj_confirmed(const struct zsvc_kobj *o)
 			return o->seen == ZSVC_K_OUT;
 		return o->seen == ZSVC_K_IN && !memcmp(&o->seen_mac, &o->mac, ETH_ALEN);
 	case ZSVC_KE:
-	case ZSVC_KA:
 		return o->seen == (o->want ? ZSVC_K_IN : ZSVC_K_OUT);
+	case ZSVC_KA:
+		/* an address the kernel does not use yet, or never will, is not in */
+		if (o->want)
+			return o->seen == ZSVC_K_IN && zsvc_addr_usable(&o->addr, o->seen_flags);
+		return o->seen == ZSVC_K_OUT;
 	case ZSVC_KP:
 		ifp = zsvc_if_lookup(o->ifindex);
 		if (!ifp || !ifp->info)
@@ -3068,6 +3092,14 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 	 */
 	if (o->kind == ZSVC_KF && o->want && o->seen == ZSVC_K_OTHER)
 		o->op_want = 0;
+	/*
+	 * A set's address on its device is zebra's: one the kernel does not
+	 * use, in or after duplicate address detection, is deleted and added
+	 * again without it once the delete is confirmed.
+	 */
+	if (o->kind == ZSVC_KA && o->want && o->seen == ZSVC_K_IN &&
+	    !zsvc_addr_usable(&o->addr, o->seen_flags))
+		o->op_want = 0;
 	o->op_contradicted = false;
 	o->op_deadline = zsvc_now_ms() + ZSVC_OP_DEADLINE_MS;
 	zsvc_retry_arm(o->op_deadline);
@@ -3088,18 +3120,22 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 						     ifp, o->vid, &o->mac, o->op);
 		break;
 	case ZSVC_KA:
-		/* out: the kernel's own address, its peer included, is deleted */
-		c = o->want ? NULL : zsvc_if_addr_find(ifp, &o->addr);
+		/*
+		 * out: the kernel's own address, its peer included, is deleted.
+		 * in: an IPv6 address goes without duplicate address detection,
+		 * so a takeover never waits for it and cannot fail it.
+		 */
+		c = o->op_want ? NULL : zsvc_if_addr_find(ifp, &o->addr);
 		if (!c) {
 			p = o->addr;
-			if (!o->want && o->seen_len)
+			if (!o->op_want && o->seen_len)
 				p.prefixlen = o->seen_len;
 			tmp.address = &p;
-			if (o->want && p.family == AF_INET6)
+			if (o->op_want && p.family == AF_INET6)
 				SET_FLAG(tmp.flags, ZEBRA_IFA_NODAD);
 			c = &tmp;
 		}
-		(void)dplane_intf_addr_request(ifp, c, o->want, o->op);
+		(void)dplane_intf_addr_request(ifp, c, o->op_want, o->op);
 		break;
 	case ZSVC_KP:
 		o->op_rc = zsvc_p_rc(o, ifp->info, o->want);
@@ -3193,8 +3229,12 @@ static void zsvc_kobj_result(struct zsvc_kobj *o, int error)
 			o->seen = in ? ZSVC_K_IN : ZSVC_K_OUT;
 		if (o->kind == ZSVC_KF && in)
 			o->seen_mac = o->op_mac;
-		if (o->kind == ZSVC_KA && in && !o->op_contradicted)
-			o->seen_len = o->addr.prefixlen;
+		if (o->kind == ZSVC_KA && !o->op_contradicted) {
+			if (in)
+				o->seen_len = o->addr.prefixlen;
+			/* zebra adds an IPv6 address without detection */
+			o->seen_flags = in && o->addr.family == AF_INET6 ? ZEBRA_IFA_NODAD : 0;
+		}
 	}
 	o->op_contradicted = false;
 	zsvc_irb_devices_schedule();
@@ -4336,6 +4376,7 @@ void zebra_services_addr_result(struct zebra_dplane_ctx *ctx)
 {
 	bool install = dplane_ctx_get_op(ctx) == DPLANE_OP_ADDR_INSTALL;
 	struct zsvc_kobj *o = zsvc_kobj_of_req(ZSVC_KA, dplane_ctx_get_req_id(ctx));
+	bool present = false, contradicted;
 	int error = 0;
 
 	if (!o)
@@ -4343,11 +4384,25 @@ void zebra_services_addr_result(struct zebra_dplane_ctx *ctx)
 	if (dplane_ctx_get_status(ctx) != ZEBRA_DPLANE_REQUEST_SUCCESS) {
 		error = dplane_ctx_get_errno(ctx) ?: EIO;
 		/* already so */
-		if ((install && error == EEXIST) ||
+		if (install && error == EEXIST)
+			present = true;
+		if (present ||
 		    (!install && (error == EADDRNOTAVAIL || error == ENOENT || error == ESRCH)))
 			error = 0;
 	}
+	contradicted = o->op_contradicted;
 	zsvc_kobj_result(o, error);
+	/*
+	 * An address that was there already has the flags the kernel gave
+	 * it. One zebra has not heard of yet has flags nobody knows: it is
+	 * taken as unusable, so it is added again without detection.
+	 */
+	if (present && !contradicted) {
+		struct interface *ifp = zsvc_if_lookup(o->ifindex);
+		struct connected *c = ifp ? zsvc_if_addr_find(ifp, &o->addr) : NULL;
+
+		o->seen_flags = c ? c->flags & ZSVC_ADDR_FLAGS : ZEBRA_IFA_TENTATIVE;
+	}
 }
 
 void zebra_services_protodown_result(struct interface *ifp, struct zebra_dplane_ctx *ctx)
@@ -4381,7 +4436,8 @@ void zebra_services_bridge_local_seen(ifindex_t br, vlanid_t vid, const struct e
 	zsvc_irb_devices_schedule_run();
 }
 
-void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present)
+void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present,
+			      uint32_t flags)
 {
 	struct zsvc_kobj key = { .kind = ZSVC_KA, .ifindex = ifp->ifindex, .addr = *p };
 	struct zsvc_kobj *o = zsvc_kobj_find(&key);
@@ -4389,6 +4445,7 @@ void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, boo
 	if (!o)
 		return;
 	zsvc_kobj_seen(o, present ? ZSVC_K_IN : ZSVC_K_OUT, NULL);
+	o->seen_flags = present ? flags & ZSVC_ADDR_FLAGS : 0;
 	if (present)
 		o->seen_len = p->prefixlen;
 	zsvc_irb_devices_schedule();
@@ -4499,10 +4556,30 @@ static const struct zsvc_kobj *zsvc_real_refused(const struct zsvc_delivery *d,
 }
 
 /*
+ * An address of a serving realization that the kernel holds but does not
+ * use, or would test again at a link up (zsvc_addr_usable()): the steps
+ * after it wait while zebra adds it again. NULL if none.
+ */
+static const struct zsvc_kobj *zsvc_real_unusable(const struct zsvc_real *r)
+{
+	for (uint k = 0; k < darr_len(r->a); k++) {
+		struct zsvc_kobj key = { .kind = ZSVC_KA, .ifindex = r->dev, .addr = r->a[k].p };
+		const struct zsvc_kobj *o = zsvc_kobj_find(&key);
+
+		if (o && o->want && o->seen == ZSVC_K_IN &&
+		    !zsvc_addr_usable(&o->addr, o->seen_flags))
+			return o;
+	}
+	return NULL;
+}
+
+/*
  * What a delivery of the set's MACs has to tell, described into buf: a
  * step the kernel refused, of the current realization, of a retired one
- * or of the address-less carrier, and what it leaves; or else an address
- * added as a host address for want of a subnet that holds it.
+ * or of the address-less carrier, and what it leaves; an address of the
+ * serving realization the kernel does not use, which the steps after it
+ * wait for; or else an address added as a host address for want of a
+ * subnet that holds it.
  */
 static bool zsvc_delivery_detail(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
 				 char *buf, size_t len)
@@ -4524,7 +4601,23 @@ static bool zsvc_delivery_detail(const struct zsvc_vpls *vpls, const struct zsvc
 				zsvc_kobj_refusal(o, buf, len);
 				return true;
 			}
-			if (r != &d->cur || !d->serving || host)
+			if (r != &d->cur || !d->serving)
+				continue;
+			o = zsvc_real_unusable(r);
+			if (o) {
+				struct interface *dev = zsvc_if_lookup(r->dev);
+
+				snprintfrr(buf, len,
+					   "%pFX on %s %s: zebra adds it again without duplicate address detection, the steps after it wait",
+					   &o->addr, dev ? dev->name : "the device",
+					   CHECK_FLAG(o->seen_flags, ZEBRA_IFA_DADFAILED)
+						   ? "failed duplicate address detection"
+					   : CHECK_FLAG(o->seen_flags, ZEBRA_IFA_TENTATIVE)
+						   ? "is tentative"
+						   : "is under duplicate address detection");
+				return true;
+			}
+			if (host)
 				continue;
 			for (uint k = 0; k < darr_len(r->a) && !host; k++)
 				if (r->a[k].full) {

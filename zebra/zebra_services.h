@@ -215,8 +215,9 @@ extern void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx);
 extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);
 /* The result of a protodown request made with a request id. */
 extern void zebra_services_protodown_result(struct interface *ifp, struct zebra_dplane_ctx *ctx);
-/* The kernel added (present) or deleted the address p of ifp. */
-extern void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present);
+/* The kernel added (present) or deleted the address p of ifp, with its ZEBRA_IFA_* flags. */
+extern void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present,
+				     uint32_t flags);
 /* The kernel holds, or no longer holds, the bridge's own entry of mac on vid. */
 extern void zebra_services_bridge_local_seen(ifindex_t br, uint16_t vid, const struct ethaddr *mac,
 					     bool present);

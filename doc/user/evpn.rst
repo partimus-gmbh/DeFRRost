@@ -1219,7 +1219,13 @@ the length of the subnet that holds it: from a unique address of the
 bridge domain, else from an address on the SVI, else the length zebra saw
 on the macvlan before, else ``/32`` or ``/128``, which ``advertise-detail``
 names, as the master then has no route to the subnet from that address.
-IPv6 addresses go on without duplicate address detection. vrrpd needs none
+IPv6 addresses go on without duplicate address detection, the set's and the
+virtual link-local alike, so a takeover never waits for it and cannot fail
+it. An adopted IPv6 address that is still tentative, failed the detection,
+or was added with it (the kernel tests it again when a protodown device
+comes up) is no address of the node: the steps after it wait, and zebra
+deletes it and adds it again without the detection. ``advertise-detail``
+names it meanwhile. vrrpd needs none
 of them on a backup: its advertisements leave from the SVI's addresses and
 ``show vrrp`` lists the configured ones. With the addresses off a backup,
 its bridge answers a host behind it from the master's route, also with

@@ -1321,6 +1321,10 @@ static void zebra_if_addr_update_ctx(struct zebra_dplane_ctx *ctx,
 	else
 		UNSET_FLAG(flags, ZEBRA_IFA_DADFAILED);
 
+	/* added without duplicate address detection, which a link up repeats otherwise */
+	if (dplane_ctx_intf_is_nodad(ctx))
+		SET_FLAG(flags, ZEBRA_IFA_NODAD);
+
 	/* Is there a peer or broadcast address? */
 	dest = dplane_ctx_get_intf_dest(ctx);
 	if (dest->prefixlen == 0)
@@ -1380,7 +1384,7 @@ static void zebra_if_addr_update_ctx(struct zebra_dplane_ctx *ctx,
 	    !if_has_connected_with_family(ifp, AF_INET))
 		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
 
-	zebra_services_addr_seen(ifp, addr, op == DPLANE_OP_INTF_ADDR_ADD);
+	zebra_services_addr_seen(ifp, addr, op == DPLANE_OP_INTF_ADDR_ADD, flags);
 }
 
 static void zebra_if_update_ctx(struct zebra_dplane_ctx *ctx,
