@@ -27,8 +27,10 @@ Matrix:
   2 speaks version 3 in both families and group 3 version 2. gwb's master
   moved to gw1 by priority and back, gw stays with gw1 and both keep their
   versions.
-- The SVI under the sets deleted on the backup gw2, then on the master
-  gw1: vrrpd of each keeps running and has no virtual router left on it.
+- The SVI under the set gw, which no configuration names, deleted on the
+  master gw1 and, in a second case, on the backup gw2: vrrpd keeps
+  running, the set names why it does not serve, the other gateway serves,
+  and once the SVI is made again gw1 is master again.
 """
 
 import json
@@ -62,6 +64,7 @@ from vrrp_common import (
     check_delivery,
     check_master,
     check_remote_mac,
+    check_role,
     check_set_state,
     check_vteps,
     edit_ok,
@@ -75,6 +78,7 @@ from vrrp_common import (
     unique_mac,
     vip,
     vrrp_oper,
+    vrrp_devices,
     vrrp_set,
     vrrpd_router,
 )
@@ -360,8 +364,8 @@ def test_version2_next_to_version3():
 
 
 def check_vrrpd_without_svi(node):
-    """vrrpd of node answers and has no virtual router of a set on SVI,
-    which is gone."""
+    """vrrpd of node answers and has no virtual router on SVI, which is
+    gone, and the set gw names why it does not serve."""
     out = node.vtysh_cmd("show vrrp json", isjson=False, daemon="vrrpd")
     try:
         routers = json.loads(out)
@@ -370,19 +374,34 @@ def check_vrrpd_without_svi(node):
     left = [vr for vr in routers if vr.get("interface") == SVI]
     if left:
         return "%s: virtual routers on the deleted %s: %s" % (node.name, SVI, left)
-    return None
+    oper = vrrp_oper(node)
+    for fam in ("ipv4", "ipv6"):
+        if oper.get("%s-state" % fam) == "master":
+            return "%s: gw %s-state master without %s: %s" % (node.name, fam, SVI, oper)
+    return check_set_state(node, VNI, "not-bound", "anycast", "gw")
 
 
-def test_svi_deleted_under_sets():
-    """The SVI under the sets is deleted on the backup gw2, then on the
-    master gw1: vrrpd of each keeps running, with no virtual router left on
-    the SVI. The last test of the module: nothing is made again."""
+@pytest.mark.parametrize("gw, master", [("gw1", "gw2"), ("gw2", "gw1")])
+def test_svi_deleted_under_set(gw, master):
+    """The set gw alone on both gateways. The SVI under it, which no
+    configuration names, is deleted on gw (the master gw1, then the
+    backup gw2): vrrpd of gw keeps running, with no virtual router left on
+    the SVI, the set names why it does not serve, and the other gateway
+    serves. The SVI and its devices made again: gw1 is master again."""
     tgen = _tgen()
-    for gw in ("gw2", "gw1"):
-        node = tgen.gears[gw]
-        node.cmd_raises("ip link del %s" % SVI)
+    node = tgen.gears[gw]
+    for g in GATEWAYS:
+        configure(tgen, g)
+    expect(check_master, tgen, "gw1", count=60)
+    node.vtysh_cmd("debug vrrp zebra", daemon="vrrpd")
+    node.cmd_raises("ip link del %s" % SVI)
+    try:
         expect(check_vrrpd_without_svi, node, count=30)
         holds(check_vrrpd_without_svi, node, seconds=3)
+        expect(check_role, tgen.gears[master], "master", count=60)
+    finally:
+        vrrp_devices(node)
+    expect(check_master, tgen, "gw1", count=90)
     assert not tgen.routers_have_failure(), tgen.errors
 
 
