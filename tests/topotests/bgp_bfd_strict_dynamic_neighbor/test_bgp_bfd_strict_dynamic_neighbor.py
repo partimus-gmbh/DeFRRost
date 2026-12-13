@@ -80,6 +80,11 @@ def _bfd_session_source_resolved(r2):
     return "no BFD session to 192.0.2.1"
 
 
+# R2 resets every connection it held, and R1 doubles its start timer with each
+# reset, up to two minutes. A wait for R1's next attempt covers that.
+NEXT_ATTEMPT = 150
+
+
 def _bgp_dynamic_neighbor_gone(r2):
     try:
         output = json.loads(r2.vtysh_cmd("show bgp neighbor 192.0.2.1 json"))
@@ -144,7 +149,7 @@ def test_bgp_bfd_strict_dynamic_neighbor_hold_time():
 
     step("Wait for R2 to hold an incoming connection")
     test_func = functools.partial(_bgp_dynamic_neighbor_held, r2)
-    _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
+    _, result = topotest.run_and_expect(test_func, None, count=NEXT_ATTEMPT, wait=1)
     assert result is None, "R2 did not hold the dynamic neighbor connection"
 
     step("Check that R2 drops the held dynamic neighbor once the hold time expires")
@@ -186,7 +191,7 @@ def test_bgp_bfd_strict_dynamic_neighbor_established():
 
     step("Check that both sides establish the session once BFD is up")
     test_func = functools.partial(_bgp_established, r2, "192.0.2.1")
-    _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
+    _, result = topotest.run_and_expect(test_func, None, count=NEXT_ATTEMPT, wait=1)
     assert result is None, "R2 did not establish the session after BFD came up"
 
     test_func = functools.partial(_bgp_established, r1, "192.0.2.2")
