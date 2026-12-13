@@ -37,6 +37,10 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
   the set holds it is kept when the set lets the device go, and the set
   takes the device over from it again: the kernel never reports the
   device out of protodown in between.
+- Another program's protodown reason on the backup's device while the set
+  holds it: the node becoming master takes zebra's reason off, the device
+  stays down for the other reason with no refusal named, and serves once
+  that program lets go.
 """
 
 import json
@@ -532,6 +536,69 @@ def test_client_hold_kept_across_set():
         released,
         watch.events,
     )
+    expect(check_master, tgen, "gw1", count=60)
+
+
+# a protodown reason of another program, and zebra's own (its default bit)
+OTHER_REASON = "1"
+FRR_REASON = "7"
+
+
+def kernel_reasons(node, dev):
+    "The protodown reasons the kernel reports for dev, as strings."
+    k = json.loads(node.cmd_raises("ip -d -j link show dev %s" % dev))[0]
+    return {str(r) for r in k.get("proto_down_reason", [])}
+
+
+def check_reason_released(node, dev):
+    """node is master of the set, the kernel holds dev protodown for the
+    other program's reason alone: zebra's reason is off, the set names no
+    refused protodown step."""
+    r = check_role(node, "master")
+    if r:
+        return r
+    reasons = kernel_reasons(node, dev)
+    if reasons != {OTHER_REASON}:
+        return "%s %s: the kernel reports the reasons %s, expected %s alone" % (
+            node.name,
+            dev,
+            sorted(reasons),
+            OTHER_REASON,
+        )
+    detail = anycast_oper(node, VNI).get("advertise-detail", "")
+    if "refused protodown" in detail:
+        return "%s: advertise-detail %r names a refused protodown" % (node.name, detail)
+    return None
+
+
+def test_reason_released_under_another_reason():
+    """Another program holds the backup gw2's IPv4 device protodown by its
+    own reason while the set holds it. gw2 at priority 200 becomes master:
+    the kernel keeps the device down for the other reason, zebra's reason
+    is off and the set names no refusal. The other reason and the flag
+    cleared by that program: gw2 serves."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("ip link set %s protodown_reason %s on" % (VRRP_DEV4, OTHER_REASON))
+    try:
+        expect(
+            lambda: None
+            if kernel_reasons(gw2, VRRP_DEV4) == {OTHER_REASON, FRR_REASON}
+            else "reasons %s" % sorted(kernel_reasons(gw2, VRRP_DEV4)),
+            count=30,
+        )
+        set_priority(tgen, "gw2", 200)
+        expect(check_reason_released, gw2, VRRP_DEV4, count=60)
+        holds(check_reason_released, gw2, VRRP_DEV4, seconds=3)
+    finally:
+        gw2.cmd(
+            "ip link set %s protodown_reason %s off protodown off"
+            % (VRRP_DEV4, OTHER_REASON)
+        )
+    try:
+        expect(check_master, tgen, "gw2", count=60)
+    finally:
+        set_priority(tgen, "gw2", PRIORITY["gw2"])
     expect(check_master, tgen, "gw1", count=60)
 
 
