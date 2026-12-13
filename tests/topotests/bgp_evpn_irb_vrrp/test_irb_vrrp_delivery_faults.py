@@ -17,7 +17,8 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
 - The kernel refuses the bridge's own entry on the node becoming master
   (the bridge itself has no VLAN of the bridge domain): the node keeps its
   drop filter and stays held, its set names the refusal, and once the VLAN
-  is back the node serves without any other event.
+  is back the node serves without any other event. Its drop filter or
+  its protodown taken off by hand meanwhile, zebra puts it back.
 - The kernel refuses the drop filter on the node leaving master (a filter
   of another at zebra's preference with another protocol): the node keeps
   the bridge's own entry until the filter is in, and its set names the
@@ -129,6 +130,7 @@ from vrrp_common import (
     zebra_mac,
 )
 from irb_edge_common import (
+    DELIVERY_PREF,
     MODULE,
     VPLS,
     addr,
@@ -347,6 +349,41 @@ def test_entry_refused_keeps_node_held():
         set_priority(tgen, "gw1", 50)
         expect(check_entry_refused, gw2, count=60)
         holds(check_entry_refused, gw2, seconds=5)
+    finally:
+        gw2.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
+        local_fdb(gw2, unique_mac("gw2", VNI), VNI)
+    try:
+        for mac in MACS:
+            expect(check_delivery, gw2, mac, True, count=30)
+    finally:
+        set_priority(tgen, "gw1", PRIORITY["gw1"])
+    expect(check_master, tgen, "gw1", count=60)
+
+
+@pytest.mark.parametrize("protection", ["filter", "protodown"])
+def test_blocked_promotion_restores_protection(protection):
+    """gw2 becomes master while the kernel refuses its bridge entry, and
+    stays held. Then its drop filter of the IPv4 MAC, or the protodown of
+    its IPv6 device, is taken off by hand: zebra puts it back while the
+    promotion waits for the entry."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("bridge vlan del vid %d dev bridge self" % VNI)
+    try:
+        set_priority(tgen, "gw1", 50)
+        expect(check_entry_refused, gw2, count=60)
+        if protection == "filter":
+            gw2.cmd_raises(
+                "tc filter del dev %s ingress pref %d handle 0x%x protocol all flower"
+                % (SVI, DELIVERY_PREF, delivery_handle(VRRP_MAC4))
+            )
+        else:
+            gw2.cmd_raises(
+                "ip link set %s protodown_reason %s off protodown off"
+                % (VRRP_DEV6, FRR_REASON)
+            )
+        expect(check_entry_refused, gw2, count=30)
+        holds(check_entry_refused, gw2, seconds=3)
     finally:
         gw2.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
         local_fdb(gw2, unique_mac("gw2", VNI), VNI)
