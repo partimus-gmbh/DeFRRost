@@ -1682,7 +1682,7 @@ DEFPY (tc_clsact,
 
 DEFPY (tc_ingress_drop,
        tc_ingress_drop_cmd,
-       "sharp tc dev IFNAME$ifname ingress preference (1-65535)$pref handle (1-4294967295)$handle <dst-mac X:X:X:X:X:X$mac drop|remove$remove>",
+       "sharp tc dev IFNAME$ifname ingress preference (0-4294967295)$pref handle (0-4294967295)$handle <dst-mac X:X:X:X:X:X$mac drop|remove$remove>",
        SHARP_STR
        "Traffic control\n"
        "TC interface (for qdisc, class, filter)\n"

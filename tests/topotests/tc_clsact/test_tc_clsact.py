@@ -45,7 +45,9 @@ gets an operator's plain ingress qdisc before they start, r1-eth5 nothing.
 - zebra's own preference and handles: a client's filter at preference 16
   of a clsact ingress, or with a handle of zebra's at any preference, is
   refused and reaches no kernel. A client's removal of a filter there is
-  refused and the filter stays.
+  refused and the filter stays. So are a preference beyond 16 bits, which
+  the kernel would get as zebra's, and a removal at preference 0, which
+  the kernel takes as every filter.
 - Order: requests sent back to back (a clsact, a filter added, removed,
   another added) reach the kernel in their order, their results come
   back in it.
@@ -558,6 +560,45 @@ def test_reserved_for_zebra_refused(tgen):
             result_line(
                 "ZEBRA_TC_FILTER_DELETE", idx, ZEBRA_HANDLE, ZEBRA_PREF, 3, "refused"
             ),
+            "sharpd",
+        )
+        assert hand(mine) in ingress(r1, "r1-eth3"), ingress(r1, "r1-eth3")
+    finally:
+        r1.cmd("tc filter del dev r1-eth3 ingress pref %d" % ZEBRA_PREF)
+
+
+def test_reserved_reached_otherwise_refused(tgen):
+    """sharpd's filter at preference 0x10010, which the kernel would get as
+    zebra's 16: refused, nothing in the kernel. sharpd removes at preference
+    0, which the kernel takes as every filter of the clsact: refused, the
+    filter at zebra's preference and handle stays."""
+    r1 = tgen.gears["r1"]
+    idx = ifindex(r1, "r1-eth3")
+    r1.cmd_raises("tc qdisc replace dev r1-eth3 clsact")
+    mark = log_mark(r1, "sharpd")
+    sharp(
+        r1,
+        "dev r1-eth3 ingress preference %d handle %d dst-mac %s drop"
+        % (0x10000 + ZEBRA_PREF, HANDLE1, MAC1),
+    )
+    expect_log(
+        r1,
+        mark,
+        r"tc result: ZEBRA_TC_FILTER_ADD ifindex %d handle 0x%08x preference \d+"
+        r" protocol 0x0003: refused" % (idx, HANDLE1),
+        "sharpd",
+    )
+    got = [f for f in ingress(r1, "r1-eth3") if f[2] == HANDLE1]
+    assert got == [], "a refused filter is in the kernel: %s" % got
+    mine = (ZEBRA_PREF, "all", ZEBRA_HANDLE, MAC1)
+    add_by_hand(r1, "r1-eth3", *mine)
+    try:
+        mark = log_mark(r1, "sharpd")
+        sharp(r1, "dev r1-eth3 ingress preference 0 handle %d remove" % HANDLE1)
+        expect_log(
+            r1,
+            mark,
+            result_line("ZEBRA_TC_FILTER_DELETE", idx, HANDLE1, 0, 3, "refused"),
             "sharpd",
         )
         assert hand(mine) in ingress(r1, "r1-eth3"), ingress(r1, "r1-eth3")

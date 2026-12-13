@@ -1178,7 +1178,7 @@ int sharp_zebra_send_tc_clsact(struct interface *ifp, bool install)
 	return 0;
 }
 
-int sharp_zebra_send_tc_drop_filter(struct interface *ifp, uint16_t priority, uint32_t handle,
+int sharp_zebra_send_tc_drop_filter(struct interface *ifp, uint32_t priority, uint32_t handle,
 				    const struct ethaddr *dst_mac)
 {
 	struct tc_filter f = {
