@@ -2021,7 +2021,7 @@ int nb_candidate_validate(struct nb_context *context,
 /*
  * A model-driven module (lib/model_driven.h) is mgmtd's, and in a backend of
  * mgmtd what it takes from mgmtd (mgmt_be_client_owns_xpath()): a northbound
- * of the daemon's own (gRPC, sysrepo, PCEP) does not change it past mgmtd,
+ * of the daemon's own (gRPC, PCEP) does not change it past mgmtd,
  * as the legacy CLI does not (nb_cli_refuse_mgmtd_owned()). True when
  * changes hold a change of one, with errmsg set.
  */
@@ -2036,7 +2036,6 @@ static bool nb_changes_refuse_mgmtd_owned(enum nb_client client,
 
 	switch (client) {
 	case NB_CLIENT_GRPC:
-	case NB_CLIENT_SYSREPO:
 	case NB_CLIENT_PCEP:
 		break;
 	case NB_CLIENT_NONE:
@@ -2212,7 +2211,6 @@ const char *nb_config_writer_refused(enum nb_client client)
 	case NB_CLIENT_CLI:
 	case NB_CLIENT_MGMTD_BE:
 		return NULL;
-	case NB_CLIENT_SYSREPO:
 	case NB_CLIENT_GRPC:
 	case NB_CLIENT_PCEP:
 	case NB_CLIENT_MGMTD_SERVER:
@@ -3284,9 +3282,6 @@ bool nb_cb_operation_is_valid(enum nb_cb_operation operation,
 	}
 }
 
-DEFINE_HOOK(nb_notification_send, (const char *xpath, struct list *arguments),
-	    (xpath, arguments));
-
 int nb_notification_send(const char *xpath, struct list *arguments)
 {
 	struct lyd_node *root = NULL;
@@ -3294,19 +3289,14 @@ int nb_notification_send(const char *xpath, struct list *arguments)
 	struct yang_data *data = NULL;
 	struct listnode *ln = NULL;
 	LY_ERR err;
-	int ret;
+	int ret = 0;
 
 	DEBUGD(&nb_dbg_notif, "northbound notification: %s", xpath);
-
-	/*
-	 * Call old hook functions
-	 */
-	ret = hook_call(nb_notification_send, xpath, arguments);
 
 	if (!hook_have_hooks(nb_notification_tree_send))
 		goto done;
 	/*
-	 * Convert yang data arguments list to a libyang data tree for new hook
+	 * Convert yang data arguments list to a libyang data tree for the hook
 	 * functions.
 	 */
 	for (ALL_LIST_ELEMENTS_RO(arguments, ln, data)) {
@@ -3333,9 +3323,6 @@ lyerr:
 		}
 	}
 
-	/*
-	 * Call new hook functions
-	 */
 	ret += nb_notification_tree_send(xpath, root);
 
 done:
@@ -3603,8 +3590,6 @@ const char *nb_client_name(enum nb_client client)
 	switch (client) {
 	case NB_CLIENT_CLI:
 		return "CLI";
-	case NB_CLIENT_SYSREPO:
-		return "Sysrepo";
 	case NB_CLIENT_GRPC:
 		return "gRPC";
 	case NB_CLIENT_PCEP:

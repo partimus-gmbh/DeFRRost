@@ -2,7 +2,7 @@
 /*
  * In a backend of mgmtd, what the backend takes from mgmtd is refused to
  * its own frontends: its vty (commands and its file) and the northbound
- * clients of the daemon (gRPC, sysrepo, PCEP).
+ * clients of the daemon (gRPC, PCEP).
  *
  * The backend client subscribes to /frr-test-owned:owned/item/v. Its first
  * configuration replaces the outermost list on that path, the entries of

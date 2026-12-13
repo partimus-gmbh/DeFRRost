@@ -15,10 +15,10 @@ Operational data
 ~~~~~~~~~~~~~~~~
 
 Writing API-agnostic code for YANG-modeled operational data is
-challenging. Sysrepo, for instance, has completely different API to
-fetch operational data. So how can we write API-agnostic callbacks
-that can be used by both the Sysrepo plugin, and any other northbound
-client that might be written in the future?
+challenging. Each management interface has its own way to fetch
+operational data. So how can we write API-agnostic callbacks that can
+be used by the CLI, mgmtd and any other northbound client that might be
+written in the future?
 
 As an additional requirement, the callbacks must be designed in a way
 that makes in-place XPath filtering possible. As an example, a
@@ -104,7 +104,7 @@ callback does one and only one task, they are indivisible primitives
 that can be combined in several different ways to iterate over operational
 data. The extra flexibility certainly has a performance cost, but it’s the
 price to pay if we want to expose FRR operational data using several
-different management interfaces (e.g. Sysrepo+Netopeer2). In the
+different management interfaces (e.g. the CLI and mgmtd). In the
 future it might be possible to introduce optional callbacks that do
 things like returning multiple objects at once. They would provide
 enhanced performance when iterating over large lists, but their use
@@ -348,11 +348,6 @@ are being iterated over. If that is not done, the list entry returned by
 this callback can become a dangling pointer when used in another
 callback.
 
-Currently the Sysrepo plugin runs only in the main pthread. The plan in the
-short-term is to introduce a separate pthread only for handling operational
-data, and use the main pthread only for handling configuration changes,
-RPCs and notifications.
-
 RPCs and Actions
 ~~~~~~~~~~~~~~~~
 
@@ -393,8 +388,7 @@ some EXEC-level commands using YANG so that their functionality is
 exposed to other management interfaces other than the CLI. As an
 example, if the ``clear bgp`` command is modeled using a YANG RPC, and a
 corresponding ``rpc`` callback is written, then it should be possible to
-clear BGP neighbors using NETCONF and RESTCONF with that RPC (the Sysrepo
-plugin has full support for YANG RPCs and actions).
+clear BGP neighbors through mgmtd with that RPC.
 
 Here’s an example of a very simple RPC modeled using YANG:
 
@@ -499,8 +493,9 @@ documented in the *lib/northbound.h* file as follows:
 .. code:: c
 
    /*
-    * Send a YANG notification. This is a no-op unless the 'nb_notification_send'
-    * hook was registered by a northbound plugin.
+    * Send a YANG notification: the arguments become a libyang tree for
+    * nb_notification_tree_send(). This is a no-op unless the
+    * 'nb_notification_tree_send' hook was registered.
     *
     * xpath
     *    xpath of the YANG notification
@@ -563,9 +558,8 @@ The following convenience function was implemented in *ripd* to send
 
 Now sending the *authentication-failure* YANG notification should be as
 simple as calling the above function and provide the appropriate
-interface name. The notification will be processed by all northbound
-plugins that subscribed a callback to the ``nb_notification_send`` hook.
-The Sysrepo plugin, for instance, uses this hook to relay the notifications
-to the *sysrepod* daemon, which can generate NETCONF notifications to subscribed
-clients. When no northbound plugin is loaded, ``nb_notification_send()`` doesn’t
-do anything and the notifications are ignored.
+interface name. The notification is handed as a libyang tree to the
+functions of the ``nb_notification_tree_send`` hook. In a backend of
+mgmtd the backend client registers one and relays the notification to
+mgmtd. When no function is registered, ``nb_notification_send()``
+doesn’t do anything and the notifications are ignored.

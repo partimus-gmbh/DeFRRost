@@ -415,18 +415,6 @@ lib_libfrrzmq_la_SOURCES = \
 	#end
 
 #
-# Sysrepo support
-#
-if SYSREPO
-module_LTLIBRARIES += lib/sysrepo.la
-endif
-
-lib_sysrepo_la_CFLAGS = $(AM_CFLAGS) $(SYSREPO_CFLAGS)
-lib_sysrepo_la_LDFLAGS = $(MODULE_LDFLAGS)
-lib_sysrepo_la_LIBADD = lib/libfrr.la $(SYSREPO_LIBS)
-lib_sysrepo_la_SOURCES = lib/northbound_sysrepo.c
-
-#
 # gRPC northbound plugin
 #
 if GRPC

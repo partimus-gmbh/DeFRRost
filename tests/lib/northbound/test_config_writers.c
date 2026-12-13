@@ -2,13 +2,13 @@
 /*
  * nb_config_writers_restrict(): a daemon whose configuration comes from mgmtd
  * alone (a model-mode bgpd) refuses every other writer of its running
- * configuration (gRPC, sysrepo, PCEP), in a commit and in a lock of running,
+ * configuration (gRPC, PCEP), in a commit and in a lock of running,
  * with the daemon's text. Its own vty, mgmtd and the daemon itself still
  * commit. Without the restriction every client commits.
  *
  * A model-driven module (lib/model_driven.h), the profile of defaults here,
- * is written by mgmtd alone, restricted or not: a commit of it by gRPC,
- * sysrepo or PCEP is refused, as the legacy CLI's is.
+ * is written by mgmtd alone, restricted or not: a commit of it by gRPC
+ * or PCEP is refused, as the legacy CLI's is.
  *
  * The test needs no gRPC client: the gRPC module commits through
  * nb_candidate_commit() and nb_candidate_commit_prepare() with the client
@@ -143,8 +143,7 @@ static void lock(enum nb_client client)
 }
 
 static const enum nb_client writers[] = {
-	NB_CLIENT_NONE, NB_CLIENT_CLI,	   NB_CLIENT_MGMTD_BE,
-	NB_CLIENT_GRPC, NB_CLIENT_SYSREPO, NB_CLIENT_PCEP,
+	NB_CLIENT_NONE, NB_CLIENT_CLI, NB_CLIENT_MGMTD_BE, NB_CLIENT_GRPC, NB_CLIENT_PCEP,
 };
 
 static void all_clients(void)

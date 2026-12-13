@@ -764,8 +764,6 @@ AC_ARG_ENABLE([snmp],
   AS_HELP_STRING([--enable-snmp], [enable SNMP support for agentx]))
 AC_ARG_ENABLE([config_rollbacks],
   AS_HELP_STRING([--enable-config-rollbacks], [no effect, configuration rollbacks were removed]))
-AC_ARG_ENABLE([sysrepo],
-  AS_HELP_STRING([--enable-sysrepo], [enable sysrepo integration]))
 AC_ARG_ENABLE([grpc],
   AS_HELP_STRING([--enable-grpc], [enable the gRPC northbound plugin]))
 AC_ARG_ENABLE([zeromq],
@@ -2013,18 +2011,6 @@ if test "$enable_config_rollbacks" = "yes"; then
 fi
 
 dnl ---------------
-dnl sysrepo
-dnl ---------------
-if test "$enable_sysrepo" = "yes"; then
-  PKG_CHECK_MODULES([SYSREPO], [sysrepo >= 2.1.42],
-      [AC_DEFINE([HAVE_SYSREPO], [1], [Enable sysrepo integration])
-      SYSREPO=true],
-      [SYSREPO=false
-      AC_MSG_ERROR([sysrepo was not found on your system.])]
-  )
-fi
-
-dnl ---------------
 dnl gRPC
 dnl ---------------
 if test "$enable_grpc" = "yes"; then
@@ -2713,7 +2699,6 @@ dnl various features
 AM_CONDITIONAL([SUPPORT_REALMS], [test "$enable_realms" = "yes"])
 AM_CONDITIONAL([BGP_BMP], [$bgpd_bmp])
 dnl northbound
-AM_CONDITIONAL([SYSREPO], [test "$enable_sysrepo" = "yes"])
 AM_CONDITIONAL([GRPC], [test "$enable_grpc" = "yes"])
 AM_CONDITIONAL([ZEROMQ], [test "$ZEROMQ" = "true"])
 dnl plugins

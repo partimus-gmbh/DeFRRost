@@ -11,10 +11,6 @@
 
 #include <libyang/libyang.h>
 #include <libyang/version.h>
-#ifdef HAVE_SYSREPO
-#include <sysrepo.h>
-#endif
-
 #include "yang_wrappers.h"
 
 #ifdef __cplusplus
@@ -49,10 +45,6 @@ struct yang_module {
 	const char *name;
 	const struct lys_module *info;
 	const struct frr_yang_module_info *frr_info;
-#ifdef HAVE_SYSREPO
-	sr_subscription_ctx_t *sr_subscription;
-	struct event *sr_thread;
-#endif
 };
 RB_HEAD(yang_modules, yang_module);
 RB_PROTOTYPE(yang_modules, yang_module, entry, yang_module_compare);

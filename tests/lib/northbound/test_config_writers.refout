@@ -8,8 +8,6 @@
    whole commit by gRPC: ok, running changed
    phased commit by gRPC: ok, running changed
    lock by gRPC: locked
-   whole commit by Sysrepo: ok, running changed
-   lock by Sysrepo: locked
    whole commit by Pcep: ok, running changed
    lock by Pcep: locked
 == restricted
@@ -22,8 +20,6 @@
    whole commit by gRPC: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
    phased commit by gRPC: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
    lock by gRPC: refused: the daemon takes its configuration from mgmtd only
-   whole commit by Sysrepo: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
-   lock by Sysrepo: refused: the daemon takes its configuration from mgmtd only
    whole commit by Pcep: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
    lock by Pcep: refused: the daemon takes its configuration from mgmtd only
 == the restriction lifted
@@ -34,6 +30,5 @@
    whole commit by MGMT Backend: ok, running changed
    whole commit by gRPC: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
    phased commit by gRPC: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
-   whole commit by Sysrepo: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
    whole commit by Pcep: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
 end.

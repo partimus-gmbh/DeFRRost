@@ -14,6 +14,5 @@ Northbound API
    yang-tools
    yang-module-translator
    links
-   plugins-sysrepo
    ppr-basic-test-topology
    ppr-mpls-basic-test-topology

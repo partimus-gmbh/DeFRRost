@@ -837,7 +837,6 @@ struct frr_yang_module_info {
 enum nb_client {
 	NB_CLIENT_NONE = 0,
 	NB_CLIENT_CLI,
-	NB_CLIENT_SYSREPO,
 	NB_CLIENT_GRPC,
 	NB_CLIENT_PCEP,
 	NB_CLIENT_MGMTD_SERVER,
@@ -959,8 +958,6 @@ typedef enum nb_error (*nb_oper_data_finish_cb)(const struct lyd_node *tree,
 #define NB_OPER_DATA_ITER_NORECURSE 0x0001
 
 /* Hooks. */
-DECLARE_HOOK(nb_notification_send, (const char *xpath, struct list *arguments),
-	     (xpath, arguments));
 DECLARE_HOOK(nb_notification_tree_send,
 	     (const char *xpath, const struct lyd_node *tree), (xpath, tree));
 /* A transaction ended (nb_transaction_open()). */
@@ -1638,7 +1635,7 @@ extern int nb_running_lock_check(enum nb_client client, const void *user);
  * mgmtd alone (a model-mode bgpd): from then on only the daemon's own vty
  * (NB_CLIENT_CLI), mgmtd (NB_CLIENT_MGMTD_BE) and the daemon itself
  * (NB_CLIENT_NONE) commit or lock the running configuration. Another client
- * (gRPC, sysrepo, PCEP) is refused with why, a text the daemon gives; it can
+ * (gRPC, PCEP) is refused with why, a text the daemon gives; it can
  * still read. A second writer next to mgmtd would change the daemon's
  * running configuration behind mgmtd's back, and its commits would race the
  * vty's pending batches on the shared candidate.
@@ -1658,7 +1655,7 @@ extern const char *nb_config_writer_refused(enum nb_client client);
  * nb_candidate_commit() opens and ends its own within the call. A
  * transaction stays open across events only in phased commits: a backend's
  * commit of mgmtd from its CFG_REQ to its CFG_APPLY (lib/mgmt_be_client.c),
- * mgmtd's own part of a commit, the phased commits of gRPC and sysrepo. The
+ * mgmtd's own part of a commit, the phased commits of gRPC. The
  * hook nb_transaction_end runs at the end of every transaction, applied or
  * aborted.
  */
@@ -1783,8 +1780,9 @@ extern bool nb_cb_operation_is_valid(enum nb_cb_operation operation,
  * the mgmtd supported tree based call `nb_notification_tree_send` should be
  * used instead
  *
- * Send a YANG notification. This is a no-op unless the 'nb_notification_send'
- * hook was registered by a northbound plugin.
+ * Send a YANG notification: the arguments become a libyang tree for
+ * nb_notification_tree_send(). This is a no-op unless the
+ * 'nb_notification_tree_send' hook was registered.
  *
  * xpath
  *    XPath of the YANG notification.
