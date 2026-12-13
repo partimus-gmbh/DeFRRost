@@ -1,0 +1,454 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The local delivery of a set's MAC while zebra's kernel requests are
+outstanding. gw1 at priority 150 is master of the vrrp set gw, gw2 at 100
+backup, vrrpd on both. The external-vrrp set ex (auto-mac-id 20, macvlan
+ex100 on both gateways) has its address on gw2 only: gw2 serves it.
+
+The kernel is made slow for real: strace holds zebra's dataplane thread
+for a few seconds before each message it sends to the kernel, so a request
+zebra made is neither done nor answered for that long.
+
+- gw2 becomes master, and while it becomes master its vrrpd goes: the
+  goal reverses while a step of the promotion is outstanding. At no time
+  does gw2 have neither its drop filter nor the bridge's own entry of a
+  set's MAC.
+- gw2's bridge loses its own entry of ex's MAC, and the set ex is removed
+  while zebra's replacement is outstanding: in the end the bridge has no
+  entry of ex's MAC.
+- gw2 becomes master and its IPv4 device is deleted and made again at the
+  same ifindex while a step is outstanding: gw2 serves on the new device.
+- sharpd holds gw2's IPv4 device protodown while the set holds it, the set
+  is removed on gw2, and sharpd lets go while the device's release is
+  outstanding: in the end the device is not protodown.
+- The SVI under the sets, which no configuration names, deleted on the
+  master and, in a second case, on the backup while zebra's main thread
+  is slow: vrrpd keeps running, the set names why it does
+  not serve, and once the SVI is made again gw1 is master again.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.topogen import get_topogen
+from lib import topotest
+
+from vrrp_common import (
+    GATEWAYS,
+    HOSTS,
+    ROOT,
+    ROUTED_HOST,
+    SVI,
+    VNI,
+    VRRP_DEV4,
+    VRRP_MAC4,
+    VRRP_MAC6,
+    VRRP_MODE,
+    access_port,
+    check_master,
+    check_role,
+    check_set_state,
+    check_vteps,
+    delivery_handle,
+    edit_ok,
+    expect,
+    protodown,
+    gateway_dataplane,
+    irb_routed,
+    irb_vrrp,
+    node_dataplane,
+    start,
+    vrrp_devices,
+    vrrp_set,
+)
+from irb_edge_common import (
+    VPLS,
+    NetlinkWatch,
+    add_macvlan,
+    addr,
+    bd,
+    bridge_local,
+    holds,
+    keep_bgp,
+    services,
+    vpls,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+PRIORITY = {"gw1": 150, "gw2": 100}
+MACS = (VRRP_MAC4, VRRP_MAC6)
+EX_ID = 20
+EX_MAC = "00:00:5e:00:01:%02x" % EX_ID
+EX_DEV = "ex%d" % VNI
+EX_IP = "10.0.%d.4" % VNI
+EX_HOLDER = "gw2"
+EX_SET = {
+    "name": "ex",
+    "redundancy-mode": "external-vrrp",
+    "auto-mac-id": EX_ID,
+    "ipv4": [EX_IP],
+}
+# how long each message of zebra's dataplane waits before it goes
+DELAY = 4.0
+
+
+def dataplane(node):
+    if node.name not in GATEWAYS:
+        node_dataplane(node)
+        access_port(node, "leaf3-eth2", 200)
+        return
+    gateway_dataplane(node)
+    ex = add_macvlan(node, EX_DEV, SVI, EX_MAC, mode=VRRP_MODE)
+    if node.name == EX_HOLDER:
+        addr(node, ex, EX_IP + "/32")
+
+
+def setup_module(mod):
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    start(
+        mod,
+        dataplane,
+        vrrpd=GATEWAYS,
+        hosts=dict(HOSTS, **ROUTED_HOST),
+        sharpd=("gw2",),
+    )
+
+
+def teardown_module(_mod):
+    get_topogen().stop_topology()
+
+
+def _tgen():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    return tgen
+
+
+def configure(tgen, gw, priority=None, ex=True):
+    """The whole frr-services configuration of gw in one commit: the vrrp
+    set gw at priority (gw's own unless given), and the set ex."""
+    node = tgen.gears[gw]
+    sets = [vrrp_set({"priority": priority or PRIORITY[gw]})]
+    if ex:
+        sets.append(EX_SET)
+    edit_ok(
+        node,
+        "replace",
+        ROOT,
+        keep_bgp(
+            node,
+            services(vpls(VNI, irb_vrrp(gw, sets=sets)), vpls(200, irb_routed(gw))),
+        ),
+    )
+
+
+def check_gw(tgen, master):
+    "check_master() with ex advertised by its holder."
+    return check_master(tgen, master, extra={EX_HOLDER: {VNI: [EX_MAC]}})
+
+
+class SlowDataplane:
+    """Each message zebra's dataplane thread sends to the kernel waits
+    DELAY seconds in sendmsg() before it goes: strace holds the thread, the
+    kernel does the request only then. With thread "zebra" and syscall
+    "ppoll" zebra's main thread waits after each wakeup instead: what the
+    dataplane thread hands it meanwhile is handled in one go."""
+
+    def __init__(self, node, syscall="sendmsg", thread="zebra_dplane"):
+        pid = node.cmd_raises("cat /var/run/frr/zebra.pid").strip()
+        tid = None
+        for t in node.cmd_raises("ls /proc/%s/task" % pid).split():
+            comm = node.cmd("cat /proc/%s/task/%s/comm" % (pid, t)).strip()
+            if comm == thread:
+                tid = t
+        assert tid, "%s: no thread %s of zebra" % (node.name, thread)
+        when = "delay_enter" if syscall == "sendmsg" else "delay_exit"
+        self.node = node
+        self.proc = node.popen(
+            [
+                "strace",
+                "-p",
+                tid,
+                "-e",
+                "trace=%s" % syscall,
+                "-e",
+                "inject=%s:%s=%d" % (syscall, when, int(DELAY * 1000000)),
+                "-o",
+                "/dev/null",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        line = self.proc.stderr.readline()
+        assert "attached" in line, "%s: strace: %s" % (node.name, line)
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=60)
+
+
+def wait_for(fn, seconds=60):
+    "Look at fn() every 0.1 s until it is true, at most seconds."
+    end = time.monotonic() + seconds
+    while not fn():
+        assert time.monotonic() < end, "%s not true in %d s" % (fn.__name__, seconds)
+        time.sleep(0.1)
+
+
+def unprotected(watch, mac):
+    """The times at which the kernel of the watched node, which started not
+    serving mac (zebra's filter in, no entry of the bridge), had neither the
+    filter nor the bridge's own entry of mac: [] if never."""
+    svi, br, handle = watch.ifindex[SVI], watch.ifindex["bridge"], delivery_handle(mac)
+    filt, entry, out = True, False, []
+    for ev in watch.events:
+        if ev[1] == "filter" and ev[3] == svi and ev[4] == handle:
+            filt = ev[2] == "new"
+        elif ev[1] == "fdb" and ev[3] == br and ev[4] == mac and ev[5] == VNI:
+            entry = ev[2] == "new"
+        else:
+            continue
+        if not filt and not entry:
+            out.append(ev[0])
+    return out
+
+
+def test_evpn_convergence():
+    "Every node sees the other two as remote VTEPs on both VNIs."
+    tgen = _tgen()
+    expect(check_vteps, tgen, count=60)
+
+
+def test_config():
+    "Both gateways take both sets, gw1 is master of both families of gw."
+    tgen = _tgen()
+    for gw in GATEWAYS:
+        configure(tgen, gw)
+    expect(check_gw, tgen, "gw1", count=60)
+
+
+def test_reversal_waits_for_outstanding_step():
+    """gw2 at priority 200 becomes master. Once the bridge's own entry of
+    the IPv4 MAC is in, vrrpd of gw2 goes: zebra leaves serving while the
+    removal of the drop filter is outstanding. gw2 never has neither the
+    filter nor the entry of a set's MAC. vrrpd back, gw1 is master."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    watch = NetlinkWatch(gw2)
+    slow = SlowDataplane(gw2)
+    try:
+        configure(tgen, "gw2", priority=200)
+
+        def entry_in():
+            return bool(bridge_local(gw2, VRRP_MAC4, VNI))
+
+        wait_for(entry_in, seconds=90)
+        kill_router_daemons(tgen, "gw2", ["vrrpd"], save_config=False)
+        # every outstanding step done, and the ones after it
+        time.sleep(6 * DELAY)
+    finally:
+        slow.stop()
+        watch.stop()
+        configure(tgen, "gw2")
+        start_router_daemons(tgen, "gw2", ["vrrpd"])
+    for mac in MACS:
+        bare = unprotected(watch, mac)
+        assert not bare, "gw2: neither filter nor entry of %s at %s: %s" % (
+            mac,
+            bare,
+            watch.events,
+        )
+    expect(check_gw, tgen, "gw1", count=90)
+
+
+def check_no_entry(node, mac):
+    if bridge_local(node, mac, VNI):
+        return "%s: the bridge still has its own entry of %s: %s" % (
+            node.name,
+            mac,
+            bridge_local(node, mac, VNI),
+        )
+    return None
+
+
+def test_set_removed_while_entry_outstanding():
+    """The bridge of gw2, which serves ex, loses its own entry of ex's MAC.
+    While zebra's replacement is outstanding the set ex is removed: in the
+    end the bridge has no entry of ex's MAC. The set back, gw2 serves it."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    expect(lambda: None if bridge_local(gw2, EX_MAC, VNI) else "no entry", count=30)
+    slow = SlowDataplane(gw2)
+    try:
+        gw2.cmd_raises("bridge fdb del %s dev bridge vlan %d self" % (EX_MAC, VNI))
+        # zebra sees the deletion and asks again: that request waits
+        time.sleep(DELAY / 4)
+        configure(tgen, "gw2", ex=False)
+        time.sleep(4 * DELAY)
+    finally:
+        slow.stop()
+    try:
+        expect(check_no_entry, gw2, EX_MAC, count=30)
+        holds(check_no_entry, gw2, EX_MAC, seconds=5)
+    finally:
+        configure(tgen, "gw2")
+    expect(lambda: None if bridge_local(gw2, EX_MAC, VNI) else "no entry", count=30)
+    expect(check_gw, tgen, "gw1", count=60)
+
+
+def device_ifindex(node, dev):
+    out = node.cmd_raises("cat /sys/class/net/%s/ifindex" % dev)
+    return int(out.strip())
+
+
+def test_device_made_again_at_same_ifindex():
+    """gw2 at priority 200: as soon as vrrpd of gw2 is master, its IPv4
+    device is deleted and made again with the same ifindex and MAC while
+    zebra's steps for it are outstanding. gw2 serves on the new device.
+    Priority back, gw1 is master."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    idx = device_ifindex(gw2, VRRP_DEV4)
+    slow = SlowDataplane(gw2)
+    try:
+        configure(tgen, "gw2", priority=200)
+
+        def vrrpd_master():
+            out = gw2.vtysh_cmd("show vrrp json", isjson=True, daemon="vrrpd")
+            return any(vr.get("v4", {}).get("status") == "Master" for vr in out)
+
+        wait_for(vrrpd_master, seconds=90)
+        gw2.cmd_raises("ip link del %s" % VRRP_DEV4)
+        gw2.cmd_raises(
+            "ip link add link %s name %s index %d type macvlan mode %s"
+            % (SVI, VRRP_DEV4, idx, VRRP_MODE)
+        )
+        gw2.cmd_raises(
+            "ip link set %s address %s addrgenmode none" % (VRRP_DEV4, VRRP_MAC4)
+        )
+        gw2.cmd_raises("ip link set %s master t10" % VRRP_DEV4)
+        gw2.cmd_raises("sysctl -w net.ipv4.conf.%s.arp_ignore=1" % VRRP_DEV4)
+        gw2.cmd_raises("ip link set %s up" % VRRP_DEV4)
+        time.sleep(4 * DELAY)
+    finally:
+        slow.stop()
+    assert device_ifindex(gw2, VRRP_DEV4) == idx
+    try:
+        expect(check_gw, tgen, "gw2", count=90)
+    finally:
+        configure(tgen, "gw2")
+    expect(check_gw, tgen, "gw1", count=90)
+
+
+def check_released(node, dev):
+    "dev is protodown for no one: in the kernel, its reasons, and in zebra."
+    kernel, zebra, reason = protodown(node, dev)
+    k = json.loads(node.cmd_raises("ip -d -j link show dev %s" % dev))[0]
+    if kernel or k.get("proto_down_reason") or zebra == "on" or reason:
+        return "%s %s: kernel %s %s, zebra %s %s, expected no protodown" % (
+            node.name,
+            dev,
+            kernel,
+            k.get("proto_down_reason"),
+            zebra,
+            reason,
+        )
+    return None
+
+
+def test_client_cancels_during_release():
+    """sharpd holds the backup gw2's IPv4 device protodown while the set
+    holds it. The set is removed on gw2: zebra gives the device back to
+    sharpd's reason, and sharpd lets go while that request is outstanding.
+    In the end the device is protodown for no one. The set back, gw1 is
+    master."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    anycast = VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']"
+    gw2.vtysh_cmd("sharp interface %s protodown" % VRRP_DEV4)
+    slow = SlowDataplane(gw2)
+    try:
+        edit_ok(gw2, "remove", anycast)
+        # zebra asks for sharpd's reason alone: that request waits
+        time.sleep(DELAY / 4)
+        gw2.vtysh_cmd("no sharp interface %s protodown" % VRRP_DEV4)
+        time.sleep(4 * DELAY)
+    finally:
+        slow.stop()
+    try:
+        expect(check_released, gw2, VRRP_DEV4, count=30)
+        holds(check_released, gw2, VRRP_DEV4, seconds=5)
+    finally:
+        gw2.vtysh_cmd("no sharp interface %s protodown" % VRRP_DEV4)
+        configure(tgen, "gw2")
+    expect(check_gw, tgen, "gw1", count=60)
+
+
+def check_vrrpd_without_svi(node):
+    """vrrpd of node answers and has no virtual router on SVI, which is
+    gone, and the set gw names why it does not serve."""
+    out = node.vtysh_cmd("show vrrp json", isjson=False, daemon="vrrpd")
+    try:
+        routers = json.loads(out)
+    except ValueError:
+        return "%s: vrrpd does not answer: %r" % (node.name, out)
+    left = [vr for vr in routers if vr.get("interface") == SVI]
+    if left:
+        return "%s: virtual routers on the deleted %s: %s" % (node.name, SVI, left)
+    return check_set_state(node, VNI, "not-bound", "anycast", "gw")
+
+
+@pytest.mark.parametrize("gw, master", [("gw1", "gw2"), ("gw2", "gw1")])
+def test_svi_deleted_in_one_batch(gw, master):
+    """The SVI under the sets, which no configuration names, is deleted on
+    gw (the master gw1, then the backup gw2) while zebra's main thread
+    waits after each wakeup: it handles the SVI's going down and its
+    deletion in one go, so vrrpd hears of the deletion before zebra
+    withdraws the binding. vrrpd of gw keeps running, with no virtual router left on the
+    SVI, the set names why it does not serve, the other gateway serves.
+    The SVI and its devices made again: gw1 is master again."""
+    tgen = _tgen()
+    node = tgen.gears[gw]
+    expect(check_gw, tgen, "gw1", count=60)
+    slow = SlowDataplane(node, "ppoll", "zebra")
+    try:
+        node.cmd_raises("ip link del %s" % SVI)
+        time.sleep(2 * DELAY)
+    finally:
+        slow.stop()
+    try:
+        expect(check_vrrpd_without_svi, node, count=30)
+        holds(check_vrrpd_without_svi, node, seconds=3)
+        expect(check_role, tgen.gears[master], "master", count=60)
+    finally:
+        vrrp_devices(node)
+        ex = add_macvlan(node, EX_DEV, SVI, EX_MAC, mode=VRRP_MODE)
+        if gw == EX_HOLDER:
+            addr(node, ex, EX_IP + "/32")
+    expect(check_gw, tgen, "gw1", count=90)
+    assert not tgen.routers_have_failure(), tgen.errors
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))

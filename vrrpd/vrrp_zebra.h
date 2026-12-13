@@ -12,6 +12,7 @@
 #include "lib/if.h"
 
 extern void vrrp_zebra_init(void);
+extern void vrrp_zebra_terminate(void);
 extern void vrrp_zebra_radv_set(struct vrrp_router *r, bool enable);
 extern void vrrp_zclient_send_interface_protodown(struct interface *ifp,
 						  bool down);
@@ -20,5 +21,11 @@ extern int vrrp_ifp_create(struct interface *ifp);
 extern int vrrp_ifp_up(struct interface *ifp);
 extern int vrrp_ifp_down(struct interface *ifp);
 extern int vrrp_ifp_destroy(struct interface *ifp);
+
+struct zapi_svc_vrrp_state;
+/* ask zebra for the bindings of the vrrp sets */
+extern void vrrp_zebra_svc_subscribe(void);
+/* report the state of a services instance, -1 if it could not be sent */
+extern int vrrp_zebra_svc_state_send(const struct zapi_svc_vrrp_state *st);
 
 #endif /* __VRRP_ZEBRA_H__ */

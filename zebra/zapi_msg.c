@@ -48,6 +48,7 @@
 #include "zebra/zebra_tc.h"
 #include "zebra/table_manager.h"
 #include "zebra/zapi_msg.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/connected.h"
 #include "zebra/zebra_opaque.h"
@@ -892,6 +893,59 @@ stream_failure:
 	return;
 }
 
+/* the ZAPI command of the request a tc operation carries out */
+static uint16_t tc_request_command(enum dplane_op_e op)
+{
+	switch (op) {
+	case DPLANE_OP_TC_QDISC_INSTALL:
+		return ZEBRA_TC_QDISC_INSTALL;
+	case DPLANE_OP_TC_QDISC_UNINSTALL:
+		return ZEBRA_TC_QDISC_UNINSTALL;
+	case DPLANE_OP_TC_CLASS_ADD:
+	case DPLANE_OP_TC_CLASS_UPDATE:
+		return ZEBRA_TC_CLASS_ADD;
+	case DPLANE_OP_TC_CLASS_DELETE:
+		return ZEBRA_TC_CLASS_DELETE;
+	case DPLANE_OP_TC_FILTER_ADD:
+	case DPLANE_OP_TC_FILTER_UPDATE:
+		return ZEBRA_TC_FILTER_ADD;
+	case DPLANE_OP_TC_FILTER_DELETE:
+		return ZEBRA_TC_FILTER_DELETE;
+	default:
+		return 0;
+	}
+}
+
+void zsend_tc_notify_owner(const struct zebra_tc_result *result)
+{
+	struct zapi_tc_notify note = {
+		.request = tc_request_command(result->op),
+		.done = result->done,
+		.error = result->error,
+		.ifindex = result->ifindex,
+		.handle = result->class_handle,
+	};
+	struct zserv *client;
+	struct stream *s;
+
+	frr_each (zserv_client_list, &zrouter.client_list, client) {
+		if (client->sock == result->sock)
+			break;
+	}
+	if (!client)
+		return;
+
+	if (result->filter) {
+		note.handle = result->filter->handle;
+		note.priority = result->filter->priority;
+		note.protocol = result->filter->protocol;
+	}
+
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	zapi_tc_notify_encode(s, &note);
+	zserv_send_message(client, s);
+}
+
 void zsend_rule_notify_owner(const struct zebra_dplane_ctx *ctx,
 			     enum zapi_rule_notify_owner note)
 {
@@ -1643,14 +1697,43 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 		reason = ZEBRA_PROTODOWN_SHARP;
 		break;
 	default:
-		reason = 0;
-		break;
+		/* protodown is held by reasons: a client without one holds nothing */
+		zlog_warn("Ignoring protodown %s for interface %s from %s: it has no protodown reason",
+			  down ? "on" : "off", ifp->name, zebra_route_string(client->proto));
+		return;
 	}
 
-	zebra_if_set_protodown(ifp, down, reason);
+	if (zebra_services_protodown_client(ifp, reason, down)) {
+		if (IS_ZEBRA_DEBUG_EVENT)
+			zlog_debug("Recording protodown %s for interface %s from %s: it belongs to a vrrp set of frr-services, which lets it apply when it lets the device go",
+				   down ? "on" : "off", ifp->name,
+				   zebra_route_string(client->proto));
+		return;
+	}
+
+	zebra_if_protodown_reason(ifp, reason, down);
 
 stream_failure:
 	return;
+}
+
+/* ZEBRA_SVC_VRRP_SUBSCRIBE: vrrpd takes the bindings of the vrrp sets. */
+static void zread_svc_vrrp_subscribe(ZAPI_HANDLER_ARGS)
+{
+	zsvc_vrrp_subscribe(client);
+}
+
+/* ZEBRA_SVC_VRRP_STATE: vrrpd reports the state of a VRRP instance of a vrrp set. */
+static void zread_svc_vrrp_state(ZAPI_HANDLER_ARGS)
+{
+	struct zapi_svc_vrrp_state st;
+
+	if (zapi_svc_vrrp_state_decode(msg, &st) < 0) {
+		zlog_warn("%s: malformed VRRP state from %s", __func__,
+			  zebra_route_string(client->proto));
+		return;
+	}
+	zsvc_vrrp_state_report(client, &st);
 }
 
 bool zserv_nexthop_num_warn(const char *caller, const struct prefix *p,
@@ -3602,8 +3685,10 @@ static inline void zread_tc_class(ZAPI_HANDLER_ARGS)
 		STREAM_GETL(s, class.class.ifindex);
 		STREAM_GETL(s, class.class.handle);
 		STREAM_GETL(s, class.class.kind);
-		STREAM_GETQ(s, class.class.u.htb.rate);
-		STREAM_GETQ(s, class.class.u.htb.ceil);
+		if (class.class.kind == TC_QDISC_HTB) {
+			STREAM_GETQ(s, class.class.u.htb.rate);
+			STREAM_GETQ(s, class.class.u.htb.ceil);
+		}
 
 		if (hdr->command == ZEBRA_TC_CLASS_ADD)
 			zebra_tc_class_add(&class);
@@ -3633,6 +3718,12 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 		STREAM_GETL(s, filter.filter.priority);
 		STREAM_GETL(s, filter.filter.protocol);
 		STREAM_GETL(s, filter.filter.kind);
+		STREAM_GETL(s, filter.filter.parent);
+		if (filter.filter.parent != TC_FILTER_PARENT_ZEBRA_HTB &&
+		    filter.filter.parent != TC_FILTER_PARENT_CLSACT_INGRESS) {
+			zlog_warn("Unsupported TC filter parent %u", filter.filter.parent);
+			return;
+		}
 		switch (filter.filter.kind) {
 		case TC_FILTER_FLOWER: {
 			STREAM_GETL(s, filter.filter.u.flower.filter_bm);
@@ -3708,6 +3799,15 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 				STREAM_GETC(
 					s, filter.filter.u.flower.dsfield_mask);
 			}
+			if (filter_bm & TC_FLOWER_DST_MAC)
+				STREAM_GET(&filter.filter.u.flower.dst_mac, s, ETH_ALEN);
+			STREAM_GETL(s, filter.filter.u.flower.action);
+			if (filter.filter.u.flower.action != TC_FLOWER_ACTION_CLASSIFY &&
+			    filter.filter.u.flower.action != TC_FLOWER_ACTION_DROP) {
+				zlog_warn("Unsupported TC flower action %u",
+					  filter.filter.u.flower.action);
+				return;
+			}
 			STREAM_GETL(s, filter.filter.u.flower.classid);
 			break;
 		}
@@ -3718,6 +3818,31 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 			break;
 		}
 
+		/*
+		 * zebra's own drop filters are no client's to add or remove,
+		 * and the kernel's preference has 16 bits: a wider one would
+		 * reach another preference than the one checked.
+		 */
+		if (filter.filter.priority > UINT16_MAX ||
+		    zebra_services_tc_reserved(&filter.filter,
+					       hdr->command != ZEBRA_TC_FILTER_ADD)) {
+			struct zebra_tc_result refused = {
+				.op = hdr->command == ZEBRA_TC_FILTER_ADD
+					      ? DPLANE_OP_TC_FILTER_ADD
+					      : DPLANE_OP_TC_FILTER_DELETE,
+				.sock = client->sock,
+				.error = EPERM,
+				.ifindex = filter.filter.ifindex,
+				.filter = &filter.filter,
+			};
+
+			zlog_warn("%s: tc filter %s from %s refused: preference %u handle 0x%08x of ifindex %d reaches zebra's",
+				  __func__, hdr->command == ZEBRA_TC_FILTER_ADD ? "add" : "delete",
+				  zebra_route_string(client->proto), filter.filter.priority,
+				  filter.filter.handle, filter.filter.ifindex);
+			zsend_tc_notify_owner(&refused);
+			continue;
+		}
 		if (hdr->command == ZEBRA_TC_FILTER_ADD)
 			zebra_tc_filter_add(&filter);
 		else
@@ -4110,6 +4235,8 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 	[ZEBRA_SRV6_MANAGER_RELEASE_LOCATOR_CHUNK] = zread_srv6_manager_request,
 	[ZEBRA_SRV6_MANAGER_GET_SRV6_SID] = zread_srv6_manager_request,
 	[ZEBRA_SRV6_MANAGER_RELEASE_SRV6_SID] = zread_srv6_manager_request,
+	[ZEBRA_SVC_VRRP_SUBSCRIBE] = zread_svc_vrrp_subscribe,
+	[ZEBRA_SVC_VRRP_STATE] = zread_svc_vrrp_state,
 	[ZEBRA_SRV6_MANAGER_GET_LOCATOR] = zread_srv6_manager_request,
 	[ZEBRA_CLIENT_CAPABILITIES] = zread_client_capabilities,
 	[ZEBRA_NEIGH_DISCOVER] = zread_neigh_discover,

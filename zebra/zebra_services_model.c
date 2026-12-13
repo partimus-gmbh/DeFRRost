@@ -45,16 +45,25 @@ void zsvc_underlay_vrf(const struct lyd_node *domain, char *vrf, size_t size)
 bool zsvc_anycast_mac(const struct lyd_node *anycast, bool ipv6, struct ethaddr *mac)
 {
 	const char *value = yang_dnode_get_string(anycast, "mac");
+	uint8_t id;
 
 	if (!strmatch(value, "auto")) {
 		yang_str2mac(value, mac);
 		return true;
 	}
 
-	/* RFC 9135 section 4.1: 00:00:5e:00:01:<id> (IPv4), :02:<id> (IPv6). */
+	/*
+	 * RFC 9135 section 4.1: 00:00:5e:00:01:<id> (IPv4), :02:<id> (IPv6).
+	 * A vrrp set has the VRRP MACs of its group-id (RFC 9568 section 7.3),
+	 * also with ipv4/advertisement-family ipv6: its IPv4 addresses keep
+	 * their MAC whichever instance elects for them.
+	 */
+	if (strmatch(yang_dnode_get_string(anycast, "redundancy-mode"), "vrrp"))
+		id = yang_dnode_get_uint8(anycast, "vrrp/group-id");
+	else
+		id = yang_dnode_get_uint8(anycast, "auto-mac-id");
 	*mac = (struct ethaddr){
-		.octet = { 0x00, 0x00, 0x5e, 0x00, ipv6 ? 0x02 : 0x01,
-			   yang_dnode_get_uint8(anycast, "auto-mac-id") },
+		.octet = { 0x00, 0x00, 0x5e, 0x00, ipv6 ? 0x02 : 0x01, id },
 	};
 	return false;
 }
@@ -388,6 +397,36 @@ static int svc_check_ra_size(const char *vpls_name, const struct lyd_node *irb, 
  * has exactly one MAC, so a dual-stack anycast set on the SVI needs an
  * explicit one: the auto MACs differ per family.
  */
+/*
+ * Two vrrp sets of one IRB with one group-id: vrrpd keys a virtual router
+ * by its parent, the SVI here, and its VRID. Sets of other families have
+ * other MACs, so the MAC check does not see it.
+ */
+static int svc_check_irb_vrrp(const char *vpls_name, const struct lyd_node *irb, char *errmsg,
+			      size_t errmsg_len)
+{
+	struct svc_use *uses = NULL;
+	const struct lyd_node *set;
+	int dup, ret = NB_OK;
+
+	LY_LIST_FOR (lyd_child(irb), set) {
+		if (strcmp(set->schema->name, "anycast") ||
+		    !strmatch(yang_dnode_get_string(set, "redundancy-mode"), "vrrp"))
+			continue;
+		svc_use_add(&uses, "", yang_dnode_get_uint8(set, "vrrp/group-id"),
+			    yang_dnode_get_string(set, "name"));
+	}
+	dup = svc_find_duplicate(uses);
+	if (dup > 0) {
+		snprintfrr(errmsg, errmsg_len,
+			   "Anycast sets %s and %s of %s both use VRRP group-id %u",
+			   uses[dup - 1].what, uses[dup].what, vpls_name, uses[dup].num);
+		ret = NB_ERR_VALIDATION;
+	}
+	darr_free(uses);
+	return ret;
+}
+
 static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, char *errmsg,
 			 size_t errmsg_len)
 {
@@ -406,6 +445,10 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 		yang_str2mac(yang_dnode_get_string(irb, "unique/mac"), &umac);
 		unique_mac = true;
 	}
+
+	ret = svc_check_irb_vrrp(vpls_name, irb, errmsg, errmsg_len);
+	if (ret != NB_OK)
+		return ret;
 
 	on_svi = zsvc_irb_svi_anycast(irb);
 	if (on_svi && zsvc_anycast_has_af(on_svi, false) && zsvc_anycast_has_af(on_svi, true) &&
@@ -442,6 +485,21 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 		}
 		if (ret != NB_OK)
 			break;
+		/*
+		 * An IPv4-only vrrp set that advertises over IPv6 has the
+		 * IPv6 macvlan without IPv6 addresses, as the carrier of its
+		 * advertisements: its MAC is the set's all the same.
+		 */
+		if (strmatch(yang_dnode_get_string(set, "redundancy-mode"), "vrrp") &&
+		    !zsvc_anycast_has_af(set, true) &&
+		    strmatch(yang_dnode_get_string(set, "vrrp/ipv4/advertisement-family"), "ipv6")) {
+			char macstr[ETHER_ADDR_STRLEN];
+			struct ethaddr mac;
+
+			zsvc_anycast_mac(set, true, &mac);
+			prefix_mac2str(&mac, macstr, sizeof(macstr));
+			svc_use_add(&uses, macstr, 0, name);
+		}
 	}
 
 	/* Sorted by (MAC, set): the same MAC in another set is a collision. */

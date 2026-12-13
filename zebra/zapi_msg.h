@@ -69,6 +69,8 @@ extern int zsend_route_notify_owner(const struct route_node *rn,
 extern int zsend_route_notify_owner_ctx(const struct zebra_dplane_ctx *ctx,
 					enum zapi_route_notify_owner note);
 
+struct zebra_tc_result;
+extern void zsend_tc_notify_owner(const struct zebra_tc_result *result);
 extern void zsend_rule_notify_owner(const struct zebra_dplane_ctx *ctx,
 				    enum zapi_rule_notify_owner note);
 

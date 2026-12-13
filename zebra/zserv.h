@@ -273,8 +273,12 @@ DECLARE_LIST(zserv_stale_client_list, struct zserv, stale_client_list_entry);
 	struct zserv *client, struct zmsghdr *hdr, struct stream *msg,         \
 		struct zebra_vrf *zvrf
 
-/* Hooks for client connect / disconnect */
-DECLARE_HOOK(zserv_client_connect, (struct zserv *client), (client));
+/*
+ * A session said who it is (zserv_client_identified()): proto, instance
+ * and synchronous are known. Once per session. Its close is
+ * zserv_client_close.
+ */
+DECLARE_HOOK(zserv_client_hello, (struct zserv *client), (client));
 DECLARE_KOOH(zserv_client_close, (struct zserv *client), (client));
 
 #define DYNAMIC_CLIENT_GR_DISABLED(_client)                                    \
@@ -410,6 +414,7 @@ extern void zserv_close_client(struct zserv *client);
  * sessions of the daemon's life of the same protocol and instance, or
  * starts a new life when that life has a session of its session id
  * already (the daemon restarted while the old sessions are listed).
+ * Calls zserv_client_hello.
  */
 extern void zserv_client_identified(struct zserv *client);
 

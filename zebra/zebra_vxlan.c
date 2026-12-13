@@ -41,6 +41,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_evpn_full.h"
@@ -1446,7 +1447,7 @@ static int zl3vni_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac)
 static int zl3vni_rmac_install(struct zebra_l3vni *zl3vni,
 			       struct zebra_mac *zrmac)
 {
-	const struct zebra_if *zif = NULL, *br_zif = NULL;
+	const struct zebra_if *zif = NULL;
 	const struct zebra_vxlan_vni *vni;
 	const struct interface *br_ifp;
 	enum zebra_dplane_result res;
@@ -1473,12 +1474,7 @@ static int zl3vni_rmac_install(struct zebra_l3vni *zl3vni,
 
 	vni = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
 
-	br_zif = (const struct zebra_if *)br_ifp->info;
-
-	if (IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
-		vid = vni->access_vlan;
-	else
-		vid = 0;
+	vid = zebra_vxlan_if_fdb_vid(zif, vni);
 
 	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_add, zrmac, &zrmac->fwd_info.r_vtep_ip,
 		 vni->vni, vid, zl3vni->vxlan_if);
@@ -6969,6 +6965,7 @@ static void zevpn_model_defaults(struct zebra_vrf *zvrf)
 {
 	zvrf->advertise_all_vni = 0;
 	zevpn_flag_client = NULL;
+	zsvc_irb_devices_schedule();
 }
 
 /*
@@ -7380,6 +7377,8 @@ void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 	}
 
 	zvrf->advertise_all_vni = advertise;
+	/* whether the vrrp sets can serve follows EVPN */
+	zsvc_irb_devices_schedule();
 	if (zvrf->advertise_all_vni) {
 		zrouter.evpn_vrf = zvrf;
 		zevpn_flag_client = client;
@@ -7872,6 +7871,7 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 	if (!stale_cleanup) {
 		zvrf->advertise_all_vni = 0;
 		zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
+		zsvc_irb_devices_schedule();
 	}
 
 	wctx.gr_stale_cleanup = stale_cleanup;
@@ -8018,7 +8018,8 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
  */
 extern void zebra_vxlan_handle_result(struct zebra_dplane_ctx *ctx)
 {
-	return;
+	/* the bridge's own entries of the sets of frr-services wait for theirs */
+	zebra_services_bridge_local_result(ctx);
 }
 
 

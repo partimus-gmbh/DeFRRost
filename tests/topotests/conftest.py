@@ -836,6 +836,21 @@ def pytest_exception_interact(node, call, report):
     generate_support_bundle()
 
 
+def expected_failure(item, call):
+    """Whether item carries an xfail mark that holds for this failure: its
+    condition (if given) true, the exception one it names (if any)."""
+    for mark in item.iter_markers(name="xfail"):
+        if mark.kwargs.get("run", True) is False:
+            continue
+        cond = mark.args[0] if mark.args else mark.kwargs.get("condition", True)
+        if isinstance(cond, str) or not cond:
+            continue
+        raises = mark.kwargs.get("raises")
+        if raises is None or call.excinfo.errisinstance(raises):
+            return True
+    return False
+
+
 def pytest_runtest_makereport(item, call):
     "Log all assert messages to default logger with error level"
 
@@ -864,6 +879,17 @@ def pytest_runtest_makereport(item, call):
             )
             if tgen is not None:
                 tgen.log_test_result(test_path, f"SKIP")
+        elif call.when == "call" and expected_failure(item, call):
+            # an xfail test that failed as marked: the topology goes on
+            pause = False
+            error = False
+            logger.info(
+                'test failed as expected at "{}/{}": {}'.format(
+                    modname, item.name, call.excinfo.value
+                )
+            )
+            if tgen is not None:
+                tgen.log_test_result(test_path, "XFAIL")
         else:
             error = True
             # Handle assert failures

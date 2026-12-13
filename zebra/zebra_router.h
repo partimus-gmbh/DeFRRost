@@ -60,9 +60,16 @@ enum protodown_reasons {
 	ZEBRA_PROTODOWN_VRRP = (1 << 3),
 	/* This reason used exclusively for testing */
 	ZEBRA_PROTODOWN_SHARP = (1 << 4),
+	/*
+	 * The services engine: a device of a redundancy-mode vrrp set whose
+	 * family this node does not serve as VRRP master (frr-services). Its
+	 * own reason, so that vrrpd's requests for a classic virtual router
+	 * on the same device never release it.
+	 */
+	ZEBRA_PROTODOWN_SERVICES = (1 << 5),
 	/* Just used to clear our fields on shutdown, external not included */
 	ZEBRA_PROTODOWN_ALL = (ZEBRA_PROTODOWN_EVPN_ALL | ZEBRA_PROTODOWN_VRRP |
-			       ZEBRA_PROTODOWN_SHARP)
+			       ZEBRA_PROTODOWN_SHARP | ZEBRA_PROTODOWN_SERVICES)
 };
 #define ZEBRA_PROTODOWN_RC_STR_LEN 80
 
