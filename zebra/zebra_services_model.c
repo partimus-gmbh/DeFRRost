@@ -485,6 +485,21 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 		}
 		if (ret != NB_OK)
 			break;
+		/*
+		 * An IPv4-only vrrp set that advertises over IPv6 has the
+		 * IPv6 macvlan without IPv6 addresses, as the carrier of its
+		 * advertisements: its MAC is the set's all the same.
+		 */
+		if (strmatch(yang_dnode_get_string(set, "redundancy-mode"), "vrrp") &&
+		    !zsvc_anycast_has_af(set, true) &&
+		    strmatch(yang_dnode_get_string(set, "vrrp/ipv4/advertisement-family"), "ipv6")) {
+			char macstr[ETHER_ADDR_STRLEN];
+			struct ethaddr mac;
+
+			zsvc_anycast_mac(set, true, &mac);
+			prefix_mac2str(&mac, macstr, sizeof(macstr));
+			svc_use_add(&uses, macstr, 0, name);
+		}
 	}
 
 	/* Sorted by (MAC, set): the same MAC in another set is a collision. */
