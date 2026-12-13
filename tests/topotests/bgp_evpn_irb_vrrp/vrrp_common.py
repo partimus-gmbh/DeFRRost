@@ -341,6 +341,33 @@ def check_protodown(node, dev, down=True):
     return None
 
 
+def check_admin_down(node, dev, families=FAMILIES):
+    """dev, a device of the set on node, is administratively down: the
+    set's instances of families are not bound and in initialize,
+    state-detail and advertise-detail name dev, advertise-state is
+    admin-down, and dev is protodown for the set."""
+    why = "%s is administratively down" % dev
+    oper = vrrp_oper(node)
+    for fam in families:
+        if oper.get("%s-state" % fam) != "initialize":
+            return "%s: %s-state %s, expected initialize (%s)" % (
+                node.name,
+                fam,
+                oper.get("%s-state" % fam),
+                oper,
+            )
+    if why not in (oper.get("state-detail") or ""):
+        return "%s: state-detail %r, expected %r in it" % (
+            node.name,
+            oper.get("state-detail"),
+            why,
+        )
+    r = check_set_state(node, VNI, "admin-down", "anycast", "gw", detail=why)
+    if r:
+        return r
+    return check_protodown(node, dev)
+
+
 def ingress_filters(node, dev=SVI):
     return _ingress_filters(node, dev)
 
