@@ -95,6 +95,8 @@ enum tc_flower_action {
 	TC_FLOWER_ACTION_CLASSIFY,
 	/* drop it (a gact drop action) */
 	TC_FLOWER_ACTION_DROP,
+	/* anything else, read from the kernel only */
+	TC_FLOWER_ACTION_OTHER,
 };
 
 struct tc_flower {
@@ -108,6 +110,8 @@ struct tc_flower {
 #define TC_FLOWER_DST_PORT (1 << 4)
 #define TC_FLOWER_DSFIELD (1 << 5)
 #define TC_FLOWER_DST_MAC     (1 << 6)
+/* read from the kernel only: a key or restriction not decoded above */
+#define TC_FLOWER_OTHER (1 << 7)
 
 	uint32_t filter_bm;
 

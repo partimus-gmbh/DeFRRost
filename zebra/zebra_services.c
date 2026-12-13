@@ -3002,16 +3002,23 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 
 	o->op = ++zsvc_req_last ?: ++zsvc_req_last;
 	o->op_want = o->want;
+	/*
+	 * A filter at the key that is not zebra's protection may differ in its
+	 * masks or keys, which the kernel does not change in place: it is
+	 * deleted, and the drop filter is added once the delete is confirmed.
+	 */
+	if (o->kind == ZSVC_KF && o->want && o->seen == ZSVC_K_OTHER)
+		o->op_want = 0;
 	o->op_contradicted = false;
 	o->op_deadline = zsvc_now_ms() + ZSVC_OP_DEADLINE_MS;
 	zsvc_retry_arm(o->op_deadline);
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("frr-services: request %u: %s", o->op,
-			   zsvc_kobj_str(o, o->want, buf, sizeof(buf)));
+			   zsvc_kobj_str(o, o->op_want, buf, sizeof(buf)));
 	switch (o->kind) {
 	case ZSVC_KF:
 		o->op_mac = o->mac;
-		if (o->want)
+		if (o->op_want)
 			zsvc_tc_filter_in(o->ifindex, o->handle, &o->mac, o->op);
 		else
 			zsvc_tc_filter_out(o->ifindex, o->handle, o->op);
@@ -4068,10 +4075,17 @@ static void zsvc_delivery_sweep(void)
 	zsvc_kobj_sweep();
 }
 
-/* The filter found at a key of zebra's is zebra's protection for its MAC. */
+/*
+ * Whether the filter found at a key of zebra's is zebra's protection for
+ * its MAC: it drops, for every protocol, every frame to the whole MAC and
+ * matches nothing else. Any other is replaced.
+ */
 static enum zsvc_kstate zsvc_tc_found(const struct tc_filter *f)
 {
-	return CHECK_FLAG(f->u.flower.filter_bm, TC_FLOWER_DST_MAC) ? ZSVC_K_IN : ZSVC_K_OTHER;
+	return f->protocol == TC_PROTOCOL_ALL && f->u.flower.action == TC_FLOWER_ACTION_DROP &&
+			       f->u.flower.filter_bm == TC_FLOWER_DST_MAC
+		       ? ZSVC_K_IN
+		       : ZSVC_K_OTHER;
 }
 
 /*

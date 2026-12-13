@@ -557,6 +557,9 @@ static int netlink_tfilter_flower_put_options(struct nlmsghdr *n, size_t datalen
 		nl_attr_nest_end(n, acts);
 		break;
 	}
+	case TC_FLOWER_ACTION_OTHER:
+		/* what a read of the kernel reports, never asked for */
+		return 0;
 	}
 
 	if (!nl_attr_put32(n, datalen, TCA_FLOWER_FLAGS, flags))
@@ -897,6 +900,77 @@ static enum tc_filter_parent tc_filter_parent_of(uint32_t handle)
 	return TC_FILTER_PARENT_OTHER;
 }
 
+/* Whether a flower filter's actions are exactly one plain gact drop. */
+static bool netlink_tfilter_drops(struct rtattr *act)
+{
+	struct rtattr *acts[TCA_ACT_MAX_PRIO + 1];
+	struct rtattr *a[TCA_ACT_MAX + 1];
+	struct rtattr *g[TCA_GACT_MAX + 1];
+	const struct tc_gact *parms;
+	uint n = 0;
+
+	netlink_parse_rtattr_nested(acts, TCA_ACT_MAX_PRIO, act);
+	for (uint i = 1; i <= TCA_ACT_MAX_PRIO; i++)
+		n += !!acts[i];
+	if (n != 1 || !acts[1])
+		return false;
+	netlink_parse_rtattr_nested(a, TCA_ACT_MAX, acts[1]);
+	if (!a[TCA_ACT_KIND] || !a[TCA_ACT_OPTIONS] ||
+	    strncmp(RTA_DATA(a[TCA_ACT_KIND]), "gact", RTA_PAYLOAD(a[TCA_ACT_KIND])))
+		return false;
+	netlink_parse_rtattr_nested(g, TCA_GACT_MAX, a[TCA_ACT_OPTIONS]);
+	if (!g[TCA_GACT_PARMS] || RTA_PAYLOAD(g[TCA_GACT_PARMS]) < sizeof(*parms) ||
+	    g[TCA_GACT_PROB])
+		return false;
+	parms = RTA_DATA(g[TCA_GACT_PARMS]);
+	return parms->action == TC_ACT_SHOT;
+}
+
+/*
+ * A flower filter as the kernel reports it: the destination MAC only when
+ * it is matched whole, TC_FLOWER_OTHER for any other key or restriction
+ * (another device, not in software), the action drop only when it is one
+ * plain gact drop.
+ */
+static void netlink_tfilter_flower(struct tc_flower *fl, struct rtattr *options)
+{
+	static const uint8_t whole[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	struct rtattr *opts[TCA_FLOWER_MAX + 1];
+
+	netlink_parse_rtattr_nested(opts, TCA_FLOWER_MAX, options);
+	fl->action = opts[TCA_FLOWER_ACT] && netlink_tfilter_drops(opts[TCA_FLOWER_ACT])
+			     ? TC_FLOWER_ACTION_DROP
+			     : TC_FLOWER_ACTION_OTHER;
+	for (int t = TCA_FLOWER_UNSPEC + 1; t <= TCA_FLOWER_MAX; t++) {
+		if (!opts[t])
+			continue;
+		switch (t) {
+		case TCA_FLOWER_KEY_ETH_DST:
+			if (RTA_PAYLOAD(opts[t]) >= ETH_ALEN && opts[TCA_FLOWER_KEY_ETH_DST_MASK] &&
+			    RTA_PAYLOAD(opts[TCA_FLOWER_KEY_ETH_DST_MASK]) >= ETH_ALEN &&
+			    !memcmp(RTA_DATA(opts[TCA_FLOWER_KEY_ETH_DST_MASK]), whole, ETH_ALEN)) {
+				memcpy(&fl->dst_mac, RTA_DATA(opts[t]), ETH_ALEN);
+				fl->filter_bm |= TC_FLOWER_DST_MAC;
+			} else
+				fl->filter_bm |= TC_FLOWER_OTHER;
+			break;
+		case TCA_FLOWER_KEY_ETH_DST_MASK:
+		case TCA_FLOWER_ACT:
+		case TCA_FLOWER_CLASSID:
+		case TCA_FLOWER_IN_HW_COUNT:
+			break;
+		case TCA_FLOWER_FLAGS:
+			if (RTA_PAYLOAD(opts[t]) >= sizeof(uint32_t) &&
+			    (*(uint32_t *)RTA_DATA(opts[t]) & TCA_CLS_FLAGS_SKIP_SW))
+				fl->filter_bm |= TC_FLOWER_OTHER;
+			break;
+		default:
+			fl->filter_bm |= TC_FLOWER_OTHER;
+			break;
+		}
+	}
+}
+
 int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct tcmsg *tcm;
@@ -934,17 +1008,8 @@ int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 	if (tb[TCA_CHAIN] && RTA_PAYLOAD(tb[TCA_CHAIN]) >= sizeof(uint32_t))
 		chain = *(uint32_t *)RTA_DATA(tb[TCA_CHAIN]);
 
-	if (filter.kind == TC_FILTER_FLOWER && tb[TCA_OPTIONS]) {
-		struct rtattr *opts[TCA_FLOWER_MAX + 1];
-
-		netlink_parse_rtattr_nested(opts, TCA_FLOWER_MAX, tb[TCA_OPTIONS]);
-		if (opts[TCA_FLOWER_KEY_ETH_DST] &&
-		    RTA_PAYLOAD(opts[TCA_FLOWER_KEY_ETH_DST]) >= ETH_ALEN) {
-			memcpy(&filter.u.flower.dst_mac, RTA_DATA(opts[TCA_FLOWER_KEY_ETH_DST]),
-			       ETH_ALEN);
-			filter.u.flower.filter_bm |= TC_FLOWER_DST_MAC;
-		}
-	}
+	if (filter.kind == TC_FILTER_FLOWER && tb[TCA_OPTIONS])
+		netlink_tfilter_flower(&filter.u.flower, tb[TCA_OPTIONS]);
 
 	/* decoded only: what an event means is decided in the main thread */
 	dplane_tc_filter_notify_enqueue(h->nlmsg_type == RTM_DELTFILTER, !!startup, chain, &filter);
