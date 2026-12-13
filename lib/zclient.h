@@ -232,7 +232,6 @@ typedef enum {
 	ZEBRA_TC_CLASS_DELETE,
 	ZEBRA_TC_FILTER_ADD,
 	ZEBRA_TC_FILTER_DELETE,
-	ZEBRA_TC_NOTIFY_OWNER,
 	ZEBRA_OPAQUE_NOTIFY,
 	ZEBRA_SRV6_SID_NOTIFY,
 	ZEBRA_EVPN_REPLAY_DONE,
@@ -275,6 +274,12 @@ typedef enum {
 	ZEBRA_SVC_VRRP_SUBSCRIBE,
 	ZEBRA_SVC_VRRP_BINDING,
 	ZEBRA_SVC_VRRP_STATE,
+	/*
+	 * The result of a client's tc request (struct zapi_tc_notify). New
+	 * commands go here, at the end: a command's number never moves, so a
+	 * daemon of another build reads every command it knows as sent.
+	 */
+	ZEBRA_TC_NOTIFY_OWNER,
 } zebra_message_types_t;
 
 /* ZEBRA_EVPN_MODE: where zebra takes EVPN on and the VNIs from. */
