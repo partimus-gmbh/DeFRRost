@@ -17,7 +17,8 @@
 #   r3  eBGP multihop over IPv6 global addresses (r1-eth1), IPv4 unicast
 #       with extended next hop and IPv6 unicast.
 #   r4  iBGP between the addresses of src0 (routed over r1-eth2), IPv4
-#       unicast only, BFD.
+#       unicast only, BFD. r1 has r4's update-source as an address, r2's as
+#       an interface.
 #   r5  eBGP multihop from r1's src0 to r5's address on r1-eth3, IPv4
 #       unicast. r1 redistributes a kernel route with a gateway on that
 #       link, which r1 sends on to r5 as a third-party next hop.
@@ -333,7 +334,8 @@ def test_address_on_down_interface_covers_peer():
 
 # BFD runs single hop only from the interface the peer is on a link of. A
 # session from an address of src0 keeps multihop BFD while another
-# interface covers the peer: single-hop BFD would leave by src0.
+# interface covers the peer: single-hop BFD would leave by another device
+# than the session.
 
 
 def _becomes_shared(r1, key):
