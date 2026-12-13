@@ -3,7 +3,7 @@
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
-# r1 announces 10.100.0.1/32 and 2001:db8:100::1/128 to three peers. Every
+# r1 announces 10.100.0.1/32 and 2001:db8:100::1/128 to four peers. Every
 # case changes the addresses or the state of r1's interfaces while the
 # sessions run and checks what r1 derives for the session (its next hops,
 # whether the peer is on a shared network) and what follows from that: the
@@ -18,6 +18,9 @@
 #       with extended next hop and IPv6 unicast.
 #   r4  iBGP between the addresses of src0 (routed over r1-eth2), IPv4
 #       unicast only, BFD.
+#   r5  eBGP multihop from r1's src0 to r5's address on r1-eth3, IPv4
+#       unicast. r1 redistributes a kernel route with a gateway on that
+#       link, which r1 sends on to r5 as a third-party next hop.
 #
 # r1 also has the dummy interfaces spare0 (up) and down0 (down). Every case
 # restores what it changed and resets its session at its end, and runs even
@@ -50,14 +53,17 @@ PREFIX6_R3 = "2001:db8:300::1/128"
 R1_SRC = "10.0.1.1"
 R2_SRC = "10.0.2.2"
 R4_SRC = "10.0.4.4"
+R5_ETH0 = "10.0.15.5"
+THIRD_PARTY_PREFIX = "10.200.0.1/32"
+THIRD_PARTY_NEXT_HOP = "10.0.15.6"
 R1_ETH1_V6 = "2001:db8:13::1"
 R3_ETH0_V6 = "2001:db8:13::3"
 
 
 def build_topo(tgen):
-    for rname in ("r1", "r2", "r3", "r4"):
+    for rname in ("r1", "r2", "r3", "r4", "r5"):
         tgen.add_router(rname)
-    for index, peer in ((2, "r2"), (3, "r3"), (4, "r4")):
+    for index, peer in ((2, "r2"), (3, "r3"), (4, "r4"), (5, "r5")):
         switch = tgen.add_switch("s{}".format(index))
         switch.add_link(tgen.gears["r1"])
         switch.add_link(tgen.gears[peer])
@@ -96,6 +102,12 @@ def setup_module(mod):
     r1.cmd_raises("ip route add {}/32 via 10.0.14.4".format(R4_SRC))
     tgen.gears["r2"].cmd_raises("ip route add {}/32 via 10.0.12.1".format(R1_SRC))
     tgen.gears["r4"].cmd_raises("ip route add {}/32 via 10.0.14.1".format(R1_SRC))
+    tgen.gears["r5"].cmd_raises("ip route add {}/32 via 10.0.15.1".format(R1_SRC))
+    r1.cmd_raises(
+        "ip route add {} via {} dev r1-eth3 onlink".format(
+            THIRD_PARTY_PREFIX, THIRD_PARTY_NEXT_HOP
+        )
+    )
 
 
 def teardown_module(mod):
@@ -239,7 +251,12 @@ def _unchanged(r1, key, before, what):
 
 def test_sessions_up():
     r1 = _start()
-    for key, multihop in ((R2_SRC, True), (R3_ETH0_V6, None), (R4_SRC, True)):
+    for key, multihop in (
+        (R2_SRC, True),
+        (R3_ETH0_V6, None),
+        (R4_SRC, True),
+        (R5_ETH0, None),
+    ):
         result = _wait_session(r1, key, multihop, "initial")
         assert result is None, "session {} never came up: {}".format(key, result)
 
@@ -453,5 +470,79 @@ def test_extended_next_hop_peer_leaves_shared_network():
                 "ip -6 addr del {}/128 dev r1-eth1".format(R1_ETH1_V6),
                 "ip -6 addr add {}/64 dev r1-eth1 nodad".format(R1_ETH1_V6),
                 "ip -6 route del {}/128 dev r1-eth1".format(R3_ETH0_V6),
+            ],
+        )
+
+
+# r5: an external peer gets a next hop of a route as it is while the next
+# hop is on the link r5 is on, else r1's own address.
+
+
+def _held_via(router, prefix, address):
+    def _holds():
+        held = [ip for ip, _ in _held(router, prefix)]
+        return None if held == [address] else held
+
+    _, result = topotest.run_and_expect(_holds, None, count=20, wait=0.5)
+    return result
+
+
+def test_third_party_next_hop_follows_peer_link():
+    r1 = _start()
+    r5 = get_topogen().gears["r5"]
+    result = _held_via(r5, THIRD_PARTY_PREFIX, THIRD_PARTY_NEXT_HOP)
+    assert result is None, "r5 does not hold {} via {}: {}".format(
+        THIRD_PARTY_PREFIX, THIRD_PARTY_NEXT_HOP, result
+    )
+    before = _session(r1, R5_ETH0)
+    assert before["connection"] == "sharedNetwork", before
+    # r1 keeps its address and its routes to r5 and to the next hop, but
+    # neither is on a link of r1 any more. r1-eth3 keeps an IPv4 address
+    # throughout: the kernel drops the routes of a device without one.
+    r1.cmd_raises("ip route add {}/32 dev r1-eth3".format(R5_ETH0))
+    r1.cmd_raises(
+        "ip addr add 10.0.15.1/32 dev r1-eth3 && "
+        "ip addr del 10.0.15.1/24 dev r1-eth3"
+    )
+    try:
+
+        def _not_shared():
+            state = _session(r1, R5_ETH0)
+            return None if state["connection"] == "nonSharedNetwork" else state
+
+        _, result = topotest.run_and_expect(_not_shared, None, count=20, wait=0.5)
+        assert result is None, "r5 is still on a shared network: {}".format(result)
+        result = _held_via(r5, THIRD_PARTY_PREFIX, R1_SRC)
+        logger.info("not shared: %s", _session(r1, R5_ETH0))
+        assert result is None, "r5 does not hold {} via {}: {}".format(
+            THIRD_PARTY_PREFIX, R1_SRC, result
+        )
+        assert (
+            _session(r1, R5_ETH0)["established"] == before["established"]
+        ), "the session was reset, the run does not show the case"
+
+        # Back on the link: the next hop of the route again.
+        r1.cmd_raises(
+            "ip addr add 10.0.15.1/24 dev r1-eth3 && "
+            "ip addr del 10.0.15.1/32 dev r1-eth3"
+        )
+        result = _held_via(r5, THIRD_PARTY_PREFIX, THIRD_PARTY_NEXT_HOP)
+        assert result is None, "r5 does not hold {} via {} again: {}".format(
+            THIRD_PARTY_PREFIX, THIRD_PARTY_NEXT_HOP, result
+        )
+        assert (
+            _session(r1, R5_ETH0)["established"] == before["established"]
+        ), "the session was reset, the run does not show the case"
+    finally:
+        _restore(
+            r1,
+            R5_ETH0,
+            [
+                "ip addr add 10.0.15.1/24 dev r1-eth3",
+                "ip addr del 10.0.15.1/32 dev r1-eth3",
+                "ip route del {}/32 dev r1-eth3".format(R5_ETH0),
+                "ip route replace {} via {} dev r1-eth3 onlink".format(
+                    THIRD_PARTY_PREFIX, THIRD_PARTY_NEXT_HOP
+                ),
             ],
         )
