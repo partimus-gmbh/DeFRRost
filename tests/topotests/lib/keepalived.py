@@ -185,9 +185,15 @@ class Instance:
         return "\n".join(lines) + "\n"
 
 
-def render_config(router_id, instances):
-    "The keepalived.conf text of instances."
+def render_config(router_id, instances, groups=None):
+    """The keepalived.conf text of instances and of the sync groups groups
+    ({name: [instance name, ...]}): the instances of a group change state
+    together."""
     text = "global_defs {\n    router_id %s\n}\n" % router_id
+    for name, members in sorted((groups or {}).items()):
+        text += "vrrp_sync_group %s {\n    group {\n" % name
+        text += "".join("        %s\n" % m for m in members)
+        text += "    }\n}\n"
     return text + "".join(i.render() for i in instances)
 
 
@@ -301,6 +307,7 @@ class Keepalived:
         self.data = os.path.join(self.dir, "keepalived.data")
         self.stats_file = os.path.join(self.dir, "keepalived.stats")
         self.instances = []
+        self.groups = {}
         self.proc = None
         self.history = {}
 
@@ -318,17 +325,18 @@ class Keepalived:
     def write_config(self):
         os.makedirs(self.dir, exist_ok=True)
         with open(self.conf, "w") as f:
-            f.write(render_config(self.node.name, self.instances))
+            f.write(render_config(self.node.name, self.instances, self.groups))
 
     # the process
 
-    def start(self, instances=None):
-        """Start keepalived with instances (default: the ones of the last
-        start) and wait for its VRRP child. Fails with keepalived's log
-        when it exits instead."""
+    def start(self, instances=None, groups=None):
+        """Start keepalived with instances and the sync groups groups
+        (render_config(); default: those of the last start) and wait for its
+        VRRP child. Fails with keepalived's log when it exits instead."""
         assert self.proc is None, "%s runs already" % self
         if instances is not None:
             self.instances = list(instances)
+            self.groups = dict(groups or {})
         assert self.instances, "%s: no instance to run" % self
         binary = check_features(self.node, self.instances[0].interface)
         self.write_config()
@@ -459,8 +467,13 @@ class Keepalived:
         logger.info("%s reloaded", self)
 
     def set_priority(self, name, priority):
-        "Change instance name's priority, by a reload."
-        self.instance(name).priority = priority
+        """Change the priority of instance name, or of every instance with
+        name None, by a reload."""
+        for i in self.instances:
+            if name is None or i.name == name:
+                i.priority = priority
+        if name is not None:
+            self.instance(name)
         self.reload()
 
     # state
