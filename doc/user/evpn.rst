@@ -1414,43 +1414,115 @@ Limits of this version
 
 .. _evpn-irb-standby:
 
-Local delivery of a set's MAC
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+The standby's dataplane
+^^^^^^^^^^^^^^^^^^^^^^^
 
-A bridge passes frames for every MAC up to its SVI, so a node that
-does not serve a set with ``redundancy-mode external-vrrp`` would
-still route the frames that reach it for the set's MAC. zebra owns
-their delivery on every node with a device of the set's MAC, by the
-same rule as the set's routes:
+A set with ``redundancy-mode vrrp`` or ``external-vrrp`` has standby nodes:
+nodes that hold a device with the set's MAC but do not serve the set. Such a
+node must not route for the MAC, and must bridge frames for it to the node
+that serves.
 
-- Serving: the bridge's own local FDB entry for the MAC in the SVI's
-  VLAN, ``bridge fdb add MAC dev BRIDGE self local vlan VID``.
-- Not serving: no local entry, and a drop filter on the SVI's
-  ``clsact`` ingress, ``protocol all flower dst_mac MAC action drop``
-  at preference 16. The copy the bridge forwards toward the serving
-  node is not touched, nor is the device: it may belong to another
-  program.
+Why a standby would route
+"""""""""""""""""""""""""
 
-The operator adds no local entry for such a MAC: one added anyway is
-zebra's and goes while the node does not serve. zebra uses an
-existing ``clsact`` (or ``ingress``) qdisc and creates one where none
-is, but never deletes one. Its filters have preference 16 and a
-handle in 0x5e000000 to 0x5fffffff: 0x5e0001VV and 0x5e0002VV for
-the VRRP MACs 00:00:5e:00:01:VV and 00:00:5e:00:02:VV, the next free
-one from 0x5f000001 for any other MAC. zebra removes only such
-filters on an SVI: one it no longer wants right away, one found at
-startup once the configuration is applied, so that a restart leaves
-the kernel's filters in place. A filter of the operator's at a lower
-preference that ends classification acts before zebra's. One at
-preference 16 with another protocol keeps zebra's filter out: zebra
-logs it and that node routes for the MAC.
+The bridge is promiscuous: it passes frames for every MAC up to its SVI, also
+for a MAC that it bridges elsewhere. A macvlan with the set's MAC takes such a
+frame, and the node routes it. Protodown does not stop this: it takes only the
+carrier of the macvlan, and IP input does not check the carrier. Neither does
+the absence of the bridge's own entry for the MAC. Protodown does keep a vrrp
+backup's macvlans from sending and from answering ARP and neighbor
+solicitations for the set's addresses.
 
-A node that does not serve installs the serving node's routes for the
-MAC, a sticky remote MAC toward it and its MAC/IP routes as remote
-neighbors: its own device with the MAC does not count as a local
-device for them, and hosts behind it reach the gateway through the
-serving node. A node that serves refuses them quietly, as the routes
-of a peer that serves the same set.
+The local delivery of a set's MAC
+"""""""""""""""""""""""""""""""""
+
+zebra therefore owns the local delivery of the MAC of each family of a vrrp
+or an ``external-vrrp`` set in its bridge domain, on every node with a device
+of that MAC, by the same rule as the set's routes:
+
+- Serving: the bridge's own local FDB entry for the MAC in the SVI's VLAN,
+  ``bridge fdb add MAC dev BRIDGE self local vlan VID``, and no drop filter.
+- Not serving: no local entry, and a drop filter on the SVI's ``clsact``
+  ingress, ``protocol all flower dst_mac MAC action drop`` at preference 16.
+
+The filter drops only the copy the bridge passes up to the SVI. The copy the
+bridge forwards toward the serving node is not touched, nor are the VRRP
+advertisements, ARP and neighbor solicitations that reach the node. The
+filter sits on the SVI and names the MAC: it touches neither the device, nor
+its addresses, nor its mode, so it works on a device that another program
+creates and owns, as keepalived does with its ``use_vmac`` device. zebra sets
+no protodown on the device of an ``external-vrrp`` set.
+
+A node that has no device with the set's MAC has nothing to hold off: zebra
+puts no filter there, and the node installs the serving node's routes as for
+any remote MAC.
+
+A node that does not serve installs the serving node's routes for the MAC,
+a sticky remote MAC toward it and its MAC/IP routes as remote neighbors on the
+SVI: its own device with the MAC does not count as a local device for them,
+and hosts behind it reach the gateway through the serving node. A node that
+serves refuses them quietly, as the routes of a peer that serves the same set.
+
+The operator adds no local FDB entry for the MAC of a vrrp or an
+``external-vrrp`` set: zebra owns that entry. One that is there when zebra
+starts on a node that does not serve is removed. zebra does not follow the
+entry while it runs, see the limits in :ref:`evpn-irb-vrrp`.
+
+The order of a transition
+"""""""""""""""""""""""""
+
+A vrrp set moves between the nodes in an order that leaves no moment in which
+both nodes route for the MAC:
+
+- The node becoming master puts the bridge's local entry in, which replaces
+  the sticky remote entry, then takes the filter out, then clears protodown.
+  Then vrrpd advertises and zebra announces the routes.
+- The node leaving master puts the filter in and the device protodown, then
+  takes the local entry out, then withdraws the routes.
+
+Frames for the MAC that arrive between the two steps of a node are dropped
+there, none is routed. An ``external-vrrp`` set follows its VRRP program: the
+program moves the addresses first and zebra follows from the address event.
+Until zebra has put its filter in, the node that lost the addresses still
+routes a copy of what reaches it, a few milliseconds in the tests.
+
+zebra's filters
+"""""""""""""""
+
+- Preference 16 on the SVI's ``clsact`` ingress, protocol ``all``, kind
+  ``flower``, one filter per MAC. The preferences 1 to 15 are left to the
+  operator's filters that are to act before zebra's.
+- The handle names the MAC: 0x5e0001VV for the VRRP MAC 00:00:5e:00:01:VV and
+  0x5e0002VV for 00:00:5e:00:02:VV, VV being the VRID, so ``tc filter show``
+  reads 0x5e000102 for 00:00:5e:00:01:02. Any other MAC, that of an
+  ``external-vrrp`` set with its own ``mac``, gets the next free handle of
+  the SVI from 0x5f000001 up. All of zebra's handles lie in 0x5e000000 to
+  0x5fffffff.
+- zebra shares an existing ``clsact`` of the SVI, the operator's included,
+  and creates one only where none is. It never deletes a ``clsact``, also
+  not one it created, also not after its last filter on the SVI is gone. The
+  operator's filters at other preferences stay as they are.
+- zebra removes only a flower filter at preference 16 of the SVI's
+  ``clsact`` ingress with a handle in its range: one it no longer wants, and
+  at its start, once the configuration is applied, one that no set wants.
+  While zebra is down the kernel keeps its filters and entries, so a standby
+  stays closed across a restart of zebra.
+- A filter of zebra's that someone deletes on a node that does not serve is
+  added again. A deleted ``clsact`` is created again with zebra's filters:
+  the operator's filters that went with it are the operator's to add again.
+  A filter in zebra's range at its preference that appears on a node that
+  serves is removed.
+- A filter of another at preference 16 that makes the kernel refuse zebra's,
+  for example one with another protocol, is left alone. zebra logs the
+  refusal, ``advertise-detail`` of the set names it ("the kernel refused the
+  drop filter for MAC on SVI (error): a filter of another holds preference
+  16, this node routes for the MAC"), and that node routes for the MAC.
+- An operator's filter at a lower preference that ends classification for
+  the MAC, ``action pass`` for example, acts before zebra's drop, and the
+  standby then routes what it passes.
+
+The filters need the kernel's ``sch_ingress`` (for ``clsact``),
+``cls_flower`` and ``act_gact`` modules.
 
 Received routes
 ^^^^^^^^^^^^^^^
