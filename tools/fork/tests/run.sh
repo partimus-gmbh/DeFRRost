@@ -63,5 +63,9 @@ check check-goto.sh goto-fails.c.test 1 "7"
 check check-goto.sh goto-passes.c.test 0 ""
 range check-goto.sh goto-fails.c.test "fork.c:8"
 range check-goto.sh goto-passes.c.test ""
+check check-xpath-key.sh xpath-key-fails.c.test 1 "4 5 6"
+check check-xpath-key.sh xpath-key-passes.c.test 0 ""
+range check-xpath-key.sh xpath-key-fails.c.test "fork.c:5 fork.c:6 fork.c:7"
+range check-xpath-key.sh xpath-key-passes.c.test ""
 
 exit $fail
