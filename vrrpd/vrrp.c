@@ -1444,6 +1444,89 @@ done:
 
 /* State machine ----------------------------------------------------------- */
 
+/*
+ * The macvlan that holds the IPv4 addresses r elects for, the device of its
+ * gratuitous ARP. NULL for a router that elects for none.
+ */
+static struct interface *vrrp_arp_ifp(const struct vrrp_router *r)
+{
+	return r->family == AF_INET ? r->mvl_ifp : NULL;
+}
+
+/* The IPv4 addresses r elects for. */
+static struct list *vrrp_arp_addrs(const struct vrrp_router *r)
+{
+	return r->addrs;
+}
+
+/*
+ * The announcements of a router that became master, each from its own
+ * device: the advertisement and the unsolicited neighbor advertisements
+ * from mvl_ifp, the gratuitous ARP from the IPv4 addresses' macvlan. One
+ * whose device is not up yet (protodown is still on) waits for that
+ * device, vrrp_announce_pending() sends it.
+ */
+static void vrrp_announce(struct vrrp_router *r)
+{
+	struct interface *arp_ifp = vrrp_arp_ifp(r);
+
+	if (if_is_operative(r->mvl_ifp)) {
+		vrrp_send_advertisement(r);
+		if (r->family == AF_INET6)
+			vrrp_ndisc_una_send_all(r);
+	} else {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Delaying VRRP advertisement%s until %s is up",
+		       r->vr->vrid, family2str(r->family),
+		       r->family == AF_INET6 ? " and unsolicited neighbor advertisement" : "",
+		       r->mvl_ifp->name);
+		r->advert_pending = true;
+		r->ndisc_pending = r->family == AF_INET6;
+	}
+
+	if (!arp_ifp)
+		return;
+	if (if_is_operative(arp_ifp))
+		vrrp_garp_send_all(r, arp_ifp, vrrp_arp_addrs(r));
+	else {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Delaying VRRP gratuitous ARPs until %s is up",
+		       r->vr->vrid, family2str(r->family), arp_ifp->name);
+		r->garp_pending = true;
+	}
+}
+
+/* ifp is up: send what of r's announcements waited for ifp. */
+static void vrrp_announce_pending(struct vrrp_router *r, struct interface *ifp)
+{
+	if (ifp == r->mvl_ifp && r->advert_pending) {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Interface %s up; sending pending advertisement",
+		       r->vr->vrid, family2str(r->family), ifp->name);
+		vrrp_send_advertisement(r);
+		r->advert_pending = false;
+	}
+	if (ifp == r->mvl_ifp && r->ndisc_pending) {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Interface %s up; sending pending Unsolicited Neighbor Advertisement",
+		       r->vr->vrid, family2str(r->family), ifp->name);
+		vrrp_ndisc_una_send_all(r);
+		r->ndisc_pending = false;
+	}
+	if (ifp == vrrp_arp_ifp(r) && r->garp_pending) {
+		DEBUGD(&vrrp_dbg_proto,
+		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
+		       "Interface %s up; sending pending gratuitous ARP",
+		       r->vr->vrid, family2str(r->family), ifp->name);
+		vrrp_garp_send_all(r, ifp, vrrp_arp_addrs(r));
+		r->garp_pending = false;
+	}
+}
+
 DEFINE_HOOK(vrrp_change_state_hook, (struct vrrp_router *r, int to), (r, to));
 
 /*
@@ -1464,38 +1547,7 @@ static void vrrp_change_state_master(struct vrrp_router *r)
 		vrrp_zclient_send_interface_protodown(r->mvl_ifp, false);
 	}
 
-	/*
-	 * If protodown is already off, we can send our stuff, otherwise we
-	 * have to delay until the interface is all the way up
-	 */
-	if (if_is_operative(r->mvl_ifp)) {
-		vrrp_send_advertisement(r);
-
-		if (r->family == AF_INET)
-			vrrp_garp_send_all(r, r->mvl_ifp, r->addrs);
-		else if (r->family == AF_INET6)
-			vrrp_ndisc_una_send_all(r);
-	} else {
-		DEBUGD(&vrrp_dbg_proto,
-		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-		       "Delaying VRRP advertisement until interface is up",
-		       r->vr->vrid, family2str(r->family));
-		r->advert_pending = true;
-
-		if (r->family == AF_INET) {
-			DEBUGD(&vrrp_dbg_proto,
-			       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-			       "Delaying VRRP gratuitous ARPs until interface is up",
-			       r->vr->vrid, family2str(r->family));
-			r->garp_pending = true;
-		} else if (r->family == AF_INET6) {
-			DEBUGD(&vrrp_dbg_proto,
-			       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-			       "Delaying VRRP unsolicited neighbor advertisement until interface is up",
-			       r->vr->vrid, family2str(r->family));
-			r->ndisc_pending = true;
-		}
-	}
+	vrrp_announce(r);
 }
 
 /*
@@ -2213,50 +2265,11 @@ void vrrp_if_up(struct interface *ifp)
 			continue;
 
 		/*
-		 * Handle the situation in which we performed a state
-		 * transition on this VRRP router but needed to wait for the
-		 * macvlan interface to come up to perform some actions
+		 * A state transition of a router that had to wait for one of
+		 * its devices to come up
 		 */
-		if (ifp == vr->v4->mvl_ifp) {
-			if (vr->v4->advert_pending) {
-				DEBUGD(&vrrp_dbg_proto,
-				       VRRP_LOGPFX VRRP_LOGPFX_VRID
-					       VRRP_LOGPFX_FAM
-				       "Interface up; sending pending advertisement",
-				       vr->vrid, family2str(vr->v4->family));
-				vrrp_send_advertisement(vr->v4);
-				vr->v4->advert_pending = false;
-			}
-			if (vr->v4->garp_pending) {
-				DEBUGD(&vrrp_dbg_proto,
-				       VRRP_LOGPFX VRRP_LOGPFX_VRID
-					       VRRP_LOGPFX_FAM
-				       "Interface up; sending pending gratuitous ARP",
-				       vr->vrid, family2str(vr->v4->family));
-				vrrp_garp_send_all(vr->v4, vr->v4->mvl_ifp, vr->v4->addrs);
-				vr->v4->garp_pending = false;
-			}
-		}
-		if (ifp == vr->v6->mvl_ifp) {
-			if (vr->v6->advert_pending) {
-				DEBUGD(&vrrp_dbg_proto,
-				       VRRP_LOGPFX VRRP_LOGPFX_VRID
-					       VRRP_LOGPFX_FAM
-				       "Interface up; sending pending advertisement",
-				       vr->vrid, family2str(vr->v6->family));
-				vrrp_send_advertisement(vr->v6);
-				vr->v6->advert_pending = false;
-			}
-			if (vr->v6->ndisc_pending) {
-				DEBUGD(&vrrp_dbg_proto,
-				       VRRP_LOGPFX VRRP_LOGPFX_VRID
-					       VRRP_LOGPFX_FAM
-				       "Interface up; sending pending Unsolicited Neighbor Advertisement",
-				       vr->vrid, family2str(vr->v6->family));
-				vrrp_ndisc_una_send_all(vr->v6);
-				vr->v6->ndisc_pending = false;
-			}
-		}
+		vrrp_announce_pending(vr->v4, ifp);
+		vrrp_announce_pending(vr->v6, ifp);
 	}
 
 	list_delete(&vrs);
