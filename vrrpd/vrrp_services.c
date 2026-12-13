@@ -298,6 +298,53 @@ static struct interface *vrrp_svc_resolve(struct vrrp_svc_set *s, struct interfa
 	return parent;
 }
 
+/* dev carries the VRRP MAC of the family (v6) with the configured VRID. */
+static bool vrrp_svc_mac_fits(const struct vrrp_svc_set *s, const struct interface *dev, bool v6)
+{
+	struct ethaddr want = { .octet = { 0x00, 0x00, 0x5e, 0x00, v6 ? 0x02 : 0x01,
+					   s->cfg.vrid } };
+
+	return dev->hw_addr_len == ETH_ALEN && !memcmp(dev->hw_addr, want.octet, ETH_ALEN);
+}
+
+/*
+ * The bindings agree with the configuration: both bound families name the
+ * same SVI, the IPv6 binding has the IPv4 addresses' device exactly when
+ * the IPv6 instance elects for them, and each device carries the VRRP MAC
+ * of its family with the configured group-id. Else s->why says what
+ * differs. zebra and mgmtd reach vrrpd in either order: until both agree
+ * the set runs nothing, so a state reported under a binding is of a router
+ * made from that binding and the configuration.
+ */
+static bool vrrp_svc_agrees(struct vrrp_svc_set *s, struct interface *devs[2],
+			    struct interface *dev4)
+{
+	if (s->bound[0] && s->bound[1] && s->bind[0].parent != s->bind[1].parent) {
+		snprintfrr(s->why, sizeof(s->why),
+			   "the IPv4 and IPv6 bindings name different SVIs (%u, %u)",
+			   s->bind[0].parent, s->bind[1].parent);
+		return false;
+	}
+	if (s->bound[1] && !!s->bind[1].device4 != s->cfg.v4_on_v6) {
+		snprintfrr(s->why, sizeof(s->why), "the IPv6 binding %s the IPv4 addresses' device",
+			   s->cfg.v4_on_v6 ? "lacks" : "has");
+		return false;
+	}
+	for (int idx = 0; idx < 2; idx++) {
+		if (devs[idx] && !vrrp_svc_mac_fits(s, devs[idx], idx)) {
+			snprintfrr(s->why, sizeof(s->why), "%s is not the device of group-id %u",
+				   devs[idx]->name, s->cfg.vrid);
+			return false;
+		}
+	}
+	if (dev4 && !vrrp_svc_mac_fits(s, dev4, false)) {
+		snprintfrr(s->why, sizeof(s->why), "%s is not the device of group-id %u",
+			   dev4->name, s->cfg.vrid);
+		return false;
+	}
+	return true;
+}
+
 /*
  * The set's virtual router goes when it no longer fits the configuration
  * and the bindings. Returns the SVI the set runs on, NULL when it does not
@@ -308,6 +355,8 @@ static struct interface *vrrp_svc_release(struct vrrp_svc_set *s, struct interfa
 {
 	struct interface *parent = vrrp_svc_resolve(s, devs, dev4);
 
+	if (parent && s->configured && !vrrp_svc_agrees(s, devs, *dev4))
+		parent = NULL;
 	if (!s->configured || !parent ||
 	    (s->vr && (s->vr->ifp != parent || s->vr->vrid != s->cfg.vrid)))
 		vrrp_svc_vr_destroy(s);
