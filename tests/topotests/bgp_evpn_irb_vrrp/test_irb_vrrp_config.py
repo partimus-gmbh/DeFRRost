@@ -642,17 +642,46 @@ def test_loadshare_two_auto_macs():
 
 
 def test_advertisement_family_ipv6_macs():
-    """With ipv4/advertisement-family ipv6 the IPv4 addresses ride on the
-    IPv6 instance's device: both MACs read 00:00:5e:00:02:<group-id>."""
+    """ipv4/advertisement-family ipv6 changes no MAC: the IPv4 addresses
+    keep 00:00:5e:00:01:<group-id>, the IPv6 ones 00:00:5e:00:02:<group-id>."""
     s = model_set({"ipv4": {"advertisement-family": "ipv6"}})
 
     def check(node):
         o = anycast_oper(node, MODEL_VNI, "g")
         assert (
-            o.get("oper-mac-ipv4") == VRRP_MAC6 and o.get("oper-mac-ipv6") == VRRP_MAC6
+            o.get("oper-mac-ipv4") == VRRP_MAC4 and o.get("oper-mac-ipv6") == VRRP_MAC6
         ), o
 
     model_accepted(model_irb([s]), check)
+
+
+UNIQUE_V4 = "IPv4 anycast addresses need a unique IPv4 address"
+
+
+@pytest.mark.parametrize(
+    "af, other, accepted",
+    [
+        (None, False, False),
+        ("ipv4", False, False),
+        ("ipv6", False, True),
+        ("ipv6", True, False),
+    ],
+)
+def test_unique_ipv4_against_advertisement_family(af, other, accepted):
+    """With unique-on-interface svi and no unique IPv4 address, an IPv4
+    vrrp set is taken only at ipv4/advertisement-family ipv6, whose IPv4
+    addresses this node resolves from no SVI address: unset and ipv4 are
+    refused, and so is ipv6 next to an all-active IPv4 set (other)."""
+    vrrp = {"ipv4": {"advertisement-family": af}} if af else {}
+    sets = [model_set(vrrp, "4")]
+    if other:
+        sets.append({"name": "aa", "auto-mac-id": 9, "ipv4": ["10.0.30.2"]})
+    irb = model_irb(sets)
+    del irb["unique"]["ipv4"]
+    if accepted:
+        model_accepted(irb)
+    else:
+        model_refused(irb, UNIQUE_V4)
 
 
 @pytest.mark.parametrize("fams", [("46", "46"), ("4", "6"), ("6", "4")])
