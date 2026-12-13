@@ -209,6 +209,8 @@ extern bool zebra_services_vrrp_owns(const struct interface *ifp);
 struct zebra_dplane_ctx;
 /* The result of a request for the bridge's own entry of a MAC (DPLANE_MAC_BRIDGE_LOCAL). */
 extern void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx);
+/* The result of an address request (DPLANE_OP_ADDR_INSTALL or _UNINSTALL). */
+extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);
 /* The kernel holds, or no longer holds, the bridge's own entry of mac on vid. */
 extern void zebra_services_bridge_local_seen(ifindex_t br, uint16_t vid, const struct ethaddr *mac,
 					     bool present);

@@ -5671,9 +5671,12 @@ static void rib_process_dplane_results(struct event *event)
 				zebra_tc_filter_handle_notify(ctx);
 				break;
 
-			/* Some op codes not handled here */
 			case DPLANE_OP_ADDR_INSTALL:
 			case DPLANE_OP_ADDR_UNINSTALL:
+				zebra_services_addr_result(ctx);
+				break;
+
+			/* Some op codes not handled here */
 			case DPLANE_OP_VTEP_ADD:
 			case DPLANE_OP_VTEP_DELETE:
 			case DPLANE_OP_BR_PORT_UPDATE:

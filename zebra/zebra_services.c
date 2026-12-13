@@ -2733,10 +2733,23 @@ struct zsvc_kreq {
 };
 
 /*
+ * One of a vrrp set's addresses on its device: the address with the length
+ * it is added with, and the length the device was last seen to have it
+ * with. full: no subnet is known for it, it is added as a host address.
+ */
+struct zsvc_addr {
+	struct prefix p;
+	uint8_t seen;
+	bool full;
+	struct zsvc_kreq q;
+};
+
+/*
  * A realization of a delivery: the SVI of the filter, the bridge and VLAN
  * of the entry (VLAN 0 on a bridge that is not VLAN-aware), the device with
  * the MAC. routes: the MAC is a part's, it has the entry and the filter.
- * vrrp: the device is a vrrp set's, zebra holds its protodown.
+ * vrrp: the device is a vrrp set's, zebra holds its protodown and puts the
+ * set's addresses of the MAC (a) on it while it serves.
  */
 struct zsvc_real {
 	ifindex_t svi, br, dev;
@@ -2744,6 +2757,7 @@ struct zsvc_real {
 	uint32_t handle;
 	bool routes, vrrp;
 	struct zsvc_kreq f, e, p;
+	struct zsvc_addr *a; /* darr */
 };
 
 /*
@@ -2773,6 +2787,8 @@ struct zsvc_delivery {
 	bool seen;
 	bool pass_serving, pass_routes, pass_vrrp;
 	ifindex_t pass_dev;
+	/* the parts' addresses on the device, length 0 where no subnet holds one */
+	struct prefix *pass_addrs; /* darr */
 };
 
 /*
@@ -2945,7 +2961,12 @@ static struct zsvc_delivery *zsvc_delivery_get(const struct zsvc_vpls *vpls,
 
 static void zsvc_delivery_free(struct zsvc_delivery *d)
 {
+	struct zsvc_real *r;
+
+	for (r = zsvc_real_next(d, NULL); r; r = zsvc_real_next(d, r))
+		darr_free(r->a);
 	darr_free(d->retired);
+	darr_free(d->pass_addrs);
 	XFREE(MTYPE_ZSVC_DELIVERY, d);
 }
 
@@ -3184,6 +3205,79 @@ static bool zsvc_e_drive(struct zsvc_delivery *d, struct zsvc_real *r, bool in, 
 	return false;
 }
 
+/* Whether two prefixes name the same address, whatever their lengths. */
+static bool zsvc_addr_same(const struct prefix *x, const struct prefix *y)
+{
+	if (x->family != y->family)
+		return false;
+	if (x->family == AF_INET)
+		return IPV4_ADDR_SAME(&x->u.prefix4, &y->u.prefix4);
+	return x->family == AF_INET6 && IPV6_ADDR_SAME(&x->u.prefix6, &y->u.prefix6);
+}
+
+/* The kernel's address a on ifp, with any length and any flags, NULL if none. */
+static struct connected *zsvc_if_addr_find(struct interface *ifp, const struct prefix *a)
+{
+	struct connected *c;
+
+	frr_each (if_connected, ifp->connected, c)
+		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) && zsvc_addr_same(c->address, a))
+			return c;
+	return NULL;
+}
+
+/*
+ * The set's addresses on a vrrp set's device in or out, as zsvc_f_drive().
+ * An address the device has is confirmed in, with whatever length: the
+ * operator's is adopted. One goes with the length it has. IPv6 comes in
+ * without duplicate address detection: the address is this node's from the
+ * moment it serves. A device another realization decides (another set's,
+ * or an external-vrrp part's, whose addresses an outside program moves)
+ * keeps its addresses as they are.
+ */
+static bool zsvc_a_drive(struct zsvc_delivery *d, struct zsvc_real *r, bool in, bool own)
+{
+	struct interface *ifp;
+	bool done = true;
+
+	if (!r->vrrp || !r->dev || !darr_len(r->a))
+		return true;
+	ifp = zsvc_if_lookup(r->dev);
+	if (!ifp)
+		return true;
+	if (!own && zsvc_owner_dev(r->dev) != ZSVC_DEV_NONE)
+		return true;
+	for (uint i = 0; i < darr_len(r->a); i++) {
+		struct zsvc_addr *a = &r->a[i];
+		struct connected *c = zsvc_if_addr_find(ifp, &a->p);
+		struct connected tmp = {};
+		struct prefix p;
+
+		if (c)
+			a->seen = c->address->prefixlen;
+		if (in == !!c) {
+			zsvc_kreq_ok(&a->q);
+			continue;
+		}
+		done = false;
+		if (!zsvc_kreq_may_send(&a->q))
+			continue;
+		p = in ? a->p : *c->address;
+		tmp.address = &p;
+		if (in && p.family == AF_INET6)
+			SET_FLAG(tmp.flags, ZEBRA_IFA_NODAD);
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("frr-services: vpls %s: %pFX of the set of %pEA %s %s", d->vpls,
+				   &p, &d->mac, in ? "onto" : "off", ifp->name);
+		if (in)
+			(void)dplane_intf_addr_set(ifp, &tmp);
+		else
+			(void)dplane_intf_addr_unset(ifp, &tmp);
+		a->q.outstanding = true;
+	}
+	return done;
+}
+
 enum zsvc_p_goal {
 	ZSVC_P_HOLD,	/* the reason services on, the clients' masked */
 	ZSVC_P_FREE,	/* no reason of a client or of services: the set serves */
@@ -3270,26 +3364,30 @@ enum zsvc_goal {
 /*
  * Drive a realization toward goal. A step that adds protection goes at
  * once, one that removes protection waits until the steps before it are
- * confirmed. Becoming serving: the entry in, then the filter out, then
- * protodown off. Leaving: the filter in and protodown on at once, then the
- * entry out once the filter is in. True once every object is as goal says.
+ * confirmed. Becoming serving: the set's addresses on the device, then the
+ * entry in, then the filter out, then protodown off. Leaving: the filter
+ * in and protodown on at once, then the entry and the addresses out once
+ * the filter is in. Releasing leaves the addresses as they are. True once
+ * every object is as goal says.
  */
 static bool zsvc_real_drive(struct zsvc_delivery *d, struct zsvc_real *r, enum zsvc_goal goal,
 			    bool own)
 {
-	bool f, e, p;
+	bool f, e, p, a;
 
 	switch (goal) {
 	case ZSVC_GOAL_NOT_SERVING:
 		f = zsvc_f_drive(d, r, true, own);
 		p = zsvc_p_drive(d, r, ZSVC_P_HOLD, own);
 		e = f && zsvc_e_drive(d, r, false, own);
-		return f && p && e;
+		a = f && zsvc_a_drive(d, r, false, own);
+		return f && p && e && a;
 	case ZSVC_GOAL_SERVING:
-		e = zsvc_e_drive(d, r, true, own);
+		a = zsvc_a_drive(d, r, true, own);
+		e = a && zsvc_e_drive(d, r, true, own);
 		f = e && zsvc_f_drive(d, r, false, own);
 		p = f && zsvc_p_drive(d, r, ZSVC_P_FREE, own);
-		return e && f && p;
+		return a && e && f && p;
 	case ZSVC_GOAL_RELEASE:
 		break;
 	}
@@ -3356,12 +3454,99 @@ static void zsvc_delivery_want(struct zsvc_delivery *d, struct interface *dev, b
 	if (!d->seen) {
 		d->pass_serving = d->pass_routes = d->pass_vrrp = false;
 		d->pass_dev = 0;
+		darr_reset(d->pass_addrs);
 	}
 	d->seen = true;
 	d->pass_serving = d->pass_serving || serving;
 	d->pass_routes = d->pass_routes || routes;
 	d->pass_vrrp = d->pass_vrrp || vrrp;
 	d->pass_dev = dev->ifindex;
+}
+
+/*
+ * The length a vrrp set's address is added with: that of the subnet that
+ * holds it, from a unique address of the bridge domain, else from an
+ * address on the SVI, the longest that holds it. 0 when none does.
+ */
+static uint8_t zsvc_addr_subnet(const struct zsvc_vpls *vpls, struct interface *svi,
+				const struct prefix *a)
+{
+	uint8_t max = a->family == AF_INET ? IPV4_MAX_BITLEN : IPV6_MAX_BITLEN;
+	uint8_t best = 0;
+	struct connected *c;
+	struct prefix p;
+
+	for (uint i = 0; a->family == AF_INET && i < darr_len(vpls->unique.addr4); i++) {
+		prefix_copy(&p, &vpls->unique.addr4[i]);
+		if (p.prefixlen < max && p.prefixlen > best && prefix_match(&p, a))
+			best = p.prefixlen;
+	}
+	for (uint i = 0; a->family == AF_INET6 && i < darr_len(vpls->unique.addr6); i++) {
+		prefix_copy(&p, &vpls->unique.addr6[i]);
+		if (p.prefixlen < max && p.prefixlen > best && prefix_match(&p, a))
+			best = p.prefixlen;
+	}
+	if (best)
+		return best;
+	frr_each (if_connected, svi->connected, c) {
+		const struct prefix *q = c->address;
+
+		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) && q->family == a->family &&
+		    q->prefixlen < max && q->prefixlen > best && prefix_match(q, a))
+			best = q->prefixlen;
+	}
+	return best;
+}
+
+/* One of a set's addresses wanted on d's device in this pass. */
+static void zsvc_delivery_addr(struct zsvc_delivery *d, const struct zsvc_vpls *vpls,
+			       struct interface *svi, int family, const void *addr)
+{
+	struct prefix p = { .family = family };
+
+	if (family == AF_INET) {
+		p.prefixlen = IPV4_MAX_BITLEN;
+		memcpy(&p.u.prefix4, addr, sizeof(p.u.prefix4));
+	} else {
+		p.prefixlen = IPV6_MAX_BITLEN;
+		memcpy(&p.u.prefix6, addr, sizeof(p.u.prefix6));
+	}
+	p.prefixlen = zsvc_addr_subnet(vpls, svi, &p);
+	*darr_append(d->pass_addrs) = p;
+}
+
+/*
+ * The addresses of r are what the pass wants: one no longer wanted is
+ * left as it is on the device. The length of each is the subnet's, else
+ * the one last seen on the device, else that of a host address.
+ */
+static void zsvc_real_addrs(struct zsvc_real *r, const struct prefix *want)
+{
+	for (uint i = 0; i < darr_len(r->a);) {
+		bool kept = false;
+
+		for (uint j = 0; j < darr_len(want) && !kept; j++)
+			kept = zsvc_addr_same(&r->a[i].p, &want[j]);
+		if (kept)
+			i++;
+		else
+			darr_remove(r->a, i);
+	}
+	for (uint j = 0; j < darr_len(want); j++) {
+		struct zsvc_addr *a = NULL;
+
+		for (uint i = 0; i < darr_len(r->a) && !a; i++)
+			if (zsvc_addr_same(&r->a[i].p, &want[j]))
+				a = &r->a[i];
+		if (!a) {
+			a = darr_appendz(r->a);
+			a->p = want[j];
+		}
+		a->full = !want[j].prefixlen && !a->seen;
+		a->p.prefixlen = want[j].prefixlen ?: a->seen
+					     ?: (a->p.family == AF_INET ? IPV4_MAX_BITLEN
+									: IPV6_MAX_BITLEN);
+	}
 }
 
 /* d's realization for this pass on the bridge domain's binding. */
@@ -3376,29 +3561,34 @@ static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *
 		.routes = d->pass_routes,
 		.vrrp = d->pass_vrrp,
 	};
+	bool back = false;
 
 	d->vni = darr_len(vpls->domains) ? vpls->domains[0].vni : 0;
 	if (d->serving != d->pass_serving)
 		d->changed = true;
 	d->serving = d->pass_serving;
-	if (d->bound && zsvc_real_same(&d->cur, &want))
+	if (d->bound && zsvc_real_same(&d->cur, &want)) {
+		zsvc_real_addrs(&d->cur, d->pass_addrs);
 		return;
+	}
 	zsvc_delivery_retire(d);
 	/* one it retired before comes back with its state */
-	for (uint i = 0; i < darr_len(d->retired); i++) {
+	for (uint i = 0; i < darr_len(d->retired) && !back; i++) {
 		if (!zsvc_real_same(&d->retired[i], &want))
 			continue;
 		d->cur = d->retired[i];
 		darr_remove(d->retired, i);
-		d->bound = true;
-		return;
+		back = true;
 	}
-	want.handle = want.routes ? zsvc_delivery_handle(d, want.svi) : 0;
-	d->cur = want;
+	if (!back) {
+		want.handle = want.routes ? zsvc_delivery_handle(d, want.svi) : 0;
+		d->cur = want;
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("frr-services: vpls %s: delivery of %pEA on SVI %d bridge %d vlan %u device %d",
+				   vpls->name, &d->mac, want.svi, want.br, want.vid, want.dev);
+	}
 	d->bound = true;
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: vpls %s: delivery of %pEA on SVI %d bridge %d vlan %u device %d",
-			   vpls->name, &d->mac, want.svi, want.br, want.vid, want.dev);
+	zsvc_real_addrs(&d->cur, d->pass_addrs);
 }
 
 /*
@@ -3433,6 +3623,7 @@ static void zsvc_delivery_vrrp(const struct zsvc_vpls *vpls, struct interface *s
 {
 	struct zsvc_vrrp_devs insts[2];
 	uint n = zsvc_vrrp_instances(set, insts);
+	struct zsvc_delivery *d;
 	char why[160];
 
 	for (uint i = 0; i < n; i++) {
@@ -3447,8 +3638,18 @@ static void zsvc_delivery_vrrp(const struct zsvc_vpls *vpls, struct interface *s
 
 			if (!dev)
 				continue;
-			zsvc_delivery_want(zsvc_delivery_get(vpls, mac), dev, part, true,
+			d = zsvc_delivery_get(vpls, mac);
+			zsvc_delivery_want(d, dev, part, true,
 					   master && if_is_up(dev) && dev->vrf == svi->vrf);
+			if (set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN))
+				for (uint k = 0; k < darr_len(set->addr4); k++)
+					zsvc_delivery_addr(d, vpls, svi, AF_INET, &set->addr4[k]);
+			if (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN)) {
+				for (uint k = 0; k < darr_len(set->addr6); k++)
+					zsvc_delivery_addr(d, vpls, svi, AF_INET6, &set->addr6[k]);
+				if (set->has_ll)
+					zsvc_delivery_addr(d, vpls, svi, AF_INET6, &set->ll);
+			}
 		}
 	}
 }
@@ -3673,9 +3874,10 @@ static void zsvc_delivery_sweep(void)
 					   zsvc_real_drive(d, rr, ZSVC_GOAL_RELEASE, false);
 				r++;
 			} else if (zsvc_real_empty(d, rr) && !rr->f.outstanding &&
-				   !rr->e.outstanding && !rr->p.outstanding)
+				   !rr->e.outstanding && !rr->p.outstanding) {
+				darr_free(rr->a);
 				darr_remove(d->retired, r);
-			else
+			} else
 				r++;
 		}
 		if (d->gone && d->bound)
@@ -3820,6 +4022,42 @@ void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx)
 	zsvc_irb_devices_schedule();
 }
 
+void zebra_services_addr_result(struct zebra_dplane_ctx *ctx)
+{
+	bool install = dplane_ctx_get_op(ctx) == DPLANE_OP_ADDR_INSTALL;
+	const struct prefix *p = dplane_ctx_get_intf_addr(ctx);
+	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
+	struct zsvc_delivery **i;
+	struct zsvc_real *r;
+	int error = 0;
+
+	if (dplane_ctx_get_status(ctx) != ZEBRA_DPLANE_REQUEST_SUCCESS) {
+		error = dplane_ctx_get_errno(ctx) ?: EIO;
+		/* already so */
+		if ((install && error == EEXIST) ||
+		    (!install && (error == EADDRNOTAVAIL || error == ENOENT || error == ESRCH)))
+			error = 0;
+	}
+	darr_foreach_p (zsvc_deliveries, i)
+		for (r = zsvc_real_next(*i, NULL); r; r = zsvc_real_next(*i, r)) {
+			if (r->dev != ifindex)
+				continue;
+			for (uint k = 0; k < darr_len(r->a); k++) {
+				struct zsvc_addr *a = &r->a[k];
+
+				if (!a->q.outstanding || !zsvc_addr_same(&a->p, p))
+					continue;
+				if (error && error != a->q.error)
+					zlog_warn("frr-services: vpls %s: the kernel refused %s %pFX %s ifindex %d (%s), retrying",
+						  (*i)->vpls, install ? "adding" : "removing", p,
+						  install ? "to" : "from", ifindex,
+						  safe_strerror(error));
+				zsvc_kreq_result(&a->q, error);
+			}
+		}
+	zsvc_irb_devices_schedule();
+}
+
 void zebra_services_bridge_local_seen(ifindex_t br, vlanid_t vid, const struct ethaddr *mac,
 				      bool present)
 {
@@ -3865,12 +4103,15 @@ void zebra_services_if_gone(struct interface *ifp)
 }
 
 /*
- * Whether the kernel refused a step of a delivery of the set's MACs,
- * described into buf: the transition waits there.
+ * What a delivery of the set's MACs has to tell, described into buf: a
+ * step the kernel refused, where the transition waits, or else an address
+ * added as a host address for want of a subnet that holds it.
  */
-static bool zsvc_delivery_refusal(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
-				  char *buf, size_t len)
+static bool zsvc_delivery_detail(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
+				 char *buf, size_t len)
 {
+	const struct zsvc_addr *host = NULL;
+	struct interface *host_dev = NULL;
 	struct zsvc_delivery **i;
 
 	darr_foreach_p (zsvc_deliveries, i) {
@@ -3905,6 +4146,30 @@ static bool zsvc_delivery_refusal(const struct zsvc_vpls *vpls, const struct zsv
 				   safe_strerror(r->p.error));
 			return true;
 		}
+		for (uint k = 0; k < darr_len(r->a); k++) {
+			const struct zsvc_addr *a = &r->a[k];
+
+			ifp = zsvc_if_lookup(r->dev);
+			if (a->q.error) {
+				snprintfrr(buf, len,
+					   "the kernel refused %s %pFX %s %s (%s), retrying",
+					   d->serving ? "adding" : "removing", &a->p,
+					   d->serving ? "to" : "from",
+					   ifp ? ifp->name : "the device",
+					   safe_strerror(a->q.error));
+				return true;
+			}
+			if (a->full && d->serving && !host) {
+				host = a;
+				host_dev = ifp;
+			}
+		}
+	}
+	if (host) {
+		snprintfrr(buf, len,
+			   "%pFX is on %s as a host address: no unique address and no address of the SVI holds it",
+			   &host->p, host_dev ? host_dev->name : "the device");
+		return true;
 	}
 	return false;
 }
@@ -4659,7 +4924,7 @@ static struct yang_data *zsvc_set_state_elem(struct nb_cb_get_elem_args *args,
 	if (!detail)
 		return yang_data_new_string(args->xpath, zsvc_adv_state_names[state]);
 	/* a node that does not serve, but routes for the MAC: the first thing to know */
-	if (idx >= 0 && zsvc_delivery_refusal(vpls, &vpls->anycasts[idx], why, sizeof(why)))
+	if (idx >= 0 && zsvc_delivery_detail(vpls, &vpls->anycasts[idx], why, sizeof(why)))
 		return yang_data_new_string(args->xpath, why);
 	if (!zsvc_adv_state_is_mismatch(state) || !why[0])
 		return NULL;
