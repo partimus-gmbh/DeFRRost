@@ -6005,7 +6005,7 @@ static const void *zsvc_unique_conflict_lookup_entry(struct nb_cb_lookup_entry_a
 
 const struct frr_yang_module_info frr_services_info = {
 	.name = "frr-services",
-	/* Also for commits made in zebra directly, e.g. through gRPC. */
+	/* Also for commits made in zebra directly. */
 	.validate_candidate = zebra_services_validate_candidate,
 	/* the legacy L3VNIs, which validation compares with the services VNIs */
 	.validate_on = zsvc_validate_on,

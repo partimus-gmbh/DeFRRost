@@ -18,7 +18,6 @@
 #include "debug.h"
 #include "defaults_nb.h"
 #include "defaults_yang.h"
-#include "frr_pthread.h"
 #include "northbound.h"
 #include "policy_hold.h"
 #include "northbound_cli.h"
@@ -37,20 +36,6 @@ struct nb_config *running_config;
 static struct hash *running_config_entries;
 
 /* Management lock for the running configuration. */
-static struct {
-	/* Mutex protecting this structure. */
-	pthread_mutex_t mtx;
-
-	/* Actual lock. */
-	bool locked;
-
-	/* Northbound client who owns this lock. */
-	enum nb_client owner_client;
-
-	/* Northbound user who owns this lock. */
-	const void *owner_user;
-} running_config_mgmt_lock;
-
 /* Knob to record config transaction */
 /*
  * Global lock used to prevent multiple configuration transactions from
@@ -419,21 +404,6 @@ struct nb_config *nb_config_dup(const struct nb_config *config)
 	dup->version = config->version;
 
 	return dup;
-}
-
-int nb_config_merge(struct nb_config *config_dst, struct nb_config *config_src,
-		    bool preserve_source)
-{
-	int ret;
-
-	ret = yang_config_merge(&config_dst->dnode, config_src->dnode, 0);
-	if (ret != 0)
-		flog_warn(EC_LIB_LIBYANG, "%s: lyd_merge() failed", __func__);
-
-	if (!preserve_source)
-		nb_config_free(config_src);
-
-	return (ret == 0) ? NB_OK : NB_ERR;
 }
 
 void nb_config_replace(struct nb_config *config_dst,
@@ -1828,19 +1798,6 @@ bool nb_candidate_needs_update(const struct nb_config *candidate)
 	return false;
 }
 
-int nb_candidate_update(struct nb_config *candidate)
-{
-	struct nb_config *updated_config;
-
-	updated_config = nb_config_dup(running_config);
-	if (nb_config_merge(updated_config, candidate, true) != NB_OK)
-		return NB_ERR;
-
-	nb_config_replace(candidate, updated_config, false);
-
-	return NB_OK;
-}
-
 /*
  * Perform YANG syntactic and semantic validation.
  *
@@ -2021,7 +1978,7 @@ int nb_candidate_validate(struct nb_context *context,
 /*
  * A model-driven module (lib/model_driven.h) is mgmtd's, and in a backend of
  * mgmtd what it takes from mgmtd (mgmt_be_client_owns_xpath()): a northbound
- * of the daemon's own (gRPC, PCEP) does not change it past mgmtd,
+ * of the daemon's own (PCEP) does not change it past mgmtd,
  * as the legacy CLI does not (nb_cli_refuse_mgmtd_owned()). True when
  * changes hold a change of one, with errmsg set.
  */
@@ -2035,7 +1992,6 @@ static bool nb_changes_refuse_mgmtd_owned(enum nb_client client,
 	bool owned;
 
 	switch (client) {
-	case NB_CLIENT_GRPC:
 	case NB_CLIENT_PCEP:
 		break;
 	case NB_CLIENT_NONE:
@@ -2211,63 +2167,11 @@ const char *nb_config_writer_refused(enum nb_client client)
 	case NB_CLIENT_CLI:
 	case NB_CLIENT_MGMTD_BE:
 		return NULL;
-	case NB_CLIENT_GRPC:
 	case NB_CLIENT_PCEP:
 	case NB_CLIENT_MGMTD_SERVER:
 		break;
 	}
 	return nb_config_writers_why;
-}
-
-int nb_running_lock(enum nb_client client, const void *user)
-{
-	int ret = -1;
-
-	if (nb_config_writer_refused(client))
-		return -1;
-
-	frr_with_mutex (&running_config_mgmt_lock.mtx) {
-		if (!running_config_mgmt_lock.locked) {
-			running_config_mgmt_lock.locked = true;
-			running_config_mgmt_lock.owner_client = client;
-			running_config_mgmt_lock.owner_user = user;
-			ret = 0;
-		}
-	}
-
-	return ret;
-}
-
-int nb_running_unlock(enum nb_client client, const void *user)
-{
-	int ret = -1;
-
-	frr_with_mutex (&running_config_mgmt_lock.mtx) {
-		if (running_config_mgmt_lock.locked
-		    && running_config_mgmt_lock.owner_client == client
-		    && running_config_mgmt_lock.owner_user == user) {
-			running_config_mgmt_lock.locked = false;
-			running_config_mgmt_lock.owner_client = NB_CLIENT_NONE;
-			running_config_mgmt_lock.owner_user = NULL;
-			ret = 0;
-		}
-	}
-
-	return ret;
-}
-
-int nb_running_lock_check(enum nb_client client, const void *user)
-{
-	int ret = -1;
-
-	frr_with_mutex (&running_config_mgmt_lock.mtx) {
-		if (!running_config_mgmt_lock.locked
-		    || (running_config_mgmt_lock.owner_client == client
-			&& running_config_mgmt_lock.owner_user == user))
-			ret = 0;
-	}
-
-	return ret;
 }
 
 static void nb_log_config_callback(const enum nb_event event,
@@ -2836,13 +2740,6 @@ static struct nb_transaction *nb_transaction_new(struct nb_context context,
 
 	if (refused) {
 		strlcpy(errmsg, refused, errmsg_len);
-		return NULL;
-	}
-
-	if (nb_running_lock_check(context.client, context.user)) {
-		strlcpy(errmsg,
-			"running configuration is locked by another client",
-			errmsg_len);
 		return NULL;
 	}
 
@@ -3590,8 +3487,6 @@ const char *nb_client_name(enum nb_client client)
 	switch (client) {
 	case NB_CLIENT_CLI:
 		return "CLI";
-	case NB_CLIENT_GRPC:
-		return "gRPC";
 	case NB_CLIENT_PCEP:
 		return "Pcep";
 	case NB_CLIENT_MGMTD_SERVER:
@@ -3846,7 +3741,6 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 	running_config_entries = hash_create(running_config_entry_key_make,
 					     running_config_entry_cmp,
 					     "Running Configuration Entries");
-	pthread_mutex_init(&running_config_mgmt_lock.mtx, NULL);
 
 	/* Initialize the northbound CLI. */
 	nb_cli_init(tm);
@@ -3873,5 +3767,4 @@ void nb_terminate(void)
 	/* Delete the running configuration. */
 	hash_clean_and_free(&running_config_entries, running_config_entry_free);
 	nb_config_free(running_config);
-	pthread_mutex_destroy(&running_config_mgmt_lock.mtx);
 }

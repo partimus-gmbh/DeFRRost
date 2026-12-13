@@ -63,9 +63,8 @@ enum lib_log_refs {
 	EC_LIB_NB_TRANSACTION_CREATION_FAILED,
 	EC_LIB_LIBYANG,
 	EC_LIB_LIBYANG_PLUGIN_LOAD,
-	/* Every code keeps its number: the three after this one are not used. */
-	EC_LIB_GRPC_INIT = EC_LIB_LIBYANG_PLUGIN_LOAD + 4,
-	EC_LIB_ID_CONSISTENCY,
+	/* Every code keeps its number: the four after this one are not used. */
+	EC_LIB_ID_CONSISTENCY = EC_LIB_LIBYANG_PLUGIN_LOAD + 5,
 	EC_LIB_ID_EXHAUST,
 	EC_LIB_RESOLVER,
 };

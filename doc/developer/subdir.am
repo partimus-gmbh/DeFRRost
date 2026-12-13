@@ -37,7 +37,6 @@ dev_RSTFILES = \
 	doc/developer/conf.py \
 	doc/developer/cross-compiling.rst \
 	doc/developer/frr-release-procedure.rst \
-	doc/developer/grpc.rst \
 	doc/developer/hooks.rst \
 	doc/developer/include-compile.rst \
 	doc/developer/index.rst \

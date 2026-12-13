@@ -2,7 +2,7 @@
 /*
  * In a backend of mgmtd, what the backend takes from mgmtd is refused to
  * its own frontends: its vty (commands and its file) and the northbound
- * clients of the daemon (gRPC, PCEP).
+ * clients of the daemon (PCEP).
  *
  * The backend client subscribes to /frr-test-owned:owned/item/v. Its first
  * configuration replaces the outermost list on that path, the entries of
@@ -10,8 +10,7 @@
  * an entry or sets a leaf of one is refused. The leaf owned/s beside the
  * list and the container free are not: their commands are applied.
  *
- * Then the same changes as commits of the daemon's northbound clients:
- * gRPC is refused, the daemon itself (NB_CLIENT_NONE) is not.
+ * Then a commit of the daemon itself (NB_CLIENT_NONE): it is not refused.
  *
  * Last, which data paths the client owns, with predicates and quoted
  * values.
@@ -231,9 +230,7 @@ int main(int argc, char **argv)
 	run(vty, "test-owned-string beside");
 	run(vty, "test-free-string free");
 
-	printf("\n== the daemon's northbound clients: gRPC is refused, the daemon is not\n");
-	client_commit(NB_CLIENT_GRPC, "gRPC", "/frr-test-owned:owned/item[name='b']/v", "2");
-	client_commit(NB_CLIENT_GRPC, "gRPC", "/frr-test-owned:free/s", "grpc");
+	printf("\n== a commit of the daemon itself is not refused\n");
 	client_commit(NB_CLIENT_NONE, "the daemon", "/frr-test-owned:owned/item[name='c']/v", "3");
 
 	printf("\n== the paths the client owns\n");

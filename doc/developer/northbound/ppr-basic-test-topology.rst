@@ -862,8 +862,7 @@ CLI configuration
 YANG
 ^^^^
 
-PPR can also be configured using NETCONF, RESTCONF and gRPC based on the
-following YANG models: \*
+PPR can also be configured based on the following YANG models: \*
 `frr-ppr.yang <https://github.com/opensourcerouting/frr/blob/isisd-ppr/yang/frr-ppr.yang>`__
 \*
 `frr-isisd.yang <https://github.com/opensourcerouting/frr/blob/isisd-ppr/yang/frr-isisd.yang>`__

@@ -96,7 +96,6 @@ frr_northbound*
 /lib/test_frrlua
 /lib/test_frrstr_xpath
 /lib/test_graph
-/lib/test_grpc
 /lib/test_heavy
 /lib/test_heavy_thread
 /lib/test_heavy_wq

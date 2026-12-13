@@ -1,34 +1,18 @@
 == no restriction
-   whole commit by None: ok, running changed
-   lock by None: locked
-   whole commit by CLI: ok, running changed
-   lock by CLI: locked
-   whole commit by MGMT Backend: ok, running changed
-   lock by MGMT Backend: locked
-   whole commit by gRPC: ok, running changed
-   phased commit by gRPC: ok, running changed
-   lock by gRPC: locked
-   whole commit by Pcep: ok, running changed
-   lock by Pcep: locked
+   commit by None: ok, running changed
+   commit by CLI: ok, running changed
+   commit by MGMT Backend: ok, running changed
+   commit by Pcep: ok, running changed
 == restricted
-   whole commit by None: ok, running changed
-   lock by None: locked
-   whole commit by CLI: ok, running changed
-   lock by CLI: locked
-   whole commit by MGMT Backend: ok, running changed
-   lock by MGMT Backend: locked
-   whole commit by gRPC: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
-   phased commit by gRPC: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
-   lock by gRPC: refused: the daemon takes its configuration from mgmtd only
-   whole commit by Pcep: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
-   lock by Pcep: refused: the daemon takes its configuration from mgmtd only
+   commit by None: ok, running changed
+   commit by CLI: ok, running changed
+   commit by MGMT Backend: ok, running changed
+   commit by Pcep: resource is locked: the daemon takes its configuration from mgmtd only, running unchanged
 == the restriction lifted
-   whole commit by gRPC: ok, running changed
+   commit by Pcep: ok, running changed
 == a model-driven module
-   whole commit by None: ok, running changed
-   whole commit by CLI: ok, running changed
-   whole commit by MGMT Backend: ok, running changed
-   whole commit by gRPC: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
-   phased commit by gRPC: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
-   whole commit by Pcep: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
+   commit by None: ok, running changed
+   commit by CLI: ok, running changed
+   commit by MGMT Backend: ok, running changed
+   commit by Pcep: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
 end.

@@ -11,7 +11,6 @@ Basics
    extlog
    vtysh
    md-cli
-   grpc
    filter
    routemap
    affinitymap

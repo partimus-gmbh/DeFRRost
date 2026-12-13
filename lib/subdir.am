@@ -415,18 +415,6 @@ lib_libfrrzmq_la_SOURCES = \
 	#end
 
 #
-# gRPC northbound plugin
-#
-if GRPC
-module_LTLIBRARIES += lib/grpc.la
-endif
-
-lib_grpc_la_CXXFLAGS = $(WERROR) $(GRPC_CFLAGS)
-lib_grpc_la_LDFLAGS = $(MODULE_LDFLAGS)
-lib_grpc_la_LIBADD = lib/libfrr.la grpc/libfrrgrpc_pb.la $(GRPC_LIBS)
-lib_grpc_la_SOURCES = lib/northbound_grpc.cpp
-
-#
 # CLI utilities
 #
 noinst_PROGRAMS += \

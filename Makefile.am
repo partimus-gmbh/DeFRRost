@@ -188,7 +188,6 @@ include zebra/subdir.am
 include watchfrr/subdir.am
 include qpb/subdir.am
 include fpm/subdir.am
-include grpc/subdir.am
 include tools/subdir.am
 
 include mgmtd/subdir.am
@@ -270,7 +269,6 @@ EXTRA_DIST += \
 	doc/manpages/Makefile \
 	doc/user/Makefile \
 	fpm/Makefile \
-	grpc/Makefile \
 	isisd/Makefile \
 	ldpd/Makefile \
 	lib/Makefile \

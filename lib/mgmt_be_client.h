@@ -92,7 +92,7 @@ struct mgmt_be_client_cbs {
 	 * here, and a configuration without any of it, which mgmtd sends as no
 	 * transaction at all, deletes it all in a transaction of the client's
 	 * own. A replacement that does not complete is repeated on the next
-	 * connection. The process's own frontends (its vty and file, gRPC,
+	 * connection. The process's own frontends (its vty and file,
 	 * PCEP) are refused there (mgmt_be_client_owns_xpath()).
 	 */
 	const char *const *config_xpaths;

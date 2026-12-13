@@ -2857,7 +2857,6 @@ bool vty_read_file_finish(struct vty *vty, struct nb_config *config)
 		int ret;
 
 		context.client = NB_CLIENT_CLI;
-		context.user = vty;
 		ret = nb_candidate_commit(context, vty->candidate_config, errmsg, sizeof(errmsg));
 		if (ret != NB_OK && ret != NB_ERR_NO_CHANGES) {
 			zlog_err(

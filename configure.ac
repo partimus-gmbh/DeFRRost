@@ -764,8 +764,6 @@ AC_ARG_ENABLE([snmp],
   AS_HELP_STRING([--enable-snmp], [enable SNMP support for agentx]))
 AC_ARG_ENABLE([config_rollbacks],
   AS_HELP_STRING([--enable-config-rollbacks], [no effect, configuration rollbacks were removed]))
-AC_ARG_ENABLE([grpc],
-  AS_HELP_STRING([--enable-grpc], [enable the gRPC northbound plugin]))
 AC_ARG_ENABLE([zeromq],
   AS_HELP_STRING([--enable-zeromq], [enable ZeroMQ handler (libfrrzmq)]))
 AC_ARG_ENABLE([lttng],
@@ -1398,7 +1396,6 @@ dnl ##########################################################################
 #
 PROTO3=false
 if test "$enable_protobuf" != "no"; then
-  AC_CHECK_PROGS([PROTOC], [protoc], [/bin/false])
   AC_CHECK_PROGS([PROTOC_C], [protoc-c], [/bin/false])
   PKG_CHECK_MODULES([PROTOBUF_C], [libprotobuf-c >= 1.3.0], [PROTO3=true], [PROTO3=false])
 
@@ -2008,26 +2005,6 @@ dnl The sqlite rollback log is gone (mgmtd keeps the commit history), the
 dnl option stays so that build scripts which pass it keep working.
 if test "$enable_config_rollbacks" = "yes"; then
   AC_MSG_NOTICE([--enable-config-rollbacks has no effect, configuration rollbacks were removed])
-fi
-
-dnl ---------------
-dnl gRPC
-dnl ---------------
-if test "$enable_grpc" = "yes"; then
-  AC_LANG_PUSH([C++])
-  PKG_CHECK_MODULES([GRPC], [grpc >= 6.0.0 grpc++ >= 1.16.1 protobuf >= 3.6.1 ], [
-    AC_CHECK_PROGS([PROTOC], [protoc], [/bin/false])
-    if test "$PROTOC" = "/bin/false"; then
-      AC_MSG_FAILURE([grpc requested but protoc not found.])
-    fi
-
-    AC_DEFINE([HAVE_GRPC], [1], [Enable the gRPC northbound plugin])
-    GRPC=true
-  ], [
-    GRPC=false
-    AC_MSG_ERROR([grpc/grpc++ were not found on your system.])
-  ])
-  AC_LANG_POP([C++])
 fi
 
 dnl ---------
@@ -2699,7 +2676,6 @@ dnl various features
 AM_CONDITIONAL([SUPPORT_REALMS], [test "$enable_realms" = "yes"])
 AM_CONDITIONAL([BGP_BMP], [$bgpd_bmp])
 dnl northbound
-AM_CONDITIONAL([GRPC], [test "$enable_grpc" = "yes"])
 AM_CONDITIONAL([ZEROMQ], [test "$ZEROMQ" = "true"])
 dnl plugins
 AM_CONDITIONAL([RPKI], [test "$RPKI" = "true"])

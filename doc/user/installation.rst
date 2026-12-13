@@ -310,10 +310,6 @@ options from the list below.
    No effect. The per-daemon configuration rollback log was removed, the
    MD-CLI rolls back from mgmtd's commit history (see :ref:`md-cli`).
 
-.. option:: --enable-grpc
-
-   Enable the gRPC northbound plugin.
-
 .. option:: --enable-zeromq
 
    Enable the ZeroMQ handler.

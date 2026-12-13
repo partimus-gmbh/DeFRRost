@@ -837,7 +837,6 @@ struct frr_yang_module_info {
 enum nb_client {
 	NB_CLIENT_NONE = 0,
 	NB_CLIENT_CLI,
-	NB_CLIENT_GRPC,
 	NB_CLIENT_PCEP,
 	NB_CLIENT_MGMTD_SERVER,
 	NB_CLIENT_MGMTD_BE,
@@ -847,9 +846,6 @@ enum nb_client {
 struct nb_context {
 	/* Northbound client. */
 	enum nb_client client;
-
-	/* Northbound user (can be NULL). */
-	const void *user;
 
 	/*
 	 * The transaction is mgmtd's snapshot of the subtrees a backend
@@ -1091,25 +1087,6 @@ extern void nb_config_free(struct nb_config *config);
  *    Pointer to duplicated configuration.
  */
 extern struct nb_config *nb_config_dup(const struct nb_config *config);
-
-/*
- * Merge one configuration into another.
- *
- * config_dst
- *    Configuration to merge to.
- *
- * config_src
- *    Configuration to merge config_dst with.
- *
- * preserve_source
- *    Specify whether config_src should be deleted or not after the merge
- *    operation.
- *
- * Returns:
- *    NB_OK on success, NB_ERR otherwise.
- */
-extern int nb_config_merge(struct nb_config *config_dst,
-			   struct nb_config *config_src, bool preserve_source);
 
 /*
  * Replace one configuration by another.
@@ -1428,19 +1405,6 @@ extern int nb_candidate_validate_modules(const struct nb_config *candidate,
 					 size_t errmsg_len);
 
 /*
- * Update a candidate configuration by rebasing the changes on top of the latest
- * running configuration. Resolve conflicts automatically by giving preference
- * to the changes done in the candidate configuration.
- *
- * candidate
- *    Candidate configuration to update.
- *
- * Returns:
- *    NB_OK on success, NB_ERR otherwise.
- */
-extern int nb_candidate_update(struct nb_config *candidate);
-
-/*
  * Validate a candidate configuration. Perform both YANG syntactic/semantic
  * validation and code-level validation using the northbound callbacks.
  *
@@ -1586,56 +1550,11 @@ extern int nb_candidate_commit(struct nb_context context, struct nb_config *cand
 			       char *errmsg, size_t errmsg_len);
 
 /*
- * Lock the running configuration.
- *
- * client
- *    Northbound client.
- *
- * user
- *    Northbound user (can be NULL).
- *
- * Returns:
- *    0 on success, -1 when the running configuration is already locked.
- */
-extern int nb_running_lock(enum nb_client client, const void *user);
-
-/*
- * Unlock the running configuration.
- *
- * client
- *    Northbound client.
- *
- * user
- *    Northbound user (can be NULL).
- *
- * Returns:
- *    0 on success, -1 when the running configuration is already unlocked or
- *    locked by another client/user.
- */
-extern int nb_running_unlock(enum nb_client client, const void *user);
-
-/*
- * Check if the running configuration is locked or not for the given
- * client/user.
- *
- * client
- *    Northbound client.
- *
- * user
- *    Northbound user (can be NULL).
- *
- * Returns:
- *    0 if the running configuration is unlocked or if the client/user owns the
- *    lock, -1 otherwise.
- */
-extern int nb_running_lock_check(enum nb_client client, const void *user);
-
-/*
  * The writers of configuration of a daemon whose configuration comes from
  * mgmtd alone (a model-mode bgpd): from then on only the daemon's own vty
  * (NB_CLIENT_CLI), mgmtd (NB_CLIENT_MGMTD_BE) and the daemon itself
- * (NB_CLIENT_NONE) commit or lock the running configuration. Another client
- * (gRPC, PCEP) is refused with why, a text the daemon gives; it can
+ * (NB_CLIENT_NONE) commit the running configuration. Another client
+ * (PCEP) is refused with why, a text the daemon gives; it can
  * still read. A second writer next to mgmtd would change the daemon's
  * running configuration behind mgmtd's back, and its commits would race the
  * vty's pending batches on the shared candidate.
@@ -1655,7 +1574,7 @@ extern const char *nb_config_writer_refused(enum nb_client client);
  * nb_candidate_commit() opens and ends its own within the call. A
  * transaction stays open across events only in phased commits: a backend's
  * commit of mgmtd from its CFG_REQ to its CFG_APPLY (lib/mgmt_be_client.c),
- * mgmtd's own part of a commit, the phased commits of gRPC. The
+ * mgmtd's own part of a commit. The
  * hook nb_transaction_end runs at the end of every transaction, applied or
  * aborted.
  */
