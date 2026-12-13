@@ -1128,18 +1128,56 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	return txn_cfg_send_config_changes(ccreq, &adapter_cfgs, IDBIT_MASK(adapter->id));
 }
 
+/*
+ * A backend of the commit went away. Unless mgmtd waits for its reply in the
+ * current phase, the commit goes on without it: it gets running when it
+ * connects again. Gone while mgmtd waits for its reply:
+ *
+ * SEND-CFG: it never validated the changes, so the commit fails here and
+ * nothing is applied, as when it refuses them.
+ *
+ * APPLY-CFG: the changes are validated and the other backends apply them,
+ * so running takes them as when the apply times out. The answer notes that
+ * the backend went, it gets running when it connects again.
+ *
+ * NOTE: can disconnect (and delete) backends.
+ */
 /* static */ void txn_cfg_txn_be_client_disconnect(struct mgmt_txn *txn,
 						   struct mgmt_be_client_adapter *adapter)
 {
 	struct txn_req_commit *ccreq = txn_txn_req_commit(txn);
+	char errmsg[BUFSIZ];
+	bool waited;
 
 	if (!ccreq)
 		return;
 
+	waited = IS_IDBIT_SET(ccreq->clients_wait, adapter->id);
 	UNSET_IDBIT(ccreq->clients, adapter->id);
 	UNSET_IDBIT(ccreq->proposed, adapter->id);
-	if (IS_IDBIT_SET(ccreq->clients_wait, adapter->id))
-		txn_cfg_adapter_acked(ccreq, adapter);
+	UNSET_IDBIT(ccreq->clients_wait, adapter->id);
+	if (!waited)
+		return;
+
+	switch (ccreq->phase) {
+	case MGMTD_COMMIT_PHASE_SEND_CFG:
+		_log_err("Backend '%s' went away before it validated txn-id: %" PRIu64
+			 ", aborting commit",
+			 adapter->name, txn->txn_id);
+		snprintfrr(errmsg, sizeof(errmsg), "%s went away before it validated the changes",
+			   adapter->name);
+		txn_finish_commit(ccreq, MGMTD_INTERNAL_ERROR, errmsg);
+		return;
+	case MGMTD_COMMIT_PHASE_APPLY_CFG:
+		_log_warn("Backend '%s' went away before it applied txn-id: %" PRIu64,
+			  adapter->name, txn->txn_id);
+		txn_cfg_add_info(ccreq, adapter->name,
+				 "went away before it applied the changes, it gets running when it connects again");
+		break;
+	case MGMTD_COMMIT_PHASE_FINISH:
+		break;
+	}
+	txn_cfg_adapter_acked(ccreq, NULL);
 }
 
 
