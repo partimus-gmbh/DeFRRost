@@ -27,6 +27,9 @@ Matrix:
   2 speaks version 3 in both families and group 3 version 2. gwb's master
   moved to gw1 by priority and back, gw stays with gw1 and both keep their
   versions.
+- gw and gwb exchange their group-ids in one commit, the devices of each
+  group there: both elect at their new group-id, and back. gwb removed in
+  the commit in which gw takes its group-id: gw elects at it.
 - The SVI under the set gw, which no configuration names, deleted on the
   master gw1 and, in a second case, on the backup gw2: vrrpd keeps
   running, the set names why it does not serve, the other gateway serves,
@@ -361,6 +364,127 @@ def test_version2_next_to_version3():
         got = versions(tgen)
         assert got == WANT_VERSIONS, "versions %s, expected %s" % (got, WANT_VERSIONS)
         check_routed_by(tgen, "h3", VIP_B, master)
+
+
+#
+# group ids that change hands in one commit
+#
+
+# the IPv6 device of group GROUP_B, for the set gw at that group
+DEV_B6 = "vr%dbv6" % VNI
+MAC_B6 = "00:00:5e:00:02:%02x" % GROUP_B
+
+
+def configure_sets(tgen, gw, sets):
+    "The whole frr-services configuration of gw in one commit, with sets."
+    node = tgen.gears[gw]
+    edit_ok(
+        node,
+        "replace",
+        ROOT,
+        keep_bgp(
+            node,
+            services(vpls(VNI, irb_vrrp(gw, sets=sets)), vpls(200, irb_routed(gw))),
+        ),
+    )
+
+
+def check_groups(tgen, want):
+    """Each set of want ({name: (group-id, master, families)}) has its
+    virtual router at its group-id on both gateways, master on master and
+    backup on the other, in vrrpd and in zebra's oper state."""
+    for gw in GATEWAYS:
+        node = tgen.gears[gw]
+        for name, (vrid, master, families) in want.items():
+            role = "master" if gw == master else "backup"
+            vr = vrrpd_router(node, vrid=vrid) or {}
+            oper = vrrp_oper(node, name=name)
+            for fam in families:
+                status = vr.get("v4" if fam == "ipv4" else "v6", {}).get("status")
+                state = oper.get("%s-state" % fam)
+                if status != role.capitalize() or state != role:
+                    return "%s %s group %d %s: vrrpd %s, zebra %s, expected %s (%s)" % (
+                        gw,
+                        name,
+                        vrid,
+                        fam,
+                        status,
+                        state,
+                        role,
+                        oper.get("state-detail"),
+                    )
+    return None
+
+
+def gw_at(gw, vrid):
+    return vrrp_set({"group-id": vrid, "priority": PRIORITY[gw]})
+
+
+def gwb_at(gw, vrid):
+    return vrrp_set(
+        {"group-id": vrid, "priority": PRIORITY_B[gw]},
+        name="gwb",
+        v6=False,
+        ipv4=[VIP_B],
+    )
+
+
+BEFORE = {
+    "gw": (2, "gw1", ("ipv4", "ipv6")),
+    "gwb": (GROUP_B, "gw2", ("ipv4",)),
+}
+EXCHANGED = {
+    "gw": (GROUP_B, "gw1", ("ipv4", "ipv6")),
+    "gwb": (2, "gw2", ("ipv4",)),
+}
+
+
+def test_group_ids_exchanged():
+    """gw at group-id 2 and gwb at 3 on one SVI exchange their group-ids
+    in one commit on each gateway, the devices of each group are there:
+    both sets elect a master at their new group-id on both gateways, gw
+    with gw1 and gwb with gw2. Exchanged back, the same. Which of the
+    commit and zebra's new bindings vrrpd hears first is not steered."""
+    tgen = _tgen()
+    for gw in GATEWAYS:
+        add_macvlan(tgen.gears[gw], DEV_B6, SVI, MAC_B6, mode=VRRP_MODE)
+    try:
+        for gw in GATEWAYS:
+            configure_sets(tgen, gw, [gw_at(gw, 2), gwb_at(gw, GROUP_B)])
+        expect(check_groups, tgen, BEFORE, count=60)
+        for want, (a, b) in ((EXCHANGED, (GROUP_B, 2)), (BEFORE, (2, GROUP_B))):
+            for gw in GATEWAYS:
+                configure_sets(tgen, gw, [gw_at(gw, a), gwb_at(gw, b)])
+            expect(check_groups, tgen, want, count=60)
+    finally:
+        for gw in GATEWAYS:
+            configure_sets(tgen, gw, [gw_at(gw, 2), gwb_at(gw, GROUP_B)])
+            tgen.gears[gw].cmd("ip link del %s" % DEV_B6)
+    expect(check_master, tgen, "gw1", extra=extra_b("gw2"), count=60)
+
+
+def test_removed_set_gives_its_group():
+    """In one commit on each gateway gwb goes and gw takes its group-id 3:
+    gw elects a master at group-id 3 on both gateways. In one commit back,
+    gw at 2 and gwb at 3 again: both elect."""
+    tgen = _tgen()
+    for gw in GATEWAYS:
+        add_macvlan(tgen.gears[gw], DEV_B6, SVI, MAC_B6, mode=VRRP_MODE)
+    try:
+        for gw in GATEWAYS:
+            configure_sets(tgen, gw, [gw_at(gw, 2), gwb_at(gw, GROUP_B)])
+        expect(check_groups, tgen, BEFORE, count=60)
+        for gw in GATEWAYS:
+            configure_sets(tgen, gw, [gw_at(gw, GROUP_B)])
+        expect(check_groups, tgen, {"gw": EXCHANGED["gw"]}, count=60)
+        for gw in GATEWAYS:
+            configure_sets(tgen, gw, [gw_at(gw, 2), gwb_at(gw, GROUP_B)])
+        expect(check_groups, tgen, BEFORE, count=60)
+    finally:
+        for gw in GATEWAYS:
+            configure_sets(tgen, gw, [gw_at(gw, 2), gwb_at(gw, GROUP_B)])
+            tgen.gears[gw].cmd("ip link del %s" % DEV_B6)
+    expect(check_master, tgen, "gw1", extra=extra_b("gw2"), count=60)
 
 
 def check_vrrpd_without_svi(node):
