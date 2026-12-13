@@ -506,8 +506,9 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 
 		/*
 		 * The session's IPv6 global next hop. A session without one
-		 * sends its IPv4 next hop as an IPv4-mapped IPv6 address, in
-		 * every UPDATE.
+		 * sends its IPv4 next hop as an IPv4-mapped IPv6 address
+		 * where the next hop is the session's own. A next hop of the
+		 * route or of a route-map goes out as it is.
 		 */
 		session_v6nhg = &nh->v6_global;
 		if (IN6_IS_ADDR_UNSPECIFIED(&nh->v6_global) && nh->v4.s_addr != INADDR_ANY) {
@@ -573,11 +574,6 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 					       PEER_FLAG_NEXTHOP_UNCHANGED)) {
 			/* NOTE: not handling case where NH has new AFI
 			 */
-			mod_v6nhg = session_v6nhg;
-			gnh_modified = 1;
-		}
-
-		if (session_v6nhg == &v6nhmapped) {
 			mod_v6nhg = session_v6nhg;
 			gnh_modified = 1;
 		}
