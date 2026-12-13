@@ -682,20 +682,23 @@ static int if_get_ipv4_address(struct interface *ifp, struct in_addr *addr)
 
 
 /*
- * The address that puts remote on a link of this node: of the addresses of
- * the operative interfaces of vrf_id whose prefix covers remote (a
- * link-local prefix only on the interface of remote's scope), the one with
- * the longest prefix. NULL when there is none. An interface that is not
- * operative carries no traffic, its addresses put no peer on a link.
+ * The link of this node remote is on, into link, and its interface: of the
+ * prefixes the connected table holds for the addresses of the operative
+ * interfaces of vrf_id (bgp_connected_prefix()), the longest that covers
+ * remote, or for a link-local remote the link-local prefix of the
+ * interface of its scope. NULL when there is none. The connected table
+ * holds the addresses of operative interfaces only, an interface that is
+ * not operative carries no traffic.
  */
-static const struct connected *bgp_remote_link(const union sockunion *remote, vrf_id_t vrf_id)
+static struct interface *bgp_remote_link(const union sockunion *remote, vrf_id_t vrf_id,
+					 struct prefix *link)
 {
 	struct vrf *vrf;
 	struct interface *ifp;
+	struct interface *found = NULL;
 	struct connected *connected;
-	const struct connected *found = NULL;
 	struct prefix p;
-	struct prefix *cp;
+	struct prefix cp;
 
 	vrf = vrf_lookup_by_id(vrf_id);
 	if (!vrf)
@@ -708,15 +711,22 @@ static const struct connected *bgp_remote_link(const union sockunion *remote, vr
 		if (!if_is_operative(ifp))
 			continue;
 		frr_each (if_connected, ifp->connected, connected) {
-			cp = connected->address;
-
-			if (cp->family != p.family || !prefix_match(cp, &p))
+			if (connected->address->family != p.family)
 				continue;
-			if (cp->family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&cp->u.prefix6) &&
-			    (ifindex_t)remote->sin6.sin6_scope_id != ifp->ifindex)
+			if (!bgp_connected_prefix(connected, &cp)) {
+				if (p.family != AF_INET6 ||
+				    !IN6_IS_ADDR_LINKLOCAL(&connected->address->u.prefix6) ||
+				    (ifindex_t)remote->sin6.sin6_scope_id != ifp->ifindex)
+					continue;
+				prefix_copy(&cp, connected->address);
+				apply_mask(&cp);
+			}
+			if (!prefix_match(&cp, &p))
 				continue;
-			if (!found || cp->prefixlen > found->address->prefixlen)
-				found = connected;
+			if (!found || cp.prefixlen > link->prefixlen) {
+				prefix_copy(link, &cp);
+				found = ifp;
+			}
 		}
 	}
 	return found;
@@ -745,7 +755,6 @@ bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union s
 			const struct bgp_nexthop *live, struct bgp_nexthop *nexthop)
 {
 	struct interface *ifp = NULL;
-	const struct connected *link;
 	bool v6_ll_avail = true;
 	bool own_address = true;
 	bool address_gone;
@@ -832,13 +841,9 @@ bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union s
 		nexthop->link = live->link;
 		nexthop->link_ifp = live->link_ifp;
 	} else {
-		link = bgp_remote_link(remote, vrf_id);
-		if (link) {
-			prefix_copy(&nexthop->link, link->address);
-			apply_mask(&nexthop->link);
-			nexthop->link_ifp = link->ifp;
-		} else if (local->sa.sa_family == AF_INET6 &&
-			   IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr))
+		nexthop->link_ifp = bgp_remote_link(remote, vrf_id, &nexthop->link);
+		if (!nexthop->link_ifp && local->sa.sa_family == AF_INET6 &&
+		    IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr))
 			nexthop->link_ifp = ifp;
 		nexthop->shared_network = !!nexthop->link_ifp;
 	}

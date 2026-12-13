@@ -513,57 +513,37 @@ static void bgp_connected_peers_start(struct bgp *bgp, struct connected *ifc)
 	}
 }
 
+bool bgp_connected_prefix(const struct connected *ifc, struct prefix *p)
+{
+	prefix_copy(p, CONNECTED_PREFIX(ifc));
+	apply_mask(p);
+	if (p->family == AF_INET)
+		return !prefix_ipv4_any((struct prefix_ipv4 *)p);
+	if (p->family == AF_INET6)
+		return !IN6_IS_ADDR_UNSPECIFIED(&p->u.prefix6) &&
+		       !IN6_IS_ADDR_LINKLOCAL(&p->u.prefix6);
+	return false;
+}
+
 void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 {
 	struct prefix p;
-	struct prefix *addr;
 	struct bgp_dest *dest;
 	struct bgp_connected_ref *bc;
 
-	addr = ifc->address;
+	if (!bgp_connected_prefix(ifc, &p))
+		return;
 
-	p = *(CONNECTED_PREFIX(ifc));
-	if (addr->family == AF_INET) {
-		apply_mask_ipv4((struct prefix_ipv4 *)&p);
+	bgp_address_add(bgp, ifc, ifc->address);
 
-		if (prefix_ipv4_any((struct prefix_ipv4 *)&p))
-			return;
-
-		bgp_address_add(bgp, ifc, addr);
-
-		dest = bgp_node_get(bgp->connected_table[AFI_IP], &p);
-		bc = bgp_dest_get_bgp_connected_ref_info(dest);
-		if (bc)
-			bc->refcnt++;
-		else {
-			bc = XCALLOC(MTYPE_BGP_CONN,
-				     sizeof(struct bgp_connected_ref));
-			bc->refcnt = 1;
-			bgp_dest_set_bgp_connected_ref_info(dest, bc);
-		}
-
-	} else if (addr->family == AF_INET6) {
-		apply_mask_ipv6((struct prefix_ipv6 *)&p);
-
-		if (IN6_IS_ADDR_UNSPECIFIED(&p.u.prefix6))
-			return;
-
-		if (IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6))
-			return;
-
-		bgp_address_add(bgp, ifc, addr);
-
-		dest = bgp_node_get(bgp->connected_table[AFI_IP6], &p);
-
-		bc = bgp_dest_get_bgp_connected_ref_info(dest);
-		if (bc)
-			bc->refcnt++;
-		else {
-			bc = XCALLOC(MTYPE_BGP_CONN,
-				     sizeof(struct bgp_connected_ref));
-			bc->refcnt = 1;
-			bgp_dest_set_bgp_connected_ref_info(dest, bc);
-		}
+	dest = bgp_node_get(bgp->connected_table[family2afi(p.family)], &p);
+	bc = bgp_dest_get_bgp_connected_ref_info(dest);
+	if (bc)
+		bc->refcnt++;
+	else {
+		bc = XCALLOC(MTYPE_BGP_CONN, sizeof(struct bgp_connected_ref));
+		bc->refcnt = 1;
+		bgp_dest_set_bgp_connected_ref_info(dest, bc);
 	}
 
 	/* If it's a BGP unnumbered get her flowing if necessary. */
@@ -573,32 +553,15 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 {
 	struct prefix p;
-	struct prefix *addr;
-	struct bgp_dest *dest = NULL;
+	struct bgp_dest *dest;
 	struct bgp_connected_ref *bc;
 
-	addr = ifc->address;
+	if (!bgp_connected_prefix(ifc, &p))
+		return;
 
-	p = *(CONNECTED_PREFIX(ifc));
-	apply_mask(&p);
-	if (addr->family == AF_INET) {
-		if (prefix_ipv4_any((struct prefix_ipv4 *)&p))
-			return;
+	bgp_address_del(bgp, ifc, ifc->address);
 
-		bgp_address_del(bgp, ifc, addr);
-
-		dest = bgp_node_lookup(bgp->connected_table[AFI_IP], &p);
-	} else if (addr->family == AF_INET6) {
-		if (IN6_IS_ADDR_UNSPECIFIED(&p.u.prefix6))
-			return;
-
-		if (IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6))
-			return;
-
-		bgp_address_del(bgp, ifc, addr);
-
-		dest = bgp_node_lookup(bgp->connected_table[AFI_IP6], &p);
-	}
+	dest = bgp_node_lookup(bgp->connected_table[family2afi(p.family)], &p);
 
 	/* as at an address added */
 	bgp_connected_peers_start(bgp, ifc);
