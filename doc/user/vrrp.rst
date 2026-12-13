@@ -86,6 +86,24 @@ Configuring VRRP
 VRRP is configured on a per-interface basis, with some global defaults
 accessible outside the interface context.
 
+.. _vrrp-services:
+
+VRRP for anycast sets of frr-services
+-------------------------------------
+
+vrrpd also runs the VRRP instances of the anycast sets of frr-services with
+``redundancy-mode vrrp`` (:ref:`evpn-irb-vrrp`). Such an instance is
+configured there, in the IRB of a bridge domain, and not under an interface:
+vrrpd takes it from mgmtd as a backend, and zebra tells it the SVI and the
+macvlans of the instance. It has a version per address family, sends its IPv6
+advertisements from the SVI's link-local, and leaves the protodown of its
+macvlans and the router advertisements to zebra. ``show vrrp`` lists it with
+the set it runs for (``Services Set``, ``servicesSet`` in JSON), and a
+``vrrp`` command for its VRID on the SVI is refused while the set runs. IPv4
+addresses over an IPv6 instance (``vrrp ipv4 advertisement-family ipv6``)
+exist only for such instances: the interface configuration below has no such
+option.
+
 .. _vrrp-system-configuration:
 
 System Configuration
