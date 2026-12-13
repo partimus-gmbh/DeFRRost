@@ -448,6 +448,14 @@ tests_lib_test_policy_hold_lists_only_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_hold_lists_only_SOURCES = tests/lib/test_policy_hold_lists_only.c
 EXTRA_DIST += tests/lib/test_policy_hold_lists_only.py
 
+check_PROGRAMS += tests/lib/test_nb_key_quotes
+tests_lib_test_nb_key_quotes_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_nb_key_quotes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_nb_key_quotes_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_nb_key_quotes_SOURCES = tests/lib/test_nb_key_quotes.c
+EXTRA_DIST += tests/lib/test_nb_key_quotes.py
+
+
 check_PROGRAMS += tests/lib/test_nb_first_node
 tests_lib_test_nb_first_node_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_nb_first_node_CPPFLAGS = $(TESTS_CPPFLAGS)
