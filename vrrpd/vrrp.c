@@ -841,7 +841,8 @@ static void vrrp_send_advertisement(struct vrrp_router *r)
 {
 	struct vrrp_pkt *pkt;
 	ssize_t pktsz;
-	struct ipaddr *addrs[r->addrs->count];
+	/* an instance may list no address: no array of size 0 */
+	struct ipaddr *addrs[MAX(r->addrs->count, 1U)];
 	union sockunion dest;
 
 	if (r->src.ipa_type == IPADDR_NONE
@@ -1096,8 +1097,9 @@ static void vrrp_read(struct event *event)
 	}
 
 	pktsize = vrrp_pkt_parse_datagram(r->family, r->version,
-					  r->vr->checksum_with_ipv4_pseudoheader, &m, nbytes, &src,
-					  &pkt, errbuf, sizeof(errbuf));
+					  r->vr->checksum_with_ipv4_pseudoheader,
+					  r->addrs->count == 0, &m, nbytes, &src, &pkt, errbuf,
+					  sizeof(errbuf));
 
 	if (pktsize < 0)
 		DEBUGD(&vrrp_dbg_pkt,
@@ -1670,15 +1672,15 @@ static int vrrp_startup(struct vrrp_router *r)
 	/* Schedule listener */
 	event_add_read(master, vrrp_read, r, r->sock_rx, &r->t_read);
 
-	/* Configure effective priority */
-	assert(listhead(r->addrs));
-	struct ipaddr *primary = (struct ipaddr *)listhead(r->addrs)->data;
-	char ipbuf[INET6_ADDRSTRLEN];
+	/* Configure effective priority; an instance may list no address */
+	struct ipaddr *primary = listhead(r->addrs) ? listhead(r->addrs)->data : NULL;
+	char ipbuf[INET6_ADDRSTRLEN] = "-";
 
-	inet_ntop(r->family, &primary->ip.addr, ipbuf, sizeof(ipbuf));
+	if (primary)
+		inet_ntop(r->family, &primary->ip.addr, ipbuf, sizeof(ipbuf));
 
-	if (r->vr->priority == VRRP_PRIO_MASTER
-	    || vrrp_is_owner(r->vr->ifp, primary)) {
+	if (r->vr->priority == VRRP_PRIO_MASTER ||
+	    (primary && vrrp_is_owner(r->vr->ifp, primary))) {
 		r->priority = VRRP_PRIO_MASTER;
 		vrrp_recalculate_timers(r);
 
