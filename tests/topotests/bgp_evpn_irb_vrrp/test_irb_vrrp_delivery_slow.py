@@ -26,6 +26,10 @@ zebra made is neither done nor answered for that long.
 - sharpd holds gw2's IPv4 device protodown while the set holds it, the set
   is removed on gw2, and sharpd lets go while the device's release is
   outstanding: in the end the device is not protodown.
+- The SVI under the sets, which no configuration names, deleted on the
+  master and, in a second case, on the backup while zebra's main thread
+  is slow: vrrpd keeps running, the set names why it does
+  not serve, and once the SVI is made again gw1 is master again.
 """
 
 import json
@@ -58,6 +62,8 @@ from vrrp_common import (
     VRRP_MODE,
     access_port,
     check_master,
+    check_role,
+    check_set_state,
     check_vteps,
     delivery_handle,
     edit_ok,
@@ -68,6 +74,7 @@ from vrrp_common import (
     irb_vrrp,
     node_dataplane,
     start,
+    vrrp_devices,
     vrrp_set,
 )
 from irb_edge_common import (
@@ -162,16 +169,19 @@ def check_gw(tgen, master):
 class SlowDataplane:
     """Each message zebra's dataplane thread sends to the kernel waits
     DELAY seconds in sendmsg() before it goes: strace holds the thread, the
-    kernel does the request only then."""
+    kernel does the request only then. With thread "zebra" and syscall
+    "ppoll" zebra's main thread waits after each wakeup instead: what the
+    dataplane thread hands it meanwhile is handled in one go."""
 
-    def __init__(self, node):
+    def __init__(self, node, syscall="sendmsg", thread="zebra_dplane"):
         pid = node.cmd_raises("cat /var/run/frr/zebra.pid").strip()
         tid = None
         for t in node.cmd_raises("ls /proc/%s/task" % pid).split():
             comm = node.cmd("cat /proc/%s/task/%s/comm" % (pid, t)).strip()
-            if comm == "zebra_dplane":
+            if comm == thread:
                 tid = t
-        assert tid, "%s: no dataplane thread of zebra" % node.name
+        assert tid, "%s: no thread %s of zebra" % (node.name, thread)
+        when = "delay_enter" if syscall == "sendmsg" else "delay_exit"
         self.node = node
         self.proc = node.popen(
             [
@@ -179,9 +189,9 @@ class SlowDataplane:
                 "-p",
                 tid,
                 "-e",
-                "trace=sendmsg",
+                "trace=%s" % syscall,
                 "-e",
-                "inject=sendmsg:delay_enter=%d" % int(DELAY * 1000000),
+                "inject=%s:%s=%d" % (syscall, when, int(DELAY * 1000000)),
                 "-o",
                 "/dev/null",
             ],
@@ -392,6 +402,51 @@ def test_client_cancels_during_release():
         gw2.vtysh_cmd("no sharp interface %s protodown" % VRRP_DEV4)
         configure(tgen, "gw2")
     expect(check_gw, tgen, "gw1", count=60)
+
+
+def check_vrrpd_without_svi(node):
+    """vrrpd of node answers and has no virtual router on SVI, which is
+    gone, and the set gw names why it does not serve."""
+    out = node.vtysh_cmd("show vrrp json", isjson=False, daemon="vrrpd")
+    try:
+        routers = json.loads(out)
+    except ValueError:
+        return "%s: vrrpd does not answer: %r" % (node.name, out)
+    left = [vr for vr in routers if vr.get("interface") == SVI]
+    if left:
+        return "%s: virtual routers on the deleted %s: %s" % (node.name, SVI, left)
+    return check_set_state(node, VNI, "not-bound", "anycast", "gw")
+
+
+@pytest.mark.parametrize("gw, master", [("gw1", "gw2"), ("gw2", "gw1")])
+def test_svi_deleted_in_one_batch(gw, master):
+    """The SVI under the sets, which no configuration names, is deleted on
+    gw (the master gw1, then the backup gw2) while zebra's main thread
+    waits after each wakeup: it handles the SVI's going down and its
+    deletion in one go, so vrrpd hears of the deletion before zebra
+    withdraws the binding. vrrpd of gw keeps running, with no virtual router left on the
+    SVI, the set names why it does not serve, the other gateway serves.
+    The SVI and its devices made again: gw1 is master again."""
+    tgen = _tgen()
+    node = tgen.gears[gw]
+    expect(check_gw, tgen, "gw1", count=60)
+    slow = SlowDataplane(node, "ppoll", "zebra")
+    try:
+        node.cmd_raises("ip link del %s" % SVI)
+        time.sleep(2 * DELAY)
+    finally:
+        slow.stop()
+    try:
+        expect(check_vrrpd_without_svi, node, count=30)
+        holds(check_vrrpd_without_svi, node, seconds=3)
+        expect(check_role, tgen.gears[master], "master", count=60)
+    finally:
+        vrrp_devices(node)
+        ex = add_macvlan(node, EX_DEV, SVI, EX_MAC, mode=VRRP_MODE)
+        if gw == EX_HOLDER:
+            addr(node, ex, EX_IP + "/32")
+    expect(check_gw, tgen, "gw1", count=90)
+    assert not tgen.routers_have_failure(), tgen.errors
 
 
 if __name__ == "__main__":
