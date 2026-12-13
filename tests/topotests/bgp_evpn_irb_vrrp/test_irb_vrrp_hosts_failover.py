@@ -18,19 +18,23 @@ that gateway's SVI vlan200 as source.
   that takes over plus two advertisement intervals, and no request reaches
   h4 twice: no moment exists in which both gateways route the same frame.
 - The order of the kernel steps of each transition, from the netlink
-  notifications of both gateways: the node becoming master puts the
-  bridge's own entry for the set's MAC in before zebra's drop filter goes,
-  and clears protodown after; the node leaving master puts the filter in
-  and the device protodown before the entry goes. The time between the
-  two steps is recorded (transition-steps.json in the log directory), not
-  asserted.
+  notifications of both gateways: the node becoming master puts the set's
+  address on its device, then the bridge's own entry for the set's MAC in
+  before zebra's drop filter goes, and clears protodown after; the node
+  leaving master puts the filter in and the device protodown before the
+  entry and the address go. The time between the steps is recorded
+  (transition-steps.json in the log directory), not asserted. The same
+  failover and failback with neighbor suppression on every VXLAN port:
+  the same bounds.
 - The new master resolves for the hosts: after a failover each host that
   forgets the gateway's neighbor entry resolves it to the set's MAC again
   and reaches h4 through the new master only, with neighbor suppression
-  on the VXLAN ports off and on. The cell with suppression on is expected
-  to fail (strict xfail): the backup's bridge takes the set's addresses on
-  its protodown devices for its own, so the request of a host behind it
-  is neither answered nor sent to the fabric.
+  on the VXLAN ports off and on. The backup holds none of the set's
+  addresses on its devices, so its bridge answers a host behind it from
+  the master's route.
+- The master that got the set's addresses from zebra has them with the
+  length of the unique subnet that holds them, and routes to a host of
+  that subnet from them.
 - zebra restarts on the backup while h2 pings h4: no request is routed by
   the backup at any moment of the restart.
 - The operator's `self local` entry for the set's MAC that appears on the
@@ -88,7 +92,10 @@ from vrrp_common import (
     node_dataplane,
     start,
     unique_mac,
+    VLL,
+    device_addrs,
     vip,
+    vip6,
     vrrp_set,
     vrrpd_instance,
     vrrpd_router,
@@ -173,21 +180,36 @@ def check_reach(tgen, hosts=USERS):
 #
 
 
+# the set's address of each device whose event marks the address step
+STEP_ADDR = {VRRP_DEV4: vip(VNI), VRRP_DEV6: vip6(VNI)}
+
+
+def addr_step(w, kind, dev):
+    "The time of the first event of the set's address on dev, None if none."
+    for ev in w.events:
+        if ev[1:5] == ["addr", kind, w.ifindex[dev], STEP_ADDR[dev]]:
+            return ev[0]
+    return None
+
+
 def becoming_steps(w, mac, dev):
-    """(entry in, filter out, protodown off) of the node becoming master,
-    times from its NetlinkWatch."""
+    """(address in, entry in, filter out, protodown off) of the node
+    becoming master, times from its NetlinkWatch."""
+    addr = addr_step(w, "new", dev)
     entry = w.first("fdb", "new", "bridge", mac, VNI)
     out = w.first("filter", "del", SVI, delivery_handle(mac))
     up = w.first("link", dev, 0)
-    return entry, out, up
+    return addr, entry, out, up
 
 
 def leaving_steps(w, mac, dev):
-    """(filter in, protodown on, entry out) of the node leaving master."""
+    """(filter in, protodown on, entry out, address out) of the node
+    leaving master."""
     filt = w.first("filter", "new", SVI, delivery_handle(mac))
     down = w.first("link", dev, 1)
     entry = w.first("fdb", "del", "bridge", mac, VNI)
-    return filt, down, entry
+    addr = addr_step(w, "del", dev)
+    return filt, down, entry, addr
 
 
 def check_order(name, leaving, becoming, watches):
@@ -195,20 +217,22 @@ def check_order(name, leaving, becoming, watches):
     STEPS[name]; the gap of each transition in milliseconds."""
     rec = {}
     for mac, dev in ((VRRP_MAC4, VRRP_DEV4), (VRRP_MAC6, VRRP_DEV6)):
-        filt, down, out = leaving_steps(watches[leaving], mac, dev)
-        entry, fout, up = becoming_steps(watches[becoming], mac, dev)
+        filt, down, out, aout = leaving_steps(watches[leaving], mac, dev)
+        ain, entry, fout, up = becoming_steps(watches[becoming], mac, dev)
         rec[mac] = {
             "leaving %s"
             % leaving: {
                 "filter in": filt,
                 "protodown on": down,
                 "entry out": out,
+                "address out": aout,
                 "gap ms": None
                 if None in (filt, out)
                 else round((out - filt) * 1000, 3),
             },
             "becoming %s"
             % becoming: {
+                "address in": ain,
                 "entry in": entry,
                 "filter out": fout,
                 "protodown off": up,
@@ -217,13 +241,23 @@ def check_order(name, leaving, becoming, watches):
                 else round((fout - entry) * 1000, 3),
             },
         }
-        assert None not in (filt, down, out), "%s %s: leaving steps %s, events %s" % (
+        assert None not in (
+            filt,
+            down,
+            out,
+            aout,
+        ), "%s %s: leaving steps %s, events %s" % (
             leaving,
             mac,
             rec[mac],
             watches[leaving].events,
         )
-        assert None not in (entry, fout, up), "%s %s: becoming steps %s, events %s" % (
+        assert None not in (
+            ain,
+            entry,
+            fout,
+            up,
+        ), "%s %s: becoming steps %s, events %s" % (
             becoming,
             mac,
             rec[mac],
@@ -234,7 +268,12 @@ def check_order(name, leaving, becoming, watches):
             mac,
             rec[mac],
         )
-        assert entry <= fout <= up, "%s %s: filter out before entry in: %s" % (
+        assert filt <= aout, "%s %s: address out before the filter: %s" % (
+            leaving,
+            mac,
+            rec[mac],
+        )
+        assert ain <= entry <= fout <= up, "%s %s: out of order: %s" % (
             becoming,
             mac,
             rec[mac],
@@ -322,18 +361,13 @@ def gw2_serves_alone(tgen):
     return r or check_held(tgen.gears["gw1"])
 
 
-def test_failover_loss_window():
-    """vrrpd killed on the master gw1: no priority 0 goes out, gw2 takes
-    over after its master down interval. Every host's loss is within that
-    interval and two advertisement intervals, no request reaches h4 twice,
-    gw1 holds before its entry goes, gw2's entry is in before its filter
-    goes."""
-    tgen = _tgen()
+def failover(tgen, suffix=""):
+    "vrrpd killed on the master gw1, gw2 takes over."
     gw1 = tgen.gears["gw1"]
     bound = failover_bound(tgen, "gw2")
     through_transition(
         tgen,
-        "vrrpd killed on gw1",
+        "vrrpd killed on gw1" + suffix,
         lambda: gw1.net.killRouterDaemons(["vrrpd"]),
         gw2_serves_alone,
         "gw1",
@@ -342,22 +376,48 @@ def test_failover_loss_window():
     )
 
 
-def test_failback_loss_window():
-    """vrrpd started again on gw1: it takes over by its priority, with the
-    same bounds and order the other way."""
-    tgen = _tgen()
+def failback(tgen, suffix=""):
+    "vrrpd started again on gw1, it takes over by its priority."
     gw1 = tgen.gears["gw1"]
     # gw1 preempts once its own master down interval ran out
     bound = failover_bound(tgen, "gw2")
     through_transition(
         tgen,
-        "vrrpd started on gw1",
+        "vrrpd started on gw1" + suffix,
         lambda: start_vrrpd(gw1),
         lambda t: check_master(t, "gw1"),
         "gw2",
         "gw1",
         bound,
     )
+
+
+def test_failover_loss_window():
+    """vrrpd killed on the master gw1: no priority 0 goes out, gw2 takes
+    over after its master down interval. Every host's loss is within that
+    interval and two advertisement intervals, no request reaches h4 twice,
+    gw1 holds before its entry and its addresses go, gw2's addresses are
+    on its devices before its entry is in, and that before its filter
+    goes."""
+    failover(_tgen())
+
+
+def test_failback_loss_window():
+    """vrrpd started again on gw1: it takes over by its priority, with the
+    same bounds and order the other way."""
+    failback(_tgen())
+
+
+def test_loss_window_with_suppression():
+    """The failover and the failback with neighbor suppression on every
+    VXLAN port: the same bounds and order."""
+    tgen = _tgen()
+    set_suppress(tgen, "on")
+    try:
+        failover(tgen, " with suppression")
+        failback(tgen, " with suppression")
+    finally:
+        set_suppress(tgen, "off")
 
 
 def set_suppress(tgen, value):
@@ -391,17 +451,7 @@ def check_resolves(tgen, master):
         )
 
 
-# The set's addresses stay on the backup's protodown devices, which are
-# upper devices of the SVI: the bridge takes them for its own addresses,
-# answers no request for them and sends none to a port with neighbor
-# suppression. A host behind the backup cannot resolve the gateway then.
-SUPPRESSED = pytest.mark.xfail(
-    reason="the backup's bridge suppresses requests for the set's addresses",
-    strict=True,
-)
-
-
-@pytest.mark.parametrize("suppress", ["off", pytest.param("on", marks=SUPPRESSED)])
+@pytest.mark.parametrize("suppress", ["off", "on"])
 def test_new_master_resolves_for_hosts(suppress):
     """neigh_suppress at suppress on the VXLAN port of every node. gw1 at a
     priority below gw2's: every host resolves the gateway again and reaches
@@ -419,6 +469,31 @@ def test_new_master_resolves_for_hosts(suppress):
         check_resolves(tgen, "gw1")
     finally:
         set_suppress(tgen, "off")
+
+
+def test_added_addresses_have_subnet_length():
+    """gw1 got the set's addresses back from zebra in the failovers above:
+    the IPv4 address with the length of the unique subnet 10.0.100.0/24
+    that holds it, the global IPv6 address with that of 2001:db8:100::/64,
+    the link-local with that of the SVI's link-local. gw1 reaches h1 from
+    the set's IPv4 address."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    expect(check_master, tgen, "gw1")
+    got = {
+        a: device_addrs(gw1, dev).get(a)
+        for dev, a in (
+            (VRRP_DEV4, vip(VNI)),
+            (VRRP_DEV6, vip6(VNI)),
+            (VRRP_DEV6, VLL),
+        )
+    }
+    want = {vip(VNI): 24, vip6(VNI): 64, VLL: 64}
+    assert got == want, "gw1: prefix lengths %s, expected %s" % (got, want)
+    out = gw1.run(
+        "ip vrf exec t10 ping -c 3 -i 0.2 -W 1 -I %s %s" % (vip(VNI), HOSTS["h1"]["ip"])
+    )
+    assert ", 0 received" not in out, "gw1: no reply from h1: %s" % out
 
 
 def test_backup_zebra_restart_routes_nothing():

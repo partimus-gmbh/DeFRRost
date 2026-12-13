@@ -520,11 +520,43 @@ def master_of(master, families=FAMILIES):
 
 FAMILY_DEV = {"ipv4": VRRP_DEV4, "ipv6": VRRP_DEV6}
 FAMILY_MAC = {"ipv4": VRRP_MAC4, "ipv6": VRRP_MAC6}
+# the set's addresses on the device of each family
+FAMILY_ADDRS = {"ipv4": (vip(VNI),), "ipv6": (vip6(VNI), VLL)}
+
+
+def device_addrs(node, dev):
+    "{address: prefix length} of dev's addresses in the kernel."
+    out = json.loads(node.cmd_raises("ip -j addr show dev %s" % dev))
+    return {
+        a["local"]: a["prefixlen"]
+        for i in out
+        for a in i.get("addr_info", [])
+        if "local" in a
+    }
+
+
+def check_addresses(node, fam, present, dev=None, addrs=None):
+    """The set's addresses of family fam (addrs if given) are on its device
+    (dev if given) while present, none of them otherwise: a set's
+    addresses are on its devices only while the node serves."""
+    dev = dev or FAMILY_DEV[fam]
+    have = device_addrs(node, dev)
+    for a in addrs or FAMILY_ADDRS[fam]:
+        if (a in have) != present:
+            return "%s %s: addresses %s, expected %s %s" % (
+                node.name,
+                dev,
+                have,
+                a,
+                "on it" if present else "not on it",
+            )
+    return None
 
 
 def check_master(tgen, master, families=FAMILIES, extra=None):
     """master (a gateway, or {family: gateway}) serves each family of the
-    set, the other gateway stands by in it: roles, devices, and exactly
+    set, the other gateway stands by in it: roles, devices, the set's
+    addresses on the master's devices only, and exactly
     the masters' routes of the set's MACs at the spine, static. extra
     ({gateway: {vni: [MAC, ...]}}) names the MACs of further sets a
     gateway advertises."""
@@ -543,6 +575,9 @@ def check_master(tgen, master, families=FAMILIES, extra=None):
             if r:
                 return r
             r = check_delivery(node, FAMILY_MAC[fam], gw == m)
+            if r:
+                return r
+            r = check_addresses(node, fam, gw == m)
             if r:
                 return r
             if gw != m:

@@ -15,7 +15,8 @@ for them under every value, and gratuitous ARP leaves from it. The IPv6
 instance sends from the SVI's link-local through vr100v6
 (00:00:5e:00:02:02, RFC 9568 section 7.2: the source MAC of an IPv6
 advertisement). Zebra holds both devices protodown on the backup, by the
-state of the one IPv6 instance.
+state of the one IPv6 instance, and keeps the set's addresses on both
+only on the master.
 
 Without IPv6 addresses the advertisements carry an address count of 0,
 against RFC 9568 section 5.2.5 (minimum 1, a receiver ignores 0), as
@@ -72,7 +73,9 @@ from vrrp_common import (
     bridge_local,
     capture_adverts,
     check_delivery,
+    check_addresses,
     check_protodown,
+    device_addrs,
     check_remote_mac,
     check_set_state,
     check_type2,
@@ -249,11 +252,16 @@ def layout(tgen, v6=True, svi4=True):
 
 def v6_devices(tgen, add):
     """The set's IPv6 addresses on vr100v6 of both gateways (add) or none
-    there but the device's EUI-64 link-local, as the kernel gives it."""
+    there but the device's EUI-64 link-local, as the kernel gives it. An
+    address zebra took off a backup's device is not there to delete."""
     for gw in GATEWAYS:
         node = tgen.gears[gw]
-        addr(node, VRRP_DEV6, VLL + "/64", add)
-        addr(node, VRRP_DEV6, vip6(VNI) + "/128", add)
+        have = device_addrs(node, VRRP_DEV6)
+        for a, plen in ((VLL, 64), (vip6(VNI), 128)):
+            if add:
+                addr(node, VRRP_DEV6, "%s/%d" % (a, plen))
+            elif a in have:
+                addr(node, VRRP_DEV6, "%s/%d" % (a, have[a]), False)
         addr(node, VRRP_DEV6, DEV6_LL + "/64", not add)
 
 
@@ -263,8 +271,14 @@ def svi_ipv4(tgen, add):
     without per-node IPv4 addresses."""
     for gw in GATEWAYS:
         node = tgen.gears[gw]
-        addr(node, VRRP_DEV4, vip(VNI) + ("/32" if not add else "/24"), False)
-        addr(node, VRRP_DEV4, vip(VNI) + ("/32" if add else "/24"))
+        # only where the address is: zebra keeps it off a backup's device.
+        # The new length first, so the device never lacks the address: zebra
+        # would put it back on a master in between.
+        plen = device_addrs(node, VRRP_DEV4).get(vip(VNI))
+        want = 32 if add else 24
+        if plen and plen != want:
+            addr(node, VRRP_DEV4, "%s/%d" % (vip(VNI), want))
+            addr(node, VRRP_DEV4, "%s/%d" % (vip(VNI), plen), False)
         addr(node, SVI, unique_ip(gw, VNI) + "/24", add)
 
 
@@ -336,6 +350,12 @@ def check_over6(tgen, master, dual=True, routes="mac-ip", extra=None, other="bac
             r = check_protodown(node, dev, gw != master)
             if r:
                 return r
+        # the set's addresses are on both devices of the master only
+        r = check_addresses(node, "ipv4", gw == master, dev=VRRP_DEV4)
+        if not r and dual:
+            r = check_addresses(node, "ipv6", gw == master, dev=VRRP_DEV6)
+        if r:
+            return r
         macs = (VRRP_MAC4, VRRP_MAC6) if dual else (VRRP_MAC4,)
         for mac in macs:
             r = check_delivery(node, mac, gw == master)
@@ -604,8 +624,10 @@ def test_ipv6_address_makes_the_ipv6_part():
     layout(tgen, v6=True, svi4=False)
     configure_all(tgen, af="ipv6", svi4=False)
     expect(check_over6, tgen, "gw1", count=60)
-    layout(tgen, v6=False, svi4=False)
+    # the addresses leave the set first: zebra puts back no address the set
+    # no longer has
     configure_all(tgen, af="ipv6", v6=False, svi4=False)
+    layout(tgen, v6=False, svi4=False)
     expect(check_over6, tgen, "gw1", dual=False, count=60)
 
 

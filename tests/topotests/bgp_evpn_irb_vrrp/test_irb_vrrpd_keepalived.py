@@ -59,6 +59,7 @@ from lib.topogen import get_topogen
 from lib.topolog import logger
 
 from vrrp_common import (
+    device_addrs,
     HOSTS,
     ROUTED_HOST,
     ROUTED_VNI,
@@ -257,7 +258,9 @@ GW1 = {VRRP_DEV4: [vip(VNI) + "/32"], VRRP_DEV6: [VLL + "/64", vip6(VNI) + "/128
 def gw1_addresses(tgen, pair):
     """gw1's macvlans with the vrrp set's addresses: the IPv4 address on
     vr100 (the scenario's with its subnet's prefix), the IPv6 ones on
-    vr100v6, none there without IPv6 addresses in the set."""
+    vr100v6, none there without IPv6 addresses in the set. Where gw1 is
+    not master zebra keeps the set's addresses off its devices: only an
+    address that is there is deleted, only one that is not is added."""
     node = tgen.gears["gw1"]
     want = {VRRP_DEV4: [], VRRP_DEV6: []}
     if pair.case.v4 == SCENARIO:
@@ -267,11 +270,14 @@ def gw1_addresses(tgen, pair):
     if pair.case.v6:
         want[VRRP_DEV6] = [VLL + "/64", vip6(VNI) + "/128"]
     for dev, prefixes in want.items():
+        have = device_addrs(node, dev)
         for p in GW1[dev]:
-            if p not in prefixes:
-                addr(node, dev, p, False)
+            a = p.split("/")[0]
+            if p not in prefixes and a in have:
+                addr(node, dev, "%s/%d" % (a, have[a]), False)
+        have = device_addrs(node, dev)
         for p in prefixes:
-            if p not in GW1[dev]:
+            if p not in GW1[dev] and p.split("/")[0] not in have:
                 addr(node, dev, p)
         GW1[dev] = prefixes
 

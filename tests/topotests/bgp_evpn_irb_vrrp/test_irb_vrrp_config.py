@@ -52,6 +52,9 @@ from vrrp_common import (
     VRRP_MODE,
     add_macvlan,
     addr,
+    check_addresses,
+    device_addrs,
+    FAMILY_DEV,
     anycast_oper,
     bd,
     check_held,
@@ -72,6 +75,8 @@ from vrrp_common import (
     set_leaf,
     start,
     vip,
+    vip6,
+    VLL,
     vrrp_oper,
     vpls,
     vpls_merge,
@@ -276,15 +281,29 @@ def set_mode(node, mode):
     edits_ok(node, edits)
 
 
+# the set's addresses as the dataplane put them on its devices
+SET_PREFIXES = {
+    "ipv4": (vip(VNI) + "/32",),
+    "ipv6": (VLL + "/64", vip6(VNI) + "/128"),
+}
+
+
 @pytest.mark.parametrize("mode", ["all-active", "external-vrrp"])
 def test_mode_change(mode):
     """From vrrp to mode, the devices come out of protodown and the set
-    serves both families as mode says (external-vrrp: the devices have the
-    addresses). Back to vrrp, zebra holds them protodown again and the
-    set's routes go."""
+    serves both families as mode says. zebra took the set's addresses off
+    the devices of the node that did not serve and gives no address back
+    when the set leaves vrrp: the operator (or for external-vrrp the
+    outside program) puts them on. Back to vrrp, zebra holds the devices
+    protodown again, takes the addresses off and the set's routes go."""
     tgen = _tgen()
     gw1, spine = tgen.gears["gw1"], tgen.gears["spine"]
     set_mode(gw1, mode)
+    for fam, prefixes in SET_PREFIXES.items():
+        have = device_addrs(gw1, FAMILY_DEV[fam])
+        for p in prefixes:
+            if p.split("/")[0] not in have:
+                addr(gw1, FAMILY_DEV[fam], p)
     expect(check_held, gw1, down=False)
     expect(check_set_state, gw1, VNI, "advertised", "anycast")
     expect(
@@ -296,6 +315,8 @@ def test_mode_change(mode):
     set_mode(gw1, "vrrp")
     expect(check_held, gw1)
     expect(check_standby, gw1)
+    for fam in SET_PREFIXES:
+        expect(check_addresses, gw1, fam, False)
     expect(check_std, tgen, "gw1")
 
 

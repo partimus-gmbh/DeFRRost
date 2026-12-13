@@ -1003,13 +1003,14 @@ def echo_by_mac(requests):
 # The node's link (protodown), bridge FDB and tc filter notifications until
 # stdin closes, then a JSON list of [time, kind, ...]:
 # [t, "link", ifindex, proto_down], [t, "fdb", "new"|"del", ifindex, mac,
-# vlan, ndm_flags], [t, "filter", "new"|"del", ifindex, handle, preference].
+# vlan, ndm_flags], [t, "filter", "new"|"del", ifindex, handle, preference],
+# [t, "addr", "new"|"del", ifindex, address, prefix length].
 NETLINK_WATCH = r"""
 import json, select, socket, struct, sys, time
 
 s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
-s.bind((0, 0x1 | 0x4 | 0x8))
+s.bind((0, 0x1 | 0x4 | 0x8 | 0x10 | 0x100))
 
 
 def attrs(b):
@@ -1054,6 +1055,15 @@ while True:
                 vlan = struct.unpack("H", a[5][:2])[0] if 5 in a else 0
                 kind = "new" if typ == 28 else "del"
                 events.append([t, "fdb", kind, idx, mac, vlan, msg[10]])
+        elif typ in (20, 21) and len(msg) >= 8:
+            fam, plen = msg[0], msg[1]
+            idx = struct.unpack("i", msg[4:8])[0]
+            a = attrs(msg[8:])
+            raw = a.get(2, a.get(1))
+            if raw is not None:
+                ip = socket.inet_ntop(fam, raw)
+                kind = "new" if typ == 20 else "del"
+                events.append([t, "addr", kind, idx, ip, plen])
         elif typ in (44, 45) and len(msg) >= 20:
             idx, handle, _, info = struct.unpack("iIII", msg[4:20])
             kind = "new" if typ == 44 else "del"
@@ -1064,8 +1074,8 @@ print(json.dumps(events))
 
 
 class NetlinkWatch:
-    """The protodown changes, bridge FDB entries and tc filters the kernel
-    of node reports, from now until stop()."""
+    """The protodown changes, bridge FDB entries, tc filters and addresses
+    the kernel of node reports, from now until stop()."""
 
     def __init__(self, node):
         self.node = node

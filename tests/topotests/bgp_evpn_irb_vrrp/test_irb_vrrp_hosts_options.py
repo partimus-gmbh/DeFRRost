@@ -21,9 +21,8 @@ Matrix:
   the route carries the community with R 0, as irb/advertise-router-flag
   is off; none: no community) and default-router-flag on the backup
   (unset, which is host; router): R 1 only for send none with router.
-  Expected to fail in all four cells (strict xfail): with neighbor
-  suppression on, the backup's bridge answers nothing for an address of
-  its own protodown device and does not pass the solicitation on.
+  The backup holds none of the set's addresses on its devices, so its
+  bridge answers from the master's route.
 - receive-immutable-flag honor and ignore on gw2 and leaf3: the binding
   of the set's IPv4 address follows each failover to the new master, on
   the backup and on leaf3.
@@ -304,22 +303,13 @@ def check_answer(tgen, router):
     return None
 
 
-# The set's IPv6 address stays on the backup's protodown device, an upper
-# device of the SVI: the bridge takes it for its own, answers no
-# solicitation for it and sends none to a port with neighbor suppression.
-SUPPRESSED = pytest.mark.xfail(
-    reason="the backup's bridge suppresses solicitations for the set's addresses",
-    strict=True,
-)
-
-
 @pytest.mark.parametrize(
     "send,default,router",
     [
-        pytest.param(None, None, False, marks=SUPPRESSED),
-        pytest.param(None, "router", False, marks=SUPPRESSED),
-        pytest.param("none", None, False, marks=SUPPRESSED),
-        pytest.param("none", "router", True, marks=SUPPRESSED),
+        (None, None, False),
+        (None, "router", False),
+        ("none", None, False),
+        ("none", "router", True),
     ],
 )
 def test_backup_answers_for_ipv6_gateway(send, default, router):
