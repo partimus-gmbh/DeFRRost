@@ -11,7 +11,6 @@
 #include "libfrr.h"
 #include "log.h"
 #include "lib_errors.h"
-#include "mgmt_be_client.h"
 #include "model_driven.h"
 #include "hash.h"
 #include "command.h"
@@ -1975,53 +1974,6 @@ int nb_candidate_validate(struct nb_context *context,
 	return ret;
 }
 
-/*
- * A model-driven module (lib/model_driven.h) is mgmtd's, and in a backend of
- * mgmtd what it takes from mgmtd (mgmt_be_client_owns_xpath()): a northbound
- * of the daemon's own (PCEP) does not change it past mgmtd,
- * as the legacy CLI does not (nb_cli_refuse_mgmtd_owned()). True when
- * changes hold a change of one, with errmsg set.
- */
-static bool nb_changes_refuse_mgmtd_owned(enum nb_client client,
-					  const struct nb_config_cbs *changes, char *errmsg,
-					  size_t errmsg_len)
-{
-	const struct nb_config_cb *cb;
-	const struct lyd_node *top;
-	char *xpath;
-	bool owned;
-
-	switch (client) {
-	case NB_CLIENT_PCEP:
-		break;
-	case NB_CLIENT_NONE:
-	case NB_CLIENT_CLI:
-	case NB_CLIENT_MGMTD_BE:
-	case NB_CLIENT_MGMTD_SERVER:
-		return false;
-	}
-	RB_FOREACH (cb, nb_config_cbs, changes) {
-		if (!cb->dnode)
-			continue;
-		xpath = lyd_path(cb->dnode, LYD_PATH_STD, NULL, 0);
-		owned = xpath && mgmt_be_client_owns_xpath(xpath);
-		if (owned)
-			snprintfrr(errmsg, errmsg_len,
-				   "%s is configured through mgmtd, not in this daemon", xpath);
-		free(xpath);
-		if (owned)
-			return true;
-		if (yang_dnode_engine(cb->dnode) != CLI_ENGINE_MD)
-			continue;
-		for (top = cb->dnode; lyd_parent(top); top = lyd_parent(top))
-			;
-		snprintfrr(errmsg, errmsg_len, "%s is model-driven, mgmtd configures it",
-			   top->schema->module->name);
-		return true;
-	}
-	return false;
-}
-
 int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *candidate,
 				struct nb_transaction **transaction, bool skip_validate,
 				bool ignore_zero_change, char *errmsg, size_t errmsg_len)
@@ -2044,11 +1996,6 @@ int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *can
 			errmsg, errmsg_len,
 			"No changes to apply were found during preparation phase");
 		return NB_ERR_NO_CHANGES;
-	}
-
-	if (nb_changes_refuse_mgmtd_owned(context.client, &changes, errmsg, errmsg_len)) {
-		nb_config_diff_del_changes(&changes);
-		return NB_ERR_VALIDATION;
 	}
 
 	if (!skip_validate &&
@@ -2148,30 +2095,6 @@ int nb_candidate_commit(struct nb_context context, struct nb_config *candidate, 
 		nb_candidate_commit_abort(transaction, errmsg, errmsg_len);
 
 	return ret;
-}
-
-/* see nb_config_writers_restrict() */
-static const char *nb_config_writers_why;
-
-void nb_config_writers_restrict(const char *why)
-{
-	nb_config_writers_why = why;
-}
-
-const char *nb_config_writer_refused(enum nb_client client)
-{
-	if (!nb_config_writers_why)
-		return NULL;
-	switch (client) {
-	case NB_CLIENT_NONE:
-	case NB_CLIENT_CLI:
-	case NB_CLIENT_MGMTD_BE:
-		return NULL;
-	case NB_CLIENT_PCEP:
-	case NB_CLIENT_MGMTD_SERVER:
-		break;
-	}
-	return nb_config_writers_why;
 }
 
 static void nb_log_config_callback(const enum nb_event event,
@@ -2736,12 +2659,6 @@ static struct nb_transaction *nb_transaction_new(struct nb_context context,
 						 size_t errmsg_len)
 {
 	struct nb_transaction *transaction;
-	const char *refused = nb_config_writer_refused(context.client);
-
-	if (refused) {
-		strlcpy(errmsg, refused, errmsg_len);
-		return NULL;
-	}
 
 	if (transaction_in_progress) {
 		strlcpy(errmsg,
@@ -3487,8 +3404,6 @@ const char *nb_client_name(enum nb_client client)
 	switch (client) {
 	case NB_CLIENT_CLI:
 		return "CLI";
-	case NB_CLIENT_PCEP:
-		return "Pcep";
 	case NB_CLIENT_MGMTD_SERVER:
 		return "MGMTD Server";
 	case NB_CLIENT_MGMTD_BE:

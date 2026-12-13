@@ -837,7 +837,6 @@ struct frr_yang_module_info {
 enum nb_client {
 	NB_CLIENT_NONE = 0,
 	NB_CLIENT_CLI,
-	NB_CLIENT_PCEP,
 	NB_CLIENT_MGMTD_SERVER,
 	NB_CLIENT_MGMTD_BE,
 };
@@ -1548,24 +1547,6 @@ extern void nb_candidate_commit_apply(struct nb_transaction *transaction, char *
  */
 extern int nb_candidate_commit(struct nb_context context, struct nb_config *candidate,
 			       char *errmsg, size_t errmsg_len);
-
-/*
- * The writers of configuration of a daemon whose configuration comes from
- * mgmtd alone (a model-mode bgpd): from then on only the daemon's own vty
- * (NB_CLIENT_CLI), mgmtd (NB_CLIENT_MGMTD_BE) and the daemon itself
- * (NB_CLIENT_NONE) commit the running configuration. Another client
- * (PCEP) is refused with why, a text the daemon gives; it can
- * still read. A second writer next to mgmtd would change the daemon's
- * running configuration behind mgmtd's back, and its commits would race the
- * vty's pending batches on the shared candidate.
- */
-extern void nb_config_writers_restrict(const char *why);
-
-/*
- * The text a commit or lock of the running configuration by client is
- * refused with (nb_config_writers_restrict()), NULL when it is not refused.
- */
-extern const char *nb_config_writer_refused(enum nb_client client);
 
 /*
  * The transaction that is open, by its number, 0 when none is. One
