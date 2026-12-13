@@ -988,6 +988,7 @@ enum zsvc_adv_state {
 	ZSVC_ADV_STANDBY,	  /* external-vrrp, the device lacks the addresses */
 	ZSVC_ADV_NO_DEVICE,	  /* no device with the set's MAC */
 	ZSVC_ADV_WRONG_VRF,	  /* the device is in another VRF than the SVI */
+	ZSVC_ADV_ADMIN_DOWN,	  /* vrrp: the operator took a device of the set down */
 	ZSVC_ADV_NO_MAC,	  /* unique mac auto, but the SVI carries an anycast set */
 	ZSVC_ADV_ADDRESS_MISSING, /* a configured address is not on the device */
 };
@@ -1002,6 +1003,7 @@ static const char *const zsvc_adv_state_names[] = {
 	[ZSVC_ADV_STANDBY] = "standby",
 	[ZSVC_ADV_NO_DEVICE] = "no-device",
 	[ZSVC_ADV_WRONG_VRF] = "wrong-vrf",
+	[ZSVC_ADV_ADMIN_DOWN] = "admin-down",
 	[ZSVC_ADV_NO_MAC] = "no-mac",
 	[ZSVC_ADV_ADDRESS_MISSING] = "address-missing",
 };
@@ -1273,8 +1275,8 @@ static uint zsvc_vrrp_instances(const struct zsvc_anycast *set, struct zsvc_vrrp
  * The binding of a VRRP instance of a set: the SVI and the devices of the
  * instance (zsvc_vrrp_instances()), the one it advertises from and, for an
  * IPv6 instance that elects for the IPv4 addresses, the IPv4 device. Each
- * device is stacked on the SVI, is in the SVI's VRF and is no macvlan in
- * mode private or source.
+ * device is stacked on the SVI, is in the SVI's VRF, is no macvlan in
+ * mode private or source and is administratively up.
  */
 static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi,
 			   const struct zsvc_vrrp_devs *inst, struct zapi_svc_vrrp_binding *b)
@@ -1339,6 +1341,16 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 				   zebra_macvlan_mode_str(
 					   ((struct zebra_if *)dev->info)->l2info.mvl.mode),
 				   svi->name);
+			return;
+		}
+		/*
+		 * The operator took the device down: an instance on it could
+		 * become master and send nothing. zebra sees IFF_UP also while
+		 * the device is protodown, vrrpd sees only that it is down.
+		 */
+		if (!if_is_up(dev)) {
+			snprintfrr(b->reason, sizeof(b->reason), "%s is administratively down",
+				   dev->name);
 			return;
 		}
 		devs[i] = dev->ifindex;
@@ -1612,11 +1624,16 @@ static enum zsvc_adv_state zsvc_part_owned(struct interface *svi, const struct z
 		return ZSVC_ADV_WRONG_VRF;
 	}
 	/*
-	 * vrrp: a node that is not master stands by whatever state its device
-	 * is in. Its device is protodown once zebra got to it
-	 * (zsvc_vrrp_apply()), but a device that is up does not make a node
-	 * serve, also not before that.
+	 * vrrp: a device the operator took down has no instance
+	 * (zsvc_vrrp_bind()). Else a node that is not master stands by
+	 * whatever state its device is in. Its device is protodown once zebra
+	 * got to it (zsvc_vrrp_apply()), but a device that is up does not
+	 * make a node serve, also not before that.
 	 */
+	if (part->redundancy == ZSVC_VRRP && !if_is_up(dev)) {
+		snprintfrr(why, whylen, "%s is administratively down", dev->name);
+		return ZSVC_ADV_ADMIN_DOWN;
+	}
 	if (part->redundancy == ZSVC_VRRP &&
 	    !zsvc_vrrp_master(part->set, part->family, why, whylen))
 		return ZSVC_ADV_STANDBY;
@@ -1819,6 +1836,25 @@ static bool zsvc_anycast_override(const struct zsvc_vpls_domain *dom,
  * bridge domain must be bound (zsvc_vpls_resolve) with the current
  * snapshot.
  */
+/*
+ * The IPv6 part of a set after its IPv4 part, which got state4 (-1 for
+ * none): the worse state of the two, why says why of the one that is
+ * worse, the IPv4 part's when they are alike.
+ */
+static enum zsvc_adv_state zsvc_set_eval_part6(const struct zsvc_vpls *vpls, struct interface *svi,
+					       struct zsvc_adv_part *part, zsvc_adv_cb cb,
+					       void *arg, int state4, char *why, size_t whylen)
+{
+	enum zsvc_adv_state state6;
+	char why6[256];
+
+	state6 = zsvc_part_eval(vpls, svi, part, cb, arg, why6, sizeof(why6));
+	if (state4 >= 0 && (int)state6 <= state4)
+		return state4;
+	strlcpy(why, why6, whylen);
+	return state6;
+}
+
 static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, zsvc_adv_cb cb,
 					 void *arg, char *why, size_t whylen)
 {
@@ -1867,8 +1903,7 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 
 		zsvc_set_part6(vpls, svi, idx, &part, &state6);
 		if (part.n || part.ll)
-			state = zsvc_adv_worse(state, zsvc_part_eval(vpls, svi, &part, cb, arg,
-								     why, whylen));
+			state = zsvc_set_eval_part6(vpls, svi, &part, cb, arg, state, why, whylen);
 		return hold ? ZSVC_ADV_DISABLED : state;
 	}
 
@@ -1896,8 +1931,8 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 		 * engine keeps one route per MAC.
 		 */
 		zsvc_set_part6(vpls, svi, idx, &part, &state6);
-		state = zsvc_adv_worse(state,
-				       zsvc_part_eval(vpls, svi, &part, cb, arg, why, whylen));
+		state = zsvc_set_eval_part6(vpls, svi, &part, cb, arg, set->has4 ? state : -1, why,
+					    whylen);
 	}
 	return hold ? ZSVC_ADV_DISABLED : state;
 }
@@ -2611,6 +2646,7 @@ static enum zsvc_ra_state zsvc_ra_eval(const struct zsvc_vpls *vpls, struct inte
 	case ZSVC_ADV_WRONG_VRF:
 		return ZSVC_RA_WRONG_VRF;
 	case ZSVC_ADV_DEVICE_DOWN:
+	case ZSVC_ADV_ADMIN_DOWN:
 		snprintfrr(why, whylen, "%s", dev->name);
 		return ZSVC_RA_DEVICE_DOWN;
 	case ZSVC_ADV_STANDBY:

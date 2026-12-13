@@ -1288,6 +1288,15 @@ as a mismatch, and nothing is logged for it. ``device-down`` is for a master
 whose device is down for another reason, and ``address-missing`` for a master
 whose device lacks a configured address.
 
+A device of a vrrp set set administratively down by hand binds nothing:
+zebra binds no instance to it, ``vrrp state-detail`` and ``advertise-detail``
+read "vr100 is administratively down", ``advertise-state`` reads
+``admin-down``, and the device stays protodown. Its instance stops (a master
+sends priority 0) and this node is master of that family on no device until
+the device is up again, also when the other node goes. With
+``ipv4 advertisement-family ipv6`` either device stops the IPv6 instance, so
+both families. zebra sees the flag also while the device is protodown.
+
 While zebra is down the kernel keeps what zebra put there: the protodown
 flags, the bridge's entries and zebra's filters. A zebra restarted on the
 backup holds the devices again once it has loaded the set, and the backup
@@ -1405,9 +1414,6 @@ Out of scope:
   master drops it (split horizon). Bounded by the BGP hold time. RFC 9135
   has no active and standby model, so no spec text covers it.
 - Hitless zebra restart on the master.
-- A device of a vrrp set set administratively down by hand. Keep the
-  devices of a set administratively up: a node whose device is down by
-  hand can become master without sending.
 - Coupling the two instances of a set.
 - For ``external-vrrp``: any state of the VRRP program other than the
   addresses on the device. A program that keeps the addresses on two
@@ -2237,10 +2243,12 @@ configuration:
   node's device lacks the addresses, with ``vrrp`` this node is not the
   VRRP master of a family (``vrrp ipv4-state``, ``vrrp ipv6-state``).
 - ``no-device``: no device carries the set's MAC.
+- ``admin-down``: a device of a vrrp set is administratively down, no
+  VRRP instance runs on it.
 - ``no-mac``: ``unique mac auto``, but the SVI carries an anycast set.
 - ``address-missing``: a configured address is not on the device.
 
-``no-device``, ``no-mac`` and ``address-missing`` are also logged
+``no-device``, ``admin-down``, ``no-mac`` and ``address-missing`` are also logged
 (``EC_ZEBRA_SVC_IRB_MISMATCH``) once they last a minute, and again when
 they end.
 
