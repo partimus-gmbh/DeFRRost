@@ -1280,13 +1280,14 @@ enum connect_result bgp_connect(struct peer_connection *connection)
 int bgp_getsockname(struct peer_connection *connection)
 {
 	struct peer *peer = connection->peer;
-	bool shared_network = peer->nexthop.shared_network;
+	struct interface *link_ifp = peer->nexthop.link_ifp;
 	bool usable;
 
 	/* A new connection: its next hops owe nothing to the last one's. */
 	usable = bgp_nexthop_derive(peer, connection->su_local, connection->su_remote, NULL,
 				    &peer->nexthop);
-	if (shared_network != peer->nexthop.shared_network)
+	/* The hop mode of BFD follows the link the peer is on. */
+	if (link_ifp != peer->nexthop.link_ifp)
 		bgp_peer_bfd_update_source(peer);
 
 	if (!usable) {

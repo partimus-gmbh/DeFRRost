@@ -1394,6 +1394,11 @@ struct bgp_nexthop {
 	 * peer's link (bgp_multiaccess_check_v4()).
 	 */
 	struct prefix link;
+	/*
+	 * The interface of that address, or of the link-local addresses of
+	 * the session. NULL where the peer is on no link of this node.
+	 */
+	struct interface *link_ifp;
 };
 
 /*

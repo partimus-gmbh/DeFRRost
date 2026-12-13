@@ -397,7 +397,8 @@ static bool bgp_nexthop_same(const struct bgp_nexthop *a, const struct bgp_nexth
 	return a->ifp == b->ifp && IPV4_ADDR_SAME(&a->v4, &b->v4) &&
 	       IPV6_ADDR_SAME(&a->v6_global, &b->v6_global) &&
 	       IPV6_ADDR_SAME(&a->v6_local, &b->v6_local) && a->afi == b->afi &&
-	       a->shared_network == b->shared_network && bgp_nexthop_link_same(a, b);
+	       a->shared_network == b->shared_network && bgp_nexthop_link_same(a, b) &&
+	       a->link_ifp == b->link_ifp;
 }
 
 /*

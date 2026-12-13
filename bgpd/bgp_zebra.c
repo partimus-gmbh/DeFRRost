@@ -215,9 +215,12 @@ static int bgp_ifp_destroy(struct interface *ifp)
 	 * the default VRF's interfaces without being its vrf->info.
 	 */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, nbgp))
-		for (ALL_LIST_ELEMENTS_RO(nbgp->peer, node, peer))
+		for (ALL_LIST_ELEMENTS_RO(nbgp->peer, node, peer)) {
 			if (peer->nexthop.ifp == ifp)
 				peer->nexthop.ifp = NULL;
+			if (peer->nexthop.link_ifp == ifp)
+				peer->nexthop.link_ifp = NULL;
+		}
 
 	if (bgp) {
 		bgp_update_interface_nbrs(bgp, ifp, NULL);
@@ -710,7 +713,7 @@ static const struct connected *bgp_remote_link(const union sockunion *remote, vr
 			if (cp->family != p.family || !prefix_match(cp, &p))
 				continue;
 			if (cp->family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&cp->u.prefix6) &&
-			    remote->sin6.sin6_scope_id != ifp->ifindex)
+			    (ifindex_t)remote->sin6.sin6_scope_id != ifp->ifindex)
 				continue;
 			if (!found || cp->prefixlen > found->address->prefixlen)
 				found = connected;
@@ -827,14 +830,17 @@ bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union s
 	if (address_gone) {
 		nexthop->shared_network = live->shared_network;
 		nexthop->link = live->link;
+		nexthop->link_ifp = live->link_ifp;
 	} else {
 		link = bgp_remote_link(remote, vrf_id);
 		if (link) {
 			prefix_copy(&nexthop->link, link->address);
 			apply_mask(&nexthop->link);
-		}
-		nexthop->shared_network = link || (local->sa.sa_family == AF_INET6 &&
-						   IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr));
+			nexthop->link_ifp = link->ifp;
+		} else if (local->sa.sa_family == AF_INET6 &&
+			   IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr))
+			nexthop->link_ifp = ifp;
+		nexthop->shared_network = !!nexthop->link_ifp;
 	}
 
 	/* IPv4 connection, fetch and store IPv6 local address(es) if any. */
