@@ -952,7 +952,7 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 	b->state = ZSVC_SVI_RESOLVED;
 	b->svi_ifindex = svi->ifindex;
 	b->br_ifindex = zif->brslave_info.br_if->ifindex;
-	b->vid = vni->access_vlan;
+	b->vid = zebra_vxlan_if_fdb_vid(zif, vni);
 }
 
 /* The bound SVI, looked up now. NULL when not bound or gone. */

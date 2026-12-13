@@ -1369,7 +1369,6 @@ static void fpm_enqueue_rmac_table(struct hash_bucket *bucket, void *arg)
 	struct zebra_mac *zrmac = bucket->data;
 	struct zebra_if *zif = fra->zl3vni->vxlan_if->info;
 	struct zebra_vxlan_vni *vni;
-	struct zebra_if *br_zif;
 	vlanid_t vid;
 	bool sticky;
 
@@ -1377,11 +1376,9 @@ static void fpm_enqueue_rmac_table(struct hash_bucket *bucket, void *arg)
 	if (CHECK_FLAG(zrmac->flags, ZEBRA_MAC_FPM_SENT) || !fra->complete)
 		return;
 
-	sticky = !!CHECK_FLAG(zrmac->flags,
-			      (ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW));
-	br_zif = (struct zebra_if *)(zif->brslave_info.br_if->info);
+	sticky = !!CHECK_FLAG(zrmac->flags, (ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW));
 	vni = zebra_vxlan_if_vni_find(zif, fra->zl3vni->vni);
-	vid = IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif) ? vni->access_vlan : 0;
+	vid = zebra_vxlan_if_fdb_vid(zif, vni);
 
 	dplane_ctx_reset(fra->ctx);
 	dplane_ctx_set_op(fra->ctx, DPLANE_OP_MAC_INSTALL);

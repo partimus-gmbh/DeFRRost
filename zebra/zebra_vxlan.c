@@ -1447,7 +1447,7 @@ static int zl3vni_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac)
 static int zl3vni_rmac_install(struct zebra_l3vni *zl3vni,
 			       struct zebra_mac *zrmac)
 {
-	const struct zebra_if *zif = NULL, *br_zif = NULL;
+	const struct zebra_if *zif = NULL;
 	const struct zebra_vxlan_vni *vni;
 	const struct interface *br_ifp;
 	enum zebra_dplane_result res;
@@ -1474,12 +1474,7 @@ static int zl3vni_rmac_install(struct zebra_l3vni *zl3vni,
 
 	vni = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
 
-	br_zif = (const struct zebra_if *)br_ifp->info;
-
-	if (IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
-		vid = vni->access_vlan;
-	else
-		vid = 0;
+	vid = zebra_vxlan_if_fdb_vid(zif, vni);
 
 	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_add, zrmac, &zrmac->fwd_info.r_vtep_ip,
 		 vni->vni, vid, zl3vni->vxlan_if);
