@@ -52,7 +52,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 from lib.mgmt_edit import edit_ok
@@ -157,14 +157,9 @@ def setup_module(mod):
 
     # For all registered routers, load the zebra configuration file
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_ISIS, os.path.join(CWD, "{}/isisd.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BFD, os.path.join(CWD, "/dev/null".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            ["zebra", "isisd", "bfdd"],
         )
 
     tgen.start_router()
@@ -997,7 +992,7 @@ def test_rib_ipv6_step23():
 
     logger.info("Setup BFD on rt1 and rt2")
     for rname in ["rt1", "rt2"]:
-        conf_file = os.path.join(CWD, "{}/bfdd.conf".format(rname))
+        conf_file = os.path.join(CWD, "{}/bfdd.conf.after".format(rname))
         tgen.net[rname].cmd("vtysh -f {}".format(conf_file))
 
     logger.info("Set ISIS BFD")

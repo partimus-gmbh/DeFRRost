@@ -23,7 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.topotest import iproute2_is_vrf_capable
 from lib.common_config import create_interface_in_kernel, required_linux_kernel_version
@@ -111,11 +111,9 @@ def setup_module(mod):
                 output = output + tgen.net[rname].cmd(cmd.format(rname))
 
     for rname, router in tgen.routers().items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_ISIS, os.path.join(CWD, "{}/isisd.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            ["zebra", "isisd"],
         )
     # After loading the configurations, this function loads configured daemons.
     tgen.start_router()
