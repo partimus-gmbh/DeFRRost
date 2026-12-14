@@ -156,7 +156,6 @@ extern void vty_mgmt_unlock_running(struct vty *vty, enum cli_engine engine);
 /* The MD-CLI engine, mgmtd/mgmt_mdcli.c */
 extern void mgmt_mdcli_init(void);
 extern void mgmt_mdcli_session_close(struct vty *vty);
-extern void mgmt_mdcli_commit_reply(struct vty *vty);
 /* True if the get-data reply was for the MD-CLI, which rendered it. */
 extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result,
 				 size_t len);

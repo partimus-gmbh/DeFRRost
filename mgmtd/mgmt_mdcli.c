@@ -118,6 +118,80 @@ static void unlock(struct vty *vty)
 	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_MD);
 }
 
+/* mgmt_owner's EDIT of a change of the model-driven candidate */
+static bool owner_edit(struct mdcli_session *s, bool replace, bool destructive,
+		       struct mgmt_owner_answer *answer)
+{
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_EDIT,
+		.session = s->vty->mgmt_session_id,
+		.origin = replace ? MGMT_OWNER_MDCLI_REPLACE : MGMT_OWNER_MDCLI_EDIT,
+		.engines = CLI_ENGINE_BIT(CLI_ENGINE_MD),
+		.destructive = destructive,
+	};
+
+	if (destructive && mdcli_candidate_dirty())
+		event.dirty = CLI_ENGINE_BIT(CLI_ENGINE_MD);
+	mgmt_ds_owner_step(&event, answer, NULL);
+	return answer->verdict == MGMT_OWNER_ADMIT;
+}
+
+bool mdcli_change_begin(struct mdcli_session *s, bool replace, bool destructive)
+{
+	struct mgmt_owner_answer answer;
+	struct vty *vty = s->vty;
+
+	if (owner_edit(s, replace, destructive, &answer))
+		return true;
+	if (answer.reason == MGMT_OWNER_DIRTY)
+		vty_out(vty,
+			"%% Refused, the candidate holds changes that are not committed: commit them, or discard them in the global mode\n");
+	else if (answer.holder == MGMT_OWNER_HOLDER_OP)
+		vty_out(vty,
+			"%% A commit in progress (txn-id %" PRIu64
+			") holds the candidate, try again\n",
+			answer.holder_id);
+	else if (answer.holder == MGMT_OWNER_HOLDER_READ)
+		vty_out(vty, "%% mgmtd has not read its configuration files yet, try again\n");
+	else if (answer.reason == MGMT_OWNER_TERMINATING)
+		vty_out(vty, "%% mgmtd is shutting down\n");
+	else
+		vty_out(vty,
+			"%% Another session or a commit in progress holds the candidate, try again\n");
+	return false;
+}
+
+bool mdcli_change_end(struct mdcli_session *s, bool ok, unsigned int changed,
+		      const struct nb_config *backup)
+{
+	struct mgmt_owner_event done = {
+		.type = MGMT_OWNER_EDIT_DONE,
+		.session = s->vty->mgmt_session_id,
+		.ok = ok,
+		.changed = changed,
+	};
+	struct mgmt_owner_effects effects;
+	struct mgmt_owner_answer answer;
+
+	mgmt_ds_owner_step(&done, &answer, &effects);
+	mgmt_ds_owner_apply(&effects, NULL, false, backup);
+	if (answer.reason == MGMT_OWNER_OUT_OF_MASK)
+		vty_out(s->vty,
+			"%% The data holds configuration of a module that is not model-driven, the legacy CLI configures it\n");
+	return ok && answer.verdict == MGMT_OWNER_ADMIT;
+}
+
+/* The whole model-driven candidate back to running */
+static bool candidate_discard(struct mdcli_session *s, bool tell)
+{
+	struct mgmt_owner_answer answer;
+
+	if (tell ? !mdcli_change_begin(s, true, false) : !owner_edit(s, true, false, &answer))
+		return false;
+	candidate_reset();
+	return mdcli_change_end(s, true, CLI_ENGINE_BIT(CLI_ENGINE_MD), NULL);
+}
+
 /*
  * Configuration modes
  */
@@ -163,10 +237,19 @@ static int mode_enter(struct mdcli_session *s, const char *name, bool explicit_w
 		}
 	}
 
+	/*
+	 * The exclusive mode starts from running: refused while the shared
+	 * candidate holds changes that are not committed.
+	 */
 	if (mode == MDCLI_MODE_EXCLUSIVE) {
 		if (vty_mgmt_lock_candidate(vty, CLI_ENGINE_MD))
 			return CMD_WARNING;
+		if (!mdcli_change_begin(s, true, true)) {
+			unlock(vty);
+			return CMD_WARNING;
+		}
 		candidate_reset();
+		mdcli_change_end(s, true, CLI_ENGINE_BIT(CLI_ENGINE_MD), NULL);
 	}
 
 	s->mode = mode;
@@ -200,7 +283,7 @@ static void mode_leave(struct mdcli_session *s)
 	if (mode == MDCLI_MODE_NONE)
 		return;
 	if (mode == MDCLI_MODE_EXCLUSIVE) {
-		candidate_reset();
+		candidate_discard(s, true);
 		unlock(vty);
 	} else if (mode == MDCLI_MODE_GLOBAL && mdcli_candidate_dirty()) {
 		vty_out(vty, "The shared candidate keeps the changes that are not committed\n");
@@ -217,9 +300,8 @@ void mgmt_mdcli_session_close(struct vty *vty)
 	if (!s)
 		return;
 	if (s->mode == MDCLI_MODE_EXCLUSIVE) {
-		/* mgmtd ends: its datastores take no change any more */
-		if (!mgmt_ds_owner()->terminating)
-			candidate_reset();
+		/* mgmt_owner refuses it when mgmtd ends: the datastores take no change */
+		candidate_discard(s, false);
 		unlock(vty);
 	}
 	for (pp = &sessions; *pp; pp = &(*pp)->next)
@@ -234,7 +316,13 @@ void mgmt_mdcli_session_close(struct vty *vty)
  * Edits
  */
 
-static int apply_changes(struct vty *vty, struct nb_cfg_change *changes)
+/*
+ * The candidate's model-driven part changes only while no other session
+ * holds it (an exclusive session, a native session's lock) and no commit
+ * of its modules runs: that commit's end would erase the change
+ * (mdcli_change_begin()).
+ */
+static int apply_changes(struct mdcli_session *s, struct nb_cfg_change *changes)
 {
 	struct nb_config *candidate = mdcli_candidate();
 	char errmsg[BUFSIZ];
@@ -242,32 +330,18 @@ static int apply_changes(struct vty *vty, struct nb_cfg_change *changes)
 
 	if (!darr_len(changes))
 		return CMD_SUCCESS;
+	if (!mdcli_change_begin(s, false, false))
+		return CMD_WARNING;
 
 	/* a line that fails halfway changes nothing */
 	nb_candidate_edit_config_changes(candidate, changes, darr_len(changes), NULL, false,
 					 errmsg, sizeof(errmsg), &error);
+	mdcli_change_end(s, !error, error ? 0 : CLI_ENGINE_BIT(CLI_ENGINE_MD), NULL);
 	if (error) {
-		vty_out(vty, "%s\n", errmsg);
+		vty_out(s->vty, "%s\n", errmsg);
 		return CMD_WARNING;
 	}
 	return CMD_SUCCESS;
-}
-
-/*
- * The candidate's model-driven part changes only while nobody else holds
- * the MD-CLI's lock of it: an exclusive session, a commit that waits for
- * its backends (it puts what it committed back into the candidate), the
- * load of a YANG section. A global session holds it only while it commits.
- */
-bool mdcli_candidate_free(struct mdcli_session *s)
-{
-	uint64_t holder = mgmt_ds_holder(MGMTD_DS_CANDIDATE, CLI_ENGINE_MD);
-
-	if (!holder || holder == s->vty->mgmt_session_id)
-		return true;
-	vty_out(s->vty,
-		"%% Another session or a commit in progress holds the candidate, try again\n");
-	return false;
 }
 
 bool mdcli_may_change(struct mdcli_session *s)
@@ -281,7 +355,7 @@ bool mdcli_may_change(struct mdcli_session *s)
 			"%% Not in a configuration mode, enter one with edit-config or configure\n");
 		return false;
 	}
-	return mdcli_candidate_free(s);
+	return true;
 }
 
 static bool may_edit(struct mdcli_session *s, const struct mdcli_pos *pos)
@@ -393,7 +467,7 @@ static int cmd_path(struct mdcli_session *s, struct mdcli_word *w, int n)
 		if (i < n)
 			vty_out(s->vty, "%% Unexpected after %s: %s\n", leaf.snode->name, w[i].s);
 		else if (may_edit(s, &pos) && set_leaf(s, &leaf, &changes) == CMD_SUCCESS)
-			ret = apply_changes(s->vty, changes);
+			ret = apply_changes(s, changes);
 		break;
 	case MDCLI_WALK_END:
 		if (!mdcli_navigable(s, pos.region)) {
@@ -405,7 +479,7 @@ static int cmd_path(struct mdcli_session *s, struct mdcli_word *w, int n)
 					"%% The configure workflow stays below /configure, edit-config moves freely\n");
 			break;
 		}
-		ret = apply_changes(s->vty, changes);
+		ret = apply_changes(s, changes);
 		if (ret == CMD_SUCCESS)
 			s->pos = pos;
 		break;
@@ -486,7 +560,7 @@ static int cmd_delete(struct mdcli_session *s, struct mdcli_word *w, int n)
 			return CMD_WARNING;
 		}
 	}
-	ret = apply_changes(s->vty, changes);
+	ret = apply_changes(s, changes);
 	darr_free(changes);
 	return ret;
 }
@@ -647,12 +721,9 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 		vty_out(s->vty, "%% Not in a configuration mode that changes the candidate\n");
 		return CMD_WARNING;
 	}
-	if (!mdcli_candidate_free(s))
-		return CMD_WARNING;
-	if (!n) {
-		candidate_reset();
-		return CMD_SUCCESS;
-	}
+	/* the whole of it is allowed on any candidate: the way out of a refusal */
+	if (!n)
+		return candidate_discard(s, true) ? CMD_SUCCESS : CMD_WARNING;
 	path_start(s, &w, &n, &pos);
 	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
 	if (r == MDCLI_WALK_ERR)
@@ -666,21 +737,23 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return CMD_WARNING;
 	}
 	strlcpy(xpath, r == MDCLI_WALK_LEAF ? leaf.xpath : pos.xpath, sizeof(xpath));
-	if (!xpath[0]) {
-		candidate_reset();
-		return CMD_SUCCESS;
-	}
+	if (!xpath[0])
+		return candidate_discard(s, true) ? CMD_SUCCESS : CMD_WARNING;
 	if (r == MDCLI_WALK_LEAF && leaf.snode->nodetype == LYS_LEAFLIST && leaf.nvals)
 		mdcli_add_predicate(xpath, sizeof(xpath), ".", leaf.vals[0]);
 
+	if (!mdcli_change_begin(s, false, false))
+		return CMD_WARNING;
 	/* a discard that fails leaves the candidate as it was */
 	backup = nb_config_dup(candidate);
 	if (!discard_xpath(&candidate->dnode, xpath)) {
 		nb_config_replace(candidate, backup, false);
+		mdcli_change_end(s, false, 0, NULL);
 		vty_out(s->vty, "%% The discard failed, the candidate is unchanged\n");
 		return CMD_WARNING;
 	}
 	nb_config_free(backup);
+	mdcli_change_end(s, true, CLI_ENGINE_BIT(CLI_ENGINE_MD), NULL);
 	return CMD_SUCCESS;
 }
 
@@ -805,9 +878,22 @@ bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result
  * validate and commit
  */
 
+/*
+ * A validate or commit is mgmt_owner's op: it takes the model-driven parts
+ * of candidate and running the session does not hold (the exclusive mode
+ * holds the candidate's) until it ends. Nothing else is admitted on the
+ * model-driven modules meanwhile.
+ */
 static int cmd_commit(struct mdcli_session *s, bool validate_only)
 {
 	struct vty *vty = s->vty;
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_COMMIT,
+		.session = vty->mgmt_session_id,
+		.origin = validate_only ? MGMT_OWNER_MDCLI_VALIDATE : MGMT_OWNER_MDCLI_COMMIT,
+		.engine = MGMT_OWNER_MD,
+	};
+	struct mgmt_owner_answer answer;
 
 	if (!mdcli_writable(s)) {
 		vty_out(vty, "%% Not in a configuration mode that changes the candidate\n");
@@ -816,31 +902,15 @@ static int cmd_commit(struct mdcli_session *s, bool validate_only)
 	if (!validate_only && !mdcli_candidate_dirty())
 		return CMD_SUCCESS;
 
-	if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD))
+	mgmt_fe_vty_op_step(vty->mgmt_session_id, &event, &answer, NULL);
+	if (answer.verdict != MGMT_OWNER_ADMIT) {
+		vty_mgmt_refuse_op(vty, CLI_ENGINE_MD, &answer);
 		return CMD_WARNING;
-	s->unlock_after_reply = true;
-	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD,
-					validate_only ? VTY_MGMT_VALIDATE : VTY_MGMT_COMMIT)) {
-		mgmt_mdcli_commit_reply(vty);
-		return CMD_WARNING_CONFIG_FAILED;
 	}
+	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD,
+					validate_only ? VTY_MGMT_VALIDATE : VTY_MGMT_COMMIT))
+		return CMD_WARNING_CONFIG_FAILED;
 	return CMD_SUCCESS;
-}
-
-/* The locks a validate or commit took: running, and the candidate in the
- * global mode. The exclusive mode keeps its candidate lock.
- */
-void mgmt_mdcli_commit_reply(struct vty *vty)
-{
-	struct mdcli_session *s = session_find(vty);
-
-	if (!s || !s->unlock_after_reply)
-		return;
-	s->unlock_after_reply = false;
-	if (s->mode == MDCLI_MODE_EXCLUSIVE)
-		vty_mgmt_unlock_running(vty, CLI_ENGINE_MD);
-	else
-		unlock(vty);
 }
 
 /*

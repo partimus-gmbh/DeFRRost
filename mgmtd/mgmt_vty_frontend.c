@@ -568,11 +568,12 @@ int vty_mgmt_send_commit_config(struct vty *vty, enum cli_engine engine, enum vt
 {
 	bool unlock = kind == VTY_MGMT_COMMIT_ONE || kind == VTY_MGMT_COMMIT_LOAD;
 	/*
-	 * The op of a command committed at once is admitted already
-	 * (mgmt_fe_vty_op_step()): its COMMIT starts it, at once. The others
-	 * are admitted when mgmtd gets their COMMIT.
+	 * The op of a command committed at once and the MD-CLI's commit and
+	 * validate are admitted already (mgmt_fe_vty_op_step()): their COMMIT
+	 * starts them, at once. The commit of a file load's text or section is
+	 * admitted when mgmtd gets its COMMIT.
 	 */
-	bool admitted = kind == VTY_MGMT_COMMIT_ONE;
+	bool admitted = kind != VTY_MGMT_COMMIT_LOAD;
 
 	if (!mgmt_fe_client || !vty->mgmt_session_id)
 		return 0;
@@ -631,8 +632,6 @@ static void vty_mgmt_handle_commit_config_reply(struct mgmt_fe_client *client, u
 			vty->mgmt_config_locked = false;
 		vty_mgmt_unlock_for_change(vty, engine);
 	}
-	mgmt_mdcli_commit_reply(vty);
-
 	vty_mgmt_resume_response(vty, success ? CMD_SUCCESS : CMD_WARNING_CONFIG_FAILED);
 }
 
