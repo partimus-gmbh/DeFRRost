@@ -600,6 +600,27 @@ def __parse_args():
     parser.add_argument(
         "-q", "--query", nargs="+", metavar="XPATH", help="xpath[s] to query"
     )
+    parser.add_argument(
+        "--hold-lock",
+        choices=["candidate", "running"],
+        help="lock the datastore, print LOCKED and the session-id, hold it until "
+        "stdin ends",
+    )
+    parser.add_argument(
+        "--relock",
+        action="store_true",
+        help="with --hold-lock: lock it a second time, print RELOCKED",
+    )
+    parser.add_argument(
+        "--unlock",
+        choices=["candidate", "running"],
+        help="unlock the datastore, print UNLOCKED or REFUSED and the reason (exit 3)",
+    )
+    parser.add_argument(
+        "--refer-id",
+        type=int,
+        help="send --unlock with this session-id in place of the client's own",
+    )
     parser.add_argument("-s", "--server", default=MPATH, help="path to server socket")
     parser.add_argument("-v", "--verbose", action="store_true", help="Be verbose")
     args = parser.parse_args()
@@ -646,6 +667,28 @@ def __main():
     args = __parse_args()
     sock = __server_connect(Path(args.server))
     sess = Session(sock)
+
+    if args.hold_lock:
+        ds_id = RUNNING_DS if args.hold_lock == "running" else CANDIDATE_DS
+        sess.lock(True, ds_id)
+        print("LOCKED %d" % sess.sess_id, flush=True)
+        if args.relock:
+            sess.lock(True, ds_id)
+            print("RELOCKED", flush=True)
+        sys.stdin.read()
+        return
+
+    if args.unlock:
+        if args.refer_id is not None:
+            sess.sess_id = args.refer_id
+        ds_id = RUNNING_DS if args.unlock == "running" else CANDIDATE_DS
+        try:
+            sess.lock(False, ds_id)
+        except NativeMessageError as error:
+            print("REFUSED %s: %s" % (error.error, error.errstr.decode("utf-8")))
+            sys.exit(3)
+        print("UNLOCKED")
+        return
 
     if args.edit:
         op, xpath = args.edit
