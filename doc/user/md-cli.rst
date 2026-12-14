@@ -377,6 +377,19 @@ commit fails), the text part stays applied and the section is saved to
 cannot lose it. vtysh prints where it saved it, mgmtd logs it. A file with a
 section fails the same way when mgmtd does not run.
 
+When the commit of the text part fails (a daemon refuses it, or running
+changed while its lines waited), the file is not loaded: vtysh does not send
+the section, saves it to ``FILE.yang-rejected``, says that the commit of the
+text part failed and exits with an error. Half a file never takes effect
+this way. ``vtysh -b``, ``vtysh -f`` and ``copy FILE running-config`` all do
+so. A line that fails on its own, such as an unknown command, does not stop
+the section: the rest of the text is committed, the section is loaded, and
+the load fails at its end. ``vtysh -b`` and ``vtysh -f`` hand the file to
+each daemon in a process of its own, and the process that sends the section
+sees the commit of the text that goes through mgmtd only. A daemon that is
+no backend of mgmtd and refuses its text fails the load, but does not keep
+the section from being loaded.
+
 ``vtysh -f`` and the startup loaders hand the text on while they read it, line
 by line, and not as one transaction. When the file cannot be read to its end,
 the load fails, and the read error does not roll back the changes that were

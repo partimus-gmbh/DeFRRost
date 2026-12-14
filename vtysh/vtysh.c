@@ -4467,7 +4467,8 @@ static void vtysh_install_default(enum node_type node)
 	_install_element(node, &no_vtysh_output_file_cmd);
 }
 
-/* A YANG section mgmtd refused is saved next to the file it came from, so
+/* A YANG section that was not loaded (mgmtd refused it, or it was not sent)
+ * is saved next to the file it came from, so
  * that a later "write memory" cannot lose it, behind the divider the file
  * had (file_replace). The copy is configuration: the owner's alone,
  * whatever the umask and an older copy had.
@@ -4615,6 +4616,25 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
 
 	XFREE(MTYPE_TMP, data);
 	return ret;
+}
+
+int vtysh_yang_section_withhold(FILE *fp, const char *path, bool file_replace)
+{
+	char *data;
+	size_t len;
+
+	fprintf(stderr,
+		"%% The commit of the text part of %s failed: the file is not loaded, its YANG section is not sent\n",
+		path);
+	data = yang_config_read(fp, &len);
+	if (!data) {
+		fprintf(stderr, "%% Could not read the YANG section of %s: %s\n", path,
+			safe_strerror(errno));
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	vtysh_yang_section_save_rejected(path, file_replace, data, len);
+	XFREE(MTYPE_TMP, data);
+	return CMD_WARNING_CONFIG_FAILED;
 }
 
 /*
