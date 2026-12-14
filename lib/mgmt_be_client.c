@@ -1977,6 +1977,11 @@ bool mgmt_be_client_owns_xpath(const char *xpath)
 	return false;
 }
 
+const struct mgmt_be_client_cbs *mgmt_be_client_subscription(const struct mgmt_be_client *client)
+{
+	return &client->cbs;
+}
+
 static bool be_client_drop_xpath_has(struct mgmt_be_client *client, const char *path)
 {
 	char **xpath;
