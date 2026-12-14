@@ -2503,10 +2503,6 @@ DEFPY (show_bgp_vrfs,
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
 			continue;
 
-		/* Skip hidden instances (no RIB/aggregate tables allocated). */
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
-			continue;
-
 		count++;
 		if (!uj && count == 1) {
 			vty_out(vty, "%4s  %-5s  %-16s  %9s  %10s  %-37s\n", "Type", "Id",
@@ -2929,7 +2925,7 @@ DEFUN(show_bgp_martian_nexthop_db, show_bgp_martian_nexthop_db_cmd,
 	else
 		bgp = bgp_get_default();
 
-	if (!bgp || IS_BGP_INSTANCE_HIDDEN(bgp)) {
+	if (!bgp) {
 		vty_out(vty, "%% No BGP process is configured\n");
 		return CMD_WARNING;
 	}
@@ -4328,9 +4324,6 @@ static void bgp_show_all_instances_summary_vty(struct vty *vty, afi_t afi, safi_
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
-			continue;
-
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
 			continue;
 
 		nbr_output = true;
@@ -7423,9 +7416,6 @@ static void bgp_show_all_instances_neighbors_vty(struct vty *vty, enum show_type
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
 			continue;
 
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
-			continue;
-
 		nbr_output = true;
 		if (use_json) {
 			if (!(json = json_object_new_object())) {
@@ -8029,9 +8019,6 @@ static void bgp_show_all_instances_updgrps_vty(struct vty *vty, afi_t afi, safi_
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
 			continue;
 
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
-			continue;
-
 		if (!uj)
 			vty_out(vty, "\nInstance %s:\n",
 				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) ? VRF_DEFAULT_NAME
@@ -8156,7 +8143,7 @@ DEFUN (show_bgp_updgrps_stats,
 	struct bgp *bgp;
 
 	bgp = bgp_get_default();
-	if (bgp && !IS_BGP_INSTANCE_HIDDEN(bgp))
+	if (bgp)
 		update_group_show_stats(bgp, vty);
 
 	return CMD_SUCCESS;
@@ -9252,10 +9239,6 @@ static void bgp_config_write_peer_af(struct vty *vty, struct bgp *bgp,
 	char *addr;
 	bool flag_scomm, flag_secomm, flag_slcomm;
 
-	/* skip hidden default vrf bgp instance */
-	if (IS_BGP_INSTANCE_HIDDEN(bgp))
-		return;
-
 	/* Skip dynamic neighbors. */
 	if (peer_dynamic_neighbor(peer))
 		return;
@@ -9587,10 +9570,6 @@ static void bgp_config_write_family(struct vty *vty, struct bgp *bgp, afi_t afi,
 	struct peer_group *group;
 	struct listnode *node, *nnode;
 
-	/* skip hidden default vrf bgp instance */
-	if (IS_BGP_INSTANCE_HIDDEN(bgp))
-		return;
-
 	vty_frame(vty, " !\n address-family ");
 	if (afi == AFI_IP) {
 		if (safi == SAFI_UNICAST)
@@ -9854,10 +9833,6 @@ static int bgp_state_text_write(struct vty *vty)
 
 		/* skip all auto created vrf as they dont have user config */
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
-			continue;
-
-		/* skip hidden default vrf bgp instance */
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
 			continue;
 
 		/* Router bgp ASN */
