@@ -58,14 +58,7 @@ static bool vty_mgmt_holds(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engi
 	return vty->mgmt_session_id && mgmt_ds_holder(ds_id, engine) == vty->mgmt_session_id;
 }
 
-/* The LOCK and UNLOCK are answered in the same call (short-circuit). */
-static int vty_mgmt_lock_inline(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine)
-{
-	assert(!vty_mgmt_holds(vty, ds_id, engine));
-	(void)vty_mgmt_send_lockds_req(vty, ds_id, engine, true, true);
-	return vty_mgmt_holds(vty, ds_id, engine) ? 0 : -1;
-}
-
+/* The UNLOCK is answered in the same call (short-circuit). */
 static int vty_mgmt_unlock_inline(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine)
 {
 	assert(vty_mgmt_holds(vty, ds_id, engine));
@@ -424,7 +417,48 @@ void vty_mgmt_refuse_op(struct vty *vty, enum cli_engine engine,
 	running = answer->holder == MGMT_OWNER_HOLDER_INIT ||
 		  (answer->holder == MGMT_OWNER_HOLDER_SESSION &&
 		   mgmt_ds_holder(MGMTD_DS_CANDIDATE, engine) != answer->holder_id);
-	vty_out(vty, "%% could not lock %s DS\n", running ? "running" : "candidate");
+	if (answer->holder == MGMT_OWNER_HOLDER_LOAD)
+		vty_out(vty,
+			"%% could not lock candidate DS: the load of a file by session %" PRIu64
+			" holds it\n",
+			answer->holder_id);
+	else
+		vty_out(vty, "%% could not lock %s DS\n", running ? "running" : "candidate");
+}
+
+void vty_mgmt_refuse_part(struct vty *vty, const char *part, const struct mgmt_owner_answer *answer)
+{
+	switch (answer->reason) {
+	case MGMT_OWNER_NO_LOAD:
+		vty_out(vty,
+			"%% The %s is part of the load of a file (configure terminal file-lock), this session loads none, it is not loaded\n",
+			part);
+		return;
+	case MGMT_OWNER_FAILED_LOAD:
+		vty_out(vty, "%% A part of this load failed, its %s is not loaded\n", part);
+		return;
+	case MGMT_OWNER_LOAD_PHASE:
+		vty_out(vty,
+			"%% The %s comes out of the order of the load (its text, the end of the text, then its YANG section once), it is not loaded\n",
+			part);
+		return;
+	case MGMT_OWNER_DIRTY:
+		vty_out(vty,
+			"%% The candidate holds model-driven changes that are not committed, commit or discard them and load the file again\n");
+		return;
+	case MGMT_OWNER_REASON_NONE:
+	case MGMT_OWNER_TERMINATING:
+	case MGMT_OWNER_PROTOCOL:
+	case MGMT_OWNER_NOT_HELD:
+	case MGMT_OWNER_NOT_HOLDER:
+	case MGMT_OWNER_OWN_OP:
+	case MGMT_OWNER_IN_LOAD:
+	case MGMT_OWNER_LOAD_EXISTS:
+	case MGMT_OWNER_OUT_OF_MASK:
+	case MGMT_OWNER_NO_TXN:
+		break;
+	}
+	vty_mgmt_refuse_op(vty, CLI_ENGINE_LEGACY, answer);
 }
 
 /* A command to stage for a later commit that mgmt_owner refused. */
@@ -452,6 +486,11 @@ static void vty_mgmt_refuse_staged(struct vty *vty, const struct mgmt_owner_answ
 	if (answer->reason == MGMT_OWNER_NOT_HELD)
 		vty_out(vty,
 			"%% The legacy candidate is not locked by this session (configure terminal file-lock locks it), the command is not staged\n");
+	else if (answer->reason == MGMT_OWNER_FAILED_LOAD)
+		vty_out(vty, "%% A part of this load failed, the command is not staged\n");
+	else if (answer->reason == MGMT_OWNER_LOAD_PHASE)
+		vty_out(vty,
+			"%% The text of this load is committed already, the command is not staged\n");
 	else
 		vty_mgmt_refuse_op(vty, CLI_ENGINE_LEGACY, answer);
 }
@@ -520,42 +559,30 @@ int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool impl
 
 int vty_mgmt_lock_candidate(struct vty *vty, enum cli_engine engine)
 {
-	if (!vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, engine) &&
-	    vty_mgmt_lock_inline(vty, MGMTD_DS_CANDIDATE, engine)) {
-		vty_out(vty, "%% could not lock candidate DS\n");
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_LOCK,
+		.session = vty->mgmt_session_id,
+		.ds = mgmt_ds_owner_id(MGMTD_DS_CANDIDATE),
+		.engine = (enum mgmt_owner_engine)engine,
+	};
+	struct mgmt_owner_answer answer;
+
+	if (vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, engine))
+		return 0;
+
+	/* asked of mgmt_owner here, so that the refusal names who holds it */
+	mgmt_ds_owner_step(&event, &answer, NULL);
+	if (answer.verdict != MGMT_OWNER_ADMIT) {
+		vty_mgmt_refuse_op(vty, engine, &answer);
 		return -1;
 	}
 	return 0;
-}
-
-int vty_mgmt_lock_for_change(struct vty *vty, enum cli_engine engine)
-{
-	bool had_candidate = vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, engine);
-
-	if (vty_mgmt_lock_candidate(vty, engine))
-		return -1;
-	if (!vty_mgmt_holds(vty, MGMTD_DS_RUNNING, engine) &&
-	    vty_mgmt_lock_inline(vty, MGMTD_DS_RUNNING, engine)) {
-		vty_out(vty, "%% could not lock running DS\n");
-		if (!had_candidate)
-			vty_mgmt_unlock_inline(vty, MGMTD_DS_CANDIDATE, engine);
-		return -1;
-	}
-	return 0;
-}
-
-void vty_mgmt_unlock_running(struct vty *vty, enum cli_engine engine)
-{
-	if (vty_mgmt_holds(vty, MGMTD_DS_RUNNING, engine))
-		vty_mgmt_unlock_inline(vty, MGMTD_DS_RUNNING, engine);
 }
 
 void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine)
 {
-	/* the configuration mode releases its own when the vty leaves it */
-	if (engine == CLI_ENGINE_LEGACY && vty->mgmt_config_locked)
-		return;
-	vty_mgmt_unlock_running(vty, engine);
+	if (vty_mgmt_holds(vty, MGMTD_DS_RUNNING, engine))
+		vty_mgmt_unlock_inline(vty, MGMTD_DS_RUNNING, engine);
 	if (vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, engine))
 		vty_mgmt_unlock_inline(vty, MGMTD_DS_CANDIDATE, engine);
 }
@@ -567,22 +594,19 @@ void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine)
 int vty_mgmt_send_commit_config(struct vty *vty, enum cli_engine engine, enum vty_mgmt_commit kind)
 {
 	bool unlock = kind == VTY_MGMT_COMMIT_ONE || kind == VTY_MGMT_COMMIT_LOAD;
-	/*
-	 * The op of a command committed at once and the MD-CLI's commit and
-	 * validate are admitted already (mgmt_fe_vty_op_step()): their COMMIT
-	 * starts them, at once. The commit of a file load's text or section is
-	 * admitted when mgmtd gets its COMMIT.
-	 */
-	bool admitted = kind != VTY_MGMT_COMMIT_LOAD;
 
 	if (!mgmt_fe_client || !vty->mgmt_session_id)
 		return 0;
 
+	/*
+	 * Every op of the vty is admitted already (mgmt_fe_vty_op_step()): its
+	 * COMMIT starts it, at once (short-circuit).
+	 */
 	vty->mgmt_req_id++;
 	if (mgmt_fe_send_commit_req(mgmt_fe_client, vty->mgmt_session_id, vty->mgmt_req_id,
 				    MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, engine,
 				    kind == VTY_MGMT_VALIDATE, false, unlock,
-				    kind == VTY_MGMT_COMMIT_ONE, admitted)) {
+				    kind == VTY_MGMT_COMMIT_ONE, true)) {
 		zlog_err("Failed sending COMMIT-REQ req-id %" PRIu64, vty->mgmt_req_id);
 		vty_out(vty, "Failed to send COMMIT-REQ to MGMTD!\n");
 		/* the admitted op ends failed: what it staged goes */
@@ -622,16 +646,10 @@ static void vty_mgmt_handle_commit_config_reply(struct mgmt_fe_client *client, u
 	}
 
 	/*
-	 * We locked these when we sent the commit, unlock now. A refused commit
-	 * of a file load gives the locks of its configuration mode back too:
-	 * nothing of the file follows under them that could still be applied
-	 * as one, and another session must not wait for this one to leave.
+	 * What the commit took is free again (the end of mgmt_owner's op). A
+	 * failed part of a file load failed the load: it holds nothing from
+	 * now on, another session works at once.
 	 */
-	if (unlock && engine < CLI_ENGINE_COUNT) {
-		if (!success && engine == CLI_ENGINE_LEGACY)
-			vty->mgmt_config_locked = false;
-		vty_mgmt_unlock_for_change(vty, engine);
-	}
 	vty_mgmt_resume_response(vty, success ? CMD_SUCCESS : CMD_WARNING_CONFIG_FAILED);
 }
 
@@ -787,39 +805,88 @@ static void vty_close_mgmt(struct vty *vty)
 	vty->mgmt_session_id = 0;
 }
 
+/* A load of a file mgmt_owner did not admit: who holds what it needs. */
+static void vty_mgmt_refuse_load(struct vty *vty, const struct mgmt_owner_answer *answer)
+{
+	enum cli_engine engine;
+	const char *ds = "running";
+	char why[160];
+
+	switch (answer->holder) {
+	case MGMT_OWNER_HOLDER_SESSION:
+		FOREACH_CLI_ENGINE (engine)
+			if (mgmt_ds_holder(MGMTD_DS_CANDIDATE, engine) == answer->holder_id)
+				ds = "candidate";
+		snprintfrr(why, sizeof(why), "%s datastore locked by another session: %" PRIu64,
+			   ds, answer->holder_id);
+		break;
+	case MGMT_OWNER_HOLDER_LOAD:
+		snprintfrr(why, sizeof(why),
+			   "the datastores are held for the load of a file by session: %" PRIu64,
+			   answer->holder_id);
+		break;
+	case MGMT_OWNER_HOLDER_OP:
+		snprintfrr(why, sizeof(why),
+			   "the datastores are locked by the commit txn-id: %" PRIu64,
+			   answer->holder_id);
+		break;
+	case MGMT_OWNER_HOLDER_INIT:
+		strlcpy(why,
+			"running datastore held by mgmtd for the initial configuration of a backend",
+			sizeof(why));
+		break;
+	case MGMT_OWNER_HOLDER_READ:
+		strlcpy(why, "mgmtd has not read its configuration files yet", sizeof(why));
+		break;
+	case MGMT_OWNER_HOLDER_NONE:
+		if (answer->reason == MGMT_OWNER_TERMINATING)
+			strlcpy(why, "mgmtd is shutting down", sizeof(why));
+		else
+			strlcpy(why, "this session loads a file or commits already", sizeof(why));
+		break;
+	}
+
+	/* also logged: a boot's load that waits shows its output nowhere else */
+	zlog_notice("The load of a file by session-id %" PRIu64 " does not begin: %s",
+		    vty->mgmt_session_id, why);
+	vty_out(vty, "%% Can't enter config; %s\n", why);
+}
+
+/*
+ * configure terminal file-lock: the load of a file, in one session. Its text
+ * lines are staged and committed at its end in one commit, its YANG section
+ * follows in a commit of its own (mgmtd/mgmt_yang_section.c). From here to
+ * the session's exit from the configuration mode mgmt_owner reserves every
+ * part of candidate and running for it: nothing of another session comes
+ * between its parts, and a backend's first configuration waits for it. A
+ * part that fails ends the reservation at once, the load takes no further
+ * part and does not end complete.
+ */
 static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 {
-	/* if no file lock requested, nothing to do */
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_LOAD_BEGIN,
+		.session = vty->mgmt_session_id,
+	};
+	struct mgmt_owner_answer answer;
+
+	/*
+	 * Without file-lock the vty commits every command at once: each takes
+	 * what it needs for its own commit (vty_mgmt_send_config_data()).
+	 */
 	if (!file_lock)
 		return CMD_SUCCESS;
 
-	/*
-	 * We only need to do a lock when reading a config file as we will be
-	 * sending a batch of setcfg changes followed by a single commit
-	 * message. For user interactive mode we are doing implicit commits
-	 * those will obtain the lock (or not) when they try and commit.
-	 */
-	if (vty_mgmt_lock_inline(vty, MGMTD_DS_CANDIDATE, CLI_ENGINE_LEGACY)) {
-		vty_out(vty,
-			"%% Can't enter config; candidate datastore locked by another session\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if (vty_mgmt_lock_inline(vty, MGMTD_DS_RUNNING, CLI_ENGINE_LEGACY)) {
-		vty_out(vty,
-			"%% Can't enter config; running datastore locked by another session\n");
-		vty_mgmt_unlock_inline(vty, MGMTD_DS_CANDIDATE, CLI_ENGINE_LEGACY);
+	mgmt_ds_owner_step(&event, &answer, NULL);
+	if (answer.verdict != MGMT_OWNER_ADMIT) {
+		vty_mgmt_refuse_load(vty, &answer);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	/*
-	 * As datastores are locked explicitly, we don't need implicit commits
-	 * and should allow pending changes. The locks stay until the vty leaves
-	 * the configuration mode, past the commit of the file's text: the YANG
-	 * section of the file commits under them too, and nothing can take
-	 * running between the two.
-	 */
+	/* the lines wait for the commit at the end of the text */
 	vty->pending_allowed = true;
-	vty->mgmt_config_locked = true;
+	/* a section sent before the load is no part of it */
+	mgmt_yang_section_free(vty);
 	/* a load of a file: the first one may be the startup configuration */
 	vty->mgmt_load = true;
 	vty->mgmt_load_failed = false;
@@ -833,33 +900,32 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 static void vty_config_node_exit_mgmt(struct vty *vty)
 {
 	/*
-	 * A file load that leaves the configuration mode before its
-	 * end-of-file commit (end, exit, or its vtysh gone) applies none of its
-	 * lines: running goes back over the candidate, as for a refused load.
+	 * complete only when the command that ends the session came right
+	 * after the declaration: not on a session that is lost
 	 */
-	if (vty->mgmt_num_pending_setcfg &&
-	    vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, CLI_ENGINE_LEGACY)) {
-		mgmt_fe_commit_put_back(MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, CLI_ENGINE_LEGACY);
-		vty->mgmt_num_pending_setcfg = 0;
-		vty->mgmt_load_failed = true;
-	}
-	/* a commit whose answer is still out: the load is not known applied */
-	if (vty->mgmt_req_pending_cmd)
-		vty->mgmt_load_failed = true;
-	vty->mgmt_config_locked = false;
-	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
-	/* after the unlock: a backend's first configuration takes the locks */
-	if (vty->mgmt_load) {
-		vty->mgmt_load = false;
-		/*
-		 * complete only when the command that ends the session came
-		 * right after the declaration: not on a session that is lost
-		 */
-		mgmt_startup_load_end(vty->mgmt_session_id,
-				      vty->mgmt_load_after_complete && !vty->mgmt_load_failed);
-		vty->mgmt_load_declared = false;
-		vty->mgmt_load_complete = false;
-	}
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_LOAD_EXIT,
+		.session = vty->mgmt_session_id,
+		.complete = vty->mgmt_load_after_complete && !vty->mgmt_load_failed,
+		.text_pending = vty->mgmt_num_pending_setcfg != 0,
+	};
+	struct mgmt_owner_effects effects;
+	struct mgmt_owner_answer answer;
+
+	if (!vty->mgmt_load)
+		return;
+	vty->mgmt_load = false;
+	/*
+	 * A load that leaves before the commit of its text (end, exit, or its
+	 * vtysh gone) applies none of its lines: running goes back over the
+	 * candidate. The reservation ends, and the load with it, or at the end
+	 * of the commit of its part that still runs (mgmt_owner).
+	 */
+	mgmt_ds_owner_step(&event, &answer, &effects);
+	mgmt_ds_owner_apply(&effects, NULL, false, NULL);
+	vty->mgmt_num_pending_setcfg = 0;
+	vty->mgmt_load_declared = false;
+	vty->mgmt_load_complete = false;
 }
 
 /*
@@ -896,16 +962,45 @@ DEFUN_NOSH(mgmt_load_complete, mgmt_load_complete_cmd, "XFRR_load_complete",
 	return CMD_SUCCESS;
 }
 
+/*
+ * The end of the text of a load (XFRR_end_configuration): the lines staged
+ * by vty_mgmt_send_config_data() go in the one commit of the text. A
+ * refusal puts running back over the candidate and fails the load, and the
+ * end marker fails with it. A text without a line to commit lets the YANG
+ * section come.
+ */
 static void vty_end_config_mgmt(struct vty *vty)
 {
-	/*
-	 * If we have made changes with vty_mgmt_send_config_data(), but without
-	 * implicit commit then we need to do a commit now to apply all those
-	 * pending changes. It is the one commit of the file: a refusal puts
-	 * running back over the candidate, as for a single command.
-	 */
-	if (vty->mgmt_num_pending_setcfg)
-		vty_mgmt_send_commit_config(vty, CLI_ENGINE_LEGACY, VTY_MGMT_COMMIT_LOAD);
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_COMMIT,
+		.session = vty->mgmt_session_id,
+		.origin = MGMT_OWNER_LOAD_TEXT,
+		.engine = MGMT_OWNER_LEGACY,
+	};
+	struct mgmt_owner_effects effects;
+	struct mgmt_owner_answer answer;
+
+	if (!vty->mgmt_num_pending_setcfg) {
+		if (vty->mgmt_load) {
+			event.type = MGMT_OWNER_TEXT_EMPTY;
+			mgmt_ds_owner_step(&event, &answer, NULL);
+		}
+		return;
+	}
+
+	mgmt_fe_vty_op_step(vty->mgmt_session_id, &event, &answer, &effects);
+	if (answer.verdict != MGMT_OWNER_ADMIT) {
+		mgmt_ds_owner_apply(&effects, NULL, false, NULL);
+		vty->mgmt_num_pending_setcfg = 0;
+		vty_mgmt_refuse_part(vty, "text", &answer);
+		vty->pending_commit_failed = true;
+		return;
+	}
+	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_LEGACY, VTY_MGMT_COMMIT_LOAD)) {
+		/* not sent: its op ended failed, the lines went */
+		vty->mgmt_num_pending_setcfg = 0;
+		vty->pending_commit_failed = true;
+	}
 }
 
 static int nb_cli_apply_changes_mgmt(struct vty *vty, const char *xpath_base_abs)

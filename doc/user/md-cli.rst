@@ -370,6 +370,20 @@ MD-CLI session has changes in the candidate that are not committed, the
 section is refused before either datastore changes: commit or discard them
 and load the file again.
 
+A load holds every part of mgmtd's candidate and running, of both engines,
+from ``configure terminal file-lock`` to the end of its configuration mode.
+Nothing of another session comes between its text and its section: an
+MD-CLI change or commit, a native client's lock, edit or commit and a
+legacy command of another session are refused meanwhile and name the
+session of the load, and the initial configuration of a backend waits for
+it. A load does not begin while another session holds a part, an exclusive
+MD-CLI session for example, or a commit runs: vtysh waits and prints who
+holds it. A part of the load that fails (its text or its section) ends the
+hold at once, so another session works without waiting for the load to
+leave, and mgmtd takes no further part of that load: a section sent after
+a failed text is refused. mgmtd takes a section only in such a load, after
+the end of its text, and once.
+
 vtysh applies the section in a commit of its own after the text, mgmtd adds
 the section of its own file to its one startup commit. When the section is
 refused (it does not parse, names a module that is not model-driven, or its

@@ -240,12 +240,6 @@ struct vty {
 	const char *mgmt_req_pending_cmd;
 	uintptr_t mgmt_req_pending_data;
 	/*
-	 * "configure terminal file-lock" took the legacy CLI's locks: they
-	 * belong to the configuration mode, a commit taken in it keeps them, a
-	 * refused commit and leaving the mode release them (mgmtd).
-	 */
-	bool mgmt_config_locked;
-	/*
 	 * The session is a load of a file: it entered the configuration mode
 	 * with file-lock, until it leaves it. failed: a command of the load
 	 * failed, a commit of it included. declared: its loader declared it

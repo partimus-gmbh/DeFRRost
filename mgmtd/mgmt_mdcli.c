@@ -151,6 +151,11 @@ bool mdcli_change_begin(struct mdcli_session *s, bool replace, bool destructive)
 			"%% A commit in progress (txn-id %" PRIu64
 			") holds the candidate, try again\n",
 			answer.holder_id);
+	else if (answer.holder == MGMT_OWNER_HOLDER_LOAD)
+		vty_out(vty,
+			"%% The load of a file by session %" PRIu64
+			" holds the candidate, try again\n",
+			answer.holder_id);
 	else if (answer.holder == MGMT_OWNER_HOLDER_READ)
 		vty_out(vty, "%% mgmtd has not read its configuration files yet, try again\n");
 	else if (answer.reason == MGMT_OWNER_TERMINATING)

@@ -63,8 +63,8 @@ extern int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id,
 /*
  * An operation of mgmtd's vty whose origin only the vty knows, asked of
  * mgmt_owner on the vty's session session_id: event is mgmt_owner's EDIT_DONE
- * of a command committed at once, or its COMMIT of the MD-CLI's commit or
- * validate. Its txn is the session's commit transaction, made here and
+ * of a command committed at once or of the YANG section of a file load, or
+ * its COMMIT of the MD-CLI's commit or validate or of the text of a load. Its txn is the session's commit transaction, made here and
  * freed again unless the op is admitted. An admitted op is started by the
  * session's next COMMIT, which the vty sends at once and short-circuit.
  */
@@ -78,13 +78,6 @@ extern void mgmt_fe_vty_op_step(uint64_t session_id, struct mgmt_owner_event *ev
  * admitted op waited for it.
  */
 extern bool mgmt_fe_vty_op_unsent(uint64_t session_id);
-
-/*
- * Put the modules of engine in running (dst_ds_id) back over the candidate
- * (src_ds_id): a file load whose end-of-file commit never came.
- */
-extern void mgmt_fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
-				    enum cli_engine engine);
 
 /**
  * Send get-tree data reply back to client.

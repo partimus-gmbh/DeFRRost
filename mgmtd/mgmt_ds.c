@@ -12,6 +12,7 @@
 #include "mgmtd/mgmt_memory.h"
 #include "mgmtd/mgmt_ds.h"
 #include "mgmtd/mgmt_history.h"
+#include "mgmtd/mgmt_startup.h"
 #include "mgmtd/mgmt_txn.h"
 #include "libyang/libyang.h"
 
@@ -207,6 +208,13 @@ void mgmt_ds_owner_step(const struct mgmt_owner_event *event, struct mgmt_owner_
 	}
 	/* a caller that asks for no effects gets none on the data */
 	assert(effects || !owner_data_effects(fx));
+	/*
+	 * The end of a load, wherever it comes from (its exit, the end of its
+	 * session, the end of the commit of an orphan's part, another load that
+	 * ends a failed one): the startup configuration hears it here, once.
+	 */
+	if (fx->load_ended)
+		mgmt_startup_load_end(fx->load_session, fx->load_complete);
 }
 
 void mgmt_ds_owner_apply(const struct mgmt_owner_effects *effects, struct nb_config *target,
@@ -496,6 +504,10 @@ void mgmt_ds_status_write_one(struct vty *vty, struct mgmt_ds_ctx *ds_ctx)
 	init = ds_ctx->ds_id == MGMTD_DS_RUNNING && owner.init_readers;
 	FOREACH_CLI_ENGINE (engine) {
 		session_id = ds_ctx->config_ds ? mgmt_ds_holder(ds_ctx->ds_id, engine) : 0;
+		/* the load of a file reserves every part for its session */
+		if (ds_ctx->config_ds && !session_id && owner.load.phase != MGMT_OWNER_LOAD_NONE &&
+		    owner.load.phase != MGMT_OWNER_LOAD_FAILED)
+			session_id = owner.load.session;
 		vty_out(vty,
 			"    Locked: \t\t\t%s Session-ID: %" PRIu64 " Txn-ID: %" PRIu64
 			" Engine: %s\n",

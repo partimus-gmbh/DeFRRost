@@ -723,19 +723,6 @@ static void fe_session_send_commit_reply(struct mgmt_fe_session_ctx *session, ui
 	}
 }
 
-/*
- * A file load that ends without its end-of-file commit puts the legacy
- * modules of running back over the candidate (vty_config_node_exit_mgmt()),
- * as a failed commit of its text does (mgmt_owner's put-back).
- */
-void mgmt_fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
-			     enum cli_engine engine)
-{
-	mgmt_ds_copy_engines(mgmt_ds_get_ctx_by_id(mm, src_ds_id),
-			     mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, dst_ds_id)),
-			     CLI_ENGINE_BIT(engine));
-}
-
 int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgmt_ds_id src_ds_id,
 				  enum mgmt_ds_id dst_ds_id, enum cli_engine engine,
 				  uint64_t req_id, bool validate_only, bool unlock,
@@ -916,8 +903,9 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
  * mgmtd's vty works on a frontend session of its own, over the in-process
  * connection. Some of its operations have an origin only the vty knows
  * (mgmt_owner.h): a command committed at once, the MD-CLI's commit and
- * validate. The vty asks mgmt_owner for them itself, before it changes
- * anything, under the session's commit transaction made here. The op
+ * validate, the text and the YANG section of a file load. The vty asks
+ * mgmt_owner for them itself, before it changes anything, under the
+ * session's commit transaction made here. The op
  * mgmt_owner admits is started by the session's next COMMIT, which the vty
  * sends at once and short-circuit (fe_session_handle_commit()).
  */
