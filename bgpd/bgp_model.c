@@ -1898,8 +1898,8 @@ static void leak_instances_each(const struct bgp_model_tenant_index *old_idx,
  * The leak policy of every instance of a VRF, written before any instance
  * ends (bgp_leak_hold.h): the end of an instance, the default
  * instance's above all (bgp_global_instance_unset() refuses while an
- * instance of a VRF has a leak flag, bgp_delete() hides the default
- * instance while one imports), never meets an old dependency, so a final
+ * instance of a VRF leaks through its VPN tables, vpn_leak_uses_default(),
+ * and bgp_delete() hides it then), never meets an old dependency, so a final
  * tree the rules took is never refused here, and the model never makes a
  * hidden default instance.
  *

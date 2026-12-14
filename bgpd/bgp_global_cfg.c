@@ -457,19 +457,6 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 	return BGP_CFG_OK;
 }
 
-/*
- * What the rule of the dependent VRF asks about the VPN configuration of
- * an instance of a VRF.
- */
-static bool bgp_instance_vpn_leak(const struct bgp *bgp)
-{
-	return CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
-	       vrf_export_named(bgp, AFI_IP) || vrf_export_named(bgp, AFI_IP6);
-}
-
 /* The same about what it advertises in EVPN. */
 static bool bgp_instance_evpn_advertise(const struct bgp *bgp)
 {
@@ -514,7 +501,7 @@ enum bgp_cfg_result bgp_global_instance_unset(struct bgp *bgp, struct bgp_cfg_ou
 			 */
 			evpn_advertise = bgp == bgp_get_evpn() &&
 					 bgp_instance_evpn_advertise(tmp_bgp);
-			ret = bgp_instance_dependent_vrf_rule(bgp_instance_vpn_leak(tmp_bgp),
+			ret = bgp_instance_dependent_vrf_rule(vpn_leak_uses_default(tmp_bgp),
 							      evpn_advertise, tmp_bgp->l3vni != 0,
 							      out);
 			if (ret != BGP_CFG_OK)

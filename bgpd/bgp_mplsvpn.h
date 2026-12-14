@@ -182,6 +182,26 @@ static inline bool vrf_export_named(const struct bgp *bgp, afi_t afi)
 
 	return names && listcount(names) != 0;
 }
+
+/*
+ * bgp, an instance of a VRF, leaks through the VPN tables of the default
+ * instance in IPv4 or IPv6 unicast: it imports from the VPN or exports to
+ * it, imports from instances by name or is imported by name (VRF-to-VRF
+ * leaking goes through the VPN tables too). The one answer to whether the
+ * default instance has a dependent of its VPN leaking.
+ */
+static inline bool vpn_leak_uses_default(const struct bgp *bgp)
+{
+	afi_t afi;
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+		if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+			       BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT |
+				       BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
+		    vrf_import_named(bgp, afi) || vrf_export_named(bgp, afi))
+			return true;
+	return false;
+}
 bool srv6_sid_compose(struct in6_addr *sid_value, struct srv6_locator *locator, uint32_t sid_func);
 
 /*

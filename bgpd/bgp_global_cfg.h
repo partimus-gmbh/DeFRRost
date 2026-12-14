@@ -179,9 +179,8 @@ extern enum bgp_cfg_result bgp_instance_l3vni_rule(vni_t l3vni, struct bgp_cfg_o
 /*
  * Rule about ONE instance of a VRF while a default instance is to end: an
  * instance that depends on the default one holds it.
- * vpn_leak: in IPv4 or IPv6 unicast it imports from the VPN table, exports
- * to the VPN table or is exported to another VRF. Importing from another
- * VRF is not asked.
+ * vpn_leak: it leaks through the VPN tables of the default instance
+ * (vpn_leak_uses_default(), bgpd/bgp_mplsvpn.h).
  * evpn_advertise: the default instance that is to end is the EVPN instance
  * of the process, and this one advertises IPv4 or IPv6 unicast in EVPN,
  * with or without a gateway address.

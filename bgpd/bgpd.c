@@ -5065,32 +5065,22 @@ static void bgp_delete_zebra_announce_queue(struct zebra_announce_head *head, st
 }
 
 /*
- * Whether an instance of a VRF imports through the VPN tables of the
- * default instance: from the VPN (`import vpn`) or from an instance
- * (`import vrf`, which leaks through those tables, from the default
- * instance too: bgp_vpn_leak_unimport() keeps that configuration). Its
- * imported routes point to routes of those tables, so the default
- * instance stays, hidden, while one does. Configuration, not content:
- * the routes of its own VPN peers and VPN networks go with the instance
- * (counted, they would hide it whenever it has a VPN peer). Classic refuses the end of a
- * default instance with a VRF that imports from the VPN or exports
- * (bgp_global_instance_unset()), so what hides it there is an instance
- * that imports from another one, or the end of the process.
+ * Whether an instance of a VRF leaks through the VPN tables of the
+ * default instance (vpn_leak_uses_default(), the answer of
+ * bgp_global_instance_unset() too): the default instance stays, hidden,
+ * while one does. Configuration, not content: the routes of its own VPN
+ * peers and VPN networks go with the instance.
  */
 static bool bgp_vpn_tables_imported(const struct bgp *bgp_default)
 {
 	struct listnode *node;
 	struct bgp *bgp;
-	afi_t afi;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		if (bgp == bgp_default || bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
 			continue;
-		for (afi = AFI_IP; afi <= AFI_IP6; afi++)
-			if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-				       BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
-			    vrf_import_named(bgp, afi))
-				return true;
+		if (vpn_leak_uses_default(bgp))
+			return true;
 	}
 	return false;
 }
