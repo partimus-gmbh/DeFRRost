@@ -10,8 +10,6 @@
 #include "config.h"
 #endif
 
-#ifdef __linux__
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -724,5 +722,3 @@ int __parse_rtattr_nested_compat(struct rtattr *tb[], int max,
 	memset(tb, 0, sizeof(struct rtattr *) * (max + 1));
 	return 0;
 }
-
-#endif /* __linux__ */

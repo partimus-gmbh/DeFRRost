@@ -300,20 +300,12 @@ static void _ptm_msg_read_address(struct stream *msg, struct sockaddr_any *sa)
 	switch (family) {
 	case AF_INET:
 		sa->sa_sin.sin_family = family;
-		STREAM_GET(&sa->sa_sin.sin_addr, msg,
-			   sizeof(sa->sa_sin.sin_addr));
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		sa->sa_sin.sin_len = sizeof(sa->sa_sin);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
+		STREAM_GET(&sa->sa_sin.sin_addr, msg, sizeof(sa->sa_sin.sin_addr));
 		return;
 
 	case AF_INET6:
 		sa->sa_sin6.sin6_family = family;
-		STREAM_GET(&sa->sa_sin6.sin6_addr, msg,
-			   sizeof(sa->sa_sin6.sin6_addr));
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		sa->sa_sin6.sin6_len = sizeof(sa->sa_sin6);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
+		STREAM_GET(&sa->sa_sin6.sin6_addr, msg, sizeof(sa->sa_sin6.sin6_addr));
 		return;
 
 	default:

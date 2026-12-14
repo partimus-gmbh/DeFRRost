@@ -62,9 +62,7 @@
 #include <limits.h>
 #include <assert.h>
 #include <ctype.h>
-#ifdef linux
 #include <linux/sched.h>
-#endif
 
 /* this is in zebra.h, but including that here isn't a good fit... */
 #ifndef HAVE_STRLCPY
@@ -237,7 +235,6 @@ static void clear(struct pid_list **list)
 	*list = NULL;
 }
 
-#ifdef linux
 static const char *next_dirname(const char *s)
 {
 	const char *cur;
@@ -284,7 +281,6 @@ static void add_namespace(const char *path)
 	namespace->nstype = nstype;
 	LIST_INSERT_HEAD(&namespace_head, namespace, list);
 }
-#endif
 
 #ifdef HAVE_LXC
 static void set_namespaces(void)
@@ -553,9 +549,7 @@ static void parse_options(int argc, char *const *argv)
 			changeroot = optarg;
 			break;
 		case 'd': /* --namespace /.../<ipcns>|<netns>|<utsns>/name */
-#ifdef linux
 			add_namespace(optarg);
-#endif
 			break;
 		case 'N': /* --nice */
 			nicelevel = atoi(optarg);

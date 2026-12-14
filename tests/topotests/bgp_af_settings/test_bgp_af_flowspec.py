@@ -11,12 +11,12 @@ r1 starts without zebra, so the timer of the table manager that the first
 activation of flowspec starts finds no table manager. Each case activates
 a neighbor in IPv6 flowspec only, deletes the instance and then starts
 zebra: bgpd gets its chunk and gives the flowspec tables of every instance
-that is not hidden to zebra again. bgpd keeps running (with ASAN: no use of
+to zebra again. bgpd keeps running (with ASAN: no use of
 freed memory).
 
 - The default instance is freed before the chunk comes.
-- The default instance holds a vpn route, so its deletion hides it; it is
-  made again after the chunk.
+- The default instance holds a vpn route and ends; it is made again after
+  the chunk.
 
 Not here: flowspec rules installed in zebra after the chunk (it needs a
 flowspec peer while zebra and its table manager are away).

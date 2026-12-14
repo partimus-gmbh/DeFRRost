@@ -13,9 +13,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-#ifdef HAVE_SYS_ENDIAN_H
-#include <sys/endian.h>
-#endif
 #include <endian.h>
 
 #ifdef __cplusplus

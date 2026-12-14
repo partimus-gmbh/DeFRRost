@@ -11,18 +11,17 @@
 #include "libfrr.h"
 #include "log.h"
 #include "lib_errors.h"
-#include "mgmt_be_client.h"
 #include "model_driven.h"
 #include "hash.h"
 #include "command.h"
 #include "debug.h"
 #include "defaults_nb.h"
 #include "defaults_yang.h"
-#include "frr_pthread.h"
 #include "northbound.h"
 #include "policy_hold.h"
 #include "northbound_cli.h"
 #include "frrstr.h"
+#include "yang_enum.h"
 
 DEFINE_MTYPE_STATIC(LIB, NB_NODE, "Northbound Node");
 DEFINE_MTYPE_STATIC(LIB, NB_NODE_XPATH, "NB XPath");
@@ -37,20 +36,6 @@ struct nb_config *running_config;
 static struct hash *running_config_entries;
 
 /* Management lock for the running configuration. */
-static struct {
-	/* Mutex protecting this structure. */
-	pthread_mutex_t mtx;
-
-	/* Actual lock. */
-	bool locked;
-
-	/* Northbound client who owns this lock. */
-	enum nb_client owner_client;
-
-	/* Northbound user who owns this lock. */
-	const void *owner_user;
-} running_config_mgmt_lock;
-
 /* Knob to record config transaction */
 /*
  * Global lock used to prevent multiple configuration transactions from
@@ -419,21 +404,6 @@ struct nb_config *nb_config_dup(const struct nb_config *config)
 	dup->version = config->version;
 
 	return dup;
-}
-
-int nb_config_merge(struct nb_config *config_dst, struct nb_config *config_src,
-		    bool preserve_source)
-{
-	int ret;
-
-	ret = yang_config_merge(&config_dst->dnode, config_src->dnode, 0);
-	if (ret != 0)
-		flog_warn(EC_LIB_LIBYANG, "%s: lyd_merge() failed", __func__);
-
-	if (!preserve_source)
-		nb_config_free(config_src);
-
-	return (ret == 0) ? NB_OK : NB_ERR;
 }
 
 void nb_config_replace(struct nb_config *config_dst,
@@ -1828,19 +1798,6 @@ bool nb_candidate_needs_update(const struct nb_config *candidate)
 	return false;
 }
 
-int nb_candidate_update(struct nb_config *candidate)
-{
-	struct nb_config *updated_config;
-
-	updated_config = nb_config_dup(running_config);
-	if (nb_config_merge(updated_config, candidate, true) != NB_OK)
-		return NB_ERR;
-
-	nb_config_replace(candidate, updated_config, false);
-
-	return NB_OK;
-}
-
 /*
  * Perform YANG syntactic and semantic validation.
  *
@@ -1867,6 +1824,10 @@ int nb_candidate_validate_yang(struct nb_config *candidate, bool no_state,
 		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
 		return NB_ERR_VALIDATION;
 	}
+
+	/* every commit of a daemon and of mgmtd passes here */
+	if (yang_dnode_quoted_key(candidate->dnode, errmsg, errmsg_len))
+		return NB_ERR_VALIDATION;
 
 	return NB_OK;
 }
@@ -1989,8 +1950,7 @@ int nb_candidate_diff_and_validate_yang(struct nb_context *context,
 					struct nb_config_cbs *changes,
 					char *errmsg, size_t errmsg_len)
 {
-	if (nb_candidate_validate_yang(candidate, true, errmsg,
-				       sizeof(errmsg_len)) != NB_OK)
+	if (nb_candidate_validate_yang(candidate, true, errmsg, errmsg_len) != NB_OK)
 		return NB_ERR_VALIDATION;
 
 	RB_INIT(nb_config_cbs, changes);
@@ -2018,55 +1978,6 @@ int nb_candidate_validate(struct nb_context *context,
 	return ret;
 }
 
-/*
- * A model-driven module (lib/model_driven.h) is mgmtd's, and in a backend of
- * mgmtd what it takes from mgmtd (mgmt_be_client_owns_xpath()): a northbound
- * of the daemon's own (gRPC, sysrepo, PCEP) does not change it past mgmtd,
- * as the legacy CLI does not (nb_cli_refuse_mgmtd_owned()). True when
- * changes hold a change of one, with errmsg set.
- */
-static bool nb_changes_refuse_mgmtd_owned(enum nb_client client,
-					  const struct nb_config_cbs *changes, char *errmsg,
-					  size_t errmsg_len)
-{
-	const struct nb_config_cb *cb;
-	const struct lyd_node *top;
-	char *xpath;
-	bool owned;
-
-	switch (client) {
-	case NB_CLIENT_GRPC:
-	case NB_CLIENT_SYSREPO:
-	case NB_CLIENT_PCEP:
-		break;
-	case NB_CLIENT_NONE:
-	case NB_CLIENT_CLI:
-	case NB_CLIENT_MGMTD_BE:
-	case NB_CLIENT_MGMTD_SERVER:
-		return false;
-	}
-	RB_FOREACH (cb, nb_config_cbs, changes) {
-		if (!cb->dnode)
-			continue;
-		xpath = lyd_path(cb->dnode, LYD_PATH_STD, NULL, 0);
-		owned = xpath && mgmt_be_client_owns_xpath(xpath);
-		if (owned)
-			snprintfrr(errmsg, errmsg_len,
-				   "%s is configured through mgmtd, not in this daemon", xpath);
-		free(xpath);
-		if (owned)
-			return true;
-		if (yang_dnode_engine(cb->dnode) != CLI_ENGINE_MD)
-			continue;
-		for (top = cb->dnode; lyd_parent(top); top = lyd_parent(top))
-			;
-		snprintfrr(errmsg, errmsg_len, "%s is model-driven, mgmtd configures it",
-			   top->schema->module->name);
-		return true;
-	}
-	return false;
-}
-
 int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *candidate,
 				struct nb_transaction **transaction, bool skip_validate,
 				bool ignore_zero_change, char *errmsg, size_t errmsg_len)
@@ -2089,11 +2000,6 @@ int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *can
 			errmsg, errmsg_len,
 			"No changes to apply were found during preparation phase");
 		return NB_ERR_NO_CHANGES;
-	}
-
-	if (nb_changes_refuse_mgmtd_owned(context.client, &changes, errmsg, errmsg_len)) {
-		nb_config_diff_del_changes(&changes);
-		return NB_ERR_VALIDATION;
 	}
 
 	if (!skip_validate &&
@@ -2191,83 +2097,6 @@ int nb_candidate_commit(struct nb_context context, struct nb_config *candidate, 
 		nb_candidate_commit_apply(transaction, errmsg, errmsg_len);
 	else if (transaction != NULL)
 		nb_candidate_commit_abort(transaction, errmsg, errmsg_len);
-
-	return ret;
-}
-
-/* see nb_config_writers_restrict() */
-static const char *nb_config_writers_why;
-
-void nb_config_writers_restrict(const char *why)
-{
-	nb_config_writers_why = why;
-}
-
-const char *nb_config_writer_refused(enum nb_client client)
-{
-	if (!nb_config_writers_why)
-		return NULL;
-	switch (client) {
-	case NB_CLIENT_NONE:
-	case NB_CLIENT_CLI:
-	case NB_CLIENT_MGMTD_BE:
-		return NULL;
-	case NB_CLIENT_SYSREPO:
-	case NB_CLIENT_GRPC:
-	case NB_CLIENT_PCEP:
-	case NB_CLIENT_MGMTD_SERVER:
-		break;
-	}
-	return nb_config_writers_why;
-}
-
-int nb_running_lock(enum nb_client client, const void *user)
-{
-	int ret = -1;
-
-	if (nb_config_writer_refused(client))
-		return -1;
-
-	frr_with_mutex (&running_config_mgmt_lock.mtx) {
-		if (!running_config_mgmt_lock.locked) {
-			running_config_mgmt_lock.locked = true;
-			running_config_mgmt_lock.owner_client = client;
-			running_config_mgmt_lock.owner_user = user;
-			ret = 0;
-		}
-	}
-
-	return ret;
-}
-
-int nb_running_unlock(enum nb_client client, const void *user)
-{
-	int ret = -1;
-
-	frr_with_mutex (&running_config_mgmt_lock.mtx) {
-		if (running_config_mgmt_lock.locked
-		    && running_config_mgmt_lock.owner_client == client
-		    && running_config_mgmt_lock.owner_user == user) {
-			running_config_mgmt_lock.locked = false;
-			running_config_mgmt_lock.owner_client = NB_CLIENT_NONE;
-			running_config_mgmt_lock.owner_user = NULL;
-			ret = 0;
-		}
-	}
-
-	return ret;
-}
-
-int nb_running_lock_check(enum nb_client client, const void *user)
-{
-	int ret = -1;
-
-	frr_with_mutex (&running_config_mgmt_lock.mtx) {
-		if (!running_config_mgmt_lock.locked
-		    || (running_config_mgmt_lock.owner_client == client
-			&& running_config_mgmt_lock.owner_user == user))
-			ret = 0;
-	}
 
 	return ret;
 }
@@ -2834,19 +2663,6 @@ static struct nb_transaction *nb_transaction_new(struct nb_context context,
 						 size_t errmsg_len)
 {
 	struct nb_transaction *transaction;
-	const char *refused = nb_config_writer_refused(context.client);
-
-	if (refused) {
-		strlcpy(errmsg, refused, errmsg_len);
-		return NULL;
-	}
-
-	if (nb_running_lock_check(context.client, context.user)) {
-		strlcpy(errmsg,
-			"running configuration is locked by another client",
-			errmsg_len);
-		return NULL;
-	}
 
 	if (transaction_in_progress) {
 		strlcpy(errmsg,
@@ -3284,9 +3100,6 @@ bool nb_cb_operation_is_valid(enum nb_cb_operation operation,
 	}
 }
 
-DEFINE_HOOK(nb_notification_send, (const char *xpath, struct list *arguments),
-	    (xpath, arguments));
-
 int nb_notification_send(const char *xpath, struct list *arguments)
 {
 	struct lyd_node *root = NULL;
@@ -3294,19 +3107,14 @@ int nb_notification_send(const char *xpath, struct list *arguments)
 	struct yang_data *data = NULL;
 	struct listnode *ln = NULL;
 	LY_ERR err;
-	int ret;
+	int ret = 0;
 
 	DEBUGD(&nb_dbg_notif, "northbound notification: %s", xpath);
-
-	/*
-	 * Call old hook functions
-	 */
-	ret = hook_call(nb_notification_send, xpath, arguments);
 
 	if (!hook_have_hooks(nb_notification_tree_send))
 		goto done;
 	/*
-	 * Convert yang data arguments list to a libyang data tree for new hook
+	 * Convert yang data arguments list to a libyang data tree for the hook
 	 * functions.
 	 */
 	for (ALL_LIST_ELEMENTS_RO(arguments, ln, data)) {
@@ -3333,9 +3141,6 @@ lyerr:
 		}
 	}
 
-	/*
-	 * Call new hook functions
-	 */
 	ret += nb_notification_tree_send(xpath, root);
 
 done:
@@ -3603,12 +3408,6 @@ const char *nb_client_name(enum nb_client client)
 	switch (client) {
 	case NB_CLIENT_CLI:
 		return "CLI";
-	case NB_CLIENT_SYSREPO:
-		return "Sysrepo";
-	case NB_CLIENT_GRPC:
-		return "gRPC";
-	case NB_CLIENT_PCEP:
-		return "Pcep";
 	case NB_CLIENT_MGMTD_SERVER:
 		return "MGMTD Server";
 	case NB_CLIENT_MGMTD_BE:
@@ -3775,6 +3574,18 @@ static size_t nb_load_policy_augments(const char *root,
 	return n;
 }
 
+static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type *type,
+			    enum yang_enum_numbers numbers, void *arg)
+{
+	char path[XPATH_MAXLEN];
+
+	if (numbers != YANG_ENUM_UNKNOWN)
+		return;
+	lysc_path(leaf, LYSC_PATH_DATA, path, sizeof(path));
+	flog_err(EC_LIB_YANG_MODULE_LOAD,
+		 "%s: the enums of %s match definitions with and without values", __func__, path);
+}
+
 void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
 	     size_t nmodules, bool load_library)
 {
@@ -3833,6 +3644,12 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 	if (explicit_compile)
 		yang_init_loading_complete();
 
+	/* the getters of an enum's number rely on it */
+	if (yang_enum_check(ly_native_ctx, nb_enum_unknown, NULL))
+		flog_err(EC_LIB_YANG_MODULE_LOAD,
+			 "%s: an enumeration's numbers are not known, its getters refuse it",
+			 __func__);
+
 	/* the profile blocks of every loaded module and the daemon's keys */
 	if (frr_profile_load(NULL, NULL)) {
 		flog_err(EC_LIB_YANG_MODULE_LOAD,
@@ -3861,7 +3678,6 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 	running_config_entries = hash_create(running_config_entry_key_make,
 					     running_config_entry_cmp,
 					     "Running Configuration Entries");
-	pthread_mutex_init(&running_config_mgmt_lock.mtx, NULL);
 
 	/* Initialize the northbound CLI. */
 	nb_cli_init(tm);
@@ -3888,5 +3704,4 @@ void nb_terminate(void)
 	/* Delete the running configuration. */
 	hash_clean_and_free(&running_config_entries, running_config_entry_free);
 	nb_config_free(running_config);
-	pthread_mutex_destroy(&running_config_mgmt_lock.mtx);
 }

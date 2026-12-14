@@ -9,8 +9,7 @@ FRRouting
 [![Documentation Status](https://readthedocs.org/projects/frrouting/badge/?version=latest)](https://docs.frrouting.org/en/latest/)
 
 FRR is free software that implements and manages various IPv4 and IPv6 routing
-protocols. It runs on nearly all distributions of Linux and BSD and
-supports all modern CPU architectures. The project website is
+protocols. It runs on Linux and supports all modern CPU architectures. The project website is
 [frrouting.org](https://frrouting.org/).
 
 FRR currently supports the following protocols:

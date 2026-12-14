@@ -12,10 +12,6 @@
 #include "privs.h"
 #include "if.h"
 #include <sys/un.h>
-#ifdef __OpenBSD__
-#include <net/route.h>
-#include <netmpls/mpls.h>
-#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,10 +22,6 @@ union sockunion {
 	struct sockaddr_in sin;
 	struct sockaddr_in6 sin6;
 	struct sockaddr_un sun;
-#ifdef __OpenBSD__
-	struct sockaddr_mpls smpls;
-	struct sockaddr_rtlabel rtlabel;
-#endif
 
 	/* sockaddr_storage is guaranteed to be larger than the others */
 	struct sockaddr_storage sa_storage;
@@ -43,10 +35,6 @@ union sockaddrptr {
 	uniontype(sockaddrptr, struct sockaddr_in, sin)
 	uniontype(sockaddrptr, struct sockaddr_in6, sin6)
 	uniontype(sockaddrptr, struct sockaddr_un, sun)
-#ifdef __OpenBSD__
-	uniontype(sockaddrptr, struct sockaddr_mpls, smpls)
-	uniontype(sockaddrptr, struct sockaddr_rtlabel, rtlabel)
-#endif
 	uniontype(sockaddrptr, struct sockaddr_storage, sa_storage)
 } TRANSPARENT_UNION;
 
@@ -56,10 +44,6 @@ union sockaddrconstptr {
 	uniontype(sockaddrconstptr, const struct sockaddr_in, sin)
 	uniontype(sockaddrconstptr, const struct sockaddr_in6, sin6)
 	uniontype(sockaddrconstptr, const struct sockaddr_un, sun)
-#ifdef __OpenBSD__
-	uniontype(sockaddrconstptr, const struct sockaddr_mpls, smpls)
-	uniontype(sockaddrconstptr, const struct sockaddr_rtlabel, rtlabel)
-#endif
 	uniontype(sockaddrconstptr, const struct sockaddr_storage, sa_storage)
 } TRANSPARENT_UNION;
 /* clang-format on */

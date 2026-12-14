@@ -36,7 +36,7 @@
  * Both commands work on the default instance of the process, which their
  * caller looks up (bgp_get_default()).
  *
- * usable: the process has a default instance and it is not hidden.
+ * usable: the process has a default instance.
  */
 extern enum bgp_cfg_result bgp_default_instance_rule(bool usable, struct bgp_cfg_out *out);
 /* bgp: the default instance of the process, NULL: it has none. */
@@ -179,9 +179,8 @@ extern enum bgp_cfg_result bgp_instance_l3vni_rule(vni_t l3vni, struct bgp_cfg_o
 /*
  * Rule about ONE instance of a VRF while a default instance is to end: an
  * instance that depends on the default one holds it.
- * vpn_leak: in IPv4 or IPv6 unicast it imports from the VPN table, exports
- * to the VPN table or is exported to another VRF. Importing from another
- * VRF is not asked.
+ * vpn_leak: it leaks through the VPN tables of the default instance
+ * (vpn_leak_uses_default(), bgpd/bgp_mplsvpn.h).
  * evpn_advertise: the default instance that is to end is the EVPN instance
  * of the process, and this one advertises IPv4 or IPv6 unicast in EVPN,
  * with or without a gateway address.
@@ -194,7 +193,7 @@ extern enum bgp_cfg_result bgp_instance_dependent_vrf_rule(bool vpn_leak, bool e
  * The check of the removal with a number.
  * bgp: the instance that bgp_lookup() gives for the number and the name,
  * NULL: none. That lookup looks at neither the kind of an instance nor at
- * whether it is hidden or one that EVPN made. The rule of the L3VNI is
+ * whether it is one that EVPN made. The rule of the L3VNI is
  * asked behind the rule of the instance being there.
  */
 extern enum bgp_cfg_result bgp_global_instance_unset_check(const struct bgp *bgp,
@@ -220,8 +219,7 @@ extern enum bgp_cfg_result bgp_global_instance_unset_check(const struct bgp *bgp
  *    an instance of the name counts also when EVPN made it. That function
  *    is no pure lookup. What it has written when it answers:
  *    - BGP_ERR_INSTANCE_MISMATCH with the instance (it has another number
- *      and is not one that EVPN made, and it is not hidden or the number
- *      that is asked for is 0): nothing of BGP's
+ *      and is not one that EVPN made): nothing of BGP's
  *      configuration, both of its output arguments. Two texts, the second
  *      with the number of the instance as it was given, and
  *      BGP_CFG_REFUSED.
@@ -229,12 +227,7 @@ extern enum bgp_cfg_result bgp_global_instance_unset_check(const struct bgp *bgp
  *      another kind): nothing at all, neither output argument. The same
  *      two texts, the second with "unknown", and BGP_CFG_REFUSED.
  *    - BGP_INSTANCE_EXISTS: the instance is there. It was left alone
- *      (the same number and kind, and it is not hidden or the number that
- *      is asked for is 0), or it was hidden, the number that is asked for
- *      is not 0, and it has
- *      been made anew in place by bgp_create() (with the same number its
- *      flags of a hidden instance are still set, with another number they
- *      are cleared), or EVPN had made it with another number and it has
+ *      (the same number and kind), or EVPN had made it with another number and it has
  *      the number now, as the local number of each of its peers, whatever
  *      kind was asked for. The setter goes on with it.
  *    - BGP_SUCCESS without an instance: there is none of that name.
@@ -246,21 +239,18 @@ extern enum bgp_cfg_result bgp_global_instance_unset_check(const struct bgp *bgp
  *    written nothing of BGP's configuration (what the lookup writes
  *    through its output arguments, as said above per answer, goes to
  *    variables of the setter).
- * 3. Where the kind of a VRF was asked for, or the instance is hidden:
- *    its flags of a hidden instance and of a deletion in progress are
- *    cleared. No leak runs here: the caller runs the leaks
+ * 3. Where the kind of a VRF was asked for: its flag of a deletion in
+ *    progress is cleared. No leak runs here: the caller runs the leaks
  *    that wait for the instance.
- * 4. Where the default kind was asked for: bgp_need_listening(), behind
- *    step 3, so that a base instance that was hidden asks for the
- *    listener as one that is not (bgp_needs_main_socket()).
+ * 4. Where the default kind was asked for: bgp_need_listening()
+ *    (bgp_needs_main_socket()).
  * 5. Where the instance carries the mark of one that EVPN made: the number
  *    as it was given replaces the one it had, and the notation is taken
  *    when one is asked for and none is configured.
  * 6. The mark of an instance that EVPN made is cleared.
  * Steps 3 to 6 run for an instance that was there as for one that was
- * made. A notation that is asked for an instance that is there, is not
- * hidden and has no mark is not looked at (bgp_create() takes it for a
- * hidden instance that it makes anew in place).
+ * made. A notation that is asked for an instance that is there and has
+ * no mark is not looked at.
  */
 extern enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, const char *name,
 						   enum bgp_instance_type inst_type,
@@ -299,9 +289,8 @@ extern enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_prett
  *   walk changed in the process is bgp_delete()'s. A second call finds
  *   those instances gone and answers BGP_CFG_REFUSED while the same
  *   instance still refuses.
- * BGP_CFG_OK: bgp_delete() was called for bgp. Whether that takes a
- * default instance out of the list or leaves it there hidden is
- * bgp_delete()'s.
+ * BGP_CFG_OK: bgp_delete() was called for bgp, which takes it out of the
+ * list.
  *
  * No session is looked at: a session that works in an instance that ends
  * is not told and not moved.

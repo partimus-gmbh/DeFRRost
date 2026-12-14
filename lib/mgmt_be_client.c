@@ -566,7 +566,6 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 
 	num_processed = 0;
 	nb_ctx.client = NB_CLIENT_CLI;
-	nb_ctx.user = (void *)client_ctx->user_data;
 	nb_ctx.snapshot = client_ctx->snapshot_pending && !proposed;
 	err_buf[0] = 0;
 

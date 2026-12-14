@@ -302,7 +302,7 @@ static void yang_section_save_rejected(const char *path, bool replace, const cha
  */
 bool mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bool replace)
 {
-	struct nb_context context = { .client = NB_CLIENT_CLI, .user = vty };
+	struct nb_context context = { .client = NB_CLIENT_CLI };
 	struct nb_config *check;
 	struct lyd_node *tree, *md;
 	char errmsg[BUFSIZ] = "";

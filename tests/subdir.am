@@ -20,12 +20,6 @@ TESTS_CFLAGS = \
 	# end
 # note no -Werror
 
-TESTS_CXXFLAGS = \
-	$(AC_CXXFLAGS) \
-	$(LIBYANG_CFLAGS) \
-	$(SAN_FLAGS) \
-	# end
-# note no -Werror
 
 ALL_TESTS_LDADD = lib/libfrr.la $(LIBCAP)
 

@@ -35,7 +35,7 @@ struct profile {
 
 /* The value of a leaf in one profile. */
 struct profile_value {
-	const char *canonical;
+	char *canonical;
 	LY_DATA_TYPE basetype;
 	bool b;
 	uint64_t u;
@@ -240,19 +240,12 @@ static bool value_parse(const struct lysc_node *snode, const char *text, struct 
 	if (canonical)
 		lydict_remove(ly_native_ctx, canonical);
 	v->basetype = realtype->basetype;
-	switch (v->basetype) {
-	case LY_TYPE_BOOL:
+	/* the types whose values the profile code compares */
+	if (v->basetype == LY_TYPE_BOOL)
 		v->b = !strcmp(v->canonical, "true");
-		break;
-	case LY_TYPE_UINT8:
-	case LY_TYPE_UINT16:
-	case LY_TYPE_UINT32:
-	case LY_TYPE_UINT64:
+	else if (v->basetype == LY_TYPE_UINT8 || v->basetype == LY_TYPE_UINT16 ||
+		 v->basetype == LY_TYPE_UINT32 || v->basetype == LY_TYPE_UINT64)
 		v->u = strtoull(v->canonical, NULL, 10);
-		break;
-	default:
-		break;
-	}
 	return true;
 }
 

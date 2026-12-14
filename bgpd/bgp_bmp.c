@@ -2672,11 +2672,8 @@ static struct bmp_bgp *bmp_bgp_get(struct bgp *bgp)
 	struct bmp_bgp *bmpbgp;
 
 	bmpbgp = bmp_bgp_find(bgp);
-	if (bmpbgp) {
-		/* configured: a hidden default instance deleted before is back */
-		bmpbgp->deleted = false;
+	if (bmpbgp)
 		return bmpbgp;
-	}
 
 	bmpbgp = XCALLOC(MTYPE_BMP, sizeof(*bmpbgp));
 	bmpbgp->bgp = bgp;
@@ -2788,10 +2785,6 @@ static int bmp_bgp_del(struct bgp *bgp)
 	struct bmp_bgp *importer;
 	struct bmp_imported_bgp *bib;
 	struct bmp_targets *bt;
-
-	/* a hidden instance is deleted once more when bgpd ends */
-	if (bmpbgp && bmpbgp->deleted)
-		return 0;
 
 	/* targets of other instances that import this one */
 	frr_each (bmp_bgph, &bmp_bgph, importer)

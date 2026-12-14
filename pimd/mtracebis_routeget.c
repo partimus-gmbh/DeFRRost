@@ -8,8 +8,6 @@
 #include "config.h"
 #endif
 
-#ifdef __linux__
-
 #include <asm/types.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
@@ -85,5 +83,3 @@ close_rth:
 	rtnl_close(&rth);
 	return ret;
 }
-
-#endif /* __linux__ */

@@ -661,11 +661,6 @@ DEFPY  (pbr_map_match_mark,
 	if (!pbrms)
 		return CMD_WARNING_CONFIG_FAILED;
 
-#ifndef GNU_LINUX
-	vty_out(vty, "pbr marks are not supported on this platform\n");
-	return CMD_WARNING_CONFIG_FAILED;
-#endif
-
 	if (no) {
 		if (!CHECK_FLAG(pbrms->filter_bm, PBR_FILTER_FWMARK))
 			return CMD_SUCCESS;

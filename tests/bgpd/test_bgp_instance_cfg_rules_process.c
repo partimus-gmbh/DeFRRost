@@ -36,10 +36,10 @@ static void default_instance_rule_case(const char *name, bool usable, enum bgp_c
 
 /*
  * The adapter of the two commands of the local MAC on a default instance,
- * hidden or not, which it leaves as it was, and on none.
+ * which it leaves as it was, and on none.
  */
-static void local_mac_check_case(const char *name, bool there, bool hidden,
-				 enum bgp_cfg_result want, const char *text)
+static void local_mac_check_case(const char *name, bool there, enum bgp_cfg_result want,
+				 const char *text)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	/* static: the structure is large */
@@ -50,8 +50,6 @@ static void local_mac_check_case(const char *name, bool there, bool hidden,
 	bgp.inst_type = BGP_INSTANCE_TYPE_DEFAULT;
 	/* another flag of the instance, which the question does not ask for */
 	SET_FLAG(bgp.flags, BGP_FLAG_SHUTDOWN);
-	if (hidden)
-		SET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN);
 	memcpy(&bgp_before, &bgp, sizeof(bgp));
 
 	rules_due("the result", bgp_global_local_mac_check(there ? &bgp : NULL, &out), want);
@@ -65,9 +63,7 @@ void instance_cfg_rules_cases_process(void)
 	default_instance_rule_case("default instance rule: one to use", true, BGP_CFG_OK, NULL);
 	default_instance_rule_case("default instance rule: none to use", false, BGP_CFG_WARNED,
 				   NOT_THERE);
-	local_mac_check_case("local MAC check: a default instance", true, false, BGP_CFG_OK, NULL);
-	local_mac_check_case("local MAC check: a hidden default instance", true, true,
-			     BGP_CFG_WARNED, NOT_THERE);
-	local_mac_check_case("local MAC check: no default instance", false, false, BGP_CFG_WARNED,
+	local_mac_check_case("local MAC check: a default instance", true, BGP_CFG_OK, NULL);
+	local_mac_check_case("local MAC check: no default instance", false, BGP_CFG_WARNED,
 			     NOT_THERE);
 }

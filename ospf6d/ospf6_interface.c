@@ -5,10 +5,6 @@
 
 #include <zebra.h>
 
-#ifndef __linux__
-#include <net/if_dl.h>
-#endif
-
 #include "memory.h"
 #include "if.h"
 #include "log.h"
@@ -757,44 +753,6 @@ uint8_t dr_election(struct ospf6_interface *oi)
 	return next_state;
 }
 
-#ifdef __FreeBSD__
-
-#include <ifaddrs.h>
-
-static bool ifmaddr_check(ifindex_t ifindex, struct in6_addr *addr)
-{
-	struct ifmaddrs *ifmap, *ifma;
-	struct sockaddr_dl *sdl;
-	struct sockaddr_in6 *sin6;
-	bool found = false;
-
-	if (getifmaddrs(&ifmap) != 0)
-		return false;
-
-	for (ifma = ifmap; ifma; ifma = ifma->ifma_next) {
-		if (ifma->ifma_name == NULL || ifma->ifma_addr == NULL)
-			continue;
-		if (ifma->ifma_name->sa_family != AF_LINK)
-			continue;
-		if (ifma->ifma_addr->sa_family != AF_INET6)
-			continue;
-		sdl = (struct sockaddr_dl *)ifma->ifma_name;
-		sin6 = (struct sockaddr_in6 *)ifma->ifma_addr;
-		if (sdl->sdl_index == ifindex &&
-		    memcmp(&sin6->sin6_addr, addr, IPV6_MAX_BYTELEN) == 0) {
-			found = true;
-			break;
-		}
-	}
-
-	if (ifmap)
-		freeifmaddrs(ifmap);
-
-	return found;
-}
-
-#endif /* __FreeBSD__ */
-
 /* Interface State Machine */
 void interface_up(struct event *event)
 {
@@ -856,24 +814,6 @@ void interface_up(struct event *event)
 	if (oi->area->ospf6->gr_info.restart_in_progress &&
 	    oi->area->ospf6->gr_info.reason == OSPF6_GR_UNKNOWN_RESTART)
 		ospf6_gr_unplanned_start_interface(oi);
-
-#ifdef __FreeBSD__
-	/*
-	 * There's a delay in FreeBSD between issuing a command to leave a
-	 * multicast group and an actual leave. If we execute "no router ospf6"
-	 * and "router ospf6" fast enough, we can end up in a situation when OS
-	 * performs the leave later than it performs the join and the interface
-	 * remains without a multicast group. We have to do the join only after
-	 * the interface actually left the group.
-	 */
-	if (ifmaddr_check(oi->interface->ifindex, &allspfrouters6)) {
-		zlog_info("Interface %s is still in all routers group, rescheduling for SSO",
-			  oi->interface->name);
-		event_add_timer(master, interface_up, oi,
-				OSPF6_INTERFACE_SSO_RETRY_INT, &oi->thread_sso);
-		return;
-	}
-#endif /* __FreeBSD__ */
 
 	ospf6 = oi->area->ospf6;
 

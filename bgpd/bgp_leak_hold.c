@@ -82,8 +82,7 @@ static bool vpn_leak_interested(struct bgp *bgp, afi_t afi)
 {
 	/* a named import takes no route of a peer (as the filter) */
 	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
-	       !CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT) &&
-	       vpn_leak_from_vpn_active(bgp, afi, NULL);
+	       !vrf_import_named(bgp, afi) && vpn_leak_from_vpn_active(bgp, afi, NULL);
 }
 
 static void vpn_leak_interest_free(afi_t afi)
