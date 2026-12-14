@@ -280,15 +280,19 @@ static int mode_enter(struct mdcli_session *s, const char *name, bool explicit_w
 	return CMD_SUCCESS;
 }
 
-static void mode_leave(struct mdcli_session *s)
+/* Leave the mode. The exclusive mode goes with its changes, or it stays. */
+static int mode_leave(struct mdcli_session *s)
 {
 	struct vty *vty = s->vty;
 	enum mdcli_mode mode = s->mode;
 
 	if (mode == MDCLI_MODE_NONE)
-		return;
+		return CMD_SUCCESS;
 	if (mode == MDCLI_MODE_EXCLUSIVE) {
-		candidate_discard(s, true);
+		if (!candidate_discard(s, true)) {
+			vty_out(vty, "%% The exclusive mode stays, its changes are not dropped\n");
+			return CMD_WARNING;
+		}
 		unlock(vty);
 	} else if (mode == MDCLI_MODE_GLOBAL && mdcli_candidate_dirty()) {
 		vty_out(vty, "The shared candidate keeps the changes that are not committed\n");
@@ -296,6 +300,7 @@ static void mode_leave(struct mdcli_session *s)
 	s->mode = MDCLI_MODE_NONE;
 	mdcli_pos_root(&s->pos);
 	vty_out(vty, "Left the %s mode\n", mode_names[mode]);
+	return CMD_SUCCESS;
 }
 
 void mgmt_mdcli_session_close(struct vty *vty)
@@ -304,9 +309,16 @@ void mgmt_mdcli_session_close(struct vty *vty)
 
 	if (!s)
 		return;
+	/*
+	 * mgmt_owner refuses the discard when mgmtd ends: the datastores take
+	 * no change. A vty closes during its own validate or commit only when
+	 * its session ended under it (lib/vty.c waits for the answer else).
+	 */
 	if (s->mode == MDCLI_MODE_EXCLUSIVE) {
-		/* mgmt_owner refuses it when mgmtd ends: the datastores take no change */
-		candidate_discard(s, false);
+		if (!candidate_discard(s, false) && !mm->terminating)
+			zlog_err("MD-CLI: the exclusive session %" PRIu64
+				 " ended during its own commit, its changes stay in the candidate",
+				 vty->mgmt_session_id);
 		unlock(vty);
 	}
 	for (pp = &sessions; *pp; pp = &(*pp)->next)
@@ -938,19 +950,16 @@ static int cmd_up(struct mdcli_session *s, struct mdcli_word *w, int n)
 	}
 	if (all) {
 		if (implicit)
-			mode_leave(s);
-		else
-			mdcli_pos_root(&s->pos);
+			return mode_leave(s);
+		mdcli_pos_root(&s->pos);
 		return CMD_SUCCESS;
 	}
 	if (s->pos.depth > floor_depth(s)) {
 		mdcli_pos_up(&s->pos, s->pos.depth - 1);
 		return CMD_SUCCESS;
 	}
-	if (implicit) {
-		mode_leave(s);
-		return CMD_SUCCESS;
-	}
+	if (implicit)
+		return mode_leave(s);
 	if (s->mode != MDCLI_MODE_NONE)
 		vty_out(s->vty, "At the root: leave the %s mode with quit-config\n",
 			mode_names[s->mode]);
@@ -972,8 +981,7 @@ static int cmd_quit_config(struct mdcli_session *s)
 		vty_out(s->vty, "%% quit-config works at the root, go there with exit all\n");
 		return CMD_WARNING;
 	}
-	mode_leave(s);
-	return CMD_SUCCESS;
+	return mode_leave(s);
 }
 
 static bool is_mode_word(const char *w)
