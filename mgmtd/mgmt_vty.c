@@ -58,6 +58,22 @@ DEFPY(show_mgmt_be_xpath_reg,
 	return CMD_SUCCESS;
 }
 
+DEFPY(show_mgmt_be_xpath_reg_json,
+      show_mgmt_be_xpath_reg_json_cmd,
+      "show mgmt backend-yang-xpath-registry <config|oper|rpc>$type json",
+      SHOW_STR
+      MGMTD_STR
+      "Backend Adapter YANG Xpath Registry\n"
+      "Registered subscribing to config xpaths\n"
+      "Registered providing oper-state xpaths\n"
+      "Registered implementing rpc xpaths\n"
+      JSON_STR)
+{
+	mgmt_be_xpath_register_json(vty, type);
+
+	return CMD_SUCCESS;
+}
+
 DEFPY(show_mgmt_fe_adapter, show_mgmt_fe_adapter_cmd,
       "show mgmt frontend-adapter all [detail$detail]",
       SHOW_STR
@@ -432,6 +448,7 @@ void mgmt_vty_init(void)
 
 	install_element(VIEW_NODE, &show_mgmt_be_adapter_cmd);
 	install_element(VIEW_NODE, &show_mgmt_be_xpath_reg_cmd);
+	install_element(VIEW_NODE, &show_mgmt_be_xpath_reg_json_cmd);
 	install_element(VIEW_NODE, &show_mgmt_fe_adapter_cmd);
 	install_element(VIEW_NODE, &show_mgmt_txn_cmd);
 	install_element(VIEW_NODE, &show_mgmt_ds_cmd);
